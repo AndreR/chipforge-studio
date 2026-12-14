@@ -49,7 +49,7 @@ public static class SngReader
         string author = ReadFixedAscii(data, 36, 32);
         string copyright = ReadFixedAscii(data, 68, 32);
         int numSubtunes = data[100];
-        if (numSubtunes < 1 || numSubtunes > 32)
+        if (numSubtunes < 1 || numSubtunes > Gt2Constants.MaxSubtunes)
             throw new InvalidDataException($"Invalid subtune count {numSubtunes} in .sng.");
 
         // Try 6-channel (GTUltra 2-SID / paired 3-SID) first if valid, otherwise standard 3-channel GTS5
@@ -63,15 +63,18 @@ public static class SngReader
         int logicalSubtunes;
         int activeSub;
         List<byte[]> activeOrders;
-        if (body.ChannelsPerSubtune == 6 && numSubtunes >= 2 && IsPairedTripleSid(body.AllOrders, body.Patterns))
+        if (body.ChannelsPerSubtune == 6
+            && numSubtunes >= 2
+            && (numSubtunes % 2 == 0)
+            && body.FooterChannels is not 6
+            && IsPairedTripleSid(body.AllOrders, body.Patterns))
         {
             numSids = 3;
-            logicalSubtunes = Math.Max(1, numSubtunes / 2);
+            logicalSubtunes = numSubtunes / 2;
             activeSub = Math.Clamp(subtuneIndex, 0, logicalSubtunes - 1);
             int baseOrd = activeSub * 12;
-            activeOrders = [];
-            for (int ch = 0; ch < 6; ch++) activeOrders.Add(body.AllOrders[baseOrd + ch]);
-            for (int ch = 6; ch < 9; ch++) activeOrders.Add(body.AllOrders[baseOrd + ch]);
+            activeOrders = new List<byte[]>(9);
+            for (int ch = 0; ch < 9; ch++) activeOrders.Add(body.AllOrders[baseOrd + ch]);
         }
         else if (body.ChannelsPerSubtune == 6)
         {
@@ -171,7 +174,12 @@ public static class SngReader
         double tickHz = frameHz * (effectiveMs == 0 ? 0.5 : Math.Max(1, effectiveMs));
         double secPerRow = Math.Clamp(tempoTicks / tickHz, 0.02, 0.60);
         double estBpm = Math.Clamp(60.0 / (secPerRow * 4.0), 40.0, 240.0);
-        int barRows = body.Patterns.Count > 0 && body.Patterns[0].Count is 12 or 24 ? 12 : 16;
+        int firstPid = decodedOrders.SelectMany(d => d).Select(e => e.PatternId)
+            .FirstOrDefault(pid => pid >= 0 && pid < body.Patterns.Count, -1);
+        int firstPatRows = firstPid >= 0
+            ? body.Patterns[firstPid].Count
+            : (body.Patterns.Count > 0 ? body.Patterns[0].Count : 16);
+        int barRows = firstPatRows is 12 or 24 ? 12 : 16;
 
         return new ParsedSngSong
         {
@@ -283,6 +291,7 @@ public static class SngReader
         int DetectedMultispeed,
         bool HasGtUltraFooter,
         bool IsNtsc,
+        int? FooterChannels,
         List<byte[]> AllOrders,
         List<InstrumentDef> Instruments,
         SongTables Tables,
@@ -382,19 +391,26 @@ public static class SngReader
             int detectedMultispeed = 1;
             bool hasGtUltraFooter = false;
             bool isNtsc = false;
+            int? footerChannels = null;
             if (pos < data.Length && data[pos] == 0x1F && pos + 14 <= data.Length)
             {
                 hasGtUltraFooter = true;
                 isNtsc = data[pos + 4] != 0;
                 uint ms = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 10, 4));
                 if (ms <= 16) detectedMultispeed = (int)ms;
+                if (pos + 18 <= data.Length)
+                {
+                    uint chCount = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 14, 4));
+                    if (chCount is 3 or 6 or 9)
+                        footerChannels = (int)chCount;
+                }
             }
             else if (pos < data.Length && data[pos] != 0x1F && (data.Length - pos) > 64)
             {
                 return false;
             }
 
-            body = new ParsedBody(channelsPerSubtune, detectedMultispeed, hasGtUltraFooter, isNtsc, allOrders, instruments, tables, patterns);
+            body = new ParsedBody(channelsPerSubtune, detectedMultispeed, hasGtUltraFooter, isNtsc, footerChannels, allOrders, instruments, tables, patterns);
             return true;
         }
         catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException or ArgumentException)
@@ -406,16 +422,24 @@ public static class SngReader
 
     private static bool IsPairedTripleSid(List<byte[]> allOrders, List<List<TrackerRow>> patterns)
     {
-        if (allOrders.Count < 12) return false;
-        // In ChipForge 3-SID GTUltra pairing, subtune 2 channels 3..5 are 3-byte dummy loops [emptyPid, 0xFF, 0x00]
-        for (int d = 9; d < 12; d++)
+        if (allOrders.Count < 12 || (allOrders.Count % 12) != 0)
+            return false;
+
+        // In GTUltra 3-SID pairing, each logical 9-channel subtune occupies 2 consecutive 6-channel subtunes (12 orderlists).
+        // Orderlists 9..11 of every 12-orderlist pair are 3-byte dummy loops [emptyPid, 0xFF, 0x00].
+        for (int baseOrd = 0; baseOrd < allOrders.Count; baseOrd += 12)
         {
-            var ord = allOrders[d];
-            if (ord.Length != 3 || ord[1] != 0xFF) return false;
-            int pid = ord[0];
-            if (pid < 0 || pid >= patterns.Count) return false;
-            if (patterns[pid].Any(r => r.Note != Gt2Constants.NoteRest || r.Inst != 0 || r.Cmd != 0))
-                return false;
+            for (int d = baseOrd + 9; d < baseOrd + 12; d++)
+            {
+                var ord = allOrders[d];
+                if (ord.Length != 3 || ord[1] != 0xFF)
+                    return false;
+                int pid = ord[0];
+                if (pid < 0 || pid >= patterns.Count)
+                    return false;
+                if (!DualSid.IsPatternEmpty(patterns[pid]))
+                    return false;
+            }
         }
         return true;
     }

@@ -777,7 +777,7 @@ public static class TablePruner
                     if (aN < rN)
                     {
                         ins.GateTimer = (byte)hrGtTicks;
-                        if (ins.FirstWave != 0x09)
+                        if (ins.FirstWave is not (0x09 or Gt2Constants.WaveTest))
                             ins.FirstWave = 0xFF;
                     }
                     else if (IsNohrLfsrSafe(ins.Ad, ins.Sr))

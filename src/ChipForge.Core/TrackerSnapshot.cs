@@ -1056,12 +1056,34 @@ public static class Gt2Formatter
         return name.Length > 8 ? name[..8] : name;
     }
 
-    public static string FormatCmd(byte cmd, byte data)
-        => cmd == 0 && data == 0 ? "···" : $"{cmd:X1}{data:X2}";
+    public static string FormatCmd(byte cmd, byte data) => cmd switch
+    {
+        0 when data == 0 => "···",
+        Gt2Constants.CmdNoteDelay => $"G{data:X2}",
+        Gt2Constants.CmdNoteCut => $"S{data:X2}",
+        _ => $"{cmd:X1}{data:X2}",
+    };
+
+    public static bool TryParseFxHex(string? hex, out byte cmd, out byte data)
+    {
+        cmd = 0;
+        data = 0;
+        if (string.IsNullOrWhiteSpace(hex) || hex.Length != 3)
+            return false;
+        char c = char.ToUpperInvariant(hex[0]);
+        if (c == 'G')
+            cmd = Gt2Constants.CmdNoteDelay;
+        else if (c == 'S')
+            cmd = Gt2Constants.CmdNoteCut;
+        else if (!byte.TryParse(hex.AsSpan(0, 1), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out cmd))
+            return false;
+        return byte.TryParse(hex.AsSpan(1, 2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out data);
+    }
 
     public static string FormatCmdShort(byte cmd, byte data)
     {
         if (cmd == 0 && data == 0) return "···";
+        if (cmd == Gt2Constants.CmdArpeggio) return $"Arp {(data >> 4) & 0xF:X1}/{data & 0xF:X1}";
         return cmd switch
         {
             Gt2Constants.CmdPortaUp => $"Up {data:X2}",
@@ -1079,6 +1101,8 @@ public static class Gt2Formatter
             Gt2Constants.CmdSetMasterVol => $"Vol {data:X2}",
             Gt2Constants.CmdFunkTempo => $"Fnk {data:X2}",
             Gt2Constants.CmdSetTempo => $"Tpo {data:D2}",
+            Gt2Constants.CmdNoteDelay => $"Dly {data:X2}",
+            Gt2Constants.CmdNoteCut => $"NCut {data:X2}",
             _ => $"{cmd:X1}{data:X2}",
         };
     }
@@ -1089,6 +1113,7 @@ public static class Gt2Formatter
     public static string DescribeCmd(byte cmd, byte data)
     {
         if (cmd == 0 && data == 0) return "";
+        if (cmd == Gt2Constants.CmdArpeggio) return $"Inline Arpeggio · +{(data >> 4) & 0xF}/+{data & 0xF} st";
         return cmd switch
         {
             Gt2Constants.CmdPortaUp => $"Slide Up · Speed ${data:X2}",
@@ -1106,6 +1131,8 @@ public static class Gt2Formatter
             Gt2Constants.CmdSetMasterVol => $"Master Vol / Pan · ${data:X2}",
             Gt2Constants.CmdFunkTempo => $"Funk Tempo · ${data:X2}",
             Gt2Constants.CmdSetTempo => $"Tempo · {data} ticks/row",
+            Gt2Constants.CmdNoteDelay => $"Note Delay · {data} ticks",
+            Gt2Constants.CmdNoteCut => $"Note Cut · {data} ticks",
             _ => $"FX {cmd:X1}{data:X2}",
         };
     }

@@ -409,6 +409,334 @@ public sealed class TrackerSnapshotTests
     }
 
     [Fact]
+    public void ConvertStandaloneMultiSubtune_TripleSid_ExportsAndRoundTripsViaSngReader()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_3sid_multi_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            string tmpSng = Path.Combine(tmpDir, "triple_multi.sng");
+
+            static MutablePatternData MakePat(int rows, params (int Row, byte Note, byte Inst, byte Cmd, byte Data)[] cells)
+            {
+                var arr = new TrackerRow[rows];
+                Array.Fill(arr, TrackerRow.Empty);
+                foreach (var (r, n, i, c, d) in cells)
+                    arr[r] = new TrackerRow { Note = n, Inst = i, Cmd = c, Data = d };
+                return MutablePatternData.FromTrackerRows(arr);
+            }
+
+            static MutableArrangementData Make9ChArrangement(
+                List<MutablePatternData> patterns,
+                List<MutableChannelOrderList> orders) => new()
+            {
+                Patterns = patterns,
+                ChannelOrders = orders,
+            };
+
+            // Subtune 0: 32 rows (2 slots of 16), loop-back to order index 1 on Ch 0, distinct notes on all 3 SID chips (Ch 0, 3, 6, 8)
+            var sub0Pats = new List<MutablePatternData>
+            {
+                MakePat(16, (0, (byte)(Gt2Constants.NoteMin + 48), 1, Gt2Constants.CmdSetTempo, 0x06)), // C-4, F06
+                MakePat(16, (0, (byte)(Gt2Constants.NoteMin + 52), 1, 0, 0)),                           // E-4
+                MakePat(16, (4, (byte)(Gt2Constants.NoteMin + 36), 1, 0, 0)),                           // C-3 (SID2 Ch 3)
+                MakePat(16, (2, (byte)(Gt2Constants.NoteMin + 60), 1, 0, 0)),                           // C-5 (SID3 Ch 6)
+                MakePat(16, (8, (byte)(Gt2Constants.NoteMin + 67), 1, Gt2Constants.CmdSetAd, 0x24)),  // G-5 + 5xy (SID3 Ch 8)
+                MakePat(16),                                                                            // Empty
+            };
+            var sub0Orders = new List<MutableChannelOrderList>
+            {
+                new() { Slots = [new() { PatternId = 0 }, new() { PatternId = 1, Transpose = 2 }], LoopOrderIndex = 1 }, // Ch 0
+                new() { Slots = [new() { PatternId = 5 }, new() { PatternId = 5 }], LoopOrderIndex = 0 },                // Ch 1
+                new() { Slots = [new() { PatternId = 5 }, new() { PatternId = 5 }], LoopOrderIndex = 0 },                // Ch 2
+                new() { Slots = [new() { PatternId = 2, RepeatCount = 2 }], LoopOrderIndex = 0 },                        // Ch 3 (SID2)
+                new() { Slots = [new() { PatternId = 5 }, new() { PatternId = 5 }], LoopOrderIndex = 0 },                // Ch 4
+                new() { Slots = [new() { PatternId = 5 }, new() { PatternId = 5 }], LoopOrderIndex = 0 },                // Ch 5
+                new() { Slots = [new() { PatternId = 3 }, new() { PatternId = 5 }], LoopOrderIndex = 0 },                // Ch 6 (SID3)
+                new() { Slots = [new() { PatternId = 5 }, new() { PatternId = 5 }], LoopOrderIndex = 0 },                // Ch 7
+                new() { Slots = [new() { PatternId = 4 }, new() { PatternId = 4 }], LoopOrderIndex = 1 },                // Ch 8 (SID3)
+            };
+
+            // Subtune 1: 16 rows, distinct notes + TrackerOverrides on Ch 4 (SID2) and Ch 7 (SID3)
+            var sub1Pats = new List<MutablePatternData>
+            {
+                MakePat(16, (0, (byte)(Gt2Constants.NoteMin + 55), 1, Gt2Constants.CmdSetTempo, 0x05)), // G-4, F05
+                MakePat(16),
+            };
+            var sub1Orders = Enumerable.Range(0, 9)
+                .Select(ch => new MutableChannelOrderList
+                {
+                    Slots = [new() { PatternId = ch == 0 ? 0 : 1 }],
+                    LoopOrderIndex = 0,
+                })
+                .ToList();
+
+            // Subtune 2: 24 rows (12-row 3/4 patterns!), distinct notes on Ch 0, Ch 5, Ch 8
+            var sub2Pats = new List<MutablePatternData>
+            {
+                MakePat(12, (0, (byte)(Gt2Constants.NoteMin + 45), 1, Gt2Constants.CmdSetTempo, 0x07)), // A-3, F07
+                MakePat(12, (6, (byte)(Gt2Constants.NoteMin + 57), 1, 0, 0)),                           // A-4 (SID2 Ch 5)
+                MakePat(12, (3, (byte)(Gt2Constants.NoteMin + 69), 1, 0, 0)),                           // A-5 (SID3 Ch 8)
+                MakePat(12),
+            };
+            var sub2Orders = Enumerable.Range(0, 9)
+                .Select(ch => new MutableChannelOrderList
+                {
+                    Slots = [new() { PatternId = ch switch { 0 => 0, 5 => 1, 8 => 2, _ => 3 }, RepeatCount = 2 }],
+                    LoopOrderIndex = 0,
+                })
+                .ToList();
+
+            var sub0 = new SubtuneEntry
+            {
+                Name = "00 Overworld",
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 120,
+                    Bars = 2,
+                    TsNum = 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                    Arrangement = Make9ChArrangement(sub0Pats, sub0Orders),
+                },
+            };
+            var sub1 = new SubtuneEntry
+            {
+                Name = "01 Boss",
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 140,
+                    Bars = 1,
+                    TsNum = 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                    Arrangement = Make9ChArrangement(sub1Pats, sub1Orders),
+                },
+                TrackerOverrides =
+                [
+                    new TrackerCellOverride { Channel = 4, Row = 2, Note = (byte)(Gt2Constants.NoteMin + 50), Inst = 1 }, // D-4 on SID2 Ch 4
+                    new TrackerCellOverride { Channel = 7, Row = 10, Note = (byte)(Gt2Constants.NoteMin + 64), Inst = 1 }, // E-5 on SID3 Ch 7
+                ],
+            };
+            var sub2 = new SubtuneEntry
+            {
+                Name = "02 Waltz",
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 110,
+                    Bars = 2,
+                    TsNum = 3,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                    Arrangement = Make9ChArrangement(sub2Pats, sub2Orders),
+                },
+            };
+
+            var opts = new ConversionOptions
+            {
+                MidiPath = "",
+                SngPath = tmpSng,
+                SongTitle = "Triple Multi Test",
+                Author = "ChipForge",
+                Copyright = "2026",
+                NumSids = 3,
+                SidModel = SidChipModel.Mos8580,
+                SidModels = [SidChipModel.Mos8580, SidChipModel.Mos6581, SidChipModel.Mos8580],
+                VideoStandard = VideoStandard.Ntsc,
+                StandaloneSong = sub0.StandaloneSong.Clone(),
+                Subtunes = [sub0, sub1, sub2],
+            };
+
+            var res = new ConversionPipeline().Convert(opts, _ => { }, TestContext.Current.CancellationToken);
+            Assert.True(File.Exists(res.SngPath));
+            byte[] sngBytes = File.ReadAllBytes(res.SngPath);
+            Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(sngBytes, 0, 4));
+            Assert.Equal(6, sngBytes[100]); // 3 logical 3-SID subtunes == 6 paired 6-channel GTS5 subtunes
+
+            // Re-import all 3 logical subtunes via SngReader and verify exact 9-ch state
+            var p0 = SngReader.ReadFile(res.SngPath, subtuneIndex: 0);
+            Assert.Equal(3, p0.NumSids);
+            Assert.Equal(3, p0.SubtuneCount);
+            Assert.Equal(0, p0.SubtuneIndex);
+            Assert.True(p0.IsNtsc);
+            Assert.Equal(9, p0.ChannelOrders.Count);
+            Assert.Equal(9, p0.ExpandedRows.Length);
+            Assert.Equal(32, p0.TotalRows);
+            Assert.Equal(16, p0.BarRows);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), p0.ExpandedRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 54), p0.ExpandedRows[0][16].Note); // E-4 transposed +2 -> F#4
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 36), p0.ExpandedRows[3][4].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 36), p0.ExpandedRows[3][20].Note); // RepeatCount=2
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 60), p0.ExpandedRows[6][2].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 67), p0.ExpandedRows[8][8].Note);
+            Assert.Equal(Gt2Constants.CmdSetAd, p0.ExpandedRows[8][8].Cmd);
+            Assert.Equal((byte)0x24, p0.ExpandedRows[8][8].Data);
+            Assert.Equal(1, p0.ChannelLoopOrderIndices[0]);
+            Assert.Equal(1, p0.ChannelLoopOrderIndices[8]);
+
+            var p1 = SngReader.ReadFile(res.SngPath, subtuneIndex: 1);
+            Assert.Equal(3, p1.NumSids);
+            Assert.Equal(3, p1.SubtuneCount);
+            Assert.Equal(1, p1.SubtuneIndex);
+            Assert.Equal(9, p1.ExpandedRows.Length);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 55), p1.ExpandedRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 50), p1.ExpandedRows[4][2].Note); // TrackerOverride on Ch 4
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 64), p1.ExpandedRows[7][10].Note); // TrackerOverride on Ch 7
+
+            var p2 = SngReader.ReadFile(res.SngPath, subtuneIndex: 2);
+            Assert.Equal(3, p2.NumSids);
+            Assert.Equal(3, p2.SubtuneCount);
+            Assert.Equal(2, p2.SubtuneIndex);
+            Assert.Equal(9, p2.ExpandedRows.Length);
+            Assert.Equal(24, p2.TotalRows);
+            Assert.Equal(12, p2.BarRows);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 45), p2.ExpandedRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 57), p2.ExpandedRows[5][6].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 57), p2.ExpandedRows[5][18].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 69), p2.ExpandedRows[8][3].Note);
+
+            // Verify 3-SID multi-subtune relocation path produces valid PSID v4 header
+            byte[] templatePsidV4 = new byte[128];
+            templatePsidV4[0] = (byte)'P'; templatePsidV4[1] = (byte)'S'; templatePsidV4[2] = (byte)'I'; templatePsidV4[3] = (byte)'D';
+            templatePsidV4[5] = 0x04; // PSID v4
+            templatePsidV4[7] = 0x7C; // dataOffset = 124
+            templatePsidV4[15] = 0x03; // songs = 3 logical subtunes
+            templatePsidV4[17] = 0x01; // startSong = 1
+            string fakeReloc = CreateFakePsidRelocExecutable(tmpDir, templatePsidV4);
+
+            var (okSid, outSidPath, binSize, _) = ConversionPipeline.RelocateSngBytes(
+                sngBytes, tmpSng,
+                numSids: 3,
+                sidModel: "8580",
+                chipModels: ["8580", "6581", "8580"],
+                multispeed: 1,
+                sid2Addr: DualSid.DefaultSid2Address,
+                maxRamBytes: null,
+                gt2RelocExplicit: null,
+                zx02Explicit: null,
+                commit: true,
+                log: _ => { },
+                isNtsc: true,
+                gtUltraRelocExplicit: fakeReloc);
+
+            Assert.True(okSid);
+            Assert.Equal(128, binSize);
+            Assert.True(File.Exists(outSidPath));
+            byte[] sidBytes = File.ReadAllBytes(outSidPath);
+            Assert.Equal((byte)0x04, sidBytes[5]); // PSID v4
+            Assert.Equal((byte)0x03, sidBytes[15]); // 3 songs preserved
+            Assert.Equal((byte)0x42, sidBytes[Gt2Constants.PsidSecondSidAddrOffset]); // $D420
+            Assert.Equal((byte)0x44, sidBytes[Gt2Constants.PsidThirdSidAddrOffset]); // $D440
+            Assert.Equal((byte)0x02, sidBytes[Gt2Constants.PsidFlagsHighOffset] & 0x03); // SID3 8580
+            Assert.Equal((byte)0x68, sidBytes[Gt2Constants.PsidFlagsLowOffset] & 0xFC); // SID1 8580 (0x20) | SID2 6581 (0x40) | NTSC (0x08)
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DualSid_SerializeMultiSubtuneSng_TripleSid_EnforcesLimitsAndDistinguishesFromDualSid()
+    {
+        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+        IReadOnlyList<InstrumentDef> insts = [built.Instruments[0]];
+
+        var nonEmptyPat = Enumerable.Range(0, 16)
+            .Select(r => r == 0 ? new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 } : TrackerRow.Empty)
+            .ToArray();
+        var emptyPat = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToArray();
+
+        // 1. Maximum 16 logical 3-SID subtunes (32 paired GTS5 subtunes) succeeds and round-trips cleanly
+        IReadOnlyList<IReadOnlyList<TrackerRow>> pats = [nonEmptyPat, emptyPat];
+        var orders16 = Enumerable.Range(0, Gt2Constants.MaxSubtunes / 2)
+            .Select(s => (IReadOnlyList<byte[]>)Enumerable.Range(0, 9)
+                .Select(ch => ch == s % 9 ? new byte[] { 0x00, 0xFF, 0x00 } : new byte[] { 0x01, 0xFF, 0x00 })
+                .ToList())
+            .ToList();
+
+        byte[] sng16 = DualSid.SerializeMultiSubtuneSng(
+            "Max 3SID", "Auth", "2026", insts, pats, orders16, built.Tables, numSids: 3);
+        Assert.Equal(Gt2Constants.MaxSubtunes, sng16[100]);
+        var parsedLast = SngReader.ReadBytes(sng16, subtuneIndex: 15);
+        Assert.Equal(3, parsedLast.NumSids);
+        Assert.Equal(16, parsedLast.SubtuneCount);
+        Assert.Equal((byte)(Gt2Constants.NoteMin + 48), parsedLast.ExpandedRows[15 % 9][0].Note);
+
+        // 2. 17 logical 3-SID subtunes exceeds GTS5 paired limit (34 > 32) and throws cleanly
+        var orders17 = orders16.Concat([orders16[0]]).ToList();
+        Assert.Throws<ArgumentException>(() => DualSid.SerializeMultiSubtuneSng(
+            "Too Many 3SID", "Auth", "2026", insts, pats, orders17, built.Tables, numSids: 3));
+
+        // 3. 208 non-empty patterns leaves no room for GTUltra dummy pattern -> throws cleanly without silent corruption
+        var fullNonEmptyPats = Enumerable.Range(0, Gt2Constants.MaxPatterns)
+            .Select(i => (IReadOnlyList<TrackerRow>)Enumerable.Range(0, 16)
+                .Select(r => r == 0 ? new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + (i % 48)), Inst = 1 } : TrackerRow.Empty)
+                .ToArray())
+            .ToList();
+        IReadOnlyList<IReadOnlyList<byte[]>> twoSubOrders =
+        [
+            Enumerable.Range(0, 9).Select(_ => new byte[] { 0x00, 0xFF, 0x00 }).ToList(),
+            Enumerable.Range(0, 9).Select(_ => new byte[] { 0x01, 0xFF, 0x00 }).ToList(),
+        ];
+        Assert.Throws<ArgumentException>(() => DualSid.SerializeMultiSubtuneSng(
+            "Full 208", "Auth", "2026", insts, fullNonEmptyPats, twoSubOrders, built.Tables, numSids: 3));
+
+        // 4. 208 patterns WITH an existing empty pattern reuses emptyPid and succeeds cleanly
+        var fullWithOneEmpty = fullNonEmptyPats.Take(Gt2Constants.MaxPatterns - 1)
+            .Append((IReadOnlyList<TrackerRow>)emptyPat)
+            .ToList();
+        byte[] sng208 = DualSid.SerializeMultiSubtuneSng(
+            "Reuse Empty", "Auth", "2026", insts, fullWithOneEmpty, twoSubOrders, built.Tables, numSids: 3);
+        var parsed208 = SngReader.ReadBytes(sng208, subtuneIndex: 1);
+        Assert.Equal(3, parsed208.NumSids);
+        Assert.Equal(2, parsed208.SubtuneCount);
+        Assert.Equal(Gt2Constants.MaxPatterns, parsed208.Patterns.Count);
+
+        // 5. Negative check: a 4-subtune 2-SID song whose first pair has empty ch 3..5 in subtune 1
+        //    must NOT be misclassified as a 2-subtune 3-SID song!
+        IReadOnlyList<IReadOnlyList<byte[]>> dual4Orders =
+        [
+            Enumerable.Range(0, 6).Select(ch => ch == 0 ? new byte[] { 0x00, 0xFF, 0x00 } : new byte[] { 0x01, 0xFF, 0x00 }).ToList(),
+            Enumerable.Range(0, 6).Select(ch => ch == 0 ? new byte[] { 0x00, 0xFF, 0x00 } : new byte[] { 0x01, 0xFF, 0x00 }).ToList(),
+            Enumerable.Range(0, 6).Select(ch => ch == 0 ? new byte[] { 0x00, 0xFF, 0x00 } : new byte[] { 0x01, 0xFF, 0x00 }).ToList(),
+            Enumerable.Range(0, 6).Select(ch => ch == 4 ? new byte[] { 0x00, 0xFF, 0x00 } : new byte[] { 0x01, 0xFF, 0x00 }).ToList(),
+        ];
+        byte[] sngDual4 = DualSid.SerializeMultiSubtuneSng(
+            "Dual 4Sub", "Auth", "2026", insts, pats, dual4Orders, built.Tables, numSids: 2);
+        var parsedDual4 = SngReader.ReadBytes(sngDual4, subtuneIndex: 3);
+        Assert.Equal(2, parsedDual4.NumSids);
+        Assert.Equal(4, parsedDual4.SubtuneCount);
+        Assert.Equal((byte)(Gt2Constants.NoteMin + 48), parsedDual4.ExpandedRows[4][0].Note);
+    }
+
+    private static string CreateFakePsidRelocExecutable(string dir, string payload, int exitCode = 0)
+        => CreateFakePsidRelocExecutable(dir, System.Text.Encoding.ASCII.GetBytes(payload), exitCode);
+
+    private static string CreateFakePsidRelocExecutable(string dir, byte[] payloadBytes, int exitCode = 0)
+    {
+        string tplPath = Path.Combine(dir, $"fake_psid_tpl_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(tplPath, payloadBytes);
+        if (OperatingSystem.IsWindows())
+        {
+            string cmdPath = Path.Combine(dir, $"fake_gt2reloc_{Guid.NewGuid():N}.cmd");
+            string body = exitCode == 0
+                ? $"@echo off\r\ncopy /y \"{tplPath}\" \"%~2\" >nul\r\nexit /b 0\r\n"
+                : $"@echo off\r\nexit /b {exitCode}\r\n";
+            File.WriteAllText(cmdPath, body, System.Text.Encoding.ASCII);
+            return cmdPath;
+        }
+
+        string shPath = Path.Combine(dir, $"fake_gt2reloc_{Guid.NewGuid():N}.sh");
+        string shBody = exitCode == 0
+            ? $"#!/bin/sh\ncp '{tplPath}' \"$2\"\nexit 0\n"
+            : $"#!/bin/sh\nexit {exitCode}\n";
+        File.WriteAllText(shPath, shBody, System.Text.Encoding.ASCII);
+        File.SetUnixFileMode(shPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return shPath;
+    }
+
+    [Fact]
     public void SngReader_ComputeRowTimestamps_HonorsMidSongTempoAndFunkTempo()
     {
         var tables = new SongTables();
@@ -2001,18 +2329,419 @@ public sealed class TrackerSnapshotTests
         }
     }
 
-    private static string CreateFakePsidRelocExecutable(string dir, string payload)
+    [Fact]
+    public void Gt2Formatter_FormatsExtendedSubRowFxAndParsesHex()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            string cmdPath = Path.Combine(dir, "fake_gt2reloc.cmd");
-            File.WriteAllText(cmdPath, $"@echo off\r\n> \"%~2\" <nul set /p=\"{payload}\"\r\nexit /b 0\r\n", System.Text.Encoding.ASCII);
-            return cmdPath;
-        }
+        Assert.Equal("037", Gt2Formatter.FormatCmd(Gt2Constants.CmdArpeggio, 0x37));
+        Assert.Equal("Arp 3/7", Gt2Formatter.FormatCmdShort(Gt2Constants.CmdArpeggio, 0x37));
+        Assert.Contains("+3/+7", Gt2Formatter.DescribeCmd(Gt2Constants.CmdArpeggio, 0x37));
 
-        string shPath = Path.Combine(dir, "fake_gt2reloc.sh");
-        File.WriteAllText(shPath, $"#!/bin/sh\nprintf '%s' '{payload}' > \"$2\"\nexit 0\n", System.Text.Encoding.ASCII);
-        File.SetUnixFileMode(shPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        return shPath;
+        Assert.Equal("G03", Gt2Formatter.FormatCmd(Gt2Constants.CmdNoteDelay, 0x03));
+        Assert.Equal("Dly 03", Gt2Formatter.FormatCmdShort(Gt2Constants.CmdNoteDelay, 0x03));
+        Assert.Contains("Note Delay", Gt2Formatter.DescribeCmd(Gt2Constants.CmdNoteDelay, 0x03));
+
+        Assert.Equal("S02", Gt2Formatter.FormatCmd(Gt2Constants.CmdNoteCut, 0x02));
+        Assert.Equal("NCut 02", Gt2Formatter.FormatCmdShort(Gt2Constants.CmdNoteCut, 0x02));
+        Assert.Contains("Note Cut", Gt2Formatter.DescribeCmd(Gt2Constants.CmdNoteCut, 0x02));
+
+        Assert.True(Gt2Formatter.TryParseFxHex("G03", out byte c1, out byte d1));
+        Assert.Equal((Gt2Constants.CmdNoteDelay, (byte)0x03), (c1, d1));
+        Assert.True(Gt2Formatter.TryParseFxHex("s0a", out byte c2, out byte d2));
+        Assert.Equal((Gt2Constants.CmdNoteCut, (byte)0x0A), (c2, d2));
+        Assert.True(Gt2Formatter.TryParseFxHex("037", out byte c3, out byte d3));
+        Assert.Equal((Gt2Constants.CmdArpeggio, (byte)0x37), (c3, d3));
+    }
+
+    [Fact]
+    public void Gt2EffectLowering_AndSngExport_Lowers0xyGxxSxxIntoValidGt2CommandsAndTables()
+    {
+        var insts = new List<InstrumentDef>
+        {
+            new()
+            {
+                Id = 1,
+                Name = "PulseLead",
+                Ad = 0x09,
+                Sr = 0xA6,
+                FirstWave = 0x41,
+                GateTimer = 0x02,
+                WtPtr = 0,
+            }
+        };
+        var pat = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToList();
+        pat[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1, Cmd = Gt2Constants.CmdArpeggio, Data = 0x37 };
+        pat[2] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 52), Inst = 1, Cmd = Gt2Constants.CmdNoteDelay, Data = 0x03 };
+        pat[4] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 55), Inst = 1, Cmd = Gt2Constants.CmdNoteCut, Data = 0x02 };
+        pat[6] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 60), Inst = 1, Cmd = Gt2Constants.CmdNoteCut, Data = 0x00 };
+
+        var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(insts, [pat], new SongTables());
+        Assert.All(lowPats[0], r => Assert.True(r.Cmd <= 0x0F, $"Expected GT2 cmd <= 0x0F, got 0x{r.Cmd:X2}"));
+
+        // Row 0: 037 -> CmdSetWavePtr pointing to 4-byte looping arp block [0x00/0x00, 0x00/0x03, 0x00/0x07, 0xFF/ptr]
+        Assert.Equal(Gt2Constants.CmdSetWavePtr, lowPats[0][0].Cmd);
+        int arpPtr = lowPats[0][0].Data;
+        Assert.True(arpPtr >= 1);
+        Assert.Equal((byte)0x00, lowTables.WtL[arpPtr - 1]);
+        Assert.Equal((byte)0x00, lowTables.WtR[arpPtr - 1]);
+        Assert.Equal((byte)0x03, lowTables.WtR[arpPtr]);
+        Assert.Equal((byte)0x07, lowTables.WtR[arpPtr + 1]);
+        Assert.Equal((byte)0xFF, lowTables.WtL[arpPtr + 2]);
+        Assert.Equal((byte)arpPtr, lowTables.WtR[arpPtr + 2]);
+        // Row 1: stop arp block emitted
+        Assert.Equal(Gt2Constants.CmdSetWavePtr, lowPats[0][1].Cmd);
+
+        // Row 2: G03 -> cloned instrument with FirstWave=$08 + WTBL delay
+        Assert.Equal(Gt2Constants.CmdNone, lowPats[0][2].Cmd);
+        Assert.True(lowPats[0][2].Inst > 1);
+        var delayIns = lowInsts.Single(i => i.Id == lowPats[0][2].Inst);
+        Assert.Equal(Gt2Constants.WaveTest, delayIns.FirstWave);
+        Assert.True(delayIns.WtPtr >= 1);
+
+        // Row 4: S02 -> CmdSetWavePtr to gate-off ($40) WTBL
+        Assert.Equal(Gt2Constants.CmdSetWavePtr, lowPats[0][4].Cmd);
+        int cutPtr = lowPats[0][4].Data;
+        Assert.True(cutPtr >= 1);
+        Assert.Equal((byte)0x40, lowTables.WtL[cutPtr]);
+
+        // Row 6: S00 -> immediate NoteKeyOff ($BE)
+        Assert.Equal(Gt2Constants.NoteKeyOff, lowPats[0][6].Note);
+        Assert.Equal(Gt2Constants.CmdNone, lowPats[0][6].Cmd);
+
+        // End-to-end Pipeline.Convert standalone .sng export + SngReader roundtrip
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_p32_sng_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            string sngPath = Path.Combine(tmpDir, "p32_fx.sng");
+            var arr = MutableArrangementData.CreateDefault(3, 1, 16);
+            arr.Patterns[0] = MutablePatternData.FromTrackerRows(pat);
+            var opts = new ConversionOptions
+            {
+                MidiPath = "",
+                SngPath = sngPath,
+                NumSids = 1,
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 120.0,
+                    Bars = 1,
+                    TsNum = 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                    Arrangement = arr,
+                },
+            };
+            new ConversionPipeline().Convert(opts, _ => { }, TestContext.Current.CancellationToken);
+            Assert.True(File.Exists(sngPath));
+            var parsed = SngReader.ReadFile(sngPath);
+            foreach (var p in parsed.Patterns)
+            {
+                foreach (var r in p)
+                {
+                    Assert.True(r.Cmd <= 0x0F, $"Exported .sng contains invalid GT2 cmd 0x{r.Cmd:X2}");
+                    Assert.False(r.Cmd == 0 && r.Data != 0, "Exported .sng must not retain raw 0xy command");
+                }
+            }
+
+            // Verify lowered rows survived TablePruner in exported .sng
+            var expPat = parsed.ExpandedRows[0];
+            Assert.Equal(Gt2Constants.CmdSetWavePtr, expPat[0].Cmd);
+            Assert.Equal(Gt2Constants.CmdSetWavePtr, expPat[1].Cmd);
+            Assert.Equal(Gt2Constants.CmdNone, expPat[2].Cmd);
+            Assert.True(expPat[2].Inst > 1);
+            Assert.Equal(Gt2Constants.WaveTest, parsed.Instruments.Single(i => i.Id == expPat[2].Inst).FirstWave);
+            Assert.Equal(Gt2Constants.CmdNone, expPat[4].Cmd); // Inst 1 has WtPtr > 0 -> cloned +S2 preserves WTBL & FirstWave
+            Assert.True(expPat[4].Inst > 1);
+            Assert.Equal(Gt2Constants.FirstWaveTestGate, parsed.Instruments.Single(i => i.Id == expPat[4].Inst).FirstWave);
+            Assert.Equal(Gt2Constants.NoteKeyOff, expPat[6].Note);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Gt2EffectLowering_RoundTrip_HandlesEdgeCasesAndSurvivesTablePruner()
+    {
+        // Build custom instrument bank covering:
+        // 1: PulseDry (FirstWave=0x41, WtPtr=0)
+        // 2: LegatoStr (FirstWave=0xFF, GateTimer=0x81, WtPtr=1 -> Saw+Gate 0x21)
+        // 3: TestBitWt (FirstWave=0x09, WtPtr=3 -> Noise 0x81 -> Pulse 0x41)
+        // 4: ZeroFirstWaveWt (FirstWave=0x00, WtPtr=6 -> Tri 0x11 -> Pulse 0x41)
+        var tables = new SongTables();
+        // WTBL 1..2 (LegatoStr)
+        tables.WtL.Add(0x21); tables.WtR.Add(0x00);
+        tables.WtL.Add(0xFF); tables.WtR.Add(0x00);
+        // WTBL 3..5 (TestBitWt)
+        tables.WtL.Add(0x81); tables.WtR.Add(0x90);
+        tables.WtL.Add(0x41); tables.WtR.Add(0x80);
+        tables.WtL.Add(0xFF); tables.WtR.Add(0x00);
+        // WTBL 6..8 (ZeroFirstWaveWt)
+        tables.WtL.Add(0x11); tables.WtR.Add(0x00);
+        tables.WtL.Add(0x41); tables.WtR.Add(0x80);
+        tables.WtL.Add(0xFF); tables.WtR.Add(0x00);
+
+        var insts = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "PulseDry", Ad = 0x09, Sr = 0xA6, FirstWave = 0x41, GateTimer = 0x02, WtPtr = 0 },
+            new() { Id = 2, Name = "LegatoStr", Ad = 0x29, Sr = 0xC6, FirstWave = 0xFF, GateTimer = 0x81, WtPtr = 1 },
+            new() { Id = 3, Name = "TestBitWt", Ad = 0x0A, Sr = 0x49, FirstWave = 0x09, GateTimer = 0x02, WtPtr = 3 },
+            new() { Id = 4, Name = "ZeroFwWt", Ad = 0x1A, Sr = 0xE6, FirstWave = 0x00, GateTimer = 0x02, WtPtr = 6 },
+        };
+
+        // Pattern 0 (16 rows):
+        //  0: C-4 Inst=2 G03 (Legato FirstWave=0xFF -> must preserve FirstWave=0xFF!)
+        //  1: D-4 Inst=0 Cmd=None (H1: must NOT inherit +G3 clone, must restore Inst 2!)
+        //  2: E-4 Inst=0 G05 (H1: must clone Inst 2 (+G5), NOT double-clone +G3!)
+        //  3: === Inst=0 G02 (M9: delayed KeyOff Data=2 before occupied row 4)
+        //  4: +++ Inst=0 G03 (M9: delayed KeyOn with CmdSetWavePtr, Inst uncorrupted)
+        //  5: F-4 Inst=1 S01 (H3: S01 must wait 1 tick before $40 cut, NOT cut on tick 0!)
+        //  6: G-4 Inst=1 S20 (H3: S20=32 ticks must emit chained 0x0F hold rows)
+        //  7: A-4 Inst=3 S04 (H3: WtPtr>0 + FirstWave=0x09 preserved & extended)
+        //  8: B-4 Inst=4 G03 (M9: FirstWave=0x00 + WtPtr>0 jumps to origWtPtr without duplicating 0x11)
+        //  9: C-5 Inst=1 G20 (M9: G20=32 ticks chained 0x0F wait rows)
+        // 10: D-5 Inst=2 037 (M8: WtPtr>0 phase-aligned + finite arp before === on row 11)
+        // 11: === Inst=0 Cmd=None
+        // 12: E-5 Inst=1 047 (M8: finite arp at pattern end / before FX)
+        // 13..14: Empty
+        // 15: F-5 Inst=1 025 (M8: pattern end -> finite self-terminating arp, no leak!)
+        var pat0 = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToList();
+        pat0[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 2, Cmd = Gt2Constants.CmdNoteDelay, Data = 0x03 };
+        pat0[1] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 50), Inst = 0, Cmd = Gt2Constants.CmdNone, Data = 0x00 };
+        pat0[2] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 52), Inst = 0, Cmd = Gt2Constants.CmdNoteDelay, Data = 0x05 };
+        pat0[3] = new TrackerRow { Note = Gt2Constants.NoteKeyOff, Inst = 0, Cmd = Gt2Constants.CmdNoteDelay, Data = 0x02 };
+        pat0[4] = new TrackerRow { Note = Gt2Constants.NoteKeyOn, Inst = 0, Cmd = Gt2Constants.CmdNoteDelay, Data = 0x03 };
+        pat0[5] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 53), Inst = 1, Cmd = Gt2Constants.CmdNoteCut, Data = 0x01 };
+        pat0[6] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 55), Inst = 1, Cmd = Gt2Constants.CmdNoteCut, Data = 0x20 };
+        pat0[7] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 57), Inst = 3, Cmd = Gt2Constants.CmdNoteCut, Data = 0x04 };
+        pat0[8] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 59), Inst = 4, Cmd = Gt2Constants.CmdNoteDelay, Data = 0x03 };
+        pat0[9] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 60), Inst = 1, Cmd = Gt2Constants.CmdNoteDelay, Data = 0x20 };
+        pat0[10] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 62), Inst = 2, Cmd = Gt2Constants.CmdArpeggio, Data = 0x37 };
+        pat0[11] = new TrackerRow { Note = Gt2Constants.NoteKeyOff, Inst = 0, Cmd = Gt2Constants.CmdNone, Data = 0x00 };
+        pat0[12] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 64), Inst = 1, Cmd = Gt2Constants.CmdArpeggio, Data = 0x47 };
+        pat0[13] = new TrackerRow { Note = Gt2Constants.NoteRest, Inst = 0, Cmd = Gt2Constants.CmdSetWave, Data = 0x21 };
+        pat0[15] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 65), Inst = 1, Cmd = Gt2Constants.CmdArpeggio, Data = 0x25 };
+
+        // Direct lowering checks
+        var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(insts, [pat0], tables);
+        Assert.Equal((byte)2, lowPats[0][1].Inst); // H1: restored to Inst 2, not +G3!
+        Assert.NotEqual(lowPats[0][0].Inst, lowPats[0][2].Inst);
+        var legatoClone = lowInsts.Single(i => i.Id == lowPats[0][0].Inst);
+        Assert.Equal((byte)0xFF, legatoClone.FirstWave);
+        var g20Clone = lowInsts.Single(i => i.Id == lowPats[0][9].Inst);
+        Assert.Equal((byte)0x0F, lowTables.WtL[g20Clone.WtPtr - 1]); // 31 wait calls = 0x0F (16) + 0x0E (15)
+        Assert.Equal((byte)0x0E, lowTables.WtL[g20Clone.WtPtr]);
+
+        // ZeroFirstWaveWt (row 8): WTBL wait row followed by FF -> origWtPtr (6), no duplicate 0x11
+        var zeroFwClone = lowInsts.Single(i => i.Id == lowPats[0][8].Inst);
+        Assert.Equal((byte)0x01, lowTables.WtL[zeroFwClone.WtPtr - 1]);
+        Assert.Equal((byte)0xFF, lowTables.WtL[zeroFwClone.WtPtr]);
+        Assert.Equal((byte)6, lowTables.WtR[zeroFwClone.WtPtr]);
+
+        // S01 (row 5): must hold 1 tick (0x00, 0x80) before 0x40 cut!
+        Assert.Equal(Gt2Constants.CmdSetWavePtr, lowPats[0][5].Cmd);
+        int s01Ptr = lowPats[0][5].Data;
+        Assert.Equal((byte)0x00, lowTables.WtL[s01Ptr - 1]);
+        Assert.Equal((byte)0x40, lowTables.WtL[s01Ptr]);
+
+        // S20 (row 6): chained 0x0F hold rows (32 ticks = 0x0F + 0x0F) before 0x40 cut
+        int s20Ptr = lowPats[0][6].Data;
+        Assert.Equal((byte)0x0F, lowTables.WtL[s20Ptr - 1]);
+        Assert.Equal((byte)0x0F, lowTables.WtL[s20Ptr]);
+        Assert.Equal((byte)0x40, lowTables.WtL[s20Ptr + 1]);
+
+        // TestBitWt S04 (row 7): preserves FirstWave=0x09 and extends original WTBL (0x81, 0x41)
+        var testCutClone = lowInsts.Single(i => i.Id == lowPats[0][7].Inst);
+        Assert.Equal((byte)0x09, testCutClone.FirstWave);
+        Assert.Equal((byte)0x81, lowTables.WtL[testCutClone.WtPtr - 1]);
+        Assert.Equal((byte)0x41, lowTables.WtL[testCutClone.WtPtr]);
+        Assert.Equal((byte)0x40, lowTables.WtL[testCutClone.WtPtr + 2]);
+
+        // Delayed KeyOff (row 3) & delayed KeyOn (row 4)
+        Assert.Equal(Gt2Constants.NoteRest, lowPats[0][3].Note);
+        Assert.Equal(Gt2Constants.CmdSetWavePtr, lowPats[0][3].Cmd);
+        Assert.Equal(Gt2Constants.NoteKeyOn, lowPats[0][4].Note);
+        Assert.Equal(Gt2Constants.CmdSetWavePtr, lowPats[0][4].Cmd);
+        Assert.Equal(0, lowPats[0][4].Inst);
+
+        // Finite arp before === (row 10) and at pattern end (row 15) must terminate with (0x00, 0x00), (0xFF, 0x00)
+        int endArpPtr = lowPats[0][15].Data;
+        Assert.True(endArpPtr >= 1);
+        Assert.Equal((byte)0x00, lowTables.WtL[endArpPtr - 1]);
+        Assert.Equal((byte)0x00, lowTables.WtR[endArpPtr - 1]);
+        int termIdx = endArpPtr - 1;
+        while (termIdx < lowTables.WtL.Count && lowTables.WtL[termIdx] != Gt2Constants.TableEndJump)
+            termIdx++;
+        Assert.True(termIdx < lowTables.WtL.Count);
+        Assert.Equal((byte)0x00, lowTables.WtR[termIdx]);
+        Assert.Equal((byte)0x00, lowTables.WtR[termIdx - 1]);
+
+        // Full Pipeline.Convert -> TablePruner -> Gt2EffectLowering -> SngReader.ReadFile roundtrip
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_fx_rt_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            string seedSngPath = Path.Combine(tmpDir, "seed.sng");
+            string outSngPath = Path.Combine(tmpDir, "exported.sng");
+            var emptyPat = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToList();
+            byte[] seedSng = DualSid.SerializeSng(
+                "Seed", "Auth", "2026",
+                insts,
+                [(IReadOnlyList<TrackerRow>)pat0, (IReadOnlyList<TrackerRow>)emptyPat],
+                [[0x00, 0xFF, 0x00], [0x01, 0xFF, 0x00], [0x01, 0xFF, 0x00]],
+                tables);
+            File.WriteAllBytes(seedSngPath, seedSng);
+
+            var arr = MutableArrangementData.CreateDefault(3, 1, 16);
+            arr.Patterns[0] = MutablePatternData.FromTrackerRows(pat0);
+
+            var opts = new ConversionOptions
+            {
+                SngPath = outSngPath,
+                NumSids = 1,
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 120.0,
+                    Bars = 1,
+                    TsNum = 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                    ImportedSngPath = seedSngPath,
+                    Arrangement = arr,
+                },
+            };
+            new ConversionPipeline().Convert(opts, _ => { }, TestContext.Current.CancellationToken);
+            Assert.True(File.Exists(outSngPath));
+
+            var parsed = SngReader.ReadFile(outSngPath);
+            var exp = parsed.ExpandedRows[0];
+            Assert.All(exp, r =>
+            {
+                Assert.True(r.Cmd <= 0x0F, $"Unexpected extended cmd 0x{r.Cmd:X2}");
+                Assert.False(r.Cmd == 0 && r.Data != 0, "Raw 0xy survived export");
+            });
+
+            // H2 + M9: LegatoStr (+G3) kept FirstWave=0xFF after TablePruner!
+            var expLegatoG3 = parsed.Instruments.Single(i => i.Id == exp[0].Inst);
+            Assert.Equal((byte)0xFF, expLegatoG3.FirstWave);
+            // H1: Row 1 (Inst==0 in source) was restored to non-delayed Inst 2, NOT +G3!
+            Assert.Equal(2, exp[1].Inst);
+            // M9: G20 wait-chain (0x0F, 0x0E) survived TablePruner into .sng
+            var expG20 = parsed.Instruments.Single(i => i.Id == exp[9].Inst);
+            Assert.Equal((byte)0x0F, parsed.Tables.WtL[expG20.WtPtr - 1]);
+            Assert.Equal((byte)0x0E, parsed.Tables.WtL[expG20.WtPtr]);
+            // M9: +++ G03 retained NoteKeyOn + CmdSetWavePtr
+            Assert.Equal(Gt2Constants.NoteKeyOn, exp[4].Note);
+            Assert.Equal(Gt2Constants.CmdSetWavePtr, exp[4].Cmd);
+            // H3: S01 non-silent hold row (0x00) before 0x40 cut survived TablePruner
+            Assert.Equal(Gt2Constants.CmdSetWavePtr, exp[5].Cmd);
+            int expS01 = exp[5].Data;
+            Assert.Equal((byte)0x00, parsed.Tables.WtL[expS01 - 1]);
+            Assert.Equal((byte)0x40, parsed.Tables.WtL[expS01]);
+            // H3: S04 on TestBitWt preserved FirstWave=0x09 after TablePruner
+            var expTestCut = parsed.Instruments.Single(i => i.Id == exp[7].Inst);
+            Assert.Equal((byte)0x09, expTestCut.FirstWave);
+            // M8: finite arp at row 15 terminates with (0x00, 0x00) + (0xFF, 0x00)
+            Assert.Equal(Gt2Constants.CmdSetWavePtr, exp[15].Cmd);
+            int expArpEnd = exp[15].Data;
+            int pIdx = expArpEnd - 1;
+            while (pIdx < parsed.Tables.WtL.Count && parsed.Tables.WtL[pIdx] != Gt2Constants.TableEndJump)
+                pIdx++;
+            Assert.True(pIdx < parsed.Tables.WtL.Count);
+            Assert.Equal((byte)0x00, parsed.Tables.WtR[pIdx]);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DualSid_RelocateDualSid_WritesSngWhenRelocatorFailsAndCommitTrue()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_dualfail_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+            var pat = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToArray();
+            var orders6 = Enumerable.Range(0, 6).Select(_ => new byte[] { 0x00, 0xFF, 0x00 }).ToList();
+            byte[] sngBytes = DualSid.SerializeSng(
+                "Fail Test", "Auth", "2026",
+                [built.Instruments[0]], [pat], orders6, built.Tables,
+                numSids: 2, sidModel: "8580", multispeed: 1, isNtsc: false);
+
+            string sngPath = Path.Combine(tmpDir, "fail_reloc.sng");
+            string sidPath = Path.ChangeExtension(sngPath, ".sid");
+            string failingReloc = CreateFakePsidRelocExecutable(tmpDir, Array.Empty<byte>(), exitCode: 1);
+
+            var (ok, _, _, _) = DualSid.RelocateDualSid(
+                sngBytes, sngPath, sidPath,
+                sidModel: "8580", multispeed: 1, numSids: 2, sid2Addr: DualSid.DefaultSid2Address,
+                commit: true, sidModels: ["8580", "8580"], log: _ => { },
+                gtUltraRelocExplicit: failingReloc, isNtsc: false, maxRamBytes: null);
+
+            Assert.False(ok);
+            Assert.True(File.Exists(sngPath));
+            Assert.Equal(sngBytes, File.ReadAllBytes(sngPath));
+            Assert.False(File.Exists(sidPath));
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TripleSid_MultiSubtune_ReservesPatternSlot207WhenNoEmptyPatternExists()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_3sid_207_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            // 2 subtunes x 104 unique non-empty patterns = 208 non-empty patterns -> must throw reserving slot 207 for 3-SID dummy channel!
+            static MutableArrangementData BuildDistinctSubtune(int subTag)
+            {
+                var arr = new MutableArrangementData();
+                for (int i = 0; i < 104; i++)
+                {
+                    var rows = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToArray();
+                    rows[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + (i % 64)), Inst = 1 };
+                    rows[1 + subTag] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 10 + (i / 64)), Inst = 1 };
+                    arr.Patterns.Add(MutablePatternData.FromTrackerRows(rows));
+                }
+                for (int ch = 0; ch < 9; ch++)
+                {
+                    var ord = new MutableChannelOrderList();
+                    for (int i = 0; i < 104; i++)
+                        ord.Slots.Add(new MutableOrderSlot { PatternId = i });
+                    arr.ChannelOrders.Add(ord);
+                }
+                return arr;
+            }
+
+            var sub1Arr = BuildDistinctSubtune(0);
+            var sub2Arr = BuildDistinctSubtune(1);
+
+            var opts = new ConversionOptions
+            {
+                SngPath = Path.Combine(tmpDir, "triple_208.sng"),
+                NumSids = 3,
+                StandaloneSong = new StandaloneSongSpec { Bpm = 120.0, Bars = 1, TsNum = 4, TsDen = 4, RowsPerBeat = 4 },
+                Subtunes =
+                [
+                    new SubtuneEntry { Name = "Sub1", StandaloneSong = new StandaloneSongSpec { Bpm = 120.0, Bars = 1, TsNum = 4, TsDen = 4, RowsPerBeat = 4, Arrangement = sub1Arr } },
+                    new SubtuneEntry { Name = "Sub2", StandaloneSong = new StandaloneSongSpec { Bpm = 120.0, Bars = 1, TsNum = 4, TsDen = 4, RowsPerBeat = 4, Arrangement = sub2Arr } },
+                ],
+            };
+
+            var ex = Assert.Throws<InvalidOperationException>(
+                () => new ConversionPipeline().Convert(opts, _ => { }, TestContext.Current.CancellationToken));
+            Assert.Contains("207", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
     }
 }

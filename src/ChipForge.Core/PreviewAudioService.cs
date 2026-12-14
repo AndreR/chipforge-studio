@@ -571,7 +571,7 @@ public static unsafe class PreviewAudioService
         }
     }
 
-    private readonly record struct PreparedSidAllocation(
+    internal readonly record struct PreparedSidAllocation(
         AllocationResult Alloc,
         int TotRows,
         double SecPerRow,
@@ -678,7 +678,7 @@ public static unsafe class PreviewAudioService
         }
     }
 
-    private static PreparedSidAllocation PrepareSidAllocation(ConversionOptions opts)
+    internal static PreparedSidAllocation PrepareSidAllocation(ConversionOptions opts)
     {
         long capturedEpoch;
         string structKey = ComputeStructuralAllocKey(opts);
@@ -2651,6 +2651,26 @@ public static unsafe class PreviewAudioService
         }
     }
 
+    public static bool TryGetChipRegisters(int chipIndex, Span<byte> dest)
+    {
+        if (chipIndex < 0 || dest.Length < 25)
+            return false;
+        fixed (byte* pRegs = dest)
+        {
+            return NativeDsp.chipforge_audio_get_chip_regs((uint)chipIndex, pRegs, (uint)dest.Length) != 0;
+        }
+    }
+
+    public static bool TryGetChipRegistersAt(long frameIdx, int chipIndex, Span<byte> dest)
+    {
+        if (frameIdx < 0 || chipIndex < 0 || dest.Length < 25)
+            return false;
+        fixed (byte* pRegs = dest)
+        {
+            return NativeDsp.chipforge_audio_get_chip_regs_at((nuint)frameIdx, (uint)chipIndex, pRegs, (uint)dest.Length) != 0;
+        }
+    }
+
     public static bool Play() => NativeDsp.chipforge_audio_play() != 0;
     public static void Pause() => NativeDsp.chipforge_audio_pause();
     public static void Stop() => NativeDsp.chipforge_audio_stop();
@@ -2703,8 +2723,33 @@ public static unsafe class PreviewAudioService
         }
     }
 
-    public static void AuditionSidInstrument(InstrumentDef ins, int pitch = 60, bool is6581 = false, int multispeed = 1, float gateSec = 0.0f) =>
-        AuditionSidInstrumentLayers([(ins, 0.0f, (byte)15)], pitch, is6581, multispeed, gateSec);
+    public static void AuditionSidInstrument(
+        InstrumentDef ins,
+        int pitch = 60,
+        bool is6581 = false,
+        int multispeed = 1,
+        float gateSec = 0.0f,
+        float velocity = 1.0f) =>
+        AuditionSidInstrumentLayers([(ins, 0.0f, (byte)15)], pitch, is6581, multispeed, gateSec, velocity);
+
+    private static (NativeSidGenome Genome, NativeFilterSpec Filter, bool HasFilter) BuildLiveGenomeAndFilterLocked(
+        InstrumentDef ins,
+        SongTables tables,
+        int multispeed)
+    {
+        var genome = BuildGenomeFromInstrumentLocked(ins, tables, 12, _customGenomes, _customWavetables);
+        bool hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
+        if (!hasFilt && ins.IsPerNoteFilter && ins.FtPtr > 0)
+        {
+            var (_, tableFilt, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables, Math.Max(1, multispeed));
+            if (tableFilt.FiltEnabled != 0)
+            {
+                custFilt = tableFilt;
+                hasFilt = true;
+            }
+        }
+        return (genome, hasFilt ? custFilt : default, hasFilt);
+    }
 
     internal static NativeSidPreviewNote[] BuildLiveAuditionNotes(
         IReadOnlyList<(InstrumentDef Inst, float DetuneCents, byte LayerVol)> layers,
@@ -2723,17 +2768,7 @@ public static unsafe class PreviewAudioService
             for (int i = 0; i < layers.Count; i++)
             {
                 var (ins, detuneCents, layerVol) = layers[i];
-                var genome = BuildGenomeFromInstrumentLocked(ins, tables, 12, _customGenomes, _customWavetables);
-                bool hasFilt = _customFilters.TryGetValue(ins.Id, out var custFilt) && custFilt.FiltEnabled != 0;
-                if (!hasFilt && ins.IsPerNoteFilter && ins.FtPtr > 0)
-                {
-                    var (_, tableFilt, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables, Math.Max(1, multispeed));
-                    if (tableFilt.FiltEnabled != 0)
-                    {
-                        custFilt = tableFilt;
-                        hasFilt = true;
-                    }
-                }
+                var (genome, filt, hasFilt) = BuildLiveGenomeAndFilterLocked(ins, tables, multispeed);
                 int transposeSemis = (int)Math.Round(detuneCents / 100.0f);
                 int layerPitch = Math.Clamp(keyPitch + transposeSemis, 12, 107);
                 int maxWtRel = 0;
@@ -2762,7 +2797,7 @@ public static unsafe class PreviewAudioService
                     Pitch = layerPitch,
                     DynVal = dynVal,
                     Genome = genome,
-                    Filter = hasFilt ? custFilt : default,
+                    Filter = filt,
                     HasFilter = hasFilt ? (byte)1 : (byte)0,
                 };
             }
@@ -2775,27 +2810,53 @@ public static unsafe class PreviewAudioService
         int pitch = 60,
         bool is6581 = false,
         int multispeed = 1,
-        float gateSec = 0.0f)
+        float gateSec = 0.0f,
+        float velocity = 1.0f)
     {
         if (layers.Count == 0)
             return;
 
         int keyPitch = Math.Clamp(pitch, 24, 96);
         var notes = BuildLiveAuditionNotes(layers, pitch, multispeed, gateSec);
+        var instIds = new ushort[layers.Count];
+        for (int i = 0; i < layers.Count; i++)
+            instIds[i] = (ushort)Math.Clamp(layers[i].Ins.Id, 0, ushort.MaxValue);
 
+        float clampedVel = Math.Clamp(velocity, 0.0f, 1.0f);
         unsafe
         {
             fixed (NativeSidPreviewNote* pNotes = notes)
+            fixed (ushort* pInstIds = instIds)
             {
                 NativeDsp.chipforge_audio_live_notes_on(
                     pNotes,
+                    pInstIds,
                     (nuint)notes.Length,
                     keyPitch,
+                    clampedVel,
                     is6581 ? (byte)1 : (byte)0,
                     multispeed,
                     Math.Max(0.0f, gateSec));
             }
         }
+    }
+
+    public static void UpdateLiveAuditionParams(InstrumentDef ins, int multispeed = 1)
+    {
+        ArgumentNullException.ThrowIfNull(ins);
+        NativeSidSynthPatch patch;
+        lock (_stateLock)
+        {
+            var tables = _lastTables ?? new SongTables();
+            var (genome, filt, hasFilt) = BuildLiveGenomeAndFilterLocked(ins, tables, multispeed);
+            patch = new NativeSidSynthPatch
+            {
+                Genome = genome,
+                Filter = filt,
+                HasFilter = hasFilt ? (byte)1 : (byte)0,
+            };
+        }
+        NativeDsp.chipforge_audio_live_update_params((ushort)Math.Clamp(ins.Id, 0, ushort.MaxValue), in patch);
     }
 
     public static void ReleaseAuditionNote(int pitch) =>

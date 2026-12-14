@@ -191,79 +191,14 @@ public static class DualSid
         int multispeed = 1,
         bool isNtsc = false)
     {
-        if (numSids < 1 || numSids > MaxSids)
-            throw new ArgumentOutOfRangeException(nameof(numSids), $"num_sids must be in 1..{MaxSids}, got {numSids}");
-
-        int numCh = numSids * VoicesPerSid;
-        if (chOrders.Count != numCh)
-            throw new ArgumentException($"Expected {numCh} channel orderlists for {numSids} SID(s), got {chOrders.Count}", nameof(chOrders));
-        for (int chI = 0; chI < chOrders.Count; chI++)
-        {
-            if (chOrders[chI].Length < 1 || chOrders[chI].Length > 256)
-                throw new ArgumentException($"GTS5 channel {chI} orderlist length {chOrders[chI].Length} exceeds limit 256", nameof(chOrders));
-        }
-
-        var tablePairs = ValidateSngAssets(instruments, patterns, tables);
-        var sng = StartSngHeader(songTitle, author, copyrightStr);
-
-        var patsToWrite = new List<IReadOnlyList<TrackerRow>>(patterns);
-        if (numSids == 3)
-        {
-            int emptyPid = patsToWrite.Count;
-            if (emptyPid >= 208)
-            {
-                int found = -1;
-                for (int i = 0; i < patsToWrite.Count; i++)
-                {
-                    if (patsToWrite[i].All(r => r.Note == 0xBD && r.Inst == 0 && r.Cmd == 0))
-                    {
-                        found = i;
-                        break;
-                    }
-                }
-                emptyPid = found >= 0 ? found : patsToWrite.Count - 1;
-            }
-            else
-            {
-                var emptyPat = new TrackerRow[16];
-                Array.Fill(emptyPat, TrackerRow.Empty);
-                patsToWrite.Add(emptyPat);
-            }
-
-            byte[] dummyOrd = [(byte)emptyPid, 0xFF, 0x00];
-            sng.Add(2); // 2 paired 6-ch subtunes = 1 9-ch song in GTUltra
-            for (int ch = 0; ch < 6; ch++)
-            {
-                sng.Add((byte)(chOrders[ch].Length - 1));
-                sng.AddRange(chOrders[ch]);
-            }
-            for (int ch = 6; ch < 9; ch++)
-            {
-                sng.Add((byte)(chOrders[ch].Length - 1));
-                sng.AddRange(chOrders[ch]);
-            }
-            for (int d = 0; d < 3; d++)
-            {
-                sng.Add((byte)(dummyOrd.Length - 1));
-                sng.AddRange(dummyOrd);
-            }
-        }
-        else
-        {
-            sng.Add(1); // 1 subtune
-            for (int ch = 0; ch < numCh; ch++)
-            {
-                sng.Add((byte)(chOrders[ch].Length - 1));
-                sng.AddRange(chOrders[ch]);
-            }
-        }
-
-        WriteSngBodyAfterOrders(sng, instruments, patsToWrite, tablePairs, numSids, numCh, sidModel, multispeed, isNtsc);
-        return [.. sng];
+        return SerializeMultiSubtuneSng(
+            songTitle, author, copyrightStr,
+            instruments, patterns, [chOrders], tables,
+            numSids, sidModel, multispeed, isNtsc);
     }
 
     /// <summary>
-    /// Serialize a multi-subtune GTS5 <c>.sng</c> with shared instruments, tables, and pattern pool (1-SID or 2-SID).
+    /// Serialize a single- or multi-subtune GTS5 <c>.sng</c> with shared instruments, tables, and pattern pool (1-SID, 2-SID, or paired 3-SID).
     /// </summary>
     public static byte[] SerializeMultiSubtuneSng(
         string? songTitle,
@@ -278,15 +213,18 @@ public static class DualSid
         int multispeed = 1,
         bool isNtsc = false)
     {
+        if (numSids < 1 || numSids > MaxSids)
+            throw new ArgumentOutOfRangeException(nameof(numSids), $"num_sids must be in 1..{MaxSids}, got {numSids}");
         if (subtuneOrders.Count == 0)
             throw new ArgumentException("Expected at least 1 subtune orderlist set.", nameof(subtuneOrders));
-        if (subtuneOrders.Count <= 1)
-            return SerializeSng(songTitle, author, copyrightStr, instruments, patterns, subtuneOrders[0], tables, numSids, sidModel, multispeed, isNtsc);
 
-        if (numSids < 1 || numSids > 2)
-            throw new ArgumentOutOfRangeException(nameof(numSids), $"Multi-subtune GTS5 export supports 1..2 SIDs, got {numSids}");
-        if (subtuneOrders.Count > 32)
-            throw new ArgumentException($"GTS5 subtune count {subtuneOrders.Count} exceeds limit 32", nameof(subtuneOrders));
+        int maxLogicalSubtunes = numSids == 3 ? Gt2Constants.MaxSubtunes / 2 : Gt2Constants.MaxSubtunes;
+        if (subtuneOrders.Count > maxLogicalSubtunes)
+        {
+            throw new ArgumentException(
+                $"GTS5 subtune count {subtuneOrders.Count} exceeds limit {maxLogicalSubtunes} for {numSids}-SID export",
+                nameof(subtuneOrders));
+        }
 
         int numCh = numSids * VoicesPerSid;
         for (int subI = 0; subI < subtuneOrders.Count; subI++)
@@ -303,19 +241,79 @@ public static class DualSid
 
         var tablePairs = ValidateSngAssets(instruments, patterns, tables);
         var sng = StartSngHeader(songTitle, author, copyrightStr);
+        var patsToWrite = new List<IReadOnlyList<TrackerRow>>(patterns);
 
-        sng.Add((byte)subtuneOrders.Count);
-        foreach (var subOrd in subtuneOrders)
+        if (numSids == 3)
         {
-            for (int ch = 0; ch < numCh; ch++)
+            int emptyPid = FindOrAppendEmptyPattern(patsToWrite);
+            byte[] dummyOrd = [(byte)emptyPid, 0xFF, 0x00];
+            sng.Add((byte)(subtuneOrders.Count * 2)); // 2 paired 6-ch subtunes per 9-ch subtune in GTUltra
+            foreach (var subOrd in subtuneOrders)
             {
-                sng.Add((byte)(subOrd[ch].Length - 1));
-                sng.AddRange(subOrd[ch]);
+                for (int ch = 0; ch < 6; ch++)
+                {
+                    sng.Add((byte)(subOrd[ch].Length - 1));
+                    sng.AddRange(subOrd[ch]);
+                }
+                for (int ch = 6; ch < 9; ch++)
+                {
+                    sng.Add((byte)(subOrd[ch].Length - 1));
+                    sng.AddRange(subOrd[ch]);
+                }
+                for (int d = 0; d < 3; d++)
+                {
+                    sng.Add((byte)(dummyOrd.Length - 1));
+                    sng.AddRange(dummyOrd);
+                }
+            }
+        }
+        else
+        {
+            sng.Add((byte)subtuneOrders.Count);
+            foreach (var subOrd in subtuneOrders)
+            {
+                for (int ch = 0; ch < numCh; ch++)
+                {
+                    sng.Add((byte)(subOrd[ch].Length - 1));
+                    sng.AddRange(subOrd[ch]);
+                }
             }
         }
 
-        WriteSngBodyAfterOrders(sng, instruments, patterns, tablePairs, numSids, numCh, sidModel, multispeed, isNtsc);
+        WriteSngBodyAfterOrders(sng, instruments, patsToWrite, tablePairs, numSids, numCh, sidModel, multispeed, isNtsc);
         return [.. sng];
+    }
+
+    internal static bool IsPatternEmpty(IReadOnlyList<TrackerRow> pattern)
+    {
+        for (int i = 0; i < pattern.Count; i++)
+        {
+            var r = pattern[i];
+            if (r.Note != Gt2Constants.NoteRest || r.Inst != 0 || r.Cmd != 0 || r.Data != 0)
+                return false;
+        }
+        return true;
+    }
+
+    private static int FindOrAppendEmptyPattern(List<IReadOnlyList<TrackerRow>> patsToWrite)
+    {
+        for (int i = 0; i < patsToWrite.Count; i++)
+        {
+            if (IsPatternEmpty(patsToWrite[i]))
+                return i;
+        }
+
+        if (patsToWrite.Count >= Gt2Constants.MaxPatterns)
+        {
+            throw new ArgumentException(
+                $"GTS5 3-SID pattern count {patsToWrite.Count} leaves no free slot (max {Gt2Constants.MaxPatterns}) for GTUltra dummy channels",
+                "patterns");
+        }
+
+        var emptyPat = new TrackerRow[16];
+        Array.Fill(emptyPat, TrackerRow.Empty);
+        patsToWrite.Add(emptyPat);
+        return patsToWrite.Count - 1;
     }
 
     private static (string Name, List<byte> L, List<byte> R)[] ValidateSngAssets(
@@ -512,6 +510,8 @@ public static class DualSid
             : FindGtUltraReloc();
         if (gtultraReloc is null)
         {
+            if (commit)
+                File.WriteAllBytes(sngPath, sngBytes);
             log?.Invoke("  -> WARN: GTUltra gt2reloc executable not found; .sid relocation skipped (configure GTULTRA_RELOC or PATH).");
             return (false, sidPath, 0, 0);
         }
@@ -548,6 +548,8 @@ public static class DualSid
                 || !File.Exists(tmpBin)
                 || new FileInfo(tmpBin).Length == 0)
             {
+                if (commit)
+                    File.WriteAllBytes(sngPath, sngBytes);
                 log?.Invoke("  -> ERROR running GTUltra gt2reloc (BIN); .sid not written (check GTULTRA_RELOC or PATH).");
                 return (false, sidPath, 0, 0);
             }
@@ -559,6 +561,7 @@ public static class DualSid
             bool shouldCommit = !maxRamBytes.HasValue || binSize <= maxRamBytes.Value;
             if (shouldCommit)
             {
+                File.WriteAllBytes(sngPath, sngBytes);
                 if (!RunReloc(gtultraReloc, outDir, $"{tmpSngN} {tmpSidN} {uFlag} -B1 -W10 -ZFE {msFlag}")
                     || !File.Exists(tmpSid)
                     || new FileInfo(tmpSid).Length == 0)
@@ -584,13 +587,15 @@ public static class DualSid
 
                 ushort ver = BinaryPrimitives.ReadUInt16BigEndian(patchedSid.AsSpan(4, 2));
                 int expVer = numSids == 2 ? 3 : 4;
-                if (ver != expVer || patchedSid[0x7A] != sid2Byte)
+                byte sid3Byte = EncodePsidSidAddr(DefaultSid3Address);
+                if (ver != expVer
+                    || patchedSid[Gt2Constants.PsidSecondSidAddrOffset] != sid2Byte
+                    || (numSids >= 3 && patchedSid[Gt2Constants.PsidThirdSidAddrOffset] != sid3Byte))
                 {
-                    log?.Invoke("  -> ERROR running GTUltra gt2reloc: unexpected PSID version/SID2 address; .sid not written.");
+                    log?.Invoke("  -> ERROR running GTUltra gt2reloc: unexpected PSID version/SID address; .sid not written.");
                     return (false, sidPath, 0, 0);
                 }
 
-                File.WriteAllBytes(sngPath, sngBytes);
                 File.WriteAllBytes(sidPath, patchedSid);
             }
             else
