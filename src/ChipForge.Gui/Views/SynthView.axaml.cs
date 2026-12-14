@@ -93,6 +93,15 @@ public partial class SynthView : UserControl
 
     private void UnhookTopLevel()
     {
+        if (_heldKeys.Count > 0)
+        {
+            foreach (var kv in _heldKeys)
+            {
+                Keyboard.SetHeld(kv.Value, false);
+                SynthViewModel.ReleaseAuditionNote(kv.Value);
+            }
+            _heldKeys.Clear();
+        }
         if (_hookedTop is null) return;
         _hookedTop.RemoveHandler(KeyDownEvent, OnGlobalKeyDown);
         _hookedTop.RemoveHandler(KeyUpEvent, OnGlobalKeyUp);
@@ -299,6 +308,68 @@ public partial class SynthView : UserControl
         }
     }
 
+    private async void OnImportInsClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { } vm || TopLevel.GetTopLevel(this) is not { } top)
+            return;
+        try
+        {
+            var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = Loc.Instance["SynthInsImportTitle"],
+                AllowMultiple = true,
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "ins", vm.Session.InputPath),
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] },
+                    FilePickerFileTypes.All,
+                ],
+            });
+            foreach (var file in files)
+            {
+                var path = file.TryGetLocalPath();
+                if (string.IsNullOrWhiteSpace(path))
+                    continue;
+                PickerFolderHelper.Remember("ins", path);
+                vm.Synth.ImportFromIns(path);
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Append($"ERROR importing .ins: {ex.Message}");
+        }
+    }
+
+    private async void OnExportInsClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not { } vm || vm.Synth.Current is not { } cur || TopLevel.GetTopLevel(this) is not { } top)
+            return;
+        try
+        {
+            char[] invalidChars = Path.GetInvalidFileNameChars();
+            string sanitized = string.Concat(cur.Name.Select(c => invalidChars.Contains(c) ? '_' : c)).Trim();
+            if (string.IsNullOrWhiteSpace(sanitized))
+                sanitized = $"inst_{cur.Id:D2}";
+            var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = Loc.Instance["SynthInsExportTitle"],
+                SuggestedFileName = $"{sanitized}.ins",
+                DefaultExtension = "ins",
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "ins", vm.Session.InputPath),
+                FileTypeChoices = [new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] }],
+            });
+            var path = file?.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(path))
+                return;
+            PickerFolderHelper.Remember("ins", path);
+            vm.Synth.ExportSelectedToIns(path);
+        }
+        catch (Exception ex)
+        {
+            vm.Log.Append($"ERROR exporting .ins: {ex.Message}");
+        }
+    }
+
     private async Task PromptAndExportSidFontAsync(int instId, string suggestedBaseName, IReadOnlyList<int>? comboProgs)
     {
         if (Vm is null || TopLevel.GetTopLevel(this) is not { } top)
@@ -352,7 +423,9 @@ public partial class SynthView : UserControl
     }
 
     private void OnNameLostFocus(object? sender, RoutedEventArgs e) => Vm?.Synth.CommitName();
+    private void OnNameKeyDown(object? sender, KeyEventArgs e) => HandleHexEnter(e, () => Vm?.Synth.CommitName());
     private void OnRegisterLostFocus(object? sender, RoutedEventArgs e) => Vm?.Synth.CommitRegisters();
+    private void OnRegisterKeyDown(object? sender, KeyEventArgs e) => HandleHexEnter(e, () => Vm?.Synth.CommitRegisters());
     private void OnAuditionC4Click(object? sender, RoutedEventArgs e) => Vm?.Synth.Audition(60, 0.75f);
 
     private void OnOctaveDownClick(object? sender, RoutedEventArgs e)
@@ -386,6 +459,103 @@ public partial class SynthView : UserControl
     private void OnDeleteStepClick(object? sender, RoutedEventArgs e)
     {
         if (Vm is not null && sender is Button { Tag: WtStepVm s }) Vm.Synth.DeleteStep(s);
+    }
+
+    private static void HandleHexEnter(KeyEventArgs e, Action commit)
+    {
+        if (e.Key != Key.Enter) return;
+        commit();
+        e.Handled = true;
+    }
+
+    private void OnTableByte1HexLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox { Tag: SynthTableRowVmBase row }) row.CommitByte1Hex();
+    }
+
+    private void OnTableByte1HexKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (sender is TextBox { Tag: SynthTableRowVmBase row }) HandleHexEnter(e, row.CommitByte1Hex);
+    }
+
+    private void OnTableByte2HexLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox { Tag: SynthTableRowVmBase row }) row.CommitByte2Hex();
+    }
+
+    private void OnTableByte2HexKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (sender is TextBox { Tag: SynthTableRowVmBase row }) HandleHexEnter(e, row.CommitByte2Hex);
+    }
+
+    private void OnModTabPtClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.TableEditorTabIndex = 0;
+    }
+
+    private void OnModTabFtClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.TableEditorTabIndex = 1;
+    }
+
+    private void OnModTabStClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.Synth.TableEditorTabIndex = 2;
+    }
+
+    private void OnAddPtStepClick(object? sender, RoutedEventArgs e) => Vm?.Synth.AddPtStep();
+    private void OnPresetPtInitClick(object? sender, RoutedEventArgs e) => Vm?.Synth.PresetPtInit();
+    private void OnPresetPtSlowClick(object? sender, RoutedEventArgs e) => Vm?.Synth.PresetPtSlowSweep();
+    private void OnPresetPtFastClick(object? sender, RoutedEventArgs e) => Vm?.Synth.PresetPtFastPwm();
+
+    private void OnMovePtUpClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: PtStepVm s }) Vm.Synth.MovePtStep(s, -1);
+    }
+
+    private void OnMovePtDownClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: PtStepVm s }) Vm.Synth.MovePtStep(s, +1);
+    }
+
+    private void OnDeletePtStepClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: PtStepVm s }) Vm.Synth.DeletePtStep(s);
+    }
+
+    private void OnAddFtStepClick(object? sender, RoutedEventArgs e) => Vm?.Synth.AddFtStep();
+    private void OnPresetFtLpClick(object? sender, RoutedEventArgs e) => Vm?.Synth.PresetFtLpSweep();
+    private void OnPresetFtBpClick(object? sender, RoutedEventArgs e) => Vm?.Synth.PresetFtBpResonant();
+    private void OnPresetFtHpClick(object? sender, RoutedEventArgs e) => Vm?.Synth.PresetFtHpCut();
+
+    private void OnMoveFtUpClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: FtStepVm s }) Vm.Synth.MoveFtStep(s, -1);
+    }
+
+    private void OnMoveFtDownClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: FtStepVm s }) Vm.Synth.MoveFtStep(s, +1);
+    }
+
+    private void OnDeleteFtStepClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: FtStepVm s }) Vm.Synth.DeleteFtStep(s);
+    }
+
+    private void OnAddStRowClick(object? sender, RoutedEventArgs e) => Vm?.Synth.AddStRow();
+    private void OnPresetStVibClick(object? sender, RoutedEventArgs e) => Vm?.Synth.PresetStVib();
+    private void OnPresetStPortaClick(object? sender, RoutedEventArgs e) => Vm?.Synth.PresetStPorta();
+    private void OnPresetStSwingClick(object? sender, RoutedEventArgs e) => Vm?.Synth.PresetStSwing();
+
+    private void OnBindStRowClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: StRowVm row }) Vm.Synth.BindStRowToCurrent(row);
+    }
+
+    private void OnDeleteStRowClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null && sender is Button { Tag: StRowVm row }) Vm.Synth.DeleteStRow(row);
     }
 
     private void OnModeRackClick(object? sender, RoutedEventArgs e)

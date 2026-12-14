@@ -7,6 +7,7 @@ using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
 using ChipForge.Core.SidFont;
+using ChipForge.Gui.Services;
 using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
@@ -50,10 +51,13 @@ public sealed partial class MidiVoiceVm : ObservableObject
         set
         {
             if (IsMuted == value) return;
-            if (IsLead) _entry.LeadMuted = value;
-            else if (Slot is not null) Slot.Muted = value;
-            OnPropertyChanged();
-            _owner.OnSlotMuteChanged();
+            _owner.ExecuteWithUndo("Arrangement Mute", () =>
+            {
+                if (IsLead) _entry.LeadMuted = value;
+                else if (Slot is not null) Slot.Muted = value;
+                OnPropertyChanged();
+                _owner.OnSlotMuteChanged();
+            });
         }
     }
 
@@ -71,11 +75,14 @@ public sealed partial class MidiVoiceVm : ObservableObject
             if (_owner._suppressInstrumentIndexSet || value < 0) return;
             int? id = ArrangementViewModel.InstrumentIdAt(value);
             if (SidInstrumentId == id) return;
-            if (IsLead) _entry.LeadSidInstrumentId = id;
-            else if (Slot is not null) Slot.SidInstrumentId = id;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(SidFontProposalText));
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Arrangement Instrument", () =>
+            {
+                if (IsLead) _entry.LeadSidInstrumentId = id;
+                else if (Slot is not null) Slot.SidInstrumentId = id;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(SidFontProposalText));
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -86,10 +93,13 @@ public sealed partial class MidiVoiceVm : ObservableObject
         {
             int v = Math.Clamp(value, -2, 2);
             if (OctaveShift == v) return;
-            if (IsLead) _entry.LeadOctaveShift = v;
-            else if (Slot is not null) Slot.OctaveShift = v;
-            OnPropertyChanged();
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Arrangement Octave", () =>
+            {
+                if (IsLead) _entry.LeadOctaveShift = v;
+                else if (Slot is not null) Slot.OctaveShift = v;
+                OnPropertyChanged();
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -100,10 +110,13 @@ public sealed partial class MidiVoiceVm : ObservableObject
         {
             double v = Math.Round(Math.Clamp(value, 0.5, 1.25), 2);
             if (Math.Abs(Dynamics - v) < 0.0001) return;
-            if (IsLead) _entry.LeadDynamicsScale = v;
-            else if (Slot is not null) Slot.DynamicsScale = v;
-            OnPropertyChanged();
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Arrangement Dynamics", () =>
+            {
+                if (IsLead) _entry.LeadDynamicsScale = v;
+                else if (Slot is not null) Slot.DynamicsScale = v;
+                OnPropertyChanged();
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -114,13 +127,16 @@ public sealed partial class MidiVoiceVm : ObservableObject
         {
             int v = Math.Clamp(value, 0, 3);
             if (OrnamentLevel == v) return;
-            if (IsLead) _entry.LeadOrnamentLevel = v;
-            else if (Slot is not null) Slot.OrnamentLevel = v;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(HasOrnament));
-            OnPropertyChanged(nameof(OrnamentBadge));
-            OnPropertyChanged(nameof(OrnamentTooltip));
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Arrangement Ornament", () =>
+            {
+                if (IsLead) _entry.LeadOrnamentLevel = v;
+                else if (Slot is not null) Slot.OrnamentLevel = v;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasOrnament));
+                OnPropertyChanged(nameof(OrnamentBadge));
+                OnPropertyChanged(nameof(OrnamentTooltip));
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -150,13 +166,16 @@ public sealed partial class MidiVoiceVm : ObservableObject
         {
             int v = Math.Clamp(value, 0, 3);
             if (StereoPan == v) return;
-            if (IsLead) _entry.LeadStereoPan = v;
-            else if (Slot is not null) Slot.StereoPan = v;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(HasStereoPan));
-            OnPropertyChanged(nameof(PanBadge));
-            OnPropertyChanged(nameof(PanTooltip));
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Arrangement Pan", () =>
+            {
+                if (IsLead) _entry.LeadStereoPan = v;
+                else if (Slot is not null) Slot.StereoPan = v;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasStereoPan));
+                OnPropertyChanged(nameof(PanBadge));
+                OnPropertyChanged(nameof(PanTooltip));
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -214,7 +233,16 @@ public sealed partial class SlotVm : ObservableObject
     public bool IsMuted
     {
         get => Slot.Muted;
-        set { if (Slot.Muted == value) return; Slot.Muted = value; OnPropertyChanged(); _owner.OnSlotMuteChanged(); }
+        set
+        {
+            if (Slot.Muted == value) return;
+            _owner.ExecuteWithUndo("Slot Mute", () =>
+            {
+                Slot.Muted = value;
+                OnPropertyChanged();
+                _owner.OnSlotMuteChanged();
+            });
+        }
     }
 
     public bool IsSolo
@@ -230,13 +258,16 @@ public sealed partial class SlotVm : ObservableObject
         {
             int v = Math.Clamp(value, 0, 3);
             if (Slot.OrnamentLevel == v) return;
-            Slot.OrnamentLevel = v;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(Ornament));
-            OnPropertyChanged(nameof(HasOrnament));
-            OnPropertyChanged(nameof(OrnamentBadge));
-            OnPropertyChanged(nameof(OrnamentTooltip));
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Slot Ornament", () =>
+            {
+                Slot.OrnamentLevel = v;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(Ornament));
+                OnPropertyChanged(nameof(HasOrnament));
+                OnPropertyChanged(nameof(OrnamentBadge));
+                OnPropertyChanged(nameof(OrnamentTooltip));
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -280,12 +311,15 @@ public sealed partial class SlotVm : ObservableObject
         {
             int v = Math.Clamp(value, 0, 3);
             if (Slot.StereoPan == v) return;
-            Slot.StereoPan = v;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(HasStereoPan));
-            OnPropertyChanged(nameof(PanBadge));
-            OnPropertyChanged(nameof(PanTooltip));
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Slot Pan", () =>
+            {
+                Slot.StereoPan = v;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasStereoPan));
+                OnPropertyChanged(nameof(PanBadge));
+                OnPropertyChanged(nameof(PanTooltip));
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -315,10 +349,13 @@ public sealed partial class SlotVm : ObservableObject
         {
             double v = Math.Round(Math.Clamp(value, 0.25, 1.50), 2);
             if (Math.Abs(Slot.ActivityScale - v) < 0.0001) return;
-            Slot.ActivityScale = v;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(ActivityLabel));
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Slot Activity", () =>
+            {
+                Slot.ActivityScale = v;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(ActivityLabel));
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -343,20 +380,23 @@ public sealed partial class SlotVm : ObservableObject
         set
         {
             if (value < 0 || value >= Catalog.AccompRoles.Length || Slot.RoleId == Catalog.AccompRoles[value]) return;
-            Slot.RoleId = Catalog.AccompRoles[value];
-            Slot.ProgramOverride = Slot.RoleId switch
+            _owner.ExecuteWithUndo("Slot Role", () =>
             {
-                "bordun" => 46,
-                "discantus" => 73,
-                "bass" => 42,
-                "percussion" => 47,
-                "arpeggio" => 24,
-                "organum" => 19,
-                _ => Slot.ProgramOverride
-            };
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(RoleBrush));
-            _owner.OnEdited();
+                Slot.RoleId = Catalog.AccompRoles[value];
+                Slot.ProgramOverride = Slot.RoleId switch
+                {
+                    "bordun" => 46,
+                    "discantus" => 73,
+                    "bass" => 42,
+                    "percussion" => 47,
+                    "arpeggio" => 24,
+                    "organum" => 19,
+                    _ => Slot.ProgramOverride
+                };
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(RoleBrush));
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -368,9 +408,12 @@ public sealed partial class SlotVm : ObservableObject
             if (_owner._suppressInstrumentIndexSet || value < 0) return;
             int? src = value > 0 && value - 1 < _owner.TrackIndices.Count ? _owner.TrackIndices[value - 1] : null;
             if (Slot.SourceTrackIndex == src) return;
-            Slot.SourceTrackIndex = src;
-            OnPropertyChanged();
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Slot Source", () =>
+            {
+                Slot.SourceTrackIndex = src;
+                OnPropertyChanged();
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -382,16 +425,29 @@ public sealed partial class SlotVm : ObservableObject
             if (_owner._suppressInstrumentIndexSet || value < 0) return;
             int? id = ArrangementViewModel.InstrumentIdAt(value);
             if (Slot.SidInstrumentId == id) return;
-            Slot.SidInstrumentId = id;
-            OnPropertyChanged();
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Slot Instrument", () =>
+            {
+                Slot.SidInstrumentId = id;
+                OnPropertyChanged();
+                _owner.OnEdited();
+            });
         }
     }
 
     public int OctaveShift
     {
         get => Slot.OctaveShift;
-        set { int v = Math.Clamp(value, -2, 2); if (Slot.OctaveShift == v) return; Slot.OctaveShift = v; OnPropertyChanged(); _owner.OnEdited(); }
+        set
+        {
+            int v = Math.Clamp(value, -2, 2);
+            if (Slot.OctaveShift == v) return;
+            _owner.ExecuteWithUndo("Slot Octave", () =>
+            {
+                Slot.OctaveShift = v;
+                OnPropertyChanged();
+                _owner.OnEdited();
+            });
+        }
     }
 
     public double Dynamics
@@ -401,9 +457,12 @@ public sealed partial class SlotVm : ObservableObject
         {
             double v = Math.Round(Math.Clamp(value, 0.5, 1.25), 2);
             if (Math.Abs(Slot.DynamicsScale - v) < 0.0001) return;
-            Slot.DynamicsScale = v;
-            OnPropertyChanged();
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Slot Dynamics", () =>
+            {
+                Slot.DynamicsScale = v;
+                OnPropertyChanged();
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -460,7 +519,16 @@ public sealed partial class StropheVm : ObservableObject
     public bool LeadMuted
     {
         get => Entry.LeadMuted;
-        set { if (Entry.LeadMuted == value) return; Entry.LeadMuted = value; OnPropertyChanged(); _owner.OnSlotMuteChanged(); }
+        set
+        {
+            if (Entry.LeadMuted == value) return;
+            _owner.ExecuteWithUndo("Lead Mute", () =>
+            {
+                Entry.LeadMuted = value;
+                OnPropertyChanged();
+                _owner.OnSlotMuteChanged();
+            });
+        }
     }
 
     public int LeadInstrumentIndex
@@ -471,16 +539,29 @@ public sealed partial class StropheVm : ObservableObject
             if (_owner._suppressInstrumentIndexSet || value < 0) return;
             int? id = ArrangementViewModel.InstrumentIdAt(value);
             if (Entry.LeadSidInstrumentId == id) return;
-            Entry.LeadSidInstrumentId = id;
-            OnPropertyChanged();
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Lead Instrument", () =>
+            {
+                Entry.LeadSidInstrumentId = id;
+                OnPropertyChanged();
+                _owner.OnEdited();
+            });
         }
     }
 
     public int LeadOctave
     {
         get => Entry.LeadOctaveShift;
-        set { int v = Math.Clamp(value, -2, 2); if (Entry.LeadOctaveShift == v) return; Entry.LeadOctaveShift = v; OnPropertyChanged(); _owner.OnEdited(); }
+        set
+        {
+            int v = Math.Clamp(value, -2, 2);
+            if (Entry.LeadOctaveShift == v) return;
+            _owner.ExecuteWithUndo("Lead Octave", () =>
+            {
+                Entry.LeadOctaveShift = v;
+                OnPropertyChanged();
+                _owner.OnEdited();
+            });
+        }
     }
 
     public double LeadDynamics
@@ -490,9 +571,12 @@ public sealed partial class StropheVm : ObservableObject
         {
             double v = Math.Round(Math.Clamp(value, 0.5, 1.25), 2);
             if (Math.Abs(Entry.LeadDynamicsScale - v) < 0.0001) return;
-            Entry.LeadDynamicsScale = v;
-            OnPropertyChanged();
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Lead Dynamics", () =>
+            {
+                Entry.LeadDynamicsScale = v;
+                OnPropertyChanged();
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -503,10 +587,13 @@ public sealed partial class StropheVm : ObservableObject
         {
             int v = Math.Clamp(value, 0, 3);
             if (Entry.LeadOrnamentLevel == v) return;
-            Entry.LeadOrnamentLevel = v;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(Ornament));
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Lead Ornament", () =>
+            {
+                Entry.LeadOrnamentLevel = v;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(Ornament));
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -523,12 +610,15 @@ public sealed partial class StropheVm : ObservableObject
         {
             int v = Math.Clamp(value, 0, 3);
             if (Entry.LeadStereoPan == v) return;
-            Entry.LeadStereoPan = v;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(HasLeadStereoPan));
-            OnPropertyChanged(nameof(LeadPanBadge));
-            OnPropertyChanged(nameof(LeadPanTooltip));
-            _owner.OnEdited();
+            _owner.ExecuteWithUndo("Lead Pan", () =>
+            {
+                Entry.LeadStereoPan = v;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasLeadStereoPan));
+                OnPropertyChanged(nameof(LeadPanBadge));
+                OnPropertyChanged(nameof(LeadPanTooltip));
+                _owner.OnEdited();
+            });
         }
     }
 
@@ -568,11 +658,67 @@ public sealed record StropheLane(string Role, string Instrument, IBrush Brush, b
 public sealed partial class ArrangementViewModel : ObservableObject
 {
     private readonly ProjectSession _session;
+    private readonly PreviewController? _preview;
     internal bool _suppressInstrumentIndexSet;
+    private bool _restoringUndo;
 
-    public ArrangementViewModel(ProjectSession session)
+    private sealed record ArrangementUndoState(
+        List<StrophePlanEntry> Plan,
+        int StrophesIndex,
+        bool ArrangementEdited,
+        int SelectedIndex,
+        ProjectInstrumentsData? Instruments = null);
+
+    private ArrangementUndoState CaptureUndoState(bool includeInstruments = false) => new(
+        Plan: ProjectSession.CloneStrophePlan(_session.StrophePlan),
+        StrophesIndex: _session.StrophesIndex,
+        ArrangementEdited: _session.IsArrangementEdited,
+        SelectedIndex: Selected?.Position ?? 0,
+        Instruments: includeInstruments ? PreviewAudioService.ExportProjectInstruments() : null);
+
+    private void RestoreUndoState(ArrangementUndoState state)
+    {
+        _restoringUndo = true;
+        try
+        {
+            if (state.Instruments is not null)
+                PreviewAudioService.RestoreProjectInstruments(state.Instruments);
+            _session.RestoreStrophePlan(state.Plan, state.ArrangementEdited, state.StrophesIndex);
+            if (state.Instruments is not null)
+            {
+                RefreshInstrumentItems();
+                _preview?.NotifySidInstrumentsRefreshed();
+            }
+            if (Strophes.Count > 0)
+                Selected = Strophes[Math.Clamp(state.SelectedIndex, 0, Strophes.Count - 1)];
+            _session.MarkDirty();
+        }
+        finally
+        {
+            _restoringUndo = false;
+        }
+    }
+
+    internal void ExecuteWithUndo(string label, Action mutate, bool includeInstruments = false)
+    {
+        if (_restoringUndo || _session.UndoHistory.IsRestoring)
+        {
+            mutate();
+            return;
+        }
+        var before = CaptureUndoState(includeInstruments);
+        mutate();
+        var after = CaptureUndoState(includeInstruments);
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            label,
+            undo: () => RestoreUndoState(before),
+            redo: () => RestoreUndoState(after)));
+    }
+
+    public ArrangementViewModel(ProjectSession session, PreviewController? preview = null)
     {
         _session = session;
+        _preview = preview;
         _session.StrophePlanReplaced += Rebuild;
         _session.MidiLoaded += () =>
         {
@@ -955,22 +1101,25 @@ public sealed partial class ArrangementViewModel : ObservableObject
     internal void SetMidiVoiceSolo(MidiVoiceVm voice, bool solo)
     {
         if (Selected is null) return;
-        if (solo)
+        ExecuteWithUndo("Solo MIDI Voice", () =>
         {
-            Selected.Entry.LeadMuted = !voice.IsLead;
-            foreach (var sl in Selected.Entry.AccompanimentSlots)
-                sl.Muted = !ReferenceEquals(sl, voice.Slot);
-        }
-        else
-        {
-            Selected.Entry.LeadMuted = false;
-            foreach (var sl in Selected.Entry.AccompanimentSlots)
-                sl.Muted = false;
-        }
-        Selected.RefreshSummary();
-        foreach (var mv in MidiVoices) mv.NotifyMuteSoloChanged();
-        foreach (var s in Slots) s.NotifyMuteSoloChanged();
-        _session.MarkArrangementEdited();
+            if (solo)
+            {
+                Selected.Entry.LeadMuted = !voice.IsLead;
+                foreach (var sl in Selected.Entry.AccompanimentSlots)
+                    sl.Muted = !ReferenceEquals(sl, voice.Slot);
+            }
+            else
+            {
+                Selected.Entry.LeadMuted = false;
+                foreach (var sl in Selected.Entry.AccompanimentSlots)
+                    sl.Muted = false;
+            }
+            Selected.RefreshSummary();
+            foreach (var mv in MidiVoices) mv.NotifyMuteSoloChanged();
+            foreach (var s in Slots) s.NotifyMuteSoloChanged();
+            _session.MarkArrangementEdited();
+        });
     }
 
     internal bool IsSlotSolo(SlotVm slot)
@@ -983,22 +1132,25 @@ public sealed partial class ArrangementViewModel : ObservableObject
     internal void SetSlotSolo(SlotVm slot, bool solo)
     {
         if (Selected is null) return;
-        if (solo)
+        ExecuteWithUndo("Solo Slot", () =>
         {
-            Selected.Entry.LeadMuted = true;
-            foreach (var sl in Selected.Entry.AccompanimentSlots)
-                sl.Muted = !ReferenceEquals(sl, slot.Slot);
-        }
-        else
-        {
-            Selected.Entry.LeadMuted = false;
-            foreach (var sl in Selected.Entry.AccompanimentSlots)
-                sl.Muted = false;
-        }
-        Selected.RefreshSummary();
-        foreach (var mv in MidiVoices) mv.NotifyMuteSoloChanged();
-        foreach (var s in Slots) s.NotifyMuteSoloChanged();
-        _session.MarkArrangementEdited();
+            if (solo)
+            {
+                Selected.Entry.LeadMuted = true;
+                foreach (var sl in Selected.Entry.AccompanimentSlots)
+                    sl.Muted = !ReferenceEquals(sl, slot.Slot);
+            }
+            else
+            {
+                Selected.Entry.LeadMuted = false;
+                foreach (var sl in Selected.Entry.AccompanimentSlots)
+                    sl.Muted = false;
+            }
+            Selected.RefreshSummary();
+            foreach (var mv in MidiVoices) mv.NotifyMuteSoloChanged();
+            foreach (var s in Slots) s.NotifyMuteSoloChanged();
+            _session.MarkArrangementEdited();
+        });
     }
 
     private void RenumberStrophePlan()
@@ -1010,15 +1162,18 @@ public sealed partial class ArrangementViewModel : ObservableObject
     public void DuplicateSelectedStrophe()
     {
         if (Selected is null) return;
-        int idx = Selected.Position;
-        var clone = Selected.Entry.Clone();
-        _session.StrophePlan.Insert(idx + 1, clone);
-        RenumberStrophePlan();
-        _session.MarkArrangementEdited();
-        if (_session.StrophePlan.Count <= 6)
-            _session.StrophesIndex = _session.StrophePlan.Count;
-        Rebuild();
-        Selected = Strophes[Math.Min(idx + 1, Strophes.Count - 1)];
+        ExecuteWithUndo("Duplicate Strophe", () =>
+        {
+            int idx = Selected.Position;
+            var clone = Selected.Entry.Clone();
+            _session.StrophePlan.Insert(idx + 1, clone);
+            RenumberStrophePlan();
+            _session.MarkArrangementEdited();
+            if (_session.StrophePlan.Count <= 6)
+                _session.StrophesIndex = _session.StrophePlan.Count;
+            Rebuild();
+            Selected = Strophes[Math.Min(idx + 1, Strophes.Count - 1)];
+        });
     }
 
     public void MoveSelectedStrophe(int delta)
@@ -1027,126 +1182,156 @@ public sealed partial class ArrangementViewModel : ObservableObject
         int idx = Selected.Position;
         int target = idx + delta;
         if (target < 0 || target >= _session.StrophePlan.Count) return;
-        var item = _session.StrophePlan[idx];
-        _session.StrophePlan.RemoveAt(idx);
-        _session.StrophePlan.Insert(target, item);
-        RenumberStrophePlan();
-        _session.MarkArrangementEdited();
-        Rebuild();
-        Selected = Strophes[target];
+        ExecuteWithUndo("Move Strophe", () =>
+        {
+            var item = _session.StrophePlan[idx];
+            _session.StrophePlan.RemoveAt(idx);
+            _session.StrophePlan.Insert(target, item);
+            RenumberStrophePlan();
+            _session.MarkArrangementEdited();
+            Rebuild();
+            Selected = Strophes[target];
+        });
     }
 
     public void ApplyStrophePreset(string preset)
     {
         if (Selected is null) return;
-        var e = Selected.Entry;
-        switch (preset)
+        ExecuteWithUndo("Strophe Preset", () =>
         {
-            case "solo":
-                e.LeadMuted = false;
-                e.LeadOrnamentLevel = 0;
-                foreach (var sl in e.AccompanimentSlots)
-                {
-                    sl.Muted = sl.SourceTrackIndex.HasValue || sl.RoleId != "bordun";
-                    if (!sl.SourceTrackIndex.HasValue)
+            var e = Selected.Entry;
+            switch (preset)
+            {
+                case "solo":
+                    e.LeadMuted = false;
+                    e.LeadOrnamentLevel = 0;
+                    foreach (var sl in e.AccompanimentSlots)
                     {
-                        sl.ActivityScale = 0.50;
-                        sl.OrnamentLevel = 0;
+                        sl.Muted = sl.SourceTrackIndex.HasValue || sl.RoleId != "bordun";
+                        if (!sl.SourceTrackIndex.HasValue)
+                        {
+                            sl.ActivityScale = 0.50;
+                            sl.OrnamentLevel = 0;
+                        }
                     }
-                }
-                break;
-            case "chamber":
-                e.LeadMuted = false;
-                e.LeadOrnamentLevel = 0;
-                foreach (var sl in e.AccompanimentSlots)
-                {
-                    sl.Muted = !sl.SourceTrackIndex.HasValue && sl.RoleId == "percussion";
-                    if (!sl.SourceTrackIndex.HasValue)
+                    break;
+                case "chamber":
+                    e.LeadMuted = false;
+                    e.LeadOrnamentLevel = 0;
+                    foreach (var sl in e.AccompanimentSlots)
                     {
-                        sl.ActivityScale = 0.90;
-                        sl.OrnamentLevel = 0;
+                        sl.Muted = !sl.SourceTrackIndex.HasValue && sl.RoleId == "percussion";
+                        if (!sl.SourceTrackIndex.HasValue)
+                        {
+                            sl.ActivityScale = 0.90;
+                            sl.OrnamentLevel = 0;
+                        }
                     }
-                }
-                break;
-            case "tutti":
-                e.LeadMuted = false;
-                e.LeadOrnamentLevel = 2;
-                foreach (var sl in e.AccompanimentSlots)
-                {
-                    sl.Muted = false;
-                    if (!sl.SourceTrackIndex.HasValue)
+                    break;
+                case "tutti":
+                    e.LeadMuted = false;
+                    e.LeadOrnamentLevel = 2;
+                    foreach (var sl in e.AccompanimentSlots)
                     {
-                        sl.ActivityScale = 1.25;
-                        sl.OrnamentLevel = Math.Max(1, sl.OrnamentLevel);
+                        sl.Muted = false;
+                        if (!sl.SourceTrackIndex.HasValue)
+                        {
+                            sl.ActivityScale = 1.25;
+                            sl.OrnamentLevel = Math.Max(1, sl.OrnamentLevel);
+                        }
                     }
-                }
-                break;
-            case "interlude":
-                e.LeadMuted = true;
-                e.LeadOrnamentLevel = 0;
-                foreach (var sl in e.AccompanimentSlots)
-                {
-                    sl.Muted = sl.SourceTrackIndex.HasValue;
-                    if (!sl.SourceTrackIndex.HasValue)
+                    break;
+                case "interlude":
+                    e.LeadMuted = true;
+                    e.LeadOrnamentLevel = 0;
+                    foreach (var sl in e.AccompanimentSlots)
                     {
-                        sl.ActivityScale = 1.15;
-                        sl.OrnamentLevel = 0;
+                        sl.Muted = sl.SourceTrackIndex.HasValue;
+                        if (!sl.SourceTrackIndex.HasValue)
+                        {
+                            sl.ActivityScale = 1.15;
+                            sl.OrnamentLevel = 0;
+                        }
                     }
-                }
-                break;
-        }
-        PopulateSelectedStropheLists(Selected);
-        Selected.RefreshSummary();
-        _session.MarkArrangementEdited();
+                    break;
+            }
+            PopulateSelectedStropheLists(Selected);
+            Selected.RefreshSummary();
+            _session.MarkArrangementEdited();
+        });
     }
 
     public void AddStrophe()
     {
-        var template = _session.StrophePlan.LastOrDefault()?.Clone()
-            ?? _session.BuildNeutralMidiStrophePlan().FirstOrDefault()
-            ?? new StrophePlanEntry();
-        _session.StrophePlan.Add(template);
-        RenumberStrophePlan();
-        _session.MarkArrangementEdited();
-        if (_session.StrophePlan.Count <= 6)
-            _session.StrophesIndex = _session.StrophePlan.Count;
-        Rebuild();
-        Selected = Strophes.LastOrDefault();
+        ExecuteWithUndo("Add Strophe", () =>
+        {
+            var template = _session.StrophePlan.LastOrDefault()?.Clone()
+                ?? _session.BuildNeutralMidiStrophePlan().FirstOrDefault()
+                ?? new StrophePlanEntry();
+            _session.StrophePlan.Add(template);
+            RenumberStrophePlan();
+            _session.MarkArrangementEdited();
+            if (_session.StrophePlan.Count <= 6)
+                _session.StrophesIndex = _session.StrophePlan.Count;
+            Rebuild();
+            Selected = Strophes.LastOrDefault();
+        });
     }
 
     public void DeleteSelectedStrophe()
     {
         if (Selected is null || _session.StrophePlan.Count <= 1) return;
-        int idx = Selected.Position;
-        _session.StrophePlan.RemoveAt(idx);
-        RenumberStrophePlan();
-        _session.MarkArrangementEdited();
-        if (_session.StrophePlan.Count <= 6)
-            _session.StrophesIndex = _session.StrophePlan.Count;
-        Rebuild();
-        Selected = Strophes.Count == 0 ? null : Strophes[Math.Max(0, idx - 1)];
+        ExecuteWithUndo("Delete Strophe", () =>
+        {
+            int idx = Selected.Position;
+            _session.StrophePlan.RemoveAt(idx);
+            RenumberStrophePlan();
+            _session.MarkArrangementEdited();
+            if (_session.StrophePlan.Count <= 6)
+                _session.StrophesIndex = _session.StrophePlan.Count;
+            Rebuild();
+            Selected = Strophes.Count == 0 ? null : Strophes[Math.Max(0, idx - 1)];
+        });
     }
 
     public void AddSlot()
     {
         if (Selected is null) return;
-        var slot = new StropheAccompanimentSlot { RoleId = "bordun", ProgramOverride = 46, DynamicsScale = 0.95 };
-        Selected.Entry.AccompanimentSlots.Add(slot);
-        Slots.Add(new SlotVm(this, slot));
-        OnEdited();
+        ExecuteWithUndo("Add Slot", () =>
+        {
+            var slot = new StropheAccompanimentSlot { RoleId = "bordun", ProgramOverride = 46, DynamicsScale = 0.95 };
+            Selected.Entry.AccompanimentSlots.Add(slot);
+            Slots.Add(new SlotVm(this, slot));
+            OnEdited();
+        });
     }
 
     public void RemoveSlot(SlotVm slot)
     {
         if (Selected is null) return;
-        Selected.Entry.AccompanimentSlots.Remove(slot.Slot);
-        Slots.Remove(slot);
-        OnEdited();
+        ExecuteWithUndo("Remove Slot", () =>
+        {
+            Selected.Entry.AccompanimentSlots.Remove(slot.Slot);
+            Slots.Remove(slot);
+            OnEdited();
+        });
     }
 
     public async void RegenerateAutoPlan()
     {
-        try { await _session.RegenerateDefaultPlanAsync(markEdited: false); }
+        try
+        {
+            var before = CaptureUndoState();
+            await _session.RegenerateDefaultPlanAsync(markEdited: false);
+            if (!_restoringUndo && !_session.UndoHistory.IsRestoring)
+            {
+                var after = CaptureUndoState();
+                _session.UndoHistory.Push(new DelegateUndoCommand(
+                    "Regenerate Plan",
+                    undo: () => RestoreUndoState(before),
+                    redo: () => RestoreUndoState(after)));
+            }
+        }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"RegenerateAutoPlan failed: {ex.Message}"); }
     }
 
@@ -1154,8 +1339,13 @@ public sealed partial class ArrangementViewModel : ObservableObject
 
     public void CreateInstrumentAndEdit()
     {
-        var created = PreviewAudioService.CreateCustomInstrument($"Custom #{PreviewAudioService.LastSidInstruments.Count + 1}");
-        RefreshInstrumentItems();
-        EditInstrumentRequested?.Invoke(created.Id);
+        InstrumentDef? created = null;
+        ExecuteWithUndo("Create Instrument", () =>
+        {
+            created = PreviewAudioService.CreateCustomInstrument($"Custom #{PreviewAudioService.LastSidInstruments.Count + 1}");
+            RefreshInstrumentItems();
+        }, includeInstruments: true);
+        if (created is not null)
+            EditInstrumentRequested?.Invoke(created.Id);
     }
 }

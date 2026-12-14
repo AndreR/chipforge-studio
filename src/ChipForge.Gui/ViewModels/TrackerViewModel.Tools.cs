@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
+using ChipForge.Core.SidFont;
 using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
@@ -223,18 +224,84 @@ public sealed partial class TrackerViewModel
         }
 
         if (any)
-            CommitLiveEdit(advanceRow: false);
-        else if (_undoStack.Count > 0)
-        {
-            _undoStack.Pop();
-            UpdateUndoFlags();
-        }
+            CommitLiveEdit(advanceRow: false, "Harmonize");
+        else
+            DiscardPendingUndo();
     }
 
     public void AuditionInstrumentById(int instId)
     {
         if (Snapshot?.FindInstrument(instId) is { } ins)
             PreviewAudioService.AuditionSidInstrument(ins, 60, _session.Is6581, _session.Multispeed, 0.35f);
+    }
+
+    public void ApplyFxPreset(byte cmd, byte data)
+    {
+        if (cmd == Gt2Constants.CmdVibrato && data > 0)
+        {
+            if ((Snapshot?.Tables.StL.Count ?? 0) < data || (Snapshot!.Tables.StL[data - 1] & 0x80) == 0)
+            {
+                int hi = (data >> 4) & 0x0F;
+                int lo = data & 0x0F;
+                byte stL = (byte)(0x80 | Math.Clamp(Math.Max(1, hi) * 2, 2, 126));
+                byte stR = (byte)Math.Clamp(8 - Math.Clamp(lo, 1, 6), 2, 7);
+                int ptr = PreviewAudioService.EnsureSpeedTableRow(stL, stR);
+                if (ptr > 0)
+                    data = (byte)ptr;
+            }
+        }
+        else if (cmd is Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown && data > 0)
+        {
+            int ptr = PreviewAudioService.EnsureSpeedTableRow(0x00, data);
+            if (ptr > 0)
+                data = (byte)ptr;
+        }
+        else if (cmd == Gt2Constants.CmdSetFilterPtr && data > 0)
+        {
+            if ((Snapshot?.Tables.FtL.Count ?? 0) < data)
+            {
+                int ptr = PreviewAudioService.EnsureFilterTableEntry(_session.Is6581);
+                if (ptr > 0)
+                    data = (byte)ptr;
+            }
+        }
+        else if (cmd == Gt2Constants.CmdFunkTempo && data > 0)
+        {
+            int ptr = PreviewAudioService.EnsureSpeedTableRow(0x08, 0x04);
+            if (ptr > 0)
+                data = (byte)ptr;
+        }
+
+        SyncCustomTablesToSnapshot();
+        EditSetFx(cmd, data);
+    }
+
+    private void SyncCustomTablesToSnapshot()
+    {
+        if (Snapshot is not { Tables: { } tbl })
+            return;
+        var st = PreviewAudioService.GetCustomSpeedTable();
+        if (st.Count > 0)
+        {
+            tbl.StL.Clear();
+            tbl.StR.Clear();
+            foreach (var (l, r) in st)
+            {
+                tbl.StL.Add(l);
+                tbl.StR.Add(r);
+            }
+        }
+        var ft = PreviewAudioService.GetCustomFilterTable();
+        if (ft.Count > 0)
+        {
+            tbl.FtL.Clear();
+            tbl.FtR.Clear();
+            foreach (var (l, r) in ft)
+            {
+                tbl.FtL.Add(l);
+                tbl.FtR.Add(r);
+            }
+        }
     }
 
     /// <summary>
@@ -255,9 +322,11 @@ public sealed partial class TrackerViewModel
 
         if (mode == 2) // Swing Funk-Tempo
         {
+            int swingPtr = PreviewAudioService.EnsureSpeedTableRow(0x08, 0x04);
+            SyncCustomTablesToSnapshot();
             var ov = GetOrCreateOverride(c0, r0);
             ov.Cmd = Gt2Constants.CmdFunkTempo;
-            ov.Data = 0x01;
+            ov.Data = (byte)(swingPtr > 0 ? swingPtr : 1);
             any = true;
         }
         else
@@ -303,12 +372,9 @@ public sealed partial class TrackerViewModel
         }
 
         if (any)
-            CommitLiveEdit(advanceRow: false);
-        else if (_undoStack.Count > 0)
-        {
-            _undoStack.Pop();
-            UpdateUndoFlags();
-        }
+            CommitLiveEdit(advanceRow: false, "Groove");
+        else
+            DiscardPendingUndo();
     }
 
     /// <summary>
@@ -350,6 +416,9 @@ public sealed partial class TrackerViewModel
             _ => $"Arp +{string.Join("/", intervals)}",
         };
 
+        _session.EnsureTrackerBaselineArrangement(snap);
+        var before = _session.CaptureTrackerState(includeInstruments: true);
+
         var arpInst = PreviewAudioService.CreateCustomInstrument(arpLabel);
         arpInst.Ad = 0x19;
         arpInst.Sr = 0xC8;
@@ -358,7 +427,7 @@ public sealed partial class TrackerViewModel
             wtSteps.Add((0x41, (byte)iv));
         PreviewAudioService.SetInstrumentWavetableSteps(arpInst, wtSteps);
 
-        PushUndoState();
+        _pendingEditedCells.Clear();
         // Place root + new arp instrument on (c0, r0) and clear the chord notes on sibling channels
         var ovRoot = GetOrCreateOverride(c0, r0);
         ovRoot.Note = (byte)root;
@@ -373,21 +442,46 @@ public sealed partial class TrackerViewModel
 
         FocusInstrument(arpInst.Id);
         RebuildInstrumentCards();
-        CommitLiveEdit(advanceRow: false);
+        CommitLiveEdit(advanceRow: false, undoLabel: null);
+        var after = _session.CaptureTrackerState(includeInstruments: true);
+        if (!_session.UndoHistory.IsRestoring)
+        {
+            _session.UndoHistory.Push(new DelegateUndoCommand(
+                "Pack Arpeggio",
+                undo: () => _session.RestoreTrackerState(before),
+                redo: () => _session.RestoreTrackerState(after)));
+        }
         AuditionInstrumentById(arpInst.Id);
         return true;
     }
 
-    public sealed record SavedPatchEntry(string Name, byte Ad, byte Sr, byte GateTimer, byte FirstWave, List<byte[]> WtSteps);
+    public sealed record SavedPatchEntry(
+        string Name,
+        byte Ad,
+        byte Sr,
+        byte GateTimer,
+        byte FirstWave,
+        byte VibDelay,
+        List<SidFontWtRow> WtSteps,
+        SidFontGenomeData? Genome = null,
+        SidFontFilterData? Filter = null);
 
     public void ExportInstrumentBank(string path)
     {
         var list = new List<SavedPatchEntry>();
         foreach (var ins in PreviewAudioService.LastSidInstruments)
         {
-            var wt = PreviewAudioService.GetInstrumentWavetableSteps(ins)
-                .Select(s => new[] { s.Wave, s.Note }).ToList();
-            list.Add(new SavedPatchEntry(ins.Name, ins.Ad, ins.Sr, ins.GateTimer, ins.FirstWave, wt));
+            var snap = PreviewAudioService.ExportInstrumentPatch(ins);
+            list.Add(new SavedPatchEntry(
+                ins.Name,
+                ins.Ad,
+                ins.Sr,
+                ins.GateTimer,
+                ins.FirstWave,
+                ins.VibDelay,
+                snap.Wavetable,
+                snap.Genome,
+                snap.Filter));
         }
         string json = JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true });
         File.WriteAllText(path, json);
@@ -399,25 +493,39 @@ public sealed partial class TrackerViewModel
         var entries = JsonSerializer.Deserialize<List<SavedPatchEntry>>(json);
         if (entries is null || entries.Count == 0) return 0;
 
+        var before = _session.CaptureTrackerState(includeInstruments: true);
         int added = 0;
         foreach (var e in entries)
         {
             if (PreviewAudioService.LastSidInstruments.Count >= Gt2Constants.MaxInstruments)
                 break;
-            var ins = PreviewAudioService.CreateCustomInstrument(e.Name);
-            ins.Ad = e.Ad;
-            ins.Sr = e.Sr;
-            ins.GateTimer = e.GateTimer;
-            ins.FirstWave = e.FirstWave;
-            if (e.WtSteps is { Count: > 0 })
-                PreviewAudioService.SetInstrumentWavetableSteps(ins, e.WtSteps.Select(a => (a[0], a[1])).ToList());
-            PreviewAudioService.MarkInstrumentCustomized(ins);
+            PreviewAudioService.ImportInstrumentPatch(
+                e.Name,
+                e.Ad,
+                e.Sr,
+                e.GateTimer,
+                e.FirstWave,
+                e.VibDelay,
+                e.WtSteps,
+                e.Genome,
+                e.Filter);
             added++;
         }
         ShowAllInstruments = true;
         RebuildInstrumentCards();
         if (added > 0)
+        {
+            _session.MarkDirty();
             _preview.NotifySidInstrumentsRefreshed();
+            var after = _session.CaptureTrackerState(includeInstruments: true);
+            if (!_session.UndoHistory.IsRestoring)
+            {
+                _session.UndoHistory.Push(new DelegateUndoCommand(
+                    "Import Instrument Bank",
+                    undo: () => _session.RestoreTrackerState(before),
+                    redo: () => _session.RestoreTrackerState(after)));
+            }
+        }
         return added;
     }
 
@@ -470,6 +578,7 @@ public sealed partial class TrackerViewModel
         SelectedChannel = Math.Clamp(channel, 0, Snapshot.TotalVoices - 1);
         SelectedRow = Math.Clamp(entry.StartRow, 0, Math.Max(0, Snapshot.TotalRows - 1));
         ApplyFocusedPattern(SelectedChannel, entry);
+        OrderSlotFocused?.Invoke(SelectedChannel, entry.OrderIndex);
         if (enterSinglePattern)
             ViewMode = TrackerViewMode.SinglePattern;
         UpdateCellSummary();
@@ -508,7 +617,7 @@ public sealed partial class TrackerViewModel
     {
         if (Snapshot is not { } snap) return;
         var entry = snap.FindOrderEntryAtRow(SelectedChannel, SelectedRow);
-        if (entry is not null)
+        if (entry is not null && SelectedRow >= entry.StartRow && SelectedRow < entry.EndRow)
         {
             ApplyFocusedPattern(SelectedChannel, entry);
         }
@@ -552,80 +661,491 @@ public sealed partial class TrackerViewModel
         return (start, len);
     }
 
-    public void DuplicateCurrentOrderBlock()
+    // ───────────────────────────── Mutable Orderlist & Pattern Lifecycle ─────────────────────────────
+
+    private MutableArrangementData? GetActiveMutableArrangement()
+        => _session.IsStandaloneMode ? _session.StandaloneSong?.Arrangement : _session.MutableArrangement;
+
+    private void SetActiveMutableArrangement(MutableArrangementData? arr)
+    {
+        if (_session.IsStandaloneMode)
+        {
+            if (_session.StandaloneSong is not null)
+                _session.StandaloneSong.Arrangement = arr;
+        }
+        else
+        {
+            _session.MutableArrangement = arr;
+        }
+    }
+
+    public MutableArrangementData? EnsureMutableArrangement()
+    {
+        if (_session.IsStandaloneMode && _session.StandaloneSong is { } standalone)
+        {
+            if (standalone.Arrangement is { Patterns.Count: > 0 } existing)
+                return existing;
+            if (Snapshot is { Patterns.Count: > 0 } snap)
+            {
+                standalone.Arrangement = MutableArrangementData.FromPatternsAndOrders(
+                    snap.Patterns, snap.ChannelOrders, snap.ChannelLoopOrderIndices);
+                return standalone.Arrangement;
+            }
+            standalone.Arrangement = MutableArrangementData.CreateDefault(
+                _session.NumSids * 3, standalone.Bars, standalone.BarRows);
+            return standalone.Arrangement;
+        }
+
+        if (_session.MutableArrangement is { Patterns.Count: > 0 } existingMidi)
+            return existingMidi;
+
+        if (Snapshot is { Patterns.Count: > 0 } midiSnap)
+        {
+            _session.MutableArrangement = MutableArrangementData.FromPatternsAndOrders(
+                midiSnap.Patterns, midiSnap.ChannelOrders, midiSnap.ChannelLoopOrderIndices);
+            return _session.MutableArrangement;
+        }
+
+        return null;
+    }
+
+    public (int Channel, int SlotIndex) ResolveFocusedOrderSlot()
+    {
+        if (Snapshot is not { } snap || snap.TotalVoices <= 0)
+            return (0, 0);
+        int ch = Math.Clamp(SelectedChannel, 0, snap.TotalVoices - 1);
+        var entry = snap.FindOrderEntryAtRow(ch, SelectedRow);
+        if (entry is null)
+            return (ch, 0);
+        if (SelectedRow < entry.StartRow || SelectedRow >= entry.EndRow)
+            return (ch, Math.Max(0, snap.ChannelOrders[ch].Count - 1));
+        return (ch, entry.OrderIndex);
+    }
+
+    public void AssignOrderSlotPattern(int ch, int slotIdx, int patternId)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var slots = arr.ChannelOrders[ch].Slots;
+        if (slotIdx < 0 || slotIdx >= slots.Count) return;
+        if (patternId < 0 || patternId >= Gt2Constants.MaxPatterns) return;
+
+        if (patternId > arr.Patterns.Count)
+            return;
+
+        PushUndoState();
+        if (patternId == arr.Patterns.Count)
+        {
+            int curPid = slots[slotIdx].PatternId;
+            int len = curPid >= 0 && curPid < arr.Patterns.Count
+                ? Math.Clamp(arr.Patterns[curPid].RowCount, 1, Gt2Constants.MaxPatternRows)
+                : (Snapshot?.BarRows ?? 16);
+            var emptyRows = new TrackerRow[len];
+            Array.Fill(emptyRows, TrackerRow.Empty);
+            arr.Patterns.Add(MutablePatternData.FromTrackerRows(emptyRows));
+        }
+
+        slots[slotIdx].PatternId = patternId;
+        CommitArrangementStructureEdit(ch, slotIdx, "Assign Pattern");
+    }
+
+    public void InsertOrderSlot(int ch, int slotIdx, bool clonePattern = false)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var chOrd = arr.ChannelOrders[ch];
+        if (chOrd.Slots.Count == 0) return;
+        int clampedSlot = Math.Clamp(slotIdx, 0, chOrd.Slots.Count - 1);
+        int curPid = chOrd.Slots[clampedSlot].PatternId;
+
+        PushUndoState();
+        int newPid;
+        if (arr.Patterns.Count < Gt2Constants.MaxPatterns)
+        {
+            if (clonePattern && curPid >= 0 && curPid < arr.Patterns.Count)
+            {
+                newPid = arr.Patterns.Count;
+                arr.Patterns.Add(arr.Patterns[curPid].Clone());
+            }
+            else
+            {
+                int len = curPid >= 0 && curPid < arr.Patterns.Count
+                    ? Math.Clamp(arr.Patterns[curPid].RowCount, 1, Gt2Constants.MaxPatternRows)
+                    : (Snapshot?.BarRows ?? 16);
+                var emptyRows = new TrackerRow[len];
+                Array.Fill(emptyRows, TrackerRow.Empty);
+                newPid = arr.Patterns.Count;
+                arr.Patterns.Add(MutablePatternData.FromTrackerRows(emptyRows));
+            }
+        }
+        else
+        {
+            newPid = clonePattern ? curPid : 0;
+        }
+
+        int insertAt = clampedSlot + 1;
+        chOrd.Slots.Insert(insertAt, new MutableOrderSlot { PatternId = newPid, RepeatCount = 1, Transpose = 0 });
+        if (chOrd.LoopOrderIndex >= insertAt)
+            chOrd.LoopOrderIndex = Math.Clamp(chOrd.LoopOrderIndex + 1, 0, chOrd.Slots.Count - 1);
+        CommitArrangementStructureEdit(ch, insertAt, "Insert Order Slot");
+    }
+
+    public void DuplicateOrderSlot(int ch, int slotIdx)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var chOrd = arr.ChannelOrders[ch];
+        if (slotIdx < 0 || slotIdx >= chOrd.Slots.Count) return;
+
+        PushUndoState();
+        int insertAt = slotIdx + 1;
+        chOrd.Slots.Insert(insertAt, chOrd.Slots[slotIdx].Clone());
+        if (chOrd.LoopOrderIndex >= insertAt)
+            chOrd.LoopOrderIndex = Math.Clamp(chOrd.LoopOrderIndex + 1, 0, chOrd.Slots.Count - 1);
+        CommitArrangementStructureEdit(ch, insertAt);
+    }
+
+    public void DeleteOrderSlot(int ch, int slotIdx)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var chOrd = arr.ChannelOrders[ch];
+        if (chOrd.Slots.Count <= 1 || slotIdx < 0 || slotIdx >= chOrd.Slots.Count) return;
+
+        PushUndoState();
+        chOrd.Slots.RemoveAt(slotIdx);
+        if (chOrd.LoopOrderIndex > slotIdx)
+            chOrd.LoopOrderIndex--;
+        chOrd.LoopOrderIndex = Math.Clamp(chOrd.LoopOrderIndex, 0, chOrd.Slots.Count - 1);
+        CommitArrangementStructureEdit(ch, Math.Min(slotIdx, chOrd.Slots.Count - 1));
+    }
+
+    public void MakeOrderSlotUnique(int ch, int slotIdx)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var chOrd = arr.ChannelOrders[ch];
+        if (slotIdx < 0 || slotIdx >= chOrd.Slots.Count) return;
+        if (arr.Patterns.Count >= Gt2Constants.MaxPatterns) return;
+
+        int srcPid = chOrd.Slots[slotIdx].PatternId;
+        if (srcPid < 0 || srcPid >= arr.Patterns.Count) return;
+
+        PushUndoState();
+        int newPid = arr.Patterns.Count;
+        arr.Patterns.Add(arr.Patterns[srcPid].Clone());
+        chOrd.Slots[slotIdx].PatternId = newPid;
+        CommitArrangementStructureEdit(ch, slotIdx);
+    }
+
+    public void MoveOrderSlot(int ch, int slotIdx, int delta)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || delta == 0 || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var chOrd = arr.ChannelOrders[ch];
+        int targetIdx = slotIdx + delta;
+        if (slotIdx < 0 || slotIdx >= chOrd.Slots.Count || targetIdx < 0 || targetIdx >= chOrd.Slots.Count)
+            return;
+
+        PushUndoState();
+        (chOrd.Slots[slotIdx], chOrd.Slots[targetIdx]) = (chOrd.Slots[targetIdx], chOrd.Slots[slotIdx]);
+        if (chOrd.LoopOrderIndex == slotIdx)
+            chOrd.LoopOrderIndex = targetIdx;
+        else if (chOrd.LoopOrderIndex == targetIdx)
+            chOrd.LoopOrderIndex = slotIdx;
+        CommitArrangementStructureEdit(ch, targetIdx);
+    }
+
+    public void SetOrderSlotRepeat(int ch, int slotIdx, int repeat)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var slots = arr.ChannelOrders[ch].Slots;
+        if (slotIdx < 0 || slotIdx >= slots.Count) return;
+        int clamped = Math.Clamp(repeat, 1, 16);
+        if (slots[slotIdx].RepeatCount == clamped) return;
+
+        PushUndoState();
+        slots[slotIdx].RepeatCount = clamped;
+        CommitArrangementStructureEdit(ch, slotIdx);
+    }
+
+    public void SetOrderSlotTranspose(int ch, int slotIdx, int transpose)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var slots = arr.ChannelOrders[ch].Slots;
+        if (slotIdx < 0 || slotIdx >= slots.Count) return;
+        int clamped = Math.Clamp(transpose, -16, 14);
+        if (slots[slotIdx].Transpose == clamped) return;
+
+        PushUndoState();
+        slots[slotIdx].Transpose = clamped;
+        CommitArrangementStructureEdit(ch, slotIdx);
+    }
+
+    public void SetChannelLoopOrderIndex(int ch, int slotIdx)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var chOrd = arr.ChannelOrders[ch];
+        int clamped = Math.Clamp(slotIdx, 0, Math.Max(0, chOrd.Slots.Count - 1));
+        if (chOrd.LoopOrderIndex == clamped) return;
+
+        PushUndoState();
+        chOrd.LoopOrderIndex = clamped;
+        CommitArrangementStructureEdit(ch, clamped);
+    }
+
+    public void ResizeFocusedPattern(int newLen)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || Snapshot is not { } snap) return;
+        var entry = snap.FindOrderEntryAtRow(SelectedChannel, SelectedRow);
+        if (entry is not null && (SelectedRow < entry.StartRow || SelectedRow >= entry.EndRow))
+            entry = null;
+        int pid = entry?.PatternId ?? FocusedPatternId;
+        if (pid < 0 || pid >= arr.Patterns.Count) return;
+        int clamped = Math.Clamp(newLen, 1, Gt2Constants.MaxPatternRows);
+        if (arr.Patterns[pid].RowCount == clamped) return;
+
+        PushUndoState();
+        arr.ResizePattern(pid, clamped);
+        CommitArrangementStructureEdit(SelectedChannel, entry?.OrderIndex ?? 0);
+    }
+
+    public void ExecuteOrderContextAction(int ch, int slotIdx, OrderContextAction action)
+    {
+        var arr = EnsureMutableArrangement();
+        if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
+        var chOrd = arr.ChannelOrders[ch];
+        if (slotIdx < 0 || slotIdx >= chOrd.Slots.Count) return;
+        var slot = chOrd.Slots[slotIdx];
+
+        switch (action)
+        {
+            case OrderContextAction.NewEmpty:
+                AssignOrderSlotPattern(ch, slotIdx, arr.Patterns.Count);
+                break;
+            case OrderContextAction.MakeUnique:
+                MakeOrderSlotUnique(ch, slotIdx);
+                break;
+            case OrderContextAction.InsertSlot:
+                InsertOrderSlot(ch, slotIdx, clonePattern: false);
+                break;
+            case OrderContextAction.DuplicateSlot:
+                DuplicateOrderSlot(ch, slotIdx);
+                break;
+            case OrderContextAction.DeleteSlot:
+                DeleteOrderSlot(ch, slotIdx);
+                break;
+            case OrderContextAction.RepeatIncrement:
+                SetOrderSlotRepeat(ch, slotIdx, slot.RepeatCount + 1);
+                break;
+            case OrderContextAction.RepeatDecrement:
+                SetOrderSlotRepeat(ch, slotIdx, slot.RepeatCount - 1);
+                break;
+            case OrderContextAction.TransposeIncrement:
+                SetOrderSlotTranspose(ch, slotIdx, slot.Transpose + 1);
+                break;
+            case OrderContextAction.TransposeDecrement:
+                SetOrderSlotTranspose(ch, slotIdx, slot.Transpose - 1);
+                break;
+            case OrderContextAction.TransposeReset:
+                SetOrderSlotTranspose(ch, slotIdx, 0);
+                break;
+            case OrderContextAction.SetLoop:
+                SetChannelLoopOrderIndex(ch, slotIdx);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(action), action, null);
+        }
+    }
+
+    public async Task OptimizeAndDeduplicatePatternsAsync()
     {
         if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
-        var (start, len) = GetCurrentBarBlockRange();
-        if (start + len >= snap.TotalRows) return;
 
-        PushUndoState();
-        // Shift rows after the block down by len, then copy block into [start+len .. start+2*len-1]
-        for (int ch = 0; ch < snap.TotalVoices; ch++)
+        int expectedSubtune = _session.ActiveSubtuneIndex;
+        bool expectedStandalone = _session.IsStandaloneMode;
+        var expectedSong = _session.StandaloneSong;
+        string expectedInput = _session.InputPath;
+
+        var activeArr = GetActiveMutableArrangement();
+        var prevLoopRows = new int?[snap.TotalVoices];
+        for (int c = 0; c < snap.TotalVoices && c < snap.ChannelOrders.Count; c++)
         {
-            var col = snap.ChannelRows[ch];
-            for (int r = snap.TotalRows - 1; r >= start + len * 2; r--)
-            {
-                var src = col[r - len];
-                WriteFullOverride(ch, r, src);
-            }
-            for (int i = 0; i < len && start + len + i < snap.TotalRows; i++)
-            {
-                var src = col[start + i];
-                WriteFullOverride(ch, start + len + i, src);
-            }
+            int oldLoopSlot = activeArr is not null && c < activeArr.ChannelOrders.Count
+                ? activeArr.ChannelOrders[c].LoopOrderIndex
+                : (c < snap.ChannelLoopOrderIndices.Count ? snap.ChannelLoopOrderIndices[c] : 0);
+            if (oldLoopSlot > 0 && oldLoopSlot < snap.ChannelOrders[c].Count)
+                prevLoopRows[c] = snap.ChannelOrders[c][oldLoopSlot].StartRow;
         }
-        SelectedRow = Math.Min(snap.TotalRows - 1, start + len);
-        CommitLiveEdit(advanceRow: false);
+
+        var beforeArr = activeArr?.Clone()
+            ?? MutableArrangementData.FromPatternsAndOrders(snap.Patterns, snap.ChannelOrders, snap.ChannelLoopOrderIndices);
+        var before = _session.CaptureTrackerState() with { Arrangement = beforeArr };
+
+        var chRowsList = snap.ChannelRows.Select(c => c.ToList()).ToList();
+        var instruments = snap.Instruments.ToList();
+        var tables = snap.Tables;
+        int? overridePlen = _session.BuildPreviewOptions().PatternLen;
+        int?[]? chPatLens = _session.SnapshotChannelPatternLens();
+
+        var (patterns, chOrders, _, _) = await Task.Run(() =>
+            PatternOptimizer.OptimizePatternsAndOrderlists(
+                chRowsList, snap.TotalRows, overridePlen, instruments, tables, chPatLens));
+
+        if (_disposed
+            || !ReferenceEquals(Snapshot, snap)
+            || _session.ActiveSubtuneIndex != expectedSubtune
+            || _session.IsStandaloneMode != expectedStandalone
+            || !ReferenceEquals(_session.StandaloneSong, expectedSong)
+            || !string.Equals(_session.InputPath, expectedInput, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var patRo = patterns.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
+        var decodedOrders = new List<IReadOnlyList<TrackerOrderEntry>>(chOrders.Count);
+        var loopIndices = new List<int>(chOrders.Count);
+        for (int c = 0; c < chOrders.Count; c++)
+        {
+            var (entries, loopIdx) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(chOrders[c], patRo);
+            if (c < prevLoopRows.Length && prevLoopRows[c] is int loopRow && entries.Count > 0)
+            {
+                int mapped = entries.Count - 1;
+                for (int s = 0; s < entries.Count; s++)
+                {
+                    if ((entries[s].StartRow <= loopRow && loopRow < entries[s].EndRow) || entries[s].StartRow >= loopRow)
+                    {
+                        mapped = s;
+                        break;
+                    }
+                }
+                loopIdx = mapped;
+            }
+            decodedOrders.Add(entries);
+            loopIndices.Add(loopIdx);
+        }
+
+        var optimizedArr = MutableArrangementData.FromPatternsAndOrders(patRo, decodedOrders, loopIndices);
+        SetActiveMutableArrangement(optimizedArr);
+        var (ch, slotIdx) = ResolveFocusedOrderSlot();
+        CommitArrangementStructureEdit(ch, slotIdx, undoLabel: null);
+        if (!_session.UndoHistory.IsRestoring)
+        {
+            var after = _session.CaptureTrackerState();
+            _session.UndoHistory.Push(new DelegateUndoCommand(
+                "Optimize Patterns",
+                undo: () => _session.RestoreTrackerState(before),
+                redo: () => _session.RestoreTrackerState(after)));
+        }
     }
 
-    public void MoveCurrentOrderBlock(int deltaBlocks)
+    private void CommitArrangementStructureEdit(int focusCh, int focusSlotIdx, string? undoLabel = "Orderlist Edit")
     {
-        if (Snapshot is not { } snap || snap.TotalRows <= 0 || deltaBlocks == 0) return;
-        var (start, len) = GetCurrentBarBlockRange();
-        int target = start + deltaBlocks * len;
-        if (target < 0 || target + len > snap.TotalRows) return;
-
-        PushUndoState();
-        for (int ch = 0; ch < snap.TotalVoices; ch++)
+        var arr = GetActiveMutableArrangement();
+        if (arr is null)
         {
-            var col = snap.ChannelRows[ch];
-            for (int i = 0; i < len; i++)
+            DiscardPendingUndo();
+            return;
+        }
+
+        _session.TrackerBaselineArrangement = null;
+        _pendingEditedCells.Clear();
+        _session.TrackerOverrides.Clear();
+        ResetBypassEditsQuietly();
+        RebuildOverrideLookup();
+
+        RebuildSnapshotImmediate(arr);
+        if (Snapshot is { } snap)
+        {
+            if (_session.StandaloneSong is { } spec)
+                spec.Bars = Math.Clamp((int)Math.Ceiling(snap.TotalRows / (double)Math.Max(1, snap.BarRows)), 1, 256);
+
+            int ch = Math.Clamp(focusCh, 0, Math.Max(0, snap.TotalVoices - 1));
+            SelectedChannel = ch;
+            if (ch < snap.ChannelOrders.Count && snap.ChannelOrders[ch].Count > 0)
             {
-                var a = col[start + i];
-                var b = col[target + i];
-                WriteFullOverride(ch, start + i, b);
-                WriteFullOverride(ch, target + i, a);
+                int slot = Math.Clamp(focusSlotIdx, 0, snap.ChannelOrders[ch].Count - 1);
+                var entry = snap.ChannelOrders[ch][slot];
+                SelectedRow = Math.Clamp(entry.StartRow, 0, Math.Max(0, snap.TotalRows - 1));
+                ApplyFocusedPattern(ch, entry);
+                OrderSlotFocused?.Invoke(ch, slot);
             }
+            UpdateCellSummary();
         }
-        SelectedRow = target;
-        CommitLiveEdit(advanceRow: false);
+
+        _session.MarkDirty();
+        _session.NotifyTrackerOverridesChanged();
+        VisualsChanged?.Invoke();
+        if (undoLabel is not null)
+            CommitPendingUndo(undoLabel);
+        else
+            DiscardPendingUndo();
     }
 
-    public void DeleteCurrentOrderBlock()
+    private void RebuildSnapshotImmediate(MutableArrangementData arr, TrackerRow[][]? preExpandedRows = null, int? preTotalRows = null)
     {
-        if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
-        var (start, len) = GetCurrentBarBlockRange();
-
-        PushUndoState();
-        var empty = new TrackerRow { Note = Gt2Constants.NoteRest };
-        for (int ch = 0; ch < snap.TotalVoices; ch++)
+        var oldSnap = Snapshot;
+        int numSids = oldSnap?.NumSids ?? _session.NumSids;
+        int voices = numSids * 3;
+        TrackerRow[][] chRows;
+        int totalRows;
+        if (preExpandedRows is not null && preTotalRows.HasValue)
         {
-            var col = snap.ChannelRows[ch];
-            for (int r = start; r < snap.TotalRows - len; r++)
-                WriteFullOverride(ch, r, col[r + len]);
-            for (int r = Math.Max(start, snap.TotalRows - len); r < snap.TotalRows; r++)
-                WriteFullOverride(ch, r, empty);
+            chRows = preExpandedRows;
+            totalRows = Math.Max(1, preTotalRows.Value);
         }
-        CommitLiveEdit(advanceRow: false);
-    }
+        else
+        {
+            chRows = arr.ExpandToChannelRows(voices, out totalRows);
+            totalRows = Math.Max(1, totalRows);
+            if (!_session.BypassTrackerEdits && _session.TrackerOverrides.Count > 0)
+                TrackerCellOverride.ApplyTo(chRows, _session.TrackerOverrides);
+        }
 
-    private void WriteFullOverride(int ch, int row, TrackerRow src)
-    {
-        var ov = GetOrCreateOverride(ch, row);
-        ov.Note = src.Note;
-        ov.Inst = src.Inst;
-        ov.Cmd = src.Cmd;
-        ov.Data = src.Data;
+        int barRows = oldSnap?.BarRows ?? (_session.StandaloneSong?.BarRows ?? 16);
+        int beatRows = oldSnap?.BeatRows ?? Math.Clamp(_session.StandaloneSong?.RowsPerBeat ?? 4, 2, 8);
+        int tsNum = _session.IsStandaloneMode && _session.StandaloneSong is { } stSpecMeter ? stSpecMeter.TsNum : (oldSnap?.TsNum ?? 4);
+        int tsDen = _session.IsStandaloneMode && _session.StandaloneSong is { } stSpecDen ? stSpecDen.TsDen : (oldSnap?.TsDen ?? 4);
+        double secPerRow = _session.IsStandaloneMode && _session.StandaloneSong is { } stSpecBpm
+            ? stSpecBpm.SecPerRow
+            : (oldSnap?.SecPerRow ?? 0.125);
+        var instruments = PreviewAudioService.LastSidInstruments.Count > 0
+            ? PreviewAudioService.LastSidInstruments.ToList()
+            : (oldSnap?.Instruments.ToList() ?? []);
+        var tables = oldSnap?.Tables ?? new SongTables();
+        var chipModels = oldSnap?.ChipModels ?? Enumerable.Repeat(_session.Is6581 ? SidChipModel.Mos6581 : SidChipModel.Mos8580, numSids).ToArray();
+
+        int ms = _session.Multispeed;
+        double frameHz = _session.VideoStandardIndex == 1 ? 60.0 : 50.0;
+        double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
+        int fallbackTicks = Math.Clamp((int)Math.Round(secPerRow * tickHz), 2, 127);
+        double[] rowTimes = SngReader.ComputeRowTimestamps(chRows, tables, totalRows, tickHz, fallbackTicks);
+        double totalDurSec = rowTimes.Length > totalRows ? rowTimes[totalRows] : totalRows * secPerRow;
+        double avgSecPerRow = totalRows > 0 && totalDurSec > 0 ? totalDurSec / totalRows : secPerRow;
+
+        int stropheCount = oldSnap?.StropheCount ?? 1;
+        int stropheStride = stropheCount > 1 ? Math.Max(1, totalRows / stropheCount) : totalRows;
+
+        var newSnap = PreviewTrackerSnapshot.BuildFromArrangement(
+            arr, chRows, totalRows, avgSecPerRow, barRows, beatRows, stropheStride, stropheCount,
+            tsNum, tsDen, numSids, chipModels, instruments, tables, rowTimes);
+
+        PreviewAudioService.SetTrackerSnapshot(newSnap);
+        if (_session.IsStandaloneMode || GetActiveMutableArrangement() is { Patterns.Count: > 0 })
+            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(newSnap);
+        Snapshot = newSnap;
+        HasSnapshot = newSnap.TotalRows > 0;
+        var models = string.Join("/", newSnap.ChipModels.Select(m => m == SidChipModel.Mos6581 ? "6581" : "8580"));
+        StatsText = $"{newSnap.NumSids}× SID ({models}) · {newSnap.TotalVoices}V · {newSnap.Patterns.Count} Patterns · {newSnap.ReusePct:F0}% Dedup · {newSnap.TsNum}/{newSnap.TsDen}";
+        SelectedRow = Math.Clamp(SelectedRow, 0, Math.Max(0, newSnap.TotalRows - 1));
+        SelectedChannel = Math.Clamp(SelectedChannel, 0, Math.Max(0, newSnap.TotalVoices - 1));
+        UpdateBudgetMetrics(newSnap);
+        SyncFocusedPatternFromSelection();
+        UpdateCellSummary();
     }
 
     // ───────────────────────────── C64 Budget, Raster & Register Metrics ─────────────────────────────
@@ -748,6 +1268,7 @@ public sealed partial class TrackerViewModel
         new("toggle_drums", Loc.Instance["TrackerCmdToggleDrums"], "", Loc.Instance["TrackerCmdCatTools"]),
         new("find_replace", Loc.Instance["TrackerCmdFindReplace"], "Ctrl+H", Loc.Instance["TrackerCmdCatTools"]),
         new("next_conflict", Loc.Instance["TrackerCmdNextConflict"], "", Loc.Instance["TrackerCmdCatDiag"]),
+        new("optimize_patterns", Loc.Instance["TrackerOptimizePatterns"], "", Loc.Instance["TrackerCmdCatTools"]),
         new("stream_u64", Loc.Instance["TrackerCmdStreamU64"], "", Loc.Instance["TrackerCmdCatHardware"]),
         new("bypass_edits", Loc.Instance["TrackerCmdBypassEdits"], "", Loc.Instance["TrackerCmdCatEditor"]),
         new("capture_notes", Loc.Instance["TrackerCmdCaptureNotes"], "", Loc.Instance["TrackerCmdCatEditor"]),
@@ -899,7 +1420,7 @@ public sealed partial class TrackerViewModel
         }
 
         if (count > 0)
-            CommitLiveEdit(advanceRow: false);
+            CommitLiveEdit(advanceRow: false, "Replace Instrument");
         return count;
     }
 
@@ -943,7 +1464,7 @@ public sealed partial class TrackerViewModel
         }
 
         if (count > 0)
-            CommitLiveEdit(advanceRow: false);
+            CommitLiveEdit(advanceRow: false, "Strip FX");
         return count;
     }
 
@@ -1115,6 +1636,6 @@ public sealed partial class TrackerViewModel
             }
         }
 
-        CommitLiveEdit(advanceRow: false);
+        CommitLiveEdit(advanceRow: false, "Drum Pattern");
     }
 }

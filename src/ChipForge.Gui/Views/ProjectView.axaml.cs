@@ -110,9 +110,10 @@ public partial class ProjectView : UserControl
             await _vm.Conversion.ApplyRamAdviceAsync(adv);
     }
 
-    private void OnBatchRowClick(object? sender, RoutedEventArgs e)
+    private async void OnBatchRowClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null || sender is not Button { Tag: BatchResultRow row }) return;
+        if (!await _vm.Actions.ConfirmReplaceActiveAsync()) return;
         _vm.Session.SetMidiInput(row.MidiPath);
         _vm.Session.OutputPath = row.Result.SngPath;
         _vm.Session.ClearDirty();

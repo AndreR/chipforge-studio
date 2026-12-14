@@ -33,7 +33,7 @@ public sealed class ShellActions
     private IStorageProvider Storage => _top.StorageProvider;
     private ProjectSession Session => _vm.Session;
 
-    private async Task<bool> ConfirmReplaceActiveAsync() =>
+    public async Task<bool> ConfirmReplaceActiveAsync() =>
         !Session.HasUnsavedChanges || ConfirmDiscardChangesAsync is null || await ConfirmDiscardChangesAsync();
 
     // ───────────────────────────── Input / output ─────────────────────────────
@@ -106,6 +106,7 @@ public sealed class ShellActions
 
     public async Task OpenBatchFolderAsync()
     {
+        if (!await ConfirmReplaceActiveAsync()) return;
         var folders = await Storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
             Title = Loc.Instance["DlgSelectBatch"],
@@ -116,6 +117,7 @@ public sealed class ShellActions
         if (string.IsNullOrWhiteSpace(folder)) return;
         PickerFolderHelper.Remember("batch", folder, isFolder: true);
         Session.SetBatchInput(folder);
+        Session.ClearDirty();
     }
 
     public async Task BrowseOutputAsync()
@@ -243,7 +245,7 @@ public sealed class ShellActions
                 Session.LoadProject(path);
                 Session.ClearDirty();
                 _vm.AddRecentFile(path);
-                _vm.ShowToast(Loc.Format("ToastProjectLoaded", Path.GetFileName(path)));
+                ShowProjectLoadedToast(path);
             }
             catch (Exception ex)
             {
@@ -317,7 +319,7 @@ public sealed class ShellActions
             Session.ClearDirty();
             _vm.AddRecentFile(path);
             _vm.Log.Append($"[Project] Loaded: {path}");
-            _vm.ShowToast(Loc.Format("ToastProjectLoaded", Path.GetFileName(path)));
+            ShowProjectLoadedToast(path);
         }
         catch (Exception ex)
         {
@@ -328,19 +330,42 @@ public sealed class ShellActions
 
     public async Task<bool> SaveProjectAsync()
     {
-        var suggested = Session.HasMidi
-            ? Path.GetFileNameWithoutExtension(Session.InputPath) + ".chipforge"
-            : "arrangement.chipforge";
+        if (!string.IsNullOrWhiteSpace(Session.ActiveProjectPath))
+        {
+            string? dir = Path.GetDirectoryName(Session.ActiveProjectPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                return SaveProjectToPath(Session.ActiveProjectPath);
+        }
+        return await SaveProjectAsAsync();
+    }
+
+    public async Task<bool> SaveProjectAsAsync()
+    {
+        string suggested;
+        if (!string.IsNullOrWhiteSpace(Session.ActiveProjectPath))
+            suggested = Path.GetFileName(Session.ActiveProjectPath);
+        else if (Session.IsStandaloneMode && !string.IsNullOrWhiteSpace(Session.SongTitle))
+            suggested = SanitizeFileName(Session.SongTitle) + ".chipforge";
+        else if (!string.IsNullOrWhiteSpace(Session.InputPath))
+            suggested = Path.GetFileNameWithoutExtension(Session.InputPath) + ".chipforge";
+        else
+            suggested = "untitled_sid.chipforge";
+
         var file = await Storage.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = Loc.Instance["DlgSaveProject"],
             SuggestedFileName = suggested,
             DefaultExtension = "chipforge",
-            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "project", Session.InputPath),
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "project", Session.ActiveProjectPath ?? Session.InputPath),
             FileTypeChoices = [new FilePickerFileType("ChipForge Project") { Patterns = ["*.chipforge"] }],
         });
         var path = file?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(path)) return false;
+        return SaveProjectToPath(path);
+    }
+
+    private bool SaveProjectToPath(string path)
+    {
         PickerFolderHelper.Remember("project", path);
         try
         {
@@ -354,8 +379,25 @@ public sealed class ShellActions
         catch (Exception ex)
         {
             _vm.Log.Append($"ERROR saving project: {ex.Message}");
+            _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
             return false;
         }
+    }
+
+    private void ShowProjectLoadedToast(string path)
+    {
+        if (!string.IsNullOrWhiteSpace(Session.MissingProjectSourcePath))
+            _vm.ShowToast(Loc.Format("ToastMissingProjectSource", Path.GetFileName(Session.MissingProjectSourcePath)), 5000);
+        else
+            _vm.ShowToast(Loc.Format("ToastProjectLoaded", Path.GetFileName(path)));
+    }
+
+    private static string SanitizeFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var chars = name.Trim().Select(c => Array.IndexOf(invalid, c) >= 0 ? '_' : c).ToArray();
+        string cleaned = new string(chars).Trim(' ', '.');
+        return string.IsNullOrWhiteSpace(cleaned) ? "untitled_sid" : cleaned;
     }
 
     // ───────────────────────────── Export ─────────────────────────────
@@ -429,6 +471,7 @@ public sealed class ShellActions
             {
                 if (!await ConfirmReplaceActiveAsync()) return;
                 Session.SetBatchInput(path);
+                Session.ClearDirty();
                 _vm.Log.Append($"[Drop] Batch folder: {path}");
                 _vm.ActiveWorkspace = Workspace.Project;
                 return;
@@ -481,7 +524,7 @@ public sealed class ShellActions
                 Session.ClearDirty();
                 _vm.AddRecentFile(path);
                 _vm.Log.Append($"[Drop] Project: {Path.GetFileName(path)}");
-                _vm.ShowToast(Loc.Format("ToastProjectLoaded", Path.GetFileName(path)));
+                ShowProjectLoadedToast(path);
             }
             else
             {

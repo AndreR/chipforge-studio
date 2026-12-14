@@ -27,9 +27,12 @@ public sealed partial class TimelineViewModel : ObservableObject
         _session.StrophePlanReplaced += Rebuild;
         _session.TracksChanged += Rebuild;
         _session.OptionsChanged += OnSessionOptionsChanged;
+        _session.TrackerStateRestored += OnTrackerStateRestored;
         _preview.SidInstrumentsRefreshed += OnPreviewRefreshed;
         Rebuild();
     }
+
+    private void OnTrackerStateRestored(TrackerStateSnapshot _) => Rebuild();
 
     public ProjectSession Session => _session;
     public PreviewController Preview => _preview;
@@ -394,6 +397,7 @@ public sealed partial class TimelineViewModel : ObservableObject
 
     private void CommitTrackerOverrideEdit(bool triggerPreviewRender = true)
     {
+        _session.MarkDirty();
         _session.NotifyTrackerOverridesChanged();
         if (triggerPreviewRender && _session.HasActiveSong && !_preview.IsRendering)
             _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Timeline");
@@ -412,13 +416,25 @@ public sealed partial class TimelineViewModel : ObservableObject
         for (int r = row; r >= 0; r--)
             if (col[r].Inst > 0) { instId = col[r].Inst; break; }
 
+        _session.EnsureTrackerBaselineArrangement(snap);
+        var before = _session.CaptureTrackerState();
+
         var existing = UpsertTrackerOverride(ch, row);
         existing.Note = gt2Note;
         existing.Inst = instId;
 
+        _session.ApplyEditedCellsToArrangementAndSnapshot(snap, [(ch, row)]);
+        if (_session.IsStandaloneMode || _session.MutableArrangement is not null)
+            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
+
         if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
             PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.24f);
 
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            "Draw Note",
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after)));
         CommitTrackerOverrideEdit();
     }
 
@@ -429,10 +445,22 @@ public sealed partial class TimelineViewModel : ObservableObject
         int ch = Math.Clamp(voiceIdx, 0, snap.TotalVoices - 1);
         int row = snap.RowForTime(timeSec);
 
+        _session.EnsureTrackerBaselineArrangement(snap);
+        var before = _session.CaptureTrackerState();
+
         var existing = UpsertTrackerOverride(ch, row);
         existing.Note = Gt2Constants.NoteRest;
         existing.Inst = 0;
 
+        _session.ApplyEditedCellsToArrangementAndSnapshot(snap, [(ch, row)]);
+        if (_session.IsStandaloneMode || _session.MutableArrangement is not null)
+            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
+
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            "Delete Note",
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after)));
         CommitTrackerOverrideEdit();
     }
 
@@ -444,6 +472,10 @@ public sealed partial class TimelineViewModel : ObservableObject
         int startRow = snap.RowForTime(startSec);
         int endRow = Math.Clamp(snap.RowForTime(newEndSec), startRow + 1, snap.TotalRows - 1);
 
+        _session.EnsureTrackerBaselineArrangement(snap);
+        var before = _session.CaptureTrackerState();
+        var editedCells = new List<(int Ch, int Row)>();
+
         // Clear any intermediate gate-offs between startRow+1 and endRow-1
         var col = snap.ChannelRows[ch];
         for (int r = startRow + 1; r < endRow; r++)
@@ -452,6 +484,7 @@ public sealed partial class TimelineViewModel : ObservableObject
             {
                 var clr = UpsertTrackerOverride(ch, r);
                 clr.Note = Gt2Constants.NoteRest;
+                editedCells.Add((ch, r));
             }
         }
 
@@ -461,8 +494,21 @@ public sealed partial class TimelineViewModel : ObservableObject
             var ov = UpsertTrackerOverride(ch, endRow);
             ov.Note = Gt2Constants.NoteKeyOff;
             ov.Inst = 0;
+            editedCells.Add((ch, endRow));
         }
 
+        if (editedCells.Count == 0)
+            return;
+
+        _session.ApplyEditedCellsToArrangementAndSnapshot(snap, editedCells);
+        if (_session.IsStandaloneMode || _session.MutableArrangement is not null)
+            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
+
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            "Resize Note",
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after)));
         CommitTrackerOverrideEdit();
     }
 
@@ -474,14 +520,26 @@ public sealed partial class TimelineViewModel : ObservableObject
         int row = snap.RowForTime(startSec);
         byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (newPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
 
+        _session.EnsureTrackerBaselineArrangement(snap);
+        var before = _session.CaptureTrackerState();
+
         var ov = UpsertTrackerOverride(ch, row);
         ov.Note = gt2Note;
+
+        _session.ApplyEditedCellsToArrangementAndSnapshot(snap, [(ch, row)]);
+        if (_session.IsStandaloneMode || _session.MutableArrangement is not null)
+            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
 
         byte instId = snap.ChannelRows[ch][row].Inst;
         if (instId == 0) instId = 1;
         if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
             PreviewAudioService.AuditionSidInstrument(ins, newPitch, _session.Is6581, _session.Multispeed, 0.22f);
 
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            "Move Note",
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after)));
         CommitTrackerOverrideEdit();
     }
 
@@ -493,6 +551,9 @@ public sealed partial class TimelineViewModel : ObservableObject
         int ch = EffectiveFocusedVoice >= 0 ? EffectiveFocusedVoice : 0;
         ch = Math.Clamp(ch, 0, snap.TotalVoices - 1);
         int row = snap.RowForTime(timeSec);
+
+        _session.EnsureTrackerBaselineArrangement(snap);
+        var before = _session.CaptureTrackerState();
 
         var ov = UpsertTrackerOverride(ch, row);
 
@@ -517,7 +578,13 @@ public sealed partial class TimelineViewModel : ObservableObject
             }
         }
 
-        TrackerCellOverride.ApplyTo(snap.ChannelRows, [ov]);
+        _session.ApplyEditedCellsToArrangementAndSnapshot(snap, [(ch, row)]);
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.PushCoalesced(
+            "timeline:auto",
+            "Automation",
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after));
         CommitTrackerOverrideEdit(triggerPreviewRender: false);
         DataChanged?.Invoke();
     }
@@ -629,17 +696,30 @@ public sealed partial class TimelineViewModel : ObservableObject
         List<BarOverride>? list = sel.LaneIndex == 0 ? entry.LeadBarOverrides : ResolveSlot(sel.LaneIndex, sel.StropheIndex)?.BarOverrides;
         if (list is null) return;
 
+        var beforePlan = ProjectSession.CloneStrophePlan(_session.StrophePlan);
+        bool removed = false;
         for (int b = sel.StartBar; b <= sel.EndBar; b++)
-            RemoveBarFromList(list, b);
+            removed |= RemoveBarFromList(list, b);
+        if (!removed)
+            return;
 
         _session.MarkArrangementEdited();
         SyncInspectorFromSelection();
         DataChanged?.Invoke();
+        var afterPlan = ProjectSession.CloneStrophePlan(_session.StrophePlan);
+        if (!_session.UndoHistory.IsRestoring)
+        {
+            _session.UndoHistory.Push(new DelegateUndoCommand(
+                "Reset Bars",
+                undo: () => _session.RestoreStrophePlan(beforePlan),
+                redo: () => _session.RestoreStrophePlan(afterPlan)));
+        }
     }
 
     private void ApplyBarMutation(int laneIdx, int stropheIdx, int startBar, int endBar, Action<BarOverride, bool> mutate)
     {
         if (stropheIdx < 0 || stropheIdx >= _session.StrophePlan.Count) return;
+        var beforePlan = ProjectSession.CloneStrophePlan(_session.StrophePlan);
         var entry = _session.StrophePlan[stropheIdx];
         List<BarOverride> list;
         bool defaultMuted;
@@ -673,15 +753,25 @@ public sealed partial class TimelineViewModel : ObservableObject
         _session.MarkArrangementEdited();
         SyncInspectorFromSelection();
         DataChanged?.Invoke();
+        var afterPlan = ProjectSession.CloneStrophePlan(_session.StrophePlan);
+        if (!_session.UndoHistory.IsRestoring)
+        {
+            _session.UndoHistory.Push(new DelegateUndoCommand(
+                "Timeline Clip Edit",
+                undo: () => _session.RestoreStrophePlan(beforePlan),
+                redo: () => _session.RestoreStrophePlan(afterPlan)));
+        }
     }
 
-    private static void RemoveBarFromList(List<BarOverride> list, int bar)
+    private static bool RemoveBarFromList(List<BarOverride> list, int bar)
     {
+        bool anyRemoved = false;
         for (int i = list.Count - 1; i >= 0; i--)
         {
             var ov = list[i];
             if (bar < ov.StartBar || bar > ov.EndBar) continue;
             list.RemoveAt(i);
+            anyRemoved = true;
             if (ov.StartBar < bar)
             {
                 var left = ov.Clone();
@@ -695,6 +785,7 @@ public sealed partial class TimelineViewModel : ObservableObject
                 list.Add(right);
             }
         }
+        return anyRemoved;
     }
 
     private void SyncInspectorFromSelection()

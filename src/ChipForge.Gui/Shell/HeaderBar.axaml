@@ -97,6 +97,9 @@
               <MenuItem Header="{l:T SaveProject}" InputGesture="Ctrl+S" Click="OnSaveProjectClick">
                 <MenuItem.Icon><PathIcon Data="{StaticResource IconSave}" /></MenuItem.Icon>
               </MenuItem>
+              <MenuItem Header="{l:T SaveProjectAs}" InputGesture="Ctrl+Shift+S" Click="OnSaveProjectAsClick">
+                <MenuItem.Icon><PathIcon Data="{StaticResource IconSave}" /></MenuItem.Icon>
+              </MenuItem>
             </MenuFlyout>
           </Button.Flyout>
         </Button>
@@ -199,6 +202,15 @@
         </Button>
         <Button Classes="ghost icon" Click="OnSaveProjectClick" ToolTip.Tip="{l:T SaveProjectTip}">
           <PathIcon Data="{StaticResource IconSave}" />
+        </Button>
+        <Separator Classes="v" />
+        <Button Classes="ghost icon" Name="UndoButton" Click="OnUndoClick"
+                IsEnabled="{Binding CanUndo}" ToolTip.Tip="{Binding UndoTip}">
+          <PathIcon Data="{StaticResource IconUndo}" />
+        </Button>
+        <Button Classes="ghost icon" Name="RedoButton" Click="OnRedoClick"
+                IsEnabled="{Binding CanRedo}" ToolTip.Tip="{Binding RedoTip}">
+          <PathIcon Data="{StaticResource IconRedo}" />
         </Button>
         <Separator Classes="v" />
 

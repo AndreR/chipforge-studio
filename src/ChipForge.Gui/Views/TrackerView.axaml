@@ -85,6 +85,7 @@
                 <MenuItem Header="{l:T TrackerNewSong}" Click="OnNewStandaloneSongClick" />
                 <MenuItem Header="{l:T TrackerOpenSng}" Click="OnImportSngClick" />
                 <MenuItem Header="{l:T TrackerExportMid}" IsEnabled="{Binding Tracker.HasSnapshot}" Click="OnExportMidiClick" />
+                <MenuItem Header="{l:T TrackerOptimizePatterns}" IsEnabled="{Binding Tracker.HasSnapshot}" Click="OnOptimizePatternsClick" />
                 <Separator />
                 <MenuItem Header="{l:T TrackerTplC64Game}" Tag="c64_game" Click="OnSongTemplateClick" />
                 <MenuItem Header="{l:T TrackerTplOrchestral}" Tag="orchestral_3sid" Click="OnSongTemplateClick" />
@@ -264,20 +265,26 @@
               ClipToBounds="True">
         <Grid RowDefinitions="Auto,*">
           <Border Grid.Row="0" Background="{DynamicResource BgCardHeaderBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1" Padding="6,4">
-            <DockPanel LastChildFill="False">
-              <TextBlock DockPanel.Dock="Left" Text="{l:T TrackerOrderBlocksTitle}" FontSize="9" FontWeight="SemiBold"
+            <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="4" RowSpacing="3">
+              <TextBlock Text="{l:T TrackerOrderBlocksTitle}" FontSize="9" FontWeight="SemiBold"
                          Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="2">
-                <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="{l:T TrackerDupBlock}"
-                        Click="OnDuplicateOrderBlockClick" ToolTip.Tip="{l:T TrackerDupBlockTip}" />
-                <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="↑"
-                        Click="OnMoveOrderBlockUpClick" ToolTip.Tip="{l:T TrackerMoveBlockUpTip}" />
-                <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="↓"
-                        Click="OnMoveOrderBlockDownClick" ToolTip.Tip="{l:T TrackerMoveBlockDownTip}" />
-                <Button Classes="ghost dense" Padding="5,1" MinHeight="20" FontSize="9.5" Content="✕"
-                        Click="OnDeleteOrderBlockClick" ToolTip.Tip="{l:T TrackerDelBlockTip}" />
-              </StackPanel>
-            </DockPanel>
+              <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="2" RowSpacing="2">
+                <Button Classes="ghost dense" Padding="4,1" MinHeight="20" FontSize="9.5" Content="{l:T TrackerOrdNewPatBtn}"
+                        Click="OnNewOrderPatternClick" ToolTip.Tip="{l:T TrackerOrdMenuNewEmpty}" />
+                <Button Classes="ghost dense" Padding="4,1" MinHeight="20" FontSize="9.5" Content="{l:T TrackerOrdUniqueBtn}"
+                        Click="OnMakeOrderSlotUniqueClick" ToolTip.Tip="{l:T TrackerOrdMenuMakeUnique}" />
+                <Button Classes="ghost dense" Padding="4,1" MinHeight="20" FontSize="9.5" Content="{l:T TrackerOrdInsBtn}"
+                        Click="OnInsertOrderSlotClick" ToolTip.Tip="{l:T TrackerOrdMenuInsert}" />
+                <Button Classes="ghost dense" Padding="4,1" MinHeight="20" FontSize="9.5" Content="{l:T TrackerOrdDelBtn}"
+                        Click="OnDeleteOrderSlotClick" ToolTip.Tip="{l:T TrackerOrdMenuDelete}" />
+                <Button Classes="ghost dense" Padding="4,1" MinHeight="20" FontSize="9.5" Content="↑"
+                        Click="OnMoveOrderSlotUpClick" ToolTip.Tip="{l:T TrackerOrdMoveUpTip}" />
+                <Button Classes="ghost dense" Padding="4,1" MinHeight="20" FontSize="9.5" Content="↓"
+                        Click="OnMoveOrderSlotDownClick" ToolTip.Tip="{l:T TrackerOrdMoveDownTip}" />
+                <Button Classes="ghost dense" Padding="4,1" MinHeight="20" FontSize="9.5" Content="{l:T TrackerOrdLoopBtn}"
+                        Click="OnSetOrderLoopPointClick" ToolTip.Tip="{l:T TrackerOrdMenuSetLoop}" />
+              </FlexPanel>
+            </FlexPanel>
           </Border>
           <ScrollViewer Grid.Row="1" Name="OrderScroll"
                         HorizontalScrollBarVisibility="Auto"
@@ -315,6 +322,12 @@
               </StackPanel>
 
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="10,0,0,0">
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" ToolTip.Tip="{l:T TrackerResizePatternTip}">
+                  <TextBlock Text="{l:T TrackerPatLenLabel}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <NumericUpDown Name="SinglePatternLenSpinner" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5"
+                                 Minimum="1" Maximum="128" Increment="1" FormatString="0"
+                                 Value="{Binding Tracker.FocusedPatternLengthSpin, Mode=TwoWay}" />
+                </StackPanel>
                 <Border Classes="segGroup" ToolTip.Tip="{l:T TrackerScopeTip}">
                   <StackPanel Orientation="Horizontal">
                     <RadioButton Classes="seg" GroupName="trkScope" Content="1V" IsChecked="{Binding Tracker.IsScope1V}" />
@@ -730,8 +743,19 @@
                   <MenuItem Header="{l:T TrackerFxDynMed}" Tag="696" Click="OnFxPresetClick" />
                   <MenuItem Header="{l:T TrackerFxDynLoud}" Tag="6E6" Click="OnFxPresetClick" />
                   <Separator />
+                  <MenuItem Header="{l:T TrackerFxWavePulse}" Tag="741" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxWaveSaw}" Tag="721" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxWaveNoise}" Tag="781" Click="OnFxPresetClick" />
+                  <Separator />
                   <MenuItem Header="{l:T TrackerFxFilterOn}" Tag="A01" Click="OnFxPresetClick" />
                   <MenuItem Header="{l:T TrackerFxFilterOff}" Tag="B00" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxCutoffLow}" Tag="C40" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxCutoffMid}" Tag="C80" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxCutoffHigh}" Tag="CC0" Click="OnFxPresetClick" />
+                  <Separator />
+                  <MenuItem Header="{l:T TrackerFxVolFull}" Tag="D0F" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxVolHalf}" Tag="D08" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxSwing}" Tag="E01" Click="OnFxPresetClick" />
                   <MenuItem Header="{l:T TrackerFxTempoNorm}" Tag="F06" Click="OnFxPresetClick" />
                   <MenuItem Header="{l:T TrackerFxTempoSlow}" Tag="F08" Click="OnFxPresetClick" />
                   <Separator />

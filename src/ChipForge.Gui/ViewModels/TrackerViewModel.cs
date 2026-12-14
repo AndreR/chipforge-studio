@@ -53,6 +53,21 @@ public enum TrackerSubColumn
     FxDataLo = 5,
 }
 
+public enum OrderContextAction
+{
+    NewEmpty,
+    MakeUnique,
+    InsertSlot,
+    DuplicateSlot,
+    DeleteSlot,
+    RepeatIncrement,
+    RepeatDecrement,
+    TransposeIncrement,
+    TransposeDecrement,
+    TransposeReset,
+    SetLoop,
+}
+
 public sealed record TrackerTableRow(string IndexHex, string LeftHex, string RightHex, string Meaning);
 
 /// <summary>
@@ -83,6 +98,10 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         _session = session;
         _preview = preview;
         _session.MidiLoaded += OnDataInvalidated;
+        _session.ProjectLoaded += OnProjectLoaded;
+        _session.UndoHistory.HistoryChanged += OnUndoHistoryChanged;
+        _session.TrackerStateRestored += OnTrackerStateRestored;
+        _session.CaptureTrackerCursor = () => (SelectedRow, SelectedChannel);
         _preview.SidInstrumentsRefreshed += RefreshFromPreview;
         _midiIn.NoteOn += (pitch, _) => Dispatcher.UIThread.Post(() => HandleMidiKeyboardNoteOn(pitch));
         Loc.Instance.PropertyChanged += OnLocalePropertyChanged;
@@ -97,6 +116,11 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         _session.MidiLoaded -= OnDataInvalidated;
+        _session.ProjectLoaded -= OnProjectLoaded;
+        _session.UndoHistory.HistoryChanged -= OnUndoHistoryChanged;
+        _session.TrackerStateRestored -= OnTrackerStateRestored;
+        if (_session.CaptureTrackerCursor is not null)
+            _session.CaptureTrackerCursor = null;
         _preview.SidInstrumentsRefreshed -= RefreshFromPreview;
         Loc.Instance.PropertyChanged -= OnLocalePropertyChanged;
         _midiIn.Dispose();
@@ -117,6 +141,9 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
 
     /// <summary>Raised when the underlying tracker snapshot or highlight state changed so custom controls repaint.</summary>
     public event Action? VisualsChanged;
+
+    /// <summary>Raised when an orderlist slot should be focused in the Order Matrix.</summary>
+    public event Action<int, int>? OrderSlotFocused;
 
     public PreviewTrackerSnapshot? Snapshot { get; private set; }
 
@@ -171,9 +198,24 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _selectedCellSummary = "";
     [ObservableProperty] private bool _hasFocusedInstrument;
 
-    private static readonly int?[] PatternLengthValues = [null, 8, 12, 16, 24, 32, 48, 64];
+    private static readonly int?[] PatternLengthValues = [null, 8, 12, 16, 24, 32, 48, 64, 128];
 
-    public IReadOnlyList<string> PatternLengthChoices => [Loc.Instance["TrackerPatLenAuto"], "8", "12", "16", "24", "32", "48", "64"];
+    public IReadOnlyList<string> PatternLengthChoices => [Loc.Instance["TrackerPatLenAuto"], "8", "12", "16", "24", "32", "48", "64", "128"];
+
+    public decimal? FocusedPatternLengthSpin
+    {
+        get => FocusedPatternLength;
+        set
+        {
+            if (value is null) return;
+            int next = Math.Clamp((int)Math.Round(value.Value), 1, Gt2Constants.MaxPatternRows);
+            if (next == FocusedPatternLength) return;
+            ResizeFocusedPattern(next);
+        }
+    }
+
+    partial void OnFocusedPatternLengthChanged(int value)
+        => OnPropertyChanged(nameof(FocusedPatternLengthSpin));
 
     public string SelectedColumnPatternLengthLabel => $"V{Math.Clamp(SelectedChannel, 0, 8) + 1} Pat";
 
@@ -192,10 +234,16 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
             int clamped = Math.Clamp(value, 0, PatternLengthValues.Length - 1);
             int? next = PatternLengthValues[clamped];
             if (_session.ChannelPatternLens[ch] == next) return;
+            var before = _session.CaptureTrackerState();
             _session.ChannelPatternLens[ch] = next;
             OnPropertyChanged();
             _session.MarkDirty();
             _session.NotifyTrackerOverridesChanged();
+            var after = _session.CaptureTrackerState();
+            _session.UndoHistory.Push(new DelegateUndoCommand(
+                "Pattern Length",
+                undo: () => _session.RestoreTrackerState(before),
+                redo: () => _session.RestoreTrackerState(after)));
             if (_session.HasActiveSong && !_preview.IsRendering)
                 _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
         }
@@ -262,12 +310,32 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
     partial void OnHoveredPatternIdChanged(int value) => VisualsChanged?.Invoke();
     partial void OnShowAllInstrumentsChanged(bool value) => RebuildInstrumentCards();
 
-    private void OnDataInvalidated() => RefreshFromPreview();
+    private void OnDataInvalidated()
+    {
+        ResetBypassEditsQuietly();
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
+        RefreshFromPreview();
+    }
+
+    private void OnProjectLoaded()
+    {
+        SyncBypassEditsFromSession(clearCachedArrangement: true);
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
+        RefreshFromPreview();
+    }
 
     public void RefreshFromPreview()
     {
+        SyncBypassEditsFromSession(clearCachedArrangement: false);
         SyncSubtunesFromSession();
         Snapshot = PreviewAudioService.LastTrackerSnapshot;
+        if (Snapshot is null && (GetActiveMutableArrangement() ?? _session.TrackerBaselineArrangement) is { Patterns.Count: > 0 } fallbackArr)
+        {
+            RebuildSnapshotImmediate(fallbackArr);
+            return;
+        }
         HasSnapshot = Snapshot is not null && Snapshot.TotalRows > 0;
         Instruments.Clear();
 
@@ -437,7 +505,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         string rowLbl = HexRowNumbers ? $"{SelectedRow:X3}" : $"{SelectedRow:D4}";
         var ord = snap.FindOrderEntryAtRow(SelectedChannel, SelectedRow);
         string patLbl = "—";
-        if (ord is not null)
+        if (ord is not null && SelectedRow >= ord.StartRow && SelectedRow < ord.EndRow)
         {
             patLbl = $"P{ord.PatternId:X2}";
             int sharedChannels = snap.FindPatternOccurrences(ord.PatternId)

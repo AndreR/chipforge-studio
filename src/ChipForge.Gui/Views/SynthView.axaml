@@ -289,6 +289,26 @@
                 </StackPanel>
               </Button>
             </FlexPanel>
+            <FlexPanel Wrap="Wrap" ColumnSpacing="4" RowSpacing="4">
+              <Button Name="ImportInsBtn" Classes="dense"
+                      Click="OnImportInsClick"
+                      IsEnabled="{Binding Synth.CanImportIns}"
+                      ToolTip.Tip="{l:T SynthImportInsTip}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <PathIcon Classes="sm" Data="{StaticResource IconImport}" />
+                  <TextBlock Text="{l:T SynthImportInsBtn}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button Name="ExportInsBtn" Classes="dense"
+                      Click="OnExportInsClick"
+                      IsEnabled="{Binding Synth.CanExportSelectedToIns}"
+                      ToolTip.Tip="{l:T SynthExportInsTip}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <PathIcon Classes="sm" Data="{StaticResource IconExport}" />
+                  <TextBlock Text="{l:T SynthExportInsBtn}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </FlexPanel>
           </StackPanel>
 
           <!-- Collapsible 1-3 Layer SF2 Builder -->
@@ -356,7 +376,7 @@
                   <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <TextBlock Classes="mono" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"
                                Text="{Binding Synth.IdText}" VerticalAlignment="Center" />
-                    <TextBox Classes="dense" Width="210" Text="{Binding Synth.InstName}" LostFocus="OnNameLostFocus" />
+                    <TextBox Classes="dense" Width="210" Text="{Binding Synth.InstName}" LostFocus="OnNameLostFocus" KeyDown="OnNameKeyDown" />
                     <Border Classes="lcd" Height="22" Padding="8,0">
                       <TextBlock Classes="mono" FontSize="11" Foreground="{DynamicResource LcdTextBrush}"
                                  Text="{Binding Synth.RegisterHex}" VerticalAlignment="Center" />
@@ -503,7 +523,7 @@
             </Border>
 
             <!-- Module 2: SID Filter -->
-            <Border Classes="rackModule" Flex.Grow="1.0" Flex.Basis="220">
+            <Border Classes="rackModule" Flex.Grow="1.1" Flex.Basis="240">
               <Grid RowDefinitions="Auto,*">
                 <Border Classes="rackHeader">
                   <DockPanel>
@@ -512,18 +532,28 @@
                               IsChecked="{Binding Synth.FilterEnabled}" />
                   </DockPanel>
                 </Border>
-                <StackPanel Grid.Row="1" Spacing="10" Margin="10" IsEnabled="{Binding Synth.FilterEnabled}">
-                  <Border Classes="segGroup" HorizontalAlignment="Stretch">
-                    <UniformGrid Columns="3">
-                      <RadioButton Classes="seg" GroupName="instFiltMode" Content="LP"
-                                   IsChecked="{Binding Synth.FilterModeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
-                      <RadioButton Classes="seg" GroupName="instFiltMode" Content="BP"
-                                   IsChecked="{Binding Synth.FilterModeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
-                      <RadioButton Classes="seg" GroupName="instFiltMode" Content="HP"
-                                   IsChecked="{Binding Synth.FilterModeIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
-                    </UniformGrid>
-                  </Border>
-                  <UniformGrid Columns="2" Margin="0,8,0,0">
+                <StackPanel Grid.Row="1" Spacing="8" Margin="10" IsEnabled="{Binding Synth.FilterEnabled}">
+                  <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="4" RowSpacing="4">
+                    <StackPanel Orientation="Horizontal" Spacing="3">
+                      <ToggleButton Classes="chip" MinHeight="22" Padding="7,2" Content="LP"
+                                    IsChecked="{Binding Synth.FilterLp}" ToolTip.Tip="{l:T TipFilterLp}" />
+                      <ToggleButton Classes="chip" MinHeight="22" Padding="7,2" Content="BP"
+                                    IsChecked="{Binding Synth.FilterBp}" ToolTip.Tip="{l:T TipFilterBp}" />
+                      <ToggleButton Classes="chip" MinHeight="22" Padding="7,2" Content="HP"
+                                    IsChecked="{Binding Synth.FilterHp}" ToolTip.Tip="{l:T TipFilterHp}" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="3">
+                      <ToggleButton Classes="chip" MinHeight="22" Padding="5,2" FontSize="10" Content="V1"
+                                    IsChecked="{Binding Synth.FilterV1}" ToolTip.Tip="{l:T TipFilterRouting}" />
+                      <ToggleButton Classes="chip" MinHeight="22" Padding="5,2" FontSize="10" Content="V2"
+                                    IsChecked="{Binding Synth.FilterV2}" ToolTip.Tip="{l:T TipFilterRouting}" />
+                      <ToggleButton Classes="chip" MinHeight="22" Padding="5,2" FontSize="10" Content="V3"
+                                    IsChecked="{Binding Synth.FilterV3}" ToolTip.Tip="{l:T TipFilterRouting}" />
+                      <ToggleButton Classes="chip" MinHeight="22" Padding="5,2" FontSize="10" Content="Ext"
+                                    IsChecked="{Binding Synth.FilterExt}" ToolTip.Tip="{l:T TipFilterRouting}" />
+                    </StackPanel>
+                  </FlexPanel>
+                  <UniformGrid Columns="2" Margin="0,4,0,0">
                     <c:Knob Label="CUTOFF" Minimum="0" Maximum="255" Step="1" DefaultValue="128"
                             Value="{Binding Synth.Cutoff}" ToolTip.Tip="{l:T TipCutoff}" />
                     <c:Knob Label="RESONANCE" Minimum="0" Maximum="15" Step="1" DefaultValue="0"
@@ -549,7 +579,7 @@
             </Border>
 
             <!-- Module 4: Vibrato -->
-            <Border Classes="rackModule" Flex.Grow="0.9" Flex.Basis="190">
+            <Border Classes="rackModule" Flex.Grow="1.1" Flex.Basis="240">
               <Grid RowDefinitions="Auto,*">
                 <Border Classes="rackHeader">
                   <DockPanel>
@@ -558,12 +588,14 @@
                               IsChecked="{Binding Synth.VibratoEnabled}" />
                   </DockPanel>
                 </Border>
-                <UniformGrid Grid.Row="1" Columns="2" Margin="10,20,10,10" VerticalAlignment="Center"
+                <UniformGrid Grid.Row="1" Columns="3" Margin="8,20,8,10" VerticalAlignment="Center"
                              IsEnabled="{Binding Synth.VibratoEnabled}">
                   <c:Knob Label="DELAY" Minimum="0" Maximum="255" Step="1" DefaultValue="20"
                           Value="{Binding Synth.VibratoDelay}" ToolTip.Tip="{l:T TipVibDelay}" />
                   <c:Knob Label="DEPTH" Minimum="0" Maximum="6" Step="1" DefaultValue="3"
                           Value="{Binding Synth.VibratoDepth}" ToolTip.Tip="{l:T TipVibDepth}" />
+                  <c:Knob Label="SPEED" Minimum="2" Maximum="126" Step="2" DefaultValue="4"
+                          Value="{Binding Synth.VibratoSpeed}" ToolTip.Tip="{l:T TipVibSpeed}" />
                 </UniformGrid>
               </Grid>
             </Border>
@@ -600,11 +632,13 @@
                   <!-- Step table -->
                   <Border Classes="inset" Padding="6">
                     <StackPanel Spacing="4">
-                      <Grid ColumnDefinitions="24,26,*,164,74" ColumnSpacing="6" Margin="2,0,2,2">
+                      <Grid ColumnDefinitions="24,24,*,38,148,38,74" ColumnSpacing="5" Margin="2,0,2,2">
                         <TextBlock Grid.Column="0" Classes="muted" FontSize="10" Text="#" />
                         <TextBlock Grid.Column="2" Classes="muted" FontSize="10" Text="{l:T WtColWave}" />
-                        <TextBlock Grid.Column="3" Classes="muted" FontSize="10" Text="{l:T WtColPitch}" />
-                        <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T WtColActions}" HorizontalAlignment="Right" />
+                        <TextBlock Grid.Column="3" Classes="muted mono" FontSize="10" Text="HEX" HorizontalAlignment="Center" />
+                        <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T WtColPitch}" />
+                        <TextBlock Grid.Column="5" Classes="muted mono" FontSize="10" Text="HEX" HorizontalAlignment="Center" />
+                        <TextBlock Grid.Column="6" Classes="muted" FontSize="10" Text="{l:T WtColActions}" HorizontalAlignment="Right" />
                       </Grid>
 
                       <ItemsControl ItemsSource="{Binding Synth.WtSteps}">
@@ -615,7 +649,7 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="vm:WtStepVm">
-                            <Grid ColumnDefinitions="24,26,*,164,74" ColumnSpacing="6">
+                            <Grid ColumnDefinitions="24,24,*,38,148,38,74" ColumnSpacing="5">
                               <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                                 <Border Width="5" Height="5" CornerRadius="3" Background="{DynamicResource AccentBrush}"
                                         IsVisible="{Binding IsLoopTarget}" ToolTip.Tip="{l:T SynthLoopTargetTip}" />
@@ -624,9 +658,15 @@
                               <c:WaveGlyph Grid.Column="1" Wave="{Binding Wave}" VerticalAlignment="Center" HorizontalAlignment="Center" />
                               <ComboBox Grid.Column="2" Classes="dense" HorizontalAlignment="Stretch"
                                         ItemsSource="{Binding WaveLabels}" SelectedIndex="{Binding WaveIndex}" />
-                              <ComboBox Grid.Column="3" Classes="dense" HorizontalAlignment="Stretch"
+                              <TextBox Grid.Column="3" Classes="mono dense" MaxLength="4" TextAlignment="Center"
+                                       Text="{Binding WaveHex, Mode=TwoWay}" Tag="{Binding}"
+                                       LostFocus="OnTableByte1HexLostFocus" KeyDown="OnTableByte1HexKeyDown" />
+                              <ComboBox Grid.Column="4" Classes="dense" HorizontalAlignment="Stretch"
                                         ItemsSource="{Binding NoteLabels}" SelectedIndex="{Binding NoteIndex}" />
-                              <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right">
+                              <TextBox Grid.Column="5" Classes="mono dense" MaxLength="4" TextAlignment="Center"
+                                       Text="{Binding NoteHex, Mode=TwoWay}" Tag="{Binding}"
+                                       LostFocus="OnTableByte2HexLostFocus" KeyDown="OnTableByte2HexKeyDown" />
+                              <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right">
                                 <Button Classes="icon small" Click="OnMoveUpClick" Tag="{Binding}" IsEnabled="{Binding CanMoveUp}">
                                   <PathIcon Classes="sm" Data="{StaticResource IconArrowUp}" />
                                 </Button>
@@ -647,6 +687,222 @@
               </Grid>
             </Border>
 
+            <!-- Modulation Tables (PTBL / FTBL / STBL) -->
+            <Border Classes="rackModule" Flex.Grow="1.8" Flex.Basis="460">
+              <Grid RowDefinitions="Auto,*">
+                <Border Classes="rackHeader">
+                  <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                      <TextBlock Classes="section" Text="{l:T SynthModTablesTitle}" VerticalAlignment="Center" />
+                      <Border Classes="segGroup" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                          <RadioButton Classes="seg" Content="PTBL" GroupName="ModTableTab"
+                                       IsChecked="{Binding Synth.IsPtTab, Mode=OneWay}" Click="OnModTabPtClick" />
+                          <RadioButton Classes="seg" Content="FTBL" GroupName="ModTableTab"
+                                       IsChecked="{Binding Synth.IsFtTab, Mode=OneWay}" Click="OnModTabFtClick" />
+                          <RadioButton Classes="seg" Content="STBL" GroupName="ModTableTab"
+                                       IsChecked="{Binding Synth.IsStTab, Mode=OneWay}" Click="OnModTabStClick" />
+                        </StackPanel>
+                      </Border>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                      <Button Classes="ghost dense" Content="{l:T WtAddStep}" Click="OnAddPtStepClick"
+                              IsVisible="{Binding Synth.IsPtTab}" IsEnabled="{Binding Synth.CanAddPtStep}" />
+                      <Button Classes="ghost dense" Content="{l:T WtAddStep}" Click="OnAddFtStepClick"
+                              IsVisible="{Binding Synth.IsFtTab}" IsEnabled="{Binding Synth.CanAddFtStep}" />
+                      <Button Classes="ghost dense" Content="{l:T SynthStAddRow}" Click="OnAddStRowClick"
+                              IsVisible="{Binding Synth.IsStTab}" IsEnabled="{Binding Synth.CanAddStRow}" />
+                    </StackPanel>
+                  </FlexPanel>
+                </Border>
+
+                <StackPanel Grid.Row="1" Spacing="8" Margin="10">
+                  <!-- PTBL Tab -->
+                  <StackPanel Spacing="8" IsVisible="{Binding Synth.IsPtTab}">
+                    <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+                      <WrapPanel Orientation="Horizontal" ItemSpacing="5" LineSpacing="4">
+                        <Button Classes="dense" Content="{l:T SynthPtPresetInit}" Click="OnPresetPtInitClick" />
+                        <Button Classes="dense" Content="{l:T SynthPtPresetSlow}" Click="OnPresetPtSlowClick" />
+                        <Button Classes="dense" Content="{l:T SynthPtPresetFast}" Click="OnPresetPtFastClick" />
+                      </WrapPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Classes="label" Text="{l:T WtLoopLabel}" />
+                        <ComboBox Classes="dense" Width="88" ItemsSource="{Binding Synth.PtLoopItems}" SelectedIndex="{Binding Synth.PtLoopIndex}" />
+                      </StackPanel>
+                    </FlexPanel>
+                    <Border Classes="inset" Padding="6">
+                      <StackPanel Spacing="4">
+                        <Grid ColumnDefinitions="24,116,38,38,*,74" ColumnSpacing="5" Margin="2,0,2,2">
+                          <TextBlock Grid.Column="0" Classes="muted" FontSize="10" Text="#" />
+                          <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="{l:T SynthTblColMode}" />
+                          <TextBlock Grid.Column="2" Classes="muted mono" FontSize="10" Text="L" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="3" Classes="muted mono" FontSize="10" Text="R" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T SynthTblColDecoded}" />
+                          <TextBlock Grid.Column="5" Classes="muted" FontSize="10" Text="{l:T WtColActions}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <TextBlock Classes="muted" FontSize="11" HorizontalAlignment="Center" Margin="0,6"
+                                   Text="{l:T SynthPtEmptyHint}" IsVisible="{Binding !Synth.PtSteps.Count}" />
+                        <ItemsControl ItemsSource="{Binding Synth.PtSteps}">
+                          <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><StackPanel Spacing="3" /></ItemsPanelTemplate>
+                          </ItemsControl.ItemsPanel>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:PtStepVm">
+                              <Grid ColumnDefinitions="24,116,38,38,*,74" ColumnSpacing="5">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                                  <Border Width="5" Height="5" CornerRadius="3" Background="{DynamicResource AccentBrush}"
+                                          IsVisible="{Binding IsLoopTarget}" ToolTip.Tip="{l:T SynthLoopTargetTip}" />
+                                  <TextBlock Classes="mono muted" FontSize="11" Text="{Binding IndexText}" />
+                                </StackPanel>
+                                <ComboBox Grid.Column="1" Classes="dense" HorizontalAlignment="Stretch"
+                                          ItemsSource="{Binding ModeLabels}" SelectedIndex="{Binding ModeIndex}" />
+                                <TextBox Grid.Column="2" Classes="mono dense" MaxLength="4" TextAlignment="Center"
+                                         Text="{Binding LeftHex, Mode=TwoWay}" Tag="{Binding}"
+                                         LostFocus="OnTableByte1HexLostFocus" KeyDown="OnTableByte1HexKeyDown" />
+                                <TextBox Grid.Column="3" Classes="mono dense" MaxLength="4" TextAlignment="Center"
+                                         Text="{Binding RightHex, Mode=TwoWay}" Tag="{Binding}"
+                                         LostFocus="OnTableByte2HexLostFocus" KeyDown="OnTableByte2HexKeyDown" />
+                                <TextBlock Grid.Column="4" Classes="mono muted" FontSize="10.5" Text="{Binding DecodedSummary}"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right">
+                                  <Button Classes="icon small" Click="OnMovePtUpClick" Tag="{Binding}" IsEnabled="{Binding CanMoveUp}">
+                                    <PathIcon Classes="sm" Data="{StaticResource IconArrowUp}" />
+                                  </Button>
+                                  <Button Classes="icon small" Click="OnMovePtDownClick" Tag="{Binding}" IsEnabled="{Binding CanMoveDown}">
+                                    <PathIcon Classes="sm" Data="{StaticResource IconArrowDown}" />
+                                  </Button>
+                                  <Button Classes="icon small danger" Click="OnDeletePtStepClick" Tag="{Binding}" IsEnabled="{Binding CanDelete}">
+                                    <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
+                                  </Button>
+                                </StackPanel>
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
+
+                  <!-- FTBL Tab -->
+                  <StackPanel Spacing="8" IsVisible="{Binding Synth.IsFtTab}">
+                    <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+                      <WrapPanel Orientation="Horizontal" ItemSpacing="5" LineSpacing="4">
+                        <Button Classes="dense" Content="{l:T SynthFtPresetLp}" Click="OnPresetFtLpClick" />
+                        <Button Classes="dense" Content="{l:T SynthFtPresetBp}" Click="OnPresetFtBpClick" />
+                        <Button Classes="dense" Content="{l:T SynthFtPresetHp}" Click="OnPresetFtHpClick" />
+                      </WrapPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Classes="label" Text="{l:T WtLoopLabel}" />
+                        <ComboBox Classes="dense" Width="88" ItemsSource="{Binding Synth.FtLoopItems}" SelectedIndex="{Binding Synth.FtLoopIndex}" />
+                      </StackPanel>
+                    </FlexPanel>
+                    <Border Classes="inset" Padding="6">
+                      <StackPanel Spacing="4">
+                        <Grid ColumnDefinitions="24,116,38,38,*,74" ColumnSpacing="5" Margin="2,0,2,2">
+                          <TextBlock Grid.Column="0" Classes="muted" FontSize="10" Text="#" />
+                          <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="{l:T SynthTblColType}" />
+                          <TextBlock Grid.Column="2" Classes="muted mono" FontSize="10" Text="L" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="3" Classes="muted mono" FontSize="10" Text="R" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T SynthTblColDecoded}" />
+                          <TextBlock Grid.Column="5" Classes="muted" FontSize="10" Text="{l:T WtColActions}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <TextBlock Classes="muted" FontSize="11" HorizontalAlignment="Center" Margin="0,6"
+                                   Text="{l:T SynthFtEmptyHint}" IsVisible="{Binding !Synth.FtSteps.Count}" />
+                        <ItemsControl ItemsSource="{Binding Synth.FtSteps}">
+                          <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><StackPanel Spacing="3" /></ItemsPanelTemplate>
+                          </ItemsControl.ItemsPanel>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:FtStepVm">
+                              <Grid ColumnDefinitions="24,116,38,38,*,74" ColumnSpacing="5">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                                  <Border Width="5" Height="5" CornerRadius="3" Background="{DynamicResource AccentBrush}"
+                                          IsVisible="{Binding IsLoopTarget}" ToolTip.Tip="{l:T SynthLoopTargetTip}" />
+                                  <TextBlock Classes="mono muted" FontSize="11" Text="{Binding IndexText}" />
+                                </StackPanel>
+                                <ComboBox Grid.Column="1" Classes="dense" HorizontalAlignment="Stretch"
+                                          ItemsSource="{Binding TypeLabels}" SelectedIndex="{Binding TypeIndex}" />
+                                <TextBox Grid.Column="2" Classes="mono dense" MaxLength="4" TextAlignment="Center"
+                                         Text="{Binding LeftHex, Mode=TwoWay}" Tag="{Binding}"
+                                         LostFocus="OnTableByte1HexLostFocus" KeyDown="OnTableByte1HexKeyDown" />
+                                <TextBox Grid.Column="3" Classes="mono dense" MaxLength="4" TextAlignment="Center"
+                                         Text="{Binding RightHex, Mode=TwoWay}" Tag="{Binding}"
+                                         LostFocus="OnTableByte2HexLostFocus" KeyDown="OnTableByte2HexKeyDown" />
+                                <TextBlock Grid.Column="4" Classes="mono muted" FontSize="10.5" Text="{Binding DecodedSummary}"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right">
+                                  <Button Classes="icon small" Click="OnMoveFtUpClick" Tag="{Binding}" IsEnabled="{Binding CanMoveUp}">
+                                    <PathIcon Classes="sm" Data="{StaticResource IconArrowUp}" />
+                                  </Button>
+                                  <Button Classes="icon small" Click="OnMoveFtDownClick" Tag="{Binding}" IsEnabled="{Binding CanMoveDown}">
+                                    <PathIcon Classes="sm" Data="{StaticResource IconArrowDown}" />
+                                  </Button>
+                                  <Button Classes="icon small danger" Click="OnDeleteFtStepClick" Tag="{Binding}" IsEnabled="{Binding CanDelete}">
+                                    <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
+                                  </Button>
+                                </StackPanel>
+                              </Grid>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
+
+                  <!-- STBL Tab -->
+                  <StackPanel Spacing="8" IsVisible="{Binding Synth.IsStTab}">
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="5" LineSpacing="4">
+                      <Button Classes="dense" Content="{l:T SynthStPresetVib}" Click="OnPresetStVibClick" />
+                      <Button Classes="dense" Content="{l:T SynthStPresetPorta}" Click="OnPresetStPortaClick" />
+                      <Button Classes="dense" Content="{l:T SynthStPresetSwing}" Click="OnPresetStSwingClick" />
+                    </WrapPanel>
+                    <Border Classes="inset" Padding="6">
+                      <StackPanel Spacing="4">
+                        <Grid ColumnDefinitions="36,38,38,*,54,26" ColumnSpacing="5" Margin="2,0,2,2">
+                          <TextBlock Grid.Column="0" Classes="muted mono" FontSize="10" Text="PTR" />
+                          <TextBlock Grid.Column="1" Classes="muted mono" FontSize="10" Text="L" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="2" Classes="muted mono" FontSize="10" Text="R" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="3" Classes="muted" FontSize="10" Text="{l:T SynthTblColDecoded}" />
+                          <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T SynthStColBind}" HorizontalAlignment="Center" />
+                        </Grid>
+                        <TextBlock Classes="muted" FontSize="11" HorizontalAlignment="Center" Margin="0,6"
+                                   Text="{l:T SynthStEmptyHint}" IsVisible="{Binding !Synth.StRows.Count}" />
+                        <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto">
+                          <ItemsControl ItemsSource="{Binding Synth.StRows}">
+                            <ItemsControl.ItemsPanel>
+                              <ItemsPanelTemplate><StackPanel Spacing="3" /></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="vm:StRowVm">
+                                <Grid ColumnDefinitions="36,38,38,*,54,26" ColumnSpacing="5">
+                                  <TextBlock Grid.Column="0" Classes="mono" FontSize="11" Foreground="{DynamicResource AccentBrush}"
+                                             Text="{Binding PtrText}" VerticalAlignment="Center" />
+                                  <TextBox Grid.Column="1" Classes="mono dense" MaxLength="4" TextAlignment="Center"
+                                           Text="{Binding LeftHex, Mode=TwoWay}" Tag="{Binding}"
+                                           LostFocus="OnTableByte1HexLostFocus" KeyDown="OnTableByte1HexKeyDown" />
+                                  <TextBox Grid.Column="2" Classes="mono dense" MaxLength="4" TextAlignment="Center"
+                                           Text="{Binding RightHex, Mode=TwoWay}" Tag="{Binding}"
+                                           LostFocus="OnTableByte2HexLostFocus" KeyDown="OnTableByte2HexKeyDown" />
+                                  <TextBlock Grid.Column="3" Classes="mono muted" FontSize="10.5" Text="{Binding DecodedSummary}"
+                                             TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                  <Button Grid.Column="4" Classes="dense" Classes.primary="{Binding IsBoundToCurrent}"
+                                          Content="{l:T SynthStBindBtn}" Tag="{Binding}" Click="OnBindStRowClick"
+                                          ToolTip.Tip="{l:T SynthStBindTip}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                                  <Button Grid.Column="5" Classes="icon small danger" Click="OnDeleteStRowClick" Tag="{Binding}">
+                                    <PathIcon Classes="sm" Data="{StaticResource IconClose}" />
+                                  </Button>
+                                </Grid>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </ScrollViewer>
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
+                </StackPanel>
+              </Grid>
+            </Border>
+
             <!-- Expert GT2 Hex Registers (collapsible) -->
             <Border Classes="rackModule" Flex.Grow="1.0" Flex.Basis="260">
               <Expander Header="{l:T ExpertRegisters}" HorizontalAlignment="Stretch" Padding="10,8">
@@ -654,15 +910,15 @@
                   <Grid ColumnDefinitions="*,*,*" ColumnSpacing="6">
                     <StackPanel Grid.Column="0" Spacing="3">
                       <TextBlock Classes="label mono" Text="FirstWave" />
-                      <TextBox Classes="mono dense" Text="{Binding Synth.FirstWaveText}" LostFocus="OnRegisterLostFocus" />
+                      <TextBox Classes="mono dense" Text="{Binding Synth.FirstWaveText}" LostFocus="OnRegisterLostFocus" KeyDown="OnRegisterKeyDown" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Spacing="3">
                       <TextBlock Classes="label mono" Text="GateTimer" />
-                      <TextBox Classes="mono dense" Text="{Binding Synth.GateTimerText}" LostFocus="OnRegisterLostFocus" />
+                      <TextBox Classes="mono dense" Text="{Binding Synth.GateTimerText}" LostFocus="OnRegisterLostFocus" KeyDown="OnRegisterKeyDown" />
                     </StackPanel>
                     <StackPanel Grid.Column="2" Spacing="3">
                       <TextBlock Classes="label mono" Text="VibDelay" />
-                      <TextBox Classes="mono dense" Text="{Binding Synth.VibDelayText}" LostFocus="OnRegisterLostFocus" />
+                      <TextBox Classes="mono dense" Text="{Binding Synth.VibDelayText}" LostFocus="OnRegisterLostFocus" KeyDown="OnRegisterKeyDown" />
                     </StackPanel>
                   </Grid>
                   <Border Classes="inset" Padding="8,6">
@@ -715,7 +971,7 @@
         </Border>
 
         <!-- Mode 2: Shared SidFont Explorer + Import / Replace Bar -->
-        <Grid Grid.Column="0" RowDefinitions="*,Auto" RowSpacing="8" IsVisible="{Binding Synth.IsSidFontImportMode}">
+        <Grid RowDefinitions="*,Auto" RowSpacing="8" IsVisible="{Binding Synth.IsSidFontImportMode}">
           <views:SidFontView Grid.Row="0" />
           <Border Grid.Row="1" Classes="card" Padding="10,6">
             <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="6">

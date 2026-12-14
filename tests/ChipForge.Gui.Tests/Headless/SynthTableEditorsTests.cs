@@ -1,0 +1,362 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
+using ChipForge.Core;
+using ChipForge.Core.SidFont;
+using ChipForge.Gui.ViewModels;
+
+namespace ChipForge.Gui.Tests.Headless;
+
+[Collection("PreviewAudioService")]
+public sealed class SynthTableEditorsTests : IDisposable
+{
+    private readonly string _tempDir;
+
+    public SynthTableEditorsTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"ChipForge_SynthTbl_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempDir))
+                Directory.Delete(_tempDir, recursive: true);
+        }
+        catch
+        {
+            // Ignore transient cleanup failures.
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task ApplyPulse_ZeroWidthWithLfo_KeepsPtPtrAndClearsStaleRawPtRows()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.CreateFreeInstrument();
+            // Author explicit raw PTBL steps first
+            vm.Synth.ApplyPtPreset(2, (0x84, 0x00), (0x20, 0x0A), (0x20, 0xF6));
+            var cur = vm.Synth.Current!;
+            var beforeData = PreviewAudioService.GetInstrumentGenomeData(cur.Id, cur);
+            Assert.NotNull(beforeData.PtRows);
+            Assert.Equal(3, beforeData.PtRows!.Count);
+
+            // Adjusting rack knobs must clear stale raw PtRows and keep PtPtr > 0 when Width == 0 && Lfo > 0
+            vm.Synth.PulseLfo = 14;
+            vm.Synth.PulseWidth = 0;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(cur.PtPtr > 0);
+            var afterData = PreviewAudioService.GetInstrumentGenomeData(cur.Id, cur);
+            Assert.Null(afterData.PtRows);
+            Assert.Equal((ushort)0, afterData.PtInit);
+            Assert.Equal((byte)14, afterData.PtLfoSpeed);
+            Assert.Equal((byte)24, afterData.PtLfoTicks);
+            Assert.True(vm.Synth.PtSteps.Count >= 3);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task ApplyFilter2_MultiModeLpBpAndVoiceMaskV1_AndRawFtStepsRoundTripViaProjectArchive()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.CreateFreeInstrument();
+            vm.Synth.FilterEnabled = true;
+            vm.Synth.FilterLp = true;
+            vm.Synth.FilterBp = true;
+            vm.Synth.FilterHp = false;
+            vm.Synth.FilterV1 = true;
+            vm.Synth.FilterV2 = false;
+            vm.Synth.FilterV3 = false;
+            vm.Synth.FilterExt = false;
+            vm.Synth.Cutoff = 104;
+            vm.Synth.Resonance = 11;
+            Dispatcher.UIThread.RunJobs();
+
+            var cur = vm.Synth.Current!;
+            Assert.True(cur.IsPerNoteFilter);
+            Assert.True(cur.FtPtr > 0);
+            var filtData = PreviewAudioService.GetInstrumentFilterData(cur.Id);
+            Assert.Equal((byte)1, filtData.Enabled);
+            Assert.Equal(Gt2Constants.FilterLpBp, filtData.Mode);
+            Assert.Equal((byte)0x01, filtData.VoiceMask);
+            Assert.Equal((byte)104, filtData.Cutoff);
+            Assert.Equal((byte)11, filtData.Res);
+
+            // Author multi-row raw FTBL via FtSteps editor and round-trip through ProjectInstrumentsData
+            vm.Synth.ApplyFtPreset(3, (0xB0, 0xB1), (0x00, 0x68), (0x08, 0x06), (0x08, 0xFA));
+            vm.Synth.FtSteps[0].RightHex = "B9"; // Res=11, Mask=V1+Ext (0x09)
+            vm.Synth.FtSteps[0].CommitRightHex();
+            Dispatcher.UIThread.RunJobs();
+
+            var exported = PreviewAudioService.ExportProjectInstruments();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+
+            PreviewAudioService.RestoreProjectInstruments(exported);
+            vm.Synth.RefreshInstruments();
+            vm.Synth.Select(cur.Id);
+            Dispatcher.UIThread.RunJobs();
+
+            var restored = vm.Synth.Current!;
+            Assert.True(restored.IsPerNoteFilter);
+            Assert.True(vm.Synth.FilterEnabled);
+            Assert.True(vm.Synth.FilterLp);
+            Assert.True(vm.Synth.FilterBp);
+            Assert.False(vm.Synth.FilterHp);
+            Assert.True(vm.Synth.FilterV1);
+            Assert.False(vm.Synth.FilterV2);
+            Assert.False(vm.Synth.FilterV3);
+            Assert.True(vm.Synth.FilterExt);
+            Assert.Equal(4, vm.Synth.FtSteps.Count);
+            Assert.Equal("B0", vm.Synth.FtSteps[0].LeftHex);
+            Assert.Equal("B9", vm.Synth.FtSteps[0].RightHex);
+            Assert.Equal(3, vm.Synth.FtLoopIndex);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task WtStepRawHexCommands_AndCustomStblRows_PersistInProjectArchiveAndStandalonePreview()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.CreateFreeInstrument();
+            vm.Synth.AddStep();
+            Assert.True(vm.Synth.WtSteps.Count >= 2);
+
+            // Edit raw WTBL $F5 (Set AD -> 29) and $FC (Set Cutoff -> 80)
+            vm.Synth.WtSteps[0].WaveHex = "F5";
+            vm.Synth.WtSteps[0].CommitWaveHex();
+            vm.Synth.WtSteps[0].NoteHex = "29";
+            vm.Synth.WtSteps[0].CommitNoteHex();
+            vm.Synth.WtSteps[1].WaveHex = "FC";
+            vm.Synth.WtSteps[1].CommitWaveHex();
+            vm.Synth.WtSteps[1].NoteHex = "80";
+            vm.Synth.WtSteps[1].CommitNoteHex();
+
+            var wt = PreviewAudioService.GetInstrumentWavetableSteps(vm.Synth.Current!);
+            Assert.Equal((byte)0xF5, wt[0].Wave);
+            Assert.Equal((byte)0x29, wt[0].Note);
+            Assert.Equal((byte)0xFC, wt[1].Wave);
+            Assert.Equal((byte)0x80, wt[1].Note);
+
+            // Add custom STBL rows (Swing 08/04 and Porta 00/18) and bind Porta to Current
+            vm.Synth.PresetStSwing();
+            vm.Synth.PresetStPorta();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Synth.StRows.Count >= 2);
+
+            var swingRow = vm.Synth.StRows.Single(r => r.Left == 0x08 && r.Right == 0x04);
+            var portaRow = vm.Synth.StRows.Single(r => r.Left == 0x00 && r.Right == 0x18);
+            vm.Synth.BindStRowToCurrent(portaRow);
+            Assert.Equal(portaRow.Ptr, vm.Synth.Current!.StPtr);
+            Assert.False(vm.Synth.VibratoEnabled);
+
+            // Also verify LoadStandaloneSidPreview applies custom STBL rows cleanly
+            var standaloneOpts = vm.Session.BuildPreviewOptions();
+            PreviewAudioService.LoadSidPreview(standaloneOpts);
+            Assert.NotNull(PreviewAudioService.LastTrackerSnapshot);
+            var snapTables = PreviewAudioService.LastTrackerSnapshot!.Tables;
+            Assert.True(snapTables.StL.Count >= portaRow.Ptr);
+            Assert.Equal((byte)0x08, snapTables.StL[swingRow.Ptr - 1]);
+            Assert.Equal((byte)0x04, snapTables.StR[swingRow.Ptr - 1]);
+            Assert.Equal((byte)0x00, snapTables.StL[portaRow.Ptr - 1]);
+            Assert.Equal((byte)0x18, snapTables.StR[portaRow.Ptr - 1]);
+
+            // Persist through ProjectInstrumentsData export/restore
+            var exported = PreviewAudioService.ExportProjectInstruments();
+            Assert.NotNull(exported.SpeedTable);
+            Assert.Contains(exported.SpeedTable!, r => r.Wave == 0x08 && r.Note == 0x04);
+            Assert.Contains(exported.SpeedTable!, r => r.Wave == 0x00 && r.Note == 0x18);
+
+            int curId = vm.Synth.Current!.Id;
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            PreviewAudioService.RestoreProjectInstruments(exported);
+
+            var restoredSt = PreviewAudioService.GetCustomSpeedTable();
+            Assert.Contains(restoredSt, r => r.L == 0x08 && r.R == 0x04);
+            Assert.Contains(restoredSt, r => r.L == 0x00 && r.R == 0x18);
+            var restoredInst = PreviewAudioService.LastSidInstruments.Single(i => i.Id == curId);
+            Assert.Equal(portaRow.Ptr, restoredInst.StPtr);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task SynthReviewFixes_DeleteStRowAllInsts_ApplyVibratoPreservesSwing_FilterPreservesFtRows_VoiceMaskZero_HexNoKeystrokeUndoSpam()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.CreateFreeInstrument();
+            var inst1 = vm.Synth.Current!;
+            vm.Synth.CreateFreeInstrument();
+            var inst2 = vm.Synth.Current!;
+
+            // 1. Add Swing (row $01) + Vib (row $02), bind row $02 to inst1 and row $01 to inst2, then enable Vibrato on inst2
+            vm.Synth.PresetStSwing();
+            vm.Synth.PresetStVib();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Synth.StRows.Count >= 2);
+            var swingRow = vm.Synth.StRows[0];
+            var vibRow = vm.Synth.StRows[1];
+
+            vm.Synth.Select(inst1.Id);
+            vm.Synth.BindStRowToCurrent(vibRow);
+            Assert.Equal(vibRow.Ptr, inst1.StPtr);
+
+            vm.Synth.Select(inst2.Id);
+            vm.Synth.BindStRowToCurrent(swingRow);
+            Assert.Equal(swingRow.Ptr, inst2.StPtr);
+
+            // Enabling vibrato on inst2 must NOT overwrite/corrupt swingRow ($01), it must point StPtr to a valid vibrato row (> $01 or matched row)
+            vm.Synth.VibratoSpeed = 6;
+            vm.Synth.VibratoDepth = 3;
+            vm.Synth.VibratoEnabled = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(inst2.StPtr >= 1);
+            var inst2StRow = vm.Synth.StRows.Single(r => r.Ptr == inst2.StPtr);
+            Assert.True((inst2StRow.Left & 0x80) != 0, "Vibrato must bind a CalcVib STBL row, not the Swing row.");
+            Assert.Equal((byte)0x08, vm.Synth.StRows[0].Left); // Swing untouched!
+
+            // 2. DeleteStRow on row $01 must decrement StPtr on ALL other instruments (inst1 and inst2)
+            int oldInst1StPtr = inst1.StPtr;
+            int oldInst2StPtr = inst2.StPtr;
+            Assert.True(oldInst1StPtr > 1 && oldInst2StPtr > 1);
+            vm.Synth.DeleteStRow(swingRow);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(oldInst1StPtr - 1, inst1.StPtr);
+            Assert.Equal(oldInst2StPtr - 1, inst2.StPtr);
+
+            // 3. ApplyFilter2 preserves multi-step FtRows & allows VoiceMask == 0 round-trip
+            vm.Synth.ApplyFtPreset(3, (0x90, 0x71), (0x00, 0x40), (0x10, 0x08));
+            Assert.Equal(3, vm.Synth.FtSteps.Count);
+            vm.Synth.FilterV1 = false;
+            vm.Synth.FilterV2 = false;
+            vm.Synth.FilterV3 = false;
+            vm.Synth.FilterExt = false;
+            vm.Synth.Cutoff = 0x6A;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(3, vm.Synth.FtSteps.Count);
+            var fData = PreviewAudioService.GetInstrumentFilterData(inst2.Id);
+            Assert.NotNull(fData.FtRows);
+            Assert.Equal(3, fData.FtRows!.Count);
+            Assert.Equal((byte)0x00, fData.VoiceMask);
+            Assert.Equal((byte)0x6A, fData.Cutoff);
+
+            // Reload editor -> VoiceMask == 0 must stay 0 (not snap back to 0x07!)
+            vm.Synth.Select(inst1.Id);
+            vm.Synth.Select(inst2.Id);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Synth.FilterV1);
+            Assert.False(vm.Synth.FilterV2);
+            Assert.False(vm.Synth.FilterV3);
+            Assert.False(vm.Synth.FilterExt);
+
+            // 4. Intermediate Hex typing must NOT push Undo or mutate DSP until Commit*Hex()
+            vm.Session.UndoHistory.Clear();
+            var wt0 = vm.Synth.WtSteps[0];
+            byte origWave = wt0.Wave;
+            wt0.WaveHex = "F"; // partial keystroke
+            Assert.Equal(origWave, wt0.Wave);
+            Assert.False(vm.Session.UndoHistory.CanUndo);
+            wt0.WaveHex = "F5"; // still uncommitted until LostFocus / Enter
+            Assert.Equal(origWave, wt0.Wave);
+            Assert.False(vm.Session.UndoHistory.CanUndo);
+            wt0.CommitWaveHex();
+            Assert.Equal((byte)0xF5, wt0.Wave);
+            Assert.True(vm.Session.UndoHistory.CanUndo);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+}
