@@ -929,9 +929,21 @@ public sealed partial class PreviewController : ObservableObject
             return c;
         }).ToList();
 
+        bool preserveEditedTimeline = !_session.BypassTrackerEdits
+            && (_session.TrackerOverrides.Count > 0 || _session.MutableArrangement is { Patterns.Count: > 0 })
+            && PreviewAudioService.LastTrackerSnapshot is { TotalRows: > 0 };
+        var snapBeforeMidiLoad = preserveEditedTimeline ? PreviewAudioService.LastTrackerSnapshot : null;
+
         await SetSourceAsync(isSid: false, triggerRender: false);
         ulong frames = await Task.Run(() =>
-            PreviewAudioService.LoadMidiPreview(opts.MidiPath, opts.SoundFontPath, overridesForPlay, singleTrack));
+        {
+            ulong f = PreviewAudioService.LoadMidiPreview(opts.MidiPath, opts.SoundFontPath, overridesForPlay, singleTrack);
+            if (snapBeforeMidiLoad is { TotalRows: > 0 })
+                PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snapBeforeMidiLoad);
+            return f;
+        });
+        if (preserveEditedTimeline && PreviewAudioService.LastTrackerSnapshot is { TotalRows: > 0 } latestSnap)
+            PreviewAudioService.RebuildPreviewTimelineFromSnapshot(latestSnap);
         if (frames > 0)
         {
             PlayingTrackIndex = trackIndex;

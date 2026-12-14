@@ -696,7 +696,8 @@ public sealed class ConversionPipeline
         SubtuneEntry sub,
         int numSids,
         int multispeed,
-        MutableArrangementData? subMutArr) => new()
+        MutableArrangementData? subMutArr,
+        bool isActiveSubtune = true) => new()
     {
         MidiPath = opts.MidiPath,
         SongTitle = opts.SongTitle,
@@ -710,7 +711,7 @@ public sealed class ConversionPipeline
         Multispeed = multispeed,
         TrackerTempo = opts.TrackerTempo,
         PatternLen = opts.PatternLen,
-        ChannelPatternLens = sub.ChannelPatternLens ?? opts.ChannelPatternLens,
+        ChannelPatternLens = sub.ChannelPatternLens ?? (isActiveSubtune ? opts.ChannelPatternLens : null),
         VoiceAlloc = opts.VoiceAlloc,
         Reverb = opts.Reverb,
         AudibilityMode = opts.AudibilityMode,
@@ -831,7 +832,8 @@ public sealed class ConversionPipeline
 
             if (useMidiSourceForSub)
             {
-                var midiSubOpts = BuildMidiSubtune0Options(opts, sub, numSids, multispeed, subMutArr);
+                var midiSubOpts = BuildMidiSubtune0Options(
+                    opts, sub, numSids, multispeed, subMutArr, isActiveSubtune: opts.StandaloneSong is null);
                 var midiPrep = PreviewAudioService.PrepareSidAllocation(midiSubOpts);
                 if (!midiBaseSeeded)
                 {

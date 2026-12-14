@@ -69,7 +69,14 @@ public sealed record SubtuneListUndoSnapshot(
     List<ChordTrackEntry> ChordTrack,
     int?[] ChannelPatternLens,
     bool BypassTrackerEdits,
-    Dictionary<int, MutableArrangementData> SubtuneMutableArrangements);
+    Dictionary<int, MutableArrangementData> SubtuneMutableArrangements,
+    string InputPath = "",
+    bool IsBatch = false,
+    MidiFileStats? MidiStats = null,
+    string? MidiInfo = null,
+    IReadOnlyList<MidiTrackSummary>? TrackSummaries = null,
+    List<TrackOverride>? TrackOverrides = null,
+    List<StrophePlanEntry>? StrophePlan = null);
 
 /// <summary>
 /// Unified studio-wide Undo/Redo history stack (max 100 entries) shared across all workspaces.

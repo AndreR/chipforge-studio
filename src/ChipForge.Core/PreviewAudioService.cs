@@ -1473,6 +1473,8 @@ public static unsafe class PreviewAudioService
         int ptPtr = 0,
         int ftPtr = 0)
     {
+        if (snap.ExternalWtSteps is { Count: > 0 } explicitSteps)
+            return [.. explicitSteps];
         var wt = snap.Wavetable;
         if (wt.Count == 0)
             return null;
@@ -3553,7 +3555,7 @@ public static unsafe class PreviewAudioService
         return ptr;
     }
 
-    public static InstrumentDef BuildInstrumentFromSf2Progs(
+    public static InstrumentDef? BuildInstrumentFromSf2Progs(
         string? sf2Path,
         int[] gmProgs,
         string name,
@@ -3703,8 +3705,13 @@ public static unsafe class PreviewAudioService
         InstrumentDef ins;
         lock (_stateLock)
         {
+            if (LastSidInstruments.Count >= Gt2Constants.MaxInstruments)
+                return null;
+            var usedIds = LastSidInstruments.Select(i => i.Id).ToHashSet();
+            int nextId = AllocateInstrumentIdLocked(usedIds);
+            if (nextId <= 0)
+                return null;
             EnterManualModeLocked();
-            int nextId = LastSidInstruments.Count > 0 ? LastSidInstruments.Max(i => i.Id) + 1 : 1;
             ins = new InstrumentDef
             {
                 Id = nextId,
@@ -4008,11 +4015,14 @@ public static unsafe class PreviewAudioService
         InstrumentDef clone;
         lock (_stateLock)
         {
-            EnterManualModeLocked();
             var list = LastSidInstruments.ToList();
             var src = list.FirstOrDefault(i => i.Id == sourceInstId);
             if (src is null) return null;
-            int newId = list.Count > 0 ? list.Max(i => i.Id) + 1 : 1;
+            if (list.Count >= Gt2Constants.MaxInstruments) return null;
+            var usedIds = list.Select(i => i.Id).ToHashSet();
+            int newId = AllocateInstrumentIdLocked(usedIds);
+            if (newId <= 0) return null;
+            EnterManualModeLocked();
 
             // Ensure source has a group rule pointing to itself if not already grouped
             if (!_variantRules.TryGetValue(src.Id, out var srcRule) || srcRule.GroupId <= 0)
@@ -4255,14 +4265,25 @@ public static unsafe class PreviewAudioService
         InstrumentDef ins;
         lock (_stateLock)
         {
-            EnterManualModeLocked();
             var list = LastSidInstruments.ToList();
             int existingIdx = replaceInstrumentId is { } rid
                 ? list.FindIndex(i => i.Id == rid)
                 : -1;
-            int id = existingIdx >= 0
-                ? list[existingIdx].Id
-                : (list.Count > 0 ? list.Max(i => i.Id) + 1 : 1);
+            if (existingIdx < 0 && list.Count >= Gt2Constants.MaxInstruments)
+                return null;
+            int id;
+            if (existingIdx >= 0)
+            {
+                id = list[existingIdx].Id;
+            }
+            else
+            {
+                var usedIds = list.Select(i => i.Id).ToHashSet();
+                id = AllocateInstrumentIdLocked(usedIds);
+                if (id <= 0)
+                    return null;
+            }
+            EnterManualModeLocked();
 
             string cleanName = string.IsNullOrWhiteSpace(name) ? $"SidFont #{id:D2}" : name.Trim();
             string regInfo = $"SidFont · {tier.Kind} · Loss {tier.Loss:F3}";
@@ -4414,11 +4435,23 @@ public static unsafe class PreviewAudioService
     private static ProjectInstrumentSnapshot CaptureSnapshotLocked(InstrumentDef ins)
     {
         var tables = _lastTables ?? new SongTables();
-        List<SidFont.SidFontWtRow> wtRows = _customWavetables.TryGetValue(ins.Id, out var cwt)
-            ? cwt.Select(s => new SidFont.SidFontWtRow(s.Wave, s.Note)).ToList()
-            : ReadWavetableStepsFromTables(tables, ins.WtPtr, ins.PtPtr, ins.FtPtr)
+        HashSet<int>? capturedExtSteps = _customWavetableExternalSteps.TryGetValue(ins.Id, out var storedExt) && storedExt.Count > 0
+            ? [.. storedExt]
+            : null;
+        List<SidFont.SidFontWtRow> wtRows;
+        if (_customWavetables.TryGetValue(ins.Id, out var cwt))
+        {
+            wtRows = cwt.Select(s => new SidFont.SidFontWtRow(s.Wave, s.Note)).ToList();
+        }
+        else
+        {
+            var extFromWt = new HashSet<int>();
+            wtRows = ReadWavetableStepsFromTables(tables, ins.WtPtr, ins.PtPtr, ins.FtPtr, extFromWt)
                 .Select(s => new SidFont.SidFontWtRow(s.Wave, s.Note))
                 .ToList();
+            if (extFromWt.Count > 0)
+                capturedExtSteps ??= extFromWt;
+        }
 
         NativeSidGenome g;
         if (_customGenomes.ContainsKey(ins.Id))
@@ -4437,7 +4470,11 @@ public static unsafe class PreviewAudioService
                 var extFromTables = new HashSet<int>();
                 var wtFromTables = ReadWavetableStepsFromTables(tables, ins.WtPtr, ins.PtPtr, ins.FtPtr, extFromTables);
                 if (wtFromTables.Count > 0)
+                {
                     ApplyCustomWavetableToGenome(ref rg, wtFromTables, extFromTables, sanitizeExternalJumps: true);
+                    if (extFromTables.Count > 0)
+                        capturedExtSteps ??= extFromTables;
+                }
             }
             g = rg;
         }
@@ -4449,6 +4486,7 @@ public static unsafe class PreviewAudioService
             Wavetable = wtRows,
             Genome = SidFont.SidFontGenomeData.FromNative(in g),
             Filter = SidFont.SidFontFilterData.FromNative(in f),
+            ExternalWtSteps = capturedExtSteps is { Count: > 0 } ? [.. capturedExtSteps.OrderBy(x => x)] : null,
         };
     }
 
@@ -5862,7 +5900,11 @@ public static unsafe class PreviewAudioService
                         _customWavetables[id] = baseline.Wavetable.Select(r => (r.Wave, r.Note)).ToList();
                     else
                         _customWavetables.Remove(id);
-                    _customWavetableExternalSteps.Remove(id);
+                    var restoredExt = ExtractExternalWavetableSteps(baseline);
+                    if (restoredExt is { Count: > 0 })
+                        _customWavetableExternalSteps[id] = restoredExt;
+                    else
+                        _customWavetableExternalSteps.Remove(id);
                     _customGenomes[id] = baseline.Genome.ToNative();
                     if (baseline.Filter.Enabled != 0)
                         _customFilters[id] = baseline.Filter.ToNative();

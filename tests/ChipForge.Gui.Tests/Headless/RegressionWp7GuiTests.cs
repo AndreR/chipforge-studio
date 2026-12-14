@@ -1016,6 +1016,19 @@ public sealed class RegressionWp7GuiTests : IDisposable
             Assert.True(vm.Session.IsStandaloneMode);
             Assert.False(vm.Session.HasMidi);
             Assert.Contains(PreviewAudioService.LastSidInstruments, i => i.Id == custom!.Id && i.Name == "KeepMe");
+
+            // Also verify DeleteSubtune via Tracker.DeleteCurrentSubtuneAsync + Undo restores MIDI InputPath & HasMidi.
+            await vm.Tracker.AddNewSubtuneAsync("Sub 2");
+            Dispatcher.UIThread.RunJobs();
+            var beforeDel = vm.Session.CaptureSubtuneListState();
+            Assert.True(vm.Session.DeleteSubtune(0));
+            var afterDel = vm.Session.CaptureSubtuneListState();
+            vm.Session.RestoreSubtuneListState(beforeDel);
+            Assert.Equal(2, vm.Session.Subtunes.Count);
+            vm.Session.RestoreSubtuneListState(afterDel);
+            Assert.False(vm.Session.HasMidi);
+            vm.Session.RestoreSubtuneListState(beforeDel);
+            Assert.Equal(2, vm.Session.Subtunes.Count);
         }
         finally
         {

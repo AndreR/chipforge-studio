@@ -970,10 +970,10 @@ public sealed class UnifiedUndoRedoTests : IDisposable
             vm.Session.UndoHistory.Clear();
             byte expectedNote = (byte)(Gt2Constants.NoteMin + (69 - Gt2Constants.MidiNoteOffset));
 
-            // Draw note at voice 1 row 0 and resize end to row 4 (writes trailing === at row 4)
+            // Draw note at voice 1 row 0 and resize end to row 2 (writes trailing === at row 2)
             vm.Timeline.DrawNoteInPianoRoll(voiceIdx: 1, timeSec: 0.0, midiPitch: 69);
-            double row4Sec = vm.Tracker.Snapshot!.TimeForRow(4);
-            vm.Timeline.ResizeNoteInPianoRoll(voiceIdx: 1, startSec: 0.0, newEndSec: row4Sec);
+            double row2Sec = vm.Tracker.Snapshot!.TimeForRow(2);
+            vm.Timeline.ResizeNoteInPianoRoll(voiceIdx: 1, startSec: 0.0, newEndSec: row2Sec);
             Dispatcher.UIThread.RunJobs();
 
             for (int i = 0; i < 200 && vm.Preview.IsRendering; i++)
@@ -981,19 +981,19 @@ public sealed class UnifiedUndoRedoTests : IDisposable
             Dispatcher.UIThread.RunJobs();
 
             Assert.Equal(expectedNote, vm.Tracker.Snapshot.ChannelRows[1][0].Note);
-            Assert.Equal(Gt2Constants.NoteKeyOff, vm.Tracker.Snapshot.ChannelRows[1][4].Note);
+            Assert.Equal(Gt2Constants.NoteKeyOff, vm.Tracker.Snapshot.ChannelRows[1][2].Note);
 
-            var observedAtTimelineDataChanged = new List<(byte Row0Note, byte Row4Note, bool HasTimelineNote)>();
+            var observedAtTimelineDataChanged = new List<(byte Row0Note, byte Row2Note, bool HasTimelineNote)>();
             vm.Timeline.DataChanged += () =>
             {
                 var snap = vm.Tracker.Snapshot!;
                 observedAtTimelineDataChanged.Add((
                     snap.ChannelRows[1][0].Note,
-                    snap.ChannelRows[1][4].Note,
+                    snap.ChannelRows[1][2].Note,
                     PreviewAudioService.LastPreviewTimeline.Any(e => e.VoiceIdx == 1 && e.Pitch == 69)));
             };
 
-            // DeleteNoteInPianoRoll must clear both row 0 note and trailing === at row 4
+            // DeleteNoteInPianoRoll must clear both row 0 note and trailing === at row 2
             vm.Timeline.DeleteNoteInPianoRoll(voiceIdx: 1, timeSec: 0.0, midiPitch: 69);
             Dispatcher.UIThread.RunJobs();
 
@@ -1002,7 +1002,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
             Dispatcher.UIThread.RunJobs();
 
             Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[1][0].Note);
-            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[1][4].Note);
+            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[1][2].Note);
 
             // Undo: Tracker must restore Snapshot + LastPreviewTimeline BEFORE Timeline.Rebuild() fires DataChanged
             observedAtTimelineDataChanged.Clear();
@@ -1012,7 +1012,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
             Assert.All(observedAtTimelineDataChanged, obs =>
             {
                 Assert.Equal(expectedNote, obs.Row0Note);
-                Assert.Equal(Gt2Constants.NoteKeyOff, obs.Row4Note);
+                Assert.Equal(Gt2Constants.NoteKeyOff, obs.Row2Note);
                 Assert.True(obs.HasTimelineNote);
             });
 
@@ -1024,7 +1024,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
             Assert.All(observedAtTimelineDataChanged, obs =>
             {
                 Assert.Equal(Gt2Constants.NoteRest, obs.Row0Note);
-                Assert.Equal(Gt2Constants.NoteRest, obs.Row4Note);
+                Assert.Equal(Gt2Constants.NoteRest, obs.Row2Note);
                 Assert.False(obs.HasTimelineNote);
             });
         }
