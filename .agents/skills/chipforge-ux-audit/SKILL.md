@@ -41,3 +41,17 @@ Test at **`1024×680`** (minimum), **`1280×800`**, **`1440×860`**, and **`2560
    - Verify `F1` opens global `HelpWindow`, `Shift+F1` toggles the Tracker Shortcuts Overlay, `F6`/`F7` play from cursor, and `F8` stops playback.
 5. **Scope Stage (`⛶ Bühne`) & VFD Telemetry:**
    - Play a song with sub-instruments and pulse instruments: check `↳` / `↳#XX` redirect badge (with tinted amber background), right-aligned `PW`/`PWM` readout in wide `5×7` headers, `$D420` hex format, VFD `CLOCK`/`RASTER` spacing, and temporary Mute (Left-click) / Solo (Right-click) on both channel chips and voice scope cells.
+
+## 5. Automated Capture Harness (`capture_audit.ps1`)
+Use the bundled script `p:\GameDev\Dev\ChipForgeStudio\.agents\skills\chipforge-ux-audit\capture_audit.ps1` to reproduce black-box screenshot suites in one command without reinventing Win32/UIA3 boilerplate:
+```pwsh
+powershell -ExecutionPolicy Bypass -File .\.agents\skills\chipforge-ux-audit\capture_audit.ps1 `
+    -OutDir <scratch_dir> `
+    -SngFile <sample.sng> `
+    -MidFile <sample.mid> `
+    -Suite All
+```
+- **Suites (`-Suite`):** `All`, `Empty` (tabs + Console + Help + Forge), `SplashAboutPopups` (30 ms Win32 Splash poll, About, `Theme & Sprache` / `Hardware` HWNDs via `EnumWindows`, `Kombi`-Composer, `Shift+F1` Shortcuts overlay), `Loaded`, `Stage` (`VFD=ON` & `VFD=OFF`), `Compact` (`1024×680`), and `Lang` (live `DE ↔ EN` check on dynamically populated ComboBoxes & static labels).
+- **Modal Dialog Safety:** Triggers like `About`, `+ Kombi`, and `?` execute `InvokePattern` on a background runspace (`Trigger-PopupOrWinAndCapture`) so modal `ShowDialog` calls cannot deadlock the UIA driver.
+- **State Restoration:** Unless `-NoRestoreState` is passed, the script resets the persisted UI language back to `DE` (`Projekt`) and toggles Stage `VFD` back `ON` before exiting.
+- **Visual Anti-Slop Rubric:** Inspect every captured `.png` against Card-in-Card-Soup, Two-Tone Semantic Discipline (**Amber** strictly for primary execute/play CTAs & active rail bar; **Phosphor-Cyan** on graphite for active states/toggles/reference metrics), `1024×680` wrapping/truncation, live culture decimal & terminology consistency, and protecting working Style Anchors (`Scope Stage` VFD ON/OFF, VFD transport clock, `Monitor` dock, Tracker hex grid & Synth ADSR knobs).
