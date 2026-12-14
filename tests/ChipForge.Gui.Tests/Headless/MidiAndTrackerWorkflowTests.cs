@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -1915,6 +1916,710 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             vm.Tracker.SelectCell(0, 0, TrackerSubColumn.Note);
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(Loc.Instance["StatusBarStandaloneHint"], vm.StatusBarContextText);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task RegisterInspector_ToggleAndLiveUpdate_FormatsVoiceAndFilterRegisters()
+    {
+        using var scope = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            vm.Session.NumSidsIndex = 1; // 2-SID
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(vm.Tracker.HasSnapshot);
+            Assert.False(vm.Tracker.ShowRegisterInspector);
+            Assert.False(vm.Tracker.IsRegisterInspectorVisible);
+
+            var trackerView = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            var regsToggle = trackerView.FindControl<Avalonia.Controls.Primitives.ToggleButton>("RegisterInspectorToggle");
+            var regsPanel = trackerView.FindControl<Border>("RegisterInspectorPanel");
+            Assert.NotNull(regsToggle);
+            Assert.NotNull(regsPanel);
+            Assert.False(regsPanel!.IsVisible);
+
+            // Toggle Register Inspector via ViewModel / Toolbar button
+            vm.Tracker.ShowRegisterInspector = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Tracker.IsRegisterInspectorVisible);
+            Assert.True(regsToggle!.IsChecked);
+            Assert.True(regsPanel.IsVisible);
+
+            // Paused tracker must display static SNAP registers even when audio buffer has rendered frames
+            Assert.False(vm.Preview.IsPlaying);
+            vm.Tracker.UpdateLiveRegisters(0);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("SNAP", vm.Tracker.InspectorSourceTag);
+            Assert.False(vm.Tracker.IsInspectorLive);
+
+            byte[] liveBuf = new byte[25];
+            Assert.True(PreviewAudioService.TryGetChipRegistersAt(0, 0, liveBuf));
+
+            // Start playback -> Register Inspector switches to LIVE native chip registers
+            await vm.Preview.PlayAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Preview.IsPlaying);
+            Assert.True(PreviewAudioService.TryGetChipRegisters(0, liveBuf));
+            vm.Tracker.UpdateLiveRegisters(0);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("LIVE", vm.Tracker.InspectorSourceTag);
+            Assert.True(vm.Tracker.IsInspectorLive);
+
+            // Pause playback -> returns cleanly to static SNAP mode
+            vm.Preview.Pause();
+            Dispatcher.UIThread.RunJobs();
+            vm.Tracker.UpdateLiveRegisters(0);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("SNAP", vm.Tracker.InspectorSourceTag);
+            Assert.False(vm.Tracker.IsInspectorLive);
+
+            // Apply explicit multi-SID register snapshot ($D420 for SID2) and assert all decoded voice + filter fields
+            byte[] sampleRegs = new byte[25];
+            // Voice 1: Freq $1A2B, PW $0640, Ctrl $41 (PUL + GATE), AD $19, SR $A6
+            sampleRegs[0] = 0x2B;
+            sampleRegs[1] = 0x1A;
+            sampleRegs[2] = 0x40;
+            sampleRegs[3] = 0x06;
+            sampleRegs[4] = 0x41;
+            sampleRegs[5] = 0x19;
+            sampleRegs[6] = 0xA6;
+            // Voice 2: Freq $0810, PW $0200, Ctrl $15 (TRI + RING + GATE), AD $04, SR $F2
+            sampleRegs[7] = 0x10;
+            sampleRegs[8] = 0x08;
+            sampleRegs[9] = 0x00;
+            sampleRegs[10] = 0x02;
+            sampleRegs[11] = 0x15;
+            sampleRegs[12] = 0x04;
+            sampleRegs[13] = 0xF2;
+            // Filter $D415-$D418: CutLo=$05, CutHi=$82 (11-bit $415), ResFilt=$73 (R=7, V1+V2), ModeVol=$3D (LP+BP, Vol $D)
+            sampleRegs[21] = 0x05;
+            sampleRegs[22] = 0x82;
+            sampleRegs[23] = 0x73;
+            sampleRegs[24] = 0x3D;
+
+            vm.Tracker.ApplyChipRegisters(chipIdx: 1, sampleRegs, isLive: true);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal("$D420", vm.Tracker.InspectorChipAddr);
+            Assert.Equal("LIVE", vm.Tracker.InspectorSourceTag);
+            Assert.Equal(3, vm.Tracker.InspectorVoices.Count);
+
+            var v1 = vm.Tracker.InspectorVoices[0];
+            Assert.Equal("V1 · $D420–$D426", v1.VoiceHeader);
+            Assert.Equal("$2B", v1.FreqLoHex);
+            Assert.Equal("$1A", v1.FreqHiHex);
+            Assert.Equal("$1A2B", v1.FreqWordHex);
+            Assert.Equal("$40", v1.PwLoHex);
+            Assert.Equal("$06", v1.PwHiHex);
+            Assert.Equal("$640", v1.Pw12Hex);
+            Assert.Equal("$41", v1.CtrlHex);
+            Assert.Equal("PUL · GATE", v1.CtrlFlags);
+            Assert.Equal("$19", v1.AdHex);
+            Assert.Equal("$A6", v1.SrHex);
+            Assert.True(v1.GateOn);
+
+            var v2 = vm.Tracker.InspectorVoices[1];
+            Assert.Equal("V2 · $D427–$D42D", v2.VoiceHeader);
+            Assert.Equal("TRI · RING · GATE", v2.CtrlFlags);
+            Assert.True(v2.GateOn);
+
+            var v3 = vm.Tracker.InspectorVoices[2];
+            Assert.Equal("V3 · $D42E–$D434", v3.VoiceHeader);
+            Assert.Equal("—", v3.CtrlFlags);
+            Assert.False(v3.GateOn);
+
+            Assert.Equal("$05", vm.Tracker.InspectorCutLoHex);
+            Assert.Equal("$82", vm.Tracker.InspectorCutHiHex);
+            Assert.Equal("$415", vm.Tracker.InspectorCut11Text);
+            Assert.Equal("$73", vm.Tracker.InspectorResFiltHex);
+            Assert.Equal("7", vm.Tracker.InspectorResText);
+            Assert.Equal("V1+V2", vm.Tracker.InspectorFiltVoicesText);
+            Assert.Equal("$3D", vm.Tracker.InspectorModeVolHex);
+            Assert.Equal("LP+BP", vm.Tracker.InspectorFilterModeText);
+            Assert.Equal("$D", vm.Tracker.InspectorMasterVolText);
+            Assert.NotNull(win.CaptureRenderedFrame());
+
+            // Also verify ScopeStageView $D400 Regs toggle and StageRegChip0/1/2 visibility + formatted text
+            vm.MonitorStageOpen = true;
+            vm.StageRegs = true;
+            Dispatcher.UIThread.RunJobs();
+            var stageView = win.GetVisualDescendants().OfType<ChipForge.Gui.Shell.ScopeStageView>().Single();
+            var stageRegsBorder = stageView.FindControl<Border>("StageRegsBorder");
+            var stageRegChip0 = stageView.FindControl<TextBlock>("StageRegChip0");
+            var stageRegChip1 = stageView.FindControl<TextBlock>("StageRegChip1");
+            var stageRegChip2 = stageView.FindControl<TextBlock>("StageRegChip2");
+            Assert.NotNull(stageRegsBorder);
+            Assert.True(stageRegsBorder!.IsVisible);
+            Assert.NotNull(stageRegChip0);
+            Assert.NotNull(stageRegChip1);
+            Assert.NotNull(stageRegChip2);
+            Assert.True(stageRegChip0!.IsVisible);
+            Assert.True(stageRegChip1!.IsVisible);
+            Assert.False(stageRegChip2!.IsVisible);
+            Assert.StartsWith("S1 $D400", stageRegChip0.Text);
+            Assert.StartsWith("S2 $D420", stageRegChip1.Text);
+            Assert.Contains("FLT CUT:", stageRegChip0.Text);
+            Assert.Contains("FLT CUT:", stageRegChip1.Text);
+            Assert.NotNull(win.CaptureRenderedFrame());
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task TrackerSubRowFxEntry_AndPatternExpandShrink_WithUndoRedo()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            var trackerView = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            var grid = trackerView.FindControl<TrackerGridControl>("TrackerGrid");
+            Assert.NotNull(grid);
+            grid!.Focus();
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.EditStep = 1;
+
+            // 1. Enter note on row 0 and type G -> 0 -> 3 on FxCmd to produce G03
+            vm.Tracker.SelectCell(row: 0, channel: 0, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote((byte)(Gt2Constants.NoteMin + 48), applyCurrentInst: true);
+            vm.Tracker.SelectCell(row: 0, channel: 0, TrackerSubColumn.FxCmd);
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.G });
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.D0 });
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.D3 });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Gt2Constants.CmdNoteDelay, vm.Tracker.Snapshot!.ChannelRows[0][0].Cmd);
+            Assert.Equal((byte)0x03, vm.Tracker.Snapshot.ChannelRows[0][0].Data);
+
+            // 2. Enter S02 on row 1 via S -> 0 -> 2
+            vm.Tracker.SelectCell(row: 1, channel: 0, TrackerSubColumn.FxCmd);
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.S });
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.D0 });
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.D2 });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Gt2Constants.CmdNoteCut, vm.Tracker.Snapshot.ChannelRows[0][1].Cmd);
+            Assert.Equal((byte)0x02, vm.Tracker.Snapshot.ChannelRows[0][1].Data);
+
+            // 3. Enter 037 inline arp on row 2 via 0 -> 3 -> 7
+            vm.Tracker.SelectCell(row: 2, channel: 0, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote((byte)(Gt2Constants.NoteMin + 52), applyCurrentInst: true);
+            vm.Tracker.SelectCell(row: 2, channel: 0, TrackerSubColumn.FxCmd);
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.D0 });
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.D3 });
+            grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.D7 });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Gt2Constants.CmdArpeggio, vm.Tracker.Snapshot.ChannelRows[0][2].Cmd);
+            Assert.Equal((byte)0x37, vm.Tracker.Snapshot.ChannelRows[0][2].Data);
+
+            // 4. Expand x2 via Ctrl+Shift+E: 16 -> 32 rows, G03 at row 0 splits cleanly onto odd row 1
+            vm.Tracker.SelectCell(row: 0, channel: 0, TrackerSubColumn.Note);
+            var expandEv = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.E,
+                KeyModifiers = KeyModifiers.Control | KeyModifiers.Shift,
+            };
+            grid.RaiseEvent(expandEv);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(expandEv.Handled);
+            Assert.Equal(32, vm.Tracker.FocusedPatternLength);
+            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), vm.Tracker.Snapshot.ChannelRows[0][1].Note);
+            Assert.Equal(Gt2Constants.CmdNoteCut, vm.Tracker.Snapshot.ChannelRows[0][2].Cmd);
+            Assert.Equal(Gt2Constants.CmdArpeggio, vm.Tracker.Snapshot.ChannelRows[0][4].Cmd);
+            Assert.Equal((byte)0x37, vm.Tracker.Snapshot.ChannelRows[0][4].Data);
+
+            // 5. Shrink /2 via Ctrl+Shift+D: 32 -> 16 rows, orphaned odd row 1 restores onto row 0 with G03
+            var shrinkEv = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.D,
+                KeyModifiers = KeyModifiers.Control | KeyModifiers.Shift,
+            };
+            grid.RaiseEvent(shrinkEv);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(shrinkEv.Handled);
+            Assert.Equal(16, vm.Tracker.FocusedPatternLength);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), vm.Tracker.Snapshot.ChannelRows[0][0].Note);
+            Assert.Equal(Gt2Constants.CmdNoteDelay, vm.Tracker.Snapshot.ChannelRows[0][0].Cmd);
+            Assert.Equal((byte)0x03, vm.Tracker.Snapshot.ChannelRows[0][0].Data);
+            Assert.Equal(Gt2Constants.CmdArpeggio, vm.Tracker.Snapshot.ChannelRows[0][2].Cmd);
+
+            // 6. Undo brings back 32-row expanded state (including cell contents); Redo returns 16-row shrunk state
+            vm.Tracker.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(32, vm.Tracker.FocusedPatternLength);
+            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), vm.Tracker.Snapshot.ChannelRows[0][1].Note);
+            Assert.Equal(Gt2Constants.CmdNoteCut, vm.Tracker.Snapshot.ChannelRows[0][2].Cmd);
+            Assert.Equal(Gt2Constants.CmdArpeggio, vm.Tracker.Snapshot.ChannelRows[0][4].Cmd);
+
+            vm.Tracker.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(16, vm.Tracker.FocusedPatternLength);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), vm.Tracker.Snapshot.ChannelRows[0][0].Note);
+            Assert.Equal(Gt2Constants.CmdNoteDelay, vm.Tracker.Snapshot.ChannelRows[0][0].Cmd);
+            Assert.Equal((byte)0x03, vm.Tracker.Snapshot.ChannelRows[0][0].Data);
+            Assert.Equal(Gt2Constants.CmdArpeggio, vm.Tracker.Snapshot.ChannelRows[0][2].Cmd);
+
+            // 7. Command Palette expand_pattern / shrink_pattern work too
+            Assert.True(vm.Tracker.ExecuteBuiltInCommand("expand_pattern"));
+            Assert.Equal(32, vm.Tracker.FocusedPatternLength);
+            Assert.True(vm.Tracker.ExecuteBuiltInCommand("shrink_pattern"));
+            Assert.Equal(16, vm.Tracker.FocusedPatternLength);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task TrackerLiveMidiRecording_DuringPlayback_SustainsWithVelocity_AndDefersReRender()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            var trackerView = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            Assert.NotNull(trackerView.FindControl<ComboBox>("TrackerMidiInCombo"));
+            Assert.NotNull(trackerView.FindControl<Button>("TrackerMidiRefreshBtn"));
+
+            // Start real playback so active playing state persists during dispatcher ticks
+            await vm.Preview.PlayAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(PreviewAudioService.GetStatus().IsPlaying);
+            Assert.True(vm.Preview.IsPlaying);
+
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.SelectCell(row: 0, channel: 0, TrackerSubColumn.Note);
+
+            int? heldPitch = null;
+            bool? heldState = null;
+            vm.Tracker.MidiHeldNoteChanged += (p, h) => { heldPitch = p; heldState = h; };
+            int? decodedPitch = null;
+            int? decodedVel = null;
+            void CaptureNoteOn(int p, int v) { decodedPitch = p; decodedVel = v; }
+            vm.MidiInput.NoteOn += CaptureNoteOn;
+            try
+            {
+                // Drive via real MidiInputService.ProcessShortMessage (NoteOn ch 0, pitch 64 = E-4, velocity 72)
+                vm.MidiInput.ProcessShortMessage((72u << 16) | (64u << 8) | 0x90u);
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.Equal(64, decodedPitch);
+                Assert.Equal(72, decodedVel);
+                Assert.True(vm.Tracker.HasHeldMidiNotes);
+                Assert.Equal(64, heldPitch);
+                Assert.True(heldState);
+
+                byte expectedE4 = (byte)(Gt2Constants.NoteMin + (64 - Gt2Constants.MidiNoteOffset));
+                Assert.Equal(expectedE4, vm.Tracker.Snapshot!.ChannelRows[0][0].Note);
+                Assert.True(PreviewAudioService.GetStatus().IsPlaying);
+                Assert.True(vm.Preview.HasPendingLiveRecReRender);
+                Assert.False(vm.Preview.IsReRenderTimerPending);
+
+                // NoteOff releases sustained MIDI hold cleanly
+                vm.MidiInput.ProcessShortMessage((64u << 8) | 0x80u);
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(vm.Tracker.HasHeldMidiNotes);
+                Assert.Equal(64, heldPitch);
+                Assert.False(heldState);
+
+                // Pausing playback flushes the deferred re-render flag cleanly
+                vm.Preview.Pause();
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(vm.Preview.HasPendingLiveRecReRender);
+                Assert.True(vm.Preview.IsReRenderTimerPending);
+
+                // Jam mode (!IsEditMode) captures MIDI note with velocity and releases via NoteOn vel=0 without writing overrides
+                vm.Tracker.IsEditMode = false;
+                int ovBefore = vm.Session.TrackerOverrides.Count;
+                vm.MidiInput.ProcessShortMessage((90u << 16) | (67u << 8) | 0x90u);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(67, decodedPitch);
+                Assert.Equal(90, decodedVel);
+                Assert.True(vm.Tracker.HasHeldMidiNotes);
+                Assert.True(vm.Tracker.HasCapturedNotes);
+
+                vm.MidiInput.ProcessShortMessage((0u << 16) | (67u << 8) | 0x90u);
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(vm.Tracker.HasHeldMidiNotes);
+                Assert.Equal(67, heldPitch);
+                Assert.False(heldState);
+                Assert.Equal(ovBefore, vm.Session.TrackerOverrides.Count);
+            }
+            finally
+            {
+                vm.MidiInput.NoteOn -= CaptureNoteOn;
+            }
+        }
+        finally
+        {
+            PreviewAudioService.StopAudition();
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task TrackerMultiSubtune_RenameCloneReorderDeleteUndoRedo_And3SidCapExport()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow { Width = 1024, Height = 680 };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            vm.Session.NumSidsIndex = 2; // 3-SID (cap = 16 subtunes)
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            var trackerView = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            var combo = trackerView.FindControl<ComboBox>("SubtuneComboBox");
+            var addBtn = trackerView.FindControl<Button>("AddSubtuneBtn");
+            var renameBox = trackerView.FindControl<TextBox>("SubtuneRenameBox");
+            var renameBtn = trackerView.FindControl<Button>("RenameSubtuneBtn");
+            var cloneBtn = trackerView.FindControl<Button>("CloneSubtuneBtn");
+            var moveUpBtn = trackerView.FindControl<Button>("MoveSubtuneUpBtn");
+            var moveDownBtn = trackerView.FindControl<Button>("MoveSubtuneDownBtn");
+            var deleteBtn = trackerView.FindControl<Button>("DeleteSubtuneBtn");
+            Assert.NotNull(combo);
+            Assert.NotNull(addBtn);
+            Assert.NotNull(renameBox);
+            Assert.NotNull(renameBtn);
+            Assert.NotNull(cloneBtn);
+            Assert.NotNull(moveUpBtn);
+            Assert.NotNull(moveDownBtn);
+            Assert.NotNull(deleteBtn);
+
+            Assert.True(vm.Tracker.CanRenameSubtune);
+            Assert.True(vm.Tracker.CanCloneSubtune);
+            Assert.False(vm.Tracker.CanDeleteSubtune);
+            Assert.False(vm.Tracker.CanMoveSubtuneUp);
+            Assert.False(vm.Tracker.CanMoveSubtuneDown);
+            Assert.Equal(16, vm.Session.MaxSubtuneCount);
+
+            // Command Palette exposes all 6 subtune commands
+            vm.Tracker.OpenCommandPalette();
+            var cmdIds = vm.Tracker.FilteredCommands.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("add_subtune", cmdIds);
+            Assert.Contains("rename_subtune", cmdIds);
+            Assert.Contains("clone_subtune", cmdIds);
+            Assert.Contains("delete_subtune", cmdIds);
+            Assert.Contains("move_subtune_up", cmdIds);
+            Assert.Contains("move_subtune_down", cmdIds);
+            vm.Tracker.CloseCommandPalette();
+
+            // Write distinct C-4 note on Subtune 0 Ch 0 Row 0
+            byte noteC4 = (byte)(Gt2Constants.NoteMin + 36);
+            byte noteE4 = (byte)(Gt2Constants.NoteMin + 40);
+            byte noteG4 = (byte)(Gt2Constants.NoteMin + 43);
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.SelectCell(row: 0, channel: 0, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote(noteC4, applyCurrentInst: true);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(noteC4, vm.Tracker.Snapshot!.ChannelRows[0][0].Note);
+
+            // 1. Inline Rename via button + SubtuneRenameBox Escape (cancel) then Enter (commit)
+            renameBtn!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Tracker.IsRenamingSubtune);
+            Assert.True(renameBox!.IsVisible);
+            Assert.False(combo!.IsVisible);
+
+            renameBox.Text = "Discarded Name";
+            renameBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Tracker.IsRenamingSubtune);
+            Assert.Equal("00 Main", vm.Session.Subtunes[0].Name);
+
+            renameBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            renameBox.Text = "Title Theme";
+            renameBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Tracker.IsRenamingSubtune);
+            Assert.False(renameBox.IsVisible);
+            Assert.True(combo.IsVisible);
+            Assert.Equal("Title Theme", vm.Session.Subtunes[0].Name);
+            Assert.Equal(["Title Theme"], vm.Tracker.SubtuneNames.ToArray());
+
+            // Undo/Redo rename
+            vm.Tracker.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("00 Main", vm.Session.Subtunes[0].Name);
+            vm.Tracker.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("Title Theme", vm.Session.Subtunes[0].Name);
+
+            // 2. Clone subtune and verify edit isolation
+            Assert.True(await vm.Tracker.CloneCurrentSubtuneAsync());
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(2, vm.Session.Subtunes.Count);
+            Assert.Equal(1, vm.Session.ActiveSubtuneIndex);
+            Assert.Equal("Title Theme (Copy)", vm.Session.Subtunes[1].Name);
+            Assert.Equal(noteC4, vm.Tracker.Snapshot!.ChannelRows[0][0].Note);
+
+            // Edit cloned subtune to E-4 on channel 6 (SID 3) and rename it
+            vm.Tracker.SelectCell(row: 0, channel: 6, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote(noteE4, applyCurrentInst: true);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Tracker.CommitRenameSubtune("Boss Stage"));
+            Assert.Equal(noteE4, vm.Tracker.Snapshot!.ChannelRows[6][0].Note);
+
+            // Switch back to Subtune 0 -> SID 3 row 0 must remain untouched
+            await vm.Tracker.SwitchSubtuneAsync(0);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(noteC4, vm.Tracker.Snapshot!.ChannelRows[0][0].Note);
+            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[6][0].Note);
+
+            // 3. Add a 3rd subtune, edit note on it, then Move Up/Down
+            Assert.True(await vm.Tracker.AddNewSubtuneAsync("Credits"));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(3, vm.Session.Subtunes.Count);
+            Assert.Equal(2, vm.Session.ActiveSubtuneIndex);
+            vm.Tracker.SelectCell(row: 0, channel: 0, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote(noteG4, applyCurrentInst: true);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(vm.Tracker.CanMoveSubtuneUp);
+            Assert.False(vm.Tracker.CanMoveSubtuneDown);
+            Assert.True(await vm.Tracker.MoveCurrentSubtuneAsync(-1));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1, vm.Session.ActiveSubtuneIndex);
+            Assert.Equal(["Title Theme", "02 Credits", "Boss Stage"], vm.Tracker.SubtuneNames.ToArray());
+            Assert.Equal(noteG4, vm.Tracker.Snapshot!.ChannelRows[0][0].Note);
+            Assert.True(vm.Tracker.CanMoveSubtuneUp);
+            Assert.True(vm.Tracker.CanMoveSubtuneDown);
+
+            // Undo move restores original order; Redo restores moved order
+            vm.Tracker.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(["Title Theme", "Boss Stage", "02 Credits"], vm.Tracker.SubtuneNames.ToArray());
+            Assert.Equal(2, vm.Session.ActiveSubtuneIndex);
+            Assert.Equal(noteG4, vm.Tracker.Snapshot!.ChannelRows[0][0].Note);
+
+            vm.Tracker.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(["Title Theme", "02 Credits", "Boss Stage"], vm.Tracker.SubtuneNames.ToArray());
+            Assert.Equal(1, vm.Session.ActiveSubtuneIndex);
+
+            // 4. Delete middle subtune -> Boss Stage becomes index 1 and keeps its SID 3 note; Undo restores it
+            Assert.True(vm.Tracker.CanDeleteSubtune);
+            Assert.True(await vm.Tracker.DeleteCurrentSubtuneAsync());
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(["Title Theme", "Boss Stage"], vm.Tracker.SubtuneNames.ToArray());
+            Assert.Equal(1, vm.Session.ActiveSubtuneIndex);
+            Assert.Equal(noteE4, vm.Tracker.Snapshot!.ChannelRows[6][0].Note);
+
+            vm.Tracker.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(["Title Theme", "02 Credits", "Boss Stage"], vm.Tracker.SubtuneNames.ToArray());
+            Assert.Equal(1, vm.Session.ActiveSubtuneIndex);
+            Assert.Equal(noteG4, vm.Tracker.Snapshot!.ChannelRows[0][0].Note);
+
+            // 5. Export 3-SID 3-subtune .sng directly from GUI ProjectSession options and verify via SngReader
+            string outSng = Path.Combine(_tempDir, "gui_3sid_multi.sng");
+            Assert.True(vm.Session.TryBuildOptions(out var buildOpts, out var optErr), optErr);
+            Assert.NotNull(buildOpts);
+            buildOpts!.SngPath = outSng;
+            var convRes = new ConversionPipeline().Convert(buildOpts, _ => { });
+            Assert.True(File.Exists(convRes.SngPath));
+            var parsed0 = SngReader.ReadFile(convRes.SngPath!, multispeedOverride: 1, subtuneIndex: 0);
+            var parsed2 = SngReader.ReadFile(convRes.SngPath!, multispeedOverride: 1, subtuneIndex: 2);
+            Assert.Equal(3, parsed0.NumSids);
+            Assert.Equal(3, parsed0.SubtuneCount);
+            Assert.Equal(noteC4, parsed0.ExpandedRows[0][0].Note);
+            Assert.Equal(noteE4, parsed2.ExpandedRows[6][0].Note);
+
+            // 6. Verify 3-SID 16-subtune cap blocks 17th Add/Clone with clear message
+            var logMessages = new List<string>();
+            vm.Session.Message += logMessages.Add;
+            try
+            {
+                while (vm.Session.Subtunes.Count < 16)
+                    Assert.True(await vm.Tracker.AddNewSubtuneAsync());
+                Assert.Equal(16, vm.Session.Subtunes.Count);
+                Assert.False(vm.Tracker.CanCloneSubtune);
+                Assert.False(await vm.Tracker.AddNewSubtuneAsync());
+                Assert.False(await vm.Tracker.CloneCurrentSubtuneAsync());
+                Assert.Equal(16, vm.Session.Subtunes.Count);
+                Assert.Contains(logMessages, m => m.Contains("16") && m.Contains("3"));
+            }
+            finally
+            {
+                vm.Session.Message -= logMessages.Add;
+            }
+
+            // 7. Delete down to 1 subtune and verify last remaining subtune cannot be deleted
+            while (vm.Session.Subtunes.Count > 1)
+                Assert.True(await vm.Tracker.DeleteCurrentSubtuneAsync());
+            Assert.Single(vm.Session.Subtunes);
+            Assert.False(vm.Tracker.CanDeleteSubtune);
+            Assert.False(await vm.Tracker.DeleteCurrentSubtuneAsync());
+
+            // Verify 1024x680 layout renders cleanly without error and all Subtune controls have non-zero in-bounds layout
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotNull(win.CaptureRenderedFrame());
+            Control[] subtuneControls = [combo!, addBtn!, renameBtn!, cloneBtn!, moveUpBtn!, moveDownBtn!, deleteBtn!];
+            foreach (var ctrl in subtuneControls)
+            {
+                Assert.True(ctrl.IsVisible);
+                Assert.True(ctrl.Bounds.Width > 0 && ctrl.Bounds.Height > 0);
+                var topLeft = ctrl.TranslatePoint(new Avalonia.Point(0, 0), win);
+                Assert.NotNull(topLeft);
+                Assert.InRange(topLeft!.Value.X, 0, win.Bounds.Width);
+                Assert.InRange(topLeft.Value.X + ctrl.Bounds.Width, 0, win.Bounds.Width + 1.0);
+                Assert.InRange(topLeft.Value.Y, 0, win.Bounds.Height);
+                Assert.InRange(topLeft.Value.Y + ctrl.Bounds.Height, 0, win.Bounds.Height + 1.0);
+            }
+        }
+        finally
+        {
+            PreviewAudioService.StopAudition();
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task TrackerCloneMidiSubtune0_MaterializesStandaloneArrangementForPreviewAndExport()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = Path.Combine(_tempDir, "subtune_clone_src.mid");
+        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.Session.SetMidiInput(midiPath);
+            await vm.Session.RegenerateDefaultPlanAsync(markEdited: false);
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.EnsureSnapshotAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(vm.Session.HasMidi);
+            Assert.False(vm.Session.IsStandaloneMode);
+            Assert.Null(vm.Session.MutableArrangement);
+            Assert.NotNull(vm.Tracker.Snapshot);
+            var srcSnap = vm.Tracker.Snapshot!;
+            byte origNote = srcSnap.ChannelRows[0][0].Note;
+
+            Assert.True(await vm.Tracker.CloneCurrentSubtuneAsync());
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(2, vm.Session.Subtunes.Count);
+            Assert.Equal(1, vm.Session.ActiveSubtuneIndex);
+            Assert.True(vm.Session.IsStandaloneMode);
+            Assert.NotNull(vm.Session.StandaloneSong?.Arrangement);
+            Assert.NotNull(vm.Tracker.Snapshot);
+            Assert.Equal(origNote, vm.Tracker.Snapshot!.ChannelRows[0][0].Note);
+
+            // Edit cloned Subtune 1 cleanly without affecting MIDI Subtune 0
+            byte noteE4 = (byte)(Gt2Constants.NoteMin + 40);
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.SelectCell(row: 0, channel: 1, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote(noteE4, applyCurrentInst: true);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(noteE4, vm.Tracker.Snapshot!.ChannelRows[1][0].Note);
+
+            // Verify preview render and playback on cloned standalone Subtune 1
+            Assert.True(vm.Preview.IsSidPreview);
+            Assert.NotEmpty(PreviewAudioService.LastPreviewTimeline);
+            await vm.Preview.PlayAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Preview.IsPlaying);
+            vm.Preview.Stop();
+            Dispatcher.UIThread.RunJobs();
+
+            // Export multi-subtune .sng and verify both MIDI Subtune 0 and standalone Subtune 1
+            string outSng = Path.Combine(_tempDir, "midi_plus_cloned_subtune.sng");
+            Assert.True(vm.Session.TryBuildOptions(out var buildOpts, out var optErr), optErr);
+            Assert.NotNull(buildOpts);
+            buildOpts!.SngPath = outSng;
+            var convRes = new ConversionPipeline().Convert(buildOpts, _ => { });
+            Assert.True(File.Exists(convRes.SngPath));
+            var parsed0 = SngReader.ReadFile(convRes.SngPath!, multispeedOverride: 1, subtuneIndex: 0);
+            var parsed1 = SngReader.ReadFile(convRes.SngPath!, multispeedOverride: 1, subtuneIndex: 1);
+            Assert.Equal(2, parsed0.SubtuneCount);
+            Assert.Equal(origNote, parsed0.ExpandedRows[0][0].Note);
+            Assert.Equal(Gt2Constants.NoteRest, parsed0.ExpandedRows[1][0].Note);
+            Assert.Equal(origNote, parsed1.ExpandedRows[0][0].Note);
+            Assert.Equal(noteE4, parsed1.ExpandedRows[1][0].Note);
+
+            // Switch back to Subtune 0 -> MIDI source mode remains intact and renders cleanly
+            await vm.Tracker.SwitchSubtuneAsync(0);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(0, vm.Session.ActiveSubtuneIndex);
+            Assert.True(vm.Session.HasMidi);
+            Assert.False(vm.Session.IsStandaloneMode);
+            Assert.NotNull(vm.Tracker.Snapshot);
+            Assert.Equal(origNote, vm.Tracker.Snapshot!.ChannelRows[0][0].Note);
+            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[1][0].Note);
+            Assert.NotEmpty(PreviewAudioService.LastPreviewTimeline);
         }
         finally
         {

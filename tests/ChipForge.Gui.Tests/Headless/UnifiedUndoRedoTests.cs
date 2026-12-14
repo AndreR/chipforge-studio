@@ -365,12 +365,19 @@ public sealed class UnifiedUndoRedoTests : IDisposable
             Assert.Equal(0, vm.Session.ActiveSubtuneIndex);
             Assert.True(vm.CanUndo);
 
-            // Switch to Subtune 1 again and Undo from Subtune 1 -> switches back to Subtune 0 and reverts PackArp + removes instrument!
+            // Switch to Subtune 1 again and Undo from Subtune 1 -> 1st Undo removes Subtune 1, 2nd Undo switches back to Subtune 0 and reverts PackArp + removes instrument!
             await vm.Tracker.SwitchSubtuneAsync(1);
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(1, vm.Session.ActiveSubtuneIndex);
 
-            vm.Undo();
+            vm.Undo(); // Undoes Add Subtune
+            Dispatcher.UIThread.RunJobs();
+            Assert.Single(vm.Session.Subtunes);
+            Assert.Equal(0, vm.Session.ActiveSubtuneIndex);
+            Assert.Equal(initialInstCount + 1, PreviewAudioService.LastSidInstruments.Count);
+            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot!.ChannelRows[1][0].Note);
+
+            vm.Undo(); // Undoes Pack Arpeggio
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(0, vm.Session.ActiveSubtuneIndex);
             Assert.Equal(initialInstCount, PreviewAudioService.LastSidInstruments.Count);
@@ -378,12 +385,17 @@ public sealed class UnifiedUndoRedoTests : IDisposable
             Assert.Equal(e4, vm.Tracker.Snapshot.ChannelRows[1][0].Note);
             Assert.Equal(g4, vm.Tracker.Snapshot.ChannelRows[2][0].Note);
 
-            // Redo restores the arpeggio instrument and clears sibling voices again
+            // Redo restores the arpeggio instrument and clears sibling voices again, then restores Subtune 1
             vm.Redo();
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(initialInstCount + 1, PreviewAudioService.LastSidInstruments.Count);
             Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot!.ChannelRows[1][0].Note);
             Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[2][0].Note);
+
+            vm.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(2, vm.Session.Subtunes.Count);
+            Assert.Equal(1, vm.Session.ActiveSubtuneIndex);
         }
         finally
         {

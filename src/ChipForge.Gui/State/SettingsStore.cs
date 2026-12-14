@@ -58,6 +58,7 @@ internal sealed class GuiToolSettings
     public bool? StageSpectrum { get; set; }
     public bool? StageSwapSid23 { get; set; }
     public bool? StageVfdLocalizeFilters { get; set; }
+    public bool? StageRegs { get; set; }
     public bool? AutoCheckUpdates { get; set; }
     public bool? AutoCreateBlankSongOnLaunch { get; set; }
     public DateTimeOffset? LastUpdateCheckUtc { get; set; }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
 using ChipForge.Gui.Services;
@@ -20,7 +21,7 @@ public enum TrackerSelectionColumns
 
 public sealed partial class TrackerViewModel
 {
-    public ObservableCollection<string> MidiInDevices { get; } = ["MIDI-In: Aus"];
+    public ObservableCollection<string> MidiInDevices => _midiIn.DeviceNames;
 
     [ObservableProperty] private int _selectionAnchorRow = -1;
     [ObservableProperty] private int _selectionAnchorChannel = -1;
@@ -34,11 +35,60 @@ public sealed partial class TrackerViewModel
     [ObservableProperty] private int _editOctave = 4;
     [ObservableProperty] private int _editStep = 1;
     [ObservableProperty] private int _scaleIndex; // 0 = Off, 1.. = named scales
-    [ObservableProperty] private int _midiInDeviceIndex; // 0 = Off, 1.. = WinMM device index + 1
     [ObservableProperty] private int _overrideCount;
     [ObservableProperty] private bool _bypassEdits;
     private bool _suppressBypassSync;
     [ObservableProperty] private bool _hasClipboard;
+
+    public bool IsMidiRoutingActive { get; set; } = true;
+
+    public bool HasHeldMidiNotes => _heldMidiNotes.Count > 0;
+    public event Action<int, bool>? MidiHeldNoteChanged;
+
+    private int? _pendingRevertedMidiIndex;
+    public int MidiInDeviceIndex
+    {
+        get => _pendingRevertedMidiIndex ?? _midiIn.SelectedDeviceIndex;
+        set
+        {
+            _midiIn.SelectedDeviceIndex = value;
+            if (_midiIn.SelectedDeviceIndex != value && value >= 0)
+            {
+                _pendingRevertedMidiIndex = value;
+                OnPropertyChanged(nameof(MidiInDeviceIndex));
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _pendingRevertedMidiIndex = null;
+                    if (!_disposed)
+                        OnPropertyChanged(nameof(MidiInDeviceIndex));
+                }, DispatcherPriority.Normal);
+            }
+        }
+    }
+
+    private void OnMidiSelectedDeviceIndexChanged(int idx)
+    {
+        OnPropertyChanged(nameof(MidiInDeviceIndex));
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                OnPropertyChanged(nameof(MidiInDeviceIndex));
+        }, DispatcherPriority.Normal);
+    }
+
+    private void OnMidiNoteOn(int pitch, int velocity) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed && IsMidiRoutingActive)
+                HandleMidiKeyboardNoteOn(pitch, velocity);
+        });
+
+    private void OnMidiNoteOff(int pitch) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed && IsMidiRoutingActive)
+                HandleMidiKeyboardNoteOff(pitch);
+        });
 
     public bool CanUndo => _session.UndoHistory.CanUndo;
     public bool CanRedo => _session.UndoHistory.CanRedo;
@@ -124,63 +174,10 @@ public sealed partial class TrackerViewModel
 
     partial void OnScaleIndexChanged(int value) => VisualsChanged?.Invoke();
 
-    public void RefreshMidiInputDevices()
+    public void RefreshMidiInputDevices() => _midiIn.RefreshDevices();
+
+    private byte ResolveLiveAuditionInstrumentId(PreviewTrackerSnapshot snap)
     {
-        MidiInDevices.Clear();
-        MidiInDevices.Add("MIDI-In: Aus");
-        foreach (var dev in MidiInputService.ListDeviceNames())
-            MidiInDevices.Add($"MIDI: {dev}");
-        if (MidiInDeviceIndex >= MidiInDevices.Count)
-            MidiInDeviceIndex = 0;
-    }
-
-    partial void OnMidiInDeviceIndexChanged(int value)
-    {
-        if (value <= 0)
-            _midiIn.Close();
-        else
-            _midiIn.Open(value - 1);
-    }
-
-    private void HandleMidiKeyboardNoteOn(int midiPitch)
-    {
-        if (Snapshot is not { } snap) return;
-        byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (midiPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
-
-        if (IsEditMode)
-        {
-            if (_preview.IsPlaying)
-            {
-                // Real-time quantized recording onto current playhead row
-                int liveRow = snap.RowForTime(_preview.PositionSec);
-                SelectedRow = liveRow;
-                PushUndoState();
-                var ov = GetOrCreateOverride(SelectedChannel, liveRow);
-                ov.Note = gt2Note;
-                ov.Inst = (byte)Math.Clamp(FocusedInstrumentId > 0 ? FocusedInstrumentId : 1, 1, Gt2Constants.MaxInstruments);
-                CommitLiveEdit(advanceRow: false, "Record Note");
-            }
-            else
-            {
-                // Step-recording with automatic EditStep advance & SID audition
-                EditSetNote(gt2Note, applyCurrentInst: true);
-            }
-        }
-        else
-        {
-            int instId = FocusedInstrumentId > 0 ? FocusedInstrumentId : 1;
-            RecordCapturedNote(gt2Note, (byte)Math.Clamp(instId, 1, Gt2Constants.MaxInstruments));
-            if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
-                PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.25f);
-        }
-    }
-
-    public void JamNoteOn(int midiPitch)
-    {
-        if (Snapshot is not { } snap) return;
-        int clampedPitch = Math.Clamp(midiPitch, 24, 96);
-        byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (clampedPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
-
         int instId = FocusedInstrumentId;
         if ((instId <= 0 || snap.FindInstrument(instId) is null)
             && SelectedChannel >= 0 && SelectedChannel < snap.ChannelRows.Length
@@ -194,11 +191,87 @@ public sealed partial class TrackerViewModel
         }
         if (instId <= 0)
             instId = snap.Instruments.FirstOrDefault()?.Id ?? 1;
+        return (byte)Math.Clamp(instId, 1, Gt2Constants.MaxInstruments);
+    }
 
-        byte capInst = (byte)Math.Clamp(instId, 1, Gt2Constants.MaxInstruments);
+    public void HandleMidiKeyboardNoteOn(int midiPitch, int velocity = 127)
+    {
+        if (Snapshot is not { } snap) return;
+        int clampedPitch = Math.Clamp(midiPitch, 24, 96);
+        byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (clampedPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+        float velNorm = Math.Clamp(velocity / 127.0f, 0.0f, 1.0f);
+        byte capInst = ResolveLiveAuditionInstrumentId(snap);
+
+        if (IsEditMode)
+        {
+            bool isPlaying = _preview.IsPlaying || PreviewAudioService.GetStatus().IsPlaying;
+            if (isPlaying)
+            {
+                // Real-time quantized recording onto current playhead row without re-render dropout
+                int liveRow = snap.RowForTime(_preview.PositionSec);
+                SelectedRow = liveRow;
+                PushUndoState();
+                var ov = GetOrCreateOverride(SelectedChannel, liveRow);
+                ov.Note = gt2Note;
+                ov.Inst = capInst;
+                using (_preview.BeginLiveRecordingEditScope())
+                    CommitLiveEdit(advanceRow: false, "Record Note");
+
+                if (snap.FindInstrument(capInst) is { } ins)
+                {
+                    if (_heldMidiNotes.Add(clampedPitch))
+                        MidiHeldNoteChanged?.Invoke(clampedPitch, true);
+                    PreviewAudioService.AuditionSidInstrument(ins, clampedPitch, _session.Is6581, _session.Multispeed, gateSec: 0.0f, velocity: velNorm);
+                }
+            }
+            else
+            {
+                // Step-recording with automatic EditStep advance & sustained MIDI audition
+                if (_heldMidiNotes.Add(clampedPitch))
+                    MidiHeldNoteChanged?.Invoke(clampedPitch, true);
+                EditSetNote(gt2Note, applyCurrentInst: true, velocity: velNorm, autoReleaseSec: 0.0f);
+            }
+        }
+        else
+        {
+            if (_heldMidiNotes.Add(clampedPitch))
+                MidiHeldNoteChanged?.Invoke(clampedPitch, true);
+            JamNoteOn(clampedPitch, velocity);
+        }
+    }
+
+    public void HandleMidiKeyboardNoteOff(int midiPitch)
+    {
+        int clampedPitch = Math.Clamp(midiPitch, 24, 96);
+        bool wasHeld = _heldMidiNotes.Remove(clampedPitch);
+        if (wasHeld || !IsEditMode)
+            JamNoteOff(clampedPitch);
+        if (wasHeld)
+            MidiHeldNoteChanged?.Invoke(clampedPitch, false);
+    }
+
+    public void ReleaseAllMidiNotes()
+    {
+        if (_heldMidiNotes.Count == 0) return;
+        foreach (int p in _heldMidiNotes.ToList())
+        {
+            PreviewAudioService.ReleaseAuditionNote(p);
+            MidiHeldNoteChanged?.Invoke(p, false);
+        }
+        _heldMidiNotes.Clear();
+    }
+
+    public void JamNoteOn(int midiPitch, int velocity = 127)
+    {
+        if (Snapshot is not { } snap) return;
+        int clampedPitch = Math.Clamp(midiPitch, 24, 96);
+        byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (clampedPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+        byte capInst = ResolveLiveAuditionInstrumentId(snap);
+        float velNorm = Math.Clamp(velocity / 127.0f, 0.0f, 1.0f);
+
         RecordCapturedNote(gt2Note, capInst);
         if (snap.FindInstrument(capInst) is { } ins)
-            PreviewAudioService.AuditionSidInstrument(ins, clampedPitch, _session.Is6581, _session.Multispeed, 0.0f);
+            PreviewAudioService.AuditionSidInstrument(ins, clampedPitch, _session.Is6581, _session.Multispeed, gateSec: 0.0f, velocity: velNorm);
     }
 
     public void JamNoteOff(int midiPitch)
@@ -731,7 +804,7 @@ public sealed partial class TrackerViewModel
     public void StepEditOctave(int delta)
         => EditOctave = Math.Clamp(EditOctave + delta, 1, 6);
 
-    public void EditSetNote(byte gt2Note, bool applyCurrentInst = true)
+    public void EditSetNote(byte gt2Note, bool applyCurrentInst = true, float velocity = 1.0f, float autoReleaseSec = 0.24f)
     {
         if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices || SelectedRow < 0 || SelectedRow >= snap.TotalRows)
             return;
@@ -772,10 +845,10 @@ public sealed partial class TrackerViewModel
         {
             byte instId = (byte)Math.Clamp(FocusedInstrumentId > 0 ? FocusedInstrumentId : 1, 1, Gt2Constants.MaxInstruments);
             ov.Inst = instId;
-            if (!_preview.IsPlaying && snap.FindInstrument(instId) is { } ins)
+            if (snap.FindInstrument(instId) is { } ins)
             {
                 int midiPitch = Math.Clamp((gt2Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
-                PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.24f);
+                PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, autoReleaseSec, velocity);
             }
         }
         else if (gt2Note is Gt2Constants.NoteKeyOff or Gt2Constants.NoteRest)
@@ -783,7 +856,16 @@ public sealed partial class TrackerViewModel
             ov.Inst = 0;
         }
 
-        CommitLiveEdit(advanceRow: advanceRow, "Edit Note");
+        bool isPlaying = _preview.IsPlaying || PreviewAudioService.GetStatus().IsPlaying;
+        if (isPlaying)
+        {
+            using (_preview.BeginLiveRecordingEditScope())
+                CommitLiveEdit(advanceRow: advanceRow, "Edit Note");
+        }
+        else
+        {
+            CommitLiveEdit(advanceRow: advanceRow, "Edit Note");
+        }
     }
 
     private void RecordCapturedNote(byte gt2Note, byte inst)
@@ -912,6 +994,21 @@ public sealed partial class TrackerViewModel
                 break;
             }
         }
+    }
+
+    public void EditFxCommand(byte cmd)
+    {
+        if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices || SelectedRow < 0 || SelectedRow >= snap.TotalRows)
+            return;
+
+        var cur = snap.ChannelRows[SelectedChannel][SelectedRow];
+        PushUndoState();
+        var ov = GetOrCreateOverride(SelectedChannel, SelectedRow);
+        ov.Cmd = cmd;
+        if (cmd is Gt2Constants.CmdNoteDelay or Gt2Constants.CmdNoteCut && cur.Data == 0)
+            ov.Data = 0x02;
+        SelectedSubColumn = TrackerSubColumn.FxDataHi;
+        CommitLiveEdit(advanceRow: false, "Edit FX");
     }
 
     public void ResetSelectedCellOverride()

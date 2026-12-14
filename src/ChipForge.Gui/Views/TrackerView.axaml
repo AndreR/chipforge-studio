@@ -68,9 +68,17 @@
     <Style Selector="Ellipse.beatLed.pulse">
       <Setter Property="Fill" Value="#F0B45A" />
     </Style>
+    <Style Selector="Ellipse.regGateLed">
+      <Setter Property="Width" Value="7" />
+      <Setter Property="Height" Value="7" />
+      <Setter Property="Fill" Value="#2D3B52" />
+    </Style>
+    <Style Selector="Ellipse.regGateLed.on">
+      <Setter Property="Fill" Value="#3DD6C6" />
+    </Style>
   </UserControl.Styles>
 
-  <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="12,8,12,8" RowSpacing="6">
+  <Grid RowDefinitions="Auto,Auto,*,Auto,Auto,Auto" Margin="12,8,12,8" RowSpacing="6">
 
     <!-- ═════════════ Top Toolbar ═════════════ -->
     <Border Grid.Row="0" Classes="card" Padding="10,6">
@@ -95,13 +103,46 @@
               </MenuFlyout>
             </Button.Flyout>
           </Button>
-          <ComboBox Width="96" MinHeight="22" Padding="6,1" FontSize="10.5"
+          <ComboBox Name="SubtuneComboBox" Width="96" MinHeight="22" Padding="6,1" FontSize="10.5"
+                    IsVisible="{Binding !Tracker.IsRenamingSubtune}"
                     ItemsSource="{Binding Tracker.SubtuneNames}"
                     SelectedIndex="{Binding Tracker.SelectedSubtuneIndex}"
                     ToolTip.Tip="{l:T TrackerSubtuneTip}" />
-          <Button Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
+          <StackPanel Name="SubtuneRenamePanel" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center"
+                      IsVisible="{Binding Tracker.IsRenamingSubtune}">
+            <TextBox Name="SubtuneRenameBox" Width="110" MinHeight="22" Padding="6,2" FontSize="10.5"
+                     IsVisible="{Binding Tracker.IsRenamingSubtune}"
+                     Text="{Binding Tracker.SubtuneRenameText, Mode=TwoWay}"
+                     PlaceholderText="{l:T TrackerSubtuneRenamePlaceholder}"
+                     KeyDown="OnSubtuneRenameBoxKeyDown"
+                     LostFocus="OnSubtuneRenameBoxLostFocus" />
+            <Button Name="ConfirmRenameSubtuneBtn" Classes="ghost dense" Padding="5,2" MinHeight="22" FontSize="10.5"
+                    Content="✓" Click="OnConfirmRenameSubtuneClick"
+                    ToolTip.Tip="{l:T TrackerSubtuneRenameCommitTip}" />
+          </StackPanel>
+          <Button Name="AddSubtuneBtn" Classes="ghost dense" Padding="6,2" MinHeight="22" FontSize="10.5"
                   Content="{l:T TrackerAddSubtune}" Click="OnAddSubtuneClick"
                   ToolTip.Tip="{l:T TrackerAddSubtuneTip}" />
+          <Button Name="RenameSubtuneBtn" Classes="ghost dense" Padding="5,2" MinHeight="22" FontSize="10.5"
+                  Content="✎" Click="OnRenameSubtuneClick"
+                  IsEnabled="{Binding Tracker.CanRenameSubtune}"
+                  ToolTip.Tip="{l:T TrackerRenameSubtuneTip}" />
+          <Button Name="CloneSubtuneBtn" Classes="ghost dense" Padding="5,2" MinHeight="22" FontSize="10.5"
+                  Content="⎘" Click="OnCloneSubtuneClick"
+                  IsEnabled="{Binding Tracker.CanCloneSubtune}"
+                  ToolTip.Tip="{l:T TrackerCloneSubtuneTip}" />
+          <Button Name="MoveSubtuneUpBtn" Classes="ghost dense" Padding="5,2" MinHeight="22" FontSize="10.5"
+                  Content="↑" Click="OnMoveSubtuneUpClick"
+                  IsEnabled="{Binding Tracker.CanMoveSubtuneUp}"
+                  ToolTip.Tip="{l:T TrackerMoveSubtuneUpTip}" />
+          <Button Name="MoveSubtuneDownBtn" Classes="ghost dense" Padding="5,2" MinHeight="22" FontSize="10.5"
+                  Content="↓" Click="OnMoveSubtuneDownClick"
+                  IsEnabled="{Binding Tracker.CanMoveSubtuneDown}"
+                  ToolTip.Tip="{l:T TrackerMoveSubtuneDownTip}" />
+          <Button Name="DeleteSubtuneBtn" Classes="ghost dense" Padding="5,2" MinHeight="22" FontSize="10.5"
+                  Content="✕" Click="OnDeleteSubtuneClick"
+                  IsEnabled="{Binding Tracker.CanDeleteSubtune}"
+                  ToolTip.Tip="{l:T TrackerDeleteSubtuneTip}" />
           <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10.5"
                   Content="▶ U64" Click="OnStreamU64Click"
                   ToolTip.Tip="{l:T TrackerStreamU64Tip}" />
@@ -147,14 +188,22 @@
             </StackPanel>
           </Border>
 
-          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
-                      IsVisible="{Binding Tracker.HasSnapshot}" ToolTip.Tip="{l:T TrackerPatLenTip}">
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="4" RowSpacing="3"
+                     IsVisible="{Binding Tracker.HasSnapshot}">
             <TextBlock Classes="mono muted" FontSize="10" VerticalAlignment="Center"
-                       Text="{Binding Tracker.SelectedColumnPatternLengthLabel}" />
+                       Text="{Binding Tracker.SelectedColumnPatternLengthLabel}"
+                       ToolTip.Tip="{l:T TrackerPatLenTip}" />
             <ComboBox Classes="dense" Width="68" MinHeight="22" Padding="6,1" FontSize="10.5"
                       ItemsSource="{Binding Tracker.PatternLengthChoices}"
-                      SelectedIndex="{Binding Tracker.SelectedColumnPatternLengthIndex}" />
-          </StackPanel>
+                      SelectedIndex="{Binding Tracker.SelectedColumnPatternLengthIndex}"
+                      ToolTip.Tip="{l:T TrackerPatLenTip}" />
+            <Button Name="ExpandPatternBtn" Classes="ghost dense" Padding="5,1" MinHeight="22" FontSize="10"
+                    Content="×2" Click="OnExpandPatternClick"
+                    ToolTip.Tip="{l:T TrackerExpandPatternTip}" />
+            <Button Name="ShrinkPatternBtn" Classes="ghost dense" Padding="5,1" MinHeight="22" FontSize="10"
+                    Content="÷2" Click="OnShrinkPatternClick"
+                    ToolTip.Tip="{l:T TrackerShrinkPatternTip}" />
+          </FlexPanel>
 
           <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
                         Content="Wide"
@@ -184,6 +233,11 @@
                         Content="Drums"
                         IsChecked="{Binding Tracker.ShowDrumSequencer}"
                         ToolTip.Tip="{l:T TrackerDrumsTip}" />
+          <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
+                        Name="RegisterInspectorToggle"
+                        Content="$D400"
+                        IsChecked="{Binding Tracker.ShowRegisterInspector}"
+                        ToolTip.Tip="{l:T TrackerRegsTip}" />
           <ToggleButton Classes="chip" Padding="8,3" MinHeight="24"
                         IsChecked="{Binding Tracker.MetronomeEnabled}"
                         ToolTip.Tip="{l:T TrackerMetroTip}">
@@ -321,12 +375,18 @@
                         ToolTip.Tip="{l:T TrackerNextPatternTip}" />
               </StackPanel>
 
-              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="10,0,0,0">
+              <FlexPanel DockPanel.Dock="Right" Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4" Margin="10,0,0,0">
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" ToolTip.Tip="{l:T TrackerResizePatternTip}">
                   <TextBlock Text="{l:T TrackerPatLenLabel}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                   <NumericUpDown Name="SinglePatternLenSpinner" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5"
                                  Minimum="1" Maximum="128" Increment="1" FormatString="0"
                                  Value="{Binding Tracker.FocusedPatternLengthSpin, Mode=TwoWay}" />
+                  <Button Classes="ghost dense" Padding="5,1" MinHeight="22" FontSize="10"
+                          Content="×2" Click="OnExpandPatternClick"
+                          ToolTip.Tip="{l:T TrackerExpandPatternTip}" />
+                  <Button Classes="ghost dense" Padding="5,1" MinHeight="22" FontSize="10"
+                          Content="÷2" Click="OnShrinkPatternClick"
+                          ToolTip.Tip="{l:T TrackerShrinkPatternTip}" />
                 </StackPanel>
                 <Border Classes="segGroup" ToolTip.Tip="{l:T TrackerScopeTip}">
                   <StackPanel Orientation="Horizontal">
@@ -339,7 +399,7 @@
                         ToolTip.Tip="{l:T TrackerLoopPatternTip}" />
                 <Button Classes="ghost dense" Padding="6,2" MinHeight="22" Content="✕" Click="OnExitSinglePatternClick"
                         ToolTip.Tip="{l:T TrackerExitSingleTip}" />
-              </StackPanel>
+              </FlexPanel>
 
               <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"
                          Text="{Binding Tracker.FocusedPatternHeader}" TextTrimming="CharacterEllipsis" />
@@ -554,8 +614,150 @@
       </Border>
     </Grid>
 
+    <!-- ═════════════ Live $D400–$D418 SID Hardware Register Inspector ═════════════ -->
+    <Border Grid.Row="3" Name="RegisterInspectorPanel" Classes="card" Padding="10,7"
+            IsVisible="{Binding Tracker.IsRegisterInspectorVisible}">
+      <StackPanel Spacing="6">
+        <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="3">
+            <TextBlock Text="{l:T TrackerRegsTitle}" FontSize="10" FontWeight="SemiBold"
+                       Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+            <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineStrongBrush}"
+                    BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
+              <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimaryBrush}"
+                         Text="{Binding Tracker.InspectorChipAddr}" />
+            </Border>
+            <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
+                    BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
+              <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource AccentBrush}"
+                         Text="{Binding Tracker.InspectorSourceTag}" />
+            </Border>
+          </FlexPanel>
+
+          <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="3">
+            <Border Classes="segGroup" IsVisible="{Binding Tracker.HasMultiSid}" ToolTip.Tip="{l:T TrackerChipFilterTip}">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton Classes="seg" GroupName="trkRegChip" Content="S1" IsChecked="{Binding Tracker.IsInspectorChip1}" />
+                <RadioButton Classes="seg" GroupName="trkRegChip" Content="S2" IsChecked="{Binding Tracker.IsInspectorChip2}" />
+                <RadioButton Classes="seg" GroupName="trkRegChip" Content="S3" IsChecked="{Binding Tracker.IsInspectorChip3}"
+                             IsVisible="{Binding Tracker.HasThirdSid}" />
+              </StackPanel>
+            </Border>
+            <Button Classes="ghost dense" Padding="6,1" MinHeight="20" FontSize="10" Content="✕"
+                    Click="OnCloseRegisterInspectorClick" ToolTip.Tip="{l:T TrackerRegsCloseTip}" />
+          </FlexPanel>
+        </FlexPanel>
+
+        <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Stretch" ColumnSpacing="8" RowSpacing="6">
+          <ItemsControl ItemsSource="{Binding Tracker.InspectorVoices}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="6" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:SidVoiceRegisterVm">
+                <Border Background="{DynamicResource BgControlBrush}"
+                        BorderBrush="{DynamicResource LineSubtleBrush}"
+                        BorderThickness="1" CornerRadius="5" Padding="8,5" MinWidth="226">
+                  <StackPanel Spacing="3">
+                    <DockPanel LastChildFill="False">
+                      <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="10" FontWeight="SemiBold"
+                                 Foreground="{DynamicResource AccentBrush}" Text="{Binding VoiceHeader}" VerticalAlignment="Center" />
+                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Ellipse Classes="regGateLed" Classes.on="{Binding GateOn}" VerticalAlignment="Center" />
+                        <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Text="{Binding CtrlFlags}" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </DockPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <StackPanel Orientation="Horizontal" Spacing="4">
+                        <TextBlock Text="FREQ" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center">
+                          <Run Text="{Binding FreqLoHex}" /><Run Text="/" /><Run Text="{Binding FreqHiHex}" />
+                        </TextBlock>
+                        <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding FreqWordHex}" VerticalAlignment="Center" />
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="4">
+                        <TextBlock Text="PW" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center">
+                          <Run Text="{Binding PwLoHex}" /><Run Text="/" /><Run Text="{Binding PwHiHex}" />
+                        </TextBlock>
+                        <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding Pw12Hex}" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                      <StackPanel Orientation="Horizontal" Spacing="4">
+                        <TextBlock Text="CTRL" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource SoloBrush}" Text="{Binding CtrlHex}" VerticalAlignment="Center" />
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="4">
+                        <TextBlock Text="AD" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding AdHex}" VerticalAlignment="Center" />
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="4">
+                        <TextBlock Text="SR" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding SrHex}" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <!-- $D415–$D418 Filter & Master Volume -->
+          <Border Background="{DynamicResource BgControlBrush}"
+                  BorderBrush="{DynamicResource LineSubtleBrush}"
+                  BorderThickness="1" CornerRadius="5" Padding="8,5" MinWidth="248">
+            <StackPanel Spacing="3">
+              <DockPanel LastChildFill="False">
+                <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="10" FontWeight="SemiBold"
+                           Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerRegsFilterTitle}" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center">
+                  <Run Text="$D415–$D418" />
+                </TextBlock>
+              </DockPanel>
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="CUT" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center">
+                  <Run Text="Lo:" /><Run Text="{Binding Tracker.InspectorCutLoHex}" />
+                  <Run Text=" Hi:" /><Run Text="{Binding Tracker.InspectorCutHiHex}" />
+                </TextBlock>
+                <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource AccentBrush}"
+                           Text="{Binding Tracker.InspectorCut11Text}" VerticalAlignment="Center" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <TextBlock Text="RES/FLT" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}"
+                             Text="{Binding Tracker.InspectorResFiltHex}" VerticalAlignment="Center" />
+                  <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center">
+                    <Run Text="R:" /><Run Text="{Binding Tracker.InspectorResText}" />
+                    <Run Text=" · " /><Run Text="{Binding Tracker.InspectorFiltVoicesText}" />
+                  </TextBlock>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <TextBlock Text="MODE/VOL" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                  <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}"
+                             Text="{Binding Tracker.InspectorModeVolHex}" VerticalAlignment="Center" />
+                  <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource SoloBrush}" VerticalAlignment="Center">
+                    <Run Text="{Binding Tracker.InspectorFilterModeText}" />
+                    <Run Text=" · V" /><Run Text="{Binding Tracker.InspectorMasterVolText}" />
+                  </TextBlock>
+                </StackPanel>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </FlexPanel>
+      </StackPanel>
+    </Border>
+
     <!-- ═════════════ FL-Studio-Style 16-Step C64 Drum Sequencer ═════════════ -->
-    <Border Grid.Row="3" Classes="card" Padding="10,7"
+    <Border Grid.Row="4" Classes="card" Padding="10,7"
             IsVisible="{Binding Tracker.ShowDrumSequencer}">
       <StackPanel Spacing="6">
         <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
@@ -624,7 +826,7 @@
     </Border>
 
     <!-- ═════════════ Bottom Cell Status & Edit Bar ═════════════ -->
-    <Border Grid.Row="4" Classes="card" Padding="10,4">
+    <Border Grid.Row="5" Classes="card" Padding="10,4">
       <Grid RowDefinitions="Auto,Auto" RowSpacing="4">
         <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
           <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -707,10 +909,15 @@
                     IsEnabled="{Binding Tracker.HasSnapshot}"
                     ToolTip.Tip="{l:T TrackerRowAuditionTip}" />
 
-            <ComboBox Width="118" MinHeight="24" Padding="6,2" FontSize="10.5"
-                      ItemsSource="{Binding Tracker.MidiInDevices}"
-                      SelectedIndex="{Binding Tracker.MidiInDeviceIndex}"
-                      ToolTip.Tip="{l:T TrackerMidiInTip}" />
+            <StackPanel Classes="btnGroup" VerticalAlignment="Center">
+              <ComboBox Name="TrackerMidiInCombo" Width="118" MinHeight="24" Padding="6,2" FontSize="10.5" Classes="joinLeft"
+                        ItemsSource="{Binding Tracker.MidiInDevices}"
+                        SelectedIndex="{Binding Tracker.MidiInDeviceIndex}"
+                        ToolTip.Tip="{l:T TrackerMidiInTip}" />
+              <Button Name="TrackerMidiRefreshBtn" Classes="ghost dense joinRight" Padding="6,2" MinHeight="24" FontSize="11"
+                      Content="↻" Click="OnRefreshMidiInClick"
+                      ToolTip.Tip="{l:T MidiInRefreshTip}" />
+            </StackPanel>
 
             <ComboBox Width="108" MinHeight="24" Padding="6,2" FontSize="10.5"
                       ItemsSource="{Binding Tracker.ScaleNames}"
@@ -743,6 +950,13 @@
                   <MenuItem Header="{l:T TrackerFxVibSoft}" Tag="414" Click="OnFxPresetClick" />
                   <MenuItem Header="{l:T TrackerFxVibMed}" Tag="426" Click="OnFxPresetClick" />
                   <MenuItem Header="{l:T TrackerFxVibStrong}" Tag="43A" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxArpMinor}" Tag="037" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxArpMajor}" Tag="047" Click="OnFxPresetClick" />
+                  <Separator />
+                  <MenuItem Header="{l:T TrackerFxNoteDelay2}" Tag="G02" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxNoteDelay3}" Tag="G03" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxNoteCut1}" Tag="S01" Click="OnFxPresetClick" />
+                  <MenuItem Header="{l:T TrackerFxNoteCut2}" Tag="S02" Click="OnFxPresetClick" />
                   <Separator />
                   <MenuItem Header="{l:T TrackerFxLegato}" Tag="300" Click="OnFxPresetClick" />
                   <MenuItem Header="{l:T TrackerFxSlideUp}" Tag="118" Click="OnFxPresetClick" />
@@ -829,10 +1043,11 @@
         <!-- Live SID Hardware Register Strip ($D400–$D418) -->
         <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
                     IsVisible="{Binding Tracker.HasSnapshot}">
-          <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentLineBrush}" BorderThickness="1" CornerRadius="3" Padding="5,1">
-            <TextBlock Text="SID REG" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
-          </Border>
-          <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
+          <ToggleButton Classes="chip" Padding="5,1" MinHeight="18" FontSize="9" FontWeight="SemiBold"
+                        Content="SID REG"
+                        IsChecked="{Binding Tracker.ShowRegisterInspector}"
+                        ToolTip.Tip="{l:T TrackerRegsTip}" />
+          <TextBlock Name="LiveRegisterStripText" Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
                      Text="{Binding Tracker.LiveRegisterStrip}"
                      VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
         </StackPanel>
@@ -840,13 +1055,13 @@
     </Border>
 
     <!-- Light-Dismiss Backdrop for Tracker Overlays -->
-    <Border Grid.Row="0" Grid.RowSpan="5"
+    <Border Grid.Row="0" Grid.RowSpan="6"
             Background="#01000000"
             IsVisible="{Binding Tracker.IsAnyOverlayOpen}"
             PointerPressed="OnOverlayBackdropPressed" />
 
     <!-- Command Palette Overlay (Ctrl+K) -->
-    <Border Grid.Row="1" Grid.RowSpan="4"
+    <Border Grid.Row="1" Grid.RowSpan="5"
             IsVisible="{Binding Tracker.IsCommandPaletteOpen}"
             Background="{DynamicResource BgCardBrush}"
             BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8"
@@ -887,7 +1102,7 @@
     </Border>
 
     <!-- Find & Replace Overlay (Ctrl+H) -->
-    <Border Grid.Row="1" Grid.RowSpan="4"
+    <Border Grid.Row="1" Grid.RowSpan="5"
             IsVisible="{Binding Tracker.IsFindReplaceOpen}"
             Background="{DynamicResource BgCardBrush}"
             BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8"
@@ -933,7 +1148,7 @@
     </Border>
 
     <!-- Shortcut Cheat-Sheet Overlay (Shift+F1) -->
-    <Border Grid.Row="1" Grid.RowSpan="4"
+    <Border Grid.Row="1" Grid.RowSpan="5"
             IsVisible="{Binding Tracker.IsShortcutsHelpOpen}"
             Background="{DynamicResource BgCardBrush}"
             BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8"
@@ -979,7 +1194,7 @@
               <TextBlock Grid.Row="12" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScSwitchVoice}" />
             </Grid>
 
-            <Grid Grid.Column="1" ColumnDefinitions="126,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="8">
+            <Grid Grid.Column="1" ColumnDefinitions="126,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="8">
               <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScBlockKeys}" />
               <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScBlockSelect}" />
               <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+A" />
@@ -1006,6 +1221,8 @@
               <TextBlock Grid.Row="11" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScEnterSynthReset}" />
               <TextBlock Grid.Row="12" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+Z/Y · ,/." />
               <TextBlock Grid.Row="12" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScUndoOctave}" />
+              <TextBlock Grid.Row="13" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+Shift+E / D" />
+              <TextBlock Grid.Row="13" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScExpandShrink}" />
             </Grid>
           </Grid>
         </StackPanel>

@@ -115,6 +115,10 @@
               "description": "Ei efektiä"
             },
             {
+              "key": "0xy",
+              "description": "Rivin sisäinen arpeggio (0, +x, +y puolisäveltä per tick; 000 = ei efektiä)"
+            },
+            {
               "key": "1xy",
               "description": "Portamento ylös (speedtable-indeksi xy)"
             },
@@ -177,6 +181,14 @@
             {
               "key": "F80–FFF",
               "description": "Kanavakohtainen tempo (F80 = paikallinen funktempo)"
+            },
+            {
+              "key": "Gxx",
+              "description": "Note Delay (viivästytä nuotin liipaisua xx tickiä)"
+            },
+            {
+              "key": "Sxx",
+              "description": "Note Cut (katkaise gate xx tickin jälkeen)"
             }
           ]
         }
@@ -428,6 +440,10 @@
             {
               "key": "Ctrl+Ins / Ctrl+Shift+Back",
               "description": "Lisää / poista rivi kaikilta ääniltä"
+            },
+            {
+              "key": "Ctrl+Shift+E / Ctrl+Shift+D",
+              "description": "Laajenna ×2 / Tiivistä ÷2 patterni (G/S FX-sarakkeessa = Gxx/Sxx)"
             }
           ]
         },

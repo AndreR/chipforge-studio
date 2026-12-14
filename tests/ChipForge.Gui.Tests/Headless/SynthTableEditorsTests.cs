@@ -476,4 +476,165 @@ public sealed class SynthTableEditorsTests : IDisposable
             Dispatcher.UIThread.RunJobs();
         }
     }
+
+    [AvaloniaFact]
+    public async Task SynthMidiIn_SustainVelocity_RefreshDevices_AndLiveKnobModulation_WorkCleanly()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            var synthView = win.GetVisualDescendants().OfType<SynthView>().Single();
+            Assert.NotNull(synthView.FindControl<ComboBox>("SynthMidiInCombo"));
+            Assert.NotNull(synthView.FindControl<Button>("SynthMidiRefreshBtn"));
+
+            // Shared device collection across Synth and Tracker
+            Assert.Same(vm.MidiInput.DeviceNames, vm.Synth.MidiInDevices);
+            Assert.Same(vm.MidiInput.DeviceNames, vm.Tracker.MidiInDevices);
+            vm.Synth.RefreshMidiDevices();
+            Assert.NotEmpty(vm.Synth.MidiInDevices);
+
+            // Hot-plug device refresh with real Avalonia TwoWay ComboBox binding preserves selection without disconnecting,
+            // follows device index changes by name, and resets safely on unplug or OpenDevice failure
+            var fakeDevices = new System.Collections.Generic.List<string> { "KeyStep 37" };
+            int openCalls = 0;
+            int closeCalls = 0;
+            bool allowOpen = true;
+            using var hotPlugMidi = new ChipForge.Gui.Services.MidiInputService(
+                () => [.. fakeDevices],
+                () => "MIDI-In: Off",
+                _ => { openCalls++; return allowOpen; },
+                () => { closeCalls++; });
+            var boundSynth = new SynthViewModel(vm.Session, vm.Preview, vm.Progress, hotPlugMidi);
+            var boundCombo = new ComboBox
+            {
+                ItemsSource = boundSynth.MidiInDevices,
+                [!SelectingItemsControl.SelectedIndexProperty] = new Avalonia.Data.ReflectionBinding(nameof(SynthViewModel.MidiInDeviceIndex))
+                {
+                    Mode = Avalonia.Data.BindingMode.TwoWay
+                },
+                DataContext = boundSynth
+            };
+            var hostWin = new Window { Content = boundCombo, Width = 300, Height = 120 };
+            try
+            {
+                hostWin.Show();
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.Equal(2, hotPlugMidi.DeviceNames.Count);
+                boundCombo.SelectedIndex = 1;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(1, hotPlugMidi.SelectedDeviceIndex);
+                Assert.Equal(1, boundCombo.SelectedIndex);
+                Assert.Equal(1, openCalls);
+
+                // Refresh with unchanged list (e.g. locale switch): TwoWay ComboBox Clear/Add must NOT reset or close the open device!
+                hotPlugMidi.RefreshDevices();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(1, hotPlugMidi.SelectedDeviceIndex);
+                Assert.Equal(1, boundCombo.SelectedIndex);
+                Assert.Equal(1, openCalls);
+                Assert.Equal(0, closeCalls);
+
+                // Insert another device ahead of KeyStep 37 -> selection follows KeyStep 37 to index 2
+                fakeDevices.Insert(0, "Launchpad Mini");
+                hotPlugMidi.RefreshDevices();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(3, hotPlugMidi.DeviceNames.Count);
+                Assert.Equal(2, hotPlugMidi.SelectedDeviceIndex);
+                Assert.Equal(2, boundCombo.SelectedIndex);
+
+                // Remove KeyStep 37 -> closes and resets to 0
+                fakeDevices.Remove("KeyStep 37");
+                hotPlugMidi.RefreshDevices();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(0, hotPlugMidi.SelectedDeviceIndex);
+                Assert.Equal(0, boundCombo.SelectedIndex);
+                Assert.True(closeCalls >= 1);
+
+                // Failed OpenDevice resets SelectedDeviceIndex and ComboBox back to 0
+                allowOpen = false;
+                boundCombo.SelectedIndex = 1;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(0, hotPlugMidi.SelectedDeviceIndex);
+                Assert.Equal(0, boundCombo.SelectedIndex);
+            }
+            finally
+            {
+                boundSynth.Shutdown();
+                hostWin.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            // Real MidiInputService.ProcessShortMessage decoding -> sustained NoteOn + velocity -> live PreviewAudioService param update -> NoteOff
+            Assert.True(ChipForge.Gui.Services.MidiInputService.TryDecodeShortMessage((48u << 16) | (60u << 8) | 0x90u, out bool decOn, out int decPitch, out int decVel));
+            Assert.True(decOn);
+            Assert.Equal(60, decPitch);
+            Assert.Equal(48, decVel);
+            Assert.True(ChipForge.Gui.Services.MidiInputService.TryDecodeShortMessage((0u << 16) | (60u << 8) | 0x90u, out decOn, out decPitch, out decVel));
+            Assert.False(decOn);
+            Assert.Equal(60, decPitch);
+
+            vm.Synth.CreateFreeInstrument();
+            vm.Synth.FilterEnabled = true;
+            Dispatcher.UIThread.RunJobs();
+
+            int? heldCallbackPitch = null;
+            bool? heldCallbackState = null;
+            vm.Synth.MidiHeldNoteChanged += (p, h) => { heldCallbackPitch = p; heldCallbackState = h; };
+
+            vm.MidiInput.ProcessShortMessage((48u << 16) | (60u << 8) | 0x90u);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Synth.HasHeldAuditionNotes);
+            Assert.Equal(60, heldCallbackPitch);
+            Assert.True(heldCallbackState);
+
+            vm.Synth.Attack = 4;
+            vm.Synth.Cutoff = 160;
+            vm.Synth.PulseWidth = 0x600;
+            vm.Synth.HardRestartEnabled = false;
+            vm.Synth.WtSteps[0].WaveHex = "21";
+            vm.Synth.WtSteps[0].CommitWaveHex();
+            Dispatcher.UIThread.RunJobs();
+
+            var cur = vm.Synth.Current!;
+            Assert.Equal((byte)0x40, (byte)(cur.Ad & 0xF0));
+            Assert.True((cur.GateTimer & 0x80) != 0);
+            var liveGenome = PreviewAudioService.GetInstrumentGenome(cur.Id, cur);
+            var liveFilter = PreviewAudioService.GetInstrumentFilter(cur.Id);
+            var liveWt = PreviewAudioService.GetInstrumentWavetableSteps(cur);
+            Assert.Equal(cur.Ad, liveGenome.Ad);
+            Assert.Equal((ushort)0x600, liveGenome.PtInit);
+            Assert.Equal((byte)160, liveFilter.FiltCutoff);
+            Assert.Equal((byte)0x21, liveWt[0].Wave);
+            PreviewAudioService.UpdateLiveAuditionParams(cur, vm.Session.Multispeed);
+            Assert.True(vm.Synth.HasHeldAuditionNotes);
+
+            vm.MidiInput.ProcessShortMessage((60u << 8) | 0x80u);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Synth.HasHeldAuditionNotes);
+            Assert.Equal(60, heldCallbackPitch);
+            Assert.False(heldCallbackState);
+        }
+        finally
+        {
+            PreviewAudioService.StopAudition();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
 }

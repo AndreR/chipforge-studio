@@ -115,6 +115,10 @@
               "description": "Geen effect"
             },
             {
+              "key": "0xy",
+              "description": "Inline arpeggio (0, +x, +y halve tonen per tick; 000 = geen effect)"
+            },
+            {
               "key": "1xy",
               "description": "Portamento omhoog (speedtable xy)"
             },
@@ -177,6 +181,14 @@
             {
               "key": "F80–FFF",
               "description": "Kanaal-lokaal tempo (F80 = lokaal funktempo)"
+            },
+            {
+              "key": "Gxx",
+              "description": "Note Delay (stel noottrigger xx ticks uit)"
+            },
+            {
+              "key": "Sxx",
+              "description": "Note Cut (sluit hardware gate na xx ticks)"
             }
           ]
         }
@@ -428,6 +440,10 @@
             {
               "key": "Ctrl+Ins / Ctrl+Shift+Back",
               "description": "Rij invoegen / verwijderen over alle stemmen"
+            },
+            {
+              "key": "Ctrl+Shift+E / Ctrl+Shift+D",
+              "description": "Patroon verdubbelen ×2 / halveren ÷2 (G/S in FX-kolom voor Gxx/Sxx)"
             }
           ]
         },

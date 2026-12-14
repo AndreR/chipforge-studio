@@ -24,7 +24,11 @@ public partial class SynthView : UserControl
         PulseWidthKnob.ValueFormatter = v => $"{Math.Round(v * 100.0 / 4095.0):0}%";
 
         Keyboard.NoteTriggered += midi => Vm?.Synth.Audition(midi, autoReleaseSec: 0.0f);
-        Keyboard.NoteReleased += midi => SynthViewModel.ReleaseAuditionNote(midi);
+        Keyboard.NoteReleased += midi =>
+        {
+            if (Vm is { } vm) vm.Synth.ReleaseNote(midi);
+            else SynthViewModel.ReleaseAuditionNote(midi);
+        };
         Keyboard.OctavesChanged += (_, _) => PianoRangeText.Text = Keyboard.RangeLabel;
         PianoRangeText.Text = Keyboard.RangeLabel;
 
@@ -59,6 +63,7 @@ public partial class SynthView : UserControl
         if (_visualsVm is not null)
         {
             _visualsVm.VisualsUpdated += OnSynthVisualsUpdated;
+            _visualsVm.MidiHeldNoteChanged += OnMidiHeldNoteChanged;
             OnSynthVisualsUpdated();
         }
     }
@@ -67,8 +72,13 @@ public partial class SynthView : UserControl
     {
         if (_visualsVm is null) return;
         _visualsVm.VisualsUpdated -= OnSynthVisualsUpdated;
+        _visualsVm.MidiHeldNoteChanged -= OnMidiHeldNoteChanged;
         _visualsVm = null;
     }
+
+    private void OnMidiHeldNoteChanged(int midi, bool held) => Keyboard.SetHeld(midi, held);
+
+    private void OnRefreshMidiInClick(object? sender, RoutedEventArgs e) => Vm?.Synth.RefreshMidiDevices();
 
     private void OnSynthVisualsUpdated()
     {
@@ -96,7 +106,10 @@ public partial class SynthView : UserControl
         if (_heldKeys.Count > 0)
         {
             foreach (int midi in _heldKeys.Values)
-                SynthViewModel.ReleaseAuditionNote(midi);
+            {
+                if (Vm is { } vm) vm.Synth.ReleaseNote(midi);
+                else SynthViewModel.ReleaseAuditionNote(midi);
+            }
             _heldKeys.Clear();
         }
         Keyboard.ClearHeld();
@@ -152,7 +165,8 @@ public partial class SynthView : UserControl
     {
         if (!_heldKeys.Remove(e.PhysicalKey, out int midi)) return;
         Keyboard.SetHeld(midi, false);
-        SynthViewModel.ReleaseAuditionNote(midi);
+        if (Vm is { } vm) vm.Synth.ReleaseNote(midi);
+        else SynthViewModel.ReleaseAuditionNote(midi);
         e.Handled = true;
     }
 

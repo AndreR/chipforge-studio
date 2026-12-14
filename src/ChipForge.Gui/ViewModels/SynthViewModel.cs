@@ -637,28 +637,53 @@ public sealed partial class SynthViewModel : ObservableObject
         return true;
     }
 
-    public SynthViewModel(ProjectSession session, PreviewController preview, AppProgressService? progress = null)
+    private readonly MidiInputService _midiIn;
+    private readonly bool _ownsMidiIn;
+    private readonly HashSet<int> _heldAuditionNotes = [];
+    private readonly HashSet<int> _heldMidiNotes = [];
+    private bool _disposed;
+
+    public SynthViewModel(
+        ProjectSession session,
+        PreviewController preview,
+        AppProgressService? progress = null,
+        MidiInputService? midiInput = null)
     {
         _session = session;
         _preview = preview;
         _progress = progress ?? new AppProgressService();
+        _ownsMidiIn = midiInput is null;
+        _midiIn = midiInput ?? new MidiInputService();
         _session.MidiLoaded += RefreshInstruments;
         _session.TracksChanged += RefreshInstruments;
         _session.PropertyChanged += OnSessionPropertyChanged;
         Loc.Instance.PropertyChanged += OnLocPropertyChanged;
         PreviewAudioService.InstrumentsCustomized += OnPreviewInstrumentsCustomized;
+        _midiIn.NoteOn += OnMidiNoteOn;
+        _midiIn.NoteOff += OnMidiNoteOff;
+        _midiIn.SelectedDeviceIndexChanged += OnMidiSelectedDeviceIndexChanged;
         Sf2Programs = [.. Catalog.GmNames];
         Sf2ProgramsOptional = [Loc.Instance["SynthSf2None"], .. Catalog.GmNames];
+        if (_ownsMidiIn)
+            _midiIn.RefreshDevices();
         RefreshInstruments();
     }
 
     public void Shutdown()
     {
+        if (_disposed) return;
+        _disposed = true;
         _session.MidiLoaded -= RefreshInstruments;
         _session.TracksChanged -= RefreshInstruments;
         _session.PropertyChanged -= OnSessionPropertyChanged;
         Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
         PreviewAudioService.InstrumentsCustomized -= OnPreviewInstrumentsCustomized;
+        _midiIn.NoteOn -= OnMidiNoteOn;
+        _midiIn.NoteOff -= OnMidiNoteOff;
+        _midiIn.SelectedDeviceIndexChanged -= OnMidiSelectedDeviceIndexChanged;
+        ReleaseAllAuditionNotes();
+        if (_ownsMidiIn)
+            _midiIn.Dispose();
         _liveSpecCts?.Cancel();
         _liveSpecCts?.Dispose();
         _liveSpecCts = null;
@@ -669,6 +694,8 @@ public sealed partial class SynthViewModel : ObservableObject
 
     private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (_ownsMidiIn)
+            _midiIn.RefreshDevices();
         int savedEffort = _mixOptEffortIndex;
         int savedReg = _ruleRegisterIndex;
         int savedVel = _ruleVelocityIndex;
@@ -1002,6 +1029,64 @@ public sealed partial class SynthViewModel : ObservableObject
     public string AddVariantLabel => Selected is { } s
         ? Loc.Format("SynthAddVariant", $"#{s.Id:D2}")
         : "";
+
+    public ObservableCollection<string> MidiInDevices => _midiIn.DeviceNames;
+    private int? _pendingRevertedMidiIndex;
+    public int MidiInDeviceIndex
+    {
+        get => _pendingRevertedMidiIndex ?? _midiIn.SelectedDeviceIndex;
+        set
+        {
+            _midiIn.SelectedDeviceIndex = value;
+            if (_midiIn.SelectedDeviceIndex != value && value >= 0)
+            {
+                _pendingRevertedMidiIndex = value;
+                OnPropertyChanged(nameof(MidiInDeviceIndex));
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _pendingRevertedMidiIndex = null;
+                    if (!_disposed)
+                        OnPropertyChanged(nameof(MidiInDeviceIndex));
+                }, DispatcherPriority.Normal);
+            }
+        }
+    }
+    public bool IsMidiRoutingActive { get; set; } = true;
+    public bool HasHeldAuditionNotes => _heldAuditionNotes.Count > 0 || _heldMidiNotes.Count > 0;
+    public event Action<int, bool>? MidiHeldNoteChanged;
+
+    public void RefreshMidiDevices() => _midiIn.RefreshDevices();
+
+    private void OnMidiSelectedDeviceIndexChanged(int idx)
+    {
+        OnPropertyChanged(nameof(MidiInDeviceIndex));
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                OnPropertyChanged(nameof(MidiInDeviceIndex));
+        }, DispatcherPriority.Normal);
+    }
+
+    private void OnMidiNoteOn(int pitch, int velocity) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed && IsMidiRoutingActive)
+                HandleMidiNoteOn(pitch, velocity);
+        });
+
+    private void OnMidiNoteOff(int pitch) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed && IsMidiRoutingActive)
+                HandleMidiNoteOff(pitch);
+        });
+
+    private void PushLiveAuditionParamsIfHeld()
+    {
+        if (_loading || Current is null || !HasHeldAuditionNotes)
+            return;
+        PreviewAudioService.UpdateLiveAuditionParams(Current, _session.Multispeed);
+    }
 
     public event Action? VisualsUpdated;
 
@@ -2183,6 +2268,7 @@ public sealed partial class SynthViewModel : ObservableObject
         PreviewAudioService.MarkInstrumentCustomized(Current);
         UpdateRegisterHex(Current);
         Selected?.NotifyAdsrChanged();
+        PushLiveAuditionParamsIfHeld();
         PushSynthCoalesced(propKey, "ADSR", before, CaptureSynthUndoState());
     }
 
@@ -2276,6 +2362,7 @@ public sealed partial class SynthViewModel : ObservableObject
         }
         UpdatePointersText(Current);
         RebuildFtSteps(Current, filt);
+        PushLiveAuditionParamsIfHeld();
         var after = CaptureSynthUndoState();
         if (coalescePropKey is not null)
             PushSynthCoalesced(coalescePropKey, "Filter", before, after);
@@ -2313,6 +2400,7 @@ public sealed partial class SynthViewModel : ObservableObject
         }
         UpdatePointersText(Current);
         RebuildPtSteps(Current, updated);
+        PushLiveAuditionParamsIfHeld();
         PushSynthCoalesced(propKey, "Pulse", before, CaptureSynthUndoState());
     }
 
@@ -2396,6 +2484,7 @@ public sealed partial class SynthViewModel : ObservableObject
         finally { _loading = false; }
         UpdatePointersText(Current);
         RebuildStRows();
+        PushLiveAuditionParamsIfHeld();
         var after = CaptureSynthUndoState();
         if (coalescePropKey is not null)
             PushSynthCoalesced(coalescePropKey, "Vibrato", before, after);
@@ -2428,7 +2517,10 @@ public sealed partial class SynthViewModel : ObservableObject
         finally { _loading = false; }
         UpdatePointersText(Current);
         if (before is not null)
+        {
+            PushLiveAuditionParamsIfHeld();
             PushSynthUndo("Registers", before, CaptureSynthUndoState());
+        }
     }
 
     private void SyncGateAndFirstWaveFlags(InstrumentDef ins)
@@ -2475,6 +2567,7 @@ public sealed partial class SynthViewModel : ObservableObject
         Current.GateTimer = nextGt;
         GateTimerText = $"0x{nextGt:X2}";
         PreviewAudioService.MarkInstrumentCustomized(Current);
+        PushLiveAuditionParamsIfHeld();
         var after = CaptureSynthUndoState();
         if (coalesceKey is not null)
             PushSynthCoalesced(coalesceKey, "Hard Restart", before, after);
@@ -2535,6 +2628,7 @@ public sealed partial class SynthViewModel : ObservableObject
         Current.FirstWave = nextFw;
         FirstWaveText = $"0x{nextFw:X2}";
         PreviewAudioService.MarkInstrumentCustomized(Current);
+        PushLiveAuditionParamsIfHeld();
         PushSynthUndo("FirstWave", before, CaptureSynthUndoState());
     }
 
@@ -2659,6 +2753,7 @@ public sealed partial class SynthViewModel : ObservableObject
             return;
         var before = CaptureSynthUndoState();
         PreviewAudioService.SetInstrumentWavetableSteps(Current, merged);
+        PushLiveAuditionParamsIfHeld();
         PushTableUndo(coalesceKey, "Wavetable", before, CaptureSynthUndoState());
     }
 
@@ -2671,6 +2766,7 @@ public sealed partial class SynthViewModel : ObservableObject
         var active = raw.Where(s => s.Wave != 0xFF).Select(s => (s.Wave, s.Note)).ToList();
         active.Add((0xFF, (byte)value));
         PreviewAudioService.SetInstrumentWavetableSteps(Current, active);
+        PushLiveAuditionParamsIfHeld();
         PushSynthUndo("Wavetable Loop", before, CaptureSynthUndoState());
     }
 
@@ -2686,6 +2782,7 @@ public sealed partial class SynthViewModel : ObservableObject
         active.Add((0xFF, loop));
         PreviewAudioService.SetInstrumentWavetableSteps(Current, active);
         RebuildSteps(Current);
+        PushLiveAuditionParamsIfHeld();
         PushSynthUndo("Add WT Step", before, CaptureSynthUndoState());
     }
 
@@ -2700,6 +2797,7 @@ public sealed partial class SynthViewModel : ObservableObject
         list.Add((0xFF, (byte)Math.Clamp(LoopIndex, 0, list.Count)));
         PreviewAudioService.SetInstrumentWavetableSteps(Current, list);
         RebuildSteps(Current);
+        PushLiveAuditionParamsIfHeld();
         PushSynthUndo("Move WT Step", before, CaptureSynthUndoState());
     }
 
@@ -2712,6 +2810,7 @@ public sealed partial class SynthViewModel : ObservableObject
         list.Add((0xFF, (byte)loop));
         PreviewAudioService.SetInstrumentWavetableSteps(Current, list);
         RebuildSteps(Current);
+        PushLiveAuditionParamsIfHeld();
         PushSynthUndo("Delete WT Step", before, CaptureSynthUndoState());
     }
 
@@ -2721,6 +2820,7 @@ public sealed partial class SynthViewModel : ObservableObject
         var before = CaptureSynthUndoState();
         PreviewAudioService.SetInstrumentWavetableSteps(Current, steps);
         RebuildSteps(Current);
+        PushLiveAuditionParamsIfHeld();
         PushSynthUndo("Wavetable Preset", before, CaptureSynthUndoState());
     }
 
@@ -2840,6 +2940,7 @@ public sealed partial class SynthViewModel : ObservableObject
             _committingTables = false;
         }
         UpdatePointersText(Current);
+        PushLiveAuditionParamsIfHeld();
         PushTableUndo(coalesceKey, "Pulse Table", before, CaptureSynthUndoState());
         return true;
     }
@@ -3086,6 +3187,7 @@ public sealed partial class SynthViewModel : ObservableObject
             _committingTables = false;
         }
         UpdatePointersText(Current);
+        PushLiveAuditionParamsIfHeld();
         PushTableUndo(coalesceKey, "Filter Table", before, CaptureSynthUndoState());
         return true;
     }
@@ -3307,6 +3409,7 @@ public sealed partial class SynthViewModel : ObservableObject
         if (Current is not null)
             UpdatePointersText(Current);
         RebuildStRows();
+        PushLiveAuditionParamsIfHeld();
         PushSynthUndo("Delete ST Row", before, CaptureSynthUndoState());
     }
 
@@ -3366,6 +3469,7 @@ public sealed partial class SynthViewModel : ObservableObject
         }
         UpdatePointersText(Current);
         RefreshStBoundFlags();
+        PushLiveAuditionParamsIfHeld();
         PushSynthUndo("Bind ST Row", before, CaptureSynthUndoState());
     }
 
@@ -3381,10 +3485,19 @@ public sealed partial class SynthViewModel : ObservableObject
             p.DualLayerInstId == ins.Id || (p.ExtraLayers?.Any(e => e.InstId == ins.Id) ?? false));
     }
 
-    public void Audition(int midi, float autoReleaseSec = 0.0f)
+    public void Audition(int midi, float autoReleaseSec = 0.0f, float? velocityOverride = null)
     {
         if (Current is null) return;
-        int resolvedId = PreviewAudioService.ResolveVariantInstrumentId(Current.Id, midi, AuditionVelocity, 0.75f, false);
+        int clamped = Math.Clamp(midi, 24, 96);
+        if (autoReleaseSec <= 0.0f)
+            _heldAuditionNotes.Add(clamped);
+
+        int velMidi = velocityOverride is { } vo
+            ? Math.Clamp((int)Math.Round(vo * 127.0f), 1, 127)
+            : AuditionVelocity;
+        float velNorm = Math.Clamp(velocityOverride ?? (AuditionVelocity / 127.0f), 0.0f, 1.0f);
+
+        int resolvedId = PreviewAudioService.ResolveVariantInstrumentId(Current.Id, clamped, velMidi, 0.75f, false);
         var all = PreviewAudioService.LastSidInstruments;
         var resolvedDef = all.FirstOrDefault(i => i.Id == resolvedId) ?? Current;
 
@@ -3406,11 +3519,56 @@ public sealed partial class SynthViewModel : ObservableObject
             {
                 layers.Add((dualDef, 0.0f, (byte)15));
             }
-            PreviewAudioService.AuditionSidInstrumentLayers(layers, midi, _session.Is6581, _session.Multispeed, autoReleaseSec);
+            PreviewAudioService.AuditionSidInstrumentLayers(layers, clamped, _session.Is6581, _session.Multispeed, autoReleaseSec, velNorm);
             return;
         }
 
-        PreviewAudioService.AuditionSidInstrument(resolvedDef, midi, _session.Is6581, _session.Multispeed, autoReleaseSec);
+        PreviewAudioService.AuditionSidInstrument(resolvedDef, clamped, _session.Is6581, _session.Multispeed, autoReleaseSec, velNorm);
+    }
+
+    public void HandleMidiNoteOn(int midiPitch, int velocity = 127)
+    {
+        if (Current is null) return;
+        int clamped = Math.Clamp(midiPitch, 24, 96);
+        _heldMidiNotes.Add(clamped);
+        float velNorm = Math.Clamp(velocity / 127.0f, 0.0f, 1.0f);
+        Audition(clamped, autoReleaseSec: 0.0f, velocityOverride: velNorm);
+        MidiHeldNoteChanged?.Invoke(clamped, true);
+    }
+
+    public void HandleMidiNoteOff(int midiPitch)
+    {
+        int clamped = Math.Clamp(midiPitch, 24, 96);
+        _heldMidiNotes.Remove(clamped);
+        ReleaseNote(clamped);
+        MidiHeldNoteChanged?.Invoke(clamped, false);
+    }
+
+    public void ReleaseAllMidiNotes()
+    {
+        if (_heldMidiNotes.Count == 0) return;
+        foreach (int p in _heldMidiNotes.ToList())
+        {
+            _heldAuditionNotes.Remove(p);
+            PreviewAudioService.ReleaseAuditionNote(p);
+            MidiHeldNoteChanged?.Invoke(p, false);
+        }
+        _heldMidiNotes.Clear();
+    }
+
+    public void ReleaseNote(int midi)
+    {
+        int clamped = Math.Clamp(midi, 24, 96);
+        _heldAuditionNotes.Remove(clamped);
+        _heldMidiNotes.Remove(clamped);
+        PreviewAudioService.ReleaseAuditionNote(clamped);
+    }
+
+    public void ReleaseAllAuditionNotes()
+    {
+        ReleaseAllMidiNotes();
+        _heldAuditionNotes.Clear();
+        PreviewAudioService.ReleaseAudition();
     }
 
     public static void ReleaseAuditionNote(int midi) => PreviewAudioService.ReleaseAuditionNote(midi);

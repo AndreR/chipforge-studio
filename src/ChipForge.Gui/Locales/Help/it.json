@@ -115,6 +115,10 @@
               "description": "Nessun effetto"
             },
             {
+              "key": "0xy",
+              "description": "Arpeggio inline (0, +x, +y semitoni per tick; 000 = nessun effetto)"
+            },
+            {
               "key": "1xy",
               "description": "Portamento su (indice speedtable xy)"
             },
@@ -177,6 +181,14 @@
             {
               "key": "F80–FFF",
               "description": "Tempo locale canale (F80 = funktempo locale)"
+            },
+            {
+              "key": "Gxx",
+              "description": "Note Delay (ritarda il trigger della nota di xx tick)"
+            },
+            {
+              "key": "Sxx",
+              "description": "Note Cut (chiude il gate hardware dopo xx tick)"
             }
           ]
         }
@@ -428,6 +440,10 @@
             {
               "key": "Ctrl+Ins / Ctrl+Maiusc+Back",
               "description": "Inserisci / elimina riga su tutte le voci"
+            },
+            {
+              "key": "Ctrl+Shift+E / Ctrl+Shift+D",
+              "description": "Espandi ×2 / Riduci ÷2 pattern (premi G/S in colonna FX per Gxx/Sxx)"
             }
           ]
         },

@@ -10,6 +10,7 @@ using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui.Tests.Headless;
 
+[Collection("PreviewAudioService")]
 public sealed class ArrangementAndTimelineTests : IDisposable
 {
     private readonly string _tempDir;

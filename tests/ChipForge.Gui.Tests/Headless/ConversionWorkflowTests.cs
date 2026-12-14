@@ -8,6 +8,7 @@ using Avalonia.Threading;
 
 namespace ChipForge.Gui.Tests.Headless;
 
+[Collection("PreviewAudioService")]
 public sealed class ConversionWorkflowTests : IDisposable
 {
     private readonly string _tempDir;

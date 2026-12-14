@@ -74,7 +74,8 @@ public partial class ScopeStageView : UserControl
         bool ShowSpectrum,
         bool SwapSid23,
         int TargetFps,
-        bool HideHeader = true);
+        bool HideHeader = true,
+        bool ShowRegs = false);
 
     public ScopeStageView()
     {
@@ -84,6 +85,11 @@ public partial class ScopeStageView : UserControl
         VfdTelemetryBar.TempoClicked += ToggleTempoDisplayMode;
         VfdTelemetryBar.TempoHoverChanged += over =>
             ToolTip.SetTip(VfdTelemetryBar, over ? Loc.Instance["StageTempoToggleTip"] : null);
+        StageRegsBorder.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty && StageRegsBorder.IsVisible && IsVisible && _vm is not null && !_offlineConfig.HasValue)
+                OnStageFrame();
+        };
     }
 
     private void OnTempoTogglePointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
@@ -275,6 +281,7 @@ public partial class ScopeStageView : UserControl
         StdHudBorder.IsVisible = !config.ShowVfd;
         VfdTelemetryBar.IsVisible = config.ShowVfd;
         VfdStripGrid.IsVisible = config.ShowVfd;
+        StageRegsBorder.IsVisible = config.ShowRegs;
 
         StageScope.HideGroupHeaders = config.ShowVfd;
         StageScope.VfdMode = config.ShowVfd;
@@ -324,6 +331,8 @@ public partial class ScopeStageView : UserControl
             UpdateTelemetryHudCore(p, s, snap, chipCount, posSec, cfg);
         if (cfg.ShowVfd)
             UpdateVfdDisplaysCore(p, s, snap, chipCount, posSec, cfg, deltaSec);
+        if (cfg.ShowRegs)
+            UpdateStageRegisters(p, s, chipCount, framePos);
     }
 
     private void OnStageFrame()
@@ -354,6 +363,41 @@ public partial class ScopeStageView : UserControl
 
         UpdateTelemetryHud(p, s, snap, chipCount, posSec);
         UpdateVfdDisplays(p, s, snap, chipCount, posSec);
+        UpdateStageRegisters(p, s, chipCount, offlineFramePos: null);
+    }
+
+    private void UpdateStageRegisters(
+        Services.PreviewController p,
+        State.ProjectSession s,
+        int chipCount,
+        ulong? offlineFramePos)
+    {
+        if (!StageRegsBorder.IsVisible)
+            return;
+
+        int chips = p.IsSidPreview ? Math.Clamp(chipCount, 1, 3) : 1;
+        Span<byte> regs = stackalloc byte[25];
+        TextBlock[] rows = [StageRegChip0, StageRegChip1, StageRegChip2];
+
+        for (int c = 0; c < 3; c++)
+        {
+            var tb = rows[c];
+            bool visible = c < chips;
+            tb.IsVisible = visible;
+            if (!visible)
+                continue;
+
+            bool ok = offlineFramePos is { } fp
+                ? PreviewAudioService.TryGetChipRegistersAt((long)fp, c, regs)
+                : PreviewAudioService.TryGetChipRegisters(c, regs);
+
+            string text = ok
+                ? SidRegisterFormatter.FormatStageChipLine(c, s.Sid2Address, regs)
+                : $"S{c + 1} {SidRegisterFormatter.FormatChipBaseAddress(c, s.Sid2Address)} │ --";
+
+            if (!string.Equals(tb.Text, text, StringComparison.Ordinal))
+                tb.Text = text;
+        }
     }
 
     private ChipFilterState GetCachedVfdFilterState(PreviewTrackerSnapshot? snap, int chipIdx, int curRow)

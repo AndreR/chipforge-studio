@@ -115,6 +115,10 @@
               "description": "Kein Effekt (leer)"
             },
             {
+              "key": "0xy",
+              "description": "Inline-Arpeggio (0, +x, +y Halbtöne pro Tick; 000 = kein Effekt)"
+            },
+            {
               "key": "1xy",
               "description": "Portamento hoch (Speedtable-Index xy)"
             },
@@ -177,6 +181,14 @@
             {
               "key": "F80–FFF",
               "description": "Kanal-lokales Tempo (F80 = lokales Funktempo)"
+            },
+            {
+              "key": "Gxx",
+              "description": "Note Delay (Noten-Trigger um xx Ticks verzögern)"
+            },
+            {
+              "key": "Sxx",
+              "description": "Note Cut (Hardware-Gate nach xx Ticks abschalten)"
             }
           ]
         }
@@ -428,6 +440,10 @@
             {
               "key": "Strg+Einfg / Strg+Umsch.+Back",
               "description": "Zeile über alle Stimmen einfügen / löschen"
+            },
+            {
+              "key": "Strg+Umsch.+E / Strg+Umsch.+D",
+              "description": "Pattern verdoppeln ×2 / halbieren ÷2 (G/S in der FX-Spalte für Gxx/Sxx)"
             }
           ]
         },

@@ -36,7 +36,7 @@
 
   <ThemeVariantScope RequestedThemeVariant="Dark">
   <Border Background="#090B0F">
-    <Grid RowDefinitions="Auto,Auto,Auto,*">
+    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*">
 
       <!-- Stage Header Bar -->
       <Border Grid.Row="0" x:Name="StageHeaderBar" Background="#0E121A" BorderBrush="#1F2736" BorderThickness="0,0,0,1" Padding="14,7">
@@ -89,6 +89,9 @@
                           IsVisible="{Binding StageVfdMode}"
                           IsChecked="{Binding StageVfdLocalizeFilters}" Content="{l:T MonitorStageVfdL10n}"
                           ToolTip.Tip="{l:T MonitorStageVfdL10nTip}" />
+            <ToggleButton Classes="chip" Name="RegsToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
+                          IsChecked="{Binding StageRegs}" Content="{l:T MonitorStageRegs}"
+                          ToolTip.Tip="{l:T MonitorStageRegsTip}" />
             <ToggleButton Classes="chip" Name="ChipBusToggle" MinHeight="22" Padding="8,0" FontSize="10.5"
                           IsChecked="{Binding StageChipBus}" Content="{l:T MonitorChipBus}"
                           ToolTip.Tip="{l:T MonitorChipBusTip}" />
@@ -214,8 +217,18 @@
         <c:VfdDisplayControl Grid.Column="2" x:Name="VfdChip2" Height="96" />
       </Grid>
 
+      <!-- Live $D400–$D418 SID Hardware Register Telemetry Strip (1..3 Chips) -->
+      <Border Grid.Row="3" x:Name="StageRegsBorder" Classes="stageHud" BorderThickness="0,1,0,1" Padding="14,5"
+              Margin="0,6,0,0" IsVisible="{Binding #RegsToggle.IsChecked}">
+        <StackPanel Spacing="2">
+          <TextBlock Name="StageRegChip0" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextTrimming="CharacterEllipsis" />
+          <TextBlock Name="StageRegChip1" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextTrimming="CharacterEllipsis" IsVisible="False" />
+          <TextBlock Name="StageRegChip2" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextTrimming="CharacterEllipsis" IsVisible="False" />
+        </StackPanel>
+      </Border>
+
       <!-- Full-Size Adaptive SID Oscilloscope Stage -->
-      <c:VoiceScopeStrip Grid.Row="3" Name="StageScope"
+      <c:VoiceScopeStrip Grid.Row="4" Name="StageScope"
                          StageMode="True"
                          IsBusy="{Binding Preview.IsBusy}"
                          IsLivePlaying="{Binding Preview.IsPlaying}"

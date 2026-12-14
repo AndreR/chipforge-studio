@@ -247,6 +247,9 @@ public sealed class TrackerGridControl : Control
     public event Action<int>? JamNoteOffRequested;
     public event Action<byte>? NoteInputRequested;
     public event Action<byte>? HexNibbleInputRequested;
+    public event Action<byte>? FxCommandInputRequested;
+    public event Action? ExpandPatternRequested;
+    public event Action? ShrinkPatternRequested;
     public event Action? ClearSubColumnRequested;
     public event Action? UndoRequested;
     public event Action? RedoRequested;
@@ -602,26 +605,26 @@ public sealed class TrackerGridControl : Control
                         : "··";
                     ctx.DrawText(GetCachedText(instTxt, instCol, row.Inst > 0, 10.5, mono: false), new Point(colX + 42, textY + 0.5));
 
+                    bool hasFx = row.Cmd != 0 || row.Data != 0;
+                    bool isSpecialFx = row.Cmd is Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdStopFilter
+                        or Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo or Gt2Constants.CmdSetMasterVol
+                        or Gt2Constants.CmdNoteDelay or Gt2Constants.CmdNoteCut;
                     string fxTxt = Gt2Formatter.FormatCmdShort(row.Cmd, row.Data);
-                    Color fxCol = (row.Cmd == 0 && row.Data == 0)
-                        ? EmptyCellColor
-                        : (row.Cmd is Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdStopFilter or Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo or Gt2Constants.CmdSetMasterVol
-                            ? FxSpecialColor
-                            : FxNormalColor);
-                    ctx.DrawText(GetCachedText(fxTxt, fxCol, row.Cmd != 0, 10.5, mono: true), new Point(colX + 114, textY + 0.5));
+                    Color fxCol = !hasFx ? EmptyCellColor : (isSpecialFx ? FxSpecialColor : FxNormalColor);
+                    ctx.DrawText(GetCachedText(fxTxt, fxCol, hasFx, 10.5, mono: true), new Point(colX + 114, textY + 0.5));
                 }
                 else
                 {
                     string instTxt = Gt2Formatter.FormatInst(row.Inst);
                     ctx.DrawText(GetCachedText(instTxt, instCol, row.Inst > 0, 11.5, mono: true), new Point(colX + 40, textY));
 
+                    bool hasFx = row.Cmd != 0 || row.Data != 0;
+                    bool isSpecialFx = row.Cmd is Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdStopFilter
+                        or Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo or Gt2Constants.CmdSetMasterVol
+                        or Gt2Constants.CmdNoteDelay or Gt2Constants.CmdNoteCut;
                     string fxTxt = Gt2Formatter.FormatCmd(row.Cmd, row.Data);
-                    Color fxCol = (row.Cmd == 0 && row.Data == 0)
-                        ? EmptyCellColor
-                        : (row.Cmd is Gt2Constants.CmdSetFilterPtr or Gt2Constants.CmdStopFilter or Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo or Gt2Constants.CmdSetMasterVol
-                            ? FxSpecialColor
-                            : FxNormalColor);
-                    ctx.DrawText(GetCachedText(fxTxt, fxCol, row.Cmd != 0, 11.5, mono: true), new Point(colX + 64, textY));
+                    Color fxCol = !hasFx ? EmptyCellColor : (isSpecialFx ? FxSpecialColor : FxNormalColor);
+                    ctx.DrawText(GetCachedText(fxTxt, fxCol, hasFx, 11.5, mono: true), new Point(colX + 64, textY));
                 }
             }
 
@@ -1012,6 +1015,8 @@ public sealed class TrackerGridControl : Control
             if (e.Key == Key.X) { CutRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.V && shift) { MixPasteRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.V) { PasteRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.E && shift && !alt) { ExpandPatternRequested?.Invoke(); e.Handled = true; return; }
+            if (e.Key == Key.D && shift && !alt) { ShrinkPatternRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.F) { FloodRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.I) { InterpolateFxRequested?.Invoke(); e.Handled = true; return; }
             if (e.Key == Key.L && !alt && !shift) { LoopFocusedPatternRequested?.Invoke(); e.Handled = true; return; }
@@ -1176,6 +1181,11 @@ public sealed class TrackerGridControl : Control
                 NoteInputRequested?.Invoke(gt2Note);
                 e.Handled = true;
             }
+        }
+        else if (SelectedSubColumn == TrackerSubColumn.FxCmd && e.Key is Key.G or Key.S && !shift && !alt && !ctrl)
+        {
+            FxCommandInputRequested?.Invoke(e.Key == Key.G ? Gt2Constants.CmdNoteDelay : Gt2Constants.CmdNoteCut);
+            e.Handled = true;
         }
         else if (TryMapHexKey(e.Key, out byte nibble))
         {

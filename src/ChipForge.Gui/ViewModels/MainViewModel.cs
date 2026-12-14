@@ -35,13 +35,15 @@ public sealed partial class MainViewModel : ObservableObject
         Progress = new AppProgressService();
         Conversion = new ConversionController(Session, Log, Progress);
         Preview = new PreviewController(Session, Log, Progress);
+        MidiInput = new MidiInputService();
         Tracks = new TracksViewModel(Session, Preview);
         Arrangement = new ArrangementViewModel(Session, Preview);
         Timeline = new TimelineViewModel(Session, Preview);
-        Tracker = new TrackerViewModel(Session, Preview);
-        Synth = new SynthViewModel(Session, Preview, Progress);
+        Tracker = new TrackerViewModel(Session, Preview, MidiInput);
+        Synth = new SynthViewModel(Session, Preview, Progress, MidiInput);
         SidFont = new SidFontViewModel(Session);
         Forge = new ForgeViewModel(Session, Preview, SidFont);
+        SyncMidiInputRouting();
 
         Forge.InstrumentFinished += (toastMsg, outputPath, sf2Path) =>
         {
@@ -113,6 +115,11 @@ public sealed partial class MainViewModel : ObservableObject
             if (!string.IsNullOrWhiteSpace(msg))
                 ShowToast(msg);
         };
+        Tracker.StatusNoticeRequested += msg =>
+        {
+            if (!string.IsNullOrWhiteSpace(msg))
+                ShowToast(msg, 3600);
+        };
         Arrangement.EditInstrumentRequested += id =>
         {
             CanReturnToTracker = false;
@@ -174,6 +181,7 @@ public sealed partial class MainViewModel : ObservableObject
     public AppProgressService Progress { get; }
     public ConversionController Conversion { get; }
     public PreviewController Preview { get; }
+    public MidiInputService MidiInput { get; }
     public TracksViewModel Tracks { get; }
     public ArrangementViewModel Arrangement { get; }
     public TimelineViewModel Timeline { get; }
@@ -244,6 +252,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _stageSpectrum = true;
     [ObservableProperty] private bool _stageSwapSid23;
     [ObservableProperty] private bool _stageVfdLocalizeFilters;
+    [ObservableProperty] private bool _stageRegs;
     [ObservableProperty] private bool _autoCheckUpdates = true;
     [ObservableProperty] private bool _autoCreateBlankSongOnLaunch = true;
     [ObservableProperty] private bool _hasAvailableUpdate;
@@ -299,6 +308,7 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnStageSpectrumChanged(bool value) => ScheduleSave();
     partial void OnStageSwapSid23Changed(bool value) => ScheduleSave();
     partial void OnStageVfdLocalizeFiltersChanged(bool value) => ScheduleSave();
+    partial void OnStageRegsChanged(bool value) => ScheduleSave();
     partial void OnAutoCheckUpdatesChanged(bool value) => ScheduleSave();
     partial void OnAutoCreateBlankSongOnLaunchChanged(bool value) => ScheduleSave();
 
@@ -521,7 +531,13 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(StatusBarContextText));
         OnPropertyChanged(nameof(StatusBarContextTip));
         if (value != Workspace.Synth)
+        {
             CanReturnToTracker = false;
+            Synth.ReleaseAllMidiNotes();
+        }
+        if (value != Workspace.Tracker)
+            Tracker.ReleaseAllMidiNotes();
+        SyncMidiInputRouting();
         if (value == Workspace.Timeline)
         {
             Timeline.Rebuild();
@@ -640,8 +656,21 @@ public sealed partial class MainViewModel : ObservableObject
         if (!_loadingSettings) ScheduleSave();
     }
 
+    private void SyncMidiInputRouting()
+    {
+        Synth.IsMidiRoutingActive = ActiveWorkspace == Workspace.Synth;
+        Tracker.IsMidiRoutingActive = ActiveWorkspace == Workspace.Tracker;
+    }
+
+    public void ReleaseAllMidiAndAuditionNotes()
+    {
+        Synth.ReleaseAllAuditionNotes();
+        Tracker.ReleaseAllMidiNotes();
+    }
+
     private void RaiseLocalizedTexts()
     {
+        MidiInput.RefreshDevices();
         OnPropertyChanged(nameof(PresetNames));
         OnPropertyChanged(nameof(WorkspaceTitle));
         OnPropertyChanged(nameof(UndoTip));
@@ -686,6 +715,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (s.StageSpectrum is bool ss) StageSpectrum = ss;
                 if (s.StageSwapSid23 is bool s23) StageSwapSid23 = s23;
                 if (s.StageVfdLocalizeFilters is bool svl) StageVfdLocalizeFilters = svl;
+                if (s.StageRegs is bool sreg) StageRegs = sreg;
                 if (s.AutoCheckUpdates is bool acu) AutoCheckUpdates = acu;
                 if (s.AutoCreateBlankSongOnLaunch is bool acb) AutoCreateBlankSongOnLaunch = acb;
                 _lastUpdateCheckUtc = s.LastUpdateCheckUtc;
@@ -750,6 +780,7 @@ public sealed partial class MainViewModel : ObservableObject
         _settings.StageSpectrum = StageSpectrum;
         _settings.StageSwapSid23 = StageSwapSid23;
         _settings.StageVfdLocalizeFilters = StageVfdLocalizeFilters;
+        _settings.StageRegs = StageRegs;
         _settings.AutoCheckUpdates = AutoCheckUpdates;
         _settings.AutoCreateBlankSongOnLaunch = AutoCreateBlankSongOnLaunch;
         _settings.LastUpdateCheckUtc = _lastUpdateCheckUtc;
@@ -772,6 +803,7 @@ public sealed partial class MainViewModel : ObservableObject
         Preview.Shutdown();
         Synth.Shutdown();
         (Tracker as IDisposable)?.Dispose();
+        MidiInput.Dispose();
         Forge.Dispose();
         SidFont.Dispose();
         Session.Shutdown();

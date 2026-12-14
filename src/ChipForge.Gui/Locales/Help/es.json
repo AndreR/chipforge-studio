@@ -115,6 +115,10 @@
               "description": "Sin efecto"
             },
             {
+              "key": "0xy",
+              "description": "Arpegio en línea (0, +x, +y semitonos por tick; 000 = sin efecto)"
+            },
+            {
               "key": "1xy",
               "description": "Portamento ascendente (índice speedtable xy)"
             },
@@ -177,6 +181,14 @@
             {
               "key": "F80–FFF",
               "description": "Tempo local de canal (F80 = funktempo local)"
+            },
+            {
+              "key": "Gxx",
+              "description": "Note Delay (retrasa el disparo de nota xx ticks)"
+            },
+            {
+              "key": "Sxx",
+              "description": "Note Cut (corta el gate tras xx ticks)"
             }
           ]
         }
@@ -428,6 +440,10 @@
             {
               "key": "Ctrl+Ins / Ctrl+Mayús+Back",
               "description": "Insertar / borrar fila en todas las voces"
+            },
+            {
+              "key": "Ctrl+Shift+E / Ctrl+Shift+D",
+              "description": "Expandir ×2 / Reducir ÷2 patrón (G/S en columna FX para Gxx/Sxx)"
             }
           ]
         },

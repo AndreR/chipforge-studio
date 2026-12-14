@@ -90,24 +90,32 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
 
     private readonly ProjectSession _session;
     private readonly PreviewController _preview;
-    private readonly MidiInputService _midiIn = new();
+    private readonly MidiInputService _midiIn;
+    private readonly bool _ownsMidiIn;
+    private readonly HashSet<int> _heldMidiNotes = [];
     private bool _disposed;
 
-    public TrackerViewModel(ProjectSession session, PreviewController preview)
+    public TrackerViewModel(ProjectSession session, PreviewController preview, MidiInputService? midiInput = null)
     {
         _session = session;
         _preview = preview;
+        _ownsMidiIn = midiInput is null;
+        _midiIn = midiInput ?? new MidiInputService();
         _session.MidiLoaded += OnDataInvalidated;
         _session.ProjectLoaded += OnProjectLoaded;
+        _session.PropertyChanged += OnSessionPropertyChanged;
         _session.UndoHistory.HistoryChanged += OnUndoHistoryChanged;
         _session.TrackerStateRestored += OnTrackerStateRestored;
         _session.CaptureTrackerCursor = () => (SelectedRow, SelectedChannel);
         _preview.SidInstrumentsRefreshed += RefreshFromPreview;
-        _midiIn.NoteOn += (pitch, _) => Dispatcher.UIThread.Post(() => HandleMidiKeyboardNoteOn(pitch));
+        _midiIn.NoteOn += OnMidiNoteOn;
+        _midiIn.NoteOff += OnMidiNoteOff;
+        _midiIn.SelectedDeviceIndexChanged += OnMidiSelectedDeviceIndexChanged;
         Loc.Instance.PropertyChanged += OnLocalePropertyChanged;
         InitializeDrumTracks();
         RefreshFilteredCommands();
-        RefreshMidiInputDevices();
+        if (_ownsMidiIn)
+            _midiIn.RefreshDevices();
         RefreshFromPreview();
     }
 
@@ -117,17 +125,35 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         _disposed = true;
         _session.MidiLoaded -= OnDataInvalidated;
         _session.ProjectLoaded -= OnProjectLoaded;
+        _session.PropertyChanged -= OnSessionPropertyChanged;
         _session.UndoHistory.HistoryChanged -= OnUndoHistoryChanged;
         _session.TrackerStateRestored -= OnTrackerStateRestored;
         if (_session.CaptureTrackerCursor is not null)
             _session.CaptureTrackerCursor = null;
         _preview.SidInstrumentsRefreshed -= RefreshFromPreview;
+        _midiIn.NoteOn -= OnMidiNoteOn;
+        _midiIn.NoteOff -= OnMidiNoteOff;
+        _midiIn.SelectedDeviceIndexChanged -= OnMidiSelectedDeviceIndexChanged;
         Loc.Instance.PropertyChanged -= OnLocalePropertyChanged;
-        _midiIn.Dispose();
+        ReleaseAllMidiNotes();
+        if (_ownsMidiIn)
+            _midiIn.Dispose();
+    }
+
+    private void OnSessionPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ProjectSession.NumSidsIndex)
+            or nameof(ProjectSession.HasActiveSong)
+            or nameof(ProjectSession.ActiveSubtuneIndex))
+        {
+            NotifySubtuneActionStatesChanged();
+        }
     }
 
     private void OnLocalePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (_ownsMidiIn)
+            _midiIn.RefreshDevices();
         RefreshFilteredCommands();
         OnPropertyChanged(nameof(DrumWriteBarTip));
         UpdateCellSummary();
@@ -144,6 +170,9 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
 
     /// <summary>Raised when an orderlist slot should be focused in the Order Matrix.</summary>
     public event Action<int, int>? OrderSlotFocused;
+
+    /// <summary>Raised when a non-blocking status notice or limit warning should be displayed.</summary>
+    public event Action<string>? StatusNoticeRequested;
 
     public PreviewTrackerSnapshot? Snapshot { get; private set; }
 
@@ -165,6 +194,9 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _showOrderMatrix = true;
     [ObservableProperty] private bool _showInstrumentDock = true;
     [ObservableProperty] private bool _showBudgetBar = true;
+    [ObservableProperty] private bool _showRegisterInspector;
+    [ObservableProperty] private int _inspectorChipIndex;
+    private bool _suppressInspectorChipRefresh;
     [ObservableProperty] private bool _showAllInstruments;
     [ObservableProperty] private double _orderMatrixWidth = 304.0;
 
@@ -297,15 +329,45 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
 
     public bool IsOrderMatrixVisible => HasSnapshot && ShowOrderMatrix;
     public bool IsInstrumentDockVisible => HasSnapshot && ShowInstrumentDock;
+    public bool IsRegisterInspectorVisible => HasSnapshot && ShowRegisterInspector;
+    public bool IsInspectorChip1 { get => InspectorChipIndex == 0; set { if (value) InspectorChipIndex = 0; } }
+    public bool IsInspectorChip2 { get => InspectorChipIndex == 1; set { if (value) InspectorChipIndex = 1; } }
+    public bool IsInspectorChip3 { get => InspectorChipIndex == 2; set { if (value) InspectorChipIndex = 2; } }
 
     partial void OnHasSnapshotChanged(bool value)
     {
         OnPropertyChanged(nameof(IsOrderMatrixVisible));
         OnPropertyChanged(nameof(IsInstrumentDockVisible));
+        OnPropertyChanged(nameof(IsRegisterInspectorVisible));
     }
 
     partial void OnShowOrderMatrixChanged(bool value) => OnPropertyChanged(nameof(IsOrderMatrixVisible));
     partial void OnShowInstrumentDockChanged(bool value) => OnPropertyChanged(nameof(IsInstrumentDockVisible));
+
+    partial void OnShowRegisterInspectorChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsRegisterInspectorVisible));
+        if (value)
+        {
+            int refRow = _preview.IsPlaying && Snapshot is { TotalRows: > 0 } s
+                ? s.RowForTime(_preview.PositionSec)
+                : SelectedRow;
+            UpdateLiveRegisters(refRow);
+        }
+    }
+
+    partial void OnInspectorChipIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsInspectorChip1));
+        OnPropertyChanged(nameof(IsInspectorChip2));
+        OnPropertyChanged(nameof(IsInspectorChip3));
+        if (_suppressInspectorChipRefresh)
+            return;
+        int refRow = _preview.IsPlaying && Snapshot is { TotalRows: > 0 } s
+            ? s.RowForTime(_preview.PositionSec)
+            : SelectedRow;
+        UpdateLiveRegisters(refRow);
+    }
 
     partial void OnIsWideModeChanged(bool value) => VisualsChanged?.Invoke();
     partial void OnHexRowNumbersChanged(bool value) => VisualsChanged?.Invoke();
@@ -352,6 +414,8 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
             HasThirdSid = snap.NumSids >= 3;
             if (ChipFilter > snap.NumSids)
                 ChipFilter = 0;
+            if (InspectorChipIndex >= snap.NumSids)
+                InspectorChipIndex = 0;
 
             RebuildInstrumentCards();
             ResolveDrumTrackInstruments(snap);
@@ -450,8 +514,8 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         if (Snapshot is not { } snap) return;
         int clamped = Math.Clamp(row, 0, Math.Max(0, snap.TotalRows - 1));
         SelectedRow = clamped;
-        UpdateCellSummary();
         _preview.Seek(snap.TimeForRow(clamped));
+        UpdateCellSummary();
         VisualsChanged?.Invoke();
     }
 

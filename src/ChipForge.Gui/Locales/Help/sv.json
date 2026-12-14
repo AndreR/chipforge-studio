@@ -115,6 +115,10 @@
               "description": "Ingen effekt"
             },
             {
+              "key": "0xy",
+              "description": "Inline arpeggio (0, +x, +y halvtoner per tick; 000 = ingen effekt)"
+            },
+            {
               "key": "1xy",
               "description": "Portamento upp (speedtable-index xy)"
             },
@@ -177,6 +181,14 @@
             {
               "key": "F80–FFF",
               "description": "Kanallokalt tempo (F80 = lokalt funktempo)"
+            },
+            {
+              "key": "Gxx",
+              "description": "Note Delay (fördröj nottrigger med xx tick)"
+            },
+            {
+              "key": "Sxx",
+              "description": "Note Cut (stäng hårdvarugate efter xx tick)"
             }
           ]
         }
@@ -428,6 +440,10 @@
             {
               "key": "Ctrl+Ins / Ctrl+Shift+Back",
               "description": "Infoga / radera rad över alla röster"
+            },
+            {
+              "key": "Ctrl+Shift+E / Ctrl+Shift+D",
+              "description": "Expandera ×2 / Krymp ÷2 mönster (G/S i FX-kolumn för Gxx/Sxx)"
             }
           ]
         },

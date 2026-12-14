@@ -115,6 +115,10 @@
               "description": "No effect"
             },
             {
+              "key": "0xy",
+              "description": "Inline Arpeggio (0, +x, +y semitones per tick; 000 = no effect)"
+            },
+            {
               "key": "1xy",
               "description": "Portamento up (speedtable index xy)"
             },
@@ -177,6 +181,14 @@
             {
               "key": "F80–FFF",
               "description": "Channel-local tempo (F80 = local funktempo)"
+            },
+            {
+              "key": "Gxx",
+              "description": "Note Delay (defer note trigger by xx ticks)"
+            },
+            {
+              "key": "Sxx",
+              "description": "Note Cut (force hardware gate-off after xx ticks)"
             }
           ]
         }
@@ -428,6 +440,10 @@
             {
               "key": "Ctrl+Ins / Ctrl+Shift+Back",
               "description": "Insert / delete row across all voices"
+            },
+            {
+              "key": "Ctrl+Shift+E / Ctrl+Shift+D",
+              "description": "Expand ×2 / Shrink ÷2 pattern (press G/S in FX column for Gxx/Sxx)"
             }
           ]
         },
