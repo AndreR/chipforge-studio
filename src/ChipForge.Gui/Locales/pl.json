@@ -1367,5 +1367,17 @@
   "TrackerCmdCloneSubtune": "Klonuj / duplikuj aktywny podutwór",
   "TrackerCmdDeleteSubtune": "Usuń aktywny podutwór",
   "TrackerCmdMoveSubtuneUp": "Przesuń aktywny podutwór w górę",
-  "TrackerCmdMoveSubtuneDown": "Przesuń aktywny podutwór w dół"
+  "TrackerCmdMoveSubtuneDown": "Przesuń aktywny podutwór w dół",
+  "TripleSidSubtuneLimitBlocked": "Tryb 3-SID obsługuje maksymalnie {0} podutworów (obecnie {1}). Usuń nadmiarowe podutwory przed przełączeniem.",
+  "SynthImportBankBtn": "Importuj bank…",
+  "SynthExportBankBtn": "Eksportuj bank…",
+  "SynthDuplicateCapReached": "Nie można duplikować: osiągnięto limit {0} instrumentów SID.",
+  "TrackerImportBankCapReached": "Zaimportowano {0} instrument(y/ów) (zatrzymano na limicie {1} instrumentów SID).",
+  "TrackerOrdPatternLimitNew": "Osiągnięto limit wzorców ({0}/{0}) — nie można utworzyć nowego wzorca.",
+  "TrackerOrdPatternLimitUnique": "Osiągnięto limit wzorców ({0}/{0}) — nie można uczynić pozycji unikatową.",
+  "TrackerOrdInvalidPatternId": "Nieprawidłowy identyfikator wzorca {0:X2} (limit GoatTracker 2 to 00–CF / {1} wzorców).",
+  "TrackerOrdPatternMissing": "Wzorzec {0:X2} jeszcze nie istnieje (kolejny nowy wzorzec to {1:X2}; maks. {2}).",
+  "TrackerGridInvalidPatternId": "Nieprawidłowy identyfikator wzorca {0:X2} na głosie {1} (prawidłowe: 00–{2:X2}, maks. {3}).",
+  "TrackerGridPatternLimitExtend": "Osiągnięto limit wzorców ({0}/{0}) — nie można rozszerzyć listy kolejności głosu {1}.",
+  "TrackerGridTrailingRowBlocked": "Nie można edytować końcowego wiersza dopełnienia {0:X2} poza listą kolejności głosu {1}."
 }

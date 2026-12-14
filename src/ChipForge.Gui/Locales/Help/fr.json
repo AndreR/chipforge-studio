@@ -290,6 +290,14 @@
               "description": "Enregistrer le projet (.chipforge)"
             },
             {
+              "key": "Ctrl+Maj+S",
+              "description": "Enregistrer le projet sous (.chipforge)…"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y / Ctrl+Maj+Z",
+              "description": "Annuler / Rétablir"
+            },
+            {
               "key": "Ctrl+Espace",
               "description": "Lecture / Pause de l’aperçu"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Ctrl+L",
-              "description": "Boucler le motif sélectionné"
+              "description": "Boucler le motif sélectionné (Grille) · Définir le point de boucle 0xFF (Matrice d’ordre)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Inser / Maj+Ret.",
               "description": "Insérer une ligne / supprimer une ligne"
-            },
-            {
-              "key": "Ctrl+Z / Ctrl+Y",
-              "description": "Annuler / Rétablir"
             },
             {
               "key": "Ctrl+C / X / V",

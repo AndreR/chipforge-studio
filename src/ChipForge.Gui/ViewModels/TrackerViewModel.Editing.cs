@@ -1141,6 +1141,8 @@ public sealed partial class TrackerViewModel
         }
         else
         {
+            if (!_session.IsStandaloneMode && _session.HasMidi)
+                PreviewAudioService.PrewarmSidSnapshot(_session.BuildPreviewOptions(includePlan: true));
             RefreshFromPreview();
         }
 
@@ -1210,7 +1212,10 @@ public sealed partial class TrackerViewModel
             if (updatedArr && GetActiveMutableArrangement() is { Patterns.Count: > 0 } arr)
                 RebuildSnapshotImmediate(arr, snap.ChannelRows, snap.TotalRows);
             else
+            {
+                PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
                 UpdateBudgetMetrics(snap);
+            }
         }
         else
         {

@@ -1367,5 +1367,17 @@
   "TrackerCmdCloneSubtune": "Clone / duplicate active subtune",
   "TrackerCmdDeleteSubtune": "Delete active subtune",
   "TrackerCmdMoveSubtuneUp": "Move active subtune up",
-  "TrackerCmdMoveSubtuneDown": "Move active subtune down"
+  "TrackerCmdMoveSubtuneDown": "Move active subtune down",
+  "TripleSidSubtuneLimitBlocked": "3-SID supports at most {0} subtunes (currently {1}). Remove extra subtunes before switching.",
+  "SynthImportBankBtn": "Import Bank…",
+  "SynthExportBankBtn": "Export Bank…",
+  "SynthDuplicateCapReached": "Cannot duplicate: maximum of {0} SID instruments reached.",
+  "TrackerImportBankCapReached": "Imported {0} instrument(s) (stopped at {1}-instrument SID limit).",
+  "TrackerOrdPatternLimitNew": "Pattern limit reached ({0}/{0}) — cannot create a new pattern.",
+  "TrackerOrdPatternLimitUnique": "Pattern limit reached ({0}/{0}) — cannot make slot unique.",
+  "TrackerOrdInvalidPatternId": "Invalid pattern ID {0:X2} (GoatTracker 2 limit is 00–CF / {1} patterns).",
+  "TrackerOrdPatternMissing": "Pattern {0:X2} does not exist yet (next new pattern is {1:X2}; max {2}).",
+  "TrackerGridInvalidPatternId": "Invalid pattern ID {0:X2} on voice {1} (valid: 00–{2:X2}, max {3}).",
+  "TrackerGridPatternLimitExtend": "Pattern limit ({0}/{0}) reached — cannot extend voice {1} orderlist.",
+  "TrackerGridTrailingRowBlocked": "Cannot edit trailing padded row {0:X2} beyond voice {1}'s orderlist."
 }

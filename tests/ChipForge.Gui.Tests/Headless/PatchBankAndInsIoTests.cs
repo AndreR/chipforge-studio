@@ -302,4 +302,391 @@ public sealed class PatchBankAndInsIoTests : IDisposable
             Dispatcher.UIThread.RunJobs();
         }
     }
+
+    [AvaloniaFact]
+    public async Task DeleteStRow_ShiftsWtblF1ToF4_And_PatternCmd1To4And14_WithUndo()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.CreateFreeInstrument();
+            var instA = vm.Synth.Current!;
+            vm.Synth.AddStRow(0x08, 0x04); // Ptr = 1 (deleted target)
+            vm.Synth.AddStRow(0x00, 0x18); // Ptr = 2 -> shifts to 1
+            vm.Synth.AddStRow(0x84, 0x04); // Ptr = 3 -> shifts to 2
+            Dispatcher.UIThread.RunJobs();
+
+            instA.StPtr = 3;
+            PreviewAudioService.MarkInstrumentCustomized(instA);
+            PreviewAudioService.SetInstrumentWavetableSteps(instA,
+            [
+                (0x41, 0x00),
+                (0xF1, 0x02),
+                (0xF2, 0x01),
+                (0xF3, 0x03),
+                (0xF4, 0x02),
+                (0xFF, 0x00),
+            ]);
+            vm.Synth.Select(instA.Id);
+            Dispatcher.UIThread.RunJobs();
+
+            var arr = vm.Session.StandaloneSong!.Arrangement!;
+            arr.SetPatternRow(0, 0, new TrackerRow { Note = 0x70, Inst = 1, Cmd = Gt2Constants.CmdPortaUp, Data = 0x02 });
+            arr.SetPatternRow(0, 1, new TrackerRow { Note = 0xBD, Inst = 0, Cmd = Gt2Constants.CmdPortaDown, Data = 0x01 });
+            arr.SetPatternRow(0, 2, new TrackerRow { Note = 0x72, Inst = 1, Cmd = Gt2Constants.CmdTonePorta, Data = 0x03 });
+            arr.SetPatternRow(0, 3, new TrackerRow { Note = 0xBD, Inst = 0, Cmd = Gt2Constants.CmdVibrato, Data = 0x02 });
+            arr.SetPatternRow(0, 4, new TrackerRow { Note = 0xBD, Inst = 0, Cmd = Gt2Constants.CmdFunkTempo, Data = 0x03 });
+
+            vm.Session.TrackerOverrides.Add(new TrackerCellOverride
+            {
+                Channel = 1,
+                Row = 0,
+                Cmd = Gt2Constants.CmdVibrato,
+                Data = 0x03,
+            });
+            vm.Session.TrackerOverrides.Add(new TrackerCellOverride
+            {
+                Channel = 2,
+                Row = 0,
+                Cmd = Gt2Constants.CmdPortaUp,
+                Data = 0x01,
+            });
+
+            vm.Session.UndoHistory.Clear();
+            vm.Synth.DeleteStRow(vm.Synth.StRows[0]);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(2, vm.Synth.Current!.StPtr);
+            var wtAfter = PreviewAudioService.GetInstrumentWavetableSteps(instA);
+            Assert.Equal((byte)0x01, wtAfter[1].Note); // $F1 02 -> 01
+            Assert.Equal((byte)0x00, wtAfter[2].Note); // $F2 01 -> 00
+            Assert.Equal((byte)0x02, wtAfter[3].Note); // $F3 03 -> 02
+            Assert.Equal((byte)0x01, wtAfter[4].Note); // $F4 02 -> 01
+
+            var patRows = arr.GetPatternRows(0);
+            Assert.Equal((byte)0x01, patRows[0].Data);
+            Assert.Equal((byte)0x00, patRows[1].Data);
+            Assert.Equal((byte)0x02, patRows[2].Data);
+            Assert.Equal((byte)0x01, patRows[3].Data);
+            Assert.Equal((byte)0x02, patRows[4].Data);
+
+            Assert.Equal((byte)0x02, vm.Session.TrackerOverrides[0].Data);
+            Assert.Equal((byte)0x00, vm.Session.TrackerOverrides[1].Data);
+
+            Assert.True(vm.Session.UndoHistory.CanUndo);
+            vm.Session.UndoHistory.Undo();
+            Dispatcher.UIThread.RunJobs();
+
+            var instAfterUndo = Assert.Single(PreviewAudioService.LastSidInstruments, i => i.Id == instA.Id);
+            Assert.Equal(3, instAfterUndo.StPtr);
+            var wtUndo = PreviewAudioService.GetInstrumentWavetableSteps(instAfterUndo);
+            Assert.Equal((byte)0x02, wtUndo[1].Note);
+            Assert.Equal((byte)0x01, wtUndo[2].Note);
+            Assert.Equal((byte)0x03, wtUndo[3].Note);
+            var patUndo = vm.Session.StandaloneSong!.Arrangement!.GetPatternRows(0);
+            Assert.Equal((byte)0x02, patUndo[0].Data);
+            Assert.Equal((byte)0x01, patUndo[1].Data);
+            Assert.Equal((byte)0x03, patUndo[2].Data);
+            Assert.Equal((byte)0x02, patUndo[3].Data);
+            Assert.Equal((byte)0x03, patUndo[4].Data);
+            Assert.Equal((byte)0x03, vm.Session.TrackerOverrides[0].Data);
+            Assert.Equal((byte)0x01, vm.Session.TrackerOverrides[1].Data);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task DeleteStep_PtStep_FtStep_DecrementsLoopIndexWhenDeletingBeforeTarget()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.CreateFreeInstrument();
+            vm.Synth.ApplyPreset((0x41, 0), (0x41, 4), (0x41, 7), (0x41, 12), (0xFF, 3));
+            Assert.Equal(3, vm.Synth.LoopIndex);
+            vm.Synth.DeleteStep(vm.Synth.WtSteps[0]); // before loop target (1 < 3)
+            Assert.Equal(2, vm.Synth.LoopIndex);
+            Assert.Equal((byte)7, vm.Synth.WtSteps[vm.Synth.LoopIndex - 1].Note);
+            vm.Synth.DeleteStep(vm.Synth.WtSteps[2]); // after loop target (3 > 2)
+            Assert.Equal(2, vm.Synth.LoopIndex);
+
+            vm.Synth.ApplyPtPreset(3, (0x86, 0x00), (0x08, 0x10), (0x08, 0xF0), (0x10, 0x08));
+            Assert.Equal(3, vm.Synth.PtLoopIndex);
+            vm.Synth.DeletePtStep(vm.Synth.PtSteps[0]);
+            Assert.Equal(2, vm.Synth.PtLoopIndex);
+
+            vm.Synth.ApplyFtPreset(4, (0x90, 0x47), (0x00, 0x60), (0x10, 0x04), (0x10, 0xFC));
+            Assert.Equal(4, vm.Synth.FtLoopIndex);
+            vm.Synth.DeleteFtStep(vm.Synth.FtSteps[1]);
+            Assert.Equal(3, vm.Synth.FtLoopIndex);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public void InsImport_NonPulseAndMissingWtbl_DoesNotForcePulseWtbl()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            static byte[] BuildRawIns(string name, byte firstWave, byte wtPtr, byte ptPtr)
+            {
+                using var ms = new MemoryStream();
+                using var bw = new BinaryWriter(ms, Encoding.ASCII, leaveOpen: true);
+                bw.Write("GTI5"u8);
+                bw.Write((byte)0x19); // Ad
+                bw.Write((byte)0xA6); // Sr
+                bw.Write(wtPtr);
+                bw.Write(ptPtr);
+                bw.Write((byte)0); // FtPtr
+                bw.Write((byte)0); // StPtr
+                bw.Write((byte)0); // VibDelay
+                bw.Write((byte)0x02); // GateTimer
+                bw.Write(firstWave);
+                Span<byte> nameBuf = stackalloc byte[16];
+                nameBuf.Clear();
+                Encoding.ASCII.GetBytes(name).AsSpan(0, Math.Min(16, name.Length)).CopyTo(nameBuf);
+                bw.Write(nameBuf);
+                bw.Write((byte)0); // WT len
+                bw.Write((byte)0); // PT len
+                bw.Write((byte)0); // FT len
+                bw.Write((byte)0); // ST len
+                bw.Flush();
+                return ms.ToArray();
+            }
+
+            string sawPath = Path.Combine(_tempDir, "saw_nowt.ins");
+            byte[] sawBytes = BuildRawIns("SawNoWt", firstWave: 0x21, wtPtr: 0, ptPtr: 0);
+            File.WriteAllBytes(sawPath, sawBytes);
+
+            var codecEntry = SidFontInsCodec.ImportFromInsBytes(sawBytes, out bool approx, out string? _, chip: "8580");
+            Assert.False(approx);
+            var codecGenome = codecEntry.Cells[0].Tiers[0].Layers[0].ResolveGenome();
+            Assert.Equal((byte)1, codecGenome.WtLen);
+            Assert.Equal((ushort)0, codecGenome.PtInit);
+
+            var sawIns = vm.Synth.ImportFromIns(sawPath);
+            Assert.NotNull(sawIns);
+            Assert.Equal(0, sawIns!.PtPtr);
+            Assert.Single(vm.Synth.WtSteps);
+            Assert.Equal((byte)0x21, vm.Synth.WtSteps[0].Wave);
+            Assert.Empty(vm.Synth.PtSteps);
+
+            string emptyPath = Path.Combine(_tempDir, "empty_nowt.ins");
+            byte[] emptyBytes = BuildRawIns("EmptyNoWt", firstWave: 0x09, wtPtr: 0, ptPtr: 0);
+            File.WriteAllBytes(emptyPath, emptyBytes);
+
+            var emptyIns = vm.Synth.ImportFromIns(emptyPath);
+            Assert.NotNull(emptyIns);
+            Assert.Equal(0, emptyIns!.WtPtr);
+            Assert.Equal(0, emptyIns.PtPtr);
+            Assert.Empty(vm.Synth.WtSteps);
+            Assert.Empty(vm.Synth.PtSteps);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task SavedPatchEntry_PreservesNonVibratoStPtrAndBaseProg_And_SynthViewExposesBankButtons()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            var synthView = win.GetVisualDescendants().OfType<SynthView>().Single();
+            var importBankBtn = synthView.FindControl<Button>("ImportBankBtn");
+            var exportBankBtn = synthView.FindControl<Button>("ExportBankBtn");
+            Assert.NotNull(importBankBtn);
+            Assert.True(importBankBtn!.IsVisible);
+            Assert.True(importBankBtn.IsEnabled);
+            Assert.NotNull(importBankBtn.Command);
+            Assert.NotNull(exportBankBtn);
+            Assert.True(exportBankBtn!.IsVisible);
+            Assert.True(exportBankBtn.IsEnabled);
+            Assert.NotNull(exportBankBtn.Command);
+
+            vm.Synth.CreateFreeInstrument();
+            var swingInst = vm.Synth.Current!;
+            swingInst.Name = "SwingLead";
+            swingInst.BaseProg = 81;
+            vm.Synth.PresetStSwing(); // (0x08, 0x04) at Ptr = 1
+            Dispatcher.UIThread.RunJobs();
+            vm.Synth.BindStRowToCurrent(vm.Synth.StRows[0]);
+            Assert.Equal(1, swingInst.StPtr);
+
+            string bankPath = Path.Combine(_tempDir, "swing_bank.chipforge-bank.json");
+            vm.Synth.ExportInstrumentBank(bankPath);
+            Assert.True(File.Exists(bankPath));
+
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            PreviewAudioService.SetCustomSpeedTable([]);
+            vm.Synth.RefreshInstruments();
+            Dispatcher.UIThread.RunJobs();
+
+            int added = vm.Synth.ImportInstrumentBank(bankPath);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(added >= 1);
+
+            var rt = Assert.Single(PreviewAudioService.LastSidInstruments, i => i.Name == "SwingLead");
+            Assert.Equal(81, rt.BaseProg);
+            Assert.True(rt.StPtr >= 1);
+            var stAfter = PreviewAudioService.GetCustomSpeedTable();
+            Assert.Equal((byte)0x08, stAfter[rt.StPtr - 1].L);
+            Assert.Equal((byte)0x04, stAfter[rt.StPtr - 1].R);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task DuplicateInstrument_ClonesSubLayersIndependently_And_NotifiesOn63Cap()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            var primary = PreviewAudioService.CreateCustomInstrument("ComboRoot");
+            var sub1 = PreviewAudioService.CreateCustomInstrument("ComboSub1");
+            sub1.Ad = 0x33;
+            PreviewAudioService.MarkInstrumentCustomized(sub1);
+            var sub2 = PreviewAudioService.CreateCustomInstrument("ComboSub2");
+            sub2.Sr = 0x77;
+            PreviewAudioService.MarkInstrumentCustomized(sub2);
+
+            primary.DualLayerInstId = sub1.Id;
+            primary.ExtraLayers =
+            [
+                new ExtraVoiceLayerSpec(sub1.Id, false),
+                new ExtraVoiceLayerSpec(sub2.Id, true),
+            ];
+            PreviewAudioService.MarkInstrumentCustomized(primary);
+            vm.Synth.RefreshInstruments();
+            vm.Synth.Select(primary.Id);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.DuplicateSelectedInstrument();
+            Dispatcher.UIThread.RunJobs();
+
+            var dup = vm.Synth.Current!;
+            Assert.NotEqual(primary.Id, dup.Id);
+            Assert.NotNull(dup.ExtraLayers);
+            Assert.Equal(2, dup.ExtraLayers!.Count);
+            Assert.NotEqual(sub1.Id, dup.DualLayerInstId);
+            Assert.Equal(dup.DualLayerInstId, dup.ExtraLayers[0].InstId);
+            Assert.NotEqual(sub2.Id, dup.ExtraLayers[1].InstId);
+
+            var dupSub1 = Assert.Single(PreviewAudioService.LastSidInstruments, i => i.Id == dup.ExtraLayers[0].InstId);
+            var dupSub2 = Assert.Single(PreviewAudioService.LastSidInstruments, i => i.Id == dup.ExtraLayers[1].InstId);
+            Assert.Equal((byte)0x33, dupSub1.Ad);
+            Assert.Equal((byte)0x77, dupSub2.Sr);
+
+            // Fill up to 63 instruments, then verify cap status notice fires cleanly.
+            while (PreviewAudioService.LastSidInstruments.Count < Gt2Constants.MaxInstruments)
+                PreviewAudioService.CreateCustomInstrument($"Pad{PreviewAudioService.LastSidInstruments.Count + 1}");
+
+            vm.Synth.RefreshInstruments();
+            vm.Synth.Select(primary.Id);
+            Dispatcher.UIThread.RunJobs();
+
+            string? capNotice = null;
+            vm.Session.StatusNoticeRequested += msg => capNotice = msg;
+
+            vm.Synth.DuplicateSelectedInstrument();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(Gt2Constants.MaxInstruments, PreviewAudioService.LastSidInstruments.Count);
+            Assert.False(string.IsNullOrWhiteSpace(capNotice));
+            Assert.Contains("63", capNotice!);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
 }

@@ -290,6 +290,14 @@
               "description": "Projekt (.chipforge) speichern"
             },
             {
+              "key": "Strg+Umschalt+S",
+              "description": "Projekt speichern unter (.chipforge)…"
+            },
+            {
+              "key": "Strg+Z / Strg+Y / Strg+Umschalt+Z",
+              "description": "Rückgängig / Wiederholen"
+            },
+            {
               "key": "Strg+Leertaste",
               "description": "Wiedergabe starten / pausieren"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Strg+L",
-              "description": "Fokussiertes Pattern loopen"
+              "description": "Fokussiertes Pattern loopen (Grid) · Order-Loop-Punkt 0xFF setzen (Order-Matrix)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Einfg / Umsch.+Back",
               "description": "Zeile einfügen / Zeile löschen"
-            },
-            {
-              "key": "Strg+Z / Strg+Y",
-              "description": "Rückgängig / Wiederholen"
             },
             {
               "key": "Strg+C / X / V",

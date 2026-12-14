@@ -47,7 +47,10 @@
                   Content="{l:T SynthBackToTracker}"
                   IsVisible="{Binding CanReturnToTracker}"
                   Click="OnBackToTrackerClick" />
-          <CheckBox Classes="switch" Content="{l:T SynthAutotune}" IsChecked="{Binding Session.Autotune}" />
+          <CheckBox Name="SynthAutotuneCheck" Classes="switch" Content="{l:T SynthAutotune}"
+                    IsChecked="{Binding Session.Autotune}"
+                    IsVisible="{Binding Session.HasMidi}"
+                    IsEnabled="{Binding Session.HasMidi}" />
         </FlexPanel>
 
         <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="8" RowSpacing="4">
@@ -61,26 +64,29 @@
                            IsChecked="{Binding Synth.IsSidFontImportMode, Mode=OneWay}" Click="OnModeSidFontClick" />
             </StackPanel>
           </Border>
-          <Separator Classes="v" />
+          <Separator Classes="v" IsVisible="{Binding Session.HasMidi}" />
           <Button Classes="primary dense" Name="AutotuneAllBtn" Click="OnAutotuneAllClick"
+                  IsVisible="{Binding Session.HasMidi}"
                   IsEnabled="{Binding Synth.CanAutotuneAll}">
             <StackPanel Orientation="Horizontal" Spacing="6">
               <PathIcon Classes="sm" Data="{StaticResource IconSparkle}" />
               <TextBlock Text="{l:T SynthAutotuneAll}" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
-          <Separator Classes="v" />
+          <Separator Classes="v" IsVisible="{Binding Session.HasMidi}" />
           <ToggleButton Name="PreferTrackOverridesToggle" Classes="chip" CornerRadius="4" MinHeight="26"
+                        IsVisible="{Binding !Session.IsStandaloneMode}"
                         IsChecked="{Binding Synth.PreferTrackOverrides}"
                         IsEnabled="{Binding Synth.CanOptimizeMix}"
                         Content="{l:T MixOptPreferTrackOverrides}"
                         ToolTip.Tip="{l:T MixOptPreferTrackOverridesTip}" />
           <ToggleButton Name="LoadedInstsOnlyToggle" Classes="chip" CornerRadius="4" MinHeight="26"
+                        IsVisible="{Binding !Session.IsStandaloneMode}"
                         IsChecked="{Binding Synth.UseLoadedInstrumentsOnly}"
                         IsEnabled="{Binding Synth.CanUseLoadedInstrumentsOnly}"
                         Content="{l:T MixOptLoadedOnly}"
                         ToolTip.Tip="{l:T MixOptLoadedOnlyTip}" />
-          <StackPanel Classes="btnGroup">
+          <StackPanel Classes="btnGroup" IsVisible="{Binding !Session.IsStandaloneMode}">
             <ComboBox Name="MixOptEffortCombo" Classes="dense joinLeft" Width="116" Height="26"
                       ItemsSource="{Binding Synth.MixOptEffortOptions}"
                       SelectedIndex="{Binding Synth.MixOptEffortIndex}"
@@ -285,6 +291,7 @@
                 </StackPanel>
               </Button>
               <Button Name="ResetAutoBtn" Classes="dense" Content="{l:T SynthResetAuto}" Click="OnResetAutoClick"
+                      IsVisible="{Binding Session.HasMidi}"
                       IsEnabled="{Binding Synth.CanResetAuto}" ToolTip.Tip="{l:T SynthResetAutoTip}" />
               <Button Classes="dense danger" Click="OnDeleteInstrumentClick"
                       IsEnabled="{Binding Synth.CanDeleteSelected}" ToolTip.Tip="{l:T SynthDeleteInstTip}">
@@ -311,6 +318,24 @@
                 <StackPanel Orientation="Horizontal" Spacing="4">
                   <PathIcon Classes="sm" Data="{StaticResource IconExport}" />
                   <TextBlock Text="{l:T SynthExportInsBtn}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button Name="ImportBankBtn" Classes="dense"
+                      Command="{Binding Synth.ImportBankInteractiveCommand}"
+                      IsEnabled="{Binding Synth.CanImportIns}"
+                      ToolTip.Tip="{l:T TrackerImportBankTip}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <PathIcon Classes="sm" Data="{StaticResource IconImport}" />
+                  <TextBlock Text="{l:T SynthImportBankBtn}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button Name="ExportBankBtn" Classes="dense"
+                      Command="{Binding Synth.ExportBankInteractiveCommand}"
+                      IsEnabled="{Binding Synth.CanExportBank}"
+                      ToolTip.Tip="{l:T TrackerExportBankTip}">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <PathIcon Classes="sm" Data="{StaticResource IconExport}" />
+                  <TextBlock Text="{l:T SynthExportBankBtn}" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
             </FlexPanel>

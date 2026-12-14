@@ -75,6 +75,11 @@ public sealed partial class MainViewModel : ObservableObject
         Forge.PropertyChanged += (_, _) => ScheduleSave();
 
         Session.Message += m => Log.Append(m);
+        Session.StatusNoticeRequested += msg =>
+        {
+            if (!string.IsNullOrWhiteSpace(msg))
+                ShowToast(msg, 4200);
+        };
         Session.OptionsChanged += OnOptionsChanged;
         Session.UndoHistory.HistoryChanged += OnUndoHistoryChanged;
         Session.CaptureUiState = () => ((int)ActiveWorkspace, Preview.LoopStartSec, Preview.LoopEndSec);
@@ -162,6 +167,7 @@ public sealed partial class MainViewModel : ObservableObject
         Session.ShouldDeferChannelShrink = () =>
             !_suppressSidGuard
             && !Session.IsLoadingProject
+            && !Session.IsSidReductionPromptSuppressed
             && !Session.UndoHistory.IsRestoring
             && ConfirmReduceSidCountAsync is not null
             && Session.HasActiveSong
@@ -202,7 +208,8 @@ public sealed partial class MainViewModel : ObservableObject
         int oldSids = _lastNumSids;
         _lastNumSids = newSids;
 
-        if (_suppressSidGuard || Session.IsLoadingProject || Session.UndoHistory.IsRestoring
+        if (_suppressSidGuard || Session.IsLoadingProject || Session.IsSidReductionPromptSuppressed
+            || Session.UndoHistory.IsRestoring
             || newSids >= oldSids || !Session.HasActiveSong || !Tracker.HasSnapshot)
             return;
 

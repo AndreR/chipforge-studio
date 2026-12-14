@@ -131,6 +131,7 @@ public sealed class TrackerOrderMatrixControl : Control
     public int SelectedRow { get; set; }
     public int HoveredPatternId { get; set; } = -1;
     public double ViewportOffsetY { get; set; }
+    public double ViewportHeight { get; set; }
     public int FocusedOrderChannel { get; set; }
     public int FocusedOrderSlotIndex { get; set; }
 
@@ -145,6 +146,30 @@ public sealed class TrackerOrderMatrixControl : Control
     public event Action<int, int, int>? OrderTransposeDeltaRequested;
     public event Action<int, int, int>? OrderRepeatDeltaRequested;
     public event Action<int, int, OrderContextAction>? OrderContextActionRequested;
+    public event Action<string>? StatusNoticeRequested;
+
+    private void NotifyStatus(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        StatusNoticeRequested?.Invoke(message);
+        if (DataContext is MainViewModel mvm)
+            mvm.Session.NotifyStatus(message);
+    }
+
+    public (int FirstIndex, int LastIndex) GetVisibleRowRange()
+    {
+        if (_positionRows.Count == 0)
+            return (0, -1);
+        double visTop = Math.Max(0, ViewportOffsetY);
+        double svHeight = (Parent as ScrollViewer)?.Viewport.Height ?? 0;
+        double visH = ViewportHeight > 0
+            ? ViewportHeight
+            : (svHeight > 0 ? svHeight : Bounds.Height);
+        visH = Math.Max(RowHeight, visH);
+        int firstIdx = Math.Max(0, (int)((visTop - HeaderHeight) / RowHeight) - 1);
+        int lastIdx = Math.Min(_positionRows.Count - 1, (int)((visTop + visH - HeaderHeight) / RowHeight) + 2);
+        return (firstIdx, lastIdx);
+    }
 
     public void SetFocusedSlot(int ch, int slotIdx)
     {
@@ -221,9 +246,7 @@ public sealed class TrackerOrderMatrixControl : Control
         double totalW = BarGutterWidth + voices * CellWidth;
 
         // Visible row range
-        double visTop = Math.Max(0, ViewportOffsetY);
-        int firstIdx = Math.Max(0, (int)((visTop - HeaderHeight) / RowHeight) - 1);
-        int lastIdx = Math.Min(_positionRows.Count - 1, firstIdx + 64);
+        var (firstIdx, lastIdx) = GetVisibleRowRange();
 
         int playIdx = FindPosIndex(PlayheadRow);
         int selIdx = FindPosIndex(SelectedRow);
@@ -429,7 +452,16 @@ public sealed class TrackerOrderMatrixControl : Control
         MenuItem MakeItem(string text, OrderContextAction action)
         {
             var mi = new MenuItem { Header = text };
-            mi.Click += (_, _) => OrderContextActionRequested?.Invoke(ch, slotIdx, action);
+            mi.Click += (_, _) =>
+            {
+                if (action is OrderContextAction.NewEmpty or OrderContextAction.MakeUnique
+                    && Snapshot is { } snap && snap.Patterns.Count >= Gt2Constants.MaxPatterns)
+                {
+                    NotifyStatus(Loc.Format("TrackerOrdPatternLimitNew", Gt2Constants.MaxPatterns));
+                    return;
+                }
+                OrderContextActionRequested?.Invoke(ch, slotIdx, action);
+            };
             return mi;
         }
 
@@ -483,7 +515,10 @@ public sealed class TrackerOrderMatrixControl : Control
         if (ctrl && !shift && !alt && e.Key == Key.D)
         {
             _pendingHexNibble = null;
-            OrderMakeUniqueRequested?.Invoke(ch, slotIdx);
+            if (snap.Patterns.Count >= Gt2Constants.MaxPatterns)
+                NotifyStatus(Loc.Format("TrackerOrdPatternLimitUnique", Gt2Constants.MaxPatterns));
+            else
+                OrderMakeUniqueRequested?.Invoke(ch, slotIdx);
             e.Handled = true;
             return;
         }
@@ -564,8 +599,18 @@ public sealed class TrackerOrderMatrixControl : Control
                 {
                     int pid = (_pendingHexNibble.Value << 4) | nib;
                     _pendingHexNibble = null;
-                    if (pid < Gt2Constants.MaxPatterns)
+                    if (pid >= Gt2Constants.MaxPatterns)
+                    {
+                        NotifyStatus(Loc.Format("TrackerOrdInvalidPatternId", pid, Gt2Constants.MaxPatterns));
+                    }
+                    else if (pid > snap.Patterns.Count)
+                    {
+                        NotifyStatus(Loc.Format("TrackerOrdPatternMissing", pid, snap.Patterns.Count, Gt2Constants.MaxPatterns));
+                    }
+                    else
+                    {
                         OrderPatternAssignedRequested?.Invoke(ch, slotIdx, pid);
+                    }
                     InvalidateVisual();
                 }
                 e.Handled = true;

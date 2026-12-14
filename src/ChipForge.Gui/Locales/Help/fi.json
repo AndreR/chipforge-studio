@@ -290,6 +290,14 @@
               "description": "Tallenna projekti (.chipforge)"
             },
             {
+              "key": "Ctrl+Shift+S",
+              "description": "Tallenna projekti nimellä (.chipforge)…"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z",
+              "description": "Kumoa / Tee uudelleen"
+            },
+            {
               "key": "Ctrl+Välilyönti",
               "description": "Toista / Tauota esikuuntelu"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Ctrl+L",
-              "description": "Silmukoi valittu patterni"
+              "description": "Silmukoi valittu patterni (Ruudukko) · Aseta järjestyksen 0xFF silmukkakohta (Järjestysmatriisi)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Ins / Shift+Back",
               "description": "Lisää rivi / poista rivi"
-            },
-            {
-              "key": "Ctrl+Z / Ctrl+Y",
-              "description": "Kumoa / Tee uudelleen"
             },
             {
               "key": "Ctrl+C / X / V",

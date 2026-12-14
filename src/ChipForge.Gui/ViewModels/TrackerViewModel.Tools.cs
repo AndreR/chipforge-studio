@@ -479,15 +479,24 @@ public sealed partial class TrackerViewModel
         byte FirstWave,
         byte VibDelay,
         List<SidFontWtRow> WtSteps,
+        int StPtr = 0,
+        List<SidFontWtRow>? StRows = null,
+        int? BaseProg = null,
         SidFontGenomeData? Genome = null,
         SidFontFilterData? Filter = null);
 
-    public void ExportInstrumentBank(string path)
+    internal static void SerializeInstrumentBank(string path)
     {
+        var st = PreviewAudioService.GetCustomSpeedTable();
+        List<SidFontWtRow>? stRows = st.Count > 0
+            ? st.Select(r => new SidFontWtRow(r.L, r.R)).ToList()
+            : null;
         var list = new List<SavedPatchEntry>();
         foreach (var ins in PreviewAudioService.LastSidInstruments)
         {
             var snap = PreviewAudioService.ExportInstrumentPatch(ins);
+            bool usesSt = ins.StPtr > 0
+                || snap.Wavetable.Any(w => w.Wave is 0xF1 or 0xF2 or 0xF3 or 0xF4 && w.Note > 0);
             list.Add(new SavedPatchEntry(
                 ins.Name,
                 ins.Ad,
@@ -496,6 +505,9 @@ public sealed partial class TrackerViewModel
                 ins.FirstWave,
                 ins.VibDelay,
                 snap.Wavetable,
+                ins.StPtr,
+                usesSt ? stRows : null,
+                ins.BaseProg,
                 snap.Genome,
                 snap.Filter));
         }
@@ -503,30 +515,110 @@ public sealed partial class TrackerViewModel
         File.WriteAllText(path, json);
     }
 
-    public int ImportInstrumentBank(string path)
+    internal static (int Added, int SkippedDueToCap) DeserializeAndApplyInstrumentBank(string path)
     {
         string json = File.ReadAllText(path);
         var entries = JsonSerializer.Deserialize<List<SavedPatchEntry>>(json);
-        if (entries is null || entries.Count == 0) return 0;
+        if (entries is null || entries.Count == 0) return (0, 0);
 
-        var before = _session.CaptureTrackerState(includeInstruments: true);
+        var currentSt = PreviewAudioService.GetCustomSpeedTable();
+        bool stChanged = false;
+
+        int EnsureStRow(byte l, byte r)
+        {
+            for (int i = 0; i < currentSt.Count; i++)
+            {
+                if (currentSt[i].L == l && currentSt[i].R == r)
+                    return i + 1;
+            }
+            if (currentSt.Count >= Gt2Constants.MaxTableRows)
+                return 0;
+            currentSt.Add((l, r));
+            stChanged = true;
+            return currentSt.Count;
+        }
+
         int added = 0;
+        int skipped = 0;
         foreach (var e in entries)
         {
             if (PreviewAudioService.LastSidInstruments.Count >= Gt2Constants.MaxInstruments)
-                break;
-            PreviewAudioService.ImportInstrumentPatch(
+            {
+                skipped++;
+                continue;
+            }
+
+            List<SidFontWtRow> wtSteps = e.WtSteps is { Count: > 0 } ? [.. e.WtSteps] : [];
+            if (e.StRows is { Count: > 0 } srcSt && wtSteps.Count > 0)
+            {
+                for (int wi = 0; wi < wtSteps.Count; wi++)
+                {
+                    var row = wtSteps[wi];
+                    if (row.Wave is 0xF1 or 0xF2 or 0xF3 or 0xF4 && row.Note >= 1 && row.Note <= srcSt.Count)
+                    {
+                        var stRow = srcSt[row.Note - 1];
+                        int mapped = EnsureStRow(stRow.Wave, stRow.Note);
+                        if (mapped > 0 && mapped != row.Note)
+                            wtSteps[wi] = new SidFontWtRow(row.Wave, (byte)mapped);
+                    }
+                }
+            }
+
+            var created = PreviewAudioService.ImportInstrumentPatch(
                 e.Name,
                 e.Ad,
                 e.Sr,
                 e.GateTimer,
                 e.FirstWave,
                 e.VibDelay,
-                e.WtSteps,
+                wtSteps,
                 e.Genome,
                 e.Filter);
+
+            bool updated = false;
+            if (e.BaseProg is int bp)
+            {
+                created.BaseProg = bp;
+                updated = true;
+            }
+
+            if (e.StPtr > 0)
+            {
+                if (e.StRows is { Count: > 0 } srcStForPtr && e.StPtr <= srcStForPtr.Count)
+                {
+                    var stRow = srcStForPtr[e.StPtr - 1];
+                    int mapped = EnsureStRow(stRow.Wave, stRow.Note);
+                    if (mapped > 0 && ((stRow.Wave & 0x80) == 0 || created.StPtr == 0 || created.StPtr != mapped))
+                    {
+                        created.StPtr = mapped;
+                        updated = true;
+                    }
+                }
+                else if (e.StPtr <= currentSt.Count && ((currentSt[e.StPtr - 1].L & 0x80) == 0 || created.StPtr == 0))
+                {
+                    created.StPtr = e.StPtr;
+                    updated = true;
+                }
+            }
+
+            if (updated)
+                PreviewAudioService.MarkInstrumentCustomized(created);
+
             added++;
         }
+
+        if (stChanged)
+            PreviewAudioService.SetCustomSpeedTable(currentSt);
+
+        return (added, skipped);
+    }
+
+    public void ExportInstrumentBank(string path) => SerializeInstrumentBank(path);
+
+    public int ImportInstrumentBank(string path)
+    {
+        var before = _session.CaptureTrackerState(includeInstruments: true);
+        var (added, skipped) = DeserializeAndApplyInstrumentBank(path);
         ShowAllInstruments = true;
         RebuildInstrumentCards();
         if (added > 0)
@@ -542,6 +634,8 @@ public sealed partial class TrackerViewModel
                     redo: () => _session.RestoreTrackerState(after)));
             }
         }
+        if (skipped > 0)
+            _session.NotifyStatus(Loc.Format("TrackerImportBankCapReached", added, Gt2Constants.MaxInstruments));
         return added;
     }
 
@@ -795,6 +889,7 @@ public sealed partial class TrackerViewModel
             {
                 standalone.Arrangement = MutableArrangementData.FromPatternsAndOrders(
                     snap.Patterns, snap.ChannelOrders, snap.ChannelLoopOrderIndices);
+                ReplayPendingOverridesToArrangement(snap);
                 return standalone.Arrangement;
             }
             standalone.Arrangement = MutableArrangementData.CreateDefault(
@@ -809,10 +904,21 @@ public sealed partial class TrackerViewModel
         {
             _session.MutableArrangement = MutableArrangementData.FromPatternsAndOrders(
                 midiSnap.Patterns, midiSnap.ChannelOrders, midiSnap.ChannelLoopOrderIndices);
+            ReplayPendingOverridesToArrangement(midiSnap);
             return _session.MutableArrangement;
         }
 
         return null;
+    }
+
+    private void ReplayPendingOverridesToArrangement(PreviewTrackerSnapshot snap)
+    {
+        if (_session.TrackerOverrides.Count == 0)
+            return;
+        var editedCells = _session.TrackerOverrides
+            .Select(o => (o.Channel, o.Row))
+            .ToList();
+        _session.ApplyEditedCellsToArrangementAndSnapshot(snap, editedCells);
     }
 
     public (int Channel, int SlotIndex) ResolveFocusedOrderSlot()
@@ -1359,7 +1465,7 @@ public sealed partial class TrackerViewModel
             tsNum, tsDen, numSids, chipModels, instruments, tables, rowTimes);
 
         PreviewAudioService.SetTrackerSnapshot(newSnap);
-        if (_session.IsStandaloneMode || GetActiveMutableArrangement() is { Patterns.Count: > 0 })
+        if (newSnap.TotalRows > 0)
             PreviewAudioService.RebuildPreviewTimelineFromSnapshot(newSnap);
         Snapshot = newSnap;
         HasSnapshot = newSnap.TotalRows > 0;
@@ -1440,7 +1546,19 @@ public sealed partial class TrackerViewModel
         int selVoiceInChip = SelectedChannel % 3;
         Span<byte> selChipRegs = stackalloc byte[25];
         bool isPlaying = _preview.IsPlaying;
-        bool hasLiveSelChip = isPlaying && PreviewAudioService.TryGetChipRegisters(selChip, selChipRegs);
+        long? pausedFrame = null;
+        if (!isPlaying && _preview.IsSidPreview)
+        {
+            var status = PreviewAudioService.GetStatus();
+            if (status.TotalFrames > 0 && status.SampleRate > 0)
+            {
+                long frameIdx = (long)Math.Round(snap.TimeForRow(refRow) * status.SampleRate);
+                pausedFrame = Math.Clamp(frameIdx, 0L, (long)status.TotalFrames - 1);
+            }
+        }
+        bool hasLiveSelChip = isPlaying
+            ? PreviewAudioService.TryGetChipRegisters(selChip, selChipRegs)
+            : (pausedFrame is { } pfSel && PreviewAudioService.TryGetChipRegistersAt(pfSel, selChip, selChipRegs));
 
         var summary = snap.GetVoiceRegisterSummaryAt(SelectedChannel, refRow);
         ushort selChipBase = SidRegisterFormatter.ParseChipBaseAddress(selChip, _session.Sid2Address);
@@ -1481,6 +1599,10 @@ public sealed partial class TrackerViewModel
             ApplyChipRegisters(inspChip, selChipRegs, isLive: true);
         }
         else if (isPlaying && PreviewAudioService.TryGetChipRegisters(inspChip, inspRegs))
+        {
+            ApplyChipRegisters(inspChip, inspRegs, isLive: true);
+        }
+        else if (!isPlaying && pausedFrame is { } pfInsp && PreviewAudioService.TryGetChipRegistersAt(pfInsp, inspChip, inspRegs))
         {
             ApplyChipRegisters(inspChip, inspRegs, isLive: true);
         }

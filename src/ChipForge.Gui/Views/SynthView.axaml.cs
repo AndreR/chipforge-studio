@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -92,6 +93,13 @@ public partial class SynthView : UserControl
     private void OnBackToTrackerClick(object? sender, RoutedEventArgs e)
         => Vm?.ReturnToTracker();
 
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsVisibleProperty && !IsVisible)
+            ReleaseAllHeldKeys();
+    }
+
     private void HookTopLevel()
     {
         UnhookTopLevel();
@@ -99,7 +107,11 @@ public partial class SynthView : UserControl
         if (_hookedTop is null) return;
         _hookedTop.AddHandler(KeyDownEvent, OnGlobalKeyDown, RoutingStrategies.Tunnel);
         _hookedTop.AddHandler(KeyUpEvent, OnGlobalKeyUp, RoutingStrategies.Tunnel);
+        if (_hookedTop is Window w)
+            w.Deactivated += OnTopWindowDeactivated;
     }
+
+    private void OnTopWindowDeactivated(object? sender, EventArgs e) => ReleaseAllHeldKeys();
 
     public void ReleaseAllHeldKeys()
     {
@@ -112,13 +124,20 @@ public partial class SynthView : UserControl
             }
             _heldKeys.Clear();
         }
+        if (Vm is { } mvm)
+            mvm.Synth.ReleaseAllAuditionNotes();
+        else
+            SynthViewModel.ReleaseAudition();
         Keyboard.ClearHeld();
     }
 
     private void UnhookTopLevel()
     {
-        ReleaseAllHeldKeys();
+        if (_hookedTop is not null || _heldKeys.Count > 0)
+            ReleaseAllHeldKeys();
         if (_hookedTop is null) return;
+        if (_hookedTop is Window w)
+            w.Deactivated -= OnTopWindowDeactivated;
         _hookedTop.RemoveHandler(KeyDownEvent, OnGlobalKeyDown);
         _hookedTop.RemoveHandler(KeyUpEvent, OnGlobalKeyUp);
         _hookedTop = null;

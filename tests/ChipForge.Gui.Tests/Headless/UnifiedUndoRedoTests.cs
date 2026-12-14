@@ -789,6 +789,163 @@ public sealed class UnifiedUndoRedoTests : IDisposable
         }
     }
 
+    [AvaloniaFact]
+    public async Task PausedMidi_PianoRollUndoRedo_UpdatesLastPreviewTimelineImmediately_AndPreservesArrangementEdited()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = Path.Combine(_tempDir, "paused_midi_pianoroll_undo.mid");
+        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.Session.SetMidiInput(midiPath);
+            await vm.Session.RegenerateDefaultPlanAsync(markEdited: false);
+            vm.ActiveWorkspace = Workspace.Timeline;
+            await vm.Tracker.EnsureSnapshotAsync();
+            vm.Timeline.Rebuild();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.Preview.IsPlaying);
+            Assert.False(vm.Session.IsStandaloneMode);
+            Assert.Null(vm.Session.MutableArrangement);
+            Assert.False(vm.Session.ArrangementEdited);
+
+            // TimelineViewModel bar mute undo/redo preserves ArrangementEdited = false
+            vm.Session.UndoHistory.Clear();
+            vm.Timeline.SetBarMuted(laneIdx: 0, stropheIdx: 0, bar1Based: 1, muted: true);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Session.ArrangementEdited);
+
+            vm.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Session.ArrangementEdited);
+
+            vm.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Session.ArrangementEdited);
+
+            vm.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Session.ArrangementEdited);
+
+            // PianoRoll DrawNote + Undo/Redo in paused MIDI mode updates LastPreviewTimeline immediately
+            vm.Session.UndoHistory.Clear();
+            int dataChangedCount = 0;
+            vm.Timeline.DataChanged += () => dataChangedCount++;
+
+            Assert.DoesNotContain(PreviewAudioService.LastPreviewTimeline, e => e.VoiceIdx == 1 && e.Pitch == 69);
+
+            vm.Timeline.DrawNoteInPianoRoll(voiceIdx: 1, timeSec: 0.0, midiPitch: 69);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(PreviewAudioService.LastPreviewTimeline, e => e.VoiceIdx == 1 && e.Pitch == 69);
+            Assert.True(dataChangedCount > 0);
+
+            for (int i = 0; i < 200 && vm.Preview.IsRendering; i++)
+                await Task.Delay(15);
+            Assert.False(vm.Preview.IsRendering);
+            Dispatcher.UIThread.RunJobs();
+
+            dataChangedCount = 0;
+            vm.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.DoesNotContain(PreviewAudioService.LastPreviewTimeline, e => e.VoiceIdx == 1 && e.Pitch == 69);
+            Assert.True(dataChangedCount > 0);
+            Assert.False(vm.Preview.IsPlaying);
+
+            dataChangedCount = 0;
+            vm.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(PreviewAudioService.LastPreviewTimeline, e => e.VoiceIdx == 1 && e.Pitch == 69);
+            Assert.True(dataChangedCount > 0);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Synth_AutotuneAllAsync_IsUndoableAndRedoableViaCtrlZAndCtrlY()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = Path.Combine(_tempDir, "synth_autotune_undo.mid");
+        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.Session.SetMidiInput(midiPath);
+            await vm.Session.RegenerateDefaultPlanAsync(markEdited: false);
+            await vm.Preview.WaitForPrewarmAsync();
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            PreviewAudioService.ClearSidInstruments();
+            vm.Synth.RefreshInstruments();
+            vm.Session.UndoHistory.Clear();
+            Assert.Empty(vm.Synth.Instruments);
+            Assert.False(vm.CanUndo);
+
+            await vm.Synth.AutotuneAllAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            int afterCount = vm.Synth.Instruments.Count;
+            Assert.True(afterCount > 0);
+            Assert.True(vm.CanUndo);
+
+            win.Focus();
+            Dispatcher.UIThread.RunJobs();
+
+            var ctrlZ = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Z,
+                KeyModifiers = KeyModifiers.Control,
+            };
+            win.RaiseEvent(ctrlZ);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(ctrlZ.Handled);
+            Assert.Empty(vm.Synth.Instruments);
+            Assert.True(vm.CanRedo);
+
+            var ctrlY = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.Y,
+                KeyModifiers = KeyModifiers.Control,
+            };
+            win.RaiseEvent(ctrlY);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(ctrlY.Handled);
+            Assert.Equal(afterCount, vm.Synth.Instruments.Count);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
     private static byte[] BuildSmfType0CMajorArp()
     {
         var track = new List<byte>

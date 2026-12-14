@@ -1367,5 +1367,17 @@
   "TrackerCmdCloneSubtune": "Actieve subtune klonen / dupliceren",
   "TrackerCmdDeleteSubtune": "Actieve subtune verwijderen",
   "TrackerCmdMoveSubtuneUp": "Actieve subtune omhoog verplaatsen",
-  "TrackerCmdMoveSubtuneDown": "Actieve subtune omlaag verplaatsen"
+  "TrackerCmdMoveSubtuneDown": "Actieve subtune omlaag verplaatsen",
+  "TripleSidSubtuneLimitBlocked": "3-SID ondersteunt maximaal {0} subtunes (momenteel {1}). Verwijder overtollige subtunes voordat u overschakelt.",
+  "SynthImportBankBtn": "Bank importeren…",
+  "SynthExportBankBtn": "Bank exporteren…",
+  "SynthDuplicateCapReached": "Kan niet dupliceren: maximum van {0} SID-instrumenten bereikt.",
+  "TrackerImportBankCapReached": "{0} instrument(en) geïmporteerd (gestopt bij SID-limiet van {1} instrumenten).",
+  "TrackerOrdPatternLimitNew": "Patroonlimiet bereikt ({0}/{0}) — kan geen nieuw patroon maken.",
+  "TrackerOrdPatternLimitUnique": "Patroonlimiet bereikt ({0}/{0}) — kan slot niet uniek maken.",
+  "TrackerOrdInvalidPatternId": "Ongeldige patroon-ID {0:X2} (GoatTracker 2-limiet is 00–CF / {1} patronen).",
+  "TrackerOrdPatternMissing": "Patroon {0:X2} bestaat nog niet (volgende nieuwe patroon is {1:X2}; max. {2}).",
+  "TrackerGridInvalidPatternId": "Ongeldige patroon-ID {0:X2} op stem {1} (geldig: 00–{2:X2}, max. {3}).",
+  "TrackerGridPatternLimitExtend": "Patroonlimiet ({0}/{0}) bereikt — kan orderlijst van stem {1} niet uitbreiden.",
+  "TrackerGridTrailingRowBlocked": "Kan opvulrij {0:X2} voorbij de orderlijst van stem {1} niet bewerken."
 }

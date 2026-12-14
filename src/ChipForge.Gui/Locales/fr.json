@@ -1367,5 +1367,17 @@
   "TrackerCmdCloneSubtune": "Cloner / dupliquer le sous-morceau actif",
   "TrackerCmdDeleteSubtune": "Supprimer le sous-morceau actif",
   "TrackerCmdMoveSubtuneUp": "Monter le sous-morceau actif",
-  "TrackerCmdMoveSubtuneDown": "Descendre le sous-morceau actif"
+  "TrackerCmdMoveSubtuneDown": "Descendre le sous-morceau actif",
+  "TripleSidSubtuneLimitBlocked": "Le mode 3-SID prend en charge au maximum {0} sous-morceaux (actuellement {1}). Supprimez les sous-morceaux en trop avant de basculer.",
+  "SynthImportBankBtn": "Importer banque…",
+  "SynthExportBankBtn": "Exporter banque…",
+  "SynthDuplicateCapReached": "Impossible de dupliquer : limite de {0} instruments SID atteinte.",
+  "TrackerImportBankCapReached": "{0} instrument(s) importé(s) (arrêt à la limite SID de {1} instruments).",
+  "TrackerOrdPatternLimitNew": "Limite de motifs atteinte ({0}/{0}) — impossible de créer un nouveau motif.",
+  "TrackerOrdPatternLimitUnique": "Limite de motifs atteinte ({0}/{0}) — impossible de rendre l'emplacement unique.",
+  "TrackerOrdInvalidPatternId": "ID de motif invalide {0:X2} (la limite GoatTracker 2 est 00–CF / {1} motifs).",
+  "TrackerOrdPatternMissing": "Le motif {0:X2} n'existe pas encore (prochain nouveau motif : {1:X2} ; max {2}).",
+  "TrackerGridInvalidPatternId": "ID de motif invalide {0:X2} sur la voix {1} (valide : 00–{2:X2}, max {3}).",
+  "TrackerGridPatternLimitExtend": "Limite de motifs ({0}/{0}) atteinte — impossible d'étendre la liste d'ordre de la voix {1}.",
+  "TrackerGridTrailingRowBlocked": "Impossible de modifier la ligne de remplissage finale {0:X2} au-delà de la liste d'ordre de la voix {1}."
 }

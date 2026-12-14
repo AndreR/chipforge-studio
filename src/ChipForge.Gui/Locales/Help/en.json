@@ -290,6 +290,14 @@
               "description": "Save project (.chipforge)"
             },
             {
+              "key": "Ctrl+Shift+S",
+              "description": "Save project as (.chipforge)…"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z",
+              "description": "Undo / Redo"
+            },
+            {
               "key": "Ctrl+Space",
               "description": "Play / Pause preview"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Ctrl+L",
-              "description": "Loop focused pattern"
+              "description": "Loop focused pattern (Grid) · Set Order 0xFF loop point (Order Matrix)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Ins / Shift+Back",
               "description": "Insert row / delete row"
-            },
-            {
-              "key": "Ctrl+Z / Ctrl+Y",
-              "description": "Undo / Redo"
             },
             {
               "key": "Ctrl+C / X / V",

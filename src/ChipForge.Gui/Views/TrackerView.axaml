@@ -4,6 +4,7 @@
              xmlns:vm="using:ChipForge.Gui.ViewModels"
              xmlns:core="using:ChipForge.Core"
              xmlns:c="using:ChipForge.Gui.Controls"
+             xmlns:views="using:ChipForge.Gui.Views"
              x:Class="ChipForge.Gui.Views.TrackerView"
              x:DataType="vm:MainViewModel">
   <UserControl.Styles>
@@ -716,10 +717,9 @@
               <DockPanel LastChildFill="False">
                 <TextBlock DockPanel.Dock="Left" Classes="mono" FontSize="10" FontWeight="SemiBold"
                            Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerRegsFilterTitle}" VerticalAlignment="Center" />
-                <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5"
-                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center">
-                  <Run Text="$D415–$D418" />
-                </TextBlock>
+                <TextBlock Name="InspectorFilterRangeText" DockPanel.Dock="Right" Classes="mono" FontSize="9.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"
+                           Text="{Binding Tracker.InspectorChipAddr, Converter={x:Static views:TrackerView.ChipFilterAddrRangeConverter}}" />
               </DockPanel>
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <TextBlock Text="CUT" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
@@ -1181,7 +1181,7 @@
               <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="F8" />
               <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScStopPlayback}" />
               <TextBlock Grid.Row="7" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+L" />
-              <TextBlock Grid.Row="7" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScLoopPattern}" />
+              <TextBlock Grid.Row="7" Grid.Column="1" Name="ShortcutsLoopDescText" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScLoopPattern}" />
               <TextBlock Grid.Row="8" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="F9 / F10" />
               <TextBlock Grid.Row="8" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScMuteSoloVoice}" />
               <TextBlock Grid.Row="9" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+1..9" />
@@ -1211,7 +1211,7 @@
               <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScTranspose}" />
               <TextBlock Grid.Row="7" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScRowKeys}" />
               <TextBlock Grid.Row="7" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScRowInsertDel}" />
-              <TextBlock Grid.Row="8" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+Ins / Ctrl+Shift+Back" />
+              <TextBlock Grid.Row="8" Grid.Column="0" Name="ShortcutsRowAllKeysText" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" />
               <TextBlock Grid.Row="8" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScRowInsertDelAll}" />
               <TextBlock Grid.Row="9" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="1/- · +/=" />
               <TextBlock Grid.Row="9" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScGateOffOn}" />

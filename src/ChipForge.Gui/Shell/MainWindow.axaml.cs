@@ -430,47 +430,47 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 await _vm.Actions.NewStandaloneSongAsync();
                 break;
-            case Key.O when ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift):
+            case Key.O when ctrl && shift && !alt:
                 e.Handled = true;
                 await _vm.Actions.LoadProjectAsync();
                 break;
-            case Key.O when ctrl:
+            case Key.O when ctrl && !alt && !shift:
                 e.Handled = true;
                 await _vm.Actions.OpenMidiAsync();
                 break;
-            case Key.S when ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift):
+            case Key.S when ctrl && shift && !alt:
                 e.Handled = true;
                 await _vm.Actions.SaveProjectAsAsync();
                 break;
-            case Key.S when ctrl:
+            case Key.S when ctrl && !alt && !shift:
                 e.Handled = true;
                 await _vm.Actions.SaveProjectAsync();
                 break;
-            case Key.Z when ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && !inText:
+            case Key.Z when ctrl && shift && !alt && !inText:
                 e.Handled = true;
                 _vm.Redo();
                 break;
-            case Key.Z when ctrl && !inText:
+            case Key.Z when ctrl && !alt && !shift && !inText:
                 e.Handled = true;
                 _vm.Undo();
                 break;
-            case Key.Y when ctrl && !inText:
+            case Key.Y when ctrl && !alt && !shift && !inText:
                 e.Handled = true;
                 _vm.Redo();
                 break;
-            case Key.F1 when e.KeyModifiers.HasFlag(KeyModifiers.Shift) && _vm.IsTracker:
+            case Key.F1 when !ctrl && !alt && shift && _vm.IsTracker:
                 e.Handled = true;
                 _vm.Tracker.ToggleShortcutsHelp();
                 break;
-            case Key.F1:
+            case Key.F1 when !ctrl && !alt && !shift:
                 e.Handled = true;
                 await new Shell.HelpWindow(_vm.ActiveWorkspace).ShowDialog(this);
                 break;
-            case Key.F5 when ctrl:
+            case Key.F5 when ctrl && !alt && !shift:
                 e.Handled = true;
                 await _vm.Preview.RestartFromStartAsync();
                 break;
-            case Key.F5:
+            case Key.F5 when !ctrl && !alt && !shift:
                 e.Handled = true;
                 await _vm.Conversion.ConvertAsync();
                 break;
@@ -482,11 +482,11 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 await _vm.Tracker.SoloVoiceAsync(_vm.Tracker.SelectedChannel);
                 break;
-            case Key.F11:
+            case Key.F11 when !ctrl && !alt && !shift:
                 e.Handled = true;
                 _vm.MonitorStageOpen = !_vm.MonitorStageOpen;
                 break;
-            case Key.Escape when shift:
+            case Key.Escape when !ctrl && !alt && shift:
                 e.Handled = true;
                 foreach (var tg in this.GetVisualDescendants().OfType<Controls.TrackerGridControl>())
                     tg.ReleaseAllHeldJamKeys();
@@ -497,11 +497,11 @@ public partial class MainWindow : Window
                 _vm.ReleaseAllMidiAndAuditionNotes();
                 _vm.Preview.Panic();
                 break;
-            case Key.Escape when _vm.MonitorStageOpen:
+            case Key.Escape when !ctrl && !alt && !shift && _vm.MonitorStageOpen:
                 e.Handled = true;
                 _vm.MonitorStageOpen = false;
                 break;
-            case Key.Escape when _vm.Conversion.IsConverting:
+            case Key.Escape when !ctrl && !alt && !shift && _vm.Conversion.IsConverting:
                 e.Handled = true;
                 _vm.Conversion.Cancel();
                 break;
@@ -525,15 +525,15 @@ public partial class MainWindow : Window
                     await _vm.Tracker.ToggleVoiceMuteAsync(ch);
                 break;
             }
-            case >= Key.D1 and <= Key.D8 when ctrl:
+            case >= Key.D1 and <= Key.D8 when ctrl && !alt && !shift:
                 e.Handled = true;
                 _vm.ActiveWorkspace = (Workspace)(e.Key - Key.D1);
                 break;
-            case Key.OemTilde when ctrl:
+            case Key.OemTilde when ctrl && !alt:
                 e.Handled = true;
                 _vm.ConsoleOpen = !_vm.ConsoleOpen;
                 break;
-            case Key.Space when ctrl && !inText:
+            case Key.Space when ctrl && !alt && !inText:
                 e.Handled = true;
                 await _vm.Preview.TogglePlayAsync();
                 break;

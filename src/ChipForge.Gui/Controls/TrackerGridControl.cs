@@ -1168,7 +1168,7 @@ public sealed class TrackerGridControl : Control
                 e.Handled = true;
                 return;
             }
-            if (e.Key == Key.OemPlus)
+            if (e.Key == Key.OemPlus || (shift && (e.Key == Key.D0 || e.PhysicalKey == PhysicalKey.Digit0)) || e.KeySymbol == "=")
             {
                 NoteInputRequested?.Invoke(Gt2Constants.NoteKeyOn);
                 e.Handled = true;

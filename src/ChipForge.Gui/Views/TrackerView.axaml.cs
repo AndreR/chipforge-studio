@@ -1,8 +1,10 @@
 using System;
+using System.ComponentModel;
 using System.Globalization;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Data.Converters;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -15,6 +17,18 @@ namespace ChipForge.Gui.Views;
 
 public partial class TrackerView : UserControl
 {
+    public static readonly IValueConverter ChipFilterAddrRangeConverter =
+        new FuncValueConverter<string?, string>(FormatChipFilterAddrRange);
+
+    private static string FormatChipFilterAddrRange(string? chipAddr)
+    {
+        string hex = (chipAddr ?? "$D400").Trim().TrimStart('$');
+        ushort baseAddr = ushort.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort parsed)
+            ? parsed
+            : (ushort)0xD400;
+        return $"${baseAddr + 0x15:X4}–${baseAddr + 0x18:X4}";
+    }
+
     private MainViewModel? _vm;
     private int _lastPlayRow = -1;
     private bool _subtuneOpInFlight;
@@ -22,7 +36,15 @@ public partial class TrackerView : UserControl
     public TrackerView()
     {
         InitializeComponent();
+        UpdateLocalizedShortcutLabels();
         DataContextChanged += OnDataContextChanged;
+        AttachedToVisualTree += (_, _) =>
+        {
+            Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
+            Loc.Instance.PropertyChanged += OnLocPropertyChanged;
+            UpdateLocalizedShortcutLabels();
+        };
+        DetachedFromVisualTree += (_, _) => Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
 
         GridScroll.ScrollChanged += (_, _) =>
         {
@@ -44,6 +66,13 @@ public partial class TrackerView : UserControl
         OrderScroll.ScrollChanged += (_, _) =>
         {
             OrderMatrix.ViewportOffsetY = OrderScroll.Offset.Y;
+            OrderMatrix.ViewportHeight = OrderScroll.Viewport.Height;
+            OrderMatrix.InvalidateVisual();
+        };
+
+        OrderScroll.SizeChanged += (_, _) =>
+        {
+            OrderMatrix.ViewportHeight = OrderScroll.Viewport.Height;
             OrderMatrix.InvalidateVisual();
         };
 
@@ -263,6 +292,22 @@ public partial class TrackerView : UserControl
         }
     }
 
+    private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        => UpdateLocalizedShortcutLabels();
+
+    private void UpdateLocalizedShortcutLabels()
+    {
+        string loopPat = Loc.Instance["TrackerScLoopPattern"];
+        string loopOrd = Loc.Instance["TrackerOrdMenuSetLoop"];
+        ShortcutsLoopDescText.Text = $"{loopPat} · {loopOrd}";
+
+        string rawRowKeys = Loc.Instance["TrackerScRowKeys"];
+        string[] parts = rawRowKeys.Split('/', 2, StringSplitOptions.TrimEntries);
+        ShortcutsRowAllKeysText.Text = parts.Length == 2
+            ? $"Ctrl+{parts[0]} / Ctrl+{parts[1]}"
+            : $"Ctrl+{rawRowKeys}";
+    }
+
     private void OnTrackerOrderSlotFocused(int ch, int slotIdx)
         => OrderMatrix.SetFocusedSlot(ch, slotIdx);
 
@@ -314,6 +359,7 @@ public partial class TrackerView : UserControl
         OrderMatrix.SelectedRow = trk.SelectedRow;
         OrderMatrix.HoveredPatternId = trk.HoveredPatternId;
         OrderMatrix.ViewportOffsetY = OrderScroll.Offset.Y;
+        OrderMatrix.ViewportHeight = OrderScroll.Viewport.Height;
         if (!OrderMatrix.IsKeyboardFocusWithin && snap is not null)
         {
             var (fCh, fSlot) = trk.ResolveFocusedOrderSlot();
@@ -935,37 +981,37 @@ public partial class TrackerView : UserControl
         bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
 
-        if (ctrl && e.Key == Key.K)
+        if (ctrl && !alt && e.Key == Key.K)
         {
             OpenCommandPaletteFromUi();
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.F1 && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        if (e.Key == Key.F1 && !ctrl && !alt && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
         {
             _vm.Tracker.ToggleShortcutsHelp();
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.F7)
+        if (e.Key is Key.F6 or Key.F7 && !ctrl && !alt)
         {
             e.Handled = true;
             _ = RunSafeAsync(() => _vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
             return;
         }
-        if (e.Key == Key.F8)
+        if (e.Key == Key.F8 && !ctrl && !alt)
         {
             e.Handled = true;
             _vm.Preview.Stop();
             return;
         }
-        if (ctrl && e.Key == Key.H)
+        if (ctrl && !alt && e.Key == Key.H)
         {
             OpenFindReplaceFromUi();
             e.Handled = true;
             return;
         }
-        if (alt && e.Key == Key.Space)
+        if (alt && !ctrl && e.Key == Key.Space)
         {
             _vm.Tracker.AuditionCurrentRowChord();
             e.Handled = true;

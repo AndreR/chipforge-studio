@@ -290,6 +290,14 @@
               "description": "Salva progetto (.chipforge)"
             },
             {
+              "key": "Ctrl+Maiusc+S",
+              "description": "Salva progetto con nome (.chipforge)…"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y / Ctrl+Maiusc+Z",
+              "description": "Annulla / Ripeti"
+            },
+            {
               "key": "Ctrl+Spazio",
               "description": "Riproduci / Pausa anteprima"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Ctrl+L",
-              "description": "Ripeti pattern selezionato in loop"
+              "description": "Ripeti pattern selezionato in loop (Griglia) · Imposta punto di loop 0xFF (Matrice ordine)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Ins / Maiusc+Back",
               "description": "Inserisci riga / elimina riga"
-            },
-            {
-              "key": "Ctrl+Z / Ctrl+Y",
-              "description": "Annulla / Ripeti"
             },
             {
               "key": "Ctrl+C / X / V",

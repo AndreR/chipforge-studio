@@ -290,6 +290,14 @@
               "description": "Spara projekt (.chipforge)"
             },
             {
+              "key": "Ctrl+Shift+S",
+              "description": "Spara projekt som (.chipforge)…"
+            },
+            {
+              "key": "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z",
+              "description": "Ångra / Gör om"
+            },
+            {
               "key": "Ctrl+Mellanslag",
               "description": "Spela / Pausa förhandslyssning"
             },
@@ -365,7 +373,7 @@
             },
             {
               "key": "Ctrl+L",
-              "description": "Loopa fokuserat mönster"
+              "description": "Loopa fokuserat mönster (Rutnät) · Ange ordningens 0xFF looppunkt (Ordningsmatris)"
             },
             {
               "key": "F9 / F10",
@@ -404,10 +412,6 @@
             {
               "key": "Ins / Shift+Back",
               "description": "Infoga rad / ta bort rad"
-            },
-            {
-              "key": "Ctrl+Z / Ctrl+Y",
-              "description": "Ångra / Gör om"
             },
             {
               "key": "Ctrl+C / X / V",

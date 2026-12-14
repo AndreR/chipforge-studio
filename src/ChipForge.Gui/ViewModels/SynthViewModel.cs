@@ -7,6 +7,9 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -526,6 +529,7 @@ public sealed partial class SynthViewModel : ObservableObject
         List<StrophePlanEntry> StrophePlan,
         bool ArrangementEdited,
         List<TrackerCellOverride> Overrides,
+        MutableArrangementData? ActiveArrangement,
         int? SelectedId,
         ProjectMixOptimizationLayer? MixOptimization);
 
@@ -537,11 +541,76 @@ public sealed partial class SynthViewModel : ObservableObject
             : layer;
     }
 
+    private MutableArrangementData? GetActiveArrangement() =>
+        _session.IsStandaloneMode ? _session.StandaloneSong?.Arrangement : _session.MutableArrangement;
+
+    private static bool ArrangementsEqual(MutableArrangementData? a, MutableArrangementData? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        if (a.Patterns.Count != b.Patterns.Count || a.ChannelOrders.Count != b.ChannelOrders.Count)
+            return false;
+        for (int i = 0; i < a.Patterns.Count; i++)
+        {
+            if (a.Patterns[i].RowCount != b.Patterns[i].RowCount
+                || !a.Patterns[i].RowBytes.AsSpan().SequenceEqual(b.Patterns[i].RowBytes))
+            {
+                return false;
+            }
+        }
+        for (int ch = 0; ch < a.ChannelOrders.Count; ch++)
+        {
+            var oa = a.ChannelOrders[ch];
+            var ob = b.ChannelOrders[ch];
+            if (oa.LoopOrderIndex != ob.LoopOrderIndex || oa.Slots.Count != ob.Slots.Count)
+                return false;
+            for (int s = 0; s < oa.Slots.Count; s++)
+            {
+                if (oa.Slots[s].PatternId != ob.Slots[s].PatternId
+                    || oa.Slots[s].RepeatCount != ob.Slots[s].RepeatCount
+                    || oa.Slots[s].Transpose != ob.Slots[s].Transpose)
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private void SyncTrackerSnapshotFromArrangement(PreviewTrackerSnapshot prevSnap, MutableArrangementData arr)
+    {
+        int voices = Math.Max(1, prevSnap.NumSids) * 3;
+        var chRows = arr.ExpandToChannelRows(voices, out int totalRows);
+        if (!_session.BypassTrackerEdits && _session.TrackerOverrides.Count > 0)
+            TrackerCellOverride.ApplyTo(chRows, _session.TrackerOverrides);
+        var insts = PreviewAudioService.LastSidInstruments.Count > 0
+            ? PreviewAudioService.LastSidInstruments.Select(i => i.Clone()).ToList()
+            : prevSnap.Instruments.Select(i => i.Clone()).ToList();
+        var updatedSnap = PreviewTrackerSnapshot.BuildFromArrangement(
+            arr,
+            chRows,
+            totalRows,
+            prevSnap.SecPerRow,
+            prevSnap.BarRows,
+            prevSnap.BeatRows,
+            prevSnap.StropheStrideRows,
+            prevSnap.StropheCount,
+            prevSnap.TsNum,
+            prevSnap.TsDen,
+            prevSnap.NumSids,
+            prevSnap.ChipModels,
+            insts,
+            prevSnap.Tables,
+            prevSnap.RowTimesSec);
+        PreviewAudioService.SetTrackerSnapshot(updatedSnap);
+    }
+
     private SynthUndoState CaptureSynthUndoState() => new(
         Instruments: PreviewAudioService.ExportProjectInstruments(),
         StrophePlan: ProjectSession.CloneStrophePlan(_session.StrophePlan),
         ArrangementEdited: _session.IsArrangementEdited,
         Overrides: _session.TrackerOverrides.Select(o => o.Clone()).ToList(),
+        ActiveArrangement: GetActiveArrangement()?.Clone(),
         SelectedId: Selected?.Id,
         MixOptimization: CloneMixOptimizationLayer(PreviewAudioService.GetActiveMixOptimizationLayer()));
 
@@ -558,9 +627,28 @@ public sealed partial class SynthViewModel : ObservableObject
             {
                 _session.RestoreStrophePlan(state.StrophePlan, state.ArrangementEdited);
             }
-            if (!TrackerOverridesEqual(_session.TrackerOverrides, state.Overrides))
+            bool overridesChanged = !TrackerOverridesEqual(_session.TrackerOverrides, state.Overrides);
+            if (overridesChanged)
             {
                 _session.RestoreTrackerOverridesOnly(state.Overrides);
+            }
+            if (!ArrangementsEqual(GetActiveArrangement(), state.ActiveArrangement))
+            {
+                var restoredArr = state.ActiveArrangement?.Clone();
+                if (_session.IsStandaloneMode && _session.StandaloneSong is not null)
+                    _session.StandaloneSong.Arrangement = restoredArr;
+                else if (!_session.IsStandaloneMode)
+                    _session.MutableArrangement = restoredArr;
+                _session.SaveCurrentToActiveSubtune();
+                if (restoredArr is { Patterns.Count: > 0 } && PreviewAudioService.LastTrackerSnapshot is { } prevSnap)
+                    SyncTrackerSnapshotFromArrangement(prevSnap, restoredArr);
+                else if (restoredArr is null && _session.HasMidi && !_session.IsStandaloneMode && !_preview.IsPlaying)
+                    PreviewAudioService.PrewarmSidSnapshot(_session.BuildPreviewOptions(includePlan: true));
+                _session.NotifyTrackerOverridesChanged();
+            }
+            else if (overridesChanged && GetActiveArrangement() is { Patterns.Count: > 0 } curArr && PreviewAudioService.LastTrackerSnapshot is { } prevSnap2)
+            {
+                SyncTrackerSnapshotFromArrangement(prevSnap2, curArr);
             }
 
             RefreshInstruments();
@@ -733,6 +821,7 @@ public sealed partial class SynthViewModel : ObservableObject
             OnPropertyChanged(nameof(CanOptimizeMix));
             OnPropertyChanged(nameof(CanUseLoadedInstrumentsOnly));
             OnPropertyChanged(nameof(CanAutotuneAll));
+            OnPropertyChanged(nameof(CanResetAuto));
             OnPropertyChanged(nameof(ShowVariantRouting));
             OnPropertyChanged(nameof(ShowSf2SpectrogramHint));
         }
@@ -947,10 +1036,11 @@ public sealed partial class SynthViewModel : ObservableObject
     public bool CanExportSelectedToCustomSidFont => Current is not null && !IsBusy && !IsMixOptimizing;
     public bool CanExportSelectedToIns => Current is not null && !IsBusy && !IsMixOptimizing;
     public bool CanImportIns => !IsBusy && !IsMixOptimizing;
+    public bool CanExportBank => HasInstruments && !IsBusy && !IsMixOptimizing;
     public bool CanOptimizeMix => _session.HasMidi && !IsBusy && !IsMixOptimizing;
     public bool CanAutotuneAll => _session.HasMidi && !IsBusy && !IsMixOptimizing;
     public bool CanResetMixOpt => HasMixOptimizationOverlay && !IsBusy && !IsMixOptimizing;
-    public bool CanResetAuto => !IsBusy && !IsMixOptimizing;
+    public bool CanResetAuto => _session.HasMidi && !IsBusy && !IsMixOptimizing;
     public bool CanRunMixAction => !IsBusy && !IsMixOptimizing;
     public bool CanBuildSf2 => !IsBuildingSf2 && !IsMixOptimizing;
     public bool HasMixReportNoSf2Warning => !string.IsNullOrWhiteSpace(MixReportNoSf2Warning);
@@ -970,6 +1060,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
         OnPropertyChanged(nameof(CanExportSelectedToIns));
         OnPropertyChanged(nameof(CanImportIns));
+        OnPropertyChanged(nameof(CanExportBank));
     }
 
     partial void OnIsMixOptimizingChanged(bool value)
@@ -986,6 +1077,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
         OnPropertyChanged(nameof(CanExportSelectedToIns));
         OnPropertyChanged(nameof(CanImportIns));
+        OnPropertyChanged(nameof(CanExportBank));
     }
 
     partial void OnIsBuildingSf2Changed(bool value)
@@ -1234,6 +1326,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
         OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
         OnPropertyChanged(nameof(CanExportSelectedToIns));
+        OnPropertyChanged(nameof(CanExportBank));
 
         var keep = prevId is { } pid ? FilteredInstruments.FirstOrDefault(i => i.Id == pid) : null;
         if (keep is null && prevId is { } childPid && Instruments.FirstOrDefault(i => i.Id == childPid) is { IsGroupChild: true } prevChild)
@@ -1477,7 +1570,10 @@ public sealed partial class SynthViewModel : ObservableObject
         var before = CaptureSynthUndoState();
         int newId = PreviewAudioService.DuplicateInstrument(cur.Id);
         if (newId <= 0)
+        {
+            _session.NotifyStatus(Loc.Format("SynthDuplicateCapReached", Gt2Constants.MaxInstruments));
             return;
+        }
         RefreshInstruments();
         Select(newId);
         WorkspaceModeIndex = 0;
@@ -1574,16 +1670,13 @@ public sealed partial class SynthViewModel : ObservableObject
 
     public async Task ResetAutoInstrumentsAsync()
     {
-        if (IsBusy || IsMixOptimizing) return;
+        if (!_session.HasMidi || IsBusy || IsMixOptimizing) return;
         var before = CaptureSynthUndoState();
         IsBusy = true;
         try
         {
             PreviewAudioService.ResetInstrumentCustomizations();
-            if (_session.HasMidi)
-                await _preview.AutotuneAndRefreshAsync();
-            else
-                RefreshInstruments();
+            await _preview.AutotuneAndRefreshAsync();
             PushSynthUndo("Reset Auto Instruments", before, CaptureSynthUndoState());
         }
         finally
@@ -1636,6 +1729,94 @@ public sealed partial class SynthViewModel : ObservableObject
         int ms = Math.Max(1, _session.Multispeed);
         PreviewAudioService.ExportInstrumentToIns(path, cur.Id, sidModel, ms);
         _session.NotifyMessage(Loc.Format("SynthInsExported", Path.GetFileName(path), cur.Id));
+    }
+
+    public void ExportInstrumentBank(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        TrackerViewModel.SerializeInstrumentBank(path);
+        _session.NotifyStatus(Loc.Format("TrackerExportBankOk", path));
+    }
+
+    public int ImportInstrumentBank(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !CanImportIns)
+            return 0;
+        var before = CaptureSynthUndoState();
+        var (added, skipped) = TrackerViewModel.DeserializeAndApplyInstrumentBank(path);
+        if (added > 0)
+        {
+            RefreshInstruments();
+            RebuildStRows();
+            _session.MarkDirty();
+            _preview.NotifySidInstrumentsRefreshed();
+            PushSynthUndo("Import Instrument Bank", before, CaptureSynthUndoState());
+            _session.NotifyStatus(skipped > 0
+                ? Loc.Format("TrackerImportBankCapReached", added, Gt2Constants.MaxInstruments)
+                : Loc.Format("TrackerImportBankOk", added));
+        }
+        else if (skipped > 0)
+        {
+            _session.NotifyStatus(Loc.Format("TrackerImportBankCapReached", 0, Gt2Constants.MaxInstruments));
+        }
+        return added;
+    }
+
+    [RelayCommand]
+    public async Task ImportBankInteractiveAsync()
+    {
+        if (!CanImportIns) return;
+        if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { } top })
+            return;
+        try
+        {
+            var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = Loc.Instance["TrackerImportBankTitle"],
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType(Loc.Instance["TrackerPatchBankFileType"]) { Patterns = ["*.chipforge-bank.json", "*.json"] },
+                    FilePickerFileTypes.All,
+                ],
+            });
+            string? path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+            if (!string.IsNullOrWhiteSpace(path))
+                ImportInstrumentBank(path);
+        }
+        catch (Exception ex)
+        {
+            _session.NotifyMessage($"ERROR importing bank: {ex.Message}");
+        }
+    }
+
+    [RelayCommand]
+    public async Task ExportBankInteractiveAsync()
+    {
+        if (!CanExportBank) return;
+        if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { } top })
+            return;
+        try
+        {
+            var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = Loc.Instance["TrackerExportBankTitle"],
+                DefaultExtension = "chipforge-bank.json",
+                SuggestedFileName = "sid_favorites.chipforge-bank.json",
+                FileTypeChoices =
+                [
+                    new FilePickerFileType(Loc.Instance["TrackerPatchBankFileType"]) { Patterns = ["*.chipforge-bank.json", "*.json"] },
+                ],
+            });
+            string? path = file?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(path))
+                ExportInstrumentBank(path);
+        }
+        catch (Exception ex)
+        {
+            _session.NotifyMessage($"ERROR exporting bank: {ex.Message}");
+        }
     }
 
     public void ImportFromSidFont(SidFontViewModel sidFontVm, bool replaceSelected, bool asVariant = false)
@@ -1858,10 +2039,12 @@ public sealed partial class SynthViewModel : ObservableObject
     public async Task AutotuneAllAsync()
     {
         if (!_session.HasMidi || IsBusy || IsMixOptimizing) return;
+        var before = CaptureSynthUndoState();
         IsBusy = true;
         try
         {
-            await _preview.AutotuneAndRefreshAsync();
+            if (await _preview.AutotuneAndRefreshAsync())
+                PushSynthUndo("Autotune All", before, CaptureSynthUndoState());
         }
         finally
         {
@@ -2801,12 +2984,22 @@ public sealed partial class SynthViewModel : ObservableObject
         PushSynthUndo("Move WT Step", before, CaptureSynthUndoState());
     }
 
+    private static int AdjustLoopIndexOnDelete(int loopIndex1Based, int deletedIndex0Based, int remainingCount)
+    {
+        if (loopIndex1Based <= 0 || remainingCount <= 0)
+            return 0;
+        int deleted1Based = deletedIndex0Based + 1;
+        if (deleted1Based < loopIndex1Based)
+            return Math.Clamp(loopIndex1Based - 1, 0, remainingCount);
+        return Math.Min(loopIndex1Based, remainingCount);
+    }
+
     public void DeleteStep(WtStepVm step)
     {
         if (Current is null || WtSteps.Count <= 1) return;
         var before = CaptureSynthUndoState();
         var list = WtSteps.Where(s => s != step).Select(s => (s.Wave, s.Note)).ToList();
-        int loop = Math.Min(LoopIndex, list.Count);
+        int loop = AdjustLoopIndexOnDelete(LoopIndex, step.Index, list.Count);
         list.Add((0xFF, (byte)loop));
         PreviewAudioService.SetInstrumentWavetableSteps(Current, list);
         RebuildSteps(Current);
@@ -2909,6 +3102,10 @@ public sealed partial class SynthViewModel : ObservableObject
         sbyte? nextPtLoop = rows.Count > 0 ? ptLoop : null;
         int nextPtPtr = rows.Count > 0 ? Math.Max(1, Current.PtPtr) : 0;
         if (existing.PtInit == pwInit
+            && existing.PtAttTicks == 0
+            && existing.PtAttDelta == 0
+            && existing.PtLfoTicks == 0
+            && existing.PtLfoSpeed == 0
             && existing.PtLoop == nextPtLoop
             && Current.PtPtr == nextPtPtr
             && RowsEqual(existing.PtRows, nextPtRows))
@@ -2920,6 +3117,10 @@ public sealed partial class SynthViewModel : ObservableObject
         var updated = existing with
         {
             PtInit = pwInit,
+            PtAttTicks = 0,
+            PtAttDelta = 0,
+            PtLfoTicks = 0,
+            PtLfoSpeed = 0,
             PtRows = nextPtRows,
             PtLoop = nextPtLoop,
         };
@@ -2927,7 +3128,11 @@ public sealed partial class SynthViewModel : ObservableObject
 
         bool prev = _loading;
         _loading = true;
-        try { PulseWidth = Math.Clamp((int)pwInit, 0, 4095); }
+        try
+        {
+            PulseWidth = Math.Clamp((int)pwInit, 0, 4095);
+            PulseLfo = 0;
+        }
         finally { _loading = prev; }
 
         _committingTables = true;
@@ -2974,7 +3179,7 @@ public sealed partial class SynthViewModel : ObservableObject
     {
         if (Current is null || PtSteps.Count == 0) return;
         var rows = PtSteps.Where(s => s != step).Select(s => (s.Left, s.Right)).ToList();
-        int loop = Math.Min(PtLoopIndex, rows.Count);
+        int loop = AdjustLoopIndexOnDelete(PtLoopIndex, step.Index, rows.Count);
         ApplyPtPreset(loop, rows.ToArray());
     }
 
@@ -3229,7 +3434,7 @@ public sealed partial class SynthViewModel : ObservableObject
     {
         if (Current is null || FtSteps.Count == 0) return;
         var rows = FtSteps.Where(s => s != step).Select(s => (s.Left, s.Right)).ToList();
-        int loop = Math.Min(FtLoopIndex, rows.Count);
+        int loop = AdjustLoopIndexOnDelete(FtLoopIndex, step.Index, rows.Count);
         ApplyFtPreset(loop, rows.ToArray());
     }
 
@@ -3324,18 +3529,36 @@ public sealed partial class SynthViewModel : ObservableObject
         PushSynthUndo("Add ST Row", before, CaptureSynthUndoState());
     }
 
+    private static bool IsWtStPtrCmd(byte wave) => wave is 0xF1 or 0xF2 or 0xF3 or 0xF4;
+
+    private static bool IsPatternStPtrCmd(byte cmd) =>
+        cmd is Gt2Constants.CmdPortaUp
+            or Gt2Constants.CmdPortaDown
+            or Gt2Constants.CmdTonePorta
+            or Gt2Constants.CmdVibrato
+            or Gt2Constants.CmdFunkTempo;
+
+    private static byte ShiftStPtrOperand(byte ptr, int deletedPtr) =>
+        ptr == deletedPtr ? (byte)0 : (ptr > deletedPtr ? (byte)(ptr - 1) : ptr);
+
     public void DeleteStRow(StRowVm row)
     {
         var before = CaptureSynthUndoState();
         var rows = StRows.Where(r => r != row).Select(r => (r.Left, r.Right)).ToList();
 
-        var affected = new List<(InstrumentDef Ins, SidFontGenomeData? ClearedGenome)>();
+        var affected = new List<(InstrumentDef Ins, SidFontGenomeData? ClearedGenome, List<(byte Wave, byte Note)>? ShiftedWt)>();
         var seenIds = new HashSet<int>();
         bool currentClearedVib = false;
+        bool currentWtChanged = false;
 
         var allInsts = PreviewAudioService.LastSidInstruments.ToList();
+        if (Current is { } extraCur && allInsts.All(i => !ReferenceEquals(i, extraCur)))
+            allInsts.Add(extraCur);
+
         foreach (var ins in allInsts)
         {
+            SidFontGenomeData? clearedGenome = null;
+            bool stPtrChanged = false;
             if (ins.StPtr == row.Ptr)
             {
                 var g = PreviewAudioService.GetInstrumentGenomeData(ins.Id, ins);
@@ -3345,27 +3568,122 @@ public sealed partial class SynthViewModel : ObservableObject
                     ins.VibDelay = 0;
                 if (Current is not null && ins.Id == Current.Id && hadVib)
                     currentClearedVib = true;
-                if (seenIds.Add(ins.Id))
-                    affected.Add((ins, hadVib ? g : null));
+                if (hadVib)
+                    clearedGenome = g;
+                stPtrChanged = true;
             }
             else if (ins.StPtr > row.Ptr)
             {
                 ins.StPtr--;
-                if (seenIds.Add(ins.Id))
-                    affected.Add((ins, null));
+                stPtrChanged = true;
+            }
+
+            List<(byte Wave, byte Note)>? shiftedWt = null;
+            var rawWt = PreviewAudioService.GetInstrumentWavetableSteps(ins);
+            if (rawWt.Any(s => IsWtStPtrCmd(s.Wave) && s.Note >= row.Ptr))
+            {
+                shiftedWt = rawWt
+                    .Select(s => IsWtStPtrCmd(s.Wave) && s.Note >= row.Ptr
+                        ? (s.Wave, ShiftStPtrOperand(s.Note, row.Ptr))
+                        : (s.Wave, s.Note))
+                    .ToList();
+                if (Current is not null && ins.Id == Current.Id)
+                    currentWtChanged = true;
+            }
+
+            if ((stPtrChanged || shiftedWt is not null) && seenIds.Add(ins.Id))
+                affected.Add((ins, clearedGenome, shiftedWt));
+        }
+
+        var arr = GetActiveArrangement();
+        var liveSnap = PreviewAudioService.LastTrackerSnapshot;
+        bool overridesChanged = false;
+        bool arrChanged = false;
+
+        static bool TryGetBaseCell(PreviewTrackerSnapshot? snap, MutableArrangementData? mutArr, int ch, int r, out TrackerRow cell)
+        {
+            if (snap is not null && ch >= 0 && ch < snap.ChannelRows.Length && r >= 0 && r < snap.ChannelRows[ch].Length)
+            {
+                cell = snap.ChannelRows[ch][r];
+                return true;
+            }
+            if (mutArr is not null && ch >= 0 && ch < mutArr.ChannelOrders.Count && r >= 0)
+            {
+                int curRow = 0;
+                foreach (var slot in mutArr.ChannelOrders[ch].Slots)
+                {
+                    if (slot.PatternId < 0 || slot.PatternId >= mutArr.Patterns.Count) continue;
+                    var pRows = mutArr.Patterns[slot.PatternId].ToTrackerRows();
+                    int reps = Math.Max(1, slot.RepeatCount);
+                    int span = pRows.Count * reps;
+                    if (r < curRow + span)
+                    {
+                        cell = pRows[(r - curRow) % pRows.Count];
+                        return true;
+                    }
+                    curRow += span;
+                }
+            }
+            cell = default;
+            return false;
+        }
+
+        foreach (var ov in _session.TrackerOverrides)
+        {
+            TrackerRow baseCell = default;
+            bool hasBase = !ov.Cmd.HasValue || !ov.Data.HasValue
+                ? TryGetBaseCell(liveSnap, arr, ov.Channel, ov.Row, out baseCell)
+                : false;
+            byte effCmd = ov.Cmd ?? (hasBase ? baseCell.Cmd : (byte)0);
+            if (!IsPatternStPtrCmd(effCmd))
+                continue;
+            if (ov.Data is { } ovData)
+            {
+                if (ovData >= row.Ptr)
+                {
+                    ov.Data = ShiftStPtrOperand(ovData, row.Ptr);
+                    overridesChanged = true;
+                }
+            }
+            else if (ov.Cmd.HasValue && hasBase && baseCell.Data >= row.Ptr)
+            {
+                ov.Data = ShiftStPtrOperand(baseCell.Data, row.Ptr);
+                overridesChanged = true;
             }
         }
 
-        if (Current is { } cur && allInsts.All(i => !ReferenceEquals(i, cur)))
+        if (arr is null && !_session.IsStandaloneMode && liveSnap is { Patterns.Count: > 0 })
         {
-            if (cur.StPtr == row.Ptr)
+            bool snapHasRef = liveSnap.Patterns.Any(pat => pat.Any(c => IsPatternStPtrCmd(c.Cmd) && c.Data >= row.Ptr));
+            if (snapHasRef)
             {
-                cur.StPtr = 0;
-                cur.VibDelay = 0;
+                _session.MutableArrangement = MutableArrangementData.FromPatternsAndOrders(
+                    liveSnap.Patterns, liveSnap.ChannelOrders, liveSnap.ChannelLoopOrderIndices);
+                arr = _session.MutableArrangement;
             }
-            else if (cur.StPtr > row.Ptr)
+        }
+
+        if (arr is { Patterns.Count: > 0 })
+        {
+            for (int p = 0; p < arr.Patterns.Count; p++)
             {
-                cur.StPtr--;
+                var patRows = arr.Patterns[p].ToTrackerRows();
+                bool patDirty = false;
+                for (int rIdx = 0; rIdx < patRows.Count; rIdx++)
+                {
+                    var cell = patRows[rIdx];
+                    if (IsPatternStPtrCmd(cell.Cmd) && cell.Data >= row.Ptr)
+                    {
+                        cell.Data = ShiftStPtrOperand(cell.Data, row.Ptr);
+                        patRows[rIdx] = cell;
+                        patDirty = true;
+                    }
+                }
+                if (patDirty)
+                {
+                    arr.Patterns[p] = MutablePatternData.FromTrackerRows(patRows);
+                    arrChanged = true;
+                }
             }
         }
 
@@ -3373,7 +3691,7 @@ public sealed partial class SynthViewModel : ObservableObject
         try
         {
             PreviewAudioService.SetCustomSpeedTable(rows);
-            foreach (var (ins, clearedGenome) in affected)
+            foreach (var (ins, clearedGenome, shiftedWt) in affected)
             {
                 if (clearedGenome is not null)
                 {
@@ -3385,12 +3703,28 @@ public sealed partial class SynthViewModel : ObservableObject
                         VibShift = 0,
                     });
                 }
+                if (shiftedWt is not null)
+                    PreviewAudioService.SetInstrumentWavetableSteps(ins, shiftedWt);
                 PreviewAudioService.MarkInstrumentCustomized(ins);
             }
         }
         finally
         {
             _committingTables = false;
+        }
+
+        if (arrChanged || overridesChanged)
+        {
+            _session.SaveCurrentToActiveSubtune();
+            if (liveSnap is not null)
+            {
+                if (arr is { Patterns.Count: > 0 })
+                    SyncTrackerSnapshotFromArrangement(liveSnap, arr);
+                else if (overridesChanged)
+                    TrackerCellOverride.ApplyTo(liveSnap.ChannelRows, _session.TrackerOverrides);
+            }
+            _session.MarkDirty();
+            _session.NotifyTrackerOverridesChanged();
         }
 
         if (currentClearedVib)
@@ -3407,8 +3741,14 @@ public sealed partial class SynthViewModel : ObservableObject
         }
 
         if (Current is not null)
+        {
+            if (currentWtChanged)
+                RebuildSteps(Current);
             UpdatePointersText(Current);
+        }
         RebuildStRows();
+        if (arrChanged || overridesChanged)
+            _preview.NotifySidInstrumentsRefreshed();
         PushLiveAuditionParamsIfHeld();
         PushSynthUndo("Delete ST Row", before, CaptureSynthUndoState());
     }
