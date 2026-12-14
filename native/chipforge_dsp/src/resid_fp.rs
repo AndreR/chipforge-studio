@@ -769,6 +769,11 @@ impl FilterFp {
     }
 
     #[inline]
+    pub fn filt_mask(&self) -> u8 {
+        self.filt
+    }
+
+    #[inline]
     pub fn write_mode_vol(&mut self, mode_vol: u8) {
         self.voice3off = (mode_vol & 0x80) != 0;
         self.hp_bp_lp = (mode_vol >> 4) & 0x07;

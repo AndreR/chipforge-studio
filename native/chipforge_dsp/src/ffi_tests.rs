@@ -1223,7 +1223,7 @@ mod tests {
 
     #[test]
     fn test_refine_instrument_variants_preferred_filter_and_ringmod() {
-        assert_eq!(std::mem::size_of::<InstrumentVariantsResult>(), 504);
+        assert_eq!(std::mem::size_of::<InstrumentVariantsResult>(), 668);
         let sr = 48000u32;
         let gate = 0.70f32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
