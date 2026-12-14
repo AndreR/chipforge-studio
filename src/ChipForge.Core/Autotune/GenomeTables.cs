@@ -185,8 +185,6 @@ public sealed class TableEmitter
 
         byte fRes = (byte)(f.FiltRes & 0x0F);
         byte fMask = (byte)(f.FiltVoiceMask & 0x0F);
-        if (fMask == 0)
-            fMask = 0x03;
 
         byte cutFloor = is6581 ? (byte)0x34 : (byte)0x04;
         byte fCut = Math.Clamp(

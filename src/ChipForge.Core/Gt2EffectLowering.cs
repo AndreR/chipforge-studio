@@ -8,11 +8,15 @@ namespace ChipForge.Core;
 /// </summary>
 public static class Gt2EffectLowering
 {
+    private readonly record struct ChannelLowerState(int ActiveInstId, bool InstOverridden, byte LastSetWave);
+
     public static (List<InstrumentDef> Instruments, List<List<TrackerRow>> Patterns, SongTables Tables)
         LowerForSngExport(
             IReadOnlyList<InstrumentDef> instruments,
             IReadOnlyList<List<TrackerRow>> patterns,
-            SongTables tables)
+            SongTables tables,
+            IReadOnlyList<IReadOnlyList<byte[]>>? subtuneOrders = null,
+            Action<string>? warn = null)
     {
         bool hasExtendedFx = false;
         for (int p = 0; p < patterns.Count && !hasExtendedFx; p++)
@@ -53,9 +57,14 @@ public static class Gt2EffectLowering
         outTables.StL.AddRange(tables.StL);
         outTables.StR.AddRange(tables.StR);
 
+        var origPatterns = new List<IReadOnlyList<TrackerRow>>(patterns.Count);
         var outPatterns = new List<List<TrackerRow>>(patterns.Count);
         foreach (var pat in patterns)
+        {
+            var copy = new List<TrackerRow>(pat);
+            origPatterns.Add(copy);
             outPatterns.Add([.. pat]);
+        }
 
         var arpLoopCache = new Dictionary<(byte X, byte Y), int>();
         var arpFiniteCache = new Dictionary<(byte X, byte Y, int Ticks), int>();
@@ -335,22 +344,38 @@ public static class Gt2EffectLowering
         }
 
         int defaultInstId = outInsts.Any(i => i.Id == 1) ? 1 : (outInsts.FirstOrDefault()?.Id ?? 1);
+        int wtblDrop0xy = 0, wtblDrop0xyStop = 0, wtblDropSxx = 0, wtblDropGxx = 0;
+        int instDropSxx = 0, instDropGxx = 0, unknownDrop = 0, patSplitOverflow = 0;
 
-        foreach (var pat in outPatterns)
+        (List<TrackerRow> LoweredRows, ChannelLowerState ExitState) LowerPattern(
+            IReadOnlyList<TrackerRow> srcPat,
+            int origPid,
+            ChannelLowerState entryState,
+            ref int curTempoTicks,
+            IReadOnlyDictionary<(int Pid, int Row), int>? maxTempoByPatRow)
         {
-            int activeInstId = defaultInstId;
-            bool channelInstOverridden = false;
-            int curTempoTicks = 6;
-            byte lastSetWave = 0;
+            var pat = new List<TrackerRow>(srcPat);
+            int activeInstId = entryState.ActiveInstId;
+            bool channelInstOverridden = entryState.InstOverridden;
+            byte lastSetWave = entryState.LastSetWave;
 
             for (int r = 0; r < pat.Count; r++)
             {
                 var row = pat[r];
-                if (row.Cmd == Gt2Constants.CmdSetTempo && row.Data >= 2)
+                if (row.Cmd == Gt2Constants.CmdSetTempo)
                 {
-                    int t = row.Data >= 0x80 ? (row.Data & 0x7F) : row.Data;
-                    if (t >= 2)
-                        curTempoTicks = t;
+                    if (row.Data >= 2)
+                    {
+                        int t = row.Data >= 0x80 ? (row.Data & 0x7F) : row.Data;
+                        if (t >= 2)
+                            curTempoTicks = t;
+                    }
+                    else if (outTables.StL.Count >= 1 && outTables.StR.Count >= 1)
+                    {
+                        int avg = (outTables.StL[0] + outTables.StR[0]) / 2;
+                        if (avg >= 2)
+                            curTempoTicks = avg;
+                    }
                 }
                 else if (row.Cmd == Gt2Constants.CmdFunkTempo && row.Data > 0
                     && row.Data <= outTables.StL.Count && row.Data <= outTables.StR.Count)
@@ -359,6 +384,10 @@ public static class Gt2EffectLowering
                     if (avg >= 2)
                         curTempoTicks = avg;
                 }
+
+                int effectiveRowTempo = maxTempoByPatRow is not null && maxTempoByPatRow.TryGetValue((origPid, r), out int orderTempo)
+                    ? orderTempo
+                    : curTempoTicks;
 
                 if (row.Inst > 0)
                 {
@@ -419,12 +448,16 @@ public static class Gt2EffectLowering
                                     next.Data = (byte)stopPtr;
                                     pat[r + 1] = next;
                                 }
+                                else
+                                {
+                                    wtblDrop0xyStop++;
+                                }
                             }
                         }
                     }
                     else
                     {
-                        int finiteTicks = Math.Max(2, curTempoTicks);
+                        int finiteTicks = Math.Max(2, effectiveRowTempo);
                         int finitePtr = GetOrCreateFiniteArpWt(x, y, finiteTicks);
                         if (finitePtr == 0 && finiteTicks > 3)
                             finitePtr = GetOrCreateFiniteArpWt(x, y, 3);
@@ -442,6 +475,7 @@ public static class Gt2EffectLowering
                     }
                     else
                     {
+                        wtblDrop0xy++;
                         row.Cmd = Gt2Constants.CmdNone;
                         row.Data = 0;
                     }
@@ -466,6 +500,7 @@ public static class Gt2EffectLowering
                         int holdTicks = row.Data;
                         bool isNoteTrigger = row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax;
                         bool loweredByClone = false;
+                        bool instCloneFailed = false;
 
                         if (isNoteTrigger && activeIns is not null && activeIns.WtPtr > 0)
                         {
@@ -481,6 +516,10 @@ public static class Gt2EffectLowering
                                     row.Data = 0;
                                     channelInstOverridden = true;
                                     loweredByClone = true;
+                                }
+                                else
+                                {
+                                    instCloneFailed = true;
                                 }
                             }
                         }
@@ -513,6 +552,10 @@ public static class Gt2EffectLowering
                                         channelInstOverridden = true;
                                         loweredByClone = true;
                                     }
+                                    else
+                                    {
+                                        instCloneFailed = true;
+                                    }
                                 }
                             }
                             else
@@ -536,6 +579,10 @@ public static class Gt2EffectLowering
                                         row.Inst = (byte)wInstId;
                                         channelInstOverridden = true;
                                     }
+                                    else
+                                    {
+                                        instDropSxx++;
+                                    }
                                     row.Cmd = Gt2Constants.CmdSetWavePtr;
                                     row.Data = (byte)cutPtr;
                                     loweredByClone = true;
@@ -553,11 +600,16 @@ public static class Gt2EffectLowering
                             int cutPtr = GetOrCreateWaitAndWaveCutWt(waveOff, waitCalls);
                             if (cutPtr > 0)
                             {
+                                if (instCloneFailed)
+                                    instDropSxx++;
                                 row.Cmd = Gt2Constants.CmdSetWavePtr;
                                 row.Data = (byte)cutPtr;
                             }
                             else
                             {
+                                wtblDropSxx++;
+                                if (instCloneFailed)
+                                    instDropSxx++;
                                 row.Cmd = Gt2Constants.CmdNone;
                                 row.Data = 0;
                             }
@@ -589,6 +641,7 @@ public static class Gt2EffectLowering
                             && pat[r + 1].Cmd == Gt2Constants.CmdNone
                             && pat[r + 1].Data == 0)
                         {
+                            wtblDropGxx++;
                             var next = pat[r + 1];
                             next.Note = Gt2Constants.NoteKeyOff;
                             pat[r + 1] = next;
@@ -596,6 +649,7 @@ public static class Gt2EffectLowering
                         }
                         else
                         {
+                            wtblDropGxx++;
                             row.Cmd = Gt2Constants.CmdNone;
                             row.Data = 0;
                         }
@@ -627,6 +681,7 @@ public static class Gt2EffectLowering
                         }
                         else
                         {
+                            wtblDropGxx++;
                             row.Cmd = Gt2Constants.CmdNone;
                             row.Data = 0;
                         }
@@ -707,6 +762,14 @@ public static class Gt2EffectLowering
                             row.Inst = (byte)dInstId;
                             channelInstOverridden = true;
                         }
+                        else if (dWtPtr == 0)
+                        {
+                            wtblDropGxx++;
+                        }
+                        else if (activeIns is not null)
+                        {
+                            instDropGxx++;
+                        }
                         row.Cmd = Gt2Constants.CmdNone;
                         row.Data = 0;
                     }
@@ -714,6 +777,7 @@ public static class Gt2EffectLowering
                 }
                 else if (row.Cmd >= 0x10)
                 {
+                    unknownDrop++;
                     row.Cmd = Gt2Constants.CmdNone;
                     row.Data = 0;
                     pat[r] = row;
@@ -723,9 +787,367 @@ public static class Gt2EffectLowering
                     pat[r] = row;
                 }
             }
+
+            return (pat, new ChannelLowerState(activeInstId, channelInstOverridden, lastSetWave));
         }
 
+        if (subtuneOrders is { Count: > 0 })
+        {
+            var maxTempoByPatRow = ComputeOrderlistMaxTempos(origPatterns, outTables, subtuneOrders);
+            var patVisitCache = new Dictionary<(int OrigPid, ChannelLowerState Entry), (int TargetPid, ChannelLowerState Exit)>();
+            var assignedFirstVisit = new bool[origPatterns.Count];
+            int dummyTempo = 6;
+
+            (int TargetPid, ChannelLowerState Exit) ResolveLoweredPattern(int origPid, ChannelLowerState entryState)
+            {
+                var key = (origPid, entryState);
+                if (patVisitCache.TryGetValue(key, out var cached))
+                    return cached;
+
+                var (loweredRows, exitState) = LowerPattern(
+                    origPatterns[origPid], origPid, entryState, ref dummyTempo, maxTempoByPatRow);
+                int targetPid;
+                if (!assignedFirstVisit[origPid])
+                {
+                    assignedFirstVisit[origPid] = true;
+                    outPatterns[origPid] = loweredRows;
+                    targetPid = origPid;
+                }
+                else if (RowsEqual(loweredRows, outPatterns[origPid]))
+                {
+                    targetPid = origPid;
+                }
+                else
+                {
+                    targetPid = -1;
+                    for (int pid = origPatterns.Count; pid < outPatterns.Count; pid++)
+                    {
+                        if (RowsEqual(loweredRows, outPatterns[pid]))
+                        {
+                            targetPid = pid;
+                            break;
+                        }
+                    }
+                    if (targetPid < 0)
+                    {
+                        if (outPatterns.Count < Gt2Constants.MaxPatterns)
+                        {
+                            targetPid = outPatterns.Count;
+                            outPatterns.Add(loweredRows);
+                        }
+                        else
+                        {
+                            patSplitOverflow++;
+                            targetPid = origPid;
+                        }
+                    }
+                }
+
+                var res = (targetPid, exitState);
+                patVisitCache[key] = res;
+                return res;
+            }
+
+            foreach (var subOrd in subtuneOrders)
+            {
+                for (int ch = 0; ch < subOrd.Count; ch++)
+                {
+                    var (entries, loopIdx) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(subOrd[ch], origPatterns);
+                    if (entries.Count == 0)
+                        continue;
+
+                    var state = new ChannelLowerState(defaultInstId, false, 0);
+                    var newSlots = new List<MutableOrderSlot>(entries.Count);
+                    var firstNewSlotOfOrig = new int[entries.Count];
+                    var entryStateAtOrig = new ChannelLowerState[entries.Count];
+                    bool orderChanged = false;
+
+                    for (int eIdx = 0; eIdx < entries.Count; eIdx++)
+                    {
+                        firstNewSlotOfOrig[eIdx] = newSlots.Count;
+                        entryStateAtOrig[eIdx] = state;
+                        var entry = entries[eIdx];
+                        int origPid = entry.PatternId;
+                        if (origPid < 0 || origPid >= origPatterns.Count)
+                        {
+                            newSlots.Add(new MutableOrderSlot
+                            {
+                                PatternId = origPid,
+                                RepeatCount = Math.Clamp(entry.RepeatCount, 1, 16),
+                                Transpose = Math.Clamp(entry.Transpose, -16, 14),
+                            });
+                            continue;
+                        }
+
+                        int rep = Math.Clamp(entry.RepeatCount, 1, 16);
+                        var repPids = new List<int>(rep);
+                        for (int rIdx = 0; rIdx < rep; rIdx++)
+                        {
+                            var (targetPid, exitState) = ResolveLoweredPattern(origPid, state);
+                            repPids.Add(targetPid);
+                            if (targetPid != origPid)
+                                orderChanged = true;
+                            if (exitState == state && rIdx + 1 < rep)
+                            {
+                                for (int rem = rIdx + 1; rem < rep; rem++)
+                                    repPids.Add(targetPid);
+                                break;
+                            }
+                            state = exitState;
+                        }
+
+                        int idxR = 0;
+                        while (idxR < repPids.Count)
+                        {
+                            int pidRun = repPids[idxR];
+                            int runLen = 1;
+                            while (idxR + runLen < repPids.Count && repPids[idxR + runLen] == pidRun)
+                                runLen++;
+                            newSlots.Add(new MutableOrderSlot
+                            {
+                                PatternId = pidRun,
+                                RepeatCount = runLen,
+                                Transpose = Math.Clamp(entry.Transpose, -16, 14),
+                            });
+                            idxR += runLen;
+                        }
+                    }
+
+                    // If the channel ends with an overridden +Gxx/+Sxx clone, ensure the loop target
+                    // also restores the logical instrument on any leading Inst==00 note row.
+                    if (state.InstOverridden && entries.Count > 0)
+                    {
+                        int clampedLoop = Math.Clamp(loopIdx, 0, entries.Count - 1);
+                        int loopOrigPid = entries[clampedLoop].PatternId;
+                        if (loopOrigPid >= 0 && loopOrigPid < origPatterns.Count
+                            && state.ActiveInstId == entryStateAtOrig[clampedLoop].ActiveInstId)
+                        {
+                            var (loopTargetPid, _) = ResolveLoweredPattern(loopOrigPid, state);
+                            int loopNewSlotIdx = firstNewSlotOfOrig[clampedLoop];
+                            if (loopNewSlotIdx >= 0 && loopNewSlotIdx < newSlots.Count
+                                && newSlots[loopNewSlotIdx].PatternId != loopTargetPid)
+                            {
+                                var origLoopSlot = newSlots[loopNewSlotIdx];
+                                if (origLoopSlot.RepeatCount <= 1)
+                                {
+                                    newSlots[loopNewSlotIdx] = new MutableOrderSlot
+                                    {
+                                        PatternId = loopTargetPid,
+                                        RepeatCount = 1,
+                                        Transpose = origLoopSlot.Transpose,
+                                    };
+                                }
+                                else
+                                {
+                                    newSlots[loopNewSlotIdx] = new MutableOrderSlot
+                                    {
+                                        PatternId = loopTargetPid,
+                                        RepeatCount = 1,
+                                        Transpose = origLoopSlot.Transpose,
+                                    };
+                                    newSlots.Insert(loopNewSlotIdx + 1, new MutableOrderSlot
+                                    {
+                                        PatternId = origLoopSlot.PatternId,
+                                        RepeatCount = origLoopSlot.RepeatCount - 1,
+                                        Transpose = origLoopSlot.Transpose,
+                                    });
+                                }
+                                orderChanged = true;
+                            }
+                        }
+                    }
+
+                    if (orderChanged && subOrd is IList<byte[]> mutableSubOrd)
+                    {
+                        int newLoop = newSlots.Count > 0 && loopIdx < firstNewSlotOfOrig.Length
+                            ? Math.Clamp(firstNewSlotOfOrig[loopIdx], 0, newSlots.Count - 1)
+                            : 0;
+                        mutableSubOrd[ch] = PatternOptimizer.EncodeMutableOrderlistBytes(
+                            new MutableChannelOrderList { Slots = newSlots, LoopOrderIndex = newLoop });
+                    }
+                }
+            }
+
+            // Lower any unreferenced patterns defensively
+            int unrefTempo = 6;
+            for (int p = 0; p < origPatterns.Count; p++)
+            {
+                if (!assignedFirstVisit[p])
+                    (outPatterns[p], _) = LowerPattern(origPatterns[p], p, new ChannelLowerState(defaultInstId, false, 0), ref unrefTempo, maxTempoByPatRow);
+            }
+        }
+        else
+        {
+            var seqState = new ChannelLowerState(defaultInstId, false, 0);
+            int curTempoTicks = 6;
+            for (int p = 0; p < origPatterns.Count; p++)
+            {
+                (outPatterns[p], seqState) = LowerPattern(origPatterns[p], p, seqState, ref curTempoTicks, maxTempoByPatRow: null);
+            }
+        }
+
+        EmitLoweringWarnings(
+            warn, wtblDrop0xy, wtblDrop0xyStop, wtblDropSxx, wtblDropGxx,
+            instDropSxx, instDropGxx, unknownDrop, patSplitOverflow);
+
         return (outInsts, outPatterns, outTables);
+    }
+
+    private static Dictionary<(int Pid, int Row), int> ComputeOrderlistMaxTempos(
+        IReadOnlyList<IReadOnlyList<TrackerRow>> patterns,
+        SongTables tables,
+        IReadOnlyList<IReadOnlyList<byte[]>> subtuneOrders)
+    {
+        var maxTempo = new Dictionary<(int Pid, int Row), int>();
+        foreach (var chOrders in subtuneOrders)
+        {
+            if (chOrders.Count == 0)
+                continue;
+            var decoded = new List<List<TrackerOrderEntry>>(chOrders.Count);
+            int totalRows = 0;
+            for (int ch = 0; ch < chOrders.Count; ch++)
+            {
+                var entries = PreviewTrackerSnapshot.DecodeOrderListWithLoop(chOrders[ch], patterns).Entries;
+                decoded.Add(entries);
+                if (entries.Count > 0 && entries[^1].EndRow > totalRows)
+                    totalRows = entries[^1].EndRow;
+            }
+            if (totalRows <= 0)
+                continue;
+
+            var slotCursor = new int[chOrders.Count];
+            var chLocalTempo = new int[chOrders.Count];
+            int globalTempo = 6;
+            bool funkActive = false;
+            int funkL = 6, funkR = 6, funkStep = 0;
+
+            for (int r = 0; r < totalRows; r++)
+            {
+                for (int ch = 0; ch < chOrders.Count; ch++)
+                {
+                    var entries = decoded[ch];
+                    while (slotCursor[ch] < entries.Count && r >= entries[slotCursor[ch]].EndRow)
+                        slotCursor[ch]++;
+                    if (slotCursor[ch] >= entries.Count)
+                        continue;
+                    var entry = entries[slotCursor[ch]];
+                    if (r < entry.StartRow || entry.PatternId < 0 || entry.PatternId >= patterns.Count)
+                        continue;
+                    var pat = patterns[entry.PatternId];
+                    if (pat.Count == 0)
+                        continue;
+                    int pr = (r - entry.StartRow) % pat.Count;
+                    var cell = pat[pr];
+                    if (cell.Cmd == Gt2Constants.CmdSetTempo)
+                    {
+                        if (cell.Data < 0x80)
+                        {
+                            if (cell.Data >= 2)
+                            {
+                                globalTempo = cell.Data;
+                                funkActive = false;
+                                Array.Clear(chLocalTempo);
+                            }
+                            else if (tables.StL.Count >= 1 && tables.StR.Count >= 1 && tables.StL[0] >= 2 && tables.StR[0] >= 2)
+                            {
+                                funkL = tables.StL[0];
+                                funkR = tables.StR[0];
+                                funkActive = true;
+                                funkStep = 0;
+                                Array.Clear(chLocalTempo);
+                            }
+                        }
+                        else
+                        {
+                            int lt = cell.Data & 0x7F;
+                            if (lt >= 2)
+                                chLocalTempo[ch] = lt;
+                        }
+                    }
+                    else if (cell.Cmd == Gt2Constants.CmdFunkTempo && cell.Data > 0
+                        && cell.Data <= tables.StL.Count && cell.Data <= tables.StR.Count
+                        && tables.StL[cell.Data - 1] >= 2 && tables.StR[cell.Data - 1] >= 2)
+                    {
+                        funkL = tables.StL[cell.Data - 1];
+                        funkR = tables.StR[cell.Data - 1];
+                        funkActive = true;
+                        funkStep = 0;
+                        Array.Clear(chLocalTempo);
+                    }
+                }
+
+                int globalRowTicks = funkActive ? ((funkStep++ & 1) == 0 ? funkL : funkR) : globalTempo;
+                for (int ch = 0; ch < chOrders.Count; ch++)
+                {
+                    if (slotCursor[ch] >= decoded[ch].Count)
+                        continue;
+                    var entry = decoded[ch][slotCursor[ch]];
+                    if (r < entry.StartRow || r >= entry.EndRow || entry.PatternId < 0 || entry.PatternId >= patterns.Count)
+                        continue;
+                    var pat = patterns[entry.PatternId];
+                    if (pat.Count == 0)
+                        continue;
+                    int pr = (r - entry.StartRow) % pat.Count;
+                    int eff = chLocalTempo[ch] >= 2 ? chLocalTempo[ch] : globalRowTicks;
+                    if (!maxTempo.TryGetValue((entry.PatternId, pr), out int prev) || eff > prev)
+                        maxTempo[(entry.PatternId, pr)] = eff;
+                }
+            }
+        }
+        return maxTempo;
+    }
+
+    private static bool RowsEqual(IReadOnlyList<TrackerRow> a, IReadOnlyList<TrackerRow> b)
+    {
+        if (a.Count != b.Count)
+            return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i].Note != b[i].Note || a[i].Inst != b[i].Inst || a[i].Cmd != b[i].Cmd || a[i].Data != b[i].Data)
+                return false;
+        }
+        return true;
+    }
+
+    private static void EmitLoweringWarnings(
+        Action<string>? warn,
+        int wtblDrop0xy,
+        int wtblDrop0xyStop,
+        int wtblDropSxx,
+        int wtblDropGxx,
+        int instDropSxx,
+        int instDropGxx,
+        int unknownDrop,
+        int patSplitOverflow)
+    {
+        if (warn is null)
+            return;
+
+        int totalWtblDrops = wtblDrop0xy + wtblDrop0xyStop + wtblDropSxx + wtblDropGxx;
+        if (totalWtblDrops > 0)
+        {
+            var parts = new List<string>(4);
+            if (wtblDrop0xy > 0) parts.Add($"{wtblDrop0xy}x 0xy");
+            if (wtblDrop0xyStop > 0) parts.Add($"{wtblDrop0xyStop}x 0xy-stop");
+            if (wtblDropSxx > 0) parts.Add($"{wtblDropSxx}x Sxx");
+            if (wtblDropGxx > 0) parts.Add($"{wtblDropGxx}x Gxx");
+            warn($"  -> WARN: Gt2EffectLowering hit WTBL > {Gt2Constants.MaxTableRows} row limit; could not lower {string.Join(", ", parts)} -> dropped to CmdNone.");
+        }
+
+        int totalInstDrops = instDropSxx + instDropGxx;
+        if (totalInstDrops > 0)
+        {
+            var parts = new List<string>(2);
+            if (instDropSxx > 0) parts.Add($"{instDropSxx}x Sxx");
+            if (instDropGxx > 0) parts.Add($"{instDropGxx}x Gxx");
+            warn($"  -> WARN: Gt2EffectLowering hit Inst > {Gt2Constants.MaxInstruments} instrument limit; could not clone instrument for {string.Join(", ", parts)}.");
+        }
+
+        if (unknownDrop > 0)
+            warn($"  -> WARN: Gt2EffectLowering dropped {unknownDrop} unsupported extended FX (>= 0x10) to CmdNone.");
+
+        if (patSplitOverflow > 0)
+            warn($"  -> WARN: Gt2EffectLowering hit Pattern > {Gt2Constants.MaxPatterns} limit; could not split {patSplitOverflow} shared pattern(s) across instrument boundaries.");
     }
 
     private static string TruncateName(string name, int maxLen)

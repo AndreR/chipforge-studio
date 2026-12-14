@@ -1233,6 +1233,12 @@ public static unsafe partial class NativeDsp
         in NativeSidSynthPatch patch);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern unsafe void chipforge_audio_live_set_speed_table(
+        byte* stL,
+        byte* stR,
+        nuint len);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_live_note_off(int pitch);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]

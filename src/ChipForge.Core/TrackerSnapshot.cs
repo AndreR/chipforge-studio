@@ -449,6 +449,7 @@ public sealed class PreviewTrackerSnapshot
         int clampedRow = Math.Clamp(row, 0, TotalRows - 1);
         int activePtr = 0;
         byte voiceMask = 0;
+        byte? cutoffOverride = null;
 
         // Scan backwards up to 32 rows to find the most recent filter activation on this chip
         int scanStart = Math.Max(0, clampedRow - 32);
@@ -462,11 +463,13 @@ public sealed class PreviewTrackerSnapshot
                 {
                     cellPtr = 0;
                     voiceMask &= (byte)~(1 << v);
+                    cutoffOverride = null;
                 }
                 else if (cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0)
                 {
                     cellPtr = cell.Data;
                     voiceMask |= (byte)(1 << v);
+                    cutoffOverride = null;
                 }
                 else if (cell.Inst > 0 && cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
                 {
@@ -475,12 +478,16 @@ public sealed class PreviewTrackerSnapshot
                     {
                         cellPtr = ins.FtPtr;
                         voiceMask |= (byte)(1 << v);
+                        cutoffOverride = null;
                     }
                     else if (ins is not null)
                     {
                         voiceMask &= (byte)~(1 << v);
                     }
                 }
+
+                if (cell.Cmd == Gt2Constants.CmdSetFilterCutoff)
+                    cutoffOverride = cell.Data;
 
                 if (cellPtr >= 0)
                 {
@@ -491,7 +498,7 @@ public sealed class PreviewTrackerSnapshot
 
         bool conflict = HasRowFilterConflict(baseCh, clampedRow);
         if (activePtr <= 0 || activePtr > Tables.FtL.Count)
-            return new ChipFilterState("OFF", 0, 0, 0, conflict);
+            return new ChipFilterState("OFF", cutoffOverride ?? 0, 0, 0, conflict);
 
         string mode = "LP";
         byte cutoff = 0;
@@ -515,6 +522,9 @@ public sealed class PreviewTrackerSnapshot
             }
             idx++;
         }
+
+        if (cutoffOverride is byte ov)
+            cutoff = ov;
 
         return new ChipFilterState(mode, cutoff, res, activePtr, conflict, voiceMask);
     }

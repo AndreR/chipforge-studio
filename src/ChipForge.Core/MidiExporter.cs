@@ -23,12 +23,13 @@ public static class MidiExporter
         const int ppq = 480;
         int beatRows = Math.Max(1, snapshot.BeatRows);
         int ticksPerRow = Math.Max(1, ppq / beatRows);
-        int tempoUs = Math.Clamp((int)Math.Round(snapshot.SecPerRow * beatRows * 1_000_000.0), 200_000, 1_500_000);
+        double rowsPerQuarter = ppq / (double)ticksPerRow;
+        int defaultTempoUs = Math.Clamp((int)Math.Round(snapshot.SecPerRow * rowsPerQuarter * 1_000_000.0), 100_000, 1_500_000);
 
         var tracks = new List<byte[]>();
 
-        // Track 0: Tempo & Time Signature meta track
-        tracks.Add(BuildMetaTrack(songTitle ?? "SID Export", tempoUs, snapshot.TsNum, snapshot.TsDen));
+        // Track 0: Tempo Map & Time Signature meta track
+        tracks.Add(BuildMetaTrack(songTitle ?? "SID Export", snapshot, ticksPerRow, rowsPerQuarter, defaultTempoUs));
 
         // One track per active SID voice (up to 9 voices)
         for (int ch = 0; ch < snapshot.TotalVoices && ch < snapshot.ChannelRows.Length; ch++)
@@ -52,13 +53,25 @@ public static class MidiExporter
             int firstInstId = 0;
             for (int r = 0; r < snapshot.TotalRows && r < col.Length; r++)
                 if (col[r].Inst > 0) { firstInstId = col[r].Inst; break; }
-            byte gmProg = MapSidInstrumentToGmProgram(snapshot.FindInstrument(firstInstId));
-            events.Add((0, [(byte)(0xC0 | midiCh), gmProg]));
+            int activeInstId = firstInstId;
+            byte activeProg = MapSidInstrumentToGmProgram(snapshot.FindInstrument(firstInstId));
+            events.Add((0, [(byte)(0xC0 | midiCh), activeProg]));
 
             int activePitch = -1;
             for (int r = 0; r < snapshot.TotalRows && r < col.Length; r++)
             {
                 int tick = r * ticksPerRow;
+                byte instId = col[r].Inst;
+                if (instId > 0 && instId != activeInstId)
+                {
+                    byte nextProg = MapSidInstrumentToGmProgram(snapshot.FindInstrument(instId));
+                    activeInstId = instId;
+                    if (nextProg != activeProg)
+                    {
+                        events.Add((tick, [(byte)(0xC0 | midiCh), nextProg]));
+                        activeProg = nextProg;
+                    }
+                }
                 byte n = col[r].Note;
                 if (n == Gt2Constants.NoteKeyOff)
                 {
@@ -101,7 +114,10 @@ public static class MidiExporter
 
     private static byte MapSidInstrumentToGmProgram(InstrumentDef? ins)
     {
-        if (ins is null || string.IsNullOrWhiteSpace(ins.Name)) return 80; // Lead 1 (Square)
+        if (ins is null) return 80; // Lead 1 (Square)
+        if (ins.BaseProg is int bp and >= 0 and <= 127)
+            return (byte)bp;
+        if (string.IsNullOrWhiteSpace(ins.Name)) return 80; // Lead 1 (Square)
         string n = ins.Name.ToLowerInvariant();
         if (n.Contains("floe") || n.Contains("flut") || n.Contains("block")) return 73; // Flute
         if (n.Contains("fiedel") || n.Contains("viol") && !n.Contains("gamba")) return 40; // Violin
@@ -119,7 +135,12 @@ public static class MidiExporter
         return 80; // Synth Square Lead
     }
 
-    private static byte[] BuildMetaTrack(string title, int tempoUs, int tsNum, int tsDen)
+    private static byte[] BuildMetaTrack(
+        string title,
+        PreviewTrackerSnapshot snapshot,
+        int ticksPerRow,
+        double rowsPerQuarter,
+        int defaultTempoUs)
     {
         var events = new List<(int Tick, byte[] Data)>();
 
@@ -131,20 +152,62 @@ public static class MidiExporter
         Buffer.BlockCopy(titleBytes, 0, metaTitle, 3, titleBytes.Length);
         events.Add((0, metaTitle));
 
-        events.Add((0, [0xFF, 0x51, 0x03, (byte)((tempoUs >> 16) & 0xFF), (byte)((tempoUs >> 8) & 0xFF), (byte)(tempoUs & 0xFF)]));
+        byte denPow = snapshot.TsDen switch { 2 => 1, 8 => 3, 16 => 4, _ => 2 };
+        events.Add((0, [0xFF, 0x58, 0x04, (byte)Math.Clamp(snapshot.TsNum, 1, 16), denPow, 24, 8]));
 
-        byte denPow = tsDen switch { 2 => 1, 8 => 3, 16 => 4, _ => 2 };
-        events.Add((0, [0xFF, 0x58, 0x04, (byte)Math.Clamp(tsNum, 1, 16), denPow, 24, 8]));
+        static byte[] MakeTempoEvent(int us) =>
+            [0xFF, 0x51, 0x03, (byte)((us >> 16) & 0xFF), (byte)((us >> 8) & 0xFF), (byte)(us & 0xFF)];
+
+        if (snapshot.RowTimesSec is { Length: > 1 } rt && snapshot.TotalRows > 0)
+        {
+            int limit = Math.Min(snapshot.TotalRows, rt.Length - 1);
+            int lastTempoUs = -1;
+            for (int r = 0; r < limit; r++)
+            {
+                double dt = rt[r + 1] - rt[r];
+                int rowTempoUs = dt > 1e-6
+                    ? Math.Clamp((int)Math.Round(dt * rowsPerQuarter * 1_000_000.0), 100_000, 1_500_000)
+                    : defaultTempoUs;
+                if (lastTempoUs < 0 || Math.Abs(rowTempoUs - lastTempoUs) > 50)
+                {
+                    events.Add((r * ticksPerRow, MakeTempoEvent(rowTempoUs)));
+                    lastTempoUs = rowTempoUs;
+                }
+            }
+            if (lastTempoUs < 0)
+                events.Add((0, MakeTempoEvent(defaultTempoUs)));
+        }
+        else
+        {
+            events.Add((0, MakeTempoEvent(defaultTempoUs)));
+        }
 
         return SerializeTrack(events);
     }
 
+    private static int EventSortPriority(byte[] data)
+    {
+        if (data.Length == 0) return 4;
+        byte status = data[0];
+        if (status == 0xFF) return 0;
+        return (status & 0xF0) switch
+        {
+            0x80 => 1,
+            0xC0 => 2,
+            0x90 => 3,
+            _ => 4,
+        };
+    }
+
     private static byte[] SerializeTrack(List<(int Tick, byte[] Data)> events)
     {
-        events.Sort((a, b) => a.Tick.CompareTo(b.Tick));
+        var ordered = events
+            .OrderBy(e => e.Tick)
+            .ThenBy(e => EventSortPriority(e.Data))
+            .ToList();
         using var body = new MemoryStream();
         int lastTick = 0;
-        foreach (var (tick, data) in events)
+        foreach (var (tick, data) in ordered)
         {
             WriteVlq(body, Math.Max(0, tick - lastTick));
             body.Write(data);

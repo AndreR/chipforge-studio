@@ -325,18 +325,28 @@ public static class SngReader
             for (int i = 0; i < numInsts; i++)
             {
                 if (pos + 25 > data.Length) return false;
+                byte ad = data[pos++];
+                byte sr = data[pos++];
+                byte wtPtr = data[pos++];
+                byte ptPtr = data[pos++];
+                byte ftPtr = data[pos++];
+                byte stPtr = data[pos++];
+                byte vibDelay = data[pos++];
+                byte gateTimer = data[pos++];
+                byte firstWave = data[pos++];
                 var ins = new InstrumentDef
                 {
                     Id = i + 1,
-                    Ad = data[pos++],
-                    Sr = data[pos++],
-                    WtPtr = data[pos++],
-                    PtPtr = data[pos++],
-                    FtPtr = data[pos++],
-                    StPtr = data[pos++],
-                    VibDelay = data[pos++],
-                    GateTimer = data[pos++],
-                    FirstWave = data[pos++],
+                    Ad = ad,
+                    Sr = sr,
+                    WtPtr = wtPtr,
+                    PtPtr = ptPtr,
+                    FtPtr = ftPtr,
+                    StPtr = stPtr,
+                    VibDelay = vibDelay,
+                    GateTimer = gateTimer,
+                    FirstWave = firstWave,
+                    IsPerNoteFilter = ftPtr > 0,
                     Name = ReadFixedAscii(data, pos, 16),
                 };
                 if (string.IsNullOrWhiteSpace(ins.Name)) ins.Name = $"Inst {ins.Id:X2}";

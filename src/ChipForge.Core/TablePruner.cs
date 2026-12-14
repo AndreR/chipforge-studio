@@ -275,11 +275,18 @@ public static class TablePruner
         {
             foreach (TrackerRow r in pat)
             {
-                if (r.Cmd == 0x0F && r.Data >= 3)
+                if (r.Cmd == Gt2Constants.CmdSetTempo && r.Data >= 3)
                 {
                     tempoVals.Add(r.Data);
                 }
-                else if (r.Cmd == 0x0E && r.Data >= 1 && r.Data <= stL.Count)
+                else if (r.Cmd == Gt2Constants.CmdSetTempo && r.Data <= 1 && stL.Count >= 1 && stR.Count >= 1)
+                {
+                    if (stL[0] >= 3)
+                        tempoVals.Add(stL[0]);
+                    if (stR[0] >= 3)
+                        tempoVals.Add(stR[0]);
+                }
+                else if (r.Cmd == Gt2Constants.CmdFunkTempo && r.Data >= 1 && r.Data <= stL.Count && r.Data <= stR.Count)
                 {
                     if (stL[r.Data - 1] >= 3)
                         tempoVals.Add(stL[r.Data - 1]);
@@ -297,7 +304,8 @@ public static class TablePruner
         static (List<byte> NewL, List<byte> NewR, Dictionary<int, int> OldToNew) PruneTable(
             IReadOnlyList<byte> origL,
             IReadOnlyList<byte> origR,
-            IEnumerable<int> entryPtrs)
+            IEnumerable<int> entryPtrs,
+            bool followF8Jump = false)
         {
             var validEntries = entryPtrs.Where(p => p >= 1 && p <= origL.Count).Distinct().OrderBy(p => p).ToList();
             var stopPrograms = new Dictionary<TableSegKey, List<int>>();
@@ -331,6 +339,11 @@ public static class TablePruner
                         {
                             kind = "COMPLEX";
                         }
+                        break;
+                    }
+                    if (followF8Jump && lVal == 0xF8)
+                    {
+                        kind = "COMPLEX";
                         break;
                     }
                     posOf[idx] = seg.Count;
@@ -425,7 +438,7 @@ public static class TablePruner
                         reachable.Add(idx);
                         byte lVal = origL[idx - 1];
                         int rVal = origR[idx - 1];
-                        if (lVal == 0xFF)
+                        if (lVal == 0xFF || (followF8Jump && lVal == 0xF8))
                         {
                             if (rVal > 0 && !visited.Contains(rVal))
                                 idx = rVal;
@@ -448,7 +461,7 @@ public static class TablePruner
                 {
                     byte lVal = origL[old - 1];
                     int rVal = origR[old - 1];
-                    if (lVal == 0xFF && rVal > 0)
+                    if ((lVal == 0xFF || (followF8Jump && lVal == 0xF8)) && rVal > 0)
                         rVal = cMap.GetValueOrDefault(rVal, 0) & 0xFF;
                     newL.Add(lVal);
                     newR.Add((byte)(rVal & 0xFF));
@@ -500,6 +513,12 @@ public static class TablePruner
             {
                 foreach (TrackerRow r in pat)
                 {
+                    if (r.Cmd == Gt2Constants.CmdSetTempo && r.Data <= 1)
+                    {
+                        if (stL.Count >= 1)
+                            cStPtrs.Add(1);
+                        continue;
+                    }
                     if (r.Data == 0)
                         continue;
                     if (r.Cmd is 1 or 2 or 3 or 4 or 14)
@@ -530,7 +549,12 @@ public static class TablePruner
                     if (!instById.TryGetValue(oldId, out InstrumentDef? insS))
                         continue;
                     int origWp = insS.WtPtr;
-                    if (origWp <= 0 || insS.IsChord || insS.IsAutotunedMelodic || insS.IsAutotunedPerc || insS.IsWtScaled)
+                    if (origWp <= 0
+                        || insS.IsChord
+                        || insS.IsAutotunedMelodic
+                        || insS.IsAutotunedPerc
+                        || insS.IsWtScaled
+                        || (manualInstrumentIds is not null && manualInstrumentIds.Contains(oldId)))
                         continue;
                     if (scaledWpCache.TryGetValue(origWp, out int cachedWp))
                     {
@@ -619,7 +643,7 @@ public static class TablePruner
                         }
                     }
 
-                    (candWtL, candWtR, candMapWt) = PruneTable(wtLW, wtRW, candWtPtrs);
+                    (candWtL, candWtR, candMapWt) = PruneTable(wtLW, wtRW, candWtPtrs, followF8Jump: true);
                     if (candWtL.Count > 255)
                     {
                         cScaledWp.Clear();
@@ -630,7 +654,7 @@ public static class TablePruner
 
             var (cNWtL, cNWtR, cMapWt) = (candWtL is not null && candWtR is not null && candMapWt is not null)
                 ? (candWtL, candWtR, candMapWt)
-                : PruneTable(wtL, wtR, cWtPtrs);
+                : PruneTable(wtL, wtR, cWtPtrs, followF8Jump: true);
 
             for (int i = 0; i < cNWtL.Count; i++)
             {
