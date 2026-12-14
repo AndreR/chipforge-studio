@@ -343,14 +343,32 @@ if ($primaryAsset -ne "" -and ((Test-Suite "Loaded") -or (Test-Suite "Stage") -o
             $stageBtn = Find-AuditControl $ctx.Win ([System.Windows.Automation.ControlType]::Button) "Bühne|Stage"
             if ($stageBtn) {
                 Invoke-AuditEl $stageBtn | Out-Null; Start-Sleep -Milliseconds 900
-                [ChipForgeAuditCap]::CaptureWindow($ctx.Hwnd, (Join-Path $OutDir "stage_vfd_on.png"))
-                $vfdBtn = Find-AuditControl $ctx.Win $null "VFD"
+                $vfdBtn = Find-AuditControl $ctx.Win $null "^VFD$"
                 if ($vfdBtn) {
-                    Invoke-AuditEl $vfdBtn | Out-Null; Start-Sleep -Milliseconds 700
-                    [ChipForgeAuditCap]::CaptureWindow($ctx.Hwnd, (Join-Path $OutDir "stage_vfd_off.png"))
-                    if (-not $NoRestoreState) { Invoke-AuditEl $vfdBtn | Out-Null; Start-Sleep -Milliseconds 300 }
+                    $tp = $null
+                    if ($vfdBtn.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {
+                        if ($tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+                            $tp.Toggle(); Start-Sleep -Milliseconds 600
+                        }
+                        [ChipForgeAuditCap]::CaptureWindow($ctx.Hwnd, (Join-Path $OutDir "stage_vfd_on.png"))
+                        if ($tp.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {
+                            $tp.Toggle(); Start-Sleep -Milliseconds 600
+                        }
+                        [ChipForgeAuditCap]::CaptureWindow($ctx.Hwnd, (Join-Path $OutDir "stage_vfd_off.png"))
+                        if (-not $NoRestoreState -and $tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+                            $tp.Toggle(); Start-Sleep -Milliseconds 300
+                        }
+                    } else {
+                        [ChipForgeAuditCap]::CaptureWindow($ctx.Hwnd, (Join-Path $OutDir "stage_vfd_on.png"))
+                        Invoke-AuditEl $vfdBtn | Out-Null; Start-Sleep -Milliseconds 700
+                        [ChipForgeAuditCap]::CaptureWindow($ctx.Hwnd, (Join-Path $OutDir "stage_vfd_off.png"))
+                        if (-not $NoRestoreState) { Invoke-AuditEl $vfdBtn | Out-Null; Start-Sleep -Milliseconds 300 }
+                    }
+                } else {
+                    [ChipForgeAuditCap]::CaptureWindow($ctx.Hwnd, (Join-Path $OutDir "stage_vfd_on.png"))
                 }
-                Invoke-AuditEl $stageBtn | Out-Null; Start-Sleep -Milliseconds 400
+                $exitStageBtn = Find-AuditControl $ctx.Win ([System.Windows.Automation.ControlType]::Button) "Beenden|Exit|Bühne|Stage"
+                if ($exitStageBtn) { Invoke-AuditEl $exitStageBtn | Out-Null; Start-Sleep -Milliseconds 500 }
             }
             Invoke-AuditEl $playBtn | Out-Null; Start-Sleep -Milliseconds 300
         }
