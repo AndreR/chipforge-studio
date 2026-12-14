@@ -130,6 +130,7 @@ impl Default for SidGenome {
         let mut wt_wave = [0u8; 16];
         let wt_note = [0u8; 16];
         wt_wave[0] = 0x41;
+
         Self {
             ad: 0x09,
             sr: 0x88,
@@ -2303,7 +2304,7 @@ pub struct StatefulSidChip {
     voice_aa_filters: [ButterworthLp4; 3],
     last_voice: [f32; 3],
     last_raw_osc: [f32; 3],
-    last_ctrl: [u8; 3],
+    regs: [u8; 25],
     filter_cycle_gate: u8,
     cycle_accum: f64,
     cycles_per_sample: f64,
@@ -2342,6 +2343,9 @@ impl StatefulSidChip {
             voice_extfilts[vi].reset_with_dc(v_dc_out);
         }
 
+        let mut regs = [0u8; 25];
+        regs[24] = 0x0F;
+
         Self {
             is_6581,
             voice_dc,
@@ -2361,7 +2365,7 @@ impl StatefulSidChip {
             ],
             last_voice: [voice_dc; 3],
             last_raw_osc: [0.0; 3],
-            last_ctrl: [0; 3],
+            regs,
             filter_cycle_gate: 0,
             cycle_accum: 0.0,
             cycles_per_sample: PAL_CLOCK_HZ / sr,
@@ -2384,22 +2388,42 @@ impl StatefulSidChip {
         mix_gain: f32,
     ) {
         let mod_acc = self.voices[(v_idx + 2) % 3].wave.accumulator;
+        let pw_masked = pw & 0x0FFE;
         let v = &mut self.voices[v_idx];
         v.env.write_attack_decay(ad);
         v.env.write_sustain_release(sr);
-        v.wave.write_pw(pw & 0x0FFE);
+        v.wave.write_pw(pw_masked);
         v.wave.write_freq(freq);
         v.use_mod = false;
         v.mix_gain = mix_gain;
         v.wave.write_control_reg(mod_acc, ctrl);
         v.env.write_control_reg(ctrl);
-        self.last_ctrl[v_idx] = ctrl;
+        let base = v_idx * 7;
+        let freq_bytes = freq.to_le_bytes();
+        let pw_bytes = pw_masked.to_le_bytes();
+        self.regs[base] = freq_bytes[0];
+        self.regs[base + 1] = freq_bytes[1];
+        self.regs[base + 2] = pw_bytes[0];
+        self.regs[base + 3] = pw_bytes[1];
+        self.regs[base + 4] = ctrl;
+        self.regs[base + 5] = ad;
+        self.regs[base + 6] = sr;
+    }
+
+    /// Returns a snapshot of the 25 SID hardware registers (`$D400`–`$D418`).
+    #[inline]
+    pub fn regs_snapshot(&self) -> [u8; 25] {
+        self.regs
     }
 
     /// Returns the last control register byte written to hardware voice `v_idx`.
     #[inline]
     pub fn voice_ctrl(&self, v_idx: usize) -> u8 {
-        self.last_ctrl.get(v_idx).copied().unwrap_or(0)
+        if v_idx < 3 {
+            self.regs[v_idx * 7 + 4]
+        } else {
+            0
+        }
     }
 
     /// Writes shared chip filter & master volume registers ($D415-$D418).
@@ -2418,6 +2442,10 @@ impl StatefulSidChip {
         let res4 = (res & 0x0F) << 4;
         let fc_lo3 = cut_lo & 0x07;
         let mode_bits = fmode & 0x70;
+        self.regs[21] = fc_lo3;
+        self.regs[22] = cut_hi;
+        self.regs[23] = res4 | mask3;
+        self.regs[24] = mode_bits | mv;
         self.filter.write_fc_lo(fc_lo3);
         self.filter.write_fc_hi(cut_hi);
         self.filter.write_res_filt(res4 | mask3);
@@ -2444,10 +2472,11 @@ impl StatefulSidChip {
         use_mod: bool,
         mix_gain: f32,
     ) {
+        let pw_masked = pw & 0x0FFE;
         let v = &mut self.voices[v_idx];
         v.env.write_attack_decay(ad);
         v.env.write_sustain_release(sr);
-        v.wave.write_pw(pw & 0x0FFE);
+        v.wave.write_pw(pw_masked);
         v.wave.write_freq(freq);
         if use_mod {
             v.mod_wave.write_freq(mod_freq);
@@ -2456,7 +2485,16 @@ impl StatefulSidChip {
         v.mix_gain = mix_gain;
         v.wave.write_control_reg(v.mod_wave.accumulator, ctrl);
         v.env.write_control_reg(ctrl);
-        self.last_ctrl[v_idx] = ctrl;
+        let base = v_idx * 7;
+        let freq_bytes = freq.to_le_bytes();
+        let pw_bytes = pw_masked.to_le_bytes();
+        self.regs[base] = freq_bytes[0];
+        self.regs[base + 1] = freq_bytes[1];
+        self.regs[base + 2] = pw_bytes[0];
+        self.regs[base + 3] = pw_bytes[1];
+        self.regs[base + 4] = ctrl;
+        self.regs[base + 5] = ad;
+        self.regs[base + 6] = sr;
     }
 
     #[inline]
@@ -2619,7 +2657,7 @@ impl StatefulSidChip {
     fn apply_modulator_scope_taps(&self, voices: &mut [f32; 3]) {
         for vi in 0..3 {
             let next_vi = (vi + 1) % 3;
-            let next_ctrl = self.last_ctrl[next_vi];
+            let next_ctrl = self.regs[next_vi * 7 + 4];
             let next_needs_mod = (next_ctrl & 0x02) != 0 || (next_ctrl & 0x14) == 0x14;
             if next_needs_mod
                 && self.voices[next_vi].env.output() > 0.0

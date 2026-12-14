@@ -18,6 +18,7 @@ use audio_player::{
 pub use audio_player::{
     NativeTrackerPreviewInst, NativeTrackerPreviewRow, NativeTrackerPreviewSong,
 };
+pub use live_synth::SidSynthPatch;
 
 use autotune::{
     coordinate_descent_polish_ex, eval_cross_matrix_buckets_ms_ex,
@@ -445,6 +446,57 @@ pub unsafe extern "C" fn chipforge_audio_get_chip_scope_at(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_get_chip_regs(
+    chip_idx: u32,
+    out_regs: *mut u8,
+    len: u32,
+) -> i32 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if len < 25 {
+                return 0;
+            }
+            let Some(dst) = slice_from_raw_mut_checked(out_regs, len as usize) else {
+                return 0;
+            };
+            if let Some(regs) = audio_player::get_chip_regs(chip_idx as usize) {
+                dst[..25].copy_from_slice(&regs);
+                1
+            } else {
+                0
+            }
+        }),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_get_chip_regs_at(
+    frame_idx: usize,
+    chip_idx: u32,
+    out_regs: *mut u8,
+    len: u32,
+) -> i32 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if len < 25 {
+                return 0;
+            }
+            let Some(dst) = slice_from_raw_mut_checked(out_regs, len as usize) else {
+                return 0;
+            };
+            if let Some(regs) = audio_player::get_chip_regs_at(chip_idx as usize, frame_idx) {
+                dst[..25].copy_from_slice(&regs);
+                1
+            } else {
+                0
+            }
+        }),
+    )
+}
+
+#[no_mangle]
 pub extern "C" fn chipforge_audio_set_vice_stereo(mode: u8) {
     ffi_guard(
         (),
@@ -467,6 +519,8 @@ pub extern "C" fn chipforge_audio_set_live_voice_mute_mask(mask: u16) {
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_live_note_on(
     note: *const SidPreviewNote,
+    inst_id: u16,
+    velocity: f32,
     is_6581: u8,
     multispeed: i32,
     auto_release_sec: f32,
@@ -477,7 +531,14 @@ pub unsafe extern "C" fn chipforge_audio_live_note_on(
             if note.is_null() {
                 return;
             }
-            audio_player::live_note_on(&*note, is_6581 != 0, multispeed, auto_release_sec);
+            audio_player::live_note_on(
+                &*note,
+                inst_id,
+                velocity,
+                is_6581 != 0,
+                multispeed,
+                auto_release_sec,
+            );
         }),
     );
 }
@@ -485,8 +546,10 @@ pub unsafe extern "C" fn chipforge_audio_live_note_on(
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_live_notes_on(
     notes: *const SidPreviewNote,
+    inst_ids: *const u16,
     count: usize,
     key_pitch: i32,
+    velocity: f32,
     is_6581: u8,
     multispeed: i32,
     auto_release_sec: f32,
@@ -497,7 +560,32 @@ pub unsafe extern "C" fn chipforge_audio_live_notes_on(
             let Some(slice) = slice_from_raw_checked(notes, count) else {
                 return;
             };
-            audio_player::live_notes_on(slice, key_pitch, is_6581 != 0, multispeed, auto_release_sec);
+            let id_slice = slice_from_raw_checked(inst_ids, count).unwrap_or(&[]);
+            audio_player::live_notes_on(
+                slice,
+                id_slice,
+                key_pitch,
+                velocity,
+                is_6581 != 0,
+                multispeed,
+                auto_release_sec,
+            );
+        }),
+    );
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_live_update_params(
+    inst_id: u16,
+    patch: *const SidSynthPatch,
+) {
+    ffi_guard(
+        (),
+        AssertUnwindSafe(|| {
+            if patch.is_null() {
+                return;
+            }
+            audio_player::live_update_params(inst_id, &*patch);
         }),
     );
 }

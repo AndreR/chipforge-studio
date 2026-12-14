@@ -22,6 +22,14 @@ use crate::sid_model::FastGt2SidRenderer;
 const MAX_VOICES: usize = 6;
 const MAX_MOD_TBL_LEN: usize = 17;
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SidSynthPatch {
+    pub genome: SidGenome,
+    pub filter: FilterSpec,
+    pub has_filter: u8,
+}
+
 fn build_ptbl_into(genome: &SidGenome, pt_l: &mut [u8; MAX_MOD_TBL_LEN], pt_r: &mut [u8; MAX_MOD_TBL_LEN]) -> usize {
     let mut len = 0usize;
     let pw_init = genome.pt_init & 0x0FFF;
@@ -172,6 +180,8 @@ fn build_ftbl_into(
 struct LiveVoice {
     active: bool,
     gate_held: bool,
+    initialized: bool,
+    inst_id: u16,
     midi_pitch: i32,
     key_pitch: i32,
     age: u64,
@@ -237,6 +247,8 @@ impl LiveVoice {
         Self {
             active: false,
             gate_held: false,
+            initialized: false,
+            inst_id: 0,
             midi_pitch: -1,
             key_pitch: -1,
             age: 0,
@@ -290,6 +302,8 @@ impl LiveVoice {
     fn trigger(
         &mut self,
         note: &SidPreviewNote,
+        inst_id: u16,
+        velocity: f32,
         key_pitch: i32,
         is_6581: bool,
         multispeed: i32,
@@ -304,16 +318,40 @@ impl LiveVoice {
             multispeed.clamp(1, 16) as f64
         };
         let eff_fps = PAL_FPS * ms_scale;
+        let samples_per_frame = (sr / eff_fps).max(16.0);
+        let firstwave = note.genome.firstwave;
+        let no_hr = (note.genome.gatetimer & 0x80) != 0;
+        let no_gate_off = (note.genome.gatetimer & 0x40) != 0;
+        let hr_ticks = (note.genome.gatetimer & 0x3F) as usize;
 
+        let first_time_init = !self.initialized || self.is_6581 != is_6581;
         if self.is_6581 != is_6581 {
             self.sid = SidFpSingleVoice::new(is_6581, sample_rate);
         } else {
             self.sid.set_sample_rate(sample_rate);
-            self.sid.reset();
+            if !self.initialized {
+                self.sid.reset();
+            } else if self.active && firstwave < 0xFE {
+                // Simulate genuine SID Gate=0 -> Hard Restart (or clean Gate=0 re-attack when NoHR)
+                if !no_hr && hr_ticks > 0 {
+                    self.sid.write_control(self.cur_wave & 0xFE);
+                    self.sid.env.write_attack_decay(0x00);
+                    self.sid.env.write_sustain_release(0x00);
+                    let hr_samples = ((hr_ticks.min(4) as f64) * samples_per_frame).round() as usize;
+                    for _ in 0..hr_samples {
+                        let _ = self.sid.render_sample(self.need_mod);
+                    }
+                } else if !no_gate_off {
+                    self.sid.write_control(self.cur_wave & 0xFE);
+                    let _ = self.sid.render_sample(self.need_mod);
+                }
+            }
         }
+        self.initialized = true;
 
         self.active = true;
         self.gate_held = true;
+        self.inst_id = inst_id;
         self.midi_pitch = note.pitch.clamp(12, 108);
         self.key_pitch = key_pitch;
         self.age = age;
@@ -327,9 +365,15 @@ impl LiveVoice {
         self.filter = note.filter;
         self.has_filter = note.has_filter != 0 && note.filter.filt_enabled != 0;
         self.is_6581 = is_6581;
-        self.dyn_gain = note.dyn_val.clamp(0.05, 1.0);
+        let vel = if velocity.is_finite() {
+            velocity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let vel_scale = 0.15 + 0.85 * vel;
+        self.dyn_gain = (note.dyn_val.clamp(0.05, 1.0) * vel_scale).clamp(0.05, 1.0);
 
-        self.samples_per_frame = (sr / eff_fps).max(16.0);
+        self.samples_per_frame = samples_per_frame;
         self.frame_sample_acc = 0.0;
         self.frame_idx = 0;
 
@@ -428,10 +472,133 @@ impl LiveVoice {
 
         // Execute Tick 0 immediately so SID registers are loaded at sample 0
         self.step_frame();
-        // Pre-charge filter & C64 external coupling capacitor to steady-state DC
-        // (matching a powered-on C64, eliminating any 6581 cold-start DC thump)
-        let dc_out = self.sid.filter.settle_dc(self.sid.voice_dc);
-        self.sid.extfilt.reset_with_dc(dc_out);
+        if first_time_init {
+            // Pre-charge filter & C64 external coupling capacitor to steady-state DC
+            // (matching a powered-on C64, eliminating any 6581 cold-start DC thump)
+            let dc_out = self.sid.filter.settle_dc(self.sid.voice_dc);
+            self.sid.extfilt.reset_with_dc(dc_out);
+        }
+    }
+
+    fn update_params(&mut self, patch: &SidSynthPatch) {
+        if !self.active {
+            return;
+        }
+        let prev_pt_init = self.genome.pt_init;
+        let prev_vibdelay = self.genome.vibdelay;
+        let prev_run_pulse_exec = self.run_pulse_exec;
+        let prev_has_filter = self.has_filter;
+        let prev_filt_cutoff = self.filter.filt_cutoff;
+        let prev_filt_res = self.filter.filt_res;
+        self.genome = patch.genome;
+        self.filter = patch.filter;
+        self.has_filter = patch.has_filter != 0 && patch.filter.filt_enabled != 0;
+
+        self.cur_ad = self.genome.ad;
+        self.cur_sr = self.genome.sr;
+
+        self.wt_len = (self.genome.wt_len as usize).min(16);
+        self.wt_loop = if self.genome.wt_loop >= 0 && (self.genome.wt_loop as usize) < self.wt_len {
+            Some(self.genome.wt_loop as usize)
+        } else {
+            None
+        };
+        let init_wt_wave = if self.wt_len > 0 && (0x10..0xF0).contains(&self.genome.wt_wave[0]) {
+            self.genome.wt_wave[0]
+        } else {
+            0x41
+        };
+        if self.wt_ptr == 0 && self.wt_len > 0 {
+            if let Some(l) = self.wt_loop {
+                self.wt_ptr = l + 1;
+            } else if (0x10..0xE0).contains(&self.genome.wt_wave[0]) {
+                self.cur_wave = self.genome.wt_wave[0];
+            }
+        } else if self.wt_ptr > self.wt_len {
+            self.wt_ptr = self.wt_loop.map_or(0, |l| l + 1);
+        }
+
+        let wt_uses_pulse = (0..self.wt_len).any(|i| {
+            let w = self.genome.wt_wave[i];
+            let n = self.genome.wt_note[i];
+            (w == 0xF7 && (0x40..0xE0).contains(&n) && (n & 0x40) != 0)
+                || ((0x10..0xE0).contains(&w) && (w & 0x40) != 0)
+        });
+        self.run_pulse_exec = genome_uses_pulse(&self.genome)
+            || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0)
+            || wt_uses_pulse;
+        if self.run_pulse_exec {
+            self.pt_len = build_ptbl_into(&self.genome, &mut self.pt_l, &mut self.pt_r);
+            let is_static_pw = self.genome.pt_lfo_speed == 0
+                && self.genome.pt_att_ticks == 0
+                && self.genome.pt_len == 0;
+            if is_static_pw || self.genome.pt_init != prev_pt_init {
+                let init_pw = (self.genome.pt_init & 0x0FFF) as i32;
+                self.cur_pulse = if init_pw == 0 { 0x0800 } else { init_pw };
+            }
+            if !prev_run_pulse_exec || is_static_pw || self.pt_ptr > self.pt_len {
+                self.pt_ptr = if self.pt_len > 0 { 1 } else { 0 };
+                self.pt_time = 0;
+            }
+        } else {
+            self.pt_len = 0;
+            self.pt_ptr = 0;
+            self.pt_time = 0;
+            let init_pw = (self.genome.pt_init & 0x0FFF) as i32;
+            self.cur_pulse = if init_pw == 0 { 0x0800 } else { init_pw };
+        }
+
+        self.ft_len = if self.filter.filt_enabled != 0 {
+            build_ftbl_into(
+                &self.filter,
+                self.is_6581,
+                self.midi_pitch,
+                &mut self.ft_l,
+                &mut self.ft_r,
+            )
+        } else {
+            0
+        };
+        if self.has_filter {
+            let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x04 };
+            if !prev_has_filter
+                || self.filter.filt_cutoff != prev_filt_cutoff
+                || self.filter.filt_res != prev_filt_res
+            {
+                self.cur_filt_cutoff = apply_filter_keytrack(
+                    self.filter.filt_cutoff.clamp(cut_floor, 0xFF),
+                    self.midi_pitch,
+                    self.filter.filt_res,
+                    self.is_6581,
+                )
+                .clamp(cut_floor, 0xFF);
+            }
+            self.cur_filt_res = self.filter.filt_res & 0x0F;
+            let fm = self.filter.filt_mode & 0xF0;
+            self.cur_filt_mode = if (fm & 0x70) != 0 { fm | 0x80 } else { 0x90 };
+            if !prev_has_filter || self.ft_ptr > self.ft_len {
+                self.ft_ptr = if self.ft_len > 0 { 1 } else { 0 };
+                self.ft_time = 0;
+            }
+        } else {
+            self.ft_ptr = 0;
+            self.ft_time = 0;
+            self.cur_filt_cutoff = 0xFF;
+            self.cur_filt_res = 0;
+            self.cur_filt_mode = 0x90;
+        }
+
+        if self.genome.vibdelay != prev_vibdelay {
+            self.vib_delay = self.genome.vibdelay;
+        }
+        self.vib_cmp = self.genome.vib_cmp & 0x7F;
+        self.vib_shift = self.genome.vib_shift.clamp(2, 7);
+        self.has_stbl = self.vib_delay > 0 || self.genome.has_vib != 0;
+        let firstwave = self.genome.firstwave;
+        self.need_mod = (0..self.wt_len).any(|i| (self.genome.wt_wave[i] & 0x06) != 0)
+            || (firstwave < 0xFE && (firstwave & 0x06) != 0);
+
+        self.write_sid_registers();
     }
 
     fn release(&mut self) {
@@ -757,17 +924,29 @@ impl LiveSidSynth {
     pub fn note_on(
         &mut self,
         note: &SidPreviewNote,
+        inst_id: u16,
+        velocity: f32,
         is_6581: bool,
         multispeed: i32,
         auto_release_sec: f32,
     ) {
-        self.notes_on(std::slice::from_ref(note), note.pitch, is_6581, multispeed, auto_release_sec);
+        self.notes_on(
+            std::slice::from_ref(note),
+            &[inst_id],
+            note.pitch,
+            velocity,
+            is_6581,
+            multispeed,
+            auto_release_sec,
+        );
     }
 
     pub fn notes_on(
         &mut self,
         notes: &[SidPreviewNote],
+        inst_ids: &[u16],
         key_pitch: i32,
+        velocity: f32,
         is_6581: bool,
         multispeed: i32,
         auto_release_sec: f32,
@@ -782,7 +961,7 @@ impl LiveSidSynth {
             }
         }
 
-        for note in notes {
+        for (idx, note) in notes.iter().enumerate() {
             self.age_counter = self.age_counter.wrapping_add(1);
             let age = self.age_counter;
             let slot = self
@@ -806,8 +985,11 @@ impl LiveSidSynth {
                         .unwrap_or(0)
                 });
 
+            let inst_id = inst_ids.get(idx).copied().unwrap_or(0);
             self.voices[slot].trigger(
                 note,
+                inst_id,
+                velocity,
                 key_pitch,
                 is_6581,
                 multispeed,
@@ -815,6 +997,14 @@ impl LiveSidSynth {
                 self.sample_rate,
                 age,
             );
+        }
+    }
+
+    pub fn update_params(&mut self, inst_id: u16, patch: &SidSynthPatch) {
+        for v in &mut self.voices {
+            if v.active && (inst_id == 0 || v.inst_id == inst_id) {
+                v.update_params(patch);
+            }
         }
     }
 
@@ -884,7 +1074,7 @@ mod tests {
         let mut synth = LiveSidSynth::new();
         synth.set_sample_rate(44100);
         let note = make_test_note(0x06, 0x46, 0x21);
-        synth.note_on(&note, false, 1, 0.0);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
 
         let mut peak_early = 0.0f32;
         let mut peak_late = 0.0f32;
@@ -909,7 +1099,7 @@ mod tests {
         let mut synth = LiveSidSynth::new();
         synth.set_sample_rate(44100);
         let note = make_test_note(0x09, 0xCA, 0x41);
-        synth.note_on(&note, false, 1, 0.0);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
         for _ in 0..8820 {
             synth.render_sample(44100);
         }
@@ -933,7 +1123,7 @@ mod tests {
         let mut synth = LiveSidSynth::new();
         synth.set_sample_rate(44100);
         let note = make_test_note(0x19, 0xA6, 0x41);
-        synth.note_on(&note, false, 1, 0.0);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
         let first = synth.render_sample(44100).abs();
         assert!(first < 0.02, "first sample should start near zero via SID ADSR, got {first}");
     }
@@ -948,7 +1138,7 @@ mod tests {
         // Raw GT2 StL value with bit 7 set (0x80 | 0x04 = 0x84)
         note.genome.vib_cmp = 0x84;
         note.genome.vib_shift = 5;
-        synth.note_on(&note, false, 1, 0.0);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
 
         let base_freq = synth.voices[0].cur_freq_word;
         let mut min_freq = base_freq;
@@ -1015,7 +1205,7 @@ mod tests {
             filter: fs,
             has_filter: 1,
         };
-        live.note_on(&note, false, 1, 0.30);
+        live.note_on(&note, 1, 1.0, false, 1, 0.30);
         let n = off_wav.len().min(26460);
         let mut live_wav = Vec::with_capacity(n);
         for _ in 0..n {
@@ -1046,8 +1236,8 @@ mod tests {
         let note_high = make_test_note(0x06, 0xA6, 0x21);
         let note_low = make_test_note(0x06, 0xA6, 0x41);
 
-        synth.notes_on(std::slice::from_ref(&note_high), 120, false, 1, 0.0);
-        synth.notes_on(std::slice::from_ref(&note_low), 5, false, 1, 0.0);
+        synth.notes_on(std::slice::from_ref(&note_high), &[1], 120, 1.0, false, 1, 0.0);
+        synth.notes_on(std::slice::from_ref(&note_low), &[1], 5, 1.0, false, 1, 0.0);
         assert!(synth.voices.iter().any(|v| v.active && v.gate_held && v.key_pitch == 108));
         assert!(synth.voices.iter().any(|v| v.active && v.gate_held && v.key_pitch == 12));
 
@@ -1076,7 +1266,7 @@ mod tests {
 
         let mut synth = LiveSidSynth::new();
         synth.set_sample_rate(44100);
-        synth.note_on(&note, false, 1, 0.0);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
         for _ in 0..(44100 / 8) {
             let _ = synth.render_sample(44100);
         }
@@ -1100,7 +1290,7 @@ mod tests {
 
         let mut synth_up = LiveSidSynth::new();
         synth_up.set_sample_rate(44100);
-        synth_up.note_on(&note_up, false, 1, 0.0);
+        synth_up.note_on(&note_up, 1, 1.0, false, 1, 0.0);
         let base_freq = synth_up.voices[0].cur_freq_word;
         synth_up.voices[0].step_frame();
         assert_eq!(synth_up.voices[0].porta_speed, 0x20);
@@ -1121,7 +1311,7 @@ mod tests {
 
         let mut synth_dn = LiveSidSynth::new();
         synth_dn.set_sample_rate(44100);
-        synth_dn.note_on(&note_dn, false, 1, 0.0);
+        synth_dn.note_on(&note_dn, 1, 1.0, false, 1, 0.0);
         let base_freq_dn = synth_dn.voices[0].cur_freq_word;
         synth_dn.voices[0].step_frame();
         assert_eq!(synth_dn.voices[0].porta_speed, -0x15);
@@ -1146,7 +1336,7 @@ mod tests {
 
         let mut synth_vib = LiveSidSynth::new();
         synth_vib.set_sample_rate(44100);
-        synth_vib.note_on(&note_vib, false, 1, 0.0);
+        synth_vib.note_on(&note_vib, 1, 1.0, false, 1, 0.0);
         let base_freq_vib = synth_vib.voices[0].cur_freq_word;
         synth_vib.voices[0].step_frame();
         assert!(synth_vib.voices[0].has_stbl);
@@ -1169,7 +1359,7 @@ mod tests {
 
         let mut synth_hi = LiveSidSynth::new();
         synth_hi.set_sample_rate(44100);
-        synth_hi.note_on(&note_f8_hi, false, 1, 0.0);
+        synth_hi.note_on(&note_f8_hi, 1, 1.0, false, 1, 0.0);
         synth_hi.voices[0].step_frame();
         assert_eq!(synth_hi.voices[0].wt_ptr, 0, "0xF8 > wt_len must stop WTBL (ptr=0)");
 
@@ -1182,7 +1372,7 @@ mod tests {
 
         let mut synth_zero = LiveSidSynth::new();
         synth_zero.set_sample_rate(44100);
-        synth_zero.note_on(&note_f8_zero, false, 1, 0.0);
+        synth_zero.note_on(&note_f8_zero, 1, 1.0, false, 1, 0.0);
         synth_zero.voices[0].step_frame();
         assert_eq!(synth_zero.voices[0].wt_ptr, 0, "0xF8 00 must stop WTBL (ptr=0)");
 
@@ -1203,7 +1393,7 @@ mod tests {
 
         let mut synth_pf = LiveSidSynth::new();
         synth_pf.set_sample_rate(44100);
-        synth_pf.note_on(&note_f9_fa, false, 1, 0.0);
+        synth_pf.note_on(&note_f9_fa, 1, 1.0, false, 1, 0.0);
         assert!(synth_pf.voices[0].pt_len > 0 && synth_pf.voices[0].ft_len > 0);
         synth_pf.voices[0].step_frame(); // 0xF9 99
         assert_eq!(synth_pf.voices[0].pt_ptr, 0, "0xF9 > pt_len must stop PTBL (ptr=0)");
@@ -1225,7 +1415,7 @@ mod tests {
 
         let mut synth = LiveSidSynth::new();
         synth.set_sample_rate(44100);
-        synth.note_on(&note, false, 1, 0.0);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
         assert!(!synth.voices[0].has_filter);
         synth.voices[0].step_frame();
         assert_eq!(synth.voices[0].cur_filt_cutoff, 0x37);
@@ -1249,7 +1439,7 @@ mod tests {
 
         let mut synth = LiveSidSynth::new();
         synth.set_sample_rate(44100);
-        synth.note_on(&note, false, 1, 0.0);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
         assert!(
             synth.voices[0].run_pulse_exec,
             "0xF7 0x41 in WTBL must enable run_pulse_exec"
@@ -1267,6 +1457,237 @@ mod tests {
         assert_ne!(
             synth.voices[0].cur_pulse, 0x0400,
             "PTBL LFO should modulate pulse width after 0xF7 0x41"
+        );
+    }
+
+    #[test]
+    fn update_params_modulates_sustained_voice_without_resetting_envelope() {
+        let mut note = make_test_note(0x00, 0xF0, 0x41);
+        note.has_filter = 1;
+        note.filter.filt_enabled = 1;
+        note.filter.filt_mode = 0x90;
+        note.filter.filt_cutoff = 0x30;
+        note.filter.filt_res = 4;
+        note.filter.filt_voice_mask = 0x01;
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, 7, 1.0, false, 1, 0.0);
+
+        for _ in 0..4410 {
+            let _ = synth.render_sample(44100);
+        }
+        assert!(synth.voices[0].active && synth.voices[0].gate_held);
+        let env_before = synth.voices[0].sid.env.envelope_counter;
+        assert!(env_before > 200, "expected sustained envelope before update, got {env_before}");
+
+        let mut updated_genome = note.genome;
+        updated_genome.ad = 0x24;
+        updated_genome.sr = 0xB8;
+        updated_genome.pt_init = 0x0380;
+        updated_genome.wt_wave[0] = 0x21;
+        let mut updated_filter = note.filter;
+        updated_filter.filt_cutoff = 0xB4;
+        updated_filter.filt_res = 9;
+        let patch = SidSynthPatch {
+            genome: updated_genome,
+            filter: updated_filter,
+            has_filter: 1,
+        };
+        synth.update_params(7, &patch);
+
+        let v = &synth.voices[0];
+        assert!(v.active && v.gate_held);
+        assert_eq!(v.cur_ad, 0x24);
+        assert_eq!(v.cur_sr, 0xB8);
+        assert_eq!(v.cur_filt_cutoff, 0xB4);
+        assert_eq!(v.cur_filt_res, 9);
+        assert_eq!(v.cur_pulse, 0x0380);
+        assert_eq!(v.cur_wave, 0x21);
+        assert_eq!(
+            v.sid.env.envelope_counter, env_before,
+            "update_params must not reset envelope counter"
+        );
+
+        let mut peak_after = 0.0f32;
+        for _ in 0..441 {
+            peak_after = peak_after.max(synth.render_sample(44100).abs());
+        }
+        assert!(peak_after > 0.05, "sustained note dropped to silence after update_params: {peak_after}");
+    }
+
+    #[test]
+    fn trigger_velocity_scales_rms_and_peak_proportionally() {
+        let note = make_test_note(0x00, 0xF0, 0x21);
+
+        let mut synth_soft = LiveSidSynth::new();
+        synth_soft.set_sample_rate(44100);
+        synth_soft.note_on(&note, 1, 0.25, false, 1, 0.0);
+
+        let mut synth_loud = LiveSidSynth::new();
+        synth_loud.set_sample_rate(44100);
+        synth_loud.note_on(&note, 1, 1.0, false, 1, 0.0);
+
+        let mut rms_soft = 0.0f64;
+        let mut rms_loud = 0.0f64;
+        let mut peak_soft = 0.0f32;
+        let mut peak_loud = 0.0f32;
+        let n = 8820;
+        for _ in 0..n {
+            let s = synth_soft.render_sample(44100);
+            let l = synth_loud.render_sample(44100);
+            rms_soft += (s as f64) * (s as f64);
+            rms_loud += (l as f64) * (l as f64);
+            peak_soft = peak_soft.max(s.abs());
+            peak_loud = peak_loud.max(l.abs());
+        }
+        rms_soft = (rms_soft / n as f64).sqrt();
+        rms_loud = (rms_loud / n as f64).sqrt();
+
+        assert!(peak_soft > 0.02, "soft velocity (0.25) must remain clearly audible, got {peak_soft}");
+        assert!(
+            peak_loud > peak_soft * 2.0 && rms_loud > rms_soft * 2.0,
+            "velocity 1.0 should be >2x louder than 0.25: soft=({rms_soft:.4},{peak_soft:.4}), loud=({rms_loud:.4},{peak_loud:.4})"
+        );
+    }
+
+    #[test]
+    fn retrigger_simulates_hard_restart_and_legato_without_cold_reset() {
+        let mut note = make_test_note(0x00, 0xF0, 0x41);
+        note.genome.firstwave = 0x41;
+        note.genome.gatetimer = 0x02;
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, 1, 1.0, false, 1, 0.0);
+        for _ in 0..2205 {
+            let _ = synth.render_sample(44100);
+        }
+        synth.note_off(60);
+
+        let mut legato_note = make_test_note(0x00, 0xF0, 0x41);
+        legato_note.pitch = 64;
+        legato_note.genome.firstwave = 0xFF;
+        let acc_before = synth.voices[0].sid.wave.accumulator;
+        synth.voices[0].trigger(&legato_note, 1, 1.0, 64, false, 1, 0.0, 44100, 2);
+        assert!(synth.voices[0].initialized);
+        assert_eq!(synth.voices[0].sid.wave.accumulator, acc_before);
+    }
+
+    #[test]
+    fn trigger_hr_ticks_zero_and_inactive_skip_forced_hr_and_nan_velocity_falls_back_to_one() {
+        // 1. NaN velocity falls back to 1.0 (not NaN dyn_gain!)
+        let mut note = make_test_note(0x00, 0xF0, 0x41);
+        note.genome.firstwave = 0x41;
+        note.genome.gatetimer = 0x00; // hr_ticks == 0
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, 1, f32::NAN, false, 1, 0.0);
+        assert!(
+            synth.voices[0].dyn_gain.is_finite()
+                && (synth.voices[0].dyn_gain - note.dyn_val).abs() < 1e-6,
+            "NaN velocity must fall back to 1.0 (dyn_gain == dyn_val), got dyn_gain={}",
+            synth.voices[0].dyn_gain
+        );
+        for _ in 0..441 {
+            let s = synth.render_sample(44100);
+            assert!(s.is_finite(), "rendered sample must remain finite after NaN velocity");
+        }
+
+        // 2. Active retrigger with gatetimer = 0x00 (hr_ticks == 0) does zero forced HR (envelope stays high)
+        let env_active_before = synth.voices[0].sid.env.envelope_counter;
+        assert!(env_active_before > 200);
+        synth.voices[0].trigger(&note, 1, 1.0, 60, false, 1, 0.0, 44100, 2);
+        assert!(
+            synth.voices[0].sid.env.envelope_counter > 200,
+            "hr_ticks == 0 must not discharge envelope via forced HR (got {})",
+            synth.voices[0].sid.env.envelope_counter
+        );
+
+        // 3. Active retrigger with gatetimer = 0x40 (hr_ticks == 0, no_gate_off) renders 0 samples
+        note.genome.gatetimer = 0x40;
+        let acc_before_no_gate = synth.voices[0].sid.wave.accumulator;
+        synth.voices[0].trigger(&note, 1, 1.0, 60, false, 1, 0.0, 44100, 3);
+        assert_eq!(
+            synth.voices[0].sid.wave.accumulator, acc_before_no_gate,
+            "hr_ticks == 0 with no_gate_off must render zero samples"
+        );
+
+        // 4. Inactive retrigger (after release) with hr_ticks == 2 must skip dummy HR rendering
+        note.genome.gatetimer = 0x02;
+        synth.voices[0].active = false;
+        let acc_inactive_before = synth.voices[0].sid.wave.accumulator;
+        synth.voices[0].trigger(&note, 1, 1.0, 60, false, 1, 0.0, 44100, 4);
+        assert_eq!(
+            synth.voices[0].sid.wave.accumulator, acc_inactive_before,
+            "inactive voice trigger must not render/discard dummy HR samples"
+        );
+    }
+
+    #[test]
+    fn update_params_preserves_expired_oneshot_envelopes_and_vib_delay() {
+        let mut note = make_test_note(0x00, 0xF0, 0x41);
+        note.genome.pt_init = 0x0400;
+        note.genome.pt_att_ticks = 3;
+        note.genome.pt_att_delta = 16;
+        note.genome.pt_lfo_speed = 0;
+        note.genome.has_vib = 1;
+        note.genome.vibdelay = 6;
+        note.genome.vib_cmp = 4;
+        note.genome.vib_shift = 4;
+        note.has_filter = 1;
+        note.filter.filt_enabled = 1;
+        note.filter.filt_mode = 0x90;
+        note.filter.filt_cutoff = 0x40;
+        note.filter.filt_res = 4;
+        note.filter.filt_voice_mask = 0x01;
+        note.filter.filt_env_ticks = 3;
+        note.filter.filt_env_delta = 8;
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, 5, 1.0, false, 1, 0.0);
+
+        // Advance enough frames so one-shot PTBL & FTBL finish (pt_ptr == 0, ft_ptr == 0)
+        // and vib_delay counts down to 1 (vibrato already engaged).
+        for _ in 0..8 {
+            synth.voices[0].step_frame();
+        }
+        let v_before = &synth.voices[0];
+        assert_eq!(v_before.pt_ptr, 0, "one-shot PTBL must have expired");
+        assert_eq!(v_before.ft_ptr, 0, "one-shot FTBL must have expired");
+        assert_eq!(v_before.vib_delay, 1, "vib_delay must have counted down to 1");
+        let settled_pw = v_before.cur_pulse;
+        let settled_cutoff = v_before.cur_filt_cutoff;
+        assert_ne!(settled_pw, 0x0400);
+        assert_ne!(settled_cutoff, 0x40);
+
+        // Tweak unrelated ADSR parameters via update_params
+        let mut tweaked_genome = note.genome;
+        tweaked_genome.ad = 0x15;
+        tweaked_genome.sr = 0xC8;
+        synth.update_params(
+            5,
+            &SidSynthPatch {
+                genome: tweaked_genome,
+                filter: note.filter,
+                has_filter: 1,
+            },
+        );
+
+        let v_after = &synth.voices[0];
+        assert_eq!(v_after.cur_ad, 0x15);
+        assert_eq!(v_after.cur_sr, 0xC8);
+        assert_eq!(v_after.pt_ptr, 0, "update_params must NOT restart expired one-shot PW envelope");
+        assert_eq!(v_after.cur_pulse, settled_pw, "update_params must preserve settled PW");
+        assert_eq!(v_after.ft_ptr, 0, "update_params must NOT restart expired one-shot filter envelope");
+        assert_eq!(
+            v_after.cur_filt_cutoff, settled_cutoff,
+            "update_params must preserve settled filter cutoff"
+        );
+        assert_eq!(
+            v_after.vib_delay, 1,
+            "update_params must NOT reset vib_delay when unrelated params are tweaked"
         );
     }
 }
