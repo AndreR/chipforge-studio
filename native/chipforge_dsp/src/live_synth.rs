@@ -218,6 +218,7 @@ struct LiveVoice {
     cur_filt_cutoff: u8,
     cur_filt_res: u8,
     cur_filt_mode: u8,
+    cur_master_vol: u8,
 
     vib_delay: u8,
     vib_cmp: u8,
@@ -274,6 +275,7 @@ impl LiveVoice {
             cur_filt_cutoff: 0xFF,
             cur_filt_res: 0,
             cur_filt_mode: 0x90,
+            cur_master_vol: 0x0F,
             vib_delay: 0,
             vib_cmp: 4,
             vib_shift: 4,
@@ -363,8 +365,15 @@ impl LiveVoice {
 
         let init_pw = (self.genome.pt_init & 0x0FFF) as i32;
         self.cur_pulse = if init_pw == 0 { 0x0800 } else { init_pw };
+        let wt_uses_pulse = (0..self.wt_len).any(|i| {
+            let w = self.genome.wt_wave[i];
+            let n = self.genome.wt_note[i];
+            (w == 0xF7 && (0x40..0xE0).contains(&n) && (n & 0x40) != 0)
+                || ((0x10..0xE0).contains(&w) && (w & 0x40) != 0)
+        });
         self.run_pulse_exec = genome_uses_pulse(&self.genome)
-            || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0);
+            || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0)
+            || wt_uses_pulse;
         if self.run_pulse_exec {
             self.pt_len = build_ptbl_into(&self.genome, &mut self.pt_l, &mut self.pt_r);
             self.pt_ptr = if self.pt_len > 0 { 1 } else { 0 };
@@ -374,14 +383,18 @@ impl LiveVoice {
         }
         self.pt_time = 0;
 
-        if self.has_filter {
-            self.ft_len = build_ftbl_into(
+        self.ft_len = if self.filter.filt_enabled != 0 {
+            build_ftbl_into(
                 &self.filter,
                 is_6581,
                 self.midi_pitch,
                 &mut self.ft_l,
                 &mut self.ft_r,
-            );
+            )
+        } else {
+            0
+        };
+        if self.has_filter {
             self.ft_ptr = if self.ft_len > 0 { 1 } else { 0 };
             let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
             self.cur_filt_cutoff = apply_filter_keytrack(
@@ -395,13 +408,13 @@ impl LiveVoice {
             let fm = self.filter.filt_mode & 0xF0;
             self.cur_filt_mode = if (fm & 0x70) != 0 { fm | 0x80 } else { 0x90 };
         } else {
-            self.ft_len = 0;
             self.ft_ptr = 0;
             self.cur_filt_cutoff = 0xFF;
             self.cur_filt_res = 0;
             self.cur_filt_mode = 0x90;
         }
         self.ft_time = 0;
+        self.cur_master_vol = 0x0F;
 
         self.vib_delay = self.genome.vibdelay;
         self.vib_cmp = self.genome.vib_cmp & 0x7F;
@@ -462,10 +475,10 @@ impl LiveVoice {
             self.sid.filter.write_fc_lo(0x00);
             self.sid.filter.write_fc_hi(self.cur_filt_cutoff);
             self.sid.filter.write_res_filt(((self.cur_filt_res & 0x0F) << 4) | 0x01);
-            self.sid.filter.write_mode_vol((self.cur_filt_mode & 0x70) | 0x0F);
+            self.sid.filter.write_mode_vol((self.cur_filt_mode & 0x70) | (self.cur_master_vol & 0x0F));
         } else {
             self.sid.filter.write_res_filt(0x00);
-            self.sid.filter.write_mode_vol(0x0F);
+            self.sid.filter.write_mode_vol(self.cur_master_vol & 0x0F);
         }
     }
 
@@ -526,22 +539,78 @@ impl LiveVoice {
             let note_b = self.genome.wt_note[self.wt_ptr - 1];
             if wave_b >= 0xF0 {
                 let cmd_num = wave_b & 0x0F;
-                if cmd_num == 0x01 {
-                    self.porta_speed = note_b as i32;
-                } else if cmd_num == 0x02 {
-                    self.porta_speed = -(note_b as i32);
-                } else if cmd_num == 0x05 {
-                    self.cur_ad = note_b;
-                } else if cmd_num == 0x06 {
-                    self.cur_sr = note_b;
-                } else if cmd_num == 0x07 {
-                    self.cur_wave = note_b;
+                match cmd_num {
+                    0x01 => self.porta_speed = note_b as i32,
+                    0x02 => self.porta_speed = -(note_b as i32),
+                    0x04 => {
+                        if note_b == 0 {
+                            self.has_stbl = false;
+                        } else {
+                            self.has_stbl = true;
+                        }
+                    }
+                    0x05 => self.cur_ad = note_b,
+                    0x06 => self.cur_sr = note_b,
+                    0x07 => self.cur_wave = note_b,
+                    0x08 => {
+                        let target = note_b as usize;
+                        self.wt_ptr = if target >= 1 && target <= self.wt_len {
+                            target
+                        } else {
+                            0
+                        };
+                        self.wt_wavetime = 0;
+                    }
+                    0x09 => {
+                        let target = note_b as usize;
+                        self.pt_ptr = if target >= 1 && target <= self.pt_len {
+                            target
+                        } else {
+                            0
+                        };
+                        self.pt_time = 0;
+                        self.run_pulse_exec = self.pt_ptr > 0;
+                    }
+                    0x0A => {
+                        let target = note_b as usize;
+                        self.ft_ptr = if target >= 1 && target <= self.ft_len {
+                            target
+                        } else {
+                            0
+                        };
+                        self.ft_time = 0;
+                        if self.ft_ptr > 0 {
+                            self.has_filter = true;
+                        }
+                    }
+                    0x0B => {
+                        if note_b == 0 {
+                            self.ft_ptr = 0;
+                            self.ft_time = 0;
+                            self.has_filter = false;
+                            self.cur_filt_res = 0;
+                        } else {
+                            self.cur_filt_res = (note_b >> 4) & 0x0F;
+                            self.has_filter = (note_b & 0x07) != 0;
+                        }
+                    }
+                    0x0C => {
+                        self.cur_filt_cutoff = note_b;
+                    }
+                    0x0D => {
+                        self.cur_master_vol = note_b & 0x0F;
+                    }
+                    0x0E => {
+                        self.wt_ptr = 0;
+                    }
+                    _ => {}
                 }
-                self.wt_ptr += 1;
-                if self.wt_ptr > self.wt_len {
-                    self.wt_ptr = self.wt_loop.map_or(0, |l| l + 1);
+                if cmd_num != 0x08 && cmd_num != 0x0E && self.wt_ptr > 0 {
+                    self.wt_ptr += 1;
+                    if self.wt_ptr > self.wt_len {
+                        self.wt_ptr = self.wt_loop.map_or(0, |l| l + 1);
+                    }
                 }
-                skip_tickn_effects = true;
             } else {
                 if wave_b > 0x0F {
                     if wave_b < 0xE0 {
@@ -988,5 +1057,216 @@ mod tests {
 
         synth.note_off(5);
         assert!(synth.voices.iter().all(|v| !v.gate_held));
+    }
+
+    #[test]
+    fn live_voice_executes_inline_wtbl_fx_f7_fc_fd_fb() {
+        let mut note = make_test_note(0x00, 0xF0, 0x41);
+        note.genome.wt_len = 5;
+        note.genome.wt_wave[0] = 0x41;
+        note.genome.wt_note[0] = 0x00;
+        note.genome.wt_wave[1] = 0xF7;
+        note.genome.wt_note[1] = 0x21; // Set wave -> Triangle
+        note.genome.wt_wave[2] = 0xFC;
+        note.genome.wt_note[2] = 0x48; // Set cutoff
+        note.genome.wt_wave[3] = 0xFD;
+        note.genome.wt_note[3] = 0x0A; // Set master vol
+        note.genome.wt_wave[4] = 0xFB;
+        note.genome.wt_note[4] = 0x00; // Stop filter
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, false, 1, 0.0);
+        for _ in 0..(44100 / 8) {
+            let _ = synth.render_sample(44100);
+        }
+        let v = &synth.voices[0];
+        assert_eq!(v.cur_wave, 0x21);
+        assert_eq!(v.cur_filt_cutoff, 0x48);
+        assert_eq!(v.cur_master_vol, 0x0A);
+        assert!(!v.has_filter);
+    }
+
+    #[test]
+    fn wtbl_f1_f2_f4_execute_tickn_effects_on_same_frame() {
+        // 0xF1 porta up executes TICKNEFFECTS on the same frame
+        let mut note_up = make_test_note(0x00, 0xF0, 0x21);
+        note_up.genome.firstwave = 0x21;
+        note_up.genome.wt_len = 2;
+        note_up.genome.wt_wave[0] = 0xF1;
+        note_up.genome.wt_note[0] = 0x20;
+        note_up.genome.wt_wave[1] = 0xFE;
+        note_up.genome.wt_note[1] = 0x00;
+
+        let mut synth_up = LiveSidSynth::new();
+        synth_up.set_sample_rate(44100);
+        synth_up.note_on(&note_up, false, 1, 0.0);
+        let base_freq = synth_up.voices[0].cur_freq_word;
+        synth_up.voices[0].step_frame();
+        assert_eq!(synth_up.voices[0].porta_speed, 0x20);
+        assert_eq!(
+            synth_up.voices[0].cur_freq_word,
+            base_freq + 0x20,
+            "0xF1 must step portamento in TICKNEFFECTS on its execution frame"
+        );
+
+        // 0xF2 porta down executes TICKNEFFECTS on the same frame
+        let mut note_dn = make_test_note(0x00, 0xF0, 0x21);
+        note_dn.genome.firstwave = 0x21;
+        note_dn.genome.wt_len = 2;
+        note_dn.genome.wt_wave[0] = 0xF2;
+        note_dn.genome.wt_note[0] = 0x15;
+        note_dn.genome.wt_wave[1] = 0xFE;
+        note_dn.genome.wt_note[1] = 0x00;
+
+        let mut synth_dn = LiveSidSynth::new();
+        synth_dn.set_sample_rate(44100);
+        synth_dn.note_on(&note_dn, false, 1, 0.0);
+        let base_freq_dn = synth_dn.voices[0].cur_freq_word;
+        synth_dn.voices[0].step_frame();
+        assert_eq!(synth_dn.voices[0].porta_speed, -0x15);
+        assert_eq!(
+            synth_dn.voices[0].cur_freq_word,
+            base_freq_dn - 0x15,
+            "0xF2 must step portamento in TICKNEFFECTS on its execution frame"
+        );
+
+        // 0xF4 vibrato executes TICKNEFFECTS on the same frame
+        let mut note_vib = make_test_note(0x00, 0xF0, 0x21);
+        note_vib.genome.firstwave = 0x21;
+        note_vib.genome.has_vib = 0;
+        note_vib.genome.vibdelay = 0;
+        note_vib.genome.vib_cmp = 4;
+        note_vib.genome.vib_shift = 4;
+        note_vib.genome.wt_len = 2;
+        note_vib.genome.wt_wave[0] = 0xF4;
+        note_vib.genome.wt_note[0] = 0x01;
+        note_vib.genome.wt_wave[1] = 0xFE;
+        note_vib.genome.wt_note[1] = 0x00;
+
+        let mut synth_vib = LiveSidSynth::new();
+        synth_vib.set_sample_rate(44100);
+        synth_vib.note_on(&note_vib, false, 1, 0.0);
+        let base_freq_vib = synth_vib.voices[0].cur_freq_word;
+        synth_vib.voices[0].step_frame();
+        assert!(synth_vib.voices[0].has_stbl);
+        assert_ne!(
+            synth_vib.voices[0].cur_freq_word,
+            base_freq_vib,
+            "0xF4 must step vibrato in TICKNEFFECTS on its execution frame"
+        );
+    }
+
+    #[test]
+    fn wtbl_out_of_range_table_jumps_f8_f9_fa_stop_instead_of_clamping() {
+        // 0xF8 out-of-range (> wt_len) stops wt_ptr at 0
+        let mut note_f8_hi = make_test_note(0x00, 0xF0, 0x41);
+        note_f8_hi.genome.firstwave = 0x41;
+        note_f8_hi.genome.wt_len = 2;
+        note_f8_hi.genome.wt_wave[0] = 0xF8;
+        note_f8_hi.genome.wt_note[0] = 99;
+        note_f8_hi.genome.wt_wave[1] = 0x21;
+
+        let mut synth_hi = LiveSidSynth::new();
+        synth_hi.set_sample_rate(44100);
+        synth_hi.note_on(&note_f8_hi, false, 1, 0.0);
+        synth_hi.voices[0].step_frame();
+        assert_eq!(synth_hi.voices[0].wt_ptr, 0, "0xF8 > wt_len must stop WTBL (ptr=0)");
+
+        // 0xF8 target 0 stops wt_ptr at 0
+        let mut note_f8_zero = make_test_note(0x00, 0xF0, 0x41);
+        note_f8_zero.genome.firstwave = 0x41;
+        note_f8_zero.genome.wt_len = 2;
+        note_f8_zero.genome.wt_wave[0] = 0xF8;
+        note_f8_zero.genome.wt_note[0] = 0;
+
+        let mut synth_zero = LiveSidSynth::new();
+        synth_zero.set_sample_rate(44100);
+        synth_zero.note_on(&note_f8_zero, false, 1, 0.0);
+        synth_zero.voices[0].step_frame();
+        assert_eq!(synth_zero.voices[0].wt_ptr, 0, "0xF8 00 must stop WTBL (ptr=0)");
+
+        // 0xF9 / 0xFA out-of-range (> pt_len / > ft_len) stop their tables instead of clamping
+        let mut note_f9_fa = make_test_note(0x00, 0xF0, 0x41);
+        note_f9_fa.genome.firstwave = 0x41;
+        note_f9_fa.genome.wt_len = 3;
+        note_f9_fa.genome.wt_wave[0] = 0xF9;
+        note_f9_fa.genome.wt_note[0] = 99;
+        note_f9_fa.genome.wt_wave[1] = 0xFA;
+        note_f9_fa.genome.wt_note[1] = 99;
+        note_f9_fa.genome.wt_wave[2] = 0xFE;
+        note_f9_fa.genome.wt_note[2] = 0x00;
+        note_f9_fa.has_filter = 1;
+        note_f9_fa.filter.filt_enabled = 1;
+        note_f9_fa.filter.filt_mode = 0x90;
+        note_f9_fa.filter.filt_cutoff = 0x60;
+
+        let mut synth_pf = LiveSidSynth::new();
+        synth_pf.set_sample_rate(44100);
+        synth_pf.note_on(&note_f9_fa, false, 1, 0.0);
+        assert!(synth_pf.voices[0].pt_len > 0 && synth_pf.voices[0].ft_len > 0);
+        synth_pf.voices[0].step_frame(); // 0xF9 99
+        assert_eq!(synth_pf.voices[0].pt_ptr, 0, "0xF9 > pt_len must stop PTBL (ptr=0)");
+        assert!(!synth_pf.voices[0].run_pulse_exec);
+        synth_pf.voices[0].step_frame(); // 0xFA 99
+        assert_eq!(synth_pf.voices[0].ft_ptr, 0, "0xFA > ft_len must stop FTBL (ptr=0)");
+    }
+
+    #[test]
+    fn wtbl_fc_does_not_enable_has_filter() {
+        let mut note = make_test_note(0x00, 0xF0, 0x21);
+        note.genome.firstwave = 0x21;
+        note.genome.wt_len = 2;
+        note.genome.wt_wave[0] = 0xFC;
+        note.genome.wt_note[0] = 0x37;
+        note.genome.wt_wave[1] = 0xFE;
+        note.genome.wt_note[1] = 0x00;
+        note.has_filter = 0;
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, false, 1, 0.0);
+        assert!(!synth.voices[0].has_filter);
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].cur_filt_cutoff, 0x37);
+        assert!(
+            !synth.voices[0].has_filter,
+            "0xFC must set cutoff only without enabling $D417 filter routing"
+        );
+    }
+
+    #[test]
+    fn wtbl_f7_pulse_enables_run_pulse_exec_and_builds_ptbl() {
+        let mut note = make_test_note(0x00, 0xF0, 0x21);
+        note.genome.wt_len = 2;
+        note.genome.wt_wave[0] = 0x21;
+        note.genome.wt_note[0] = 0x00;
+        note.genome.wt_wave[1] = 0xF7;
+        note.genome.wt_note[1] = 0x41; // Switch to Pulse wave
+        note.genome.pt_init = 0x0400;
+        note.genome.pt_lfo_ticks = 8;
+        note.genome.pt_lfo_speed = 4;
+
+        let mut synth = LiveSidSynth::new();
+        synth.set_sample_rate(44100);
+        synth.note_on(&note, false, 1, 0.0);
+        assert!(
+            synth.voices[0].run_pulse_exec,
+            "0xF7 0x41 in WTBL must enable run_pulse_exec"
+        );
+        assert!(
+            synth.voices[0].pt_len > 0 && synth.voices[0].pt_ptr >= 1,
+            "0xF7 0x41 in WTBL must build PTBL (pt_len={})",
+            synth.voices[0].pt_len
+        );
+
+        // Step past 0xF7 0x41 and advance PTBL LFO
+        synth.voices[0].step_frame();
+        synth.voices[0].step_frame();
+        assert_eq!(synth.voices[0].cur_wave, 0x41);
+        assert_ne!(
+            synth.voices[0].cur_pulse, 0x0400,
+            "PTBL LFO should modulate pulse width after 0xF7 0x41"
+        );
     }
 }
