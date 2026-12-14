@@ -212,7 +212,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         int maxWtRows = request.MaxClustersOverride is <= 12 ? 4 : 16;
         int availableVoices = !request.Layering
             ? 1
-            : (numSids >= 3 ? 3 : 2);
+            : numSids * 3;
 
         int maxRow = request.ActiveCleanEvents.Count > 0 ? request.ActiveCleanEvents.Max(e => e.R1) : 1;
         if (request.PercEvents.Count > 0)

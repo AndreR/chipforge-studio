@@ -14,6 +14,7 @@ pub fn optimize_melodic_same_chip_ex(
     brightness: f32,
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
+    rm_2v_seed: Option<(&SidGenome, &FilterSpec, f32)>,
 ) -> CrossSidVariantsResult {
     let mut out = CrossSidVariantsResult::default();
     if samples.is_empty() || samples.len() != ref_feats.len() {
@@ -160,7 +161,7 @@ pub fn optimize_melodic_same_chip_ex(
 
     // Pre-filter dry buffer per voice (per sample): `(dry_buf, n_frames, env_peak)`
     let exact_sec_dry = uniform_exact_total_sec(samples, ref_feats);
-    let render_dry_voice = |g: &SidGenome, detune_cents: f32| -> Vec<(Vec<f32>, usize, f32)> {
+    let render_dry_voice_ex = |g: &SidGenome, detune_cents: f32, voices_mode: i32| -> Vec<(Vec<f32>, usize, f32)> {
         samples
             .iter()
             .map(|s| {
@@ -169,7 +170,7 @@ pub fn optimize_melodic_same_chip_ex(
                     s.midi_pitch,
                     s.gate_sec as f64,
                     s.velocity_dyn as f64,
-                    1,
+                    voices_mode,
                     false,
                     detune_cents,
                     aa_decim,
@@ -179,6 +180,9 @@ pub fn optimize_melodic_same_chip_ex(
                 (dry, nf, ep)
             })
             .collect()
+    };
+    let render_dry_voice = |g: &SidGenome, detune_cents: f32| -> Vec<(Vec<f32>, usize, f32)> {
+        render_dry_voice_ex(g, detune_cents, 1)
     };
 
     // True MOS 8580 / 6581 single-SID shared-filter mix (B2): filtered voices summed BEFORE
@@ -254,7 +258,8 @@ pub fn optimize_melodic_same_chip_ex(
                             mut cur_vram_opt: Option<(Vec<crate::cuda_backend::VramDryBuffer>, usize)>,
                             mut cur_dry_opt: Option<Vec<Vec<(Vec<f32>, usize, f32)>>>,
                             n_steps: usize,
-                            seed: u64|
+                            seed: u64,
+                            layer0_locked: bool|
      -> (f32, Vec<CrossSidLayerSpec>) {
         let mut rng = SmallRng::seed_from_u64(seed);
         let mut cur_l = best_l;
@@ -280,8 +285,11 @@ pub fn optimize_melodic_same_chip_ex(
             let mut nxt_layers = cur_layers.clone();
             let mut nxt_mask = cur_mask.clone();
             let mut nxt_sf = cur_sf;
-            let pick = rng.random_range(0..k_len);
+            let mut pick = rng.random_range(0..k_len);
             let act = rng.random_range(0..100);
+            if layer0_locked && pick == 0 && !(20..40).contains(&act) {
+                pick = 1.min(k_len - 1);
+            }
             if act < 20 {
                 // Mutate ADSR of voice `pick`
                 let g = &mut nxt_layers[pick].genome;
@@ -367,7 +375,7 @@ pub fn optimize_melodic_same_chip_ex(
             for i in 0..k_len {
                 nxt_layers[i].filter = if nxt_mask[i] && nxt_sf.filt_enabled != 0 { nxt_sf } else { dry_f };
                 nxt_layers[i].vol = 15;
-                if i > 0 || k_len >= 3 {
+                if i > 0 || k_len >= 3 || !layer0_locked {
                     strip_ringmod_sync_bits(&mut nxt_layers[i].genome);
                 }
                 if i == 0 {
@@ -454,8 +462,10 @@ pub fn optimize_melodic_same_chip_ex(
     let mut best_2v_loss = base_1v_loss;
     if cross.has_cross_2v != 0 {
         report_subprogress(SUBSTAGE_SAME_CHIP, 5, 1, 1, base_1v_loss);
+        let mut base_l0_g = cross.cross_2v_genomes[0];
+        strip_ringmod_sync_bits(&mut base_l0_g);
         let base_l0 = CrossSidLayerSpec {
-            genome: cross.cross_2v_genomes[0],
+            genome: base_l0_g,
             filter: cross.cross_2v_filters[0],
             detune_cents: 0.0,
             vol: 15,
@@ -553,6 +563,7 @@ pub fn optimize_melodic_same_chip_ex(
                 dry2_opt,
                 36,
                 0x5C20_0001 ^ (base_l0.genome.ad as u64),
+                false,
             );
             if fin_l.is_finite() && fin_l < base_1v_loss {
                 out.has_cross_2v = 1;
@@ -678,6 +689,7 @@ pub fn optimize_melodic_same_chip_ex(
                 dry3_opt,
                 36,
                 0x5C30_0002 ^ (base3[0].genome.ad as u64),
+                false,
             );
             if fin_l.is_finite() && fin_l < best_2v_loss.min(base_1v_loss) {
                 out.has_cross_3v = 1;
@@ -690,7 +702,211 @@ pub fn optimize_melodic_same_chip_ex(
         }
     }
 
+    // --- 3. RingMod/Sync 2V (Layer 0) + 1 Independent Voice (Layer 1) -> SameChip3v (2 layers, 3 hardware voices) ---
+    if let Some((rm_g, rm_f, rm_l)) = rm_2v_seed {
+        if super::variants::genome_has_mod_bits(rm_g) {
+            report_subprogress(SUBSTAGE_SAME_CHIP, 72, 1, 1, out.cross_3v_loss.min(best_2v_loss));
+            let base_l0 = CrossSidLayerSpec {
+                genome: *rm_g,
+                filter: *rm_f,
+                detune_cents: 0.0,
+                vol: 15,
+            };
+            let dry_l0 = render_dry_voice(&base_l0.genome, 0.0);
+
+            let mut l1_cands: Vec<(SidGenome, FilterSpec, f32)> = Vec::with_capacity(8);
+            let mut push_l1_cand = |mut g: SidGenome, f: FilterSpec, det: f32| {
+                strip_ringmod_sync_bits(&mut g);
+                if !l1_cands.iter().any(|(eg, _, ed)| *eg == g && (*ed - det).abs() < 1e-3) {
+                    l1_cands.push((g, f, det));
+                }
+            };
+            if cross.has_cross_2v != 0 {
+                push_l1_cand(cross.cross_2v_genomes[1], cross.cross_2v_filters[1], cross.cross_2v_detune_cents[1]);
+                push_l1_cand(cross.cross_2v_genomes[0], cross.cross_2v_filters[0], cross.cross_2v_detune_cents[0]);
+            }
+            if cross.has_cross_3v != 0 {
+                push_l1_cand(cross.cross_3v_genomes[1], cross.cross_3v_filters[1], cross.cross_3v_detune_cents[1]);
+                push_l1_cand(cross.cross_3v_genomes[2], cross.cross_3v_filters[2], cross.cross_3v_detune_cents[2]);
+            }
+            for &(w, n_off, ad, sr, pw) in &[
+                (0x11u8, 0x00u8, 0x08u8, 0xC4u8, 0x0800u16),
+                (0x11u8, 0x0Cu8, 0x08u8, 0xC4u8, 0x0800u16),
+                (0x41u8, 0x00u8, 0x07u8, 0xA4u8, 0x0800u16),
+                (0x81u8, 0x80u8 | 58u8, 0x03u8, 0x03u8, 0x0800u16),
+            ] {
+                let mut g = SidGenome::default();
+                g.ad = ad;
+                g.sr = sr;
+                g.gatetimer = base_l0.genome.gatetimer;
+                g.firstwave = 0xFF;
+                g.pt_init = pw;
+                set_wt_rows_with_loop(&mut g, &[(w, n_off)], -1);
+                sanitize_pulsetable(&mut g);
+                enforce_nohr_noise_invariant(&mut g, ms);
+                clamp_cmd_setsr_invariant(&mut g);
+                push_l1_cand(g, dry_f, 0.0);
+            }
+
+            let mut best_rm3_init: Option<(f32, Vec<CrossSidLayerSpec>, Vec<bool>, FilterSpec, Vec<Vec<(Vec<f32>, usize, f32)>>)> = None;
+            for (c_g, c_f, c_det) in l1_cands {
+                let dry_l1 = render_dry_voice(&c_g, c_det);
+                let dry_pair = vec![dry_l0.clone(), dry_l1];
+                let base_l1 = CrossSidLayerSpec {
+                    genome: c_g,
+                    filter: c_f,
+                    detune_cents: c_det,
+                    vol: 15,
+                };
+                let mut routings: Vec<(Vec<CrossSidLayerSpec>, Vec<bool>, FilterSpec)> = Vec::new();
+                if base_l0.filter.filt_enabled != 0 {
+                    let mut l1_d = base_l1;
+                    l1_d.filter = dry_f;
+                    routings.push((vec![base_l0, l1_d], vec![true, false], base_l0.filter));
+                    let mut l1_s = base_l1;
+                    l1_s.filter = base_l0.filter;
+                    routings.push((vec![base_l0, l1_s], vec![true, true], base_l0.filter));
+                }
+                if base_l1.filter.filt_enabled != 0 {
+                    let mut l0_d = base_l0;
+                    l0_d.filter = dry_f;
+                    routings.push((vec![l0_d, base_l1], vec![false, true], base_l1.filter));
+                }
+                if routings.is_empty() {
+                    let mut l0_d = base_l0;
+                    l0_d.filter = dry_f;
+                    let mut l1_d = base_l1;
+                    l1_d.filter = dry_f;
+                    routings.push((vec![l0_d, l1_d], vec![false, false], dry_f));
+                }
+                for (rl, rm_mask, sf) in routings {
+                    let lv = eval_k_dry_shared(&dry_pair, &rl, &rm_mask, &sf);
+                    if best_rm3_init.as_ref().map_or(true, |b| lv < b.0) {
+                        best_rm3_init = Some((lv, rl, rm_mask, sf, dry_pair.clone()));
+                    }
+                }
+            }
+
+            if let Some((init_l, init_layers, init_mask, init_sf, init_dry)) = best_rm3_init {
+                let (fin_l, fin_layers) = run_same_chip_sa(
+                    init_layers,
+                    init_mask,
+                    init_sf,
+                    init_l,
+                    None,
+                    Some(init_dry),
+                    36,
+                    0x5C30_AA03 ^ (base_l0.genome.ad as u64),
+                    true,
+                );
+                let cmp_3v = if out.has_cross_3v != 0 { out.cross_3v_loss } else { f32::INFINITY };
+                let rm_cap = if rm_l.is_finite() && rm_l > 0.0 { rm_l } else { f32::INFINITY };
+                if fin_l.is_finite() && fin_l < best_2v_loss.min(base_1v_loss).min(rm_cap).min(cmp_3v) {
+                    out.has_cross_3v = 1;
+                    out.cross_3v_loss = fin_l;
+                    out.cross_3v_genomes = [fin_layers[0].genome, fin_layers[1].genome, SidGenome::default()];
+                    out.cross_3v_filters = [fin_layers[0].filter, fin_layers[1].filter, FilterSpec::default()];
+                    out.cross_3v_detune_cents = [0.0, fin_layers[1].detune_cents, 0.0];
+                    // LayerVol[2] == 0 marks a 2-layer RingMod(2V) + 1V SameChip3v result.
+                    out.cross_3v_layer_vol = [fin_layers[0].vol, fin_layers[1].vol, 0];
+                }
+            }
+        }
+    }
+
     report_subprogress(SUBSTAGE_SAME_CHIP, 99, 1, 1, out.cross_3v_loss.min(out.cross_2v_loss).min(best_2v_loss));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_same_chip_3v_combines_ringmod_2v_and_independent_1v() {
+        let renderer = FastGt2SidRenderer::new(48000, false, 4);
+        let sample = NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.35,
+            velocity_dyn: 0.85,
+        };
+        let mut rm_g = SidGenome::default();
+        rm_g.ad = 0x06;
+        rm_g.sr = 0x44;
+        rm_g.gatetimer = 0x02;
+        rm_g.firstwave = 0xFF;
+        rm_g.ring_mod_ratio = 1.498;
+        set_wt_rows_with_loop(&mut rm_g, &[(0x15, 0x00)], -1);
+        let rm_f = FilterSpec::default();
+
+        let mut body_g = SidGenome::default();
+        body_g.ad = 0x08;
+        body_g.sr = 0xC4;
+        body_g.gatetimer = 0x02;
+        body_g.firstwave = 0xFF;
+        set_wt_rows_with_loop(&mut body_g, &[(0x11, 0x00)], -1);
+        let body_f = FilterSpec::default();
+
+        let (ref_mix, ep_max) = eval::render_cross_sid_mix(
+            &[(&rm_g, Some(&rm_f), 0.0, 15), (&body_g, Some(&body_f), 0.0, 15)],
+            &sample,
+            &renderer,
+            true,
+        );
+        let ref_feats = vec![compute_audio_features(
+            &ref_mix,
+            renderer.sr,
+            sample.midi_pitch,
+            Some(sample.gate_sec as f64),
+            ep_max,
+        )];
+        let samples = [sample];
+        let rm_only_loss = eval::eval_single_genome_ms_ex(
+            &rm_g,
+            &samples,
+            &ref_feats,
+            Some(&rm_f),
+            2,
+            4,
+            0.0,
+            &renderer,
+            true,
+            false,
+        );
+
+        let mut cross = CrossSidVariantsResult::default();
+        cross.has_cross_2v = 1;
+        cross.cross_2v_genomes[0] = body_g;
+        cross.cross_2v_genomes[1] = body_g;
+        let opts = SearchOptions::default();
+
+        let sc = optimize_melodic_same_chip_ex(
+            &cross,
+            rm_only_loss + 0.5,
+            &samples,
+            &ref_feats,
+            4,
+            0.0,
+            &renderer,
+            &opts,
+            Some((&rm_g, &rm_f, rm_only_loss)),
+        );
+        assert_eq!(sc.has_cross_3v, 1, "expected SameChip3v RingMod+1V result");
+        assert_eq!(sc.cross_3v_layer_vol[2], 0, "expected 2-layer RingMod+1V marker (LayerVol[2] == 0)");
+        assert!(
+            super::super::variants::genome_has_mod_bits(&sc.cross_3v_genomes[0]),
+            "layer 0 should preserve RingMod/Sync bits"
+        );
+        assert!(
+            !super::super::variants::genome_has_mod_bits(&sc.cross_3v_genomes[1]),
+            "layer 1 should be an independent 1V voice without mod bits"
+        );
+        assert!(
+            sc.cross_3v_loss < rm_only_loss,
+            "expected SameChip3v RingMod+1V ({:.4}) to beat 2V RingMod alone ({:.4})",
+            sc.cross_3v_loss,
+            rm_only_loss
+        );
+    }
 }
 

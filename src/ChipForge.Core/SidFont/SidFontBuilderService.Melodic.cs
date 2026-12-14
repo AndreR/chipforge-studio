@@ -1105,9 +1105,14 @@ public sealed partial class SidFontBuilderService
                     }
                 }
 
+                bool hasVarRm = false;
+                NativeSidGenome varRmG = default;
+                NativeFilterSpec varRmF = default;
+                float varRmL = float.PositiveInfinity;
+
                 if (ctx.Options.Effort is not AutotuneEffort.Fast && !(ctx.TargetLoss > 0f && currentBest <= ctx.TargetLoss))
                 {
-                    if (ctx.Options.SameChipMultiVoice && (!float.IsInfinity(bestLoss) || !float.IsInfinity(winner1vLoss)))
+                    if ((ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid) && (!float.IsInfinity(bestLoss) || !float.IsInfinity(winner1vLoss)))
                     {
                         var varSeed = !float.IsInfinity(bestLoss) ? bestGenome : winner1vG;
                         OnWorkerPassChanged?.Invoke(workerId, 1, 1, currentBest);
@@ -1141,7 +1146,14 @@ public sealed partial class SidFontBuilderService
                         if (varRes.Has2v != 0 || varRes.Has3v != 0)
                             ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.SameChipMultiVoice, currentBest);
 
-                        if (varRes.Has2v != 0)
+                        if (varRes.HasRmCand != 0 && float.IsFinite(varRes.RmCandLoss))
+                        {
+                            hasVarRm = true;
+                            varRmG = varRes.RmCandGenome;
+                            varRmF = varRes.RmCandFilter;
+                            varRmL = varRes.RmCandLoss;
+                        }
+                        if (ctx.Options.SameChipMultiVoice && varRes.Has2v != 0)
                         {
                             currentBest = Math.Min(currentBest, varRes.V2Loss);
                             var l2 = SidFontLayer.FromNative(in varRes.V2Genome, in varRes.V2Filter, ctx.ModelNorm);
@@ -1156,7 +1168,7 @@ public sealed partial class SidFontBuilderService
                                 Layers = [l2],
                             });
                         }
-                        if (varRes.Has3v != 0)
+                        if (ctx.Options.SameChipMultiVoice && varRes.Has3v != 0)
                         {
                             currentBest = Math.Min(currentBest, varRes.V3Loss);
                             var l3 = SidFontLayer.FromNative(in varRes.V3Genome, in varRes.V3Filter, ctx.ModelNorm);
@@ -1408,8 +1420,93 @@ public sealed partial class SidFontBuilderService
                         });
                     }
 
-                    // Real independent Single-SID SameChip2v / SameChip3v with per-Voice $D417 routing (#16)
-                    if (ctx.Options.SameChipMultiVoice && (crossRes.HasCross2v != 0 || crossRes.HasCross3v != 0))
+                    var bestRm2vTier = candidates
+                        .Concat(item.ExistingCell?.Tiers ?? [])
+                        .Where(t => t.Kind == SidFontTierKinds.SameChip2v && t.Layers.Count == 1 && t.Layers[0].HasModBits())
+                        .OrderBy(t => t.Loss)
+                        .FirstOrDefault();
+                    bool hasRm2v = bestRm2vTier is not null || hasVarRm;
+                    bool useVarRm = hasVarRm && (bestRm2vTier is null || varRmL < bestRm2vTier.Loss);
+                    NativeSidGenome rm2vG = useVarRm ? varRmG : (bestRm2vTier is not null ? bestRm2vTier.Layers[0].ResolveGenome() : default);
+                    NativeFilterSpec rm2vF = useVarRm ? varRmF : (bestRm2vTier is not null ? bestRm2vTier.Layers[0].ResolveFilter() : default);
+                    float rm2vL = useVarRm ? varRmL : (bestRm2vTier is not null ? bestRm2vTier.Loss : float.PositiveInfinity);
+
+                    if (hasRm2v)
+                    {
+                        NativeCrossSidVariantsResult modCrossRes;
+                        unsafe
+                        {
+                            int nRef = refs.Length;
+                            var handles = new GCHandle[nRef];
+                            var ptrs = new float*[nRef];
+                            var lens = new nuint[nRef];
+                            try
+                            {
+                                for (int ri = 0; ri < nRef; ri++)
+                                {
+                                    handles[ri] = GCHandle.Alloc(refs[ri], GCHandleType.Pinned);
+                                    ptrs[ri] = (float*)handles[ri].AddrOfPinnedObject();
+                                    lens[ri] = (nuint)refs[ri].Length;
+                                }
+                                fixed (float** ppW = ptrs)
+                                fixed (nuint* pL = lens)
+                                fixed (NativeNoteSample* pS = samples)
+                                {
+                                    int rcMod = NativeDsp.chipforge_refine_cross_sid_mod_variants_ex(
+                                        in crossRes, winner1vLoss,
+                                        in rm2vG, in rm2vF, rm2vL,
+                                        ppW, pL, pS, (nuint)nRef,
+                                        ctx.SampleRate, ctx.Is6581 ? (byte)1 : (byte)0, ctx.Multispeed, 0f,
+                                        in searchOpts, out modCrossRes);
+                                    if (rcMod != 0)
+                                        modCrossRes = default;
+                                }
+                            }
+                            finally
+                            {
+                                for (int ri = 0; ri < nRef; ri++)
+                                    if (handles[ri].IsAllocated) handles[ri].Free();
+                            }
+                        }
+                        if (modCrossRes.HasCross2v != 0 && float.IsFinite(modCrossRes.Cross2vLoss))
+                        {
+                            currentBest = Math.Min(currentBest, modCrossRes.Cross2vLoss);
+                            var cl0 = SidFontLayer.FromNative(in modCrossRes.Cross2vGenome0, in modCrossRes.Cross2vFilter0, ctx.ModelNorm, modCrossRes.Cross2vDetuneCents0, modCrossRes.Cross2vLayerVol0);
+                            var cl1 = SidFontLayer.FromNative(in modCrossRes.Cross2vGenome1, in modCrossRes.Cross2vFilter1, ctx.ModelNorm, modCrossRes.Cross2vDetuneCents1, modCrossRes.Cross2vLayerVol1);
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.CrossSid4v,
+                                Voices = 4,
+                                Chips = [ctx.ModelNorm, ctx.ModelNorm],
+                                NeedsFilter = modCrossRes.Cross2vFilter0.FiltEnabled != 0 || modCrossRes.Cross2vFilter1.FiltEnabled != 0,
+                                Loss = modCrossRes.Cross2vLoss,
+                                TableCost = CombineTableCost(cl0.ComputeTableCost(), cl1.ComputeTableCost()),
+                                Layers = [cl0, cl1],
+                            });
+                        }
+                        if (modCrossRes.HasCross3v != 0 && float.IsFinite(modCrossRes.Cross3vLoss))
+                        {
+                            currentBest = Math.Min(currentBest, modCrossRes.Cross3vLoss);
+                            var cl0 = SidFontLayer.FromNative(in modCrossRes.Cross3vGenome0, in modCrossRes.Cross3vFilter0, ctx.ModelNorm, modCrossRes.Cross3vDetuneCents0, modCrossRes.Cross3vLayerVol0);
+                            var cl1 = SidFontLayer.FromNative(in modCrossRes.Cross3vGenome1, in modCrossRes.Cross3vFilter1, ctx.ModelNorm, modCrossRes.Cross3vDetuneCents1, modCrossRes.Cross3vLayerVol1);
+                            var cl2 = SidFontLayer.FromNative(in modCrossRes.Cross3vGenome2, in modCrossRes.Cross3vFilter2, ctx.ModelNorm, modCrossRes.Cross3vDetuneCents2, modCrossRes.Cross3vLayerVol2);
+                            candidates.Add(new SidFontTier
+                            {
+                                Kind = SidFontTierKinds.CrossSid6v,
+                                Voices = 6,
+                                Chips = [ctx.ModelNorm, ctx.ModelNorm, ctx.ModelNorm],
+                                NeedsFilter = modCrossRes.Cross3vFilter0.FiltEnabled != 0 || modCrossRes.Cross3vFilter1.FiltEnabled != 0 || modCrossRes.Cross3vFilter2.FiltEnabled != 0,
+                                Loss = modCrossRes.Cross3vLoss,
+                                TableCost = CombineTableCost(cl0.ComputeTableCost(), cl1.ComputeTableCost(), cl2.ComputeTableCost()),
+                                Layers = [cl0, cl1, cl2],
+                            });
+                        }
+                    }
+
+                    // Real independent Single-SID SameChip2v / SameChip3v with per-Voice $D417 routing (#16),
+                    // plus optional RingMod/Sync(2V) + 1 independent voice SameChip3v (2 layers, 3 hardware voices).
+
+                    if (ctx.Options.SameChipMultiVoice && (crossRes.HasCross2v != 0 || crossRes.HasCross3v != 0 || hasRm2v))
                     {
                         NativeCrossSidVariantsResult scRes;
                         unsafe
@@ -1431,7 +1528,9 @@ public sealed partial class SidFontBuilderService
                                 fixed (NativeNoteSample* pS = samples)
                                 {
                                     int rcSc = NativeDsp.chipforge_optimize_melodic_same_chip_ex(
-                                        in crossRes, winner1vLoss, ppW, pL, pS, (nuint)nRef,
+                                        in crossRes, winner1vLoss,
+                                        hasRm2v ? (byte)1 : (byte)0, in rm2vG, in rm2vF, rm2vL,
+                                        ppW, pL, pS, (nuint)nRef,
                                         ctx.SampleRate, ctx.Is6581 ? (byte)1 : (byte)0, ctx.Multispeed, 0f,
                                         in searchOpts, out scRes);
                                     if (rcSc != 0)
@@ -1465,17 +1564,34 @@ public sealed partial class SidFontBuilderService
                             currentBest = Math.Min(currentBest, scRes.Cross3vLoss);
                             var sl0 = SidFontLayer.FromNative(in scRes.Cross3vGenome0, in scRes.Cross3vFilter0, ctx.ModelNorm, scRes.Cross3vDetuneCents0, scRes.Cross3vLayerVol0);
                             var sl1 = SidFontLayer.FromNative(in scRes.Cross3vGenome1, in scRes.Cross3vFilter1, ctx.ModelNorm, scRes.Cross3vDetuneCents1, scRes.Cross3vLayerVol1);
-                            var sl2 = SidFontLayer.FromNative(in scRes.Cross3vGenome2, in scRes.Cross3vFilter2, ctx.ModelNorm, scRes.Cross3vDetuneCents2, scRes.Cross3vLayerVol2);
-                            candidates.Add(new SidFontTier
+                            bool isRmPlus1v = scRes.Cross3vLayerVol2 == 0;
+                            if (isRmPlus1v)
                             {
-                                Kind = SidFontTierKinds.SameChip3v,
-                                Voices = 3,
-                                Chips = [ctx.ModelNorm],
-                                NeedsFilter = scRes.Cross3vFilter0.FiltEnabled != 0 || scRes.Cross3vFilter1.FiltEnabled != 0 || scRes.Cross3vFilter2.FiltEnabled != 0,
-                                Loss = scRes.Cross3vLoss,
-                                TableCost = CombineTableCost(sl0.ComputeTableCost(), sl1.ComputeTableCost(), sl2.ComputeTableCost()),
-                                Layers = [sl0, sl1, sl2],
-                            });
+                                candidates.Add(new SidFontTier
+                                {
+                                    Kind = SidFontTierKinds.SameChip3v,
+                                    Voices = 3,
+                                    Chips = [ctx.ModelNorm],
+                                    NeedsFilter = scRes.Cross3vFilter0.FiltEnabled != 0 || scRes.Cross3vFilter1.FiltEnabled != 0,
+                                    Loss = scRes.Cross3vLoss,
+                                    TableCost = CombineTableCost(sl0.ComputeTableCost(), sl1.ComputeTableCost()),
+                                    Layers = [sl0, sl1],
+                                });
+                            }
+                            else
+                            {
+                                var sl2 = SidFontLayer.FromNative(in scRes.Cross3vGenome2, in scRes.Cross3vFilter2, ctx.ModelNorm, scRes.Cross3vDetuneCents2, scRes.Cross3vLayerVol2);
+                                candidates.Add(new SidFontTier
+                                {
+                                    Kind = SidFontTierKinds.SameChip3v,
+                                    Voices = 3,
+                                    Chips = [ctx.ModelNorm],
+                                    NeedsFilter = scRes.Cross3vFilter0.FiltEnabled != 0 || scRes.Cross3vFilter1.FiltEnabled != 0 || scRes.Cross3vFilter2.FiltEnabled != 0,
+                                    Loss = scRes.Cross3vLoss,
+                                    TableCost = CombineTableCost(sl0.ComputeTableCost(), sl1.ComputeTableCost(), sl2.ComputeTableCost()),
+                                    Layers = [sl0, sl1, sl2],
+                                });
+                            }
                         }
                     }
                 }
@@ -1489,15 +1605,19 @@ public sealed partial class SidFontBuilderService
                 for (int ci = 0; ci < candidates.Count; ci++)
                 {
                     var cand = candidates[ci];
-                    if (cand.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
-                        or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
-                        or SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v
-                        && cand.Layers.Any(l => l.HasModBits()))
+                    bool illegalMod = (cand.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
+                            or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
+                            or SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v
+                        || (cand.Kind == SidFontTierKinds.SameChip2v && cand.Layers.Count >= 2)
+                        || (cand.Kind == SidFontTierKinds.SameChip3v && cand.Layers.Count >= 3))
+                        && cand.Layers.Any(l => l.HasModBits());
+                    bool illegalSecondaryRm = cand.Kind == SidFontTierKinds.SameChip3v && cand.Layers.Count == 2 && cand.Layers[1].HasModBits();
+                    if (illegalMod || illegalSecondaryRm)
                     {
-                        // Ring/Sync exist in hardware only for same-chip tiers. The search loss was measured with the
-                        // emulated modulator, so the recorded loss belongs to a sound that no longer exists after
-                        // stripping: re-measure the stripped tier so that records stay reproducible.
-                        cand = cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
+                        // Ring/Sync exist in hardware only for 1-layer SameChip2v, Layer 0 of 2-layer SameChip3v, or CrossSid4v/6v.
+                        cand = illegalSecondaryRm
+                            ? cand with { Layers = [cand.Layers[0], cand.Layers[1].WithoutModBits()] }
+                            : cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
                         float strippedLoss = EvalMelodicTierLossEx(
                             refs, samples, cand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
                             ResolveTierVoicesMode(cand.Kind), enableAaDecimation: 1, enableOnsetAlign: 1);

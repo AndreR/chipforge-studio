@@ -3655,8 +3655,6 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
 
     if k > 0 {
         strip_ringmod_sync_bits(&mut cand.genome);
-    } else {
-        cand.detune_cents = 0.0;
     }
 
     let synth_changed = cand.genome != orig.genome
@@ -3834,7 +3832,6 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
             strip_ringmod_sync_bits(&mut cur_layers[k].genome);
             cur_layers[k].vol = cur_layers[k].vol.clamp(1, 15);
         }
-        cur_layers[0].detune_cents = 0.0;
         cur_layers[0].vol = cur_layers[0].vol.clamp(1, 15);
         let exact_sec = uniform_exact_total_sec(samples, ref_feats);
         for k in 0..K {
@@ -3970,7 +3967,6 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                             sync_vibrato_from_primary(&mut new_layers[j].genome, &mc.genome);
                         }
                     }
-                    new_layers[0].detune_cents = 0.0;
                     for k in 1..K {
                         strip_ringmod_sync_bits(&mut new_layers[k].genome);
                         new_layers[k].vol = new_layers[k].vol.clamp(1, 15);
@@ -4467,7 +4463,6 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
         strip_ringmod_sync_bits(&mut cur_layers[k].genome);
         cur_layers[k].vol = cur_layers[k].vol.clamp(1, 15);
     }
-    cur_layers[0].detune_cents = 0.0;
     cur_layers[0].vol = cur_layers[0].vol.clamp(1, 15);
 
     let mut layer_wavs: [Vec<Vec<f32>>; K] = std::array::from_fn(|_| Vec::new());
@@ -5258,11 +5253,13 @@ pub(super) fn build_sf2_inharmonic_peak_seeds(
     let fine_hi = (sr as f64 * 0.45).max(fine_lo * 2.0);
     let fine_log_span = (fine_hi / fine_lo).ln().max(1e-6);
 
-    const MAX_ST: usize = 60;
-    let mut scores = [0.0f64; MAX_ST + 1];
-    let mut cents_num = [0.0f64; MAX_ST + 1];
-    let mut fc_num = [0.0f64; MAX_ST + 1];
-    let mut w_den = [0.0f64; MAX_ST + 1];
+    const MIN_ST: i32 = -60;
+    const MAX_ST: i32 = 60;
+    const SPAN_ST: usize = (MAX_ST - MIN_ST + 1) as usize;
+    let mut scores = [0.0f64; SPAN_ST];
+    let mut cents_num = [0.0f64; SPAN_ST];
+    let mut fc_num = [0.0f64; SPAN_ST];
+    let mut w_den = [0.0f64; SPAN_ST];
 
     for i in 0..n {
         let s = &samples[i];
@@ -5277,8 +5274,8 @@ pub(super) fn build_sf2_inharmonic_peak_seeds(
         if rf.tonal_pitch_st.is_finite() && rf.tonal_pitch_st.abs() >= 1.5 {
             let st = rf.tonal_pitch_st as f64;
             let st_i = st.round() as i32;
-            if st_i >= 1 && st_i <= MAX_ST as i32 {
-                let idx = st_i as usize;
+            if (MIN_ST..=MAX_ST).contains(&st_i) {
+                let idx = (st_i - MIN_ST) as usize;
                 let w = 0.6 * dur_w;
                 let fc = f0 * 2.0f64.powf(st / 12.0);
                 scores[idx] += w;
@@ -5303,12 +5300,12 @@ pub(super) fn build_sf2_inharmonic_peak_seeds(
             }
             let st = 12.0 * (fc / f0).log2();
             let st_round = st.round() as i32;
-            if st_round < 1 || st_round > MAX_ST as i32 {
+            if !(MIN_ST..=MAX_ST).contains(&st_round) || st_round == 0 {
                 continue;
             }
-            let idx = st_round as usize;
+            let idx = (st_round - MIN_ST) as usize;
             // Prioritize non-octave partials while still capturing exact missing partials
-            let non_oct_boost = if st_round % 12 != 0 { 1.35 } else { 0.85 };
+            let non_oct_boost = if st_round.rem_euclid(12) != 0 { 1.35 } else { 0.95 };
             let w = deficit * (0.5 + r_lvl) * dur_w * non_oct_boost;
             scores[idx] += w;
             cents_num[idx] += w * ((st - st_round as f64) * 100.0);
@@ -5317,37 +5314,58 @@ pub(super) fn build_sf2_inharmonic_peak_seeds(
         }
     }
 
-    let mut ranked: Vec<(usize, f64)> = (1..=MAX_ST)
-        .filter(|&st| scores[st] > 0.02 && w_den[st] > 0.0)
-        .map(|st| (st, scores[st]))
+    let mut ranked: Vec<(i32, f64)> = (MIN_ST..=MAX_ST)
+        .filter(|&st| st != 0)
+        .filter(|&st| {
+            let idx = (st - MIN_ST) as usize;
+            scores[idx] > 0.02 && w_den[idx] > 0.0
+        })
+        .map(|st| (st, scores[(st - MIN_ST) as usize]))
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    let mut chosen: Vec<(u8, f32, u8)> = Vec::with_capacity(4);
+    let mut chosen: Vec<(i32, f32, u8)> = Vec::with_capacity(5);
     for (st, _) in ranked {
-        if chosen.iter().any(|&(c_st, _, _)| (c_st as i32 - st as i32).abs() <= 1) {
+        if chosen.iter().any(|&(c_st, _, _)| (c_st - st).abs() <= 1) {
             continue;
         }
-        let w = w_den[st].max(1e-9);
-        let det = (cents_num[st] / w).clamp(-12.0, 12.0) as f32;
-        let peak_hz = (fc_num[st] / w).clamp(80.0, 10000.0) as f32;
+        let idx = (st - MIN_ST) as usize;
+        let w = w_den[idx].max(1e-9);
+        let det = (cents_num[idx] / w).clamp(-12.0, 12.0) as f32;
+        let peak_hz = (fc_num[idx] / w).clamp(40.0, 10000.0) as f32;
         let peak_cut = hz_to_gt2_cutoff_byte(peak_hz, is_6581);
-        chosen.push((st.clamp(1, 95) as u8, det, peak_cut));
-        if chosen.len() >= 4 {
+        chosen.push((st, det, peak_cut));
+        if chosen.len() >= 5 {
             break;
         }
     }
 
     let mut out = Vec::with_capacity(chosen.len() * 6);
-    let adsrs: [(u8, u8); 2] = [(base_g1.ad, base_g1.sr), (0x04, 0x06)];
-    for (wt_n, det, peak_cut) in chosen {
+    let (eff_ad, eff_sr) = effective_adsr(base_g1);
+    let adsrs: [(u8, u8); 2] = [(eff_ad, eff_sr), (0x04, 0x06)];
+    for (st, det, peak_cut) in chosen {
+        let (wt_n, det_total) = if st < 0 {
+            let octs = (-st + 11) / 12;
+            let rem = (st + octs * 12).clamp(0, 11) as u8;
+            (rem, -1200.0 * (octs as f32) + det)
+        } else {
+            (st.clamp(1, 95) as u8, det)
+        };
         let mut peak_filters = Vec::with_capacity(9);
-        for &dc in &[-8i32, 0, 8] {
-            let c = ((peak_cut as i32) + dc).clamp(0x14, 0xE8) as u8;
-            for &res in &[6u8, 11] {
-                peak_filters.push(make_cross_filter(0xA0, c, res));
+        if st < 0 {
+            peak_filters.push(FilterSpec::default());
+            for &dc in &[-6i32, 6, 18] {
+                let c = ((peak_cut as i32) + dc).clamp(0x14, 0xE8) as u8;
+                peak_filters.push(make_cross_filter(0x90, c, 2));
             }
-            peak_filters.push(make_cross_filter(0xC0, c, 8));
+        } else {
+            for &dc in &[-8i32, 0, 8] {
+                let c = ((peak_cut as i32) + dc).clamp(0x14, 0xE8) as u8;
+                for &res in &[6u8, 11] {
+                    peak_filters.push(make_cross_filter(0xA0, c, res));
+                }
+                peak_filters.push(make_cross_filter(0xC0, c, 8));
+            }
         }
         for &(ad, sr_b) in &adsrs {
             for &w in &[0x11u8, 0x41] {
@@ -5362,7 +5380,7 @@ pub(super) fn build_sf2_inharmonic_peak_seeds(
                         ms,
                         base_g1,
                     ),
-                    detune_cents: det,
+                    detune_cents: det_total,
                     role: 4,
                     filters: peak_filters.clone(),
                     cand_vols: &[3, 6, 10, 15],
@@ -5504,7 +5522,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
 
     // --- Stage A: Layer 2 Residual Screening (fixed = y1 * g(15)) + Multi-Anchor (shared STFT bank!) ---
     report_subprogress(SUBSTAGE_CROSS_2V, 5, 1, 1, base_1v_loss);
-    let mut ranked_anchors: Vec<(SidGenome, FilterSpec, Vec<Vec<f32>>, Vec<f32>, f32)> = Vec::new();
+    let mut ranked_anchors: Vec<(SidGenome, FilterSpec, f32, Vec<Vec<f32>>, Vec<f32>, f32)> = Vec::new();
     if opts.restarts >= 2 {
         let base_w0 = if base_g1.wt_len > 0 { base_g1.wt_wave[0] } else { 0x11 };
         let avg_pitch_st = ref_feats.iter().map(|f| f.tonal_pitch_st).sum::<f32>()
@@ -5516,7 +5534,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         };
         let alt_waves: [u8; 4] = [0x11, 0x21, 0x41, 0x17];
         let note_shifts: [u8; 2] = if oct_shift > 0 { [0, oct_shift] } else { [0, 0] };
-        let mut alt_anchors: Vec<(SidGenome, FilterSpec)> = Vec::new();
+        let mut alt_anchors: Vec<(SidGenome, FilterSpec, f32)> = Vec::new();
         for &ns in &note_shifts {
             if ns == 0 && oct_shift > 0 && note_shifts[0] == note_shifts[1] {
                 continue;
@@ -5526,6 +5544,9 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
                     continue;
                 }
                 let mut alt_g1 = *base_g1;
+                let (eff_ad, eff_sr) = effective_adsr(base_g1);
+                alt_g1.ad = eff_ad;
+                alt_g1.sr = eff_sr;
                 alt_g1.wt_len = 1;
                 alt_g1.wt_loop = -1;
                 alt_g1.wt_wave = [0; 16];
@@ -5540,18 +5561,50 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
                     };
                 }
                 enforce_nohr_noise_invariant(&mut alt_g1, multispeed);
-                alt_anchors.push((alt_g1, FilterSpec::default()));
+                alt_anchors.push((alt_g1, FilterSpec::default(), 0.0));
             }
             if oct_shift == 0 {
                 break;
             }
         }
+        // Also seed clean low/sub-fundamental Triangle anchors directly from the SF2's dominant
+        // spectral peaks (e.g. bell hum / sub-octave energy far below nominal MIDI pitch).
+        let zero_feats: Vec<AudioFeatures> = ref_feats
+            .iter()
+            .map(|rf| {
+                let mut z = rf.clone();
+                z.sust_fine_spec = [0.0; 48];
+                z
+            })
+            .collect();
+        let sf2_pure_peaks = build_sf2_inharmonic_peak_seeds(
+            samples,
+            ref_feats,
+            &zero_feats,
+            base_g1,
+            multispeed,
+            renderer.sr,
+            renderer.is_6581,
+        );
+        let mut sub_added = 0usize;
+        let (eff_ad, _) = effective_adsr(base_g1);
+        for cg in sf2_pure_peaks {
+            if cg.detune_cents <= -600.0 && cg.genome.wt_wave[0] == 0x11 && cg.genome.ad == eff_ad {
+                for f_sub in cg.filters.into_iter().take(2) {
+                    alt_anchors.push((cg.genome, f_sub, cg.detune_cents));
+                }
+                sub_added += 1;
+                if sub_added >= 2 {
+                    break;
+                }
+            }
+        }
         if !alt_anchors.is_empty() {
-            for (alt_g1, alt_f1) in alt_anchors {
+            for (alt_g1, alt_f1, alt_d1) in alt_anchors {
                 let (y1_alt, ep1_alt) =
-                    render_layer_wavs(&alt_g1, &alt_f1, 0.0, samples, ref_feats, renderer, aa_decim);
+                    render_layer_wavs(&alt_g1, &alt_f1, alt_d1, samples, ref_feats, renderer, aa_decim);
                 let (fixed_1_alt, peaks_1_alt, gain_1_alt) = scale_layer_wavs(&y1_alt, &ep1_alt, 15);
-                ranked_anchors.push((alt_g1, alt_f1, fixed_1_alt, peaks_1_alt, gain_1_alt));
+                ranked_anchors.push((alt_g1, alt_f1, alt_d1, fixed_1_alt, peaks_1_alt, gain_1_alt));
             }
         }
     }
@@ -5565,13 +5618,13 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         lib_2v.len(),
         Some((SUBSTAGE_CROSS_2V, 6, 13)),
     ));
-    for (alt_g1, _, fixed_1_alt, peaks_1_alt, gain_1_alt) in &ranked_anchors {
+    for (alt_g1, _, _, fixed_1_alt, peaks_1_alt, gain_1_alt) in &ranked_anchors {
         stage_a_anchors.push((
             fixed_1_alt.as_slice(),
             peaks_1_alt.as_slice(),
             *gain_1_alt,
             alt_g1,
-            library.len(),
+            lib_2v.len(),
             None,
         ));
     }
@@ -5604,9 +5657,9 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
                 opts,
                 Some((SUBSTAGE_CROSS_2V, 6, 13)),
             ));
-            for (alt_g1, _, fixed_1_alt, peaks_1_alt, gain_1_alt) in &ranked_anchors {
+            for (alt_g1, _, _, fixed_1_alt, peaks_1_alt, gain_1_alt) in &ranked_anchors {
                 v.push(screen_and_polish_cross_sid_layer(
-                    &library,
+                    &lib_2v,
                     fixed_1_alt,
                     peaks_1_alt,
                     *gain_1_alt,
@@ -5626,11 +5679,13 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     let (mut best_a_loss, mut g2_2v_a, mut f2_2v_a, mut d2_2v_a, mut v2_2v_a) = stage_a_results[0];
     let mut best_anchor_g1 = *base_g1;
     let mut best_anchor_f1 = *base_f1;
+    let mut best_anchor_d1 = 0.0f32;
     for (idx, &(alt_loss, ag2, af2, ad2, av2)) in stage_a_results.iter().skip(1).enumerate() {
         if alt_loss < best_a_loss {
             best_a_loss = alt_loss;
             best_anchor_g1 = ranked_anchors[idx].0;
             best_anchor_f1 = ranked_anchors[idx].1;
+            best_anchor_d1 = ranked_anchors[idx].2;
             g2_2v_a = ag2;
             f2_2v_a = af2;
             d2_2v_a = ad2;
@@ -5652,6 +5707,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
             best_a_loss = gf_loss;
             best_anchor_g1 = gf_g1;
             best_anchor_f1 = gf_f1;
+            best_anchor_d1 = 0.0;
             g2_2v_a = gf_g2;
             f2_2v_a = gf_f2;
             d2_2v_a = 0.0;
@@ -5675,6 +5731,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
             best_a_loss = l;
             best_anchor_g1 = eg1;
             best_anchor_f1 = ef1;
+            best_anchor_d1 = 0.0;
             g2_2v_a = eg2;
             f2_2v_a = ef2;
             d2_2v_a = 0.0;
@@ -5690,7 +5747,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     let init_b1_loss = eval_layer_against_fixed(
         &best_anchor_g1,
         &best_anchor_f1,
-        0.0,
+        best_anchor_d1,
         15,
         &fixed_2_a,
         &peaks_2_a,
@@ -5707,7 +5764,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     let (loss_b1, g1_2v_g, f1_2v_g, d1_2v_g, v1_2v_g) = polish_cross_sid_layer(
         best_anchor_g1,
         best_anchor_f1,
-        0.0,
+        best_anchor_d1,
         15,
         init_b1_loss,
         &fixed_2_a,
@@ -6351,5 +6408,433 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     }
 
     res
+}
+
+/// Optimizes `CrossSid4v` (2 SIDs, Layer 0 = RingMod/Sync 2V + Layer 1 = 1V with independent
+/// filter and `$D418` volume) and `CrossSid6v` (3 SIDs, adding Layer 2 = 1V).
+#[allow(clippy::too_many_arguments)]
+pub fn refine_cross_sid_mod_variants_ex(
+    cross: &CrossSidVariantsResult,
+    base_1v_loss: f32,
+    rm_2v_g: &SidGenome,
+    rm_2v_f: &FilterSpec,
+    rm_2v_loss: f32,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+) -> CrossSidVariantsResult {
+    let mut out = CrossSidVariantsResult::default();
+    if samples.is_empty()
+        || samples.len() != ref_feats.len()
+        || !super::variants::genome_has_mod_bits(rm_2v_g)
+    {
+        return out;
+    }
+
+    let ms = multispeed.max(0);
+    let final_aa = renderer.sr >= 44100 && opts.enable_aa_decimation != 0;
+    let dry_f = FilterSpec::default();
+    let base_pt = if rm_2v_g.pt_init != 0 { rm_2v_g.pt_init } else { 0x0580 };
+
+    let eval_layers = |layers: &[CrossSidLayerSpec]| -> f32 {
+        let l_args: Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)> = layers
+            .iter()
+            .map(|l| (&l.genome, active_filter_opt(&l.filter), l.detune_cents, l.vol))
+            .collect();
+        eval_cross_sid_layers_ms_ex(
+            &l_args,
+            samples,
+            ref_feats,
+            multispeed,
+            brightness,
+            renderer,
+            final_aa,
+        )
+    };
+
+    let make_clean_layer = |w: u8, wt_n: u8, ad: u8, sr_b: u8, det: f32, f: FilterSpec| -> CrossSidLayerSpec {
+        let mut g = make_clean_cross_genome_synced(ad, sr_b, rm_2v_g.gatetimer, base_pt, w, wt_n, ms, rm_2v_g);
+        strip_ringmod_sync_bits(&mut g);
+        CrossSidLayerSpec {
+            genome: g,
+            filter: f,
+            detune_cents: det,
+            vol: 15,
+        }
+    };
+
+    let mut cand_pool: Vec<CrossSidLayerSpec> = Vec::with_capacity(14);
+    let mut push_cand = |mut spec: CrossSidLayerSpec| {
+        strip_ringmod_sync_bits(&mut spec.genome);
+        if !cand_pool.iter().any(|c| {
+            c.genome == spec.genome
+                && c.filter == spec.filter
+                && (c.detune_cents - spec.detune_cents).abs() < 1e-3
+        }) {
+            cand_pool.push(spec);
+        }
+    };
+
+    if cross.has_cross_2v != 0 {
+        push_cand(CrossSidLayerSpec {
+            genome: cross.cross_2v_genomes[1],
+            filter: cross.cross_2v_filters[1],
+            detune_cents: cross.cross_2v_detune_cents[1],
+            vol: cross.cross_2v_layer_vol[1].max(1),
+        });
+        push_cand(CrossSidLayerSpec {
+            genome: cross.cross_2v_genomes[0],
+            filter: cross.cross_2v_filters[0],
+            detune_cents: cross.cross_2v_detune_cents[0],
+            vol: cross.cross_2v_layer_vol[0].max(1),
+        });
+    }
+    if cross.has_cross_3v != 0 {
+        push_cand(CrossSidLayerSpec {
+            genome: cross.cross_3v_genomes[1],
+            filter: cross.cross_3v_filters[1],
+            detune_cents: cross.cross_3v_detune_cents[1],
+            vol: cross.cross_3v_layer_vol[1].max(1),
+        });
+        push_cand(CrossSidLayerSpec {
+            genome: cross.cross_3v_genomes[2],
+            filter: cross.cross_3v_filters[2],
+            detune_cents: cross.cross_3v_detune_cents[2],
+            vol: cross.cross_3v_layer_vol[2].max(1),
+        });
+    }
+
+    let (eff_ad, eff_sr) = effective_adsr(rm_2v_g);
+    let lp_warm = make_cross_filter(0x90, 0x48, 2);
+    // Clean low/fundamental & sub-octave anchors (using effective envelope!) + harmonic/noise accents
+    push_cand(make_clean_layer(0x11, 0x00, eff_ad, eff_sr, 0.0, dry_f));
+    push_cand(make_clean_layer(0x11, 0x00, eff_ad, eff_sr, -1200.0, dry_f));
+    push_cand(make_clean_layer(0x11, 0x00, eff_ad, eff_sr, -2400.0, dry_f));
+    push_cand(make_clean_layer(0x11, 0x00, eff_ad, eff_sr, -3600.0, dry_f));
+    push_cand(make_clean_layer(0x11, 0x00, eff_ad, eff_sr, -4800.0, dry_f));
+    push_cand(make_clean_layer(0x11, 0x0C, eff_ad, eff_sr, 0.0, dry_f));
+    push_cand(make_clean_layer(0x41, 0x00, eff_ad, eff_sr, 0.0, lp_warm));
+    push_cand(make_clean_layer(0x41, 0x00, eff_ad, eff_sr, -1200.0, lp_warm));
+    push_cand(make_clean_layer(0x81, 0x80 | 58, 0x03, 0x03, 0.0, dry_f));
+
+    // Also include signal-driven SF2 peak / sub-fundamental seeds relative to rm_2v_g's output
+    let rm_feats: Vec<AudioFeatures> = samples
+        .iter()
+        .map(|s| {
+            let (mix, ep) = eval::render_cross_sid_mix(
+                &[(rm_2v_g, active_filter_opt(rm_2v_f), 0.0, 15)],
+                s,
+                renderer,
+                final_aa,
+            );
+            compute_audio_features(&mix, renderer.sr, s.midi_pitch, Some(s.gate_sec as f64), ep)
+        })
+        .collect();
+    for cg in build_sf2_inharmonic_peak_seeds(
+        samples,
+        ref_feats,
+        &rm_feats,
+        rm_2v_g,
+        multispeed,
+        renderer.sr,
+        renderer.is_6581,
+    ) {
+        if let Some(f0) = cg.filters.first().copied() {
+            push_cand(CrossSidLayerSpec {
+                genome: cg.genome,
+                filter: f0,
+                detune_cents: cg.detune_cents,
+                vol: 15,
+            });
+        }
+    }
+
+    let rm_l0 = CrossSidLayerSpec {
+        genome: *rm_2v_g,
+        filter: *rm_2v_f,
+        detune_cents: 0.0,
+        vol: 15,
+    };
+
+    // --- 1. CrossSid4v (2 SIDs: RingMod/Sync 2V + 1V with independent filter & $D418 volume) ---
+    let mut best_4v: Option<(f32, [CrossSidLayerSpec; 2])> = None;
+    for c1 in &cand_pool {
+        for &(v0, v1) in &[(15u8, 15u8), (10, 15), (6, 15), (15, 10), (15, 6)] {
+            let mut l0 = rm_l0;
+            let mut l1 = *c1;
+            l0.vol = v0;
+            l1.vol = v1;
+            let lv = eval_layers(&[l0, l1]);
+            if lv.is_finite() && best_4v.as_ref().map_or(true, |b| lv < b.0) {
+                best_4v = Some((lv, [l0, l1]));
+            }
+        }
+    }
+    // Also test clean narrowband Triangle-RingMod (0x15) on Layer 0 against top cand_pool anchors,
+    // so broadband Hard-Sync seeds never block narrowband bell partial pairs.
+    let hp_rm = make_cross_filter(0xC0, 0x58, 8);
+    let top_c1_count = cand_pool.len().min(6);
+    for &wt_n in &[0x00u8, 0x0Cu8, 0x18u8] {
+        for &ratio in &[1.414f32, 1.5, 2.0, 2.756] {
+            let mut tri_rm = SidGenome::default();
+            tri_rm.ad = eff_ad;
+            tri_rm.sr = eff_sr;
+            tri_rm.gatetimer = rm_2v_g.gatetimer;
+            tri_rm.firstwave = 0xFF;
+            tri_rm.pt_init = base_pt;
+            tri_rm.ring_mod_ratio = ratio;
+            set_wt_rows_with_loop(&mut tri_rm, &[(0x15, wt_n)], -1);
+            enforce_nohr_noise_invariant(&mut tri_rm, ms);
+            clamp_cmd_setsr_invariant(&mut tri_rm);
+            for &f0_rm in &[dry_f, hp_rm] {
+                for c1 in cand_pool.iter().take(top_c1_count) {
+                    for &(v0, v1) in &[(10u8, 15u8), (6, 15), (15, 10)] {
+                        let l0 = CrossSidLayerSpec { genome: tri_rm, filter: f0_rm, detune_cents: 0.0, vol: v0 };
+                        let mut l1 = *c1;
+                        l1.vol = v1;
+                        let lv = eval_layers(&[l0, l1]);
+                        if lv.is_finite() && best_4v.as_ref().map_or(true, |b| lv < b.0) {
+                            best_4v = Some((lv, [l0, l1]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let polish_cross_mod = |init: Vec<CrossSidLayerSpec>,
+                            mut cur_l: f32,
+                            n_steps: usize,
+                            seed: u64|
+     -> (f32, Vec<CrossSidLayerSpec>) {
+        let mut rng = SmallRng::seed_from_u64(seed);
+        let mut cur = init;
+        let k_len = cur.len();
+        let modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
+        for _ in 0..n_steps {
+            let mut nxt = cur.clone();
+            let pick = rng.random_range(0..k_len);
+            let act = rng.random_range(0..100);
+            if pick == 0 && act >= 60 {
+                continue;
+            }
+            if act < 25 {
+                nxt[pick].vol = (nxt[pick].vol as i32 + rng.random_range(-4..=4)).clamp(2, 15) as u8;
+            } else if pick == 0 && act < 40 {
+                let delta = rng.random_range(-0.20f32..=0.20f32);
+                nxt[0].genome.ring_mod_ratio = (nxt[0].genome.ring_mod_ratio + delta).clamp(0.35, 6.0);
+            } else if act < 60 {
+                let f = &mut nxt[pick].filter;
+                if f.filt_enabled == 0 {
+                    *f = make_cross_filter(
+                        modes[rng.random_range(0..modes.len())],
+                        rng.random_range(0x18..=0xC8),
+                        rng.random_range(1..=11),
+                    );
+                } else if rng.random_bool(0.15) {
+                    *f = dry_f;
+                } else {
+                    match rng.random_range(0..3) {
+                        0 => f.filt_cutoff = (f.filt_cutoff as i32 + rng.random_range(-20..=20)).clamp(0x04, 0xFF) as u8,
+                        1 => {
+                            let kt = f.filt_res & 0xF0;
+                            let r = ((f.filt_res & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                            f.filt_res = kt | r;
+                        }
+                        _ => f.filt_mode = modes[rng.random_range(0..modes.len())],
+                    }
+                    crate::shared_opt::sanitize_filter_spec(f);
+                }
+            } else if pick > 0 && act < 80 {
+                let g = &mut nxt[pick].genome;
+                let a = ((g.ad >> 4) as i32 + rng.random_range(-2..=2)).clamp(0, 15) as u8;
+                let d = ((g.ad & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let s = (((g.sr >> 4) & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let r = ((g.sr & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                g.ad = (a << 4) | d;
+                g.sr = (s << 4) | r;
+                enforce_nohr_noise_invariant(g, ms);
+                clamp_cmd_setsr_invariant(g);
+                strip_ringmod_sync_bits(g);
+            } else if pick > 0 {
+                let base_semi = (nxt[pick].detune_cents / 100.0).round() * 100.0;
+                let micro = nxt[pick].detune_cents - base_semi;
+                nxt[pick].detune_cents = base_semi + (micro + rng.random_range(-5.0f32..=5.0)).clamp(-12.0, 12.0);
+            }
+            let lv = eval_layers(&nxt);
+            if lv.is_finite() && lv < cur_l {
+                cur_l = lv;
+                cur = nxt;
+            }
+        }
+        (cur_l, cur)
+    };
+
+    let cross_2v_cap = if cross.has_cross_2v != 0 && cross.cross_2v_loss.is_finite() {
+        cross.cross_2v_loss
+    } else {
+        f32::INFINITY
+    };
+    let rm_cap = if rm_2v_loss.is_finite() && rm_2v_loss > 0.0 {
+        rm_2v_loss
+    } else {
+        f32::INFINITY
+    };
+
+    let mut best_4v_seed: Option<(f32, [CrossSidLayerSpec; 2])> = None;
+    if let Some((init_4v_l, init_4v_layers)) = best_4v {
+        let (fin_4v_l, fin_4v_vec) = polish_cross_mod(
+            init_4v_layers.to_vec(),
+            init_4v_l,
+            36,
+            0x4C56_0001 ^ (rm_2v_g.ad as u64),
+        );
+        let pair = [fin_4v_vec[0], fin_4v_vec[1]];
+        best_4v_seed = Some((fin_4v_l, pair));
+        if fin_4v_l.is_finite() && fin_4v_l < base_1v_loss.min(rm_cap).min(cross_2v_cap) {
+            out.has_cross_2v = 1;
+            out.cross_2v_loss = fin_4v_l;
+            out.cross_2v_genomes = [pair[0].genome, pair[1].genome];
+            out.cross_2v_filters = [pair[0].filter, pair[1].filter];
+            out.cross_2v_detune_cents = [pair[0].detune_cents, pair[1].detune_cents];
+            out.cross_2v_layer_vol = [pair[0].vol, pair[1].vol];
+        }
+    }
+
+    // --- 2. CrossSid6v (3 SIDs: best CrossSid4v base + Layer 2 on SID 3) ---
+    if let Some((base4_l, base4)) = best_4v_seed {
+        let mut best_6v: Option<(f32, [CrossSidLayerSpec; 3])> = None;
+        for c2 in &cand_pool {
+            for &v2 in &[15u8, 10, 6] {
+                let mut l2 = *c2;
+                l2.vol = v2;
+                let lv = eval_layers(&[base4[0], base4[1], l2]);
+                if lv.is_finite() && best_6v.as_ref().map_or(true, |b| lv < b.0) {
+                    best_6v = Some((lv, [base4[0], base4[1], l2]));
+                }
+            }
+        }
+        if let Some((init_6v_l, init_6v_layers)) = best_6v {
+            let (fin_6v_l, fin_6v_vec) = polish_cross_mod(
+                init_6v_layers.to_vec(),
+                init_6v_l,
+                36,
+                0x6C56_0002 ^ (rm_2v_g.ad as u64),
+            );
+            let cross_3v_cap = if cross.has_cross_3v != 0 && cross.cross_3v_loss.is_finite() {
+                cross.cross_3v_loss
+            } else {
+                f32::INFINITY
+            };
+            if fin_6v_l.is_finite() && fin_6v_l < base4_l.min(cross_3v_cap).min(base_1v_loss).min(rm_cap) {
+                out.has_cross_3v = 1;
+                out.cross_3v_loss = fin_6v_l;
+                out.cross_3v_genomes = [fin_6v_vec[0].genome, fin_6v_vec[1].genome, fin_6v_vec[2].genome];
+                out.cross_3v_filters = [fin_6v_vec[0].filter, fin_6v_vec[1].filter, fin_6v_vec[2].filter];
+                out.cross_3v_detune_cents = [
+                    fin_6v_vec[0].detune_cents,
+                    fin_6v_vec[1].detune_cents,
+                    fin_6v_vec[2].detune_cents,
+                ];
+                out.cross_3v_layer_vol = [fin_6v_vec[0].vol, fin_6v_vec[1].vol, fin_6v_vec[2].vol];
+            }
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod mod_variant_tests {
+    use super::*;
+
+    #[test]
+    fn test_refine_cross_sid_mod_variants_4v_and_6v() {
+        let renderer = FastGt2SidRenderer::new(48000, false, 4);
+        let sample = NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.35,
+            velocity_dyn: 0.85,
+        };
+        let mut rm_g = SidGenome::default();
+        rm_g.ad = 0x06;
+        rm_g.sr = 0x44;
+        rm_g.gatetimer = 0x02;
+        rm_g.firstwave = 0xFF;
+        rm_g.ring_mod_ratio = 1.498;
+        set_wt_rows_with_loop(&mut rm_g, &[(0x15, 0x00)], -1);
+        let rm_f = FilterSpec::default();
+
+        let mut body_g = SidGenome::default();
+        body_g.ad = 0x08;
+        body_g.sr = 0xC4;
+        body_g.gatetimer = 0x02;
+        body_g.firstwave = 0xFF;
+        set_wt_rows_with_loop(&mut body_g, &[(0x11, 0x00)], -1);
+        let body_f = FilterSpec::default();
+
+        let (ref_mix, ep_max) = eval::render_cross_sid_mix(
+            &[(&rm_g, Some(&rm_f), 0.0, 6), (&body_g, Some(&body_f), 0.0, 15)],
+            &sample,
+            &renderer,
+            true,
+        );
+        let ref_feats = vec![compute_audio_features(
+            &ref_mix,
+            renderer.sr,
+            sample.midi_pitch,
+            Some(sample.gate_sec as f64),
+            ep_max,
+        )];
+        let samples = [sample];
+        let rm_only_loss = eval::eval_single_genome_ms_ex(
+            &rm_g,
+            &samples,
+            &ref_feats,
+            Some(&rm_f),
+            2,
+            4,
+            0.0,
+            &renderer,
+            true,
+            false,
+        );
+
+        let mut cross = CrossSidVariantsResult::default();
+        cross.has_cross_2v = 1;
+        cross.cross_2v_loss = rm_only_loss + 0.5;
+        cross.cross_2v_genomes[0] = body_g;
+        cross.cross_2v_genomes[1] = body_g;
+        cross.cross_2v_layer_vol = [15, 15];
+        let opts = SearchOptions::default();
+
+        let res = refine_cross_sid_mod_variants_ex(
+            &cross,
+            rm_only_loss + 0.5,
+            &rm_g,
+            &rm_f,
+            rm_only_loss,
+            &samples,
+            &ref_feats,
+            4,
+            0.0,
+            &renderer,
+            &opts,
+        );
+        assert_eq!(res.has_cross_2v, 1, "expected CrossSid4v result");
+        assert!(
+            super::super::variants::genome_has_mod_bits(&res.cross_2v_genomes[0]),
+            "layer 0 of CrossSid4v should preserve RingMod/Sync bits"
+        );
+        assert!(
+            res.cross_2v_loss < rm_only_loss,
+            "expected CrossSid4v ({:.4}) to beat 2V RingMod alone ({:.4})",
+            res.cross_2v_loss,
+            rm_only_loss
+        );
+    }
 }
 

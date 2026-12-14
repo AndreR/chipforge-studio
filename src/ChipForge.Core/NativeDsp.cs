@@ -249,12 +249,15 @@ public struct NativeInstrumentVariantsResult
     public NativeFilterSpec V2Filter;
     public float V2Loss;
     public byte V2IsRingmod;
-    public byte Pad1a;
+    public byte HasRmCand;
     public byte Pad1b;
     public byte Pad1c;
     public NativeSidGenome V3Genome;
     public NativeFilterSpec V3Filter;
     public float V3Loss;
+    public NativeSidGenome RmCandGenome;
+    public NativeFilterSpec RmCandFilter;
+    public float RmCandLoss;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -725,9 +728,31 @@ public static unsafe partial class NativeDsp
         out byte outHasFiltered);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_refine_cross_sid_mod_variants_ex(
+        in NativeCrossSidVariantsResult inCross,
+        float base1vLoss,
+        in NativeSidGenome rm2vGenome,
+        in NativeFilterSpec rm2vFilter,
+        float rm2vLoss,
+        float** refWavPtrs,
+        nuint* refWavLens,
+        NativeNoteSample* samples,
+        nuint numSamples,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        float brightness,
+        in NativeSearchOptions opts,
+        out NativeCrossSidVariantsResult outRes);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_optimize_melodic_same_chip_ex(
         in NativeCrossSidVariantsResult inCross,
         float base1vLoss,
+        byte hasRm2v,
+        in NativeSidGenome rm2vGenome,
+        in NativeFilterSpec rm2vFilter,
+        float rm2vLoss,
         float** refWavPtrs,
         nuint* refWavLens,
         NativeNoteSample* samples,

@@ -621,10 +621,14 @@ pub struct InstrumentVariantsResult {
     pub v2_filter: FilterSpec,
     pub v2_loss: f32,
     pub v2_is_ringmod: u8,
-    pub _pad1: [u8; 3],
+    pub has_rm_cand: u8,
+    pub _pad1: [u8; 2],
     pub v3_genome: SidGenome,
     pub v3_filter: FilterSpec,
     pub v3_loss: f32,
+    pub rm_cand_genome: SidGenome,
+    pub rm_cand_filter: FilterSpec,
+    pub rm_cand_loss: f32,
 }
 
 pub(crate) fn build_preferred_filter_grid() -> Vec<FilterSpec> {
@@ -3600,8 +3604,8 @@ pub fn refine_instrument_variants_ex(
     } else {
         dry_winner.pt_init.clamp(0x0040, 0x0FC0)
     };
-    let dry_env = (dry_winner.ad, dry_winner.sr);
-    let rm_waves: [u8; 8] = [0x15, 0x13, 0x17, 0x43, 0x45, 0x47, 0x83, 0x23];
+    let dry_env = effective_adsr(dry_winner);
+    let rm_waves: [u8; 11] = [0x15, 0x13, 0x17, 0x43, 0x45, 0x47, 0x53, 0x55, 0x57, 0x83, 0x23];
 
     let mut best_rm_l = f32::INFINITY;
     let mut best_rm_g = *dry_winner;
@@ -3628,7 +3632,7 @@ pub fn refine_instrument_variants_ex(
             3.1415927,
         ];
         let mut rm_envs: Vec<(u8, u8)> = vec![dry_env];
-        let filt_env = (res.filtered_1v_genome.ad, res.filtered_1v_genome.sr);
+        let filt_env = effective_adsr(&res.filtered_1v_genome);
         if res.has_filtered_1v != 0 && !rm_envs.contains(&filt_env) {
             rm_envs.push(filt_env);
         }
@@ -3683,9 +3687,22 @@ pub fn refine_instrument_variants_ex(
         // Stage 1: Screen all 18 ratios * 8 waves * 2 wt_n (= 288 base combinations) both as
         // steady 1-row (atk = None) and representative 2-phase attack (Some((0x04, body_w))),
         // dry AND (if active) under rm_screen_filt in one batched evaluation each.
-        let mut stage1_specs: Vec<(u8, u8, f32)> = Vec::with_capacity(rm_ratios.len() * rm_waves.len() * 2);
+        let anchor_wt_n = if dry_winner.wt_len > 0 && dry_winner.wt_wave[0] < 0xF0 {
+            dry_winner.wt_note[0]
+        } else {
+            0x00
+        };
+        let mut stage1_specs: Vec<(u8, u8, f32)> = Vec::with_capacity(rm_ratios.len() * rm_waves.len() * 4);
         for &w in &rm_waves {
-            for &wt_n in &[0x00u8, 0x0Cu8] {
+            let mut octs: Vec<u8> = if matches!(w, 0x13 | 0x15 | 0x17) {
+                vec![0x00u8, 0x0Cu8, 0x18u8]
+            } else {
+                vec![0x00u8, 0x0Cu8]
+            };
+            if !octs.contains(&anchor_wt_n) {
+                octs.push(anchor_wt_n);
+            }
+            for wt_n in octs {
                 for &ratio in &rm_ratios {
                     stage1_specs.push((w, wt_n, ratio));
                 }
@@ -4077,8 +4094,8 @@ pub fn refine_instrument_variants_ex(
         best_ens2_f = pf;
     }
 
-    let (win2_l, win2_g, win2_f, win2_rm) = if final_aa && !aa_decim {
-        let rm_canon = if best_rm_l.is_finite() {
+    let (rm_canon_l, ens_canon_l) = if final_aa && !aa_decim {
+        let rm_c = if best_rm_l.is_finite() {
             eval_single_genome_ms_ex(
                 &best_rm_g, samples, ref_feats, active_filter_opt(&best_rm_f),
                 1, multispeed, brightness, renderer, true, false,
@@ -4086,7 +4103,7 @@ pub fn refine_instrument_variants_ex(
         } else {
             best_rm_l
         };
-        let ens_canon = if best_ens2_l.is_finite() {
+        let ens_c = if best_ens2_l.is_finite() {
             eval_single_genome_ms_ex(
                 &best_ens2_g, samples, ref_feats, active_filter_opt(&best_ens2_f),
                 2, multispeed, brightness, renderer, true, false,
@@ -4094,15 +4111,20 @@ pub fn refine_instrument_variants_ex(
         } else {
             best_ens2_l
         };
-        if rm_canon <= ens_canon {
-            (rm_canon, best_rm_g, best_rm_f, 1u8)
-        } else {
-            (ens_canon, best_ens2_g, best_ens2_f, 0u8)
-        }
-    } else if best_rm_l <= best_ens2_l {
-        (best_rm_l, best_rm_g, best_rm_f, 1u8)
+        (rm_c, ens_c)
     } else {
-        (best_ens2_l, best_ens2_g, best_ens2_f, 0u8)
+        (best_rm_l, best_ens2_l)
+    };
+    if rm_canon_l.is_finite() && genome_has_mod_bits(&best_rm_g) {
+        res.has_rm_cand = 1;
+        res.rm_cand_genome = best_rm_g;
+        res.rm_cand_filter = best_rm_f;
+        res.rm_cand_loss = rm_canon_l;
+    }
+    let (win2_l, win2_g, win2_f, win2_rm) = if rm_canon_l <= ens_canon_l {
+        (rm_canon_l, best_rm_g, best_rm_f, 1u8)
+    } else {
+        (ens_canon_l, best_ens2_g, best_ens2_f, 0u8)
     };
     if win2_l.is_finite() && win2_l < best_1v_loss {
         res.has_2v = 1;
@@ -4189,7 +4211,7 @@ pub fn refine_instrument_variants_ex(
 }
 
 #[inline]
-fn genome_has_mod_bits(g: &SidGenome) -> bool {
+pub(crate) fn genome_has_mod_bits(g: &SidGenome) -> bool {
     let n = (g.wt_len as usize).min(16);
     (0..n).any(|i| g.wt_wave[i] < 0xF0 && (g.wt_wave[i] & 0x06) != 0)
 }
