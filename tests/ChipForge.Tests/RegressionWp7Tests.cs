@@ -1,6 +1,7 @@
 using System.Text;
 using ChipForge.Core;
 using ChipForge.Core.Autotune;
+using ChipForge.Core.MixOptimization;
 using ChipForge.Core.SidFont;
 
 namespace ChipForge.Tests;
@@ -351,6 +352,111 @@ public sealed class RegressionWp7Tests : IDisposable
         Assert.False(File.Exists(sidPath));
         Assert.Equal(140, res.RelocatedBytes);
         Assert.True(File.Exists(res.SngPath));
+    }
+
+    [Fact]
+    public unsafe void ExportGenomeAsInstrument_CustomPtLenViaWtblF7OrF9_ExportsPtPtrAndValidVibCheck()
+    {
+        var tables = new SongTables();
+        var emitter = new TableEmitter();
+        var instruments = new List<InstrumentDef>();
+
+        // 1. Custom PTBL activated via WTBL $F7/$F9 (FirstWave = 0x11 triangle, no literal 0x40..0xDF wave)
+        //    plus leftover VibDelay = 3 with VibCmp = 0, VibShift = 0 (must NOT emit StPtr!)
+        var g = new NativeSidGenome
+        {
+            Ad = 0x09,
+            Sr = 0xF4,
+            FirstWave = 0x11,
+            WtLen = 3,
+            WtLoop = -1,
+            PtLen = 2,
+            PtLoop = -1,
+            HasVib = 0,
+            VibDelay = 3,
+            VibCmp = 0,
+            VibShift = 0,
+        };
+        g.WtWave[0] = 0x11; g.WtNote[0] = 0x00;
+        g.WtWave[1] = 0xF9; g.WtNote[1] = 0x01;
+        g.WtWave[2] = 0xF7; g.WtNote[2] = 0x41;
+        g.PtL[0] = 0x84; g.PtR[0] = 0x00;
+        g.PtL[1] = 0x04; g.PtR[1] = 0x10;
+
+        int? id = GenomeTables.ExportGenomeAsInstrument(
+            instruments, tables, emitter, in g, "CustomPtblViaF7F9");
+
+        Assert.NotNull(id);
+        Assert.Single(instruments);
+        Assert.True(instruments[0].PtPtr > 0, "PtLen > 0 must export PtPtr even when WTBL activates pulse via $F7/$F9");
+        Assert.Equal(0, instruments[0].StPtr);
+        Assert.Equal((byte)0, instruments[0].VibDelay);
+
+        // 2. When HasVib == 0 and VibDelay > 0 with valid VibCmp > 0 and VibShift > 0, StPtr IS exported
+        var gVib = g;
+        gVib.VibCmp = 4;
+        gVib.VibShift = 4;
+        int? idVib = GenomeTables.ExportGenomeAsInstrument(
+            instruments, tables, emitter, in gVib, "ValidFallbackVib");
+
+        Assert.NotNull(idVib);
+        Assert.True(instruments[1].StPtr > 0);
+        Assert.Equal((byte)3, instruments[1].VibDelay);
+    }
+
+    [Fact]
+    public void CustomSidFontExporter_SparseInstrumentIds_ResolvesExtraLayersById()
+    {
+        var tables = new SongTables();
+        tables.WtL.Add(0x21); tables.WtR.Add(0x00); tables.WtL.Add(0xFF); tables.WtR.Add(0x00);
+
+        var primary = new InstrumentDef
+        {
+            Id = 1,
+            Name = "PrimarySparse",
+            Ad = 0x09,
+            Sr = 0xF4,
+            WtPtr = 1,
+            FirstWave = 0x21,
+            ExtraLayers = [new ExtraVoiceLayerSpec(InstId: 10, CrossChip: false, DetuneCents: 7f, LayerVol: 12)],
+        };
+        var subSparse = new InstrumentDef
+        {
+            Id = 10,
+            Name = "SubLayerAt10",
+            Ad = 0x0A,
+            Sr = 0xC6,
+            WtPtr = 1,
+            FirstWave = 0x21,
+        };
+        var unrelated = new InstrumentDef
+        {
+            Id = 25,
+            Name = "Unrelated",
+            Ad = 0x00,
+            Sr = 0x00,
+            WtPtr = 1,
+            FirstWave = 0x11,
+        };
+
+        string outPath = Path.Combine(_tempDir, "sparse_custom.sidfont");
+        var entry = CustomSidFontExporter.ExportInstrumentToCustomSidFont(
+            outPath,
+            primary,
+            tables,
+            sidModel: "8580",
+            multispeed: 1,
+            entryId: "user:sparse_test",
+            allInstruments: [primary, subSparse, unrelated]);
+
+        Assert.Single(entry.Cells);
+        Assert.Single(entry.Cells[0].Tiers);
+        var tier = entry.Cells[0].Tiers[0];
+        Assert.Equal(2, tier.Layers.Count);
+        Assert.Equal((byte)0x09, tier.Layers[0].Genome.Ad);
+        Assert.Equal((byte)0x0A, tier.Layers[1].Genome.Ad);
+        Assert.Equal(7f, tier.Layers[1].DetuneCents);
+        Assert.Equal((byte)12, tier.Layers[1].LayerVol);
     }
 
     private static string CreateFakeNonPsidRelocExecutable(string dir)

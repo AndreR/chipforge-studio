@@ -16,7 +16,8 @@ public static class Gt2EffectLowering
             IReadOnlyList<List<TrackerRow>> patterns,
             SongTables tables,
             IReadOnlyList<IReadOnlyList<byte[]>>? subtuneOrders = null,
-            Action<string>? warn = null)
+            Action<string>? warn = null,
+            bool reserveEmptyForTripleSid = false)
     {
         bool hasExtendedFx = false;
         for (int p = 0; p < patterns.Count && !hasExtendedFx; p++)
@@ -830,7 +831,12 @@ public static class Gt2EffectLowering
                     }
                     if (targetPid < 0)
                     {
-                        if (outPatterns.Count < Gt2Constants.MaxPatterns)
+                        int maxPatterns = reserveEmptyForTripleSid
+                            && !DualSid.IsPatternEmpty(loweredRows)
+                            && !outPatterns.Any(DualSid.IsPatternEmpty)
+                            ? Gt2Constants.MaxPatterns - 1
+                            : Gt2Constants.MaxPatterns;
+                        if (outPatterns.Count < maxPatterns)
                         {
                             targetPid = outPatterns.Count;
                             outPatterns.Add(loweredRows);
@@ -914,15 +920,19 @@ public static class Gt2EffectLowering
                     }
 
                     // If the channel ends with an overridden +Gxx/+Sxx clone, ensure the loop target
-                    // also restores the logical instrument on any leading Inst==00 note row.
+                    // also restores the logical instrument on any leading Inst==00 note row,
+                    // even when the channel switched to a different instrument inside the loop.
                     if (state.InstOverridden && entries.Count > 0)
                     {
                         int clampedLoop = Math.Clamp(loopIdx, 0, entries.Count - 1);
                         int loopOrigPid = entries[clampedLoop].PatternId;
-                        if (loopOrigPid >= 0 && loopOrigPid < origPatterns.Count
-                            && state.ActiveInstId == entryStateAtOrig[clampedLoop].ActiveInstId)
+                        if (loopOrigPid >= 0 && loopOrigPid < origPatterns.Count)
                         {
-                            var (loopTargetPid, _) = ResolveLoweredPattern(loopOrigPid, state);
+                            var loopEntryState = entryStateAtOrig[clampedLoop];
+                            var resetState = state.ActiveInstId == loopEntryState.ActiveInstId
+                                ? state
+                                : loopEntryState with { InstOverridden = true };
+                            var (loopTargetPid, _) = ResolveLoweredPattern(loopOrigPid, resetState);
                             int loopNewSlotIdx = firstNewSlotOfOrig[clampedLoop];
                             if (loopNewSlotIdx >= 0 && loopNewSlotIdx < newSlots.Count
                                 && newSlots[loopNewSlotIdx].PatternId != loopTargetPid)

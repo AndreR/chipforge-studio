@@ -629,13 +629,16 @@ public sealed class PatchBankAndInsIoTests : IDisposable
 
             var primary = PreviewAudioService.CreateCustomInstrument("ComboRoot");
             var sub1 = PreviewAudioService.CreateCustomInstrument("ComboSub1");
-            sub1.Ad = 0x33;
-            PreviewAudioService.MarkInstrumentCustomized(sub1);
             var sub2 = PreviewAudioService.CreateCustomInstrument("ComboSub2");
-            sub2.Sr = 0x77;
+            Assert.NotNull(primary);
+            Assert.NotNull(sub1);
+            Assert.NotNull(sub2);
+            sub1!.Ad = 0x33;
+            PreviewAudioService.MarkInstrumentCustomized(sub1);
+            sub2!.Sr = 0x77;
             PreviewAudioService.MarkInstrumentCustomized(sub2);
 
-            primary.DualLayerInstId = sub1.Id;
+            primary!.DualLayerInstId = sub1.Id;
             primary.ExtraLayers =
             [
                 new ExtraVoiceLayerSpec(sub1.Id, false),

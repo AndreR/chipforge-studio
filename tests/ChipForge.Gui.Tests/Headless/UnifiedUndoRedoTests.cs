@@ -946,6 +946,144 @@ public sealed class UnifiedUndoRedoTests : IDisposable
         }
     }
 
+    [AvaloniaFact]
+    public async Task DeleteNoteInPianoRoll_ClearsTrailingKeyOff_AndTrackerRestoresBeforeTimelineOnUndoRedo()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = Path.Combine(_tempDir, "pianoroll_del_keyoff_order.mid");
+        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.Session.SetMidiInput(midiPath);
+            await vm.Session.RegenerateDefaultPlanAsync(markEdited: false);
+            vm.ActiveWorkspace = Workspace.Timeline;
+            await vm.Tracker.EnsureSnapshotAsync();
+            vm.Timeline.Rebuild();
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Session.UndoHistory.Clear();
+            byte expectedNote = (byte)(Gt2Constants.NoteMin + (69 - Gt2Constants.MidiNoteOffset));
+
+            // Draw note at voice 1 row 0 and resize end to row 4 (writes trailing === at row 4)
+            vm.Timeline.DrawNoteInPianoRoll(voiceIdx: 1, timeSec: 0.0, midiPitch: 69);
+            double row4Sec = vm.Tracker.Snapshot!.TimeForRow(4);
+            vm.Timeline.ResizeNoteInPianoRoll(voiceIdx: 1, startSec: 0.0, newEndSec: row4Sec);
+            Dispatcher.UIThread.RunJobs();
+
+            for (int i = 0; i < 200 && vm.Preview.IsRendering; i++)
+                await Task.Delay(15);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(expectedNote, vm.Tracker.Snapshot.ChannelRows[1][0].Note);
+            Assert.Equal(Gt2Constants.NoteKeyOff, vm.Tracker.Snapshot.ChannelRows[1][4].Note);
+
+            var observedAtTimelineDataChanged = new List<(byte Row0Note, byte Row4Note, bool HasTimelineNote)>();
+            vm.Timeline.DataChanged += () =>
+            {
+                var snap = vm.Tracker.Snapshot!;
+                observedAtTimelineDataChanged.Add((
+                    snap.ChannelRows[1][0].Note,
+                    snap.ChannelRows[1][4].Note,
+                    PreviewAudioService.LastPreviewTimeline.Any(e => e.VoiceIdx == 1 && e.Pitch == 69)));
+            };
+
+            // DeleteNoteInPianoRoll must clear both row 0 note and trailing === at row 4
+            vm.Timeline.DeleteNoteInPianoRoll(voiceIdx: 1, timeSec: 0.0, midiPitch: 69);
+            Dispatcher.UIThread.RunJobs();
+
+            for (int i = 0; i < 200 && vm.Preview.IsRendering; i++)
+                await Task.Delay(15);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[1][0].Note);
+            Assert.Equal(Gt2Constants.NoteRest, vm.Tracker.Snapshot.ChannelRows[1][4].Note);
+
+            // Undo: Tracker must restore Snapshot + LastPreviewTimeline BEFORE Timeline.Rebuild() fires DataChanged
+            observedAtTimelineDataChanged.Clear();
+            vm.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotEmpty(observedAtTimelineDataChanged);
+            Assert.All(observedAtTimelineDataChanged, obs =>
+            {
+                Assert.Equal(expectedNote, obs.Row0Note);
+                Assert.Equal(Gt2Constants.NoteKeyOff, obs.Row4Note);
+                Assert.True(obs.HasTimelineNote);
+            });
+
+            // Redo: Tracker must again update Snapshot + LastPreviewTimeline BEFORE Timeline.Rebuild() fires DataChanged
+            observedAtTimelineDataChanged.Clear();
+            vm.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotEmpty(observedAtTimelineDataChanged);
+            Assert.All(observedAtTimelineDataChanged, obs =>
+            {
+                Assert.Equal(Gt2Constants.NoteRest, obs.Row0Note);
+                Assert.Equal(Gt2Constants.NoteRest, obs.Row4Note);
+                Assert.False(obs.HasTimelineNote);
+            });
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task MidiMode_PianoRollEdit_PreservesEditedLastPreviewTimeline_AcrossMidiRender()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = Path.Combine(_tempDir, "midi_mode_pianoroll_preserve.mid");
+        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.Session.SetMidiInput(midiPath);
+            await vm.Session.RegenerateDefaultPlanAsync(markEdited: false);
+            vm.ActiveWorkspace = Workspace.Timeline;
+            await vm.Tracker.EnsureSnapshotAsync();
+            await vm.Preview.SetSourceAsync(isSid: false, triggerRender: false);
+            vm.Timeline.Rebuild();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.Preview.IsSidPreview);
+            Assert.DoesNotContain(PreviewAudioService.LastPreviewTimeline, e => e.VoiceIdx == 1 && e.Pitch == 69);
+
+            // Edit in PianoRoll while !IsSidPreview -> LastPreviewTimeline updates and stays preserved even if LoadMidiPreview runs
+            vm.Timeline.DrawNoteInPianoRoll(voiceIdx: 1, timeSec: 0.0, midiPitch: 69);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(PreviewAudioService.LastPreviewTimeline, e => e.VoiceIdx == 1 && e.Pitch == 69);
+
+            await vm.Preview.RenderAndLoadAsync(0.0, autoPlay: false);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(PreviewAudioService.LastPreviewTimeline, e => e.VoiceIdx == 1 && e.Pitch == 69);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
     private static byte[] BuildSmfType0CMajorArp()
     {
         var track = new List<byte>

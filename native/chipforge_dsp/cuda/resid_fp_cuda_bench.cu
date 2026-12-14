@@ -67,7 +67,7 @@ static void fill_test_note(
         sr[f] = 0x88;
         cut[f] = 0x48;
         res[f] = 0x02;
-        fmode[f] = 0x90;
+        fmode[f] = 0x91;
 
         if (kind == 0) {
             // C4 0x41 Pulse, 8580 unfiltered
@@ -79,7 +79,7 @@ static void fill_test_note(
             ctrl[f] = (uint8_t)(0x20u | gate);
             cut[f] = (uint8_t)std::min(240, 0x30 + f * 2);
             res[f] = 6;
-            fmode[f] = 0x90;
+            fmode[f] = 0x91;
             flags = RESID_FLAG_VOICE_FILTERED;
         } else if (kind == 2) {
             // C4 0x57 Pulse+Tri + Hard-Sync + Ringmod, 8580 BP+LP
@@ -89,7 +89,7 @@ static void fill_test_note(
             sr[f] = 0x48;
             cut[f] = (uint8_t)(0x60 + ((f < 30) ? f : 30));
             res[f] = 10;
-            fmode[f] = 0xB0;
+            fmode[f] = 0xB1;
             rm_ratio = 1.498f;
             flags = RESID_FLAG_VOICE_FILTERED;
         } else if (kind == 3) {
@@ -101,7 +101,7 @@ static void fill_test_note(
             sr[f] = 0xA6;
             cut[f] = 0x50;
             res[f] = 4;
-            fmode[f] = 0x90;
+            fmode[f] = 0x91;
             flags = RESID_FLAG_VOICE_FILTERED | RESID_FLAG_TRIM_TEST_F0;
         } else if (kind == 4) {
             // 6581 Pulse + Saw, high-Q resonant LP + peak_norm
@@ -111,14 +111,14 @@ static void fill_test_note(
             sr[f] = 0x96;
             cut[f] = (uint8_t)std::max(0x34, 0xC0 - f * 2);
             res[f] = 12;
-            fmode[f] = 0x90;
+            fmode[f] = 0x91;
             flags = RESID_FLAG_VOICE_FILTERED | RESID_FLAG_IS_6581 | RESID_FLAG_PEAK_NORM;
         } else {
             // 6581 Sync+Ringmod
             ctrl[f] = (uint8_t)(0x16u | gate);
             cut[f] = 0x70;
             res[f] = 8;
-            fmode[f] = 0xC0; // HP
+            fmode[f] = 0xC1; // HP
             rm_ratio = 2.01f;
             flags = RESID_FLAG_VOICE_FILTERED | RESID_FLAG_IS_6581;
         }
@@ -263,7 +263,7 @@ static bool run_parity_suite(const ChipTablesGpu* d_t8580, const ChipTablesGpu* 
         for (int g = 0; g < grid_n; ++g) {
             uint8_t c_val = (uint8_t)(0x18 + (g / 8) * 0x1C);
             uint8_t r_val = (uint8_t)((g % 8) * 2);
-            uint8_t m_val = (g & 1) ? 0x90u : 0xB0u;
+            uint8_t m_val = (g & 1) ? 0x91u : 0xB1u;
             for (int f = 0; f < max_frames; ++f) {
                 grid_cut[g * max_frames + f] = c_val;
                 grid_res[g * max_frames + f] = r_val;

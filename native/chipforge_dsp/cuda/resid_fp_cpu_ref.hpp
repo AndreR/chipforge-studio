@@ -644,7 +644,8 @@ inline std::vector<float> cpu_synthesize_note_ref(
     } else {
         filter.write_fc_lo(0x00);
         filter.write_fc_hi(frame_cut[0]);
-        filter.write_res_filt((uint8_t)((frame_res[0] << 4) | 0x01));
+        const uint8_t vmask0 = ((frame_fmode[0] & 0x80u) != 0u && (frame_fmode[0] & 0x01u) != 0u) ? 0x01u : 0x00u;
+        filter.write_res_filt((uint8_t)((frame_res[0] << 4) | vmask0));
         filter.write_mode_vol((uint8_t)((frame_fmode[0] & 0x70) | 0x0F));
         extfilt.reset_with_dc(filter.settle_dc(tables.voice_dc));
     }
@@ -662,7 +663,8 @@ inline std::vector<float> cpu_synthesize_note_ref(
                 prev_f = f;
                 filter.write_fc_lo(0x00);
                 filter.write_fc_hi(frame_cut[f]);
-                filter.write_res_filt((uint8_t)((frame_res[f] << 4) | 0x01));
+                const uint8_t vmask = ((frame_fmode[f] & 0x80u) != 0u && (frame_fmode[f] & 0x01u) != 0u) ? 0x01u : 0x00u;
+                filter.write_res_filt((uint8_t)((frame_res[f] << 4) | vmask));
                 filter.write_mode_vol((uint8_t)((frame_fmode[f] & 0x70) | 0x0F));
             }
         }

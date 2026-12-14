@@ -43,11 +43,15 @@ public static class CustomSidFontExporter
         bool anyCrossChip = false;
         if (allInstruments is not null && extraSpecs.Count > 0)
         {
+            var instById = new Dictionary<int, InstrumentDef>(allInstruments.Count);
+            foreach (var candidate in allInstruments)
+            {
+                instById.TryAdd(candidate.Id, candidate);
+            }
             foreach (var spec in extraSpecs)
             {
-                if (spec.InstId < 1 || spec.InstId > allInstruments.Count)
+                if (spec.InstId < 1 || !instById.TryGetValue(spec.InstId, out var subInst))
                     continue;
-                var subInst = allInstruments[spec.InstId - 1];
                 var (sg, sf, _, _) = GenomeTables.ReadGenomeDetailed(subInst, tables, safeMs);
                 byte subVol = Math.Clamp(spec.LayerVol > 0 ? spec.LayerVol : subInst.PrimaryLayerVol, (byte)1, (byte)15);
                 layers.Add(SidFontLayer.FromNative(in sg, in sf, chip, detuneCents: spec.DetuneCents, layerVol: subVol));

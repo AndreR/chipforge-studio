@@ -982,4 +982,96 @@ public sealed class RegressionWp7GuiTests : IDisposable
         midi.AddRange(track);
         return midi.ToArray();
     }
+
+    [AvaloniaFact]
+    public async Task DeleteLastMidiSubtune_PreservesRemainingStandaloneSubtunesAndInstruments()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = Path.Combine(Path.GetTempPath(), $"chipforge_del_midisub_{Guid.NewGuid():N}.mid");
+        File.WriteAllBytes(midiPath, BuildSmfType0CMajor());
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.Session.SetMidiInput(midiPath);
+            Dispatcher.UIThread.RunJobs();
+
+            var custom = PreviewAudioService.CreateCustomInstrument("KeepMe");
+            Assert.NotNull(custom);
+            await vm.Tracker.AddNewSubtuneAsync("Standalone Sub");
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(2, vm.Session.Subtunes.Count);
+            Assert.Equal(1, vm.Session.ActiveSubtuneIndex);
+            var savedStandalone = vm.Session.Subtunes[1];
+
+            Assert.True(vm.Session.DeleteSubtune(0));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Single(vm.Session.Subtunes);
+            Assert.Same(savedStandalone, vm.Session.Subtunes[0]);
+            Assert.True(vm.Session.IsStandaloneMode);
+            Assert.False(vm.Session.HasMidi);
+            Assert.Contains(PreviewAudioService.LastSidInstruments, i => i.Id == custom!.Id && i.Name == "KeepMe");
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+            try { if (File.Exists(midiPath)) File.Delete(midiPath); } catch { }
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task PackArpeggioFromSelection_At63InstrumentCap_ReportsLocalizedStatusWithoutFormatException()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            await vm.Tracker.EnsureSnapshotAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            while (PreviewAudioService.LastSidInstruments.Count < Gt2Constants.MaxInstruments)
+                Assert.NotNull(PreviewAudioService.CreateCustomInstrument($"Cap{PreviewAudioService.LastSidInstruments.Count + 1:D2}"));
+
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.SelectCell(0, 0, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote((byte)(Gt2Constants.NoteMin + 36));
+            vm.Tracker.SelectCell(0, 1, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote((byte)(Gt2Constants.NoteMin + 40));
+            vm.Tracker.SelectCell(0, 2, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote((byte)(Gt2Constants.NoteMin + 43));
+
+            vm.Tracker.SelectCell(0, 0, TrackerSubColumn.Note, extendSelection: false);
+            vm.Tracker.SelectCell(0, 2, TrackerSubColumn.Note, extendSelection: true);
+
+            string? lastStatus = null;
+            vm.Session.StatusNoticeRequested += msg => lastStatus = msg;
+
+            bool packed = vm.Tracker.PackSelectionToSingleVoiceArpeggio();
+            Assert.False(packed);
+            Assert.Equal(Loc.Format("SidInstrumentCapReached", Gt2Constants.MaxInstruments), lastStatus);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
 }

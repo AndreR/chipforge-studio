@@ -726,9 +726,9 @@ public static class GenomeTables
         int midiPitch = 60)
     {
         int wtPtr = emitter.AppendWavetable(tables, in g);
-        int ptPtr = (forcePulseTable || GenomeUsesPulse(in g)) ? emitter.AppendPulseTable(tables, in g) : 0;
+        int ptPtr = (forcePulseTable || GenomeUsesPulse(in g) || g.PtLen > 0) ? emitter.AppendPulseTable(tables, in g) : 0;
 
-        bool hasVib = g.VibDelay > 0 || g.HasVib != 0;
+        bool hasVib = g.HasVib != 0 || (g.VibDelay > 0 && (g.VibCmp & 0x7F) > 0 && g.VibShift > 0);
         byte vibDelay = hasVib ? (g.VibDelay > 0 ? g.VibDelay : (byte)1) : (byte)0;
         int stPtr = hasVib ? emitter.AppendVibratoSpeedRow(tables, g.VibCmp, g.VibShift) : 0;
 

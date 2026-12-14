@@ -1210,7 +1210,16 @@ public sealed partial class TrackerViewModel
             _pendingEditedCells.Clear();
             bool updatedArr = _session.ApplyEditedCellsToArrangementAndSnapshot(snap, editedCells);
             if (updatedArr && GetActiveMutableArrangement() is { Patterns.Count: > 0 } arr)
-                RebuildSnapshotImmediate(arr, snap.ChannelRows, snap.TotalRows);
+            {
+                int arrTotalRows = 0;
+                for (int ch = 0; ch < snap.TotalVoices && ch < arr.ChannelOrders.Count; ch++)
+                    arrTotalRows = Math.Max(arrTotalRows, arr.GetChannelRowLength(ch));
+                arrTotalRows = Math.Max(1, arrTotalRows);
+                if (arrTotalRows != snap.TotalRows)
+                    RebuildSnapshotImmediate(arr);
+                else
+                    RebuildSnapshotImmediate(arr, snap.ChannelRows, snap.TotalRows);
+            }
             else
             {
                 PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);

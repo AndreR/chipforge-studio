@@ -234,13 +234,34 @@ public sealed class ShellAndNavigationTests
     }
 
     [AvaloniaFact]
-    public void SynthView_MixOptimizationCard_EffortLocalizationAndBusyStates_WorkCleanly()
+    public async Task SynthView_MixOptimizationCard_EffortLocalizationAndBusyStates_WorkCleanly()
     {
         using var _ = new SettingsBackupScope();
+        string tempMidi = Path.Combine(Path.GetTempPath(), $"chipforge_mixopt_{Guid.NewGuid():N}.mid");
+        File.WriteAllBytes(tempMidi,
+        [
+            0x4D, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x01, 0xE0,
+            0x4D, 0x54, 0x72, 0x6B, 0x00, 0x00, 0x00, 0x10,
+            0x00, 0xC0, 0x00,
+            0x00, 0x90, 0x3C, 0x64,
+            0x60, 0x80, 0x3C, 0x40,
+            0x00, 0xFF, 0x2F, 0x00,
+        ]);
         var win = new MainWindow { Width = 1024, Height = 680 };
         try
         {
             win.Show();
+            win.ViewModel.Session.SoundFontPath = "";
+            win.ViewModel.Session.SetMidiInput(tempMidi);
+            Dispatcher.UIThread.RunJobs();
+            await win.ViewModel.Preview.WaitForPrewarmAsync();
+            for (int i = 0; i < 200 && (win.ViewModel.Preview.IsRendering || win.ViewModel.Preview.IsPrewarming); i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(25);
+            }
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(win.ViewModel.Preview.IsRendering || win.ViewModel.Preview.IsPrewarming);
             win.ViewModel.ActiveWorkspace = Workspace.Synth;
             Dispatcher.UIThread.RunJobs();
 
@@ -355,6 +376,11 @@ public sealed class ShellAndNavigationTests
                 synth.IsMixOptimizing = false;
             }
             Dispatcher.UIThread.RunJobs();
+            for (int i = 0; i < 200 && win.ViewModel.Preview.IsBusy; i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                System.Threading.Thread.Sleep(25);
+            }
             Assert.False(win.ViewModel.Progress.IsActive);
             Assert.False(win.ViewModel.Preview.IsBusy);
         }
@@ -366,6 +392,7 @@ public sealed class ShellAndNavigationTests
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
+            try { if (File.Exists(tempMidi)) File.Delete(tempMidi); } catch { }
         }
     }
 
@@ -573,13 +600,34 @@ public sealed class ShellAndNavigationTests
     }
 
     [AvaloniaFact]
-    public void SynthViewModel_IsBusyAndIsMixOptimizing_NotifyCanUseLoadedInstrumentsOnly()
+    public async Task SynthViewModel_IsBusyAndIsMixOptimizing_NotifyCanUseLoadedInstrumentsOnly()
     {
         using var _ = new SettingsBackupScope();
+        string tempMidi = Path.Combine(Path.GetTempPath(), $"chipforge_mixopt_{Guid.NewGuid():N}.mid");
+        File.WriteAllBytes(tempMidi,
+        [
+            0x4D, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x01, 0xE0,
+            0x4D, 0x54, 0x72, 0x6B, 0x00, 0x00, 0x00, 0x10,
+            0x00, 0xC0, 0x00,
+            0x00, 0x90, 0x3C, 0x64,
+            0x60, 0x80, 0x3C, 0x40,
+            0x00, 0xFF, 0x2F, 0x00,
+        ]);
         var win = new MainWindow { Width = 1024, Height = 680 };
         try
         {
             win.Show();
+            win.ViewModel.Session.SoundFontPath = "";
+            win.ViewModel.Session.SetMidiInput(tempMidi);
+            Dispatcher.UIThread.RunJobs();
+            await win.ViewModel.Preview.WaitForPrewarmAsync();
+            for (int i = 0; i < 200 && (win.ViewModel.Preview.IsRendering || win.ViewModel.Preview.IsPrewarming); i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(25);
+            }
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(win.ViewModel.Preview.IsRendering || win.ViewModel.Preview.IsPrewarming);
             win.ViewModel.ActiveWorkspace = Workspace.Synth;
             Dispatcher.UIThread.RunJobs();
 
@@ -604,11 +652,14 @@ public sealed class ShellAndNavigationTests
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Synth.IsBusy = false;
             win.ViewModel.Synth.IsMixOptimizing = false;
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
+            try { if (File.Exists(tempMidi)) File.Delete(tempMidi); } catch { }
         }
     }
 

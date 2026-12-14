@@ -196,12 +196,14 @@ fn compute_filter_frames_raw_local(
         }
     };
 
+    let f_mask = fs.filt_voice_mask & 0x0F;
     let mut f_mode = fs.filt_mode & 0xF0;
     if (f_mode & 0x70) == 0 {
         f_mode = 0x90;
     } else {
         f_mode |= 0x80;
     }
+    f_mode |= f_mask;
     let f_res = fs.filt_res.min(15);
     let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
     let f_cut = fs.filt_cutoff.clamp(cut_floor, 0xFF);
@@ -213,7 +215,7 @@ fn compute_filter_frames_raw_local(
         let s2_fmode = if s2_bypass {
             0x00
         } else {
-            0x80 | (fs.filt_stage2_mode & 0x70)
+            0x80 | (fs.filt_stage2_mode & 0x70) | f_mask
         };
         let s2_res = (fs.filt_stage2_res_mask >> 4) & 0x0F;
         let s2_cut = fs.filt_stage2_cutoff.clamp(cut_floor, 0xFF);

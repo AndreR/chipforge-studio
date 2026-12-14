@@ -436,6 +436,11 @@ public sealed partial class TrackerViewModel
         var before = _session.CaptureTrackerState(includeInstruments: true);
 
         var arpInst = PreviewAudioService.CreateCustomInstrument(arpLabel);
+        if (arpInst is null)
+        {
+            _session.NotifyStatus(Loc.Format("SidInstrumentCapReached", Gt2Constants.MaxInstruments));
+            return false;
+        }
         arpInst.Ad = 0x19;
         arpInst.Sr = 0xC8;
         var wtSteps = new List<(byte Wave, byte Note)> { (0x41, 0x00) };
@@ -574,6 +579,11 @@ public sealed partial class TrackerViewModel
                 wtSteps,
                 e.Genome,
                 e.Filter);
+            if (created is null)
+            {
+                skipped++;
+                continue;
+            }
 
             bool updated = false;
             if (e.BaseProg is int bp)
@@ -940,10 +950,20 @@ public sealed partial class TrackerViewModel
         if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
         var slots = arr.ChannelOrders[ch].Slots;
         if (slotIdx < 0 || slotIdx >= slots.Count) return;
-        if (patternId < 0 || patternId >= Gt2Constants.MaxPatterns) return;
+        if (patternId < 0) return;
+        if (patternId >= Gt2Constants.MaxPatterns)
+        {
+            _session.NotifyStatus(patternId == arr.Patterns.Count
+                ? Loc.Format("TrackerOrdPatternLimitNew", Gt2Constants.MaxPatterns)
+                : Loc.Format("TrackerOrdInvalidPatternId", patternId, Gt2Constants.MaxPatterns));
+            return;
+        }
 
         if (patternId > arr.Patterns.Count)
+        {
+            _session.NotifyStatus(Loc.Format("TrackerOrdPatternMissing", patternId, arr.Patterns.Count, Gt2Constants.MaxPatterns));
             return;
+        }
 
         PushUndoState();
         if (patternId == arr.Patterns.Count)
@@ -971,8 +991,9 @@ public sealed partial class TrackerViewModel
         int curPid = chOrd.Slots[clampedSlot].PatternId;
 
         PushUndoState();
+        bool hitPatternCap = arr.Patterns.Count >= Gt2Constants.MaxPatterns;
         int newPid;
-        if (arr.Patterns.Count < Gt2Constants.MaxPatterns)
+        if (!hitPatternCap)
         {
             if (clonePattern && curPid >= 0 && curPid < arr.Patterns.Count)
             {
@@ -1000,6 +1021,8 @@ public sealed partial class TrackerViewModel
         if (chOrd.LoopOrderIndex >= insertAt)
             chOrd.LoopOrderIndex = Math.Clamp(chOrd.LoopOrderIndex + 1, 0, chOrd.Slots.Count - 1);
         CommitArrangementStructureEdit(ch, insertAt, "Insert Order Slot");
+        if (hitPatternCap)
+            _session.NotifyStatus(Loc.Format("TrackerOrdPatternLimitNew", Gt2Constants.MaxPatterns));
     }
 
     public void DuplicateOrderSlot(int ch, int slotIdx)
@@ -1038,7 +1061,11 @@ public sealed partial class TrackerViewModel
         if (arr is null || ch < 0 || ch >= arr.ChannelOrders.Count) return;
         var chOrd = arr.ChannelOrders[ch];
         if (slotIdx < 0 || slotIdx >= chOrd.Slots.Count) return;
-        if (arr.Patterns.Count >= Gt2Constants.MaxPatterns) return;
+        if (arr.Patterns.Count >= Gt2Constants.MaxPatterns)
+        {
+            _session.NotifyStatus(Loc.Format("TrackerOrdPatternLimitUnique", Gt2Constants.MaxPatterns));
+            return;
+        }
 
         int srcPid = chOrd.Slots[slotIdx].PatternId;
         if (srcPid < 0 || srcPid >= arr.Patterns.Count) return;
@@ -2223,6 +2250,8 @@ public sealed partial class TrackerViewModel
                 spec.WtRows,
                 genome: null,
                 filter: null);
+            if (created is null)
+                continue;
             created.BaseProg = spec.BaseProg;
             created.IsAutotunedPerc = true;
             PreviewAudioService.MarkInstrumentCustomized(created);

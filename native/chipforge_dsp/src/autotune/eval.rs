@@ -109,15 +109,17 @@ pub(super) fn build_gpu_note_job_with_filter(
     midi_pitch: i32,
 ) -> crate::cuda_backend::GpuNoteJob {
     let voice_bit = 1u8 << (genome.role_ch & 0x07);
-    let voice_is_filtered = match filter_opt {
-        Some(sf) if sf.filt_enabled != 0 => (sf.filt_voice_mask & voice_bit) != 0,
-        _ => false,
-    };
-    let (frame_cut, frame_res, frame_fmode) = if voice_is_filtered {
+    let voice_is_filtered = filter_opt.is_some_and(|sf| {
+        crate::sid_model::filter_is_active_for_voice_bit(sf, voice_bit)
+    });
+    let (frame_cut, frame_res, mut frame_fmode) = if voice_is_filtered {
         renderer.compute_filter_frames_raw(filter_opt, vf.n_frames, midi_pitch)
     } else {
         (vec![0xFF; vf.n_frames], vec![0; vf.n_frames], vec![0x90; vf.n_frames])
     };
+    if voice_is_filtered {
+        crate::sid_model::normalize_fmode_for_single_voice(&mut frame_fmode, voice_bit);
+    }
     crate::cuda_backend::GpuNoteJob {
         frame_ctrl: vf.frame_ctrl.clone(),
         frame_freq: vf.frame_freq.clone(),

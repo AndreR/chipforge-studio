@@ -75,18 +75,18 @@
           </Button>
           <Separator Classes="v" IsVisible="{Binding Session.HasMidi}" />
           <ToggleButton Name="PreferTrackOverridesToggle" Classes="chip" CornerRadius="4" MinHeight="26"
-                        IsVisible="{Binding !Session.IsStandaloneMode}"
+                        IsVisible="{Binding Session.HasMidi}"
                         IsChecked="{Binding Synth.PreferTrackOverrides}"
                         IsEnabled="{Binding Synth.CanOptimizeMix}"
                         Content="{l:T MixOptPreferTrackOverrides}"
                         ToolTip.Tip="{l:T MixOptPreferTrackOverridesTip}" />
           <ToggleButton Name="LoadedInstsOnlyToggle" Classes="chip" CornerRadius="4" MinHeight="26"
-                        IsVisible="{Binding !Session.IsStandaloneMode}"
+                        IsVisible="{Binding Session.HasMidi}"
                         IsChecked="{Binding Synth.UseLoadedInstrumentsOnly}"
                         IsEnabled="{Binding Synth.CanUseLoadedInstrumentsOnly}"
                         Content="{l:T MixOptLoadedOnly}"
                         ToolTip.Tip="{l:T MixOptLoadedOnlyTip}" />
-          <StackPanel Classes="btnGroup" IsVisible="{Binding !Session.IsStandaloneMode}">
+          <StackPanel Classes="btnGroup" IsVisible="{Binding Session.HasMidi}">
             <ComboBox Name="MixOptEffortCombo" Classes="dense joinLeft" Width="116" Height="26"
                       ItemsSource="{Binding Synth.MixOptEffortOptions}"
                       SelectedIndex="{Binding Synth.MixOptEffortIndex}"

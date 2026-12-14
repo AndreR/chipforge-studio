@@ -83,7 +83,7 @@ fn build_gpu_job(
         frame_res: vec![f.filt_res & 0x0F; n_frames],
         frame_fmode: vec![
             if voice_is_filtered {
-                f.filt_mode & 0xF0
+                (f.filt_mode & 0xF0) | (f.filt_voice_mask & 0x0F)
             } else {
                 0
             };

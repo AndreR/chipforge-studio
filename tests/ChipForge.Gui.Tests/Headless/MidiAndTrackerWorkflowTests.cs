@@ -3058,4 +3058,122 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
         }
     }
+
+    [AvaloniaFact]
+    public async Task EmptyStartState_HidesMidiOnlySynthControls_AndOrderToolbar208Cap_AndPaddedExtendRefreshesTotalRows()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow { Width = 1280, Height = 800 };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            Assert.False(vm.Session.HasMidi);
+            Assert.False(vm.Session.IsStandaloneMode);
+
+            // 1. Empty start state: SynthView MixOpt & AutotuneAll controls must be hidden (bound to Session.HasMidi)
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            var synthView = win.GetVisualDescendants().OfType<SynthView>().Single();
+            Assert.False(synthView.FindControl<Button>("AutotuneAllBtn")!.IsEffectivelyVisible);
+            Assert.False(synthView.FindControl<Avalonia.Controls.Primitives.ToggleButton>("PreferTrackOverridesToggle")!.IsEffectivelyVisible);
+            Assert.False(synthView.FindControl<Avalonia.Controls.Primitives.ToggleButton>("LoadedInstsOnlyToggle")!.IsEffectivelyVisible);
+            Assert.False(synthView.FindControl<ComboBox>("MixOptEffortCombo")!.IsEffectivelyVisible);
+            Assert.False(synthView.FindControl<Button>("OptimizeMixBtn")!.IsEffectivelyVisible);
+
+            // 2. Tracker: Shift+F1 overlay note text + Ctrl+F6 guard + CommitLiveEdit TotalRows refresh + Order-Toolbar 208-cap
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 1, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            var trackerView = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            var gateKeysText = trackerView.FindControl<TextBlock>("ShortcutsGateKeysText");
+            Assert.NotNull(gateKeysText);
+            Assert.Equal("1/- · +/= (Shift+0)", gateKeysText!.Text);
+
+            var grid = trackerView.FindControl<TrackerGridControl>("TrackerGrid")!;
+            bool playFromCursorFired = false;
+            grid.PlayFromCursorRequested += () => playFromCursorFired = true;
+            grid.Focus();
+            Dispatcher.UIThread.RunJobs();
+
+            var ctrlF6 = new KeyEventArgs
+            {
+                RoutedEvent = InputElement.KeyDownEvent,
+                Key = Key.F6,
+                KeyModifiers = KeyModifiers.Control,
+            };
+            grid.RaiseEvent(ctrlF6);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(playFromCursorFired);
+
+            // Trailing padded-row auto-extension grows Snapshot.TotalRows immediately (24 -> 32)
+            vm.Tracker.SelectCell(row: 0, channel: 0, TrackerSubColumn.Note);
+            vm.Tracker.ResizeFocusedPattern(24);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(24, vm.Tracker.Snapshot!.TotalRows);
+
+            byte noteC4 = (byte)(Gt2Constants.NoteMin + 36);
+            vm.Tracker.IsEditMode = true;
+            vm.Tracker.SelectCell(row: 20, channel: 1, TrackerSubColumn.Note);
+            vm.Tracker.EditSetNote(noteC4, applyCurrentInst: true);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(32, vm.Tracker.Snapshot!.TotalRows);
+            Assert.Equal(noteC4, vm.Tracker.Snapshot.ChannelRows[1][20].Note);
+
+            // Fill arrangement to 208 patterns and verify Order-Toolbar New / Unique / Insert buttons surface 208-cap notice
+            var arr = vm.Session.StandaloneSong!.Arrangement!;
+            var template = new TrackerRow[16];
+            Array.Fill(template, TrackerRow.Empty);
+            template[0] = new TrackerRow { Note = noteC4, Inst = 1 };
+            while (arr.Patterns.Count < Gt2Constants.MaxPatterns)
+                arr.Patterns.Add(MutablePatternData.FromTrackerRows(template));
+            Assert.Equal(Gt2Constants.MaxPatterns, arr.Patterns.Count);
+
+            var notices = new List<string>();
+            vm.Session.StatusNoticeRequested += notices.Add;
+            try
+            {
+                var newBtn = trackerView.FindControl<Button>("OrderNewPatternBtn")!;
+                var uniqueBtn = trackerView.FindControl<Button>("OrderUniquePatternBtn")!;
+                var insBtn = trackerView.FindControl<Button>("OrderInsertSlotBtn")!;
+
+                newBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Dispatcher.UIThread.RunJobs();
+                Assert.NotEmpty(notices);
+                Assert.Contains("208", notices[^1]);
+                Assert.Equal(Gt2Constants.MaxPatterns, arr.Patterns.Count);
+
+                int countBeforeUnique = notices.Count;
+                uniqueBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(notices.Count > countBeforeUnique);
+                Assert.Contains("208", notices[^1]);
+                Assert.Equal(Gt2Constants.MaxPatterns, arr.Patterns.Count);
+
+                int countBeforeIns = notices.Count;
+                insBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(notices.Count > countBeforeIns);
+                Assert.Contains("208", notices[^1]);
+                Assert.Equal(Gt2Constants.MaxPatterns, arr.Patterns.Count);
+            }
+            finally
+            {
+                vm.Session.StatusNoticeRequested -= notices.Add;
+            }
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
 }
