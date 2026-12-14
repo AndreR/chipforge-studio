@@ -2040,6 +2040,11 @@ public sealed partial class SynthViewModel : ObservableObject
         try
         {
             var built = await Task.Run(() => PreviewAudioService.BuildInstrumentFromSf2Progs(sf2, progs.ToArray(), name, is6581, ms, bright));
+            if (built is null)
+            {
+                _session.NotifyStatus(Loc.Format("SidInstrumentCapReached", Gt2Constants.MaxInstruments));
+                return;
+            }
             RefreshInstruments();
             Select(built.Id);
             PushSynthUndo("Build SF2 Instrument", before, CaptureSynthUndoState());

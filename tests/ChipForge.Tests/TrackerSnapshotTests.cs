@@ -3779,6 +3779,7 @@ public sealed class TrackerSnapshotTests
             var reExported = PreviewAudioService.ExportInstrumentPatch(restored);
             Assert.Equal(16, reExported.Genome.WtRows.Count);
             Assert.Equal(0, reExported.Genome.WtLoop);
+            Assert.NotNull(reExported.ExternalWtSteps is null || reExported.ExternalWtSteps.Count == 0 ? reExported : null);
         }
         finally
         {

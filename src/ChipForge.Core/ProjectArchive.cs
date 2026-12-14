@@ -93,6 +93,7 @@ public sealed record ProjectInstrumentSnapshot
     public List<SidFontWtRow> Wavetable { get; init; } = [];
     public SidFontGenomeData Genome { get; init; } = new();
     public SidFontFilterData Filter { get; init; } = new();
+    public List<int>? ExternalWtSteps { get; init; }
 
     public ProjectInstrumentSnapshot DeepClone() => new()
     {
@@ -107,6 +108,7 @@ public sealed record ProjectInstrumentSnapshot
         {
             FtRows = Filter.FtRows is null ? null : [.. Filter.FtRows],
         },
+        ExternalWtSteps = ExternalWtSteps is null ? null : [.. ExternalWtSteps],
     };
 
     private static readonly List<SidFontWtRow> EmptyWtRows = [];
@@ -169,6 +171,9 @@ public sealed record ProjectInstrumentSnapshot
         if (Filter.FtRows is not null && !Filter.FtRows.SequenceEqual(other.Filter.FtRows!)) return false;
         if ((Filter with { FtRows = null }) != (other.Filter with { FtRows = null }))
             return false;
+
+        if ((ExternalWtSteps is null) != (other.ExternalWtSteps is null)) return false;
+        if (ExternalWtSteps is not null && !ExternalWtSteps.SequenceEqual(other.ExternalWtSteps!)) return false;
 
         return true;
     }

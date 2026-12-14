@@ -541,12 +541,35 @@ public sealed partial class ProjectSession : ObservableObject
             ChordTrack: ChordTrack.Select(c => c.Clone()).ToList(),
             ChannelPatternLens: ChannelPatternLens.ToArray(),
             BypassTrackerEdits: BypassTrackerEdits,
-            SubtuneMutableArrangements: arrMap);
+            SubtuneMutableArrangements: arrMap,
+            InputPath: InputPath ?? "",
+            IsBatch: IsBatch,
+            MidiStats: MidiStats,
+            MidiInfo: MidiInfo,
+            TrackSummaries: TrackSummaries.ToArray(),
+            TrackOverrides: TrackOverrides.Select(o => o.Clone()).ToList(),
+            StrophePlan: CloneStrophePlan(StrophePlan));
     }
 
     public void RestoreSubtuneListState(SubtuneListUndoSnapshot state)
     {
         ArgumentNullException.ThrowIfNull(state);
+        _suppressInputPathUpdate = true;
+        try
+        {
+            InputPath = state.InputPath ?? "";
+        }
+        finally
+        {
+            _suppressInputPathUpdate = false;
+        }
+        IsBatch = state.IsBatch;
+        MidiStats = state.MidiStats;
+        MidiInfo = state.MidiInfo;
+        TrackSummaries = state.TrackSummaries is not null ? state.TrackSummaries.ToList() : [];
+        TrackOverrides = state.TrackOverrides is not null ? state.TrackOverrides.Select(o => o.Clone()).ToList() : [];
+        StrophePlan = state.StrophePlan is not null ? CloneStrophePlan(state.StrophePlan) : [];
+
         Subtunes = state.Subtunes.Count > 0
             ? state.Subtunes.Select(s => s.Clone()).ToList()
             : [new SubtuneEntry { Name = "00 Main" }];
@@ -577,6 +600,10 @@ public sealed partial class ProjectSession : ObservableObject
             Array.Copy(lens, ChannelPatternLens, Math.Min(lens.Length, ChannelPatternLens.Length));
         BypassTrackerEdits = state.BypassTrackerEdits;
         SaveCurrentToActiveSubtune();
+        OnPropertyChanged(nameof(HasMidi));
+        OnPropertyChanged(nameof(MidiFileName));
+        TracksChanged?.Invoke();
+        StrophePlanReplaced?.Invoke();
         NotifyActiveSubtunePropertiesChanged();
         OptionsChanged?.Invoke();
     }
@@ -677,41 +704,50 @@ public sealed partial class ProjectSession : ObservableObject
 
     public void RestoreTrackerState(TrackerStateSnapshot state)
     {
-        if (ActiveSubtuneIndex != state.SubtuneIndex
-            && state.SubtuneIndex >= 0
-            && state.SubtuneIndex < Subtunes.Count)
+        bool prevSuspend = _suspendOptionEvents;
+        _suspendOptionEvents = true;
+        try
         {
-            SwitchSubtune(state.SubtuneIndex);
+            if (ActiveSubtuneIndex != state.SubtuneIndex
+                && state.SubtuneIndex >= 0
+                && state.SubtuneIndex < Subtunes.Count)
+            {
+                SwitchSubtune(state.SubtuneIndex);
+            }
+
+            if (state.Instruments is not null)
+                PreviewAudioService.RestoreProjectInstruments(state.Instruments);
+
+            TrackerOverrides = state.Overrides.Select(o => o.Clone()).ToList();
+            TrackerBookmarks = state.Bookmarks.Select(b => b.Clone()).ToList();
+            ChordTrack = state.Chords.Select(c => c.Clone()).ToList();
+            Array.Clear(ChannelPatternLens);
+            if (state.ChannelPatternLens is { Length: > 0 } lens)
+                Array.Copy(lens, ChannelPatternLens, Math.Min(lens.Length, ChannelPatternLens.Length));
+
+            if (state.StandaloneSong is not null)
+            {
+                StandaloneSong = state.StandaloneSong.Clone();
+                if (state.Arrangement is not null)
+                    StandaloneSong.Arrangement = state.Arrangement.Clone();
+                MutableArrangement = null;
+            }
+            else
+            {
+                StandaloneSong = null;
+                MutableArrangement = state.Arrangement?.Clone();
+            }
+
+            BypassTrackerEdits = false;
+            SaveCurrentToActiveSubtune();
+            OnPropertyChanged(nameof(ActiveSubtuneIndex));
+            OnPropertyChanged(nameof(IsStandaloneMode));
+            OnPropertyChanged(nameof(HasActiveSong));
         }
-
-        if (state.Instruments is not null)
-            PreviewAudioService.RestoreProjectInstruments(state.Instruments);
-
-        TrackerOverrides = state.Overrides.Select(o => o.Clone()).ToList();
-        TrackerBookmarks = state.Bookmarks.Select(b => b.Clone()).ToList();
-        ChordTrack = state.Chords.Select(c => c.Clone()).ToList();
-        Array.Clear(ChannelPatternLens);
-        if (state.ChannelPatternLens is { Length: > 0 } lens)
-            Array.Copy(lens, ChannelPatternLens, Math.Min(lens.Length, ChannelPatternLens.Length));
-
-        if (state.StandaloneSong is not null)
+        finally
         {
-            StandaloneSong = state.StandaloneSong.Clone();
-            if (state.Arrangement is not null)
-                StandaloneSong.Arrangement = state.Arrangement.Clone();
-            MutableArrangement = null;
+            _suspendOptionEvents = prevSuspend;
         }
-        else
-        {
-            StandaloneSong = null;
-            MutableArrangement = state.Arrangement?.Clone();
-        }
-
-        BypassTrackerEdits = false;
-        SaveCurrentToActiveSubtune();
-        OnPropertyChanged(nameof(ActiveSubtuneIndex));
-        OnPropertyChanged(nameof(IsStandaloneMode));
-        OnPropertyChanged(nameof(HasActiveSong));
         TrackerStateRestored?.Invoke(state);
         NotifyTrackerOverridesChanged();
     }
@@ -1927,8 +1963,12 @@ public sealed partial class ProjectSession : ObservableObject
         }
         OnPropertyChanged(nameof(ActiveSubtuneIndex));
         BypassTrackerEdits = proj.Tracker.BypassTrackerEdits;
-        MutableArrangement = proj.Tracker.MutableArrangement?.Clone()
-            ?? (ActiveSubtuneIndex < Subtunes.Count ? Subtunes[ActiveSubtuneIndex].MutableArrangement?.Clone() : null);
+        var subMutArr = ActiveSubtuneIndex < Subtunes.Count
+            ? Subtunes[ActiveSubtuneIndex].MutableArrangement?.Clone()
+            : null;
+        MutableArrangement = ActiveSubtuneIndex > 0
+            ? (subMutArr ?? proj.Tracker.MutableArrangement?.Clone())
+            : (proj.Tracker.MutableArrangement?.Clone() ?? subMutArr);
         if (MutableArrangement is not null && ActiveSubtuneIndex < Subtunes.Count)
         {
             Subtunes[ActiveSubtuneIndex].MutableArrangement = MutableArrangement.Clone();
