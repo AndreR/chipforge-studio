@@ -125,6 +125,14 @@ public struct NativeSidPreviewNote
     public byte HasFilter;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeSidSynthPatch
+{
+    public NativeSidGenome Genome;
+    public NativeFilterSpec Filter;
+    public byte HasFilter;
+}
+
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct NativeTrackerPreviewRow
 {
@@ -1175,6 +1183,19 @@ public static unsafe partial class NativeDsp
         nuint scopeLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_audio_get_chip_regs(
+        uint chipIdx,
+        byte* outRegs,
+        uint len);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int chipforge_audio_get_chip_regs_at(
+        nuint frameIdx,
+        uint chipIdx,
+        byte* outRegs,
+        uint len);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_set_vice_stereo(byte mode);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
@@ -1189,6 +1210,8 @@ public static unsafe partial class NativeDsp
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_live_note_on(
         in NativeSidPreviewNote note,
+        ushort instId,
+        float velocity,
         byte is6581,
         int multispeed,
         float autoReleaseSec);
@@ -1196,11 +1219,18 @@ public static unsafe partial class NativeDsp
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern unsafe void chipforge_audio_live_notes_on(
         NativeSidPreviewNote* notes,
+        ushort* instIds,
         nuint count,
         int keyPitch,
+        float velocity,
         byte is6581,
         int multispeed,
         float autoReleaseSec);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void chipforge_audio_live_update_params(
+        ushort instId,
+        in NativeSidSynthPatch patch);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_live_note_off(int pitch);

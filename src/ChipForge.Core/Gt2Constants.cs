@@ -15,8 +15,10 @@ public static class Gt2Constants
     public const int MidiNoteOffset = 12;   // MIDI 12 == GT2 NoteMin (0x60)
     public const int MaxFreqTableIndex = 95;
 
-    // Pattern FX commands (0x00 .. 0x0F)
+    // Pattern FX commands (0x00 .. 0x0F are native GTS5; 0x00 with Data != 0 is inline arpeggio;
+    // 0x10..0x11 are ChipForge extended sub-row FX lowered on .sng export)
     public const byte CmdNone = 0x00;
+    public const byte CmdArpeggio = 0x00;
     public const byte CmdPortaUp = 0x01;
     public const byte CmdPortaDown = 0x02;
     public const byte CmdTonePorta = 0x03;
@@ -32,8 +34,11 @@ public static class Gt2Constants
     public const byte CmdSetMasterVol = 0x0D;
     public const byte CmdFunkTempo = 0x0E;
     public const byte CmdSetTempo = 0x0F;
+    public const byte CmdNoteDelay = 0x10;
+    public const byte CmdNoteCut = 0x11;
 
     // Hard GoatTracker 2 / greloc.c limits
+    public const int MaxSubtunes = 32;
     public const int MaxPatterns = 208;
     public const int MaxPatternRows = 128;
     public const int MaxPackedPatternBytes = 255;

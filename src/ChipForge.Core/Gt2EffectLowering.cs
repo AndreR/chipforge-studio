@@ -1,0 +1,736 @@
+namespace ChipForge.Core;
+
+/// <summary>
+/// Lowers ChipForge-extended pattern FX (<c>0xy</c> inline arpeggio, <c>Gxx</c> note delay,
+/// <c>Sxx</c> note cut) into standard GoatTracker 2 GTS5 opcodes (<c>0x00..0x0F</c>) and
+/// deduplicated WTBL/instrument entries prior to <c>.sng</c> / <c>.sid</c> export.
+/// Live preview in <c>audio_player.rs</c> executes the raw opcodes natively without lowering.
+/// </summary>
+public static class Gt2EffectLowering
+{
+    public static (List<InstrumentDef> Instruments, List<List<TrackerRow>> Patterns, SongTables Tables)
+        LowerForSngExport(
+            IReadOnlyList<InstrumentDef> instruments,
+            IReadOnlyList<List<TrackerRow>> patterns,
+            SongTables tables)
+    {
+        bool hasExtendedFx = false;
+        for (int p = 0; p < patterns.Count && !hasExtendedFx; p++)
+        {
+            var pat = patterns[p];
+            for (int r = 0; r < pat.Count; r++)
+            {
+                var cell = pat[r];
+                if ((cell.Cmd == Gt2Constants.CmdArpeggio && cell.Data != 0)
+                    || cell.Cmd >= Gt2Constants.CmdNoteDelay)
+                {
+                    hasExtendedFx = true;
+                    break;
+                }
+            }
+        }
+
+        if (!hasExtendedFx)
+            return ([.. instruments], [.. patterns], tables);
+
+        var outInsts = instruments.Select(i => i.Clone()).ToList();
+        var instById = new Dictionary<int, InstrumentDef>(outInsts.Count);
+        int maxInstId = 0;
+        foreach (var ins in outInsts)
+        {
+            instById[ins.Id] = ins;
+            if (ins.Id > maxInstId)
+                maxInstId = ins.Id;
+        }
+
+        var outTables = new SongTables();
+        outTables.WtL.AddRange(tables.WtL);
+        outTables.WtR.AddRange(tables.WtR);
+        outTables.PtL.AddRange(tables.PtL);
+        outTables.PtR.AddRange(tables.PtR);
+        outTables.FtL.AddRange(tables.FtL);
+        outTables.FtR.AddRange(tables.FtR);
+        outTables.StL.AddRange(tables.StL);
+        outTables.StR.AddRange(tables.StR);
+
+        var outPatterns = new List<List<TrackerRow>>(patterns.Count);
+        foreach (var pat in patterns)
+            outPatterns.Add([.. pat]);
+
+        var arpLoopCache = new Dictionary<(byte X, byte Y), int>();
+        var arpFiniteCache = new Dictionary<(byte X, byte Y, int Ticks), int>();
+        var arpPrefixCache = new Dictionary<(byte Wave, byte StepByte, int JumpPtr), int>();
+        var cutCache = new Dictionary<(byte WaveOff, int WaitCalls), int>();
+        var extCutCache = new Dictionary<(int OrigWtPtr, byte FirstWave, int HoldTicks, bool RunsTick0), int>();
+        var cutWithInitWaveCache = new Dictionary<(byte Wave, byte WaveOff, int HoldTicks, bool RunsTick0), int>();
+        var cutInstCache = new Dictionary<(int BaseInstId, int HoldTicks), int>();
+        var delayKeyOnCache = new Dictionary<(byte WaveOff, byte WaveOn, int DelayTicks, byte JumpTarget), int>();
+        var delayWtCache = new Dictionary<(byte Wave, byte WaveOff, int DelayTicks, int OrigWtPtr, bool IsLegato, bool FirstWaveHasWave), int>();
+        var delayInstCache = new Dictionary<(int BaseInstId, int DelayTicks), int>();
+        var waveOverrideInstCache = new Dictionary<(int BaseInstId, byte Wave), int>();
+        int stopArpWtPtr = 0;
+
+        int TryAllocLinearWt(IReadOnlyList<(byte L, byte R)> rows)
+        {
+            if (outTables.WtL.Count + rows.Count > Gt2Constants.MaxTableRows)
+                return 0;
+            int ptr = outTables.WtL.Count + 1;
+            foreach (var (l, r) in rows)
+            {
+                outTables.WtL.Add(l);
+                outTables.WtR.Add(r);
+            }
+            return ptr;
+        }
+
+        static void AppendWaitCalls(List<(byte L, byte R)> rows, int waitCalls)
+        {
+            int rem = waitCalls;
+            while (rem > 0)
+            {
+                int take = Math.Min(rem, 16);
+                rows.Add(((byte)(take - 1), 0x80));
+                rem -= take;
+            }
+        }
+
+        static bool RunsWtblOnTick0(byte note, InstrumentDef? ins)
+        {
+            if (note is < Gt2Constants.NoteMin or > Gt2Constants.NoteMax)
+                return true;
+            if (ins is null)
+                return true;
+            return ins.FirstWave == 0 || ins.FirstWave >= 0xFE || ins.WtPtr == 0;
+        }
+
+        int EnsureStopArpWt()
+        {
+            if (stopArpWtPtr > 0)
+                return stopArpWtPtr;
+            stopArpWtPtr = TryAllocLinearWt([(0x00, 0x00), (Gt2Constants.TableEndJump, 0x00)]);
+            return stopArpWtPtr;
+        }
+
+        int GetOrCreateWaitAndWaveCutWt(byte waveOff, int waitCalls)
+        {
+            var key = (waveOff, waitCalls);
+            if (cutCache.TryGetValue(key, out int cached))
+                return cached;
+
+            var rows = new List<(byte L, byte R)>();
+            AppendWaitCalls(rows, waitCalls);
+            rows.Add((waveOff, 0x80));
+            rows.Add((Gt2Constants.TableEndJump, 0x00));
+            int ptr = TryAllocLinearWt(rows);
+            if (ptr > 0)
+                cutCache[key] = ptr;
+            return ptr;
+        }
+
+        byte ResolveActiveWave(InstrumentDef? ins)
+        {
+            if (ins is { FirstWave: >= 0x10 and < 0xE0 })
+                return ins.FirstWave;
+            if (ins is { WtPtr: > 0 })
+            {
+                int idx = ins.WtPtr;
+                for (int guard = 0; guard < 16 && idx >= 1 && idx <= outTables.WtL.Count; guard++)
+                {
+                    byte lw = outTables.WtL[idx - 1];
+                    if (lw == Gt2Constants.TableEndJump)
+                    {
+                        byte target = outTables.WtR[idx - 1];
+                        if (target == 0)
+                            break;
+                        idx = target;
+                        continue;
+                    }
+                    if (lw == 0xF7 && outTables.WtR[idx - 1] is >= 0x10 and < 0xE0)
+                        return outTables.WtR[idx - 1];
+                    if (lw is >= 0x10 and < 0xE0)
+                        return lw;
+                    idx++;
+                }
+            }
+            return (byte)(Gt2Constants.WavePulse | Gt2Constants.WaveGate); // $41 fallback
+        }
+
+        int GetOrCreateExtendedCutWt(InstrumentDef ins, int holdTicks, bool runsTick0)
+        {
+            var key = (ins.WtPtr, ins.FirstWave, holdTicks, runsTick0);
+            if (extCutCache.TryGetValue(key, out int cached))
+                return cached;
+
+            int remTicks = runsTick0 ? holdTicks : Math.Max(0, holdTicks - 1);
+            byte curWave = ResolveActiveWave(ins);
+            var rows = new List<(byte L, byte R)>();
+
+            int ptr = ins.WtPtr;
+            int guard = 0;
+            while (remTicks > 0 && ptr >= 1 && ptr <= outTables.WtL.Count && guard++ < 256)
+            {
+                byte lw = outTables.WtL[ptr - 1];
+                byte rw = outTables.WtR[ptr - 1];
+                if (lw == Gt2Constants.TableEndJump)
+                {
+                    if (rw == 0)
+                        break;
+                    ptr = rw;
+                    continue;
+                }
+
+                if (lw >= 0xF0)
+                {
+                    rows.Add((lw, rw));
+                    remTicks--;
+                    if (lw == 0xF7)
+                        curWave = rw;
+                    if (lw == 0xF8)
+                    {
+                        if (rw == 0)
+                            break;
+                        ptr = rw;
+                    }
+                    else
+                    {
+                        ptr++;
+                    }
+                }
+                else if (lw > 0x0F)
+                {
+                    rows.Add((lw, rw));
+                    remTicks--;
+                    curWave = lw < 0xE0 ? lw : (byte)(lw & 0x0F);
+                    ptr++;
+                }
+                else
+                {
+                    int rowCalls = lw + 1;
+                    int take = Math.Min(remTicks, rowCalls);
+                    if (take == rowCalls)
+                    {
+                        rows.Add((lw, rw));
+                        remTicks -= take;
+                        ptr++;
+                    }
+                    else
+                    {
+                        rows.Add(((byte)(take - 1), 0x80));
+                        remTicks = 0;
+                    }
+                }
+            }
+
+            if (remTicks > 0)
+                AppendWaitCalls(rows, remTicks);
+
+            byte waveOff = (byte)(curWave & ~Gt2Constants.WaveGate);
+            rows.Add((waveOff, 0x80));
+            rows.Add((Gt2Constants.TableEndJump, 0x00));
+            int outPtr = TryAllocLinearWt(rows);
+            if (outPtr > 0)
+                extCutCache[key] = outPtr;
+            return outPtr;
+        }
+
+        int GetOrCreateArpPrefixWt(byte wave, byte stepByte, int jumpPtr)
+        {
+            var key = (wave, stepByte, jumpPtr);
+            if (arpPrefixCache.TryGetValue(key, out int cached))
+                return cached;
+            int ptr = TryAllocLinearWt([(wave, stepByte), (Gt2Constants.TableEndJump, (byte)jumpPtr)]);
+            if (ptr > 0)
+                arpPrefixCache[key] = ptr;
+            return ptr;
+        }
+
+        int GetOrCreateLoopingArpWt(byte x, byte y)
+        {
+            var key = (x, y);
+            if (arpLoopCache.TryGetValue(key, out int cached))
+                return cached;
+            if (outTables.WtL.Count + 4 > Gt2Constants.MaxTableRows)
+                return 0;
+            int ptr = outTables.WtL.Count + 1;
+            outTables.WtL.Add(0x00);
+            outTables.WtR.Add(0x00);
+            outTables.WtL.Add(0x00);
+            outTables.WtR.Add(x);
+            outTables.WtL.Add(0x00);
+            outTables.WtR.Add(y);
+            outTables.WtL.Add(Gt2Constants.TableEndJump);
+            outTables.WtR.Add((byte)(ptr & 0xFF));
+            arpLoopCache[key] = ptr;
+            return ptr;
+        }
+
+        int GetOrCreateFiniteArpWt(byte x, byte y, int ticks)
+        {
+            var key = (x, y, ticks);
+            if (arpFiniteCache.TryGetValue(key, out int cached))
+                return cached;
+            var rows = new List<(byte L, byte R)>(ticks + 2);
+            for (int t = 0; t < ticks; t++)
+            {
+                byte semi = (t % 3) switch
+                {
+                    1 => x,
+                    2 => y,
+                    _ => 0x00,
+                };
+                rows.Add((0x00, semi));
+            }
+            rows.Add((0x00, 0x00));
+            rows.Add((Gt2Constants.TableEndJump, 0x00));
+            int ptr = TryAllocLinearWt(rows);
+            if (ptr > 0)
+                arpFiniteCache[key] = ptr;
+            return ptr;
+        }
+
+        InstrumentDef? ResolveInst(int id)
+        {
+            if (id > 0 && instById.TryGetValue(id, out var found))
+                return found;
+            if (instById.TryGetValue(1, out var def1))
+                return def1;
+            return outInsts.FirstOrDefault();
+        }
+
+        int CloneInstWith(InstrumentDef baseIns, Action<InstrumentDef> mutator)
+        {
+            if (outInsts.Count >= Gt2Constants.MaxInstruments || maxInstId >= 255)
+                return 0;
+            var clone = baseIns.Clone();
+            clone.Id = ++maxInstId;
+            mutator(clone);
+            outInsts.Add(clone);
+            instById[clone.Id] = clone;
+            return clone.Id;
+        }
+
+        int CloneCutInst(InstrumentDef baseIns, int holdTicks, int wtPtr)
+        {
+            var cKey = (baseIns.Id, holdTicks);
+            if (cutInstCache.TryGetValue(cKey, out int cached))
+                return cached;
+            int id = CloneInstWith(baseIns, ins =>
+            {
+                ins.WtPtr = wtPtr;
+                ins.Name = TruncateName($"{ins.Name}+S{holdTicks:X1}", 15);
+            });
+            if (id > 0)
+                cutInstCache[cKey] = id;
+            return id;
+        }
+
+        int ResolveArpEntryPtr(int seqPtr, bool runsTick0, bool needsInitialWave, InstrumentDef? activeIns, byte x)
+        {
+            if (!needsInitialWave)
+                return runsTick0 ? seqPtr : seqPtr + 1;
+            byte wave = ResolveActiveWave(activeIns);
+            return runsTick0
+                ? GetOrCreateArpPrefixWt(wave, 0x00, seqPtr + 1)
+                : GetOrCreateArpPrefixWt(wave, x, seqPtr + 2);
+        }
+
+        int defaultInstId = outInsts.Any(i => i.Id == 1) ? 1 : (outInsts.FirstOrDefault()?.Id ?? 1);
+
+        foreach (var pat in outPatterns)
+        {
+            int activeInstId = defaultInstId;
+            bool channelInstOverridden = false;
+            int curTempoTicks = 6;
+            byte lastSetWave = 0;
+
+            for (int r = 0; r < pat.Count; r++)
+            {
+                var row = pat[r];
+                if (row.Cmd == Gt2Constants.CmdSetTempo && row.Data >= 2)
+                {
+                    int t = row.Data >= 0x80 ? (row.Data & 0x7F) : row.Data;
+                    if (t >= 2)
+                        curTempoTicks = t;
+                }
+                else if (row.Cmd == Gt2Constants.CmdFunkTempo && row.Data > 0
+                    && row.Data <= outTables.StL.Count && row.Data <= outTables.StR.Count)
+                {
+                    int avg = (outTables.StL[row.Data - 1] + outTables.StR[row.Data - 1]) / 2;
+                    if (avg >= 2)
+                        curTempoTicks = avg;
+                }
+
+                if (row.Inst > 0)
+                {
+                    activeInstId = row.Inst;
+                    channelInstOverridden = false;
+                }
+                else if (channelInstOverridden && row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                {
+                    // Restore logical instrument on subsequent Inst==0 note rows so GT2 runtime
+                    // does not inherit a previous row's +Gxx/+Sxx cloned instrument.
+                    row.Inst = (byte)activeInstId;
+                    channelInstOverridden = false;
+                }
+
+                if (row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                    && row.Cmd != Gt2Constants.CmdTonePorta)
+                {
+                    lastSetWave = 0;
+                }
+                if (row.Cmd == Gt2Constants.CmdSetWave && row.Data is >= 0x10 and < 0xE0)
+                    lastSetWave = row.Data;
+
+                InstrumentDef? activeIns = ResolveInst(activeInstId);
+
+                if (row.Cmd == Gt2Constants.CmdArpeggio && row.Data != 0)
+                {
+                    byte x = (byte)((row.Data >> 4) & 0x0F);
+                    byte y = (byte)(row.Data & 0x0F);
+                    bool runsTick0 = RunsWtblOnTick0(row.Note, activeIns);
+                    bool needsInitialWave = row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                        && (activeIns is null || activeIns.FirstWave < 0x10 || activeIns.FirstWave >= 0xE0);
+
+                    bool canPlaceStopOnNextRow = r + 1 < pat.Count
+                        && pat[r + 1].Note == Gt2Constants.NoteRest
+                        && pat[r + 1].Cmd == Gt2Constants.CmdNone
+                        && pat[r + 1].Data == 0;
+                    bool nextRowHardResetsWtbl = r + 1 < pat.Count
+                        && pat[r + 1].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                        && pat[r + 1].Cmd != Gt2Constants.CmdTonePorta
+                        && !(pat[r + 1].Cmd == Gt2Constants.CmdNoteDelay && pat[r + 1].Data > 0)
+                        && !(pat[r + 1].Cmd == Gt2Constants.CmdNoteCut && pat[r + 1].Data == 0);
+
+                    int targetPtr = 0;
+                    if (canPlaceStopOnNextRow || nextRowHardResetsWtbl)
+                    {
+                        int arpPtr = GetOrCreateLoopingArpWt(x, y);
+                        if (arpPtr > 0)
+                        {
+                            targetPtr = ResolveArpEntryPtr(arpPtr, runsTick0, needsInitialWave, activeIns, x);
+
+                            if (targetPtr > 0 && canPlaceStopOnNextRow)
+                            {
+                                int stopPtr = EnsureStopArpWt();
+                                if (stopPtr > 0)
+                                {
+                                    var next = pat[r + 1];
+                                    next.Cmd = Gt2Constants.CmdSetWavePtr;
+                                    next.Data = (byte)stopPtr;
+                                    pat[r + 1] = next;
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        int finiteTicks = Math.Max(2, curTempoTicks);
+                        int finitePtr = GetOrCreateFiniteArpWt(x, y, finiteTicks);
+                        if (finitePtr == 0 && finiteTicks > 3)
+                            finitePtr = GetOrCreateFiniteArpWt(x, y, 3);
+
+                        if (finitePtr > 0)
+                            targetPtr = ResolveArpEntryPtr(finitePtr, runsTick0, needsInitialWave, activeIns, x);
+                        else if (arpLoopCache.TryGetValue((x, y), out int fallbackLoop))
+                            targetPtr = ResolveArpEntryPtr(fallbackLoop, runsTick0, needsInitialWave, activeIns, x);
+                    }
+
+                    if (targetPtr > 0)
+                    {
+                        row.Cmd = Gt2Constants.CmdSetWavePtr;
+                        row.Data = (byte)targetPtr;
+                    }
+                    else
+                    {
+                        row.Cmd = Gt2Constants.CmdNone;
+                        row.Data = 0;
+                    }
+                    pat[r] = row;
+                }
+                else if (row.Cmd == Gt2Constants.CmdNoteCut)
+                {
+                    if (row.Data == 0)
+                    {
+                        row.Note = Gt2Constants.NoteKeyOff;
+                        row.Inst = 0;
+                        row.Cmd = Gt2Constants.CmdNone;
+                        row.Data = 0;
+                    }
+                    else if (row.Note == Gt2Constants.NoteKeyOff)
+                    {
+                        row.Cmd = Gt2Constants.CmdNone;
+                        row.Data = 0;
+                    }
+                    else
+                    {
+                        int holdTicks = row.Data;
+                        bool isNoteTrigger = row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax;
+                        bool loweredByClone = false;
+
+                        if (isNoteTrigger && activeIns is not null && activeIns.WtPtr > 0)
+                        {
+                            bool runsTick0 = RunsWtblOnTick0(row.Note, activeIns);
+                            int extCutPtr = GetOrCreateExtendedCutWt(activeIns, holdTicks, runsTick0);
+                            if (extCutPtr > 0)
+                            {
+                                int cutInstId = CloneCutInst(activeIns, holdTicks, extCutPtr);
+                                if (cutInstId > 0)
+                                {
+                                    row.Inst = (byte)cutInstId;
+                                    row.Cmd = Gt2Constants.CmdNone;
+                                    row.Data = 0;
+                                    channelInstOverridden = true;
+                                    loweredByClone = true;
+                                }
+                            }
+                        }
+                        else if (isNoteTrigger && activeIns is not null && activeIns.FirstWave <= 0x0F)
+                        {
+                            byte wave = ResolveActiveWave(activeIns);
+                            byte waveOff = (byte)(wave & ~Gt2Constants.WaveGate);
+                            bool runsTick0 = RunsWtblOnTick0(row.Note, activeIns);
+                            if (holdTicks >= 2)
+                            {
+                                var kwKey = (wave, waveOff, holdTicks, runsTick0);
+                                if (!cutWithInitWaveCache.TryGetValue(kwKey, out int initCutPtr))
+                                {
+                                    var rows = new List<(byte L, byte R)> { (wave, 0x80) };
+                                    AppendWaitCalls(rows, runsTick0 ? holdTicks - 1 : holdTicks - 2);
+                                    rows.Add((waveOff, 0x80));
+                                    rows.Add((Gt2Constants.TableEndJump, 0x00));
+                                    initCutPtr = TryAllocLinearWt(rows);
+                                    if (initCutPtr > 0)
+                                        cutWithInitWaveCache[kwKey] = initCutPtr;
+                                }
+                                if (initCutPtr > 0)
+                                {
+                                    int cutInstId = CloneCutInst(activeIns, holdTicks, initCutPtr);
+                                    if (cutInstId > 0)
+                                    {
+                                        row.Inst = (byte)cutInstId;
+                                        row.Cmd = Gt2Constants.CmdNone;
+                                        row.Data = 0;
+                                        channelInstOverridden = true;
+                                        loweredByClone = true;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                int cutPtr = GetOrCreateWaitAndWaveCutWt(waveOff, holdTicks);
+                                if (cutPtr > 0)
+                                {
+                                    var wKey = (activeIns.Id, wave);
+                                    if (!waveOverrideInstCache.TryGetValue(wKey, out int wInstId))
+                                    {
+                                        wInstId = CloneInstWith(activeIns, ins =>
+                                        {
+                                            ins.FirstWave = wave;
+                                            ins.Name = TruncateName($"{ins.Name}+W", 15);
+                                        });
+                                        if (wInstId > 0)
+                                            waveOverrideInstCache[wKey] = wInstId;
+                                    }
+                                    if (wInstId > 0)
+                                    {
+                                        row.Inst = (byte)wInstId;
+                                        channelInstOverridden = true;
+                                    }
+                                    row.Cmd = Gt2Constants.CmdSetWavePtr;
+                                    row.Data = (byte)cutPtr;
+                                    loweredByClone = true;
+                                }
+                            }
+                        }
+
+                        if (!loweredByClone)
+                        {
+                            byte wave = (!isNoteTrigger && lastSetWave != 0) ? lastSetWave : ResolveActiveWave(activeIns);
+                            byte waveOff = (byte)(wave & ~Gt2Constants.WaveGate);
+                            int waitCalls = isNoteTrigger && !RunsWtblOnTick0(row.Note, activeIns)
+                                ? Math.Max(0, holdTicks - 1)
+                                : holdTicks;
+                            int cutPtr = GetOrCreateWaitAndWaveCutWt(waveOff, waitCalls);
+                            if (cutPtr > 0)
+                            {
+                                row.Cmd = Gt2Constants.CmdSetWavePtr;
+                                row.Data = (byte)cutPtr;
+                            }
+                            else
+                            {
+                                row.Cmd = Gt2Constants.CmdNone;
+                                row.Data = 0;
+                            }
+                        }
+                    }
+                    pat[r] = row;
+                }
+                else if (row.Cmd == Gt2Constants.CmdNoteDelay)
+                {
+                    if (row.Data == 0 || row.Note == Gt2Constants.NoteRest)
+                    {
+                        row.Cmd = Gt2Constants.CmdNone;
+                        row.Data = 0;
+                    }
+                    else if (row.Note == Gt2Constants.NoteKeyOff)
+                    {
+                        byte wave = lastSetWave != 0 ? lastSetWave : ResolveActiveWave(activeIns);
+                        byte waveOff = (byte)(wave & ~Gt2Constants.WaveGate);
+                        int cutPtr = GetOrCreateWaitAndWaveCutWt(waveOff, row.Data);
+                        if (cutPtr > 0)
+                        {
+                            row.Note = Gt2Constants.NoteRest;
+                            row.Inst = 0;
+                            row.Cmd = Gt2Constants.CmdSetWavePtr;
+                            row.Data = (byte)cutPtr;
+                        }
+                        else if (row.Data >= 3 && r + 1 < pat.Count
+                            && pat[r + 1].Note == Gt2Constants.NoteRest
+                            && pat[r + 1].Cmd == Gt2Constants.CmdNone
+                            && pat[r + 1].Data == 0)
+                        {
+                            var next = pat[r + 1];
+                            next.Note = Gt2Constants.NoteKeyOff;
+                            pat[r + 1] = next;
+                            row = TrackerRow.Empty;
+                        }
+                        else
+                        {
+                            row.Cmd = Gt2Constants.CmdNone;
+                            row.Data = 0;
+                        }
+                    }
+                    else if (row.Note == Gt2Constants.NoteKeyOn)
+                    {
+                        int delayTicks = row.Data;
+                        byte wave = lastSetWave != 0 ? lastSetWave : ResolveActiveWave(activeIns);
+                        byte waveOn = (byte)(wave | Gt2Constants.WaveGate);
+                        byte waveOff = (byte)(wave & ~Gt2Constants.WaveGate);
+                        int origWtPtr = activeIns?.WtPtr ?? 0;
+                        byte jumpTarget = origWtPtr is >= 1 and <= 255 ? (byte)origWtPtr : (byte)0x00;
+                        var kKey = (waveOff, waveOn, delayTicks, jumpTarget);
+                        if (!delayKeyOnCache.TryGetValue(kKey, out int keyOnPtr))
+                        {
+                            var wtRows = new List<(byte L, byte R)> { (waveOff, 0x80) };
+                            AppendWaitCalls(wtRows, delayTicks - 1);
+                            wtRows.Add((waveOn, 0x80));
+                            wtRows.Add((Gt2Constants.TableEndJump, jumpTarget));
+                            keyOnPtr = TryAllocLinearWt(wtRows);
+                            if (keyOnPtr > 0)
+                                delayKeyOnCache[kKey] = keyOnPtr;
+                        }
+
+                        if (keyOnPtr > 0)
+                        {
+                            row.Cmd = Gt2Constants.CmdSetWavePtr;
+                            row.Data = (byte)keyOnPtr;
+                        }
+                        else
+                        {
+                            row.Cmd = Gt2Constants.CmdNone;
+                            row.Data = 0;
+                        }
+                    }
+                    else
+                    {
+                        int delayTicks = row.Data;
+                        bool isLegato = activeIns is not null && activeIns.FirstWave >= 0xFE;
+                        bool firstWaveHasWave = activeIns is not null && activeIns.FirstWave is >= 0x10 and < 0xE0;
+                        byte wave = ResolveActiveWave(activeIns);
+                        byte waveOff = (byte)(wave & ~Gt2Constants.WaveGate);
+                        int origWtPtr = activeIns?.WtPtr ?? 0;
+                        byte jumpTarget = origWtPtr is >= 1 and <= 255 ? (byte)origWtPtr : (byte)0x00;
+
+                        int dWtPtr;
+                        if (!isLegato && origWtPtr > 0 && !firstWaveHasWave && delayTicks == 1)
+                        {
+                            dWtPtr = origWtPtr;
+                        }
+                        else
+                        {
+                            var wtKey = (wave, waveOff, delayTicks, origWtPtr, isLegato, firstWaveHasWave);
+                            if (!delayWtCache.TryGetValue(wtKey, out dWtPtr))
+                            {
+                                var wtRows = new List<(byte L, byte R)>();
+                                if (isLegato)
+                                {
+                                    wtRows.Add((waveOff, 0x80));
+                                    AppendWaitCalls(wtRows, delayTicks - 1);
+                                    if (origWtPtr > 0)
+                                    {
+                                        wtRows.Add((Gt2Constants.TableEndJump, jumpTarget));
+                                    }
+                                    else
+                                    {
+                                        wtRows.Add((wave, 0x00));
+                                        wtRows.Add((Gt2Constants.TableEndJump, 0x00));
+                                    }
+                                }
+                                else if (origWtPtr > 0 && !firstWaveHasWave)
+                                {
+                                    AppendWaitCalls(wtRows, delayTicks - 1);
+                                    wtRows.Add((Gt2Constants.TableEndJump, jumpTarget));
+                                }
+                                else
+                                {
+                                    AppendWaitCalls(wtRows, delayTicks - 1);
+                                    wtRows.Add((wave, 0x00));
+                                    wtRows.Add((Gt2Constants.TableEndJump, jumpTarget));
+                                }
+
+                                dWtPtr = TryAllocLinearWt(wtRows);
+                                if (dWtPtr > 0)
+                                    delayWtCache[wtKey] = dWtPtr;
+                            }
+                        }
+
+                        int dInstId = 0;
+                        if (dWtPtr > 0 && activeIns is not null)
+                        {
+                            var iKey = (activeIns.Id, delayTicks);
+                            if (!delayInstCache.TryGetValue(iKey, out dInstId))
+                            {
+                                byte cloneFirstWave = isLegato ? activeIns.FirstWave : Gt2Constants.WaveTest;
+                                dInstId = CloneInstWith(activeIns, ins =>
+                                {
+                                    ins.FirstWave = cloneFirstWave;
+                                    ins.WtPtr = dWtPtr;
+                                    ins.Name = TruncateName($"{ins.Name}+G{delayTicks:X1}", 15);
+                                });
+                                if (dInstId > 0)
+                                    delayInstCache[iKey] = dInstId;
+                            }
+                        }
+
+                        if (dInstId > 0)
+                        {
+                            row.Inst = (byte)dInstId;
+                            channelInstOverridden = true;
+                        }
+                        row.Cmd = Gt2Constants.CmdNone;
+                        row.Data = 0;
+                    }
+                    pat[r] = row;
+                }
+                else if (row.Cmd >= 0x10)
+                {
+                    row.Cmd = Gt2Constants.CmdNone;
+                    row.Data = 0;
+                    pat[r] = row;
+                }
+                else
+                {
+                    pat[r] = row;
+                }
+            }
+        }
+
+        return (outInsts, outPatterns, outTables);
+    }
+
+    private static string TruncateName(string name, int maxLen)
+    {
+        if (string.IsNullOrEmpty(name)) return "";
+        return name.Length <= maxLen ? name : name[..maxLen];
+    }
+}
