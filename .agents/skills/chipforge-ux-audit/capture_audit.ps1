@@ -58,6 +58,7 @@ public static class ChipForgeAuditCap {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left, Top, Right, Bottom; }
@@ -83,6 +84,19 @@ public static class ChipForgeAuditCap {
                 IntPtr hdc = g.GetHdc();
                 try { PrintWindow(hwnd, hdc, 2); }
                 finally { g.ReleaseHdc(hdc); }
+            }
+            RECT ext;
+            if (DwmGetWindowAttribute(hwnd, 9, out ext, Marshal.SizeOf(typeof(RECT))) == 0) {
+                int cx = Math.Max(0, ext.Left - r.Left);
+                int cy = Math.Max(0, ext.Top - r.Top);
+                int cw = Math.Min(w - cx, Math.Max(1, ext.Right - ext.Left));
+                int ch = Math.Min(h - cy, Math.Max(1, ext.Bottom - ext.Top));
+                if (cw > 0 && ch > 0 && (cx > 0 || cy > 0 || cw < w || ch < h)) {
+                    using (var cropped = bmp.Clone(new Rectangle(cx, cy, cw, ch), bmp.PixelFormat)) {
+                        cropped.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                        return;
+                    }
+                }
             }
             bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
         }
@@ -309,7 +323,7 @@ if ((Test-Suite "Empty") -or (Test-Suite "SplashAboutPopups")) {
         $kombiBtn = Find-AuditControl $ctx.Win ([System.Windows.Automation.ControlType]::Button) "Kombi|Combo"
         Trigger-PopupOrWinAndCapture $ctx $kombiBtn (Join-Path $OutDir "overlay_sidfont_combo.png") | Out-Null
         Select-AuditRail $ctx.Win 4 | Out-Null
-        $scBtn = Find-AuditControl $ctx.Win ([System.Windows.Automation.ControlType]::Button) $null "Shift\+F1|Shortcuts"
+        $scBtn = Find-AuditControl $ctx.Win ([System.Windows.Automation.ControlType]::Button) $null "Tastenkürzel|Shortcuts|Shift\+F1|Umschalt\+F1"
         Trigger-PopupOrWinAndCapture $ctx $scBtn (Join-Path $OutDir "overlay_tracker_shortcuts.png") | Out-Null
     }
 
