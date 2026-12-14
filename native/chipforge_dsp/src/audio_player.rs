@@ -11,8 +11,10 @@ use rustysynth::{Synthesizer, SynthesizerSettings};
 use std::f32::consts::TAU;
 use std::fs::File;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+pub const NTSC_FPS: f64 = 1_022_727.0 / 17_095.0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -73,7 +75,8 @@ pub struct NativeTrackerPreviewSong {
     pub multispeed: i32,
     pub sample_rate: u32,
     pub muted_voice_mask: u16,
-    pub _pad0: u16,
+    pub is_ntsc: u8,
+    pub _pad0: u8,
     pub chip_is_6581: *const u8,
     pub total_rows: usize,
     pub row_times: *const f64,
@@ -479,6 +482,7 @@ const CTRL_STRIDE: usize = 128;
 struct ProgressiveAudioBuffer {
     samples: Vec<AtomicU32>,
     voice_mono: Vec<Vec<AtomicI16>>,
+    voice_mix_mono: Vec<Vec<AtomicI16>>,
     voice_ctrl: Vec<Vec<AtomicU8>>,
     buffered_frames: AtomicUsize,
     render_done: AtomicBool,
@@ -573,6 +577,67 @@ impl AudioData {
     }
 
     #[inline]
+    fn sample_lr_with_mute(&self, frame_idx: usize, mute_mask: u16, stereo_mode: u8) -> (f32, f32) {
+        if mute_mask == 0 {
+            return self.sample_lr(frame_idx);
+        }
+        const INV_I16: f32 = 1.0 / 32767.0;
+        match self {
+            Self::Progressive(p) => {
+                let max_v = p.voice_mix_mono.len().min(MAX_SCOPE_VOICES);
+                let mut yl = 0.0_f32;
+                let mut yr = 0.0_f32;
+                let mut has_any = false;
+                for v in 0..max_v {
+                    if (mute_mask & (1 << v)) == 0 && !p.voice_mix_mono[v].is_empty() {
+                        let s = p.voice_mix_mono[v]
+                            .get(frame_idx)
+                            .map(|a| a.load(Ordering::Relaxed))
+                            .unwrap_or(0) as f32
+                            * INV_I16;
+                        let (gl, gr) = vice_chip_gains((v / 3) * 3, stereo_mode);
+                        yl += s * gl;
+                        yr += s * gr;
+                        has_any = true;
+                    }
+                }
+                if !has_any {
+                    return (0.0, 0.0);
+                }
+                (soft_limit_sample(yl), soft_limit_sample(yr))
+            }
+            Self::Static { voice_mono, .. } => {
+                let max_v = voice_mono.len().min(MAX_SCOPE_VOICES);
+                let active_voices = (0..max_v)
+                    .rfind(|&v| !voice_mono[v].is_empty())
+                    .map_or(0, |last| last + 1);
+                if active_voices == 0 {
+                    return (0.0, 0.0);
+                }
+                let n_sids = (active_voices.clamp(1, MAX_SCOPE_VOICES) + 2) / 3;
+                let chip_scale = if n_sids == 1 {
+                    0.32
+                } else {
+                    0.45 / (n_sids as f32).sqrt()
+                };
+                let mut yl = 0.0_f32;
+                let mut yr = 0.0_f32;
+                for v in 0..active_voices {
+                    if (mute_mask & (1 << v)) == 0 && !voice_mono[v].is_empty() {
+                        let s = voice_mono[v].get(frame_idx).copied().unwrap_or(0) as f32
+                            * INV_I16
+                            * chip_scale;
+                        let (gl, gr) = vice_chip_gains((v / 3) * 3, stereo_mode);
+                        yl += s * gl;
+                        yr += s * gr;
+                    }
+                }
+                (soft_limit_sample(yl), soft_limit_sample(yr))
+            }
+        }
+    }
+
+    #[inline]
     fn voice_count(&self) -> usize {
         match self {
             Self::Static { voice_mono, .. } => voice_mono.len(),
@@ -625,6 +690,21 @@ impl AudioData {
         q as f32 * INV_I16
     }
 
+    #[cfg(test)]
+    #[inline]
+    fn voice_mix_sample_f32(&self, voice_idx: usize, frame_idx: usize) -> f32 {
+        const INV_I16: f32 = 1.0 / 32767.0;
+        match self {
+            Self::Progressive(p) => p
+                .voice_mix_mono
+                .get(voice_idx)
+                .and_then(|v| v.get(frame_idx))
+                .map(|a| a.load(Ordering::Relaxed) as f32 * INV_I16)
+                .unwrap_or(0.0),
+            Self::Static { .. } => self.voice_sample_f32(voice_idx, frame_idx),
+        }
+    }
+
     #[inline]
     fn voice_sample_i16(&self, voice_idx: usize, frame_idx: usize) -> i16 {
         match self {
@@ -661,6 +741,7 @@ struct PlayerControl {
     loop_end: AtomicUsize,
     buffer_gen: AtomicU64,
     speed_pct: AtomicU32,
+    live_voice_mute_mask: AtomicU16,
     is_playing: AtomicBool,
     stream_started: AtomicBool,
 }
@@ -677,10 +758,15 @@ static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
         loop_end: AtomicUsize::new(0),
         buffer_gen: AtomicU64::new(0),
         speed_pct: AtomicU32::new(100),
+        live_voice_mute_mask: AtomicU16::new(0),
         is_playing: AtomicBool::new(false),
         stream_started: AtomicBool::new(false),
     })
 });
+
+pub fn set_live_voice_mute_mask(mask: u16) {
+    PLAYER.live_voice_mute_mask.store(mask, Ordering::Relaxed);
+}
 
 fn cancel_and_join_render_job() {
     if let Ok(mut guard) = PLAYER.render_job.lock() {
@@ -828,6 +914,8 @@ impl SongCursorState {
         xfade_len: usize,
         ramp_up: f32,
         ramp_down: f32,
+        mute_mask: u16,
+        stereo_mode: u8,
     ) -> (f32, f32, bool) {
         let p0 = self.frac_cursor as usize;
         if has_loop && p0 >= l_end {
@@ -842,8 +930,8 @@ impl SongCursorState {
         if idx0 < avail_frames {
             let idx1 = (idx0 + 1).min(avail_frames - 1);
             let t = (self.frac_cursor - idx0 as f64) as f32;
-            let (l0, r0) = data.sample_lr(idx0);
-            let (l1, r1) = data.sample_lr(idx1);
+            let (l0, r0) = data.sample_lr_with_mute(idx0, mute_mask, stereo_mode);
+            let (l1, r1) = data.sample_lr_with_mute(idx1, mute_mask, stereo_mode);
             let mut l = l0 + (l1 - l0) * t;
             let mut r = r0 + (r1 - r0) * t;
             if self.xfade_rem > 0 {
@@ -1040,6 +1128,8 @@ fn ensure_audio_thread_started() -> bool {
                             }
                         }
 
+                        let mute_mask = ctrl_cb.live_voice_mute_mask.load(Ordering::Relaxed);
+                        let stereo_mode = VICE_STEREO_MODE.load(Ordering::Relaxed);
                         for (fi, frame) in data_chunk.chunks_exact_mut(out_ch).enumerate() {
                             let (song_l, song_r, reached_end) = cursor.step_frame(
                                 &cached_data,
@@ -1053,6 +1143,8 @@ fn ensure_audio_thread_started() -> bool {
                                 xfade_len,
                                 ramp_up,
                                 ramp_down,
+                                mute_mask,
+                                stereo_mode,
                             );
                             if reached_end {
                                 ctrl_cb.is_playing.store(false, Ordering::Relaxed);
@@ -1165,6 +1257,22 @@ fn ensure_audio_thread_started() -> bool {
     true
 }
 
+#[inline]
+fn fade_gain_for_frame(global_f: usize, total_frames: usize, fade_in: usize, fade_out: usize) -> f32 {
+    let mut g = 1.0_f32;
+    if global_f < fade_in && fade_in > 0 {
+        let t = global_f as f32 / fade_in as f32;
+        g *= 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
+    }
+    let fade_out_start = total_frames.saturating_sub(fade_out);
+    if global_f >= fade_out_start && fade_out > 0 {
+        let k = total_frames - 1 - global_f;
+        let t = k as f32 / fade_out as f32;
+        g *= 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
+    }
+    g
+}
+
 pub fn load_pcm_buffer(pcm_stereo: Vec<f32>, sample_rate: u32) -> usize {
     load_pcm_buffer_with_voices(pcm_stereo, Vec::new(), sample_rate)
 }
@@ -1198,19 +1306,13 @@ pub fn load_pcm_buffer_with_voices(
 
         // Smooth S-curve fade-in (12 ms) & fade-out (20 ms) so buffer edges always meet zero cleanly
         let fade_in = ((sample_rate as f32 * 0.012) as usize).min(total_frames / 4);
-        for f in 0..fade_in {
-            let t = f as f32 / fade_in.max(1) as f32;
-            let g = 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
-            pcm_stereo[f * 2] *= g;
-            pcm_stereo[f * 2 + 1] *= g;
-        }
         let fade_out = ((sample_rate as f32 * 0.020) as usize).min(total_frames / 4);
-        for k in 0..fade_out {
-            let idx = total_frames - 1 - k;
-            let t = k as f32 / fade_out.max(1) as f32;
-            let g = 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
-            pcm_stereo[idx * 2] *= g;
-            pcm_stereo[idx * 2 + 1] *= g;
+        for f in 0..total_frames {
+            let g = fade_gain_for_frame(f, total_frames, fade_in, fade_out);
+            if g < 1.0 {
+                pcm_stereo[f * 2] *= g;
+                pcm_stereo[f * 2 + 1] *= g;
+            }
         }
     }
     PLAYER.is_playing.store(false, Ordering::SeqCst);
@@ -1219,6 +1321,7 @@ pub fn load_pcm_buffer_with_voices(
     PLAYER.frame_pos.store(0, Ordering::SeqCst);
     PLAYER.loop_start.store(0, Ordering::SeqCst);
     PLAYER.loop_end.store(0, Ordering::SeqCst);
+    PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
     if let Ok(mut g) = PLAYER.buffer.lock() {
         g.data = AudioData::Static {
             samples: Arc::new(pcm_stereo),
@@ -1258,6 +1361,8 @@ struct ProgressiveOutputState {
     dc_y1_r: f32,
     v_dc_x1: [f32; MAX_SCOPE_VOICES],
     v_dc_y1: [f32; MAX_SCOPE_VOICES],
+    vmix_dc_x1: [f32; MAX_SCOPE_VOICES],
+    vmix_dc_y1: [f32; MAX_SCOPE_VOICES],
     used_voices: [bool; MAX_SCOPE_VOICES],
 }
 
@@ -1273,6 +1378,8 @@ impl ProgressiveOutputState {
             dc_y1_r: 0.0,
             v_dc_x1: [0.0; MAX_SCOPE_VOICES],
             v_dc_y1: [0.0; MAX_SCOPE_VOICES],
+            vmix_dc_x1: [0.0; MAX_SCOPE_VOICES],
+            vmix_dc_y1: [0.0; MAX_SCOPE_VOICES],
             used_voices,
         }
     }
@@ -1287,6 +1394,36 @@ impl ProgressiveOutputState {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn write_voice_chunk_i16(
+        src: &[f32],
+        dst: &[AtomicI16],
+        chunk_start: usize,
+        x1_state: &mut f32,
+        y1_state: &mut f32,
+        total_frames: usize,
+        fade_in: usize,
+        fade_out: usize,
+        apply_fade: bool,
+    ) {
+        const R_DC: f32 = 0.9985;
+        let mut x1 = *x1_state;
+        let mut y1 = *y1_state;
+        for (local, &x) in src.iter().enumerate() {
+            let mut y = x - x1 + R_DC * y1;
+            x1 = x;
+            y1 = y;
+            if apply_fade {
+                y *= fade_gain_for_frame(chunk_start + local, total_frames, fade_in, fade_out);
+            }
+            let q = (y.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            dst[chunk_start + local].store(q, Ordering::Relaxed);
+        }
+        *x1_state = x1;
+        *y1_state = y1;
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn finalize_chunk(
         &mut self,
         buf: &ProgressiveAudioBuffer,
@@ -1294,11 +1431,11 @@ impl ProgressiveOutputState {
         chunk_end: usize,
         chunk_pcm: &[f32],
         chunk_voice: &[Vec<f32>; MAX_SCOPE_VOICES],
+        chunk_voice_mix: &[Vec<f32>; MAX_SCOPE_VOICES],
         cancel: &AtomicBool,
     ) -> bool {
         let len = chunk_end.saturating_sub(chunk_start);
         const R_DC: f32 = 0.9985;
-        let fade_out_start = self.total_frames.saturating_sub(self.fade_out);
         for local in 0..len {
             let global_f = chunk_start + local;
 
@@ -1315,42 +1452,44 @@ impl ProgressiveOutputState {
             yl = soft_limit_sample(yl);
             yr = soft_limit_sample(yr);
 
-            if global_f < self.fade_in && self.fade_in > 0 {
-                let t = global_f as f32 / self.fade_in as f32;
-                let g = 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
-                yl *= g;
-                yr *= g;
-            }
-            if global_f >= fade_out_start && self.fade_out > 0 {
-                let k = self.total_frames - 1 - global_f;
-                let t = k as f32 / self.fade_out as f32;
-                let g = 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
-                yl *= g;
-                yr *= g;
-            }
+            let g = fade_gain_for_frame(global_f, self.total_frames, self.fade_in, self.fade_out);
+            yl *= g;
+            yr *= g;
 
             buf.samples[global_f * 2].store(yl.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
             buf.samples[global_f * 2 + 1].store(yr.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
         }
 
         for v in 0..MAX_SCOPE_VOICES {
-            if !self.used_voices[v] || buf.voice_mono[v].is_empty() {
+            if !self.used_voices[v] {
                 continue;
             }
-            let mut x1 = self.v_dc_x1[v];
-            let mut y1 = self.v_dc_y1[v];
-            let src = &chunk_voice[v];
-            let dst = &buf.voice_mono[v];
-            for local in 0..len {
-                let x = src[local];
-                let y = x - x1 + R_DC * y1;
-                x1 = x;
-                y1 = y;
-                let q = (y.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-                dst[chunk_start + local].store(q, Ordering::Relaxed);
+            if !buf.voice_mono[v].is_empty() {
+                Self::write_voice_chunk_i16(
+                    &chunk_voice[v][..len],
+                    &buf.voice_mono[v],
+                    chunk_start,
+                    &mut self.v_dc_x1[v],
+                    &mut self.v_dc_y1[v],
+                    self.total_frames,
+                    self.fade_in,
+                    self.fade_out,
+                    false,
+                );
             }
-            self.v_dc_x1[v] = x1;
-            self.v_dc_y1[v] = y1;
+            if !buf.voice_mix_mono[v].is_empty() {
+                Self::write_voice_chunk_i16(
+                    &chunk_voice_mix[v][..len],
+                    &buf.voice_mix_mono[v],
+                    chunk_start,
+                    &mut self.vmix_dc_x1[v],
+                    &mut self.vmix_dc_y1[v],
+                    self.total_frames,
+                    self.fade_in,
+                    self.fade_out,
+                    true,
+                );
+            }
         }
 
         if cancel.load(Ordering::Acquire) {
@@ -1460,6 +1599,7 @@ impl SidChunkRenderState {
 
         let mut chunk_pcm = vec![0.0_f32; len * 2];
         let mut chunk_voice = self.out.alloc_voice_chunk(len);
+        let mut chunk_voice_mix = self.out.alloc_voice_chunk(len);
 
         for an in &self.active {
             let ov_start = an.start_frame.max(chunk_start);
@@ -1477,13 +1617,21 @@ impl SidChunkRenderState {
                 chunk_pcm[local * 2 + 1] += scaled * gr;
                 if has_v {
                     chunk_voice[an.voice_idx][local] += s;
+                    chunk_voice_mix[an.voice_idx][local] += scaled;
                 }
             }
         }
 
         self.active.retain(|an| an.end_frame > chunk_end);
-        self.out
-            .finalize_chunk(buf, chunk_start, chunk_end, &chunk_pcm, &chunk_voice, cancel)
+        self.out.finalize_chunk(
+            buf,
+            chunk_start,
+            chunk_end,
+            &chunk_pcm,
+            &chunk_voice,
+            &chunk_voice_mix,
+            cancel,
+        )
     }
 }
 
@@ -1502,7 +1650,25 @@ fn begin_progressive_player_session() -> u64 {
     PLAYER.frame_pos.store(0, Ordering::SeqCst);
     PLAYER.loop_start.store(0, Ordering::SeqCst);
     PLAYER.loop_end.store(0, Ordering::SeqCst);
+    PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
     my_epoch
+}
+
+fn alloc_voice_i16_buffers(
+    used_voices: [bool; MAX_SCOPE_VOICES],
+    total_frames: usize,
+) -> Vec<Vec<AtomicI16>> {
+    (0..MAX_SCOPE_VOICES)
+        .map(|v| {
+            if used_voices[v] {
+                let mut vec = Vec::with_capacity(total_frames);
+                vec.resize_with(total_frames, || AtomicI16::new(0));
+                vec
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
 }
 
 fn alloc_progressive_buffer(
@@ -1514,17 +1680,8 @@ fn alloc_progressive_buffer(
     let total_samples = total_frames.checked_mul(2)?;
     let mut samples = Vec::with_capacity(total_samples);
     samples.resize_with(total_samples, || AtomicU32::new(0));
-    let voice_mono: Vec<Vec<AtomicI16>> = (0..MAX_SCOPE_VOICES)
-        .map(|v| {
-            if used_voices[v] {
-                let mut vec = Vec::with_capacity(total_frames);
-                vec.resize_with(total_frames, || AtomicI16::new(0));
-                vec
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
+    let voice_mono = alloc_voice_i16_buffers(used_voices, total_frames);
+    let voice_mix_mono = alloc_voice_i16_buffers(used_voices, total_frames);
     let ctrl_blocks = if track_ctrl { total_frames.div_ceil(CTRL_STRIDE) } else { 0 };
     let voice_ctrl: Vec<Vec<AtomicU8>> = (0..MAX_SCOPE_VOICES)
         .map(|v| {
@@ -1541,6 +1698,7 @@ fn alloc_progressive_buffer(
     Some(Arc::new(ProgressiveAudioBuffer {
         samples,
         voice_mono,
+        voice_mix_mono,
         voice_ctrl,
         buffered_frames: AtomicUsize::new(0),
         render_done: AtomicBool::new(false),
@@ -1628,6 +1786,7 @@ pub fn load_sid_preview_voices_progressive(
     }
 
     let my_epoch = begin_progressive_player_session();
+    PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
     let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
     let mut planned = Vec::with_capacity(notes.len());
     let mut used_voices = [false; MAX_SCOPE_VOICES];
@@ -2345,6 +2504,7 @@ impl ChipChunkRenderState {
 
         let mut chunk_pcm = vec![0.0_f32; len * 2];
         let mut chunk_voice = self.out.alloc_voice_chunk(len);
+        let mut chunk_voice_mix = self.out.alloc_voice_chunk(len);
         let num_chips = self.chips.len();
         let chip_gains: [(f32, f32); 3] = [
             vice_chip_gains(0, self.stereo_mode),
@@ -2380,7 +2540,8 @@ impl ChipChunkRenderState {
                 let write_ctrl = local == 0 || (global_f & (CTRL_STRIDE - 1)) == 0;
                 let ctrl_blk = global_f / CTRL_STRIDE;
                 for c_idx in 0..num_chips {
-                    let (s, vs) = self.chips[c_idx].sid.render_hw_sample_with_voices();
+                    let (s, vs, vs_filt) =
+                        self.chips[c_idx].sid.render_hw_sample_with_voices_and_filtered();
                     let scaled = s * self.chip_scale;
                     let (gl, gr) = chip_gains[c_idx];
                     chunk_pcm[local * 2] += scaled * gl;
@@ -2392,6 +2553,7 @@ impl ChipChunkRenderState {
                         let g_v = v_base + v;
                         if g_v < MAX_SCOPE_VOICES && self.out.used_voices[g_v] {
                             chunk_voice[g_v][local] = vs[v] * mv_scale;
+                            chunk_voice_mix[g_v][local] = vs_filt[v] * self.chip_scale;
                             if write_ctrl {
                                 if let Some(ctrl_row) = buf.voice_ctrl.get(g_v).and_then(|c| c.get(ctrl_blk)) {
                                     ctrl_row.store(self.chips[c_idx].sid.voice_ctrl(v), Ordering::Relaxed);
@@ -2413,43 +2575,29 @@ impl ChipChunkRenderState {
             }
         }
 
-        self.out
-            .finalize_chunk(buf, chunk_start, chunk_end, &chunk_pcm, &chunk_voice, cancel)
+        self.out.finalize_chunk(
+            buf,
+            chunk_start,
+            chunk_end,
+            &chunk_pcm,
+            &chunk_voice,
+            &chunk_voice_mix,
+            cancel,
+        )
     }
 }
 
-/// Safe slice-based entry point for chip-stateful GT2 tracker preview playback (`1..=3` `StatefulSidChip`s).
-#[allow(clippy::too_many_arguments)]
-pub fn load_sid_preview_chips_progressive_slices(
-    num_sids: u32,
-    chip_is_6581: &[bool],
-    multispeed: i32,
-    sample_rate: u32,
-    muted_voice_mask: u16,
-    total_rows: usize,
+fn build_tracker_row_schedule(
     row_times: &[f64],
-    rows: &[NativeTrackerPreviewRow],
-    insts: &[NativeTrackerPreviewInst],
-    wt_l: &[u8],
-    wt_r: &[u8],
-    pt_l: &[u8],
-    pt_r: &[u8],
-    ft_l: &[u8],
-    ft_r: &[u8],
-    st_l: &[u8],
-    st_r: &[u8],
-) -> usize {
-    let sr = sample_rate.max(22050);
-    let n_sids = (num_sids as usize).clamp(1, 3);
-    let n_ch = n_sids * 3;
-    if total_rows == 0 || row_times.len() < total_rows + 1 || rows.len() < n_ch * total_rows {
-        return load_pcm_buffer(Vec::new(), sr);
-    }
-
-    let my_epoch = begin_progressive_player_session();
+    total_rows: usize,
+    sr: u32,
+    multispeed: i32,
+    is_ntsc: bool,
+) -> (Vec<RowSchedule>, usize) {
     let ms = multispeed.clamp(0, 16);
     let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
-    let eff_fps = PAL_FPS * ms_scale;
+    let base_fps = if is_ntsc { NTSC_FPS } else { PAL_FPS };
+    let eff_fps = base_fps * ms_scale;
 
     let mut row_schedule = Vec::with_capacity(total_rows);
     let mut prev_s = 0usize;
@@ -2478,8 +2626,42 @@ pub fn load_sid_preview_chips_progressive_slices(
             n_ticks,
         });
     }
+    (row_schedule, prev_s.max(1))
+}
 
-    let total_frames = prev_s.max(1);
+/// Safe slice-based entry point for chip-stateful GT2 tracker preview playback (`1..=3` `StatefulSidChip`s).
+#[allow(clippy::too_many_arguments)]
+pub fn load_sid_preview_chips_progressive_slices(
+    num_sids: u32,
+    chip_is_6581: &[bool],
+    multispeed: i32,
+    sample_rate: u32,
+    muted_voice_mask: u16,
+    total_rows: usize,
+    row_times: &[f64],
+    rows: &[NativeTrackerPreviewRow],
+    insts: &[NativeTrackerPreviewInst],
+    wt_l: &[u8],
+    wt_r: &[u8],
+    pt_l: &[u8],
+    pt_r: &[u8],
+    ft_l: &[u8],
+    ft_r: &[u8],
+    st_l: &[u8],
+    st_r: &[u8],
+    is_ntsc: bool,
+) -> usize {
+    let sr = sample_rate.max(22050);
+    let n_sids = (num_sids as usize).clamp(1, 3);
+    let n_ch = n_sids * 3;
+    if total_rows == 0 || row_times.len() < total_rows + 1 || rows.len() < n_ch * total_rows {
+        return load_pcm_buffer(Vec::new(), sr);
+    }
+
+    let my_epoch = begin_progressive_player_session();
+    PLAYER.live_voice_mute_mask.store(muted_voice_mask, Ordering::Relaxed);
+    let (row_schedule, total_frames) =
+        build_tracker_row_schedule(row_times, total_rows, sr, multispeed, is_ntsc);
     let mut used_voices = [false; MAX_SCOPE_VOICES];
     for v in 0..n_ch.min(MAX_SCOPE_VOICES) {
         used_voices[v] = true;
@@ -2493,7 +2675,7 @@ pub fn load_sid_preview_chips_progressive_slices(
     let chips: Vec<ChipPlayerState> = (0..n_sids)
         .map(|c| {
             let is_6581 = chip_is_6581.get(c).copied().unwrap_or(false);
-            ChipPlayerState::new(is_6581, sr, default_inst, muted_voice_mask, c)
+            ChipPlayerState::new(is_6581, sr, default_inst, 0, c)
         })
         .collect();
 
@@ -2598,6 +2780,7 @@ pub unsafe fn load_sid_preview_chips_progressive(song: &NativeTrackerPreviewSong
         ft_r,
         st_l,
         st_r,
+        song.is_ntsc != 0,
     )
 }
 
@@ -2637,6 +2820,7 @@ pub fn stop_audio() {
     PLAYER.frame_pos.store(0, Ordering::SeqCst);
     PLAYER.loop_start.store(0, Ordering::SeqCst);
     PLAYER.loop_end.store(0, Ordering::SeqCst);
+    PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
 }
 
 pub fn seek_audio(frame: usize) {
@@ -2701,7 +2885,7 @@ pub fn get_scope_and_spectrum(out_scope: &mut [f32], out_bins: &mut [f32]) {
             return;
         }
     }
-    get_scope_and_spectrum_at(pos, out_scope, out_bins);
+    get_scope_and_spectrum_impl(None, out_scope, out_bins);
 }
 
 /// Extracts a rising-zero-crossing triggered oscilloscope window for a single SID voice
@@ -2720,6 +2904,11 @@ fn get_voice_scope_impl(voice_idx: usize, explicit_pos: Option<usize>, out_scope
     out_scope.fill(0.0);
     if out_scope.is_empty() || voice_idx >= MAX_SCOPE_VOICES {
         return false;
+    }
+    if explicit_pos.is_none()
+        && (PLAYER.live_voice_mute_mask.load(Ordering::Relaxed) & (1u16 << voice_idx)) != 0
+    {
+        return true;
     }
 
     let data = match PLAYER.buffer.lock() {
@@ -2862,12 +3051,20 @@ fn get_chip_scope_impl(chip_idx: usize, explicit_pos: Option<usize>, out_scope: 
     if total == 0 || base_v >= data.voice_count() {
         return false;
     }
+    let mute_mask = if explicit_pos.is_none() {
+        PLAYER.live_voice_mute_mask.load(Ordering::Relaxed)
+    } else {
+        0
+    };
     let mut active_voices = [0usize; 3];
     let mut active_lens = [0usize; 3];
     let mut active_cnt = 0usize;
     let mut max_len = 0usize;
     for k in 0..3 {
         let v_idx = base_v + k;
+        if (mute_mask & (1u16 << v_idx)) != 0 {
+            continue;
+        }
         if v_idx < data.voice_count() && !data.voice_is_empty(v_idx) {
             let v_len = data.voice_len(v_idx, avail);
             active_voices[active_cnt] = v_idx;
@@ -3039,6 +3236,14 @@ fn compute_log_spectrum_bins(input: &mut [f32], sr: u32, out_bins: &mut [f32]) {
 
 /// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins at a specific frame position.
 pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bins: &mut [f32]) {
+    get_scope_and_spectrum_impl(Some(frame_pos), out_scope, out_bins);
+}
+
+fn get_scope_and_spectrum_impl(
+    explicit_pos: Option<usize>,
+    out_scope: &mut [f32],
+    out_bins: &mut [f32],
+) {
     out_scope.fill(0.0);
     out_bins.fill(0.0);
 
@@ -3053,14 +3258,26 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
         return;
     }
 
-    let pos = frame_pos.min(avail);
+    let pos = match explicit_pos {
+        Some(p) => p.min(avail),
+        None => PLAYER.frame_pos.load(Ordering::Relaxed).min(avail),
+    };
+    let (mute_mask, stereo_mode) = if explicit_pos.is_none() {
+        (
+            PLAYER.live_voice_mute_mask.load(Ordering::Relaxed),
+            VICE_STEREO_MODE.load(Ordering::Relaxed),
+        )
+    } else {
+        (0, 0)
+    };
+
     let scope_len = out_scope.len();
     if scope_len > 0 {
         const STRIDE: usize = 4;
         let half_win = (scope_len * STRIDE) / 2;
         let search_half = half_win.min(512);
         let sample_mono = |f: usize| -> f32 {
-            let (l, r) = data.sample_lr(f);
+            let (l, r) = data.sample_lr_with_mute(f, mute_mask, stereo_mode);
             0.5 * (l + r)
         };
         let mut center = pos;
@@ -3096,7 +3313,7 @@ pub fn get_scope_and_spectrum_at(frame_pos: usize, out_scope: &mut [f32], out_bi
         for (i, dst) in input.iter_mut().enumerate() {
             let f = start + i;
             if f < avail {
-                let (l, r) = data.sample_lr(f);
+                let (l, r) = data.sample_lr_with_mute(f, mute_mask, stereo_mode);
                 let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
                 *dst = 0.5 * (l + r) * win;
             }
@@ -3343,6 +3560,7 @@ mod tests {
         let prog = Arc::new(ProgressiveAudioBuffer {
             samples,
             voice_mono: Vec::new(),
+            voice_mix_mono: Vec::new(),
             voice_ctrl: Vec::new(),
             buffered_frames: AtomicUsize::new(10),
             render_done: AtomicBool::new(false),
@@ -3366,6 +3584,8 @@ mod tests {
                 64,
                 0.25,
                 0.25,
+                0,
+                0,
             );
             assert!(!end);
             assert!(l > 0.0 && r < 0.0);
@@ -3387,6 +3607,8 @@ mod tests {
                 64,
                 0.25,
                 0.25,
+                0,
+                0,
             );
             assert!(!end, "buffering must not stop playback");
             assert_eq!(cursor.frac_cursor as usize, 10, "cursor must not advance past buffered_frames");
@@ -3413,6 +3635,8 @@ mod tests {
             64,
             0.25,
             0.25,
+            0,
+            0,
         );
         assert!(!end);
         assert!(l > 0.0 && r > 0.0, "playback must resume when buffered_frames advances");
@@ -3436,6 +3660,8 @@ mod tests {
                 64,
                 0.25,
                 0.25,
+                0,
+                0,
             );
             if end {
                 ended = true;
@@ -3501,6 +3727,7 @@ mod tests {
         assert_eq!(std::mem::align_of::<NativeTrackerPreviewRow>(), 1);
         assert_eq!(std::mem::size_of::<NativeTrackerPreviewInst>(), 16);
         assert_eq!(std::mem::align_of::<NativeTrackerPreviewInst>(), 2);
+        assert_eq!(std::mem::size_of::<NativeTrackerPreviewSong>(), 160);
         assert_eq!(std::mem::align_of::<NativeTrackerPreviewSong>(), 8);
 
         let sr = 22050_u32;
@@ -3554,6 +3781,7 @@ mod tests {
                 multispeed: 1,
                 sample_rate: sr,
                 muted_voice_mask: 0,
+                is_ntsc: 0,
                 _pad0: 0,
                 chip_is_6581: chip_is_6581.as_ptr(),
                 total_rows,
@@ -3656,6 +3884,7 @@ mod tests {
             multispeed: 1,
             sample_rate: sr,
             muted_voice_mask: 0,
+            is_ntsc: 0,
             _pad0: 0,
             chip_is_6581: chip_is_6581.as_ptr(),
             total_rows,
@@ -3978,6 +4207,7 @@ mod tests {
             &[],
             &[],
             &[],
+            false,
         );
         assert!(total > 0);
         let _ = play_audio();
@@ -3985,7 +4215,9 @@ mod tests {
 
         let mut scope_v0 = [0.0_f32; 128];
         assert!(get_voice_scope(0, &mut scope_v0));
-        assert!(scope_v0.iter().any(|&v| v.abs() > 0.02), "Muted modulator V0 should still display oscillator waveform");
+        assert!(scope_v0.iter().all(|&v| v == 0.0), "Live-muted V0 scope must be zeroed");
+        assert!(get_voice_scope_at(0, (sr as usize) / 10, &mut scope_v0));
+        assert!(scope_v0.iter().any(|&v| v.abs() > 0.02), "Muted modulator V0 should still display oscillator waveform in explicit-frame scope");
 
         let ctrl_v1 = get_voice_ctrl(1);
         assert!(ctrl_v1 >= 0 && (ctrl_v1 as u8 & 0x14) == 0x14, "Expected live V1 ctrl 0x14 (TRI+RM) from WTBL, got {ctrl_v1}");
@@ -4023,13 +4255,358 @@ mod tests {
         }];
         let total = load_sid_preview_chips_progressive_slices(
             1, &chip_is_6581, 1, sr, 0, 2, &row_times, &rows, &insts,
-            &[], &[], &[], &[], &[], &[], &[], &[],
+            &[], &[], &[], &[], &[], &[], &[], &[], false,
         );
         assert!(total > 0);
         let _ = play_audio();
         crate::chipforge_audio_seek((sr as usize) * 15 / 100); // 150ms -> row 1 active
         let ctrl_v0 = get_voice_ctrl(0);
         assert_eq!(ctrl_v0, 0x21, "GT2_CMD_SET_WAVE (0x07) should switch V0 wave to 0x21");
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn live_voice_mute_mask_mutes_mix_and_scope_without_rerender() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let sr = 44100u32;
+        let chip_is_6581 = [false];
+        let row_times = [0.0f64, 0.25];
+        let rows = [
+            NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 }, // V0: C-4
+            NativeTrackerPreviewRow { note: 0x60 + 60, inst: 1, cmd: 0, data: 0 }, // V1: C-5
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },      // V2: rest
+        ];
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x00,
+            sr: 0xF0,
+            gate_timer: 0x02,
+            first_wave: 0x21,
+            vib_delay: 0,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 0,
+            pt_ptr: 0,
+            ft_ptr: 0,
+            st_ptr: 0,
+        }];
+        let total = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0, 1, &row_times, &rows, &insts,
+            &[], &[], &[], &[], &[], &[], &[], &[], false,
+        );
+        assert!(total > 0);
+        wait_for_progressive_done(total);
+        let gen_before = PLAYER.buffer_gen.load(Ordering::Acquire);
+        assert!(play_audio());
+        let probe_frame = (sr as usize) / 10;
+        crate::chipforge_audio_seek(probe_frame);
+
+        let data = PLAYER.buffer.lock().unwrap_or_else(|e| e.into_inner()).data.clone();
+        let (unmuted_l, unmuted_r) = data.sample_lr_with_mute(probe_frame, 0, 0);
+        assert!(unmuted_l.abs() > 1e-4 || unmuted_r.abs() > 1e-4);
+
+        let mut scope0 = [0.0_f32; 128];
+        let mut scope1 = [0.0_f32; 128];
+        let mut chip_scope = [0.0_f32; 128];
+        let mut master_scope = [0.0_f32; 128];
+        let mut master_bins = [0.0_f32; 48];
+        assert!(get_voice_scope(0, &mut scope0));
+        assert!(get_voice_scope(1, &mut scope1));
+        assert!(get_chip_scope(0, &mut chip_scope));
+        get_scope_and_spectrum(&mut master_scope, &mut master_bins);
+        assert!(scope0.iter().any(|&v| v.abs() > 0.02));
+        assert!(scope1.iter().any(|&v| v.abs() > 0.02));
+        assert!(chip_scope.iter().any(|&v| v.abs() > 0.02));
+        assert!(master_scope.iter().any(|&v| v.abs() > 1e-3));
+        assert!(master_bins.iter().any(|&b| b > 0.05));
+
+        // Mute V0 & V2 live without re-rendering (leaving only V1 active)
+        crate::chipforge_audio_set_live_voice_mute_mask(0b101);
+        assert_eq!(PLAYER.buffer_gen.load(Ordering::Acquire), gen_before);
+        assert!(get_voice_scope(0, &mut scope0));
+        assert!(scope0.iter().all(|&v| v == 0.0), "Muted V0 live scope must be zeroed");
+        assert!(get_voice_scope(1, &mut scope1));
+        assert!(scope1.iter().any(|&v| v.abs() > 0.02), "Unmuted V1 live scope must stay active");
+
+        assert!(get_chip_scope(0, &mut chip_scope));
+        assert!(chip_scope.iter().any(|&v| v.abs() > 0.02), "Chip scope must remain active when V1 is unmuted");
+        let chip_rms: f32 = (chip_scope.iter().map(|v| v * v).sum::<f32>() / chip_scope.len() as f32).sqrt();
+        let v1_rms: f32 = (scope1.iter().map(|v| v * v).sum::<f32>() / scope1.len() as f32).sqrt();
+        assert!((chip_rms - v1_rms).abs() < 0.08, "Chip scope with 1 of 2 voices muted should match V1 RMS (chip={chip_rms}, v1={v1_rms})");
+
+        get_scope_and_spectrum(&mut master_scope, &mut master_bins);
+        assert!(master_scope.iter().any(|&v| v.abs() > 1e-3), "Master scope must remain active when V1 is unmuted");
+        assert!(master_bins.iter().any(|&b| b > 0.05), "Master FFT must remain active when V1 is unmuted");
+
+        let (v0_only_l, _) = data.sample_lr_with_mute(probe_frame, 0b110, 0);
+        let (v1_only_l, v1_only_r) = data.sample_lr_with_mute(probe_frame, 0b101, 0);
+        let expected_v1 = soft_limit_sample(data.voice_mix_sample_f32(1, probe_frame));
+        assert!((v1_only_l - expected_v1).abs() < 1e-5, "v1_only_l={v1_only_l}, expected={expected_v1}");
+        assert!((v1_only_r - expected_v1).abs() < 1e-5, "v1_only_r={v1_only_r}, expected={expected_v1}");
+        assert!(
+            ((v0_only_l + v1_only_l) - unmuted_l).abs() < 0.01,
+            "Sum of soloed V0+V1 ({}) should match unmuted hardware mix ({unmuted_l})",
+            v0_only_l + v1_only_l
+        );
+
+        // Mute all 3 voices -> silent mix & zeroed voice/chip/master scopes + FFT bins
+        crate::chipforge_audio_set_live_voice_mute_mask(0b111);
+        assert_eq!(data.sample_lr_with_mute(probe_frame, 0b111, 0), (0.0, 0.0));
+        assert!(get_voice_scope(1, &mut scope1));
+        assert!(scope1.iter().all(|&v| v == 0.0));
+        assert!(get_chip_scope(0, &mut chip_scope));
+        assert!(chip_scope.iter().all(|&v| v == 0.0), "Chip scope must be zeroed when all voices are muted");
+        get_scope_and_spectrum(&mut master_scope, &mut master_bins);
+        assert!(master_scope.iter().all(|&v| v == 0.0), "Master scope must be zeroed when all voices are muted");
+        assert!(master_bins.iter().all(|&b| b == 0.0), "Master FFT bins must be zeroed when all voices are muted");
+
+        // Unmute V0+V1 live -> V0 scope & chip/master scopes return immediately without re-render
+        crate::chipforge_audio_set_live_voice_mute_mask(0);
+        assert_eq!(PLAYER.buffer_gen.load(Ordering::Acquire), gen_before);
+        assert!(get_voice_scope(0, &mut scope0));
+        assert!(scope0.iter().any(|&v| v.abs() > 0.02));
+        assert!(get_chip_scope(0, &mut chip_scope));
+        assert!(chip_scope.iter().any(|&v| v.abs() > 0.02));
+        get_scope_and_spectrum(&mut master_scope, &mut master_bins);
+        assert!(master_scope.iter().any(|&v| v.abs() > 1e-3));
+        assert!(master_bins.iter().any(|&b| b > 0.05));
+
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn live_mute_and_solo_preserve_sid_filter_and_boundary_fades() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+
+        let sr = 22050_u32;
+        let total_rows = 8_usize;
+        let row_times: Vec<f64> = (0..=total_rows).map(|r| r as f64 * 0.12).collect();
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x08,
+            sr: 0xF4,
+            gate_timer: 0x02,
+            first_wave: 0x09,
+            vib_delay: 0,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 1,
+            pt_ptr: 0,
+            ft_ptr: 0,
+            st_ptr: 0,
+        }];
+        let wt_l = [0x21_u8, 0xFF];
+        let wt_r = [0x00_u8, 0x00];
+        let ft_l = [0x90_u8, 0x00, 0xFF]; // LP mode, cutoff=0x0C, stop
+        let ft_r = [0x01_u8, 0x0C, 0x00]; // filter only voice 0 (mask=0x01)
+        let chip_is_6581 = [false];
+
+        let mut rows = vec![
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 };
+            3 * total_rows
+        ];
+        // V0: C-4 filtered by FTBL #1 (LP @ 0x0C ~548 Hz)
+        rows[0] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: GT2_CMD_SET_FILTER_PTR, data: 1 };
+        // V1: C-5 unfiltered (bypassed)
+        rows[total_rows] = NativeTrackerPreviewRow { note: 0x60 + 60, inst: 1, cmd: 0, data: 0 };
+
+        let total = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0, total_rows, &row_times, &rows, &insts,
+            &wt_l, &wt_r, &[], &[], &ft_l, &ft_r, &[], &[], false,
+        );
+        assert!(total > 6000);
+        wait_for_progressive_done(total);
+
+        let data = PLAYER.buffer.lock().unwrap_or_else(|e| e.into_inner()).data.clone();
+
+        // 1. Boundary fade parity: frame 0 and last frame must be zero on both full mix and soloed V0
+        assert_eq!(data.sample_lr_with_mute(0, 0, 0), (0.0, 0.0));
+        assert_eq!(data.sample_lr_with_mute(0, 0b110, 0), (0.0, 0.0));
+        assert_eq!(data.sample_lr_with_mute(total - 1, 0, 0), (0.0, 0.0));
+        assert_eq!(data.sample_lr_with_mute(total - 1, 0b110, 0), (0.0, 0.0));
+
+        // 2. Soloing filtered V0 (`mute_mask = 0b110`) must preserve LP filter attenuation (>1500 Hz)
+        // compared to raw pre-filter oscilloscope tap `voice_sample_f32(0, f) * 0.32`
+        const FFT_N: usize = 2048;
+        let start_f = 4000usize;
+        let mut solo_in = vec![0.0_f32; FFT_N];
+        let mut raw_in = vec![0.0_f32; FFT_N];
+        let mut solo_sq = 0.0_f64;
+        for i in 0..FFT_N {
+            let f = start_f + i;
+            let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
+            let (sl, sr_s) = data.sample_lr_with_mute(f, 0b110, 0);
+            let solo_m = 0.5 * (sl + sr_s);
+            solo_sq += (solo_m * solo_m) as f64;
+            solo_in[i] = solo_m * win;
+            raw_in[i] = data.voice_sample_f32(0, f) * 0.32 * win;
+        }
+        let solo_rms = (solo_sq / FFT_N as f64).sqrt() as f32;
+        assert!(solo_rms > 0.01, "Soloed filtered V0 must be audible (rms={solo_rms})");
+
+        let mut planner = RealFftPlanner::<f32>::new();
+        let r2c = planner.plan_fft_forward(FFT_N);
+        let mut spec_solo = r2c.make_output_vec();
+        let mut spec_raw = r2c.make_output_vec();
+        r2c.process(&mut solo_in, &mut spec_solo).unwrap();
+        r2c.process(&mut raw_in, &mut spec_raw).unwrap();
+        let bin_hz = sr as f32 / FFT_N as f32;
+        let min_k = ((1500.0 / bin_hz).ceil() as usize).max(1);
+        let hf_solo: f32 = spec_solo.iter().skip(min_k).map(|c| c.norm_sqr()).sum();
+        let hf_raw: f32 = spec_raw.iter().skip(min_k).map(|c| c.norm_sqr()).sum();
+        assert!(hf_raw > 0.1, "Raw pre-filter sawtooth must have strong HF energy (hf_raw={hf_raw})");
+        assert!(
+            hf_solo < hf_raw * 0.15,
+            "Soloed V0 mix must retain SID LP filter attenuation vs raw pre-filter tap (hf_solo={hf_solo}, hf_raw={hf_raw})"
+        );
+
+        // 3. Unmuted V1 (bypassed) + muted V0 must restore V1 HF energy
+        let mut v1_in = vec![0.0_f32; FFT_N];
+        for i in 0..FFT_N {
+            let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
+            let (l, r) = data.sample_lr_with_mute(start_f + i, 0b101, 0);
+            v1_in[i] = 0.5 * (l + r) * win;
+        }
+        let mut spec_v1 = r2c.make_output_vec();
+        r2c.process(&mut v1_in, &mut spec_v1).unwrap();
+        let hf_v1: f32 = spec_v1.iter().skip(min_k).map(|c| c.norm_sqr()).sum();
+        assert!(hf_v1 > hf_solo * 5.0, "Unfiltered V1 solo should have much higher HF than LP V0 (hf_v1={hf_v1}, hf_solo={hf_solo})");
+
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn ntsc_flag_threads_ntsc_fps_into_chip_scheduler() {
+        let row_times = [0.0_f64, 0.20, 0.40];
+        let (pal_sched, _) = build_tracker_row_schedule(&row_times, 2, 44100, 1, false);
+        let (ntsc_sched, _) = build_tracker_row_schedule(&row_times, 2, 44100, 1, true);
+        assert_eq!(pal_sched[0].n_ticks, 10);
+        assert_eq!(ntsc_sched[0].n_ticks, 12);
+
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let sr = 22050_u32;
+        let chip_is_6581 = [0_u8];
+        let rows = [
+            NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+        ];
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x00,
+            sr: 0xF0,
+            gate_timer: 0x02,
+            first_wave: 0x21,
+            vib_delay: 0,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 0,
+            pt_ptr: 0,
+            ft_ptr: 0,
+            st_ptr: 0,
+        }];
+        let song = NativeTrackerPreviewSong {
+            num_sids: 1,
+            multispeed: 1,
+            sample_rate: sr,
+            muted_voice_mask: 0,
+            is_ntsc: 1,
+            _pad0: 0,
+            chip_is_6581: chip_is_6581.as_ptr(),
+            total_rows: 2,
+            row_times: row_times.as_ptr(),
+            rows: rows.as_ptr(),
+            insts: insts.as_ptr(),
+            num_insts: insts.len(),
+            wt_l: std::ptr::null(),
+            wt_r: std::ptr::null(),
+            wt_len: 0,
+            pt_l: std::ptr::null(),
+            pt_r: std::ptr::null(),
+            pt_len: 0,
+            ft_l: std::ptr::null(),
+            ft_r: std::ptr::null(),
+            ft_len: 0,
+            st_l: std::ptr::null(),
+            st_r: std::ptr::null(),
+            st_len: 0,
+        };
+        let frames = unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
+        assert_eq!(frames, (0.40 * sr as f64).round() as usize);
+        wait_for_progressive_done(frames);
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn mos6581_filter_toggle_during_live_solo_matches_chip_filter_without_dc_mismatch() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let sr = 44100u32;
+        let chip_is_6581 = [true];
+        let row_times = [0.0f64, 0.10, 0.25, 0.40];
+        let ft_l = [0x90u8, 0x00, 0xFF];
+        let ft_r = [0x41u8, 0x38, 0x00];
+        let insts = [
+            NativeTrackerPreviewInst {
+                ad: 0x00, sr: 0xF0, gate_timer: 0x02, first_wave: 0x11,
+                vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+                wt_ptr: 0, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+            },
+            NativeTrackerPreviewInst {
+                ad: 0x00, sr: 0xF0, gate_timer: 0x02, first_wave: 0x41,
+                vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+                wt_ptr: 0, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+            },
+        ];
+
+        // 1. Reference: V0 alone through real MOS 6581 chip filter (`mute_mask = 0`), channel-major [ch][row]
+        let rows_v0_only = [
+            // Ch 0 (rows 0..3)
+            NativeTrackerPreviewRow { note: 0x60 + 36, inst: 1, cmd: 0x0B, data: 0x00 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0x0A, data: 0x01 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0x0B, data: 0x00 },
+            // Ch 1 (rows 0..3)
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            // Ch 2 (rows 0..3)
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+        ];
+        let total_ref = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0, 3, &row_times, &rows_v0_only, &insts,
+            &[], &[], &[], &[], &ft_l, &ft_r, &[], &[], false,
+        );
+        wait_for_progressive_done(total_ref);
+        let ref_data = PLAYER.buffer.lock().unwrap_or_else(|e| e.into_inner()).data.clone();
+        let ref_samples: Vec<f32> = (0..total_ref).map(|f| ref_data.sample_lr(f).0).collect();
+
+        // 2. Multi-voice 6581 track (V0 + loud V1 at Ch 1 Row 0 = index 3) with V0 soloed via 0b110
+        let mut rows_multi = rows_v0_only;
+        rows_multi[3] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 2, cmd: 0, data: 0 };
+        let total = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0b110, 3, &row_times, &rows_multi, &insts,
+            &[], &[], &[], &[], &ft_l, &ft_r, &[], &[], false,
+        );
+        assert_eq!(total, total_ref);
+        wait_for_progressive_done(total);
+        let data = PLAYER.buffer.lock().unwrap_or_else(|e| e.into_inner()).data.clone();
+
+        // Continuous clocking of voice_filters + voice_extfilts keeps solo V0 parity with
+        // real chip filter across bypass -> LP -> bypass transitions (no -voice_dc step mismatch)
+        let mut max_diff = 0.0_f32;
+        for f in 0..total {
+            let solo = data.sample_lr_with_mute(f, 0b110, 0).0;
+            max_diff = max_diff.max((solo - ref_samples[f]).abs());
+        }
+        assert!(
+            max_diff < 0.03,
+            "MOS 6581 live-solo voice filter must match single-voice chip filter parity across filter switches (max_diff={max_diff})"
+        );
         crate::chipforge_audio_stop();
     }
 }

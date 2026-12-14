@@ -455,6 +455,16 @@ pub extern "C" fn chipforge_audio_set_vice_stereo(mode: u8) {
 }
 
 #[no_mangle]
+pub extern "C" fn chipforge_audio_set_live_voice_mute_mask(mask: u16) {
+    ffi_guard(
+        (),
+        AssertUnwindSafe(|| {
+            audio_player::set_live_voice_mute_mask(mask);
+        }),
+    );
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_live_note_on(
     note: *const SidPreviewNote,
     is_6581: u8,

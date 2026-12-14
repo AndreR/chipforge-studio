@@ -2298,6 +2298,9 @@ pub struct StatefulSidChip {
     voices: [StatefulVoiceSlot; 3],
     filter: FilterFp,
     extfilt: ExternalFilterFp,
+    voice_filters: [FilterFp; 3],
+    voice_extfilts: [ExternalFilterFp; 3],
+    voice_aa_filters: [ButterworthLp4; 3],
     last_voice: [f32; 3],
     last_raw_osc: [f32; 3],
     last_ctrl: [u8; 3],
@@ -2322,6 +2325,23 @@ impl StatefulSidChip {
         let mut extfilt = ExternalFilterFp::new(fclk);
         extfilt.reset_with_dc(dc_out);
 
+        let mut voice_filters = [
+            FilterFp::new(is_6581, fclk),
+            FilterFp::new(is_6581, fclk),
+            FilterFp::new(is_6581, fclk),
+        ];
+        let mut voice_extfilts = [
+            ExternalFilterFp::new(fclk),
+            ExternalFilterFp::new(fclk),
+            ExternalFilterFp::new(fclk),
+        ];
+        for vi in 0..3 {
+            voice_filters[vi].write_res_filt(0x00);
+            voice_filters[vi].write_mode_vol(0x0F);
+            let v_dc_out = voice_filters[vi].settle_dc(3.0 * voice_dc);
+            voice_extfilts[vi].reset_with_dc(v_dc_out);
+        }
+
         Self {
             is_6581,
             voice_dc,
@@ -2332,6 +2352,13 @@ impl StatefulSidChip {
             ],
             filter,
             extfilt,
+            voice_filters,
+            voice_extfilts,
+            voice_aa_filters: [
+                ButterworthLp4::for_decimation_4x(sr_u32),
+                ButterworthLp4::for_decimation_4x(sr_u32),
+                ButterworthLp4::for_decimation_4x(sr_u32),
+            ],
             last_voice: [voice_dc; 3],
             last_raw_osc: [0.0; 3],
             last_ctrl: [0; 3],
@@ -2387,12 +2414,21 @@ impl StatefulSidChip {
         master_vol: u8,
     ) {
         let mv = master_vol & 0x0F;
-        self.filter.write_fc_lo(cut_lo & 0x07);
-        self.filter.write_fc_hi(cut_hi);
-        self.filter
-            .write_res_filt(((res & 0x0F) << 4) | (filt_mask & 0x07));
+        let mask3 = filt_mask & 0x07;
+        let res4 = (res & 0x0F) << 4;
+        let fc_lo3 = cut_lo & 0x07;
         let mode_bits = fmode & 0x70;
+        self.filter.write_fc_lo(fc_lo3);
+        self.filter.write_fc_hi(cut_hi);
+        self.filter.write_res_filt(res4 | mask3);
         self.filter.write_mode_vol(mode_bits | mv);
+        for vi in 0..3 {
+            let vf = &mut self.voice_filters[vi];
+            vf.write_fc_lo(fc_lo3);
+            vf.write_fc_hi(cut_hi);
+            vf.write_res_filt(res4 | if (mask3 & (1 << vi)) != 0 { 0x01 } else { 0x00 });
+            vf.write_mode_vol(mode_bits | mv);
+        }
     }
 
     #[inline]
@@ -2426,23 +2462,23 @@ impl StatefulSidChip {
     #[inline]
     fn write_filter(&mut self, filt_mask: u8, cut: u8, res: u8, fmode: u8) {
         if filt_mask == 0 {
-            self.filter.write_res_filt(0x00);
-            self.filter.write_mode_vol(0x0F);
+            self.write_hw_filter(0, 0, cut, res, fmode, 0x0F);
         } else {
-            self.filter.write_fc_lo(0x00);
-            self.filter.write_fc_hi(cut);
-            self.filter.write_res_filt(((res & 0x0F) << 4) | (filt_mask & 0x07));
-            self.filter.write_mode_vol((fmode & 0x70) | 0x0F);
+            self.write_hw_filter(filt_mask, 0, cut, res, fmode, 0x0F);
         }
     }
 
     #[inline]
-    fn clock_boxcar_step_inner<const HW_MOD: bool>(&mut self, cycles_step: f64) -> f32 {
+    fn clock_boxcar_step_inner<const HW_MOD: bool, const TRACK_VOICE_FILT: bool>(
+        &mut self,
+        cycles_step: f64,
+    ) -> (f32, [f32; 3]) {
         self.cycle_accum += cycles_step;
         let n_cycles = self.cycle_accum as u32;
         self.cycle_accum -= n_cycles as f64;
 
         let mut acc_out = 0.0f32;
+        let mut acc_v_out = [0.0f32; 3];
         let mut out_count = 0u32;
         let vdc = self.voice_dc;
 
@@ -2510,29 +2546,58 @@ impl StatefulSidChip {
                 self.extfilt.clock(f_out);
                 acc_out += self.extfilt.output();
                 out_count += 1;
+                if TRACK_VOICE_FILT {
+                    let avgs = [avg0, avg1, avg2];
+                    for vi in 0..3 {
+                        let vf_out = self.voice_filters[vi].clock(avgs[vi], vdc, vdc, 0.0);
+                        self.voice_extfilts[vi].clock(vf_out);
+                        acc_v_out[vi] += self.voice_extfilts[vi].output();
+                    }
+                }
             }
             self.last_voice = cur_v;
         }
 
+        const NORM: f32 = 1.0 / (2047.0 * 255.0);
         if out_count > 0 {
-            (acc_out / (out_count as f32)) * (1.0 / (2047.0 * 255.0))
+            let inv = NORM / (out_count as f32);
+            let v_filt = if TRACK_VOICE_FILT {
+                [acc_v_out[0] * inv, acc_v_out[1] * inv, acc_v_out[2] * inv]
+            } else {
+                [0.0; 3]
+            };
+            (acc_out * inv, v_filt)
         } else {
-            self.extfilt.output() * (1.0 / (2047.0 * 255.0))
+            let v_filt = if TRACK_VOICE_FILT {
+                std::array::from_fn(|vi| self.voice_extfilts[vi].output() * NORM)
+            } else {
+                [0.0; 3]
+            };
+            (self.extfilt.output() * NORM, v_filt)
         }
     }
 
     #[inline]
-    fn render_sample_with_voices_inner<const HW_MOD: bool>(&mut self) -> (f32, [f32; 3]) {
+    fn render_sample_with_voices_inner<const HW_MOD: bool, const TRACK_VOICE_FILT: bool>(
+        &mut self,
+    ) -> (f32, [f32; 3], [f32; 3]) {
         let _ = self.is_6581;
-        let out = if !self.aa_decimation {
-            self.clock_boxcar_step_inner::<HW_MOD>(self.cycles_per_sample)
+        let (out, v_filt) = if !self.aa_decimation {
+            self.clock_boxcar_step_inner::<HW_MOD, TRACK_VOICE_FILT>(self.cycles_per_sample)
         } else {
             let mut acc = 0.0f32;
+            let mut acc_vf = [0.0f32; 3];
             for _ in 0..4 {
-                let s = self.clock_boxcar_step_inner::<HW_MOD>(self.cycles_per_sample_4x);
+                let (s, vf) =
+                    self.clock_boxcar_step_inner::<HW_MOD, TRACK_VOICE_FILT>(self.cycles_per_sample_4x);
                 acc = self.aa_filter.process(s);
+                if TRACK_VOICE_FILT {
+                    for vi in 0..3 {
+                        acc_vf[vi] = self.voice_aa_filters[vi].process(vf[vi]);
+                    }
+                }
             }
-            acc
+            (acc, acc_vf)
         };
         let norm = 1.0f32 / (2047.0 * 255.0);
         let vdc = self.voice_dc;
@@ -2541,19 +2606,17 @@ impl StatefulSidChip {
             ((self.last_voice[1] - vdc) * norm).clamp(-1.0, 1.0),
             ((self.last_voice[2] - vdc) * norm).clamp(-1.0, 1.0),
         ];
-        (out, voices)
+        (out, voices, v_filt)
     }
 
     #[inline]
     fn render_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
-        self.render_sample_with_voices_inner::<false>()
+        let (out, voices, _) = self.render_sample_with_voices_inner::<false, false>();
+        (out, voices)
     }
 
-    /// Renders one output sample plus 3 pre-filter per-voice taps using true hardware cross-voice sync/ringmod.
-    /// Silent or muted voices actively modulating their neighbor `(vi + 1) % 3` expose their live raw oscillator tap.
     #[inline]
-    pub fn render_hw_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
-        let (out, mut voices) = self.render_sample_with_voices_inner::<true>();
+    fn apply_modulator_scope_taps(&self, voices: &mut [f32; 3]) {
         for vi in 0..3 {
             let next_vi = (vi + 1) % 3;
             let next_ctrl = self.last_ctrl[next_vi];
@@ -2565,7 +2628,24 @@ impl StatefulSidChip {
                 voices[vi] = (self.last_raw_osc[vi] * 0.5).clamp(-1.0, 1.0);
             }
         }
+    }
+
+    /// Renders one output sample plus 3 pre-filter per-voice taps using true hardware cross-voice sync/ringmod.
+    /// Silent or muted voices actively modulating their neighbor `(vi + 1) % 3` expose their live raw oscillator tap.
+    #[inline]
+    pub fn render_hw_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
+        let (out, mut voices, _) = self.render_sample_with_voices_inner::<true, false>();
+        self.apply_modulator_scope_taps(&mut voices);
         (out, voices)
+    }
+
+    /// Renders one output sample, 3 pre-filter per-voice scope taps, and 3 post-filter/post-MV per-voice mix taps.
+    #[inline]
+    pub fn render_hw_sample_with_voices_and_filtered(&mut self) -> (f32, [f32; 3], [f32; 3]) {
+        let (out, mut pre_voices, post_voices) =
+            self.render_sample_with_voices_inner::<true, true>();
+        self.apply_modulator_scope_taps(&mut pre_voices);
+        (out, pre_voices, post_voices)
     }
 }
 
