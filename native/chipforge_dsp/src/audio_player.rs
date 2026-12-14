@@ -1695,6 +1695,7 @@ const GT2_CMD_TONE_PORTA: u8 = 0x03;
 const GT2_CMD_VIBRATO: u8 = 0x04;
 const GT2_CMD_SET_AD: u8 = 0x05;
 const GT2_CMD_SET_SR: u8 = 0x06;
+const GT2_CMD_SET_WAVE: u8 = 0x07;
 const GT2_CMD_SET_WAVE_PTR: u8 = 0x08;
 const GT2_CMD_SET_PULSE_PTR: u8 = 0x09;
 const GT2_CMD_SET_FILTER_PTR: u8 = 0x0A;
@@ -2180,6 +2181,7 @@ impl ChipChunkRenderState {
                     match row.cmd {
                         GT2_CMD_SET_AD => self.chips[c_idx].channels[v_idx].ad = row.data,
                         GT2_CMD_SET_SR => self.chips[c_idx].channels[v_idx].sr = row.data,
+                        GT2_CMD_SET_WAVE => self.chips[c_idx].channels[v_idx].wave = row.data,
                         GT2_CMD_SET_WAVE_PTR => {
                             let ch = &mut self.chips[c_idx].channels[v_idx];
                             ch.wt_ptr = row.data as usize;
@@ -3988,6 +3990,46 @@ mod tests {
         let ctrl_v1 = get_voice_ctrl(1);
         assert!(ctrl_v1 >= 0 && (ctrl_v1 as u8 & 0x14) == 0x14, "Expected live V1 ctrl 0x14 (TRI+RM) from WTBL, got {ctrl_v1}");
 
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn pattern_cmd_0x07_set_wave_updates_live_voice_ctrl() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let sr = 44100u32;
+        let chip_is_6581 = [false];
+        let row_times = [0.0f64, 0.12, 0.24];
+        let rows = [
+            NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: GT2_CMD_SET_WAVE, data: 0x21 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+        ];
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x00,
+            sr: 0xF0,
+            gate_timer: 0x02,
+            first_wave: 0x41,
+            vib_delay: 0,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 0,
+            pt_ptr: 0,
+            ft_ptr: 0,
+            st_ptr: 0,
+        }];
+        let total = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0, 2, &row_times, &rows, &insts,
+            &[], &[], &[], &[], &[], &[], &[], &[],
+        );
+        assert!(total > 0);
+        let _ = play_audio();
+        crate::chipforge_audio_seek((sr as usize) * 15 / 100); // 150ms -> row 1 active
+        let ctrl_v0 = get_voice_ctrl(0);
+        assert_eq!(ctrl_v0, 0x21, "GT2_CMD_SET_WAVE (0x07) should switch V0 wave to 0x21");
         crate::chipforge_audio_stop();
     }
 }
