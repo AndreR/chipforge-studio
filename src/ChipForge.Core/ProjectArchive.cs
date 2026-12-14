@@ -195,6 +195,8 @@ public sealed record ProjectInstrumentsData
     public List<int> ManualAllowedIds { get; init; } = [];
     public Dictionary<int, InstrumentVariantRule> VariantRules { get; init; } = [];
     public List<ProjectInstrumentEntry> Entries { get; init; } = [];
+    public List<SidFontWtRow>? SpeedTable { get; init; }
+    public List<SidFontWtRow>? FilterTable { get; init; }
 }
 
 public sealed record ProjectMixPhraseDecision
@@ -315,6 +317,7 @@ public sealed record ProjectTrackerData
     public List<SubtuneEntry> Subtunes { get; init; } = [];
     public bool BypassTrackerEdits { get; init; }
     public StandaloneSongSpec? StandaloneSong { get; init; }
+    public MutableArrangementData? MutableArrangement { get; init; }
 }
 
 public sealed record ChipForgeProjectFile
@@ -465,7 +468,6 @@ public static class ProjectArchive
         options.AutotuneAlways = m.Engine.AutotuneAlways;
         options.TrackerTempo = m.Engine.TrackerTempo;
         options.PatternLen = m.Engine.PatternLen;
-        options.ChannelPatternLens = m.Engine.ChannelPatternLens?.ToArray();
         options.MaxRamBytes = m.Engine.MaxRamBytes;
 
         options.NumSids = Math.Clamp(m.Hardware.NumSids, 1, 3);
@@ -475,6 +477,9 @@ public static class ProjectArchive
             if (s2.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
                 && int.TryParse(s2[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int hexAddr))
                 options.Sid2Address = hexAddr;
+            else if (s2.StartsWith('$')
+                && int.TryParse(s2[1..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int dollarHexAddr))
+                options.Sid2Address = dollarHexAddr;
             else if (int.TryParse(s2, NumberStyles.Integer, CultureInfo.InvariantCulture, out int decAddr))
                 options.Sid2Address = decAddr;
         }
@@ -493,13 +498,24 @@ public static class ProjectArchive
         options.StrophePlan = project.Arrangement.StrophePlan.Count > 0
             ? project.Arrangement.StrophePlan.Select(s => s.Clone()).ToList()
             : null;
+        var activeSub = project.Tracker.Subtunes.ElementAtOrDefault(m.ActiveSubtuneIndex)
+            ?? project.Tracker.Subtunes.FirstOrDefault();
+        options.ChannelPatternLens = activeSub?.ChannelPatternLens?.ToArray()
+            ?? m.Engine.ChannelPatternLens?.ToArray();
         options.TrackerOverrides = project.Tracker.BypassTrackerEdits
             ? null
-            : project.Tracker.Subtunes.FirstOrDefault()?.TrackerOverrides.Select(o => o.Clone()).ToList();
+            : activeSub?.TrackerOverrides.Select(o => o.Clone()).ToList();
         options.Subtunes = project.Tracker.Subtunes.Count > 1
             ? project.Tracker.Subtunes.Select(s => s.Clone()).ToList()
             : null;
         options.StandaloneSong = project.Tracker.StandaloneSong?.Clone();
+        options.MutableArrangement = project.Tracker.MutableArrangement?.Clone();
+        options.CustomInstruments = project.Instruments.Entries.Count > 0
+            || project.Instruments.ManualInstrumentMode
+            || project.Instruments.SpeedTable is { Count: > 0 }
+            || project.Instruments.FilterTable is { Count: > 0 }
+            ? project.Instruments
+            : null;
 
         var resolvedSf2 = ResolveExistingPath(projectDir, m.Source.SoundFontRelativePath, m.Source.SoundFontPath);
         if (!string.IsNullOrWhiteSpace(resolvedSf2))

@@ -322,6 +322,37 @@ public sealed class RegressionWp7Tests : IDisposable
         Assert.NotEmpty(snap.ChannelOrders[2]);
     }
 
+    [Fact]
+    public void Pipeline_RelocateSngBytes_StandaloneExceedingMaxRamBytes_ReturnsRelocFailed()
+    {
+        string sngPath = Path.Combine(_tempDir, "ram_exceeded.sng");
+        string sidPath = Path.ChangeExtension(sngPath, ".sid");
+        string fakeReloc = CreateFakeNonPsidRelocExecutable(_tempDir);
+
+        var res = new ConversionPipeline().Convert(new ConversionOptions
+        {
+            SngPath = sngPath,
+            NumSids = 1,
+            SidModel = SidChipModel.Mos8580,
+            MaxRamBytes = 50,
+            Gt2RelocPath = fakeReloc,
+            StandaloneSong = new StandaloneSongSpec
+            {
+                Bpm = 120.0,
+                Bars = 2,
+                TsNum = 4,
+                TsDen = 4,
+                RowsPerBeat = 4,
+            },
+        }, _ => { }, ct: TestContext.Current.CancellationToken);
+
+        Assert.False(res.RelocSucceeded);
+        Assert.Null(res.SidPath);
+        Assert.False(File.Exists(sidPath));
+        Assert.Equal(140, res.RelocatedBytes);
+        Assert.True(File.Exists(res.SngPath));
+    }
+
     private static string CreateFakeNonPsidRelocExecutable(string dir)
     {
         string payload = new string('A', 140);

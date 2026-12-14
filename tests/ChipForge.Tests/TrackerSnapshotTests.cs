@@ -151,7 +151,7 @@ public sealed class TrackerSnapshotTests
                 ],
             };
 
-            var res = new ConversionPipeline().Convert(opts, _ => { });
+            var res = new ConversionPipeline().Convert(opts, _ => { }, TestContext.Current.CancellationToken);
             Assert.True(File.Exists(res.SngPath));
             var bytes = File.ReadAllBytes(res.SngPath);
             Assert.True(bytes.Length > 100);
@@ -394,7 +394,7 @@ public sealed class TrackerSnapshotTests
                 Subtunes = [sub0, sub1],
             };
 
-            var res = new ConversionPipeline().Convert(opts, _ => { });
+            var res = new ConversionPipeline().Convert(opts, _ => { }, TestContext.Current.CancellationToken);
             Assert.True(File.Exists(res.SngPath));
             var bytes = File.ReadAllBytes(res.SngPath);
             Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
@@ -1184,6 +1184,519 @@ public sealed class TrackerSnapshotTests
             PreviewAudioService.ClearMixOptimizationOverlay();
             PreviewAudioService.ClearSidInstruments();
             if (File.Exists(tmpMidi)) File.Delete(tmpMidi);
+        }
+    }
+
+    [Fact]
+    public void MutableArrangementData_ExpandRepeatTransposeResize_AndRoundTripsSngAndArchive()
+    {
+        var defUnder = MutableArrangementData.CreateDefault(numChannels: 3, bars: 4, patternLen: 16);
+        Assert.Equal(12, defUnder.Patterns.Count);
+        Assert.Equal(3, defUnder.ChannelOrders.Count);
+        Assert.Equal(4, defUnder.ChannelOrders[0].Slots.Count);
+
+        var defOver = MutableArrangementData.CreateDefault(numChannels: 3, bars: 70, patternLen: 16);
+        Assert.Equal(180, defOver.Patterns.Count);
+        Assert.Equal(0, defOver.ChannelOrders[0].Slots[^1].PatternId);
+
+        var arr = MutableArrangementData.CreateDefault(numChannels: 3, bars: 2, patternLen: 8);
+        arr.SetPatternRow(0, 0, new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 });
+        arr.ResizePattern(0, 12);
+        Assert.Equal(12, arr.Patterns[0].RowCount);
+        Assert.Equal(Gt2Constants.NoteRest, arr.GetPatternRows(0)[11].Note);
+
+        arr.ChannelOrders[0].Slots =
+        [
+            new MutableOrderSlot { PatternId = 0, RepeatCount = 1, Transpose = 0 },
+            new MutableOrderSlot { PatternId = 0, RepeatCount = 2, Transpose = 2 },
+        ];
+        arr.ChannelOrders[0].LoopOrderIndex = 1;
+
+        var expanded = arr.ExpandToChannelRows(3, out int totalRows);
+        Assert.Equal(36, totalRows);
+        Assert.Equal((byte)(Gt2Constants.NoteMin + 48), expanded[0][0].Note);
+        Assert.Equal((byte)(Gt2Constants.NoteMin + 50), expanded[0][12].Note);
+        Assert.Equal((byte)(Gt2Constants.NoteMin + 50), expanded[0][24].Note);
+
+        // Encode -> SNG -> SngReader roundtrip preserves LoopOrderIndex = 1
+        byte[] rawOrd0 = PatternOptimizer.EncodeMutableOrderlistBytes(arr.ChannelOrders[0]);
+        byte[] rawOrd1 = PatternOptimizer.EncodeMutableOrderlistBytes(arr.ChannelOrders[1]);
+        byte[] rawOrd2 = PatternOptimizer.EncodeMutableOrderlistBytes(arr.ChannelOrders[2]);
+        Assert.Equal((byte)0xFF, rawOrd0[^2]);
+        Assert.Equal((byte)0x01, rawOrd0[^1]);
+
+        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+        var patsRo = arr.Patterns.Select(p => (IReadOnlyList<TrackerRow>)p.ToTrackerRows()).ToList();
+        byte[] sngBytes = DualSid.SerializeSng(
+            "Mutable Loop", "Test", "2026",
+            [built.Instruments[0]], patsRo, [rawOrd0, rawOrd1, rawOrd2], built.Tables,
+            numSids: 1, sidModel: "8580", multispeed: 1);
+
+        var parsed = SngReader.ReadBytes(sngBytes);
+        Assert.Equal(1, parsed.ChannelLoopOrderIndices[0]);
+        var (decEntries, decLoop) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(parsed.ChannelOrders[0], patsRo);
+        Assert.Equal(1, decLoop);
+        Assert.Equal(2, decEntries.Count);
+        Assert.Equal((0, 0, 12, 1, 0), (decEntries[0].PatternId, decEntries[0].StartRow, decEntries[0].PatternLength, decEntries[0].RepeatCount, decEntries[0].Transpose));
+        Assert.Equal((0, 12, 12, 2, 2), (decEntries[1].PatternId, decEntries[1].StartRow, decEntries[1].PatternLength, decEntries[1].RepeatCount, decEntries[1].Transpose));
+
+        // .chipforge archive save/load roundtrip preserves Arrangement and subtune ChannelPatternLens
+        string tmpZip = Path.Combine(Path.GetTempPath(), $"cf_mut_arr_{Guid.NewGuid():N}.chipforge");
+        try
+        {
+            var spec = new StandaloneSongSpec { Bpm = 120, Bars = 2, TsNum = 4, TsDen = 4, RowsPerBeat = 4, Arrangement = arr.Clone() };
+            var sub = new SubtuneEntry { Name = "00 Main", StandaloneSong = spec.Clone(), ChannelPatternLens = [32, null, 16] };
+            var proj = new ChipForgeProjectFile
+            {
+                Manifest = new ProjectManifest
+                {
+                    Source = new ProjectSourceSpec { InputKind = "standalone" },
+                    Engine = new ProjectEngineSpec { ChannelPatternLens = [16, null, null] },
+                },
+                Tracker = new ProjectTrackerData { StandaloneSong = spec, Subtunes = [sub] },
+            };
+            ProjectArchive.Save(tmpZip, proj);
+            var loaded = ProjectArchive.Load(tmpZip);
+            Assert.NotNull(loaded.Tracker.StandaloneSong?.Arrangement);
+            Assert.Equal(1, loaded.Tracker.StandaloneSong!.Arrangement!.ChannelOrders[0].LoopOrderIndex);
+            Assert.Equal(12, loaded.Tracker.StandaloneSong.Arrangement.Patterns[0].RowCount);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), loaded.Tracker.StandaloneSong.Arrangement.GetPatternRows(0)[0].Note);
+
+            var applied = new ConversionOptions();
+            ProjectArchive.ApplyToOptions(loaded, applied);
+            Assert.NotNull(applied.ChannelPatternLens);
+            Assert.Equal(32, applied.ChannelPatternLens![0]);
+            Assert.Null(applied.ChannelPatternLens[1]);
+            Assert.Equal(16, applied.ChannelPatternLens[2]);
+        }
+        finally
+        {
+            if (File.Exists(tmpZip)) File.Delete(tmpZip);
+        }
+    }
+
+    [Fact]
+    public void PipelineConvert_StandaloneArrangement_PreservesSharedPatternTransposedRepeatAndLoopIndex()
+    {
+        string tmpSng = Path.Combine(Path.GetTempPath(), $"m2s_mut_pipe_{Guid.NewGuid():N}.sng");
+        try
+        {
+            var pat0 = Enumerable.Range(0, 16).Select(r => r == 0
+                ? new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 }
+                : TrackerRow.Empty).ToArray();
+            var pat1 = Enumerable.Range(0, 8).Select(_ => TrackerRow.Empty).ToArray();
+
+            var arr = new MutableArrangementData
+            {
+                Patterns =
+                [
+                    MutablePatternData.FromTrackerRows(pat0),
+                    MutablePatternData.FromTrackerRows(pat1),
+                ],
+                ChannelOrders =
+                [
+                    new MutableChannelOrderList
+                    {
+                        LoopOrderIndex = 1,
+                        Slots =
+                        [
+                            new MutableOrderSlot { PatternId = 0, RepeatCount = 1, Transpose = 0 },
+                            new MutableOrderSlot { PatternId = 0, RepeatCount = 2, Transpose = 3 },
+                        ],
+                    },
+                    new MutableChannelOrderList
+                    {
+                        LoopOrderIndex = 0,
+                        Slots = [new MutableOrderSlot { PatternId = 1, RepeatCount = 1, Transpose = 0 }],
+                    },
+                    new MutableChannelOrderList
+                    {
+                        LoopOrderIndex = 0,
+                        Slots = [new MutableOrderSlot { PatternId = 1, RepeatCount = 1, Transpose = 0 }],
+                    },
+                ],
+            };
+
+            var opts = new ConversionOptions
+            {
+                MidiPath = "",
+                SngPath = tmpSng,
+                SongTitle = "Mutable Order Test",
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 120,
+                    Bars = 3,
+                    TsNum = 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                    Arrangement = arr,
+                },
+            };
+
+            var res = new ConversionPipeline().Convert(opts, _ => { }, TestContext.Current.CancellationToken);
+            Assert.True(File.Exists(res.SngPath));
+
+            var parsed = SngReader.ReadFile(res.SngPath);
+            // Slot 0 gets an isolated copy with initial CmdSetTempo so shared Slot 1 does NOT re-fire tempo on repeat.
+            Assert.Equal(3, parsed.Patterns.Count);
+            Assert.Equal(1, parsed.ChannelLoopOrderIndices[0]);
+            Assert.Equal((byte)0xFF, parsed.ChannelOrders[0][^2]);
+            Assert.Equal((byte)0x01, parsed.ChannelOrders[0][^1]);
+
+            var patsRo = parsed.Patterns.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
+            var (decCh0, loopCh0) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(parsed.ChannelOrders[0], patsRo);
+            Assert.Equal(1, loopCh0);
+            Assert.Equal(2, decCh0.Count);
+            Assert.Equal((0, 16, 1, 0), (decCh0[0].StartRow, decCh0[0].PatternLength, decCh0[0].RepeatCount, decCh0[0].Transpose));
+            Assert.Equal((16, 16, 2, 3), (decCh0[1].StartRow, decCh0[1].PatternLength, decCh0[1].RepeatCount, decCh0[1].Transpose));
+            Assert.NotEqual(decCh0[0].PatternId, decCh0[1].PatternId);
+            Assert.Equal(Gt2Constants.CmdSetTempo, parsed.ExpandedRows[0][0].Cmd);
+            Assert.Equal((byte)0, parsed.ExpandedRows[0][16].Cmd);
+            Assert.Equal((byte)0, parsed.ExpandedRows[0][32].Cmd);
+
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 48), parsed.ExpandedRows[0][0].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 51), parsed.ExpandedRows[0][16].Note);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 51), parsed.ExpandedRows[0][32].Note);
+        }
+        finally
+        {
+            if (File.Exists(tmpSng)) File.Delete(tmpSng);
+            string sid = Path.ChangeExtension(tmpSng, ".sid");
+            if (File.Exists(sid)) File.Delete(sid);
+        }
+    }
+
+    [Fact]
+    public void OrderList_LoopByteOffset_AndLoopTransposeReset_RoundTripsCleanly()
+    {
+        var pat0 = Enumerable.Range(0, 8).Select(_ => TrackerRow.Empty).ToArray();
+        var pat1 = Enumerable.Range(0, 8).Select(_ => TrackerRow.Empty).ToArray();
+        IReadOnlyList<IReadOnlyList<TrackerRow>> patsRo = [pat0, pat1];
+
+        // Case A: Slot 0 has Transpose=+2 and Repeat=2 (3 bytes: 0xF2, 0xD1, 0x00), so Slot 1 starts at byte offset 3.
+        var orderA = new MutableChannelOrderList
+        {
+            LoopOrderIndex = 1,
+            Slots =
+            [
+                new MutableOrderSlot { PatternId = 0, RepeatCount = 2, Transpose = 2 },
+                new MutableOrderSlot { PatternId = 1, RepeatCount = 1, Transpose = 0 },
+            ],
+        };
+        byte[] rawA = PatternOptimizer.EncodeMutableOrderlistBytes(orderA);
+        Assert.Equal([0xF2, 0xD1, 0x00, 0xF0, 0x01, 0xFF, 0x03], rawA);
+
+        var (decA, loopA) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(rawA, patsRo);
+        Assert.Equal(1, loopA);
+        Assert.Equal(2, decA.Count);
+        Assert.Equal((0, 0, 8, 2, 2), (decA[0].PatternId, decA[0].StartRow, decA[0].PatternLength, decA[0].RepeatCount, decA[0].Transpose));
+        Assert.Equal((1, 16, 8, 1, 0), (decA[1].PatternId, decA[1].StartRow, decA[1].PatternLength, decA[1].RepeatCount, decA[1].Transpose));
+
+        // Full SNG binary round-trip preserves LoopOrderIndex = 1 when Slot 0 has prefix bytes
+        var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+        byte[] trivialOrd = [0x00, 0xFF, 0x00];
+        byte[] sngBytes = DualSid.SerializeSng(
+            "Loop Offset", "Test", "2026",
+            [built.Instruments[0]], patsRo, [rawA, trivialOrd, trivialOrd], built.Tables,
+            numSids: 1, sidModel: "8580", multispeed: 1);
+        var parsed = SngReader.ReadBytes(sngBytes);
+        Assert.Equal(1, parsed.ChannelLoopOrderIndices[0]);
+
+        // Case B: Slot 0 has Transpose=0, Slot 1 has Transpose=3, LoopOrderIndex=0 -> must emit 0xF0 at byte 0.
+        var orderB = new MutableChannelOrderList
+        {
+            LoopOrderIndex = 0,
+            Slots =
+            [
+                new MutableOrderSlot { PatternId = 0, RepeatCount = 1, Transpose = 0 },
+                new MutableOrderSlot { PatternId = 1, RepeatCount = 1, Transpose = 3 },
+            ],
+        };
+        byte[] rawB = PatternOptimizer.EncodeMutableOrderlistBytes(orderB);
+        Assert.Equal([0xF0, 0x00, 0xF3, 0x01, 0xFF, 0x00], rawB);
+        var (_, loopB) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(rawB, patsRo);
+        Assert.Equal(0, loopB);
+
+        // Case C: Slot 0 (+2), Slot 1 (+2, loop target), Slot 2 (0) -> must emit 0xF2 at Slot 1 (byte 2) and loop to 0x02.
+        var orderC = new MutableChannelOrderList
+        {
+            LoopOrderIndex = 1,
+            Slots =
+            [
+                new MutableOrderSlot { PatternId = 0, RepeatCount = 1, Transpose = 2 },
+                new MutableOrderSlot { PatternId = 1, RepeatCount = 1, Transpose = 2 },
+                new MutableOrderSlot { PatternId = 1, RepeatCount = 1, Transpose = 0 },
+            ],
+        };
+        byte[] rawC = PatternOptimizer.EncodeMutableOrderlistBytes(orderC);
+        Assert.Equal([0xF2, 0x00, 0xF2, 0x01, 0xF0, 0x01, 0xFF, 0x02], rawC);
+        var (decC, loopC) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(rawC, patsRo);
+        Assert.Equal(1, loopC);
+        Assert.Equal(3, decC.Count);
+
+        // Case D: EncodeOrderlistBytes with loopOrderIndex = 1 after a repeated/transposed run uses byte offset.
+        byte[] rawOrdItems = PatternOptimizer.EncodeOrderlistBytes(
+            [(0, 2), (0, 2), (1, 0)],
+            idMap: null,
+            loopOrderIndex: 1);
+        Assert.Equal([0xF2, 0xD1, 0x00, 0xF0, 0x01, 0xFF, 0x03], rawOrdItems);
+        var (_, loopD) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(rawOrdItems, patsRo);
+        Assert.Equal(1, loopD);
+    }
+
+    [Fact]
+    public void BuildFromMutableArrangement_TrackerOverridesOnSharedPatternAndRepeat_DoesNotCorruptOtherOccurrences()
+    {
+        string tmpSng = Path.Combine(Path.GetTempPath(), $"cf_mut_ov_iso_{Guid.NewGuid():N}.sng");
+        try
+        {
+            var pat0 = Enumerable.Range(0, 16).Select(r => r == 0
+                ? new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 }
+                : TrackerRow.Empty).ToArray();
+            var unusedPat = Enumerable.Range(0, 16).Select(r => r == 0
+                ? new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 60), Inst = 5 }
+                : TrackerRow.Empty).ToArray();
+            var patEmpty = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToArray();
+
+            var arr = new MutableArrangementData
+            {
+                Patterns =
+                [
+                    MutablePatternData.FromTrackerRows(pat0),      // 0: shared across ch0 slots & ch1
+                    MutablePatternData.FromTrackerRows(unusedPat), // 1: unreferenced (must be pruned)
+                    MutablePatternData.FromTrackerRows(patEmpty),  // 2: ch1/ch2 filler
+                ],
+                ChannelOrders =
+                [
+                    new MutableChannelOrderList
+                    {
+                        LoopOrderIndex = 1,
+                        Slots =
+                        [
+                            new MutableOrderSlot { PatternId = 0, RepeatCount = 2, Transpose = 0 },
+                            new MutableOrderSlot { PatternId = 0, RepeatCount = 1, Transpose = 2 },
+                        ],
+                    },
+                    new MutableChannelOrderList
+                    {
+                        LoopOrderIndex = 0,
+                        Slots =
+                        [
+                            new MutableOrderSlot { PatternId = 0, RepeatCount = 1, Transpose = 0 },
+                            new MutableOrderSlot { PatternId = 2, RepeatCount = 2, Transpose = 0 },
+                        ],
+                    },
+                    new MutableChannelOrderList
+                    {
+                        LoopOrderIndex = 0,
+                        Slots = [new MutableOrderSlot { PatternId = 2, RepeatCount = 3, Transpose = 0 }],
+                    },
+                ],
+            };
+
+            var opts = new ConversionOptions
+            {
+                MidiPath = "",
+                SngPath = tmpSng,
+                SongTitle = "Override Isolation",
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 120,
+                    Bars = 3,
+                    TsNum = 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                    Arrangement = arr,
+                },
+                TrackerOverrides =
+                [
+                    new TrackerCellOverride
+                    {
+                        Channel = 0,
+                        Row = 2, // inside repeat 0 of Ch 0 Slot 0
+                        Note = (byte)(Gt2Constants.NoteMin + 55),
+                        Inst = 1,
+                        Cmd = Gt2Constants.CmdSetAd,
+                        Data = 0x26,
+                    },
+                ],
+            };
+
+            var res = new ConversionPipeline().Convert(opts, _ => { }, TestContext.Current.CancellationToken);
+            Assert.True(File.Exists(res.SngPath));
+
+            // Caller's arrangement must remain untouched
+            Assert.Equal(3, arr.Patterns.Count);
+            Assert.Equal(2, arr.ChannelOrders[0].Slots.Count);
+            Assert.Equal(Gt2Constants.NoteRest, arr.GetPatternRows(0)[2].Note);
+
+            var parsed = SngReader.ReadFile(res.SngPath);
+            // Ch 0 Slot 0 Repeat 0 (row 2) has the override
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 55), parsed.ExpandedRows[0][2].Note);
+            Assert.Equal(Gt2Constants.CmdSetAd, parsed.ExpandedRows[0][2].Cmd);
+            Assert.Equal((byte)0x26, parsed.ExpandedRows[0][2].Data);
+
+            // Ch 0 Slot 0 Repeat 1 (row 18), Ch 0 Slot 1 (row 34), and Ch 1 Slot 0 (row 2) are NOT corrupted
+            Assert.Equal(Gt2Constants.NoteRest, parsed.ExpandedRows[0][18].Note);
+            Assert.Equal((byte)0, parsed.ExpandedRows[0][18].Cmd);
+            Assert.Equal(Gt2Constants.NoteRest, parsed.ExpandedRows[0][34].Note);
+            Assert.Equal((byte)0, parsed.ExpandedRows[0][34].Cmd);
+            Assert.Equal(Gt2Constants.NoteRest, parsed.ExpandedRows[1][2].Note);
+            Assert.Equal((byte)0, parsed.ExpandedRows[1][2].Cmd);
+
+            // LoopOrderIndex on Ch 0 shifted cleanly past the unrolled Slot 0 to the transposed Slot 1
+            Assert.Equal(2, parsed.ChannelLoopOrderIndices[0]);
+
+            // Unreferenced pattern 1 (with Inst=5) was pruned before serialization
+            Assert.Single(parsed.Instruments);
+        }
+        finally
+        {
+            if (File.Exists(tmpSng)) File.Delete(tmpSng);
+            string sid = Path.ChangeExtension(tmpSng, ".sid");
+            if (File.Exists(sid)) File.Delete(sid);
+        }
+    }
+
+    [Fact]
+    public void PrewarmSidSnapshot_MutableArrangement_NonManualMode_PreservesArrangementInstruments()
+    {
+        string tmpMidi = Path.Combine(Path.GetTempPath(), $"cf_mut_prewarm_{Guid.NewGuid():N}.mid");
+        try
+        {
+            var midi = new List<byte>();
+            midi.AddRange("MThd"u8);
+            midi.AddRange([0, 0, 0, 6, 0, 1, 0, 3, 0x01, 0xE0]); // format 1, 3 tracks, div 480
+            // Track 0: tempo 120 BPM
+            midi.AddRange("MTrk"u8);
+            byte[] t0 = [0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, 0x00, 0xFF, 0x2F, 0x00];
+            midi.AddRange([(byte)(t0.Length >> 24), (byte)(t0.Length >> 16), (byte)(t0.Length >> 8), (byte)t0.Length]);
+            midi.AddRange(t0);
+            // Track 1: Prog 0, one quarter note -> allocated Inst #1
+            midi.AddRange("MTrk"u8);
+            byte[] t1 = [0x00, 0xC0, 0x00, 0x00, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 0x00, 0xFF, 0x2F, 0x00];
+            midi.AddRange([(byte)(t1.Length >> 24), (byte)(t1.Length >> 16), (byte)(t1.Length >> 8), (byte)t1.Length]);
+            midi.AddRange(t1);
+            // Track 2: Prog 24, one quarter note -> allocated Inst #2
+            midi.AddRange("MTrk"u8);
+            byte[] t2 = [0x00, 0xC1, 24, 0x00, 0x91, 64, 100, 0x83, 0x60, 0x81, 64, 0x00, 0xFF, 0x2F, 0x00];
+            midi.AddRange([(byte)(t2.Length >> 24), (byte)(t2.Length >> 16), (byte)(t2.Length >> 8), (byte)t2.Length]);
+            midi.AddRange(t2);
+            File.WriteAllBytes(tmpMidi, [.. midi]);
+
+            // Arrangement references ONLY Inst #2 (drops #1): non-manual CompactUsedInstruments must keep #2 at Id 2 without dropping or renumbering to 1!
+            var arr = MutableArrangementData.CreateDefault(numChannels: 3, bars: 1, patternLen: 16);
+            arr.SetPatternRow(0, 0, new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 2 });
+
+            PreviewAudioService.ClearSidInstruments();
+            var opts = new ConversionOptions
+            {
+                MidiPath = tmpMidi,
+                SidModel = SidChipModel.Mos8580,
+                NumSids = 1,
+                Multispeed = 1,
+                Autotune = true,
+                AutotuneIterations = 1,
+                Accompany = AccompanimentMode.Off,
+                Strophes = 1,
+                MutableArrangement = arr,
+            };
+
+            PreviewAudioService.PrewarmSidSnapshot(opts);
+
+            Assert.Contains(PreviewAudioService.LastSidInstruments, i => i.Id == 2);
+            Assert.NotNull(PreviewAudioService.LastTrackerSnapshot);
+            Assert.Contains(PreviewAudioService.LastTrackerSnapshot!.Instruments, i => i.Id == 2);
+            Assert.Equal((byte)2, PreviewAudioService.LastTrackerSnapshot.ChannelRows[0][0].Inst);
+        }
+        finally
+        {
+            PreviewAudioService.ClearSidInstruments();
+            if (File.Exists(tmpMidi)) File.Delete(tmpMidi);
+        }
+    }
+
+    [Fact]
+    public void PatternIdsAbove207_WithUnreferencedGap_RemapCleanlyWithoutClampingTo207_AndTruncatedOrderlistComputesExactTailLoopOffset()
+    {
+        string tmpSng = Path.Combine(Path.GetTempPath(), $"m2s_gt208_{Guid.NewGuid():N}.sng");
+        try
+        {
+            // Build 210 patterns where 0..207 are dummy/unreferenced (except 0 on Ch1/2) and Pattern 209 carries F#5!
+            var arr = new MutableArrangementData { Patterns = [], ChannelOrders = [] };
+            for (int p = 0; p <= 209; p++)
+            {
+                var rows = new TrackerRow[8];
+                Array.Fill(rows, TrackerRow.Empty);
+                if (p == 207)
+                    rows[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 12), Inst = 1 }; // trap pattern at 207
+                if (p == 209)
+                    rows[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 66), Inst = 1 }; // F#5 target pattern at 209!
+                arr.Patterns.Add(MutablePatternData.FromTrackerRows(rows));
+            }
+            arr.ChannelOrders.Add(new MutableChannelOrderList
+            {
+                LoopOrderIndex = 0,
+                Slots =
+                [
+                    new MutableOrderSlot { PatternId = 0, RepeatCount = 1, Transpose = 0 },
+                    new MutableOrderSlot { PatternId = 209, RepeatCount = 1, Transpose = 0 },
+                ],
+            });
+            arr.ChannelOrders.Add(new MutableChannelOrderList { Slots = [new MutableOrderSlot { PatternId = 0 }] });
+            arr.ChannelOrders.Add(new MutableChannelOrderList { Slots = [new MutableOrderSlot { PatternId = 0 }] });
+
+            var opts = new ConversionOptions
+            {
+                SngPath = tmpSng,
+                SongTitle = "Remap Above 207",
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 120,
+                    Bars = 1,
+                    TsNum = 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                    Arrangement = arr,
+                },
+            };
+
+            var res = new ConversionPipeline().Convert(opts, _ => { }, TestContext.Current.CancellationToken);
+            var parsed = SngReader.ReadFile(res.SngPath);
+            // Slot 1 must decode to F#5 (from Pattern 209), NOT NoteMin+12 (which would happen if clamped to 207!)
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 66), parsed.ExpandedRows[0][8].Note);
+
+            // Verify truncated MaxOrderBytes encoding derives endTransp & loop byte offset from the emitted prefix, not truncated Slots[^1]
+            var longOrd = new MutableChannelOrderList { LoopOrderIndex = 1, Slots = [] };
+            for (int i = 0; i < 160; i++)
+                longOrd.Slots.Add(new MutableOrderSlot { PatternId = 0, RepeatCount = 2, Transpose = i % 2 == 0 ? 1 : -1 }); // 2 bytes + 1 transp -> overflows 254 bytes
+            byte[] encoded = PatternOptimizer.EncodeMutableOrderlistBytes(longOrd);
+            Assert.True(encoded.Length <= Gt2Constants.MaxOrderBytes + 2);
+            var dummyPat = Enumerable.Range(0, 8).Select(_ => TrackerRow.Empty).ToArray();
+            var (decLong, decLoopLong) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(encoded, [dummyPat]);
+            Assert.Equal(1, decLoopLong);
+            Assert.True(decLong.Count < 160);
+            // Emitted tail transpose vs Loop slot transpose (Slot 1 has Transpose = -1) must match cleanly when encoded prefix truncates
+            int emittedEndTransp = decLong[^1].Transpose;
+            int loopTargetStartByte = encoded[^1];
+            Assert.True(loopTargetStartByte < encoded.Length - 2);
+            if (emittedEndTransp != decLong[1].Transpose)
+            {
+                // Must have emitted explicit transpose byte at loop target start byte!
+                Assert.Equal((byte)((0xF0 + decLong[1].Transpose) & 0xFF), encoded[loopTargetStartByte]);
+            }
+        }
+        finally
+        {
+            if (File.Exists(tmpSng)) File.Delete(tmpSng);
+            string sid = Path.ChangeExtension(tmpSng, ".sid");
+            if (File.Exists(sid)) File.Delete(sid);
         }
     }
 }

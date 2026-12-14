@@ -18,6 +18,7 @@ public sealed class ParsedSngSong
     public required SongTables Tables { get; init; }
     public required List<List<TrackerRow>> Patterns { get; init; }
     public required List<byte[]> ChannelOrders { get; init; }
+    public IReadOnlyList<int> ChannelLoopOrderIndices { get; init; } = [];
     public required TrackerRow[][] ExpandedRows { get; init; }
     public required int TotalRows { get; init; }
     public required double SecPerRow { get; init; }
@@ -88,7 +89,14 @@ public static class SngReader
 
         var patListRo = body.Patterns.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
         int numCh = numSids * 3;
-        var decodedOrders = activeOrders.Select(ord => PreviewTrackerSnapshot.DecodeOrderList(ord, patListRo)).ToList();
+        var decodedOrders = new List<List<TrackerOrderEntry>>(activeOrders.Count);
+        var loopIndices = new List<int>(activeOrders.Count);
+        foreach (var ord in activeOrders)
+        {
+            var (entries, loopIdx) = PreviewTrackerSnapshot.DecodeOrderListWithLoop(ord, patListRo);
+            decodedOrders.Add(entries);
+            loopIndices.Add(loopIdx);
+        }
         int totalRows = decodedOrders.Select(d => d.Count > 0 ? d[^1].EndRow : 0).DefaultIfEmpty(16).Max();
         totalRows = Math.Clamp(totalRows, 16, 16384);
 
@@ -177,6 +185,7 @@ public static class SngReader
             Tables = body.Tables,
             Patterns = body.Patterns,
             ChannelOrders = activeOrders,
+            ChannelLoopOrderIndices = loopIndices,
             ExpandedRows = expanded,
             TotalRows = totalRows,
             SecPerRow = secPerRow,

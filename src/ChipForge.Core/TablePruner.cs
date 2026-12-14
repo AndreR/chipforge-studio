@@ -89,14 +89,19 @@ public static class TablePruner
             IReadOnlyList<InstrumentDef> instruments,
             List<List<TrackerRow>> patterns,
             SongTables tables,
-            int multispeed = 1)
+            int multispeed = 1,
+            IReadOnlySet<int>? manualInstrumentIds = null)
     {
+        var instById = new Dictionary<int, InstrumentDef>(instruments.Count);
+        foreach (var i in instruments)
+            instById[i.Id] = i;
+
         var usedInstSet = new SortedSet<int>();
         foreach (var pat in patterns)
         {
             foreach (TrackerRow r in pat)
             {
-                if (r.Inst > 0)
+                if (r.Inst > 0 && instById.ContainsKey(r.Inst))
                     usedInstSet.Add(r.Inst);
             }
         }
@@ -118,8 +123,34 @@ public static class TablePruner
                 break;
         }
 
-        if (usedInstSet.Count == 0 || needsDefaultInst1)
-            usedInstSet.Add(1);
+        if ((usedInstSet.Count == 0 || needsDefaultInst1) && instById.Count > 0)
+        {
+            if (instById.ContainsKey(1))
+                usedInstSet.Add(1);
+            else if (usedInstSet.Count == 0)
+                usedInstSet.Add(instById.Keys.Min());
+        }
+
+        bool addedLayer = true;
+        while (addedLayer)
+        {
+            addedLayer = false;
+            foreach (int id in usedInstSet.ToList())
+            {
+                if (!instById.TryGetValue(id, out var layerParent))
+                    continue;
+                if (layerParent.DualLayerInstId > 0 && instById.ContainsKey(layerParent.DualLayerInstId))
+                    addedLayer |= usedInstSet.Add(layerParent.DualLayerInstId);
+                if (layerParent.ExtraLayers is { Count: > 0 })
+                {
+                    foreach (var ex in layerParent.ExtraLayers)
+                    {
+                        if (ex.InstId > 0 && instById.ContainsKey(ex.InstId))
+                            addedLayer |= usedInstSet.Add(ex.InstId);
+                    }
+                }
+            }
+        }
 
         List<int> usedInstIds = [.. usedInstSet];
 
@@ -162,8 +193,8 @@ public static class TablePruner
 
         double InstDist(int idA, int idB)
         {
-            InstrumentDef ia = instruments[idA - 1];
-            InstrumentDef ib = instruments[idB - 1];
+            InstrumentDef ia = instById[idA];
+            InstrumentDef ib = instById[idB];
             byte wa = PrimaryWave(ia);
             byte wb = PrimaryWave(ib);
             double d = wa == wb ? 0.0 : 12.0;
@@ -198,7 +229,7 @@ public static class TablePruner
             {
                 int candSrc = activeIds
                     .OrderBy(x => (x == 1 && needsDefaultInst1) ? 1 : 0)
-                    .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (x >= 1 && x <= instruments.Count && instruments[x - 1].IsAutotunedPerc)) ? 1 : 0)
+                    .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (instById.TryGetValue(x, out var candIns) && candIns.IsAutotunedPerc)) ? 1 : 0)
                     .ThenBy(x => instCounts.GetValueOrDefault(x))
                     .First();
 
@@ -458,10 +489,10 @@ public static class TablePruner
          (List<byte> L, List<byte> R, Dictionary<int, int> Map) St,
          Dictionary<int, int> ScaledWpByInst) RunTablePruning(List<int> curInstIds, List<List<TrackerRow>> curPatterns)
         {
-            var cWtPtrs = new HashSet<int>(curInstIds.Select(i => instruments[i - 1].WtPtr).Where(p => p > 0));
-            var cPtPtrs = new HashSet<int>(curInstIds.Select(i => instruments[i - 1].PtPtr).Where(p => p > 0));
-            var cFtPtrs = new HashSet<int>(curInstIds.Select(i => instruments[i - 1].FtPtr).Where(p => p > 0));
-            var cStPtrs = new HashSet<int>(curInstIds.Select(i => instruments[i - 1].StPtr).Where(p => p > 0));
+            var cWtPtrs = new HashSet<int>(curInstIds.Select(i => instById.TryGetValue(i, out var d) ? d.WtPtr : 0).Where(p => p > 0));
+            var cPtPtrs = new HashSet<int>(curInstIds.Select(i => instById.TryGetValue(i, out var d) ? d.PtPtr : 0).Where(p => p > 0));
+            var cFtPtrs = new HashSet<int>(curInstIds.Select(i => instById.TryGetValue(i, out var d) ? d.FtPtr : 0).Where(p => p > 0));
+            var cStPtrs = new HashSet<int>(curInstIds.Select(i => instById.TryGetValue(i, out var d) ? d.StPtr : 0).Where(p => p > 0));
 
             foreach (var pat in curPatterns)
             {
@@ -494,7 +525,8 @@ public static class TablePruner
 
                 foreach (int oldId in curInstIds)
                 {
-                    InstrumentDef insS = instruments[oldId - 1];
+                    if (!instById.TryGetValue(oldId, out InstrumentDef? insS))
+                        continue;
                     int origWp = insS.WtPtr;
                     if (origWp <= 0 || insS.IsChord || insS.IsAutotunedMelodic || insS.IsAutotunedPerc || insS.IsWtScaled)
                         continue;
@@ -573,8 +605,8 @@ public static class TablePruner
                     var candWtPtrs = new HashSet<int>();
                     foreach (int i in curInstIds)
                     {
-                        if (instruments[i - 1].WtPtr > 0)
-                            candWtPtrs.Add(cScaledWp.GetValueOrDefault(i, instruments[i - 1].WtPtr));
+                        if (instById.TryGetValue(i, out var d) && d.WtPtr > 0)
+                            candWtPtrs.Add(cScaledWp.GetValueOrDefault(i, d.WtPtr));
                     }
                     foreach (var pat in curPatterns)
                     {
@@ -630,13 +662,13 @@ public static class TablePruner
                 int GetPtr(InstrumentDef ins) =>
                     nWtL.Count > 255 ? ins.WtPtr : (nPtL.Count > 255 ? ins.PtPtr : ins.FtPtr);
 
-                var cands = activeIds.Where(x => GetPtr(instruments[x - 1]) > 0).ToList();
+                var cands = activeIds.Where(x => instById.TryGetValue(x, out var d) && GetPtr(d) > 0).ToList();
                 if (cands.Count < 2)
                     break;
 
                 int candSrc = cands
                     .OrderBy(x => (x == 1 && needsDefaultInst1) ? 1 : 0)
-                    .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (x >= 1 && x <= instruments.Count && instruments[x - 1].IsAutotunedPerc)) ? 1 : 0)
+                    .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (instById.TryGetValue(x, out var d) && d.IsAutotunedPerc)) ? 1 : 0)
                     .ThenBy(x => instCounts.GetValueOrDefault(x))
                     .First();
 
@@ -692,14 +724,28 @@ public static class TablePruner
         }
 
         var oldToNewInst = new Dictionary<int, int>(usedInstIds.Count);
+        for (int idx = 0; idx < usedInstIds.Count; idx++)
+            oldToNewInst[usedInstIds[idx]] = idx + 1;
+
         var newInsts = new List<InstrumentDef>(usedInstIds.Count);
         for (int idx = 0; idx < usedInstIds.Count; idx++)
         {
             int oldId = usedInstIds[idx];
-            oldToNewInst[oldId] = idx + 1;
 
-            InstrumentDef ins = instruments[oldId - 1].Clone();
+            InstrumentDef ins = instById[oldId].Clone();
             ins.Id = idx + 1;
+            if (ins.DualLayerInstId > 0)
+                ins.DualLayerInstId = oldToNewInst.GetValueOrDefault(ins.DualLayerInstId, 0);
+            if (ins.ExtraLayers is { Count: > 0 })
+            {
+                var remappedExtra = new List<ExtraVoiceLayerSpec>(ins.ExtraLayers.Count);
+                foreach (var ex in ins.ExtraLayers)
+                {
+                    if (oldToNewInst.TryGetValue(ex.InstId, out int newExId))
+                        remappedExtra.Add(ex with { InstId = newExId });
+                }
+                ins.ExtraLayers = remappedExtra.Count > 0 ? remappedExtra : null;
+            }
             int effWp = scaledWpByInst.GetValueOrDefault(oldId, ins.WtPtr);
             ins.WtPtr = mapWt.GetValueOrDefault(effWp, 0);
             ins.PtPtr = mapPt.GetValueOrDefault(ins.PtPtr, 0);
@@ -710,7 +756,7 @@ public static class TablePruner
             {
                 ins.GateTimer = 0x81;
             }
-            else
+            else if (manualInstrumentIds is null || !manualInstrumentIds.Contains(oldId))
             {
                 byte adV = ins.Ad;
                 byte srV = ins.Sr;

@@ -931,4 +931,71 @@ public sealed class AdvancedArrangementTests
         Assert.DoesNotContain(perc, e => e.R0 < 32);
         Assert.All(perc, e => Assert.Equal(26, e.ForcedInst));
     }
+
+    [Fact]
+    public void ProjectArchive_PreservesCreatedUtc_ParsesDollarSid2Address_AndUsesActiveSubtuneIndex()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"cf_p16_{Guid.NewGuid():N}.chipforge");
+        try
+        {
+            var proj = new ChipForgeProjectFile
+            {
+                Manifest = new ProjectManifest
+                {
+                    CreatedUtc = "2026-01-15T12:34:56.0000000Z",
+                    ActiveWorkspace = 4,
+                    ActiveSubtuneIndex = 1,
+                    LoopStartSec = 2.5,
+                    LoopEndSec = 8.75,
+                    Hardware = new ProjectHardwareSpec
+                    {
+                        NumSids = 2,
+                        SidModels = ["8580", "6581"],
+                        Sid2Address = "$D420",
+                    },
+                },
+                Tracker = new ProjectTrackerData
+                {
+                    BypassTrackerEdits = false,
+                    Subtunes =
+                    [
+                        new SubtuneEntry
+                        {
+                            Name = "00 Main",
+                            TrackerOverrides = [new TrackerCellOverride { Channel = 0, Row = 0, Data = 0x11 }],
+                        },
+                        new SubtuneEntry
+                        {
+                            Name = "01 Boss",
+                            TrackerOverrides = [new TrackerCellOverride { Channel = 1, Row = 3, Data = 0x77 }],
+                        },
+                    ],
+                },
+            };
+
+            ProjectArchive.Save(tmp, proj);
+            var loaded = ProjectArchive.Load(tmp);
+            Assert.Equal("2026-01-15T12:34:56.0000000Z", loaded.Manifest.CreatedUtc);
+            Assert.Equal(4, loaded.Manifest.ActiveWorkspace);
+            Assert.Equal(2.5, loaded.Manifest.LoopStartSec);
+            Assert.Equal(8.75, loaded.Manifest.LoopEndSec);
+
+            ProjectArchive.Save(tmp, loaded);
+            var reloaded = ProjectArchive.Load(tmp);
+            Assert.Equal("2026-01-15T12:34:56.0000000Z", reloaded.Manifest.CreatedUtc);
+
+            var opts = new ConversionOptions();
+            ProjectArchive.ApplyToOptions(reloaded, opts);
+            Assert.Equal(0xD420, opts.Sid2Address);
+            Assert.NotNull(opts.TrackerOverrides);
+            var ov = Assert.Single(opts.TrackerOverrides!);
+            Assert.Equal(1, ov.Channel);
+            Assert.Equal(3, ov.Row);
+            Assert.Equal((byte)0x77, ov.Data);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
 }
