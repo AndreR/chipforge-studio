@@ -157,7 +157,8 @@ public unsafe struct NativeTrackerPreviewSong
     public int Multispeed;
     public uint SampleRate;
     public ushort MutedVoiceMask;
-    public ushort Pad0;
+    public byte IsNtsc;
+    public byte Pad0;
     public byte* ChipIs6581;
     public nuint TotalRows;
     public double* RowTimes;
@@ -1075,7 +1076,8 @@ public static unsafe partial class NativeDsp
         ReadOnlySpan<byte> ftL,
         ReadOnlySpan<byte> ftR,
         ReadOnlySpan<byte> stL,
-        ReadOnlySpan<byte> stR)
+        ReadOnlySpan<byte> stR,
+        bool isNtsc = false)
     {
         uint clampedSids = Math.Clamp(numSids, 1u, 3u);
         int numVoices = (int)clampedSids * 3;
@@ -1112,6 +1114,7 @@ public static unsafe partial class NativeDsp
                 Multispeed = multispeed,
                 SampleRate = sampleRate,
                 MutedVoiceMask = mutedVoiceMask,
+                IsNtsc = (byte)(isNtsc ? 1 : 0),
                 Pad0 = 0,
                 ChipIs6581 = pChip6581,
                 TotalRows = (nuint)totalRows,
@@ -1173,6 +1176,9 @@ public static unsafe partial class NativeDsp
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_set_vice_stereo(byte mode);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void chipforge_audio_set_live_voice_mute_mask(ushort mask);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern unsafe nuint chipforge_audio_load_stereo_pcm(

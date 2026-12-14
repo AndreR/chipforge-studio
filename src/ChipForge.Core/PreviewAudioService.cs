@@ -747,7 +747,7 @@ public static unsafe class PreviewAudioService
         VideoStandard videoStandard,
         double fallbackSecPerRow)
     {
-        double frameHz = videoStandard == VideoStandard.Ntsc ? 60.0 : GmPrograms.PalFps;
+        double frameHz = videoStandard == VideoStandard.Ntsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
         double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
         int fallbackTicks = Math.Clamp((int)Math.Round(fallbackSecPerRow * tickHz), 2, 127);
         return SngReader.ComputeRowTimestamps(chRows, tables, totalRows, tickHz, fallbackTicks);
@@ -1092,7 +1092,8 @@ public static unsafe class PreviewAudioService
             stereoStage: opts.StereoStage.ToCliString(),
             allowClassicFallback: false,
             preseededInstruments: preseeded,
-            preseededWavetables: preseededWavetables);
+            preseededWavetables: preseededWavetables,
+            isNtsc: opts.VideoStandard == VideoStandard.Ntsc);
 
         var soundingQ = (alloc.SoundingEvents ?? [])
             .Select(s => new QuantizedEvent { R0 = s.R0, R1 = s.R1, Pitch = s.Pitch, Prog = s.Prog, Dyn = s.Dyn })
@@ -1110,7 +1111,8 @@ public static unsafe class PreviewAudioService
             multispeed: arr.Ms,
             sidModel: sidModelStr,
             instruments: alloc.Instruments,
-            sidModels: arr.ChipModels);
+            sidModels: arr.ChipModels,
+            isNtsc: opts.VideoStandard == VideoStandard.Ntsc);
 
         double[] rowTimes = ComputeSidAllocationRowTimes(alloc.ChRows, alloc.Tables, arr.TotRows, arr.Ms, opts.VideoStandard, arr.SecPerRow);
         return new PreparedSidAllocation(alloc, arr.TotRows, arr.SecPerRow, arr.Meter, arr.StropheStrideRows, arr.OrigTotalRows, arr.NumSids, arr.ChipModels, arr.Ms, rowTimes);
@@ -2036,7 +2038,8 @@ public static unsafe class PreviewAudioService
         string[] chipModels,
         int ms,
         int viceStereoMode,
-        IReadOnlySet<int>? activeVoices)
+        IReadOnlySet<int>? activeVoices,
+        bool isNtsc = false)
     {
         if (totalRows <= 0)
         {
@@ -2161,7 +2164,8 @@ public static unsafe class PreviewAudioService
             CollectionsMarshal.AsSpan(tables.FtL),
             CollectionsMarshal.AsSpan(tables.FtR),
             CollectionsMarshal.AsSpan(tables.StL),
-            CollectionsMarshal.AsSpan(tables.StR));
+            CollectionsMarshal.AsSpan(tables.StR),
+            isNtsc: isNtsc);
     }
 
     /// <summary>
@@ -2241,7 +2245,8 @@ public static unsafe class PreviewAudioService
             prep.ChipModels,
             prep.Ms,
             opts.ViceStereoPreviewMode,
-            activeVoices);
+            activeVoices,
+            isNtsc: opts.VideoStandard == VideoStandard.Ntsc);
 
         LastSidPreviewChipCount = frames > 0 ? numSids : 0;
         lock (_stateLock)
@@ -2302,7 +2307,8 @@ public static unsafe class PreviewAudioService
             prep.ChipModels,
             prep.Ms,
             opts.ViceStereoPreviewMode,
-            activeVoices);
+            activeVoices,
+            isNtsc: opts.VideoStandard == VideoStandard.Ntsc);
 
         LastSidPreviewChipCount = frames > 0 ? prep.NumSids : 0;
         lock (_stateLock)
@@ -2430,7 +2436,7 @@ public static unsafe class PreviewAudioService
             foreach (var ins in instruments)
                 RecordBaselineLocked(ins, "standalone", null, overwrite: false);
         }
-        double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
+        double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
         double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
         int fallbackTicks = isImportedSng
             ? initialTempoTicks
@@ -2456,7 +2462,7 @@ public static unsafe class PreviewAudioService
 
         var timeline = BuildStandalonePreviewTimeline(chRows, totalRows, instruments, tables, rowTimes, activeVoices);
         LastPreviewTimeline = timeline;
-        if (timeline.Count == 0)
+        if (totalRows <= 0 || rowTimes.Length <= totalRows)
         {
             LastSidPreviewChipCount = 0;
             NativeDsp.chipforge_audio_stop();
@@ -2474,7 +2480,8 @@ public static unsafe class PreviewAudioService
             chipModels,
             ms,
             opts.ViceStereoPreviewMode,
-            activeVoices);
+            activeVoices,
+            isNtsc: opts.VideoStandard == VideoStandard.Ntsc);
 
         LastSidPreviewChipCount = frames > 0 ? numSids : 0;
         return (frames, totalVoices);
@@ -2485,6 +2492,17 @@ public static unsafe class PreviewAudioService
         try
         {
             NativeDsp.chipforge_audio_set_vice_stereo(mode);
+        }
+        catch (EntryPointNotFoundException)
+        {
+        }
+    }
+
+    public static void SetLiveVoiceMuteMask(ushort mask)
+    {
+        try
+        {
+            NativeDsp.chipforge_audio_set_live_voice_mute_mask(mask);
         }
         catch (EntryPointNotFoundException)
         {
@@ -3777,6 +3795,68 @@ public static unsafe class PreviewAudioService
         }
         InstrumentsCustomized?.Invoke();
         return clone;
+    }
+
+    public static int DuplicateInstrument(int sourceInstId)
+    {
+        int newId;
+        lock (_stateLock)
+        {
+            EnterManualModeLocked();
+            var list = LastSidInstruments.ToList();
+            var src = list.FirstOrDefault(i => i.Id == sourceInstId);
+            if (src is null)
+                return 0;
+
+            var usedIds = list.Select(i => i.Id).ToHashSet();
+            newId = list.Count > 0 ? list.Max(i => i.Id) + 1 : 1;
+            if (newId > Gt2Constants.MaxInstruments)
+            {
+                newId = 0;
+                for (int candidate = 1; candidate <= Gt2Constants.MaxInstruments; candidate++)
+                {
+                    if (!usedIds.Contains(candidate))
+                    {
+                        newId = candidate;
+                        break;
+                    }
+                }
+                if (newId == 0)
+                    return 0;
+            }
+
+            var snap = CaptureSnapshotLocked(src);
+            var copy = snap.Def.Clone();
+            copy.Id = newId;
+            copy.Name = $"{(string.IsNullOrWhiteSpace(src.Name) ? $"Inst #{src.Id:D2}" : src.Name.Trim())} (Copy)";
+            copy.AutoVariantRule = null;
+
+            if (snap.Wavetable.Count > 0)
+                _customWavetables[newId] = snap.Wavetable.Select(s => (s.Wave, s.Note)).ToList();
+            else if (_customWavetables.TryGetValue(src.Id, out var wt))
+                _customWavetables[newId] = [.. wt];
+
+            _customGenomes[newId] = _customGenomes.TryGetValue(src.Id, out var cg) ? cg : snap.Genome.ToNative();
+            if (_customFilters.TryGetValue(src.Id, out var cf))
+                _customFilters[newId] = cf;
+            else if (HasNonZeroFilterData(snap.Filter))
+                _customFilters[newId] = snap.Filter.ToNative();
+            if (_customRegressionInfo.TryGetValue(src.Id, out var info))
+                _customRegressionInfo[newId] = info;
+
+            _variantRules.Remove(newId);
+
+            list.Add(copy);
+            LastSidInstruments = list;
+            _manualAllowedIds.Add(newId);
+            _customizedInstruments[newId] = copy.Clone();
+            RecordBaselineLocked(copy, "manual", _customRegressionInfo.GetValueOrDefault(newId), overwrite: true);
+            _lastPreparedAlloc = null;
+            _lastPreparedStructKey = null;
+            _stateEpoch++;
+        }
+        InstrumentsCustomized?.Invoke();
+        return newId;
     }
 
     public static InstrumentDef? ImportOrReplaceFromSidFontTier(

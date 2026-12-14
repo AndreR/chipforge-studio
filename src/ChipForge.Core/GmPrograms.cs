@@ -11,6 +11,7 @@ public static class GmPrograms
     public const int PercTambourine = 134;
 
     public const double PalFps = 985248.0 / 19656.0;
+    public const double NtscFps = 1022727.0 / 17095.0;
     public const int BaseInstCount = 71;
 
     public static readonly HashSet<int> PercussionTransientInsts = [21, 23, 28, 42, 46, 47, 54, 55, 64, 67, 69];

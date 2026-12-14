@@ -184,6 +184,7 @@ public sealed class ConversionPipeline
             opts.SidModels?.Select(m => m.ToCliString()));
         string sidModel = chipModels[0];
         int multispeed = Math.Clamp(opts.Multispeed, 0, 16);
+        bool isNtsc = opts.VideoStandard == VideoStandard.Ntsc;
 
         string sngPath = opts.SngPath ?? Path.ChangeExtension(opts.MidiPath, ".sng");
         if (sngPath.EndsWith(".sid", StringComparison.OrdinalIgnoreCase))
@@ -321,7 +322,8 @@ public sealed class ConversionPipeline
                 stereoStage: opts.StereoStage.ToCliString(),
                 layering: opts.Layering,
                 returnSounding: true,
-                autotuneHook: effectiveAutotuneHook);
+                autotuneHook: effectiveAutotuneHook,
+                isNtsc: isNtsc);
 
             bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
             HashSet<int>? manualIds = null;
@@ -347,7 +349,8 @@ public sealed class ConversionPipeline
                 multispeed: multispeed,
                 sidModel: sidModel,
                 instruments: alloc.Instruments,
-                sidModels: chipModels);
+                sidModels: chipModels,
+                isNtsc: isNtsc);
 
             TrackerCellOverride.ApplyTo(alloc.ChRows, opts.TrackerOverrides);
             var chRowsList = alloc.ChRows.Select(c => c.ToList()).ToList();
@@ -382,7 +385,7 @@ public sealed class ConversionPipeline
             }
 
             var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-                alloc.Instruments, patterns, alloc.Tables, multispeed, manualInstrumentIds: manualIds);
+                alloc.Instruments, patterns, alloc.Tables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
 
             return new PipelineRunOutput(
                 qEvs, totRows, chRowsList, alloc.Instruments, pInsts, pPats, chOrders, pTables,
@@ -465,7 +468,7 @@ public sealed class ConversionPipeline
 
         var (okReloc, sidPath, binSize, zxSize) = SerializeAndRelocate(
             output, sngPath, songTitle, author, copyright, numSids, sidModel, chipModels, multispeed, opts.Sid2Address,
-            opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log);
+            opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, isNtsc, log);
 
         if (opts.MaxRamBytes.HasValue && binSize > opts.MaxRamBytes.Value)
         {
@@ -473,7 +476,7 @@ public sealed class ConversionPipeline
             output = RunOnce(true, false, opts.Autotune ? 14 : null, 1, !opts.Reverb.HasValue);
             (okReloc, sidPath, binSize, zxSize) = SerializeAndRelocate(
                 output, sngPath, songTitle, author, copyright, numSids, sidModel, chipModels, multispeed, opts.Sid2Address,
-                opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log);
+                opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, isNtsc, log);
 
             if (binSize > opts.MaxRamBytes.Value)
             {
@@ -481,7 +484,7 @@ public sealed class ConversionPipeline
                 output = RunOnce(false, false, opts.Autotune ? 10 : null, 2, !opts.Reverb.HasValue);
                 (okReloc, sidPath, binSize, zxSize) = SerializeAndRelocate(
                     output, sngPath, songTitle, author, copyright, numSids, sidModel, chipModels, multispeed, opts.Sid2Address,
-                    opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log);
+                    opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, isNtsc, log);
             }
 
             if (binSize > opts.MaxRamBytes.Value)
@@ -490,16 +493,6 @@ public sealed class ConversionPipeline
 
         if (!okReloc)
             log(FormatRelocMissingWarn(numSids));
-
-        if (opts.VideoStandard == VideoStandard.Ntsc && okReloc && File.Exists(sidPath) && new FileInfo(sidPath).Length >= 0x78)
-        {
-            byte[] sidBytes = File.ReadAllBytes(sidPath);
-            if (sidBytes.Length >= 0x78 && sidBytes[0] == 'P' && sidBytes[1] == 'S' && sidBytes[2] == 'I' && sidBytes[3] == 'D')
-            {
-                sidBytes[0x77] = (byte)((sidBytes[0x77] & ~0x0C) | 0x08); // Bits 2..3 = 10 (NTSC)
-                File.WriteAllBytes(sidPath, sidBytes);
-            }
-        }
 
         var score = ComputeQualityScoreFromOutput(output, numCh, zxSize);
         string? zxOutPath = zxSize > 0 ? Path.ChangeExtension(sngPath, ".zx02") : null;
@@ -617,9 +610,10 @@ public sealed class ConversionPipeline
                 tempRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, opts.ChannelPatternLens);
         }
 
+        bool isNtsc = opts.VideoStandard == VideoStandard.Ntsc;
         var chRowsList = chRows.Select(c => c.ToList()).ToList();
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            baseInstruments, patterns, baseTables, multispeed, manualInstrumentIds: manualIds);
+            baseInstruments, patterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
 
         double estSec = totRows * secPerRow;
         var runOut = new PipelineRunOutput(
@@ -629,10 +623,15 @@ public sealed class ConversionPipeline
         log($"CHIPFORGE Standalone -> {Path.GetFileName(sngPath)} [MOS {sidModel} | {numCh}V | {spec.Bars} bars | {spec.Bpm:F0} BPM]");
         var (okReloc, sidPath, binSize, zxSize) = SerializeAndRelocate(
             runOut, sngPath, songTitle, author, copyright, numSids, sidModel, chipModels, multispeed, opts.Sid2Address,
-            opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log);
+            opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, isNtsc, log);
 
         if (!okReloc)
-            log(FormatRelocMissingWarn(numSids));
+        {
+            if (opts.MaxRamBytes.HasValue && binSize > opts.MaxRamBytes.Value)
+                log($"  -> WARN: Relocated C64 RAM binary ({binSize} B) exceeds --max-ram-bytes={opts.MaxRamBytes.Value} B; .sid not written.");
+            else
+                log(FormatRelocMissingWarn(numSids));
+        }
 
         string? zxOutPath = zxSize > 0 ? Path.ChangeExtension(sngPath, ".zx02") : null;
         return new ConversionResult
@@ -686,12 +685,11 @@ public sealed class ConversionPipeline
                 is6581: is6581, standaloneMode: true, isImportedSng: importedSng is not null);
         }
 
+        bool isNtsc = opts.VideoStandard == VideoStandard.Ntsc;
         var pooledPatterns = new List<List<TrackerRow>>();
         var patLookup = new Dictionary<PatternKey, int>();
         var subtuneOrders = new List<IReadOnlyList<byte[]>>(opts.Subtunes!.Count);
         double totalEstSec = 0.0;
-        double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
-        double tickHz = frameHz * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));
 
         for (int subIdx = 0; subIdx < opts.Subtunes.Count; subIdx++)
         {
@@ -762,21 +760,26 @@ public sealed class ConversionPipeline
         }
 
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            baseInstruments, pooledPatterns, baseTables, multispeed, manualInstrumentIds: manualIds);
+            baseInstruments, pooledPatterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
         var pPatsRo = pPats.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
 
         byte[] sngBytes = DualSid.SerializeMultiSubtuneSng(
             songTitle, author, copyright,
             pInsts, pPatsRo, subtuneOrders, pTables,
-            numSids: numSids, sidModel: sidModel, multispeed: multispeed);
+            numSids: numSids, sidModel: sidModel, multispeed: multispeed, isNtsc: isNtsc);
 
         log($"CHIPFORGE Standalone ({opts.Subtunes.Count} Subtunes) -> {Path.GetFileName(sngPath)} [MOS {sidModel} | {numCh}V | {pPats.Count} Patterns]");
         var (okReloc, sidPath, binSize, zxSize) = RelocateSngBytes(
             sngBytes, sngPath, numSids, sidModel, chipModels, multispeed, opts.Sid2Address,
-            opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log);
+            opts.MaxRamBytes, opts.Gt2RelocPath, opts.Zx02Path, commit: true, log, isNtsc: isNtsc);
 
         if (!okReloc)
-            log(FormatRelocMissingWarn(numSids));
+        {
+            if (opts.MaxRamBytes.HasValue && binSize > opts.MaxRamBytes.Value)
+                log($"  -> WARN: Relocated C64 RAM binary ({binSize} B) exceeds --max-ram-bytes={opts.MaxRamBytes.Value} B; .sid not written.");
+            else
+                log(FormatRelocMissingWarn(numSids));
+        }
 
         string? zxOutPath = zxSize > 0 ? Path.ChangeExtension(sngPath, ".zx02") : null;
         return new ConversionResult
@@ -808,7 +811,7 @@ public sealed class ConversionPipeline
 
         if (chRows[0][0].Cmd == 0 && chRows[0][0].Data == 0)
         {
-            double frameHz = videoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
+            double frameHz = videoStandard == VideoStandard.Ntsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
             double tickHz = frameHz * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));
             byte tempoTicks = (byte)Math.Clamp((int)Math.Round(secPerRow * tickHz), 3, 255);
             var r0 = chRows[0][0];
@@ -1305,23 +1308,24 @@ public sealed class ConversionPipeline
         string? gt2RelocExplicit,
         string? zx02Explicit,
         bool commit,
+        bool isNtsc,
         Action<string> log)
     {
         var sngBytes = DualSid.SerializeSng(
             songTitle, author, copyright,
             o.PrunedInstruments, o.Patterns, o.ChOrders, o.Tables,
-            numSids: numSids, sidModel: sidModel, multispeed: multispeed);
+            numSids: numSids, sidModel: sidModel, multispeed: multispeed, isNtsc: isNtsc);
 
         return RelocateSngBytes(
             sngBytes, sngPath, numSids, sidModel, chipModels, multispeed, sid2Addr,
-            maxRamBytes, gt2RelocExplicit, zx02Explicit, commit, log);
+            maxRamBytes, gt2RelocExplicit, zx02Explicit, commit, log, isNtsc: isNtsc);
     }
 
     private static string FormatRelocMissingWarn(int numSids) => numSids >= 2
-        ? "  -> WARN: External GTUltra gt2reloc step failed or executable not found; .sng was still written. Configure GTULTRA_RELOC or PATH."
+        ? "  -> WARN: External GTUltra gt2reloc step failed or executable not found; .sid/.sng not written. Configure GTULTRA_RELOC or PATH."
         : "  -> WARN: External gt2reloc step failed or gt2reloc executable not found; .sng was still written. Configure path in Tools -> gt2reloc (or PATH / GT2RELOC).";
 
-    private static (bool Ok, string SidPath, int BinSize, int ZxSize) RelocateSngBytes(
+    internal static (bool Ok, string SidPath, int BinSize, int ZxSize) RelocateSngBytes(
         byte[] sngBytes,
         string sngPath,
         int numSids,
@@ -1333,7 +1337,9 @@ public sealed class ConversionPipeline
         string? gt2RelocExplicit,
         string? zx02Explicit,
         bool commit,
-        Action<string> log)
+        Action<string> log,
+        bool isNtsc = false,
+        string? gtUltraRelocExplicit = null)
     {
 
         string outDir = Path.GetDirectoryName(Path.GetFullPath(sngPath)) ?? Environment.CurrentDirectory;
@@ -1342,12 +1348,11 @@ public sealed class ConversionPipeline
 
         if (numSids >= 2)
         {
-            if (commit)
-                File.WriteAllBytes(sngPath, sngBytes);
             var resDual = DualSid.RelocateDualSid(
                 sngBytes, sngPath, sidPath,
                 sidModel: sidModel, multispeed: multispeed, numSids: numSids, sid2Addr: sid2Addr,
-                commit: commit, sidModels: chipModels, log: log);
+                commit: commit, sidModels: chipModels, log: log,
+                gtUltraRelocExplicit: gtUltraRelocExplicit, isNtsc: isNtsc, maxRamBytes: maxRamBytes);
             return (resDual.Ok, sidPath, resDual.BinSize, resDual.ZxSize);
         }
 
@@ -1425,12 +1430,12 @@ public sealed class ConversionPipeline
                     log($"  -> ERROR running gt2reloc (SID {addrFlag}): invalid PSID/RSID header; check Tools -> gt2reloc.");
                     return (false, sidPath, 0, 0);
                 }
-                sidBytes = DualSid.PatchPsidHeaderFlags(sidBytes, sidModel, numSids, sid2Addr);
+                sidBytes = DualSid.PatchPsidHeaderFlags(sidBytes, sidModel, numSids, sid2Addr, DualSid.DefaultSid3Address, chipModels, isNtsc);
                 File.WriteAllBytes(sidPath, sidBytes);
                 if (binSize <= 6138 && File.Exists(tmpZx))
                     File.Copy(tmpZx, zx02Path, overwrite: true);
             }
-            return (shouldCommit, sidPath, binSize, zxSize);
+            return (commit ? shouldCommit : true, sidPath, binSize, zxSize);
         }
         finally
         {

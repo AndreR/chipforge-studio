@@ -188,7 +188,8 @@ public static class DualSid
         SongTables tables,
         int numSids = 1,
         string sidModel = "8580",
-        int multispeed = 1)
+        int multispeed = 1,
+        bool isNtsc = false)
     {
         if (numSids < 1 || numSids > MaxSids)
             throw new ArgumentOutOfRangeException(nameof(numSids), $"num_sids must be in 1..{MaxSids}, got {numSids}");
@@ -257,7 +258,7 @@ public static class DualSid
             }
         }
 
-        WriteSngBodyAfterOrders(sng, instruments, patsToWrite, tablePairs, numSids, numCh, sidModel, multispeed);
+        WriteSngBodyAfterOrders(sng, instruments, patsToWrite, tablePairs, numSids, numCh, sidModel, multispeed, isNtsc);
         return [.. sng];
     }
 
@@ -274,12 +275,13 @@ public static class DualSid
         SongTables tables,
         int numSids = 1,
         string sidModel = "8580",
-        int multispeed = 1)
+        int multispeed = 1,
+        bool isNtsc = false)
     {
         if (subtuneOrders.Count == 0)
             throw new ArgumentException("Expected at least 1 subtune orderlist set.", nameof(subtuneOrders));
         if (subtuneOrders.Count <= 1)
-            return SerializeSng(songTitle, author, copyrightStr, instruments, patterns, subtuneOrders[0], tables, numSids, sidModel, multispeed);
+            return SerializeSng(songTitle, author, copyrightStr, instruments, patterns, subtuneOrders[0], tables, numSids, sidModel, multispeed, isNtsc);
 
         if (numSids < 1 || numSids > 2)
             throw new ArgumentOutOfRangeException(nameof(numSids), $"Multi-subtune GTS5 export supports 1..2 SIDs, got {numSids}");
@@ -312,7 +314,7 @@ public static class DualSid
             }
         }
 
-        WriteSngBodyAfterOrders(sng, instruments, patterns, tablePairs, numSids, numCh, sidModel, multispeed);
+        WriteSngBodyAfterOrders(sng, instruments, patterns, tablePairs, numSids, numCh, sidModel, multispeed, isNtsc);
         return [.. sng];
     }
 
@@ -366,7 +368,8 @@ public static class DualSid
         int numSids,
         int numCh,
         string sidModel,
-        int multispeed)
+        int multispeed,
+        bool isNtsc)
     {
         sng.Add((byte)instruments.Count);
         foreach (InstrumentDef ins in instruments)
@@ -414,7 +417,7 @@ public static class DualSid
             sng.Add(1);    // usefinevib
             sng.Add(1);    // optimizepulse
             sng.Add(1);    // optimizerealtime
-            sng.Add(0);    // ntsc (0 = PAL)
+            sng.Add((byte)(isNtsc ? 1 : 0)); // ntsc (0 = PAL, 1 = NTSC)
             sng.Add(sidModelB);
             Span<byte> u32 = stackalloc byte[4];
             BinaryPrimitives.WriteUInt32LittleEndian(u32, 0x0F00u);
@@ -442,7 +445,8 @@ public static class DualSid
         int numSids = 1,
         int sid2Addr = DefaultSid2Address,
         int sid3Addr = DefaultSid3Address,
-        IEnumerable<string>? sidModels = null)
+        IEnumerable<string>? sidModels = null,
+        bool isNtsc = false)
     {
         byte[] buf = (byte[])sidBytes.Clone();
         if (buf.Length < Gt2Constants.PsidHeaderMinBytes)
@@ -479,6 +483,9 @@ public static class DualSid
             buf[Gt2Constants.PsidFlagsLowOffset] = (byte)((buf[Gt2Constants.PsidFlagsLowOffset] & ~0x30) | m1Bits);
         }
 
+        if (ver >= 2)
+            buf[Gt2Constants.PsidFlagsLowOffset] = (byte)((buf[Gt2Constants.PsidFlagsLowOffset] & ~0x0C) | (isNtsc ? 0x08 : 0x04));
+
         return buf;
     }
 
@@ -496,7 +503,9 @@ public static class DualSid
         bool commit = true,
         IEnumerable<string>? sidModels = null,
         Action<string>? log = null,
-        string? gtUltraRelocExplicit = null)
+        string? gtUltraRelocExplicit = null,
+        bool isNtsc = false,
+        int? maxRamBytes = null)
     {
         string? gtultraReloc = !string.IsNullOrWhiteSpace(gtUltraRelocExplicit)
             ? (File.Exists(gtUltraRelocExplicit) ? gtUltraRelocExplicit : null)
@@ -544,8 +553,11 @@ public static class DualSid
             }
 
             binSize = (int)new FileInfo(tmpBin).Length;
+            if (!commit)
+                return (true, sidPath, binSize, 0);
 
-            if (commit)
+            bool shouldCommit = !maxRamBytes.HasValue || binSize <= maxRamBytes.Value;
+            if (shouldCommit)
             {
                 if (!RunReloc(gtultraReloc, outDir, $"{tmpSngN} {tmpSidN} {uFlag} -B1 -W10 -ZFE {msFlag}")
                     || !File.Exists(tmpSid)
@@ -562,7 +574,7 @@ public static class DualSid
                     return (false, sidPath, 0, 0);
                 }
 
-                byte[] patchedSid = PatchPsidHeaderFlags(rawSid, sidModel, numSids, sid2Addr, DefaultSid3Address, sidModels);
+                byte[] patchedSid = PatchPsidHeaderFlags(rawSid, sidModel, numSids, sid2Addr, DefaultSid3Address, sidModels, isNtsc);
 
                 if (patchedSid.Length < Gt2Constants.PsidHeaderMinBytes || patchedSid[0] != (byte)'P' || patchedSid[1] != (byte)'S' || patchedSid[2] != (byte)'I' || patchedSid[3] != (byte)'D')
                 {
@@ -580,6 +592,10 @@ public static class DualSid
 
                 File.WriteAllBytes(sngPath, sngBytes);
                 File.WriteAllBytes(sidPath, patchedSid);
+            }
+            else
+            {
+                return (false, sidPath, binSize, 0);
             }
         }
         finally

@@ -13,6 +13,7 @@ public sealed class ParsedSngSong
     public int SubtuneCount { get; init; } = 1;
     public int SubtuneIndex { get; init; }
     public int DetectedMultispeed { get; init; } = 1;
+    public bool IsNtsc { get; init; }
     public int InitialTempoTicks { get; init; } = 6;
     public required List<InstrumentDef> Instruments { get; init; }
     public required SongTables Tables { get; init; }
@@ -166,7 +167,8 @@ public static class SngReader
             ? body.DetectedMultispeed
             : (tempoTicks >= 18 ? 4 : tempoTicks >= 9 ? 2 : 1);
         int effectiveMs = multispeedOverride ?? detectedMs;
-        double tickHz = 50.0 * (effectiveMs == 0 ? 0.5 : Math.Max(1, effectiveMs));
+        double frameHz = body.IsNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        double tickHz = frameHz * (effectiveMs == 0 ? 0.5 : Math.Max(1, effectiveMs));
         double secPerRow = Math.Clamp(tempoTicks / tickHz, 0.02, 0.60);
         double estBpm = Math.Clamp(60.0 / (secPerRow * 4.0), 40.0, 240.0);
         int barRows = body.Patterns.Count > 0 && body.Patterns[0].Count is 12 or 24 ? 12 : 16;
@@ -180,6 +182,7 @@ public static class SngReader
             SubtuneCount = logicalSubtunes,
             SubtuneIndex = activeSub,
             DetectedMultispeed = detectedMs,
+            IsNtsc = body.IsNtsc,
             InitialTempoTicks = tempoTicks,
             Instruments = body.Instruments,
             Tables = body.Tables,
@@ -279,6 +282,7 @@ public static class SngReader
         int ChannelsPerSubtune,
         int DetectedMultispeed,
         bool HasGtUltraFooter,
+        bool IsNtsc,
         List<byte[]> AllOrders,
         List<InstrumentDef> Instruments,
         SongTables Tables,
@@ -377,9 +381,11 @@ public static class SngReader
             // Remaining bytes may be 0 (standard GTS5) or GTUltra editor metadata (starts with 0x1F)
             int detectedMultispeed = 1;
             bool hasGtUltraFooter = false;
+            bool isNtsc = false;
             if (pos < data.Length && data[pos] == 0x1F && pos + 14 <= data.Length)
             {
                 hasGtUltraFooter = true;
+                isNtsc = data[pos + 4] != 0;
                 uint ms = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 10, 4));
                 if (ms <= 16) detectedMultispeed = (int)ms;
             }
@@ -388,7 +394,7 @@ public static class SngReader
                 return false;
             }
 
-            body = new ParsedBody(channelsPerSubtune, detectedMultispeed, hasGtUltraFooter, allOrders, instruments, tables, patterns);
+            body = new ParsedBody(channelsPerSubtune, detectedMultispeed, hasGtUltraFooter, isNtsc, allOrders, instruments, tables, patterns);
             return true;
         }
         catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException or ArgumentException)

@@ -300,7 +300,8 @@ public static partial class ChannelAllocator
         int multispeed = 1,
         string sidModel = "8580",
         List<InstrumentDef>? instruments = null,
-        IEnumerable<string>? sidModels = null)
+        IEnumerable<string>? sidModels = null,
+        bool isNtsc = false)
     {
         if (totalRows <= 0)
             return (0.0, []);
@@ -309,7 +310,8 @@ public static partial class ChannelAllocator
         int numCh = chRows.Length;
         int[] revTChs = numCh >= 6 ? [2, 1, 0] : Enumerable.Range(0, numCh).Reverse().ToArray();
         double msT = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
-        double effFps = GmPrograms.PalFps * msT;
+        double baseFps = isNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        double effFps = baseFps * msT;
         double totalFrames = 0.0;
         var tempoLog = new List<(int Row, double Tempo)>();
 
@@ -563,7 +565,7 @@ public static partial class ChannelAllocator
                     Gt2Constants.CmdFunkTempo,
                     Gt2Constants.CmdSetTempo
                 ];
-                int minSafeEqT = Math.Max(3, (int)Math.Ceiling(0.034 * 50.124542124542126 * msT) + 1);
+                int minSafeEqT = Math.Max(3, (int)Math.Ceiling(0.034 * effFps) + 1);
                 var eqClaimedRows = new HashSet<int>();
                 int[] eqChOrder = numCh == 3 ? [1, 0, 2] : Enumerable.Range(0, numCh).ToArray();
 
