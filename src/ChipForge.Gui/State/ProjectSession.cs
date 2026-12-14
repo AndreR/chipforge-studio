@@ -230,6 +230,8 @@ public sealed partial class ProjectSession : ObservableObject
     public MutableArrangementData? MutableArrangement { get; set; }
     public bool BypassTrackerEdits { get; set; }
 
+    public int MaxSubtuneCount => NumSids == 3 ? Gt2Constants.MaxSubtunes / 2 : Gt2Constants.MaxSubtunes;
+
     public void SwitchSubtune(int targetIndex)
     {
         if (Subtunes.Count == 0) Subtunes.Add(new SubtuneEntry { Name = "00 Main" });
@@ -238,31 +240,15 @@ public sealed partial class ProjectSession : ObservableObject
 
         // Save current state into active subtune
         SaveCurrentToActiveSubtune();
-        TrackerBaselineArrangement = null;
         ActiveSubtuneIndex = clamped;
-        var next = Subtunes[clamped];
-        StandaloneSong = next.StandaloneSong?.Clone();
-        MutableArrangement = _subtuneMutableArrangements.TryGetValue(next, out var cachedArr)
-            ? cachedArr.Clone()
-            : null;
-        TrackerOverrides = next.TrackerOverrides.Select(o => o.Clone()).ToList();
-        TrackerBookmarks = next.Bookmarks.Select(b => b.Clone()).ToList();
-        ChordTrack = next.Chords.Select(c => c.Clone()).ToList();
-        Array.Clear(ChannelPatternLens);
-        if (next.ChannelPatternLens is { Length: > 0 } nextLens)
-            Array.Copy(nextLens, ChannelPatternLens, Math.Min(nextLens.Length, ChannelPatternLens.Length));
-        BypassTrackerEdits = false;
-        OnPropertyChanged(nameof(ActiveSubtuneIndex));
-        OnPropertyChanged(nameof(HasMidi));
-        OnPropertyChanged(nameof(IsStandaloneMode));
-        OnPropertyChanged(nameof(HasActiveSong));
-        OnPropertyChanged(nameof(MidiFileName));
-        OptionsChanged?.Invoke();
+        LoadActiveSubtuneFromEntry();
     }
 
     public int AddNewSubtune(string? name = null)
     {
         if (Subtunes.Count == 0) Subtunes.Add(new SubtuneEntry { Name = "00 Main" });
+        if (Subtunes.Count >= MaxSubtuneCount)
+            return -1;
         SaveCurrentToActiveSubtune();
         int idx = Subtunes.Count;
         string label = string.IsNullOrWhiteSpace(name) ? $"{idx:D2} Subtune {idx + 1}" : $"{idx:D2} {name.Trim()}";
@@ -282,6 +268,248 @@ public sealed partial class ProjectSession : ObservableObject
         });
         SwitchSubtune(idx);
         return idx;
+    }
+
+    public bool RenameSubtune(int index, string newName)
+    {
+        if (index < 0 || index >= Subtunes.Count)
+            return false;
+        string trimmed = (newName ?? "").Trim();
+        if (string.IsNullOrEmpty(trimmed) || string.Equals(Subtunes[index].Name, trimmed, StringComparison.Ordinal))
+            return false;
+        Subtunes[index].Name = trimmed;
+        OptionsChanged?.Invoke();
+        return true;
+    }
+
+    public int CloneSubtune(int index, PreviewTrackerSnapshot? fallbackSnapshot = null)
+    {
+        if (Subtunes.Count == 0) Subtunes.Add(new SubtuneEntry { Name = "00 Main" });
+        if (index < 0 || index >= Subtunes.Count)
+            return -1;
+        SaveCurrentToActiveSubtune();
+        if (Subtunes.Count >= MaxSubtuneCount)
+            return -1;
+
+        var src = Subtunes[index];
+        var clone = src.Clone();
+        clone.Name = BuildUniqueSubtuneCopyName(src.Name);
+
+        MutableArrangementData? cachedArr = _subtuneMutableArrangements.TryGetValue(src, out var foundArr)
+            ? foundArr.Clone()
+            : null;
+
+        if (clone.StandaloneSong is null)
+        {
+            MutableArrangementData? materializedArr = cachedArr
+                ?? (fallbackSnapshot is { Patterns.Count: > 0 }
+                    ? MutableArrangementData.FromPatternsAndOrders(
+                        fallbackSnapshot.Patterns,
+                        fallbackSnapshot.ChannelOrders,
+                        fallbackSnapshot.ChannelLoopOrderIndices)
+                    : null);
+
+            if (materializedArr is not null)
+            {
+                int rowsPerBeat = Math.Clamp(fallbackSnapshot?.BeatRows ?? 4, 2, 8);
+                int tsNum = Math.Clamp(fallbackSnapshot?.TsNum ?? MidiStats?.TimeSigNum ?? 4, 2, 12);
+                int tsDen = fallbackSnapshot?.TsDen ?? MidiStats?.TimeSigDen ?? 4;
+                int barRows = Math.Max(1, fallbackSnapshot?.BarRows ?? (tsNum * rowsPerBeat));
+                int totalRows = fallbackSnapshot?.TotalRows ?? 0;
+                if (totalRows <= 0)
+                    materializedArr.ExpandToChannelRows(NumSids * 3, out totalRows);
+                int bars = Math.Clamp((int)Math.Ceiling(Math.Max(1, totalRows) / (double)barRows), 1, 256);
+                double bpm = MidiStats?.Bpm > 0
+                    ? MidiStats.Bpm
+                    : (fallbackSnapshot is { SecPerRow: > 0 }
+                        ? 60.0 / (fallbackSnapshot.SecPerRow * rowsPerBeat)
+                        : 120.0);
+                bpm = Math.Clamp(Math.Round(bpm, 1), 40.0, 240.0);
+
+                clone.StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = bpm,
+                    Bars = bars,
+                    TsNum = tsNum,
+                    TsDen = tsDen,
+                    RowsPerBeat = rowsPerBeat,
+                    Arrangement = materializedArr,
+                };
+            }
+            else if (cachedArr is not null)
+            {
+                _subtuneMutableArrangements.AddOrUpdate(clone, cachedArr);
+            }
+        }
+        else
+        {
+            if (clone.StandaloneSong.Arrangement is null)
+            {
+                if (cachedArr is not null)
+                    clone.StandaloneSong.Arrangement = cachedArr.Clone();
+                else if (string.IsNullOrWhiteSpace(clone.StandaloneSong.ImportedSngPath)
+                         && fallbackSnapshot is { Patterns.Count: > 0 })
+                    clone.StandaloneSong.Arrangement = MutableArrangementData.FromPatternsAndOrders(
+                        fallbackSnapshot.Patterns,
+                        fallbackSnapshot.ChannelOrders,
+                        fallbackSnapshot.ChannelLoopOrderIndices);
+            }
+            if (cachedArr is not null)
+                _subtuneMutableArrangements.AddOrUpdate(clone, cachedArr);
+        }
+
+        int insertIndex = index + 1;
+        Subtunes.Insert(insertIndex, clone);
+        if (insertIndex <= ActiveSubtuneIndex)
+            ActiveSubtuneIndex++;
+        SwitchSubtune(insertIndex);
+        return insertIndex;
+    }
+
+    public bool DeleteSubtune(int index)
+    {
+        if (Subtunes.Count <= 1 || index < 0 || index >= Subtunes.Count)
+            return false;
+
+        SaveCurrentToActiveSubtune();
+        var removed = Subtunes[index];
+        _subtuneMutableArrangements.Remove(removed);
+        Subtunes.RemoveAt(index);
+
+        ActiveSubtuneIndex = ActiveSubtuneIndex >= Subtunes.Count
+            ? Subtunes.Count - 1
+            : (index < ActiveSubtuneIndex ? ActiveSubtuneIndex - 1 : ActiveSubtuneIndex);
+        ActiveSubtuneIndex = Math.Clamp(ActiveSubtuneIndex, 0, Subtunes.Count - 1);
+        LoadActiveSubtuneFromEntry();
+        return true;
+    }
+
+    public bool MoveSubtune(int index, int delta)
+    {
+        if (delta == 0 || index < 0 || index >= Subtunes.Count)
+            return false;
+        int targetIndex = index + delta;
+        if (targetIndex < 0 || targetIndex >= Subtunes.Count)
+            return false;
+
+        SaveCurrentToActiveSubtune();
+        var activeEntry = ActiveSubtuneIndex >= 0 && ActiveSubtuneIndex < Subtunes.Count
+            ? Subtunes[ActiveSubtuneIndex]
+            : null;
+
+        var moved = Subtunes[index];
+        Subtunes.RemoveAt(index);
+        Subtunes.Insert(targetIndex, moved);
+
+        if (activeEntry is not null)
+        {
+            int newActive = Subtunes.IndexOf(activeEntry);
+            if (newActive >= 0 && newActive != ActiveSubtuneIndex)
+            {
+                ActiveSubtuneIndex = newActive;
+                OnPropertyChanged(nameof(ActiveSubtuneIndex));
+            }
+        }
+        OptionsChanged?.Invoke();
+        return true;
+    }
+
+    public SubtuneListUndoSnapshot CaptureSubtuneListState()
+    {
+        SaveCurrentToActiveSubtune();
+        var arrMap = new Dictionary<int, MutableArrangementData>();
+        for (int i = 0; i < Subtunes.Count; i++)
+        {
+            if (_subtuneMutableArrangements.TryGetValue(Subtunes[i], out var arr))
+                arrMap[i] = arr.Clone();
+        }
+        return new SubtuneListUndoSnapshot(
+            Subtunes: Subtunes.Select(s => s.Clone()).ToList(),
+            ActiveSubtuneIndex: ActiveSubtuneIndex,
+            StandaloneSong: StandaloneSong?.Clone(),
+            MutableArrangement: MutableArrangement?.Clone(),
+            TrackerOverrides: TrackerOverrides.Select(o => o.Clone()).ToList(),
+            Bookmarks: TrackerBookmarks.Select(b => b.Clone()).ToList(),
+            ChordTrack: ChordTrack.Select(c => c.Clone()).ToList(),
+            ChannelPatternLens: ChannelPatternLens.ToArray(),
+            BypassTrackerEdits: BypassTrackerEdits,
+            SubtuneMutableArrangements: arrMap);
+    }
+
+    public void RestoreSubtuneListState(SubtuneListUndoSnapshot state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        Subtunes = state.Subtunes.Count > 0
+            ? state.Subtunes.Select(s => s.Clone()).ToList()
+            : [new SubtuneEntry { Name = "00 Main" }];
+        _subtuneMutableArrangements.Clear();
+        foreach (var (idx, arr) in state.SubtuneMutableArrangements)
+        {
+            if (idx >= 0 && idx < Subtunes.Count && arr is not null)
+                _subtuneMutableArrangements.AddOrUpdate(Subtunes[idx], arr.Clone());
+        }
+
+        ActiveSubtuneIndex = Math.Clamp(state.ActiveSubtuneIndex, 0, Subtunes.Count - 1);
+        TrackerBaselineArrangement = null;
+        StandaloneSong = state.StandaloneSong?.Clone();
+        MutableArrangement = state.MutableArrangement?.Clone();
+        if (MutableArrangement is not null)
+            _subtuneMutableArrangements.AddOrUpdate(Subtunes[ActiveSubtuneIndex], MutableArrangement.Clone());
+        TrackerOverrides = state.TrackerOverrides.Select(o => o.Clone()).ToList();
+        TrackerBookmarks = state.Bookmarks.Select(b => b.Clone()).ToList();
+        ChordTrack = state.ChordTrack.Select(c => c.Clone()).ToList();
+        Array.Clear(ChannelPatternLens);
+        if (state.ChannelPatternLens is { Length: > 0 } lens)
+            Array.Copy(lens, ChannelPatternLens, Math.Min(lens.Length, ChannelPatternLens.Length));
+        BypassTrackerEdits = state.BypassTrackerEdits;
+        SaveCurrentToActiveSubtune();
+        NotifyActiveSubtunePropertiesChanged();
+        OptionsChanged?.Invoke();
+    }
+
+    private void LoadActiveSubtuneFromEntry()
+    {
+        TrackerBaselineArrangement = null;
+        var next = Subtunes[ActiveSubtuneIndex];
+        StandaloneSong = next.StandaloneSong?.Clone();
+        MutableArrangement = _subtuneMutableArrangements.TryGetValue(next, out var cachedArr)
+            ? cachedArr.Clone()
+            : null;
+        TrackerOverrides = next.TrackerOverrides.Select(o => o.Clone()).ToList();
+        TrackerBookmarks = next.Bookmarks.Select(b => b.Clone()).ToList();
+        ChordTrack = next.Chords.Select(c => c.Clone()).ToList();
+        Array.Clear(ChannelPatternLens);
+        if (next.ChannelPatternLens is { Length: > 0 } nextLens)
+            Array.Copy(nextLens, ChannelPatternLens, Math.Min(nextLens.Length, ChannelPatternLens.Length));
+        BypassTrackerEdits = false;
+        NotifyActiveSubtunePropertiesChanged();
+        OptionsChanged?.Invoke();
+    }
+
+    private void NotifyActiveSubtunePropertiesChanged()
+    {
+        OnPropertyChanged(nameof(ActiveSubtuneIndex));
+        OnPropertyChanged(nameof(HasMidi));
+        OnPropertyChanged(nameof(IsStandaloneMode));
+        OnPropertyChanged(nameof(HasActiveSong));
+        OnPropertyChanged(nameof(MidiFileName));
+    }
+
+    private string BuildUniqueSubtuneCopyName(string sourceName)
+    {
+        const string copySuffix = " (Copy)";
+        string baseName = string.IsNullOrWhiteSpace(sourceName) ? "Subtune" : sourceName.Trim();
+        string stem = baseName.EndsWith(copySuffix, StringComparison.OrdinalIgnoreCase)
+            ? baseName[..^copySuffix.Length].TrimEnd()
+            : baseName;
+        string candidate = $"{stem}{copySuffix}";
+        if (!Subtunes.Any(s => string.Equals(s.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+            return candidate;
+
+        int n = 2;
+        while (Subtunes.Any(s => string.Equals(s.Name, $"{stem} (Copy {n})", StringComparison.OrdinalIgnoreCase)))
+            n++;
+        return $"{stem} (Copy {n})";
     }
 
     public void SaveCurrentToActiveSubtune()
@@ -592,6 +820,7 @@ public sealed partial class ProjectSession : ObservableObject
             case nameof(NumSidsIndex):
                 SyncArrangementChannelsForNumSids(pruneExtraChannels: !(ShouldDeferChannelShrink?.Invoke() ?? false));
                 OnPropertyChanged(nameof(NumSids));
+                OnPropertyChanged(nameof(MaxSubtuneCount));
                 OnPropertyChanged(nameof(IsMultiSid));
                 OnPropertyChanged(nameof(IsTripleSid));
                 OnPropertyChanged(nameof(VoiceCount));
@@ -624,7 +853,7 @@ public sealed partial class ProjectSession : ObservableObject
                 break;
         }
 
-        if (_suspendOptionEvents || NonOptionProps.Contains(name) || name is nameof(NumSids) or nameof(IsMultiSid)
+        if (_suspendOptionEvents || NonOptionProps.Contains(name) || name is nameof(NumSids) or nameof(MaxSubtuneCount) or nameof(IsMultiSid)
             or nameof(IsTripleSid) or nameof(VoiceCount) or nameof(HardwareSummary) or nameof(Is6581)
             or nameof(MultispeedLabel) or nameof(HasSoundFont) or nameof(SoundFontLabel) or nameof(MaxRamBytes)
             or nameof(StrophesValue) or nameof(HasMidi) or nameof(MidiFileName))

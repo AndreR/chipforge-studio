@@ -47,9 +47,30 @@ public sealed partial class PreviewController : ObservableObject
     private bool _sidCountDirty;
     private bool _channelMuteDirty;
     private bool _auditioningLead;
+    private int _liveRecSuppressDepth;
     private Task<bool>? _activeRenderTask;
     private ulong _loopStartFrame;
     private ulong _loopEndFrame;
+
+    public bool SuppressReRenderDuringLivePlay { get; set; } = true;
+    [ObservableProperty] private bool _hasPendingLiveRecReRender;
+    public bool IsReRenderTimerPending => _reRenderTimer.IsEnabled;
+
+    public IDisposable BeginLiveRecordingEditScope()
+    {
+        _liveRecSuppressDepth++;
+        return new LiveRecEditScope(this);
+    }
+
+    private sealed class LiveRecEditScope(PreviewController owner) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                owner._liveRecSuppressDepth = Math.Max(0, owner._liveRecSuppressDepth - 1);
+        }
+    }
 
     public PreviewController(ProjectSession session, LogService log, AppProgressService? progress = null)
     {
@@ -112,6 +133,9 @@ public sealed partial class PreviewController : ObservableObject
             try
             {
                 var st = PreviewAudioService.GetStatus();
+                bool isPlaying = IsPlaying || st.IsPlaying;
+                if (HasPendingLiveRecReRender && SuppressReRenderDuringLivePlay && isPlaying)
+                    return;
                 bool forcePausedSid = _sidCountDirty && _session.HasActiveSong;
                 bool shouldRender = PlayingTrackIndex is null
                     && AuditioningSlot is null && !_auditioningLead
@@ -143,9 +167,16 @@ public sealed partial class PreviewController : ObservableObject
     {
         _renderEpoch++;
         _previewDirty = true;
+        bool isPlaying = IsPlaying || PreviewAudioService.GetStatus().IsPlaying;
+        if (_liveRecSuppressDepth > 0 && SuppressReRenderDuringLivePlay && isPlaying)
+        {
+            HasPendingLiveRecReRender = true;
+            _reRenderTimer.Stop();
+            return;
+        }
         if (IsSidPreview && PlayingTrackIndex is null
             && AuditioningSlot is null && !_auditioningLead
-            && (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode))
+            && (isPlaying || _session.IsStandaloneMode))
         {
             _reRenderTimer.Stop();
             _reRenderTimer.Start();
@@ -479,7 +510,8 @@ public sealed partial class PreviewController : ObservableObject
         {
             if (st.CurrentFrame >= st.TotalFrames)
                 PreviewAudioService.Seek(0);
-            PreviewAudioService.Play();
+            if (PreviewAudioService.Play())
+                IsPlaying = true;
             return;
         }
         double resumeSec = (st.TotalFrames > 0 && st.CurrentFrame > 0 && st.CurrentFrame < st.TotalFrames && PlayingTrackIndex is null)
@@ -512,15 +544,35 @@ public sealed partial class PreviewController : ObservableObject
         else await PlayAsync();
     }
 
-    public void Pause() => PreviewAudioService.Pause();
+    public void Pause()
+    {
+        PreviewAudioService.Pause();
+        IsPlaying = false;
+        FlushPendingLiveRecReRenderIfStopped();
+    }
 
     public void Stop()
     {
         PreviewAudioService.Stop();
+        IsPlaying = false;
         PlayingTrackIndex = null;
         AuditioningSlot = null;
         _auditioningLead = false;
         PositionSec = 0;
+        FlushPendingLiveRecReRenderIfStopped();
+    }
+
+    private void FlushPendingLiveRecReRenderIfStopped()
+    {
+        if (!HasPendingLiveRecReRender)
+            return;
+        HasPendingLiveRecReRender = false;
+        if (_previewDirty && IsSidPreview && _session.HasActiveSong
+            && PlayingTrackIndex is null && AuditioningSlot is null && !_auditioningLead)
+        {
+            _reRenderTimer.Stop();
+            _reRenderTimer.Start();
+        }
     }
 
     public void Panic()
@@ -763,6 +815,7 @@ public sealed partial class PreviewController : ObservableObject
         IsRendering = true;
         long renderEpochAtStart = _renderEpoch;
         _previewDirty = false;
+        HasPendingLiveRecReRender = false;
         _sidCountDirty = false;
         _channelMuteDirty = false;
         _reRenderTimer.Stop();
@@ -802,8 +855,8 @@ public sealed partial class PreviewController : ObservableObject
                 PreviewAudioService.Seek(seekFrame);
                 if (_loopEndFrame > _loopStartFrame)
                     PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
-                if (autoPlay)
-                    PreviewAudioService.Play();
+                if (autoPlay && PreviewAudioService.Play())
+                    IsPlaying = true;
             }
             if (_renderEpoch != renderEpochAtStart)
             {
@@ -1034,8 +1087,11 @@ public sealed partial class PreviewController : ObservableObject
 
     private void Poll()
     {
+        bool wasPlaying = IsPlaying;
         var st = PreviewAudioService.GetStatus();
         IsPlaying = st.IsPlaying;
+        if (wasPlaying && !st.IsPlaying)
+            FlushPendingLiveRecReRenderIfStopped();
         if (st.TotalFrames > 0)
         {
             DurationSec = st.TotalSec;

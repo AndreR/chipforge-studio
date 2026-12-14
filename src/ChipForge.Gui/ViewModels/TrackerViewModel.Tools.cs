@@ -38,6 +38,12 @@ public sealed partial class TrackerViewModel
 {
     public ObservableCollection<TrackerCommandItem> FilteredCommands { get; } = [];
     public ObservableCollection<DrumTrackRowVm> DrumTracks { get; } = [];
+    public ObservableCollection<SidVoiceRegisterVm> InspectorVoices { get; } =
+    [
+        new SidVoiceRegisterVm { VoiceIndex = 0, VoiceHeader = "V1 · $D400–$D406" },
+        new SidVoiceRegisterVm { VoiceIndex = 1, VoiceHeader = "V2 · $D407–$D40D" },
+        new SidVoiceRegisterVm { VoiceIndex = 2, VoiceHeader = "V3 · $D40E–$D414" },
+    ];
 
     [ObservableProperty] private bool _isCommandPaletteOpen;
     [ObservableProperty] private string _commandSearchText = "";
@@ -48,6 +54,18 @@ public sealed partial class TrackerViewModel
     [ObservableProperty] private bool _isShortcutsHelpOpen;
     [ObservableProperty] private bool _showDrumSequencer;
     [ObservableProperty] private bool _hasFallbackDrumInstruments;
+    [ObservableProperty] private string _inspectorChipAddr = "$D400";
+    [ObservableProperty] private string _inspectorSourceTag = "SNAP";
+    [ObservableProperty] private bool _isInspectorLive;
+    [ObservableProperty] private string _inspectorCutLoHex = "$00";
+    [ObservableProperty] private string _inspectorCutHiHex = "$00";
+    [ObservableProperty] private string _inspectorCut11Text = "$000";
+    [ObservableProperty] private string _inspectorResFiltHex = "$00";
+    [ObservableProperty] private string _inspectorResText = "0";
+    [ObservableProperty] private string _inspectorFiltVoicesText = "OFF";
+    [ObservableProperty] private string _inspectorModeVolHex = "$0F";
+    [ObservableProperty] private string _inspectorFilterModeText = "OFF";
+    [ObservableProperty] private string _inspectorMasterVolText = "$F";
 
     public bool IsAnyOverlayOpen => IsCommandPaletteOpen || IsFindReplaceOpen || IsShortcutsHelpOpen;
 
@@ -985,21 +1003,136 @@ public sealed partial class TrackerViewModel
         CommitArrangementStructureEdit(ch, clamped);
     }
 
-    public void ResizeFocusedPattern(int newLen)
+    private bool TryResolveFocusedPatternForEdit(
+        out MutableArrangementData arr,
+        out int patternId,
+        out int orderIndex,
+        out List<TrackerRow> sourceRows,
+        out int localRow)
     {
-        var arr = EnsureMutableArrangement();
-        if (arr is null || Snapshot is not { } snap) return;
+        arr = null!;
+        patternId = -1;
+        orderIndex = 0;
+        sourceRows = null!;
+        localRow = 0;
+
+        if (EnsureMutableArrangement() is not { } mutable || Snapshot is not { } snap)
+            return false;
         var entry = snap.FindOrderEntryAtRow(SelectedChannel, SelectedRow);
         if (entry is not null && (SelectedRow < entry.StartRow || SelectedRow >= entry.EndRow))
             entry = null;
         int pid = entry?.PatternId ?? FocusedPatternId;
-        if (pid < 0 || pid >= arr.Patterns.Count) return;
+        if (pid < 0 || pid >= mutable.Patterns.Count)
+            return false;
+
+        var rows = mutable.GetPatternRows(pid);
+        int len = rows.Count;
+        if (len < 1)
+            return false;
+
+        arr = mutable;
+        patternId = pid;
+        orderIndex = entry?.OrderIndex ?? 0;
+        sourceRows = rows;
+        localRow = entry is not null
+            ? (SelectedRow - entry.StartRow) % Math.Max(1, len)
+            : Math.Clamp(SelectedRow - FocusedPatternStartRow, 0, Math.Max(0, len - 1));
+        return true;
+    }
+
+    public void ResizeFocusedPattern(int newLen)
+    {
+        if (!TryResolveFocusedPatternForEdit(out var arr, out int pid, out int orderIndex, out _, out _))
+            return;
         int clamped = Math.Clamp(newLen, 1, Gt2Constants.MaxPatternRows);
         if (arr.Patterns[pid].RowCount == clamped) return;
 
         PushUndoState();
         arr.ResizePattern(pid, clamped);
-        CommitArrangementStructureEdit(SelectedChannel, entry?.OrderIndex ?? 0);
+        CommitArrangementStructureEdit(SelectedChannel, orderIndex);
+    }
+
+    public bool ExpandCurrentPattern()
+    {
+        if (!TryResolveFocusedPatternForEdit(out var arr, out int pid, out int orderIndex, out var srcRows, out int localRow))
+            return false;
+
+        int oldLen = srcRows.Count;
+        int newLen = oldLen * 2;
+        if (newLen > Gt2Constants.MaxPatternRows)
+            return false;
+
+        var expanded = new List<TrackerRow>(newLen);
+        for (int r = 0; r < oldLen; r++)
+        {
+            var evenRow = srcRows[r];
+            var oddRow = TrackerRow.Empty;
+            if (evenRow.Cmd == Gt2Constants.CmdNoteDelay && evenRow.Data >= 2 && evenRow.Note != Gt2Constants.NoteRest)
+            {
+                oddRow = new TrackerRow
+                {
+                    Note = evenRow.Note,
+                    Inst = evenRow.Inst,
+                    Cmd = 0,
+                    Data = 0,
+                };
+                evenRow = TrackerRow.Empty;
+            }
+            expanded.Add(evenRow);
+            expanded.Add(oddRow);
+        }
+
+        PushUndoState();
+        arr.Patterns[pid] = MutablePatternData.FromTrackerRows(expanded);
+        CommitArrangementStructureEdit(SelectedChannel, orderIndex, "Expand Pattern ×2", mappedLocalRow: localRow * 2);
+        return true;
+    }
+
+    public bool ShrinkCurrentPattern()
+    {
+        if (!TryResolveFocusedPatternForEdit(out var arr, out int pid, out int orderIndex, out var srcRows, out int localRow))
+            return false;
+
+        int oldLen = srcRows.Count;
+        if (oldLen < 8 || (oldLen % 2) != 0)
+            return false;
+        int newLen = oldLen / 2;
+
+        var shrunk = new List<TrackerRow>(newLen);
+        for (int k = 0; k < newLen; k++)
+        {
+            var evenRow = srcRows[2 * k];
+            var oddRow = srcRows[2 * k + 1];
+            if (evenRow.Note == Gt2Constants.NoteRest && oddRow.Note != Gt2Constants.NoteRest)
+            {
+                evenRow.Note = oddRow.Note;
+                evenRow.Inst = oddRow.Inst;
+                if (evenRow.Cmd == 0 && evenRow.Data == 0)
+                {
+                    evenRow.Cmd = Gt2Constants.CmdNoteDelay;
+                    evenRow.Data = 0x03;
+                }
+            }
+            shrunk.Add(evenRow);
+        }
+
+        PushUndoState();
+        arr.Patterns[pid] = MutablePatternData.FromTrackerRows(shrunk);
+        CommitArrangementStructureEdit(SelectedChannel, orderIndex, "Shrink Pattern ÷2", mappedLocalRow: localRow / 2);
+        return true;
+    }
+
+    private void RestoreMappedLocalRow(int mappedLocalRow)
+    {
+        if (Snapshot is not { } updatedSnap) return;
+        var newEntry = updatedSnap.FindOrderEntryAtRow(SelectedChannel, SelectedRow);
+        if (newEntry is not null && newEntry.EndRow > newEntry.StartRow)
+        {
+            SelectedRow = Math.Clamp(newEntry.StartRow + mappedLocalRow, newEntry.StartRow, newEntry.EndRow - 1);
+            SyncFocusedPatternFromSelection();
+            UpdateCellSummary();
+            VisualsChanged?.Invoke();
+        }
     }
 
     public void ExecuteOrderContextAction(int ch, int slotIdx, OrderContextAction action)
@@ -1131,7 +1264,7 @@ public sealed partial class TrackerViewModel
         }
     }
 
-    private void CommitArrangementStructureEdit(int focusCh, int focusSlotIdx, string? undoLabel = "Orderlist Edit")
+    private void CommitArrangementStructureEdit(int focusCh, int focusSlotIdx, string? undoLabel = "Orderlist Edit", int? mappedLocalRow = null)
     {
         var arr = GetActiveMutableArrangement();
         if (arr is null)
@@ -1162,7 +1295,10 @@ public sealed partial class TrackerViewModel
                 ApplyFocusedPattern(ch, entry);
                 OrderSlotFocused?.Invoke(ch, slot);
             }
-            UpdateCellSummary();
+            if (mappedLocalRow is int mapped)
+                RestoreMappedLocalRow(mapped);
+            else
+                UpdateCellSummary();
         }
 
         _session.MarkDirty();
@@ -1290,7 +1426,9 @@ public sealed partial class TrackerViewModel
         _ => StatusGreenBrush,       // emerald (healthy)
     };
 
-    public void UpdateLiveRegisterStrip(int refRow)
+    public void UpdateLiveRegisterStrip(int refRow) => UpdateLiveRegisters(refRow);
+
+    public void UpdateLiveRegisters(int refRow)
     {
         if (Snapshot is not { } snap || snap.TotalRows <= 0 || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices)
         {
@@ -1298,13 +1436,155 @@ public sealed partial class TrackerViewModel
             return;
         }
 
-        var s = snap.GetVoiceRegisterSummaryAt(SelectedChannel, refRow);
-        int regBase = 0xD400 + (s.Channel / 3) * 0x20 + (s.Channel % 3) * 7;
-        string waveTxt = Gt2Formatter.FormatWaveShort(s.WaveBits);
-        if (s.GateOn)
-            waveTxt = waveTxt == "—" ? "GATE" : $"{waveTxt}+GATE";
+        int selChip = SelectedChannel / 3;
+        int selVoiceInChip = SelectedChannel % 3;
+        Span<byte> selChipRegs = stackalloc byte[25];
+        bool isPlaying = _preview.IsPlaying;
+        bool hasLiveSelChip = isPlaying && PreviewAudioService.TryGetChipRegisters(selChip, selChipRegs);
 
-        LiveRegisterStrip = $"${regBase:X4} · V{s.Channel + 1} · {s.NoteText} · WAVE {waveTxt} · AD {s.Ad:X2} · SR {s.Sr:X2} · FLT {s.FilterTag}";
+        var summary = snap.GetVoiceRegisterSummaryAt(SelectedChannel, refRow);
+        ushort selChipBase = SidRegisterFormatter.ParseChipBaseAddress(selChip, _session.Sid2Address);
+        int regBase = selChipBase + selVoiceInChip * 7;
+
+        if (hasLiveSelChip)
+        {
+            int vo = selVoiceInChip * 7;
+            ushort freq = (ushort)(selChipRegs[vo] | (selChipRegs[vo + 1] << 8));
+            byte ctrl = selChipRegs[vo + 4];
+            byte ad = selChipRegs[vo + 5];
+            byte sr = selChipRegs[vo + 6];
+            string waveTxt = Gt2Formatter.FormatWaveShort((byte)(ctrl & 0xFE));
+            if ((ctrl & 0x01) != 0)
+                waveTxt = waveTxt == "—" ? "GATE" : $"{waveTxt}+GATE";
+            byte resFilt = selChipRegs[23];
+            byte modeVol = selChipRegs[24];
+            string fTag = (resFilt & (1 << selVoiceInChip)) != 0
+                ? $"{SidRegisterFormatter.FormatFilterModeWith3Off(modeVol)} ${selChipRegs[22]:X2}"
+                : "OFF";
+            LiveRegisterStrip = $"${regBase:X4} · V{SelectedChannel + 1} · {summary.NoteText} · FREQ ${freq:X4} · WAVE {waveTxt} · AD {ad:X2} · SR {sr:X2} · FLT {fTag}";
+        }
+        else
+        {
+            string waveTxt = Gt2Formatter.FormatWaveShort(summary.WaveBits);
+            if (summary.GateOn)
+                waveTxt = waveTxt == "—" ? "GATE" : $"{waveTxt}+GATE";
+            LiveRegisterStrip = $"${regBase:X4} · V{summary.Channel + 1} · {summary.NoteText} · WAVE {waveTxt} · AD {summary.Ad:X2} · SR {summary.Sr:X2} · FLT {summary.FilterTag}";
+        }
+
+        if (!ShowRegisterInspector)
+            return;
+
+        int inspChip = Math.Clamp(InspectorChipIndex, 0, Math.Max(0, snap.NumSids - 1));
+        Span<byte> inspRegs = stackalloc byte[25];
+        if (inspChip == selChip && hasLiveSelChip)
+        {
+            ApplyChipRegisters(inspChip, selChipRegs, isLive: true);
+        }
+        else if (isPlaying && PreviewAudioService.TryGetChipRegisters(inspChip, inspRegs))
+        {
+            ApplyChipRegisters(inspChip, inspRegs, isLive: true);
+        }
+        else
+        {
+            BuildStaticChipRegisterSnapshot(snap, inspChip, refRow, inspRegs);
+            ApplyChipRegisters(inspChip, inspRegs, isLive: false);
+        }
+    }
+
+    /// <summary>Populates the structured $D400–$D418 Register Inspector fields from a 25-byte chip register block.</summary>
+    public void ApplyChipRegisters(int chipIdx, ReadOnlySpan<byte> regs, bool isLive = true)
+    {
+        if (regs.Length < 25)
+            return;
+
+        int c = Math.Clamp(chipIdx, 0, 2);
+        if (InspectorChipIndex != c)
+        {
+            _suppressInspectorChipRefresh = true;
+            try { InspectorChipIndex = c; }
+            finally { _suppressInspectorChipRefresh = false; }
+        }
+        InspectorChipAddr = SidRegisterFormatter.FormatChipBaseAddress(c, _session.Sid2Address);
+        ushort baseAddr = SidRegisterFormatter.ParseChipBaseAddress(c, _session.Sid2Address);
+        IsInspectorLive = isLive;
+        InspectorSourceTag = isLive ? "LIVE" : "SNAP";
+
+        for (int v = 0; v < 3; v++)
+        {
+            int o = v * 7;
+            byte fLo = regs[o];
+            byte fHi = regs[o + 1];
+            ushort freq = (ushort)(fLo | (fHi << 8));
+            byte pwLo = regs[o + 2];
+            byte pwHi = regs[o + 3];
+            ushort pw12 = (ushort)((pwLo | (pwHi << 8)) & 0x0FFF);
+            byte ctrl = regs[o + 4];
+            byte ad = regs[o + 5];
+            byte sr = regs[o + 6];
+
+            int rStart = baseAddr + o;
+            var vm = InspectorVoices[v];
+            vm.VoiceHeader = $"V{v + 1} · ${rStart:X4}–${rStart + 6:X4}";
+            vm.FreqLoHex = $"${fLo:X2}";
+            vm.FreqHiHex = $"${fHi:X2}";
+            vm.FreqWordHex = $"${freq:X4}";
+            vm.PwLoHex = $"${pwLo:X2}";
+            vm.PwHiHex = $"${pwHi:X2}";
+            vm.Pw12Hex = $"${pw12:X3}";
+            vm.CtrlHex = $"${ctrl:X2}";
+            vm.CtrlFlags = SidRegisterFormatter.FormatCtrlFlags(ctrl);
+            vm.AdHex = $"${ad:X2}";
+            vm.SrHex = $"${sr:X2}";
+            vm.GateOn = (ctrl & 0x01) != 0;
+        }
+
+        byte cutLo = (byte)(regs[21] & 0x07);
+        byte cutHi = regs[22];
+        ushort cut11 = (ushort)(cutLo | (cutHi << 3));
+        byte resFilt = regs[23];
+        byte res = (byte)((resFilt >> 4) & 0x0F);
+        byte modeVol = regs[24];
+        byte vol = (byte)(modeVol & 0x0F);
+
+        InspectorCutLoHex = $"${cutLo:X2}";
+        InspectorCutHiHex = $"${cutHi:X2}";
+        InspectorCut11Text = $"${cut11:X3}";
+        InspectorResFiltHex = $"${resFilt:X2}";
+        InspectorResText = $"{res:X1}";
+        InspectorFiltVoicesText = SidRegisterFormatter.FormatFilterVoiceMask(resFilt);
+        InspectorModeVolHex = $"${modeVol:X2}";
+        InspectorFilterModeText = SidRegisterFormatter.FormatFilterModeWith3Off(modeVol);
+        InspectorMasterVolText = $"${vol:X1}";
+    }
+
+    private static void BuildStaticChipRegisterSnapshot(PreviewTrackerSnapshot snap, int chipIdx, int refRow, Span<byte> dest)
+    {
+        dest.Clear();
+        int clampedRow = Math.Clamp(refRow, 0, Math.Max(0, snap.TotalRows - 1));
+        for (int v = 0; v < 3; v++)
+        {
+            int ch = chipIdx * 3 + v;
+            if (ch >= snap.TotalVoices) continue;
+            var vs = snap.GetVoiceRegisterSummaryAt(ch, clampedRow);
+            int o = v * 7;
+            byte ctrl = vs.WaveBits;
+            if (vs.GateOn) ctrl |= 0x01;
+            dest[o + 4] = ctrl;
+            dest[o + 5] = vs.Ad;
+            dest[o + 6] = vs.Sr;
+        }
+        var flt = snap.GetChipFilterStateAt(chipIdx, clampedRow);
+        var (vol, _) = snap.GetChipMasterVolAt(chipIdx, clampedRow);
+        byte modeByte = 0;
+        if (flt.FilterPtr > 0)
+        {
+            if (flt.Mode.Contains("LP", StringComparison.OrdinalIgnoreCase)) modeByte |= 0x10;
+            if (flt.Mode.Contains("BP", StringComparison.OrdinalIgnoreCase)) modeByte |= 0x20;
+            if (flt.Mode.Contains("HP", StringComparison.OrdinalIgnoreCase)) modeByte |= 0x40;
+            dest[22] = flt.Cutoff;
+            dest[23] = (byte)(((flt.Resonance & 0x0F) << 4) | (flt.FilteredVoiceMask & 0x07));
+        }
+        dest[24] = (byte)(modeByte | (vol & 0x0F));
     }
 
     // ───────────────────────────── Row-Audition (Alt+Space) ─────────────────────────────
@@ -1347,6 +1627,12 @@ public sealed partial class TrackerViewModel
         new("new_song", Loc.Instance["TrackerCmdNewSong"], "", Loc.Instance["TrackerCmdCatFile"]),
         new("import_sng", Loc.Instance["TrackerCmdImportSng"], "", Loc.Instance["TrackerCmdCatFile"]),
         new("export_mid", Loc.Instance["TrackerCmdExportMid"], "", Loc.Instance["TrackerCmdCatFile"]),
+        new("add_subtune", Loc.Instance["TrackerCmdAddSubtune"], "", Loc.Instance["TrackerCmdCatSubtunes"]),
+        new("rename_subtune", Loc.Instance["TrackerCmdRenameSubtune"], "", Loc.Instance["TrackerCmdCatSubtunes"]),
+        new("clone_subtune", Loc.Instance["TrackerCmdCloneSubtune"], "", Loc.Instance["TrackerCmdCatSubtunes"]),
+        new("delete_subtune", Loc.Instance["TrackerCmdDeleteSubtune"], "", Loc.Instance["TrackerCmdCatSubtunes"]),
+        new("move_subtune_up", Loc.Instance["TrackerCmdMoveSubtuneUp"], "", Loc.Instance["TrackerCmdCatSubtunes"]),
+        new("move_subtune_down", Loc.Instance["TrackerCmdMoveSubtuneDown"], "", Loc.Instance["TrackerCmdCatSubtunes"]),
         new("toggle_edit", Loc.Instance["TrackerCmdToggleEdit"], "Space", Loc.Instance["TrackerCmdCatEditor"]),
         new("toggle_wide", Loc.Instance["TrackerCmdToggleWide"], "", Loc.Instance["TrackerCmdCatView"]),
         new("play_from_start", Loc.Instance["TrackerCmdPlayFromStart"], "Ctrl+F5", Loc.Instance["TrackerCmdCatPlayback"]),
@@ -1367,8 +1653,11 @@ public sealed partial class TrackerViewModel
         new("flood_selection", Loc.Instance["TrackerCmdFloodSelection"], "Ctrl+F", Loc.Instance["TrackerCmdCatEditor"]),
         new("insert_row_all", Loc.Instance["TrackerCmdInsertRowAll"], "Ctrl+Ins", Loc.Instance["TrackerCmdCatEditor"]),
         new("delete_row_all", Loc.Instance["TrackerCmdDeleteRowAll"], "Ctrl+Shift+Back", Loc.Instance["TrackerCmdCatEditor"]),
+        new("expand_pattern", Loc.Instance["TrackerCmdExpandPattern"], "Ctrl+Shift+E", Loc.Instance["TrackerCmdCatEditor"]),
+        new("shrink_pattern", Loc.Instance["TrackerCmdShrinkPattern"], "Ctrl+Shift+D", Loc.Instance["TrackerCmdCatEditor"]),
         new("apply_inst_selection", Loc.Instance["TrackerCmdApplyInstSelection"], "Ctrl+Click", Loc.Instance["TrackerCmdCatEditor"]),
         new("toggle_drums", Loc.Instance["TrackerCmdToggleDrums"], "", Loc.Instance["TrackerCmdCatTools"]),
+        new("toggle_regs", Loc.Instance["TrackerCmdToggleRegs"], "", Loc.Instance["TrackerCmdCatView"]),
         new("find_replace", Loc.Instance["TrackerCmdFindReplace"], "Ctrl+H", Loc.Instance["TrackerCmdCatTools"]),
         new("next_conflict", Loc.Instance["TrackerCmdNextConflict"], "", Loc.Instance["TrackerCmdCatDiag"]),
         new("optimize_patterns", Loc.Instance["TrackerOptimizePatterns"], "", Loc.Instance["TrackerCmdCatTools"]),
@@ -1444,6 +1733,24 @@ public sealed partial class TrackerViewModel
             case "toggle_edit":
                 IsEditMode = !IsEditMode;
                 return true;
+            case "add_subtune":
+                AddNewSubtuneAsync().FireAndForget(context: "Tracker");
+                return true;
+            case "rename_subtune":
+                BeginRenameSubtune();
+                return true;
+            case "clone_subtune":
+                CloneCurrentSubtuneAsync().FireAndForget(context: "Tracker");
+                return true;
+            case "delete_subtune":
+                DeleteCurrentSubtuneAsync().FireAndForget(context: "Tracker");
+                return true;
+            case "move_subtune_up":
+                MoveCurrentSubtuneAsync(-1).FireAndForget(context: "Tracker");
+                return true;
+            case "move_subtune_down":
+                MoveCurrentSubtuneAsync(+1).FireAndForget(context: "Tracker");
+                return true;
             case "toggle_wide":
                 IsWideMode = !IsWideMode;
                 return true;
@@ -1499,11 +1806,20 @@ public sealed partial class TrackerViewModel
             case "delete_row_all":
                 DeleteRowOnCurrentVoice(allVoices: true);
                 return true;
+            case "expand_pattern":
+                ExpandCurrentPattern();
+                return true;
+            case "shrink_pattern":
+                ShrinkCurrentPattern();
+                return true;
             case "apply_inst_selection":
                 ApplyInstrumentFromDock(FocusedInstrumentId, forceAssign: true);
                 return true;
             case "toggle_drums":
                 ShowDrumSequencer = !ShowDrumSequencer;
+                return true;
+            case "toggle_regs":
+                ShowRegisterInspector = !ShowRegisterInspector;
                 return true;
             case "find_replace":
                 OpenFindReplace();

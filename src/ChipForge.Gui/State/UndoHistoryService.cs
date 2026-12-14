@@ -59,6 +59,18 @@ public sealed record TrackerStateSnapshot(
     int SelectedChannel,
     ProjectInstrumentsData? Instruments = null);
 
+public sealed record SubtuneListUndoSnapshot(
+    List<SubtuneEntry> Subtunes,
+    int ActiveSubtuneIndex,
+    StandaloneSongSpec? StandaloneSong,
+    MutableArrangementData? MutableArrangement,
+    List<TrackerCellOverride> TrackerOverrides,
+    List<TrackerBookmark> Bookmarks,
+    List<ChordTrackEntry> ChordTrack,
+    int?[] ChannelPatternLens,
+    bool BypassTrackerEdits,
+    Dictionary<int, MutableArrangementData> SubtuneMutableArrangements);
+
 /// <summary>
 /// Unified studio-wide Undo/Redo history stack (max 100 entries) shared across all workspaces.
 /// </summary>

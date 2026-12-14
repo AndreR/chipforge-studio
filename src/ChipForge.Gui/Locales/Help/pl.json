@@ -115,6 +115,10 @@
               "description": "Brak efektu"
             },
             {
+              "key": "0xy",
+              "description": "Wbudowane arpeggio (0, +x, +y półtonów na tik; 000 = brak efektu)"
+            },
+            {
               "key": "1xy",
               "description": "Portamento w górę (indeks speedtable xy)"
             },
@@ -177,6 +181,14 @@
             {
               "key": "F80–FFF",
               "description": "Lokalne tempo kanału (F80 = lokalne funktempo)"
+            },
+            {
+              "key": "Gxx",
+              "description": "Note Delay (opóźnienie wyzwolenia nuty o xx tików)"
+            },
+            {
+              "key": "Sxx",
+              "description": "Note Cut (odcięcie bramki sprzętowej po xx tikach)"
             }
           ]
         }
@@ -428,6 +440,10 @@
             {
               "key": "Ctrl+Ins / Ctrl+Shift+Back",
               "description": "Wstaw / usuń wiersz we wszystkich głosach"
+            },
+            {
+              "key": "Ctrl+Shift+E / Ctrl+Shift+D",
+              "description": "Rozszerz ×2 / Skróć ÷2 pattern (G/S w kolumnie FX dla Gxx/Sxx)"
             }
           ]
         },

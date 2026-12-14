@@ -17,6 +17,7 @@ public partial class TrackerView : UserControl
 {
     private MainViewModel? _vm;
     private int _lastPlayRow = -1;
+    private bool _subtuneOpInFlight;
 
     public TrackerView()
     {
@@ -77,6 +78,27 @@ public partial class TrackerView : UserControl
         {
             if (_vm is null) return;
             _vm.Tracker.EditHexNibble(nibble);
+            EnsureRowVisible(_vm.Tracker.SelectedRow, centered: false);
+        };
+
+        TrackerGrid.FxCommandInputRequested += cmd =>
+        {
+            if (_vm is null) return;
+            _vm.Tracker.EditFxCommand(cmd);
+            EnsureRowVisible(_vm.Tracker.SelectedRow, centered: false);
+        };
+
+        TrackerGrid.ExpandPatternRequested += () =>
+        {
+            if (_vm is null) return;
+            _vm.Tracker.ExpandCurrentPattern();
+            EnsureRowVisible(_vm.Tracker.SelectedRow, centered: false);
+        };
+
+        TrackerGrid.ShrinkPatternRequested += () =>
+        {
+            if (_vm is null) return;
+            _vm.Tracker.ShrinkCurrentPattern();
             EnsureRowVisible(_vm.Tracker.SelectedRow, centered: false);
         };
 
@@ -312,18 +334,25 @@ public partial class TrackerView : UserControl
 
         int playRow = snap.RowForTime(_vm.Preview.PositionSec);
         trk.OnPlaybackRowChanged(playRow);
-        if (playRow == _lastPlayRow) return;
-        _lastPlayRow = playRow;
 
-        TrackerGrid.PlayheadRow = playRow;
-        OrderMatrix.PlayheadRow = playRow;
-        trk.UpdateLiveRegisterStrip(_vm.Preview.IsPlaying ? playRow : trk.SelectedRow);
+        bool rowChanged = playRow != _lastPlayRow;
+        if (rowChanged)
+        {
+            _lastPlayRow = playRow;
+            TrackerGrid.PlayheadRow = playRow;
+            OrderMatrix.PlayheadRow = playRow;
 
-        if (trk.FollowPlayhead && _vm.Preview.IsPlaying)
-            EnsureRowVisible(playRow, centered: true);
+            if (trk.FollowPlayhead && _vm.Preview.IsPlaying)
+                EnsureRowVisible(playRow, centered: true);
 
-        TrackerGrid.InvalidateVisual();
-        OrderMatrix.InvalidateVisual();
+            TrackerGrid.InvalidateVisual();
+            OrderMatrix.InvalidateVisual();
+        }
+
+        // Refresh live $D400-$D418 registers while actively playing (sub-row ticks mutate registers
+        // within the same row) or when the playhead row changes.
+        if (_vm.Preview.IsPlaying || rowChanged)
+            trk.UpdateLiveRegisters(_vm.Preview.IsPlaying ? playRow : trk.SelectedRow);
     }
 
     private void EnsureRowVisible(int row, bool centered)
@@ -391,14 +420,93 @@ public partial class TrackerView : UserControl
         }, "NewStandaloneSong");
     }
 
+    private async Task RunSubtuneOpAsync(Func<Task> action, string context)
+    {
+        if (_vm is null || _subtuneOpInFlight)
+            return;
+        _subtuneOpInFlight = true;
+        try
+        {
+            await RunSafeAsync(async () =>
+            {
+                await action();
+                TrackerGrid.Focus();
+            }, context);
+        }
+        finally
+        {
+            _subtuneOpInFlight = false;
+        }
+    }
+
     private async void OnAddSubtuneClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null) return;
-        await RunSafeAsync(async () =>
+        await RunSubtuneOpAsync(() => _vm!.Tracker.AddNewSubtuneAsync(), "AddSubtune");
+    }
+
+    private void BeginRenameSubtuneFromUi()
+    {
+        if (_vm is null || !_vm.Tracker.CanRenameSubtune) return;
+        _vm.Tracker.BeginRenameSubtune();
+        Dispatcher.UIThread.Post(() =>
         {
-            await _vm.Tracker.AddNewSubtuneAsync();
+            SubtuneRenameBox.Focus();
+            SubtuneRenameBox.SelectAll();
+        }, DispatcherPriority.Input);
+    }
+
+    private void OnRenameSubtuneClick(object? sender, RoutedEventArgs e)
+        => BeginRenameSubtuneFromUi();
+
+    private void OnConfirmRenameSubtuneClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (_vm.Tracker.IsRenamingSubtune)
+            _vm.Tracker.CommitRenameSubtune(SubtuneRenameBox.Text);
+        TrackerGrid.Focus();
+    }
+
+    private void OnSubtuneRenameBoxKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_vm is null) return;
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            _vm.Tracker.CommitRenameSubtune(SubtuneRenameBox.Text);
             TrackerGrid.Focus();
-        }, "AddSubtune");
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            _vm.Tracker.CancelRenameSubtune();
+            TrackerGrid.Focus();
+        }
+    }
+
+    private void OnSubtuneRenameBoxLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || !_vm.Tracker.IsRenamingSubtune) return;
+        _vm.Tracker.CommitRenameSubtune(SubtuneRenameBox.Text);
+    }
+
+    private async void OnCloneSubtuneClick(object? sender, RoutedEventArgs e)
+    {
+        await RunSubtuneOpAsync(() => _vm!.Tracker.CloneCurrentSubtuneAsync(), "CloneSubtune");
+    }
+
+    private async void OnDeleteSubtuneClick(object? sender, RoutedEventArgs e)
+    {
+        await RunSubtuneOpAsync(() => _vm!.Tracker.DeleteCurrentSubtuneAsync(), "DeleteSubtune");
+    }
+
+    private async void OnMoveSubtuneUpClick(object? sender, RoutedEventArgs e)
+    {
+        await RunSubtuneOpAsync(() => _vm!.Tracker.MoveCurrentSubtuneAsync(-1), "MoveSubtuneUp");
+    }
+
+    private async void OnMoveSubtuneDownClick(object? sender, RoutedEventArgs e)
+    {
+        await RunSubtuneOpAsync(() => _vm!.Tracker.MoveCurrentSubtuneAsync(+1), "MoveSubtuneDown");
     }
 
     private async void OnSongTemplateClick(object? sender, RoutedEventArgs e)
@@ -490,13 +598,24 @@ public partial class TrackerView : UserControl
 
     private void OnFxPresetClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null || sender is not MenuItem { Tag: string hex } || hex.Length != 3) return;
-        if (byte.TryParse(hex[..1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte cmd) &&
-            byte.TryParse(hex[1..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte data))
+        if (_vm is null || sender is not MenuItem { Tag: string hex }) return;
+        if (Gt2Formatter.TryParseFxHex(hex, out byte cmd, out byte data))
         {
             _vm.Tracker.ApplyFxPreset(cmd, data);
             TrackerGrid.Focus();
         }
+    }
+
+    private void OnExpandPatternClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.ExpandCurrentPattern();
+        TrackerGrid.Focus();
+    }
+
+    private void OnShrinkPatternClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.ShrinkCurrentPattern();
+        TrackerGrid.Focus();
     }
 
     private void OnInterpolateFxClick(object? sender, RoutedEventArgs e)
@@ -971,6 +1090,29 @@ public partial class TrackerView : UserControl
             case "capture_notes":
                 OnCaptureNotesClick(this, new RoutedEventArgs());
                 return;
+            case "add_subtune":
+                await RunSubtuneOpAsync(() => _vm.Tracker.AddNewSubtuneAsync(), "AddSubtune");
+                TrackerGrid.Focus();
+                return;
+            case "rename_subtune":
+                BeginRenameSubtuneFromUi();
+                return;
+            case "clone_subtune":
+                await RunSubtuneOpAsync(() => _vm.Tracker.CloneCurrentSubtuneAsync(), "CloneSubtune");
+                TrackerGrid.Focus();
+                return;
+            case "delete_subtune":
+                await RunSubtuneOpAsync(() => _vm.Tracker.DeleteCurrentSubtuneAsync(), "DeleteSubtune");
+                TrackerGrid.Focus();
+                return;
+            case "move_subtune_up":
+                await RunSubtuneOpAsync(() => _vm.Tracker.MoveCurrentSubtuneAsync(-1), "MoveSubtuneUp");
+                TrackerGrid.Focus();
+                return;
+            case "move_subtune_down":
+                await RunSubtuneOpAsync(() => _vm.Tracker.MoveCurrentSubtuneAsync(+1), "MoveSubtuneDown");
+                TrackerGrid.Focus();
+                return;
             case "optimize_patterns":
                 await _vm.Tracker.OptimizeAndDeduplicatePatternsAsync();
                 TrackerGrid.Focus();
@@ -1102,6 +1244,19 @@ public partial class TrackerView : UserControl
     {
         if (_vm is null) return;
         _vm.Tracker.WriteDrumPatternToCurrentBar();
+        TrackerGrid.Focus();
+    }
+
+    private void OnCloseRegisterInspectorClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+            _vm.Tracker.ShowRegisterInspector = false;
+        TrackerGrid.Focus();
+    }
+
+    private void OnRefreshMidiInClick(object? sender, RoutedEventArgs e)
+    {
+        _vm?.Tracker.RefreshMidiInputDevices();
         TrackerGrid.Focus();
     }
 }

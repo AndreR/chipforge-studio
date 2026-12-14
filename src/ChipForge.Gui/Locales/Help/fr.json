@@ -115,6 +115,10 @@
               "description": "Aucun effet"
             },
             {
+              "key": "0xy",
+              "description": "Arpège en ligne (0, +x, +y demi-tons par tick ; 000 = aucun effet)"
+            },
+            {
               "key": "1xy",
               "description": "Portamento montant (index speedtable xy)"
             },
@@ -177,6 +181,14 @@
             {
               "key": "F80–FFF",
               "description": "Tempo local au canal (F80 = funktempo local)"
+            },
+            {
+              "key": "Gxx",
+              "description": "Note Delay (différer le déclenchement de xx ticks)"
+            },
+            {
+              "key": "Sxx",
+              "description": "Note Cut (couper la gate matérielle après xx ticks)"
             }
           ]
         }
@@ -428,6 +440,10 @@
             {
               "key": "Ctrl+Inser / Ctrl+Maj+Retour",
               "description": "Insérer / supprimer une ligne sur toutes les voix"
+            },
+            {
+              "key": "Ctrl+Shift+E / Ctrl+Shift+D",
+              "description": "Étendre ×2 / Réduire ÷2 le motif (G/S en colonne FX pour Gxx/Sxx)"
             }
           ]
         },

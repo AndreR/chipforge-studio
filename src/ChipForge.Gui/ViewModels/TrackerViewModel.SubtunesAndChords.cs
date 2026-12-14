@@ -14,12 +14,32 @@ public sealed partial class TrackerViewModel
     public ObservableCollection<string> SubtuneNames { get; } = ["00 Main"];
 
     [ObservableProperty] private int _selectedSubtuneIndex;
+    [ObservableProperty] private bool _isRenamingSubtune;
+    [ObservableProperty] private string _subtuneRenameText = "";
     [ObservableProperty] private bool _metronomeEnabled;
     [ObservableProperty] private bool _isBeatPulseActive;
 
     public bool HasBookmarks => Bookmarks.Count > 0;
     public string StandaloneBpmText => _session.StandaloneSong is { } s ? $"{s.Bpm:F0} BPM" : "";
     public string StandaloneMeterText => _session.StandaloneSong is { } s ? $"{s.TsNum}/{s.TsDen}" : "4/4";
+    public bool CanAddSubtune => _session.Subtunes.Count < _session.MaxSubtuneCount;
+    public bool CanRenameSubtune => _session.HasActiveSong && _session.Subtunes.Count > 0 && !IsRenamingSubtune;
+    public bool CanCloneSubtune => _session.HasActiveSong && _session.Subtunes.Count > 0 && _session.Subtunes.Count < _session.MaxSubtuneCount;
+    public bool CanDeleteSubtune => _session.Subtunes.Count > 1;
+    public bool CanMoveSubtuneUp => SelectedSubtuneIndex > 0;
+    public bool CanMoveSubtuneDown => SelectedSubtuneIndex >= 0 && SelectedSubtuneIndex < _session.Subtunes.Count - 1;
+
+    partial void OnIsRenamingSubtuneChanged(bool value) => OnPropertyChanged(nameof(CanRenameSubtune));
+
+    private void NotifySubtuneActionStatesChanged()
+    {
+        OnPropertyChanged(nameof(CanAddSubtune));
+        OnPropertyChanged(nameof(CanRenameSubtune));
+        OnPropertyChanged(nameof(CanCloneSubtune));
+        OnPropertyChanged(nameof(CanDeleteSubtune));
+        OnPropertyChanged(nameof(CanMoveSubtuneUp));
+        OnPropertyChanged(nameof(CanMoveSubtuneDown));
+    }
 
     private bool _syncingSubtune;
     private int _lastMetronomeBeat = -1;
@@ -120,11 +140,13 @@ public sealed partial class TrackerViewModel
         finally
         {
             _syncingSubtune = false;
+            NotifySubtuneActionStatesChanged();
         }
     }
 
     partial void OnSelectedSubtuneIndexChanged(int value)
     {
+        NotifySubtuneActionStatesChanged();
         if (_syncingSubtune || value < 0 || value >= _session.Subtunes.Count)
             return;
         SwitchSubtuneAsync(value).FireAndForget(context: "Tracker");
@@ -132,6 +154,7 @@ public sealed partial class TrackerViewModel
 
     public async Task SwitchSubtuneAsync(int value)
     {
+        CancelRenameSubtune();
         ResetBypassEditsQuietly();
         _pendingEditedCells.Clear();
         _pendingUndoBefore = null;
@@ -145,13 +168,29 @@ public sealed partial class TrackerViewModel
         OnPropertyChanged(nameof(StandaloneMeterText));
     }
 
-    public async Task AddNewSubtuneAsync(string? name = null)
+    public async Task<bool> AddNewSubtuneAsync(string? name = null)
     {
+        if (_session.Subtunes.Count >= _session.MaxSubtuneCount)
+        {
+            NotifySubtuneLimitReached();
+            return false;
+        }
+
+        CancelRenameSubtune();
+        var before = _session.CaptureSubtuneListState();
         ResetBypassEditsQuietly();
         _pendingEditedCells.Clear();
         _pendingUndoBefore = null;
         ClearBlockSelection();
-        _session.AddNewSubtune(name);
+
+        int idx = _session.AddNewSubtune(name);
+        if (idx < 0)
+        {
+            NotifySubtuneLimitReached();
+            return false;
+        }
+
+        _session.MarkDirty();
         SyncSubtunesFromSession();
         IsEditMode = true;
         ShowAllInstruments = true;
@@ -161,6 +200,195 @@ public sealed partial class TrackerViewModel
         RefreshFromPreview();
         OnPropertyChanged(nameof(StandaloneBpmText));
         OnPropertyChanged(nameof(StandaloneMeterText));
+
+        var after = _session.CaptureSubtuneListState();
+        PushSubtuneListUndo("Add Subtune", before, after);
+        return true;
+    }
+
+    public void BeginRenameSubtune()
+    {
+        if (!CanRenameSubtune)
+            return;
+        int idx = Math.Clamp(_session.ActiveSubtuneIndex, 0, _session.Subtunes.Count - 1);
+        SubtuneRenameText = _session.Subtunes[idx].Name;
+        IsRenamingSubtune = true;
+    }
+
+    public bool CommitRenameSubtune(string? explicitName = null)
+    {
+        string candidate = (explicitName ?? SubtuneRenameText ?? "").Trim();
+        IsRenamingSubtune = false;
+        SubtuneRenameText = "";
+        if (string.IsNullOrEmpty(candidate) || _session.Subtunes.Count == 0)
+            return false;
+
+        int idx = Math.Clamp(_session.ActiveSubtuneIndex, 0, _session.Subtunes.Count - 1);
+        if (string.Equals(_session.Subtunes[idx].Name, candidate, StringComparison.Ordinal))
+            return false;
+
+        var before = _session.CaptureSubtuneListState();
+        if (!_session.RenameSubtune(idx, candidate))
+            return false;
+
+        _session.MarkDirty();
+        SyncSubtunesFromSession();
+        var after = _session.CaptureSubtuneListState();
+        PushSubtuneListUndo("Rename Subtune", before, after);
+        return true;
+    }
+
+    public void CancelRenameSubtune()
+    {
+        IsRenamingSubtune = false;
+        SubtuneRenameText = "";
+    }
+
+    public async Task<bool> CloneCurrentSubtuneAsync()
+    {
+        if (_session.Subtunes.Count >= _session.MaxSubtuneCount)
+        {
+            NotifySubtuneLimitReached();
+            return false;
+        }
+
+        CancelRenameSubtune();
+        int srcIdx = Math.Clamp(_session.ActiveSubtuneIndex, 0, Math.Max(0, _session.Subtunes.Count - 1));
+        var before = _session.CaptureSubtuneListState();
+        ResetBypassEditsQuietly();
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
+        ClearBlockSelection();
+
+        int newIdx = _session.CloneSubtune(srcIdx, Snapshot);
+        if (newIdx < 0)
+        {
+            NotifySubtuneLimitReached();
+            return false;
+        }
+
+        _session.MarkDirty();
+        SyncSubtunesFromSession();
+        if (!_preview.IsSidPreview && _session.HasActiveSong)
+            await _preview.SetSourceAsync(true, triggerRender: false);
+        await _preview.RenderAndLoadAsync(0, false);
+        RefreshFromPreview();
+        OnPropertyChanged(nameof(StandaloneBpmText));
+        OnPropertyChanged(nameof(StandaloneMeterText));
+
+        var after = _session.CaptureSubtuneListState();
+        PushSubtuneListUndo("Clone Subtune", before, after);
+        return true;
+    }
+
+    public async Task<bool> DeleteCurrentSubtuneAsync()
+    {
+        if (_session.Subtunes.Count <= 1)
+            return false;
+
+        CancelRenameSubtune();
+        int idx = Math.Clamp(_session.ActiveSubtuneIndex, 0, _session.Subtunes.Count - 1);
+        var before = _session.CaptureSubtuneListState();
+        ResetBypassEditsQuietly();
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
+        ClearBlockSelection();
+
+        if (!_session.DeleteSubtune(idx))
+            return false;
+
+        _session.MarkDirty();
+        SyncSubtunesFromSession();
+        if (!_preview.IsSidPreview && _session.HasActiveSong)
+            await _preview.SetSourceAsync(true, triggerRender: false);
+        await _preview.RenderAndLoadAsync(0, false);
+        RefreshFromPreview();
+        OnPropertyChanged(nameof(StandaloneBpmText));
+        OnPropertyChanged(nameof(StandaloneMeterText));
+
+        var after = _session.CaptureSubtuneListState();
+        PushSubtuneListUndo("Delete Subtune", before, after);
+        return true;
+    }
+
+    public Task<bool> MoveCurrentSubtuneAsync(int delta)
+    {
+        if (delta == 0 || _session.Subtunes.Count <= 1)
+            return Task.FromResult(false);
+
+        CancelRenameSubtune();
+        int idx = Math.Clamp(_session.ActiveSubtuneIndex, 0, _session.Subtunes.Count - 1);
+        int target = idx + delta;
+        if (target < 0 || target >= _session.Subtunes.Count)
+            return Task.FromResult(false);
+
+        var before = _session.CaptureSubtuneListState();
+        if (!_session.MoveSubtune(idx, delta))
+            return Task.FromResult(false);
+
+        _session.MarkDirty();
+        SyncSubtunesFromSession();
+        var after = _session.CaptureSubtuneListState();
+        PushSubtuneListUndo(delta < 0 ? "Move Subtune Up" : "Move Subtune Down", before, after);
+        return Task.FromResult(true);
+    }
+
+    private void NotifySubtuneLimitReached()
+    {
+        string msg = Loc.Format("TrackerSubtuneLimitReached", _session.MaxSubtuneCount, _session.NumSids);
+        _session.NotifyMessage(msg);
+        StatusNoticeRequested?.Invoke(msg);
+    }
+
+    private void PushSubtuneListUndo(string label, SubtuneListUndoSnapshot before, SubtuneListUndoSnapshot after)
+    {
+        if (_session.UndoHistory.IsRestoring)
+            return;
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            label,
+            undo: () => RestoreSubtuneListFromUndo(before),
+            redo: () => RestoreSubtuneListFromUndo(after)));
+    }
+
+    private void RestoreSubtuneListFromUndo(SubtuneListUndoSnapshot state)
+    {
+        CancelRenameSubtune();
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
+        ClearBlockSelection();
+        _session.RestoreSubtuneListState(state);
+        SyncBypassEditsFromSession(clearCachedArrangement: true);
+        SyncSubtunesFromSession();
+        OnPropertyChanged(nameof(StandaloneBpmText));
+        OnPropertyChanged(nameof(StandaloneMeterText));
+        OnPropertyChanged(nameof(SelectedColumnPatternLengthLabel));
+        OnPropertyChanged(nameof(SelectedColumnPatternLengthIndex));
+
+        if ((GetActiveMutableArrangement() ?? _session.TrackerBaselineArrangement) is { Patterns.Count: > 0 } arr)
+        {
+            RebuildSnapshotImmediate(arr);
+            if (Snapshot is { } rebuiltSnap)
+            {
+                RebuildInstrumentCards();
+                ResolveDrumTrackInstruments(rebuiltSnap);
+            }
+        }
+        else
+        {
+            RefreshFromPreview();
+        }
+
+        SyncPreviewAfterSubtuneChangeAsync().FireAndForget(context: "Tracker");
+    }
+
+    private async Task SyncPreviewAfterSubtuneChangeAsync()
+    {
+        if (!_session.HasActiveSong)
+            return;
+        if (!_preview.IsSidPreview)
+            await _preview.SetSourceAsync(true, triggerRender: false);
+        await _preview.RenderAndLoadAsync(0, false);
+        RefreshFromPreview();
     }
 
     // ───────────────────────────── Chord Track (Akkord-Spur) ─────────────────────────────

@@ -392,7 +392,7 @@
                     </Border>
                   </StackPanel>
 
-                  <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
                     <Button Classes="dense"
                             IsVisible="{Binding Synth.IsSelectedModifiedFromBaseline}"
                             Content="{l:T SynthResetBaseline}"
@@ -403,6 +403,15 @@
                                   IsVisible="{Binding Synth.IsComboInstrument}"
                                   Content="{l:T AuditionSoloLayer}"
                                   ToolTip.Tip="{l:T AuditionSoloLayerTip}" />
+                    <StackPanel Classes="btnGroup" VerticalAlignment="Center">
+                      <ComboBox Name="SynthMidiInCombo" Width="124" MinHeight="24" Padding="6,2" FontSize="10.5" Classes="dense joinLeft"
+                                ItemsSource="{Binding Synth.MidiInDevices}"
+                                SelectedIndex="{Binding Synth.MidiInDeviceIndex}"
+                                ToolTip.Tip="{l:T SynthMidiInTip}" />
+                      <Button Name="SynthMidiRefreshBtn" Classes="dense joinRight" Padding="6,2" MinHeight="24" FontSize="11"
+                              Content="↻" Click="OnRefreshMidiInClick"
+                              ToolTip.Tip="{l:T MidiInRefreshTip}" />
+                    </StackPanel>
                     <Button Classes="dense" Click="OnAuditionC4Click" ToolTip.Tip="{l:T AuditionTip}">
                       <StackPanel Orientation="Horizontal" Spacing="5">
                         <PathIcon Classes="sm" Data="{StaticResource IconHeadphones}" />
@@ -417,7 +426,7 @@
                     <Button Classes="icon small" Click="OnOctaveUpClick" ToolTip.Tip="{l:T OctaveUpTip}">
                       <PathIcon Classes="sm" Data="{StaticResource IconChevronRight}" />
                     </Button>
-                  </StackPanel>
+                  </FlexPanel>
                 </FlexPanel>
               </Border>
               <Border Padding="8,6">

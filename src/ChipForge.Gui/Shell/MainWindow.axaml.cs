@@ -494,7 +494,7 @@ public partial class MainWindow : Window
                     sv.ReleaseAllHeldKeys();
                 foreach (var pk in this.GetVisualDescendants().OfType<Controls.PianoKeyboard>())
                     pk.ClearHeld();
-                SynthViewModel.ReleaseAudition();
+                _vm.ReleaseAllMidiAndAuditionNotes();
                 _vm.Preview.Panic();
                 break;
             case Key.Escape when _vm.MonitorStageOpen:
