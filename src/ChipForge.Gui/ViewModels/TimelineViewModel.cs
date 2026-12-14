@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
@@ -19,6 +21,8 @@ public sealed partial class TimelineViewModel : ObservableObject
     private readonly ProjectSession _session;
     private readonly PreviewController _preview;
     private bool _syncingInspector;
+    private bool _pendingPreviewRender;
+    private bool _previewRenderLoopActive;
 
     public TimelineViewModel(ProjectSession session, PreviewController preview)
     {
@@ -404,8 +408,66 @@ public sealed partial class TimelineViewModel : ObservableObject
     {
         _session.MarkDirty();
         _session.NotifyTrackerOverridesChanged();
-        if (triggerPreviewRender && _session.HasActiveSong && !_preview.IsRendering)
-            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Timeline");
+        if (triggerPreviewRender && _session.HasActiveSong && _preview.IsSidPreview)
+            QueueCoalescedPreviewRender();
+    }
+
+    private void QueueCoalescedPreviewRender()
+    {
+        _pendingPreviewRender = true;
+        if (_previewRenderLoopActive)
+            return;
+        _previewRenderLoopActive = true;
+        FlushCoalescedPreviewRenderAsync().FireAndForget(context: "Timeline");
+    }
+
+    private async Task FlushCoalescedPreviewRenderAsync()
+    {
+        try
+        {
+            while (_pendingPreviewRender)
+            {
+                if (_preview.IsRendering)
+                    await WaitForPreviewRenderIdleAsync();
+                if (!_pendingPreviewRender)
+                    break;
+                _pendingPreviewRender = false;
+                if (!_session.HasActiveSong || !_preview.IsSidPreview)
+                    break;
+                await _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
+            }
+        }
+        finally
+        {
+            _previewRenderLoopActive = false;
+            if (_pendingPreviewRender && _session.HasActiveSong && _preview.IsSidPreview)
+                QueueCoalescedPreviewRender();
+        }
+    }
+
+    private Task WaitForPreviewRenderIdleAsync()
+    {
+        if (!_preview.IsRendering)
+            return Task.CompletedTask;
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnPropChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(PreviewController.IsRendering) && !_preview.IsRendering)
+                tcs.TrySetResult();
+        }
+        _preview.PropertyChanged += OnPropChanged;
+        if (!_preview.IsRendering)
+        {
+            _preview.PropertyChanged -= OnPropChanged;
+            return Task.CompletedTask;
+        }
+        return AwaitAndDetachAsync(tcs.Task, OnPropChanged);
+    }
+
+    private async Task AwaitAndDetachAsync(Task waitTask, PropertyChangedEventHandler handler)
+    {
+        try { await waitTask; }
+        finally { _preview.PropertyChanged -= handler; }
     }
 
     public void DrawNoteInPianoRoll(int voiceIdx, double timeSec, int midiPitch)
@@ -452,11 +514,27 @@ public sealed partial class TimelineViewModel : ObservableObject
         _session.EnsureTrackerBaselineArrangement(snap);
         var before = _session.CaptureTrackerState();
 
+        var editedCells = new List<(int Ch, int Row)> { (ch, row) };
+        var col = snap.ChannelRows[ch];
+        if (row < col.Length && col[row].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+        {
+            int endR = row + 1;
+            while (endR < snap.TotalRows && endR < col.Length && col[endR].Note == Gt2Constants.NoteRest)
+                endR++;
+            if (endR < snap.TotalRows && endR < col.Length && col[endR].Note == Gt2Constants.NoteKeyOff)
+            {
+                var keyOffOv = UpsertTrackerOverride(ch, endR);
+                keyOffOv.Note = Gt2Constants.NoteRest;
+                keyOffOv.Inst = 0;
+                editedCells.Add((ch, endR));
+            }
+        }
+
         var existing = UpsertTrackerOverride(ch, row);
         existing.Note = Gt2Constants.NoteRest;
         existing.Inst = 0;
 
-        _session.ApplyEditedCellsToArrangementAndSnapshot(snap, [(ch, row)]);
+        _session.ApplyEditedCellsToArrangementAndSnapshot(snap, editedCells);
         PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snap);
 
         var after = _session.CaptureTrackerState();

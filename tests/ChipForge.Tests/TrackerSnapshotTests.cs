@@ -846,6 +846,7 @@ public sealed class TrackerSnapshotTests
 
             // Creating a manual instrument satisfies the prerequisite without creating Classic GM fallback slots
             var initManual = PreviewAudioService.CreateCustomInstrument("Init Manual");
+            Assert.NotNull(initManual);
             Assert.False(PreviewAudioService.HasMissingSidFontOrInstruments(opts));
             PreviewAudioService.PrewarmSidSnapshot(opts);
             Assert.True(PreviewAudioService.LastSidInstruments.Count >= 1);
@@ -912,11 +913,12 @@ public sealed class TrackerSnapshotTests
 
             // Add another instrument so deleting targetId+subId still leaves >= 1 instrument
             var extra = PreviewAudioService.CreateCustomInstrument("KeepMe");
+            Assert.NotNull(extra);
             Assert.True(PreviewAudioService.DeleteInstrument(targetId));
             PreviewAudioService.PrewarmSidSnapshot(opts);
             Assert.Null(PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == targetId));
             Assert.Null(PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == subId));
-            Assert.NotNull(PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == extra.Id));
+            Assert.NotNull(PreviewAudioService.LastSidInstruments.FirstOrDefault(i => i.Id == extra!.Id));
             Assert.NotEmpty(PreviewAudioService.ValidateSidPreviewInstruments(opts));
 
             // Even if StrophePlan changes (forcing PrepareSidAllocationCore), no new Classic GM or unrequested SidFont instruments are added in manual mode
@@ -1059,7 +1061,8 @@ public sealed class TrackerSnapshotTests
 
             // Deleting an unrelated instrument and reassigning tracks in StrophePlan must not leave stale unassigned-cell errors
             var tempInst = PreviewAudioService.CreateCustomInstrument("TempToDelete");
-            Assert.True(PreviewAudioService.DeleteInstrument(tempInst.Id));
+            Assert.NotNull(tempInst);
+            Assert.True(PreviewAudioService.DeleteInstrument(tempInst!.Id));
             Assert.Empty(PreviewAudioService.ValidateSidPreviewInstruments(opts));
             foreach (var n in subNotes)
             {
@@ -3417,6 +3420,369 @@ public sealed class TrackerSnapshotTests
         }
         finally
         {
+            PreviewAudioService.ClearSidInstruments();
+        }
+    }
+
+    [Fact]
+    public void ConvertStandaloneMultiSubtune_MovedMidiSubtuneAtIndex1_ExportsIdentically()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_moved_midi_sub_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        PreviewAudioService.ClearSidInstruments();
+        try
+        {
+            string midiPath = Path.Combine(tmpDir, "source.mid");
+            File.WriteAllBytes(midiPath, BuildSmfType0CMajorTestMidi());
+
+            var subArr = MutableArrangementData.CreateDefault(3, bars: 1, patternLen: 16);
+            subArr.SetPatternRow(0, 0, new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 43), Inst = 1 });
+            var standaloneSpec = new StandaloneSongSpec
+            {
+                Bpm = 120.0,
+                Bars = 1,
+                TsNum = 4,
+                TsDen = 4,
+                RowsPerBeat = 4,
+                Arrangement = subArr,
+            };
+
+            var subMidiA = new SubtuneEntry { Name = "00 Main", StandaloneSong = null };
+            var subStandaloneA = new SubtuneEntry { Name = "01 Sub", StandaloneSong = standaloneSpec.Clone() };
+            string sngA = Path.Combine(tmpDir, "a.sng");
+            var optsA = new ConversionOptions
+            {
+                MidiPath = midiPath,
+                SngPath = sngA,
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                Multispeed = 1,
+                Gt2RelocPath = Path.Combine(tmpDir, "missing_gt2reloc.exe"),
+                Subtunes = [subMidiA, subStandaloneA],
+            };
+            var resA = new ConversionPipeline().Convert(optsA, _ => { }, TestContext.Current.CancellationToken);
+
+            // Simulate MoveCurrentSubtuneAsync(+1): MIDI subtune is now at index 1 while Standalone is at index 0.
+            var subStandaloneB = new SubtuneEntry { Name = "00 Sub", StandaloneSong = standaloneSpec.Clone() };
+            var subMidiB = new SubtuneEntry { Name = "01 Main", StandaloneSong = null };
+            string sngB = Path.Combine(tmpDir, "b.sng");
+            var optsB = new ConversionOptions
+            {
+                MidiPath = midiPath,
+                SngPath = sngB,
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                Multispeed = 1,
+                Gt2RelocPath = Path.Combine(tmpDir, "missing_gt2reloc.exe"),
+                StandaloneSong = standaloneSpec.Clone(),
+                Subtunes = [subStandaloneB, subMidiB],
+            };
+            var resB = new ConversionPipeline().Convert(optsB, _ => { }, TestContext.Current.CancellationToken);
+
+            var parsedA = SngReader.ReadFile(resA.SngPath, multispeedOverride: 1, subtuneIndex: 0);
+            var parsedB = SngReader.ReadFile(resB.SngPath, multispeedOverride: 1, subtuneIndex: 1);
+            Assert.Equal(parsedA.TotalRows, parsedB.TotalRows);
+            Assert.Equal(parsedA.SecPerRow, parsedB.SecPerRow, precision: 6);
+            for (int ch = 0; ch < 3; ch++)
+                Assert.Equal(parsedA.ExpandedRows[ch], parsedB.ExpandedRows[ch]);
+
+            var parsedB0 = SngReader.ReadFile(resB.SngPath, multispeedOverride: 1, subtuneIndex: 0);
+            Assert.Equal((byte)(Gt2Constants.NoteMin + 43), parsedB0.ExpandedRows[0][0].Note);
+        }
+        finally
+        {
+            PreviewAudioService.ClearSidInstruments();
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Gt2EffectLowering_TripleSidReserve207Patterns_CapsSplitOverflow()
+    {
+        var insts = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Pulse", Ad = 0x09, Sr = 0xA6, FirstWave = 0x41, GateTimer = 0x02, WtPtr = 0 },
+        };
+
+        // 207 unique non-empty patterns (0..206), with pattern 206 shared across a +G3 boundary.
+        var pats = new List<List<TrackerRow>>(Gt2Constants.MaxPatterns - 1);
+        var pat0 = Enumerable.Range(0, 4).Select(_ => TrackerRow.Empty).ToList();
+        pat0[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1, Cmd = Gt2Constants.CmdNoteDelay, Data = 0x03 };
+        pats.Add(pat0);
+
+        for (int p = 1; p < Gt2Constants.MaxPatterns - 2; p++)
+        {
+            var pat = Enumerable.Range(0, 4).Select(_ => TrackerRow.Empty).ToList();
+            pat[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + (p % 72)), Inst = 1 };
+            pat[1] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + (p / 72)), Inst = 1 };
+            pats.Add(pat);
+        }
+
+        // Pattern 206: leading Inst==0 note row shared between Ch0 (after +G3) and Ch1 (un-overridden)
+        var patShared = Enumerable.Range(0, 4).Select(_ => TrackerRow.Empty).ToList();
+        patShared[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 60), Inst = 0 };
+        pats.Add(patShared);
+
+        Assert.Equal(Gt2Constants.MaxPatterns - 1, pats.Count);
+
+        var chOrders = new List<byte[]>
+        {
+            new byte[] { 0x00, 0xCE, 0xFF, 0x00 }, // Ch0: Pat0 (+G3) -> Pat206 (needs split)
+            new byte[] { 0x01, 0xCE, 0xFF, 0x00 }, // Ch1: Pat1 -> Pat206 (clean)
+            new byte[] { 0x01, 0x01, 0xFF, 0x00 },
+        };
+
+        var warnings3Sid = new List<string>();
+        var (_, pats3Sid, _) = Gt2EffectLowering.LowerForSngExport(
+            insts, pats, new SongTables(), [chOrders], warn: warnings3Sid.Add, reserveEmptyForTripleSid: true);
+        Assert.Equal(Gt2Constants.MaxPatterns - 1, pats3Sid.Count);
+        Assert.Contains(warnings3Sid, w => w.Contains("Pattern >", StringComparison.Ordinal));
+
+        var warnings1Sid = new List<string>();
+        var (_, pats1Sid, _) = Gt2EffectLowering.LowerForSngExport(
+            insts, pats, new SongTables(), [chOrders], warn: warnings1Sid.Add, reserveEmptyForTripleSid: false);
+        Assert.Equal(Gt2Constants.MaxPatterns, pats1Sid.Count);
+        Assert.DoesNotContain(warnings1Sid, w => w.Contains("Pattern >", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Gt2EffectLowering_LoopBackAfterInstrumentChange_ResetsGxxClone()
+    {
+        var insts = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Lead1", Ad = 0x09, Sr = 0xA6, FirstWave = 0x41, GateTimer = 0x02, WtPtr = 0 },
+            new() { Id = 2, Name = "Bass2", Ad = 0x18, Sr = 0x94, FirstWave = 0x21, GateTimer = 0x02, WtPtr = 0 },
+        };
+
+        // Pat0 (loop target at index 0): row 0 has Inst==0 (defaults to Inst=1 on pass 1),
+        // then row 8 switches to Inst=2 with +G03, leaving InstOverridden=true and ActiveInstId=2 at loop end.
+        var pat0 = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToList();
+        pat0[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 0 };
+        pat0[8] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 36), Inst = 2, Cmd = Gt2Constants.CmdNoteDelay, Data = 0x03 };
+
+        var pat1 = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToList();
+        pat1[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 60), Inst = 1 };
+
+        var chOrders = new List<byte[]>
+        {
+            new byte[] { 0x00, 0xFF, 0x00 },
+            new byte[] { 0x01, 0xFF, 0x00 },
+            new byte[] { 0x01, 0xFF, 0x00 },
+        };
+
+        var (lowInsts, lowPats, _) = Gt2EffectLowering.LowerForSngExport(
+            insts, [pat0, pat1], new SongTables(), [chOrders]);
+
+        var ch0Entries = PreviewTrackerSnapshot.DecodeOrderList(chOrders[0], lowPats);
+        var loopPat = lowPats[ch0Entries[0].PatternId];
+        Assert.Equal((byte)1, loopPat[0].Inst);
+        Assert.True(loopPat[8].Inst > 2);
+        Assert.Contains(lowInsts, i => i.Id == loopPat[8].Inst && i.Name.Contains("+G3"));
+    }
+
+    [Fact]
+    public unsafe void BuildGenomeFromInstrument_SanitizesExternalJumpsForLiveVoiceAndRoundTripsArchive()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_ext_wt_rt_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        PreviewAudioService.ClearSidInstruments();
+        try
+        {
+            var tables = new SongTables();
+            for (int i = 0; i < 9; i++)
+            {
+                tables.WtL.Add(0x21);
+                tables.WtR.Add(0x00);
+            }
+            for (int i = 0; i < 5; i++)
+            {
+                tables.PtL.Add(0x88);
+                tables.PtR.Add(0x00);
+            }
+            tables.PtL.Add(0x88); tables.PtR.Add(0x00);
+            tables.PtL.Add(0x10); tables.PtR.Add(0x02);
+            tables.PtL.Add(Gt2Constants.TableEndJump); tables.PtR.Add(0x00);
+
+            for (int i = 0; i < 3; i++)
+            {
+                tables.FtL.Add(0x90);
+                tables.FtR.Add(0x7F);
+            }
+            tables.FtL.Add(0x90); tables.FtR.Add(0x7F);
+            tables.FtL.Add(0x01); tables.FtR.Add(0x04);
+            tables.FtL.Add(Gt2Constants.TableEndJump); tables.FtR.Add(0x00);
+
+            tables.WtL.Add(0x41); tables.WtR.Add(0x00); // step 0 (row 10)
+            tables.WtL.Add(0xF8); tables.WtR.Add(13);   // step 1: local -> 4
+            tables.WtL.Add(0xF8); tables.WtR.Add(2);    // step 2: external -> 2 (< basePtr=10)
+            tables.WtL.Add(0xF9); tables.WtR.Add(7);    // step 3: local -> 2
+            tables.WtL.Add(0xF9); tables.WtR.Add(2);    // step 4: external -> 2 (< basePtr=6)
+            tables.WtL.Add(0xFA); tables.WtR.Add(5);    // step 5: local -> 2
+            tables.WtL.Add(0xFA); tables.WtR.Add(1);    // step 6: external -> 1 (< basePtr=4)
+            tables.WtL.Add(Gt2Constants.TableEndJump); tables.WtR.Add(10); // step 7: local loop -> 1
+
+            var ins1 = new InstrumentDef { Id = 1, Name = "Base1", Ad = 0x1A, Sr = 0xA6, FirstWave = 0x09, GateTimer = 0x02, WtPtr = 1, PtPtr = 1, FtPtr = 1 };
+            var ins2 = new InstrumentDef { Id = 2, Name = "CrossJump", Ad = 0x1A, Sr = 0xA6, FirstWave = 0x09, GateTimer = 0x02, WtPtr = 10, PtPtr = 6, FtPtr = 4, IsPerNoteFilter = true };
+
+            // LiveVoice sanitization zeroes external < basePtr operands so LiveVoice stops instead of jumping to local step 1/2.
+            var liveG = PreviewAudioService.BuildGenomeFromInstrument(ins2, tables, sanitizeExternalJumps: true);
+            Assert.Equal((byte)7, liveG.WtLen);
+            Assert.Equal((sbyte)0, liveG.WtLoop);
+            Assert.Equal((byte)4, liveG.WtNote[1]);
+            Assert.Equal((byte)0, liveG.WtNote[2]);
+            Assert.Equal((byte)2, liveG.WtNote[3]);
+            Assert.Equal((byte)0, liveG.WtNote[4]);
+            Assert.Equal((byte)2, liveG.WtNote[5]);
+            Assert.Equal((byte)0, liveG.WtNote[6]);
+
+            // Round-trip through .chipforge archive + standalone table materialization preserves exact cross-instrument jump targets.
+            var pat0 = Enumerable.Range(0, 8).Select(r => new TrackerRow
+            {
+                Note = r == 0 ? (byte)(Gt2Constants.NoteMin + 48) : Gt2Constants.NoteRest,
+                Inst = r == 0 ? (byte)2 : (byte)0,
+            }).ToList();
+            List<byte[]> orders = [[0x00, 0xFF, 0x00], [0x00, 0xFF, 0x00], [0x00, 0xFF, 0x00]];
+            string sngPath = Path.Combine(tmpDir, "cross.sng");
+            File.WriteAllBytes(sngPath, DualSid.SerializeSng("Cross", "Test", "2026", [ins1, ins2], [pat0], orders, tables, 1, "8580", 1));
+
+            var previewOpts = new ConversionOptions
+            {
+                MidiPath = "",
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                StandaloneSong = new StandaloneSongSpec { ImportedSngPath = sngPath, Bpm = 120, Bars = 1, TsNum = 4, TsDen = 4, RowsPerBeat = 4 },
+            };
+            PreviewAudioService.LoadSidPreview(previewOpts);
+            PreviewAudioService.MarkInstrumentCustomized(ins2);
+
+            string archivePath = Path.Combine(tmpDir, "roundtrip.chipforge");
+            ProjectArchive.Save(archivePath, new ChipForgeProjectFile
+            {
+                Instruments = PreviewAudioService.ExportProjectInstruments(),
+            });
+            PreviewAudioService.ClearSidInstruments();
+            var loaded = ProjectArchive.Load(archivePath);
+            PreviewAudioService.RestoreProjectInstruments(loaded.Instruments);
+
+            var rebuiltInsts = new List<InstrumentDef>();
+            var rebuiltTables = new SongTables();
+            PreviewAudioService.ApplyProjectInstrumentsToExport(rebuiltInsts, rebuiltTables, loaded.Instruments, standaloneMode: true, isImportedSng: false);
+            var rtIns2 = Assert.Single(rebuiltInsts, i => i.Id == 2);
+            int rtBase = rtIns2.WtPtr - 1;
+            Assert.Equal((byte)0xF8, rebuiltTables.WtL[rtBase + 2]);
+            Assert.Equal((byte)2, rebuiltTables.WtR[rtBase + 2]); // preserved cross-instrument WT jump (not shifted!)
+            Assert.Equal((byte)0xF9, rebuiltTables.WtL[rtBase + 4]);
+            Assert.Equal((byte)2, rebuiltTables.WtR[rtBase + 4]); // preserved cross-instrument PT jump
+            Assert.Equal((byte)0xFA, rebuiltTables.WtL[rtBase + 6]);
+            Assert.Equal((byte)1, rebuiltTables.WtR[rtBase + 6]); // preserved cross-instrument FT jump
+        }
+        finally
+        {
+            PreviewAudioService.ClearSidInstruments();
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void CreateCustomInstrument_And_DuplicateInstrument_EnforceMax63Cap()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_cap63_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        PreviewAudioService.ClearSidInstruments();
+        try
+        {
+            // DuplicateInstrument must reject at 63 BEFORE flipping manual mode on.
+            var fullInsts = Enumerable.Range(1, Gt2Constants.MaxInstruments)
+                .Select(id => new InstrumentDef
+                {
+                    Id = id,
+                    Name = $"I{id:D2}",
+                    Ad = 0x1A,
+                    Sr = 0xA6,
+                    FirstWave = 0x41,
+                    GateTimer = 0x02,
+                })
+                .ToList();
+            var tables = new SongTables();
+            tables.WtL.Add(0x41); tables.WtR.Add(0x00);
+            tables.WtL.Add(Gt2Constants.TableEndJump); tables.WtR.Add(0x01);
+            var pat0 = Enumerable.Range(0, 8).Select(r => new TrackerRow
+            {
+                Note = r == 0 ? (byte)(Gt2Constants.NoteMin + 48) : Gt2Constants.NoteRest,
+                Inst = r == 0 ? (byte)1 : (byte)0,
+            }).ToList();
+            List<byte[]> orders = [[0x00, 0xFF, 0x00], [0x00, 0xFF, 0x00], [0x00, 0xFF, 0x00]];
+            string sngPath = Path.Combine(tmpDir, "full63.sng");
+            File.WriteAllBytes(sngPath, DualSid.SerializeSng("Full63", "Test", "2026", fullInsts, [pat0], orders, tables, 1, "8580", 1));
+
+            PreviewAudioService.LoadSidPreview(new ConversionOptions
+            {
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                StandaloneSong = new StandaloneSongSpec { ImportedSngPath = sngPath, Bpm = 120, Bars = 1, TsNum = 4, TsDen = 4, RowsPerBeat = 4 },
+            });
+            Assert.False(PreviewAudioService.IsManualInstrumentMode);
+            Assert.Equal(0, PreviewAudioService.DuplicateInstrument(1));
+            Assert.False(PreviewAudioService.IsManualInstrumentMode);
+            Assert.Equal(Gt2Constants.MaxInstruments, PreviewAudioService.LastSidInstruments.Count);
+
+            // CreateCustomInstrument and ImportInstrumentPatch enforce the 63-instrument limit cleanly.
+            PreviewAudioService.ClearSidInstruments();
+            for (int i = 1; i <= Gt2Constants.MaxInstruments; i++)
+            {
+                var created = PreviewAudioService.CreateCustomInstrument($"Custom {i:D2}");
+                Assert.NotNull(created);
+                Assert.InRange(created!.Id, 1, Gt2Constants.MaxInstruments);
+            }
+            Assert.Equal(Gt2Constants.MaxInstruments, PreviewAudioService.LastSidInstruments.Count);
+
+            Assert.Null(PreviewAudioService.CreateCustomInstrument("Overflow64"));
+            Assert.Null(PreviewAudioService.ImportInstrumentPatch(
+                "Patch64", 0x1A, 0xA6, 0x02, 0x09, 0x00,
+                [new SidFontWtRow(0x41, 0x00), new SidFontWtRow(0xFF, 0x01)],
+                genome: null,
+                filter: null));
+            Assert.Equal(Gt2Constants.MaxInstruments, PreviewAudioService.LastSidInstruments.Count);
+        }
+        finally
+        {
+            PreviewAudioService.ClearSidInstruments();
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SixteenStepWavetable_WithLocalLoopAtStep16_PreservesWtLoopAndDoesNotTreatLoopAsExternal()
+    {
+        PreviewAudioService.ResetInstrumentCustomizations();
+        PreviewAudioService.ClearSidInstruments();
+        try
+        {
+            var ins = PreviewAudioService.CreateCustomInstrument("Wt16Loop");
+            Assert.NotNull(ins);
+            var steps = new List<(byte Wave, byte Note)>(17);
+            for (int i = 0; i < 16; i++)
+                steps.Add((0x41, (byte)i));
+            steps.Add((Gt2Constants.TableEndJump, 0x01));
+
+            PreviewAudioService.SetInstrumentWavetableSteps(ins!, steps);
+            var snap = PreviewAudioService.ExportInstrumentPatch(ins!);
+            Assert.NotNull(snap);
+            Assert.Equal(16, snap.Genome.WtRows.Count);
+            Assert.Equal(0, snap.Genome.WtLoop);
+
+            var exportedProject = PreviewAudioService.ExportProjectInstruments();
+            // Round-trip via RestoreProjectInstruments must preserve local WtLoop == 0 (not misclassify step 16 as external).
+            PreviewAudioService.ClearSidInstruments();
+            PreviewAudioService.RestoreProjectInstruments(exportedProject);
+            var restored = Assert.Single(PreviewAudioService.LastSidInstruments);
+            var reExported = PreviewAudioService.ExportInstrumentPatch(restored);
+            Assert.Equal(16, reExported.Genome.WtRows.Count);
+            Assert.Equal(0, reExported.Genome.WtLoop);
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
             PreviewAudioService.ClearSidInstruments();
         }
     }

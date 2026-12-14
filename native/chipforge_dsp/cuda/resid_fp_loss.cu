@@ -4944,7 +4944,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_analytic_filter_lo
             const float h_hp2 = fmaxf(2.0f * (1.0f - cos_w), 0.0f) / fmaxf(dh_x * dh_x + sin2, 1e-24f);
             h_ext2 = h_lp2 * h_hp2;
         }
-        if ((fmode & 0x80u) == 0u) return h_ext2;
+        if ((fmode & 0x80u) == 0u || (fmode & 0x01u) == 0u) return h_ext2;
 
         const uint32_t mode = (uint32_t)((fmode >> 4) & 0x07u);
         if (mode == 0u) return 0.0f;

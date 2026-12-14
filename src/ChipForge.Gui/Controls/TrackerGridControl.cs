@@ -991,7 +991,7 @@ public sealed class TrackerGridControl : Control
 
         if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
 
-        if (e.Key == Key.F6)
+        if (e.Key == Key.F6 && !ctrl && !alt)
         {
             PlayFromCursorRequested?.Invoke();
             e.Handled = true;

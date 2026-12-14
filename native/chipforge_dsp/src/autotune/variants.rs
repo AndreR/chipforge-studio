@@ -9,12 +9,16 @@ fn resolve_filter_frames_for_sample(
     midi_pitch: i32,
     renderer: &FastGt2SidRenderer,
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>, bool) {
-    let active = cached.3 && (fspec.filt_voice_mask & voice_bit) != 0;
+    let active = cached.3 && crate::sid_model::filter_is_active_for_voice_bit(fspec, voice_bit);
     if active && crate::sid_model::filter_keytrack_factor(fspec.filt_res) != 0.0 && midi_pitch != 60 {
-        let (cut, res, fmode) = renderer.compute_filter_frames_raw(Some(fspec), nf, midi_pitch);
+        let (cut, res, mut fmode) = renderer.compute_filter_frames_raw(Some(fspec), nf, midi_pitch);
+        crate::sid_model::normalize_fmode_for_single_voice(&mut fmode, voice_bit);
         (cut, res, fmode, true)
     } else {
         let mut ff = cached.clone();
+        if active {
+            crate::sid_model::normalize_fmode_for_single_voice(&mut ff.2, voice_bit);
+        }
         ff.3 = active;
         ff
     }
@@ -460,13 +464,14 @@ pub(super) fn eval_filter_grid_ms_ex(
                     .iter()
                     .map(|fspec| {
                         let voice_filtered =
-                            fspec.filt_enabled != 0 && (fspec.filt_voice_mask & voice_bit) != 0;
+                            crate::sid_model::filter_is_active_for_voice_bit(fspec, voice_bit);
                         if voice_filtered {
-                            let (cut, res, fmode) = renderer.compute_filter_frames_raw(
+                            let (cut, res, mut fmode) = renderer.compute_filter_frames_raw(
                                 Some(fspec),
                                 *n_frames,
                                 samples[s_idx].midi_pitch,
                             );
+                            crate::sid_model::normalize_fmode_for_single_voice(&mut fmode, voice_bit);
                             (cut, res, fmode, true)
                         } else {
                             (

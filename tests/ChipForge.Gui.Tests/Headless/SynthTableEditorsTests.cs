@@ -40,7 +40,7 @@ public sealed class SynthTableEditorsTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task ApplyPulse_ZeroWidthWithLfo_KeepsPtPtrAndClearsStaleRawPtRows()
+    public async Task ApplyPulse_PreservesCustomPtRowsAndLoop_AndZeroWidthWithLfoKeepsPtPtr()
     {
         using var _ = new SettingsBackupScope();
         var win = new MainWindow();
@@ -57,26 +57,58 @@ public sealed class SynthTableEditorsTests : IDisposable
             vm.ActiveWorkspace = Workspace.Synth;
             Dispatcher.UIThread.RunJobs();
 
+            // 1. Without custom PtRows: Zero width + LFO keeps PtPtr > 0 and builds LFO genome fields
             vm.Synth.CreateFreeInstrument();
-            // Author explicit raw PTBL steps first
-            vm.Synth.ApplyPtPreset(2, (0x84, 0x00), (0x20, 0x0A), (0x20, 0xF6));
             var cur = vm.Synth.Current!;
+            vm.Synth.PulseLfo = 14;
+            vm.Synth.PulseWidth = 0;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(cur.PtPtr > 0);
+            var autoData = PreviewAudioService.GetInstrumentGenomeData(cur.Id, cur);
+            Assert.Null(autoData.PtRows);
+            Assert.Equal((ushort)0, autoData.PtInit);
+            Assert.Equal((byte)14, autoData.PtLfoSpeed);
+            Assert.Equal((byte)24, autoData.PtLfoTicks);
+            Assert.True(vm.Synth.PtSteps.Count >= 3);
+
+            // 2. With custom PtRows (symmetric LFO + loop): PW & LFO slider tweaks preserve PtRows & PtLoop
+            vm.Synth.ApplyPtPreset(2, (0x84, 0x00), (0x20, 0x0A), (0x20, 0xF6));
             var beforeData = PreviewAudioService.GetInstrumentGenomeData(cur.Id, cur);
             Assert.NotNull(beforeData.PtRows);
             Assert.Equal(3, beforeData.PtRows!.Count);
+            Assert.Equal((sbyte)1, beforeData.PtLoop);
 
-            // Adjusting rack knobs must clear stale raw PtRows and keep PtPtr > 0 when Width == 0 && Lfo > 0
             vm.Synth.PulseLfo = 14;
             vm.Synth.PulseWidth = 0;
             Dispatcher.UIThread.RunJobs();
 
             Assert.True(cur.PtPtr > 0);
             var afterData = PreviewAudioService.GetInstrumentGenomeData(cur.Id, cur);
-            Assert.Null(afterData.PtRows);
-            Assert.Equal((ushort)0, afterData.PtInit);
-            Assert.Equal((byte)14, afterData.PtLfoSpeed);
-            Assert.Equal((byte)24, afterData.PtLfoTicks);
-            Assert.True(vm.Synth.PtSteps.Count >= 3);
+            Assert.NotNull(afterData.PtRows);
+            Assert.Equal(3, afterData.PtRows!.Count);
+            Assert.Equal((sbyte)1, afterData.PtLoop);
+            Assert.Equal((byte)0x80, afterData.PtRows[0].Wave);
+            Assert.Equal((byte)0x00, afterData.PtRows[0].Note);
+            Assert.Equal((byte)0x20, afterData.PtRows[1].Wave);
+            Assert.Equal((byte)14, afterData.PtRows[1].Note);
+            Assert.Equal((byte)0x20, afterData.PtRows[2].Wave);
+            Assert.Equal((byte)((256 - 14) & 0xFF), afterData.PtRows[2].Note);
+
+            // 3. With custom non-LFO PTBL ramp: PW tweak updates SetPW row while preserving custom steps & loop
+            vm.Synth.ApplyPtPreset(1, (0x84, 0x00), (0x10, 0x08), (0x10, 0x10));
+            vm.Synth.PulseWidth = 0x600;
+            Dispatcher.UIThread.RunJobs();
+            var rampData = PreviewAudioService.GetInstrumentGenomeData(cur.Id, cur);
+            Assert.NotNull(rampData.PtRows);
+            Assert.Equal(3, rampData.PtRows!.Count);
+            Assert.Equal((sbyte)0, rampData.PtLoop);
+            Assert.Equal((byte)0x86, rampData.PtRows[0].Wave);
+            Assert.Equal((byte)0x00, rampData.PtRows[0].Note);
+            Assert.Equal((byte)0x10, rampData.PtRows[1].Wave);
+            Assert.Equal((byte)0x08, rampData.PtRows[1].Note);
+            Assert.Equal((byte)0x10, rampData.PtRows[2].Wave);
+            Assert.Equal((byte)0x10, rampData.PtRows[2].Note);
         }
         finally
         {
@@ -626,6 +658,116 @@ public sealed class SynthTableEditorsTests : IDisposable
             Assert.False(vm.Synth.HasHeldAuditionNotes);
             Assert.Equal(60, heldCallbackPitch);
             Assert.False(heldCallbackState);
+        }
+        finally
+        {
+            PreviewAudioService.StopAudition();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task InstrumentSwitch_ReleasesHeldAuditionNotes_BindStSyncsServiceList_AndDeleteStRow1ShiftsTempoF01()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            vm.ActiveWorkspace = Workspace.Synth;
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Synth.CreateFreeInstrument();
+            var inst1 = vm.Synth.Current!;
+            vm.Synth.CreateFreeInstrument();
+            var inst2 = vm.Synth.Current!;
+            vm.Synth.Select(inst1.Id);
+            Dispatcher.UIThread.RunJobs();
+
+            int? lastPitch = null;
+            bool? lastHeld = null;
+            vm.Synth.MidiHeldNoteChanged += (p, h) => { lastPitch = p; lastHeld = h; };
+
+            // 1. Hold both MIDI and mouse audition notes on inst1, then switch via Select() -> must release all held notes
+            vm.MidiInput.ProcessShortMessage((64u << 16) | (60u << 8) | 0x90u);
+            vm.Synth.Audition(64, autoReleaseSec: 0.0f);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Synth.HasHeldAuditionNotes);
+            Assert.Equal(60, lastPitch);
+            Assert.True(lastHeld);
+
+            vm.Synth.Select(inst2.Id);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Synth.HasHeldAuditionNotes);
+            Assert.Equal(60, lastPitch);
+            Assert.False(lastHeld);
+
+            // Hold MIDI note on inst2, then switch via Selected property -> must also release
+            vm.MidiInput.ProcessShortMessage((64u << 16) | (62u << 8) | 0x90u);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Synth.HasHeldAuditionNotes);
+            vm.Synth.Selected = vm.Synth.Instruments.First(i => i.Id == inst1.Id);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.Synth.HasHeldAuditionNotes);
+            Assert.Equal(62, lastPitch);
+            Assert.False(lastHeld);
+
+            // 2. BindStRowToCurrent must sync StPtr into LastSidInstruments even when Current is a separate InstrumentDef instance
+            vm.Synth.PresetStSwing();
+            Dispatcher.UIThread.RunJobs();
+            var row1 = vm.Synth.StRows[0];
+            Assert.Equal(1, row1.Ptr);
+
+            var serviceCopy = new InstrumentDef
+            {
+                Id = inst1.Id,
+                Name = inst1.Name,
+                Ad = inst1.Ad,
+                Sr = inst1.Sr,
+                FirstWave = inst1.FirstWave,
+                GateTimer = inst1.GateTimer,
+            };
+            int svcIdx = PreviewAudioService.LastSidInstruments.FindIndex(i => i.Id == inst1.Id);
+            Assert.True(svcIdx >= 0);
+            PreviewAudioService.LastSidInstruments[svcIdx] = serviceCopy;
+
+            vm.Synth.BindStRowToCurrent(row1);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(row1.Ptr, inst1.StPtr);
+            Assert.Equal(row1.Ptr, serviceCopy.StPtr);
+
+            // 3. DeleteStRow(row 1) shifts legacy CmdSetTempo F01/F00 funktempo cleanly to Data = 6
+            vm.Tracker.SelectCell(row: 0, channel: 0, TrackerSubColumn.FxCmd);
+            vm.Tracker.EditFxCommand(Gt2Constants.CmdSetTempo);
+            vm.Tracker.EditHexNibble(0);
+            vm.Tracker.EditHexNibble(1);
+            vm.Session.TrackerOverrides.Add(new TrackerCellOverride
+            {
+                Channel = 0,
+                Row = 1,
+                Cmd = Gt2Constants.CmdSetTempo,
+                Data = 0x00,
+            });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((byte)0x01, vm.Tracker.Snapshot!.ChannelRows[0][0].Data);
+
+            vm.Synth.DeleteStRow(row1);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(Gt2Constants.CmdSetTempo, vm.Tracker.Snapshot!.ChannelRows[0][0].Cmd);
+            Assert.Equal((byte)6, vm.Tracker.Snapshot!.ChannelRows[0][0].Data);
+            var ovRow1 = vm.Session.TrackerOverrides.Single(o => o.Channel == 0 && o.Row == 1);
+            Assert.Equal((byte)6, ovRow1.Data);
         }
         finally
         {

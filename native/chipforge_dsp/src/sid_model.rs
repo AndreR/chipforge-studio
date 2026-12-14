@@ -313,6 +313,55 @@ pub fn genome_uses_pulse(g: &SidGenome) -> bool {
     (0x40..0xE0).contains(&fw) && (fw & 0x40) != 0
 }
 
+#[inline]
+pub(crate) fn initial_pulse_width(genome: &SidGenome) -> i32 {
+    let init_pw = if genome.pt_len > 0 && genome.pt_l[0] >= 0x80 && genome.pt_l[0] != 0xFF {
+        (((genome.pt_l[0] & 0x0F) as i32) << 8) | (genome.pt_r[0] as i32)
+    } else {
+        (genome.pt_init & 0x0FFF) as i32
+    };
+    if init_pw == 0 { 0x0800 } else { init_pw }
+}
+
+#[inline]
+pub(crate) fn genome_has_stbl(genome: &SidGenome, cur_vibdelay: u8) -> bool {
+    let vib_cmp = genome.vib_cmp & 0x7F;
+    genome.has_vib != 0 || (cur_vibdelay > 0 && vib_cmp > 0 && genome.vib_shift > 0)
+}
+
+#[inline]
+pub(crate) fn genome_runs_pulse_exec(genome: &SidGenome, init_wt_wave: u8) -> bool {
+    let wt_len = (genome.wt_len as usize).min(16);
+    let wt_cmd_uses_pulse = (0..wt_len).any(|i| {
+        let w = genome.wt_wave[i];
+        let n = genome.wt_note[i];
+        (w == 0xF7 && (0x40..0xE0).contains(&n) && (n & 0x40) != 0) || (w == 0xF9 && n > 0)
+    });
+    genome_uses_pulse(genome)
+        || genome.pt_len > 0
+        || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0)
+        || wt_cmd_uses_pulse
+}
+
+#[inline]
+pub(crate) fn filter_is_active_for_voice_bit(sf: &FilterSpec, voice_bit: u8) -> bool {
+    sf.filt_enabled != 0
+        && ((sf.filt_voice_mask & voice_bit) != 0
+            || (sf.ft_len > 0
+                && (0..(sf.ft_len as usize).min(16)).any(|i| {
+                    sf.ft_l[i] >= 0x80 && sf.ft_l[i] != 0xFF && (sf.ft_r[i] & voice_bit) != 0
+                })))
+}
+
+#[inline]
+pub(crate) fn normalize_fmode_for_single_voice(frame_fmode: &mut [u8], voice_bit: u8) {
+    if voice_bit != 0x01 {
+        for m in frame_fmode.iter_mut() {
+            *m = (*m & 0xF0) | u8::from((*m & voice_bit) != 0);
+        }
+    }
+}
+
 pub(crate) fn genome_patch_flags(g: &SidGenome, f: Option<&FilterSpec>) -> u32 {
     let wt_len = (g.wt_len as usize).min(16);
     let mut has_porta = false;
@@ -775,13 +824,15 @@ impl FastGt2SidRenderer {
             }
         };
 
+        let f_res = fs.filt_res & 0x0F;
+        let f_mask = fs.filt_voice_mask & 0x0F;
         let mut f_mode = fs.filt_mode & 0xF0;
         if (f_mode & 0x70) == 0 {
             f_mode = 0x90;
         } else {
             f_mode |= 0x80;
         }
-        let f_res = fs.filt_res & 0x0F;
+        f_mode |= f_mask;
         let cut_floor: u8 = if self.is_6581 { 0x34 } else { 0x04 };
         let f_cut = apply_filter_keytrack(
             fs.filt_cutoff.clamp(cut_floor, 0xFF),
@@ -795,7 +846,7 @@ impl FastGt2SidRenderer {
             let s1_bypass = (fs.filt_mode & 0x70) == 0;
             let s1_fmode = if s1_bypass { 0x00 } else { f_mode };
             let s2_bypass = (fs.filt_stage2_mode & 0x70) == 0;
-            let s2_fmode = if s2_bypass { 0x00 } else { 0x80 | (fs.filt_stage2_mode & 0x70) };
+            let s2_fmode = if s2_bypass { 0x00 } else { 0x80 | (fs.filt_stage2_mode & 0x70) | f_mask };
             let s2_res = (fs.filt_stage2_res_mask >> 4) & 0x0F;
             let s2_cut = apply_filter_keytrack(
                 fs.filt_stage2_cutoff.clamp(cut_floor, 0xFF),
@@ -860,7 +911,7 @@ impl FastGt2SidRenderer {
                     if c_filttime == 0 {
                         let b_l = ft_l[c_ft_ptr - 1];
                         if b_l >= 0x80 && b_l != 0xFF {
-                            c_filt_mode = b_l & 0xF0;
+                            c_filt_mode = (b_l & 0xF0) | (ft_r[c_ft_ptr - 1] & 0x0F);
                             c_filt_res = (ft_r[c_ft_ptr - 1] >> 4) & 0x0F;
                             c_ft_ptr += 1;
                             if c_ft_ptr <= ft_l.len() && ft_l[c_ft_ptr - 1] == 0x00 {
@@ -897,6 +948,7 @@ impl FastGt2SidRenderer {
         &self,
         dry_out: &[f32],
         voice_is_filtered: bool,
+        voice_bit: u8,
         frame_cut: &[u8],
         frame_res: &[u8],
         frame_fmode: &[u8],
@@ -974,7 +1026,11 @@ impl FastGt2SidRenderer {
             let dc_out = filter.settle_dc(voice_dc);
             extfilt.reset_with_dc(dc_out);
         } else {
-            let vmask0 = if (frame_fmode[0] & 0x80) != 0 { 0x01 } else { 0x00 };
+            let vmask0 = if (frame_fmode[0] & 0x80) != 0 && (frame_fmode[0] & voice_bit) != 0 {
+                0x01
+            } else {
+                0x00
+            };
             filter.write_fc_lo(0x00);
             filter.write_fc_hi(frame_cut[0]);
             filter.write_res_filt((frame_res[0] << 4) | vmask0);
@@ -989,7 +1045,11 @@ impl FastGt2SidRenderer {
                 let f = (i / spf).min(n_frames - 1);
                 if f != prev_f {
                     prev_f = f;
-                    let vmask = if (frame_fmode[f] & 0x80) != 0 { 0x01 } else { 0x00 };
+                    let vmask = if (frame_fmode[f] & 0x80) != 0 && (frame_fmode[f] & voice_bit) != 0 {
+                        0x01
+                    } else {
+                        0x00
+                    };
                     filter.write_fc_lo(0x00);
                     filter.write_fc_hi(frame_cut[f]);
                     filter.write_res_filt((frame_res[f] << 4) | vmask);
@@ -1470,11 +1530,7 @@ impl FastGt2SidRenderer {
         let c_note = (midi_pitch - 12).clamp(0, 95);
         let mut c_lastnote = c_note;
         let mut c_freq: i32 = gt2_note_to_freq_word(c_note) as i32;
-        let mut c_pulse: i32 = if genome.pt_len > 0 && genome.pt_l[0] >= 0x80 {
-            (((genome.pt_l[0] & 0x0F) as i32) << 8) | (genome.pt_r[0] as i32)
-        } else {
-            (genome.pt_init & 0x0FFF) as i32
-        };
+        let mut c_pulse: i32 = initial_pulse_width(genome);
         let mut c_pulsetime: u8 = 0;
         let mut c_pt_ptr: usize = 1;
         let mut c_wt_ptr: usize = 1;
@@ -1484,7 +1540,7 @@ impl FastGt2SidRenderer {
         // GT2 StL sets bit 7 ($80) as calculated-vibrato flag; hardware strips it via & 0x7F (gplay.c:788).
         let vib_cmp = genome.vib_cmp & 0x7F;
         let vib_shift = genome.vib_shift.clamp(2, 7);
-        let c_has_stbl = c_vibdelay > 0 || genome.has_vib != 0;
+        let c_has_stbl = genome_has_stbl(genome, c_vibdelay);
         let mut c_vibtime: u8 = 0;
         let mut c_porta_speed: i32 = 0;
 
@@ -1499,9 +1555,7 @@ impl FastGt2SidRenderer {
             firstwave
         };
         let mut c_gate: u8 = 0xFF;
-        let run_pulse_exec = genome_uses_pulse(genome)
-            || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0)
-            || voices_mode >= 2;
+        let run_pulse_exec = genome_runs_pulse_exec(genome, init_wt_wave) || voices_mode >= 2;
         let (pt_l, pt_r) = if run_pulse_exec {
             self.build_temp_ptbl(genome)
         } else {
@@ -1759,10 +1813,7 @@ impl FastGt2SidRenderer {
         midi_pitch: i32,
     ) -> Vec<f32> {
         let voice_bit = 1u8 << (role_ch & 0x07);
-        let voice_is_filtered = match section_filter {
-            Some(sf) if sf.filt_enabled != 0 => (sf.filt_voice_mask & voice_bit) != 0,
-            _ => false,
-        };
+        let voice_is_filtered = section_filter.is_some_and(|sf| filter_is_active_for_voice_bit(sf, voice_bit));
 
         let (frame_cut, frame_res, frame_fmode) = if voice_is_filtered {
             self.compute_filter_frames_raw(section_filter, n_frames, midi_pitch)
@@ -1772,6 +1823,7 @@ impl FastGt2SidRenderer {
         let mut out = self.apply_resid_fp_filter(
             dry_out,
             voice_is_filtered,
+            voice_bit,
             &frame_cut,
             &frame_res,
             &frame_fmode,
@@ -1926,7 +1978,7 @@ impl FastGt2SidRenderer {
                     c_note = (nw.midi_pitch - 12).clamp(0, 95);
                     c_lastnote = c_note;
                     c_freq = gt2_note_to_freq_word(c_note) as i32;
-                    c_pulse = (genome.pt_init & 0x0FFF) as i32;
+                    c_pulse = initial_pulse_width(genome);
                     c_pulsetime = 0;
                     c_pt_ptr = 1;
                     c_wt_ptr = 1;
@@ -1934,7 +1986,7 @@ impl FastGt2SidRenderer {
                     c_vibdelay = genome.vibdelay;
                     vib_cmp = genome.vib_cmp & 0x7F;
                     vib_shift = genome.vib_shift.clamp(2, 7);
-                    c_has_stbl = c_vibdelay > 0 || genome.has_vib != 0;
+                    c_has_stbl = genome_has_stbl(genome, c_vibdelay);
                     c_vibtime = 0;
                     c_porta_speed = 0;
                     let firstwave = genome.firstwave;
@@ -1949,8 +2001,7 @@ impl FastGt2SidRenderer {
                         firstwave
                     };
                     c_gate = 0xFF;
-                    run_pulse_exec = genome_uses_pulse(genome)
-                        || ((0x40..0xE0).contains(&init_wt_wave) && (init_wt_wave & 0x40) != 0);
+                    run_pulse_exec = genome_runs_pulse_exec(genome, init_wt_wave);
                     if run_pulse_exec {
                         let (pl, pr) = self.build_temp_ptbl(genome);
                         pt_l = pl;
@@ -2903,6 +2954,7 @@ pub fn render_sidfont_sequence_stereo_with_voices(
     struct NoteLayerFrames {
         vf: VoiceFrameSequence,
         has_filter: bool,
+        voice_bit: u8,
         f_cut: Vec<u8>,
         f_res: Vec<u8>,
         f_mode: Vec<u8>,
@@ -2937,7 +2989,7 @@ pub fn render_sidfont_sequence_stereo_with_voices(
                 lspec.detune_cents,
             );
             let voice_bit = 1u8 << (lspec.genome.role_ch & 0x07);
-            let has_filter = lspec.filter.filt_enabled != 0 && (lspec.filter.filt_voice_mask & voice_bit) != 0;
+            let has_filter = filter_is_active_for_voice_bit(&lspec.filter, voice_bit);
             let (f_cut, f_res, f_mode) = if has_filter {
                 renderer.compute_filter_frames_raw(Some(&lspec.filter), span_f.max(vf.n_frames), an.midi_pitch)
             } else {
@@ -2951,6 +3003,7 @@ pub fn render_sidfont_sequence_stereo_with_voices(
             per_chip.push(NoteLayerFrames {
                 vf,
                 has_filter,
+                voice_bit,
                 f_cut,
                 f_res,
                 f_mode,
@@ -3118,16 +3171,18 @@ pub fn render_sidfont_sequence_stereo_with_voices(
                     chips[c_idx].write_voice_frame(sv, v_ctrl, v_freq, v_mod_freq, v_pw, ad, sr_v, v_use_mod, v_gain);
 
                     if nl.has_filter {
-                        filt_mask |= 1u8 << sv;
                         let ff_idx = rel_f.min(nl.f_cut.len().saturating_sub(1));
-                        let replace = best_filt.map_or(true, |bf| an.seq_id >= bf.0);
-                        if replace {
-                            best_filt = Some((
-                                an.seq_id,
-                                nl.f_cut[ff_idx],
-                                nl.f_res[ff_idx],
-                                nl.f_mode[ff_idx],
-                            ));
+                        if (nl.f_mode[ff_idx] & 0x80) != 0 && (nl.f_mode[ff_idx] & nl.voice_bit) != 0 {
+                            filt_mask |= 1u8 << sv;
+                            let replace = best_filt.map_or(true, |bf| an.seq_id >= bf.0);
+                            if replace {
+                                best_filt = Some((
+                                    an.seq_id,
+                                    nl.f_cut[ff_idx],
+                                    nl.f_res[ff_idx],
+                                    nl.f_mode[ff_idx],
+                                ));
+                            }
                         }
                     }
                 }
@@ -3281,4 +3336,256 @@ pub fn render_sidfont_sequence_stereo_with_voices(
         }
     }
     (stereo, voice_bufs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_mask_zero_preserved_in_compute_and_apply_resid_fp() {
+        for is_6581 in [false, true] {
+            let renderer = FastGt2SidRenderer::new(44100, is_6581, 1);
+            let mut g = SidGenome::default();
+            g.firstwave = 0x21;
+            g.wt_len = 1;
+            g.wt_wave[0] = 0x21;
+            g.wt_note[0] = 0x00;
+
+            let (dry, n_frames, has_t0, _) =
+                renderer.synthesize_prefilter_dry_with_len_detuned_exact_ex(
+                    &g, 60, 0.25, 1.0, 1, false, 0.0, false, None, None,
+                );
+            let unfiltered = renderer.apply_filter_to_dry_ex(
+                &dry, n_frames, has_t0, None, 0, false, false, 60,
+            );
+
+            // 1. FTBL with explicit 0x0 voice mask even when filt_voice_mask is non-zero (0x01)
+            // Use HP mode (0xC0) at high cutoff (0xF0) so filtering strongly attenuates the 261 Hz sawtooth.
+            let mut fs_ftbl_zero = FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0xC0,
+                filt_cutoff: 0xF0,
+                filt_res: 0x08,
+                filt_voice_mask: 0x01,
+                ft_len: 2,
+                ft_loop: -1,
+                ..Default::default()
+            };
+            fs_ftbl_zero.ft_l[0] = 0xC0;
+            fs_ftbl_zero.ft_r[0] = 0x80; // res=8, mask=0x00
+            fs_ftbl_zero.ft_l[1] = 0x00;
+            fs_ftbl_zero.ft_r[1] = 0xF0;
+
+            let (_, _, fmodes) = renderer.compute_filter_frames_raw(Some(&fs_ftbl_zero), 4, 60);
+            assert!(
+                fmodes.iter().all(|&m| (m & 0x0F) == 0x00),
+                "compute_filter_frames_raw must preserve ft_r & 0x0F == 0, got {fmodes:?}"
+            );
+
+            let masked_zero = renderer.apply_filter_to_dry_ex(
+                &dry, n_frames, has_t0, Some(&fs_ftbl_zero), 0, false, false, 60,
+            );
+            if !is_6581 {
+                let max_diff_ftbl: f32 = unfiltered
+                    .iter()
+                    .zip(masked_zero.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(
+                    max_diff_ftbl < 1e-4,
+                    "8580 FTBL mask 0x00 must match unfiltered (max_diff={max_diff_ftbl})"
+                );
+            } else {
+                // On 6581, mode=HP with mask=0x00 still models intermixing_leaks from vf,
+                // but does NOT high-pass attenuate the voice (unlike mask=0x01 at cutoff 0xF0).
+                let mut fs_ftbl_one = fs_ftbl_zero;
+                fs_ftbl_one.ft_r[0] = 0x81; // res=8, mask=0x01
+                let masked_one = renderer.apply_filter_to_dry_ex(
+                    &dry, n_frames, has_t0, Some(&fs_ftbl_one), 0, false, false, 60,
+                );
+                let rms = |buf: &[f32]| -> f32 {
+                    (buf.iter().map(|&x| x * x).sum::<f32>() / buf.len().max(1) as f32).sqrt()
+                };
+                let rms_unfilt = rms(&unfiltered);
+                let rms_zero = rms(&masked_zero);
+                let rms_one = rms(&masked_one);
+                assert!(
+                    (rms_zero - rms_unfilt).abs() < 0.05 && rms_zero > rms_one * 1.5,
+                    "6581 FTBL mask 0x00 must bypass HP cutoff (unfilt={rms_unfilt:.4}, zero={rms_zero:.4}, filtered={rms_one:.4})"
+                );
+            }
+
+            // 2. Static filt_voice_mask == 0x00 must also preserve 0x00 in compute_filter_frames_raw
+            let fs_static_zero = FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0x90,
+                filt_cutoff: 0x10,
+                filt_res: 0x08,
+                filt_voice_mask: 0x00,
+                ..Default::default()
+            };
+            let (_, _, static_fmodes) = renderer.compute_filter_frames_raw(Some(&fs_static_zero), 4, 60);
+            assert!(
+                static_fmodes.iter().all(|&m| (m & 0x0F) == 0x00),
+                "compute_filter_frames_raw must preserve filt_voice_mask == 0, got {static_fmodes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pt_len_nonzero_runs_pulse_exec_and_init_pw_in_frames_and_sequence() {
+        let renderer = FastGt2SidRenderer::new(44100, false, 1);
+        let mut g = SidGenome {
+            ad: 0x00,
+            sr: 0xF0,
+            firstwave: 0x09,
+            pt_init: 0x0700,
+            wt_len: 2,
+            wt_loop: -1,
+            pt_len: 3,
+            pt_loop: 1,
+            ..Default::default()
+        };
+        // WTBL starts on triangle, then switches to pulse via $F7 0x41
+        g.wt_wave[0] = 0x11;
+        g.wt_note[0] = 0x00;
+        g.wt_wave[1] = 0xF7;
+        g.wt_note[1] = 0x41;
+        // PTBL: row 0 sets 0x0240 (1 frame), row 1 ramps +0x20 for 2 ticks
+        g.pt_l[0] = 0x82;
+        g.pt_r[0] = 0x40;
+        g.pt_l[1] = 0x02;
+        g.pt_r[1] = 0x20;
+        g.pt_l[2] = 0x02;
+        g.pt_r[2] = 0xE0;
+
+        let vf = renderer.build_voice_frames_ex(&g, 60, 0.30, 1.0, 1, false, None, None, 0.0);
+        assert_eq!(vf.frame_pw[0], 0x0240, "build_voice_frames_ex must initialize PW from pt_l[0]/pt_r[0]");
+        assert_eq!(vf.frame_pw[1], 0x0240, "frame 1 executes PTBL row 0 (0x82 0x40)");
+        assert_eq!(vf.frame_pw[2], 0x0260, "frame 2 must step PTBL row 1 (+0x20) when pt_len > 0");
+        assert_eq!(vf.frame_pw[3], 0x0280);
+
+        // synthesize_channel_sequence_dry must also initialize from pt_l[0]/pt_r[0] and step PTBL
+        // (verified by comparing against identical genome with static pt_init=0x0700 & pt_len=0)
+        let mut g_static = g;
+        g_static.pt_len = 0;
+        let seq_pt = renderer.synthesize_channel_sequence_dry(&[(0.0, 0.25, &g, 60, 1.0)], 0.30);
+        let seq_static = renderer.synthesize_channel_sequence_dry(&[(0.0, 0.25, &g_static, 60, 1.0)], 0.30);
+        let diff_rms = (seq_pt
+            .iter()
+            .zip(seq_static.iter())
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f32>()
+            / seq_pt.len() as f32)
+            .sqrt();
+        assert!(
+            diff_rms > 0.01,
+            "sequence dry render with pt_len > 0 must use PTBL PW instead of static pt_init (diff_rms={diff_rms})"
+        );
+    }
+
+    #[test]
+    fn vibrato_check_requires_valid_cmp_and_shift_when_has_vib_zero() {
+        let renderer = FastGt2SidRenderer::new(44100, false, 1);
+        let mut g = SidGenome {
+            firstwave: 0x41,
+            has_vib: 0,
+            vibdelay: 2,
+            vib_cmp: 0,
+            vib_shift: 0,
+            wt_len: 1,
+            ..Default::default()
+        };
+        g.wt_wave[0] = 0x41;
+        g.wt_note[0] = 0x00;
+
+        let vf = renderer.build_voice_frames_ex(&g, 60, 0.30, 1.0, 1, false, None, None, 0.0);
+        let f0 = vf.frame_freq[0];
+        assert!(
+            vf.frame_freq.iter().all(|&f| f == f0),
+            "leftover vibdelay with has_vib=0 and zero vib_cmp/vib_shift must not modulate pitch"
+        );
+    }
+
+    #[test]
+    fn sequence_render_respects_per_voice_ftbl_mask() {
+        let mut g = SidGenome::default();
+        g.role_ch = 0; // voice_bit = 0x01
+        g.firstwave = 0x21;
+        g.wt_len = 1;
+        g.wt_wave[0] = 0x21;
+        g.wt_note[0] = 0x00;
+
+        let mut fs_other_voice = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xC0,
+            filt_cutoff: 0xF0,
+            filt_res: 0x08,
+            filt_voice_mask: 0x01,
+            ft_len: 2,
+            ft_loop: -1,
+            ..Default::default()
+        };
+        fs_other_voice.ft_l[0] = 0xC0;
+        fs_other_voice.ft_r[0] = 0x82; // res=8, mask=0x02 (voice 2 only, NOT role_ch 0)
+        fs_other_voice.ft_l[1] = 0x00;
+        fs_other_voice.ft_r[1] = 0xF0;
+
+        let mut fs_this_voice = fs_other_voice;
+        fs_this_voice.ft_r[0] = 0x81; // res=8, mask=0x01 (voice 1)
+
+        let tier = SidSequenceTier {
+            layer_offset: 0,
+            layer_count: 1,
+            voices_per_chip: 1,
+            target_chip: 0,
+            is_same_chip: 1,
+            _pad: 0,
+        };
+        let note = SidSequenceNote {
+            start_sec: 0.0,
+            gate_sec: 0.25,
+            midi_pitch: 60,
+            velocity_dyn: 1.0,
+            channel: 0,
+            tier_index: 0,
+        };
+        let render = |f: FilterSpec| {
+            let layer = SequenceLayerSpec {
+                genome: g,
+                filter: f,
+                detune_cents: 0.0,
+                vol: 15,
+            };
+            render_sidfont_sequence_stereo_with_voices(
+                &[tier], &[layer], &[note], 0.30, false, 1, false, 44100,
+            )
+            .0
+        };
+
+        let wav_unfilt = render(FilterSpec::default());
+        let wav_other = render(fs_other_voice);
+        let wav_this = render(fs_this_voice);
+
+        let max_diff_unfilt = wav_unfilt
+            .iter()
+            .zip(wav_other.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        let max_diff_filt = wav_this
+            .iter()
+            .zip(wav_other.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+
+        assert!(
+            max_diff_unfilt < 1e-4,
+            "sequence render with FTBL mask 0x02 for role_ch 0 must bypass filter (diff={max_diff_unfilt})"
+        );
+        assert!(
+            max_diff_filt > 0.05,
+            "sequence render with FTBL mask 0x02 must differ from active HP mask 0x01 (diff={max_diff_filt})"
+        );
+    }
 }

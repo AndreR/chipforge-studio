@@ -2221,9 +2221,16 @@ impl ChipChunkRenderState {
                     let ch = &mut self.chips[chip_idx].channels[v_idx];
                     step_gt2_toneporta(ch, note_b, &self.st_l, &self.st_r);
                 }
-                0x04 if note_b > 0 => {
+                0x04 => {
                     let ch = &mut self.chips[chip_idx].channels[v_idx];
-                    step_gt2_vibrato(ch, note_b as usize, &self.st_l, &self.st_r);
+                    if note_b == 0 {
+                        ch.st_ptr = 0;
+                        ch.vibtime = 0;
+                        ch.vibdelay = 0;
+                    } else {
+                        step_gt2_vibrato(ch, note_b as usize, &self.st_l, &self.st_r);
+                        skip_tickn = true;
+                    }
                 }
                 0x05 => self.chips[chip_idx].channels[v_idx].ad = note_b,
                 0x06 => self.chips[chip_idx].channels[v_idx].sr = note_b,
@@ -2291,6 +2298,7 @@ impl ChipChunkRenderState {
                     ch.freq = gt2_note_to_freq_word(eff_n);
                     ch.vibtime = 0;
                     ch.last_note = eff_n;
+                    ch.arp_offset = 0;
                     skip_tickn = true;
                 }
             }
@@ -2620,9 +2628,6 @@ impl ChipChunkRenderState {
                     && self.chips[c_idx].channels[v_idx].cmd_data != 0;
                 if is_inline_arp {
                     let ch = &mut self.chips[c_idx].channels[v_idx];
-                    if skip_tickn {
-                        ch.arp_offset = 0;
-                    }
                     let semi_off = match tick_in_row % 3 {
                         1 => (ch.cmd_data >> 4) as i32,
                         2 => (ch.cmd_data & 0x0F) as i32,
@@ -5443,6 +5448,93 @@ mod tests {
 
         assert_eq!(regs_t0[11], 0x11, "V1 tick-0 711 must not be overwritten by 1-step WTBL (0x41)");
         assert_eq!(regs_t1[11], 0x11, "V1 tick-1 must remain 0x11 because WTBL step 1 already consumed on tick 0");
+
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn wtbl_fa_runs_filterexec_same_tick_and_f4_vibrato_parity() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let sr = 44100u32;
+        let chip_is_6581 = [false];
+        // PAL 50Hz => 0.02s/tick; 6 ticks/row (0.12s/row)
+        let row_times = [0.0f64, 0.12];
+        // STBL #1 = 0x84, 0x04 (calc vib cmp=4, shift=4)
+        let st_l = [0x84u8];
+        let st_r = [0x04u8];
+        // FTBL:
+        // 1: 90 21 (LP, res=2, mask=1), 2: 00 40 (cut=0x40), 3: FF 00
+        // 4: C0 72 (HP, res=7, mask=2), 5: 00 98 (cut=0x98), 6: FF 00
+        let ft_l = [0x90u8, 0x00, 0xFF, 0xC0, 0x00, 0xFF];
+        let ft_r = [0x21u8, 0x40, 0x00, 0x72, 0x98, 0x00];
+        // WTBL:
+        // Inst 1 (FirstWave=0x41, StPtr=1, VibDelay=1, WtPtr=1):
+        //   1: F4 01 (steps vib once on tick 1 — must NOT double-step with st_ptr=1!)
+        //   2: F4 00 (stops st_ptr vibrato on tick 2)
+        //   3: FA 04 (jumps FTBL to row 4 -> takes effect on tick 3!)
+        //   4: FE 00
+        let wt_l = [0xF4u8, 0xF4, 0xFA, 0xFE];
+        let wt_r = [0x01u8, 0x00, 0x04, 0x00];
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x00,
+            sr: 0xF0,
+            gate_timer: 0x82,
+            first_wave: 0x41,
+            vib_delay: 1,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 1,
+            pt_ptr: 0,
+            ft_ptr: 1,
+            st_ptr: 1,
+        }];
+        let rows = [
+            NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: GT2_CMD_NONE, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+        ];
+
+        let total = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0, 1, &row_times, &rows, &insts,
+            &wt_l, &wt_r, &[], &[], &ft_l, &ft_r, &st_l, &st_r, false,
+        );
+        assert!(total > 0);
+        wait_for_progressive_done(total);
+
+        let regs_at = |t_sec: f64| -> [u8; 25] {
+            let f = (t_sec * sr as f64).round() as usize;
+            get_chip_regs_at(0, f).expect("regs must exist")
+        };
+
+        let base_freq = gt2_note_to_freq_word(48);
+        let (_, expected_vib_spd) = calc_gt2_vibrato_speed(48, st_l[0], st_r[0]);
+
+        // Tick 0: FirstWave=0x41 skips WTBL; freq == base_freq; FTBL row 1 (cut=0x40, res=2, mask=1)
+        let r0 = regs_at(0.01);
+        assert_eq!(u16::from_le_bytes([r0[0], r0[1]]), base_freq);
+        assert_eq!(r0[22], 0x40);
+        assert_eq!(r0[23], 0x21);
+
+        // Tick 1: WTBL F4 01 steps vibrato ONCE (must NOT double-step via st_ptr=1!)
+        let r1 = regs_at(0.03);
+        let f1 = u16::from_le_bytes([r1[0], r1[1]]) as i32;
+        assert_eq!(
+            (f1 - base_freq as i32).abs(),
+            expected_vib_spd,
+            "WTBL $F4 > 0 with st_ptr > 0 must step vibrato exactly once per tick"
+        );
+
+        // Tick 2: WTBL F4 00 clears st_ptr vibrato -> freq holds steady at f1 on tick 2 & tick 3
+        let r2 = regs_at(0.05);
+        assert_eq!(u16::from_le_bytes([r2[0], r2[1]]) as i32, f1);
+
+        // Tick 3: WTBL FA 04 triggers FTBL row 4 on the SAME tick (cut=0x98, res=7, mask=2, HP=0x40)
+        let r3 = regs_at(0.07);
+        assert_eq!(u16::from_le_bytes([r3[0], r3[1]]) as i32, f1);
+        assert_eq!(r3[22], 0x98);
+        assert_eq!(r3[23], 0x72);
+        assert_eq!(r3[24] & 0x70, 0x40);
 
         crate::chipforge_audio_stop();
     }

@@ -59,6 +59,7 @@ fn build_static_filter_frames(
     } else {
         f_mode |= 0x80;
     }
+    f_mode |= f.filt_voice_mask & 0x0F;
     let f_res = f.filt_res & 0x0F;
     let cut_floor = if is_6581 { 0x34 } else { 0x04 };
     let f_cut = apply_filter_keytrack(
@@ -1832,7 +1833,7 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
     );
 
     let cutoffs = [0x14u8, 0x30, 0x58, 0x88, 0xC0, 0xF0];
-    let modes = [0x90u8, 0xA0, 0xC0, 0xB0]; // LP, BP, HP, LP+BP
+    let modes = [0x91u8, 0xA1, 0xC1, 0xB1]; // LP, BP, HP, LP+BP (voice 1 masked)
     let mut filter_frames = Vec::new();
     let mut filt_genomes = Vec::new();
     let mut dry_indices = Vec::new();
@@ -2317,5 +2318,130 @@ fn test_four_stream_concurrent_loss_and_wav_parity() {
     });
     let dt_ms = t0.elapsed().as_secs_f64() * 1e3;
     eprintln!("4-thread concurrent 4x stream pool test PASS (16 rounds x 96 notes in {dt_ms:.2}ms)");
+}
+
+#[test]
+fn test_ftbl_voice_mask_cpu_gpu_parity() {
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("skipping CUDA test: no CUDA GPU available");
+        return;
+    };
+    let sr = 48_000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let gate_sec = 0.30;
+
+    let mut g_ch0 = SidGenome::default();
+    g_ch0.role_ch = 0;
+    g_ch0.firstwave = 0x21;
+    g_ch0.wt_len = 1;
+    g_ch0.wt_wave[0] = 0x21;
+    g_ch0.ad = 0x09;
+    g_ch0.sr = 0xA6;
+
+    // Case 1: static filt_voice_mask == 0x00, but FTBL row 0 enables voice 1 (0x01)
+    let mut fs_ftbl_only = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xC0,
+        filt_cutoff: 0xF0,
+        filt_res: 0x08,
+        filt_voice_mask: 0x00,
+        ft_len: 2,
+        ft_loop: -1,
+        ..Default::default()
+    };
+    fs_ftbl_only.ft_l[0] = 0xC0;
+    fs_ftbl_only.ft_r[0] = 0x81;
+    fs_ftbl_only.ft_l[1] = 0x00;
+    fs_ftbl_only.ft_r[1] = 0xF0;
+
+    // Case 2: FTBL starts filtered (0x81), then switches mid-note to mask 0x00 (bypass) / 0x02 (other voice)
+    let mut fs_ftbl_toggle = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xC0,
+        filt_cutoff: 0xF0,
+        filt_res: 0x08,
+        filt_voice_mask: 0x01,
+        ft_len: 5,
+        ft_loop: -1,
+        ..Default::default()
+    };
+    fs_ftbl_toggle.ft_l[0] = 0xC0;
+    fs_ftbl_toggle.ft_r[0] = 0x81;
+    fs_ftbl_toggle.ft_l[1] = 0x00;
+    fs_ftbl_toggle.ft_r[1] = 0xF0;
+    fs_ftbl_toggle.ft_l[2] = 0x04;
+    fs_ftbl_toggle.ft_r[2] = 0x00;
+    fs_ftbl_toggle.ft_l[3] = 0xC0;
+    fs_ftbl_toggle.ft_r[3] = 0x82; // voice 2 only -> must bypass voice 1!
+    fs_ftbl_toggle.ft_l[4] = 0x00;
+    fs_ftbl_toggle.ft_r[4] = 0xF0;
+
+    // Case 3: role_ch == 2 (voice_bit = 0x04), FTBL row enables 0x04
+    let mut g_ch2 = g_ch0;
+    g_ch2.role_ch = 2;
+    let mut fs_ch2 = fs_ftbl_only;
+    fs_ch2.ft_r[0] = 0x84;
+
+    let cases: [(&str, &SidGenome, &FilterSpec); 3] = [
+        ("ftbl_only_mask_zero_static", &g_ch0, &fs_ftbl_only),
+        ("ftbl_midnote_bypass_other_voice", &g_ch0, &fs_ftbl_toggle),
+        ("role_ch2_ftbl_voice_bit", &g_ch2, &fs_ch2),
+    ];
+
+    for (name, g, fs) in cases {
+        let vf = renderer.build_voice_frames(g, 60, gate_sec, 1.0, 1, false, None, 0.0);
+        let voice_bit = 1u8 << (g.role_ch & 0x07);
+        let voice_is_filtered = crate::sid_model::filter_is_active_for_voice_bit(fs, voice_bit);
+        assert!(voice_is_filtered, "{name}: expected voice_is_filtered=true");
+        let (frame_cut, frame_res, mut frame_fmode) =
+            renderer.compute_filter_frames_raw(Some(fs), vf.n_frames, 60);
+        crate::sid_model::normalize_fmode_for_single_voice(&mut frame_fmode, voice_bit);
+
+        let nf = vf.n_frames;
+        let n_out = nf * spf;
+        let job = GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: frame_cut.clone(),
+            frame_res: frame_res.clone(),
+            frame_fmode: frame_fmode.clone(),
+            voice_is_filtered,
+            trim_test_f0: false,
+            ring_mod_ratio: g.ring_mod_ratio,
+        };
+        let (cpu_wav, _) =
+            renderer.synthesize_genome_ex(g, 60, gate_sec, 1.0, 1, Some(fs), false, true);
+        let (gpu_wavs, _) = eng
+            .render_fused_batch_ex(&[job], nf, spf, n_out, sr, false, true, true)
+            .unwrap();
+        let fused_err = max_abs_diff(&cpu_wav, &gpu_wavs[0]);
+        assert!(
+            fused_err <= 5e-5,
+            "{name} fused CPU/GPU parity mismatch: max_abs_err={fused_err:.3e}"
+        );
+
+        let (dry, dry_nf, _, _) =
+            renderer.synthesize_prefilter_dry_ex(g, 60, gate_sec, 1.0, 1, false, true);
+        let grid_outs = eng
+            .apply_filter_grid_batch(
+                &dry,
+                dry_nf,
+                &[(frame_cut, frame_res, frame_fmode, voice_is_filtered)],
+                n_out,
+                sr,
+                false,
+                true,
+            )
+            .unwrap();
+        let grid_err = max_abs_diff(&cpu_wav, &grid_outs[0]);
+        assert!(
+            grid_err <= 5e-5,
+            "{name} apply_filter_grid CPU/GPU parity mismatch: max_abs_err={grid_err:.3e}"
+        );
+    }
 }
 }

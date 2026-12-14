@@ -616,9 +616,12 @@ fn render_pool_patches(
             );
             let nf = vf.n_frames;
             let voice_bit = 1u8 << (g.role_ch & 0x07);
-            let voice_is_filtered = f.filt_enabled != 0 && (f.filt_voice_mask & voice_bit) != 0;
-            let (frame_cut, frame_res, frame_fmode) =
+            let voice_is_filtered = crate::sid_model::filter_is_active_for_voice_bit(f, voice_bit);
+            let (frame_cut, frame_res, mut frame_fmode) =
                 renderer.compute_filter_frames_raw(if voice_is_filtered { Some(f) } else { None }, nf, anchor_pitch);
+            if voice_is_filtered {
+                crate::sid_model::normalize_fmode_for_single_voice(&mut frame_fmode, voice_bit);
+            }
             jobs.push(GpuNoteJob {
                 frame_ctrl: vf.frame_ctrl,
                 frame_freq: vf.frame_freq,
@@ -1353,9 +1356,12 @@ fn render_discover_features(
             );
             let nf = vf.n_frames;
             let voice_bit = 1u8 << (g.role_ch & 0x07);
-            let voice_is_filtered = f.filt_enabled != 0 && (f.filt_voice_mask & voice_bit) != 0;
-            let (frame_cut, frame_res, frame_fmode) =
+            let voice_is_filtered = crate::sid_model::filter_is_active_for_voice_bit(f, voice_bit);
+            let (frame_cut, frame_res, mut frame_fmode) =
                 renderer.compute_filter_frames_raw(if voice_is_filtered { Some(f) } else { None }, nf, anchor_pitch);
+            if voice_is_filtered {
+                crate::sid_model::normalize_fmode_for_single_voice(&mut frame_fmode, voice_bit);
+            }
             jobs.push(GpuNoteJob {
                 frame_ctrl: vf.frame_ctrl,
                 frame_freq: vf.frame_freq,
@@ -1953,9 +1959,12 @@ pub fn discover_drum_score_batch(
             );
             let nf = vf.n_frames;
             let voice_bit = 1u8 << (g.role_ch & 0x07);
-            let voice_is_filtered = f.filt_enabled != 0 && (f.filt_voice_mask & voice_bit) != 0;
-            let (frame_cut, frame_res, frame_fmode) =
+            let voice_is_filtered = crate::sid_model::filter_is_active_for_voice_bit(f, voice_bit);
+            let (frame_cut, frame_res, mut frame_fmode) =
                 renderer.compute_filter_frames_raw(if voice_is_filtered { Some(f) } else { None }, nf, anchor_pitch);
+            if voice_is_filtered {
+                crate::sid_model::normalize_fmode_for_single_voice(&mut frame_fmode, voice_bit);
+            }
             jobs.push(GpuNoteJob {
                 frame_ctrl: vf.frame_ctrl,
                 frame_freq: vf.frame_freq,

@@ -819,6 +819,12 @@ public sealed partial class PreviewController : ObservableObject
         _sidCountDirty = false;
         _channelMuteDirty = false;
         _reRenderTimer.Stop();
+        if (IsSidPreview)
+        {
+            _prewarmTimer.Stop();
+            _prewarmSeq++;
+            IsPrewarming = false;
+        }
         try
         {
             var opts = _session.BuildPreviewOptions();
@@ -836,13 +842,25 @@ public sealed partial class PreviewController : ObservableObject
                 InstrumentWarningText = "";
             }
 
+            bool preserveEditedTimeline = !sidMode
+                && !_session.BypassTrackerEdits
+                && (_session.TrackerOverrides.Count > 0 || _session.MutableArrangement is { Patterns.Count: > 0 })
+                && PreviewAudioService.LastTrackerSnapshot is { TotalRows: > 0 };
+            var snapBeforeMidiLoad = preserveEditedTimeline ? PreviewAudioService.LastTrackerSnapshot : null;
+
             ulong totalFrames = await Task.Run(() =>
             {
                 if (sidMode)
                     return PreviewAudioService.LoadSidPreview(opts, activeVoices: null).TotalFrames;
                 var activeTracks = trackIdx.Where(t => !muted.Contains(t)).ToHashSet();
-                return PreviewAudioService.LoadMidiPreview(opts.MidiPath, opts.SoundFontPath, opts.TrackOverrides, activeTracks);
+                ulong frames = PreviewAudioService.LoadMidiPreview(opts.MidiPath, opts.SoundFontPath, opts.TrackOverrides, activeTracks);
+                if (snapBeforeMidiLoad is { TotalRows: > 0 })
+                    PreviewAudioService.RebuildPreviewTimelineFromSnapshot(snapBeforeMidiLoad);
+                return frames;
             });
+
+            if (preserveEditedTimeline && PreviewAudioService.LastTrackerSnapshot is { TotalRows: > 0 } latestSnap)
+                PreviewAudioService.RebuildPreviewTimelineFromSnapshot(latestSnap);
 
             PlayingTrackIndex = null;
             AuditioningSlot = null;

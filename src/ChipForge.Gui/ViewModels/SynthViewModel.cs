@@ -884,8 +884,13 @@ public sealed partial class SynthViewModel : ObservableObject
         {
             if (_suppressSelectionClear && value is null)
                 return;
+            int? prevId = _selected?.Id;
             if (SetProperty(ref _selected, value))
+            {
+                if (prevId is not null && prevId != value?.Id)
+                    ReleaseAllAuditionNotes();
                 OnSelectedChanged(value);
+            }
         }
     }
     [ObservableProperty] private bool _hasSelection;
@@ -1699,6 +1704,11 @@ public sealed partial class SynthViewModel : ObservableObject
     {
         var before = CaptureSynthUndoState();
         var created = PreviewAudioService.CreateCustomInstrument(Loc.Format("SynthCustomInstName", PreviewAudioService.LastSidInstruments.Count + 1));
+        if (created is null)
+        {
+            _session.NotifyStatus(Loc.Format("SidInstrumentCapReached", Gt2Constants.MaxInstruments));
+            return;
+        }
         RefreshInstruments();
         Select(created.Id);
         WorkspaceModeIndex = 0;
@@ -1713,6 +1723,11 @@ public sealed partial class SynthViewModel : ObservableObject
         string sidModel = _session.Is6581 ? "6581" : "8580";
         int ms = Math.Max(1, _session.Multispeed);
         var ins = PreviewAudioService.ImportInstrumentFromIns(path, sidModel, ms);
+        if (ins is null)
+        {
+            _session.NotifyStatus(Loc.Format("SidInstrumentCapReached", Gt2Constants.MaxInstruments));
+            return null;
+        }
         RefreshInstruments();
         Select(ins.Id);
         WorkspaceModeIndex = 0;
@@ -2563,15 +2578,101 @@ public sealed partial class SynthViewModel : ObservableObject
         ushort pw = (ushort)Math.Clamp((int)Math.Round(PulseWidth), 0, 4095);
         byte lfo = (byte)Math.Clamp((int)Math.Round(PulseLfo), 0, 64);
         var existing = PreviewAudioService.GetInstrumentGenomeData(Current.Id, Current);
+
+        List<SidFontWtRow>? nextPtRows = null;
+        sbyte? nextPtLoop = null;
+        byte nextLfoSpeed = existing.PtLfoSpeed;
+        byte nextLfoTicks = existing.PtLfoTicks;
+
+        if (existing.PtRows is { Count: > 0 } ptRows)
+        {
+            nextPtRows = [.. ptRows];
+            nextPtLoop = existing.PtLoop;
+            byte pwHi = (byte)(0x80 | ((pw >> 8) & 0x0F));
+            byte pwLo = (byte)(pw & 0xFF);
+            int pwIdx = nextPtRows.FindIndex(r => r.Wave >= 0x80 && r.Wave != Gt2Constants.TableEndJump);
+            if (pwIdx >= 0)
+            {
+                nextPtRows[pwIdx] = new SidFontWtRow(pwHi, pwLo);
+            }
+            else if (nextPtRows.Count < 15)
+            {
+                nextPtRows.Insert(0, new SidFontWtRow(pwHi, pwLo));
+                if (nextPtLoop is >= 0 and var loopIdx)
+                    nextPtLoop = (sbyte)Math.Min(loopIdx + 1, nextPtRows.Count - 1);
+            }
+
+            if (propKey == "lfo")
+            {
+                nextLfoSpeed = lfo;
+                byte lfoTicks = 24;
+                int lfoIdx = -1;
+                if (nextPtRows.Count >= 2)
+                {
+                    var a = nextPtRows[^2];
+                    var b = nextPtRows[^1];
+                    if (a.Wave is >= 1 and < 0x80 && b.Wave == a.Wave
+                        && a.Note != 0 && b.Note != 0
+                        && ((a.Note + b.Note) & 0xFF) == 0)
+                    {
+                        lfoIdx = nextPtRows.Count - 2;
+                        lfoTicks = a.Wave;
+                    }
+                }
+
+                if (lfo > 0)
+                {
+                    nextLfoTicks = lfoTicks;
+                    byte spd = Math.Min(lfo, (byte)127);
+                    byte negSpd = (byte)((256 - spd) & 0xFF);
+                    if (lfoIdx >= 0)
+                    {
+                        nextPtRows[lfoIdx] = new SidFontWtRow(lfoTicks, spd);
+                        nextPtRows[lfoIdx + 1] = new SidFontWtRow(lfoTicks, negSpd);
+                    }
+                    else if (nextPtRows.Count <= 13)
+                    {
+                        int insertAt = nextPtRows.Count;
+                        nextPtRows.Add(new SidFontWtRow(lfoTicks, spd));
+                        nextPtRows.Add(new SidFontWtRow(lfoTicks, negSpd));
+                        if (nextPtLoop is null or < 0)
+                            nextPtLoop = (sbyte)insertAt;
+                    }
+                }
+                else
+                {
+                    nextLfoTicks = 0;
+                    if (lfoIdx >= 0)
+                    {
+                        nextPtRows.RemoveRange(lfoIdx, 2);
+                        if (nextPtLoop is >= 0 and var loopIdx)
+                        {
+                            if (nextPtRows.Count == 0)
+                                nextPtLoop = null;
+                            else if (loopIdx >= lfoIdx)
+                                nextPtLoop = -1;
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            nextLfoSpeed = lfo;
+            nextLfoTicks = lfo > 0 ? (byte)24 : (byte)0;
+        }
+
         var updated = existing with
         {
             PtInit = pw,
-            PtLfoSpeed = lfo,
-            PtLfoTicks = lfo > 0 ? (byte)24 : (byte)0,
-            PtLoop = null,
-            PtRows = null,
+            PtLfoSpeed = nextLfoSpeed,
+            PtLfoTicks = nextLfoTicks,
+            PtLoop = nextPtLoop,
+            PtRows = nextPtRows,
         };
-        Current.PtPtr = (pw > 0 || lfo > 0 || updated.PtAttDelta != 0) ? Math.Max(1, Current.PtPtr) : 0;
+        Current.PtPtr = (pw > 0 || nextLfoSpeed > 0 || updated.PtAttDelta != 0 || nextPtRows is { Count: > 0 })
+            ? Math.Max(1, Current.PtPtr)
+            : 0;
         _committingTables = true;
         try
         {
@@ -3541,6 +3642,22 @@ public sealed partial class SynthViewModel : ObservableObject
     private static byte ShiftStPtrOperand(byte ptr, int deletedPtr) =>
         ptr == deletedPtr ? (byte)0 : (ptr > deletedPtr ? (byte)(ptr - 1) : ptr);
 
+    private static bool TryShiftPatternStPtr(byte cmd, byte data, int deletedPtr, out byte nextData)
+    {
+        if (IsPatternStPtrCmd(cmd) && data >= deletedPtr)
+        {
+            nextData = ShiftStPtrOperand(data, deletedPtr);
+            return true;
+        }
+        if (deletedPtr == 1 && cmd == Gt2Constants.CmdSetTempo && data <= 1)
+        {
+            nextData = 6;
+            return true;
+        }
+        nextData = data;
+        return false;
+    }
+
     public void DeleteStRow(StRowVm row)
     {
         var before = CaptureSynthUndoState();
@@ -3635,26 +3752,24 @@ public sealed partial class SynthViewModel : ObservableObject
                 ? TryGetBaseCell(liveSnap, arr, ov.Channel, ov.Row, out baseCell)
                 : false;
             byte effCmd = ov.Cmd ?? (hasBase ? baseCell.Cmd : (byte)0);
-            if (!IsPatternStPtrCmd(effCmd))
-                continue;
             if (ov.Data is { } ovData)
             {
-                if (ovData >= row.Ptr)
+                if (TryShiftPatternStPtr(effCmd, ovData, row.Ptr, out byte nextOvData))
                 {
-                    ov.Data = ShiftStPtrOperand(ovData, row.Ptr);
+                    ov.Data = nextOvData;
                     overridesChanged = true;
                 }
             }
-            else if (ov.Cmd.HasValue && hasBase && baseCell.Data >= row.Ptr)
+            else if (ov.Cmd.HasValue && hasBase && TryShiftPatternStPtr(effCmd, baseCell.Data, row.Ptr, out byte nextBaseData))
             {
-                ov.Data = ShiftStPtrOperand(baseCell.Data, row.Ptr);
+                ov.Data = nextBaseData;
                 overridesChanged = true;
             }
         }
 
         if (arr is null && !_session.IsStandaloneMode && liveSnap is { Patterns.Count: > 0 })
         {
-            bool snapHasRef = liveSnap.Patterns.Any(pat => pat.Any(c => IsPatternStPtrCmd(c.Cmd) && c.Data >= row.Ptr));
+            bool snapHasRef = liveSnap.Patterns.Any(pat => pat.Any(c => TryShiftPatternStPtr(c.Cmd, c.Data, row.Ptr, out _)));
             if (snapHasRef)
             {
                 _session.MutableArrangement = MutableArrangementData.FromPatternsAndOrders(
@@ -3672,9 +3787,9 @@ public sealed partial class SynthViewModel : ObservableObject
                 for (int rIdx = 0; rIdx < patRows.Count; rIdx++)
                 {
                     var cell = patRows[rIdx];
-                    if (IsPatternStPtrCmd(cell.Cmd) && cell.Data >= row.Ptr)
+                    if (TryShiftPatternStPtr(cell.Cmd, cell.Data, row.Ptr, out byte nextCellData))
                     {
-                        cell.Data = ShiftStPtrOperand(cell.Data, row.Ptr);
+                        cell.Data = nextCellData;
                         patRows[rIdx] = cell;
                         patDirty = true;
                     }
@@ -3801,6 +3916,7 @@ public sealed partial class SynthViewModel : ObservableObject
         _committingTables = true;
         try
         {
+            SyncInstrumentDefInServiceList(Current);
             PreviewAudioService.SetInstrumentGenomeData(Current.Id, updated);
         }
         finally

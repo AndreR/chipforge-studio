@@ -359,44 +359,70 @@ public sealed partial class ProjectSession : ObservableObject
             ? foundArr.Clone()
             : src.MutableArrangement?.Clone();
 
+        bool isCloningActive = index == ActiveSubtuneIndex;
         if (clone.StandaloneSong is null)
         {
+            PreviewTrackerSnapshot? effectiveSnap = isCloningActive
+                ? (fallbackSnapshot is { Patterns.Count: > 0 }
+                    ? fallbackSnapshot
+                    : PreviewAudioService.LastTrackerSnapshot)
+                : null;
+            if (cachedArr is null && effectiveSnap is not { Patterns.Count: > 0 } && HasMidi)
+            {
+                var midiOpts = BuildPreviewOptions();
+                midiOpts.StandaloneSong = null;
+                midiOpts.MutableArrangement = null;
+                midiOpts.TrackerOverrides = src.TrackerOverrides.Count > 0
+                    ? src.TrackerOverrides.Select(o => o.Clone()).ToList()
+                    : null;
+                midiOpts.ChannelPatternLens = src.ChannelPatternLens?.ToArray();
+                PreviewAudioService.PrewarmSidSnapshot(midiOpts);
+                effectiveSnap = PreviewAudioService.LastTrackerSnapshot;
+            }
+
             MutableArrangementData? materializedArr = cachedArr
-                ?? (fallbackSnapshot is { Patterns.Count: > 0 }
+                ?? (effectiveSnap is { Patterns.Count: > 0 }
                     ? MutableArrangementData.FromPatternsAndOrders(
-                        fallbackSnapshot.Patterns,
-                        fallbackSnapshot.ChannelOrders,
-                        fallbackSnapshot.ChannelLoopOrderIndices)
+                        effectiveSnap.Patterns,
+                        effectiveSnap.ChannelOrders,
+                        effectiveSnap.ChannelLoopOrderIndices)
                     : null);
 
+            int rowsPerBeat = Math.Clamp(effectiveSnap?.BeatRows ?? 4, 2, 8);
+            int tsNum = Math.Clamp(effectiveSnap?.TsNum ?? MidiStats?.TimeSigNum ?? 4, 2, 12);
+            int tsDen = effectiveSnap?.TsDen ?? MidiStats?.TimeSigDen ?? 4;
+            int barRows = Math.Max(1, effectiveSnap?.BarRows ?? (tsNum * rowsPerBeat));
+            int bars;
             if (materializedArr is not null)
             {
-                int rowsPerBeat = Math.Clamp(fallbackSnapshot?.BeatRows ?? 4, 2, 8);
-                int tsNum = Math.Clamp(fallbackSnapshot?.TsNum ?? MidiStats?.TimeSigNum ?? 4, 2, 12);
-                int tsDen = fallbackSnapshot?.TsDen ?? MidiStats?.TimeSigDen ?? 4;
-                int barRows = Math.Max(1, fallbackSnapshot?.BarRows ?? (tsNum * rowsPerBeat));
-                int totalRows = fallbackSnapshot?.TotalRows ?? 0;
+                int totalRows = effectiveSnap?.TotalRows ?? 0;
                 if (totalRows <= 0)
                     materializedArr.ExpandToChannelRows(NumSids * 3, out totalRows);
-                int bars = Math.Clamp((int)Math.Ceiling(Math.Max(1, totalRows) / (double)barRows), 1, 256);
-                double bpm = MidiStats?.Bpm > 0
-                    ? MidiStats.Bpm
-                    : (fallbackSnapshot is { SecPerRow: > 0 }
-                        ? 60.0 / (fallbackSnapshot.SecPerRow * rowsPerBeat)
-                        : 120.0);
-                bpm = Math.Clamp(Math.Round(bpm, 1), 40.0, 240.0);
-
-                clone.StandaloneSong = new StandaloneSongSpec
-                {
-                    Bpm = bpm,
-                    Bars = bars,
-                    TsNum = tsNum,
-                    TsDen = tsDen,
-                    RowsPerBeat = rowsPerBeat,
-                    Arrangement = materializedArr,
-                };
-                clone.MutableArrangement = null;
+                bars = Math.Clamp((int)Math.Ceiling(Math.Max(1, totalRows) / (double)barRows), 1, 256);
             }
+            else
+            {
+                bars = 8;
+                materializedArr = MutableArrangementData.CreateDefault(NumSids * 3, bars, barRows);
+            }
+
+            double bpm = MidiStats?.Bpm > 0
+                ? MidiStats.Bpm
+                : (effectiveSnap is { SecPerRow: > 0 }
+                    ? 60.0 / (effectiveSnap.SecPerRow * rowsPerBeat)
+                    : 120.0);
+            bpm = Math.Clamp(Math.Round(bpm, 1), 40.0, 240.0);
+
+            clone.StandaloneSong = new StandaloneSongSpec
+            {
+                Bpm = bpm,
+                Bars = bars,
+                TsNum = tsNum,
+                TsDen = tsDen,
+                RowsPerBeat = rowsPerBeat,
+                Arrangement = materializedArr,
+            };
+            clone.MutableArrangement = null;
         }
         else
         {
@@ -431,6 +457,32 @@ public sealed partial class ProjectSession : ObservableObject
         var removed = Subtunes[index];
         _subtuneMutableArrangements.Remove(removed);
         Subtunes.RemoveAt(index);
+
+        if (!string.Equals(Path.GetExtension((InputPath ?? "").Trim()), ".sng", StringComparison.OrdinalIgnoreCase)
+            && Subtunes.All(s => s.StandaloneSong is not null))
+        {
+            _suppressInputPathUpdate = true;
+            try
+            {
+                InputPath = "";
+            }
+            finally
+            {
+                _suppressInputPathUpdate = false;
+            }
+            IsBatch = false;
+            MidiStats = null;
+            MidiInfo = null;
+            TrackSummaries = [];
+            TrackOverrides = [];
+            StrophePlan = [];
+            OnPropertyChanged(nameof(HasMidi));
+            OnPropertyChanged(nameof(IsStandaloneMode));
+            OnPropertyChanged(nameof(HasActiveSong));
+            OnPropertyChanged(nameof(MidiFileName));
+            TracksChanged?.Invoke();
+            StrophePlanReplaced?.Invoke();
+        }
 
         ActiveSubtuneIndex = ActiveSubtuneIndex >= Subtunes.Count
             ? Subtunes.Count - 1
@@ -1108,9 +1160,12 @@ public sealed partial class ProjectSession : ObservableObject
     }
 
     private int _inputUpdateSeq;
+    private bool _suppressInputPathUpdate;
 
     private void OnInputPathUpdated()
     {
+        if (_suppressInputPathUpdate)
+            return;
         int seq = ++_inputUpdateSeq;
         string path = InputPath?.Trim() ?? "";
         if (!string.IsNullOrEmpty(path)

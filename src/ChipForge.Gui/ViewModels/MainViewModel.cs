@@ -38,8 +38,8 @@ public sealed partial class MainViewModel : ObservableObject
         MidiInput = new MidiInputService();
         Tracks = new TracksViewModel(Session, Preview);
         Arrangement = new ArrangementViewModel(Session, Preview);
-        Timeline = new TimelineViewModel(Session, Preview);
         Tracker = new TrackerViewModel(Session, Preview, MidiInput);
+        Timeline = new TimelineViewModel(Session, Preview);
         Synth = new SynthViewModel(Session, Preview, Progress, MidiInput);
         SidFont = new SidFontViewModel(Session);
         Forge = new ForgeViewModel(Session, Preview, SidFont);
