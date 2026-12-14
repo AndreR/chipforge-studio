@@ -25,7 +25,7 @@
 
 ## Architecture & Safety Boundaries
 - **Safe GUI / Unsafe Core:** `ChipForge.Gui` does **not** allow `unsafe` code. Place all `fixed` pointer / `NativeDsp` P/Invoke wrappers in `ChipForge.Core` (`AllowUnsafeBlocks=true`) and expose safe managed APIs to the GUI.
-- **10-Language Localization (`Locales/*.json`):** Every new user-facing string in `ChipForge.Gui` must be added with identical keys to **all 10** locale files under `src\ChipForge.Gui\Locales\` (`de`, `en`, `es`, `fi`, `fr`, `hu`, `it`, `nl`, `pl`, `sv`; use `{l:T KeyName}` in XAML and `Loc.Instance[...]` / `Loc.Format(...)` in code).
+- **10-Language Localization & Live Culture Switching (`Locales/*.json`):** Every new user-facing string (XAML `{l:T ...}`, C# `Loc.Instance[...]` / `Loc.Format(...)`, Skia `DrawText`, and keycaps such as `Strg` vs. `Ctrl`) must be present across all **10** locale files under `src\ChipForge.Gui\Locales\` (`de`, `en`, `es`, `fi`, `fr`, `hu`, `it`, `nl`, `pl`, `sv`) without foreign-language leftovers. On `LanguageChanged`, rebuild dynamic ViewModel/code-behind `ComboBox` item lists while preserving the active selection (`SelectedIndex` / ID) so dropdowns never turn blank, and format displayed UI numbers with the active UI culture rather than mixed hardcoded dots/commas.
 
 ## Avalonia 12 UI & Responsive Layout Rules
 - **Avalonia 12 API:** Use `PlaceholderText` (not obsolete `Watermark`) on `TextBox`, and declare `xmlns:*` only on root `<UserControl>` / `<Window>`.
@@ -35,6 +35,8 @@
 - **Modern Window Chrome:** Every secondary window (`ForgeWindow`, `HelpWindow`, etc.) must use `ExtendClientAreaToDecorationsHint="True"` + `ExtendClientAreaTitleBarHeightHint="38..44"`, an integrated studio titlebar with `~148 px` right padding for native caption buttons, and `BeginMoveDrag` + double-click maximize. For borderless splash screens use `WindowDecorations="None"` (not obsolete `SystemDecorations`).
 - **Compact Studio Controls & StatusBar Pills:** Prefer `ToggleButton Classes="chip"`, `ComboBox Classes="dense"`, and `segGroup` switches over oversized checkboxes or `NumericUpDown` spinners in narrow sidebars. Set `ClickMode="Press"` on compact `Height="20"` StatusBar buttons so they open on a single click.
 - **In-Place Updates & Bound Collections:** Update matrix/tier card collections in-place via `ObservableObject` properties instead of `Clear()` + re-add (prevents layout jumps and broken double-clicks), and keep dynamic status lists (e.g. `ForgeViewModel.ActiveWorkers`) synchronized with their configured count (`OnWorkersChanged`).
+- **Two-Tone VFD Color Discipline & Flat Grouping:** Reserve saturated Amber (`#F59E0B`) strictly for primary execution/playback CTAs and the active left-rail bar. Render active toggles, state pills, hardware selectors, and reference telemetry in Phosphor-Cyan on muted graphite. Avoid "Card-in-Card-Soup" (nested 1px boxes around single KPIs/badges) and align inline keycaps (`InlineUIContainer`) cleanly to text center/baseline so they never float above prose lines.
+- **Honest Background Progress:** Never display `"Ready"` / `"Bereit"` next to an active indeterminate progress bar in `StatusBar`; show a specific busy status until background preview/autotune completes.
 
 ## Multi-Agent Git Hygiene
 - Multiple agents may concurrently edit `native/chipforge_dsp/`, `tools/ChipForge.Tools/`, or `tests/`.
