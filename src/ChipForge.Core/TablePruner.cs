@@ -75,10 +75,11 @@ public static class TablePruner
     /// Derives hardware-exact GT2 Hard-Restart (gt_hr) and No-HR (gt_nohr) gate timers
     /// directly from MOS 6581/8580 silicon physics.
     /// </summary>
-    public static (int GtHr, int GtNohr) ComputePhysicalGatetimers(int multispeed = 1)
+    public static (int GtHr, int GtNohr) ComputePhysicalGatetimers(int multispeed = 1, bool isNtsc = false)
     {
         int ms = Math.Max(0, multispeed);
-        double fps = GmPrograms.PalFps * (ms == 0 ? 0.5 : Math.Max(1, ms));
+        double baseFps = isNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        double fps = baseFps * (ms == 0 ? 0.5 : Math.Max(1, ms));
         int gtHr = Math.Max(2, Math.Min(0x3F, (int)Math.Ceiling(0.034 * fps)));
         int gtNohr = 0x80 | Math.Min(0x0F, gtHr);
         return (gtHr, gtNohr);
@@ -90,7 +91,8 @@ public static class TablePruner
             List<List<TrackerRow>> patterns,
             SongTables tables,
             int multispeed = 1,
-            IReadOnlySet<int>? manualInstrumentIds = null)
+            IReadOnlySet<int>? manualInstrumentIds = null,
+            bool isNtsc = false)
     {
         var instById = new Dictionary<int, InstrumentDef>(instruments.Count);
         foreach (var i in instruments)
@@ -288,7 +290,7 @@ public static class TablePruner
         }
         int minTempoTicks = tempoVals.Count > 0 ? tempoVals.Min() : Math.Max(3, MusicMath.RoundToInt(6.0 * msScaleGt));
         int maxLegalGt = Math.Max(1, minTempoTicks - 1);
-        var (physHrGt, _) = ComputePhysicalGatetimers(multispeed);
+        var (physHrGt, _) = ComputePhysicalGatetimers(multispeed, isNtsc);
         int hrGtTicks = Math.Max(1, Math.Min(physHrGt, maxLegalGt));
         int nohrSafeTicks = Math.Max(1, Math.Min(1, maxLegalGt));
 

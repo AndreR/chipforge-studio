@@ -1699,4 +1699,320 @@ public sealed class TrackerSnapshotTests
             if (File.Exists(sid)) File.Delete(sid);
         }
     }
+
+    [Fact]
+    public void LoadStandaloneSidPreview_BlankSong_RendersSilentBufferForPlaybackAndSeek()
+    {
+        try
+        {
+            var opts = new ConversionOptions
+            {
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 120.0,
+                    Bars = 4,
+                    TsNum = 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                },
+            };
+
+            var (frames, voices) = PreviewAudioService.LoadSidPreview(opts);
+            Assert.Equal(3, voices);
+            Assert.True(frames > 0, $"Blank standalone song must render non-zero frames for transport playback, got {frames}");
+            Assert.Equal(1, PreviewAudioService.LastSidPreviewChipCount);
+            Assert.Empty(PreviewAudioService.LastPreviewTimeline);
+            Assert.Equal(frames, PreviewAudioService.GetStatus().TotalFrames);
+
+            Assert.True(PreviewAudioService.Play());
+            Assert.True(PreviewAudioService.GetStatus().IsPlaying);
+
+            ulong seekTarget = Math.Min(frames / 2, (ulong)PreviewAudioService.DefaultSampleRate);
+            PreviewAudioService.Seek(seekTarget);
+            Assert.Equal(seekTarget, PreviewAudioService.GetStatus().CurrentFrame);
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+        }
+    }
+
+    [Fact]
+    public void NtscSngFooter_RoundTripsThroughSerializeAndSngReader_AndStandaloneSidSetsPsidNtscClockBit()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_ntsc_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+            var pat = Enumerable.Range(0, 16)
+                .Select(r => r == 0
+                    ? new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1, Cmd = Gt2Constants.CmdSetTempo, Data = 6 }
+                    : TrackerRow.Empty)
+                .ToArray();
+            IReadOnlyList<IReadOnlyList<TrackerRow>> patsRo = [pat];
+            var orders6 = Enumerable.Range(0, 6).Select(_ => new byte[] { 0x00, 0xFF, 0x00 }).ToList();
+
+            byte[] palSng = DualSid.SerializeSng(
+                "PAL Song", "Auth", "2026",
+                [built.Instruments[0]], patsRo, orders6, built.Tables,
+                numSids: 2, sidModel: "8580", multispeed: 1, isNtsc: false);
+            byte[] ntscSng = DualSid.SerializeSng(
+                "NTSC Song", "Auth", "2026",
+                [built.Instruments[0]], patsRo, orders6, built.Tables,
+                numSids: 2, sidModel: "8580", multispeed: 1, isNtsc: true);
+
+            var palParsed = SngReader.ReadBytes(palSng);
+            var ntscParsed = SngReader.ReadBytes(ntscSng);
+
+            Assert.False(palParsed.IsNtsc);
+            Assert.True(ntscParsed.IsNtsc);
+            Assert.Equal(6.0 / GmPrograms.PalFps, palParsed.SecPerRow, 6);
+            Assert.Equal(6.0 / GmPrograms.NtscFps, ntscParsed.SecPerRow, 6);
+            Assert.True(ntscParsed.SecPerRow < palParsed.SecPerRow);
+
+            // Standalone 1-SID export with VideoStandard.Ntsc sets PSID 0x77 bit 3 (0x08)
+            string fakeReloc = CreateFakePsidRelocExecutable(tmpDir, "PSID02" + new string('A', 134));
+            string sngPath = Path.Combine(tmpDir, "ntsc_standalone.sng");
+            var res = new ConversionPipeline().Convert(new ConversionOptions
+            {
+                SngPath = sngPath,
+                NumSids = 1,
+                SidModel = SidChipModel.Mos8580,
+                VideoStandard = VideoStandard.Ntsc,
+                Gt2RelocPath = fakeReloc,
+                StandaloneSong = new StandaloneSongSpec
+                {
+                    Bpm = 120.0,
+                    Bars = 2,
+                    TsNum = 4,
+                    TsDen = 4,
+                    RowsPerBeat = 4,
+                },
+            }, _ => { }, TestContext.Current.CancellationToken);
+
+            Assert.True(res.RelocSucceeded);
+            Assert.NotNull(res.SidPath);
+            byte[] sidBytes = File.ReadAllBytes(res.SidPath!);
+            Assert.Equal(0x08, sidBytes[Gt2Constants.PsidFlagsLowOffset] & 0x0C);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SidToPrgExporter_InspectSidForPrg_DetectsWarningsAndRejectsOversizedPayload()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_prg_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            string warnSid = Path.Combine(tmpDir, "warn.sid");
+            byte[] psidWarn = new byte[0x7C + 16];
+            psidWarn[0] = (byte)'P'; psidWarn[1] = (byte)'S'; psidWarn[2] = (byte)'I'; psidWarn[3] = (byte)'D';
+            psidWarn[5] = 0x03; // PSID v3
+            psidWarn[7] = 0x7C; // dataOffset = 0x7C
+            psidWarn[8] = 0x10; psidWarn[9] = 0x00;   // loadAddr = $1000
+            psidWarn[10] = 0x10; psidWarn[11] = 0x00; // initAddr = $1000
+            psidWarn[12] = 0x10; psidWarn[13] = 0x03; // playAddr = $1003
+            psidWarn[Gt2Constants.PsidFlagsLowOffset] = 0x28; // 8580 + NTSC (0x08)
+            psidWarn[Gt2Constants.PsidSecondSidAddrOffset] = 0x42; // $D420
+            psidWarn[0x7C] = 0x60;
+            File.WriteAllBytes(warnSid, psidWarn);
+
+            var warnInfo = SidToPrgExporter.InspectSidForPrg(warnSid, multispeed: 2);
+            Assert.True(warnInfo.IsValidPsid);
+            Assert.True(warnInfo.IsMultiSid);
+            Assert.True(warnInfo.IsMultispeed);
+            Assert.True(warnInfo.IsNtsc);
+            Assert.False(warnInfo.IsTooLarge);
+            Assert.Null(warnInfo.ErrorKey);
+            Assert.Contains("PrgWarnMultiSid", warnInfo.WarningKeys);
+            Assert.Contains("PrgWarnMultispeed", warnInfo.WarningKeys);
+            Assert.Contains("PrgWarnNtsc", warnInfo.WarningKeys);
+
+            string oversizedSid = Path.Combine(tmpDir, "oversized.sid");
+            string oversizedPrg = Path.Combine(tmpDir, "oversized.prg");
+            byte[] psidBig = new byte[0x7C + 65281]; // 256 pages (> 255)
+            psidBig[0] = (byte)'P'; psidBig[1] = (byte)'S'; psidBig[2] = (byte)'I'; psidBig[3] = (byte)'D';
+            psidBig[5] = 0x02;
+            psidBig[7] = 0x7C;
+            psidBig[8] = 0x10; psidBig[9] = 0x00;
+            psidBig[10] = 0x10; psidBig[11] = 0x00;
+            psidBig[12] = 0x10; psidBig[13] = 0x03;
+            File.WriteAllBytes(oversizedSid, psidBig);
+
+            var bigInfo = SidToPrgExporter.InspectSidForPrg(oversizedSid, multispeed: 1);
+            Assert.True(bigInfo.IsValidPsid);
+            Assert.True(bigInfo.IsTooLarge);
+            Assert.Equal(256, bigInfo.Pages);
+            Assert.Equal("PrgErrTooLarge", bigInfo.ErrorKey);
+
+            Assert.Throws<InvalidOperationException>(() => SidToPrgExporter.ExportPrgFromSid(oversizedSid, oversizedPrg));
+            Assert.False(File.Exists(oversizedPrg));
+
+            var tryRes = SidToPrgExporter.TryExportPrgFromSid(oversizedSid, oversizedPrg, multispeed: 1);
+            Assert.False(tryRes.Ok);
+            Assert.Equal("PrgErrTooLarge", tryRes.ErrorKey);
+            Assert.False(File.Exists(oversizedPrg));
+
+            // PSID v1 (payload starts at 0x76) with non-zero bytes at 0x77 / 0x7A must NOT emit MultiSid or Ntsc warnings
+            string v1Sid = Path.Combine(tmpDir, "psid_v1.sid");
+            string v1Prg = Path.Combine(tmpDir, "psid_v1.prg");
+            byte[] psidV1 = new byte[0x76 + 16];
+            psidV1[0] = (byte)'P'; psidV1[1] = (byte)'S'; psidV1[2] = (byte)'I'; psidV1[3] = (byte)'D';
+            psidV1[5] = 0x01; // PSID v1
+            psidV1[7] = 0x76; // dataOffset = 0x76
+            psidV1[8] = 0x10; psidV1[9] = 0x00;
+            psidV1[10] = 0x10; psidV1[11] = 0x00;
+            psidV1[12] = 0x10; psidV1[13] = 0x03;
+            psidV1[0x76] = 0xA9;
+            psidV1[0x77] = 0x08; // payload byte 1 (would look like NTSC flag in v2+)
+            psidV1[0x7A] = 0x42; // payload byte 4 (would look like SID2 addr in v3+)
+            psidV1[0x7B] = 0x60;
+            File.WriteAllBytes(v1Sid, psidV1);
+
+            var v1Info = SidToPrgExporter.InspectSidForPrg(v1Sid, multispeed: 1);
+            Assert.True(v1Info.IsValidPsid);
+            Assert.False(v1Info.IsMultiSid);
+            Assert.False(v1Info.IsNtsc);
+            Assert.False(v1Info.IsMultispeed);
+            Assert.Empty(v1Info.WarningKeys);
+            Assert.Null(v1Info.ErrorKey);
+
+            var v1Export = SidToPrgExporter.TryExportPrgFromSid(v1Sid, v1Prg, multispeed: 1);
+            Assert.True(v1Export.Ok);
+            Assert.Empty(v1Export.WarningKeys);
+            Assert.Null(v1Export.ErrorKey);
+            Assert.True(File.Exists(v1Prg));
+
+            // Halfspeed (multispeed == 0 -> 0.5x) must emit PrgWarnMultispeed
+            var halfSpeedInfo = SidToPrgExporter.InspectSidForPrg(v1Sid, multispeed: 0);
+            Assert.True(halfSpeedInfo.IsMultispeed);
+            Assert.Contains("PrgWarnMultispeed", halfSpeedInfo.WarningKeys);
+
+            // Target C64 copy bounds overflow ($E000 + $2100 = 33 pages -> copyEnd $10100 > $10000)
+            string highCopySid = Path.Combine(tmpDir, "high_copy.sid");
+            string highCopyPrg = Path.Combine(tmpDir, "high_copy.prg");
+            byte[] psidHigh = new byte[0x7C + 0x2100];
+            psidHigh[0] = (byte)'P'; psidHigh[1] = (byte)'S'; psidHigh[2] = (byte)'I'; psidHigh[3] = (byte)'D';
+            psidHigh[5] = 0x02;
+            psidHigh[7] = 0x7C;
+            psidHigh[8] = 0xE0; psidHigh[9] = 0x00;   // loadAddr = $E000
+            psidHigh[10] = 0xE0; psidHigh[11] = 0x00;
+            psidHigh[12] = 0xE0; psidHigh[13] = 0x03;
+            File.WriteAllBytes(highCopySid, psidHigh);
+
+            var highInfo = SidToPrgExporter.InspectSidForPrg(highCopySid, multispeed: 1);
+            Assert.True(highInfo.IsValidPsid);
+            Assert.True(highInfo.IsTooLarge);
+            Assert.Equal("PrgErrLoadAddressOverlap", highInfo.ErrorKey);
+            Assert.Throws<InvalidOperationException>(() => SidToPrgExporter.ExportPrgFromSid(highCopySid, highCopyPrg));
+            var highTry = SidToPrgExporter.TryExportPrgFromSid(highCopySid, highCopyPrg, multispeed: 1);
+            Assert.False(highTry.Ok);
+            Assert.Equal("PrgErrLoadAddressOverlap", highTry.ErrorKey);
+            Assert.False(File.Exists(highCopyPrg));
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Pipeline_RelocateSngBytes_DualSidExceedingMaxRamBytes_ReturnsRelocFailedWithoutWritingSid()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_dual_ram_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+            var pat = Enumerable.Range(0, 16).Select(_ => TrackerRow.Empty).ToArray();
+            IReadOnlyList<IReadOnlyList<TrackerRow>> patsRo = [pat];
+            var orders6 = Enumerable.Range(0, 6).Select(_ => new byte[] { 0x00, 0xFF, 0x00 }).ToList();
+            byte[] sngBytes = DualSid.SerializeSng(
+                "Dual RAM Test", "Auth", "2026",
+                [built.Instruments[0]], patsRo, orders6, built.Tables,
+                numSids: 2, sidModel: "8580", multispeed: 1, isNtsc: false);
+
+            string sngPath = Path.Combine(tmpDir, "dual_ram.sng");
+            string sidPath = Path.ChangeExtension(sngPath, ".sid");
+            string fakeReloc = CreateFakePsidRelocExecutable(tmpDir, new string('A', 140));
+
+            // 1. Dry-run (commit: false) measures BinSize and returns Ok=true without writing .sid or .sng
+            var dryDual = DualSid.RelocateDualSid(
+                sngBytes, sngPath, sidPath,
+                sidModel: "8580", multispeed: 1, numSids: 2, sid2Addr: DualSid.DefaultSid2Address,
+                commit: false, sidModels: ["8580", "8580"], log: _ => { },
+                gtUltraRelocExplicit: fakeReloc, isNtsc: false, maxRamBytes: 50);
+            Assert.True(dryDual.Ok);
+            Assert.Equal(140, dryDual.BinSize);
+            Assert.False(File.Exists(sidPath));
+            Assert.False(File.Exists(sngPath));
+
+            var dryPipe = ConversionPipeline.RelocateSngBytes(
+                sngBytes, sngPath,
+                numSids: 2,
+                sidModel: "8580",
+                chipModels: ["8580", "8580"],
+                multispeed: 1,
+                sid2Addr: DualSid.DefaultSid2Address,
+                maxRamBytes: 50,
+                gt2RelocExplicit: null,
+                zx02Explicit: null,
+                commit: false,
+                log: _ => { },
+                isNtsc: false,
+                gtUltraRelocExplicit: fakeReloc);
+            Assert.True(dryPipe.Ok);
+            Assert.Equal(140, dryPipe.BinSize);
+            Assert.False(File.Exists(sidPath));
+            Assert.False(File.Exists(sngPath));
+
+            // 2. commit: true with tight maxRamBytes fails cleanly and leaves neither .sid nor .sng on disk
+            var (ok, outSidPath, binSize, _) = ConversionPipeline.RelocateSngBytes(
+                sngBytes, sngPath,
+                numSids: 2,
+                sidModel: "8580",
+                chipModels: ["8580", "8580"],
+                multispeed: 1,
+                sid2Addr: DualSid.DefaultSid2Address,
+                maxRamBytes: 50,
+                gt2RelocExplicit: null,
+                zx02Explicit: null,
+                commit: true,
+                log: _ => { },
+                isNtsc: false,
+                gtUltraRelocExplicit: fakeReloc);
+
+            Assert.False(ok);
+            Assert.Equal(sidPath, outSidPath);
+            Assert.Equal(140, binSize);
+            Assert.False(File.Exists(sidPath));
+            Assert.False(File.Exists(sngPath));
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    private static string CreateFakePsidRelocExecutable(string dir, string payload)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            string cmdPath = Path.Combine(dir, "fake_gt2reloc.cmd");
+            File.WriteAllText(cmdPath, $"@echo off\r\n> \"%~2\" <nul set /p=\"{payload}\"\r\nexit /b 0\r\n", System.Text.Encoding.ASCII);
+            return cmdPath;
+        }
+
+        string shPath = Path.Combine(dir, "fake_gt2reloc.sh");
+        File.WriteAllText(shPath, $"#!/bin/sh\nprintf '%s' '{payload}' > \"$2\"\nexit 0\n", System.Text.Encoding.ASCII);
+        File.SetUnixFileMode(shPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return shPath;
+    }
 }
