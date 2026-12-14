@@ -10,6 +10,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using ChipForge.Gui.Services;
+using ChipForge.Gui.State;
 using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui;
@@ -24,6 +25,9 @@ public partial class MainWindow : Window
     private Shell.ForgeWindow? _forgeWindow;
     private bool _allowCloseWithoutPrompt;
     private bool _showingClosePrompt;
+    private bool _hasStartupAutoSavePrompted;
+
+    internal bool SkipAutoSaveRecoveryPrompt { get; set; }
 
     public MainViewModel ViewModel => _vm;
 
@@ -47,7 +51,11 @@ public partial class MainWindow : Window
         AddHandler(DragDrop.DropEvent, (_, e) => _vm.Actions.OnDrop(e));
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
 
-        Opened += (_, _) => _vm.Preview.Start();
+        Opened += async (_, _) =>
+        {
+            _vm.Preview.Start();
+            await PromptAutoSaveRecoveryAsync();
+        };
         Closing += OnWindowClosing;
     }
 
@@ -286,6 +294,87 @@ public partial class MainWindow : Window
         return confirmed;
     }
 
+    private async Task PromptAutoSaveRecoveryAsync()
+    {
+        if (_hasStartupAutoSavePrompted)
+            return;
+        _hasStartupAutoSavePrompted = true;
+        if (SkipAutoSaveRecoveryPrompt || _vm.Session.HasActiveSong || !_vm.Session.HasAutoSaveRecovery)
+            return;
+
+        bool restore = false;
+        var dlg = new Window
+        {
+            Title = Loc.Instance["AutoSaveRecoveryTitle"],
+            Width = 440,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        if (this.TryFindResource("BgBaseBrush", ActualThemeVariant, out var bgObj) && bgObj is IBrush bgBrush)
+            dlg.Background = bgBrush;
+
+        var btnRestore = new Button { Content = Loc.Instance["AutoSaveRecoveryRestore"], Padding = new Thickness(14, 6), MinWidth = 100 };
+        btnRestore.Classes.Add("accent");
+        btnRestore.Click += (_, _) => { restore = true; dlg.Close(); };
+
+        var btnDiscard = new Button { Content = Loc.Instance["AutoSaveRecoveryDiscard"], Padding = new Thickness(12, 6), MinWidth = 90 };
+        btnDiscard.Classes.Add("ghost");
+        btnDiscard.Click += (_, _) => { restore = false; dlg.Close(); };
+
+        dlg.Content = new Border
+        {
+            Padding = new Thickness(20),
+            Child = new StackPanel
+            {
+                Spacing = 16,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = Loc.Instance["AutoSaveRecoveryPrompt"],
+                        FontSize = 12.5,
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { btnDiscard, btnRestore },
+                    },
+                },
+            },
+        };
+
+        await dlg.ShowDialog(this);
+        if (restore)
+        {
+            if (_vm.Session.TryRestoreAutoSave())
+            {
+                _vm.Session.MarkDirty();
+                if (!_vm.Preview.IsSidPreview && _vm.Session.HasActiveSong)
+                    await _vm.Preview.SetSourceAsync(true, triggerRender: false);
+                if (_vm.Session.HasActiveSong)
+                    await _vm.Preview.RenderAndLoadAsync(0, false);
+                _vm.Tracker.RefreshFromPreview();
+                _vm.ShowToast(Loc.Instance["TrackerAutoSaveRestored"]);
+                _vm.Log.Append(Loc.Instance["TrackerAutoSaveRestored"]);
+            }
+            else
+            {
+                ProjectSession.DeleteAutoSaveFile();
+                string msg = Loc.Instance["TrackerAutoSaveRestoreFailed"];
+                _vm.Log.Append($"ERROR: {msg}");
+                _vm.ShowToast(msg, 4500);
+            }
+        }
+        else
+        {
+            ProjectSession.DeleteAutoSaveFile();
+        }
+    }
+
     private async Task PromptUnsavedAndCloseAsync()
     {
         _showingClosePrompt = true;
@@ -293,6 +382,7 @@ public partial class MainWindow : Window
         {
             if (await ConfirmDiscardOrSaveAsync())
             {
+                _vm.Session.ClearDirty();
                 _allowCloseWithoutPrompt = true;
                 Close();
             }
@@ -341,9 +431,25 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 await _vm.Actions.OpenMidiAsync();
                 break;
+            case Key.S when ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift):
+                e.Handled = true;
+                await _vm.Actions.SaveProjectAsAsync();
+                break;
             case Key.S when ctrl:
                 e.Handled = true;
                 await _vm.Actions.SaveProjectAsync();
+                break;
+            case Key.Z when ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && !inText:
+                e.Handled = true;
+                _vm.Redo();
+                break;
+            case Key.Z when ctrl && !inText:
+                e.Handled = true;
+                _vm.Undo();
+                break;
+            case Key.Y when ctrl && !inText:
+                e.Handled = true;
+                _vm.Redo();
                 break;
             case Key.F1 when e.KeyModifiers.HasFlag(KeyModifiers.Shift) && _vm.IsTracker:
                 e.Handled = true;

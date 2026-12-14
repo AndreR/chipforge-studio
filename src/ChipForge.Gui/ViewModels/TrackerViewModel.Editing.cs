@@ -25,9 +25,11 @@ public sealed partial class TrackerViewModel
     [ObservableProperty] private int _midiInDeviceIndex; // 0 = Off, 1.. = WinMM device index + 1
     [ObservableProperty] private int _overrideCount;
     [ObservableProperty] private bool _bypassEdits;
-    [ObservableProperty] private bool _canUndo;
-    [ObservableProperty] private bool _canRedo;
+    private bool _suppressBypassSync;
     [ObservableProperty] private bool _hasClipboard;
+
+    public bool CanUndo => _session.UndoHistory.CanUndo;
+    public bool CanRedo => _session.UndoHistory.CanRedo;
 
     public bool HasBlockSelection => SelectionAnchorRow >= 0 && SelectionAnchorChannel >= 0
         && (SelectionAnchorRow != SelectedRow || SelectionAnchorChannel != SelectedChannel);
@@ -35,6 +37,7 @@ public sealed partial class TrackerViewModel
     public string OverrideBadgeText => OverrideCount == 1 ? "1 Edit" : $"{OverrideCount} Edits";
 
     partial void OnIsEditModeChanged(bool value) => VisualsChanged?.Invoke();
+    partial void OnEditOctaveChanged(int value) => VisualsChanged?.Invoke();
     partial void OnSelectedSubColumnChanged(TrackerSubColumn value) => VisualsChanged?.Invoke();
 
     partial void OnOverrideCountChanged(int value)
@@ -45,16 +48,31 @@ public sealed partial class TrackerViewModel
 
     partial void OnBypassEditsChanged(bool value)
     {
+        if (_suppressBypassSync) return;
+        if (value)
+        {
+            if (_session.TrackerBaselineArrangement is not null && GetActiveMutableArrangement() is { } curArr)
+            {
+                _bypassedEditedArrangement = curArr.Clone();
+                SetActiveMutableArrangement(_session.TrackerBaselineArrangement.Clone());
+            }
+        }
+        else if (_bypassedEditedArrangement is not null)
+        {
+            SetActiveMutableArrangement(_bypassedEditedArrangement);
+            _bypassedEditedArrangement = null;
+        }
         _session.BypassTrackerEdits = value;
+        if ((GetActiveMutableArrangement() ?? _session.TrackerBaselineArrangement) is { Patterns.Count: > 0 } arr)
+            RebuildSnapshotImmediate(arr);
         _session.NotifyTrackerOverridesChanged();
-        if (_session.HasActiveSong && !_preview.IsRendering)
-            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
         VisualsChanged?.Invoke();
     }
 
-    private readonly Stack<List<TrackerCellOverride>> _undoStack = new();
-    private readonly Stack<List<TrackerCellOverride>> _redoStack = new();
     private readonly HashSet<(int Ch, int Row)> _overrideLookup = [];
+    private readonly HashSet<(int Ch, int Row)> _pendingEditedCells = [];
+    private MutableArrangementData? _bypassedEditedArrangement;
+    private TrackerStateSnapshot? _pendingUndoBefore;
     private TrackerRow[,]? _clipboard;
 
     private DateTime _lastPolyNoteUtc = DateTime.MinValue;
@@ -128,7 +146,7 @@ public sealed partial class TrackerViewModel
                 var ov = GetOrCreateOverride(SelectedChannel, liveRow);
                 ov.Note = gt2Note;
                 ov.Inst = (byte)Math.Clamp(FocusedInstrumentId > 0 ? FocusedInstrumentId : 1, 1, Gt2Constants.MaxInstruments);
-                CommitLiveEdit(advanceRow: false);
+                CommitLiveEdit(advanceRow: false, "Record Note");
             }
             else
             {
@@ -144,6 +162,35 @@ public sealed partial class TrackerViewModel
                 PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.25f);
         }
     }
+
+    public void JamNoteOn(int midiPitch)
+    {
+        if (Snapshot is not { } snap) return;
+        int clampedPitch = Math.Clamp(midiPitch, 24, 96);
+        byte gt2Note = (byte)Math.Clamp(Gt2Constants.NoteMin + (clampedPitch - Gt2Constants.MidiNoteOffset), Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+
+        int instId = FocusedInstrumentId;
+        if ((instId <= 0 || snap.FindInstrument(instId) is null)
+            && SelectedChannel >= 0 && SelectedChannel < snap.ChannelRows.Length
+            && SelectedRow >= 0 && SelectedRow < snap.TotalRows)
+        {
+            var col = snap.ChannelRows[SelectedChannel];
+            for (int r = Math.Min(SelectedRow, col.Length - 1); r >= 0; r--)
+            {
+                if (col[r].Inst > 0) { instId = col[r].Inst; break; }
+            }
+        }
+        if (instId <= 0)
+            instId = snap.Instruments.FirstOrDefault()?.Id ?? 1;
+
+        byte capInst = (byte)Math.Clamp(instId, 1, Gt2Constants.MaxInstruments);
+        RecordCapturedNote(gt2Note, capInst);
+        if (snap.FindInstrument(capInst) is { } ins)
+            PreviewAudioService.AuditionSidInstrument(ins, clampedPitch, _session.Is6581, _session.Multispeed, 0.0f);
+    }
+
+    public void JamNoteOff(int midiPitch)
+        => PreviewAudioService.ReleaseAuditionNote(Math.Clamp(midiPitch, 24, 96));
 
     // ───────────────────────────── Non-destructive Cell Editing & Undo/Redo ─────────────────────────────
 
@@ -200,7 +247,7 @@ public sealed partial class TrackerViewModel
                 ov.Data = data;
             }
         }
-        CommitLiveEdit(advanceRow: false);
+        CommitLiveEdit(advanceRow: false, "Edit FX");
     }
 
     public void CopySelection()
@@ -250,7 +297,7 @@ public sealed partial class TrackerViewModel
                 ov.Data = src.Data;
             }
         }
-        CommitLiveEdit(advanceRow: false);
+        CommitLiveEdit(advanceRow: false, "Paste");
     }
 
     public void ClearSelectionBlock()
@@ -278,7 +325,7 @@ public sealed partial class TrackerViewModel
             }
         }
         ClearBlockSelection();
-        CommitLiveEdit(advanceRow: false);
+        CommitLiveEdit(advanceRow: false, "Clear Block");
     }
 
     public void TransposeSelection(int semitones)
@@ -309,12 +356,9 @@ public sealed partial class TrackerViewModel
         }
 
         if (changed)
-            CommitLiveEdit(advanceRow: false);
-        else if (_undoStack.Count > 0)
-        {
-            _undoStack.Pop();
-            UpdateUndoFlags();
-        }
+            CommitLiveEdit(advanceRow: false, "Transpose");
+        else
+            DiscardPendingUndo();
     }
 
     public void InterpolateFxInSelection()
@@ -348,12 +392,9 @@ public sealed partial class TrackerViewModel
         }
 
         if (any)
-            CommitLiveEdit(advanceRow: false);
-        else if (_undoStack.Count > 0)
-        {
-            _undoStack.Pop();
-            UpdateUndoFlags();
-        }
+            CommitLiveEdit(advanceRow: false, "Interpolate FX");
+        else
+            DiscardPendingUndo();
     }
 
     public void InsertRowOnCurrentVoice()
@@ -378,7 +419,7 @@ public sealed partial class TrackerViewModel
         blank.Inst = 0;
         blank.Cmd = 0;
         blank.Data = 0;
-        CommitLiveEdit(advanceRow: false);
+        CommitLiveEdit(advanceRow: false, "Insert Row");
     }
 
     public void DeleteRowOnCurrentVoice()
@@ -403,7 +444,7 @@ public sealed partial class TrackerViewModel
         tail.Inst = 0;
         tail.Cmd = 0;
         tail.Data = 0;
-        CommitLiveEdit(advanceRow: false);
+        CommitLiveEdit(advanceRow: false, "Delete Row");
     }
 
     public void ApplyInstrumentFromDock(int instId)
@@ -428,7 +469,7 @@ public sealed partial class TrackerViewModel
             PreviewAudioService.AuditionSidInstrument(ins, midiPitch, _session.Is6581, _session.Multispeed, 0.24f);
         }
 
-        CommitLiveEdit(advanceRow: false);
+        CommitLiveEdit(advanceRow: false, "Assign Instrument");
     }
 
     public void StepEditOctave(int delta)
@@ -486,7 +527,7 @@ public sealed partial class TrackerViewModel
             ov.Inst = 0;
         }
 
-        CommitLiveEdit(advanceRow: advanceRow);
+        CommitLiveEdit(advanceRow: advanceRow, "Edit Note");
     }
 
     private void RecordCapturedNote(byte gt2Note, byte inst)
@@ -530,12 +571,9 @@ public sealed partial class TrackerViewModel
         }
 
         if (written > 0)
-            CommitLiveEdit(advanceRow: false);
-        else if (_undoStack.Count > 0)
-        {
-            _undoStack.Pop();
-            UpdateUndoFlags();
-        }
+            CommitLiveEdit(advanceRow: false, "Capture Notes");
+        else
+            DiscardPendingUndo();
         return written;
     }
 
@@ -551,19 +589,19 @@ public sealed partial class TrackerViewModel
             case TrackerSubColumn.Note:
                 ov.Note = Gt2Constants.NoteRest;
                 ov.Inst = 0;
-                CommitLiveEdit(advanceRow: true);
+                CommitLiveEdit(advanceRow: true, "Clear Cell");
                 break;
             case TrackerSubColumn.InstHi:
             case TrackerSubColumn.InstLo:
                 ov.Inst = 0;
-                CommitLiveEdit(advanceRow: false);
+                CommitLiveEdit(advanceRow: false, "Clear Cell");
                 break;
             case TrackerSubColumn.FxCmd:
             case TrackerSubColumn.FxDataHi:
             case TrackerSubColumn.FxDataLo:
                 ov.Cmd = 0;
                 ov.Data = 0;
-                CommitLiveEdit(advanceRow: false);
+                CommitLiveEdit(advanceRow: false, "Clear Cell");
                 break;
         }
     }
@@ -585,7 +623,7 @@ public sealed partial class TrackerViewModel
                 byte next = (byte)Math.Clamp((nibble << 4) | (cur.Inst & 0x0F), 0, Gt2Constants.MaxInstruments);
                 ov.Inst = next;
                 SelectedSubColumn = TrackerSubColumn.InstLo;
-                CommitLiveEdit(advanceRow: false);
+                CommitLiveEdit(advanceRow: false, "Edit Hex");
                 break;
             }
             case TrackerSubColumn.InstLo:
@@ -593,28 +631,28 @@ public sealed partial class TrackerViewModel
                 byte next = (byte)Math.Clamp((cur.Inst & 0xF0) | nibble, 0, Gt2Constants.MaxInstruments);
                 ov.Inst = next;
                 SelectedSubColumn = TrackerSubColumn.InstHi;
-                CommitLiveEdit(advanceRow: true);
+                CommitLiveEdit(advanceRow: true, "Edit Hex");
                 break;
             }
             case TrackerSubColumn.FxCmd:
             {
                 ov.Cmd = nibble;
                 SelectedSubColumn = TrackerSubColumn.FxDataHi;
-                CommitLiveEdit(advanceRow: false);
+                CommitLiveEdit(advanceRow: false, "Edit Hex");
                 break;
             }
             case TrackerSubColumn.FxDataHi:
             {
                 ov.Data = (byte)((nibble << 4) | (cur.Data & 0x0F));
                 SelectedSubColumn = TrackerSubColumn.FxDataLo;
-                CommitLiveEdit(advanceRow: false);
+                CommitLiveEdit(advanceRow: false, "Edit Hex");
                 break;
             }
             case TrackerSubColumn.FxDataLo:
             {
                 ov.Data = (byte)((cur.Data & 0xF0) | nibble);
                 SelectedSubColumn = TrackerSubColumn.FxCmd;
-                CommitLiveEdit(advanceRow: true);
+                CommitLiveEdit(advanceRow: true, "Edit Hex");
                 break;
             }
         }
@@ -626,67 +664,173 @@ public sealed partial class TrackerViewModel
         if (idx < 0) return;
         PushUndoState();
         _session.TrackerOverrides.RemoveAt(idx);
+
+        var activeArr = GetActiveMutableArrangement();
+        var baseArr = _session.TrackerBaselineArrangement;
+        if (Snapshot is { } snap && (activeArr ?? baseArr) is { Patterns.Count: > 0 } arr)
+        {
+            var entry = snap.FindOrderEntryAtRow(SelectedChannel, SelectedRow);
+            if (entry is not null && SelectedRow >= entry.StartRow && SelectedRow < entry.EndRow
+                && baseArr is not null
+                && entry.PatternId >= 0 && entry.PatternId < baseArr.Patterns.Count
+                && entry.PatternId < arr.Patterns.Count)
+            {
+                int patRow = (SelectedRow - entry.StartRow) % Math.Max(1, entry.PatternLength);
+                var baseRows = baseArr.GetPatternRows(entry.PatternId);
+                if (patRow >= 0 && patRow < baseRows.Count && patRow < arr.Patterns[entry.PatternId].RowCount)
+                {
+                    var patCell = baseRows[patRow];
+                    if (activeArr is not null)
+                    {
+                        activeArr.SetPatternRow(entry.PatternId, patRow, patCell);
+                        _session.PropagatePatternRowToSnapshot(snap, entry.PatternId, patRow, patCell, skipCh: -1, skipRow: -1);
+                        RebuildSnapshotImmediate(activeArr, snap.ChannelRows, snap.TotalRows);
+                    }
+                    else
+                    {
+                        RebuildSnapshotImmediate(arr);
+                    }
+                }
+            }
+            else
+            {
+                RebuildSnapshotImmediate(arr);
+            }
+        }
+
         RebuildOverrideLookup();
+        UpdateCellSummary();
+        _session.MarkDirty();
         _session.NotifyTrackerOverridesChanged();
-        if (_session.HasActiveSong && !_preview.IsRendering)
-            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
         VisualsChanged?.Invoke();
+        CommitPendingUndo("Reset Cell");
     }
 
     public void ResetAllOverrides()
     {
-        if (_session.TrackerOverrides.Count == 0) return;
+        if (_session.TrackerOverrides.Count == 0 && _bypassedEditedArrangement is null) return;
         PushUndoState();
         _session.TrackerOverrides.Clear();
+        _pendingEditedCells.Clear();
+        if (_session.TrackerBaselineArrangement is { } baseArr)
+        {
+            if (GetActiveMutableArrangement() is not null)
+                SetActiveMutableArrangement(baseArr.Clone());
+            RebuildSnapshotImmediate(baseArr);
+            _session.TrackerBaselineArrangement = null;
+        }
+        else if (GetActiveMutableArrangement() is { Patterns.Count: > 0 } arr)
+        {
+            RebuildSnapshotImmediate(arr);
+        }
+        ResetBypassEditsQuietly();
         RebuildOverrideLookup();
+        UpdateCellSummary();
+        _session.MarkDirty();
         _session.NotifyTrackerOverridesChanged();
-        if (_session.HasActiveSong && !_preview.IsRendering)
-            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
         VisualsChanged?.Invoke();
+        CommitPendingUndo("Reset All Edits");
     }
 
     public void Undo()
     {
-        if (_undoStack.Count == 0) return;
-        _redoStack.Push(CloneOverrides(_session.TrackerOverrides));
-        RestoreOverrides(_undoStack.Pop());
+        if (_session.UndoHistory.Undo())
+            _session.MarkDirty();
     }
 
     public void Redo()
     {
-        if (_redoStack.Count == 0) return;
-        _undoStack.Push(CloneOverrides(_session.TrackerOverrides));
-        RestoreOverrides(_redoStack.Pop());
+        if (_session.UndoHistory.Redo())
+            _session.MarkDirty();
+    }
+
+    private void OnUndoHistoryChanged()
+    {
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+    }
+
+    internal void SyncBypassEditsFromSession(bool clearCachedArrangement)
+    {
+        if (clearCachedArrangement)
+            _bypassedEditedArrangement = null;
+        if (BypassEdits == _session.BypassTrackerEdits)
+            return;
+        _suppressBypassSync = true;
+        try { BypassEdits = _session.BypassTrackerEdits; }
+        finally { _suppressBypassSync = false; }
+    }
+
+    internal void ResetBypassEditsQuietly()
+    {
+        _bypassedEditedArrangement = null;
+        _session.BypassTrackerEdits = false;
+        _suppressBypassSync = true;
+        try { BypassEdits = false; }
+        finally { _suppressBypassSync = false; }
+    }
+
+    private void OnTrackerStateRestored(TrackerStateSnapshot state)
+    {
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
+        ResetBypassEditsQuietly();
+
+        if (state.Instruments is not null)
+            _preview.NotifySidInstrumentsRefreshed();
+
+        SyncSubtunesFromSession();
+        if ((GetActiveMutableArrangement() ?? _session.TrackerBaselineArrangement) is { Patterns.Count: > 0 } arr)
+            RebuildSnapshotImmediate(arr);
+        else
+            RefreshFromPreview();
+
+        if (Snapshot is { } snap)
+        {
+            SelectedRow = Math.Clamp(state.SelectedRow, 0, Math.Max(0, snap.TotalRows - 1));
+            SelectedChannel = Math.Clamp(state.SelectedChannel, 0, Math.Max(0, snap.TotalVoices - 1));
+        }
+        RebuildOverrideLookup();
+        SyncBookmarksCollection();
+        OnPropertyChanged(nameof(StandaloneBpmText));
+        OnPropertyChanged(nameof(StandaloneMeterText));
+        OnPropertyChanged(nameof(SelectedColumnPatternLengthLabel));
+        OnPropertyChanged(nameof(SelectedColumnPatternLengthIndex));
+        SyncFocusedPatternFromSelection();
+        UpdateCellSummary();
+        VisualsChanged?.Invoke();
     }
 
     private void PushUndoState()
     {
-        _undoStack.Push(CloneOverrides(_session.TrackerOverrides));
-        if (_undoStack.Count > 100)
-        {
-            var items = _undoStack.ToArray();
-            _undoStack.Clear();
-            for (int i = Math.Min(items.Length - 1, 99); i >= 0; i--)
-                _undoStack.Push(items[i]);
-        }
-        _redoStack.Clear();
-        UpdateUndoFlags();
+        _pendingEditedCells.Clear();
+        _session.EnsureTrackerBaselineArrangement(Snapshot);
+        _pendingUndoBefore = _session.CaptureTrackerState();
     }
 
-    private void RestoreOverrides(List<TrackerCellOverride> state)
+    private void DiscardPendingUndo()
     {
-        _session.TrackerOverrides.Clear();
-        _session.TrackerOverrides.AddRange(state);
-        RebuildOverrideLookup();
-        UpdateUndoFlags();
-        _session.NotifyTrackerOverridesChanged();
-        if (_session.HasActiveSong && !_preview.IsRendering)
-            _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying).FireAndForget(context: "Tracker");
-        VisualsChanged?.Invoke();
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
+    }
+
+    private void CommitPendingUndo(string label)
+    {
+        if (_pendingUndoBefore is not { } before)
+            return;
+        _pendingUndoBefore = null;
+        if (_session.UndoHistory.IsRestoring)
+            return;
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            label,
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after)));
     }
 
     private TrackerCellOverride GetOrCreateOverride(int ch, int row)
     {
+        _pendingEditedCells.Add((ch, row));
         var existing = _session.TrackerOverrides.FirstOrDefault(o => o.Channel == ch && o.Row == row);
         if (existing is not null) return existing;
         var created = new TrackerCellOverride { Channel = ch, Row = row };
@@ -694,22 +838,35 @@ public sealed partial class TrackerViewModel
         return created;
     }
 
-    private void CommitLiveEdit(bool advanceRow)
+    private void CommitLiveEdit(bool advanceRow, string? undoLabel = "Edit Cells")
     {
         if (Snapshot is { } snap)
         {
-            TrackerCellOverride.ApplyTo(snap.ChannelRows, _session.TrackerOverrides);
-            UpdateBudgetMetrics(snap);
+            var editedCells = _pendingEditedCells.ToList();
+            _pendingEditedCells.Clear();
+            bool updatedArr = _session.ApplyEditedCellsToArrangementAndSnapshot(snap, editedCells);
+            if (updatedArr && GetActiveMutableArrangement() is { Patterns.Count: > 0 } arr)
+                RebuildSnapshotImmediate(arr, snap.ChannelRows, snap.TotalRows);
+            else
+                UpdateBudgetMetrics(snap);
+        }
+        else
+        {
+            _pendingEditedCells.Clear();
         }
 
         RebuildOverrideLookup();
-        UpdateUndoFlags();
         if (advanceRow && EditStep > 0 && Snapshot is { } s)
             SelectedRow = Math.Clamp(SelectedRow + EditStep, 0, Math.Max(0, s.TotalRows - 1));
 
         UpdateCellSummary();
+        _session.MarkDirty();
         _session.NotifyTrackerOverridesChanged();
         VisualsChanged?.Invoke();
+        if (undoLabel is not null)
+            CommitPendingUndo(undoLabel);
+        else
+            _pendingUndoBefore = null;
     }
 
     private void RebuildOverrideLookup()
@@ -720,13 +877,4 @@ public sealed partial class TrackerViewModel
                 _overrideLookup.Add((ov.Channel, ov.Row));
         OverrideCount = _overrideLookup.Count;
     }
-
-    private void UpdateUndoFlags()
-    {
-        CanUndo = _undoStack.Count > 0;
-        CanRedo = _redoStack.Count > 0;
-    }
-
-    private static List<TrackerCellOverride> CloneOverrides(List<TrackerCellOverride> list)
-        => list.Select(o => o.Clone()).ToList();
 }

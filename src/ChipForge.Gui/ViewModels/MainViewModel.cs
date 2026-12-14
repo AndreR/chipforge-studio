@@ -36,7 +36,7 @@ public sealed partial class MainViewModel : ObservableObject
         Conversion = new ConversionController(Session, Log, Progress);
         Preview = new PreviewController(Session, Log, Progress);
         Tracks = new TracksViewModel(Session, Preview);
-        Arrangement = new ArrangementViewModel(Session);
+        Arrangement = new ArrangementViewModel(Session, Preview);
         Timeline = new TimelineViewModel(Session, Preview);
         Tracker = new TrackerViewModel(Session, Preview);
         Synth = new SynthViewModel(Session, Preview, Progress);
@@ -74,6 +74,17 @@ public sealed partial class MainViewModel : ObservableObject
 
         Session.Message += m => Log.Append(m);
         Session.OptionsChanged += OnOptionsChanged;
+        Session.UndoHistory.HistoryChanged += OnUndoHistoryChanged;
+        Session.CaptureUiState = () => ((int)ActiveWorkspace, Preview.LoopStartSec, Preview.LoopEndSec);
+        Session.ProjectLoaded += () =>
+        {
+            if (Session.SavedActiveWorkspace is >= 0 and <= 7)
+                ActiveWorkspace = (Workspace)Session.SavedActiveWorkspace;
+            if (Session.SavedLoopEndSec > Session.SavedLoopStartSec)
+                Preview.SetLoop(Session.SavedLoopStartSec, Session.SavedLoopEndSec);
+            else
+                Preview.ClearLoop();
+        };
         Session.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(ProjectSession.Multispeed) && !_loadingSettings)
@@ -127,6 +138,14 @@ public sealed partial class MainViewModel : ObservableObject
         Languages = Loc.Instance.AvailableLanguages.Select(l => l.ToUpperInvariant()).ToList();
         LoadSettings();
         _lastNumSids = Session.NumSids;
+        Session.ShouldDeferChannelShrink = () =>
+            !_suppressSidGuard
+            && !Session.IsLoadingProject
+            && !Session.UndoHistory.IsRestoring
+            && ConfirmReduceSidCountAsync is not null
+            && Session.HasActiveSong
+            && Tracker.HasSnapshot
+            && (Session.IsStandaloneMode || Session.HasUnsavedChanges);
         Session.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(ProjectSession.NumSidsIndex))
@@ -161,7 +180,8 @@ public sealed partial class MainViewModel : ObservableObject
         int oldSids = _lastNumSids;
         _lastNumSids = newSids;
 
-        if (_suppressSidGuard || newSids >= oldSids || !Session.HasActiveSong || !Tracker.HasSnapshot)
+        if (_suppressSidGuard || Session.IsLoadingProject || Session.UndoHistory.IsRestoring
+            || newSids >= oldSids || !Session.HasActiveSong || !Tracker.HasSnapshot)
             return;
 
         bool destructive = Session.IsStandaloneMode || Session.HasUnsavedChanges;
@@ -191,6 +211,8 @@ public sealed partial class MainViewModel : ObservableObject
             }
             return;
         }
+        Session.SyncArrangementChannelsForNumSids(pruneExtraChannels: true);
+        Session.NotifyTrackerOverridesChanged();
         ShowToast(Loc.Format("SidCountReducedToast", newSids, newSids * 3), 4200);
     }
 
@@ -410,6 +432,35 @@ public sealed partial class MainViewModel : ObservableObject
         ActiveWorkspace = Workspace.Tracker;
     }
 
+    public bool CanUndo => Session.UndoHistory.CanUndo;
+    public bool CanRedo => Session.UndoHistory.CanRedo;
+    public string UndoTip => Session.UndoHistory.UndoLabel is { } lbl
+        ? Loc.Format("UndoActionTipFmt", lbl)
+        : Loc.Instance["TrackerUndoTip"];
+    public string RedoTip => Session.UndoHistory.RedoLabel is { } lbl
+        ? Loc.Format("RedoActionTipFmt", lbl)
+        : Loc.Instance["TrackerRedoTip"];
+
+    public void Undo()
+    {
+        if (Session.UndoHistory.Undo())
+            Session.MarkDirty();
+    }
+
+    public void Redo()
+    {
+        if (Session.UndoHistory.Redo())
+            Session.MarkDirty();
+    }
+
+    private void OnUndoHistoryChanged()
+    {
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+        OnPropertyChanged(nameof(UndoTip));
+        OnPropertyChanged(nameof(RedoTip));
+    }
+
     partial void OnActiveWorkspaceChanged(Workspace value)
     {
         OnPropertyChanged(nameof(IsProject));
@@ -539,6 +590,8 @@ public sealed partial class MainViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(PresetNames));
         OnPropertyChanged(nameof(WorkspaceTitle));
+        OnPropertyChanged(nameof(UndoTip));
+        OnPropertyChanged(nameof(RedoTip));
         SyncPresetIndex();
     }
 

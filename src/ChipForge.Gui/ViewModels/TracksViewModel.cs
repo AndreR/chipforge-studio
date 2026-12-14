@@ -52,9 +52,12 @@ public sealed partial class TrackVm : ObservableObject
         set
         {
             if (Override.Enabled == !value) return;
-            Override.Enabled = !value;
-            OnPropertyChanged();
-            _owner.OnTrackEdited();
+            _owner.ExecuteTrackEdit("Track Mute", () =>
+            {
+                Override.Enabled = !value;
+                OnPropertyChanged();
+                _owner.OnTrackEdited();
+            });
         }
     }
 
@@ -72,10 +75,13 @@ public sealed partial class TrackVm : ObservableObject
             if (value < 0) return;
             int? prog = value > 0 ? value - 1 : null;
             if (Override.ProgramOverride == prog) return;
-            Override.ProgramOverride = prog;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(SidFontProposalText));
-            _owner.OnTrackEdited();
+            _owner.ExecuteTrackEdit("Track Program", () =>
+            {
+                Override.ProgramOverride = prog;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(SidFontProposalText));
+                _owner.OnTrackEdited();
+            });
         }
     }
 
@@ -85,9 +91,12 @@ public sealed partial class TrackVm : ObservableObject
         set
         {
             if (value < 0 || (int)Override.Role == value) return;
-            Override.Role = (TrackRoleOverride)value;
-            OnPropertyChanged();
-            _owner.OnTrackEdited();
+            _owner.ExecuteTrackEdit("Track Role", () =>
+            {
+                Override.Role = (TrackRoleOverride)value;
+                OnPropertyChanged();
+                _owner.OnTrackEdited();
+            });
         }
     }
 
@@ -141,6 +150,74 @@ public sealed partial class TracksViewModel : ObservableObject
     }
 
     private bool _editing;
+    private bool _restoringUndo;
+
+    private sealed record TracksUndoState(
+        List<TrackOverride> TrackOverrides,
+        bool UseSidFont,
+        int NumSidsIndex,
+        List<StrophePlanEntry> StrophePlan,
+        bool ArrangementEdited,
+        ProjectInstrumentsData Instruments);
+
+    private TracksUndoState CaptureUndoState() => new(
+        TrackOverrides: _session.TrackOverrides.Select(o => o.Clone()).ToList(),
+        UseSidFont: _session.UseSidFont,
+        NumSidsIndex: _session.NumSidsIndex,
+        StrophePlan: ProjectSession.CloneStrophePlan(_session.StrophePlan),
+        ArrangementEdited: _session.IsArrangementEdited,
+        Instruments: PreviewAudioService.ExportProjectInstruments());
+
+    private void RestoreUndoState(TracksUndoState state)
+    {
+        _restoringUndo = true;
+        try
+        {
+            for (int i = 0; i < _session.TrackOverrides.Count && i < state.TrackOverrides.Count; i++)
+            {
+                var dst = _session.TrackOverrides[i];
+                var src = state.TrackOverrides[i];
+                dst.Enabled = src.Enabled;
+                dst.ProgramOverride = src.ProgramOverride;
+                dst.Role = src.Role;
+                dst.SidFontEntryId = src.SidFontEntryId;
+                dst.SidFontEntryName = src.SidFontEntryName;
+                dst.SidFontTierKind = src.SidFontTierKind;
+            }
+            _session.UseSidFont = state.UseSidFont;
+            _session.NumSidsIndex = state.NumSidsIndex;
+            PreviewAudioService.RestoreProjectInstruments(state.Instruments);
+            if (!ProjectSession.StrophePlansEqual(_session.StrophePlan, state.StrophePlan)
+                || _session.IsArrangementEdited != state.ArrangementEdited)
+            {
+                _session.RestoreStrophePlan(state.StrophePlan, state.ArrangementEdited);
+            }
+            Rebuild();
+            _session.NotifyTracksChanged();
+            _preview.NotifySidInstrumentsRefreshed();
+            _session.MarkDirty();
+        }
+        finally
+        {
+            _restoringUndo = false;
+        }
+    }
+
+    internal void ExecuteTrackEdit(string label, Action mutate)
+    {
+        if (_restoringUndo || _session.UndoHistory.IsRestoring)
+        {
+            mutate();
+            return;
+        }
+        var before = CaptureUndoState();
+        mutate();
+        var after = CaptureUndoState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            label,
+            undo: () => RestoreUndoState(before),
+            redo: () => RestoreUndoState(after)));
+    }
 
     public ObservableCollection<TrackVm> Tracks { get; } = [];
     [ObservableProperty] private List<string> _roleNames = [];
@@ -278,47 +355,53 @@ public sealed partial class TracksViewModel : ObservableObject
     {
         if (PickingForTrack is not { } t || sidFontVm.SelectedEntry is not { } entryItem)
             return;
-        if (!_session.UseSidFont)
-            _session.UseSidFont = true;
-        if (sidFontVm.ActiveTier is { } tier && tier.Chips.Count > _session.NumSids)
-            _session.NumSidsIndex = Math.Clamp(tier.Chips.Count - 1, 0, 2);
-
-        t.Override.SidFontEntryId = entryItem.Entry.Id;
-        t.Override.SidFontEntryName = entryItem.Entry.Name;
-        t.Override.SidFontTierKind = sidFontVm.ActiveTier?.Kind;
-
-        if (PreviewAudioService.IsAutoAllocationSuppressed && sidFontVm.ActiveTier is { } activeTier)
+        ExecuteTrackEdit("Assign SidFont", () =>
         {
-            var imported = PreviewAudioService.ImportOrReplaceFromSidFontTier(activeTier, entryItem.Entry.Name);
-            if (imported is not null && _session.StrophePlan.Count > 0)
-            {
-                bool isLead = t.TrackIndex == DetectedLeadTrackIndex || t.Override.Role == TrackRoleOverride.Lead;
-                foreach (var sp in _session.StrophePlan)
-                {
-                    if (isLead)
-                        sp.LeadSidInstrumentId = imported.Id;
-                    foreach (var slot in sp.AccompanimentSlots)
-                    {
-                        if (slot.SourceTrackIndex == t.TrackIndex)
-                            slot.SidInstrumentId = imported.Id;
-                    }
-                }
-                _session.MarkArrangementEdited();
-            }
-        }
+            if (!_session.UseSidFont)
+                _session.UseSidFont = true;
+            if (sidFontVm.ActiveTier is { } tier && tier.Chips.Count > _session.NumSids)
+                _session.NumSidsIndex = Math.Clamp(tier.Chips.Count - 1, 0, 2);
 
-        t.RefreshState();
-        PickingForTrack = null;
-        OnTrackEdited();
+            t.Override.SidFontEntryId = entryItem.Entry.Id;
+            t.Override.SidFontEntryName = entryItem.Entry.Name;
+            t.Override.SidFontTierKind = sidFontVm.ActiveTier?.Kind;
+
+            if (PreviewAudioService.IsAutoAllocationSuppressed && sidFontVm.ActiveTier is { } activeTier)
+            {
+                var imported = PreviewAudioService.ImportOrReplaceFromSidFontTier(activeTier, entryItem.Entry.Name);
+                if (imported is not null && _session.StrophePlan.Count > 0)
+                {
+                    bool isLead = t.TrackIndex == DetectedLeadTrackIndex || t.Override.Role == TrackRoleOverride.Lead;
+                    foreach (var sp in _session.StrophePlan)
+                    {
+                        if (isLead)
+                            sp.LeadSidInstrumentId = imported.Id;
+                        foreach (var slot in sp.AccompanimentSlots)
+                        {
+                            if (slot.SourceTrackIndex == t.TrackIndex)
+                                slot.SidInstrumentId = imported.Id;
+                        }
+                    }
+                    _session.MarkArrangementEdited();
+                }
+            }
+
+            t.RefreshState();
+            PickingForTrack = null;
+            OnTrackEdited();
+        });
     }
 
     public void ClearTrackSidFont(TrackVm t)
     {
-        t.Override.SidFontEntryId = null;
-        t.Override.SidFontEntryName = null;
-        t.Override.SidFontTierKind = null;
-        t.RefreshState();
-        OnTrackEdited();
+        ExecuteTrackEdit("Clear SidFont", () =>
+        {
+            t.Override.SidFontEntryId = null;
+            t.Override.SidFontEntryName = null;
+            t.Override.SidFontTierKind = null;
+            t.RefreshState();
+            OnTrackEdited();
+        });
     }
 
     internal string GetTargetBadgeText(TrackVm t)
@@ -362,16 +445,22 @@ public sealed partial class TracksViewModel : ObservableObject
 
     internal void ToggleSolo(TrackVm track)
     {
-        bool allOthersDisabled = Tracks.Where(t => t != track).All(t => !t.Override.Enabled);
-        foreach (var t in Tracks)
-            t.Override.Enabled = allOthersDisabled || t == track;
-        OnTrackEdited();
+        ExecuteTrackEdit("Track Solo", () =>
+        {
+            bool allOthersDisabled = Tracks.Where(t => t != track).All(t => !t.Override.Enabled);
+            foreach (var t in Tracks)
+                t.Override.Enabled = allOthersDisabled || t == track;
+            OnTrackEdited();
+        });
     }
 
     public void EnableAll()
     {
-        foreach (var t in Tracks) t.Override.Enabled = true;
-        OnTrackEdited();
+        ExecuteTrackEdit("Enable All Tracks", () =>
+        {
+            foreach (var t in Tracks) t.Override.Enabled = true;
+            OnTrackEdited();
+        });
     }
 
     public async void Audition(TrackVm track)

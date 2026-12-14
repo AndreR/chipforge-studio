@@ -148,6 +148,9 @@ public partial class HeaderBar : UserControl
     private void OnOpenSngClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenSngAsync, "OpenSng");
     private void OnLoadProjectClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.LoadProjectAsync, "LoadProject");
     private void OnSaveProjectClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.SaveProjectAsync, "SaveProject");
+    private void OnSaveProjectAsClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.SaveProjectAsAsync, "SaveProjectAs");
+    private void OnUndoClick(object? sender, RoutedEventArgs e) => Vm.Undo();
+    private void OnRedoClick(object? sender, RoutedEventArgs e) => Vm.Redo();
     private void OnConvertClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Conversion.ConvertAsync, "Convert");
     private void OnCancelClick(object? sender, RoutedEventArgs e) => Vm.Conversion.Cancel();
     private void OnPlayVsidClick(object? sender, RoutedEventArgs e) => Vm.Conversion.PlayInVsid();

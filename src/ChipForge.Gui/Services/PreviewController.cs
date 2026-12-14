@@ -141,6 +141,7 @@ public sealed partial class PreviewController : ObservableObject
 
     private void OnSessionOptionsChanged()
     {
+        _renderEpoch++;
         _previewDirty = true;
         if (IsSidPreview && PlayingTrackIndex is null
             && AuditioningSlot is null && !_auditioningLead
@@ -152,6 +153,7 @@ public sealed partial class PreviewController : ObservableObject
     }
 
     private int _warningGeneration;
+    private long _renderEpoch;
 
     private void OnInstrumentsReset()
     {
@@ -172,6 +174,7 @@ public sealed partial class PreviewController : ObservableObject
         {
             if (gen == Volatile.Read(ref _warningGeneration))
                 InstrumentWarningText = "";
+            _renderEpoch++;
             _previewDirty = true;
             if (IsSidPreview && PlayingTrackIndex is null
                 && AuditioningSlot is null && !_auditioningLead
@@ -715,6 +718,7 @@ public sealed partial class PreviewController : ObservableObject
             IsSidPreview = true;
 
         IsRendering = true;
+        long renderEpochAtStart = _renderEpoch;
         _previewDirty = false;
         _sidCountDirty = false;
         _channelMuteDirty = false;
@@ -759,6 +763,18 @@ public sealed partial class PreviewController : ObservableObject
                     PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
                 if (autoPlay)
                     PreviewAudioService.Play();
+            }
+            if (_renderEpoch != renderEpochAtStart)
+            {
+                _previewDirty = true;
+                if (sidMode && PlayingTrackIndex is null
+                    && AuditioningSlot is null && !_auditioningLead
+                    && (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode))
+                {
+                    _reRenderTimer.Stop();
+                    _reRenderTimer.Start();
+                }
+                return false;
             }
             if (sidMode)
                 SidInstrumentsRefreshed?.Invoke();

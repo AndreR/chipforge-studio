@@ -31,7 +31,10 @@ public partial class App : Application
                     splash.SetStatus("Initialisiere Oberfläche…", 30);
                     await Task.Delay(16);
 
-                    var main = new MainWindow();
+                    var main = new MainWindow
+                    {
+                        SkipAutoSaveRecoveryPrompt = HasValidStartupArg(desktop.Args),
+                    };
 
                     splash.SetStatus("Lade SidFont-Bank & DSP…", 75);
                     await main.ViewModel.SidFont.AutoLoadKnownSidFontsAsync();
@@ -45,7 +48,10 @@ public partial class App : Application
                 }
                 catch
                 {
-                    var fallback = new MainWindow();
+                    var fallback = new MainWindow
+                    {
+                        SkipAutoSaveRecoveryPrompt = HasValidStartupArg(desktop.Args),
+                    };
                     desktop.MainWindow = fallback;
                     fallback.Show();
                     splash.Close();
@@ -56,6 +62,9 @@ public partial class App : Application
 
         base.OnFrameworkInitializationCompleted();
     }
+
+    private static bool HasValidStartupArg(string[]? args) =>
+        args is { Length: > 0 } && !string.IsNullOrWhiteSpace(args[0]) && File.Exists(args[0].Trim());
 
     private static async Task OpenStartupArgAsync(MainWindow main, string[]? args)
     {

@@ -41,10 +41,12 @@ public sealed class TrackerOrderMatrixControl : Control
     private static readonly IBrush DkBrightTextBrush = new ImmutableSolidColorBrush(Color.Parse("#E6EDF7"));
     private static readonly IBrush DkAmberBrush = new ImmutableSolidColorBrush(Color.Parse("#F0B45A"));
     private static readonly IBrush DkTransposeBadgeBrush = new ImmutableSolidColorBrush(Color.Parse("#A78BFA"));
+    private static readonly IBrush DkLoopMarkerBrush = new ImmutableSolidColorBrush(Color.Parse("#22D3EE"));
     private static readonly IPen DkGridLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#1D2433")), 1);
     private static readonly IPen DkChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#2D374D")), 1);
     private static readonly IPen DkStropheSepPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(140, 240, 180, 90)), 1);
     private static readonly IPen DkHoverBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#F0B45A")), 1.2);
+    private static readonly IPen DkFocusBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#38BDF8")), 1.6);
 
     private static readonly IBrush LtBgBrush = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
     private static readonly IBrush LtHeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#EAEEF4"));
@@ -56,10 +58,12 @@ public sealed class TrackerOrderMatrixControl : Control
     private static readonly IBrush LtBrightTextBrush = new ImmutableSolidColorBrush(Color.Parse("#181C23"));
     private static readonly IBrush LtAmberBrush = new ImmutableSolidColorBrush(Color.Parse("#C97406"));
     private static readonly IBrush LtTransposeBadgeBrush = new ImmutableSolidColorBrush(Color.Parse("#7C3AED"));
+    private static readonly IBrush LtLoopMarkerBrush = new ImmutableSolidColorBrush(Color.Parse("#0891B2"));
     private static readonly IPen LtGridLinePen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#E4E9F1")), 1);
     private static readonly IPen LtChipSepPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#C5CEDC")), 1);
     private static readonly IPen LtStropheSepPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(165, 217, 119, 6)), 1);
     private static readonly IPen LtHoverBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#D97706")), 1.2);
+    private static readonly IPen LtFocusBorderPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#0284C7")), 1.6);
 
     private IBrush BgBrush => IsLight ? LtBgBrush : DkBgBrush;
     private IBrush HeaderBgBrush => IsLight ? LtHeaderBgBrush : DkHeaderBgBrush;
@@ -71,10 +75,12 @@ public sealed class TrackerOrderMatrixControl : Control
     private IBrush BrightTextBrush => IsLight ? LtBrightTextBrush : DkBrightTextBrush;
     private IBrush AmberBrush => IsLight ? LtAmberBrush : DkAmberBrush;
     private IBrush TransposeBadgeBrush => IsLight ? LtTransposeBadgeBrush : DkTransposeBadgeBrush;
+    private IBrush LoopMarkerBrush => IsLight ? LtLoopMarkerBrush : DkLoopMarkerBrush;
     private IPen GridLinePen => IsLight ? LtGridLinePen : DkGridLinePen;
     private IPen ChipSepPen => IsLight ? LtChipSepPen : DkChipSepPen;
     private IPen StropheSepPen => IsLight ? LtStropheSepPen : DkStropheSepPen;
     private IPen HoverBorderPen => IsLight ? LtHoverBorderPen : DkHoverBorderPen;
+    private IPen FocusBorderPen => IsLight ? LtFocusBorderPen : DkFocusBorderPen;
 
     private static readonly IBrush[] DkVoiceChipBgBrushes = CreateVoiceAlphaBrushes(30);
     private static readonly IBrush[] DkVoiceTextBrushes = CreateVoiceAlphaBrushes(230);
@@ -88,9 +94,11 @@ public sealed class TrackerOrderMatrixControl : Control
 
     private readonly Dictionary<(string Text, IBrush Brush, bool Bold, int SizeKey, bool Mono), FormattedText> _textCache = [];
     private readonly List<int> _positionRows = [];
+    private int? _pendingHexNibble;
 
     public TrackerOrderMatrixControl()
     {
+        Focusable = true;
         ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
 
@@ -123,15 +131,34 @@ public sealed class TrackerOrderMatrixControl : Control
     public int SelectedRow { get; set; }
     public int HoveredPatternId { get; set; } = -1;
     public double ViewportOffsetY { get; set; }
+    public int FocusedOrderChannel { get; set; }
+    public int FocusedOrderSlotIndex { get; set; }
 
     public event Action<int, TrackerOrderEntry>? OrderCellClicked;
     public event Action<int, TrackerOrderEntry>? OrderCellDoubleClicked;
     public event Action<int>? PatternHovered;
+    public event Action<int, int, int>? OrderPatternAssignedRequested;
+    public event Action<int, int>? OrderSlotInsertRequested;
+    public event Action<int, int>? OrderSlotDeleteRequested;
+    public event Action<int, int>? OrderMakeUniqueRequested;
+    public event Action<int, int>? OrderLoopToggleRequested;
+    public event Action<int, int, int>? OrderTransposeDeltaRequested;
+    public event Action<int, int, int>? OrderRepeatDeltaRequested;
+    public event Action<int, int, OrderContextAction>? OrderContextActionRequested;
+
+    public void SetFocusedSlot(int ch, int slotIdx)
+    {
+        FocusedOrderChannel = Math.Max(0, ch);
+        FocusedOrderSlotIndex = Math.Max(0, slotIdx);
+        _pendingHexNibble = null;
+        InvalidateVisual();
+    }
 
     public void SetSnapshot(PreviewTrackerSnapshot? snapshot)
     {
         Snapshot = snapshot;
         _positionRows.Clear();
+        _pendingHexNibble = null;
         if (snapshot is not null && snapshot.TotalRows > 0)
         {
             var starts = new SortedSet<int> { 0 };
@@ -142,6 +169,11 @@ public sealed class TrackerOrderMatrixControl : Control
                         starts.Add(e.StartRow);
             }
             _positionRows.AddRange(starts);
+            FocusedOrderChannel = Math.Clamp(FocusedOrderChannel, 0, Math.Max(0, snapshot.TotalVoices - 1));
+            int maxSlot = FocusedOrderChannel < snapshot.ChannelOrders.Count
+                ? Math.Max(0, snapshot.ChannelOrders[FocusedOrderChannel].Count - 1)
+                : 0;
+            FocusedOrderSlotIndex = Math.Clamp(FocusedOrderSlotIndex, 0, maxSlot);
         }
         InvalidateMeasure();
         InvalidateVisual();
@@ -237,20 +269,33 @@ public sealed class TrackerOrderMatrixControl : Control
 
                 bool isStartOfEntry = entry.StartRow == rowStart;
                 bool isHoveredPat = HoveredPatternId >= 0 && entry.PatternId == HoveredPatternId;
+                bool isFocusedCell = isStartOfEntry && ch == FocusedOrderChannel && entry.OrderIndex == FocusedOrderSlotIndex;
+                bool isLoopSlot = isStartOfEntry
+                    && ch < snap.ChannelLoopOrderIndices.Count
+                    && entry.OrderIndex == snap.ChannelLoopOrderIndices[ch];
                 int vci = VoiceColorIdx(ch);
 
                 var chipRect = new Rect(x + 2, y + 2, CellWidth - 4, RowHeight - 4);
                 if (isHoveredPat)
                 {
-                    ctx.DrawRectangle(HoverPatBrush, HoverBorderPen, chipRect, 3, 3);
+                    ctx.DrawRectangle(HoverPatBrush, isFocusedCell ? FocusBorderPen : HoverBorderPen, chipRect, 3, 3);
                 }
                 else if (isStartOfEntry)
                 {
-                    ctx.DrawRectangle(VoiceChipBgBrushes[vci], null, chipRect, 3, 3);
+                    ctx.DrawRectangle(VoiceChipBgBrushes[vci], isFocusedCell ? FocusBorderPen : null, chipRect, 3, 3);
                 }
 
-                string txt = (uint)entry.PatternId < (uint)Hex2Labels.Length ? Hex2Labels[entry.PatternId] : $"{entry.PatternId:X2}";
-                IBrush txtBrush = isHoveredPat
+                if (isLoopSlot)
+                {
+                    ctx.FillRectangle(LoopMarkerBrush, new Rect(x + 2, y + 3, 2.5, RowHeight - 6));
+                    var loopFt = GetCachedText("↺", 7.5, mono: false, LoopMarkerBrush, bold: true);
+                    ctx.DrawText(loopFt, new Point(x + 3.5, y + 1.0));
+                }
+
+                string txt = isFocusedCell && _pendingHexNibble is { } nib
+                    ? $"{nib:X1}_"
+                    : ((uint)entry.PatternId < (uint)Hex2Labels.Length ? Hex2Labels[entry.PatternId] : $"{entry.PatternId:X2}");
+                IBrush txtBrush = isHoveredPat || (isFocusedCell && _pendingHexNibble.HasValue)
                     ? BrightTextBrush
                     : (isStartOfEntry
                         ? VoiceTextBrushes[vci]
@@ -319,6 +364,9 @@ public sealed class TrackerOrderMatrixControl : Control
             }
             string rep = entry.RepeatCount > 1 ? $" · ×{entry.RepeatCount}" : "";
             string tr = entry.Transpose != 0 ? $" · {Gt2Formatter.FormatTranspose(entry.Transpose)} st" : "";
+            string loopTag = ch < snap.ChannelLoopOrderIndices.Count && entry.OrderIndex == snap.ChannelLoopOrderIndices[ch]
+                ? " · ↺ Loop"
+                : "";
             int sharedChannels = snap.FindPatternOccurrences(entry.PatternId)
                 .Select(o => o.Channel)
                 .Distinct()
@@ -326,7 +374,7 @@ public sealed class TrackerOrderMatrixControl : Control
             string sharedHint = sharedChannels > 1
                 ? $"\n{Loc.Format("TrackerSharedPatternTip", $"P{entry.PatternId:X2}", sharedChannels)}"
                 : "";
-            ToolTip.SetTip(this, $"SID {(ch / 3) + 1} V{(ch % 3) + 1} · Pattern {entry.PatternId:X2} (Takt {snap.BarForRow(entry.StartRow)}, {entry.PatternLength} Rows{rep}{tr}){sharedHint}");
+            ToolTip.SetTip(this, $"SID {(ch / 3) + 1} V{(ch % 3) + 1} · Ord #{entry.OrderIndex:X2} · Pattern {entry.PatternId:X2} (Takt {snap.BarForRow(entry.StartRow)}, {entry.PatternLength} Rows{rep}{tr}{loopTag}){sharedHint}");
         }
         else if (HoveredPatternId != -1)
         {
@@ -350,15 +398,233 @@ public sealed class TrackerOrderMatrixControl : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        Focus();
         if (Snapshot is null || _positionRows.Count == 0) return;
         var pos = e.GetPosition(this);
         if (TryHitTest(pos, out int ch, out var entry))
         {
+            FocusedOrderChannel = ch;
+            FocusedOrderSlotIndex = entry.OrderIndex;
+            _pendingHexNibble = null;
+            InvalidateVisual();
+
+            if (e.GetCurrentPoint(this).Properties.IsRightButtonPressed)
+            {
+                OrderCellClicked?.Invoke(ch, entry);
+                ShowOrderContextMenu(ch, entry.OrderIndex);
+                e.Handled = true;
+                return;
+            }
+
             if (e.ClickCount >= 2)
                 OrderCellDoubleClicked?.Invoke(ch, entry);
             else
                 OrderCellClicked?.Invoke(ch, entry);
             e.Handled = true;
+        }
+    }
+
+    private void ShowOrderContextMenu(int ch, int slotIdx)
+    {
+        MenuItem MakeItem(string text, OrderContextAction action)
+        {
+            var mi = new MenuItem { Header = text };
+            mi.Click += (_, _) => OrderContextActionRequested?.Invoke(ch, slotIdx, action);
+            return mi;
+        }
+
+        var menu = new ContextMenu
+        {
+            Items =
+            {
+                MakeItem(Loc.Instance["TrackerOrdMenuNewEmpty"], OrderContextAction.NewEmpty),
+                MakeItem(Loc.Instance["TrackerOrdMenuMakeUnique"], OrderContextAction.MakeUnique),
+                MakeItem(Loc.Instance["TrackerOrdMenuInsert"], OrderContextAction.InsertSlot),
+                MakeItem(Loc.Instance["TrackerOrdMenuDuplicate"], OrderContextAction.DuplicateSlot),
+                MakeItem(Loc.Instance["TrackerOrdMenuDelete"], OrderContextAction.DeleteSlot),
+                new Separator(),
+                MakeItem(Loc.Instance["TrackerOrdMenuRepInc"], OrderContextAction.RepeatIncrement),
+                MakeItem(Loc.Instance["TrackerOrdMenuRepDec"], OrderContextAction.RepeatDecrement),
+                MakeItem(Loc.Instance["TrackerOrdMenuTrInc"], OrderContextAction.TransposeIncrement),
+                MakeItem(Loc.Instance["TrackerOrdMenuTrDec"], OrderContextAction.TransposeDecrement),
+                MakeItem(Loc.Instance["TrackerOrdMenuTrReset"], OrderContextAction.TransposeReset),
+                new Separator(),
+                MakeItem(Loc.Instance["TrackerOrdMenuSetLoop"], OrderContextAction.SetLoop),
+            }
+        };
+        menu.Open(this);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || Snapshot is not { } snap || snap.TotalVoices <= 0) return;
+
+        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+
+        int ch = Math.Clamp(FocusedOrderChannel, 0, snap.TotalVoices - 1);
+        var chOrd = ch < snap.ChannelOrders.Count ? snap.ChannelOrders[ch] : [];
+        if (chOrd.Count == 0) return;
+        int slotIdx = Math.Clamp(FocusedOrderSlotIndex, 0, chOrd.Count - 1);
+
+        if (e.Key == Key.Escape)
+        {
+            if (_pendingHexNibble.HasValue)
+            {
+                _pendingHexNibble = null;
+                InvalidateVisual();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (ctrl && !shift && !alt && e.Key == Key.D)
+        {
+            _pendingHexNibble = null;
+            OrderMakeUniqueRequested?.Invoke(ch, slotIdx);
+            e.Handled = true;
+            return;
+        }
+
+        if (ctrl && !shift && !alt && e.Key == Key.L)
+        {
+            _pendingHexNibble = null;
+            OrderLoopToggleRequested?.Invoke(ch, slotIdx);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Insert && !ctrl && !alt)
+        {
+            _pendingHexNibble = null;
+            OrderSlotInsertRequested?.Invoke(ch, slotIdx);
+            e.Handled = true;
+            return;
+        }
+
+        if ((e.Key == Key.Delete || e.Key == Key.Back) && !ctrl && !alt)
+        {
+            _pendingHexNibble = null;
+            OrderSlotDeleteRequested?.Invoke(ch, slotIdx);
+            e.Handled = true;
+            return;
+        }
+
+        if ((e.Key == Key.OemOpenBrackets && !ctrl && !alt) || (shift && !ctrl && !alt && e.Key == Key.Down))
+        {
+            _pendingHexNibble = null;
+            OrderTransposeDeltaRequested?.Invoke(ch, slotIdx, -1);
+            e.Handled = true;
+            return;
+        }
+
+        if ((e.Key == Key.OemCloseBrackets && !ctrl && !alt) || (shift && !ctrl && !alt && e.Key == Key.Up))
+        {
+            _pendingHexNibble = null;
+            OrderTransposeDeltaRequested?.Invoke(ch, slotIdx, +1);
+            e.Handled = true;
+            return;
+        }
+
+        if (((e.Key == Key.Add || e.Key == Key.OemPlus) && !ctrl && !alt) || (ctrl && shift && !alt && e.Key == Key.Up))
+        {
+            _pendingHexNibble = null;
+            OrderRepeatDeltaRequested?.Invoke(ch, slotIdx, +1);
+            e.Handled = true;
+            return;
+        }
+
+        if (((e.Key == Key.Subtract || e.Key == Key.OemMinus) && !ctrl && !alt) || (ctrl && shift && !alt && e.Key == Key.Down))
+        {
+            _pendingHexNibble = null;
+            OrderRepeatDeltaRequested?.Invoke(ch, slotIdx, -1);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.KeyModifiers == KeyModifiers.None)
+        {
+            int? hexNibble = e.Key switch
+            {
+                >= Key.D0 and <= Key.D9 => e.Key - Key.D0,
+                >= Key.NumPad0 and <= Key.NumPad9 => e.Key - Key.NumPad0,
+                >= Key.A and <= Key.F => 10 + (e.Key - Key.A),
+                _ => null,
+            };
+            if (hexNibble is { } nib)
+            {
+                if (_pendingHexNibble is null)
+                {
+                    _pendingHexNibble = nib;
+                    InvalidateVisual();
+                }
+                else
+                {
+                    int pid = (_pendingHexNibble.Value << 4) | nib;
+                    _pendingHexNibble = null;
+                    if (pid < Gt2Constants.MaxPatterns)
+                        OrderPatternAssignedRequested?.Invoke(ch, slotIdx, pid);
+                    InvalidateVisual();
+                }
+                e.Handled = true;
+                return;
+            }
+
+            switch (e.Key)
+            {
+                case Key.Up:
+                    if (slotIdx > 0)
+                    {
+                        FocusedOrderChannel = ch;
+                        FocusedOrderSlotIndex = slotIdx - 1;
+                        _pendingHexNibble = null;
+                        OrderCellClicked?.Invoke(ch, chOrd[FocusedOrderSlotIndex]);
+                        InvalidateVisual();
+                    }
+                    e.Handled = true;
+                    return;
+                case Key.Down:
+                    if (slotIdx + 1 < chOrd.Count)
+                    {
+                        FocusedOrderChannel = ch;
+                        FocusedOrderSlotIndex = slotIdx + 1;
+                        _pendingHexNibble = null;
+                        OrderCellClicked?.Invoke(ch, chOrd[FocusedOrderSlotIndex]);
+                        InvalidateVisual();
+                    }
+                    e.Handled = true;
+                    return;
+                case Key.Left:
+                    if (ch > 0)
+                    {
+                        int nextCh = ch - 1;
+                        var nextEntry = snap.FindOrderEntryAtRow(nextCh, chOrd[slotIdx].StartRow);
+                        FocusedOrderChannel = nextCh;
+                        FocusedOrderSlotIndex = nextEntry?.OrderIndex ?? 0;
+                        _pendingHexNibble = null;
+                        if (nextEntry is not null)
+                            OrderCellClicked?.Invoke(nextCh, nextEntry);
+                        InvalidateVisual();
+                    }
+                    e.Handled = true;
+                    return;
+                case Key.Right:
+                    if (ch + 1 < snap.TotalVoices)
+                    {
+                        int nextCh = ch + 1;
+                        var nextEntry = snap.FindOrderEntryAtRow(nextCh, chOrd[slotIdx].StartRow);
+                        FocusedOrderChannel = nextCh;
+                        FocusedOrderSlotIndex = nextEntry?.OrderIndex ?? 0;
+                        _pendingHexNibble = null;
+                        if (nextEntry is not null)
+                            OrderCellClicked?.Invoke(nextCh, nextEntry);
+                        InvalidateVisual();
+                    }
+                    e.Handled = true;
+                    return;
+            }
         }
     }
 

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
+using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
 
@@ -28,6 +29,7 @@ public sealed partial class TrackerViewModel
     public void AddOrUpdateBookmarkAtCursor(string label)
     {
         if (Snapshot is null) return;
+        var before = _session.CaptureTrackerState();
         int row = Math.Clamp(SelectedRow, 0, Math.Max(0, Snapshot.TotalRows - 1));
         var existing = _session.TrackerBookmarks.FirstOrDefault(b => b.Row == row);
         if (existing is not null)
@@ -35,17 +37,32 @@ public sealed partial class TrackerViewModel
         else
             _session.TrackerBookmarks.Add(new TrackerBookmark { Row = row, Label = label });
         _session.TrackerBookmarks.Sort((a, b) => a.Row.CompareTo(b.Row));
+        _session.MarkDirty();
+        _session.MarkAutoSaveDirty();
         SyncBookmarksCollection();
         VisualsChanged?.Invoke();
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            "Bookmark",
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after)));
     }
 
     public void RemoveBookmarkAtRow(int row)
     {
+        var before = _session.CaptureTrackerState();
         int removed = _session.TrackerBookmarks.RemoveAll(b => b.Row == row);
         if (removed > 0)
         {
+            _session.MarkDirty();
+            _session.MarkAutoSaveDirty();
             SyncBookmarksCollection();
             VisualsChanged?.Invoke();
+            var after = _session.CaptureTrackerState();
+            _session.UndoHistory.Push(new DelegateUndoCommand(
+                "Remove Bookmark",
+                undo: () => _session.RestoreTrackerState(before),
+                redo: () => _session.RestoreTrackerState(after)));
         }
     }
 
@@ -113,11 +130,11 @@ public sealed partial class TrackerViewModel
         SwitchSubtuneAsync(value).FireAndForget(context: "Tracker");
     }
 
-    private async Task SwitchSubtuneAsync(int value)
+    public async Task SwitchSubtuneAsync(int value)
     {
-        _undoStack.Clear();
-        _redoStack.Clear();
-        UpdateUndoFlags();
+        ResetBypassEditsQuietly();
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
         ClearBlockSelection();
         _session.SwitchSubtune(value);
         if (!_preview.IsSidPreview && _session.HasActiveSong)
@@ -130,9 +147,9 @@ public sealed partial class TrackerViewModel
 
     public async Task AddNewSubtuneAsync(string? name = null)
     {
-        _undoStack.Clear();
-        _redoStack.Clear();
-        UpdateUndoFlags();
+        ResetBypassEditsQuietly();
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
         ClearBlockSelection();
         _session.AddNewSubtune(name);
         SyncSubtunesFromSession();
@@ -151,10 +168,12 @@ public sealed partial class TrackerViewModel
     public void SetChordAtCurrentBar(string symbol)
     {
         if (Snapshot is not { } snap) return;
+        var before = _session.CaptureTrackerState();
         int bar = snap.BarForRow(SelectedRow);
+        bool changed = false;
         if (string.IsNullOrWhiteSpace(symbol))
         {
-            _session.ChordTrack.RemoveAll(c => c.Bar == bar);
+            changed = _session.ChordTrack.RemoveAll(c => c.Bar == bar) > 0;
         }
         else
         {
@@ -162,13 +181,28 @@ public sealed partial class TrackerViewModel
             var existing = _session.ChordTrack.FirstOrDefault(c => c.Bar == bar);
             if (existing is not null)
             {
-                existing.Symbol = trimmed;
+                if (!string.Equals(existing.Symbol, trimmed, StringComparison.Ordinal))
+                {
+                    existing.Symbol = trimmed;
+                    changed = true;
+                }
             }
             else
             {
                 _session.ChordTrack.Add(new ChordTrackEntry { Bar = bar, Symbol = trimmed });
                 _session.ChordTrack.Sort((a, b) => a.Bar.CompareTo(b.Bar));
+                changed = true;
             }
+        }
+        if (changed)
+        {
+            _session.MarkDirty();
+            _session.MarkAutoSaveDirty();
+            var after = _session.CaptureTrackerState();
+            _session.UndoHistory.Push(new DelegateUndoCommand(
+                "Chord Track",
+                undo: () => _session.RestoreTrackerState(before),
+                redo: () => _session.RestoreTrackerState(after)));
         }
         VisualsChanged?.Invoke();
     }
@@ -203,7 +237,7 @@ public sealed partial class TrackerViewModel
             ov.Note = notes[i];
             ov.Inst = cur.Inst > 0 ? cur.Inst : fallbackInst;
         }
-        CommitLiveEdit(advanceRow: false);
+        CommitLiveEdit(advanceRow: false, "Apply Chord");
     }
 
     private static bool TryParseChordTriad(string symbol, out byte[] notes)
@@ -284,9 +318,9 @@ public sealed partial class TrackerViewModel
 
     public async Task CreateNewStandaloneSongAsync(double bpm = 120.0, int bars = 16, int tsNum = 4)
     {
-        _undoStack.Clear();
-        _redoStack.Clear();
-        UpdateUndoFlags();
+        ResetBypassEditsQuietly();
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
         _session.StartNewStandaloneSong(bpm, bars, tsNum);
         ShowAllInstruments = true;
         IsEditMode = true;
@@ -295,6 +329,7 @@ public sealed partial class TrackerViewModel
         await _preview.RenderAndLoadAsync(0.0, autoPlay: false);
         RefreshFromPreview();
         OnPropertyChanged(nameof(StandaloneBpmText));
+        _session.ClearDirty();
     }
 
     public async Task ApplySongTemplateAsync(string templateId)
@@ -322,37 +357,55 @@ public sealed partial class TrackerViewModel
     public async Task AdjustStandaloneBpmAsync(double delta)
     {
         if (_session.StandaloneSong is not { } s) return;
+        var before = _session.CaptureTrackerState();
         _session.UpdateStandaloneSong(bpm: s.Bpm + delta);
         OnPropertyChanged(nameof(StandaloneBpmText));
         if (!_preview.IsRendering)
             await _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
         RefreshFromPreview();
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            "Song BPM",
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after)));
     }
 
     public async Task AddStandaloneBarsAsync(int extraBars = 4)
     {
         if (_session.StandaloneSong is not { } s) return;
+        var before = _session.CaptureTrackerState();
         _session.UpdateStandaloneSong(bars: s.Bars + extraBars);
         if (!_preview.IsRendering)
             await _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
         RefreshFromPreview();
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            "Add Bars",
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after)));
     }
 
     public async Task SetStandaloneMeterAsync(int tsNum, int tsDen)
     {
         if (_session.StandaloneSong is not { } s) return;
+        var before = _session.CaptureTrackerState();
         _session.UpdateStandaloneSong(tsNum: tsNum, tsDen: tsDen);
         OnPropertyChanged(nameof(StandaloneMeterText));
         if (!_preview.IsRendering)
             await _preview.RenderAndLoadAsync(_preview.PositionSec, _preview.IsPlaying);
         RefreshFromPreview();
+        var after = _session.CaptureTrackerState();
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            "Time Signature",
+            undo: () => _session.RestoreTrackerState(before),
+            redo: () => _session.RestoreTrackerState(after)));
     }
 
     public async Task ImportSngFileAsync(string sngPath)
     {
-        _undoStack.Clear();
-        _redoStack.Clear();
-        UpdateUndoFlags();
+        ResetBypassEditsQuietly();
+        _pendingEditedCells.Clear();
+        _pendingUndoBefore = null;
         ClearBlockSelection();
         _session.LoadSngFile(sngPath);
         ShowAllInstruments = false;

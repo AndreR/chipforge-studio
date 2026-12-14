@@ -52,49 +52,199 @@ public sealed class InstrumentItem(
     internal void NotifyAdsrChanged() => OnPropertyChanged(nameof(AdsrText));
 }
 
-/// <summary>One row of the wavetable / arpeggio sequencer.</summary>
-public sealed partial class WtStepVm : ObservableObject
+/// <summary>Shared base view-model for 2-byte SID table rows (WTBL, PTBL, FTBL, STBL).</summary>
+public abstract partial class SynthTableRowVmBase : ObservableObject
 {
-    private readonly SynthViewModel _owner;
+    private byte _byte1;
+    private byte _byte2;
+    private string _byte1Hex;
+    private string _byte2Hex;
 
-    public WtStepVm(SynthViewModel owner, int index, byte wave, byte note)
+    protected SynthTableRowVmBase(SynthViewModel owner, int index, byte byte1, byte byte2)
     {
-        _owner = owner;
+        Owner = owner;
         Index = index;
-        Wave = wave;
-        Note = note;
-        WaveChoices = SynthViewModel.WaveChoices.ToList();
-        if (!WaveChoices.Any(w => w.Wave == wave))
-            WaveChoices.Add((wave is >= 0x01 and <= 0x0F ? $"{Loc.Instance["WtHold"]}: {wave} Ticks (${wave:X2})" : Loc.Format("SynthWtSpecial", $"{wave:X2}"), wave));
-        NoteChoices = SynthViewModel.NoteChoices.ToList();
-        if (!NoteChoices.Any(n => n.Note == note))
-            NoteChoices.Add((Loc.Format("SynthWtRaw", $"{note:X2}"), note));
+        _byte1 = byte1;
+        _byte2 = byte2;
+        _byte1Hex = $"{byte1:X2}";
+        _byte2Hex = $"{byte2:X2}";
     }
 
+    protected SynthViewModel Owner { get; }
     public int Index { get; }
     public string IndexText => $"{Index + 1:D2}";
+    protected byte Byte1Core => _byte1;
+    protected byte Byte2Core => _byte2;
+    protected string Byte1HexCore => _byte1Hex;
+    protected string Byte2HexCore => _byte2Hex;
+
+    protected abstract int OwnerRowCount { get; }
+    protected virtual int MinRowCount => 0;
+    protected abstract string Byte1HexPropertyName { get; }
+    protected abstract string Byte2HexPropertyName { get; }
+    protected abstract string TableCoalescePrefix { get; }
+
+    public bool CanMoveUp => Index > 0;
+    public bool CanMoveDown => Index + 1 < OwnerRowCount;
+    public bool CanDelete => OwnerRowCount > MinRowCount;
+    [ObservableProperty] private bool _isLoopTarget;
+
+    protected void SetByte1HexCore(string? value, string propName)
+        => SetProperty(ref _byte1Hex, value ?? "", propName);
+
+    protected void SetByte2HexCore(string? value, string propName)
+        => SetProperty(ref _byte2Hex, value ?? "", propName);
+
+    internal void CommitByte1Hex() => CommitHexCore(isByte1: true);
+    internal void CommitByte2Hex() => CommitHexCore(isByte1: false);
+
+    private void CommitHexCore(bool isByte1)
+    {
+        string raw = isByte1 ? _byte1Hex : _byte2Hex;
+        byte current = isByte1 ? _byte1 : _byte2;
+        if (SynthViewModel.TryParseHexByte(raw, out byte parsed) && parsed != current)
+        {
+            if (isByte1) _byte1 = parsed;
+            else _byte2 = parsed;
+            OnBytesCommitted(byte1Changed: isByte1, byte2Changed: !isByte1);
+            CommitOwnerTable($"{TableCoalescePrefix}:{Index}:{(isByte1 ? "1" : "2")}");
+        }
+
+        string normalized = $"{(isByte1 ? _byte1 : _byte2):X2}";
+        if (isByte1)
+        {
+            _byte1Hex = normalized;
+            OnPropertyChanged(Byte1HexPropertyName);
+        }
+        else
+        {
+            _byte2Hex = normalized;
+            OnPropertyChanged(Byte2HexPropertyName);
+        }
+    }
+
+    protected bool UpdateByteFromSelector(bool isByte1, byte newValue, string selectorPropertyName)
+    {
+        byte current = isByte1 ? _byte1 : _byte2;
+        if (newValue == current)
+            return false;
+
+        if (isByte1)
+        {
+            _byte1 = newValue;
+            _byte1Hex = $"{newValue:X2}";
+            OnPropertyChanged(Byte1HexPropertyName);
+        }
+        else
+        {
+            _byte2 = newValue;
+            _byte2Hex = $"{newValue:X2}";
+            OnPropertyChanged(Byte2HexPropertyName);
+        }
+
+        OnPropertyChanged(selectorPropertyName);
+        OnBytesCommitted(byte1Changed: isByte1, byte2Changed: !isByte1);
+        CommitOwnerTable(coalesceKey: null);
+        return true;
+    }
+
+    protected abstract void OnBytesCommitted(bool byte1Changed, bool byte2Changed);
+    protected abstract void CommitOwnerTable(string? coalesceKey);
+
+    internal void RefreshNav()
+    {
+        OnPropertyChanged(nameof(CanMoveUp));
+        OnPropertyChanged(nameof(CanMoveDown));
+        OnPropertyChanged(nameof(CanDelete));
+    }
+}
+
+/// <summary>Shared base view-model for modulation table rows (PTBL, FTBL, STBL) with Left/Right hex bytes.</summary>
+public abstract class ModTableRowVmBase : SynthTableRowVmBase
+{
+    protected ModTableRowVmBase(SynthViewModel owner, int index, byte left, byte right)
+        : base(owner, index, left, right)
+    {
+    }
+
+    public byte Left => Byte1Core;
+    public byte Right => Byte2Core;
+
+    protected override string Byte1HexPropertyName => nameof(LeftHex);
+    protected override string Byte2HexPropertyName => nameof(RightHex);
+
+    public string LeftHex
+    {
+        get => Byte1HexCore;
+        set => SetByte1HexCore(value, nameof(LeftHex));
+    }
+
+    public string RightHex
+    {
+        get => Byte2HexCore;
+        set => SetByte2HexCore(value, nameof(RightHex));
+    }
+
+    public void CommitLeftHex() => CommitByte1Hex();
+    public void CommitRightHex() => CommitByte2Hex();
+
+    public abstract string DecodedSummary { get; }
+
+    protected override void OnBytesCommitted(bool byte1Changed, bool byte2Changed)
+    {
+        if (byte1Changed) OnPropertyChanged(nameof(Left));
+        if (byte2Changed) OnPropertyChanged(nameof(Right));
+        OnPropertyChanged(nameof(DecodedSummary));
+    }
+}
+
+/// <summary>One row of the wavetable / arpeggio sequencer.</summary>
+public sealed class WtStepVm : SynthTableRowVmBase
+{
+    public WtStepVm(SynthViewModel owner, int index, byte wave, byte note)
+        : base(owner, index, wave, note)
+    {
+        WaveChoices = SynthViewModel.WaveChoices.ToList();
+        EnsureWaveChoice(wave, notify: false);
+        NoteChoices = SynthViewModel.NoteChoices.ToList();
+        EnsureNoteChoice(note, notify: false);
+    }
+
     public List<(string Label, byte Wave)> WaveChoices { get; }
     public List<(string Label, byte Note)> NoteChoices { get; }
     public List<string> WaveLabels => WaveChoices.Select(w => w.Label).ToList();
     public List<string> NoteLabels => NoteChoices.Select(n => n.Label).ToList();
-    public byte Wave { get; private set; }
-    public byte Note { get; private set; }
-    public string WaveHex => $"${Wave:X2}";
-    public bool CanMoveUp => Index > 0;
-    public bool CanMoveDown => Index + 1 < _owner.WtSteps.Count;
-    public bool CanDelete => _owner.WtSteps.Count > 1;
-    [ObservableProperty] private bool _isLoopTarget;
+    public byte Wave => Byte1Core;
+    public byte Note => Byte2Core;
+
+    protected override int OwnerRowCount => Owner.WtSteps.Count;
+    protected override int MinRowCount => 1;
+    protected override string Byte1HexPropertyName => nameof(WaveHex);
+    protected override string Byte2HexPropertyName => nameof(NoteHex);
+    protected override string TableCoalescePrefix => "wt";
+
+    public string WaveHex
+    {
+        get => Byte1HexCore;
+        set => SetByte1HexCore(value, nameof(WaveHex));
+    }
+
+    public string NoteHex
+    {
+        get => Byte2HexCore;
+        set => SetByte2HexCore(value, nameof(NoteHex));
+    }
+
+    public void CommitWaveHex() => CommitByte1Hex();
+    public void CommitNoteHex() => CommitByte2Hex();
 
     public int WaveIndex
     {
         get => WaveChoices.FindIndex(w => w.Wave == Wave);
         set
         {
-            if (value < 0 || value >= WaveChoices.Count || WaveChoices[value].Wave == Wave) return;
-            Wave = WaveChoices[value].Wave;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(WaveHex));
-            _owner.CommitSteps();
+            if (value < 0 || value >= WaveChoices.Count) return;
+            UpdateByteFromSelector(isByte1: true, WaveChoices[value].Wave, nameof(WaveIndex));
         }
     }
 
@@ -103,19 +253,206 @@ public sealed partial class WtStepVm : ObservableObject
         get => NoteChoices.FindIndex(n => n.Note == Note);
         set
         {
-            if (value < 0 || value >= NoteChoices.Count || NoteChoices[value].Note == Note) return;
-            Note = NoteChoices[value].Note;
-            OnPropertyChanged();
-            _owner.CommitSteps();
+            if (value < 0 || value >= NoteChoices.Count) return;
+            UpdateByteFromSelector(isByte1: false, NoteChoices[value].Note, nameof(NoteIndex));
         }
     }
 
-    internal void RefreshNav()
+    protected override void OnBytesCommitted(bool byte1Changed, bool byte2Changed)
     {
-        OnPropertyChanged(nameof(CanMoveUp));
-        OnPropertyChanged(nameof(CanMoveDown));
-        OnPropertyChanged(nameof(CanDelete));
+        if (byte1Changed)
+        {
+            EnsureWaveChoice(Wave, notify: true);
+            OnPropertyChanged(nameof(Wave));
+            OnPropertyChanged(nameof(WaveIndex));
+        }
+        if (byte2Changed)
+        {
+            EnsureNoteChoice(Note, notify: true);
+            OnPropertyChanged(nameof(Note));
+            OnPropertyChanged(nameof(NoteIndex));
+        }
     }
+
+    protected override void CommitOwnerTable(string? coalesceKey) => Owner.CommitSteps(coalesceKey);
+
+    private void EnsureWaveChoice(byte wave, bool notify)
+    {
+        if (WaveChoices.Any(w => w.Wave == wave)) return;
+        string label = wave is >= 0x01 and <= 0x0F
+            ? $"{Loc.Instance["WtHold"]}: {wave} Ticks (${wave:X2})"
+            : Loc.Format("SynthWtSpecial", $"{wave:X2}");
+        WaveChoices.Add((label, wave));
+        if (notify) OnPropertyChanged(nameof(WaveLabels));
+    }
+
+    private void EnsureNoteChoice(byte note, bool notify)
+    {
+        if (NoteChoices.Any(n => n.Note == note)) return;
+        NoteChoices.Add((Loc.Format("SynthWtRaw", $"{note:X2}"), note));
+        if (notify) OnPropertyChanged(nameof(NoteLabels));
+    }
+}
+
+/// <summary>One row of the GoatTracker 2 Pulse Table (PTBL) editor.</summary>
+public sealed class PtStepVm : ModTableRowVmBase
+{
+    public PtStepVm(SynthViewModel owner, int index, byte left, byte right)
+        : base(owner, index, left, right)
+    {
+    }
+
+    public IReadOnlyList<string> ModeLabels { get; } =
+    [
+        Loc.Instance["SynthPtModeSet"],
+        Loc.Instance["SynthPtModeSweep"],
+    ];
+
+    protected override int OwnerRowCount => Owner.PtSteps.Count;
+    protected override string TableCoalescePrefix => "pt";
+
+    public int ModeIndex
+    {
+        get => (Left & 0x80) != 0 ? 0 : 1;
+        set
+        {
+            if (value < 0 || value > 1 || value == ModeIndex) return;
+            byte next = value == 0
+                ? (byte)(0x80 | (Left & 0x0F))
+                : (byte)Math.Clamp(Left & 0x7F, 1, 127);
+            UpdateByteFromSelector(isByte1: true, next, nameof(ModeIndex));
+        }
+    }
+
+    public override string DecodedSummary
+    {
+        get
+        {
+            if ((Left & 0x80) != 0)
+            {
+                int pw = ((Left & 0x0F) << 8) | Right;
+                return $"Set PW ${pw:X3}";
+            }
+            if (Left == 0)
+                return $"Hold ($00:{Right:X2})";
+            sbyte delta = unchecked((sbyte)Right);
+            return $"{Left}t, Δ{(delta >= 0 ? "+" : "")}{delta}/t";
+        }
+    }
+
+    protected override void OnBytesCommitted(bool byte1Changed, bool byte2Changed)
+    {
+        base.OnBytesCommitted(byte1Changed, byte2Changed);
+        if (byte1Changed) OnPropertyChanged(nameof(ModeIndex));
+    }
+
+    protected override void CommitOwnerTable(string? coalesceKey) => Owner.CommitPtSteps(coalesceKey);
+}
+
+/// <summary>One row of the GoatTracker 2 Filter Table (FTBL) editor.</summary>
+public sealed class FtStepVm : ModTableRowVmBase
+{
+    public FtStepVm(SynthViewModel owner, int index, byte left, byte right)
+        : base(owner, index, left, right)
+    {
+    }
+
+    public IReadOnlyList<string> TypeLabels { get; } =
+    [
+        Loc.Instance["SynthFtTypeMode"],
+        Loc.Instance["SynthFtTypeCutoff"],
+        Loc.Instance["SynthFtTypeSweep"],
+    ];
+
+    protected override int OwnerRowCount => Owner.FtSteps.Count;
+    protected override string TableCoalescePrefix => "ft";
+
+    public int TypeIndex
+    {
+        get => Left >= 0x80 ? 0 : (Left == 0x00 ? 1 : 2);
+        set
+        {
+            if (value < 0 || value > 2 || value == TypeIndex) return;
+            byte next = value switch
+            {
+                0 => (byte)0x90,
+                1 => (byte)0x00,
+                _ => (byte)0x10,
+            };
+            UpdateByteFromSelector(isByte1: true, next, nameof(TypeIndex));
+        }
+    }
+
+    public override string DecodedSummary
+    {
+        get
+        {
+            if (Left >= 0x80)
+            {
+                var modes = new List<string>(3);
+                if ((Left & 0x10) != 0) modes.Add("LP");
+                if ((Left & 0x20) != 0) modes.Add("BP");
+                if ((Left & 0x40) != 0) modes.Add("HP");
+                string modeStr = modes.Count > 0 ? string.Join("+", modes) : "Bypass";
+
+                int res = (Right >> 4) & 0x0F;
+                var voices = new List<string>(4);
+                if ((Right & 0x01) != 0) voices.Add("V1");
+                if ((Right & 0x02) != 0) voices.Add("V2");
+                if ((Right & 0x04) != 0) voices.Add("V3");
+                if ((Right & 0x08) != 0) voices.Add("Ext");
+                string maskStr = voices.Count > 0 ? string.Join("+", voices) : "None";
+                return $"{modeStr} Res={res} {maskStr}";
+            }
+            if (Left == 0x00)
+                return $"Cut=${Right:X2}";
+            sbyte delta = unchecked((sbyte)Right);
+            return $"{Left}t, Δ{(delta >= 0 ? "+" : "")}{delta}";
+        }
+    }
+
+    protected override void OnBytesCommitted(bool byte1Changed, bool byte2Changed)
+    {
+        base.OnBytesCommitted(byte1Changed, byte2Changed);
+        if (byte1Changed) OnPropertyChanged(nameof(TypeIndex));
+    }
+
+    protected override void CommitOwnerTable(string? coalesceKey) => Owner.CommitFtSteps(coalesceKey);
+}
+
+/// <summary>One 1-based entry of the song-wide GoatTracker 2 Speed Table (STBL).</summary>
+public sealed partial class StRowVm : ModTableRowVmBase
+{
+    public StRowVm(SynthViewModel owner, int ptr, byte left, byte right, bool isBound)
+        : base(owner, ptr - 1, left, right)
+    {
+        _isBoundToCurrent = isBound;
+    }
+
+    public int Ptr => Index + 1;
+    public string PtrText => $"${Ptr:X2}";
+    [ObservableProperty] private bool _isBoundToCurrent;
+
+    protected override int OwnerRowCount => Owner.StRows.Count;
+    protected override string TableCoalescePrefix => "st";
+
+    public override string DecodedSummary
+    {
+        get
+        {
+            if ((Left & 0x80) != 0)
+            {
+                int cmp = Left & 0x7E;
+                int sh = Math.Clamp(Right & 0x07, 2, 7);
+                return $"Calc Vib cmp={cmp} sh={sh}";
+            }
+            if (Left >= 2 && Right >= 2 && Left <= 0x1F && Right <= 0x1F)
+                return $"Swing {Left}/{Right} (${(Left << 8) | Right:X4})";
+            return $"16-bit ${(Left << 8) | Right:X4}";
+        }
+    }
+
+    protected override void CommitOwnerTable(string? coalesceKey) => Owner.CommitStRows(coalesceKey);
 }
 
 /// <summary>One suggested song-local combo instrument surfaced by the Mix &amp; Filter Optimizer.</summary>
@@ -179,9 +516,128 @@ public sealed partial class SynthViewModel : ObservableObject
     private readonly PreviewController _preview;
     private readonly AppProgressService _progress;
     private bool _loading;
+    private bool _committingTables;
     private bool _suppressSelectionClear;
+    private bool _restoringUndo;
+    private bool _suppressUndoPush;
     private CancellationTokenSource? _liveSpecCts;
     private CancellationTokenSource? _mixOptCts;
+
+    private sealed record SynthUndoState(
+        ProjectInstrumentsData Instruments,
+        List<StrophePlanEntry> StrophePlan,
+        bool ArrangementEdited,
+        List<TrackerCellOverride> Overrides,
+        int? SelectedId,
+        ProjectMixOptimizationLayer? MixOptimization);
+
+    private static ProjectMixOptimizationLayer? CloneMixOptimizationLayer(ProjectMixOptimizationLayer? layer)
+    {
+        if (layer is null) return null;
+        return layer.Report?.ComboSuggestions is { } suggs
+            ? layer with { Report = layer.Report with { ComboSuggestions = suggs.ToList() } }
+            : layer;
+    }
+
+    private SynthUndoState CaptureSynthUndoState() => new(
+        Instruments: PreviewAudioService.ExportProjectInstruments(),
+        StrophePlan: ProjectSession.CloneStrophePlan(_session.StrophePlan),
+        ArrangementEdited: _session.IsArrangementEdited,
+        Overrides: _session.TrackerOverrides.Select(o => o.Clone()).ToList(),
+        SelectedId: Selected?.Id,
+        MixOptimization: CloneMixOptimizationLayer(PreviewAudioService.GetActiveMixOptimizationLayer()));
+
+    private void RestoreSynthUndoState(SynthUndoState state)
+    {
+        _restoringUndo = true;
+        try
+        {
+            PreviewAudioService.RestoreProjectInstruments(state.Instruments);
+            PreviewAudioService.SetActiveMixOptimizationLayer(CloneMixOptimizationLayer(state.MixOptimization));
+
+            if (!ProjectSession.StrophePlansEqual(_session.StrophePlan, state.StrophePlan)
+                || _session.IsArrangementEdited != state.ArrangementEdited)
+            {
+                _session.RestoreStrophePlan(state.StrophePlan, state.ArrangementEdited);
+            }
+            if (!TrackerOverridesEqual(_session.TrackerOverrides, state.Overrides))
+            {
+                _session.RestoreTrackerOverridesOnly(state.Overrides);
+            }
+
+            RefreshInstruments();
+            RebuildStRows();
+            if (state.SelectedId is { } sid)
+                Select(sid);
+            _preview.NotifySidInstrumentsRefreshed();
+            _session.MarkDirty();
+        }
+        finally
+        {
+            _restoringUndo = false;
+        }
+    }
+
+    private void PushSynthUndo(string label, SynthUndoState before, SynthUndoState after)
+    {
+        if (_suppressUndoPush || _restoringUndo || _session.UndoHistory.IsRestoring)
+            return;
+        _session.UndoHistory.Push(new DelegateUndoCommand(
+            label,
+            undo: () => RestoreSynthUndoState(before),
+            redo: () => RestoreSynthUndoState(after)));
+    }
+
+    private void PushSynthCoalesced(string propKey, string label, SynthUndoState before, SynthUndoState after)
+    {
+        if (_suppressUndoPush || _restoringUndo || _session.UndoHistory.IsRestoring || Current is null)
+            return;
+        _session.UndoHistory.PushCoalesced(
+            $"synth:{Current.Id}:{propKey}",
+            label,
+            undo: () => RestoreSynthUndoState(before),
+            redo: () => RestoreSynthUndoState(after));
+    }
+
+    private void PushTableUndo(string? coalesceKey, string label, SynthUndoState before, SynthUndoState after)
+    {
+        if (coalesceKey is not null && Current is not null)
+            PushSynthCoalesced(coalesceKey, label, before, after);
+        else
+            PushSynthUndo(label, before, after);
+    }
+
+    private static bool TrackerOverridesEqual(IReadOnlyList<TrackerCellOverride> a, IReadOnlyList<TrackerCellOverride> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            var oa = a[i];
+            var ob = b[i];
+            if (oa.Channel != ob.Channel
+                || oa.Row != ob.Row
+                || oa.Note != ob.Note
+                || oa.Inst != ob.Inst
+                || oa.Cmd != ob.Cmd
+                || oa.Data != ob.Data)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool RowsEqual(IReadOnlyList<SidFontWtRow>? a, IReadOnlyList<SidFontWtRow>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
+    }
 
     public SynthViewModel(ProjectSession session, PreviewController preview, AppProgressService? progress = null)
     {
@@ -241,6 +697,8 @@ public sealed partial class SynthViewModel : ObservableObject
 
         RefreshMixOptimizationState();
         OnPropertyChanged(nameof(MixComboSuggestionsLabel));
+        if (Current is { } cur)
+            LoadEditor(cur);
     }
 
     private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -265,6 +723,8 @@ public sealed partial class SynthViewModel : ObservableObject
         {
             if (shouldMarkDirty)
                 _session.MarkDirty();
+            if (_restoringUndo)
+                return;
             var svcList = PreviewAudioService.LastSidInstruments;
             bool listChanged = svcList.Count != Instruments.Count
                 || svcList.Any(ins => !Instruments.Any(item => ReferenceEquals(item.Def, ins)));
@@ -276,7 +736,10 @@ public sealed partial class SynthViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
                 OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
+                OnPropertyChanged(nameof(CanExportSelectedToIns));
                 RefreshMixOptimizationState();
+                if (!_committingTables)
+                    RebuildStRows();
             }
         }
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
@@ -289,6 +752,9 @@ public sealed partial class SynthViewModel : ObservableObject
     public ObservableCollection<InstrumentItem> Instruments { get; } = [];
     public ObservableCollection<InstrumentItem> FilteredInstruments { get; } = [];
     public ObservableCollection<WtStepVm> WtSteps { get; } = [];
+    public ObservableCollection<PtStepVm> PtSteps { get; } = [];
+    public ObservableCollection<FtStepVm> FtSteps { get; } = [];
+    public ObservableCollection<StRowVm> StRows { get; } = [];
     public List<string> Sf2Programs { get; }
     public List<string> Sf2ProgramsOptional { get; }
 
@@ -314,20 +780,32 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private int _sustain;
     [ObservableProperty] private int _release;
     [ObservableProperty] private bool _filterEnabled;
-    [ObservableProperty] private int _filterModeIndex;
+    [ObservableProperty] private bool _filterLp = true;
+    [ObservableProperty] private bool _filterBp;
+    [ObservableProperty] private bool _filterHp;
+    [ObservableProperty] private bool _filterV1 = true;
+    [ObservableProperty] private bool _filterV2 = true;
+    [ObservableProperty] private bool _filterV3 = true;
+    [ObservableProperty] private bool _filterExt;
     [ObservableProperty] private double _cutoff = 128;
     [ObservableProperty] private double _resonance;
     [ObservableProperty] private double _pulseWidth = 2048;
     [ObservableProperty] private double _pulseLfo;
     [ObservableProperty] private bool _vibratoEnabled;
     [ObservableProperty] private double _vibratoDelay = 18;
-    [ObservableProperty] private double _vibratoDepth = 32;
+    [ObservableProperty] private double _vibratoDepth = 3;
+    [ObservableProperty] private double _vibratoSpeed = 4;
     [ObservableProperty] private string _firstWaveText = "0x09";
     [ObservableProperty] private string _gateTimerText = "0x02";
     [ObservableProperty] private string _vibDelayText = "0x00";
     [ObservableProperty] private string _pointersText = "";
     [ObservableProperty] private List<string> _loopItems = [Loc.Instance["WtLoopOff"]];
     [ObservableProperty] private int _loopIndex;
+    [ObservableProperty] private int _tableEditorTabIndex;
+    [ObservableProperty] private List<string> _ptLoopItems = [Loc.Instance["WtLoopOff"]];
+    [ObservableProperty] private int _ptLoopIndex;
+    [ObservableProperty] private List<string> _ftLoopItems = [Loc.Instance["WtLoopOff"]];
+    [ObservableProperty] private int _ftLoopIndex;
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private int _sf2Prog1 = 73;
     [ObservableProperty] private int _sf2Prog2;
@@ -424,6 +902,8 @@ public sealed partial class SynthViewModel : ObservableObject
     public ObservableCollection<ComboSuggestionRowVm> ComboSuggestions { get; } = [];
     public bool HasComboSuggestions => ComboSuggestions.Count > 0;
     public bool CanExportSelectedToCustomSidFont => Current is not null && !IsBusy && !IsMixOptimizing;
+    public bool CanExportSelectedToIns => Current is not null && !IsBusy && !IsMixOptimizing;
+    public bool CanImportIns => !IsBusy && !IsMixOptimizing;
     public bool CanOptimizeMix => _session.HasMidi && !IsBusy && !IsMixOptimizing;
     public bool CanAutotuneAll => _session.HasMidi && !IsBusy && !IsMixOptimizing;
     public bool CanResetMixOpt => HasMixOptimizationOverlay && !IsBusy && !IsMixOptimizing;
@@ -444,6 +924,8 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(CanRunMixAction));
         OnPropertyChanged(nameof(CanDeleteSelected));
         OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
+        OnPropertyChanged(nameof(CanExportSelectedToIns));
+        OnPropertyChanged(nameof(CanImportIns));
     }
 
     partial void OnIsMixOptimizingChanged(bool value)
@@ -457,6 +939,8 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(CanBuildSf2));
         OnPropertyChanged(nameof(CanDeleteSelected));
         OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
+        OnPropertyChanged(nameof(CanExportSelectedToIns));
+        OnPropertyChanged(nameof(CanImportIns));
     }
 
     partial void OnIsBuildingSf2Changed(bool value)
@@ -516,7 +1000,20 @@ public sealed partial class SynthViewModel : ObservableObject
 
     public bool HasInstruments => Instruments.Count > 0;
     public bool CanAddStep => WtSteps.Count < 15;
+    public bool CanAddPtStep => PtSteps.Count < 15;
+    public bool CanAddFtStep => FtSteps.Count < 15;
+    public bool CanAddStRow => StRows.Count < Gt2Constants.MaxTableRows;
+    public bool IsPtTab => TableEditorTabIndex == 0;
+    public bool IsFtTab => TableEditorTabIndex == 1;
+    public bool IsStTab => TableEditorTabIndex == 2;
     public InstrumentDef? Current => Selected?.Def;
+
+    partial void OnTableEditorTabIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsPtTab));
+        OnPropertyChanged(nameof(IsFtTab));
+        OnPropertyChanged(nameof(IsStTab));
+    }
 
     // ───────────────────────────── Instrument list ─────────────────────────────
 
@@ -633,6 +1130,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(IsComboInstrument));
         OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
         OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
+        OnPropertyChanged(nameof(CanExportSelectedToIns));
 
         var keep = prevId is { } pid ? FilteredInstruments.FirstOrDefault(i => i.Id == pid) : null;
         if (keep is null && prevId is { } childPid && Instruments.FirstOrDefault(i => i.Id == childPid) is { IsGroupChild: true } prevChild)
@@ -719,6 +1217,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(IsComboInstrument));
         OnPropertyChanged(nameof(IsSelectedModifiedFromBaseline));
         OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
+        OnPropertyChanged(nameof(CanExportSelectedToIns));
         if (value is not null)
         {
             LoadEditor(value.Def);
@@ -845,18 +1344,22 @@ public sealed partial class SynthViewModel : ObservableObject
     private void CommitVariantRule(InstrumentVariantRule? rule = null)
     {
         if (Current is null) return;
+        var before = CaptureSynthUndoState();
         PreviewAudioService.SetVariantRule(Current.Id, rule ?? BuildRuleFromUi(Current));
         HasVariantRouting = true;
         RefreshInstruments();
+        PushSynthUndo("Variant Rule", before, CaptureSynthUndoState());
     }
 
     public void CloneCurrentAsVariant()
     {
         if (Current is null) return;
+        var before = CaptureSynthUndoState();
         var cloned = PreviewAudioService.CloneAsVariant(Current.Id);
         if (cloned is null) return;
         RefreshInstruments();
         Select(cloned.Id);
+        PushSynthUndo("Clone Variant", before, CaptureSynthUndoState());
     }
 
     public bool CanDeleteSelected => Selected is not null && !IsBusy && !IsMixOptimizing;
@@ -865,6 +1368,7 @@ public sealed partial class SynthViewModel : ObservableObject
     {
         if (Selected is not { } item || !CanDeleteSelected)
             return;
+        var before = CaptureSynthUndoState();
         int idx = Instruments.IndexOf(item);
         var beforeIds = PreviewAudioService.LastSidInstruments.Select(i => i.Id).ToHashSet();
         bool ok = item.IsGroupHeader && item.Rule is { GroupId: > 0 } r
@@ -885,6 +1389,7 @@ public sealed partial class SynthViewModel : ObservableObject
             int nextIdx = Math.Clamp(idx, 0, Instruments.Count - 1);
             Select(Instruments[nextIdx].Id);
         }
+        PushSynthUndo("Delete Instrument", before, CaptureSynthUndoState());
     }
 
     private void CleanupDeletedInstrumentReferences(HashSet<int> removedIds)
@@ -950,6 +1455,7 @@ public sealed partial class SynthViewModel : ObservableObject
     public async Task ResetAutoInstrumentsAsync()
     {
         if (IsBusy || IsMixOptimizing) return;
+        var before = CaptureSynthUndoState();
         IsBusy = true;
         try
         {
@@ -958,6 +1464,7 @@ public sealed partial class SynthViewModel : ObservableObject
                 await _preview.AutotuneAndRefreshAsync();
             else
                 RefreshInstruments();
+            PushSynthUndo("Reset Auto Instruments", before, CaptureSynthUndoState());
         }
         finally
         {
@@ -968,17 +1475,47 @@ public sealed partial class SynthViewModel : ObservableObject
     public void ResetSelectedToBaseline()
     {
         if (Current is not { } cur) return;
+        var before = CaptureSynthUndoState();
         if (!PreviewAudioService.ResetInstrumentToBaseline(cur.Id)) return;
         RefreshInstruments();
         Select(cur.Id);
+        PushSynthUndo("Reset Instrument", before, CaptureSynthUndoState());
     }
 
     public void CreateFreeInstrument()
     {
+        var before = CaptureSynthUndoState();
         var created = PreviewAudioService.CreateCustomInstrument(Loc.Format("SynthCustomInstName", PreviewAudioService.LastSidInstruments.Count + 1));
         RefreshInstruments();
         Select(created.Id);
         WorkspaceModeIndex = 0;
+        PushSynthUndo("New Instrument", before, CaptureSynthUndoState());
+    }
+
+    public InstrumentDef? ImportFromIns(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !CanImportIns)
+            return null;
+        var before = CaptureSynthUndoState();
+        string sidModel = _session.Is6581 ? "6581" : "8580";
+        int ms = Math.Max(1, _session.Multispeed);
+        var ins = PreviewAudioService.ImportInstrumentFromIns(path, sidModel, ms);
+        RefreshInstruments();
+        Select(ins.Id);
+        WorkspaceModeIndex = 0;
+        _session.NotifyMessage(Loc.Format("SynthInsImported", ins.Name, ins.Id));
+        PushSynthUndo("Import .INS", before, CaptureSynthUndoState());
+        return ins;
+    }
+
+    public void ExportSelectedToIns(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || Current is not { } cur)
+            return;
+        string sidModel = _session.Is6581 ? "6581" : "8580";
+        int ms = Math.Max(1, _session.Multispeed);
+        PreviewAudioService.ExportInstrumentToIns(path, cur.Id, sidModel, ms);
+        _session.NotifyMessage(Loc.Format("SynthInsExported", Path.GetFileName(path), cur.Id));
     }
 
     public void ImportFromSidFont(SidFontViewModel sidFontVm, bool replaceSelected, bool asVariant = false)
@@ -1013,6 +1550,7 @@ public sealed partial class SynthViewModel : ObservableObject
             };
         }
 
+        var before = CaptureSynthUndoState();
         var ins = PreviewAudioService.ImportOrReplaceFromSidFontTier(
             tier, entryItem.Entry.Name, replaceId, rule, attachGroupId);
         if (ins is null)
@@ -1020,6 +1558,7 @@ public sealed partial class SynthViewModel : ObservableObject
         RefreshInstruments();
         Select(ins.Id);
         WorkspaceModeIndex = 0;
+        PushSynthUndo("Import SidFont", before, CaptureSynthUndoState());
     }
 
     public async Task RefreshLiveSpectrogramAsync()
@@ -1174,6 +1713,7 @@ public sealed partial class SynthViewModel : ObservableObject
         double bright = _session.Brightness;
         string? sf2 = ProjectSession.NullIfBlank(_session.SoundFontPath);
 
+        var before = CaptureSynthUndoState();
         IsBuildingSf2 = true;
         using var activity = _progress.Begin(
             status: Loc.Format("SynthBuildingSf2Status", name),
@@ -1186,6 +1726,7 @@ public sealed partial class SynthViewModel : ObservableObject
             var built = await Task.Run(() => PreviewAudioService.BuildInstrumentFromSf2Progs(sf2, progs.ToArray(), name, is6581, ms, bright));
             RefreshInstruments();
             Select(built.Id);
+            PushSynthUndo("Build SF2 Instrument", before, CaptureSynthUndoState());
         }
         finally
         {
@@ -1231,6 +1772,7 @@ public sealed partial class SynthViewModel : ObservableObject
         _mixOptCts?.Dispose();
         _mixOptCts = cts;
 
+        var before = CaptureSynthUndoState();
         IsMixOptimizing = true;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         using var activity = _progress.Begin(
@@ -1281,6 +1823,7 @@ public sealed partial class SynthViewModel : ObservableObject
             RefreshInstruments();
             await _preview.AutotuneAndRefreshAsync();
             _session.NotifyMessage(MixReportMetricsText);
+            PushSynthUndo("Optimize Mix & Filters", before, CaptureSynthUndoState());
         }
         catch (OperationCanceledException)
         {
@@ -1305,6 +1848,7 @@ public sealed partial class SynthViewModel : ObservableObject
     {
         if (IsBusy || IsMixOptimizing)
             return;
+        var before = CaptureSynthUndoState();
         IsBusy = true;
         try
         {
@@ -1313,6 +1857,7 @@ public sealed partial class SynthViewModel : ObservableObject
             RefreshInstruments();
             if (_session.HasMidi)
                 await _preview.AutotuneAndRefreshAsync();
+            PushSynthUndo("Reset Mix Optimization", before, CaptureSynthUndoState());
         }
         finally
         {
@@ -1330,6 +1875,7 @@ public sealed partial class SynthViewModel : ObservableObject
             return;
         }
 
+        var before = CaptureSynthUndoState();
         var effort = SelectedMixEffort;
         IsBusy = true;
         try
@@ -1350,6 +1896,7 @@ public sealed partial class SynthViewModel : ObservableObject
             Select(built.InstrumentId);
             await _preview.AutotuneAndRefreshAsync();
             _session.NotifyMessage(Loc.Format("MixOptBuiltComboLog", built.InstrumentId, built.Instrument.Name));
+            PushSynthUndo("Build Combo", before, CaptureSynthUndoState());
         }
         catch (Exception ex)
         {
@@ -1520,16 +2067,25 @@ public sealed partial class SynthViewModel : ObservableObject
             FirstWaveText = $"0x{ins.FirstWave:X2}";
             GateTimerText = $"0x{ins.GateTimer:X2}";
             VibDelayText = $"0x{ins.VibDelay:X2}";
-            PointersText = PreviewAudioService.GetInstrumentRegressionInfo(ins.Id)
-                ?? $"WtPtr:{ins.WtPtr}  PtPtr:{ins.PtPtr}  FtPtr:{ins.FtPtr}  StPtr:{ins.StPtr}";
+            UpdatePointersText(ins);
 
-            var filt = PreviewAudioService.GetInstrumentFilter(ins.Id);
-            FilterEnabled = filt.FiltEnabled != 0;
-            FilterModeIndex = filt.FiltMode switch { Gt2Constants.FilterBp => 1, Gt2Constants.FilterHp => 2, _ => 0 };
-            Cutoff = filt.FiltCutoff;
-            Resonance = Math.Clamp((int)filt.FiltRes, 0, 15);
+            var filt = PreviewAudioService.GetInstrumentFilterData(ins.Id);
+            FilterEnabled = filt.Enabled != 0;
+            byte modeBits = (byte)(filt.Mode & 0x70);
+            if (modeBits == 0 && filt.Enabled != 0 && filt.FtRows is not { Count: > 0 } && (filt.Mode & 0x80) == 0)
+                modeBits = 0x10;
+            FilterLp = (modeBits & 0x10) != 0;
+            FilterBp = (modeBits & 0x20) != 0;
+            FilterHp = (modeBits & 0x40) != 0;
+            byte mask = (byte)(filt.VoiceMask & 0x0F);
+            FilterV1 = (mask & 0x01) != 0;
+            FilterV2 = (mask & 0x02) != 0;
+            FilterV3 = (mask & 0x04) != 0;
+            FilterExt = (mask & 0x08) != 0;
+            Cutoff = filt.Cutoff;
+            Resonance = Math.Clamp((int)filt.Res, 0, 15);
 
-            var genome = PreviewAudioService.GetInstrumentGenome(ins.Id, ins);
+            var genome = PreviewAudioService.GetInstrumentGenomeData(ins.Id, ins);
             PulseWidth = Math.Clamp((int)genome.PtInit, 0, 4095);
             PulseLfo = Math.Clamp((int)genome.PtLfoSpeed, 0, 64);
             VibratoEnabled = genome.HasVib != 0;
@@ -1538,14 +2094,24 @@ public sealed partial class SynthViewModel : ObservableObject
             VibratoDepth = genome.HasVib != 0 && genome.VibShift is >= 2 and <= 7
                 ? 8 - genome.VibShift
                 : 0;
+            VibratoSpeed = genome.HasVib != 0 && genome.VibCmp >= 2
+                ? Math.Clamp(genome.VibCmp & 0x7E, 2, 126)
+                : 4;
             UpdateRegisterHex(ins);
             RebuildSteps(ins);
+            RebuildPtSteps(ins, genome);
+            RebuildFtSteps(ins, filt);
+            RebuildStRows();
         }
         finally
         {
             _loading = false;
         }
     }
+
+    private void UpdatePointersText(InstrumentDef ins) =>
+        PointersText = PreviewAudioService.GetInstrumentRegressionInfo(ins.Id)
+            ?? $"WtPtr:{ins.WtPtr}  PtPtr:{ins.PtPtr}  FtPtr:{ins.FtPtr}  StPtr:{ins.StPtr}";
 
     private void UpdateRegisterHex(InstrumentDef ins) => RegisterHex = $"AD=${ins.Ad:X2}  SR=${ins.Sr:X2}";
 
@@ -1554,111 +2120,331 @@ public sealed partial class SynthViewModel : ObservableObject
     public void CommitName()
     {
         if (_loading || Current is null || string.IsNullOrWhiteSpace(InstName)) return;
-        Current.Name = InstName.Trim();
+        string trimmed = InstName.Trim();
+        if (string.Equals(Current.Name, trimmed, StringComparison.Ordinal)) return;
+        var before = CaptureSynthUndoState();
+        Current.Name = trimmed;
         PreviewAudioService.MarkInstrumentCustomized(Current);
         RefreshInstruments();
+        PushSynthUndo("Rename Instrument", before, CaptureSynthUndoState());
     }
 
-    partial void OnAttackChanged(int value) => ApplyAdsr();
-    partial void OnDecayChanged(int value) => ApplyAdsr();
-    partial void OnSustainChanged(int value) => ApplyAdsr();
-    partial void OnReleaseChanged(int value) => ApplyAdsr();
+    partial void OnAttackChanged(int value) => ApplyAdsr("attack");
+    partial void OnDecayChanged(int value) => ApplyAdsr("decay");
+    partial void OnSustainChanged(int value) => ApplyAdsr("sustain");
+    partial void OnReleaseChanged(int value) => ApplyAdsr("release");
 
-    private void ApplyAdsr()
+    private void ApplyAdsr(string propKey)
     {
         if (_loading || Current is null) return;
         int a = Math.Clamp(Attack, 0, 15), d = Math.Clamp(Decay, 0, 15), s = Math.Clamp(Sustain, 0, 15), r = Math.Clamp(Release, 0, 15);
-        Current.Ad = (byte)((a << 4) | d);
-        Current.Sr = (byte)((s << 4) | r);
+        byte nextAd = (byte)((a << 4) | d);
+        byte nextSr = (byte)((s << 4) | r);
+        if (Current.Ad == nextAd && Current.Sr == nextSr) return;
+        var before = CaptureSynthUndoState();
+        Current.Ad = nextAd;
+        Current.Sr = nextSr;
         PreviewAudioService.MarkInstrumentCustomized(Current);
         UpdateRegisterHex(Current);
         Selected?.NotifyAdsrChanged();
+        PushSynthCoalesced(propKey, "ADSR", before, CaptureSynthUndoState());
     }
 
-    partial void OnFilterEnabledChanged(bool value) => ApplyFilter2();
-    partial void OnFilterModeIndexChanged(int value) => ApplyFilter2();
-    partial void OnCutoffChanged(double value) => ApplyFilter2();
-    partial void OnResonanceChanged(double value) => ApplyFilter2();
+    partial void OnFilterEnabledChanged(bool value) => ApplyFilter2(null);
+    partial void OnFilterLpChanged(bool value) => ApplyFilter2(null);
+    partial void OnFilterBpChanged(bool value) => ApplyFilter2(null);
+    partial void OnFilterHpChanged(bool value) => ApplyFilter2(null);
+    partial void OnFilterV1Changed(bool value) => ApplyFilter2(null);
+    partial void OnFilterV2Changed(bool value) => ApplyFilter2(null);
+    partial void OnFilterV3Changed(bool value) => ApplyFilter2(null);
+    partial void OnFilterExtChanged(bool value) => ApplyFilter2(null);
+    partial void OnCutoffChanged(double value) => ApplyFilter2("cutoff");
+    partial void OnResonanceChanged(double value) => ApplyFilter2("res");
 
-    private void ApplyFilter2()
+    private void ApplyFilter2(string? coalescePropKey)
     {
         if (_loading || Current is null) return;
+        var before = CaptureSynthUndoState();
         byte cutoff = (byte)Math.Clamp((int)Math.Round(Cutoff), 0, 255);
         byte res = (byte)Math.Clamp((int)Math.Round(Resonance), 0, 15);
-        byte mode = FilterModeIndex switch { 1 => Gt2Constants.FilterBp, 2 => Gt2Constants.FilterHp, _ => Gt2Constants.FilterLp };
-        var filt = PreviewAudioService.GetInstrumentFilter(Current.Id);
-        filt.FiltEnabled = FilterEnabled ? (byte)1 : (byte)0;
-        filt.FiltMode = mode;
-        filt.FiltCutoff = cutoff;
-        filt.FiltRes = res;
-        filt.FiltVoiceMask = 0x07;
+        byte modeBits = 0;
+        if (FilterLp) modeBits |= 0x10;
+        if (FilterBp) modeBits |= 0x20;
+        if (FilterHp) modeBits |= 0x40;
+        byte mode = (byte)(0x80 | modeBits);
+
+        byte mask = 0;
+        if (FilterV1) mask |= 0x01;
+        if (FilterV2) mask |= 0x02;
+        if (FilterV3) mask |= 0x04;
+        if (FilterExt) mask |= 0x08;
+
+        var existing = PreviewAudioService.GetInstrumentFilterData(Current.Id);
+        List<SidFontWtRow>? nextFtRows = null;
+        sbyte? nextFtLoop = null;
+        if (existing.FtRows is { Count: > 0 } ftRows)
+        {
+            nextFtRows = [.. ftRows];
+            nextFtLoop = existing.FtLoop;
+            byte resMask = (byte)((res << 4) | mask);
+            int modeIdx = nextFtRows.FindIndex(r => r.Wave >= 0x80 && r.Wave != Gt2Constants.TableEndJump);
+            if (modeIdx >= 0)
+            {
+                nextFtRows[modeIdx] = new SidFontWtRow(mode, resMask);
+            }
+            else if (nextFtRows.Count < 15)
+            {
+                nextFtRows.Insert(0, new SidFontWtRow(mode, resMask));
+                modeIdx = 0;
+                if (nextFtLoop is >= 0 and var loopIdx)
+                    nextFtLoop = (sbyte)Math.Min(loopIdx + 1, nextFtRows.Count - 1);
+            }
+
+            if (FilterEnabled)
+            {
+                int cutIdx = nextFtRows.FindIndex(r => r.Wave == 0x00);
+                if (cutIdx >= 0)
+                {
+                    nextFtRows[cutIdx] = new SidFontWtRow(0x00, cutoff);
+                }
+                else if (coalescePropKey == "cutoff" && nextFtRows.Count < 15)
+                {
+                    int insertAt = modeIdx >= 0 ? modeIdx + 1 : 0;
+                    nextFtRows.Insert(insertAt, new SidFontWtRow(0x00, cutoff));
+                    if (nextFtLoop is >= 0 and var loopIdx && loopIdx >= insertAt)
+                        nextFtLoop = (sbyte)Math.Min(loopIdx + 1, nextFtRows.Count - 1);
+                }
+            }
+        }
+
+        var filt = existing with
+        {
+            Enabled = FilterEnabled ? (byte)1 : (byte)0,
+            Mode = mode,
+            Cutoff = cutoff,
+            Res = res,
+            VoiceMask = mask,
+            FtLoop = nextFtLoop,
+            FtRows = nextFtRows,
+        };
         Current.FtPtr = FilterEnabled ? Math.Max(1, Current.FtPtr) : 0;
-        PreviewAudioService.SetInstrumentFilter(Current.Id, filt);
+        Current.IsPerNoteFilter = FilterEnabled;
+        _committingTables = true;
+        try
+        {
+            PreviewAudioService.SetInstrumentFilterData(Current.Id, filt);
+        }
+        finally
+        {
+            _committingTables = false;
+        }
+        UpdatePointersText(Current);
+        RebuildFtSteps(Current, filt);
+        var after = CaptureSynthUndoState();
+        if (coalescePropKey is not null)
+            PushSynthCoalesced(coalescePropKey, "Filter", before, after);
+        else
+            PushSynthUndo("Filter", before, after);
     }
 
-    partial void OnPulseWidthChanged(double value) => ApplyPulse();
-    partial void OnPulseLfoChanged(double value) => ApplyPulse();
+    partial void OnPulseWidthChanged(double value) => ApplyPulse("pw");
+    partial void OnPulseLfoChanged(double value) => ApplyPulse("lfo");
 
-    private void ApplyPulse()
+    private void ApplyPulse(string propKey)
     {
         if (_loading || Current is null) return;
+        var before = CaptureSynthUndoState();
         ushort pw = (ushort)Math.Clamp((int)Math.Round(PulseWidth), 0, 4095);
         byte lfo = (byte)Math.Clamp((int)Math.Round(PulseLfo), 0, 64);
-        var g = PreviewAudioService.GetInstrumentGenome(Current.Id, Current);
-        g.PtInit = pw;
-        g.PtLfoSpeed = lfo;
-        g.PtLfoTicks = lfo > 0 ? (byte)24 : (byte)0;
-        Current.PtPtr = pw > 0 ? Math.Max(1, Current.PtPtr) : 0;
-        PreviewAudioService.SetInstrumentGenome(Current.Id, g);
+        var existing = PreviewAudioService.GetInstrumentGenomeData(Current.Id, Current);
+        var updated = existing with
+        {
+            PtInit = pw,
+            PtLfoSpeed = lfo,
+            PtLfoTicks = lfo > 0 ? (byte)24 : (byte)0,
+            PtLoop = null,
+            PtRows = null,
+        };
+        Current.PtPtr = (pw > 0 || lfo > 0 || updated.PtAttDelta != 0) ? Math.Max(1, Current.PtPtr) : 0;
+        _committingTables = true;
+        try
+        {
+            PreviewAudioService.SetInstrumentGenomeData(Current.Id, updated);
+        }
+        finally
+        {
+            _committingTables = false;
+        }
+        UpdatePointersText(Current);
+        RebuildPtSteps(Current, updated);
+        PushSynthCoalesced(propKey, "Pulse", before, CaptureSynthUndoState());
     }
 
-    partial void OnVibratoEnabledChanged(bool value) => ApplyVibrato();
-    partial void OnVibratoDelayChanged(double value) => ApplyVibrato();
-    partial void OnVibratoDepthChanged(double value) => ApplyVibrato();
+    partial void OnVibratoEnabledChanged(bool value)
+    {
+        if (!_loading && value && VibratoDepth < 1)
+        {
+            bool prev = _loading;
+            _loading = true;
+            try { VibratoDepth = 3; }
+            finally { _loading = prev; }
+        }
+        ApplyVibrato(null);
+    }
+    partial void OnVibratoDelayChanged(double value) => ApplyVibrato("vibdelay");
+    partial void OnVibratoDepthChanged(double value) => ApplyVibrato("vibdepth");
+    partial void OnVibratoSpeedChanged(double value) => ApplyVibrato("vibspeed");
 
-    private void ApplyVibrato()
+    private static void SyncInstrumentDefInServiceList(InstrumentDef ins)
+    {
+        var list = PreviewAudioService.LastSidInstruments;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i].Id == ins.Id && !ReferenceEquals(list[i], ins))
+            {
+                list[i].StPtr = ins.StPtr;
+                list[i].VibDelay = ins.VibDelay;
+            }
+        }
+    }
+
+    private void ApplyVibrato(string? coalescePropKey)
     {
         if (_loading || Current is null) return;
+        var before = CaptureSynthUndoState();
         bool hasVib = VibratoEnabled && VibratoDepth >= 1;
         byte delay = (byte)Math.Clamp((int)Math.Round(VibratoDelay), 0, 255);
         int uiDepth = Math.Clamp((int)Math.Round(VibratoDepth), 0, 6);
         byte gt2Shift = uiDepth > 0 ? (byte)Math.Clamp(8 - uiDepth, 2, 7) : (byte)0;
-        var g = PreviewAudioService.GetInstrumentGenome(Current.Id, Current);
-        g.HasVib = hasVib ? (byte)1 : (byte)0;
-        g.VibDelay = hasVib ? delay : (byte)0;
-        g.VibShift = gt2Shift;
-        g.VibCmp = hasVib ? (byte)(g.VibCmp >= 2 ? (g.VibCmp & 0x7E) : 4) : (byte)0;
+        int rawSpeed = Math.Clamp((int)Math.Round(VibratoSpeed), 2, 126);
+        byte vibCmp = (byte)Math.Clamp(rawSpeed & 0x7E, 2, 126);
+
+        var existing = PreviewAudioService.GetInstrumentGenomeData(Current.Id, Current);
+        var updated = existing with
+        {
+            HasVib = hasVib ? (byte)1 : (byte)0,
+            VibDelay = hasVib ? delay : (byte)0,
+            VibShift = gt2Shift,
+            VibCmp = hasVib ? vibCmp : (byte)0,
+        };
         Current.VibDelay = hasVib ? delay : (byte)0;
-        PreviewAudioService.SetInstrumentGenome(Current.Id, g);
+
+        _committingTables = true;
+        try
+        {
+            if (hasVib)
+            {
+                byte stL = (byte)(0x80 | (vibCmp & 0x7E));
+                int ptr = PreviewAudioService.EnsureSpeedTableRow(stL, gt2Shift);
+                Current.StPtr = ptr > 0 ? ptr : 0;
+            }
+            else
+            {
+                var st = PreviewAudioService.GetCustomSpeedTable();
+                bool keepsNonVibRow = Current.StPtr >= 1
+                    && Current.StPtr <= st.Count
+                    && (st[Current.StPtr - 1].L & 0x80) == 0;
+                if (!keepsNonVibRow)
+                    Current.StPtr = 0;
+            }
+
+            SyncInstrumentDefInServiceList(Current);
+            PreviewAudioService.SetInstrumentGenomeData(Current.Id, updated);
+        }
+        finally
+        {
+            _committingTables = false;
+        }
         _loading = true;
         try { VibDelayText = $"0x{Current.VibDelay:X2}"; }
         finally { _loading = false; }
+        UpdatePointersText(Current);
+        RebuildStRows();
+        var after = CaptureSynthUndoState();
+        if (coalescePropKey is not null)
+            PushSynthCoalesced(coalescePropKey, "Vibrato", before, after);
+        else
+            PushSynthUndo("Vibrato", before, after);
     }
 
     public void CommitRegisters()
     {
         if (_loading || Current is null) return;
-        if (TryParseHexByte(FirstWaveText, out byte fw)) Current.FirstWave = fw;
-        if (TryParseHexByte(GateTimerText, out byte gt)) Current.GateTimer = gt;
-        if (TryParseHexByte(VibDelayText, out byte vd)) Current.VibDelay = vd;
-        PreviewAudioService.MarkInstrumentCustomized(Current);
+        bool hasFw = TryParseHexByte(FirstWaveText, out byte fw);
+        bool hasGt = TryParseHexByte(GateTimerText, out byte gt);
+        bool hasVd = TryParseHexByte(VibDelayText, out byte vd);
+        bool changed = (hasFw && fw != Current.FirstWave)
+            || (hasGt && gt != Current.GateTimer)
+            || (hasVd && vd != Current.VibDelay);
+
+        var before = changed ? CaptureSynthUndoState() : null;
+        if (hasFw) Current.FirstWave = fw;
+        if (hasGt) Current.GateTimer = gt;
+        if (hasVd) Current.VibDelay = vd;
+        if (changed)
+            PreviewAudioService.MarkInstrumentCustomized(Current);
         FirstWaveText = $"0x{Current.FirstWave:X2}";
         GateTimerText = $"0x{Current.GateTimer:X2}";
         VibDelayText = $"0x{Current.VibDelay:X2}";
+        _loading = true;
+        try { VibratoDelay = Current.VibDelay; }
+        finally { _loading = false; }
+        UpdatePointersText(Current);
+        if (before is not null)
+            PushSynthUndo("Registers", before, CaptureSynthUndoState());
     }
 
     // ───────────────────────────── Wavetable sequencer ─────────────────────────────
 
-    internal static (string Label, byte Wave)[] WaveChoices =>
-    [
-        (Loc.Instance["SynthWaveTri"], 0x11), (Loc.Instance["SynthWaveSaw"], 0x21), (Loc.Instance["SynthWavePul"], 0x41), (Loc.Instance["SynthWaveNoi"], 0x81),
-        (Loc.Instance["SynthWaveTs"], 0x31), (Loc.Instance["SynthWaveTp"], 0x51), (Loc.Instance["SynthWaveSp"], 0x61),
-        (Loc.Instance["SynthWaveTsp"], 0x71), ("RING · Ring-Mod ($15)", 0x15), ("SYNC · Hard-Sync ($23)", 0x23),
-        ("TRI Release ($10)", 0x10), ("SAW Release ($20)", 0x20), ("PUL Release ($40)", 0x40), ("NOI Release ($80)", 0x80),
-        ($"{Loc.Instance["WtHold"]}: 1 Tick ($01)", 0x01), ($"{Loc.Instance["WtHold"]}: 2 Ticks ($02)", 0x02), ($"{Loc.Instance["WtHold"]}: 3 Ticks ($03)", 0x03),
-        ($"{Loc.Instance["WtHold"]}: 4 Ticks ($04)", 0x04), ($"{Loc.Instance["WtHold"]}: 6 Ticks ($06)", 0x06), ($"{Loc.Instance["WtHold"]}: 8 Ticks ($08)", 0x08),
-        ($"{Loc.Instance["WtHold"]}: 9 Ticks ($09)", 0x09), ($"{Loc.Instance["WtHold"]}: 12 Ticks ($0C)", 0x0C), ($"{Loc.Instance["WtHold"]}: 15 Ticks ($0F)", 0x0F),
-    ];
+    internal static (string Label, byte Wave)[] WaveChoices => BuildWaveChoices();
+
+    private static (string Label, byte Wave)[] BuildWaveChoices()
+    {
+        var list = new List<(string Label, byte Wave)>
+        {
+            (Loc.Instance["SynthWaveTri"], 0x11),
+            (Loc.Instance["SynthWaveSaw"], 0x21),
+            (Loc.Instance["SynthWavePul"], 0x41),
+            (Loc.Instance["SynthWaveNoi"], 0x81),
+            (Loc.Instance["SynthWaveTs"], 0x31),
+            (Loc.Instance["SynthWaveTp"], 0x51),
+            (Loc.Instance["SynthWaveSp"], 0x61),
+            (Loc.Instance["SynthWaveTsp"], 0x71),
+            ("RING · Ring-Mod ($15)", 0x15),
+            ("SYNC · Hard-Sync ($23)", 0x23),
+            ("TRI+Sync ($13)", 0x13),
+            ("TRI+SAW+Ring ($35)", 0x35),
+            ("TRI+PUL+Ring ($55)", 0x55),
+            ("TRI+Sync+Ring ($17)", 0x17),
+            ("TRI Release ($10)", 0x10),
+            ("SAW Release ($20)", 0x20),
+            ("PUL Release ($40)", 0x40),
+            ("NOI Release ($80)", 0x80),
+        };
+        for (byte t = 1; t <= 0x0F; t++)
+        {
+            string unit = t == 1 ? "Tick" : "Ticks";
+            list.Add(($"{Loc.Instance["WtHold"]}: {t} {unit} (${t:X2})", t));
+        }
+        list.AddRange(
+        [
+            ("$F1 · Porta Up ($F1)", 0xF1),
+            ("$F2 · Porta Down ($F2)", 0xF2),
+            ("$F3 · Tone Porta ($F3)", 0xF3),
+            ("$F4 · Vibrato ($F4)", 0xF4),
+            ("$F5 · Set AD ($F5)", 0xF5),
+            ("$F6 · Set SR ($F6)", 0xF6),
+            ("$F7 · Set Wave ($F7)", 0xF7),
+            ("$F8 · Jump WT ($F8)", 0xF8),
+            ("$F9 · Set PT ($F9)", 0xF9),
+            ("$FA · Set FT ($FA)", 0xFA),
+            ("$FB · Stop/Mask Filter ($FB)", 0xFB),
+            ("$FC · Set Cutoff ($FC)", 0xFC),
+            ("$FD · Set Master Vol ($FD)", 0xFD),
+            ("$FE · Stop WT ($FE)", 0xFE),
+        ]);
+        return list.ToArray();
+    }
 
     internal static (string Label, byte Note)[] NoteChoices => BuildNoteChoices();
 
@@ -1679,6 +2465,14 @@ public sealed partial class SynthViewModel : ObservableObject
         return list.ToArray();
     }
 
+    private static List<string> BuildLoopItems(int count)
+    {
+        var items = new List<string>(count + 1) { Loc.Instance["WtLoopOff"] };
+        for (int i = 1; i <= count; i++)
+            items.Add(i.ToString("D2", CultureInfo.InvariantCulture));
+        return items;
+    }
+
     private void RebuildSteps(InstrumentDef ins)
     {
         var raw = PreviewAudioService.GetInstrumentWavetableSteps(ins);
@@ -1693,9 +2487,7 @@ public sealed partial class SynthViewModel : ObservableObject
         _loading = true;
         try
         {
-            var items = new List<string> { Loc.Instance["WtLoopOff"] };
-            items.AddRange(Enumerable.Range(1, WtSteps.Count).Select(s => s.ToString("D2", CultureInfo.InvariantCulture)));
-            LoopItems = items;
+            LoopItems = BuildLoopItems(WtSteps.Count);
             LoopIndex = Math.Clamp(loop, 0, WtSteps.Count);
         }
         finally { _loading = prev; }
@@ -1708,27 +2500,35 @@ public sealed partial class SynthViewModel : ObservableObject
         foreach (var s in WtSteps) s.IsLoopTarget = LoopIndex > 0 && s.Index == LoopIndex - 1;
     }
 
-    internal void CommitSteps()
+    internal void CommitSteps(string? coalesceKey = null)
     {
         if (_loading || Current is null) return;
         var merged = WtSteps.Select(s => (s.Wave, s.Note)).ToList();
         merged.Add((0xFF, (byte)Math.Clamp(LoopIndex, 0, WtSteps.Count)));
+        var existing = PreviewAudioService.GetInstrumentWavetableSteps(Current);
+        if (existing.Select(s => (s.Wave, s.Note)).SequenceEqual(merged))
+            return;
+        var before = CaptureSynthUndoState();
         PreviewAudioService.SetInstrumentWavetableSteps(Current, merged);
+        PushTableUndo(coalesceKey, "Wavetable", before, CaptureSynthUndoState());
     }
 
     partial void OnLoopIndexChanged(int value)
     {
         UpdateLoopMarkers();
         if (_loading || Current is null || value < 0) return;
+        var before = CaptureSynthUndoState();
         var raw = PreviewAudioService.GetInstrumentWavetableSteps(Current);
         var active = raw.Where(s => s.Wave != 0xFF).Select(s => (s.Wave, s.Note)).ToList();
         active.Add((0xFF, (byte)value));
         PreviewAudioService.SetInstrumentWavetableSteps(Current, active);
+        PushSynthUndo("Wavetable Loop", before, CaptureSynthUndoState());
     }
 
     public void AddStep()
     {
         if (Current is null) return;
+        var before = CaptureSynthUndoState();
         var raw = PreviewAudioService.GetInstrumentWavetableSteps(Current);
         var active = raw.Where(s => s.Wave != 0xFF).Select(s => (s.Wave, s.Note)).ToList();
         byte loop = raw.FirstOrDefault(s => s.Wave == 0xFF).Note;
@@ -1737,6 +2537,7 @@ public sealed partial class SynthViewModel : ObservableObject
         active.Add((0xFF, loop));
         PreviewAudioService.SetInstrumentWavetableSteps(Current, active);
         RebuildSteps(Current);
+        PushSynthUndo("Add WT Step", before, CaptureSynthUndoState());
     }
 
     public void MoveStep(WtStepVm step, int delta)
@@ -1744,34 +2545,680 @@ public sealed partial class SynthViewModel : ObservableObject
         if (Current is null) return;
         int i = step.Index, j = i + delta;
         if (j < 0 || j >= WtSteps.Count) return;
+        var before = CaptureSynthUndoState();
         var list = WtSteps.Select(s => (s.Wave, s.Note)).ToList();
         (list[i], list[j]) = (list[j], list[i]);
         list.Add((0xFF, (byte)Math.Clamp(LoopIndex, 0, list.Count)));
         PreviewAudioService.SetInstrumentWavetableSteps(Current, list);
         RebuildSteps(Current);
+        PushSynthUndo("Move WT Step", before, CaptureSynthUndoState());
     }
 
     public void DeleteStep(WtStepVm step)
     {
         if (Current is null || WtSteps.Count <= 1) return;
+        var before = CaptureSynthUndoState();
         var list = WtSteps.Where(s => s != step).Select(s => (s.Wave, s.Note)).ToList();
         int loop = Math.Min(LoopIndex, list.Count);
         list.Add((0xFF, (byte)loop));
         PreviewAudioService.SetInstrumentWavetableSteps(Current, list);
         RebuildSteps(Current);
+        PushSynthUndo("Delete WT Step", before, CaptureSynthUndoState());
     }
 
     public void ApplyPreset(params (byte Wave, byte Note)[] steps)
     {
         if (Current is null) return;
+        var before = CaptureSynthUndoState();
         PreviewAudioService.SetInstrumentWavetableSteps(Current, steps);
         RebuildSteps(Current);
+        PushSynthUndo("Wavetable Preset", before, CaptureSynthUndoState());
     }
 
     public void PresetMajor() => ApplyPreset((0x41, 0), (0x41, 4), (0x41, 7), (0xFF, 1));
     public void PresetMinor() => ApplyPreset((0x41, 0), (0x41, 3), (0x41, 7), (0xFF, 1));
     public void PresetOctave() => ApplyPreset((0x21, 0), (0x21, 12), (0xFF, 1));
     public void PresetDrum() => ApplyPreset((0x81, 0), (0x11, 0), (0x11, 0), (0xFF, 0));
+
+    // ───────────────────────────── PTBL / FTBL / STBL Editors ─────────────────────────────
+
+    private static List<SidFontWtRow> MaterializePtRows(InstrumentDef ins, SidFontGenomeData g)
+    {
+        if (g.PtRows is { Count: > 0 })
+            return g.PtRows.Take(15).ToList();
+        if (ins.PtPtr <= 0 && !PreviewAudioService.GenomeUsesPulse(g) && g.PtLfoSpeed == 0 && g.PtAttDelta == 0)
+            return [];
+        ushort pw = (ushort)(g.PtInit & 0x0FFF);
+        var rows = new List<SidFontWtRow>(4)
+        {
+            new((byte)(0x80 | ((pw >> 8) & 0x0F)), (byte)(pw & 0xFF)),
+        };
+        if (g.PtAttTicks > 0 && g.PtAttDelta != 0)
+            rows.Add(new(Math.Clamp(g.PtAttTicks, (byte)1, (byte)127), unchecked((byte)g.PtAttDelta)));
+        if (g.PtLfoSpeed > 0 && g.PtLfoTicks >= 2)
+        {
+            byte spd = Math.Min(g.PtLfoSpeed, (byte)127);
+            rows.Add(new(Math.Min(g.PtLfoTicks, (byte)127), spd));
+            rows.Add(new(Math.Min(g.PtLfoTicks, (byte)127), (byte)((256 - spd) & 0xFF)));
+        }
+        return rows;
+    }
+
+    private static int ResolveMaterializedPtLoop(InstrumentDef ins, SidFontGenomeData g, int rowCount)
+    {
+        if (g.PtRows is { Count: > 0 })
+            return g.PtLoop is >= 0 and var l && l < rowCount ? l + 1 : 0;
+        if (ins.PtPtr <= 0 && !PreviewAudioService.GenomeUsesPulse(g) && g.PtLfoSpeed == 0 && g.PtAttDelta == 0)
+            return 0;
+        if (g.PtLfoSpeed > 0 && g.PtLfoTicks >= 2)
+            return g.PtAttTicks > 0 && g.PtAttDelta != 0 ? 3 : 2;
+        return 0;
+    }
+
+    private void RebuildPtSteps(InstrumentDef ins, SidFontGenomeData? genome = null)
+    {
+        var g = genome ?? PreviewAudioService.GetInstrumentGenomeData(ins.Id, ins);
+        var rows = MaterializePtRows(ins, g);
+        int loop = ResolveMaterializedPtLoop(ins, g, rows.Count);
+
+        PtSteps.Clear();
+        for (int i = 0; i < rows.Count; i++)
+            PtSteps.Add(new PtStepVm(this, i, rows[i].Wave, rows[i].Note));
+        foreach (var s in PtSteps) s.RefreshNav();
+
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            PtLoopItems = BuildLoopItems(PtSteps.Count);
+            PtLoopIndex = Math.Clamp(loop, 0, PtSteps.Count);
+        }
+        finally { _loading = prev; }
+        UpdatePtLoopMarkers();
+        OnPropertyChanged(nameof(CanAddPtStep));
+    }
+
+    private void UpdatePtLoopMarkers()
+    {
+        foreach (var s in PtSteps) s.IsLoopTarget = PtLoopIndex > 0 && s.Index == PtLoopIndex - 1;
+    }
+
+    internal bool CommitPtSteps(string? coalesceKey = null)
+    {
+        if (_loading || Current is null) return false;
+        var rows = PtSteps.Take(15).Select(s => new SidFontWtRow(s.Left, s.Right)).ToList();
+        sbyte ptLoop = PtLoopIndex > 0 && PtLoopIndex <= rows.Count ? (sbyte)(PtLoopIndex - 1) : (sbyte)-1;
+
+        var existing = PreviewAudioService.GetInstrumentGenomeData(Current.Id, Current);
+        ushort pwInit = existing.PtInit;
+        if (rows.Count > 0 && rows[0].Wave >= 0x80 && rows[0].Wave != Gt2Constants.TableEndJump)
+            pwInit = (ushort)(((rows[0].Wave & 0x0F) << 8) | rows[0].Note);
+        else if (rows.Count == 0)
+            pwInit = 0;
+
+        var nextPtRows = rows.Count > 0 ? rows : null;
+        sbyte? nextPtLoop = rows.Count > 0 ? ptLoop : null;
+        int nextPtPtr = rows.Count > 0 ? Math.Max(1, Current.PtPtr) : 0;
+        if (existing.PtInit == pwInit
+            && existing.PtLoop == nextPtLoop
+            && Current.PtPtr == nextPtPtr
+            && RowsEqual(existing.PtRows, nextPtRows))
+        {
+            return false;
+        }
+
+        var before = CaptureSynthUndoState();
+        var updated = existing with
+        {
+            PtInit = pwInit,
+            PtRows = nextPtRows,
+            PtLoop = nextPtLoop,
+        };
+        Current.PtPtr = nextPtPtr;
+
+        bool prev = _loading;
+        _loading = true;
+        try { PulseWidth = Math.Clamp((int)pwInit, 0, 4095); }
+        finally { _loading = prev; }
+
+        _committingTables = true;
+        try
+        {
+            PreviewAudioService.SetInstrumentGenomeData(Current.Id, updated);
+        }
+        finally
+        {
+            _committingTables = false;
+        }
+        UpdatePointersText(Current);
+        PushTableUndo(coalesceKey, "Pulse Table", before, CaptureSynthUndoState());
+        return true;
+    }
+
+    partial void OnPtLoopIndexChanged(int value)
+    {
+        UpdatePtLoopMarkers();
+        if (_loading || Current is null || value < 0) return;
+        CommitPtSteps();
+    }
+
+    public void AddPtStep()
+    {
+        if (Current is null || PtSteps.Count >= 15) return;
+        var rows = PtSteps.Select(s => (s.Left, s.Right)).ToList();
+        rows.Add(rows.Count == 0 ? ((byte)0x88, (byte)0x00) : ((byte)0x10, (byte)0x08));
+        ApplyPtPreset(PtLoopIndex, rows.ToArray());
+    }
+
+    public void MovePtStep(PtStepVm step, int delta)
+    {
+        if (Current is null) return;
+        int i = step.Index, j = i + delta;
+        if (j < 0 || j >= PtSteps.Count) return;
+        var rows = PtSteps.Select(s => (s.Left, s.Right)).ToList();
+        (rows[i], rows[j]) = (rows[j], rows[i]);
+        ApplyPtPreset(PtLoopIndex, rows.ToArray());
+    }
+
+    public void DeletePtStep(PtStepVm step)
+    {
+        if (Current is null || PtSteps.Count == 0) return;
+        var rows = PtSteps.Where(s => s != step).Select(s => (s.Left, s.Right)).ToList();
+        int loop = Math.Min(PtLoopIndex, rows.Count);
+        ApplyPtPreset(loop, rows.ToArray());
+    }
+
+    public void ApplyPtPreset(int loopStep1Based, params (byte Left, byte Right)[] rows)
+    {
+        if (Current is null) return;
+        var before = CaptureSynthUndoState();
+        PtSteps.Clear();
+        for (int i = 0; i < Math.Min(15, rows.Length); i++)
+            PtSteps.Add(new PtStepVm(this, i, rows[i].Left, rows[i].Right));
+        foreach (var s in PtSteps) s.RefreshNav();
+
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            PtLoopItems = BuildLoopItems(PtSteps.Count);
+            PtLoopIndex = Math.Clamp(loopStep1Based, 0, PtSteps.Count);
+        }
+        finally { _loading = prev; }
+        UpdatePtLoopMarkers();
+        OnPropertyChanged(nameof(CanAddPtStep));
+        bool committed;
+        bool prevSuppress = _suppressUndoPush;
+        _suppressUndoPush = true;
+        try { committed = CommitPtSteps(); }
+        finally { _suppressUndoPush = prevSuppress; }
+        if (committed)
+            PushSynthUndo("Pulse Table", before, CaptureSynthUndoState());
+    }
+
+    public void PresetPtInit() => ApplyPtPreset(0, (0x88, 0x00));
+    public void PresetPtSlowSweep() => ApplyPtPreset(2, (0x84, 0x00), (0x30, 0x0C), (0x30, 0xF4));
+    public void PresetPtFastPwm() => ApplyPtPreset(2, (0x86, 0x00), (0x08, 0x20), (0x08, 0xE0));
+
+    private static List<SidFontWtRow> MaterializeFtRows(InstrumentDef ins, SidFontFilterData f)
+    {
+        if (f.FtRows is { Count: > 0 })
+            return f.FtRows.Take(15).ToList();
+        if (f.Enabled == 0 && ins.FtPtr <= 0)
+            return [];
+
+        byte mode = (byte)(f.Mode & 0xF0);
+        if (mode == 0) mode = Gt2Constants.FilterLp;
+        else mode |= 0x80;
+        byte mask = (byte)(f.VoiceMask & 0x0F);
+        byte resMask = (byte)(((f.Res & 0x0F) << 4) | mask);
+
+        var rows = new List<SidFontWtRow>(5);
+        if (f.Stage2Delay > 0)
+        {
+            bool s1Bypass = (f.Mode & 0x70) == 0;
+            rows.Add(new(s1Bypass ? Gt2Constants.FilterLp : mode, (byte)(((f.Res & 0x0F) << 4) | (s1Bypass ? 0 : mask))));
+            rows.Add(new(0x00, f.Cutoff));
+            rows.Add(new(Math.Clamp(f.Stage2Delay, (byte)1, (byte)32), 0x00));
+            bool s2Bypass = (f.Stage2Mode & 0x70) == 0;
+            rows.Add(new(s2Bypass ? Gt2Constants.FilterLp : (byte)(0x80 | (f.Stage2Mode & 0x70)), (byte)((f.Stage2ResMask & 0xF0) | (s2Bypass ? 0 : mask))));
+            rows.Add(new(0x00, f.Stage2Cutoff));
+        }
+        else if (f.EnvTicks > 0 && f.EnvStep != 0)
+        {
+            rows.Add(new(mode, resMask));
+            rows.Add(new(0x00, f.EnvStart));
+            rows.Add(new(Math.Clamp(f.EnvTicks, (byte)1, (byte)127), unchecked((byte)f.EnvStep)));
+            rows.Add(new(0x00, f.Cutoff));
+        }
+        else
+        {
+            rows.Add(new(mode, resMask));
+            rows.Add(new(0x00, f.Cutoff));
+            if (f.EnvTicks > 0 && f.EnvDelta != 0)
+                rows.Add(new(Math.Clamp(f.EnvTicks, (byte)1, (byte)127), unchecked((byte)f.EnvDelta)));
+            if (f.LfoTicks > 0 && f.LfoSpeed > 0)
+            {
+                byte t = Math.Clamp(f.LfoTicks, (byte)4, (byte)127);
+                byte s = Math.Clamp(f.LfoSpeed, (byte)1, (byte)8);
+                rows.Add(new(t, s));
+                rows.Add(new(t, (byte)((256 - s) & 0xFF)));
+            }
+        }
+        return rows;
+    }
+
+    private static int ResolveMaterializedFtLoop(InstrumentDef ins, SidFontFilterData f, int rowCount)
+    {
+        if (f.FtRows is { Count: > 0 })
+            return f.FtLoop is >= 0 and var l && l < rowCount ? l + 1 : 0;
+        if (f.Enabled == 0 && ins.FtPtr <= 0)
+            return 0;
+        if (f.Stage2Delay == 0 && !(f.EnvTicks > 0 && f.EnvStep != 0) && f.LfoTicks > 0 && f.LfoSpeed > 0)
+            return (f.EnvTicks > 0 && f.EnvDelta != 0) ? 4 : 3;
+        return 0;
+    }
+
+    private void RebuildFtSteps(InstrumentDef ins, SidFontFilterData? filter = null)
+    {
+        var f = filter ?? PreviewAudioService.GetInstrumentFilterData(ins.Id);
+        var rows = MaterializeFtRows(ins, f);
+        int loop = ResolveMaterializedFtLoop(ins, f, rows.Count);
+
+        FtSteps.Clear();
+        for (int i = 0; i < rows.Count; i++)
+            FtSteps.Add(new FtStepVm(this, i, rows[i].Wave, rows[i].Note));
+        foreach (var s in FtSteps) s.RefreshNav();
+
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            FtLoopItems = BuildLoopItems(FtSteps.Count);
+            FtLoopIndex = Math.Clamp(loop, 0, FtSteps.Count);
+        }
+        finally { _loading = prev; }
+        UpdateFtLoopMarkers();
+        OnPropertyChanged(nameof(CanAddFtStep));
+    }
+
+    private void UpdateFtLoopMarkers()
+    {
+        foreach (var s in FtSteps) s.IsLoopTarget = FtLoopIndex > 0 && s.Index == FtLoopIndex - 1;
+    }
+
+    internal bool CommitFtSteps(string? coalesceKey = null)
+    {
+        if (_loading || Current is null) return false;
+        var rows = FtSteps.Take(15).Select(s => new SidFontWtRow(s.Left, s.Right)).ToList();
+        sbyte ftLoop = FtLoopIndex > 0 && FtLoopIndex <= rows.Count ? (sbyte)(FtLoopIndex - 1) : (sbyte)-1;
+
+        var existing = PreviewAudioService.GetInstrumentFilterData(Current.Id);
+        SidFontFilterData updated;
+        bool nextPerNote;
+        int nextFtPtr;
+        if (rows.Count == 0)
+        {
+            updated = existing with { Enabled = 0, FtRows = null, FtLoop = null };
+            nextPerNote = false;
+            nextFtPtr = 0;
+        }
+        else
+        {
+            byte mode = existing.Mode;
+            byte res = existing.Res;
+            byte mask = existing.VoiceMask;
+            if (rows[0].Wave >= 0x80 && rows[0].Wave != Gt2Constants.TableEndJump)
+            {
+                mode = (byte)(rows[0].Wave & 0xF0);
+                res = (byte)((rows[0].Note >> 4) & 0x0F);
+                mask = (byte)(rows[0].Note & 0x0F);
+            }
+            byte cutoff = existing.Cutoff;
+            if (rows.FirstOrDefault(r => r.Wave == 0x00) is { } cutRow)
+                cutoff = cutRow.Note;
+
+            updated = existing with
+            {
+                Enabled = 1,
+                Mode = mode,
+                Res = res,
+                VoiceMask = mask,
+                Cutoff = cutoff,
+                FtRows = rows,
+                FtLoop = ftLoop,
+            };
+            nextPerNote = true;
+            nextFtPtr = Math.Max(1, Current.FtPtr);
+        }
+
+        if (Current.IsPerNoteFilter == nextPerNote
+            && Current.FtPtr == nextFtPtr
+            && existing.Enabled == updated.Enabled
+            && existing.Mode == updated.Mode
+            && existing.Res == updated.Res
+            && existing.VoiceMask == updated.VoiceMask
+            && existing.Cutoff == updated.Cutoff
+            && existing.FtLoop == updated.FtLoop
+            && RowsEqual(existing.FtRows, updated.FtRows))
+        {
+            return false;
+        }
+
+        var before = CaptureSynthUndoState();
+        Current.IsPerNoteFilter = nextPerNote;
+        Current.FtPtr = nextFtPtr;
+
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            FilterEnabled = updated.Enabled != 0;
+            FilterLp = (updated.Mode & 0x10) != 0;
+            FilterBp = (updated.Mode & 0x20) != 0;
+            FilterHp = (updated.Mode & 0x40) != 0;
+            byte m = (byte)(updated.VoiceMask & 0x0F);
+            FilterV1 = (m & 0x01) != 0;
+            FilterV2 = (m & 0x02) != 0;
+            FilterV3 = (m & 0x04) != 0;
+            FilterExt = (m & 0x08) != 0;
+            Cutoff = updated.Cutoff;
+            Resonance = Math.Clamp((int)updated.Res, 0, 15);
+        }
+        finally { _loading = prev; }
+
+        _committingTables = true;
+        try
+        {
+            PreviewAudioService.SetInstrumentFilterData(Current.Id, updated);
+        }
+        finally
+        {
+            _committingTables = false;
+        }
+        UpdatePointersText(Current);
+        PushTableUndo(coalesceKey, "Filter Table", before, CaptureSynthUndoState());
+        return true;
+    }
+
+    partial void OnFtLoopIndexChanged(int value)
+    {
+        UpdateFtLoopMarkers();
+        if (_loading || Current is null || value < 0) return;
+        CommitFtSteps();
+    }
+
+    public void AddFtStep()
+    {
+        if (Current is null || FtSteps.Count >= 15) return;
+        var rows = FtSteps.Select(s => (s.Left, s.Right)).ToList();
+        if (rows.Count == 0)
+        {
+            rows.Add((0x90, 0x47));
+            rows.Add((0x00, 0x80));
+        }
+        else
+        {
+            rows.Add((0x08, 0xF8));
+        }
+        ApplyFtPreset(FtLoopIndex, rows.ToArray());
+    }
+
+    public void MoveFtStep(FtStepVm step, int delta)
+    {
+        if (Current is null) return;
+        int i = step.Index, j = i + delta;
+        if (j < 0 || j >= FtSteps.Count) return;
+        var rows = FtSteps.Select(s => (s.Left, s.Right)).ToList();
+        (rows[i], rows[j]) = (rows[j], rows[i]);
+        ApplyFtPreset(FtLoopIndex, rows.ToArray());
+    }
+
+    public void DeleteFtStep(FtStepVm step)
+    {
+        if (Current is null || FtSteps.Count == 0) return;
+        var rows = FtSteps.Where(s => s != step).Select(s => (s.Left, s.Right)).ToList();
+        int loop = Math.Min(FtLoopIndex, rows.Count);
+        ApplyFtPreset(loop, rows.ToArray());
+    }
+
+    public void ApplyFtPreset(int loopStep1Based, params (byte Left, byte Right)[] rows)
+    {
+        if (Current is null) return;
+        var before = CaptureSynthUndoState();
+        FtSteps.Clear();
+        for (int i = 0; i < Math.Min(15, rows.Length); i++)
+            FtSteps.Add(new FtStepVm(this, i, rows[i].Left, rows[i].Right));
+        foreach (var s in FtSteps) s.RefreshNav();
+
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            FtLoopItems = BuildLoopItems(FtSteps.Count);
+            FtLoopIndex = Math.Clamp(loopStep1Based, 0, FtSteps.Count);
+        }
+        finally { _loading = prev; }
+        UpdateFtLoopMarkers();
+        OnPropertyChanged(nameof(CanAddFtStep));
+        bool committed;
+        bool prevSuppress = _suppressUndoPush;
+        _suppressUndoPush = true;
+        try { committed = CommitFtSteps(); }
+        finally { _suppressUndoPush = prevSuppress; }
+        if (committed)
+            PushSynthUndo("Filter Table", before, CaptureSynthUndoState());
+    }
+
+    public void PresetFtLpSweep() => ApplyFtPreset(0, (0x90, 0x47), (0x00, 0xC0), (0x10, 0xFC));
+    public void PresetFtBpResonant() => ApplyFtPreset(3, (0xA0, 0x97), (0x00, 0x60), (0x10, 0x04), (0x10, 0xFC));
+    public void PresetFtHpCut() => ApplyFtPreset(0, (0xC0, 0x37), (0x00, 0x50));
+
+    private void RebuildStRows()
+    {
+        var raw = PreviewAudioService.GetCustomSpeedTable();
+        int curStPtr = Current?.StPtr ?? 0;
+        StRows.Clear();
+        for (int i = 0; i < raw.Count; i++)
+        {
+            int ptr = i + 1;
+            StRows.Add(new StRowVm(this, ptr, raw[i].L, raw[i].R, ptr == curStPtr));
+        }
+        OnPropertyChanged(nameof(CanAddStRow));
+    }
+
+    private void RefreshStBoundFlags()
+    {
+        int curStPtr = Current?.StPtr ?? 0;
+        foreach (var row in StRows)
+            row.IsBoundToCurrent = row.Ptr == curStPtr;
+    }
+
+    internal void CommitStRows(string? coalesceKey = null)
+    {
+        if (_loading) return;
+        var rows = StRows.Take(Gt2Constants.MaxTableRows).Select(r => (r.Left, r.Right)).ToList();
+        var existing = PreviewAudioService.GetCustomSpeedTable();
+        if (existing.SequenceEqual(rows))
+            return;
+        var before = CaptureSynthUndoState();
+        _committingTables = true;
+        try
+        {
+            PreviewAudioService.SetCustomSpeedTable(rows);
+        }
+        finally
+        {
+            _committingTables = false;
+        }
+        PushTableUndo(coalesceKey, "Speed Table", before, CaptureSynthUndoState());
+    }
+
+    public void AddStRow(byte left = 0x84, byte right = 0x04)
+    {
+        if (StRows.Count >= Gt2Constants.MaxTableRows) return;
+        var before = CaptureSynthUndoState();
+        var rows = StRows.Select(r => (r.Left, r.Right)).ToList();
+        rows.Add((left, right));
+        _committingTables = true;
+        try
+        {
+            PreviewAudioService.SetCustomSpeedTable(rows);
+        }
+        finally
+        {
+            _committingTables = false;
+        }
+        RebuildStRows();
+        PushSynthUndo("Add ST Row", before, CaptureSynthUndoState());
+    }
+
+    public void DeleteStRow(StRowVm row)
+    {
+        var before = CaptureSynthUndoState();
+        var rows = StRows.Where(r => r != row).Select(r => (r.Left, r.Right)).ToList();
+
+        var affected = new List<(InstrumentDef Ins, SidFontGenomeData? ClearedGenome)>();
+        var seenIds = new HashSet<int>();
+        bool currentClearedVib = false;
+
+        var allInsts = PreviewAudioService.LastSidInstruments.ToList();
+        foreach (var ins in allInsts)
+        {
+            if (ins.StPtr == row.Ptr)
+            {
+                var g = PreviewAudioService.GetInstrumentGenomeData(ins.Id, ins);
+                bool hadVib = g.HasVib != 0;
+                ins.StPtr = 0;
+                if (hadVib || ins.VibDelay != 0)
+                    ins.VibDelay = 0;
+                if (Current is not null && ins.Id == Current.Id && hadVib)
+                    currentClearedVib = true;
+                if (seenIds.Add(ins.Id))
+                    affected.Add((ins, hadVib ? g : null));
+            }
+            else if (ins.StPtr > row.Ptr)
+            {
+                ins.StPtr--;
+                if (seenIds.Add(ins.Id))
+                    affected.Add((ins, null));
+            }
+        }
+
+        if (Current is { } cur && allInsts.All(i => !ReferenceEquals(i, cur)))
+        {
+            if (cur.StPtr == row.Ptr)
+            {
+                cur.StPtr = 0;
+                cur.VibDelay = 0;
+            }
+            else if (cur.StPtr > row.Ptr)
+            {
+                cur.StPtr--;
+            }
+        }
+
+        _committingTables = true;
+        try
+        {
+            PreviewAudioService.SetCustomSpeedTable(rows);
+            foreach (var (ins, clearedGenome) in affected)
+            {
+                if (clearedGenome is not null)
+                {
+                    PreviewAudioService.SetInstrumentGenomeData(ins.Id, clearedGenome with
+                    {
+                        HasVib = 0,
+                        VibDelay = 0,
+                        VibCmp = 0,
+                        VibShift = 0,
+                    });
+                }
+                PreviewAudioService.MarkInstrumentCustomized(ins);
+            }
+        }
+        finally
+        {
+            _committingTables = false;
+        }
+
+        if (currentClearedVib)
+        {
+            bool prev = _loading;
+            _loading = true;
+            try
+            {
+                VibratoEnabled = false;
+                VibratoDelay = 0;
+                VibDelayText = "0x00";
+            }
+            finally { _loading = prev; }
+        }
+
+        if (Current is not null)
+            UpdatePointersText(Current);
+        RebuildStRows();
+        PushSynthUndo("Delete ST Row", before, CaptureSynthUndoState());
+    }
+
+    public void PresetStVib() => AddStRow(0x84, 0x04);
+    public void PresetStPorta() => AddStRow(0x00, 0x18);
+    public void PresetStSwing() => AddStRow(0x08, 0x04);
+
+    public void BindStRowToCurrent(StRowVm row)
+    {
+        if (Current is null) return;
+        var before = CaptureSynthUndoState();
+        Current.StPtr = row.Ptr;
+        var existing = PreviewAudioService.GetInstrumentGenomeData(Current.Id, Current);
+        SidFontGenomeData updated;
+        bool isCalcVib = (row.Left & 0x80) != 0;
+        if (isCalcVib)
+        {
+            byte cmp = (byte)Math.Clamp(row.Left & 0x7E, 2, 126);
+            byte shift = (byte)Math.Clamp(row.Right & 0x07, 2, 7);
+            updated = existing with
+            {
+                HasVib = 1,
+                VibCmp = cmp,
+                VibShift = shift,
+            };
+        }
+        else
+        {
+            updated = existing with
+            {
+                HasVib = 0,
+                VibCmp = 0,
+                VibShift = 0,
+            };
+        }
+
+        _loading = true;
+        try
+        {
+            VibratoEnabled = isCalcVib;
+            if (isCalcVib)
+            {
+                VibratoDepth = 8 - updated.VibShift;
+                VibratoSpeed = updated.VibCmp;
+            }
+        }
+        finally { _loading = false; }
+
+        _committingTables = true;
+        try
+        {
+            PreviewAudioService.SetInstrumentGenomeData(Current.Id, updated);
+        }
+        finally
+        {
+            _committingTables = false;
+        }
+        UpdatePointersText(Current);
+        RefreshStBoundFlags();
+        PushSynthUndo("Bind ST Row", before, CaptureSynthUndoState());
+    }
 
     // ───────────────────────────── Audition ─────────────────────────────
 
@@ -1821,7 +3268,7 @@ public sealed partial class SynthViewModel : ObservableObject
 
     public static void ReleaseAudition() => PreviewAudioService.ReleaseAudition();
 
-    private static bool TryParseHexByte(string? text, out byte value)
+    internal static bool TryParseHexByte(string? text, out byte value)
     {
         value = 0;
         if (string.IsNullOrWhiteSpace(text)) return false;

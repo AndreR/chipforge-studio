@@ -239,6 +239,9 @@ public sealed partial class ConversionController : ObservableObject
             var batchItems = new List<(string MidiPath, ConversionResult Res)>();
             var writtenOutputs = new List<string>();
 
+            if (jobs.Count == 1 && PreviewAudioService.HasExportableCustomInstruments)
+                baseOptions.CustomInstruments = PreviewAudioService.ExportProjectInstruments();
+
             await Task.Run(() =>
             {
                 IAutotuneHook? activeOverlayHook = jobs.Count == 1

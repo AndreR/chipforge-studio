@@ -70,6 +70,9 @@ public partial class TrackerView : UserControl
             EnsureRowVisible(_vm.Tracker.SelectedRow, centered: false);
         };
 
+        TrackerGrid.JamNoteOnRequested += midiPitch => _vm?.Tracker.JamNoteOn(midiPitch);
+        TrackerGrid.JamNoteOffRequested += midiPitch => _vm?.Tracker.JamNoteOff(midiPitch);
+
         TrackerGrid.HexNibbleInputRequested += nibble =>
         {
             if (_vm is null) return;
@@ -160,6 +163,53 @@ public partial class TrackerView : UserControl
             if (_vm is null) return;
             _vm.Tracker.HoveredPatternId = pid;
         };
+
+        OrderMatrix.OrderPatternAssignedRequested += (ch, slotIdx, pid) =>
+        {
+            _vm?.Tracker.AssignOrderSlotPattern(ch, slotIdx, pid);
+            OrderMatrix.Focus();
+        };
+        OrderMatrix.OrderSlotInsertRequested += (ch, slotIdx) =>
+        {
+            _vm?.Tracker.InsertOrderSlot(ch, slotIdx);
+            OrderMatrix.Focus();
+        };
+        OrderMatrix.OrderSlotDeleteRequested += (ch, slotIdx) =>
+        {
+            _vm?.Tracker.DeleteOrderSlot(ch, slotIdx);
+            OrderMatrix.Focus();
+        };
+        OrderMatrix.OrderMakeUniqueRequested += (ch, slotIdx) =>
+        {
+            _vm?.Tracker.MakeOrderSlotUnique(ch, slotIdx);
+            OrderMatrix.Focus();
+        };
+        OrderMatrix.OrderLoopToggleRequested += (ch, slotIdx) =>
+        {
+            _vm?.Tracker.SetChannelLoopOrderIndex(ch, slotIdx);
+            OrderMatrix.Focus();
+        };
+        OrderMatrix.OrderTransposeDeltaRequested += (ch, slotIdx, delta) =>
+        {
+            if (_vm?.Tracker.Snapshot is { } s && ch >= 0 && ch < s.ChannelOrders.Count && slotIdx >= 0 && slotIdx < s.ChannelOrders[ch].Count)
+            {
+                _vm.Tracker.SetOrderSlotTranspose(ch, slotIdx, s.ChannelOrders[ch][slotIdx].Transpose + delta);
+                OrderMatrix.Focus();
+            }
+        };
+        OrderMatrix.OrderRepeatDeltaRequested += (ch, slotIdx, delta) =>
+        {
+            if (_vm?.Tracker.Snapshot is { } s && ch >= 0 && ch < s.ChannelOrders.Count && slotIdx >= 0 && slotIdx < s.ChannelOrders[ch].Count)
+            {
+                _vm.Tracker.SetOrderSlotRepeat(ch, slotIdx, s.ChannelOrders[ch][slotIdx].RepeatCount + delta);
+                OrderMatrix.Focus();
+            }
+        };
+        OrderMatrix.OrderContextActionRequested += (ch, slotIdx, action) =>
+        {
+            _vm?.Tracker.ExecuteOrderContextAction(ch, slotIdx, action);
+            OrderMatrix.Focus();
+        };
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
@@ -167,6 +217,7 @@ public partial class TrackerView : UserControl
         if (_vm is not null)
         {
             _vm.Tracker.VisualsChanged -= RefreshControls;
+            _vm.Tracker.OrderSlotFocused -= OnTrackerOrderSlotFocused;
             _vm.Preview.Tick -= OnPreviewTick;
         }
 
@@ -178,10 +229,14 @@ public partial class TrackerView : UserControl
             TrackerGrid.BookmarkLabelProvider = row => _vm.Tracker.GetBookmarkLabelAtRow(row);
             TrackerGrid.BarChordProvider = bar => _vm.Tracker.GetChordAtBar(bar);
             _vm.Tracker.VisualsChanged += RefreshControls;
+            _vm.Tracker.OrderSlotFocused += OnTrackerOrderSlotFocused;
             _vm.Preview.Tick += OnPreviewTick;
             RefreshControls();
         }
     }
+
+    private void OnTrackerOrderSlotFocused(int ch, int slotIdx)
+        => OrderMatrix.SetFocusedSlot(ch, slotIdx);
 
     private void RefreshControls()
     {
@@ -230,6 +285,12 @@ public partial class TrackerView : UserControl
         OrderMatrix.SelectedRow = trk.SelectedRow;
         OrderMatrix.HoveredPatternId = trk.HoveredPatternId;
         OrderMatrix.ViewportOffsetY = OrderScroll.Offset.Y;
+        if (!OrderMatrix.IsKeyboardFocusWithin && snap is not null)
+        {
+            var (fCh, fSlot) = trk.ResolveFocusedOrderSlot();
+            OrderMatrix.FocusedOrderChannel = fCh;
+            OrderMatrix.FocusedOrderSlotIndex = fSlot;
+        }
 
         TrackerGrid.InvalidateVisual();
         OrderMatrix.InvalidateVisual();
@@ -316,7 +377,9 @@ public partial class TrackerView : UserControl
         if (_vm is null) return;
         await RunSafeAsync(async () =>
         {
+            if (!await _vm.Actions.ConfirmReplaceActiveAsync()) return;
             await _vm.Tracker.CreateNewStandaloneSongAsync();
+            _vm.Session.ClearDirty();
             TrackerGrid.Focus();
         }, "NewStandaloneSong");
     }
@@ -336,6 +399,7 @@ public partial class TrackerView : UserControl
         if (_vm is null || sender is not MenuItem { Tag: string tpl }) return;
         await RunSafeAsync(async () =>
         {
+            if (!await _vm.Actions.ConfirmReplaceActiveAsync()) return;
             await _vm.Tracker.ApplySongTemplateAsync(tpl);
             TrackerGrid.Focus();
         }, "ApplyTemplate");
@@ -346,13 +410,22 @@ public partial class TrackerView : UserControl
         if (_vm is null) return;
         await RunSafeAsync(async () =>
         {
+            if (!_vm.Session.HasAutoSaveRecovery)
+            {
+                _vm.Log.Append(Loc.Instance["TrackerNoAutoSave"]);
+                TrackerGrid.Focus();
+                return;
+            }
+            if (!await _vm.Actions.ConfirmReplaceActiveAsync()) return;
             if (_vm.Session.TryRestoreAutoSave())
             {
+                _vm.Session.MarkDirty();
                 if (!_vm.Preview.IsSidPreview && _vm.Session.HasActiveSong)
                     await _vm.Preview.SetSourceAsync(true, triggerRender: false);
                 await _vm.Preview.RenderAndLoadAsync(0, false);
                 _vm.Tracker.RefreshFromPreview();
                 _vm.Log.Append(Loc.Instance["TrackerAutoSaveRestored"]);
+                _vm.ShowToast(Loc.Instance["TrackerAutoSaveRestored"]);
             }
             else
             {
@@ -414,7 +487,7 @@ public partial class TrackerView : UserControl
         if (byte.TryParse(hex[..1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte cmd) &&
             byte.TryParse(hex[1..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte data))
         {
-            _vm.Tracker.EditSetFx(cmd, data);
+            _vm.Tracker.ApplyFxPreset(cmd, data);
             TrackerGrid.Focus();
         }
     }
@@ -434,28 +507,74 @@ public partial class TrackerView : UserControl
         }
     }
 
-    private void OnDuplicateOrderBlockClick(object? sender, RoutedEventArgs e)
+    private (int Ch, int SlotIdx) ResolveActiveOrderTarget()
     {
-        _vm?.Tracker.DuplicateCurrentOrderBlock();
-        TrackerGrid.Focus();
+        if (_vm is null) return (0, 0);
+        return OrderMatrix.IsKeyboardFocusWithin
+            ? (OrderMatrix.FocusedOrderChannel, OrderMatrix.FocusedOrderSlotIndex)
+            : _vm.Tracker.ResolveFocusedOrderSlot();
     }
 
-    private void OnMoveOrderBlockUpClick(object? sender, RoutedEventArgs e)
+    private void OnNewOrderPatternClick(object? sender, RoutedEventArgs e)
     {
-        _vm?.Tracker.MoveCurrentOrderBlock(-1);
-        TrackerGrid.Focus();
+        if (_vm is null) return;
+        var (ch, slotIdx) = ResolveActiveOrderTarget();
+        _vm.Tracker.ExecuteOrderContextAction(ch, slotIdx, OrderContextAction.NewEmpty);
+        OrderMatrix.Focus();
     }
 
-    private void OnMoveOrderBlockDownClick(object? sender, RoutedEventArgs e)
+    private void OnMakeOrderSlotUniqueClick(object? sender, RoutedEventArgs e)
     {
-        _vm?.Tracker.MoveCurrentOrderBlock(+1);
-        TrackerGrid.Focus();
+        if (_vm is null) return;
+        var (ch, slotIdx) = ResolveActiveOrderTarget();
+        _vm.Tracker.MakeOrderSlotUnique(ch, slotIdx);
+        OrderMatrix.Focus();
     }
 
-    private void OnDeleteOrderBlockClick(object? sender, RoutedEventArgs e)
+    private void OnInsertOrderSlotClick(object? sender, RoutedEventArgs e)
     {
-        _vm?.Tracker.DeleteCurrentOrderBlock();
-        TrackerGrid.Focus();
+        if (_vm is null) return;
+        var (ch, slotIdx) = ResolveActiveOrderTarget();
+        _vm.Tracker.InsertOrderSlot(ch, slotIdx);
+        OrderMatrix.Focus();
+    }
+
+    private void OnDeleteOrderSlotClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var (ch, slotIdx) = ResolveActiveOrderTarget();
+        _vm.Tracker.DeleteOrderSlot(ch, slotIdx);
+        OrderMatrix.Focus();
+    }
+
+    private void OnMoveOrderSlotUpClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var (ch, slotIdx) = ResolveActiveOrderTarget();
+        _vm.Tracker.MoveOrderSlot(ch, slotIdx, -1);
+        OrderMatrix.Focus();
+    }
+
+    private void OnMoveOrderSlotDownClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var (ch, slotIdx) = ResolveActiveOrderTarget();
+        _vm.Tracker.MoveOrderSlot(ch, slotIdx, +1);
+        OrderMatrix.Focus();
+    }
+
+    private void OnSetOrderLoopPointClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var (ch, slotIdx) = ResolveActiveOrderTarget();
+        _vm.Tracker.SetChannelLoopOrderIndex(ch, slotIdx);
+        OrderMatrix.Focus();
+    }
+
+    private async void OnOptimizePatternsClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null)
+            await RunSafeAsync(() => _vm.Tracker.OptimizeAndDeduplicatePatternsAsync(), "OptimizePatterns");
     }
 
     private void OnAuditionInstClick(object? sender, RoutedEventArgs e)
@@ -801,7 +920,9 @@ public partial class TrackerView : UserControl
         switch (id)
         {
             case "new_song":
+                if (!await _vm.Actions.ConfirmReplaceActiveAsync()) return;
                 await _vm.Tracker.CreateNewStandaloneSongAsync();
+                _vm.Session.ClearDirty();
                 TrackerGrid.Focus();
                 return;
             case "import_sng":
@@ -832,6 +953,10 @@ public partial class TrackerView : UserControl
                 return;
             case "capture_notes":
                 OnCaptureNotesClick(this, new RoutedEventArgs());
+                return;
+            case "optimize_patterns":
+                await _vm.Tracker.OptimizeAndDeduplicatePatternsAsync();
+                TrackerGrid.Focus();
                 return;
             default:
                 _vm.Tracker.ExecuteBuiltInCommand(id);

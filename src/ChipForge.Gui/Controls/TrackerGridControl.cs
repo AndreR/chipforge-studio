@@ -179,7 +179,18 @@ public sealed class TrackerGridControl : Control
     public bool IsWideMode { get; set; }
     public int ChipFilter { get; set; } // 0 = All, 1..3 = SID 1..3
     public bool HexRowNumbers { get; set; } = true;
-    public bool IsEditMode { get; set; }
+    private bool _isEditMode;
+    public bool IsEditMode
+    {
+        get => _isEditMode;
+        set
+        {
+            if (_isEditMode == value) return;
+            _isEditMode = value;
+            if (_isEditMode)
+                ReleaseAllHeldJamKeys();
+        }
+    }
     public int EditOctave { get; set; } = 4;
     public TrackerSubColumn SelectedSubColumn { get; set; } = TrackerSubColumn.Note;
     /// <summary>12-bit pitch class mask (bit 0 = C .. bit 11 = B) for scale highlighting; 0 = disabled.</summary>
@@ -202,6 +213,7 @@ public sealed class TrackerGridControl : Control
     public Func<int, string?>? BarChordProvider { get; set; }
 
     private bool _isDraggingSelection;
+    private readonly Dictionary<PhysicalKey, int> _heldJamKeys = [];
 
     public double ViewportOffsetX { get; set; }
     public double ViewportOffsetY { get; set; }
@@ -230,6 +242,8 @@ public sealed class TrackerGridControl : Control
     public event Action<int>? VoiceMuteToggled;
     public event Action<int>? VoiceSoloToggled;
     public event Action? EditModeToggleRequested;
+    public event Action<int>? JamNoteOnRequested;
+    public event Action<int>? JamNoteOffRequested;
     public event Action<byte>? NoteInputRequested;
     public event Action<byte>? HexNibbleInputRequested;
     public event Action? ClearSubColumnRequested;
@@ -458,7 +472,7 @@ public sealed class TrackerGridControl : Control
                 if (r < 0 || r >= colRows.Length) continue;
                 double y = HeaderHeight + lr * RowHeight;
 
-                if (showPatternBounds)
+                if (showPatternBounds || ViewMode == TrackerViewMode.SongFlow)
                 {
                     var ord = snap.FindOrderEntryAtRow(ch, r);
                     if (ord is not null)
@@ -468,15 +482,49 @@ public sealed class TrackerGridControl : Control
 
                         if (ord.StartRow == r)
                         {
-                            ctx.DrawLine(PatStartPen, new Point(colX + 2, y + 0.5), new Point(colX + colW - 2, y + 0.5));
-                            string pTag = ord.Transpose != 0
-                                ? $"{ord.PatternId:X2}{Gt2Formatter.FormatTranspose(ord.Transpose)}"
-                                : $"P{ord.PatternId:X2}";
-                            var tagFt = GetCachedText(pTag, PatTagColor, bold: true, size: 8.5, mono: true);
-                            double tagW = Math.Min(28, tagFt.Width + 4);
-                            var tagRect = new Rect(colX + colW - tagW - 3, y + (RowHeight - 12) * 0.5, tagW, 12);
-                            ctx.DrawRectangle(PatBadgeBgBrush, null, tagRect, 2, 2);
-                            ctx.DrawText(tagFt, new Point(tagRect.X + 2, tagRect.Y + 0.5));
+                            if (showPatternBounds)
+                            {
+                                ctx.DrawLine(PatStartPen, new Point(colX + 2, y + 0.5), new Point(colX + colW - 2, y + 0.5));
+                                string pTag = ord.Transpose != 0
+                                    ? $"{ord.PatternId:X2}{Gt2Formatter.FormatTranspose(ord.Transpose)}"
+                                    : $"P{ord.PatternId:X2}";
+                                var tagFt = GetCachedText(pTag, PatTagColor, bold: true, size: 8.5, mono: true);
+                                double tagW = Math.Min(28, tagFt.Width + 4);
+                                var tagRect = new Rect(colX + colW - tagW - 3, y + (RowHeight - 12) * 0.5, tagW, 12);
+                                ctx.DrawRectangle(PatBadgeBgBrush, null, tagRect, 2, 2);
+                                ctx.DrawText(tagFt, new Point(tagRect.X + 2, tagRect.Y + 0.5));
+                            }
+                            else
+                            {
+                                bool isLoop = ch < snap.ChannelLoopOrderIndices.Count
+                                    && ord.OrderIndex == snap.ChannelLoopOrderIndices[ch];
+                                ctx.DrawLine(isLoop ? BookmarkLinePen : PatStartPen,
+                                    new Point(colX + 1, y + 0.5), new Point(colX + colW - 1, y + 0.5));
+                                ctx.FillRectangle(ChipAccentBrushes[VoiceColorIdx(ch)], new Rect(colX + 1, y + 1, 2.5, 11));
+
+                                string repStr = ord.RepeatCount > 1 ? $" · ×{ord.RepeatCount}" : "";
+                                string trStr = ord.Transpose != 0 ? $" · T{Gt2Formatter.FormatTranspose(ord.Transpose)}" : "";
+                                string loopStr = isLoop ? " · ↺" : "";
+                                string fullFlow = $"Ord #{ord.OrderIndex:X2} · Pat {ord.PatternId:X2} · Len {ord.PatternLength}{repStr}{trStr}{loopStr}";
+
+                                var cellRow = colRows[r];
+                                bool cellEmpty = cellRow.Note == Gt2Constants.NoteRest && cellRow.Inst == 0 && cellRow.Cmd == 0 && cellRow.Data == 0;
+                                double minTextX = cellEmpty ? colX + 6 : colX + (IsWideMode ? 174 : 92);
+                                double availW = Math.Max(26, (colX + colW - 3) - minTextX);
+
+                                var flowFt = GetCachedText(fullFlow, isLoop ? BookmarkColor : PatTagColor, bold: true, size: 8.0, mono: true);
+                                if (flowFt.Width + 8 > availW)
+                                {
+                                    string shortFlow = $"#{ord.OrderIndex:X2}·P{ord.PatternId:X2}·L{ord.PatternLength}{repStr.Replace(" · ", "")}{trStr.Replace(" · ", "")}{loopStr.Replace(" · ", "")}";
+                                    flowFt = GetCachedText(shortFlow, isLoop ? BookmarkColor : PatTagColor, bold: true, size: 7.5, mono: true);
+                                }
+                                double badgeW = Math.Min(availW, flowFt.Width + 8);
+                                double badgeX = Math.Max(minTextX, colX + colW - badgeW - 3);
+                                var flowRect = new Rect(badgeX, y + 2, badgeW, 12);
+                                ctx.DrawRectangle(PatBadgeBgBrush, null, flowRect, 2.5, 2.5);
+                                using (ctx.PushClip(flowRect))
+                                    ctx.DrawText(flowFt, new Point(flowRect.X + 4, flowRect.Y + 1.0));
+                            }
                         }
                     }
                 }
@@ -1036,8 +1084,35 @@ public sealed class TrackerGridControl : Control
             return;
         }
 
-        if (!IsEditMode)
+        if (!shift && (e.Key is Key.OemComma or Key.Subtract || e.PhysicalKey == PhysicalKey.Comma))
+        {
+            OctaveStepRequested?.Invoke(-1);
+            e.Handled = true;
             return;
+        }
+        if (!shift && (e.Key is Key.OemPeriod or Key.Add || e.PhysicalKey == PhysicalKey.Period))
+        {
+            OctaveStepRequested?.Invoke(+1);
+            e.Handled = true;
+            return;
+        }
+
+        if (!IsEditMode)
+        {
+            if (e.KeyModifiers == KeyModifiers.None && TryMapPianoKey(e.PhysicalKey, out int jamSemiOffset))
+            {
+                if (_heldJamKeys.ContainsKey(e.PhysicalKey))
+                {
+                    e.Handled = true;
+                    return;
+                }
+                int midiPitch = Math.Clamp((EditOctave + 1) * 12 + jamSemiOffset, 24, 96);
+                _heldJamKeys[e.PhysicalKey] = midiPitch;
+                JamNoteOnRequested?.Invoke(midiPitch);
+                e.Handled = true;
+            }
+            return;
+        }
 
         // Edit-mode keys
         if (e.Key == Key.Insert)
@@ -1055,19 +1130,6 @@ public sealed class TrackerGridControl : Control
         if (e.Key is Key.Delete or Key.Back)
         {
             ClearSubColumnRequested?.Invoke();
-            e.Handled = true;
-            return;
-        }
-
-        if (e.Key is Key.OemComma or Key.Subtract)
-        {
-            OctaveStepRequested?.Invoke(-1);
-            e.Handled = true;
-            return;
-        }
-        if (e.Key is Key.OemPeriod or Key.Add)
-        {
-            OctaveStepRequested?.Invoke(+1);
             e.Handled = true;
             return;
         }
@@ -1099,6 +1161,31 @@ public sealed class TrackerGridControl : Control
             HexNibbleInputRequested?.Invoke(nibble);
             e.Handled = true;
         }
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        base.OnKeyUp(e);
+        if (_heldJamKeys.Remove(e.PhysicalKey, out int midiPitch))
+        {
+            JamNoteOffRequested?.Invoke(midiPitch);
+            e.Handled = true;
+        }
+    }
+
+    protected override void OnLostFocus(FocusChangedEventArgs e)
+    {
+        base.OnLostFocus(e);
+        ReleaseAllHeldJamKeys();
+    }
+
+    private void ReleaseAllHeldJamKeys()
+    {
+        if (_heldJamKeys.Count == 0)
+            return;
+        foreach (int midiPitch in _heldJamKeys.Values)
+            JamNoteOffRequested?.Invoke(midiPitch);
+        _heldJamKeys.Clear();
     }
 
     private Rect GetSubColumnRect(double colX, double y, TrackerSubColumn sub)
