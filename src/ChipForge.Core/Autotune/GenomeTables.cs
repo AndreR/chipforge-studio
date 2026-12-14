@@ -178,13 +178,13 @@ public sealed class TableEmitter
         }
 
         byte fMode = (byte)(f.FiltMode & 0xF0);
-        if ((fMode & 0x70) == 0)
+        if (fMode == 0)
             fMode = Gt2Constants.FilterLp;
         else
             fMode |= 0x80;
 
         byte fRes = (byte)(f.FiltRes & 0x0F);
-        byte fMask = (byte)(f.FiltVoiceMask & 0x07);
+        byte fMask = (byte)(f.FiltVoiceMask & 0x0F);
         if (fMask == 0)
             fMask = 0x03;
 
@@ -594,7 +594,7 @@ public static class GenomeTables
                 filter.FiltEnabled = 1;
                 filter.FiltMode = (byte)(ftRows[0].L & 0xF0);
                 filter.FiltRes = (byte)((ftRows[0].R >> 4) & 0x0F);
-                filter.FiltVoiceMask = (byte)(ftRows[0].R & 0x07);
+                filter.FiltVoiceMask = (byte)(ftRows[0].R & 0x0F);
 
                 if (ftRows.Count == 2 && ftJumpTarget == 0)
                 {

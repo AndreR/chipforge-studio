@@ -59,6 +59,14 @@ public static unsafe class PreviewAudioService
     public static List<InstrumentDef> LastSidInstruments { get; private set; } = [];
     public static bool IsAutoAllocationSuppressed { get { lock (_stateLock) return _suppressAutoAllocation; } }
     public static bool IsManualInstrumentMode { get { lock (_stateLock) return _manualInstrumentMode; } }
+    public static bool HasExportableCustomInstruments
+    {
+        get
+        {
+            lock (_stateLock)
+                return _manualInstrumentMode || _customizedInstruments.Count > 0 || LastSidInstruments.Count > 0;
+        }
+    }
     private static readonly Lock _stateLock = new();
     private static SongTables? _lastTables;
     private static readonly Dictionary<int, List<(byte Wave, byte Note)>> _customWavetables = [];
@@ -70,6 +78,10 @@ public static unsafe class PreviewAudioService
     private static readonly Dictionary<int, ProjectInstrumentSnapshot> _instrumentBaselines = [];
     private static readonly Dictionary<int, ProjectInstrumentProvenance> _instrumentProvenance = [];
     private static readonly HashSet<int> _manualAllowedIds = [];
+    private static readonly List<(byte L, byte R)> _customSpeedTable = [];
+    private static bool _hasCustomSpeedTable;
+    private static readonly List<(byte L, byte R)> _customFilterTable = [];
+    private static bool _hasCustomFilterTable;
     private static bool _manualInstrumentMode;
     private static bool _suppressAutoAllocation;
     private static PreparedSidAllocation? _lastPreparedAlloc;
@@ -175,6 +187,10 @@ public static unsafe class PreviewAudioService
             _customWavetables.Clear();
             _customGenomes.Clear();
             _customFilters.Clear();
+            _customSpeedTable.Clear();
+            _hasCustomSpeedTable = false;
+            _customFilterTable.Clear();
+            _hasCustomFilterTable = false;
             _customRegressionInfo.Clear();
             _variantRules.Clear();
             _activeMixOptimizationLayer = null;
@@ -653,6 +669,15 @@ public static unsafe class PreviewAudioService
         return t;
     }
 
+    public static void SetTrackerSnapshot(PreviewTrackerSnapshot? snapshot)
+    {
+        lock (_stateLock)
+        {
+            LastTrackerSnapshot = snapshot;
+            _stateEpoch++;
+        }
+    }
+
     private static PreparedSidAllocation PrepareSidAllocation(ConversionOptions opts)
     {
         long capturedEpoch;
@@ -695,17 +720,23 @@ public static unsafe class PreviewAudioService
             && basePrep.ChipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
         ApplyCustomizedInstruments(instruments, tables, is6581);
 
-        var preservedIds = CollectPreservedInstrumentIds(opts, instruments);
-        CompactUsedInstruments(chRows, instruments, preservedIds, keepStableIds: manualMode);
-        Stage3Fx.EnforceAllChipsZeroFilterConflicts(chRows, instruments, tables, basePrep.NumSids, basePrep.TotRows);
+        int effTotRows = basePrep.TotRows;
+        double[]? rowTimes = basePrep.RowTimesSec;
+        bool hasMutArr = opts.MutableArrangement is { Patterns.Count: > 0 };
+        bool hasOverrides = opts.TrackerOverrides is { Count: > 0 };
+        if (opts.MutableArrangement is { Patterns.Count: > 0 } mutArr)
+            chRows = mutArr.ExpandToChannelRows(basePrep.NumSids * 3, out effTotRows);
         TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
 
-        double[]? rowTimes = basePrep.RowTimesSec;
-        if (opts.TrackerOverrides is { Count: > 0 })
-            rowTimes = ComputeSidAllocationRowTimes(chRows, tables, basePrep.TotRows, basePrep.Ms, opts.VideoStandard, basePrep.SecPerRow);
+        var preservedIds = CollectPreservedInstrumentIds(opts, instruments);
+        CompactUsedInstruments(chRows, instruments, preservedIds, keepStableIds: manualMode || hasMutArr);
+        Stage3Fx.EnforceAllChipsZeroFilterConflicts(chRows, instruments, tables, basePrep.NumSids, effTotRows);
+
+        if (hasMutArr || hasOverrides)
+            rowTimes = ComputeSidAllocationRowTimes(chRows, tables, effTotRows, basePrep.Ms, opts.VideoStandard, basePrep.SecPerRow);
 
         var finalAlloc = new AllocationResult(chRows, instruments, tables, sounding, basePrep.Alloc.ChipMasterVolTimeline);
-        return basePrep with { Alloc = finalAlloc, RowTimesSec = rowTimes, StateEpoch = capturedEpoch };
+        return basePrep with { Alloc = finalAlloc, TotRows = effTotRows, RowTimesSec = rowTimes, StateEpoch = capturedEpoch };
     }
 
     private static double[] ComputeSidAllocationRowTimes(
@@ -1128,6 +1159,33 @@ public static unsafe class PreviewAudioService
         return preserved;
     }
 
+    private static bool TableSequenceMatches(
+        IReadOnlyList<byte> tblL,
+        IReadOnlyList<byte> tblR,
+        int ptr,
+        int len,
+        byte* expectedL,
+        byte* expectedR,
+        sbyte expectedLoop)
+    {
+        if (ptr < 1 || len <= 0)
+            return false;
+        int effLen = Math.Min(len, 16);
+        int startIdx = ptr - 1;
+        if (startIdx + effLen + 1 > tblL.Count || startIdx + effLen + 1 > tblR.Count)
+            return false;
+        for (int i = 0; i < effLen; i++)
+        {
+            if (tblL[startIdx + i] != expectedL[i] || tblR[startIdx + i] != expectedR[i])
+                return false;
+        }
+        byte expectedJump = expectedLoop >= 0 && expectedLoop < effLen
+            ? (byte)((ptr + expectedLoop) & 0xFF)
+            : (byte)0x00;
+        return tblL[startIdx + effLen] == Gt2Constants.TableEndJump
+            && tblR[startIdx + effLen] == expectedJump;
+    }
+
     private static void ApplyCustomInstrumentToTables(
         InstrumentDef clone,
         SongTables tables,
@@ -1184,31 +1242,36 @@ public static unsafe class PreviewAudioService
         if (customG is { } gVal)
         {
             var g = gVal;
-            if (g.PtLen > 0)
+            if (g.PtLen > 0 && g.PtL[0] >= 0x80 && g.PtL[0] != Gt2Constants.TableEndJump)
             {
-                ushort rawInit = (ushort)(((g.PtL[0] & 0x0F) << 8) | g.PtR[0]);
-                if (rawInit != (g.PtInit & 0x0FFF))
-                    g.PtLen = 0;
+                g.PtInit = (ushort)(((g.PtL[0] & 0x0F) << 8) | g.PtR[0]);
             }
 
             if (clone.PtPtr == 0 && g.PtInit == 0 && g.PtLfoSpeed == 0 && g.PtAttDelta == 0 && g.PtLen == 0)
             {
                 clone.PtPtr = 0;
             }
-            else if (clone.PtPtr > 0 || GenomeTables.GenomeUsesPulse(in g))
+            else if (clone.PtPtr > 0 || GenomeTables.GenomeUsesPulse(in g) || g.PtLen > 0)
             {
                 bool ptMatches = false;
                 if (clone.PtPtr >= 1 && clone.PtPtr <= tables.PtL.Count)
                 {
-                    var (curG, _, _, _) = GenomeTables.ReadGenomeDetailed(clone, tables);
-                    ptMatches = curG.PtLen == g.PtLen
-                        && curG.PtInit == g.PtInit
-                        && curG.PtAttTicks == g.PtAttTicks
-                        && curG.PtAttDelta == g.PtAttDelta
-                        && curG.PtLfoTicks == g.PtLfoTicks
-                        && curG.PtLfoSpeed == g.PtLfoSpeed;
+                    if (g.PtLen > 0)
+                    {
+                        ptMatches = TableSequenceMatches(tables.PtL, tables.PtR, clone.PtPtr, g.PtLen, g.PtL, g.PtR, g.PtLoop);
+                    }
+                    else
+                    {
+                        var (curG, _, _, _) = GenomeTables.ReadGenomeDetailed(clone, tables);
+                        ptMatches = curG.PtLen == 0
+                            && curG.PtInit == g.PtInit
+                            && curG.PtAttTicks == g.PtAttTicks
+                            && curG.PtAttDelta == g.PtAttDelta
+                            && curG.PtLfoTicks == g.PtLfoTicks
+                            && curG.PtLfoSpeed == g.PtLfoSpeed;
+                    }
                 }
-                if (!ptMatches && tables.PtL.Count + 4 <= Gt2Constants.MaxTableRows)
+                if (!ptMatches && tables.PtL.Count + Math.Max(4, (int)g.PtLen + 1) <= Gt2Constants.MaxTableRows)
                     clone.PtPtr = emitter.AppendPulseTable(tables, in g);
             }
 
@@ -1225,6 +1288,12 @@ public static unsafe class PreviewAudioService
                 if (!stMatches && tables.StL.Count < Gt2Constants.MaxTableRows)
                     clone.StPtr = emitter.AppendVibratoSpeedRow(tables, vibCmp, g.VibShift);
             }
+            else if (clone.StPtr >= 1
+                     && clone.StPtr <= tables.StL.Count
+                     && (tables.StL[clone.StPtr - 1] & 0x80) == 0)
+            {
+                // Preserve explicit non-vibrato speedtable binding (e.g., 16-bit porta or swing row).
+            }
             else
             {
                 clone.StPtr = 0;
@@ -1238,22 +1307,32 @@ public static unsafe class PreviewAudioService
                 bool ftMatches = false;
                 if (clone.IsPerNoteFilter && clone.FtPtr >= 1 && clone.FtPtr <= tables.FtL.Count)
                 {
-                    var (_, curF, _, _) = GenomeTables.ReadGenomeDetailed(clone, tables);
-                    ftMatches = curF.FiltEnabled != 0
-                        && curF.FtLen == f.FtLen
-                        && curF.FiltMode == f.FiltMode
-                        && curF.FiltCutoff == f.FiltCutoff
-                        && curF.FiltRes == f.FiltRes
-                        && curF.FiltVoiceMask == f.FiltVoiceMask
-                        && curF.FiltEnvStart == f.FiltEnvStart
-                        && curF.FiltEnvTicks == f.FiltEnvTicks
-                        && curF.FiltEnvStep == f.FiltEnvStep
-                        && curF.FiltEnvDelta == f.FiltEnvDelta
-                        && curF.FiltLfoTicks == f.FiltLfoTicks
-                        && curF.FiltLfoSpeed == f.FiltLfoSpeed
-                        && curF.FiltStage2Delay == f.FiltStage2Delay;
+                    if (f.FtLen > 0)
+                    {
+                        ftMatches = TableSequenceMatches(tables.FtL, tables.FtR, clone.FtPtr, f.FtLen, f.FtL, f.FtR, f.FtLoop);
+                    }
+                    else
+                    {
+                        var (_, curF, _, _) = GenomeTables.ReadGenomeDetailed(clone, tables);
+                        ftMatches = curF.FtLen == 0
+                            && curF.FiltEnabled != 0
+                            && curF.FiltMode == f.FiltMode
+                            && curF.FiltCutoff == f.FiltCutoff
+                            && curF.FiltRes == f.FiltRes
+                            && curF.FiltVoiceMask == f.FiltVoiceMask
+                            && curF.FiltEnvStart == f.FiltEnvStart
+                            && curF.FiltEnvTicks == f.FiltEnvTicks
+                            && curF.FiltEnvStep == f.FiltEnvStep
+                            && curF.FiltEnvDelta == f.FiltEnvDelta
+                            && curF.FiltLfoTicks == f.FiltLfoTicks
+                            && curF.FiltLfoSpeed == f.FiltLfoSpeed
+                            && curF.FiltStage2Delay == f.FiltStage2Delay
+                            && curF.FiltStage2Mode == f.FiltStage2Mode
+                            && curF.FiltStage2Cutoff == f.FiltStage2Cutoff
+                            && curF.FiltStage2ResMask == f.FiltStage2ResMask;
+                    }
                 }
-                if (!ftMatches && tables.FtL.Count + 4 <= Gt2Constants.MaxTableRows)
+                if (!ftMatches && tables.FtL.Count + Math.Max(4, (int)f.FtLen + 1) <= Gt2Constants.MaxTableRows)
                 {
                     int ftPtr = emitter.AppendFilterProgram(tables, in f, is6581);
                     clone.FtPtr = ftPtr;
@@ -1268,33 +1347,267 @@ public static unsafe class PreviewAudioService
         }
     }
 
+    private static List<(byte Wave, byte Note)>? ExtractWavetableSteps(ProjectInstrumentSnapshot snap)
+    {
+        if (snap.Wavetable.Count > 0)
+            return snap.Wavetable.Select(r => (r.Wave, r.Note)).ToList();
+        if (snap.Genome.WtRows.Count > 0)
+        {
+            int wtLen = Math.Clamp(snap.Genome.WtRows.Count, 1, 16);
+            var wt = new List<(byte Wave, byte Note)>(wtLen + 1);
+            for (int i = 0; i < wtLen; i++)
+                wt.Add((snap.Genome.WtRows[i].Wave, snap.Genome.WtRows[i].Note));
+            byte loopTarget = snap.Genome.WtLoop >= 0 && snap.Genome.WtLoop < wtLen
+                ? (byte)(snap.Genome.WtLoop + 1)
+                : (byte)0;
+            wt.Add((Gt2Constants.TableEndJump, loopTarget));
+            return wt;
+        }
+        return null;
+    }
+
+    private static InstrumentDef MaterializeSnapshotToTables(
+        ProjectInstrumentSnapshot snap,
+        int entryId,
+        SongTables tables,
+        TableEmitter emitter,
+        bool is6581,
+        bool resetExistingPtrs,
+        IReadOnlyDictionary<int, InstrumentVariantRule>? variantRules,
+        int? fallbackWtPtr = null,
+        bool preserveCustomSpeedPtr = false,
+        bool preserveCustomFilterPtr = false)
+    {
+        var clone = snap.Def.Clone();
+        if (entryId > 0)
+            clone.Id = entryId;
+        if (resetExistingPtrs)
+        {
+            clone.WtPtr = 0;
+            clone.PtPtr = 0;
+            clone.FtPtr = preserveCustomFilterPtr && clone.FtPtr >= 1 && clone.FtPtr <= tables.FtL.Count
+                ? clone.FtPtr
+                : 0;
+            if (clone.FtPtr == 0)
+                clone.IsPerNoteFilter = false;
+            clone.StPtr = preserveCustomSpeedPtr && clone.StPtr >= 1 && clone.StPtr <= tables.StL.Count
+                ? clone.StPtr
+                : 0;
+        }
+        else
+        {
+            if (clone.WtPtr <= 0 && fallbackWtPtr is > 0)
+                clone.WtPtr = fallbackWtPtr.Value;
+            if (clone.PtPtr > tables.PtL.Count)
+                clone.PtPtr = 0;
+            if (clone.FtPtr > tables.FtL.Count)
+            {
+                clone.FtPtr = 0;
+                clone.IsPerNoteFilter = false;
+            }
+            if (clone.StPtr > tables.StL.Count)
+                clone.StPtr = 0;
+        }
+
+        if (variantRules is not null && variantRules.TryGetValue(clone.Id, out var vr))
+            clone.AutoVariantRule = vr;
+
+        var wt = ExtractWavetableSteps(snap);
+        if (!resetExistingPtrs && wt is null && clone.WtPtr > tables.WtL.Count)
+            clone.WtPtr = 0;
+
+        NativeSidGenome g = snap.Genome.ToNative();
+        if (wt is { Count: > 0 } && g.WtLen == 0)
+            ApplyCustomWavetableToGenome(ref g, wt);
+        NativeFilterSpec f = snap.Filter.ToNative();
+
+        ApplyCustomInstrumentToTables(clone, tables, emitter, is6581, wt, g, f);
+        return clone;
+    }
+
+    public static HashSet<int> ApplyProjectInstrumentsToExport(
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        ProjectInstrumentsData? data,
+        bool is6581 = false,
+        bool standaloneMode = false,
+        bool isImportedSng = false)
+    {
+        var manualIds = new HashSet<int>();
+        if (data is null || (!data.ManualInstrumentMode && data.Entries.Count == 0 && data.SpeedTable is not { Count: > 0 } && data.FilterTable is not { Count: > 0 }))
+            return manualIds;
+
+        if (standaloneMode && !isImportedSng)
+        {
+            instruments.Clear();
+            tables.WtL.Clear();
+            tables.WtR.Clear();
+            tables.PtL.Clear();
+            tables.PtR.Clear();
+            tables.FtL.Clear();
+            tables.FtR.Clear();
+            tables.StL.Clear();
+            tables.StR.Clear();
+
+            bool hasCustomSt = data.SpeedTable is { Count: > 0 };
+            if (data.SpeedTable is { Count: > 0 } speedRows)
+            {
+                foreach (var row in speedRows.Take(Gt2Constants.MaxTableRows))
+                {
+                    tables.StL.Add(row.Wave);
+                    tables.StR.Add(row.Note);
+                }
+            }
+
+            bool hasCustomFt = data.FilterTable is { Count: > 0 };
+            if (data.FilterTable is { Count: > 0 } filterRows)
+            {
+                foreach (var row in filterRows.Take(Gt2Constants.MaxTableRows))
+                {
+                    tables.FtL.Add(row.Wave);
+                    tables.FtR.Add(row.Note);
+                }
+            }
+
+            var cleanEmitter = new TableEmitter(tables);
+            foreach (var entry in data.Entries.OrderBy(e => e.Id))
+            {
+                var snap = entry.Current ?? entry.Baseline;
+                var clone = MaterializeSnapshotToTables(
+                    snap,
+                    entry.Id,
+                    tables,
+                    cleanEmitter,
+                    is6581,
+                    resetExistingPtrs: true,
+                    data.VariantRules,
+                    preserveCustomSpeedPtr: hasCustomSt,
+                    preserveCustomFilterPtr: hasCustomFt);
+                instruments.Add(clone);
+                manualIds.Add(clone.Id);
+            }
+
+            instruments.Sort((a, b) => a.Id.CompareTo(b.Id));
+            return manualIds;
+        }
+
+        if (data.SpeedTable is { Count: > 0 } stRows)
+        {
+            tables.StL.Clear();
+            tables.StR.Clear();
+            foreach (var row in stRows.Take(Gt2Constants.MaxTableRows))
+            {
+                tables.StL.Add(row.Wave);
+                tables.StR.Add(row.Note);
+            }
+        }
+
+        if (data.FilterTable is { Count: > 0 } ftRows)
+        {
+            tables.FtL.Clear();
+            tables.FtR.Clear();
+            foreach (var row in ftRows.Take(Gt2Constants.MaxTableRows))
+            {
+                tables.FtL.Add(row.Wave);
+                tables.FtR.Add(row.Note);
+            }
+        }
+
+        var emitter = new TableEmitter(tables);
+
+        if (data.ManualInstrumentMode)
+        {
+            var allowed = data.ManualAllowedIds.Count > 0
+                ? data.ManualAllowedIds.ToHashSet()
+                : data.Entries.Select(e => e.Id).ToHashSet();
+            instruments.RemoveAll(i => !allowed.Contains(i.Id));
+        }
+
+        foreach (var entry in data.Entries.OrderBy(e => e.Id))
+        {
+            int idx = instruments.FindIndex(i => i.Id == entry.Id);
+            bool isManualSource = entry.Provenance?.SourceKind is "free" or "bank" or "ins" or "manual";
+            bool shouldApply = entry.Current is not null
+                || data.ManualInstrumentMode
+                || isManualSource
+                || (standaloneMode && isImportedSng && idx < 0);
+
+            if (!shouldApply)
+                continue;
+
+            var snap = entry.Current ?? entry.Baseline;
+            int? fallbackWtPtr = idx >= 0 && instruments[idx].WtPtr > 0 ? instruments[idx].WtPtr : null;
+            var clone = MaterializeSnapshotToTables(
+                snap,
+                entry.Id,
+                tables,
+                emitter,
+                is6581,
+                resetExistingPtrs: false,
+                data.VariantRules,
+                fallbackWtPtr: fallbackWtPtr);
+
+            if (idx >= 0)
+                instruments[idx] = clone;
+            else
+                instruments.Add(clone);
+            manualIds.Add(clone.Id);
+        }
+
+        instruments.Sort((a, b) => a.Id.CompareTo(b.Id));
+        return manualIds;
+    }
+
     private static void ApplyCustomizedInstruments(List<InstrumentDef> instruments, SongTables tables, bool is6581 = false)
     {
         lock (_stateLock)
+            ApplyCustomizedInstrumentsLocked(instruments, tables, is6581);
+    }
+
+    private static void ApplyCustomizedInstrumentsLocked(List<InstrumentDef> instruments, SongTables tables, bool is6581 = false)
+    {
+        if (_customizedInstruments.Count == 0 && !_hasCustomSpeedTable && !_hasCustomFilterTable)
+            return;
+        if (_hasCustomSpeedTable)
         {
-            if (_customizedInstruments.Count == 0)
-                return;
-            var emitter = new TableEmitter(tables);
-            foreach (var (id, cust) in _customizedInstruments.OrderBy(kv => kv.Key))
+            tables.StL.Clear();
+            tables.StR.Clear();
+            foreach (var (l, r) in _customSpeedTable)
             {
-                var clone = cust.Clone();
-                int idx = instruments.FindIndex(i => i.Id == id);
-                if (idx >= 0 && clone.WtPtr <= 0 && instruments[idx].WtPtr > 0)
-                    clone.WtPtr = instruments[idx].WtPtr;
-
-                _customWavetables.TryGetValue(id, out var customWt);
-                NativeSidGenome? customG = _customGenomes.TryGetValue(id, out var cg) ? cg : null;
-                NativeFilterSpec? customF = _customFilters.TryGetValue(id, out var cf) ? cf : null;
-
-                ApplyCustomInstrumentToTables(clone, tables, emitter, is6581, customWt, customG, customF);
-
-                if (idx >= 0)
-                    instruments[idx] = clone;
-                else
-                    instruments.Add(clone);
+                tables.StL.Add(l);
+                tables.StR.Add(r);
             }
-            instruments.Sort((a, b) => a.Id.CompareTo(b.Id));
         }
+        if (_hasCustomFilterTable)
+        {
+            tables.FtL.Clear();
+            tables.FtR.Clear();
+            foreach (var (l, r) in _customFilterTable)
+            {
+                tables.FtL.Add(l);
+                tables.FtR.Add(r);
+            }
+        }
+        var emitter = new TableEmitter(tables);
+        foreach (var (id, cust) in _customizedInstruments.OrderBy(kv => kv.Key))
+        {
+            var clone = cust.Clone();
+            int idx = instruments.FindIndex(i => i.Id == id);
+            if (idx >= 0 && clone.WtPtr <= 0 && instruments[idx].WtPtr > 0)
+                clone.WtPtr = instruments[idx].WtPtr;
+
+            _customWavetables.TryGetValue(id, out var customWt);
+            NativeSidGenome? customG = _customGenomes.TryGetValue(id, out var cg) ? cg : null;
+            NativeFilterSpec? customF = _customFilters.TryGetValue(id, out var cf) ? cf : null;
+
+            ApplyCustomInstrumentToTables(clone, tables, emitter, is6581, customWt, customG, customF);
+
+            if (idx >= 0)
+                instruments[idx] = clone;
+            else
+                instruments.Add(clone);
+        }
+        instruments.Sort((a, b) => a.Id.CompareTo(b.Id));
     }
 
     private static void CompactUsedInstruments(TrackerRow[][] chRows, List<InstrumentDef> instruments, HashSet<int>? preservedIds = null, bool keepStableIds = false)
@@ -1420,23 +1733,40 @@ public static unsafe class PreviewAudioService
         var chipModelEnums = prep.ChipModels
             .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
             .ToArray();
-        LastTrackerSnapshot = PreviewTrackerSnapshot.Build(
-            alloc.ChRows,
-            prep.TotRows,
-            avgSecPerRow,
-            barRowsEff,
-            prep.Meter.BeatRows,
-            strideEff,
-            stropheCountEff,
-            prep.Meter.TsNum,
-            prep.Meter.TsDen,
-            prep.NumSids,
-            chipModelEnums,
-            alloc.Instruments,
-            alloc.Tables,
-            opts.PatternLen,
-            rowTimes,
-            opts.ChannelPatternLens);
+        LastTrackerSnapshot = opts.MutableArrangement is { Patterns.Count: > 0 } mutArr
+            ? PreviewTrackerSnapshot.BuildFromArrangement(
+                mutArr,
+                alloc.ChRows,
+                prep.TotRows,
+                avgSecPerRow,
+                barRowsEff,
+                prep.Meter.BeatRows,
+                strideEff,
+                stropheCountEff,
+                prep.Meter.TsNum,
+                prep.Meter.TsDen,
+                prep.NumSids,
+                chipModelEnums,
+                alloc.Instruments,
+                alloc.Tables,
+                rowTimes)
+            : PreviewTrackerSnapshot.Build(
+                alloc.ChRows,
+                prep.TotRows,
+                avgSecPerRow,
+                barRowsEff,
+                prep.Meter.BeatRows,
+                strideEff,
+                stropheCountEff,
+                prep.Meter.TsNum,
+                prep.Meter.TsDen,
+                prep.NumSids,
+                chipModelEnums,
+                alloc.Instruments,
+                alloc.Tables,
+                opts.PatternLen,
+                rowTimes,
+                opts.ChannelPatternLens);
     }
 
     /// <summary>
@@ -1884,7 +2214,9 @@ public static unsafe class PreviewAudioService
         PublishSidSnapshotState(opts, prep);
         int numSids = prep.NumSids;
         int totalVoices = numSids * 3;
-        var timeline = BuildPreviewTimeline(opts, prep, activeVoices);
+        var timeline = opts.MutableArrangement is { Patterns.Count: > 0 } && prep.RowTimesSec is { } mutRowTimes
+            ? BuildStandalonePreviewTimeline(prep.Alloc.ChRows, prep.TotRows, prep.Alloc.Instruments, prep.Alloc.Tables, mutRowTimes, activeVoices)
+            : BuildPreviewTimeline(opts, prep, activeVoices);
 
         if (timeline.Count == 0)
         {
@@ -2004,6 +2336,7 @@ public static unsafe class PreviewAudioService
 
         int initialTempoTicks = 6;
         bool isImportedSng = !string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath);
+        MutableArrangementData? effectiveArrangement = spec.Arrangement is { Patterns.Count: > 0 } ? spec.Arrangement : null;
         if (isImportedSng)
         {
             var sng = SngReader.ReadFile(spec.ImportedSngPath!, ms, spec.ImportedSngSubtuneIndex);
@@ -2015,18 +2348,26 @@ public static unsafe class PreviewAudioService
                 opts.SidModels?.Select(m => m.ToCliString()));
             instruments = sng.Instruments;
             tables = sng.Tables;
-            totalRows = Math.Max(sng.TotalRows, spec.TotalRows);
             secPerRow = sng.SecPerRow;
             barRows = sng.BarRows;
             initialTempoTicks = sng.InitialTempoTicks;
-            chRows = new TrackerRow[totalVoices][];
-            for (int ch = 0; ch < totalVoices; ch++)
+            if (effectiveArrangement is not null)
             {
-                var col = new TrackerRow[totalRows];
-                var src = ch < sng.ExpandedRows.Length ? sng.ExpandedRows[ch] : [];
-                for (int r = 0; r < totalRows; r++)
-                    col[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
-                chRows[ch] = col;
+                chRows = effectiveArrangement.ExpandToChannelRows(totalVoices, out totalRows);
+                totalRows = Math.Max(1, totalRows);
+            }
+            else
+            {
+                totalRows = Math.Max(sng.TotalRows, spec.TotalRows);
+                chRows = new TrackerRow[totalVoices][];
+                for (int ch = 0; ch < totalVoices; ch++)
+                {
+                    var col = new TrackerRow[totalRows];
+                    var src = ch < sng.ExpandedRows.Length ? sng.ExpandedRows[ch] : [];
+                    for (int r = 0; r < totalRows; r++)
+                        col[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
+                    chRows[ch] = col;
+                }
             }
         }
         else
@@ -2048,16 +2389,24 @@ public static unsafe class PreviewAudioService
                     WtPtr = 1,
                 }
             ];
-            totalRows = spec.TotalRows;
             secPerRow = spec.SecPerRow;
             barRows = spec.BarRows;
-            chRows = new TrackerRow[totalVoices][];
-            for (int ch = 0; ch < totalVoices; ch++)
+            if (effectiveArrangement is not null)
             {
-                var col = new TrackerRow[totalRows];
-                for (int r = 0; r < totalRows; r++)
-                    col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
-                chRows[ch] = col;
+                chRows = effectiveArrangement.ExpandToChannelRows(totalVoices, out totalRows);
+                totalRows = Math.Max(1, totalRows);
+            }
+            else
+            {
+                totalRows = spec.TotalRows;
+                chRows = new TrackerRow[totalVoices][];
+                for (int ch = 0; ch < totalVoices; ch++)
+                {
+                    var col = new TrackerRow[totalRows];
+                    for (int r = 0; r < totalRows; r++)
+                        col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+                    chRows[ch] = col;
+                }
             }
         }
         TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
@@ -2097,9 +2446,13 @@ public static unsafe class PreviewAudioService
             .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
             .ToArray();
         int? effectivePatternLen = opts.PatternLen ?? (!isImportedSng ? Math.Clamp(barRows, 4, 128) : null);
-        LastTrackerSnapshot = PreviewTrackerSnapshot.Build(
-            chRows, totalRows, avgSecPerRow, barRows, beatRows, totalRows, 1,
-            spec.TsNum, spec.TsDen, numSids, chipModelEnums, instruments, tables, effectivePatternLen, rowTimes, opts.ChannelPatternLens);
+        LastTrackerSnapshot = effectiveArrangement is not null
+            ? PreviewTrackerSnapshot.BuildFromArrangement(
+                effectiveArrangement, chRows, totalRows, avgSecPerRow, barRows, beatRows, totalRows, 1,
+                spec.TsNum, spec.TsDen, numSids, chipModelEnums, instruments, tables, rowTimes)
+            : PreviewTrackerSnapshot.Build(
+                chRows, totalRows, avgSecPerRow, barRows, beatRows, totalRows, 1,
+                spec.TsNum, spec.TsDen, numSids, chipModelEnums, instruments, tables, effectivePatternLen, rowTimes, opts.ChannelPatternLens);
 
         var timeline = BuildStandalonePreviewTimeline(chRows, totalRows, instruments, tables, rowTimes, activeVoices);
         LastPreviewTimeline = timeline;
@@ -2153,6 +2506,27 @@ public static unsafe class PreviewAudioService
         {
             LastPreviewTimeline = events ?? [];
             LastSidPreviewChipCount = Math.Clamp(sidChipCount, 0, 3);
+        }
+    }
+
+    public static void RebuildPreviewTimelineFromSnapshot(PreviewTrackerSnapshot snap)
+    {
+        if (snap is null || snap.TotalRows <= 0)
+            return;
+        double[] rowTimes = snap.RowTimesSec is { Length: > 0 } rt && rt.Length > snap.TotalRows
+            ? rt
+            : Enumerable.Range(0, snap.TotalRows + 1).Select(r => r * Math.Max(0.001, snap.SecPerRow)).ToArray();
+        var timeline = BuildStandalonePreviewTimeline(
+            snap.ChannelRows,
+            snap.TotalRows,
+            snap.Instruments,
+            snap.Tables,
+            rowTimes,
+            activeVoices: null);
+        lock (_stateLock)
+        {
+            LastPreviewTimeline = timeline;
+            LastSidPreviewChipCount = Math.Clamp(snap.NumSids, 0, 3);
         }
     }
 
@@ -2425,6 +2799,10 @@ public static unsafe class PreviewAudioService
             _customWavetables.Clear();
             _customGenomes.Clear();
             _customFilters.Clear();
+            _customSpeedTable.Clear();
+            _hasCustomSpeedTable = false;
+            _customFilterTable.Clear();
+            _hasCustomFilterTable = false;
             _customRegressionInfo.Clear();
             _variantRules.Clear();
             _customizedInstruments.Clear();
@@ -2598,9 +2976,17 @@ public static unsafe class PreviewAudioService
     public static NativeFilterSpec GetInstrumentFilter(int instId)
     {
         lock (_stateLock)
-            return _customFilters.TryGetValue(instId, out var f)
-                ? f
-                : new NativeFilterSpec { FiltEnabled = 0, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x80, FiltRes = 0, FiltVoiceMask = 0x07 };
+        {
+            if (_customFilters.TryGetValue(instId, out var f))
+                return f;
+            if (_lastTables is not null && LastSidInstruments.FirstOrDefault(i => i.Id == instId) is { FtPtr: > 0 } ins)
+            {
+                var (_, rf, _, _) = GenomeTables.ReadGenomeDetailed(ins, _lastTables);
+                if (rf.FiltEnabled != 0)
+                    return rf;
+            }
+            return new NativeFilterSpec { FiltEnabled = 0, FiltMode = Gt2Constants.FilterLp, FiltCutoff = 0x80, FiltRes = 0, FiltVoiceMask = 0x07 };
+        }
     }
 
     public static void SetInstrumentFilter(int instId, NativeFilterSpec filter)
@@ -2621,6 +3007,261 @@ public static unsafe class PreviewAudioService
             _stateEpoch++;
         }
         InstrumentsCustomized?.Invoke();
+    }
+
+    public static SidFont.SidFontGenomeData GetInstrumentGenomeData(int instId, InstrumentDef? ins = null)
+    {
+        var g = GetInstrumentGenome(instId, ins);
+        return SidFont.SidFontGenomeData.FromNative(in g);
+    }
+
+    public static void SetInstrumentGenomeData(int instId, SidFont.SidFontGenomeData data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        SetInstrumentGenome(instId, data.ToNative());
+    }
+
+    public static SidFont.SidFontFilterData GetInstrumentFilterData(int instId)
+    {
+        var f = GetInstrumentFilter(instId);
+        return SidFont.SidFontFilterData.FromNative(in f);
+    }
+
+    public static void SetInstrumentFilterData(int instId, SidFont.SidFontFilterData data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        SetInstrumentFilter(instId, data.ToNative());
+    }
+
+    public static bool GenomeUsesPulse(SidFont.SidFontGenomeData data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        var g = data.ToNative();
+        return GenomeTables.GenomeUsesPulse(in g);
+    }
+
+    public static List<(byte L, byte R)> GetCustomSpeedTable()
+    {
+        lock (_stateLock)
+        {
+            if (_hasCustomSpeedTable)
+                return [.. _customSpeedTable];
+            if (_lastTables is { } t && t.StL.Count > 0)
+            {
+                int n = Math.Min(Gt2Constants.MaxTableRows, Math.Min(t.StL.Count, t.StR.Count));
+                var res = new List<(byte L, byte R)>(n);
+                for (int i = 0; i < n; i++)
+                    res.Add((t.StL[i], t.StR[i]));
+                return res;
+            }
+            return [];
+        }
+    }
+
+    public static void SetCustomSpeedTable(IReadOnlyList<(byte L, byte R)> rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        lock (_stateLock)
+        {
+            EnterManualModeLocked();
+            _hasCustomSpeedTable = true;
+            _customSpeedTable.Clear();
+            int n = Math.Min(Gt2Constants.MaxTableRows, rows.Count);
+            for (int i = 0; i < n; i++)
+                _customSpeedTable.Add(rows[i]);
+            if (_lastTables is not null)
+            {
+                _lastTables.StL.Clear();
+                _lastTables.StR.Clear();
+                foreach (var (l, r) in _customSpeedTable)
+                {
+                    _lastTables.StL.Add(l);
+                    _lastTables.StR.Add(r);
+                }
+            }
+            _lastPreparedAlloc = null;
+            _lastPreparedStructKey = null;
+            _stateEpoch++;
+        }
+        InstrumentsCustomized?.Invoke();
+    }
+
+    public static int EnsureSpeedTableRow(byte l, byte r)
+    {
+        int ptr = 0;
+        bool added = false;
+        lock (_stateLock)
+        {
+            if (!_hasCustomSpeedTable && _lastTables is { } t && t.StL.Count > 0)
+            {
+                int n = Math.Min(Gt2Constants.MaxTableRows, Math.Min(t.StL.Count, t.StR.Count));
+                for (int i = 0; i < n; i++)
+                {
+                    if (t.StL[i] == l && t.StR[i] == r)
+                        return i + 1;
+                }
+            }
+            for (int i = 0; i < _customSpeedTable.Count; i++)
+            {
+                if (_customSpeedTable[i].L == l && _customSpeedTable[i].R == r)
+                    return i + 1;
+            }
+            if (!_hasCustomSpeedTable && _lastTables is { } lt && lt.StL.Count > 0)
+            {
+                int n = Math.Min(Gt2Constants.MaxTableRows, Math.Min(lt.StL.Count, lt.StR.Count));
+                if (n >= Gt2Constants.MaxTableRows)
+                    return 0;
+                EnterManualModeLocked();
+                for (int i = 0; i < n; i++)
+                    _customSpeedTable.Add((lt.StL[i], lt.StR[i]));
+                _hasCustomSpeedTable = true;
+            }
+            else if (_customSpeedTable.Count >= Gt2Constants.MaxTableRows)
+            {
+                return 0;
+            }
+            else
+            {
+                EnterManualModeLocked();
+                _hasCustomSpeedTable = true;
+            }
+            _customSpeedTable.Add((l, r));
+            ptr = _customSpeedTable.Count;
+            if (_lastTables is not null)
+            {
+                while (_lastTables.StL.Count < ptr - 1)
+                {
+                    _lastTables.StL.Add(0);
+                    _lastTables.StR.Add(0);
+                }
+                if (_lastTables.StL.Count == ptr - 1)
+                {
+                    _lastTables.StL.Add(l);
+                    _lastTables.StR.Add(r);
+                }
+                else
+                {
+                    _lastTables.StL[ptr - 1] = l;
+                    _lastTables.StR[ptr - 1] = r;
+                }
+            }
+            _lastPreparedAlloc = null;
+            _lastPreparedStructKey = null;
+            _stateEpoch++;
+            added = true;
+        }
+        if (added)
+            InstrumentsCustomized?.Invoke();
+        return ptr;
+    }
+
+    public static List<(byte L, byte R)> GetCustomFilterTable()
+    {
+        lock (_stateLock)
+        {
+            if (_hasCustomFilterTable)
+                return [.. _customFilterTable];
+            if (_lastTables is { } t && t.FtL.Count > 0)
+            {
+                int n = Math.Min(Gt2Constants.MaxTableRows, Math.Min(t.FtL.Count, t.FtR.Count));
+                var res = new List<(byte L, byte R)>(n);
+                for (int i = 0; i < n; i++)
+                    res.Add((t.FtL[i], t.FtR[i]));
+                return res;
+            }
+            return [];
+        }
+    }
+
+    public static int EnsureFilterTableEntry(
+        bool is6581,
+        byte mode = Gt2Constants.FilterLp,
+        byte cutoff = 0x68,
+        byte res = 0x05,
+        byte voiceMask = 0x07)
+    {
+        _ = is6581;
+        byte row0L = (byte)(0x80 | (mode & 0x70));
+        if ((row0L & 0x70) == 0)
+            row0L = Gt2Constants.FilterLp;
+        byte row0R = (byte)(((res & 0x0F) << 4) | (voiceMask & 0x0F));
+        int ptr = 0;
+        bool added = false;
+
+        lock (_stateLock)
+        {
+            if (!_hasCustomFilterTable && _lastTables is { } t && t.FtL.Count > 0)
+            {
+                int n = Math.Min(Gt2Constants.MaxTableRows, Math.Min(t.FtL.Count, t.FtR.Count));
+                for (int i = 0; i + 2 < n; i++)
+                {
+                    if (t.FtL[i] == row0L
+                        && t.FtR[i] == row0R
+                        && t.FtL[i + 1] == 0x00
+                        && t.FtR[i + 1] == cutoff
+                        && t.FtL[i + 2] == Gt2Constants.TableEndJump
+                        && t.FtR[i + 2] == 0x00)
+                    {
+                        return i + 1;
+                    }
+                }
+            }
+
+            for (int i = 0; i + 2 < _customFilterTable.Count; i++)
+            {
+                if (_customFilterTable[i].L == row0L
+                    && _customFilterTable[i].R == row0R
+                    && _customFilterTable[i + 1].L == 0x00
+                    && _customFilterTable[i + 1].R == cutoff
+                    && _customFilterTable[i + 2].L == Gt2Constants.TableEndJump
+                    && _customFilterTable[i + 2].R == 0x00)
+                {
+                    return i + 1;
+                }
+            }
+
+            if (!_hasCustomFilterTable && _lastTables is { } lt && lt.FtL.Count > 0)
+            {
+                int n = Math.Min(Gt2Constants.MaxTableRows, Math.Min(lt.FtL.Count, lt.FtR.Count));
+                if (n + 3 > Gt2Constants.MaxTableRows)
+                    return 0;
+                EnterManualModeLocked();
+                for (int i = 0; i < n; i++)
+                    _customFilterTable.Add((lt.FtL[i], lt.FtR[i]));
+                _hasCustomFilterTable = true;
+            }
+            else if (_customFilterTable.Count + 3 > Gt2Constants.MaxTableRows)
+            {
+                return 0;
+            }
+            else
+            {
+                EnterManualModeLocked();
+                _hasCustomFilterTable = true;
+            }
+            ptr = _customFilterTable.Count + 1;
+            _customFilterTable.Add((row0L, row0R));
+            _customFilterTable.Add((0x00, cutoff));
+            _customFilterTable.Add((Gt2Constants.TableEndJump, 0x00));
+
+            if (_lastTables is not null)
+            {
+                _lastTables.FtL.Clear();
+                _lastTables.FtR.Clear();
+                foreach (var (fl, fr) in _customFilterTable)
+                {
+                    _lastTables.FtL.Add(fl);
+                    _lastTables.FtR.Add(fr);
+                }
+            }
+            _lastPreparedAlloc = null;
+            _lastPreparedStructKey = null;
+            _stateEpoch++;
+            added = true;
+        }
+        if (added)
+            InstrumentsCustomized?.Invoke();
+        return ptr;
     }
 
     public static InstrumentDef BuildInstrumentFromSf2Progs(
@@ -3163,8 +3804,10 @@ public static unsafe class PreviewAudioService
                 FirstWave = g.FirstWave,
                 VibDelay = g.VibDelay,
                 WtPtr = 1,
-                PtPtr = g.PtInit > 0 ? 1 : 0,
+                PtPtr = (GenomeTables.GenomeUsesPulse(in g) || g.PtLen > 0) ? 1 : 0,
                 FtPtr = f.FiltEnabled != 0 ? 1 : 0,
+                StPtr = (g.HasVib != 0 && g.VibShift > 0) ? 1 : 0,
+                IsPerNoteFilter = f.FiltEnabled != 0,
             };
 
             var wt = new List<(byte Wave, byte Note)>();
@@ -3329,6 +3972,19 @@ public static unsafe class PreviewAudioService
         _mixCreatedInstIds.Remove(id);
     }
 
+    private static NativeFilterSpec ResolveInstrumentFilterLocked(InstrumentDef ins, SongTables tables)
+    {
+        if (_customFilters.TryGetValue(ins.Id, out var cf))
+            return cf;
+        if (ins.FtPtr > 0 && ins.FtPtr <= tables.FtL.Count)
+        {
+            var (_, rf, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables);
+            if (rf.FiltEnabled != 0)
+                return rf;
+        }
+        return default;
+    }
+
     private static ProjectInstrumentSnapshot CaptureSnapshotLocked(InstrumentDef ins)
     {
         var tables = _lastTables ?? new SongTables();
@@ -3339,21 +3995,19 @@ public static unsafe class PreviewAudioService
                 .ToList();
 
         NativeSidGenome g;
-        NativeFilterSpec f;
         if (_customGenomes.ContainsKey(ins.Id))
         {
             g = BuildGenomeFromInstrumentLocked(ins, tables, 12, _customGenomes, _customWavetables);
-            f = _customFilters.TryGetValue(ins.Id, out var cf) ? cf : default;
         }
         else
         {
-            var (rg, rf, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables);
+            var (rg, _, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables);
             if (rg.MaxGateSec <= 0.0f) rg.MaxGateSec = 4.0f;
+            if (_customWavetables.TryGetValue(ins.Id, out var customWt))
+                ApplyCustomWavetableToGenome(ref rg, customWt);
             g = rg;
-            f = _customFilters.TryGetValue(ins.Id, out var cf)
-                ? cf
-                : (ins.IsPerNoteFilter && ins.FtPtr > 0 ? rf : default);
         }
+        NativeFilterSpec f = ResolveInstrumentFilterLocked(ins, tables);
 
         return new ProjectInstrumentSnapshot
         {
@@ -3362,6 +4016,194 @@ public static unsafe class PreviewAudioService
             Genome = SidFont.SidFontGenomeData.FromNative(in g),
             Filter = SidFont.SidFontFilterData.FromNative(in f),
         };
+    }
+
+    public static ProjectInstrumentSnapshot ExportInstrumentPatch(InstrumentDef ins)
+    {
+        ArgumentNullException.ThrowIfNull(ins);
+        lock (_stateLock)
+            return CaptureSnapshotLocked(ins);
+    }
+
+    public static InstrumentDef ImportInstrumentPatch(
+        string name,
+        byte ad,
+        byte sr,
+        byte gateTimer,
+        byte firstWave,
+        byte vibDelay,
+        IReadOnlyList<SidFont.SidFontWtRow>? wtSteps,
+        SidFont.SidFontGenomeData? genome,
+        SidFont.SidFontFilterData? filter)
+    {
+        NativeSidGenome g = genome is not null
+            ? genome.ToNative()
+            : new NativeSidGenome
+            {
+                Ad = ad,
+                Sr = sr,
+                GateTimer = gateTimer,
+                FirstWave = firstWave,
+                VibDelay = vibDelay,
+                HasVib = vibDelay > 0 ? (byte)1 : (byte)0,
+                VibCmp = 4,
+                VibShift = 5,
+                PtInit = 0x0800,
+                MaxGateSec = 4.0f,
+            };
+
+        g.Ad = ad;
+        g.Sr = sr;
+        g.GateTimer = gateTimer;
+        g.FirstWave = firstWave;
+        if (g.HasVib != 0)
+            g.VibDelay = vibDelay;
+
+        NativeFilterSpec f = filter is not null ? filter.ToNative() : default;
+        var wt = new List<(byte Wave, byte Note)>();
+        if (wtSteps is { Count: > 0 })
+        {
+            foreach (var row in wtSteps)
+                wt.Add((row.Wave, row.Note));
+        }
+        else if (g.WtLen > 0)
+        {
+            int wtLen = Math.Clamp((int)g.WtLen, 1, 16);
+            for (int i = 0; i < wtLen; i++)
+                wt.Add((g.WtWave[i], g.WtNote[i]));
+            byte loopTarget = g.WtLoop >= 0 && g.WtLoop < wtLen ? (byte)(g.WtLoop + 1) : (byte)0;
+            wt.Add((Gt2Constants.TableEndJump, loopTarget));
+        }
+
+        InstrumentDef ins;
+        lock (_stateLock)
+        {
+            ins = AddCustomInstrumentFromNativeLocked(name, in g, in f, wt, vibDelay, "bank", null);
+        }
+        InstrumentsCustomized?.Invoke();
+        return ins;
+    }
+
+    public static void ExportInstrumentToIns(string path, int instId, string sidModel = "8580", int multispeed = 1)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        SidFont.SidFontLayer layer;
+        string instName;
+        lock (_stateLock)
+        {
+            var ins = LastSidInstruments.FirstOrDefault(i => i.Id == instId)
+                ?? (_customizedInstruments.TryGetValue(instId, out var cust) ? cust : null);
+            if (ins is null)
+                throw new KeyNotFoundException($"Instrument #{instId} not found in active song.");
+
+            var snap = CaptureSnapshotLocked(ins);
+            var g = snap.Genome.ToNative();
+            var f = snap.Filter.ToNative();
+            string chip = (!string.IsNullOrWhiteSpace(sidModel) && sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase))
+                ? "6581"
+                : "8580";
+            layer = SidFont.SidFontLayer.FromNative(in g, in f, chip);
+            instName = ins.Name;
+        }
+        SidFont.SidFontInsCodec.ExportToInsFile(path, layer, instName, Math.Max(1, multispeed));
+    }
+
+    public static InstrumentDef ImportInstrumentFromIns(string path, string sidModel = "8580", int multispeed = 1)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        string chip = (!string.IsNullOrWhiteSpace(sidModel) && sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase))
+            ? "6581"
+            : "8580";
+        int safeMs = Math.Max(1, multispeed);
+        var entry = SidFont.SidFontInsCodec.ImportFromInsFile(path, chip: chip, multispeed: safeMs);
+        var layer = entry.Cells[0].Tiers[0].Layers[0];
+        var g = layer.ResolveGenome();
+        var f = layer.ResolveFilter();
+
+        var wt = new List<(byte Wave, byte Note)>();
+        int wtLen = Math.Clamp((int)g.WtLen, 0, 16);
+        for (int i = 0; i < wtLen; i++)
+            wt.Add((g.WtWave[i], g.WtNote[i]));
+        if (wt.Count > 0)
+        {
+            byte loopTarget = g.WtLoop >= 0 && g.WtLoop < wtLen ? (byte)(g.WtLoop + 1) : (byte)0;
+            wt.Add((Gt2Constants.TableEndJump, loopTarget));
+        }
+
+        string info = $"GT2 .ins · {Path.GetFileName(path)}";
+        InstrumentDef ins;
+        lock (_stateLock)
+        {
+            ins = AddCustomInstrumentFromNativeLocked(entry.Name, in g, in f, wt, g.VibDelay, "ins", info);
+        }
+        InstrumentsCustomized?.Invoke();
+        return ins;
+    }
+
+    private static InstrumentDef AddCustomInstrumentFromNativeLocked(
+        string name,
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        IReadOnlyList<(byte Wave, byte Note)> wtSteps,
+        byte vibDelay,
+        string sourceKind,
+        string? regressionInfo)
+    {
+        EnterManualModeLocked();
+        int nextId = LastSidInstruments.Count > 0 ? LastSidInstruments.Max(i => i.Id) + 1 : 1;
+        string cleanName = string.IsNullOrWhiteSpace(name) ? $"Custom #{nextId:D2}" : name.Trim();
+
+        var g = genome;
+        if (g.MaxGateSec <= 0.0f) g.MaxGateSec = 4.0f;
+
+        List<(byte Wave, byte Note)> wt = wtSteps.Count > 0
+            ? [.. wtSteps]
+            : [(0x41, 0x00), (0xFF, 0x01)];
+        if (!wt.Any(s => s.Wave == Gt2Constants.TableEndJump))
+        {
+            byte loop = g.WtLoop >= 0 && g.WtLoop < wt.Count ? (byte)(g.WtLoop + 1) : (byte)0;
+            wt.Add((Gt2Constants.TableEndJump, loop));
+        }
+        ApplyCustomWavetableToGenome(ref g, wt);
+
+        bool usesPulse = GenomeTables.GenomeUsesPulse(in g) || g.PtLen > 0;
+        bool hasVib = g.HasVib != 0 && g.VibShift > 0;
+        bool hasFilter = filter.FiltEnabled != 0;
+
+        var ins = new InstrumentDef
+        {
+            Id = nextId,
+            Name = cleanName,
+            Ad = g.Ad,
+            Sr = g.Sr,
+            GateTimer = g.GateTimer,
+            FirstWave = g.FirstWave,
+            VibDelay = vibDelay,
+            WtPtr = wt.Count > 0 ? 1 : 0,
+            PtPtr = usesPulse ? 1 : 0,
+            FtPtr = hasFilter ? 1 : 0,
+            StPtr = hasVib ? 1 : 0,
+            IsPerNoteFilter = hasFilter,
+        };
+
+        var list = LastSidInstruments.ToList();
+        list.Add(ins);
+        LastSidInstruments = list;
+        _manualAllowedIds.Add(ins.Id);
+        _customizedInstruments[ins.Id] = ins.Clone();
+        _customWavetables[ins.Id] = wt;
+        _customGenomes[ins.Id] = g;
+        if (hasFilter)
+            _customFilters[ins.Id] = filter;
+        else
+            _customFilters.Remove(ins.Id);
+        if (!string.IsNullOrWhiteSpace(regressionInfo))
+            _customRegressionInfo[ins.Id] = regressionInfo;
+        RecordBaselineLocked(ins, sourceKind, regressionInfo, overwrite: true);
+        _lastPreparedAlloc = null;
+        _lastPreparedStructKey = null;
+        _stateEpoch++;
+        return ins;
     }
 
     private static void RecordBaselineLocked(InstrumentDef ins, string sourceKind, string? info = null, bool overwrite = false)
@@ -3467,9 +4309,34 @@ public static unsafe class PreviewAudioService
                 ManualAllowedIds = [.. _manualAllowedIds.OrderBy(x => x)],
                 VariantRules = new Dictionary<int, InstrumentVariantRule>(_variantRules),
                 Entries = entries,
+                SpeedTable = _hasCustomSpeedTable
+                    ? _customSpeedTable.Select(r => new SidFont.SidFontWtRow(r.L, r.R)).ToList()
+                    : null,
+                FilterTable = _hasCustomFilterTable
+                    ? _customFilterTable.Select(r => new SidFont.SidFontWtRow(r.L, r.R)).ToList()
+                    : null,
             };
         }
     }
+
+    private static bool HasNonZeroFilterData(SidFont.SidFontFilterData f) =>
+        f.Enabled != 0
+        || f.Mode != 0
+        || f.Cutoff != 0
+        || f.Res != 0
+        || f.VoiceMask != 0
+        || f.EnvStart != 0
+        || f.EnvTicks != 0
+        || f.EnvStep != 0
+        || f.EnvDelta != 0
+        || f.LfoTicks != 0
+        || f.LfoSpeed != 0
+        || f.Stage2Delay != 0
+        || f.Stage2Mode != 0
+        || f.Stage2Cutoff != 0
+        || f.Stage2ResMask != 0
+        || f.FtLoop.HasValue
+        || f.FtRows is { Count: > 0 };
 
     public static void RestoreProjectInstruments(ProjectInstrumentsData? data)
     {
@@ -3484,9 +4351,26 @@ public static unsafe class PreviewAudioService
             _customWavetables.Clear();
             _customGenomes.Clear();
             _customFilters.Clear();
+            _customSpeedTable.Clear();
+            _hasCustomSpeedTable = false;
+            _customFilterTable.Clear();
+            _hasCustomFilterTable = false;
             _customRegressionInfo.Clear();
             _variantRules.Clear();
             _manualAllowedIds.Clear();
+
+            if (data.SpeedTable is { Count: > 0 } st)
+            {
+                _hasCustomSpeedTable = true;
+                foreach (var row in st.Take(Gt2Constants.MaxTableRows))
+                    _customSpeedTable.Add((row.Wave, row.Note));
+            }
+            if (data.FilterTable is { Count: > 0 } ft)
+            {
+                _hasCustomFilterTable = true;
+                foreach (var row in ft.Take(Gt2Constants.MaxTableRows))
+                    _customFilterTable.Add((row.Wave, row.Note));
+            }
 
             _manualInstrumentMode = data.ManualInstrumentMode || data.Entries.Count > 0;
             _suppressAutoAllocation = data.SuppressAutoAllocation;
@@ -3511,20 +4395,51 @@ public static unsafe class PreviewAudioService
                 _instrumentBaselines[def.Id] = baseline;
                 if (entry.Provenance is not null)
                     _instrumentProvenance[def.Id] = entry.Provenance;
-                if (eff.Wavetable.Count > 0)
-                    _customWavetables[def.Id] = eff.Wavetable.Select(r => (r.Wave, r.Note)).ToList();
+                if (ExtractWavetableSteps(eff) is { Count: > 0 } wtSteps)
+                    _customWavetables[def.Id] = wtSteps;
                 _customGenomes[def.Id] = eff.Genome.ToNative();
-                if (eff.Filter.Enabled != 0)
+                if (HasNonZeroFilterData(eff.Filter))
                     _customFilters[def.Id] = eff.Filter.ToNative();
                 if (!string.IsNullOrWhiteSpace(entry.Provenance?.Info))
                     _customRegressionInfo[def.Id] = entry.Provenance.Info;
             }
 
+            if (LastTrackerSnapshot is { } prevSnap)
+            {
+                var updatedTables = CloneTables(_lastTables ?? prevSnap.Tables);
+                ApplyCustomizedInstrumentsLocked(list, updatedTables, _lastIs6581);
+                _lastTables = updatedTables;
+                LastTrackerSnapshot = new PreviewTrackerSnapshot
+                {
+                    NumSids = prevSnap.NumSids,
+                    ChipModels = prevSnap.ChipModels,
+                    TotalRows = prevSnap.TotalRows,
+                    SecPerRow = prevSnap.SecPerRow,
+                    RowTimesSec = prevSnap.RowTimesSec,
+                    BarRows = prevSnap.BarRows,
+                    BeatRows = prevSnap.BeatRows,
+                    StropheStrideRows = prevSnap.StropheStrideRows,
+                    StropheCount = prevSnap.StropheCount,
+                    TsNum = prevSnap.TsNum,
+                    TsDen = prevSnap.TsDen,
+                    ChannelRows = prevSnap.ChannelRows,
+                    Patterns = prevSnap.Patterns,
+                    ChannelOrders = prevSnap.ChannelOrders,
+                    ChannelLoopOrderIndices = prevSnap.ChannelLoopOrderIndices,
+                    BasePatternLen = prevSnap.BasePatternLen,
+                    ReusePct = prevSnap.ReusePct,
+                    Instruments = list.Select(i => i.Clone()).ToArray(),
+                    Tables = updatedTables,
+                };
+            }
+            else
+            {
+                LastPreviewTimeline = [];
+                LastTimelineMeta = null;
+                LastTrackerSnapshot = null;
+                _lastTables = null;
+            }
             LastSidInstruments = list;
-            LastPreviewTimeline = [];
-            LastTimelineMeta = null;
-            LastTrackerSnapshot = null;
-            _lastTables = null;
             _lastPreparedAlloc = null;
             _lastPreparedStructKey = null;
             _stateEpoch++;
@@ -3625,26 +4540,24 @@ public static unsafe class PreviewAudioService
         {
             if (ins.PtPtr > 0 && ins.PtPtr <= tables.PtL.Count && ins.PtPtr <= tables.PtR.Count)
             {
-                int pIdx = ins.PtPtr - 1;
-                byte pL = tables.PtL[pIdx];
-                byte pR = tables.PtR[pIdx];
-                if (pL >= 0x80 && pL != 0xFF)
+                var (ptG, _, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables);
+                g.PtInit = ptG.PtInit;
+                g.PtAttTicks = ptG.PtAttTicks;
+                g.PtAttDelta = ptG.PtAttDelta;
+                g.PtLfoTicks = ptG.PtLfoTicks;
+                g.PtLfoSpeed = ptG.PtLfoSpeed;
+                g.PtLen = ptG.PtLen;
+                g.PtLoop = ptG.PtLoop;
+                for (int i = 0; i < Math.Min(16, (int)ptG.PtLen); i++)
                 {
-                    g.PtInit = (ushort)(((pL & 0x0F) << 8) | pR);
-                    // Read following PWM LFO step if present (GT2 pulse table: (ticks < 0x80, signed speed))
-                    if (pIdx + 1 < tables.PtL.Count && pIdx + 1 < tables.PtR.Count)
-                    {
-                        byte l1 = tables.PtL[pIdx + 1];
-                        byte r1 = tables.PtR[pIdx + 1];
-                        if (l1 > 0 && l1 < 0x80)
-                        {
-                            g.PtLfoTicks = l1;
-                            g.PtLfoSpeed = r1 < 0x80 ? r1 : (byte)(256 - r1);
-                        }
-                    }
+                    g.PtL[i] = ptG.PtL[i];
+                    g.PtR[i] = ptG.PtR[i];
                 }
             }
-            if (ins.StPtr > 0 && ins.StPtr <= tables.StL.Count && ins.StPtr <= tables.StR.Count)
+            if (ins.StPtr > 0
+                && ins.StPtr <= tables.StL.Count
+                && ins.StPtr <= tables.StR.Count
+                && (tables.StL[ins.StPtr - 1] & 0x80) != 0)
             {
                 g.HasVib = 1;
                 // Bit 7 in GT2 speedtable marks calculated vibrato; mask to 0x7E for even compare value!
@@ -3663,23 +4576,13 @@ public static unsafe class PreviewAudioService
             g.VibDelay = 0;
         }
 
-        int wtCount = 0;
         if (customWavetables.TryGetValue(ins.Id, out var customWt))
         {
-            for (int i = 0; i < customWt.Count && wtCount < 16; i++)
-            {
-                var (w, n) = customWt[i];
-                if (w == 0xFF)
-                {
-                    g.WtLoop = (sbyte)(n > 0 ? Math.Min(wtCount - 1, n - 1) : -1);
-                    break;
-                }
-                g.WtWave[wtCount] = w;
-                g.WtNote[wtCount] = n;
-                wtCount++;
-            }
+            ApplyCustomWavetableToGenome(ref g, customWt);
+            return g;
         }
-        else if (ins.WtPtr > 0)
+        int wtCount = 0;
+        if (ins.WtPtr > 0)
         {
             int idx = ins.WtPtr - 1;
             while (idx < tables.WtL.Count && wtCount < 16)
@@ -3705,6 +4608,32 @@ public static unsafe class PreviewAudioService
             g.WtLoop = -1;
         }
         return g;
+    }
+
+    private static void ApplyCustomWavetableToGenome(ref NativeSidGenome g, IReadOnlyList<(byte Wave, byte Note)> customWt)
+    {
+        int wtCount = 0;
+        sbyte loop = -1;
+        for (int i = 0; i < customWt.Count && wtCount < 16; i++)
+        {
+            var (w, n) = customWt[i];
+            if (w == Gt2Constants.TableEndJump)
+            {
+                loop = (sbyte)(n > 0 ? Math.Min(wtCount - 1, n - 1) : -1);
+                break;
+            }
+            g.WtWave[wtCount] = w;
+            g.WtNote[wtCount] = n;
+            wtCount++;
+        }
+        g.WtLen = (byte)Math.Max(1, wtCount);
+        g.WtLoop = loop;
+        if (wtCount == 0)
+        {
+            g.WtWave[0] = 0x21;
+            g.WtNote[0] = 0x00;
+            g.WtLoop = -1;
+        }
     }
 
     private static List<List<MidiNoteRaw>> ApplyTrackFilter(

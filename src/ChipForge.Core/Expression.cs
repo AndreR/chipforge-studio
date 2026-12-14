@@ -258,15 +258,20 @@ public static class Expression
                             byte sr0Arg = chRows[fallback0][0].Data;
                             byte ins0T = chRows[fallback0][0].Inst;
                             int curUsedT0 = chRows.SelectMany(chX => chX).Where(rx => rx.Inst > 0).Select(rx => rx.Inst).Distinct().Count();
-                            if (instruments is not null && ins0T >= 1 && ins0T <= instruments.Count && curUsedT0 < 63)
+                            if (instruments is not null && curUsedT0 < 63
+                                && instruments.FirstOrDefault(i => i.Id == ins0T) is { } srcT0)
                             {
-                                InstrumentDef clT0 = instruments[ins0T - 1].Clone();
-                                clT0.Sr = sr0Arg;
-                                clT0.Id = instruments.Count + 1;
-                                instruments.Add(clT0);
-                                TrackerRow r0 = chRows[fallback0][0];
-                                r0.Inst = (byte)instruments.Count;
-                                chRows[fallback0][0] = r0;
+                                int nextId = (instruments.Count > 0 ? instruments.Max(i => i.Id) : 0) + 1;
+                                if (nextId <= 63)
+                                {
+                                    InstrumentDef clT0 = srcT0.Clone();
+                                    clT0.Sr = sr0Arg;
+                                    clT0.Id = nextId;
+                                    instruments.Add(clT0);
+                                    TrackerRow r0 = chRows[fallback0][0];
+                                    r0.Inst = (byte)nextId;
+                                    chRows[fallback0][0] = r0;
+                                }
                             }
                             else if (totalRows > 1 && chRows[fallback0][1].Cmd == 0)
                             {
@@ -595,16 +600,20 @@ public static class Expression
                                                 chRows[cBk][rBk] = bkRow;
                                                 return;
                                             }
-                                            if (insBk >= 1 && insBk <= instruments.Count)
+                                            if (instruments.FirstOrDefault(i => i.Id == insBk) is { } srcBk)
                                             {
-                                                InstrumentDef cloneIns = instruments[insBk - 1].Clone();
-                                                cloneIns.Sr = srBk;
-                                                cloneIns.Id = instruments.Count + 1;
-                                                instruments.Add(cloneIns);
-                                                byte newId = (byte)instruments.Count;
-                                                eqBakeCache[bkKey] = newId;
-                                                bkRow.Inst = newId;
-                                                chRows[cBk][rBk] = bkRow;
+                                                int nextId = (instruments.Count > 0 ? instruments.Max(i => i.Id) : 0) + 1;
+                                                if (nextId <= 63)
+                                                {
+                                                    InstrumentDef cloneIns = srcBk.Clone();
+                                                    cloneIns.Sr = srBk;
+                                                    cloneIns.Id = nextId;
+                                                    instruments.Add(cloneIns);
+                                                    byte newId = (byte)nextId;
+                                                    eqBakeCache[bkKey] = newId;
+                                                    bkRow.Inst = newId;
+                                                    chRows[cBk][rBk] = bkRow;
+                                                }
                                             }
                                         }
 

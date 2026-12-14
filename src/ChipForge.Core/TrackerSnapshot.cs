@@ -69,6 +69,7 @@ public sealed class PreviewTrackerSnapshot
     public required TrackerRow[][] ChannelRows { get; init; }
     public required IReadOnlyList<IReadOnlyList<TrackerRow>> Patterns { get; init; }
     public required IReadOnlyList<IReadOnlyList<TrackerOrderEntry>> ChannelOrders { get; init; }
+    public IReadOnlyList<int> ChannelLoopOrderIndices { get; init; } = [];
     public required int BasePatternLen { get; init; }
     public required double ReusePct { get; init; }
     public required IReadOnlyList<InstrumentDef> Instruments { get; init; }
@@ -783,6 +784,7 @@ public sealed class PreviewTrackerSnapshot
 
         List<IReadOnlyList<TrackerRow>> patternsOut = [];
         List<IReadOnlyList<TrackerOrderEntry>> ordersOut = [];
+        List<int> loopIndicesOut = [];
         int basePlen = Math.Clamp(barRows > 0 ? barRows : 16, 4, 128);
         double reusePct = 0.0;
 
@@ -798,7 +800,9 @@ public sealed class PreviewTrackerSnapshot
                 for (int ch = 0; ch < voices; ch++)
                 {
                     var rawOrd = ch < chOrders.Count ? chOrders[ch] : [];
-                    ordersOut.Add(DecodeOrderList(rawOrd, patternsOut));
+                    var (entries, loopIdx) = DecodeOrderListWithLoop(rawOrd, patternsOut);
+                    ordersOut.Add(entries);
+                    loopIndicesOut.Add(loopIdx);
                 }
             }
         }
@@ -808,12 +812,18 @@ public sealed class PreviewTrackerSnapshot
             // Fallback: single linear pattern chunking if pattern optimizer hits a hard GT2 limit
             patternsOut = [];
             ordersOut = [];
+            loopIndicesOut = [];
             for (int ch = 0; ch < voices; ch++)
+            {
                 ordersOut.Add([]);
+                loopIndicesOut.Add(0);
+            }
         }
 
         while (ordersOut.Count < voices)
             ordersOut.Add([]);
+        while (loopIndicesOut.Count < voices)
+            loopIndicesOut.Add(0);
 
         return new PreviewTrackerSnapshot
         {
@@ -831,6 +841,7 @@ public sealed class PreviewTrackerSnapshot
             ChannelRows = clonedRows,
             Patterns = patternsOut,
             ChannelOrders = ordersOut,
+            ChannelLoopOrderIndices = loopIndicesOut,
             BasePatternLen = basePlen,
             ReusePct = reusePct,
             Instruments = instruments.ToArray(),
@@ -838,41 +849,180 @@ public sealed class PreviewTrackerSnapshot
         };
     }
 
-    public static List<TrackerOrderEntry> DecodeOrderList(
+    /// <summary>Builds a complete snapshot directly from a user-edited <see cref="MutableArrangementData"/> without running <see cref="PatternOptimizer"/>.</summary>
+    public static PreviewTrackerSnapshot BuildFromArrangement(
+        MutableArrangementData arrangement,
+        TrackerRow[][] chRows,
+        int totalRows,
+        double secPerRow,
+        int barRows,
+        int beatRows,
+        int stropheStrideRows,
+        int stropheCount,
+        int tsNum,
+        int tsDen,
+        int numSids,
+        IReadOnlyList<SidChipModel> chipModels,
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        double[]? rowTimesSec = null)
+    {
+        ArgumentNullException.ThrowIfNull(arrangement);
+        int voices = Math.Clamp(numSids, 1, 3) * 3;
+        int effTotalRows = Math.Max(1, totalRows);
+        var clonedRows = new TrackerRow[voices][];
+        for (int ch = 0; ch < voices; ch++)
+        {
+            var src = ch < chRows.Length ? chRows[ch] : [];
+            var dst = new TrackerRow[Math.Max(effTotalRows, src.Length)];
+            for (int r = 0; r < dst.Length; r++)
+                dst[r] = r < src.Length ? src[r] : TrackerRow.Empty;
+            clonedRows[ch] = dst;
+        }
+
+        var patternsOut = arrangement.Patterns
+            .Select(p => (IReadOnlyList<TrackerRow>)p.ToTrackerRows().ToArray())
+            .ToList();
+
+        var ordersOut = new List<IReadOnlyList<TrackerOrderEntry>>(voices);
+        var loopIndicesOut = new List<int>(voices);
+        int totalInstances = 0;
+
+        for (int ch = 0; ch < voices; ch++)
+        {
+            if (ch < arrangement.ChannelOrders.Count)
+            {
+                var chOrd = arrangement.ChannelOrders[ch];
+                var entries = new List<TrackerOrderEntry>(chOrd.Slots.Count);
+                int curRow = 0;
+                for (int s = 0; s < chOrd.Slots.Count; s++)
+                {
+                    var slot = chOrd.Slots[s];
+                    int pid = slot.PatternId;
+                    int plen = pid >= 0 && pid < patternsOut.Count
+                        ? Math.Max(1, patternsOut[pid].Count)
+                        : Math.Max(1, barRows);
+                    int rep = Math.Clamp(slot.RepeatCount, 1, 16);
+                    int transp = Math.Clamp(slot.Transpose, -16, 14);
+                    var entry = new TrackerOrderEntry(s, pid, curRow, plen, rep, transp);
+                    entries.Add(entry);
+                    curRow += entry.TotalRows;
+                    totalInstances++;
+                }
+                ordersOut.Add(entries);
+                loopIndicesOut.Add(Math.Clamp(chOrd.LoopOrderIndex, 0, Math.Max(0, entries.Count - 1)));
+            }
+            else
+            {
+                ordersOut.Add([]);
+                loopIndicesOut.Add(0);
+            }
+        }
+
+        int basePlen = patternsOut.Count > 0
+            ? Math.Clamp(MusicMath.RoundToInt(patternsOut.Average(p => p.Count)), 1, Gt2Constants.MaxPatternRows)
+            : Math.Clamp(barRows > 0 ? barRows : 16, 4, Gt2Constants.MaxPatternRows);
+        double reusePct = totalInstances > 0
+            ? Math.Max(0.0, (1.0 - (patternsOut.Count / (double)totalInstances)) * 100.0)
+            : 0.0;
+
+        return new PreviewTrackerSnapshot
+        {
+            NumSids = Math.Clamp(numSids, 1, 3),
+            ChipModels = chipModels.ToArray(),
+            TotalRows = effTotalRows,
+            SecPerRow = secPerRow,
+            RowTimesSec = rowTimesSec,
+            BarRows = Math.Max(1, barRows),
+            BeatRows = Math.Max(1, beatRows),
+            StropheStrideRows = Math.Max(0, stropheStrideRows),
+            StropheCount = Math.Max(1, stropheCount),
+            TsNum = tsNum,
+            TsDen = tsDen,
+            ChannelRows = clonedRows,
+            Patterns = patternsOut,
+            ChannelOrders = ordersOut,
+            ChannelLoopOrderIndices = loopIndicesOut,
+            BasePatternLen = basePlen,
+            ReusePct = reusePct,
+            Instruments = instruments.ToArray(),
+            Tables = tables,
+        };
+    }
+
+    public static (List<TrackerOrderEntry> Entries, int LoopOrderIndex) DecodeOrderListWithLoop(
         byte[] rawOrder,
         IReadOnlyList<IReadOnlyList<TrackerRow>> patterns)
     {
         var result = new List<TrackerOrderEntry>();
+        var entryByteRanges = new List<(int StartByte, int EndByte)>();
         int curRow = 0;
         int curTransp = 0;
         int nextRepeat = 1;
         int orderIdx = 0;
+        int entryStartByte = -1;
+        int loopByteOffset = 0;
+        bool hasLoopByte = false;
 
         for (int i = 0; i < rawOrder.Length; i++)
         {
             byte b = rawOrder[i];
             if (b == 0xFF)
+            {
+                if (i + 1 < rawOrder.Length)
+                {
+                    loopByteOffset = rawOrder[i + 1];
+                    hasLoopByte = true;
+                }
                 break;
+            }
             if (b is >= 0xD0 and <= 0xDF)
             {
+                if (entryStartByte < 0) entryStartByte = i;
                 nextRepeat = (b - 0xD0) + 1;
                 continue;
             }
             if (b is >= 0xE0 and <= 0xFE)
             {
+                if (entryStartByte < 0) entryStartByte = i;
                 curTransp = b - 0xF0;
                 continue;
             }
 
+            int startByte = entryStartByte >= 0 ? entryStartByte : i;
+            entryStartByte = -1;
             int pid = b;
             int plen = pid >= 0 && pid < patterns.Count ? Math.Max(1, patterns[pid].Count) : 16;
             var entry = new TrackerOrderEntry(orderIdx++, pid, curRow, plen, nextRepeat, curTransp);
             result.Add(entry);
+            entryByteRanges.Add((startByte, i));
             curRow += entry.TotalRows;
             nextRepeat = 1;
         }
-        return result;
+
+        int loopIdx = 0;
+        if (hasLoopByte && entryByteRanges.Count > 0)
+        {
+            int matched = -1;
+            for (int e = 0; e < entryByteRanges.Count; e++)
+            {
+                if (loopByteOffset >= entryByteRanges[e].StartByte && loopByteOffset <= entryByteRanges[e].EndByte)
+                {
+                    matched = e;
+                    break;
+                }
+            }
+            loopIdx = matched >= 0
+                ? matched
+                : (loopByteOffset > entryByteRanges[^1].EndByte ? entryByteRanges.Count - 1 : 0);
+        }
+        return (result, loopIdx);
     }
+
+    public static List<TrackerOrderEntry> DecodeOrderList(
+        byte[] rawOrder,
+        IReadOnlyList<IReadOnlyList<TrackerRow>> patterns)
+        => DecodeOrderListWithLoop(rawOrder, patterns).Entries;
 }
 
 /// <summary>Human-readable GoatTracker 2 cell and FX formatters for the modern Tracker UI.</summary>
@@ -920,11 +1070,12 @@ public static class Gt2Formatter
             Gt2Constants.CmdVibrato => $"Vib {(data >> 4) & 0xF:X1}/{data & 0xF:X1}",
             Gt2Constants.CmdSetAd => $"AD {(data >> 4) & 0xF:X1}/{data & 0xF:X1}",
             Gt2Constants.CmdSetSr => $"SR {(data >> 4) & 0xF:X1}/{data & 0xF:X1}",
-            0x07 => $"Wav {data:X2}",
+            Gt2Constants.CmdSetWave => $"Wav {data:X2}",
             Gt2Constants.CmdSetWavePtr => $"WT ${data:X2}",
             Gt2Constants.CmdSetPulsePtr => $"PT ${data:X2}",
             Gt2Constants.CmdSetFilterPtr => $"Flt ${data:X2}",
             Gt2Constants.CmdStopFilter => data == 0 ? "FltOff" : $"Flt {data:X2}",
+            Gt2Constants.CmdSetFilterCutoff => $"Cut ${data:X2}",
             Gt2Constants.CmdSetMasterVol => $"Vol {data:X2}",
             Gt2Constants.CmdFunkTempo => $"Fnk {data:X2}",
             Gt2Constants.CmdSetTempo => $"Tpo {data:D2}",
@@ -946,11 +1097,12 @@ public static class Gt2Formatter
             Gt2Constants.CmdVibrato => $"Vibrato · Speed {(data >> 4) & 0xF:X1} / Depth {data & 0xF:X1}",
             Gt2Constants.CmdSetAd => $"Set Attack/Decay · A={(data >> 4) & 0xF:X1} D={data & 0xF:X1}",
             Gt2Constants.CmdSetSr => $"Set Sustain/Release · S={(data >> 4) & 0xF:X1} R={data & 0xF:X1}",
-            0x07 => $"Set Wave · ${data:X2}",
+            Gt2Constants.CmdSetWave => $"Set Wave · ${data:X2}",
             Gt2Constants.CmdSetWavePtr => $"Wavetable Ptr · ${data:X2}",
             Gt2Constants.CmdSetPulsePtr => $"Pulsetable Ptr · ${data:X2}",
             Gt2Constants.CmdSetFilterPtr => $"Filtertable Ptr · ${data:X2}",
             Gt2Constants.CmdStopFilter => $"Filter Control · ${data:X2}",
+            Gt2Constants.CmdSetFilterCutoff => $"Set Filter Cutoff · ${data:X2}",
             Gt2Constants.CmdSetMasterVol => $"Master Vol / Pan · ${data:X2}",
             Gt2Constants.CmdFunkTempo => $"Funk Tempo · ${data:X2}",
             Gt2Constants.CmdSetTempo => $"Tempo · {data} ticks/row",
@@ -980,6 +1132,9 @@ public static class Gt2Formatter
             Gt2Constants.FilterBp => "BP",
             Gt2Constants.FilterLpBp => "LP+BP",
             Gt2Constants.FilterHp => "HP",
+            Gt2Constants.FilterLpHp => "LP+HP",
+            Gt2Constants.FilterBpHp => "BP+HP",
+            Gt2Constants.FilterLpBpHp => "LP+BP+HP",
             _ => "OFF",
         };
     }

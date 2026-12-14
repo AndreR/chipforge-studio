@@ -323,6 +323,14 @@ public sealed class ConversionPipeline
                 returnSounding: true,
                 autotuneHook: effectiveAutotuneHook);
 
+            bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+            HashSet<int>? manualIds = null;
+            if (opts.CustomInstruments is { } midiCustom)
+            {
+                manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                    alloc.Instruments, alloc.Tables, midiCustom, is6581: is6581, standaloneMode: false);
+            }
+
             var soundingQ = (alloc.SoundingEvents ?? [])
                 .Select(s => new QuantizedEvent { R0 = s.R0, R1 = s.R1, Pitch = s.Pitch, Prog = s.Prog, Dyn = s.Dyn })
                 .ToList();
@@ -357,11 +365,24 @@ public sealed class ConversionPipeline
                     log($"  [Multi-Rate Grid] {nHalved} Takte verlustfrei halbiert (-> {totRows} Rows).");
             }
 
-            var (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
-                chRowsList, totRows, opts.PatternLen, alloc.Instruments, alloc.Tables, opts.ChannelPatternLens);
+            List<List<TrackerRow>> patterns;
+            List<byte[]> chOrders;
+            int optPatternLen;
+            double bestReuse;
+            if (opts.MutableArrangement is { Patterns.Count: > 0 } mutArr)
+            {
+                (patterns, chOrders, var mutChRows, totRows, optPatternLen, bestReuse) = BuildAndPruneMutableArrangement(
+                    mutArr, numCh, trueSecPerRow, opts.VideoStandard, multispeed, opts.TrackerOverrides, injectInitialTempo: false);
+                chRowsList = mutChRows.Select(c => c.ToList()).ToList();
+            }
+            else
+            {
+                (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
+                    chRowsList, totRows, opts.PatternLen, alloc.Instruments, alloc.Tables, opts.ChannelPatternLens);
+            }
 
             var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-                alloc.Instruments, patterns, alloc.Tables, multispeed);
+                alloc.Instruments, patterns, alloc.Tables, multispeed, manualInstrumentIds: manualIds);
 
             return new PipelineRunOutput(
                 qEvs, totRows, chRowsList, alloc.Instruments, pInsts, pPats, chOrders, pTables,
@@ -517,27 +538,20 @@ public sealed class ConversionPipeline
         int totRows;
         double secPerRow;
         TrackerRow[][] chRows;
+        MutableArrangementData? specArrangement = spec.Arrangement is { Patterns.Count: > 0 } ? spec.Arrangement : null;
 
-        if (!string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath))
+        bool isImportedSng = !string.IsNullOrWhiteSpace(spec.ImportedSngPath) && File.Exists(spec.ImportedSngPath);
+        ParsedSngSong? importedSng = null;
+        if (isImportedSng)
         {
-            var sng = SngReader.ReadFile(spec.ImportedSngPath, multispeed, spec.ImportedSngSubtuneIndex);
-            numSids = Math.Clamp(sng.NumSids, 1, 3);
+            importedSng = SngReader.ReadFile(spec.ImportedSngPath!, multispeed, spec.ImportedSngSubtuneIndex);
+            numSids = Math.Clamp(importedSng.NumSids, 1, 3);
             numCh = numSids * 3;
             if (opts.Subtunes is { Count: > 1 } && numSids <= 2)
-                return ConvertStandaloneMultiSubtune(opts, spec, sngPath, songTitle, author, copyright, numSids, numCh, sidModel, chipModels, multispeed, sng, log);
-            baseInstruments = sng.Instruments;
-            baseTables = sng.Tables;
-            totRows = Math.Max(sng.TotalRows, spec.TotalRows);
-            secPerRow = sng.SecPerRow;
-            chRows = new TrackerRow[numCh][];
-            for (int ch = 0; ch < numCh; ch++)
-            {
-                var col = new TrackerRow[totRows];
-                var src = ch < sng.ExpandedRows.Length ? sng.ExpandedRows[ch] : [];
-                for (int r = 0; r < totRows; r++)
-                    col[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
-                chRows[ch] = col;
-            }
+                return ConvertStandaloneMultiSubtune(opts, spec, sngPath, songTitle, author, copyright, numSids, numCh, sidModel, chipModels, multispeed, importedSng, log);
+            baseInstruments = importedSng.Instruments;
+            baseTables = importedSng.Tables;
+            secPerRow = importedSng.SecPerRow;
         }
         else
         {
@@ -546,41 +560,66 @@ public sealed class ConversionPipeline
             var built = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), sidModel, multispeed);
             baseInstruments = built.Instruments;
             baseTables = built.Tables;
-            totRows = spec.TotalRows;
             secPerRow = spec.SecPerRow;
-            chRows = new TrackerRow[numCh][];
-            for (int ch = 0; ch < numCh; ch++)
-            {
-                var col = new TrackerRow[totRows];
-                for (int r = 0; r < totRows; r++)
-                    col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
-                chRows[ch] = col;
-            }
         }
-        TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
 
-        bool hasInitialTempoCmd = false;
-        for (int r = 0; r < Math.Min(16, totRows) && !hasInitialTempoCmd; r++)
-            for (int ch = 0; ch < numCh; ch++)
-                if (chRows[ch][r].Cmd is Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo)
-                    hasInitialTempoCmd = true;
-
-        if (totRows > 0 && !hasInitialTempoCmd && chRows[0][0].Cmd == 0 && chRows[0][0].Data == 0)
+        bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        HashSet<int>? manualIds = null;
+        if (opts.CustomInstruments is { } customInstData)
         {
-            double frameHz = opts.VideoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
-            double tickHz = frameHz * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));
-            byte tempoTicks = (byte)Math.Clamp((int)Math.Round(secPerRow * tickHz), 3, 255);
-            var r0 = chRows[0][0];
-            r0.Cmd = Gt2Constants.CmdSetTempo;
-            r0.Data = tempoTicks;
-            chRows[0][0] = r0;
+            manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                baseInstruments, baseTables, customInstData,
+                is6581: is6581, standaloneMode: true, isImportedSng: isImportedSng);
+        }
+
+        List<List<TrackerRow>> patterns;
+        List<byte[]> chOrders;
+        int optPatternLen;
+        double bestReuse;
+
+        if (specArrangement is not null)
+        {
+            (patterns, chOrders, chRows, totRows, optPatternLen, bestReuse) = BuildAndPruneMutableArrangement(
+                specArrangement, numCh, secPerRow, opts.VideoStandard, multispeed, opts.TrackerOverrides, injectInitialTempo: true);
+        }
+        else
+        {
+            if (importedSng is not null)
+            {
+                totRows = Math.Max(importedSng.TotalRows, spec.TotalRows);
+                chRows = new TrackerRow[numCh][];
+                for (int ch = 0; ch < numCh; ch++)
+                {
+                    var col = new TrackerRow[totRows];
+                    var src = ch < importedSng.ExpandedRows.Length ? importedSng.ExpandedRows[ch] : [];
+                    for (int r = 0; r < totRows; r++)
+                        col[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
+                    chRows[ch] = col;
+                }
+            }
+            else
+            {
+                totRows = spec.TotalRows;
+                chRows = new TrackerRow[numCh][];
+                for (int ch = 0; ch < numCh; ch++)
+                {
+                    var col = new TrackerRow[totRows];
+                    for (int r = 0; r < totRows; r++)
+                        col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+                    chRows[ch] = col;
+                }
+            }
+            TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
+            InjectInitialTempoIfMissing(chRows, numCh, totRows, secPerRow, opts.VideoStandard, multispeed);
+
+            var tempRowsList = chRows.Select(c => c.ToList()).ToList();
+            (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
+                tempRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, opts.ChannelPatternLens);
         }
 
         var chRowsList = chRows.Select(c => c.ToList()).ToList();
-        var (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
-            chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, opts.ChannelPatternLens);
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            baseInstruments, patterns, baseTables, multispeed);
+            baseInstruments, patterns, baseTables, multispeed, manualInstrumentIds: manualIds);
 
         double estSec = totRows * secPerRow;
         var runOut = new PipelineRunOutput(
@@ -638,6 +677,15 @@ public sealed class ConversionPipeline
             baseTables = built.Tables;
         }
 
+        bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        HashSet<int>? manualIds = null;
+        if (opts.CustomInstruments is { } customInstData)
+        {
+            manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                baseInstruments, baseTables, customInstData,
+                is6581: is6581, standaloneMode: true, isImportedSng: importedSng is not null);
+        }
+
         var pooledPatterns = new List<List<TrackerRow>>();
         var patLookup = new Dictionary<PatternKey, int>();
         var subtuneOrders = new List<IReadOnlyList<byte[]>>(opts.Subtunes!.Count);
@@ -652,73 +700,69 @@ public sealed class ConversionPipeline
 
             int totRows;
             double secPerRow;
-            var chRows = new TrackerRow[numCh][];
-            if (subIdx == 0 && importedSng is not null)
+            List<List<TrackerRow>> subPatterns;
+            List<byte[]> remappedOrders;
+            IReadOnlySet<int>? referencedPids = null;
+
+            if (subSpec.Arrangement is { Patterns.Count: > 0 } subArr)
             {
-                totRows = Math.Max(importedSng.TotalRows, subSpec.TotalRows);
-                secPerRow = importedSng.SecPerRow;
-                for (int ch = 0; ch < numCh; ch++)
-                {
-                    var col = new TrackerRow[totRows];
-                    var src = ch < importedSng.ExpandedRows.Length ? importedSng.ExpandedRows[ch] : [];
-                    for (int r = 0; r < totRows; r++)
-                        col[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
-                    chRows[ch] = col;
-                }
+                secPerRow = (subIdx == 0 && importedSng is not null) ? importedSng.SecPerRow : subSpec.SecPerRow;
+                List<MutableChannelOrderList> workingOrders;
+                (subPatterns, workingOrders, _, totRows) = BuildFromMutableArrangement(
+                    subArr, numCh, secPerRow, opts.VideoStandard, multispeed, sub.TrackerOverrides, injectInitialTempo: true);
+                referencedPids = CollectReferencedPatternIds(workingOrders);
+                remappedOrders = PoolAndRemapMutableOrders(
+                    subPatterns, workingOrders, pooledPatterns, patLookup, referencedPids,
+                    maxPatterns: Gt2Constants.MaxPatterns, subtuneIndexForError: subIdx);
             }
             else
             {
-                totRows = subSpec.TotalRows;
-                secPerRow = subSpec.SecPerRow;
-                for (int ch = 0; ch < numCh; ch++)
+                var chRows = new TrackerRow[numCh][];
+                if (subIdx == 0 && importedSng is not null)
                 {
-                    var col = new TrackerRow[totRows];
-                    for (int r = 0; r < totRows; r++)
-                        col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
-                    chRows[ch] = col;
+                    totRows = Math.Max(importedSng.TotalRows, subSpec.TotalRows);
+                    secPerRow = importedSng.SecPerRow;
+                    for (int ch = 0; ch < numCh; ch++)
+                    {
+                        var col = new TrackerRow[totRows];
+                        var src = ch < importedSng.ExpandedRows.Length ? importedSng.ExpandedRows[ch] : [];
+                        for (int r = 0; r < totRows; r++)
+                            col[r] = r < src.Length ? src[r] : new TrackerRow { Note = Gt2Constants.NoteRest };
+                        chRows[ch] = col;
+                    }
                 }
-            }
-
-            TrackerCellOverride.ApplyTo(chRows, sub.TrackerOverrides);
-
-            if (totRows > 0 && chRows[0][0].Cmd == 0 && chRows[0][0].Data == 0)
-            {
-                byte tempoTicks = (byte)Math.Clamp((int)Math.Round(secPerRow * tickHz), 3, 255);
-                var r0 = chRows[0][0];
-                r0.Cmd = Gt2Constants.CmdSetTempo;
-                r0.Data = tempoTicks;
-                chRows[0][0] = r0;
-            }
-
-            var chRowsList = chRows.Select(c => c.ToList()).ToList();
-            var (subPatterns, subOrders, _, _) = PatternOptimizer.OptimizePatternsAndOrderlists(
-                chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, opts.ChannelPatternLens);
-
-            var idMap = new Dictionary<int, int>(subPatterns.Count);
-            for (int pid = 0; pid < subPatterns.Count; pid++)
-            {
-                var pat = subPatterns[pid];
-                var key = new PatternKey(pat);
-                if (!patLookup.TryGetValue(key, out int pooledId))
+                else
                 {
-                    if (pooledPatterns.Count >= 208)
-                        throw new InvalidOperationException($"Multi-subtune song exceeds the GoatTracker GTS5 limit of 208 unique patterns (subtune {subIdx + 1}).");
-                    pooledId = pooledPatterns.Count;
-                    pooledPatterns.Add(pat);
-                    patLookup[key] = pooledId;
+                    totRows = subSpec.TotalRows;
+                    secPerRow = subSpec.SecPerRow;
+                    for (int ch = 0; ch < numCh; ch++)
+                    {
+                        var col = new TrackerRow[totRows];
+                        for (int r = 0; r < totRows; r++)
+                            col[r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+                        chRows[ch] = col;
+                    }
                 }
-                idMap[pid] = pooledId;
+
+                TrackerCellOverride.ApplyTo(chRows, sub.TrackerOverrides);
+                InjectInitialTempoIfMissing(chRows, numCh, totRows, secPerRow, opts.VideoStandard, multispeed);
+
+                var chRowsList = chRows.Select(c => c.ToList()).ToList();
+                var patLens = sub.ChannelPatternLens ?? opts.ChannelPatternLens;
+                List<byte[]> subOrders;
+                (subPatterns, subOrders, _, _) = PatternOptimizer.OptimizePatternsAndOrderlists(
+                    chRowsList, totRows, opts.PatternLen, baseInstruments, baseTables, patLens);
+                remappedOrders = PoolAndRemapPatterns(
+                    subPatterns, subOrders, pooledPatterns, patLookup, referencedPids: null,
+                    maxPatterns: Gt2Constants.MaxPatterns, subtuneIndexForError: subIdx);
             }
 
-            var remappedOrders = new List<byte[]>(subOrders.Count);
-            foreach (var ord in subOrders)
-                remappedOrders.Add(RemapOrderlistBytes(ord, idMap));
             subtuneOrders.Add(remappedOrders);
             totalEstSec += totRows * secPerRow;
         }
 
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            baseInstruments, pooledPatterns, baseTables, multispeed);
+            baseInstruments, pooledPatterns, baseTables, multispeed, manualInstrumentIds: manualIds);
         var pPatsRo = pPats.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
 
         byte[] sngBytes = DualSid.SerializeMultiSubtuneSng(
@@ -748,6 +792,368 @@ public sealed class ConversionPipeline
         };
     }
 
+    private static void InjectInitialTempoIfMissing(
+        TrackerRow[][] chRows,
+        int numCh,
+        int totRows,
+        double secPerRow,
+        VideoStandard videoStandard,
+        int multispeed)
+    {
+        if (totRows <= 0 || numCh <= 0) return;
+        for (int r = 0; r < Math.Min(16, totRows); r++)
+            for (int ch = 0; ch < numCh; ch++)
+                if (chRows[ch][r].Cmd is Gt2Constants.CmdSetTempo or Gt2Constants.CmdFunkTempo)
+                    return;
+
+        if (chRows[0][0].Cmd == 0 && chRows[0][0].Data == 0)
+        {
+            double frameHz = videoStandard == VideoStandard.Ntsc ? 60.0 : 50.0;
+            double tickHz = frameHz * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed));
+            byte tempoTicks = (byte)Math.Clamp((int)Math.Round(secPerRow * tickHz), 3, 255);
+            var r0 = chRows[0][0];
+            r0.Cmd = Gt2Constants.CmdSetTempo;
+            r0.Data = tempoTicks;
+            chRows[0][0] = r0;
+        }
+    }
+
+    private static (List<List<TrackerRow>> Patterns, List<byte[]> ChOrders, TrackerRow[][] ChRows, int TotRows, int OptPatternLen, double BestReuse)
+        BuildAndPruneMutableArrangement(
+            MutableArrangementData arr,
+            int numCh,
+            double secPerRow,
+            VideoStandard videoStandard,
+            int multispeed,
+            IReadOnlyList<TrackerCellOverride>? overrides,
+            bool injectInitialTempo)
+    {
+        var (rawPatterns, workingOrders, chRows, totRows) = BuildFromMutableArrangement(
+            arr, numCh, secPerRow, videoStandard, multispeed, overrides, injectInitialTempo);
+        var referencedPids = CollectReferencedPatternIds(workingOrders);
+        var prunedPatterns = new List<List<TrackerRow>>(rawPatterns.Count);
+        var chOrders = PoolAndRemapMutableOrders(
+            rawPatterns, workingOrders, prunedPatterns, dedupLookup: null, referencedPids, Gt2Constants.MaxPatterns);
+        if (prunedPatterns.Count == 0)
+        {
+            var empty = new TrackerRow[16];
+            Array.Fill(empty, TrackerRow.Empty);
+            prunedPatterns.Add([.. empty]);
+        }
+        int optPatternLen = Math.Clamp(MusicMath.RoundToInt(prunedPatterns.Average(p => p.Count)), 1, Gt2Constants.MaxPatternRows);
+        int totalInstances = 0;
+        foreach (var ord in chOrders)
+        {
+            for (int i = 0; i < ord.Length; i++)
+            {
+                byte b = ord[i];
+                if (b == 0xFF) break;
+                if (b < 0xD0) totalInstances++;
+            }
+        }
+        double bestReuse = totalInstances > 0 ? Math.Max(0.0, (1.0 - (prunedPatterns.Count / (double)totalInstances)) * 100.0) : 0.0;
+        return (prunedPatterns, chOrders, chRows, totRows, optPatternLen, bestReuse);
+    }
+
+    private static (List<List<TrackerRow>> Patterns, List<MutableChannelOrderList> WorkingOrders, TrackerRow[][] ChRows, int TotRows)
+        BuildFromMutableArrangement(
+            MutableArrangementData arr,
+            int numCh,
+            double secPerRow,
+            VideoStandard videoStandard,
+            int multispeed,
+            IReadOnlyList<TrackerCellOverride>? overrides,
+            bool injectInitialTempo)
+    {
+        var chRows = arr.ExpandToChannelRows(numCh, out int totRows);
+        totRows = Math.Max(1, totRows);
+        TrackerCellOverride.ApplyTo(chRows, overrides);
+        if (injectInitialTempo)
+            InjectInitialTempoIfMissing(chRows, numCh, totRows, secPerRow, videoStandard, multispeed);
+
+        var patterns = arr.Patterns.Select(p => p.ToTrackerRows()).ToList();
+        if (patterns.Count == 0)
+        {
+            var empty = new TrackerRow[16];
+            Array.Fill(empty, TrackerRow.Empty);
+            patterns.Add([.. empty]);
+        }
+
+        var workingOrders = new List<MutableChannelOrderList>(numCh);
+        for (int ch = 0; ch < numCh; ch++)
+        {
+            workingOrders.Add(ch < arr.ChannelOrders.Count
+                ? arr.ChannelOrders[ch].Clone()
+                : new MutableChannelOrderList
+                {
+                    Slots = [new MutableOrderSlot { PatternId = 0, RepeatCount = 1, Transpose = 0 }],
+                    LoopOrderIndex = 0,
+                });
+        }
+
+        var refCounts = new Dictionary<int, int>();
+        foreach (var chOrd in workingOrders)
+        {
+            foreach (var sl in chOrd.Slots)
+            {
+                if (sl.PatternId >= 0 && sl.PatternId < patterns.Count)
+                    refCounts[sl.PatternId] = refCounts.GetValueOrDefault(sl.PatternId) + 1;
+            }
+        }
+
+        var materializedOverrides = new Dictionary<PatternKey, int>();
+
+        static TrackerRow TransposeCell(TrackerRow cell, int delta)
+        {
+            if (delta != 0 && cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                cell.Note = (byte)Math.Clamp(cell.Note + delta, Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+            return cell;
+        }
+
+        static bool RowEquals(TrackerRow a, TrackerRow b) =>
+            a.Note == b.Note && a.Inst == b.Inst && a.Cmd == b.Cmd && a.Data == b.Data;
+
+        static bool RowsEqual(IReadOnlyList<TrackerRow> a, IReadOnlyList<TrackerRow> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (!RowEquals(a[i], b[i])) return false;
+            }
+            return true;
+        }
+
+        int AllocateOverridePattern(List<TrackerRow> rows)
+        {
+            var key = new PatternKey(rows);
+            if (materializedOverrides.TryGetValue(key, out int existingPid))
+                return existingPid;
+            int newPid = patterns.Count;
+            patterns.Add(rows);
+            materializedOverrides[key] = newPid;
+            return newPid;
+        }
+
+        for (int ch = 0; ch < numCh; ch++)
+        {
+            var chOrd = workingOrders[ch];
+            if (chOrd.Slots.Count == 0)
+                continue;
+
+            int curRow = 0;
+            var newSlots = new List<MutableOrderSlot>(chOrd.Slots.Count);
+            var firstNewIndexByOrigSlot = new int[chOrd.Slots.Count];
+
+            for (int s = 0; s < chOrd.Slots.Count; s++)
+            {
+                firstNewIndexByOrigSlot[s] = newSlots.Count;
+                var sl = chOrd.Slots[s];
+                int pid = sl.PatternId;
+                bool validPid = pid >= 0 && pid < patterns.Count;
+                List<TrackerRow> basePat = validPid ? patterns[pid] : [.. Enumerable.Repeat(TrackerRow.Empty, 16)];
+                int pLen = Math.Max(1, basePat.Count);
+                int rep = Math.Clamp(sl.RepeatCount, 1, 16);
+                int transp = Math.Clamp(sl.Transpose, -16, 14);
+
+                var repeatRows = new List<TrackerRow>[rep];
+                var repeatMatchesBase = new bool[rep];
+                bool anyDiff = false;
+
+                for (int rIdx = 0; rIdx < rep; rIdx++)
+                {
+                    int repStart = curRow + rIdx * pLen;
+                    bool matches = true;
+                    var rowsForRep = new List<TrackerRow>(pLen);
+                    for (int pr = 0; pr < pLen; pr++)
+                    {
+                        int dstR = repStart + pr;
+                        TrackerRow baseRow = pr < basePat.Count ? basePat[pr] : TrackerRow.Empty;
+                        TrackerRow expected = TransposeCell(baseRow, transp);
+                        if (dstR < totRows)
+                        {
+                            TrackerRow actual = chRows[ch][dstR];
+                            if (RowEquals(actual, expected))
+                            {
+                                rowsForRep.Add(baseRow);
+                            }
+                            else
+                            {
+                                matches = false;
+                                rowsForRep.Add(TransposeCell(actual, -transp));
+                            }
+                        }
+                        else
+                        {
+                            rowsForRep.Add(baseRow);
+                        }
+                    }
+                    repeatRows[rIdx] = rowsForRep;
+                    repeatMatchesBase[rIdx] = matches;
+                    if (!matches) anyDiff = true;
+                }
+
+                curRow += pLen * rep;
+
+                if (!anyDiff)
+                {
+                    newSlots.Add(sl);
+                    continue;
+                }
+
+                bool allRepsSame = true;
+                for (int rIdx = 1; rIdx < rep; rIdx++)
+                {
+                    if (!RowsEqual(repeatRows[0], repeatRows[rIdx]))
+                    {
+                        allRepsSame = false;
+                        break;
+                    }
+                }
+
+                if (allRepsSame)
+                {
+                    int targetPid;
+                    if (validPid && refCounts.GetValueOrDefault(pid) == 1)
+                    {
+                        patterns[pid] = repeatRows[0];
+                        targetPid = pid;
+                    }
+                    else
+                    {
+                        if (validPid)
+                            refCounts[pid] = Math.Max(0, refCounts.GetValueOrDefault(pid) - 1);
+                        targetPid = AllocateOverridePattern(repeatRows[0]);
+                    }
+                    newSlots.Add(new MutableOrderSlot
+                    {
+                        PatternId = targetPid,
+                        RepeatCount = rep,
+                        Transpose = sl.Transpose,
+                    });
+                }
+                else
+                {
+                    // Different repeat iterations of this slot diverged: unroll and coalesce adjacent identical repeats.
+                    if (validPid && repeatMatchesBase.All(m => !m))
+                        refCounts[pid] = Math.Max(0, refCounts.GetValueOrDefault(pid) - 1);
+
+                    int rIdx = 0;
+                    while (rIdx < rep)
+                    {
+                        int runLen = 1;
+                        while (rIdx + runLen < rep && RowsEqual(repeatRows[rIdx], repeatRows[rIdx + runLen]))
+                            runLen++;
+
+                        int runPid = repeatMatchesBase[rIdx] && validPid
+                            ? pid
+                            : AllocateOverridePattern(repeatRows[rIdx]);
+                        newSlots.Add(new MutableOrderSlot
+                        {
+                            PatternId = runPid,
+                            RepeatCount = runLen,
+                            Transpose = sl.Transpose,
+                        });
+                        rIdx += runLen;
+                    }
+                }
+            }
+
+            int origLoop = Math.Clamp(chOrd.LoopOrderIndex, 0, chOrd.Slots.Count - 1);
+            chOrd.Slots = newSlots;
+            chOrd.LoopOrderIndex = newSlots.Count > 0 ? firstNewIndexByOrigSlot[origLoop] : 0;
+        }
+
+        return (patterns, workingOrders, chRows, totRows);
+    }
+
+    private static HashSet<int> CollectReferencedPatternIds(IReadOnlyList<MutableChannelOrderList> orders)
+    {
+        var usedSet = new HashSet<int>();
+        foreach (var ord in orders)
+        {
+            foreach (var sl in ord.Slots)
+                usedSet.Add(sl.PatternId);
+        }
+        return usedSet;
+    }
+
+    private static Dictionary<int, int> PoolPatternSubset(
+        IReadOnlyList<List<TrackerRow>> subPatterns,
+        List<List<TrackerRow>> targetPatterns,
+        Dictionary<PatternKey, int>? dedupLookup,
+        IReadOnlySet<int>? referencedPids,
+        int maxPatterns,
+        int? subtuneIndexForError)
+    {
+        var idMap = new Dictionary<int, int>(subPatterns.Count);
+        for (int pid = 0; pid < subPatterns.Count; pid++)
+        {
+            if (referencedPids is not null && !referencedPids.Contains(pid))
+                continue;
+            var pat = subPatterns[pid];
+            int pooledId;
+            if (dedupLookup is not null)
+            {
+                var key = new PatternKey(pat);
+                if (!dedupLookup.TryGetValue(key, out pooledId))
+                {
+                    if (targetPatterns.Count >= maxPatterns)
+                    {
+                        string subSuffix = subtuneIndexForError.HasValue ? $" (subtune {subtuneIndexForError.Value + 1})" : "";
+                        throw new InvalidOperationException($"Multi-subtune song exceeds the GoatTracker GTS5 limit of {maxPatterns} unique patterns{subSuffix}.");
+                    }
+                    pooledId = targetPatterns.Count;
+                    targetPatterns.Add(pat);
+                    dedupLookup[key] = pooledId;
+                }
+            }
+            else
+            {
+                if (targetPatterns.Count >= maxPatterns)
+                {
+                    string subSuffix = subtuneIndexForError.HasValue ? $" (subtune {subtuneIndexForError.Value + 1})" : "";
+                    throw new InvalidOperationException($"Song exceeds the GoatTracker GTS5 limit of {maxPatterns} unique patterns{subSuffix}.");
+                }
+                pooledId = targetPatterns.Count;
+                targetPatterns.Add(pat);
+            }
+            idMap[pid] = pooledId;
+        }
+        return idMap;
+    }
+
+    private static List<byte[]> PoolAndRemapMutableOrders(
+        IReadOnlyList<List<TrackerRow>> subPatterns,
+        IReadOnlyList<MutableChannelOrderList> workingOrders,
+        List<List<TrackerRow>> targetPatterns,
+        Dictionary<PatternKey, int>? dedupLookup,
+        IReadOnlySet<int>? referencedPids = null,
+        int maxPatterns = Gt2Constants.MaxPatterns,
+        int? subtuneIndexForError = null)
+    {
+        var idMap = PoolPatternSubset(subPatterns, targetPatterns, dedupLookup, referencedPids, maxPatterns, subtuneIndexForError);
+        var remappedOrders = new List<byte[]>(workingOrders.Count);
+        foreach (var ord in workingOrders)
+            remappedOrders.Add(PatternOptimizer.EncodeMutableOrderlistBytes(ord, idMap));
+        return remappedOrders;
+    }
+
+    private static List<byte[]> PoolAndRemapPatterns(
+        IReadOnlyList<List<TrackerRow>> subPatterns,
+        IReadOnlyList<byte[]> subOrders,
+        List<List<TrackerRow>> targetPatterns,
+        Dictionary<PatternKey, int>? dedupLookup,
+        IReadOnlySet<int>? referencedPids = null,
+        int maxPatterns = Gt2Constants.MaxPatterns,
+        int? subtuneIndexForError = null)
+    {
+        var idMap = PoolPatternSubset(subPatterns, targetPatterns, dedupLookup, referencedPids, maxPatterns, subtuneIndexForError);
+        var remappedOrders = new List<byte[]>(subOrders.Count);
+        foreach (var ord in subOrders)
+            remappedOrders.Add(RemapOrderlistBytes(ord, idMap));
+        return remappedOrders;
+    }
+
     private static byte[] RemapOrderlistBytes(byte[] rawOrder, IReadOnlyDictionary<int, int> idMap)
     {
         var remapped = (byte[])rawOrder.Clone();
@@ -757,7 +1163,11 @@ public sealed class ConversionPipeline
             if (b == 0xFF)
                 break;
             if (b < 0xD0)
-                remapped[i] = (byte)idMap[b];
+            {
+                remapped[i] = idMap.TryGetValue(b, out int newPid)
+                    ? (byte)newPid
+                    : (byte)0;
+            }
         }
         return remapped;
     }
@@ -831,9 +1241,9 @@ public sealed class ConversionPipeline
                         curMaxSoundRows = 2;
                     else if (GmPrograms.PercussionTransientInsts.Contains(curInst))
                         curMaxSoundRows = 6;
-                    else if (curInst >= 1 && curInst <= o.UnprunedInstruments.Count)
+                    else if (o.UnprunedInstruments.FirstOrDefault(i => i.Id == curInst) is { } curInsObj)
                     {
-                        int bs = o.UnprunedInstruments[curInst - 1].BaseS;
+                        int bs = curInsObj.BaseS;
                         curMaxSoundRows = bs <= 6 ? 6 + bs : null;
                     }
                     else
@@ -941,7 +1351,8 @@ public sealed class ConversionPipeline
             return (resDual.Ok, sidPath, resDual.BinSize, resDual.ZxSize);
         }
 
-        File.WriteAllBytes(sngPath, sngBytes);
+        if (commit)
+            File.WriteAllBytes(sngPath, sngBytes);
 
         string gt2Reloc = ExternalTools.ResolveExecutable(gt2RelocExplicit, "GT2RELOC", "gt2reloc", MidiParser.Gt2RelocExe);
         string zx02 = ExternalTools.ResolveExecutable(zx02Explicit, "ZX02_EXE", "zx02", MidiParser.Zx02Exe);
@@ -1019,7 +1430,7 @@ public sealed class ConversionPipeline
                 if (binSize <= 6138 && File.Exists(tmpZx))
                     File.Copy(tmpZx, zx02Path, overwrite: true);
             }
-            return (true, sidPath, binSize, zxSize);
+            return (shouldCommit, sidPath, binSize, zxSize);
         }
         finally
         {
@@ -1130,6 +1541,9 @@ public sealed class ConversionPipeline
 
     private static void CompactMinorSrChanges(List<List<TrackerRow>> chRows, List<InstrumentDef> insts, int quantStep)
     {
+        var instById = new Dictionary<int, InstrumentDef>(insts.Count);
+        foreach (var inst in insts)
+            instById[inst.Id] = inst;
         int tol = quantStep <= 1 ? 1 : 3;
         int step = quantStep <= 1 ? 2 : 4;
         foreach (var ch in chRows)
@@ -1139,9 +1553,8 @@ public sealed class ConversionPipeline
             {
                 var row = ch[r];
                 if (row.Inst > 0) curIns = row.Inst;
-                if (row.Cmd == 0x06 && curIns >= 1 && curIns <= insts.Count)
+                if (row.Cmd == 0x06 && instById.TryGetValue(curIns, out var ins))
                 {
-                    var ins = insts[curIns - 1];
                     int sVal = (row.Data >> 4) & 0x0F;
                     int rVal = row.Data & 0x0F;
                     if (rVal == ins.BaseR && Math.Abs(ins.BaseS - sVal) <= tol)

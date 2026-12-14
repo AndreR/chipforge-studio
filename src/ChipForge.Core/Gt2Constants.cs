@@ -23,10 +23,12 @@ public static class Gt2Constants
     public const byte CmdVibrato = 0x04;
     public const byte CmdSetAd = 0x05;
     public const byte CmdSetSr = 0x06;
+    public const byte CmdSetWave = 0x07;
     public const byte CmdSetWavePtr = 0x08;
     public const byte CmdSetPulsePtr = 0x09;
     public const byte CmdSetFilterPtr = 0x0A;
     public const byte CmdStopFilter = 0x0B;
+    public const byte CmdSetFilterCutoff = 0x0C;
     public const byte CmdSetMasterVol = 0x0D;
     public const byte CmdFunkTempo = 0x0E;
     public const byte CmdSetTempo = 0x0F;
@@ -57,6 +59,9 @@ public static class Gt2Constants
     public const byte FilterBp = 0xA0;
     public const byte FilterLpBp = 0xB0;
     public const byte FilterHp = 0xC0;
+    public const byte FilterLpHp = 0xD0;
+    public const byte FilterBpHp = 0xE0;
+    public const byte FilterLpBpHp = 0xF0;
 
     // Table markers
     public const byte TableEndJump = 0xFF;
