@@ -231,7 +231,7 @@
           <Border Width="1" Height="12" Background="{DynamicResource LineSubtleBrush}" />
           <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
             <TextBlock Text="TABLES" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-            <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextPrimaryBrush}"
+            <TextBlock Classes="mono" FontSize="10.5" Foreground="{Binding Tracker.TablesStatusBrush}"
                        Text="{Binding Tracker.TablesBudgetText}" VerticalAlignment="Center" />
           </StackPanel>
           <Border Width="1" Height="12" Background="{DynamicResource LineSubtleBrush}" />
@@ -477,14 +477,18 @@
           <Border Grid.Row="3" Background="{DynamicResource BgPanelBrush}" Padding="9,8" MinHeight="120"
                   IsVisible="{Binding Tracker.HasFocusedInstrument}">
             <Grid RowDefinitions="Auto,*" RowSpacing="6">
-              <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+              <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
                 <StackPanel Grid.Column="0" Spacing="1">
                   <TextBlock Text="{Binding Tracker.FocusedInstrumentTitle}" FontSize="11.5" FontWeight="SemiBold"
                              Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
                   <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}"
                              Text="{Binding Tracker.FocusedInstrumentMeta}" />
                 </StackPanel>
-                <Button Grid.Column="1" Classes="primary dense" Padding="8,3" MinHeight="24"
+                <Button x:Name="ApplyInstToSelBtn" Grid.Column="1" Classes="subtle dense" Padding="7,3" MinHeight="24"
+                        Content="{l:T TrackerApplyInstBtn}"
+                        ToolTip.Tip="{l:T TrackerApplyInstTip}"
+                        Click="OnApplyFocusedInstToSelectionClick" VerticalAlignment="Center" />
+                <Button Grid.Column="2" Classes="primary dense" Padding="8,3" MinHeight="24"
                         Content="Synth ↗"
                         ToolTip.Tip="{l:T TrackerOpenInSynthTip}"
                         Click="OnOpenFocusedInSynthClick" VerticalAlignment="Center" />
@@ -563,6 +567,11 @@
             <TextBlock Text="{l:T TrackerDrumNoPatchesHint}"
                        IsVisible="{Binding Tracker.HasFallbackDrumInstruments}"
                        FontSize="10" Foreground="{DynamicResource WarnBrush}" VerticalAlignment="Center" />
+            <Button Name="CreateSidDrumKitBtn" Classes="dense" Padding="7,2" MinHeight="22" FontSize="10"
+                    IsVisible="{Binding Tracker.HasFallbackDrumInstruments}"
+                    Content="{l:T TrackerCreateDrumKitBtn}"
+                    ToolTip.Tip="{l:T TrackerCreateDrumKitTip}"
+                    Click="OnCreateSidDrumKitClick" />
           </FlexPanel>
           <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="4" RowSpacing="3">
             <Button Classes="ghost dense" Padding="7,2" MinHeight="22" FontSize="10"
@@ -941,38 +950,62 @@
           </DockPanel>
 
           <Grid ColumnDefinitions="*,*" ColumnSpacing="18">
-            <Grid Grid.Column="0" ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
-              <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Space" />
-              <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScEditMode}" />
-              <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+K" />
-              <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScCmdPalette}" />
-              <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+H" />
-              <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScFindReplace}" />
-              <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="F6 / F7" />
-              <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScPlayCursor}" />
-              <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+Space" />
-              <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScRowAudition}" />
-              <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScBlockKeys}" />
-              <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScBlockSelect}" />
-              <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+C/X/V" />
-              <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScCopyCutPaste}" />
+            <Grid Grid.Column="0" ColumnDefinitions="126,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="8">
+              <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+N" />
+              <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScNewSong}" />
+              <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Space" />
+              <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScEditMode}" />
+              <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+K" />
+              <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScCmdPalette}" />
+              <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+H" />
+              <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScFindReplace}" />
+              <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+F5" />
+              <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScPlayFromStart}" />
+              <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="F6 / F7" />
+              <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScPlayCursor}" />
+              <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="F8" />
+              <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScStopPlayback}" />
+              <TextBlock Grid.Row="7" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+L" />
+              <TextBlock Grid.Row="7" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScLoopPattern}" />
+              <TextBlock Grid.Row="8" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="F9 / F10" />
+              <TextBlock Grid.Row="8" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScMuteSoloVoice}" />
+              <TextBlock Grid.Row="9" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+1..9" />
+              <TextBlock Grid.Row="9" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScMuteSoloDigit}" />
+              <TextBlock Grid.Row="10" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Shift+Esc" />
+              <TextBlock Grid.Row="10" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScPanic}" />
+              <TextBlock Grid.Row="11" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+Space" />
+              <TextBlock Grid.Row="11" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScRowAudition}" />
+              <TextBlock Grid.Row="12" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Tab / Sh+Tab" />
+              <TextBlock Grid.Row="12" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScSwitchVoice}" />
             </Grid>
 
-            <Grid Grid.Column="1" ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
-              <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+↑/↓" />
-              <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScTransposeSemi}" />
-              <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+Shift+↑/↓" />
-              <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScTransposeOct}" />
-              <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+I" />
-              <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScFxInterp}" />
-              <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScRowKeys}" />
-              <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScRowInsertDel}" />
-              <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+Z/Y" />
-              <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScUndoRedo}" />
-              <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="1 / -" />
-              <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScGateOff}" />
-              <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text=", / ." />
-              <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScOctave}" />
+            <Grid Grid.Column="1" ColumnDefinitions="126,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="8">
+              <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScBlockKeys}" />
+              <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScBlockSelect}" />
+              <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+A" />
+              <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScSelectCycle}" />
+              <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+C/X/V" />
+              <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScCopyCutPaste}" />
+              <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+Shift+V" />
+              <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScMixPaste}" />
+              <TextBlock Grid.Row="4" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+F" />
+              <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScFlood}" />
+              <TextBlock Grid.Row="5" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+I" />
+              <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScFxInterp}" />
+              <TextBlock Grid.Row="6" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Alt+↑/↓ / Sh" />
+              <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScTranspose}" />
+              <TextBlock Grid.Row="7" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="{l:T TrackerScRowKeys}" />
+              <TextBlock Grid.Row="7" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScRowInsertDel}" />
+              <TextBlock Grid.Row="8" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+Ins / Ctrl+Shift+Back" />
+              <TextBlock Grid.Row="8" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScRowInsertDelAll}" />
+              <TextBlock Grid.Row="9" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="1/- · +/=" />
+              <TextBlock Grid.Row="9" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScGateOffOn}" />
+              <TextBlock Grid.Row="10" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="PgUp/Dn · Hm/End" />
+              <TextBlock Grid.Row="10" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScPageHomeEnd}" />
+              <TextBlock Grid.Row="11" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Enter / Ctrl+R" />
+              <TextBlock Grid.Row="11" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScEnterSynthReset}" />
+              <TextBlock Grid.Row="12" Grid.Column="0" Classes="mono" FontSize="10" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+Z/Y · ,/." />
+              <TextBlock Grid.Row="12" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Text="{l:T TrackerScUndoOctave}" />
             </Grid>
           </Grid>
         </StackPanel>

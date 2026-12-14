@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using ChipForge.Core;
 using ChipForge.Core.MixOptimization;
 using ChipForge.Core.SidFont;
@@ -279,10 +280,7 @@ public sealed class WtStepVm : SynthTableRowVmBase
     private void EnsureWaveChoice(byte wave, bool notify)
     {
         if (WaveChoices.Any(w => w.Wave == wave)) return;
-        string label = wave is >= 0x01 and <= 0x0F
-            ? $"{Loc.Instance["WtHold"]}: {wave} Ticks (${wave:X2})"
-            : Loc.Format("SynthWtSpecial", $"{wave:X2}");
-        WaveChoices.Add((label, wave));
+        WaveChoices.Add((Loc.Format("SynthWtSpecial", $"{wave:X2}"), wave));
         if (notify) OnPropertyChanged(nameof(WaveLabels));
     }
 
@@ -708,11 +706,14 @@ public sealed partial class SynthViewModel : ObservableObject
             OnPropertyChanged(nameof(CanOptimizeMix));
             OnPropertyChanged(nameof(CanUseLoadedInstrumentsOnly));
             OnPropertyChanged(nameof(CanAutotuneAll));
+            OnPropertyChanged(nameof(ShowVariantRouting));
+            OnPropertyChanged(nameof(ShowSf2SpectrogramHint));
         }
-        if (e.PropertyName is nameof(ProjectSession.SoundFontPath) or nameof(ProjectSession.HasSoundFont)
-            && IsSpectrogramMode && HasSelection)
+        if (e.PropertyName is nameof(ProjectSession.SoundFontPath) or nameof(ProjectSession.HasSoundFont))
         {
-            _ = RefreshLiveSpectrogramAsync();
+            OnPropertyChanged(nameof(ShowSf2SpectrogramHint));
+            if (IsSpectrogramMode && HasSelection)
+                _ = RefreshLiveSpectrogramAsync();
         }
     }
 
@@ -798,6 +799,18 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private string _firstWaveText = "0x09";
     [ObservableProperty] private string _gateTimerText = "0x02";
     [ObservableProperty] private string _vibDelayText = "0x00";
+    [ObservableProperty] private bool _hardRestartEnabled = true;
+    [ObservableProperty] private bool _gateOffEnabled = true;
+    [ObservableProperty] private int _hardRestartTicks = 2;
+    [ObservableProperty] private bool _firstWaveTestGate = true;
+    [ObservableProperty] private bool _firstWaveLegatoNoReset;
+    private byte _lastActiveFirstWave = 0x09;
+
+    public decimal? HardRestartTicksDec
+    {
+        get => HardRestartTicks;
+        set { if (value is { } v) HardRestartTicks = Math.Clamp((int)decimal.Round(v), 0, 63); }
+    }
     [ObservableProperty] private string _pointersText = "";
     [ObservableProperty] private List<string> _loopItems = [Loc.Instance["WtLoopOff"]];
     [ObservableProperty] private int _loopIndex;
@@ -817,6 +830,9 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private bool _isRenderingVisuals;
     [ObservableProperty] private bool _proRoutingMode;
     [ObservableProperty] private bool _hasVariantRouting;
+    partial void OnHasVariantRoutingChanged(bool value) => OnPropertyChanged(nameof(ShowVariantRouting));
+    public bool ShowVariantRouting => _session.HasMidi || HasVariantRouting;
+    public bool ShowSf2SpectrogramHint => _session.HasMidi && !_session.HasSoundFont;
     [ObservableProperty] private bool _preferTrackOverrides = true;
     [ObservableProperty] private bool _useLoadedInstrumentsOnly;
     public bool CanUseLoadedInstrumentsOnly => CanOptimizeMix && HasInstruments;
@@ -923,6 +939,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(CanResetAuto));
         OnPropertyChanged(nameof(CanRunMixAction));
         OnPropertyChanged(nameof(CanDeleteSelected));
+        OnPropertyChanged(nameof(CanDuplicateSelected));
         OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
         OnPropertyChanged(nameof(CanExportSelectedToIns));
         OnPropertyChanged(nameof(CanImportIns));
@@ -938,6 +955,7 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(CanRunMixAction));
         OnPropertyChanged(nameof(CanBuildSf2));
         OnPropertyChanged(nameof(CanDeleteSelected));
+        OnPropertyChanged(nameof(CanDuplicateSelected));
         OnPropertyChanged(nameof(CanExportSelectedToCustomSidFont));
         OnPropertyChanged(nameof(CanExportSelectedToIns));
         OnPropertyChanged(nameof(CanImportIns));
@@ -1210,6 +1228,7 @@ public sealed partial class SynthViewModel : ObservableObject
     {
         HasSelection = value is not null;
         OnPropertyChanged(nameof(CanDeleteSelected));
+        OnPropertyChanged(nameof(CanDuplicateSelected));
         OnPropertyChanged(nameof(ShowRightWorkspace));
         OnPropertyChanged(nameof(ShowEmptyState));
         OnPropertyChanged(nameof(ReplaceSlotLabel));
@@ -1363,6 +1382,22 @@ public sealed partial class SynthViewModel : ObservableObject
     }
 
     public bool CanDeleteSelected => Selected is not null && !IsBusy && !IsMixOptimizing;
+    public bool CanDuplicateSelected => Selected is not null && !IsBusy && !IsMixOptimizing;
+
+    [RelayCommand]
+    public void DuplicateSelectedInstrument()
+    {
+        if (Current is not { } cur || !CanDuplicateSelected)
+            return;
+        var before = CaptureSynthUndoState();
+        int newId = PreviewAudioService.DuplicateInstrument(cur.Id);
+        if (newId <= 0)
+            return;
+        RefreshInstruments();
+        Select(newId);
+        WorkspaceModeIndex = 0;
+        PushSynthUndo("Duplicate Instrument", before, CaptureSynthUndoState());
+    }
 
     public void DeleteSelectedInstrument()
     {
@@ -2067,6 +2102,7 @@ public sealed partial class SynthViewModel : ObservableObject
             FirstWaveText = $"0x{ins.FirstWave:X2}";
             GateTimerText = $"0x{ins.GateTimer:X2}";
             VibDelayText = $"0x{ins.VibDelay:X2}";
+            SyncGateAndFirstWaveFlags(ins);
             UpdatePointersText(ins);
 
             var filt = PreviewAudioService.GetInstrumentFilterData(ins.Id);
@@ -2386,12 +2422,120 @@ public sealed partial class SynthViewModel : ObservableObject
         FirstWaveText = $"0x{Current.FirstWave:X2}";
         GateTimerText = $"0x{Current.GateTimer:X2}";
         VibDelayText = $"0x{Current.VibDelay:X2}";
+        SyncGateAndFirstWaveFlags(Current);
         _loading = true;
         try { VibratoDelay = Current.VibDelay; }
         finally { _loading = false; }
         UpdatePointersText(Current);
         if (before is not null)
             PushSynthUndo("Registers", before, CaptureSynthUndoState());
+    }
+
+    private void SyncGateAndFirstWaveFlags(InstrumentDef ins)
+    {
+        bool prevLoading = _loading;
+        _loading = true;
+        try
+        {
+            HardRestartEnabled = (ins.GateTimer & 0x80) == 0;
+            GateOffEnabled = (ins.GateTimer & 0x40) == 0;
+            HardRestartTicks = ins.GateTimer & 0x3F;
+            OnPropertyChanged(nameof(HardRestartTicksDec));
+            FirstWaveTestGate = ins.FirstWave == 0x09;
+            FirstWaveLegatoNoReset = ins.FirstWave >= 0xFE;
+            _lastActiveFirstWave = ins.FirstWave < 0xFE ? ins.FirstWave : (byte)0x01;
+        }
+        finally
+        {
+            _loading = prevLoading;
+        }
+    }
+
+    partial void OnHardRestartEnabledChanged(bool value) => ApplyGateTimerFlags(null);
+    partial void OnGateOffEnabledChanged(bool value) => ApplyGateTimerFlags(null);
+    partial void OnHardRestartTicksChanged(int value)
+    {
+        int clamped = Math.Clamp(value, 0, 63);
+        if (clamped != value)
+        {
+            HardRestartTicks = clamped;
+            return;
+        }
+        OnPropertyChanged(nameof(HardRestartTicksDec));
+        ApplyGateTimerFlags("hr_ticks");
+    }
+
+    private void ApplyGateTimerFlags(string? coalesceKey)
+    {
+        if (_loading || Current is null) return;
+        int ticks = Math.Clamp(HardRestartTicks, 0, 63);
+        byte nextGt = (byte)((HardRestartEnabled ? 0x00 : 0x80) | (GateOffEnabled ? 0x00 : 0x40) | ticks);
+        if (Current.GateTimer == nextGt) return;
+        var before = CaptureSynthUndoState();
+        Current.GateTimer = nextGt;
+        GateTimerText = $"0x{nextGt:X2}";
+        PreviewAudioService.MarkInstrumentCustomized(Current);
+        var after = CaptureSynthUndoState();
+        if (coalesceKey is not null)
+            PushSynthCoalesced(coalesceKey, "Hard Restart", before, after);
+        else
+            PushSynthUndo("Hard Restart", before, after);
+    }
+
+    partial void OnFirstWaveTestGateChanged(bool value)
+    {
+        if (_loading || Current is null) return;
+        if (value && FirstWaveLegatoNoReset)
+        {
+            _loading = true;
+            try { FirstWaveLegatoNoReset = false; }
+            finally { _loading = false; }
+        }
+        byte nextFw = value ? (byte)0x09 : (byte)0x01;
+        _lastActiveFirstWave = nextFw;
+        ApplyFirstWaveByte(nextFw);
+    }
+
+    partial void OnFirstWaveLegatoNoResetChanged(bool value)
+    {
+        if (_loading || Current is null) return;
+        if (value)
+        {
+            _lastActiveFirstWave = Current.FirstWave < 0xFE
+                ? Current.FirstWave
+                : (FirstWaveTestGate ? (byte)0x09 : (byte)0x01);
+            if (FirstWaveTestGate)
+            {
+                _loading = true;
+                try { FirstWaveTestGate = false; }
+                finally { _loading = false; }
+            }
+            ApplyFirstWaveByte(Current.FirstWave >= 0xFE ? Current.FirstWave : (byte)0xFE);
+        }
+        else
+        {
+            byte restored = _lastActiveFirstWave < 0xFE
+                ? _lastActiveFirstWave
+                : (FirstWaveTestGate ? (byte)0x09 : (byte)0x01);
+            bool restoreTestGate = restored == 0x09;
+            if (FirstWaveTestGate != restoreTestGate)
+            {
+                _loading = true;
+                try { FirstWaveTestGate = restoreTestGate; }
+                finally { _loading = false; }
+            }
+            ApplyFirstWaveByte(restored);
+        }
+    }
+
+    private void ApplyFirstWaveByte(byte nextFw)
+    {
+        if (Current is null || Current.FirstWave == nextFw) return;
+        var before = CaptureSynthUndoState();
+        Current.FirstWave = nextFw;
+        FirstWaveText = $"0x{nextFw:X2}";
+        PreviewAudioService.MarkInstrumentCustomized(Current);
+        PushSynthUndo("FirstWave", before, CaptureSynthUndoState());
     }
 
     // ───────────────────────────── Wavetable sequencer ─────────────────────────────
@@ -2420,6 +2564,11 @@ public sealed partial class SynthViewModel : ObservableObject
             ("SAW Release ($20)", 0x20),
             ("PUL Release ($40)", 0x40),
             ("NOI Release ($80)", 0x80),
+            ("Gate Off ($E0→$00)", 0xE0),
+            ("Gate On ($E1→$01)", 0xE1),
+            ("TEST · Test-Bit ($E8→$08)", 0xE8),
+            ("TEST+Gate ($E9→$09)", 0xE9),
+            ("Keep Wave ($00)", 0x00),
         };
         for (byte t = 1; t <= 0x0F; t++)
         {

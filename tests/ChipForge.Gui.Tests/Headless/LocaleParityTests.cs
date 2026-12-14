@@ -120,4 +120,51 @@ public sealed partial class LocaleParityTests
                 $"Help/{lang}.json article ids [{string.Join(",", articleIdsByLang[lang])}] do not match Help/en.json [{string.Join(",", enIds)}].");
         }
     }
+
+    [Fact]
+    public void AllTenHelpLocaleFiles_CopiedToOutput_MatchFxAndLayoutHints()
+    {
+        string helpDir = Path.Combine(AppContext.BaseDirectory, "Locales", "Help");
+        Assert.True(Directory.Exists(helpDir), $"Missing output Help locales dir: {helpDir}");
+
+        foreach (string lang in ExpectedLanguages)
+        {
+            string path = Path.Combine(helpDir, $"{lang}.json");
+            Assert.True(File.Exists(path), $"Missing output Help locale file: {path}");
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var articles = doc.RootElement.GetProperty("articles").EnumerateArray().ToList();
+
+            var gt2fx = articles.FirstOrDefault(a => a.GetProperty("id").GetString() == "gt2fx");
+            Assert.Equal(JsonValueKind.Object, gt2fx.ValueKind);
+            var fxRows = gt2fx.GetProperty("sections")[0].GetProperty("rows").EnumerateArray().ToList();
+            var row7 = fxRows.First(r => r.GetProperty("key").GetString() == "7xy");
+            var rowB = fxRows.First(r => r.GetProperty("key").GetString() == "Bxy");
+            var rowC = fxRows.First(r => r.GetProperty("key").GetString() == "Cxy");
+            Assert.Contains("$D404", row7.GetProperty("description").GetString() ?? "", StringComparison.Ordinal);
+            Assert.Contains("B00", rowB.GetProperty("description").GetString() ?? "", StringComparison.Ordinal);
+            Assert.Contains("$00", rowC.GetProperty("description").GetString() ?? "", StringComparison.Ordinal);
+
+            if (lang == "sv")
+                Assert.DoesNotContain("Skift", File.ReadAllText(path), StringComparison.Ordinal);
+            if (lang == "fi")
+                Assert.DoesNotContain("Vaihto", File.ReadAllText(path), StringComparison.Ordinal);
+
+            var shortcuts = articles.FirstOrDefault(a => a.GetProperty("id").GetString() == "shortcuts");
+            Assert.Equal(JsonValueKind.Object, shortcuts.ValueKind);
+            var scSections = shortcuts.GetProperty("sections").EnumerateArray().ToList();
+            string noteKey = scSections[2].GetProperty("rows")[0].GetProperty("key").GetString() ?? "";
+            string jamKey = scSections[3].GetProperty("rows")[0].GetProperty("key").GetString() ?? "";
+            if (lang is "de" or "hu")
+            {
+                Assert.Contains("Y–M", noteKey, StringComparison.Ordinal);
+                Assert.Contains("Y–M", jamKey, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Contains("Z–M", noteKey, StringComparison.Ordinal);
+                Assert.Contains("Z–M", jamKey, StringComparison.Ordinal);
+            }
+        }
+    }
 }

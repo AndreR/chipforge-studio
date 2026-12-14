@@ -9,12 +9,24 @@ using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.ViewModels;
 
+[Flags]
+public enum TrackerSelectionColumns
+{
+    Note = 1,
+    Inst = 2,
+    Fx = 4,
+    All = Note | Inst | Fx,
+}
+
 public sealed partial class TrackerViewModel
 {
     public ObservableCollection<string> MidiInDevices { get; } = ["MIDI-In: Aus"];
 
     [ObservableProperty] private int _selectionAnchorRow = -1;
     [ObservableProperty] private int _selectionAnchorChannel = -1;
+    [ObservableProperty] private TrackerSelectionColumns _selectionColumnMask = TrackerSelectionColumns.All;
+    private TrackerSubColumn _selectionAnchorSubColumn = TrackerSubColumn.Note;
+    private TrackerSelectionColumns _clipboardColumnMask = TrackerSelectionColumns.All;
     [ObservableProperty] private TrackerSubColumn _selectedSubColumn = TrackerSubColumn.Note;
     [ObservableProperty] private bool _isEditMode;
     [ObservableProperty] private bool _isPolyChordMode;
@@ -32,7 +44,7 @@ public sealed partial class TrackerViewModel
     public bool CanRedo => _session.UndoHistory.CanRedo;
 
     public bool HasBlockSelection => SelectionAnchorRow >= 0 && SelectionAnchorChannel >= 0
-        && (SelectionAnchorRow != SelectedRow || SelectionAnchorChannel != SelectedChannel);
+        && (SelectionAnchorRow != SelectedRow || SelectionAnchorChannel != SelectedChannel || SelectionColumnMask != TrackerSelectionColumns.All);
     public bool HasOverrides => OverrideCount > 0;
     public string OverrideBadgeText => OverrideCount == 1 ? "1 Edit" : $"{OverrideCount} Edits";
 
@@ -207,6 +219,67 @@ public sealed partial class TrackerViewModel
 
     public bool HasCellOverride(int ch, int row) => _overrideLookup.Contains((ch, row));
 
+    public static bool TryGetActivePatternBounds(PreviewTrackerSnapshot snap, int ch, int row, out int startRow, out int endRowInclusive)
+    {
+        if (snap.TotalRows <= 0 || row < 0 || row >= snap.TotalRows)
+        {
+            startRow = -1;
+            endRowInclusive = -1;
+            return false;
+        }
+        var entry = snap.FindOrderEntryAtRow(ch, row);
+        if (entry is not null && row >= entry.StartRow && row < entry.EndRow)
+        {
+            int patLen = Math.Max(1, entry.PatternLength);
+            int repIdx = Math.Clamp((row - entry.StartRow) / patLen, 0, Math.Max(0, entry.RepeatCount - 1));
+            startRow = Math.Clamp(entry.StartRow + repIdx * patLen, 0, snap.TotalRows - 1);
+            endRowInclusive = Math.Clamp(Math.Min(entry.EndRow - 1, startRow + patLen - 1), startRow, snap.TotalRows - 1);
+            return true;
+        }
+        startRow = -1;
+        endRowInclusive = -1;
+        return false;
+    }
+
+    public static (int StartRow, int EndRowInclusive) GetActivePatternBounds(PreviewTrackerSnapshot snap, int ch, int row, int focusedStart = 0, int focusedLen = 0)
+    {
+        if (snap.TotalRows <= 0)
+            return (0, 0);
+        int clampedRow = Math.Clamp(row, 0, snap.TotalRows - 1);
+        if (TryGetActivePatternBounds(snap, ch, clampedRow, out int startRow, out int endRowInclusive))
+            return (startRow, endRowInclusive);
+        if (focusedLen > 0)
+        {
+            int s = Math.Clamp(focusedStart, 0, snap.TotalRows - 1);
+            int e = Math.Clamp(s + focusedLen - 1, s, snap.TotalRows - 1);
+            if (clampedRow >= s && clampedRow <= e)
+                return (s, e);
+        }
+        return (0, snap.TotalRows - 1);
+    }
+
+    private static TrackerSelectionColumns SubColumnToGroup(TrackerSubColumn sub) => sub switch
+    {
+        TrackerSubColumn.Note => TrackerSelectionColumns.Note,
+        TrackerSubColumn.InstHi or TrackerSubColumn.InstLo => TrackerSelectionColumns.Inst,
+        _ => TrackerSelectionColumns.Fx,
+    };
+
+    private static TrackerSelectionColumns CombineColumnMask(TrackerSubColumn a, TrackerSubColumn b)
+    {
+        int ga = (int)SubColumnToGroup(a);
+        int gb = (int)SubColumnToGroup(b);
+        int lo = Math.Min(ga, gb);
+        int hi = Math.Max(ga, gb);
+        // Preserve full-cell Shift+Nav from Note unless user deliberately narrowed into Inst/Fx
+        if (ga == (int)TrackerSelectionColumns.Note && gb == (int)TrackerSelectionColumns.Note)
+            return TrackerSelectionColumns.All;
+        TrackerSelectionColumns mask = 0;
+        for (int bit = lo; bit <= hi; bit <<= 1)
+            mask |= (TrackerSelectionColumns)bit;
+        return mask == 0 ? TrackerSelectionColumns.All : mask;
+    }
+
     public void SelectCell(int row, int channel, TrackerSubColumn subCol, bool seekIfRequested = false, bool extendSelection = false)
     {
         if (extendSelection)
@@ -215,7 +288,11 @@ public sealed partial class TrackerViewModel
             {
                 SelectionAnchorRow = SelectedRow;
                 SelectionAnchorChannel = SelectedChannel;
+                _selectionAnchorSubColumn = SelectedSubColumn;
             }
+            SelectionColumnMask = SelectionAnchorChannel == channel
+                ? CombineColumnMask(_selectionAnchorSubColumn, subCol)
+                : TrackerSelectionColumns.All;
         }
         else
         {
@@ -225,10 +302,51 @@ public sealed partial class TrackerViewModel
         SelectCell(row, channel, seekIfRequested);
     }
 
+    public void SelectAllCycle()
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
+        int ch = Math.Clamp(SelectedChannel, 0, Math.Max(0, snap.TotalVoices - 1));
+        var (patStart, patEnd) = GetActivePatternBounds(snap, ch, SelectedRow, FocusedPatternStartRow, FocusedPatternLength);
+        var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+
+        bool isVoicePattern = HasBlockSelection && SelectionColumnMask == TrackerSelectionColumns.All
+            && r0 == patStart && r1 == patEnd && c0 == ch && c1 == ch;
+        bool isAllVoicesPattern = HasBlockSelection && SelectionColumnMask == TrackerSelectionColumns.All
+            && r0 == patStart && r1 == patEnd && c0 == 0 && c1 == snap.TotalVoices - 1;
+
+        SelectionColumnMask = TrackerSelectionColumns.All;
+        if (!isVoicePattern && !isAllVoicesPattern)
+        {
+            SelectionAnchorRow = patStart;
+            SelectionAnchorChannel = ch;
+            SelectedRow = patEnd;
+            SelectedChannel = ch;
+        }
+        else if (isVoicePattern && snap.TotalVoices > 1)
+        {
+            SelectionAnchorRow = patStart;
+            SelectionAnchorChannel = 0;
+            SelectedRow = patEnd;
+            SelectedChannel = snap.TotalVoices - 1;
+        }
+        else
+        {
+            SelectionAnchorRow = 0;
+            SelectionAnchorChannel = ch;
+            SelectedRow = snap.TotalRows - 1;
+            SelectedChannel = ch;
+        }
+        OnPropertyChanged(nameof(HasBlockSelection));
+        UpdateCellSummary();
+        VisualsChanged?.Invoke();
+    }
+
     public void ClearBlockSelection()
     {
         SelectionAnchorRow = -1;
         SelectionAnchorChannel = -1;
+        SelectionColumnMask = TrackerSelectionColumns.All;
+        _selectionAnchorSubColumn = SelectedSubColumn;
     }
 
     public void EditSetFx(byte cmd, byte data)
@@ -262,6 +380,7 @@ public sealed partial class TrackerViewModel
         int rows = r1 - r0 + 1;
         int cols = c1 - c0 + 1;
         _clipboard = new TrackerRow[cols, rows];
+        _clipboardColumnMask = HasBlockSelection ? SelectionColumnMask : TrackerSelectionColumns.All;
         for (int c = 0; c < cols; c++)
             for (int r = 0; r < rows; r++)
                 _clipboard[c, r] = snap.ChannelRows[c0 + c][r0 + r];
@@ -274,13 +393,15 @@ public sealed partial class TrackerViewModel
         ClearSelectionBlock();
     }
 
-    public void PasteAtCursor()
+    public void PasteAtCursor(bool mix = false)
     {
         if (_clipboard is null || Snapshot is not { } snap) return;
         int cols = _clipboard.GetLength(0);
         int rows = _clipboard.GetLength(1);
+        var mask = _clipboardColumnMask == 0 ? TrackerSelectionColumns.All : _clipboardColumnMask;
         PushUndoState();
 
+        bool anyChanged = false;
         for (int c = 0; c < cols; c++)
         {
             int dstCh = SelectedChannel + c;
@@ -290,14 +411,85 @@ public sealed partial class TrackerViewModel
                 int dstR = SelectedRow + r;
                 if (dstR < 0 || dstR >= snap.TotalRows) continue;
                 var src = _clipboard[c, r];
+                var cur = snap.ChannelRows[dstCh][dstR];
+                bool pasteNote = mask.HasFlag(TrackerSelectionColumns.Note)
+                    && (!mix || ((cur.Note == 0 || cur.Note == Gt2Constants.NoteRest) && src.Note != 0 && src.Note != Gt2Constants.NoteRest));
+                bool pasteInst = mask.HasFlag(TrackerSelectionColumns.Inst)
+                    && (!mix || (cur.Inst == 0 && src.Inst > 0));
+                bool pasteFx = mask.HasFlag(TrackerSelectionColumns.Fx)
+                    && (!mix || (cur.Cmd == 0 && cur.Data == 0 && (src.Cmd != 0 || src.Data != 0)));
+                if (!pasteNote && !pasteInst && !pasteFx)
+                    continue;
+
                 var ov = GetOrCreateOverride(dstCh, dstR);
-                ov.Note = src.Note;
-                ov.Inst = src.Inst;
-                ov.Cmd = src.Cmd;
-                ov.Data = src.Data;
+                if (pasteNote) ov.Note = src.Note;
+                if (pasteInst) ov.Inst = src.Inst;
+                if (pasteFx)
+                {
+                    ov.Cmd = src.Cmd;
+                    ov.Data = src.Data;
+                }
+                anyChanged = true;
             }
         }
-        CommitLiveEdit(advanceRow: false, "Paste");
+        if (anyChanged)
+            CommitLiveEdit(advanceRow: false, mix ? "Mix Paste" : "Paste");
+        else
+            DiscardPendingUndo();
+    }
+
+    public void FloodSelection()
+    {
+        if (Snapshot is not { } snap || snap.TotalRows <= 0) return;
+
+        if (HasBlockSelection)
+        {
+            var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+            r0 = Math.Clamp(r0, 0, snap.TotalRows - 1);
+            r1 = Math.Clamp(r1, r0, snap.TotalRows - 1);
+            c0 = Math.Clamp(c0, 0, snap.TotalVoices - 1);
+            c1 = Math.Clamp(c1, c0, snap.TotalVoices - 1);
+            if (r1 <= r0) return;
+
+            var mask = SelectionColumnMask == 0 ? TrackerSelectionColumns.All : SelectionColumnMask;
+            PushUndoState();
+            for (int ch = c0; ch <= c1; ch++)
+            {
+                var src = snap.ChannelRows[ch][r0];
+                for (int r = r0 + 1; r <= r1; r++)
+                {
+                    var ov = GetOrCreateOverride(ch, r);
+                    if (mask.HasFlag(TrackerSelectionColumns.Note)) ov.Note = src.Note;
+                    if (mask.HasFlag(TrackerSelectionColumns.Inst)) ov.Inst = src.Inst;
+                    if (mask.HasFlag(TrackerSelectionColumns.Fx)) { ov.Cmd = src.Cmd; ov.Data = src.Data; }
+                }
+            }
+            CommitLiveEdit(advanceRow: false, "Flood Selection");
+        }
+        else if (_clipboard is not null)
+        {
+            int clipCols = _clipboard.GetLength(0);
+            int clipRows = Math.Max(1, _clipboard.GetLength(1));
+            var mask = _clipboardColumnMask == 0 ? TrackerSelectionColumns.All : _clipboardColumnMask;
+            var (patStart, patEnd) = GetActivePatternBounds(snap, SelectedChannel, SelectedRow, FocusedPatternStartRow, FocusedPatternLength);
+            int startRow = Math.Clamp(SelectedRow, patStart, patEnd);
+            PushUndoState();
+
+            for (int c = 0; c < clipCols; c++)
+            {
+                int dstCh = SelectedChannel + c;
+                if (dstCh < 0 || dstCh >= snap.TotalVoices) continue;
+                for (int r = startRow; r <= patEnd; r++)
+                {
+                    var src = _clipboard[c, (r - startRow) % clipRows];
+                    var ov = GetOrCreateOverride(dstCh, r);
+                    if (mask.HasFlag(TrackerSelectionColumns.Note)) ov.Note = src.Note;
+                    if (mask.HasFlag(TrackerSelectionColumns.Inst)) ov.Inst = src.Inst;
+                    if (mask.HasFlag(TrackerSelectionColumns.Fx)) { ov.Cmd = src.Cmd; ov.Data = src.Data; }
+                }
+            }
+            CommitLiveEdit(advanceRow: false, "Flood Clipboard");
+        }
     }
 
     public void ClearSelectionBlock()
@@ -311,6 +503,7 @@ public sealed partial class TrackerViewModel
 
         PushUndoState();
         var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+        var mask = SelectionColumnMask == 0 ? TrackerSelectionColumns.All : SelectionColumnMask;
         for (int ch = c0; ch <= c1; ch++)
         {
             if (ch < 0 || ch >= snap.TotalVoices) continue;
@@ -318,10 +511,15 @@ public sealed partial class TrackerViewModel
             {
                 if (r < 0 || r >= snap.TotalRows) continue;
                 var ov = GetOrCreateOverride(ch, r);
-                ov.Note = Gt2Constants.NoteRest;
-                ov.Inst = 0;
-                ov.Cmd = 0;
-                ov.Data = 0;
+                if (mask.HasFlag(TrackerSelectionColumns.Note))
+                    ov.Note = Gt2Constants.NoteRest;
+                if (mask.HasFlag(TrackerSelectionColumns.Inst))
+                    ov.Inst = 0;
+                if (mask.HasFlag(TrackerSelectionColumns.Fx))
+                {
+                    ov.Cmd = 0;
+                    ov.Data = 0;
+                }
             }
         }
         ClearBlockSelection();
@@ -377,13 +575,19 @@ public sealed partial class TrackerViewModel
             byte cmd = startCell.Cmd != 0 ? startCell.Cmd : endCell.Cmd;
             if (cmd == 0) continue;
 
+            bool nibbleWise = cmd is Gt2Constants.CmdSetAd or Gt2Constants.CmdSetSr or Gt2Constants.CmdStopFilter;
             double v0 = startCell.Data;
             double v1 = endCell.Data;
+            int hi0 = (startCell.Data >> 4) & 0x0F, hi1 = (endCell.Data >> 4) & 0x0F;
+            int lo0 = startCell.Data & 0x0F, lo1 = endCell.Data & 0x0F;
             int span = r1 - r0;
             for (int r = r0; r <= r1; r++)
             {
                 double t = (r - r0) / (double)span;
-                byte val = (byte)Math.Clamp((int)Math.Round(v0 + (v1 - v0) * t), 0, 255);
+                byte val = nibbleWise
+                    ? (byte)((Math.Clamp((int)Math.Round(hi0 + (hi1 - hi0) * t), 0, 15) << 4)
+                             | Math.Clamp((int)Math.Round(lo0 + (lo1 - lo0) * t), 0, 15))
+                    : (byte)Math.Clamp((int)Math.Round(v0 + (v1 - v0) * t), 0, 255);
                 var ov = GetOrCreateOverride(ch, r);
                 ov.Cmd = cmd;
                 ov.Data = val;
@@ -397,70 +601,122 @@ public sealed partial class TrackerViewModel
             DiscardPendingUndo();
     }
 
-    public void InsertRowOnCurrentVoice()
+    public void InsertRowOnCurrentVoice(bool allVoices = false)
     {
-        if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices) return;
-        int ch = SelectedChannel;
+        if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices || snap.TotalRows <= 0) return;
         int startR = Math.Clamp(SelectedRow, 0, snap.TotalRows - 1);
-        var col = snap.ChannelRows[ch];
 
         PushUndoState();
-        for (int r = snap.TotalRows - 1; r > startR; r--)
+        int c0 = allVoices ? 0 : SelectedChannel;
+        int c1 = allVoices ? snap.TotalVoices - 1 : SelectedChannel;
+        bool anyChanged = false;
+        for (int ch = c0; ch <= c1; ch++)
         {
-            var prev = col[r - 1];
-            var ov = GetOrCreateOverride(ch, r);
-            ov.Note = prev.Note;
-            ov.Inst = prev.Inst;
-            ov.Cmd = prev.Cmd;
-            ov.Data = prev.Data;
+            if (!TryGetActivePatternBounds(snap, ch, startR, out int patStart, out int patEnd))
+                continue;
+            if (startR < patStart || startR > patEnd)
+                continue;
+            var col = snap.ChannelRows[ch];
+            for (int r = patEnd; r > startR; r--)
+            {
+                var prev = col[r - 1];
+                var ov = GetOrCreateOverride(ch, r);
+                ov.Note = prev.Note;
+                ov.Inst = prev.Inst;
+                ov.Cmd = prev.Cmd;
+                ov.Data = prev.Data;
+            }
+            var blank = GetOrCreateOverride(ch, startR);
+            blank.Note = Gt2Constants.NoteRest;
+            blank.Inst = 0;
+            blank.Cmd = 0;
+            blank.Data = 0;
+            anyChanged = true;
         }
-        var blank = GetOrCreateOverride(ch, startR);
-        blank.Note = Gt2Constants.NoteRest;
-        blank.Inst = 0;
-        blank.Cmd = 0;
-        blank.Data = 0;
-        CommitLiveEdit(advanceRow: false, "Insert Row");
+        if (anyChanged)
+            CommitLiveEdit(advanceRow: false, allVoices ? "Insert Row (All Voices)" : "Insert Row");
+        else
+            DiscardPendingUndo();
     }
 
-    public void DeleteRowOnCurrentVoice()
+    public void DeleteRowOnCurrentVoice(bool allVoices = false)
     {
-        if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices) return;
-        int ch = SelectedChannel;
+        if (Snapshot is not { } snap || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices || snap.TotalRows <= 0) return;
         int startR = Math.Clamp(SelectedRow, 0, snap.TotalRows - 1);
-        var col = snap.ChannelRows[ch];
 
         PushUndoState();
-        for (int r = startR; r < snap.TotalRows - 1; r++)
+        int c0 = allVoices ? 0 : SelectedChannel;
+        int c1 = allVoices ? snap.TotalVoices - 1 : SelectedChannel;
+        bool anyChanged = false;
+        for (int ch = c0; ch <= c1; ch++)
         {
-            var next = col[r + 1];
-            var ov = GetOrCreateOverride(ch, r);
-            ov.Note = next.Note;
-            ov.Inst = next.Inst;
-            ov.Cmd = next.Cmd;
-            ov.Data = next.Data;
+            if (!TryGetActivePatternBounds(snap, ch, startR, out int patStart, out int patEnd))
+                continue;
+            if (startR < patStart || startR > patEnd)
+                continue;
+            var col = snap.ChannelRows[ch];
+            for (int r = startR; r < patEnd; r++)
+            {
+                var next = col[r + 1];
+                var ov = GetOrCreateOverride(ch, r);
+                ov.Note = next.Note;
+                ov.Inst = next.Inst;
+                ov.Cmd = next.Cmd;
+                ov.Data = next.Data;
+            }
+            var tail = GetOrCreateOverride(ch, patEnd);
+            tail.Note = Gt2Constants.NoteRest;
+            tail.Inst = 0;
+            tail.Cmd = 0;
+            tail.Data = 0;
+            anyChanged = true;
         }
-        var tail = GetOrCreateOverride(ch, snap.TotalRows - 1);
-        tail.Note = Gt2Constants.NoteRest;
-        tail.Inst = 0;
-        tail.Cmd = 0;
-        tail.Data = 0;
-        CommitLiveEdit(advanceRow: false, "Delete Row");
+        if (anyChanged)
+            CommitLiveEdit(advanceRow: false, allVoices ? "Delete Row (All Voices)" : "Delete Row");
+        else
+            DiscardPendingUndo();
     }
 
-    public void ApplyInstrumentFromDock(int instId)
+    public void ApplyInstrumentFromDock(int instId, bool forceAssign = false)
     {
         FocusInstrument(instId);
-        if (!IsEditMode || Snapshot is not { } snap)
+        if (Snapshot is not { } snap)
             return;
-        if (SelectedSubColumn is not (TrackerSubColumn.InstHi or TrackerSubColumn.InstLo))
+        if (!forceAssign && (!IsEditMode || SelectedSubColumn is not (TrackerSubColumn.InstHi or TrackerSubColumn.InstLo)))
             return;
         if (SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices || SelectedRow < 0 || SelectedRow >= snap.TotalRows)
             return;
 
         byte clamped = (byte)Math.Clamp(instId, 1, Gt2Constants.MaxInstruments);
         PushUndoState();
-        var ov = GetOrCreateOverride(SelectedChannel, SelectedRow);
-        ov.Inst = clamped;
+        bool changed = false;
+
+        if (HasBlockSelection)
+        {
+            var (r0, r1, c0, c1) = GetEffectiveSelectionRange();
+            r0 = Math.Clamp(r0, 0, snap.TotalRows - 1);
+            r1 = Math.Clamp(r1, r0, snap.TotalRows - 1);
+            c0 = Math.Clamp(c0, 0, snap.TotalVoices - 1);
+            c1 = Math.Clamp(c1, c0, snap.TotalVoices - 1);
+            for (int ch = c0; ch <= c1; ch++)
+            {
+                for (int r = r0; r <= r1; r++)
+                {
+                    if (snap.ChannelRows[ch][r].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                    {
+                        var ov = GetOrCreateOverride(ch, r);
+                        ov.Inst = clamped;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        if (!changed)
+        {
+            var ov = GetOrCreateOverride(SelectedChannel, SelectedRow);
+            ov.Inst = clamped;
+        }
 
         var cell = snap.ChannelRows[SelectedChannel][SelectedRow];
         if (!_preview.IsPlaying && cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax && snap.FindInstrument(clamped) is { } ins)
@@ -776,14 +1032,23 @@ public sealed partial class TrackerViewModel
         _pendingUndoBefore = null;
         ResetBypassEditsQuietly();
 
-        if (state.Instruments is not null)
-            _preview.NotifySidInstrumentsRefreshed();
-
         SyncSubtunesFromSession();
         if ((GetActiveMutableArrangement() ?? _session.TrackerBaselineArrangement) is { Patterns.Count: > 0 } arr)
+        {
             RebuildSnapshotImmediate(arr);
+            if (Snapshot is { } rebuiltSnap)
+            {
+                RebuildInstrumentCards();
+                ResolveDrumTrackInstruments(rebuiltSnap);
+            }
+        }
         else
+        {
             RefreshFromPreview();
+        }
+
+        if (state.Instruments is not null)
+            _preview.NotifySidInstrumentsRefreshed();
 
         if (Snapshot is { } snap)
         {

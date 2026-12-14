@@ -118,15 +118,35 @@ public partial class HeaderBar : UserControl
         if (_vm is null || _vm.RecentFiles.Count == 0)
         {
             RecentFilesMenu.Items.Add(new MenuItem { Header = Loc.Instance["RecentFilesEmpty"], IsEnabled = false });
-            return;
         }
-        foreach (var path in _vm.RecentFiles)
+        else
         {
-            string p = path;
-            var mi = new MenuItem { Header = System.IO.Path.GetFileName(p) };
-            ToolTip.SetTip(mi, p);
-            mi.Click += (_, _) => RunSafe(() => Vm.Actions.OpenRecentFileAsync(p), "OpenRecent");
-            RecentFilesMenu.Items.Add(mi);
+            foreach (var path in _vm.RecentFiles)
+            {
+                string p = path;
+                var mi = new MenuItem { Header = System.IO.Path.GetFileName(p) };
+                ToolTip.SetTip(mi, p);
+                mi.Click += (_, _) => RunSafe(() => Vm.Actions.OpenRecentFileAsync(p), "OpenRecent");
+                RecentFilesMenu.Items.Add(mi);
+            }
+        }
+
+        ExamplesMenu.Items.Clear();
+        var examples = State.ProjectSession.GetBundledExamplePaths();
+        if (examples.Count == 0)
+        {
+            ExamplesMenu.Items.Add(new MenuItem { Header = Loc.Instance["RecentFilesEmpty"], IsEnabled = false });
+        }
+        else
+        {
+            foreach (var exPath in examples)
+            {
+                string p = exPath;
+                var mi = new MenuItem { Header = State.ProjectSession.FormatExampleDisplayName(p) };
+                ToolTip.SetTip(mi, System.IO.Path.GetFileName(p));
+                mi.Click += (_, _) => RunSafe(() => Vm.Actions.OpenExampleAsync(p), "OpenExample");
+                ExamplesMenu.Items.Add(mi);
+            }
         }
     }
 
@@ -143,6 +163,7 @@ public partial class HeaderBar : UserControl
         }
     }
 
+    private void OnNewSongClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.NewStandaloneSongAsync, "NewSong");
     private void OnOpenMidiClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenMidiAsync, "OpenMidi");
     private void OnOpenBatchClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenBatchFolderAsync, "OpenBatch");
     private void OnOpenSngClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenSngAsync, "OpenSng");

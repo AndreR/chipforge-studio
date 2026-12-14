@@ -1,11 +1,16 @@
+using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ChipForge.Core;
 using ChipForge.Gui.ViewModels;
+using ChipForge.Gui.Views;
 
 namespace ChipForge.Gui.Tests.Headless;
 
+[Collection("PreviewAudioService")]
 public sealed class TrackerToolsWorkflowTests
 {
     [AvaloniaFact]
@@ -101,6 +106,75 @@ public sealed class TrackerToolsWorkflowTests
         }
         finally
         {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task CreateStandardSidDrumKit_PopulatesDrumPatches_ClearsFallback_AndWritesNonFallbackDrumsWithUndo()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 4, tsNum: 4);
+            Dispatcher.UIThread.RunJobs();
+
+            var tr = vm.Tracker;
+            tr.ShowDrumSequencer = true;
+            Dispatcher.UIThread.RunJobs();
+
+            var view = win.GetVisualDescendants().OfType<TrackerView>().Single();
+            var kitBtn = view.FindControl<Button>("CreateSidDrumKitBtn");
+            Assert.NotNull(kitBtn);
+
+            Assert.True(tr.HasFallbackDrumInstruments);
+            Assert.All(tr.DrumTracks, d => Assert.Equal(1, d.InstId));
+
+            vm.Session.UndoHistory.Clear();
+            int created = tr.CreateStandardSidDrumKit();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(4, created);
+            Assert.False(tr.HasFallbackDrumInstruments);
+            Assert.Equal(4, tr.DrumTracks.Select(d => d.InstId).Distinct().Count());
+            Assert.All(tr.DrumTracks, d => Assert.True(d.InstId > 1));
+
+            // Write Pop preset and verify non-fallback Kick ID lands on row 0
+            tr.SelectCell(0, 0, TrackerSubColumn.Note);
+            tr.ApplyDrumPreset("pop");
+            tr.WriteDrumPatternToCurrentBar();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((byte)tr.DrumTracks[0].InstId, tr.Snapshot!.ChannelRows[0][0].Inst);
+
+            // Undo write + Undo drum kit creation
+            Assert.True(vm.Session.UndoHistory.CanUndo);
+            vm.Session.UndoHistory.Undo();
+            vm.Session.UndoHistory.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(tr.HasFallbackDrumInstruments);
+            Assert.All(tr.DrumTracks, d => Assert.Equal(1, d.InstId));
+
+            // Redo drum kit creation
+            vm.Session.UndoHistory.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(tr.HasFallbackDrumInstruments);
+            Assert.Equal(4, tr.DrumTracks.Select(d => d.InstId).Distinct().Count());
+        }
+        finally
+        {
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();

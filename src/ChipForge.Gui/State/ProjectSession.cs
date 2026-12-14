@@ -1207,6 +1207,31 @@ public sealed partial class ProjectSession : ObservableObject
     public static string AutoSavePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChipForge", "autosave.chipforge");
 
+    public static IReadOnlyList<string> GetBundledExamplePaths()
+    {
+        string dir = Path.Combine(AppContext.BaseDirectory, "Examples");
+        if (!Directory.Exists(dir))
+            return [];
+        return Directory.EnumerateFiles(dir, "*.*", SearchOption.TopDirectoryOnly)
+            .Where(p => Path.GetExtension(p).Equals(".chipforge", StringComparison.OrdinalIgnoreCase)
+                     || Path.GetExtension(p).Equals(".sng", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(p => Path.GetExtension(p).Equals(".sng", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+            .ThenBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public static string FormatExampleDisplayName(string path)
+    {
+        string name = Path.GetFileName(path);
+        return name.ToLowerInvariant() switch
+        {
+            "cyber_arp_1sid.chipforge" => "Cyber Arp (1-SID)",
+            "midnight_pulse_2sid.chipforge" => "Midnight Pulse (2-SID)",
+            "chiptune_march.sng" => "Chiptune March (.sng)",
+            _ => Path.GetFileNameWithoutExtension(name).Replace('_', ' '),
+        };
+    }
+
     public static string ProjectSourceCacheDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChipForge", "project_cache");
 
@@ -1356,8 +1381,8 @@ public sealed partial class ProjectSession : ObservableObject
                 Sid2ModelIndex = string.Equals(m.Hardware.SidModels[1], "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             if (m.Hardware.SidModels.Count > 2)
                 Sid3ModelIndex = string.Equals(m.Hardware.SidModels[2], "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-            if (!string.IsNullOrWhiteSpace(m.Hardware.Sid2Address))
-                Sid2Address = m.Hardware.Sid2Address;
+            // GTUltra's gt2reloc CLI only assembles SID2BASE=$D420; clamp any legacy address on load.
+            Sid2Address = "$D420";
             VideoStandardIndex = m.Hardware.VideoStandard == VideoStandard.Ntsc ? 1 : 0;
             Multispeed = Math.Clamp(m.Hardware.Multispeed, 0, 16);
             ViceStereoModeIndex = Math.Clamp(m.Hardware.ViceStereoPreviewMode, 0, 2);
@@ -1697,17 +1722,6 @@ public sealed partial class ProjectSession : ObservableObject
             trackerTempo = parsedTempo;
         }
 
-        int sid2Addr = 0xD420;
-        var sid2AddrText = Sid2Address?.Trim();
-        if (!string.IsNullOrWhiteSpace(sid2AddrText))
-        {
-            if (!TryParseHexOrDec(sid2AddrText, out sid2Addr) || sid2Addr < 0xD400 || sid2Addr > 0xD7E0)
-            {
-                error = $"Invalid SID 2 Address '{sid2AddrText}' (expected e.g. $D420).";
-                return false;
-            }
-        }
-
         var sid1 = OptionEnumExtensions.ParseSidChipModel(ModelName(Sid1ModelIndex));
         var sid2 = OptionEnumExtensions.ParseSidChipModel(ModelName(Sid2ModelIndex));
         var sid3 = OptionEnumExtensions.ParseSidChipModel(ModelName(Sid3ModelIndex));
@@ -1729,7 +1743,7 @@ public sealed partial class ProjectSession : ObservableObject
             SidModel = sid1,
             SidModels = sidModels,
             NumSids = NumSids,
-            Sid2Address = sid2Addr,
+            Sid2Address = DualSid.DefaultSid2Address,
             StereoStage = StereoStageIndex == 1 ? StereoStageMode.Spectral : StereoStageMode.Orchestral,
             ViceStereoPreviewMode = ViceStereoModeIndex,
             Multispeed = Multispeed,
@@ -1881,11 +1895,6 @@ public sealed partial class ProjectSession : ObservableObject
             var sid2 = ModelName(Sid2ModelIndex);
             var sid3 = ModelName(Sid3ModelIndex);
             args.Add(NumSids == 2 ? $"--sid-models {sid1},{sid2}" : $"--sid-models {sid1},{sid2},{sid3}");
-            var addr = NullIfBlank(Sid2Address);
-            if (addr is not null
-                && !addr.Equals("$D420", StringComparison.OrdinalIgnoreCase)
-                && !addr.Equals("0xD420", StringComparison.OrdinalIgnoreCase))
-                args.Add($"--sid2-addr {addr}");
             if (StereoStageIndex == 1) args.Add("--stereo-stage spectral");
         }
         else if (sid1 != "8580")

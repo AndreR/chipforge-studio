@@ -93,11 +93,16 @@ public partial class TrackerView : UserControl
         TrackerGrid.OctaveStepRequested += delta => _vm?.Tracker.StepEditOctave(delta);
         TrackerGrid.CopyRequested += () => _vm?.Tracker.CopySelection();
         TrackerGrid.CutRequested += () => _vm?.Tracker.CutSelection();
-        TrackerGrid.PasteRequested += () => _vm?.Tracker.PasteAtCursor();
+        TrackerGrid.PasteRequested += () => _vm?.Tracker.PasteAtCursor(mix: false);
+        TrackerGrid.MixPasteRequested += () => _vm?.Tracker.PasteAtCursor(mix: true);
+        TrackerGrid.FloodRequested += () => _vm?.Tracker.FloodSelection();
+        TrackerGrid.SelectAllRequested += () => _vm?.Tracker.SelectAllCycle();
         TrackerGrid.TransposeRequested += semi => _vm?.Tracker.TransposeSelection(semi);
         TrackerGrid.InterpolateFxRequested += () => _vm?.Tracker.InterpolateFxInSelection();
         TrackerGrid.InsertRowRequested += () => _vm?.Tracker.InsertRowOnCurrentVoice();
+        TrackerGrid.InsertRowAllVoicesRequested += () => _vm?.Tracker.InsertRowOnCurrentVoice(allVoices: true);
         TrackerGrid.DeleteRowRequested += () => _vm?.Tracker.DeleteRowOnCurrentVoice();
+        TrackerGrid.DeleteRowAllVoicesRequested += () => _vm?.Tracker.DeleteRowOnCurrentVoice(allVoices: true);
         TrackerGrid.ClearSelectionRequested += () =>
         {
             if (_vm is not null)
@@ -121,6 +126,7 @@ public partial class TrackerView : UserControl
             if (_vm is not null)
                 await RunSafeAsync(() => _vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
         };
+        TrackerGrid.LoopFocusedPatternRequested += () => _vm?.Tracker.LoopFocusedPattern();
 
         TrackerGrid.RowSeekRequested += row =>
         {
@@ -271,6 +277,7 @@ public partial class TrackerView : UserControl
         TrackerGrid.SelectedChannel = trk.SelectedChannel;
         TrackerGrid.SelectionAnchorRow = trk.SelectionAnchorRow;
         TrackerGrid.SelectionAnchorChannel = trk.SelectionAnchorChannel;
+        TrackerGrid.SelectionColumnMask = trk.SelectionColumnMask;
         TrackerGrid.HoveredPatternId = trk.HoveredPatternId;
         TrackerGrid.SinglePatternStartRow = trk.FocusedPatternStartRow;
         TrackerGrid.SinglePatternLength = trk.FocusedPatternLength;
@@ -732,7 +739,17 @@ public partial class TrackerView : UserControl
     {
         if (_vm is not null && sender is Border { Tag: int id })
         {
-            _vm.Tracker.ApplyInstrumentFromDock(id);
+            bool forceAssign = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            _vm.Tracker.ApplyInstrumentFromDock(id, forceAssign: forceAssign);
+            TrackerGrid.Focus();
+        }
+    }
+
+    private void OnApplyFocusedInstToSelectionClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (_vm is not null)
+        {
+            _vm.Tracker.ApplyInstrumentFromDock(_vm.Tracker.FocusedInstrumentId, forceAssign: true);
             TrackerGrid.Focus();
         }
     }
@@ -1069,6 +1086,15 @@ public partial class TrackerView : UserControl
             _vm.Log.Append(Loc.Format("TrackerCaptureOk", n));
         else
             _vm.Log.Append(Loc.Instance["TrackerCaptureNone"]);
+        TrackerGrid.Focus();
+    }
+
+    private void OnCreateSidDrumKitClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        int created = _vm.Tracker.CreateStandardSidDrumKit();
+        if (created > 0)
+            _vm.ShowToast(Loc.Format("TrackerDrumKitCreatedToast", created));
         TrackerGrid.Focus();
     }
 

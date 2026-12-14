@@ -23,6 +23,7 @@ using SkiaSharp;
 
 namespace ChipForge.Gui.Tests.Headless;
 
+[Collection("PreviewAudioService")]
 public sealed class RegressionWp7GuiTests : IDisposable
 {
     private readonly string _tempDir;
@@ -893,6 +894,8 @@ public sealed class RegressionWp7GuiTests : IDisposable
             vm.Tracker.SelectCell(0, 0, TrackerSubColumn.Note);
             Assert.Equal("V1 Pat", vm.Tracker.SelectedColumnPatternLengthLabel);
             vm.Tracker.SelectedColumnPatternLengthIndex = 5; // "32"
+            Assert.Equal(0, vm.Tracker.OverrideCount);
+            Assert.False(vm.Tracker.HasOverrides);
             await vm.Preview.RenderAndLoadAsync(0, false);
             vm.Tracker.RefreshFromPreview();
             Dispatcher.UIThread.RunJobs();

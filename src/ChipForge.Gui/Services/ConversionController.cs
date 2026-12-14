@@ -503,19 +503,36 @@ public sealed partial class ConversionController : ObservableObject
         }
     }
 
-    public void ExportPrg(string targetPath)
+    public PrgExportResult ExportPrg(string targetPath)
     {
-        if (LastSidPath is null || !File.Exists(LastSidPath)) return;
+        if (LastSidPath is null || !File.Exists(LastSidPath))
+            return new PrgExportResult(false, [], "PrgErrInvalidPsid");
         try
         {
+            var inspection = SidToPrgExporter.InspectSidForPrg(LastSidPath, _session.Multispeed);
+            foreach (var warnKey in inspection.WarningKeys)
+                _log.Append($"WARN: [PRG] {ResolvePrgMessage(warnKey)}");
+            if (!inspection.IsValidPsid || inspection.IsTooLarge || inspection.ErrorKey is not null)
+            {
+                string errKey = inspection.ErrorKey ?? "PrgErrInvalidPsid";
+                _log.Append($"ERROR exporting PRG: {ResolvePrgMessage(errKey)}");
+                return new PrgExportResult(false, inspection.WarningKeys, errKey);
+            }
             SidToPrgExporter.ExportPrgFromSid(LastSidPath, targetPath);
             _log.Append($"[PRG] Exported C64 executable: {targetPath}");
+            return new PrgExportResult(true, inspection.WarningKeys, null);
         }
         catch (Exception ex)
         {
             _log.Append($"ERROR exporting PRG: {ex.Message}");
+            return new PrgExportResult(false, [], ex.Message);
         }
     }
+
+    private static string ResolvePrgMessage(string keyOrMessage)
+        => keyOrMessage.StartsWith("Prg", StringComparison.Ordinal)
+            ? Loc.Instance[keyOrMessage]
+            : keyOrMessage;
 
     public void OpenOutputFolder()
     {

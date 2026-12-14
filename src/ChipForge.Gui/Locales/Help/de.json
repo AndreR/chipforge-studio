@@ -140,22 +140,26 @@
             },
             {
               "key": "7xy",
-              "description": "Wavetable-Zeiger ab Position xy setzen"
+              "description": "Wave-Ctrl-Register setzen ($D404/$D40B/$D412)"
             },
             {
               "key": "8xy",
-              "description": "Pulsetable-Zeiger ab Position xy setzen"
+              "description": "Wavetable-Zeiger ab Position xy setzen"
             },
             {
               "key": "9xy",
-              "description": "Filtertable-Zeiger ab Position xy setzen"
+              "description": "Pulsetable-Zeiger ab Position xy setzen"
             },
             {
               "key": "Axy",
-              "description": "Filter-Routing & Resonanz setzen"
+              "description": "Filtertable-Zeiger ab Position xy setzen"
             },
             {
               "key": "Bxy",
+              "description": "Filter-Routing & Resonanz setzen (B00 = Filter aus)"
+            },
+            {
+              "key": "Cxy",
               "description": "Filter-Cutoff direkt setzen ($00–$FF)"
             },
             {
@@ -284,6 +288,18 @@
             {
               "key": "Strg+~",
               "description": "Diagnose-Konsole ein-/ausblenden"
+            },
+            {
+              "key": "Strg+N",
+              "description": "Neuer leerer SID-Song"
+            },
+            {
+              "key": "Strg+F5",
+              "description": "Song von Anfang abspielen"
+            },
+            {
+              "key": "Umsch.+Esc",
+              "description": "Panik: Wiedergabe stoppen & alle Live-Noten aus"
             }
           ]
         },
@@ -334,6 +350,18 @@
             {
               "key": "Esc",
               "description": "Markierung aufheben bzw. Overlay schließen"
+            },
+            {
+              "key": "Strg+L",
+              "description": "Fokussiertes Pattern loopen"
+            },
+            {
+              "key": "F9 / F10",
+              "description": "Aktive Stimme stummschalten / solo schalten"
+            },
+            {
+              "key": "Alt+1..9 / Umsch.+Alt+1..9",
+              "description": "Stimme 1–9 stummschalten / solo schalten"
             }
           ]
         },
@@ -342,7 +370,7 @@
           "body": "Eingabe im Edit-Modus und Block-Operationen:",
           "rows": [
             {
-              "key": "Z–M / Q–P",
+              "key": "Y–M / Q–Z / Q–P",
               "description": "Noten über 2+ Oktaven per PC-Klaviatur eingeben (Hex 0–F in Inst/FX)"
             },
             {
@@ -388,6 +416,18 @@
             {
               "key": "Strg+K / Strg+H",
               "description": "Command Palette / Suchen & Ersetzen öffnen"
+            },
+            {
+              "key": "Strg+A",
+              "description": "Auswahl-Zyklus: Spalte / Pattern / Song"
+            },
+            {
+              "key": "Strg+Umsch.+V / Strg+F",
+              "description": "Mix-Einfügen / Auswahl fluten"
+            },
+            {
+              "key": "Strg+Einfg / Strg+Umsch.+Back",
+              "description": "Zeile über alle Stimmen einfügen / löschen"
             }
           ]
         },
@@ -396,7 +436,7 @@
           "body": "Live-Vorhören des ausgewählten SID-Instruments:",
           "rows": [
             {
-              "key": "Z–M / Q–I",
+              "key": "Y–M / Q–I",
               "description": "Instrument über 2 Oktaven per PC-Klaviatur anspielen"
             },
             {

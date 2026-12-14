@@ -26,37 +26,40 @@ public partial class App : Application
 
             Dispatcher.UIThread.Post(async () =>
             {
+                bool hasArg = HasValidStartupArg(desktop.Args);
+                MainWindow? main = null;
                 try
                 {
                     splash.SetStatus("Initialisiere Oberfläche…", 30);
                     await Task.Delay(16);
 
-                    var main = new MainWindow
+                    main = new MainWindow
                     {
-                        SkipAutoSaveRecoveryPrompt = HasValidStartupArg(desktop.Args),
+                        SkipAutoSaveRecoveryPrompt = hasArg,
                     };
 
                     splash.SetStatus("Lade SidFont-Bank & DSP…", 75);
                     await main.ViewModel.SidFont.AutoLoadKnownSidFontsAsync();
 
                     splash.SetStatus("Bereit", 100);
-                    desktop.MainWindow = main;
-                    main.Show();
-                    splash.Close();
-                    await OpenStartupArgAsync(main, desktop.Args);
-                    _ = main.ViewModel.CheckForUpdatesIfDueAsync();
                 }
-                catch
+                catch (Exception ex)
                 {
-                    var fallback = new MainWindow
+                    main ??= new MainWindow
                     {
-                        SkipAutoSaveRecoveryPrompt = HasValidStartupArg(desktop.Args),
+                        SkipAutoSaveRecoveryPrompt = hasArg,
                     };
-                    desktop.MainWindow = fallback;
-                    fallback.Show();
-                    splash.Close();
-                    await OpenStartupArgAsync(fallback, desktop.Args);
+                    main.ViewModel.Log.Append($"WARNING during startup initialization: {ex.Message}");
                 }
+
+                desktop.MainWindow = main;
+                main.Show();
+                splash.Close();
+
+                bool openedSong = await OpenStartupArgAsync(main, desktop.Args);
+                if (!openedSong && !main.ViewModel.Session.HasActiveSong && !main.ViewModel.Session.HasAutoSaveRecovery)
+                    await main.ViewModel.InitializeDefaultPlayableLaunchAsync();
+                _ = main.ViewModel.CheckForUpdatesIfDueAsync();
             }, DispatcherPriority.Background);
         }
 
@@ -66,22 +69,24 @@ public partial class App : Application
     private static bool HasValidStartupArg(string[]? args) =>
         args is { Length: > 0 } && !string.IsNullOrWhiteSpace(args[0]) && File.Exists(args[0].Trim());
 
-    private static async Task OpenStartupArgAsync(MainWindow main, string[]? args)
+    private static async Task<bool> OpenStartupArgAsync(MainWindow main, string[]? args)
     {
         if (args is not { Length: > 0 } || string.IsNullOrWhiteSpace(args[0]))
-            return;
+            return false;
 
         string rawArg = args[0].Trim();
         if (!File.Exists(rawArg))
-            return;
+            return false;
 
         try
         {
             await main.ViewModel.Actions.OpenRecentFileAsync(Path.GetFullPath(rawArg));
+            return main.ViewModel.Session.HasActiveSong;
         }
         catch (Exception ex)
         {
             main.ViewModel.Log.Append($"ERROR opening startup argument '{rawArg}': {ex.Message}");
+            return false;
         }
     }
 }

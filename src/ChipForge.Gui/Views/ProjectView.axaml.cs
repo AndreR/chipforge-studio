@@ -34,6 +34,25 @@ public partial class ProjectView : UserControl
         Loc.Instance.PropertyChanged += (_, _) => { RefreshPresetHighlights(); RefreshResultVisuals(); };
         RefreshPresetHighlights();
         RefreshResultVisuals();
+        PopulateQuickExamples();
+    }
+
+    private void PopulateQuickExamples()
+    {
+        QuickExamplesPanel.Children.Clear();
+        foreach (string exPath in ProjectSession.GetBundledExamplePaths())
+        {
+            string p = exPath;
+            var btn = new Button
+            {
+                Content = ProjectSession.FormatExampleDisplayName(p),
+                Tag = p,
+            };
+            btn.Classes.Add("dense");
+            ToolTip.SetTip(btn, System.IO.Path.GetFileName(p));
+            btn.Click += OnOpenExampleClick;
+            QuickExamplesPanel.Children.Add(btn);
+        }
     }
 
     private void OnSessionChanged(object? sender, PropertyChangedEventArgs e)
@@ -100,6 +119,14 @@ public partial class ProjectView : UserControl
     private void OnPresetMulti3Click(object? sender, RoutedEventArgs e) => _vm?.Session.ApplyPreset(ProjectSession.PresetMulti3);
     private void OnPresetRomClick(object? sender, RoutedEventArgs e) => _vm?.Session.ApplyPreset(ProjectSession.PresetRomBudget);
 
+    private async void OnNewSongClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.NewStandaloneSongAsync(); }
+    private async void OnOpenSngClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.OpenSngAsync(); }
+    private async void OnLoadProjectClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.LoadProjectAsync(); }
+    private async void OnOpenExampleClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && sender is Button { Tag: string path })
+            await _vm.Actions.OpenExampleAsync(path);
+    }
     private async void OnBrowseMidiClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.OpenMidiAsync(); }
     private async void OnBrowseBatchClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.OpenBatchFolderAsync(); }
     private async void OnBrowseOutputClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseOutputAsync(); }

@@ -140,23 +140,27 @@
             },
             {
               "key": "7xy",
-              "description": "Puntero Wavetable a xy"
+              "description": "Ajustar registro Wave Ctrl ($D404/$D40B/$D412)"
             },
             {
               "key": "8xy",
-              "description": "Puntero Pulsetable a xy"
+              "description": "Puntero Wavetable a xy"
             },
             {
               "key": "9xy",
-              "description": "Puntero Filtertable a xy"
+              "description": "Puntero Pulsetable a xy"
             },
             {
               "key": "Axy",
-              "description": "Enrutamiento y resonancia del filtro"
+              "description": "Puntero Filtertable a xy"
             },
             {
               "key": "Bxy",
-              "description": "Corte del filtro ($00–$FF)"
+              "description": "Enrutamiento de filtro y resonancia (B00 = detener filtro)"
+            },
+            {
+              "key": "Cxy",
+              "description": "Corte de filtro ($00–$FF)"
             },
             {
               "key": "Dxy",
@@ -284,6 +288,18 @@
             {
               "key": "Ctrl+~",
               "description": "Mostrar / ocultar consola de diagnóstico"
+            },
+            {
+              "key": "Ctrl+N",
+              "description": "Nueva canción SID en blanco"
+            },
+            {
+              "key": "Ctrl+F5",
+              "description": "Reproducir canción desde el inicio"
+            },
+            {
+              "key": "Mayús+Esc",
+              "description": "Pánico: detener reproducción y apagar todas las notas"
             }
           ]
         },
@@ -334,6 +350,18 @@
             {
               "key": "Esc",
               "description": "Limpiar selección / cerrar panel"
+            },
+            {
+              "key": "Ctrl+L",
+              "description": "Repetir patrón enfocado en bucle"
+            },
+            {
+              "key": "F9 / F10",
+              "description": "Silenciar / Solo voz activa"
+            },
+            {
+              "key": "Alt+1..9 / Mayús+Alt+1..9",
+              "description": "Silenciar / Solo voz 1–9"
             }
           ]
         },
@@ -388,6 +416,18 @@
             {
               "key": "Ctrl+K / Ctrl+H",
               "description": "Abrir paleta de comandos / Buscar y reemplazar"
+            },
+            {
+              "key": "Ctrl+A",
+              "description": "Ciclo de selección: columna / patrón / canción"
+            },
+            {
+              "key": "Ctrl+Mayús+V / Ctrl+F",
+              "description": "Pegado mixto / rellenar selección"
+            },
+            {
+              "key": "Ctrl+Ins / Ctrl+Mayús+Back",
+              "description": "Insertar / borrar fila en todas las voces"
             }
           ]
         },

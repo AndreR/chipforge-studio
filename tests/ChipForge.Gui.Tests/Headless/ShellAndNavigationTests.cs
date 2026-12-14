@@ -12,6 +12,7 @@ using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui.Tests.Headless;
 
+[Collection("PreviewAudioService")]
 public sealed class ShellAndNavigationTests
 {
     [AvaloniaFact]
