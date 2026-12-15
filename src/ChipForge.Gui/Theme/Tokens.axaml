@@ -32,6 +32,11 @@
       <Color x:Key="AccentSoftColor">#2EFF9F2E</Color>
       <Color x:Key="AccentLineColor">#80FF9F2E</Color>
 
+      <Color x:Key="VfdCyanColor">#3DD6C6</Color>
+      <Color x:Key="VfdCyanSoftColor">#1E2530</Color>
+      <Color x:Key="VfdCyanLineColor">#4D3DD6C6</Color>
+      <Color x:Key="VfdCyanTextColor">#5EEAD4</Color>
+
       <Color x:Key="MuteColor">#E8C547</Color>
       <Color x:Key="SoloColor">#4DA3FF</Color>
       <Color x:Key="OkColor">#3DD68C</Color>
@@ -69,6 +74,11 @@
       <Color x:Key="AccentSoftColor">#22D97706</Color>
       <Color x:Key="AccentLineColor">#80D97706</Color>
 
+      <Color x:Key="VfdCyanColor">#0D9488</Color>
+      <Color x:Key="VfdCyanSoftColor">#E6F4F1</Color>
+      <Color x:Key="VfdCyanLineColor">#660D9488</Color>
+      <Color x:Key="VfdCyanTextColor">#0F766E</Color>
+
       <Color x:Key="MuteColor">#C9A20E</Color>
       <Color x:Key="SoloColor">#1F7AE0</Color>
       <Color x:Key="OkColor">#16A36A</Color>
@@ -104,6 +114,10 @@
   <SolidColorBrush x:Key="AccentPressedBrush" Color="{DynamicResource AccentPressedColor}" />
   <SolidColorBrush x:Key="AccentSoftBrush" Color="{DynamicResource AccentSoftColor}" />
   <SolidColorBrush x:Key="AccentLineBrush" Color="{DynamicResource AccentLineColor}" />
+  <SolidColorBrush x:Key="VfdCyanBrush" Color="{DynamicResource VfdCyanColor}" />
+  <SolidColorBrush x:Key="VfdCyanSoftBrush" Color="{DynamicResource VfdCyanSoftColor}" />
+  <SolidColorBrush x:Key="VfdCyanLineBrush" Color="{DynamicResource VfdCyanLineColor}" />
+  <SolidColorBrush x:Key="VfdCyanTextBrush" Color="{DynamicResource VfdCyanTextColor}" />
   <SolidColorBrush x:Key="MuteBrush" Color="{DynamicResource MuteColor}" />
   <SolidColorBrush x:Key="SoloBrush" Color="{DynamicResource SoloColor}" />
   <SolidColorBrush x:Key="OkBrush" Color="{DynamicResource OkColor}" />

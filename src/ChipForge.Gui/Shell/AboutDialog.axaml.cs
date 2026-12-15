@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Reflection;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using ChipForge.Core;
 using ChipForge.Gui.Services;
@@ -14,6 +15,8 @@ namespace ChipForge.Gui.Shell;
 public partial class AboutDialog : Window
 {
     private readonly MainViewModel? _vm;
+    private readonly bool _hasDsp;
+    private readonly bool _hasCuda;
     private bool _syncingCheck;
 
     public AboutDialog() : this(null) { }
@@ -24,20 +27,53 @@ public partial class AboutDialog : Window
         InitializeComponent();
         var infoVer = Assembly.GetExecutingAssembly()
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        VersionBadgeText.Text = !string.IsNullOrWhiteSpace(infoVer)
+        VersionText.Text = !string.IsNullOrWhiteSpace(infoVer)
             ? $"v{infoVer.Split('+')[0]}"
             : "v0.1.0-beta";
-        bool dsp = NativeDsp.IsAvailable();
-        bool cuda = dsp && NativeDsp.chipforge_cuda_available() != 0;
-        CudaBadgeText.Text = cuda ? "CUDA GPU Active" : (dsp ? "Rust CPU DSP" : "Managed Fallback");
+        _hasDsp = NativeDsp.IsAvailable();
+        _hasCuda = _hasDsp && NativeDsp.chipforge_cuda_available() != 0;
 
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
         if (_vm is not null)
         {
-            UpdateCard.IsVisible = true;
+            UpdateSection.IsVisible = true;
             _vm.PropertyChanged += OnVmPropertyChanged;
-            Closed += (_, _) => _vm.PropertyChanged -= OnVmPropertyChanged;
-            SyncUpdateUi();
         }
+        Closed += (_, _) =>
+        {
+            Loc.Instance.PropertyChanged -= OnLocaleChanged;
+            if (_vm is not null)
+                _vm.PropertyChanged -= OnVmPropertyChanged;
+        };
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                Close();
+            }
+        };
+
+        RefreshLocalizedText();
+    }
+
+    private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            BeginMoveDrag(e);
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+        => RefreshLocalizedText();
+
+    private void RefreshLocalizedText()
+    {
+        string key = _hasCuda
+            ? "AboutBackendCuda"
+            : (_hasDsp ? "AboutBackendCpu" : "AboutBackendManaged");
+        BackendStatusText.Text = Loc.Instance[key];
+        BackendStatusText.Opacity = _hasDsp ? 1.0 : 0.6;
+        SyncUpdateUi();
     }
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -66,6 +102,8 @@ public partial class AboutDialog : Window
         InstallUpdateBtn.Content = _vm.CanInstallWindowsUpdate
             ? Loc.Instance["UpdateInstallBtn"]
             : Loc.Instance["UpdateOpenBtn"];
+
+        UpdateStatusRow.IsVisible = !string.IsNullOrWhiteSpace(_vm.UpdateStatusText) || _vm.HasAvailableUpdate;
 
         UpdateProgressBar.IsVisible = _vm.IsInstallingUpdate;
         UpdateProgressBar.Value = _vm.UpdateDownloadPercent;

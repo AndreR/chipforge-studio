@@ -130,110 +130,60 @@ public partial class MainWindow : Window
         _vm.Shutdown();
     }
 
+    private string? GetCurrentProjectDisplayName()
+    {
+        var s = _vm.Session;
+        if (!string.IsNullOrWhiteSpace(s.ActiveProjectPath))
+            return Path.GetFileNameWithoutExtension(s.ActiveProjectPath.Trim());
+        if (s.IsStandaloneMode)
+        {
+            if (!string.IsNullOrWhiteSpace(s.SongTitle))
+                return s.SongTitle.Trim();
+            if (!string.IsNullOrWhiteSpace(s.StandaloneSong?.ImportedSngPath))
+                return Path.GetFileNameWithoutExtension(s.StandaloneSong.ImportedSngPath.Trim());
+            return null;
+        }
+        if (s.HasMidi)
+            return Path.GetFileNameWithoutExtension(s.InputPath.Trim());
+        if (s.IsBatch && !string.IsNullOrWhiteSpace(s.InputPath))
+            return Path.GetFileName(s.InputPath.TrimEnd('\\', '/'));
+        return null;
+    }
+
     private async Task<bool> ConfirmDiscardOrSaveAsync()
     {
-        string choice = "cancel";
-        var dlg = new Window
-        {
-            Title = Loc.Instance["UnsavedTitle"],
-            Width = 420,
-            Height = 165,
-            CanResize = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        };
-        if (this.TryFindResource("BgBaseBrush", ActualThemeVariant, out var bgObj) && bgObj is IBrush bgBrush)
-            dlg.Background = bgBrush;
+        var dlg = new Shell.StudioConfirmDialog(
+            title: Loc.Instance["UnsavedTitle"],
+            primaryText: Loc.Instance["UnsavedSave"],
+            cancelText: Loc.Instance["UnsavedCancel"],
+            secondaryText: Loc.Instance["UnsavedDiscard"],
+            tone: Shell.StudioDialogTone.Warning,
+            iconResourceKey: "IconWarning",
+            isPrimaryDefault: true);
 
-        var btnSave = new Button { Content = Loc.Instance["UnsavedSave"], Padding = new Thickness(14, 6) };
-        btnSave.Classes.Add("accent");
-        btnSave.Click += (_, _) => { choice = "save"; dlg.Close(); };
+        string? projectName = GetCurrentProjectDisplayName();
+        if (!string.IsNullOrWhiteSpace(projectName))
+            dlg.WithHighlightedMessage(Loc.Instance["UnsavedPromptNamed"], projectName);
+        else
+            dlg.WithMessage(Loc.Instance["UnsavedPrompt"]);
 
-        var btnDiscard = new Button { Content = Loc.Instance["UnsavedDiscard"], Padding = new Thickness(12, 6) };
-        btnDiscard.Classes.Add("ghost");
-        btnDiscard.Click += (_, _) => { choice = "discard"; dlg.Close(); };
-
-        var btnCancel = new Button { Content = Loc.Instance["UnsavedCancel"], Padding = new Thickness(12, 6) };
-        btnCancel.Classes.Add("ghost");
-        btnCancel.Click += (_, _) => { choice = "cancel"; dlg.Close(); };
-
-        dlg.Content = new Border
-        {
-            Padding = new Thickness(20),
-            Child = new StackPanel
-            {
-                Spacing = 16,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = Loc.Instance["UnsavedPrompt"],
-                        FontSize = 12.5,
-                        TextWrapping = TextWrapping.Wrap,
-                    },
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        HorizontalAlignment = HorizontalAlignment.Right,
-                        Spacing = 8,
-                        Children = { btnCancel, btnDiscard, btnSave },
-                    },
-                },
-            },
-        };
-
-        await dlg.ShowDialog(this);
-        if (choice == "save")
+        var result = await dlg.ShowDialogAsync(this);
+        if (result == Shell.StudioDialogResult.Primary)
             return await _vm.Actions.SaveProjectAsync();
-        return choice == "discard";
+        return result == Shell.StudioDialogResult.Secondary;
     }
 
     private async Task<bool> ConfirmReduceSidCountAsync(int oldSids, int newSids)
     {
-        bool confirmed = false;
-        var dlg = new Window
-        {
-            Title = Loc.Instance["WindowTitle"],
-            Width = 440,
-            SizeToContent = SizeToContent.Height,
-            CanResize = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        };
+        var dlg = new Shell.StudioConfirmDialog(
+                title: Loc.Instance["ReduceSidsTitle"],
+                primaryText: Loc.Instance["ReduceSidsConfirmBtn"],
+                cancelText: Loc.Instance["CancelBtn"],
+                tone: Shell.StudioDialogTone.Warning,
+                iconResourceKey: "IconWarning")
+            .WithMessage(Loc.Format("ReduceSidsPromptFmt", oldSids, newSids, newSids * 3 + 1, oldSids * 3));
 
-        var btnReduce = new Button { Content = Loc.Instance["ReduceSidsConfirmBtn"], MinWidth = 100 };
-        btnReduce.Classes.Add("accent");
-        btnReduce.Click += (_, _) => { confirmed = true; dlg.Close(); };
-
-        var btnCancel = new Button { Content = Loc.Instance["CancelBtn"], MinWidth = 90 };
-        btnCancel.Classes.Add("ghost");
-        btnCancel.Click += (_, _) => { confirmed = false; dlg.Close(); };
-
-        dlg.Content = new Border
-        {
-            Padding = new Thickness(20),
-            Child = new StackPanel
-            {
-                Spacing = 16,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = Loc.Format("ReduceSidsPromptFmt", oldSids, newSids, newSids * 3 + 1, oldSids * 3),
-                        FontSize = 12.5,
-                        TextWrapping = TextWrapping.Wrap,
-                    },
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        HorizontalAlignment = HorizontalAlignment.Right,
-                        Spacing = 8,
-                        Children = { btnCancel, btnReduce },
-                    },
-                },
-            },
-        };
-
-        await dlg.ShowDialog(this);
-        return confirmed;
+        return await dlg.ShowDialogAsync(this) == Shell.StudioDialogResult.Primary;
     }
 
     private async Task<bool> ConfirmOverwriteFilesAsync(IReadOnlyList<string> paths)
@@ -246,53 +196,16 @@ public partial class MainWindow : Window
         if (paths.Count > maxShown)
             list += $"\n… (+{paths.Count - maxShown})";
 
-        bool confirmed = false;
-        var dlg = new Window
-        {
-            Title = Loc.Instance["ConfirmOverwriteTitle"],
-            Width = 460,
-            SizeToContent = SizeToContent.Height,
-            CanResize = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        };
-        if (this.TryFindResource("BgBaseBrush", ActualThemeVariant, out var bgObj) && bgObj is IBrush bgBrush)
-            dlg.Background = bgBrush;
+        var dlg = new Shell.StudioConfirmDialog(
+                title: Loc.Instance["ConfirmOverwriteTitle"],
+                primaryText: Loc.Instance["ConfirmOverwriteYes"],
+                cancelText: Loc.Instance["CancelBtn"],
+                tone: Shell.StudioDialogTone.Warning,
+                iconResourceKey: "IconWarning",
+                width: 480)
+            .WithMessage(Loc.Format("ConfirmOverwritePrompt", paths.Count, list));
 
-        var btnOverwrite = new Button { Content = Loc.Instance["ConfirmOverwriteYes"], Padding = new Thickness(14, 6), MinWidth = 100 };
-        btnOverwrite.Classes.Add("accent");
-        btnOverwrite.Click += (_, _) => { confirmed = true; dlg.Close(); };
-
-        var btnCancel = new Button { Content = Loc.Instance["CancelBtn"], Padding = new Thickness(12, 6), MinWidth = 90, IsCancel = true };
-        btnCancel.Classes.Add("ghost");
-        btnCancel.Click += (_, _) => { confirmed = false; dlg.Close(); };
-
-        dlg.Content = new Border
-        {
-            Padding = new Thickness(20),
-            Child = new StackPanel
-            {
-                Spacing = 16,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = Loc.Format("ConfirmOverwritePrompt", paths.Count, list),
-                        FontSize = 12.5,
-                        TextWrapping = TextWrapping.Wrap,
-                    },
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        HorizontalAlignment = HorizontalAlignment.Right,
-                        Spacing = 8,
-                        Children = { btnCancel, btnOverwrite },
-                    },
-                },
-            },
-        };
-
-        await dlg.ShowDialog(this);
-        return confirmed;
+        return await dlg.ShowDialogAsync(this) == Shell.StudioDialogResult.Primary;
     }
 
     private async Task PromptAutoSaveRecoveryAsync()
@@ -303,52 +216,16 @@ public partial class MainWindow : Window
         if (SkipAutoSaveRecoveryPrompt || _vm.Session.HasActiveSong || !_vm.Session.HasAutoSaveRecovery)
             return;
 
-        bool restore = false;
-        var dlg = new Window
-        {
-            Title = Loc.Instance["AutoSaveRecoveryTitle"],
-            Width = 440,
-            SizeToContent = SizeToContent.Height,
-            CanResize = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        };
-        if (this.TryFindResource("BgBaseBrush", ActualThemeVariant, out var bgObj) && bgObj is IBrush bgBrush)
-            dlg.Background = bgBrush;
+        var dlg = new Shell.StudioConfirmDialog(
+                title: Loc.Instance["AutoSaveRecoveryTitle"],
+                primaryText: Loc.Instance["AutoSaveRecoveryRestore"],
+                cancelText: Loc.Instance["AutoSaveRecoveryDiscard"],
+                tone: Shell.StudioDialogTone.Info,
+                iconResourceKey: "IconSave",
+                isPrimaryDefault: true)
+            .WithMessage(Loc.Instance["AutoSaveRecoveryPrompt"]);
 
-        var btnRestore = new Button { Content = Loc.Instance["AutoSaveRecoveryRestore"], Padding = new Thickness(14, 6), MinWidth = 100 };
-        btnRestore.Classes.Add("accent");
-        btnRestore.Click += (_, _) => { restore = true; dlg.Close(); };
-
-        var btnDiscard = new Button { Content = Loc.Instance["AutoSaveRecoveryDiscard"], Padding = new Thickness(12, 6), MinWidth = 90 };
-        btnDiscard.Classes.Add("ghost");
-        btnDiscard.Click += (_, _) => { restore = false; dlg.Close(); };
-
-        dlg.Content = new Border
-        {
-            Padding = new Thickness(20),
-            Child = new StackPanel
-            {
-                Spacing = 16,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = Loc.Instance["AutoSaveRecoveryPrompt"],
-                        FontSize = 12.5,
-                        TextWrapping = TextWrapping.Wrap,
-                    },
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        HorizontalAlignment = HorizontalAlignment.Right,
-                        Spacing = 8,
-                        Children = { btnDiscard, btnRestore },
-                    },
-                },
-            },
-        };
-
-        await dlg.ShowDialog(this);
+        bool restore = await dlg.ShowDialogAsync(this) == Shell.StudioDialogResult.Primary;
         if (restore)
         {
             if (_vm.Session.TryRestoreAutoSave())

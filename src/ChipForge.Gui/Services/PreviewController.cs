@@ -302,7 +302,11 @@ public sealed partial class PreviewController : ObservableObject
     /// <summary>Raised whenever an instrument warning is produced during render/play, even if the message text repeats.</summary>
     public event Action<string>? InstrumentWarningRaised;
 
-    public void NotifySidInstrumentsRefreshed() => SidInstrumentsRefreshed?.Invoke();
+    public void NotifySidInstrumentsRefreshed()
+    {
+        SyncDurationFromPreviewMeta();
+        SidInstrumentsRefreshed?.Invoke();
+    }
 
     private HashSet<int> _mutedPositionsCache = [];
 
@@ -489,7 +493,10 @@ public sealed partial class PreviewController : ObservableObject
         {
             await Task.Run(() => PreviewAudioService.PrewarmSidSnapshot(opts));
             if (seq == _prewarmSeq)
+            {
+                SyncDurationFromPreviewMeta();
                 SidInstrumentsRefreshed?.Invoke();
+            }
         }
         catch (Exception ex)
         {
@@ -559,6 +566,8 @@ public sealed partial class PreviewController : ObservableObject
         AuditioningSlot = null;
         _auditioningLead = false;
         PositionSec = 0;
+        TimeText = "00:00.00";
+        SyncDurationFromPreviewMeta();
         FlushPendingLiveRecReRenderIfStopped();
     }
 
@@ -772,6 +781,7 @@ public sealed partial class PreviewController : ObservableObject
         {
             var opts = _session.BuildPreviewOptions();
             await Task.Run(() => PreviewAudioService.LoadSidPreview(opts));
+            SyncDurationFromPreviewMeta();
             SidInstrumentsRefreshed?.Invoke();
             return true;
         }
@@ -894,6 +904,7 @@ public sealed partial class PreviewController : ObservableObject
                 }
                 return false;
             }
+            SyncDurationFromPreviewMeta();
             if (sidMode)
                 SidInstrumentsRefreshed?.Invoke();
             return totalFrames > 0;
@@ -1121,6 +1132,35 @@ public sealed partial class PreviewController : ObservableObject
 
     // ───────────────────────────── Polling ─────────────────────────────
 
+    private static double ResolveMetaDurationSec()
+    {
+        if (PreviewAudioService.LastTimelineMeta is { TotalSec: > 0 } meta)
+            return meta.TotalSec;
+        var timeline = PreviewAudioService.LastPreviewTimeline;
+        double maxEnd = 0;
+        for (int i = 0; i < timeline.Count; i++)
+        {
+            double end = timeline[i].EndSec;
+            if (end > maxEnd)
+                maxEnd = end;
+        }
+        return maxEnd;
+    }
+
+    private void SyncDurationFromPreviewMeta()
+    {
+        var st = PreviewAudioService.GetStatus();
+        if (st.TotalFrames > 0)
+        {
+            DurationSec = st.TotalSec;
+            DurationText = FormatTime(st.TotalSec, true);
+            return;
+        }
+        double metaSec = _session.HasActiveSong ? ResolveMetaDurationSec() : 0.0;
+        DurationSec = metaSec;
+        DurationText = metaSec > 0 ? FormatTime(metaSec, true) : "00:00.00";
+    }
+
     private void Poll()
     {
         bool wasPlaying = IsPlaying;
@@ -1138,11 +1178,12 @@ public sealed partial class PreviewController : ObservableObject
         }
         else
         {
-            DurationSec = 0;
+            double metaSec = _session.HasActiveSong ? ResolveMetaDurationSec() : 0.0;
+            DurationSec = metaSec;
             BufferedSec = 0;
             PositionSec = 0;
             TimeText = "00:00.00";
-            DurationText = "00:00.00";
+            DurationText = metaSec > 0 ? FormatTime(metaSec, true) : "00:00.00";
         }
         if (!st.IsPlaying && PlayingTrackIndex.HasValue)
             PlayingTrackIndex = null;

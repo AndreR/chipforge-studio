@@ -2,102 +2,141 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:l="using:ChipForge.Gui"
         x:Class="ChipForge.Gui.Shell.AboutDialog"
-        Title="ChipForge Studio"
+        Title="{l:T AboutTip}"
         Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
-        Width="500" SizeToContent="Height"
+        Width="520" SizeToContent="Height"
         CanResize="False"
+        CanMaximize="False"
         WindowStartupLocation="CenterOwner"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="40"
         Background="{DynamicResource BgBaseBrush}">
-  <Border Padding="24,20" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1">
-    <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="12">
+  <Grid RowDefinitions="Auto,*" Background="{DynamicResource BgBaseBrush}">
+    <!-- Integrated Studio Titlebar (left reserved for native OS title, right for caption buttons) -->
+    <Border Grid.Row="0" Height="40" Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
+            Padding="220,0,148,0" PointerPressed="OnTitleBarPointerPressed" />
 
-      <!-- Anvil Emblem + Title + Version -->
-      <StackPanel Grid.Row="0" Spacing="8" HorizontalAlignment="Center">
+    <Border Grid.Row="1" Padding="24,18,24,20">
+      <StackPanel Spacing="14">
+
+      <!-- Anvil Emblem + Title + Calm Single-Line Tech/Status Row -->
+      <StackPanel Spacing="6" HorizontalAlignment="Center">
         <Image Source="avares://ChipForge.Gui/Assets/chipforge_forge.png"
-               Width="96" Height="96" HorizontalAlignment="Center"
+               Width="88" Height="88" HorizontalAlignment="Center"
                RenderOptions.BitmapInterpolationMode="HighQuality" />
-        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
-          <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold"
-                     Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
-          <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentLineBrush}"
-                  BorderThickness="1" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
-            <TextBlock Name="VersionBadgeText" Classes="mono" FontSize="10" FontWeight="SemiBold"
-                       Foreground="{DynamicResource AccentBrush}" Text="v0.1.0-beta" />
-          </Border>
-        </StackPanel>
+        <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold"
+                   Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" />
         <TextBlock Text="{l:T AboutSubtitle}" FontSize="12"
                    Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" />
+        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" Margin="0,4,0,0">
+          <TextBlock Name="VersionText" Classes="mono" FontSize="10"
+                     Foreground="{DynamicResource TextSecondaryBrush}" Text="v0.1.0-beta" />
+          <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="·" />
+          <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="reSIDfp 6581/8580" />
+          <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="·" />
+          <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text=".sidfont v1 · GTS5" />
+          <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="·" />
+          <TextBlock Name="BackendStatusText" Classes="mono" FontSize="10" FontWeight="SemiBold"
+                     Foreground="{DynamicResource VfdCyanTextBrush}" Text="{l:T AboutBackendCpu}" />
+        </StackPanel>
       </StackPanel>
 
-      <!-- Live Engine Badges -->
-      <WrapPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" ItemSpacing="6" LineSpacing="6">
-        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3">
-          <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource OkBrush}" Text="reSIDfp 6581/8580" />
-        </Border>
-        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3">
-          <TextBlock Name="CudaBadgeText" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="DSP Engine" />
-        </Border>
-        <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3">
-          <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Text=".sidfont v1 · GTS5" />
-        </Border>
-      </WrapPanel>
+      <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
 
       <!-- Quick Shortcuts Reference -->
-      <Border Grid.Row="2" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="12,9">
-        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="4">
-          <TextBlock Grid.Row="0" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+O / Ctrl+S" />
-          <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeyFile}" />
+      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="6" Margin="2,0">
+        <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource BgControlBrush}"
+                BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="3" Padding="7,2"
+                HorizontalAlignment="Left" VerticalAlignment="Center">
+          <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeysFile}" />
+        </Border>
+        <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11.5" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeyFile}" />
 
-          <TextBlock Grid.Row="1" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="F5 / Ctrl+Space" />
-          <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeyPlay}" />
+        <Border Grid.Row="1" Grid.Column="0" Background="{DynamicResource BgControlBrush}"
+                BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="3" Padding="7,2"
+                HorizontalAlignment="Left" VerticalAlignment="Center">
+          <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeysPlay}" />
+        </Border>
+        <TextBlock Grid.Row="1" Grid.Column="1" FontSize="11.5" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeyPlay}" />
 
-          <TextBlock Grid.Row="2" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="F11 / Esc" />
-          <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeyStage}" />
+        <Border Grid.Row="2" Grid.Column="0" Background="{DynamicResource BgControlBrush}"
+                BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="3" Padding="7,2"
+                HorizontalAlignment="Left" VerticalAlignment="Center">
+          <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeysStage}" />
+        </Border>
+        <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11.5" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeyStage}" />
 
-          <TextBlock Grid.Row="3" Grid.Column="0" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" Text="Ctrl+K / F1" />
-          <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeyCmd}" />
-        </Grid>
-      </Border>
+        <Border Grid.Row="3" Grid.Column="0" Background="{DynamicResource BgControlBrush}"
+                BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="3" Padding="7,2"
+                HorizontalAlignment="Left" VerticalAlignment="Center">
+          <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold"
+                     Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeysCmd}" />
+        </Border>
+        <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11.5" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T AboutKeyCmd}" />
+      </Grid>
+
+      <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
 
       <!-- Author (von Blankenburg) + License -->
-      <Border Grid.Row="3" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="12,8">
-        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-          <Image Grid.Column="0" Source="avares://ChipForge.Gui/Assets/von_blankenburg_logo.png"
-                 Width="30" Height="30" VerticalAlignment="Center"
-                 RenderOptions.BitmapInterpolationMode="HighQuality" />
-          <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-            <TextBlock FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
-                       Text="André Reichelt (von Blankenburg)" />
-            <TextBlock Classes="muted" FontSize="10" Text="© 2026 · MIT License" />
-          </StackPanel>
-          <Button Grid.Column="2" Classes="ghost dense" Padding="8,4" FontSize="10.5"
-                  Content="Twitch" Click="OnTwitchClick" VerticalAlignment="Center"
-                  ToolTip.Tip="https://www.twitch.tv/von_blankenburg" />
-        </Grid>
-      </Border>
-
-      <!-- Update Check Card -->
-      <Border Grid.Row="4" Name="UpdateCard" Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="12,8" IsVisible="False">
-        <StackPanel Spacing="6">
-          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-            <Button Grid.Column="0" Name="CheckUpdatesBtn" Classes="ghost dense" Padding="10,4" FontSize="11"
-                    Content="{l:T UpdateCheckBtn}" Click="OnCheckUpdatesClick" />
-            <TextBlock Grid.Column="1" Name="UpdateStatusLabel" Classes="muted" FontSize="10.5"
-                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-            <Button Grid.Column="2" Name="InstallUpdateBtn" Classes="accent dense" Padding="10,4" FontSize="11"
-                    IsVisible="False" Click="OnInstallUpdateClick" />
-          </Grid>
-          <ProgressBar Name="UpdateProgressBar" Minimum="0" Maximum="100" Height="4" IsVisible="False" />
-          <CheckBox Name="AutoCheckUpdatesBox" FontSize="10.5" Content="{l:T UpdateAutoCheck}"
-                    IsCheckedChanged="OnAutoCheckUpdatesChanged" />
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="2,0">
+        <Image Grid.Column="0" Source="avares://ChipForge.Gui/Assets/von_blankenburg_logo.png"
+               Width="30" Height="30" VerticalAlignment="Center"
+               RenderOptions.BitmapInterpolationMode="HighQuality" />
+        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+          <TextBlock FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
+                     Text="André Reichelt (von Blankenburg)" />
+          <TextBlock Classes="muted" FontSize="10" Text="{l:T AboutLicense}" />
         </StackPanel>
-      </Border>
+        <Button Grid.Column="2" Classes="ghost dense" Padding="8,4" FontSize="10.5"
+                Content="Twitch" Click="OnTwitchClick" VerticalAlignment="Center"
+                ToolTip.Tip="https://www.twitch.tv/von_blankenburg" />
+      </Grid>
 
-      <TextBlock Grid.Row="5" Classes="muted" FontSize="9.5" TextAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"
+      <!-- Update Check Section -->
+      <StackPanel Name="UpdateSection" Spacing="8" IsVisible="False">
+        <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
+
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="2,0">
+          <CheckBox Grid.Column="0" Name="AutoCheckUpdatesBox" Classes="switch"
+                    VerticalAlignment="Center"
+                    IsCheckedChanged="OnAutoCheckUpdatesChanged">
+            <TextBlock FontSize="11" TextWrapping="Wrap"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
+                       Text="{l:T UpdateAutoCheck}" />
+          </CheckBox>
+          <Button Grid.Column="1" Name="CheckUpdatesBtn" Classes="dense"
+                  VerticalAlignment="Center"
+                  Content="{l:T UpdateCheckBtn}" Click="OnCheckUpdatesClick" />
+        </Grid>
+
+        <Grid Name="UpdateStatusRow" ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="2,0" IsVisible="False">
+          <TextBlock Grid.Column="0" Name="UpdateStatusLabel" Classes="muted" FontSize="10.5"
+                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <Button Grid.Column="1" Name="InstallUpdateBtn" Classes="dense"
+                  IsVisible="False" Click="OnInstallUpdateClick" />
+        </Grid>
+
+        <ProgressBar Name="UpdateProgressBar" Minimum="0" Maximum="100" Height="4"
+                     Foreground="{DynamicResource VfdCyanBrush}" IsVisible="False" />
+      </StackPanel>
+
+      <Border Height="1" Background="{DynamicResource LineSubtleBrush}" />
+
+      <TextBlock Classes="muted" FontSize="9.5" TextAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"
                  Text="{l:T AboutCredits}" />
 
-      <Button Grid.Row="6" Classes="accent" HorizontalAlignment="Center" Padding="24,6"
+      <Button HorizontalAlignment="Center" MinWidth="112" Padding="20,5"
+              HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
               Content="{l:T AboutClose}" Click="OnCloseClick" />
-    </Grid>
-  </Border>
+      </StackPanel>
+    </Border>
+  </Grid>
 </Window>

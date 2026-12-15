@@ -169,6 +169,7 @@ public partial class ScopeStageView : UserControl
     {
         base.OnAttachedToVisualTree(e);
         _isAttached = true;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
         if (IsVisible && _vm is not null)
         {
             OnStageFrame();
@@ -178,9 +179,17 @@ public partial class ScopeStageView : UserControl
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
         base.OnDetachedFromVisualTree(e);
         _isAttached = false;
         StopRaf();
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]")) return;
+        if (_isAttached && IsVisible && _vm is not null && !_offlineConfig.HasValue)
+            OnStageFrame();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -658,13 +667,17 @@ public partial class ScopeStageView : UserControl
         {
             if (!VfdTelemetryBar.IsVisible) return;
             string vfdSync = snap is not null && snap.TotalRows > 0 ? posText.Replace(" · ", " ") : posText;
-            string speedClean = s.MultispeedLabel
-                .Replace("0.5×", "1/2X", StringComparison.OrdinalIgnoreCase)
-                .Replace("0.5x", "1/2X", StringComparison.OrdinalIgnoreCase)
-                .Replace("×", "X", StringComparison.Ordinal)
-                .Replace(" · ", " ", StringComparison.Ordinal)
-                .Replace("·", " ", StringComparison.Ordinal)
-                .Trim();
+            string speedClean = s.Multispeed == 0
+                ? $"1/2X {(s.VideoStandardIndex == 1 ? 30 : 25)} HZ"
+                : s.MultispeedLabel
+                    .Replace("0.5×", "1/2X", StringComparison.OrdinalIgnoreCase)
+                    .Replace("0,5×", "1/2X", StringComparison.OrdinalIgnoreCase)
+                    .Replace("0.5x", "1/2X", StringComparison.OrdinalIgnoreCase)
+                    .Replace("0,5x", "1/2X", StringComparison.OrdinalIgnoreCase)
+                    .Replace("×", "X", StringComparison.Ordinal)
+                    .Replace(" · ", " ", StringComparison.Ordinal)
+                    .Replace("·", " ", StringComparison.Ordinal)
+                    .Trim();
             string vfdClock = $"{tv} {speedClean}".ToUpperInvariant();
             string vfdPeak = hasPeak
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{db:+0.0;-0.0;0.0}DB")
@@ -727,7 +740,8 @@ public partial class ScopeStageView : UserControl
                 rasterStatus,
                 s.SongTitle ?? "",
                 s.Author ?? "",
-                s.Copyright ?? "");
+                s.Copyright ?? "",
+                offlineConfig.HasValue ? posSec : null);
             return;
         }
 
@@ -747,7 +761,9 @@ public partial class ScopeStageView : UserControl
             PolyReadout.Text = polyText;
         PolyLed.Classes.Set("active", active > 0);
 
-        string peakText = hasPeak ? $"{db:+0.0;-0.0;0.0} dB" : "-∞ dB";
+        string peakText = hasPeak
+            ? string.Create(Loc.Instance.CurrentCulture, $"{db:+0.0;-0.0;0.0} dB")
+            : "-∞ dB";
         if (!string.Equals(PeakReadout.Text, peakText, StringComparison.Ordinal))
             PeakReadout.Text = peakText;
         ClipLed.Classes.Set("clip", isClip);

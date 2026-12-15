@@ -2,8 +2,10 @@ using System;
 using System.Collections.Specialized;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Data.Converters;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using ChipForge.Gui.State;
 using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui.Shell;
@@ -11,6 +13,17 @@ namespace ChipForge.Gui.Shell;
 /// <summary>Collapsible, resizable diagnostic console drawer.</summary>
 public partial class ConsoleDrawer : UserControl
 {
+    public const double DefaultConsoleHeight = 135;
+
+    public static readonly IValueConverter LevelLabelConverter =
+        new FuncValueConverter<LogLevel, string>(lvl => lvl switch
+        {
+            LogLevel.Success => "OK",
+            LogLevel.Warning => "WARN",
+            LogLevel.Error => "ERR",
+            _ => "INFO",
+        });
+
     private MainViewModel? _vm;
     private bool _resizing;
     private double _dragStartY;
@@ -26,7 +39,8 @@ public partial class ConsoleDrawer : UserControl
         base.OnDataContextChanged(e);
         if (_vm is not null) _vm.Log.Visible.CollectionChanged -= OnLogChanged;
         _vm = DataContext as MainViewModel;
-        if (_vm is not null) _vm.Log.Visible.CollectionChanged += OnLogChanged;
+        if (_vm is not null)
+            _vm.Log.Visible.CollectionChanged += OnLogChanged;
     }
 
     private void OnLogChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -64,7 +78,7 @@ public partial class ConsoleDrawer : UserControl
         if (!_resizing || _vm is null) return;
         double y = e.GetPosition(TopLevel.GetTopLevel(this)).Y;
         double delta = _dragStartY - y;
-        _vm.ConsoleHeight = Math.Clamp(_startHeight + delta, 110, 520);
+        _vm.ConsoleHeight = Math.Clamp(_startHeight + delta, 96, 520);
     }
 
     private void OnResizeReleased(object? sender, PointerReleasedEventArgs e)

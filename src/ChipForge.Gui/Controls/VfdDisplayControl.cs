@@ -1539,20 +1539,7 @@ public sealed partial class VfdDisplayControl : Control
 
         availCenterW = rightEdge - curX - 24f;
 
-        const float dotCharW = 5 * 1.30f + 1.3f;
-        float neededAllW = 0f;
-        int count = 0;
-        void AddField(string lbl, string val)
-        {
-            if (string.IsNullOrWhiteSpace(val)) return;
-            if (count > 0) neededAllW += 20f; // sep + gaps
-            int cols = Math.Clamp(val.Trim().Length, 4, 28);
-            neededAllW += MeasureCachedAnnWidth(annFont, lbl) + 6f + cols * dotCharW;
-            count++;
-        }
-        AddField("TITLE", songTitle);
-        AddField("AUTHOR", songAuthor);
-        AddField("COPY", songCopyright);
+        float neededAllW = ComputeMetadataHeaderWidth(annFont, songTitle, songAuthor, songCopyright, out _);
 
         if (neededAllW <= availCenterW)
         {
@@ -1563,6 +1550,85 @@ public sealed partial class VfdDisplayControl : Control
         float row2FullW = Math.Max(0f, width - 24f);
         headerMode = neededAllW <= row2FullW ? 2 : 3;
         return 52;
+    }
+
+    internal const int MetadataTubeCols = 32;
+    private const float MetadataDotPitch = 1.30f;
+    private const float MetadataDotSize = 1.05f;
+    private const float MetadataDotGap = 1.3f;
+    private const float MetadataDotCharW = 5 * MetadataDotPitch + MetadataDotGap;
+
+    internal static int ComputeMarqueeOffset(int textLength, int tubeCols, double elapsedSec)
+    {
+        if (textLength <= tubeCols || tubeCols <= 0 || elapsedSec <= 0.0 || !double.IsFinite(elapsedSec))
+            return 0;
+        int overflow = textLength - tubeCols;
+        const double startPauseSec = 1.6;
+        const double endPauseSec = 1.4;
+        const double stepSec = 0.22;
+        double midTravelSec = Math.Max(0, overflow - 1) * stepSec;
+        double cycleSec = startPauseSec + midTravelSec + endPauseSec + midTravelSec;
+        double t = elapsedSec % cycleSec;
+        if (t < startPauseSec)
+            return 0;
+        t -= startPauseSec;
+        if (t < midTravelSec)
+            return Math.Clamp(1 + (int)(t / stepSec), 1, overflow - 1);
+        t -= midTravelSec;
+        if (t < endPauseSec)
+            return overflow;
+        t -= endPauseSec;
+        return Math.Clamp((overflow - 1) - (int)(t / stepSec), 1, overflow - 1);
+    }
+
+    internal static string SliceMarqueeText(string text, int tubeCols, double elapsedSec)
+    {
+        if (string.IsNullOrEmpty(text) || tubeCols <= 0)
+            return "";
+        if (text.Length <= tubeCols)
+            return text;
+        int offset = ComputeMarqueeOffset(text.Length, tubeCols, elapsedSec);
+        return text.Substring(offset, tubeCols);
+    }
+
+    private static float ComputeMetadataHeaderWidth(
+        SKFont annFont,
+        string? songTitle,
+        string? songAuthor,
+        string? songCopyright,
+        out int nonEmptyCount)
+    {
+        float totalW = 0f;
+        int count = 0;
+        void AddField(string lbl, string? val)
+        {
+            if (string.IsNullOrWhiteSpace(val)) return;
+            if (count > 0) totalW += 20f;
+            totalW += MeasureCachedAnnWidth(annFont, lbl) + 6f + MetadataTubeCols * MetadataDotCharW;
+            count++;
+        }
+        AddField("TITLE", songTitle);
+        AddField("AUTHOR", songAuthor);
+        AddField("COPY", songCopyright);
+        nonEmptyCount = count;
+        return totalW;
+    }
+
+    internal static int ComputeCycleTubeCols(float width)
+    {
+        t_annFont ??= new SKFont(SharedTypeface, 8.4f);
+        var annFont = t_annFont;
+        annFont.Size = Math.Clamp(26f * 0.31f, 7.6f, 8.8f);
+        return ComputeCycleTubeCols(annFont, width);
+    }
+
+    private static int ComputeCycleTubeCols(SKFont annFont, float width)
+    {
+        float boxesW = MeasureCachedAnnWidth(annFont, "TITLE") + 8f + 4f
+            + MeasureCachedAnnWidth(annFont, "AUTH") + 8f + 4f
+            + MeasureCachedAnnWidth(annFont, "COPY") + 8f;
+        float maxDispW = Math.Max(48f, width - 24f - boxesW - 20f);
+        return Math.Clamp((int)(maxDispW / MetadataDotCharW), 6, MetadataTubeCols);
     }
 
     internal static void DrawTelemetryBar(
@@ -1588,7 +1654,8 @@ public sealed partial class VfdDisplayControl : Control
         string songTitle,
         string songAuthor,
         string songCopyright,
-        int cycleIndex)
+        int cycleIndex,
+        double scrollTimeSec)
     {
         float w = rect.Width, h = rect.Height;
         if (w < 80f || h < 16f) return;
@@ -1861,27 +1928,20 @@ public sealed partial class VfdDisplayControl : Control
                 ("AUTHOR", "AUTH", songAuthor?.Trim() ?? "", amber),
                 ("COPY", "COPY", songCopyright?.Trim() ?? "", iceBlue),
             ];
-            const float dotPitch = 1.30f, dotSize = 1.05f, dotGap = 1.3f;
-            float dotCharW = 5 * dotPitch + dotGap;
-            float dotH = 7 * dotPitch;
+            const float dotPitch = MetadataDotPitch, dotSize = MetadataDotSize, dotGap = MetadataDotGap;
+            const float dotCharW = MetadataDotCharW;
+            const float dotH = 7 * dotPitch;
 
+            bool drewMultiTube = false;
             if (headerMode is 1 or 2)
             {
                 var targetRow = headerMode == 1 ? row1Rect : new SKRect(rect.Left, row1Rect.Bottom, rect.Right, rect.Bottom);
                 float availW = headerMode == 1 ? (rightEdge - curX - 24f) : (w - 24f);
-                float totalW = 0f;
-                int nonEmpty = 0;
-                for (int i = 0; i < 3; i++)
-                {
-                    if (string.IsNullOrEmpty(fields[i].Text)) continue;
-                    if (nonEmpty > 0) totalW += 20f;
-                    int cols = Math.Clamp(fields[i].Text.Length, 4, 28);
-                    totalW += MeasureCachedAnnWidth(annFont, fields[i].Label) + 6f + cols * dotCharW;
-                    nonEmpty++;
-                }
+                float totalW = ComputeMetadataHeaderWidth(annFont, fields[0].Text, fields[1].Text, fields[2].Text, out int nonEmpty);
 
                 if (nonEmpty > 0 && totalW <= availW)
                 {
+                    drewMultiTube = true;
                     float startZone = headerMode == 1 ? curX + 12f : rect.Left + 12f;
                     float hx = startZone + Math.Max(0f, (availW - totalW) * 0.5f);
                     float hLblY = targetRow.MidY + annFont.Size * 0.35f;
@@ -1903,14 +1963,13 @@ public sealed partial class VfdDisplayControl : Control
                         fill.Color = labelCol;
                         canvas.DrawText(lbl, hx, hLblY, SKTextAlign.Left, annFont, fill);
                         hx += MeasureCachedAnnWidth(annFont, lbl) + 6f;
-                        int cols = Math.Clamp(txt.Length, 4, 28);
-                        string shown = txt.Length > cols ? txt[..cols] : txt;
-                        DrawBatchedDotMatrix(canvas, shown, hx, hDotY, dotPitch, dotSize, dotGap, cols, col, offPhosphor, useBlur: false);
-                        hx += cols * dotCharW;
+                        string shown = SliceMarqueeText(txt, MetadataTubeCols, scrollTimeSec);
+                        DrawBatchedDotMatrix(canvas, shown, hx, hDotY, dotPitch, dotSize, dotGap, MetadataTubeCols, col, offPhosphor, useBlur: false);
+                        hx += MetadataTubeCols * dotCharW;
                     }
                 }
             }
-            else if (twoRows)
+            if (!drewMultiTube && twoRows)
             {
                 var row2Rect = new SKRect(rect.Left, row1Rect.Bottom, rect.Right, rect.Bottom);
                 int[] activeIndices = new int[3];
@@ -1932,10 +1991,8 @@ public sealed partial class VfdDisplayControl : Control
                     for (int i = 0; i < 3; i++)
                         boxesW += MeasureCachedAnnWidth(annFont, fields[i].BoxLbl) + 8f + (i < 2 ? 4f : 0f);
 
-                    float maxDispW = Math.Max(48f, w - 24f - boxesW - 20f);
-                    int maxCols = Math.Clamp((int)(maxDispW / dotCharW), 6, 32);
+                    int cols = ComputeCycleTubeCols(annFont, w);
                     string activeTxt = fields[activeIdx].Text;
-                    int cols = Math.Clamp(Math.Max(activeTxt.Length, 12), 6, maxCols);
                     float totalW = boxesW + 16f + cols * dotCharW;
                     float hx = rect.Left + Math.Max(12f, (w - totalW) * 0.5f);
 
@@ -1951,7 +2008,7 @@ public sealed partial class VfdDisplayControl : Control
                     canvas.DrawLine(hx, row2Rect.Top + 5f, hx, row2Rect.Bottom - 5f, stroke);
                     hx += 8f;
 
-                    string shown = activeTxt.Length > cols ? activeTxt[..cols] : activeTxt;
+                    string shown = SliceMarqueeText(activeTxt, cols, scrollTimeSec);
                     DrawBatchedDotMatrix(canvas, shown, hx, r2DotY, dotPitch, dotSize, dotGap, cols, fields[activeIdx].Col, offPhosphor, useBlur: false);
                 }
             }
@@ -2079,6 +2136,9 @@ public sealed class VfdTelemetryBarControl : Control
     private string _songAuthor = "";
     private string _songCopyright = "";
     private int _cycleIndex;
+    private readonly System.Diagnostics.Stopwatch _marqueeClock = System.Diagnostics.Stopwatch.StartNew();
+    private double _scrollTimeSec;
+    private (int O0, int O1, int O2) _lastMarqueeOffsets;
     private Avalonia.Threading.DispatcherTimer? _cycleTimer;
     private bool _needsCycleTimer;
     private int _lastMeasuredHeight = 28;
@@ -2168,6 +2228,7 @@ public sealed class VfdTelemetryBarControl : Control
                 {
                     if (!_needsCycleTimer || !IsVisible) return;
                     _cycleIndex = (_cycleIndex + 1) % 6;
+                    _scrollTimeSec = _marqueeClock.Elapsed.TotalSeconds;
                     InvalidateVisual();
                 };
             }
@@ -2205,7 +2266,8 @@ public sealed class VfdTelemetryBarControl : Control
         int rasterStatus,
         string songTitle,
         string songAuthor,
-        string songCopyright)
+        string songCopyright,
+        double? offlineTimeSec = null)
     {
         int newPeakLit = (int)Math.Round(Math.Clamp(peakNorm, 0f, 1f) * 10);
         int oldPeakLit = (int)Math.Round(Math.Clamp(_peakNorm, 0f, 1f) * 10);
@@ -2213,7 +2275,24 @@ public sealed class VfdTelemetryBarControl : Control
             || !string.Equals(_songAuthor, songAuthor, StringComparison.Ordinal)
             || !string.Equals(_songCopyright, songCopyright, StringComparison.Ordinal);
 
+        if (metaChanged)
+            _marqueeClock.Restart();
+
+        double scrollSec = offlineTimeSec ?? _marqueeClock.Elapsed.TotalSeconds;
+        int effCols = VfdDisplayControl.MetadataTubeCols;
+        if (_lastHeaderMode == 3)
+        {
+            float refWidth = Bounds.Width > 80 ? (float)Bounds.Width : 1200f;
+            effCols = VfdDisplayControl.ComputeCycleTubeCols(refWidth);
+        }
+        var marqueeOffsets = (
+            VfdDisplayControl.ComputeMarqueeOffset(songTitle.Trim().Length, effCols, scrollSec),
+            VfdDisplayControl.ComputeMarqueeOffset(songAuthor.Trim().Length, effCols, scrollSec),
+            VfdDisplayControl.ComputeMarqueeOffset(songCopyright.Trim().Length, effCols, scrollSec));
+        bool marqueeChanged = marqueeOffsets != _lastMarqueeOffsets;
+
         if (!metaChanged
+            && !marqueeChanged
             && _beatState == beatState
             && _polyActive == polyActive
             && _isClip == isClip
@@ -2250,6 +2329,8 @@ public sealed class VfdTelemetryBarControl : Control
         _ramStatus = ramStatus;
         _rasterText = rasterText;
         _rasterStatus = rasterStatus;
+        _scrollTimeSec = scrollSec;
+        _lastMarqueeOffsets = marqueeOffsets;
         if (metaChanged)
         {
             _songTitle = songTitle;
@@ -2287,7 +2368,7 @@ public sealed class VfdTelemetryBarControl : Control
             _syncText, _beatState, _clockText, _polyText, _polyActive,
             _peakText, _peakNorm, _isClip, _fps, _tempoText, _tempoSpeedModified, _hasBudget,
             _ramText, _ramStatus, _rasterText, _rasterStatus, _reportTempoRect,
-            _songTitle, _songAuthor, _songCopyright, _cycleIndex));
+            _songTitle, _songAuthor, _songCopyright, _cycleIndex, _scrollTimeSec));
     }
 
     private sealed class DrawOp(
@@ -2312,7 +2393,8 @@ public sealed class VfdTelemetryBarControl : Control
         string songTitle,
         string songAuthor,
         string songCopyright,
-        int cycleIndex) : ICustomDrawOperation
+        int cycleIndex,
+        double scrollTimeSec) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public bool HitTest(Point p) => bounds.Contains(p);
@@ -2330,7 +2412,7 @@ public sealed class VfdTelemetryBarControl : Control
                 syncText, beatState, clockText, polyText, polyActive,
                 peakText, peakNorm, isClip, fps, tempoText, tempoSpeedModified, hasBudget,
                 ramText, ramStatus, rasterText, rasterStatus, reportTempoRect,
-                songTitle, songAuthor, songCopyright, cycleIndex);
+                songTitle, songAuthor, songCopyright, cycleIndex, scrollTimeSec);
         }
     }
 }
