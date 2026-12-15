@@ -341,7 +341,11 @@ public sealed class RegressionWp7GuiTests : IDisposable
 
             var actionsRightEdge = actionsPanel!.TranslatePoint(new Point(actionsPanel.Bounds.Width, 0), headerBar);
             Assert.NotNull(actionsRightEdge);
-            double captionReserveStart = headerBar.Bounds.Width - 192.0;
+            var headerGrid = headerBar.FindControl<Border>("HeaderRoot")?.Child as Grid;
+            Assert.NotNull(headerGrid);
+            double captionReserveWidth = headerGrid!.ColumnDefinitions[^1].ActualWidth;
+            Assert.True(captionReserveWidth >= 148.0, $"Caption reserve ({captionReserveWidth:F1}) < 148px");
+            double captionReserveStart = headerBar.Bounds.Width - captionReserveWidth;
             Assert.True(
                 actionsRightEdge!.Value.X <= captionReserveStart + 0.5,
                 $"Header actions right edge ({actionsRightEdge.Value.X:F1}) collided with caption reserve ({captionReserveStart:F1}) at {width}x{height}");
@@ -615,8 +619,10 @@ public sealed class RegressionWp7GuiTests : IDisposable
             var leftPane = sfView.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("sfLeftPane"));
             var rightPane = sfView.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("sfRightPane"));
 
-            Assert.Equal(210, leftPane.Bounds.Width, 1.0);
-            Assert.Equal(340, rightPane.Bounds.Width, 1.0);
+            Assert.Equal(185, leftPane.Bounds.Width, 1.0);
+            Assert.Equal(1, Grid.GetRow(rightPane));
+            Assert.True(double.IsNaN(rightPane.Width));
+            Assert.True(rightPane.Bounds.Width > 400);
         }
         finally
         {

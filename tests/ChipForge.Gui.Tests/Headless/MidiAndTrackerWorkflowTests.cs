@@ -670,7 +670,7 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             try
             {
                 recoveryWin.Show();
-                Dispatcher.UIThread.RunJobs();
+                Dispatcher.UIThread.RunJobs(Avalonia.Threading.DispatcherPriority.Background);
 
                 var recoveryDlg = recoveryWin.OwnedWindows.FirstOrDefault();
                 Assert.NotNull(recoveryDlg);
@@ -2754,7 +2754,11 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
 
             var synthView = win.GetVisualDescendants().OfType<SynthView>().Single();
-            var resetAutoBtn = synthView.FindControl<Button>("ResetAutoBtn")!;
+            var ioBtn = synthView.FindControl<Button>("SynthIoBtn")!;
+            ioBtn.Flyout!.ShowAt(ioBtn);
+            Dispatcher.UIThread.RunJobs();
+
+            var resetAutoBtn = synthView.FindControl<MenuItem>("ResetAutoBtn")!;
             var autotuneCheck = synthView.FindControl<CheckBox>("SynthAutotuneCheck")!;
             var autotuneAllBtn = synthView.FindControl<Button>("AutotuneAllBtn")!;
             var preferToggle = synthView.FindControl<Avalonia.Controls.Primitives.ToggleButton>("PreferTrackOverridesToggle")!;
@@ -2762,8 +2766,10 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             var mixEffortCombo = synthView.FindControl<ComboBox>("MixOptEffortCombo")!;
             var optMixBtn = synthView.FindControl<Button>("OptimizeMixBtn")!;
 
-            Assert.False(resetAutoBtn.IsEffectivelyVisible);
+            Assert.False(resetAutoBtn.IsVisible);
             Assert.False(resetAutoBtn.IsEnabled);
+            ioBtn.Flyout.Hide();
+            Dispatcher.UIThread.RunJobs();
             Assert.False(autotuneCheck.IsEffectivelyVisible);
             Assert.False(autotuneCheck.IsEnabled);
             Assert.False(autotuneAllBtn.IsEffectivelyVisible);

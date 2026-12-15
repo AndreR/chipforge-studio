@@ -15,6 +15,37 @@ public sealed partial class LocaleParityTests
     [GeneratedRegex(@"\{(\d+)(?:[:][^}]*)?\}", RegexOptions.Compiled)]
     private static partial Regex PlaceholderRegex();
 
+    [GeneratedRegex(@"\{l:T\s+([A-Za-z0-9_]+)\}", RegexOptions.Compiled)]
+    private static partial Regex XamlLocKeyRegex();
+
+    [GeneratedRegex(@"Loc\.(?:Instance\[""([^""]+)""\]|Format\(""([^""]+)"")", RegexOptions.Compiled)]
+    private static partial Regex CsLocKeyRegex();
+
+    [GeneratedRegex(@"(?:\$?""|@"")[^""\r\n]*(?:[äöüßÄÖÜ]|\b(?:Fertig|Fehler|Warteschlange|Spur|Spuren|Stimme|Stimmen|Bereit|verbessert|Klicken|Leerlauf|Violett|Variante|Gruppe|Manuell|Zeichnen|Wählen|Suchen|Laden|Speichern|Zurück|Abbrechen|Auswahl|Übersprungen)\b)[^""\r\n]*""", RegexOptions.Compiled)]
+    private static partial Regex HardcodedGermanLiteralRegex();
+
+    [GeneratedRegex(@"\b(?:Text|Content|Header|PlaceholderText|ToolTip\.Tip|Title)\s*=\s*""([^""]+)""", RegexOptions.Compiled)]
+    private static partial Regex AxamlUiAttrRegex();
+
+    [GeneratedRegex(@"<(TextBlock|Button|Label|ComboBoxItem|ToggleButton|RadioButton|CheckBox|MenuItem)\b[^>]*>([^<>{}\r\n]+)</\1>", RegexOptions.Compiled)]
+    private static partial Regex AxamlInnerTextRegex();
+
+    [GeneratedRegex(@"[A-Za-z]", RegexOptions.Compiled)]
+    private static partial Regex ContainsAsciiLetterRegex();
+
+    private static string FindGuiRootDir() => Path.GetDirectoryName(FindLocalesDir())!;
+
+    private static IEnumerable<string> EnumerateGuiSourceFiles(string guiRoot, string extension) =>
+        Directory.EnumerateFiles(guiRoot, $"*{extension}", SearchOption.AllDirectories)
+            .Where(p =>
+            {
+                string rel = Path.GetRelativePath(guiRoot, p);
+                var parts = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                return !parts.Contains("bin", StringComparer.OrdinalIgnoreCase)
+                    && !parts.Contains("obj", StringComparer.OrdinalIgnoreCase)
+                    && !parts.Contains("Locales", StringComparer.OrdinalIgnoreCase);
+            });
+
     private static string FindLocalesDir()
     {
         string? dir = AppContext.BaseDirectory;
@@ -166,5 +197,145 @@ public sealed partial class LocaleParityTests
                 Assert.Contains("Z–M", jamKey, StringComparison.Ordinal);
             }
         }
+    }
+
+    [Fact]
+    public void AllReferencedLocalizationKeys_ExistInEnglishLocale()
+    {
+        string localesDir = FindLocalesDir();
+        string guiRoot = FindGuiRootDir();
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(localesDir, "en.json")));
+        var enKeys = doc.RootElement.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+
+        var missing = new List<string>();
+        foreach (string path in EnumerateGuiSourceFiles(guiRoot, ".axaml"))
+        {
+            string rel = Path.GetRelativePath(guiRoot, path);
+            string text = File.ReadAllText(path);
+            foreach (Match m in XamlLocKeyRegex().Matches(text))
+            {
+                string key = m.Groups[1].Value;
+                if (!enKeys.Contains(key))
+                    missing.Add($"{rel}: {{l:T {key}}}");
+            }
+        }
+
+        foreach (string path in EnumerateGuiSourceFiles(guiRoot, ".cs"))
+        {
+            string rel = Path.GetRelativePath(guiRoot, path);
+            string text = File.ReadAllText(path);
+            foreach (Match m in CsLocKeyRegex().Matches(text))
+            {
+                string key = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                if (!enKeys.Contains(key))
+                    missing.Add($"{rel}: {key}");
+            }
+        }
+
+        Assert.True(missing.Count == 0,
+            $"Missing localization keys referenced in UI source:\n{string.Join("\n", missing)}");
+    }
+
+    [Fact]
+    public void GuiSourceFiles_DoNotContainHardcodedGermanUiStrings()
+    {
+        string guiRoot = FindGuiRootDir();
+        var hits = new List<string>();
+
+        foreach (string path in EnumerateGuiSourceFiles(guiRoot, ".cs").Concat(EnumerateGuiSourceFiles(guiRoot, ".axaml")))
+        {
+            string rel = Path.GetRelativePath(guiRoot, path);
+            string[] lines = File.ReadAllLines(path);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                string trimmed = line.TrimStart();
+                if (trimmed.StartsWith("//", StringComparison.Ordinal) || trimmed.StartsWith("<!--", StringComparison.Ordinal))
+                    continue;
+
+                foreach (Match m in HardcodedGermanLiteralRegex().Matches(line))
+                {
+                    string lit = m.Value;
+                    hits.Add($"{rel}:{i + 1}: {lit}");
+                }
+            }
+        }
+
+        Assert.True(hits.Count == 0,
+            $"Hardcoded German UI string(s) detected outside Locales/*.json:\n{string.Join("\n", hits)}");
+    }
+
+    private static readonly HashSet<string> TechnicalAxamlLiterals = new(StringComparer.Ordinal)
+    {
+        // Brand / credits / technical stack
+        "ChipForge Studio", "v0.1.0-beta", "reSIDfp 6581/8580", "DSP Engine", ".sidfont v1 · GTS5",
+        ".NET 10 · Avalonia 12 · SkiaSharp · Rust DSP", "André Reichelt (von Blankenburg)",
+        "© 2026 · MIT License", "Twitch", "https://www.twitch.tv/von_blankenburg",
+        // C64 / SID / MIDI / Tracker hardware tokens & short badges
+        "$D400", "$D420", "$D440", "SID", "SID 1", "SID 2", "SID 3", "SID 2↔3", "SID FILTER", "SID REG",
+        "8580", "6581", "PAL", "NTSC", "MIDI", "1V", "S1", "S2", "S3", "V1", "V2", "V3", "Ext",
+        "LP", "BP", "HP", "HEX", "AD", "SR", "PW", "CTRL", "CUT", "RES/FLT", "MODE/VOL", "FREQ",
+        "PTBL", "FTBL", "STBL", "PTR", "L", "R", "I/O", "FLT", "DRY", "AL", "AB", "M", "S", "M / S",
+        "DR", "POLY", "PEAK", "FPS", "RASTER", "SONG-RAM", "TEMPO", "CLOCK", "SYNC", "PATTERNS",
+        "INST", "TABLES", "ORDER PEAK", "VIBRATO", "FirstWave", "GateTimer", "VibDelay",
+        "Reloc", "ZX02", "Score", "Metro", "Poly", "Cap", "Auto", "auto", "fixed", "poly", "sep", "all",
+        "gt2reloc", "zx02", "vsid", "GoatTracker2", "Ultimate 64 IP", "Auto / PATH",
+        "+ SF2", "A/B", "A/B SF2", "▶ SID", "▶ U64", "▶Cur", "Synth ↗", "Synth-Dock", "Loop ▶", "Song ▾", "● Edit",
+        "C4", "C3–C5", "LOW C2–B3", "MID C4–B4", "HIGH C5–C7", "HARD", "MID", "SOFT",
+        "Short·Ret", "Long·Ret", "Sust·Ret", "Short·Leg", "Long·Leg", "Sust·Leg",
+        "1-SID Dry", "1-SID Flt", "2-SID Stereo", "3-SID Stereo",
+        "Low", "Mid", "High", "Short", "Long", "Sust", "Soft", "Hard", "Legato",
+        "Cross-SID", "2V/3V (1-SID)", "Compact", "Sweep", "Funnel", "Polish", "Multi-V",
+        "Estampie", "Pop", "Dm", "C", "Bb", "A", "Am", "F", "G", "Em", "D", "A7",
+        "--- BPM", "-∞ dB", "+5 BPM", "-5 BPM", "T001 · $000", "Lo:", " Hi:", "R:", " · V", " (RM ", " Seeds · ★",
+        // Video export technical presets
+        "1280×720 (HD 720p)", "1920×1080 (Full HD)", "2560×1440 (QHD)", "3840×2160 (4K UHD)",
+        "1080×1920 (9:16)", "720×1280 (9:16 HD)", "24 fps", "30 fps", "50 fps (PAL)", "60 fps (NTSC)",
+        // Keyboard shortcuts
+        "Ctrl+O / Ctrl+S", "F5 / Ctrl+Space", "F11 / Esc", "Ctrl+K / F1", "Ctrl+N", "Ctrl+O", "Ctrl+Shift+O",
+        "F5", "Esc", "Space", "Ctrl+K", "Ctrl+H", "Ctrl+F5", "F6 / F7", "F8", "Ctrl+L", "F9 / F10",
+        "Alt+1..9", "Shift+Esc", "Alt+Space", "Tab / Sh+Tab", "Ctrl+A", "Ctrl+C/X/V", "Ctrl+Shift+V",
+        "Ctrl+F", "Ctrl+I", "Alt+↑/↓ / Sh", "1/- · +/= (Shift+0)", "PgUp/Dn · Hm/End", "Enter / Ctrl+R",
+        "Ctrl+Z/Y · ,/.", "Ctrl+Shift+E / D"
+    };
+
+    [Fact]
+    public void AxamlUiAttributes_DoNotLeakUntranslatedUserText()
+    {
+        string guiRoot = FindGuiRootDir();
+        var leaks = new List<string>();
+
+        foreach (string path in EnumerateGuiSourceFiles(guiRoot, ".axaml"))
+        {
+            string rel = Path.GetRelativePath(guiRoot, path);
+            string[] lines = File.ReadAllLines(path);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                string trimmed = line.TrimStart();
+                if (trimmed.StartsWith("<!--", StringComparison.Ordinal))
+                    continue;
+
+                foreach (Match m in AxamlUiAttrRegex().Matches(line))
+                {
+                    string val = m.Groups[1].Value;
+                    if (val.StartsWith('{') || !ContainsAsciiLetterRegex().IsMatch(val))
+                        continue;
+                    if (!TechnicalAxamlLiterals.Contains(val))
+                        leaks.Add($"{rel}:{i + 1}: {m.Value}");
+                }
+
+                foreach (Match m in AxamlInnerTextRegex().Matches(line))
+                {
+                    string inner = m.Groups[2].Value.Trim();
+                    if (!ContainsAsciiLetterRegex().IsMatch(inner) || TechnicalAxamlLiterals.Contains(inner))
+                        continue;
+                    leaks.Add($"{rel}:{i + 1}: <{m.Groups[1].Value}>{inner}</{m.Groups[1].Value}>");
+                }
+            }
+        }
+
+        Assert.True(leaks.Count == 0,
+            $"Untranslated AXAML literal(s) detected (use {{l:T Key}} or add technical token to TechnicalAxamlLiterals):\n{string.Join("\n", leaks)}");
     }
 }

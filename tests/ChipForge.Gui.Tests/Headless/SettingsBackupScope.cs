@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.Json;
 
 namespace ChipForge.Gui.Tests.Headless;
 
@@ -21,6 +22,46 @@ internal sealed class SettingsBackupScope : IDisposable
             _existed = true;
             _originalBytes = File.ReadAllBytes(_settingsPath);
         }
+
+        WriteCleanTestSettings();
+    }
+
+    private void WriteCleanTestSettings()
+    {
+        string? dir = Path.GetDirectoryName(_settingsPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+
+        string? defaultSidFont = FindDefaultSidFontPath();
+        var payload = new
+        {
+            Language = "en",
+            Theme = "Dark",
+            SidModelIndex = 0,
+            NumSidsIndex = 0,
+            Multispeed = 1,
+            Autotune = false,
+            UseSidFont = true,
+            AutoCreateBlankSongOnLaunch = true,
+            AutoCheckUpdates = false,
+            SidFontPaths = defaultSidFont is not null ? new[] { defaultSidFont } : Array.Empty<string>(),
+        };
+        File.WriteAllText(_settingsPath, JsonSerializer.Serialize(payload));
+    }
+
+    private static string? FindDefaultSidFontPath()
+    {
+        string? dir = AppContext.BaseDirectory;
+        while (!string.IsNullOrEmpty(dir))
+        {
+            string cand = Path.Combine(dir, "sidfonts", "Default_GM_8580_1x.sidfont");
+            if (File.Exists(cand))
+                return cand;
+            string? parent = Path.GetDirectoryName(dir);
+            if (parent == dir) break;
+            dir = parent;
+        }
+        return null;
     }
 
     public void Dispose()

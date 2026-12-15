@@ -212,8 +212,8 @@ public sealed class PatchBankAndInsIoTests : IDisposable
             Dispatcher.UIThread.RunJobs();
 
             var synthView = win.GetVisualDescendants().OfType<SynthView>().Single();
-            var importInsBtn = synthView.FindControl<Button>("ImportInsBtn");
-            var exportInsBtn = synthView.FindControl<Button>("ExportInsBtn");
+            var importInsBtn = synthView.FindControl<MenuItem>("ImportInsBtn");
+            var exportInsBtn = synthView.FindControl<MenuItem>("ExportInsBtn");
             Assert.NotNull(importInsBtn);
             Assert.NotNull(exportInsBtn);
             Assert.True(vm.Synth.CanImportIns);
@@ -558,8 +558,12 @@ public sealed class PatchBankAndInsIoTests : IDisposable
             Dispatcher.UIThread.RunJobs();
 
             var synthView = win.GetVisualDescendants().OfType<SynthView>().Single();
-            var importBankBtn = synthView.FindControl<Button>("ImportBankBtn");
-            var exportBankBtn = synthView.FindControl<Button>("ExportBankBtn");
+            var ioBtn = synthView.FindControl<Button>("SynthIoBtn")!;
+            ioBtn.Flyout!.ShowAt(ioBtn);
+            Dispatcher.UIThread.RunJobs();
+
+            var importBankBtn = synthView.FindControl<MenuItem>("ImportBankBtn");
+            var exportBankBtn = synthView.FindControl<MenuItem>("ExportBankBtn");
             Assert.NotNull(importBankBtn);
             Assert.True(importBankBtn!.IsVisible);
             Assert.True(importBankBtn.IsEnabled);
@@ -568,6 +572,8 @@ public sealed class PatchBankAndInsIoTests : IDisposable
             Assert.True(exportBankBtn!.IsVisible);
             Assert.True(exportBankBtn.IsEnabled);
             Assert.NotNull(exportBankBtn.Command);
+            ioBtn.Flyout.Hide();
+            Dispatcher.UIThread.RunJobs();
 
             vm.Synth.CreateFreeInstrument();
             var swingInst = vm.Synth.Current!;
