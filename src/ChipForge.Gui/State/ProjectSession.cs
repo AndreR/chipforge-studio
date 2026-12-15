@@ -1508,6 +1508,7 @@ public sealed partial class ProjectSession : ObservableObject
         }
         ActiveSubtuneIndex = 0;
         BypassTrackerEdits = false;
+        PreviewAudioService.ClearSidInstruments();
         PreviewAudioService.ClearMixOptimizationOverlay();
 
         OnPropertyChanged(nameof(ActiveSubtuneIndex));
