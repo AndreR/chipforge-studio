@@ -317,7 +317,7 @@ public sealed class ShellAndNavigationTests
             Assert.True(synth.HasMixOptimizationOverlay);
             Assert.Contains(Loc.Instance["MixOptEffortThorough"], synth.MixReportHeaderText);
             Assert.Contains("(1)", synth.MixComboSuggestionsLabel);
-            Assert.Equal($"{0.510:F3} → {0.420:F3}", synth.MixStatLossValue);
+            Assert.Equal(string.Format(Loc.Instance.CurrentCulture, "{0:F3} → {1:F3}", 0.510, 0.420), synth.MixStatLossValue);
             Assert.True(synth.IsMixLossImproved);
             var row = Assert.Single(synth.ComboSuggestions);
             Assert.Equal("#05", row.BuiltInstrumentBadge);
