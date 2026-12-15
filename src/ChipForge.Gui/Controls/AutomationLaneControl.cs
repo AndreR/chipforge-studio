@@ -31,7 +31,6 @@ public sealed class AutomationLaneControl : WidgetBase
     private static readonly IImmutableSolidColorBrush CyanBrush = new ImmutableSolidColorBrush(CyanColor);
     private static readonly IBrush AmberFillBrush = CreateAreaFillBrush(AmberColor);
     private static readonly IBrush CyanFillBrush = CreateAreaFillBrush(CyanColor);
-    private static readonly string[] VoiceSubLabels = CreateVoiceSubLabels();
 
     private readonly List<(double TimeSec, double Value)> _points = [];
     private readonly List<Point> _cachedPts = [];
@@ -69,14 +68,6 @@ public sealed class AutomationLaneControl : WidgetBase
         }
     };
 
-    private static string[] CreateVoiceSubLabels()
-    {
-        var arr = new string[9];
-        for (int i = 0; i < arr.Length; i++)
-            arr[i] = $"V{i + 1} · L-Drag zeichnen";
-        return arr;
-    }
-
     public event Action<double, double>? AutomationDrawn;
 
     public AutomationLaneControl()
@@ -84,6 +75,22 @@ public sealed class AutomationLaneControl : WidgetBase
         ClipToBounds = true;
         Height = LaneHeight;
     }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+    }
+
+    private void OnLocaleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        => InvalidateVisual();
 
     public int TotalBars => Math.Max(1, _stropheCount * _barsPerStrophe);
 
@@ -274,7 +281,7 @@ public sealed class AutomationLaneControl : WidgetBase
         }
         else
         {
-            var hintFt = GetText("Klicken oder ziehen, um Automation zu zeichnen", GridStrophe, 9.5, mono: true);
+            var hintFt = GetText(Loc.Instance["AutomationEmptyHint"], GridStrophe, 9.5, mono: true);
             ctx.DrawText(hintFt, new Point(sxPin + LeftGutterWidth + 14, (height - hintFt.Height) * 0.5));
         }
 
@@ -292,12 +299,12 @@ public sealed class AutomationLaneControl : WidgetBase
         var hdrFt = GetText("AUTOMATION", LabelFg, 9, mono: true, bold: true);
         ctx.DrawText(hdrFt, new Point(sxPin + 10, 10));
 
-        string modeLabel = _mode == 0 ? "DYNAMIK (6xy)" : "FILTER (Axx)";
+        string modeLabel = _mode == 0 ? Loc.Instance["AutomationModeDynamics"] : Loc.Instance["AutomationModeFilter"];
         var modeFt = GetText(modeLabel, accentBrush, 10, mono: true, bold: true);
         ctx.DrawText(modeFt, new Point(sxPin + 10, 26));
 
         int chIdx = _focusedVoice >= 0 ? _focusedVoice : 0;
-        string subLbl = chIdx >= 0 && chIdx < VoiceSubLabels.Length ? VoiceSubLabels[chIdx] : $"V{chIdx + 1} · L-Drag zeichnen";
+        string subLbl = Loc.Format("AutomationVoiceDrawFmt", chIdx + 1);
         var subFt = GetText(subLbl, LabelFg, 8.5, mono: true);
         ctx.DrawText(subFt, new Point(sxPin + 10, 46));
 

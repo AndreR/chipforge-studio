@@ -39,8 +39,8 @@
                 <StackPanel Grid.Column="0" Spacing="4">
                   <DockPanel>
                     <TextBlock DockPanel.Dock="Left" Classes="label" Text="{l:T Brightness}" />
-                    <TextBlock DockPanel.Dock="Right" Classes="value"
-                               Text="{Binding Session.Brightness, Converter={x:Static l:Conv.Signed2}}" HorizontalAlignment="Right" />
+                    <TextBlock DockPanel.Dock="Right" Classes="value" Name="BrightnessValueText"
+                               HorizontalAlignment="Right" />
                   </DockPanel>
                   <c:Fader Minimum="-1.0" Maximum="1.0" DefaultValue="0.0" Step="0.05" IsBipolar="True" ShowValue="False"
                            Value="{Binding Session.Brightness}" Height="26" />
@@ -119,7 +119,7 @@
 
       <!-- CLI Preview Card -->
       <Border Classes="card">
-        <Grid RowDefinitions="Auto,*">
+        <Grid RowDefinitions="Auto,Auto">
           <Border Classes="cardHeader">
             <DockPanel>
               <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T CliPreview}" />
@@ -132,6 +132,7 @@
             </DockPanel>
           </Border>
           <TextBox Grid.Row="1" Classes="mono" Margin="12" IsReadOnly="True" TextWrapping="Wrap"
+                   MinHeight="44" MaxHeight="84" VerticalAlignment="Top"
                    Text="{Binding CliPreview}" FontSize="11.5" />
         </Grid>
       </Border>

@@ -30,7 +30,7 @@ public partial class App : Application
                 MainWindow? main = null;
                 try
                 {
-                    splash.SetStatus("Initialisiere Oberfläche…", 30);
+                    splash.SetStatus(Loc.Instance["SplashInitUi"], 30);
                     await Task.Delay(16);
 
                     main = new MainWindow
@@ -38,10 +38,10 @@ public partial class App : Application
                         SkipAutoSaveRecoveryPrompt = hasArg,
                     };
 
-                    splash.SetStatus("Lade SidFont-Bank & DSP…", 75);
+                    splash.SetStatus(Loc.Instance["SplashLoadSidFontDsp"], 75);
                     await main.ViewModel.SidFont.AutoLoadKnownSidFontsAsync();
 
-                    splash.SetStatus("Bereit", 100);
+                    splash.SetStatus(Loc.Instance["StatusReady"], 100);
                 }
                 catch (Exception ex)
                 {

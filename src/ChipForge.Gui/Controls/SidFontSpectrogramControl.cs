@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
@@ -51,6 +52,25 @@ public sealed class SidFontSpectrogramControl : WidgetBase
         AffectsRender<SidFontSpectrogramControl>(ExpandedModeProperty);
     }
 
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is null or "" or "Item[]" or nameof(Loc.CurrentLanguage) or nameof(Loc.CurrentCulture))
+            InvalidateVisual();
+    }
+
     protected override Size MeasureOverride(Size availableSize) =>
         ExpandedMode ? new(900, 440) : new(460, 270);
 
@@ -88,17 +108,20 @@ public sealed class SidFontSpectrogramControl : WidgetBase
         var cyan = new ImmutableSolidColorBrush(Color.Parse("#3DD6C6"));
         var amber = new ImmutableSolidColorBrush(Color.Parse("#FFB257"));
         double fs = expanded ? 10.5 : 9.5;
+        var culture = Loc.Instance.CurrentCulture;
 
         context.DrawText(GetText("SF2 REF (ERB)", cyan, fs, mono: true, bold: true), new Point(rRef.X + 7, rRef.Y + 4));
         context.DrawText(GetText("LIVE SID (ERB)", amber, fs, mono: true, bold: true), new Point(rSid.X + 7, rSid.Y + 4));
         string diffHeader = expanded ? "DIFF (SID − SF2 · RdBu_r)" : "DIFF (SID − SF2)";
+        double diffHeaderUsedRight = rDiff.X + 7;
         if (_refVisual is not null && _sidVisual is not null)
         {
             var metrics = SidFontVisuals.ComputeSpectrogramMetrics(_refVisual, _sidVisual);
             int corrPct = (int)Math.Round(metrics.SpecCorr2D * 100f);
+            string deltaDb = metrics.SpecDeltaDb.ToString("F1", culture);
             string prefix = expanded
-                ? $"DIFF (SID − SF2) · Δ{metrics.SpecDeltaDb:F1}dB · "
-                : $"DIFF · Δ{metrics.SpecDeltaDb:F1}dB · ";
+                ? $"DIFF (SID − SF2) · Δ{deltaDb} dB · "
+                : $"DIFF · Δ{deltaDb} dB · ";
             var prefixFt = GetText(prefix, label, fs, mono: true, bold: true);
             context.DrawText(prefixFt, new Point(rDiff.X + 7, rDiff.Y + 4));
             var corrBrush = corrPct >= 90
@@ -106,11 +129,16 @@ public sealed class SidFontSpectrogramControl : WidgetBase
                 : corrPct >= 80
                     ? new ImmutableSolidColorBrush(Color.Parse("#F59E0B"))
                     : new ImmutableSolidColorBrush(Color.Parse("#F2555A"));
-            context.DrawText(GetText($"r {corrPct}%", corrBrush, fs, mono: true, bold: true), new Point(rDiff.X + 7 + prefixFt.Width, rDiff.Y + 4));
+            var corrFt = GetText($"r {corrPct.ToString(culture)} %", corrBrush, fs, mono: true, bold: true);
+            double corrX = rDiff.X + 7 + prefixFt.WidthIncludingTrailingWhitespace;
+            context.DrawText(corrFt, new Point(corrX, rDiff.Y + 4));
+            diffHeaderUsedRight = corrX + corrFt.Width;
         }
         else
         {
-            context.DrawText(GetText(diffHeader, label, fs, mono: true, bold: true), new Point(rDiff.X + 7, rDiff.Y + 4));
+            var diffFt = GetText(diffHeader, label, fs, mono: true, bold: true);
+            context.DrawText(diffFt, new Point(rDiff.X + 7, rDiff.Y + 4));
+            diffHeaderUsedRight = rDiff.X + 7 + diffFt.Width;
         }
         context.DrawText(GetText("RMS ENVELOPE", label, fs, mono: true, bold: true), new Point(rEnv.X + 7, rEnv.Y + 4));
         context.DrawText(GetText("━ SF2 Ref", cyan, 9.0, mono: true), new Point(rEnv.Right - 134, rEnv.Y + 4));
@@ -151,13 +179,22 @@ public sealed class SidFontSpectrogramControl : WidgetBase
             // Scale hints in header right
             context.DrawText(GetText("-60..0 dB", label, 8.5, mono: true), new Point(rRef.Right - 56, rRef.Y + 5));
             context.DrawText(GetText("-60..0 dB", label, 8.5, mono: true), new Point(rSid.Right - 56, rSid.Y + 5));
-            context.DrawText(GetText("−Blau · +Rot", label, 8.5, mono: true), new Point(rDiff.Right - 72, rDiff.Y + 5));
+            var diffScaleFt = GetText(Loc.Instance["SpecDiffColorScale"], label, 8.5, mono: true);
+            double diffScaleX = rDiff.Right - diffScaleFt.Width - 7;
+            if (diffScaleX >= diffHeaderUsedRight + 8)
+                context.DrawText(diffScaleFt, new Point(diffScaleX, rDiff.Y + 5));
         }
 
         if (_refVisual is null)
-            context.DrawText(GetText("Keine visuals.bin", label, 9.5, mono: true), new Point(rRef.X + 42, rRef.Y + topH * 0.48));
+        {
+            var noRefFt = GetText(Loc.Instance["SpecNoRefVisual"], label, 9.5, mono: true);
+            context.DrawText(noRefFt, new Point(rRef.X + Math.Max(8, (rRef.Width - noRefFt.Width) * 0.5), rRef.Y + topH * 0.48));
+        }
         if (_sidVisual is null)
-            context.DrawText(GetText("Kein SID-Render", label, 9.5, mono: true), new Point(rSid.X + 42, rSid.Y + topH * 0.48));
+        {
+            var noSidFt = GetText(Loc.Instance["SpecNoSidRender"], label, 9.5, mono: true);
+            context.DrawText(noSidFt, new Point(rSid.X + Math.Max(8, (rSid.Width - noSidFt.Width) * 0.5), rSid.Y + topH * 0.48));
+        }
     }
 
     private sealed class SidFontVisualDrawOp : ICustomDrawOperation

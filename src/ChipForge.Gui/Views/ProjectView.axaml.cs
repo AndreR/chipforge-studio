@@ -17,6 +17,27 @@ public partial class ProjectView : UserControl
     {
         InitializeComponent();
         MultispeedStepper.Formatter = ValueStepper.MultispeedFormatter;
+        AttachedToVisualTree += (_, _) =>
+        {
+            Loc.Instance.PropertyChanged -= OnLocaleChanged;
+            Loc.Instance.PropertyChanged += OnLocaleChanged;
+            RefreshLocalizedVisuals();
+        };
+        DetachedFromVisualTree += (_, _) => Loc.Instance.PropertyChanged -= OnLocaleChanged;
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+        RefreshLocalizedVisuals();
+    }
+
+    private void RefreshLocalizedVisuals()
+    {
+        RefreshPresetHighlights();
+        RefreshMidiStats();
+        RefreshResultVisuals();
     }
 
     protected override void OnDataContextChanged(System.EventArgs e)
@@ -31,9 +52,7 @@ public partial class ProjectView : UserControl
         if (_vm is null) return;
         _vm.Session.PropertyChanged += OnSessionChanged;
         _vm.Conversion.PropertyChanged += OnConversionChanged;
-        Loc.Instance.PropertyChanged += (_, _) => { RefreshPresetHighlights(); RefreshResultVisuals(); };
-        RefreshPresetHighlights();
-        RefreshResultVisuals();
+        RefreshLocalizedVisuals();
         PopulateQuickExamples();
     }
 
@@ -59,6 +78,28 @@ public partial class ProjectView : UserControl
     {
         if (e.PropertyName is nameof(ProjectSession.ActivePresetKey) or nameof(ProjectSession.IsBatch))
             RefreshPresetHighlights();
+        if (e.PropertyName is nameof(ProjectSession.MidiStats) or nameof(ProjectSession.HasMidi))
+            RefreshMidiStats();
+    }
+
+    private void RefreshMidiStats()
+    {
+        if (_vm?.Session.MidiStats is not { } ms)
+        {
+            MidiStatTracksText.Text = "";
+            MidiStatNotesText.Text = "";
+            MidiStatBpmText.Text = "";
+            MidiStatMeterText.Text = "";
+            MidiStatDurationText.Text = "";
+            return;
+        }
+
+        var culture = Loc.Instance.CurrentCulture;
+        MidiStatTracksText.Text = Loc.Format("ProjectStatTracksFmt", ms.Tracks.ToString("N0", culture));
+        MidiStatNotesText.Text = Loc.Format("ProjectStatNotesFmt", ms.Notes.ToString("N0", culture));
+        MidiStatBpmText.Text = $"{ms.Bpm.ToString("F1", culture)} BPM";
+        MidiStatMeterText.Text = ms.TimeSigText;
+        MidiStatDurationText.Text = ms.DurationText;
     }
 
     private void OnConversionChanged(object? sender, PropertyChangedEventArgs e) => RefreshResultVisuals();
@@ -81,18 +122,19 @@ public partial class ProjectView : UserControl
         var c = _vm.Conversion;
         if (c.LastScore is { } s)
         {
-            ResultScoreText.Text = $"{s.Total:F1} / 100 · {s.Tier}";
+            var culture = Loc.Instance.CurrentCulture;
+            ResultScoreText.Text = $"{s.Total.ToString("F1", culture)} / 100 · {s.Tier}";
             ResultScoreBadge.Classes.Set("ok", s.Total >= 88);
             ResultScoreBadge.Classes.Set("accent", s.Total is >= 78 and < 88);
             ResultScoreBadge.Classes.Set("warn", s.Total is >= 65 and < 78);
             ResultScoreBadge.Classes.Set("error", s.Total < 65);
             ResultScoreBadge.IsVisible = true;
 
-            ScorePolyMeter.Value = s.Breakdown.Polyphony; ScorePolyMeter.ValueText = $"{s.Breakdown.Polyphony:F1}/30";
-            ScoreHarmMeter.Value = s.Breakdown.Harmonic; ScoreHarmMeter.ValueText = $"{s.Breakdown.Harmonic:F1}/20";
-            ScoreRhyMeter.Value = s.Breakdown.RhythmPerc; ScoreRhyMeter.ValueText = $"{s.Breakdown.RhythmPerc:F1}/20";
-            ScoreDurMeter.Value = s.Breakdown.Duration; ScoreDurMeter.ValueText = $"{s.Breakdown.Duration:F1}/15";
-            ScoreFootMeter.Value = s.Breakdown.Footprint; ScoreFootMeter.ValueText = $"{s.Breakdown.Footprint:F1}/15";
+            ScorePolyMeter.Value = s.Breakdown.Polyphony; ScorePolyMeter.ValueText = $"{s.Breakdown.Polyphony.ToString("F1", culture)}/30";
+            ScoreHarmMeter.Value = s.Breakdown.Harmonic; ScoreHarmMeter.ValueText = $"{s.Breakdown.Harmonic.ToString("F1", culture)}/20";
+            ScoreRhyMeter.Value = s.Breakdown.RhythmPerc; ScoreRhyMeter.ValueText = $"{s.Breakdown.RhythmPerc.ToString("F1", culture)}/20";
+            ScoreDurMeter.Value = s.Breakdown.Duration; ScoreDurMeter.ValueText = $"{s.Breakdown.Duration.ToString("F1", culture)}/15";
+            ScoreFootMeter.Value = s.Breakdown.Footprint; ScoreFootMeter.ValueText = $"{s.Breakdown.Footprint.ToString("F1", culture)}/15";
             ScoreBreakdownPanel.IsVisible = true;
         }
         else

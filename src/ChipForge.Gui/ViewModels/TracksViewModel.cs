@@ -36,10 +36,13 @@ public sealed partial class TrackVm : ObservableObject
     public string RangeText => Summary.NoteCount > 0
         ? $"{Catalog.NoteName(Summary.MinPitch)}–{Catalog.NoteName(Summary.MaxPitch)}"
         : "—";
+    public string CompactDetailsText => Summary.NoteCount > 0
+        ? $"{Summary.NoteCount} · {RangeText}"
+        : "0 · —";
     public int Low => Summary.MinPitch;
     public int High => Summary.MaxPitch;
     public bool IsPercussion => Summary.IsPercussion;
-    public string CoverageText => $"{(int)Math.Round(Summary.StartFrac * 100)}–{(int)Math.Round(Summary.EndFrac * 100)}%";
+    public string CoverageText => $"{(int)Math.Round(Summary.StartFrac * 100)}–{(int)Math.Round(Summary.EndFrac * 100)} %";
     public bool IsPartialCoverage => Summary.StartFrac > 0.05 || Summary.EndFrac < 0.90;
     public string TargetBadgeText => _owner.GetTargetBadgeText(this);
     public bool IsDetectedLead => _owner.DetectedLeadTrackIndex == TrackIndex && !IsMuted;
@@ -109,6 +112,9 @@ public sealed partial class TrackVm : ObservableObject
 
     internal void RefreshState()
     {
+        OnPropertyChanged(nameof(Name));
+        OnPropertyChanged(nameof(NotesText));
+        OnPropertyChanged(nameof(RoleIndex));
         OnPropertyChanged(nameof(IsMuted));
         OnPropertyChanged(nameof(IsSolo));
         OnPropertyChanged(nameof(TargetBadgeText));
@@ -140,12 +146,29 @@ public sealed partial class TracksViewModel : ObservableObject
             if (e.PropertyName == nameof(PreviewController.PlayingTrackIndex))
                 foreach (var t in Tracks) t.IsAuditioning = _preview.PlayingTrackIndex == t.TrackIndex;
         };
-        Loc.Instance.PropertyChanged += (_, _) =>
+        Loc.Instance.PropertyChanged += (_, e) =>
         {
-            RoleNames = BuildRoleNames();
+            if (e.PropertyName is not (null or "" or "Item[]"))
+                return;
+            string[] nextRoles =
+            [
+                Loc.Instance["RoleAuto"], Loc.Instance["RoleLead"], Loc.Instance["RoleBass"],
+                Loc.Instance["RoleAccompaniment"], Loc.Instance["RolePercussion"],
+            ];
+            for (int i = 0; i < nextRoles.Length && i < RoleNames.Count; i++)
+            {
+                if (RoleNames[i] != nextRoles[i])
+                    RoleNames[i] = nextRoles[i];
+            }
+            foreach (var t in Tracks) t.RefreshState();
+            OnPropertyChanged(nameof(Summary));
             OnPropertyChanged(nameof(ComboFromSelectionButtonText));
+            if (IsPickingSidFont)
+            {
+                OnPropertyChanged(nameof(PickerTitle));
+                OnPropertyChanged(nameof(AssignButtonText));
+            }
         };
-        RoleNames = BuildRoleNames();
         Rebuild();
     }
 
@@ -220,7 +243,11 @@ public sealed partial class TracksViewModel : ObservableObject
     }
 
     public ObservableCollection<TrackVm> Tracks { get; } = [];
-    [ObservableProperty] private List<string> _roleNames = [];
+    public ObservableCollection<string> RoleNames { get; } =
+    [
+        Loc.Instance["RoleAuto"], Loc.Instance["RoleLead"], Loc.Instance["RoleBass"],
+        Loc.Instance["RoleAccompaniment"], Loc.Instance["RolePercussion"],
+    ];
     [ObservableProperty] private TrackVm? _pickingForTrack;
     public bool IsPickingSidFont => PickingForTrack is not null;
     public string PickerTitle => PickingForTrack is { } t ? Loc.Format("TrackPickerTitle", t.Name) : "";
@@ -325,11 +352,11 @@ public sealed partial class TracksViewModel : ObservableObject
         {
             string name = t.Override.SidFontEntryName ?? t.Override.SidFontEntryId!;
             string tier = string.IsNullOrWhiteSpace(t.Override.SidFontTierKind) ? "" : $" ({t.Override.SidFontTierKind})";
-            return $"Manuell → {name}{tier}";
+            return Loc.Format("ProposalManualFmt", name, tier);
         }
 
         if (!_session.UseSidFont || _session.ActiveSidFontStack is not { Packs.Count: > 0 } stack)
-            return "Fallback → Classic GM";
+            return Loc.Instance["ProposalFallbackClassicGm"];
 
         int prog = t.Override.ProgramOverride ?? t.Summary.DefaultProgram;
         SidFontResolvedCell? resolved = t.IsPercussion
@@ -337,7 +364,7 @@ public sealed partial class TracksViewModel : ObservableObject
             : stack.ResolveGmProgram(prog, "mid", "long", "mid", "retrigger", _session.Multispeed);
 
         if (resolved is null)
-            return "Fallback → Classic GM";
+            return Loc.Instance["ProposalFallbackClassicGm"];
 
         var chipModels = Enumerable.Repeat(_session.Is6581 ? "6581" : "8580", Math.Max(1, _session.NumSids)).ToArray();
         var sel = SidFontStack.SelectBestTier(
@@ -412,12 +439,6 @@ public sealed partial class TracksViewModel : ObservableObject
         if (t.TrackIndex == DetectedBassTrackIndex || t.Override.Role == TrackRoleOverride.Bass) return "→ bass";
         return "→ discantus";
     }
-
-    private static List<string> BuildRoleNames() =>
-    [
-        Loc.Instance["RoleAuto"], Loc.Instance["RoleLead"], Loc.Instance["RoleBass"],
-        Loc.Instance["RoleAccompaniment"], Loc.Instance["RolePercussion"],
-    ];
 
     private void Rebuild()
     {

@@ -303,11 +303,17 @@ public sealed class PtStepVm : ModTableRowVmBase
     {
     }
 
-    public IReadOnlyList<string> ModeLabels { get; } =
+    public IReadOnlyList<string> ModeLabels =>
     [
         Loc.Instance["SynthPtModeSet"],
         Loc.Instance["SynthPtModeSweep"],
     ];
+
+    internal void RefreshLocale()
+    {
+        OnPropertyChanged(nameof(ModeLabels));
+        OnPropertyChanged(nameof(ModeIndex));
+    }
 
     protected override int OwnerRowCount => Owner.PtSteps.Count;
     protected override string TableCoalescePrefix => "pt";
@@ -358,12 +364,18 @@ public sealed class FtStepVm : ModTableRowVmBase
     {
     }
 
-    public IReadOnlyList<string> TypeLabels { get; } =
+    public IReadOnlyList<string> TypeLabels =>
     [
         Loc.Instance["SynthFtTypeMode"],
         Loc.Instance["SynthFtTypeCutoff"],
         Loc.Instance["SynthFtTypeSweep"],
     ];
+
+    internal void RefreshLocale()
+    {
+        OnPropertyChanged(nameof(TypeLabels));
+        OnPropertyChanged(nameof(TypeIndex));
+    }
 
     protected override int OwnerRowCount => Owner.FtSteps.Count;
     protected override string TableCoalescePrefix => "ft";
@@ -750,6 +762,7 @@ public sealed partial class SynthViewModel : ObservableObject
         _midiIn.NoteOn += OnMidiNoteOn;
         _midiIn.NoteOff += OnMidiNoteOff;
         _midiIn.SelectedDeviceIndexChanged += OnMidiSelectedDeviceIndexChanged;
+        _midiIn.DevicesRefreshed += OnMidiDevicesRefreshed;
         Sf2Programs = [.. Catalog.GmNames];
         Sf2ProgramsOptional = [Loc.Instance["SynthSf2None"], .. Catalog.GmNames];
         if (_ownsMidiIn)
@@ -769,6 +782,7 @@ public sealed partial class SynthViewModel : ObservableObject
         _midiIn.NoteOn -= OnMidiNoteOn;
         _midiIn.NoteOff -= OnMidiNoteOff;
         _midiIn.SelectedDeviceIndexChanged -= OnMidiSelectedDeviceIndexChanged;
+        _midiIn.DevicesRefreshed -= OnMidiDevicesRefreshed;
         ReleaseAllAuditionNotes();
         if (_ownsMidiIn)
             _midiIn.Dispose();
@@ -782,6 +796,7 @@ public sealed partial class SynthViewModel : ObservableObject
 
     private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is not (null or "" or "Item[]")) return;
         if (_ownsMidiIn)
             _midiIn.RefreshDevices();
         int savedEffort = _mixOptEffortIndex;
@@ -789,6 +804,18 @@ public sealed partial class SynthViewModel : ObservableObject
         int savedVel = _ruleVelocityIndex;
         int savedDur = _ruleDurationIndex;
         int savedArt = _ruleArticulationIndex;
+        int savedSf2P2 = Sf2Prog2;
+        int savedSf2P3 = Sf2Prog3;
+
+        if (Sf2ProgramsOptional.Count > 0)
+            Sf2ProgramsOptional[0] = Loc.Instance["SynthSf2None"];
+        Sf2Prog2 = savedSf2P2;
+        Sf2Prog3 = savedSf2P3;
+        OnPropertyChanged(nameof(Sf2Prog2));
+        OnPropertyChanged(nameof(Sf2Prog3));
+
+        foreach (var pt in PtSteps) pt.RefreshLocale();
+        foreach (var ft in FtSteps) ft.RefreshLocale();
 
         OnPropertyChanged(nameof(MixOptEffortOptions));
         OnPropertyChanged(nameof(RuleRegisterOptions));
@@ -873,7 +900,7 @@ public sealed partial class SynthViewModel : ObservableObject
     public ObservableCollection<FtStepVm> FtSteps { get; } = [];
     public ObservableCollection<StRowVm> StRows { get; } = [];
     public List<string> Sf2Programs { get; }
-    public List<string> Sf2ProgramsOptional { get; }
+    public ObservableCollection<string> Sf2ProgramsOptional { get; }
 
     [ObservableProperty] private string _searchText = "";
     private InstrumentItem? _selected;
@@ -1032,7 +1059,7 @@ public sealed partial class SynthViewModel : ObservableObject
     [ObservableProperty] private string _mixStatVolValue = "0";
     [ObservableProperty] private string _mixStatTiersValue = "0";
     [ObservableProperty] private string _mixStatSubVarsValue = "0";
-    [ObservableProperty] private string _mixStatLossValue = "0.000 → 0.000";
+    [ObservableProperty] private string _mixStatLossValue = FormatLossRange(0.0, 0.0);
     [ObservableProperty] private bool _isMixLossImproved;
     [ObservableProperty] private string? _mixReportNoSf2Warning;
 
@@ -1110,16 +1137,30 @@ public sealed partial class SynthViewModel : ObservableObject
 
     public IReadOnlyList<string> RuleRegisterOptions => [Loc.Instance["SynthRuleAllRange0_127"], "Low (0–54)", "Mid (55–72)", "High (73–127)", Loc.Instance["PresetCustom"]];
     public IReadOnlyList<string> RuleVelocityOptions => [Loc.Instance["SynthRuleAllRange1_127"], "Soft (1–63)", "Mid (64–99)", "Hard (100–127)", Loc.Instance["PresetCustom"]];
-    public IReadOnlyList<string> RuleDurationOptions => [Loc.Instance["SynthRuleAll"], "Short (<0.35s)", "Long (0.35–1.5s)", "Sustained (>1.5s)", Loc.Instance["PresetCustom"]];
+    public IReadOnlyList<string> RuleDurationOptions
+    {
+        get
+        {
+            var c = Loc.Instance.CurrentCulture;
+            return
+            [
+                Loc.Instance["SynthRuleAll"],
+                Loc.Format("SynthRuleDurShort", 0.35.ToString("0.##", c)),
+                Loc.Format("SynthRuleDurLong", 0.35.ToString("0.##", c), 1.5.ToString("0.#", c)),
+                Loc.Format("SynthRuleDurSustained", 1.5.ToString("0.#", c)),
+                Loc.Instance["PresetCustom"],
+            ];
+        }
+    }
     public IReadOnlyList<string> RuleArticulationOptions => [Loc.Instance["SynthRuleAll"], "Retrigger", "Legato"];
 
-    public bool IsRackMode => WorkspaceModeIndex == 0;
-    public bool IsSpectrogramMode => WorkspaceModeIndex == 1;
-    public bool IsSidFontImportMode => WorkspaceModeIndex == 2;
+    public bool IsRackMode { get => WorkspaceModeIndex == 0; set { if (value) WorkspaceModeIndex = 0; } }
+    public bool IsSpectrogramMode { get => WorkspaceModeIndex == 1; set { if (value) WorkspaceModeIndex = 1; } }
+    public bool IsSidFontImportMode { get => WorkspaceModeIndex == 2; set { if (value) WorkspaceModeIndex = 2; } }
     public bool ShowRightWorkspace => HasSelection || IsSidFontImportMode;
     public bool IsComboInstrument => ResolveComboRoot(Current) is not null;
     public bool IsSelectedModifiedFromBaseline => Current is { } c && PreviewAudioService.IsInstrumentModifiedFromBaseline(c.Id);
-    public bool ShowEmptyState => !HasSelection && !IsSidFontImportMode;
+    public bool ShowEmptyState => IsRackMode && !HasSelection;
     public string ReplaceSlotLabel => Selected is { } s
         ? Loc.Format("SynthReplaceSlot", $"#{s.Id:D2}")
         : Loc.Instance["SynthReplaceNoSelection"];
@@ -1129,13 +1170,35 @@ public sealed partial class SynthViewModel : ObservableObject
 
     public ObservableCollection<string> MidiInDevices => _midiIn.DeviceNames;
     private int? _pendingRevertedMidiIndex;
+    private int _suppressMidiSelectionDepth;
+
+    /// <summary>Temporarily suppresses TwoWay ComboBox selection writebacks while re-syncing the control.</summary>
+    internal IDisposable SuppressMidiSelectionScope()
+    {
+        _suppressMidiSelectionDepth++;
+        return new MidiSelectionSuppressScope(this);
+    }
+
+    private sealed class MidiSelectionSuppressScope(SynthViewModel owner) : IDisposable
+    {
+        private bool _disposed;
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            owner._suppressMidiSelectionDepth = Math.Max(0, owner._suppressMidiSelectionDepth - 1);
+        }
+    }
+
     public int MidiInDeviceIndex
     {
         get => _pendingRevertedMidiIndex ?? _midiIn.SelectedDeviceIndex;
         set
         {
+            if (_suppressMidiSelectionDepth > 0 || value < 0)
+                return;
             _midiIn.SelectedDeviceIndex = value;
-            if (_midiIn.SelectedDeviceIndex != value && value >= 0)
+            if (_midiIn.SelectedDeviceIndex != value)
             {
                 _pendingRevertedMidiIndex = value;
                 OnPropertyChanged(nameof(MidiInDeviceIndex));
@@ -1151,8 +1214,11 @@ public sealed partial class SynthViewModel : ObservableObject
     public bool IsMidiRoutingActive { get; set; } = true;
     public bool HasHeldAuditionNotes => _heldAuditionNotes.Count > 0 || _heldMidiNotes.Count > 0;
     public event Action<int, bool>? MidiHeldNoteChanged;
+    public event Action? MidiDevicesRefreshed;
 
     public void RefreshMidiDevices() => _midiIn.RefreshDevices();
+
+    private void OnMidiDevicesRefreshed() => MidiDevicesRefreshed?.Invoke();
 
     private void OnMidiSelectedDeviceIndexChanged(int idx)
     {
@@ -1244,8 +1310,22 @@ public sealed partial class SynthViewModel : ObservableObject
                     if (ex.InstId > 0) subLayerToParent.TryAdd(ex.InstId, ins.Id);
             }
         }
+        foreach (var ins in insts)
+        {
+            if (ins.BakedFromInstId > 0 && subLayerToParent.TryGetValue(ins.BakedFromInstId, out int parentId))
+                subLayerToParent.TryAdd(ins.Id, parentId);
+        }
 
         int? prevId = Selected?.Id;
+        var prevDefs = new Dictionary<int, InstrumentDef>();
+        foreach (var existing in Instruments)
+            prevDefs.TryAdd(existing.Id, existing.Def);
+
+        InstrumentDef ReuseIfUnchanged(InstrumentDef def) =>
+            prevDefs.TryGetValue(def.Id, out var prev) && IsEquivalentInstrumentSnapshot(prev, def)
+                ? prev
+                : def;
+
         _suppressSelectionClear = true;
         try
         {
@@ -1253,8 +1333,9 @@ public sealed partial class SynthViewModel : ObservableObject
 
             // Group variants and multi-voice sub-layers next to their primary slot while preserving song order
             var emitted = new HashSet<int>();
-            foreach (var i in insts)
+            foreach (var rawInst in insts)
             {
+                var i = ReuseIfUnchanged(rawInst);
                 if (!emitted.Add(i.Id)) continue;
                 rules.TryGetValue(i.Id, out var r);
                 int ruleGid = r?.GroupId > 0 ? r.GroupId : 0;
@@ -1302,7 +1383,7 @@ public sealed partial class SynthViewModel : ObservableObject
                 {
                     if (!emitted.Add(m.Id)) continue;
                     Instruments.Add(new InstrumentItem(
-                        m,
+                        ReuseIfUnchanged(m),
                         mr,
                         IsGroupChild: true,
                         IsGroupHeader: false,
@@ -1343,6 +1424,34 @@ public sealed partial class SynthViewModel : ObservableObject
         Selected = keep;
         RefreshMixOptimizationState();
         InstrumentsChanged?.Invoke();
+    }
+
+    private static bool IsEquivalentInstrumentSnapshot(InstrumentDef a, InstrumentDef b) =>
+        a.Id == b.Id
+        && string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+        && a.Ad == b.Ad
+        && a.Sr == b.Sr
+        && a.FirstWave == b.FirstWave
+        && a.WtPtr == b.WtPtr
+        && a.PtPtr == b.PtPtr
+        && a.FtPtr == b.FtPtr
+        && a.StPtr == b.StPtr
+        && a.VibDelay == b.VibDelay
+        && a.GateTimer == b.GateTimer
+        && a.DrumLayerInstId == b.DrumLayerInstId
+        && a.DualLayerInstId == b.DualLayerInstId
+        && a.BakedFromInstId == b.BakedFromInstId
+        && a.IsPerNoteFilter == b.IsPerNoteFilter
+        && Equals(a.AutoVariantRule, b.AutoVariantRule)
+        && AreExtraLayersEqual(a.ExtraLayers, b.ExtraLayers);
+
+    private static bool AreExtraLayersEqual(List<ExtraVoiceLayerSpec>? a, List<ExtraVoiceLayerSpec>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (!Equals(a[i], b[i])) return false;
+        return true;
     }
 
     partial void OnSearchTextChanged(string value) => ApplyFilter();
@@ -2113,8 +2222,8 @@ public sealed partial class SynthViewModel : ObservableObject
             string stageLabel = FormatMixOptStage(p.Stage);
             int sec = (int)sw.Elapsed.TotalSeconds;
             string statusText = sec > 0
-                ? $"{p.Percent}% · {stageLabel} ({sec}s)"
-                : $"{p.Percent}% · {stageLabel}";
+                ? $"{p.Percent} % · {stageLabel} ({sec} s)"
+                : $"{p.Percent} % · {stageLabel}";
             activity.Report(status: statusText, percent: p.Percent, isIndeterminate: false);
         });
 
@@ -2265,7 +2374,7 @@ public sealed partial class SynthViewModel : ObservableObject
             MixStatVolValue = "0";
             MixStatTiersValue = "0";
             MixStatSubVarsValue = "0";
-            MixStatLossValue = "0.000 → 0.000";
+            MixStatLossValue = FormatLossRange(0.0, 0.0);
             IsMixLossImproved = false;
             MixReportNoSf2Warning = null;
             if (ComboSuggestions.Count > 0)
@@ -2292,11 +2401,12 @@ public sealed partial class SynthViewModel : ObservableObject
             report.UnifiedSubVariants,
             report.BeforeMixLoss,
             report.AfterMixLoss);
-        MixStatFiltersValue = report.ResolvedFilterConflicts.ToString(CultureInfo.CurrentUICulture);
-        MixStatVolValue = report.ChipVolumeAdjustments.ToString(CultureInfo.CurrentUICulture);
-        MixStatTiersValue = report.TierChanges.ToString(CultureInfo.CurrentUICulture);
-        MixStatSubVarsValue = report.UnifiedSubVariants.ToString(CultureInfo.CurrentUICulture);
-        MixStatLossValue = $"{report.BeforeMixLoss:F3} → {report.AfterMixLoss:F3}";
+        var culture = Loc.Instance.CurrentCulture;
+        MixStatFiltersValue = report.ResolvedFilterConflicts.ToString(culture);
+        MixStatVolValue = report.ChipVolumeAdjustments.ToString(culture);
+        MixStatTiersValue = report.TierChanges.ToString(culture);
+        MixStatSubVarsValue = report.UnifiedSubVariants.ToString(culture);
+        MixStatLossValue = FormatLossRange(report.BeforeMixLoss, report.AfterMixLoss);
         IsMixLossImproved = report.AfterMixLoss + 0.0005 < report.BeforeMixLoss;
         MixReportNoSf2Warning = report.RanWithSf2 ? null : Loc.Instance["MixOptNoSf2Info"];
 
@@ -2339,6 +2449,12 @@ public sealed partial class SynthViewModel : ObservableObject
         OnPropertyChanged(nameof(MixComboSuggestionsLabel));
     }
 
+    private static string FormatLossRange(double before, double after)
+    {
+        var culture = Loc.Instance.CurrentCulture;
+        return $"{before.ToString("F3", culture)} → {after.ToString("F3", culture)}";
+    }
+
     private static string FormatVoiceSavingsBadge(int savings) =>
         savings == 1
             ? Loc.Instance["MixOptVoiceSavingsSingular"]
@@ -2349,7 +2465,7 @@ public sealed partial class SynthViewModel : ObservableObject
         if (s.OverlapRatio is not { } overlap)
             return s.Reason;
 
-        string pct = $"{Math.Round(overlap * 100):0}%";
+        string pct = $"{Math.Round(overlap * 100).ToString("0", Loc.Instance.CurrentCulture)} %";
         string voices = FormatVoiceSavingsBadge(s.EstimatedVoiceSavings);
         string core = !string.IsNullOrWhiteSpace(s.MatchedSidFontComboId)
             ? Loc.Format("MixOptComboReasonSidFont", s.MatchedSidFontComboId, pct, voices)

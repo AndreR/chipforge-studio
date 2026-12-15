@@ -18,6 +18,19 @@ public partial class ToolsView : UserControl
         InitializeComponent();
     }
 
+    protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+        RefreshBrightnessReadout();
+    }
+
+    protected override void OnDetachedFromVisualTree(Avalonia.VisualTreeAttachmentEventArgs e)
+    {
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
@@ -26,9 +39,28 @@ public partial class ToolsView : UserControl
         if (_vm is null) return;
         _vm.Session.PropertyChanged += OnSessionChanged;
         RefreshLeds();
+        RefreshBrightnessReadout();
     }
 
-    private void OnSessionChanged(object? sender, PropertyChangedEventArgs e) => RefreshLeds();
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+        RefreshBrightnessReadout();
+    }
+
+    private void OnSessionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        RefreshLeds();
+        if (e.PropertyName is null or "" or nameof(State.ProjectSession.Brightness))
+            RefreshBrightnessReadout();
+    }
+
+    private void RefreshBrightnessReadout()
+    {
+        if (_vm is null) return;
+        BrightnessValueText.Text = _vm.Session.Brightness.ToString("+0.00;-0.00;0.00", Loc.Instance.CurrentCulture);
+    }
 
     private void RefreshLeds()
     {

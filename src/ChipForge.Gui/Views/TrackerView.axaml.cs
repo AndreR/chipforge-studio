@@ -43,8 +43,14 @@ public partial class TrackerView : UserControl
             Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
             Loc.Instance.PropertyChanged += OnLocPropertyChanged;
             UpdateLocalizedShortcutLabels();
+            RestoreMidiInComboSelection();
         };
         DetachedFromVisualTree += (_, _) => Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty && IsVisible)
+                RestoreMidiInComboSelection();
+        };
 
         GridScroll.ScrollChanged += (_, _) =>
         {
@@ -276,6 +282,7 @@ public partial class TrackerView : UserControl
             _vm.Tracker.VisualsChanged -= RefreshControls;
             _vm.Tracker.OrderSlotFocused -= OnTrackerOrderSlotFocused;
             _vm.Preview.Tick -= OnPreviewTick;
+            _vm.MidiInput.DevicesRefreshed -= OnMidiDevicesRefreshed;
         }
 
         _vm = DataContext as MainViewModel;
@@ -288,24 +295,46 @@ public partial class TrackerView : UserControl
             _vm.Tracker.VisualsChanged += RefreshControls;
             _vm.Tracker.OrderSlotFocused += OnTrackerOrderSlotFocused;
             _vm.Preview.Tick += OnPreviewTick;
+            _vm.MidiInput.DevicesRefreshed += OnMidiDevicesRefreshed;
             RefreshControls();
+            RestoreMidiInComboSelection();
         }
     }
 
     private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e)
-        => UpdateLocalizedShortcutLabels();
+    {
+        if (e.PropertyName is not (null or "" or "Item[]")) return;
+        UpdateLocalizedShortcutLabels();
+        RefreshControls();
+        RestoreMidiInComboSelection();
+    }
+
+    private void OnMidiDevicesRefreshed() => RestoreMidiInComboSelection();
+
+    private void RestoreMidiInComboSelection()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_vm is null) return;
+            int targetIdx = _vm.Tracker.MidiInDeviceIndex;
+            if (targetIdx >= 0 && targetIdx < _vm.Tracker.MidiInDevices.Count)
+            {
+                if (TrackerMidiInCombo.SelectedIndex != targetIdx)
+                    TrackerMidiInCombo.SelectedIndex = targetIdx;
+                else if (TrackerMidiInCombo.SelectedItem is null)
+                {
+                    TrackerMidiInCombo.SelectedIndex = -1;
+                    TrackerMidiInCombo.SelectedIndex = targetIdx;
+                }
+            }
+        }, DispatcherPriority.Loaded);
+    }
 
     private void UpdateLocalizedShortcutLabels()
     {
         string loopPat = Loc.Instance["TrackerScLoopPattern"];
         string loopOrd = Loc.Instance["TrackerOrdMenuSetLoop"];
         ShortcutsLoopDescText.Text = $"{loopPat} · {loopOrd}";
-
-        string rawRowKeys = Loc.Instance["TrackerScRowKeys"];
-        string[] parts = rawRowKeys.Split('/', 2, StringSplitOptions.TrimEntries);
-        ShortcutsRowAllKeysText.Text = parts.Length == 2
-            ? $"Ctrl+{parts[0]} / Ctrl+{parts[1]}"
-            : $"Ctrl+{rawRowKeys}";
     }
 
     private void OnTrackerOrderSlotFocused(int ch, int slotIdx)
@@ -1058,9 +1087,6 @@ public partial class TrackerView : UserControl
             CommandSearchBox.SelectAll();
         }, DispatcherPriority.Input);
     }
-
-    private void OnOpenCommandPaletteClick(object? sender, RoutedEventArgs e)
-        => OpenCommandPaletteFromUi();
 
     private void OnCloseCommandPaletteClick(object? sender, RoutedEventArgs e)
     {

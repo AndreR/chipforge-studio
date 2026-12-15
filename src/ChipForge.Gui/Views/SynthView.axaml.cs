@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui.Views;
@@ -22,7 +23,7 @@ public partial class SynthView : UserControl
     {
         InitializeComponent();
 
-        PulseWidthKnob.ValueFormatter = v => $"{Math.Round(v * 100.0 / 4095.0):0}%";
+        PulseWidthKnob.ValueFormatter = v => $"{Math.Round(v * 100.0 / 4095.0).ToString("0", Loc.Instance.CurrentCulture)} %";
 
         Keyboard.NoteTriggered += midi => Vm?.Synth.Audition(midi, autoReleaseSec: 0.0f);
         Keyboard.NoteReleased += midi =>
@@ -37,9 +38,12 @@ public partial class SynthView : UserControl
         {
             HookTopLevel();
             HookSynthVisuals();
+            Loc.Instance.PropertyChanged -= OnLocaleChanged;
+            Loc.Instance.PropertyChanged += OnLocaleChanged;
         };
         DetachedFromVisualTree += (_, _) =>
         {
+            Loc.Instance.PropertyChanged -= OnLocaleChanged;
             UnhookTopLevel();
             UnhookSynthVisuals();
         };
@@ -47,6 +51,14 @@ public partial class SynthView : UserControl
     }
 
     private SynthViewModel? _visualsVm;
+
+    private void OnLocaleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+        PulseWidthKnob.InvalidateVisual();
+        ScheduleMidiComboResync();
+    }
 
     private void OnToggleGroupClick(object? sender, RoutedEventArgs e)
     {
@@ -65,7 +77,9 @@ public partial class SynthView : UserControl
         {
             _visualsVm.VisualsUpdated += OnSynthVisualsUpdated;
             _visualsVm.MidiHeldNoteChanged += OnMidiHeldNoteChanged;
+            _visualsVm.MidiDevicesRefreshed += OnMidiDevicesRefreshed;
             OnSynthVisualsUpdated();
+            ScheduleMidiComboResync();
         }
     }
 
@@ -74,10 +88,37 @@ public partial class SynthView : UserControl
         if (_visualsVm is null) return;
         _visualsVm.VisualsUpdated -= OnSynthVisualsUpdated;
         _visualsVm.MidiHeldNoteChanged -= OnMidiHeldNoteChanged;
+        _visualsVm.MidiDevicesRefreshed -= OnMidiDevicesRefreshed;
         _visualsVm = null;
     }
 
     private void OnMidiHeldNoteChanged(int midi, bool held) => Keyboard.SetHeld(midi, held);
+
+    private void OnMidiDevicesRefreshed() => ScheduleMidiComboResync();
+
+    private void ScheduleMidiComboResync()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (Vm is not { } vm)
+                return;
+            int target = vm.Synth.MidiInDeviceIndex;
+            if (target < 0 || target >= SynthMidiInCombo.ItemCount)
+                return;
+            using (vm.Synth.SuppressMidiSelectionScope())
+            {
+                if (SynthMidiInCombo.SelectedIndex == target
+                    && (SynthMidiInCombo.SelectedItem is null
+                        || (target < vm.Synth.MidiInDevices.Count
+                            && !Equals(SynthMidiInCombo.SelectedItem, vm.Synth.MidiInDevices[target]))))
+                {
+                    SynthMidiInCombo.SelectedIndex = -1;
+                }
+                if (SynthMidiInCombo.SelectedIndex != target)
+                    SynthMidiInCombo.SelectedIndex = target;
+            }
+        }, DispatcherPriority.Loaded);
+    }
 
     private void OnRefreshMidiInClick(object? sender, RoutedEventArgs e) => Vm?.Synth.RefreshMidiDevices();
 
@@ -228,62 +269,15 @@ public partial class SynthView : UserControl
 
     private static async Task<bool> ConfirmOverwriteManualMixAsync(Window owner)
     {
-        bool confirmed = false;
-        var dlg = new Window
-        {
-            Title = Loc.Instance["MixOptOverwriteManualTitle"],
-            Width = 440,
-            SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false,
-            ShowInTaskbar = false,
-        };
+        var dlg = new Shell.StudioConfirmDialog(
+                title: Loc.Instance["MixOptOverwriteManualTitle"],
+                primaryText: Loc.Instance["MixOptOverwriteManualConfirm"],
+                cancelText: Loc.Instance["CancelBtn"],
+                tone: Shell.StudioDialogTone.Warning,
+                iconResourceKey: "IconWarning")
+            .WithMessage(Loc.Instance["MixOptOverwriteManualPrompt"]);
 
-        var btnConfirm = new Button
-        {
-            Content = Loc.Instance["MixOptOverwriteManualConfirm"],
-            MinWidth = 110,
-            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
-        };
-        btnConfirm.Classes.Add("primary");
-        btnConfirm.Click += (_, _) => { confirmed = true; dlg.Close(); };
-
-        var btnCancel = new Button
-        {
-            Content = Loc.Instance["CancelBtn"],
-            MinWidth = 90,
-            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
-        };
-        btnCancel.Classes.Add("ghost");
-        btnCancel.Click += (_, _) => { confirmed = false; dlg.Close(); };
-
-        dlg.Content = new Border
-        {
-            Padding = new Avalonia.Thickness(20),
-            Child = new StackPanel
-            {
-                Spacing = 16,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = Loc.Instance["MixOptOverwriteManualPrompt"],
-                        FontSize = 12.5,
-                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-                    },
-                    new StackPanel
-                    {
-                        Orientation = Avalonia.Layout.Orientation.Horizontal,
-                        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
-                        Spacing = 8,
-                        Children = { btnCancel, btnConfirm },
-                    },
-                },
-            },
-        };
-
-        await dlg.ShowDialog(owner);
-        return confirmed;
+        return await dlg.ShowDialogAsync(owner) == Shell.StudioDialogResult.Primary;
     }
 
     private void OnCancelMixOptClick(object? sender, RoutedEventArgs e)

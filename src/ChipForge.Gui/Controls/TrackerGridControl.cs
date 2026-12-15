@@ -773,7 +773,7 @@ public sealed class TrackerGridControl : Control
             }
             else if (IsWideMode)
             {
-                var subFt = GetCachedText("INSTR       EFFEKT", HeaderSubColColor, false, 8.5, mono: true);
+                var subFt = GetCachedText(Loc.Instance["TrackerGridSubColsWide"], HeaderSubColColor, false, 8.5, mono: true);
                 ctx.DrawText(subFt, new Point(colX + colW - subFt.Width - 10, hy + 25.5));
             }
             else
@@ -792,7 +792,7 @@ public sealed class TrackerGridControl : Control
         ctx.DrawLine(ChipSepPen, new Point(gx, hy + HeaderHeight), new Point(gx + GutterWidth, hy + HeaderHeight));
         var cornerFt = GetCachedText(HexRowNumbers ? "HEX" : "ROW", GutterBarTagColor, true, 9.5, mono: true);
         ctx.DrawText(cornerFt, new Point(gx + 8, hy + 25));
-        var barHdrFt = GetCachedText("TAKT", GutterDimColor, true, 8.5, mono: true);
+        var barHdrFt = GetCachedText(Loc.Instance["TrackerGridBarHdr"], GutterDimColor, true, 8.5, mono: true);
         ctx.DrawText(barHdrFt, new Point(gx + GutterWidth - barHdrFt.Width - 6, hy + 26));
     }
 

@@ -33,6 +33,63 @@ public sealed partial class TimelineViewModel : ObservableObject
         _session.OptionsChanged += OnSessionOptionsChanged;
         _session.TrackerStateRestored += OnTrackerStateRestored;
         _preview.SidInstrumentsRefreshed += OnPreviewRefreshed;
+        var weakThis = new WeakReference<TimelineViewModel>(this);
+        PropertyChangedEventHandler? locHandler = null;
+        locHandler = (s, e) =>
+        {
+            if (weakThis.TryGetTarget(out var target))
+                target.OnLocaleChanged(s, e);
+            else
+                Loc.Instance.PropertyChanged -= locHandler;
+        };
+        Loc.Instance.PropertyChanged += locHandler;
+        Rebuild();
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+        int savedVoiceFilter = VoiceFilterIndex;
+        int savedAutoMode = AutomationMode;
+        int savedOctave = ClipOctaveIndex;
+        int savedActivity = ClipActivityIndex;
+        int savedDynamics = ClipDynamicsIndex;
+        int savedOrnament = ClipOrnamentIndex;
+        int savedPan = ClipPanIndex;
+
+        _syncingInspector = true;
+        try
+        {
+            OnPropertyChanged(nameof(VoiceFilterItems));
+            OnPropertyChanged(nameof(AutomationModeItems));
+            OnPropertyChanged(nameof(ClipOctaveItems));
+            OnPropertyChanged(nameof(ClipActivityItems));
+            OnPropertyChanged(nameof(ClipDynamicsItems));
+            OnPropertyChanged(nameof(ClipOrnamentItems));
+            OnPropertyChanged(nameof(ClipPanItems));
+
+            VoiceFilterIndex = savedVoiceFilter;
+            AutomationMode = savedAutoMode;
+            ClipOctaveIndex = savedOctave;
+            ClipActivityIndex = savedActivity;
+            ClipDynamicsIndex = savedDynamics;
+            ClipOrnamentIndex = savedOrnament;
+            ClipPanIndex = savedPan;
+
+            OnPropertyChanged(nameof(VoiceFilterIndex));
+            OnPropertyChanged(nameof(AutomationMode));
+            OnPropertyChanged(nameof(ClipOctaveIndex));
+            OnPropertyChanged(nameof(ClipActivityIndex));
+            OnPropertyChanged(nameof(ClipDynamicsIndex));
+            OnPropertyChanged(nameof(ClipOrnamentIndex));
+            OnPropertyChanged(nameof(ClipPanIndex));
+        }
+        finally
+        {
+            _syncingInspector = false;
+        }
+
         Rebuild();
     }
 
@@ -103,7 +160,7 @@ public sealed partial class TimelineViewModel : ObservableObject
     {
         get
         {
-            if (VoiceFilterIndex == 0) return -1;
+            if (VoiceFilterIndex <= 0) return -1;
             if (VoiceFilterIndex == 1)
             {
                 if (Selection is { } sel && sel.LaneIndex >= 0 && sel.LaneIndex < Lanes.Count)
@@ -143,9 +200,11 @@ public sealed partial class TimelineViewModel : ObservableObject
     partial void OnBarWidthChanged(double value) => DataChanged?.Invoke();
     partial void OnNoteHeightChanged(double value) => DataChanged?.Invoke();
 
+    private bool IsGt2VoicePlaylist => ShowGt2Patterns || _session.StrophePlan.Count == 0;
+
     private void OnSessionOptionsChanged()
     {
-        if (ShowGt2Patterns)
+        if (IsGt2VoicePlaylist)
         {
             Rebuild();
             return;
@@ -154,12 +213,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         DataChanged?.Invoke();
     }
 
-    private void OnPreviewRefreshed()
-    {
-        RefreshInstrumentItems();
-        RefreshMetaFromCacheOrEstimate();
-        DataChanged?.Invoke();
-    }
+    private void OnPreviewRefreshed() => Rebuild();
 
     public void RefreshInstrumentItems()
     {
@@ -190,6 +244,14 @@ public sealed partial class TimelineViewModel : ObservableObject
             Meta = cached;
             return;
         }
+        if (_session.IsStandaloneMode && _session.StandaloneSong is { } spec)
+        {
+            int bars = Math.Max(1, spec.Bars);
+            double beatSec = 60.0 / Math.Clamp(spec.Bpm, 40.0, 240.0);
+            double barDurSec = beatSec * Math.Max(1, spec.TsNum) * (4.0 / Math.Max(1, spec.TsDen));
+            Meta = new PreviewTimelineMeta(bars, 1, bars, bars * barDurSec, barDurSec, spec.TsNum, spec.TsDen);
+            return;
+        }
         if (_session.HasMidi)
         {
             try
@@ -212,9 +274,12 @@ public sealed partial class TimelineViewModel : ObservableObject
         var laneKeys = new List<LaneKey>();
         var laneTemplates = new List<StropheAccompanimentSlot?>();
 
-        if (ShowGt2Patterns && PreviewAudioService.LastTrackerSnapshot is { } snap)
+        if (IsGt2VoicePlaylist)
         {
-            for (int ch = 0; ch < snap.TotalVoices; ch++)
+            int totalVoices = PreviewAudioService.LastTrackerSnapshot is { } snap
+                ? snap.TotalVoices
+                : Math.Clamp(_session.NumSids * 3, 3, 9);
+            for (int ch = 0; ch < totalVoices; ch++)
             {
                 int chip = (ch / 3) + 1;
                 int vInChip = (ch % 3) + 1;
@@ -231,14 +296,8 @@ public sealed partial class TimelineViewModel : ObservableObject
                 laneKeys.Add(new LaneKey(ch == 0, null, $"v{ch}", 0));
                 laneTemplates.Add(null);
             }
-            Lanes = lanes;
-            _laneKeys = laneKeys;
-            _laneTemplates = laneTemplates;
-            DataChanged?.Invoke();
-            return;
         }
-
-        if (_session.StrophePlan.Count > 0)
+        else if (_session.StrophePlan.Count > 0)
         {
             // Lane 0: Lead
             string leadTitle = Loc.Instance["LeadMelody"];
@@ -670,7 +729,7 @@ public sealed partial class TimelineViewModel : ObservableObject
 
     public bool TryOpenGt2PatternInTracker(PlaylistSelection sel)
     {
-        if (!ShowGt2Patterns || PreviewAudioService.LastTrackerSnapshot is not { } snap)
+        if (!IsGt2VoicePlaylist || PreviewAudioService.LastTrackerSnapshot is not { } snap)
             return false;
         int ch = Math.Clamp(sel.LaneIndex, 0, snap.TotalVoices - 1);
         int globalBar0 = sel.StropheIndex * Meta.BarsPerStrophe + (sel.StartBar - 1);
@@ -683,7 +742,7 @@ public sealed partial class TimelineViewModel : ObservableObject
 
     public PlaylistCellState GetCellState(int laneIdx, int stropheIdx, int bar1Based)
     {
-        if (ShowGt2Patterns && PreviewAudioService.LastTrackerSnapshot is { } snap)
+        if (IsGt2VoicePlaylist && PreviewAudioService.LastTrackerSnapshot is { } snap)
         {
             if (laneIdx < 0 || laneIdx >= snap.TotalVoices)
                 return new PlaylistCellState(false, false, null);
@@ -697,6 +756,21 @@ public sealed partial class TimelineViewModel : ObservableObject
             int endR = Math.Min(snap.TotalRows, row + snap.BarRows);
             for (int r = row; r < endR; r++)
                 if (col[r].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) { hasNotes = true; break; }
+            if (!hasNotes && Meta.BarDurationSec > 0)
+            {
+                double t0 = globalBar0 * Meta.BarDurationSec;
+                double t1 = t0 + Meta.BarDurationSec;
+                var timeline = PreviewAudioService.LastPreviewTimeline;
+                for (int i = 0; i < timeline.Count; i++)
+                {
+                    var n = timeline[i];
+                    if (n.VoiceIdx == laneIdx && n.EndSec > t0 && n.StartSec < t1)
+                    {
+                        hasNotes = true;
+                        break;
+                    }
+                }
+            }
             bool isPatStart = ordEntry.StartRow >= row && ordEntry.StartRow < endR;
             string tag = ordEntry.Transpose != 0
                 ? $"P{ordEntry.PatternId:X2}{Gt2Formatter.FormatTranspose(ordEntry.Transpose)}"
@@ -733,7 +807,7 @@ public sealed partial class TimelineViewModel : ObservableObject
         if (ov.OctaveShift is { } oct and not 0) return oct > 0 ? $"+{oct}o" : $"{oct}o";
         if (ov.StereoPan is > 0) return ov.StereoPan switch { 1 => "L", 2 => "C", _ => "R" };
         if (ov.ActivityScale is { } act) return act >= 1.35 ? Loc.Instance["TimelineTagBusy"] : (act > 1.15 ? Loc.Instance["TimelineTagLively"] : (act < 0.55 ? Loc.Instance["TimelineTagSparse"] : (act < 0.85 ? Loc.Instance["TimelineTagCalm"] : "Nor")));
-        if (ov.DynamicsScale is { } dyn) return $"{(int)Math.Round(dyn * 100)}%";
+        if (ov.DynamicsScale is { } dyn) return $"{(int)Math.Round(dyn * 100)} %";
         return null;
     }
 

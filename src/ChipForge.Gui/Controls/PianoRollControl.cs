@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Input;
 using Avalonia.Media;
@@ -194,6 +195,20 @@ public sealed class PianoRollControl : WidgetBase
     {
         ClipToBounds = true;
     }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e) => InvalidateVisual();
 
     public void SetData(
         IReadOnlyList<PreviewNoteEvent> notes,
@@ -440,11 +455,11 @@ public sealed class PianoRollControl : WidgetBase
             }
         }
 
-        // Clickable SID-STIMMEN legend pinned at (sxPin, syPin + RulerHeight)
+        // Clickable SID-VOICES legend pinned at (sxPin, syPin + RulerHeight)
         double legY = syPin + RulerHeight + 10;
-        var legHdr = GetText("SID-STIMMEN", labelFg, 9, mono: true, bold: true);
+        var legHdr = GetText(Loc.Instance["PianoRollVoicesHdr"], labelFg, 9, mono: true, bold: true);
         ctx.DrawText(legHdr, new Point(sxPin + 10, legY));
-        var legSub = GetText("L=Fokus · R=Aus", labelFg, 8, mono: true);
+        var legSub = GetText(Loc.Instance["PianoRollVoicesSub"], labelFg, 8, mono: true);
         ctx.DrawText(legSub, new Point(sxPin + 10, legY + 12));
         legY += 26;
         for (int v = 0; v < 9 && legY + 14 < height; v++)
@@ -467,7 +482,7 @@ public sealed class PianoRollControl : WidgetBase
         ctx.FillRectangle(rulerBg, new Rect(sxPin, syPin, LeftGutterWidth, RulerHeight));
         string focusTag = _focusedVoice >= 0 && _focusedVoice < FocusVoiceTags.Length
             ? FocusVoiceTags[_focusedVoice]
-            : (_focusedVoice >= 0 ? $"PIANO ROLL · V{_focusedVoice + 1}" : "PIANO ROLL · ALLE");
+            : (_focusedVoice >= 0 ? $"PIANO ROLL · V{_focusedVoice + 1}" : Loc.Instance["PianoRollAllVoicesTag"]);
         var prLbl = GetText(focusTag, labelFg, 9.5, mono: true, bold: true);
         ctx.DrawText(prLbl, new Point(sxPin + 10, syPin + (RulerHeight - prLbl.Height) * 0.5));
         ctx.DrawLine(Pen(gridOctave, 1), new Point(sxPin + KeyStartX, syPin + RulerHeight), new Point(sxPin + KeyStartX, height));

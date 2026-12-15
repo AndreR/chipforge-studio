@@ -87,6 +87,7 @@ public sealed class ForgeClusterMapControl : Control
     private float _cachedImageH = -1f;
     private float _cachedImageScale = -1f;
     private bool _cachedImageLight;
+    private string _cachedImageEmptyText = "";
     private bool _baseDirty = true;
     private float _cachedWidth = -1f;
     private float _cachedViewportH = -1f;
@@ -107,10 +108,24 @@ public sealed class ForgeClusterMapControl : Control
         Cursor = new Cursor(StandardCursorType.Hand);
     }
 
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+    }
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
         DisposeCachedBase();
+    }
+
+    private void OnLocaleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        _hoveredIndex = -1;
+        RefreshVisual();
     }
 
     private void DisposeCachedBase()
@@ -371,25 +386,26 @@ public sealed class ForgeClusterMapControl : Control
             var t = _tiles[idx];
             string stateTxt = t.State switch
             {
-                ForgeTileVisualState.Running => $"Läuft (Worker {t.ActiveWorkerId + 1})",
-                ForgeTileVisualState.Done => "Fertig",
-                ForgeTileVisualState.Improved => "Bestwert verbessert ▲",
-                ForgeTileVisualState.TierImproved => "Tier verbessert △",
-                ForgeTileVisualState.Worsened => "Loss erhöht ▼",
-                ForgeTileVisualState.Aliased => $"Alias ↪ ({t.AliasReason ?? "verifiziert"})",
+                ForgeTileVisualState.Running => Loc.Format("ForgeTileRunningWorkerFmt", t.ActiveWorkerId + 1),
+                ForgeTileVisualState.Done => Loc.Instance["ForgeTileDone"],
+                ForgeTileVisualState.Improved => Loc.Instance["ForgeTileImproved"],
+                ForgeTileVisualState.TierImproved => Loc.Instance["ForgeTileTierImproved"],
+                ForgeTileVisualState.Worsened => Loc.Instance["ForgeTileWorsened"],
+                ForgeTileVisualState.Aliased => Loc.Format("ForgeTileAliasedFmt", t.AliasReason ?? Loc.Instance["ForgeTileVerified"]),
                 ForgeTileVisualState.Skipped => string.Equals(t.AliasReason, ChipForge.Core.SidFont.SidFontCellAlias.SilentProbeReason, StringComparison.OrdinalIgnoreCase)
-                    ? "n/a (SF2-Probe stumm)"
-                    : "Übersprungen",
-                ForgeTileVisualState.Failed => "Fehler ×",
-                _ => "Warteschlange",
+                    ? Loc.Instance["ForgeTileSilentProbe"]
+                    : Loc.Instance["ForgeTileSkipped"],
+                ForgeTileVisualState.Failed => Loc.Instance["ForgeTileFailed"],
+                _ => Loc.Instance["ForgeTileQueued"],
             };
+            var culture = Loc.Instance.CurrentCulture;
             string lossTxt = t.State is ForgeTileVisualState.Improved or ForgeTileVisualState.Worsened && t.PreviousLoss is { } prev && t.BestLoss is { } cur
-                ? $" · {prev:F3} → {cur:F3} ({cur - prev:+0.000;-0.000;0.000})"
-                : t.BestLoss is { } l ? $" · Loss {l:F3}" : "";
+                ? string.Create(culture, $" · {prev:F3} → {cur:F3} ({cur - prev:+0.000;-0.000;0.000})")
+                : t.BestLoss is { } l ? string.Create(culture, $" · Loss {l:F3}") : "";
             string rTxt = t.TotalRestarts > 0 ? $" · {t.TotalRestarts}R" : "";
             string filterTxt = !t.IsFilterMatched
-                ? "\n— Nicht im aktuellen Filter"
-                : t.IsFilterPreviewHighlighted ? "\n✓ Im aktuellen Filter" : "";
+                ? "\n" + Loc.Instance["ForgeTileNotInFilter"]
+                : t.IsFilterPreviewHighlighted ? "\n" + Loc.Instance["ForgeTileInFilter"] : "";
             ToolTip.SetTip(this, $"{t.EntryName} ({t.EntryId})\n{t.CellKey}\n{stateTxt}{lossTxt}{rTxt}{filterTxt}");
         }
         else
@@ -418,13 +434,14 @@ public sealed class ForgeClusterMapControl : Control
             TileClicked?.Invoke(_tiles[idx]);
     }
 
-    private void EnsureBaseLayer(float w, float h, float scale, bool isLight)
+    private void EnsureBaseLayer(float w, float h, float scale, bool isLight, string emptyText)
     {
         if (!_baseDirty && _cachedBaseImage is not null
             && MathF.Abs(w - _cachedImageW) < 0.5f
             && MathF.Abs(h - _cachedImageH) < 0.5f
             && MathF.Abs(scale - _cachedImageScale) < 0.01f
-            && isLight == _cachedImageLight)
+            && isLight == _cachedImageLight
+            && string.Equals(emptyText, _cachedImageEmptyText, StringComparison.Ordinal))
         {
             return;
         }
@@ -436,6 +453,7 @@ public sealed class ForgeClusterMapControl : Control
         _cachedImageH = h;
         _cachedImageScale = scale;
         _cachedImageLight = isLight;
+        _cachedImageEmptyText = emptyText;
 
         var runningList = new List<int>(24);
         int count = Math.Min(_tiles.Count, _positionsArray.Length);
@@ -459,7 +477,7 @@ public sealed class ForgeClusterMapControl : Control
         var canvas = surface.Canvas;
         canvas.Clear(SKColors.Transparent);
         canvas.Scale(scale, scale);
-        ClusterDrawOp.DrawBaseLayer(canvas, w, h, _tiles, _positionsArray, _tileSize, isLight);
+        ClusterDrawOp.DrawBaseLayer(canvas, w, h, _tiles, _positionsArray, _tileSize, isLight, emptyText);
         _cachedBaseImage = new RefCountedImage(surface.Snapshot());
     }
 
@@ -493,12 +511,13 @@ public sealed class ForgeClusterMapControl : Control
         bool isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
         float scale = (float)(TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0);
         if (scale <= 0f || !float.IsFinite(scale)) scale = 1f;
-        EnsureBaseLayer((float)bounds.Width, (float)bounds.Height, scale, isLight);
+        string emptyText = Loc.Instance["ForgeClusterMapEmpty"];
+        EnsureBaseLayer((float)bounds.Width, (float)bounds.Height, scale, isLight, emptyText);
         int[] siblingIndices = ResolveHoveredSiblings();
         var retainedBase = _cachedBaseImage is { } holder && holder.TryAddRef() ? holder : null;
         context.Custom(new ClusterDrawOp(
             bounds, _tiles, _positionsArray, _tileSize, _hoveredIndex, siblingIndices,
-            _runningIndices, retainedBase, (float)_pulsePhase, isLight));
+            _runningIndices, retainedBase, (float)_pulsePhase, isLight, emptyText));
     }
 
     private sealed class ClusterDrawOp(
@@ -511,7 +530,8 @@ public sealed class ForgeClusterMapControl : Control
         int[] runningIndices,
         RefCountedImage? baseImage,
         float pulsePhase,
-        bool isLight) : ICustomDrawOperation
+        bool isLight,
+        string emptyText) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public void Dispose() => baseImage?.Release();
@@ -556,7 +576,7 @@ public sealed class ForgeClusterMapControl : Control
             }
             else
             {
-                DrawBaseLayer(canvas, w, h, tiles, positions, size, isLight);
+                DrawBaseLayer(canvas, w, h, tiles, positions, size, isLight, emptyText);
             }
 
             if (runningIndices.Length > 0)
@@ -605,7 +625,8 @@ public sealed class ForgeClusterMapControl : Control
             IReadOnlyList<ForgeClusterTile> tiles,
             SKPoint[] positions,
             float size,
-            bool isLight)
+            bool isLight,
+            string emptyText)
         {
             var bgPaint = isLight ? s_bgPaintLight : s_bgPaintDark;
             canvas.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, w, h), 6, 6), bgPaint);
@@ -729,7 +750,7 @@ public sealed class ForgeClusterMapControl : Control
                     Color = isLight ? new SKColor(0x64, 0x70, 0x84) : new SKColor(0x6F, 0x7C, 0x94),
                     IsAntialias = true,
                 };
-                canvas.DrawText("Bereit — Ziel-Bank & Umfang wählen und Forge starten", w * 0.5f, h * 0.5f + 4f, SKTextAlign.Center, font, txtPaint);
+                canvas.DrawText(emptyText, w * 0.5f, h * 0.5f + 4f, SKTextAlign.Center, font, txtPaint);
             }
         }
 

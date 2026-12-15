@@ -94,18 +94,19 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
 
     public void UpdateLiveLoss(float? candidateLoss, bool isSurrogate = false)
     {
+        var culture = Loc.Instance.CurrentCulture;
         string prevText = LossText;
         if (isSurrogate && candidateLoss is { } sc && float.IsFinite(sc))
         {
             HasImprovedLive = false;
             if (BaselineLoss is { } baseL)
             {
-                LossText = $"~{sc:F3} / {baseL:F3}";
+                LossText = string.Format(culture, "~{0:F3} / {1:F3}", sc, baseL);
                 LossTooltip = Loc.Format("ForgeWorkerBestRunTip", sc, baseL);
             }
             else
             {
-                LossText = $"~{sc:F3}";
+                LossText = string.Format(culture, "~{0:F3}", sc);
                 LossTooltip = Loc.Format("ForgeWorkerBestSoFarTip", sc);
             }
         }
@@ -123,20 +124,20 @@ public sealed partial class ForgeWorkerVm(int workerId) : ObservableObject
                 if (delta < -0.0005f)
                 {
                     HasImprovedLive = true;
-                    LossText = $"▲ {best:F3} ({delta:+0.00;-0.00})";
+                    LossText = string.Format(culture, "▲ {0:F3} ({1:+0.00;-0.00})", best, delta);
                     LossTooltip = Loc.Format("ForgeWorkerNewBestTip", b, best, delta);
                 }
                 else
                 {
                     HasImprovedLive = false;
-                    LossText = $"{best:F3} / {b:F3}";
+                    LossText = string.Format(culture, "{0:F3} / {1:F3}", best, b);
                     LossTooltip = Loc.Format("ForgeWorkerBestRunTip", best, b);
                 }
             }
             else if (BestRunLoss is { } bestOnly)
             {
                 HasImprovedLive = false;
-                LossText = $"{bestOnly:F3}";
+                LossText = bestOnly.ToString("F3", culture);
                 LossTooltip = Loc.Format("ForgeWorkerBestSoFarTip", bestOnly);
             }
             else if (BaselineLoss is { } baseOnly)
@@ -461,13 +462,66 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         RefreshTargetPackOptions();
 
         SyncWorkerRows(Workers);
+        UpdateAuditCountersText();
         UpdateFilterPreview();
 
         _preview.PropertyChanged += OnPreviewPropertyChanged;
         _sidFont.StackChanged += OnSidFontStackChanged;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _pollTimer.Tick += OnPollTick;
+    }
+
+    private void OnLocaleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+
+        int savedMaxRestarts = MaxRestarts;
+        int savedDeviationMetric = DeviationMetricIndex;
+        int savedAuditKind = AuditKindFilterIndex;
+        int savedDiscoverBudget = DiscoverPatchBudgetIndex;
+
+        MaxRestartChoices[0] = new(0, Loc.Instance["ForgeMaxRestartsUnlimited"]);
+        MaxRestarts = savedMaxRestarts;
+        OnPropertyChanged(nameof(SelectedMaxRestartChoice));
+
+        OnPropertyChanged(nameof(DeviationMetricOptions));
+        DeviationMetricIndex = savedDeviationMetric;
+        OnPropertyChanged(nameof(DeviationMetricIndex));
+
+        OnPropertyChanged(nameof(AuditKindFilterOptions));
+        AuditKindFilterIndex = savedAuditKind;
+        OnPropertyChanged(nameof(AuditKindFilterIndex));
+
+        string unlimitedBudget = Loc.Instance["ForgeDiscoverBudgetUnlimited"];
+        if (DiscoverPatchBudgetOptions[4] != unlimitedBudget)
+            DiscoverPatchBudgetOptions[4] = unlimitedBudget;
+        if (savedDiscoverBudget >= 0)
+            DiscoverPatchBudgetIndex = savedDiscoverBudget;
+        OnPropertyChanged(nameof(DiscoverPatchBudgetIndex));
+
+        OnPropertyChanged(nameof(ProgressPercentText));
+        OnPropertyChanged(nameof(PauseButtonLabel));
+        OnPropertyChanged(nameof(ProgramFilterPlaceholder));
+        OnPropertyChanged(nameof(GmPickerTitle));
+        OnPropertyChanged(nameof(DiscoverSortButtonLabel));
+        OnPropertyChanged(nameof(PendingComboBannerText));
+        OnPropertyChanged(nameof(WorkerDrawerToggleLabel));
+        OnPropertyChanged(nameof(TelemetryCenterText));
+        UpdateAuditCountersText();
+        UpdateStatusBarText();
+        if (!IsRunning)
+        {
+            SummaryText = _tiles.Count > 0
+                ? Loc.Format("ForgeBankLoadedSummary", _tiles.Count)
+                : Loc.Instance["ForgeReady"];
+            UpdateFilterPreview();
+        }
+        SyncWorkerRows(Workers);
+        if (_isWindowOpen)
+            SampleTelemetryOnce();
     }
 
     public string[] ChipOptions { get; } = ["8580", "6581"];
@@ -489,7 +543,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     public string[] EffortOptions { get; } = ["Draft", "Normal", "Studio", "Master"];
     public string[] WorkerChoices { get; } = ["1", "2", "3", "4", "Auto"];
     public int[] RestartChoices { get; } = [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64];
-    public ForgeMaxRestartChoice[] MaxRestartChoices { get; } =
+    public ObservableCollection<ForgeMaxRestartChoice> MaxRestartChoices { get; } =
     [
         new(0, Loc.Instance["ForgeMaxRestartsUnlimited"]),
         new(12, "12"),
@@ -545,7 +599,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _improveAboveText = "0.30";
     [ObservableProperty] private string _deviationMinText = "0";
     [ObservableProperty] private int _deviationMetricIndex;
-    public IReadOnlyList<string> DeviationMetricOptions { get; } =
+    public IReadOnlyList<string> DeviationMetricOptions =>
     [
         Loc.Instance["ForgeDeviationOptAll"],
         Loc.Instance["ForgeDeviationOptAlias"],
@@ -569,7 +623,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     partial void OnAuditSearchTextChanged(string value) => RebuildFilteredMutationRows();
     [ObservableProperty] private int _auditKindFilterIndex;
     partial void OnAuditKindFilterIndexChanged(int value) => RebuildFilteredMutationRows();
-    public IReadOnlyList<string> AuditKindFilterOptions { get; } =
+    public IReadOnlyList<string> AuditKindFilterOptions =>
     [
         Loc.Instance["ForgeAuditFilterAll"],
         Loc.Instance["ForgeAuditFilterChanges"],
@@ -613,7 +667,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         3 => Loc.Instance["ForgeDiscoverSortRingMod"],
         _ => Loc.Instance["ForgeDiscoverSortGm"],
     };
-    public string[] DiscoverPatchBudgetOptions { get; } = ["32k / Reg", "128k / Reg", "512k / Reg", "2M / Reg", Loc.Instance["ForgeDiscoverBudgetUnlimited"]];
+    public ObservableCollection<string> DiscoverPatchBudgetOptions { get; } =
+        ["32k / Reg", "128k / Reg", "512k / Reg", "2M / Reg", Loc.Instance["ForgeDiscoverBudgetUnlimited"]];
     public ObservableCollection<DiscoverBucketTileVm> DiscoverBuckets { get; } = [];
 
     [RelayCommand]
@@ -660,9 +715,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (_disposed || seq != _discoverDetailSeq || detail is null)
             return;
 
+        var culture = Loc.Instance.CurrentCulture;
         DiscoverDetailTitle = tile.DisplayName;
-        string bestStr = float.IsFinite(detail.BestScore) ? $"{detail.BestScore:F3}" : "—";
-        string medStr = float.IsFinite(detail.MedianScore) ? $"{detail.MedianScore:F3}" : "—";
+        string bestStr = float.IsFinite(detail.BestScore) ? detail.BestScore.ToString("F3", culture) : "—";
+        string medStr = float.IsFinite(detail.MedianScore) ? detail.MedianScore.ToString("F3", culture) : "—";
         string mvPart = (detail.Multi2vSeeds > 0 || detail.Multi3vSeeds > 0)
             ? $" · 2V: {detail.Multi2vSeeds} · 3V: {detail.Multi3vSeeds}"
             : "";
@@ -831,15 +887,31 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _summaryText = Loc.Instance["ForgeReady"];
     [ObservableProperty] private string _filterMatchSummary = "";
     [ObservableProperty] private string _telemetrySummaryText = "";
+    [ObservableProperty] private string _telemetryBarText = "CPU 0 %";
     [ObservableProperty] private string _lastLogLine = "";
     [ObservableProperty] private ForgeRunSummaryVm? _lastRunSummary;
     [ObservableProperty] private bool _showRunSummary;
+    [ObservableProperty] private bool _isWorkerDrawerOpen;
 
     public bool HasRunSummary => LastRunSummary is not null;
-    public bool ShowWorkerPanel => !ShowRunSummary && !IsDiscoverMode;
+    public bool ShowWorkerPanel => !ShowRunSummary && !IsDiscoverMode && (IsRunning || IsWorkerDrawerOpen);
+    public string ProgressPercentText => string.Format(Loc.Instance.CurrentCulture, "{0:F1} %", ProgressPercent);
+    public string WorkerDrawerToggleLabel => $"{Loc.Format("ForgeWorkersCountBtn", ActiveWorkers.Count)} {(ShowWorkerPanel ? "▴" : "▾")}";
+    public string TelemetryCenterText => AuditCountersText;
 
+    partial void OnProgressPercentChanged(double value) => OnPropertyChanged(nameof(ProgressPercentText));
+    partial void OnAuditCountersTextChanged(string value) => OnPropertyChanged(nameof(TelemetryCenterText));
     partial void OnLastRunSummaryChanged(ForgeRunSummaryVm? value) => OnPropertyChanged(nameof(HasRunSummary));
-    partial void OnShowRunSummaryChanged(bool value) => OnPropertyChanged(nameof(ShowWorkerPanel));
+    partial void OnShowRunSummaryChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(WorkerDrawerToggleLabel));
+    }
+    partial void OnIsWorkerDrawerOpenChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(WorkerDrawerToggleLabel));
+    }
 
     public bool CanStart => !IsRunning;
     public bool CanEditMultispeed => CanStart && !IsTargetArchiveExisting;
@@ -1022,6 +1094,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowAutoTrainerStats));
         OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(WorkerDrawerToggleLabel));
         OnPropertyChanged(nameof(ShowClusterMap));
         OnPropertyChanged(nameof(ShowAuditView));
         OnPropertyChanged(nameof(ShowDiscoverOverview));
@@ -1050,6 +1123,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowNeuralSeedsOption));
         OnPropertyChanged(nameof(ShowAutoTrainerStats));
         OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(WorkerDrawerToggleLabel));
         OnPropertyChanged(nameof(ShowClusterMap));
         OnPropertyChanged(nameof(ShowAuditView));
         OnPropertyChanged(nameof(ShowDiscoverOverview));
@@ -1149,7 +1223,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             IBrush color = s.FullBuckets >= expectedCells
                 ? DiscoverBrushFull
                 : (pct >= 50.0 ? DiscoverBrushHalf : (s.ActiveSeeds > 0 ? DiscoverBrushLow : DiscoverBrushEmpty));
-            string bestStr = float.IsFinite(s.BestScore) ? $"★{s.BestScore:F2}" : "—";
+            string bestStr = float.IsFinite(s.BestScore) ? $"★{s.BestScore.ToString("F2", Loc.Instance.CurrentCulture)}" : "—";
             string mvTile = (s.Multi2vSeeds > 0 || s.Multi3vSeeds > 0)
                 ? $" · 2V:{s.Multi2vSeeds} 3V:{s.Multi3vSeeds}"
                 : "";
@@ -1286,6 +1360,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 row.CellLabel = (IsRunning && IsAutoWorkers && i >= effectiveLimit) ? pausedTxt : idleTxt;
         }
         SyncAuditWorkerGroups();
+        OnPropertyChanged(nameof(WorkerDrawerToggleLabel));
     }
 
     partial void OnIsRunningChanged(bool value)
@@ -1295,6 +1370,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanEditMelodicDims));
         OnPropertyChanged(nameof(CanToggleDiscoverUnsupported));
         OnPropertyChanged(nameof(ShowAutoTrainerStats));
+        OnPropertyChanged(nameof(ShowWorkerPanel));
+        OnPropertyChanged(nameof(WorkerDrawerToggleLabel));
         UpdateTimerState();
         UpdateStatusBarText();
         if (!value)
@@ -1910,14 +1987,15 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             Dispatcher.UIThread.Post(() =>
             {
                 if (_disposed) return;
+                var culture = Loc.Instance.CurrentCulture;
                 OnPropertyChanged(nameof(ShowAutoTrainerStats));
                 int hitPct = st.TotalRuns > 0 ? (int)Math.Round(100.0 * st.ImprovedRuns / st.TotalRuns) : 0;
                 AutoTrainerHitRatePct = hitPct;
                 AutoTrainerHitRateText = $"{st.ImprovedRuns}/{st.TotalRuns} ({hitPct} %)";
                 float meanDelta = st.CurrentMeanLoss - st.InitialMeanLoss;
-                AutoTrainerMedianRangeText = $"{st.InitialMeanLoss:F2} → {st.CurrentMeanLoss:F2} ({meanDelta:+0.00;-0.00;0.00})";
+                AutoTrainerMedianRangeText = string.Format(culture, "{0:F2} → {1:F2} ({2:+0.00;-0.00;0.00})", st.InitialMeanLoss, st.CurrentMeanLoss, meanDelta);
                 string topStr = st.BestHitLabel is { Length: > 0 }
-                    ? $" · Top: {st.BestHitLabel} (-{st.BestHitGain:F2})"
+                    ? string.Format(culture, " · Top: {0} (-{1:F2})", st.BestHitLabel, st.BestHitGain)
                     : "";
                 AutoTrainerStatsText = Loc.Format(
                     "ForgeAutoTrainerStats",
@@ -1940,7 +2018,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     string lbl = h.EntryId.StartsWith("perc:", StringComparison.OrdinalIgnoreCase)
                         ? h.EntryName
                         : $"{h.EntryName} · {h.CellKey}";
-                    var next = new ForgeSummaryCellItem(h.EntryId, h.CellKey, lbl, $"-{h.Gain:F2} ({h.NewLoss:F2})");
+                    var next = new ForgeSummaryCellItem(h.EntryId, h.CellKey, lbl, string.Format(culture, "-{0:F2} ({1:F2})", h.Gain, h.NewLoss));
                     if (i < AutoTrainerTopGains.Count)
                     {
                         if (!Equals(AutoTrainerTopGains[i], next)) AutoTrainerTopGains[i] = next;
@@ -1959,7 +2037,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     string lbl = h.EntryId.StartsWith("perc:", StringComparison.OrdinalIgnoreCase)
                         ? $"{h.EntryName} [{h.Reason}]"
                         : $"{h.EntryName} · {h.CellKey} [{h.Reason}]";
-                    string gainTxt = h.Gain >= 0.005f ? $"-{h.Gain:F2}" : (h.Gain > 0f ? $"-{h.Gain:F3}" : "Tier ▲");
+                    string gainTxt = h.Gain >= 0.005f
+                        ? string.Format(culture, "-{0:F2}", h.Gain)
+                        : (h.Gain > 0f ? string.Format(culture, "-{0:F3}", h.Gain) : "Tier ▲");
                     var next = new ForgeSummaryCellItem(h.EntryId, h.CellKey, lbl, gainTxt);
                     if (i < AutoTrainerRecentGains.Count)
                     {
@@ -2095,7 +2175,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     };
 
                 if (targetFont.Manifest.Multispeed <= baseFont.Manifest.Multispeed)
-                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: $"Ziel-Multispeed ({targetFont.Manifest.Multispeed}×) muss größer als Basis-Multispeed ({baseFont.Manifest.Multispeed}×) sein.");
+                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeSyncMultispeedError", targetFont.Manifest.Multispeed, baseFont.Manifest.Multispeed));
 
                 Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator =
                     !string.IsNullOrWhiteSpace(sf2) && File.Exists(sf2)
@@ -2214,7 +2294,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
                 if (sourceFont.Manifest.Multispeed <= targetFont.Manifest.Multispeed ||
                     sourceFont.Manifest.Multispeed % targetFont.Manifest.Multispeed != 0)
-                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: $"Quell-Multispeed ({sourceFont.Manifest.Multispeed}×) muss ein ganzzahliges Vielfaches > Ziel-Multispeed ({targetFont.Manifest.Multispeed}×) sein.");
+                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeBackportMultispeedError", sourceFont.Manifest.Multispeed, targetFont.Manifest.Multispeed));
 
                 var reevaluator = SidFontBuilderService.CreateCascadeReevaluator(
                     sf2,
@@ -2606,6 +2686,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         SampleTelemetryOnce();
 
         if (!IsRunning) return;
+        var culture = Loc.Instance.CurrentCulture;
         for (int i = 0; i < ActiveWorkers.Count; i++)
         {
             var w = ActiveWorkers[i];
@@ -2620,7 +2701,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             {
                 string passPrefix = w.TotalPasses > 1 ? Loc.Format("ForgeWorkerPassShort", w.CurrentPass, w.TotalPasses) : "";
                 string stageDesc = FormatSubStage(sp.SubStage, sp.FunnelActive, sp.FunnelTotal);
-                w.StageText = $"{passPrefix}{stageDesc} ({sp.SubPercent}%)";
+                w.StageText = $"{passPrefix}{stageDesc} ({sp.SubPercent} %)";
                 w.SubPercent = sp.SubPercent;
                 (int segIdx, double segFill) = MapSubStageToSegment(sp.SubStage, sp.SubPercent);
                 if (segIdx > w.StageIndex || (segIdx == 0 && w.StageIndex >= 2))
@@ -2641,14 +2722,14 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             var det = SidFontBuilderService.ReadWorkerDetail(i);
             if (det is { } wd && wd.TotalSteps > 0)
             {
-                w.StepTempText = $"Step {wd.Step}/{wd.TotalSteps} · T={wd.Temperature:F2}";
+                w.StepTempText = string.Format(culture, "Step {0}/{1} · T={2:F2}", wd.Step, wd.TotalSteps, wd.Temperature);
                 if (wd.TopRestartLosses.Length > 0)
                 {
                     var sb = new System.Text.StringBuilder(64);
                     for (int ri = 0; ri < wd.TopRestartLosses.Length; ri++)
                     {
                         if (ri > 0) sb.Append("  ·  ");
-                        sb.Append('R').Append(ri + 1).Append(':').Append(' ').Append(wd.TopRestartLosses[ri].ToString("F3"));
+                        sb.Append('R').Append(ri + 1).Append(':').Append(' ').Append(wd.TopRestartLosses[ri].ToString("F3", culture));
                     }
                     w.TopRestartsText = sb.ToString();
                 }
@@ -2752,9 +2833,13 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 _runPeakGpuWatts = Math.Max(_runPeakGpuWatts, sample.GpuPowerWatts);
             }
         }
+        var culture = Loc.Instance.CurrentCulture;
         TelemetrySummaryText = sample.HasGpu && sample.VramTotalMb > 0
-            ? $"{sample.GpuName} · VRAM {sample.VramUsedMb / 1024.0:F1} / {sample.VramTotalMb / 1024.0:F1} GB"
-            : sample.HasGpu ? sample.GpuName : $"CPU {sample.CpuPercent:F0}%";
+            ? string.Format(culture, "{0} · VRAM {1:F1} / {2:F1} GB", sample.GpuName, sample.VramUsedMb / 1024.0, sample.VramTotalMb / 1024.0)
+            : sample.HasGpu ? sample.GpuName : string.Format(culture, "CPU {0:F0} %", sample.CpuPercent);
+        TelemetryBarText = sample.HasGpu
+            ? string.Format(culture, "GPU {0:F0} % · {1} °C · {2:F0} W  |  CPU {3:F0} %", sample.GpuPercent, sample.GpuTempC, sample.GpuPowerWatts, sample.CpuPercent)
+            : string.Format(culture, "CPU {0:F0} %", sample.CpuPercent);
         TelemetrySampled?.Invoke(sample);
     }
 
@@ -2777,6 +2862,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             else weak++;
         }
 
+        var culture = Loc.Instance.CurrentCulture;
         string medianTxt = "—";
         string avgTxt = "—";
         if (scoredTiles.Count > 0)
@@ -2786,7 +2872,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 ? sorted[sorted.Count / 2]
                 : 0.5f * (sorted[sorted.Count / 2 - 1] + sorted[sorted.Count / 2]);
             float avg = sorted.Average();
-            medianTxt = $"Median {med:F3}";
+            medianTxt = string.Format(culture, "Median {0:F3}", med);
             avgTxt = improved > 0 ? Loc.Format("ForgeAvgWithImproved", avg, improved) : Loc.Format("ForgeAvgLoss", avg);
         }
 
@@ -2796,12 +2882,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         var best = scoredTiles
             .OrderBy(t => t.BestLoss!.Value)
             .Take(3)
-            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, FormatSummaryCellLabel(t), $"{t.BestLoss:F3}"))
+            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, FormatSummaryCellLabel(t), t.BestLoss!.Value.ToString("F3", culture)))
             .ToList();
         var worst = scoredTiles
             .OrderByDescending(t => t.BestLoss!.Value)
             .Take(3)
-            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, FormatSummaryCellLabel(t), $"{t.BestLoss:F3}"))
+            .Select(t => new ForgeSummaryCellItem(t.EntryId, t.CellKey, FormatSummaryCellLabel(t), t.BestLoss!.Value.ToString("F3", culture)))
             .ToList();
 
         var ts = TimeSpan.FromSeconds(Math.Max(0, s.ElapsedSec));
@@ -2814,7 +2900,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (!string.IsNullOrWhiteSpace(s.OutputPath) && File.Exists(s.OutputPath))
         {
             long bytes = new FileInfo(s.OutputPath).Length;
-            fileSizeTxt = bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024.0):F2} MB" : $"{bytes / 1024.0:F0} KB";
+            fileSizeTxt = bytes >= 1024 * 1024
+                ? string.Format(culture, "{0:F2} MB", bytes / (1024.0 * 1024.0))
+                : string.Format(culture, "{0:F0} KB", bytes / 1024.0);
         }
 
         string cellsDetail = Loc.Format("ForgeSummaryCellsDetail", s.TotalEntries, aliased, s.SkippedCells) + (failed > 0 ? $" · {failed} Err" : "");
@@ -2864,6 +2952,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
 
     private void UpdateStatusBarText()
     {
+        var culture = Loc.Instance.CurrentCulture;
         if (!IsRunning)
         {
             StatusBarText = TotalCount > 0 ? $"Forge {CompletedCount}/{TotalCount}" : "Forge";
@@ -2876,12 +2965,12 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         if (IsDiscoverMode)
         {
-            StatusBarText = $"Discover ({ProgressPercent:F0}%)";
+            StatusBarText = string.Format(culture, "Discover ({0:F0} %)", ProgressPercent);
             return;
         }
         var active = ActiveWorkers.FirstOrDefault(w => w.IsActive);
-        string detail = active is not null ? $" · {active.StageText} {active.SubPercent:F0}%" : "";
-        StatusBarText = $"Forge {CompletedCount}/{TotalCount} ({ProgressPercent:F0}%){detail}";
+        string detail = active is not null ? string.Format(culture, " · {0} {1:F0} %", active.StageText, active.SubPercent) : "";
+        StatusBarText = string.Format(culture, "Forge {0}/{1} ({2:F0} %){3}", CompletedCount, TotalCount, ProgressPercent, detail);
     }
 
     private static ForgeTileVisualState MapState(SidFontClusterState s) => s switch
@@ -3314,6 +3403,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             _ => ("No-Gain", "#64748B"),
         };
 
+        var culture = Loc.Instance.CurrentCulture;
         string deltaTxt = "—";
         IBrush deltaBrush = new SolidColorBrush(Color.Parse("#64748B"));
         if (ev.BeforeLoss is { } bl && ev.AfterLoss is { } al)
@@ -3325,7 +3415,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             }
             else
             {
-                deltaTxt = $"{d:+0.000;-0.000;0.000}";
+                deltaTxt = d.ToString("+0.000;-0.000;0.000", culture);
                 deltaBrush = d < -1e-4f
                     ? new SolidColorBrush(Color.Parse("#10B981"))
                     : (d > 1e-4f ? new SolidColorBrush(Color.Parse("#F59E0B")) : new SolidColorBrush(Color.Parse("#64748B")));
@@ -3333,7 +3423,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         }
         else if (ev.AfterLoss is { } alOnly)
         {
-            deltaTxt = $"{alOnly:F3}";
+            deltaTxt = alOnly.ToString("F3", culture);
             deltaBrush = new SolidColorBrush(Color.Parse("#38BDF8"));
         }
 
@@ -3351,8 +3441,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             };
             diffVms.Add(new ForgeMutationTierDiffVm(
                 td.Kind,
-                td.BeforeLoss is { } tb ? $"{tb:F3}" : "—",
-                td.AfterLoss is { } ta ? $"{ta:F3}" : "—",
+                td.BeforeLoss is { } tb ? tb.ToString("F3", culture) : "—",
+                td.AfterLoss is { } ta ? ta.ToString("F3", culture) : "—",
                 td.Action,
                 aBrush));
             if (td.Action is not "kept")
@@ -3473,9 +3563,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (!_activeJobGroupByWorker.Remove(workerId, out var grp))
             return;
 
+        var culture = Loc.Instance.CurrentCulture;
         bool improved = wasImproved || state is SidFontClusterState.Improved or SidFontClusterState.TierImproved;
         bool failed = state == SidFontClusterState.Failed;
-        string lossStr = bestLoss is { } bl ? $"{bl:F3}" : "—";
+        string lossStr = bestLoss is { } bl ? bl.ToString("F3", culture) : "—";
         string status;
         if (failed)
         {
@@ -3504,10 +3595,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             if (state == SidFontClusterState.TierImproved && !wasImproved)
                 status = bestLoss is { } ta
-                    ? Loc.Format("ForgeAuditStatusTierGainBest", $"{ta:F3}")
+                    ? Loc.Format("ForgeAuditStatusTierGainBest", ta.ToString("F3", culture))
                     : Loc.Instance["ForgeAuditStatusTierGain"];
             else if (baselineLoss is { } b && bestLoss is { } a)
-                status = Loc.Format("ForgeAuditStatusImprovedDelta", $"{b:F3}", $"{a:F3}", $"{a - b:+0.000;-0.000}");
+                status = Loc.Format("ForgeAuditStatusImprovedDelta", b.ToString("F3", culture), a.ToString("F3", culture), (a - b).ToString("+0.000;-0.000", culture));
             else
                 status = Loc.Format("ForgeAuditStatusImproved", lossStr);
         }
@@ -3739,6 +3830,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         _disposed = true;
         _preview.PropertyChanged -= OnPreviewPropertyChanged;
         _sidFont.StackChanged -= OnSidFontStackChanged;
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
         _pollTimer.Stop();
         Cancel();
         _telemetry.Dispose();
