@@ -12,11 +12,27 @@ $headers = @{
     "Accept"     = "application/vnd.github+json"
 }
 
+$hasGh = $null -ne (Get-Command gh -ErrorAction SilentlyContinue)
+$token = if ($env:GH_TOKEN) { $env:GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { $null }
+if ($token) {
+    $headers["Authorization"] = "Bearer $token"
+}
+
 $releases = @()
 $page = 1
 while ($true) {
-    $uri = "https://api.github.com/repos/$Repo/releases?per_page=100&page=$page"
-    $batch = Invoke-RestMethod -Uri $uri -Headers $headers
+    $endpoint = "repos/$Repo/releases?per_page=100&page=$page"
+    $batch = $null
+    if ($hasGh -and -not $token) {
+        $json = & gh api $endpoint 2>$null
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($json)) {
+            $batch = $json | ConvertFrom-Json
+        }
+    }
+    if ($null -eq $batch) {
+        $uri = "https://api.github.com/$endpoint"
+        $batch = Invoke-RestMethod -Uri $uri -Headers $headers
+    }
     if (-not $batch -or $batch.Count -eq 0) { break }
     $releases += $batch
     if ($batch.Count -lt 100) { break }
