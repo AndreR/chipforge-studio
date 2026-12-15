@@ -617,8 +617,17 @@ code, pre, .mono {
   color: var(--text-muted);
 }
 
+.release-table th.col-arch,
+.release-table td.col-arch {
+  width: 1%;
+  white-space: nowrap;
+  padding-right: 4px;
+}
+
 .arch-pill {
   display: inline-block;
+  min-width: 48px;
+  text-align: center;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-secondary);
@@ -626,7 +635,6 @@ code, pre, .mono {
   border: 1px solid var(--line-subtle);
   border-radius: 3px;
   padding: 1px 5px;
-  margin-right: 6px;
 }
 
 .cli-body {
