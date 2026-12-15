@@ -4,12 +4,46 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build & upload (e.g. v0.1.0-beta)'
+        required: true
+        type: string
+      rid:
+        description: 'Optional single RID (e.g. win-x64); empty builds all'
+        required: false
+        default: ''
+        type: string
+      skip_verify:
+        description: 'Skip verify job (for single-target re-runs)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        shell: bash
+        run: |
+          rid="${{ inputs.rid }}"
+          full='[{"os":"windows-latest","rid":"win-x64","rust_lib":"chipforge_dsp.dll","archive":"zip"},{"os":"windows-latest","rid":"win-arm64","rust_target":"aarch64-pc-windows-msvc","rust_lib":"chipforge_dsp.dll","archive":"zip"},{"os":"ubuntu-latest","rid":"linux-x64","rust_lib":"libchipforge_dsp.so","archive":"tar.gz"},{"os":"ubuntu-24.04-arm","rid":"linux-arm64","rust_lib":"libchipforge_dsp.so","archive":"tar.gz"},{"os":"macos-latest","rid":"osx-arm64","rust_lib":"libchipforge_dsp.dylib","archive":"tar.gz"}]'
+          if [ -n "$rid" ]; then
+            filtered=$(echo "$full" | jq -c --arg rid "$rid" '[.[] | select(.rid == $rid)]')
+          else
+            filtered="$full"
+          fi
+          echo "matrix={\"include\":$filtered}" >> "$GITHUB_OUTPUT"
+
   verify:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_verify }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,35 +69,16 @@ jobs:
           dotnet test tests/ChipForge.Gui.Tests/ChipForge.Gui.Tests.csproj -c Release
 
   package:
-    needs: verify
+    needs: [plan, verify]
+    if: ${{ always() && needs.plan.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     strategy:
-      matrix:
-        include:
-          - os: windows-latest
-            rid: win-x64
-            rust_lib: chipforge_dsp.dll
-            archive: zip
-          - os: windows-latest
-            rid: win-arm64
-            rust_target: aarch64-pc-windows-msvc
-            rust_lib: chipforge_dsp.dll
-            archive: zip
-          - os: ubuntu-latest
-            rid: linux-x64
-            rust_lib: libchipforge_dsp.so
-            archive: tar.gz
-          - os: ubuntu-24.04-arm
-            rid: linux-arm64
-            rust_lib: libchipforge_dsp.so
-            archive: tar.gz
-          - os: macos-latest
-            rid: osx-arm64
-            rust_lib: libchipforge_dsp.dylib
-            archive: tar.gz
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Install Linux audio dependencies
         if: runner.os == 'Linux'
@@ -102,7 +117,10 @@ jobs:
       - name: Derive version from tag
         id: meta
         shell: bash
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: Publish CLI & GUI
         run: |
@@ -137,7 +155,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
-          $arc = "release-assets/chipforge-${{ github.ref_name }}-${{ matrix.rid }}.zip"
+          $arc = "release-assets/chipforge-${{ steps.meta.outputs.tag }}-${{ matrix.rid }}.zip"
           Compress-Archive -Path "dist/${{ matrix.rid }}/*" -DestinationPath $arc
           $hash = (Get-FileHash $arc -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $arc -Leaf)" | Out-File -FilePath "$arc.sha256" -Encoding ascii -NoNewline
@@ -168,7 +186,7 @@ jobs:
         if: matrix.archive == 'tar.gz'
         run: |
           mkdir -p release-assets
-          arc="chipforge-${{ github.ref_name }}-${{ matrix.rid }}.tar.gz"
+          arc="chipforge-${{ steps.meta.outputs.tag }}-${{ matrix.rid }}.tar.gz"
           tar -czf "release-assets/$arc" -C "dist/${{ matrix.rid }}" .
           (cd release-assets && sha256sum "$arc" > "$arc.sha256")
 
@@ -187,7 +205,8 @@ jobs:
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
           generate_release_notes: true
           files: release-assets/*
 
