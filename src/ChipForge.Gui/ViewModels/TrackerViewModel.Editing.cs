@@ -52,7 +52,7 @@ public sealed partial class TrackerViewModel
         set
         {
             _midiIn.SelectedDeviceIndex = value;
-            if (_midiIn.SelectedDeviceIndex != value && value >= 0)
+            if (_midiIn.SelectedDeviceIndex != value)
             {
                 _pendingRevertedMidiIndex = value;
                 OnPropertyChanged(nameof(MidiInDeviceIndex));
@@ -61,7 +61,12 @@ public sealed partial class TrackerViewModel
                     _pendingRevertedMidiIndex = null;
                     if (!_disposed)
                         OnPropertyChanged(nameof(MidiInDeviceIndex));
-                }, DispatcherPriority.Normal);
+                }, DispatcherPriority.Loaded);
+            }
+            else if (_pendingRevertedMidiIndex is not null)
+            {
+                _pendingRevertedMidiIndex = null;
+                OnPropertyChanged(nameof(MidiInDeviceIndex));
             }
         }
     }
@@ -73,7 +78,16 @@ public sealed partial class TrackerViewModel
         {
             if (!_disposed)
                 OnPropertyChanged(nameof(MidiInDeviceIndex));
-        }, DispatcherPriority.Normal);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void OnMidiDevicesRefreshed()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                OnPropertyChanged(nameof(MidiInDeviceIndex));
+        }, DispatcherPriority.Loaded);
     }
 
     private void OnMidiNoteOn(int pitch, int velocity) =>
@@ -142,22 +156,22 @@ public sealed partial class TrackerViewModel
     private int _polyAnchorRow;
     private readonly List<(DateTime AtUtc, byte Gt2Note, byte Inst)> _captureRing = [];
 
-    private static readonly (string Name, int Root, int[] Intervals)[] ScaleDefs =
+    private static readonly (string Key, int Root, int[] Intervals)[] ScaleDefs =
     [
-        ("Skala: Aus", 0, []),
-        ("C-Dur", 0, [0, 2, 4, 5, 7, 9, 11]),
-        ("A-Moll", 9, [0, 2, 3, 5, 7, 8, 10]),
-        ("D-Dorisch", 2, [0, 2, 3, 5, 7, 9, 10]),
-        ("G-Mixolydisch", 7, [0, 2, 4, 5, 7, 9, 10]),
-        ("E-Phrygisch", 4, [0, 1, 3, 5, 7, 8, 10]),
-        ("D-Moll", 2, [0, 2, 3, 5, 7, 8, 10]),
-        ("G-Dur", 7, [0, 2, 4, 5, 7, 9, 11]),
-        ("F-Dur", 5, [0, 2, 4, 5, 7, 9, 11]),
+        ("TrackerScaleOff", 0, []),
+        ("TrackerScaleCMajor", 0, [0, 2, 4, 5, 7, 9, 11]),
+        ("TrackerScaleAMinor", 9, [0, 2, 3, 5, 7, 8, 10]),
+        ("TrackerScaleDDorian", 2, [0, 2, 3, 5, 7, 9, 10]),
+        ("TrackerScaleGMixolydian", 7, [0, 2, 4, 5, 7, 9, 10]),
+        ("TrackerScaleEPhrygian", 4, [0, 1, 3, 5, 7, 8, 10]),
+        ("TrackerScaleDMinor", 2, [0, 2, 3, 5, 7, 8, 10]),
+        ("TrackerScaleGMajor", 7, [0, 2, 4, 5, 7, 9, 11]),
+        ("TrackerScaleFMajor", 5, [0, 2, 4, 5, 7, 9, 11]),
     ];
 
     public IReadOnlyList<int> OctaveChoices => [1, 2, 3, 4, 5, 6];
     public IReadOnlyList<int> StepChoices => [0, 1, 2, 4, 8];
-    public IReadOnlyList<string> ScaleNames => ScaleDefs.Select(s => s.Name).ToList();
+    public IReadOnlyList<string> ScaleNames => ScaleDefs.Select(s => Loc.Instance[s.Key]).ToList();
 
     public int CurrentScalePitchMask
     {

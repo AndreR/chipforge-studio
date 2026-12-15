@@ -111,6 +111,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         _midiIn.NoteOn += OnMidiNoteOn;
         _midiIn.NoteOff += OnMidiNoteOff;
         _midiIn.SelectedDeviceIndexChanged += OnMidiSelectedDeviceIndexChanged;
+        _midiIn.DevicesRefreshed += OnMidiDevicesRefreshed;
         Loc.Instance.PropertyChanged += OnLocalePropertyChanged;
         InitializeDrumTracks();
         RefreshFilteredCommands();
@@ -134,6 +135,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         _midiIn.NoteOn -= OnMidiNoteOn;
         _midiIn.NoteOff -= OnMidiNoteOff;
         _midiIn.SelectedDeviceIndexChanged -= OnMidiSelectedDeviceIndexChanged;
+        _midiIn.DevicesRefreshed -= OnMidiDevicesRefreshed;
         Loc.Instance.PropertyChanged -= OnLocalePropertyChanged;
         ReleaseAllMidiNotes();
         if (_ownsMidiIn)
@@ -152,11 +154,47 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
 
     private void OnLocalePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+
         if (_ownsMidiIn)
             _midiIn.RefreshDevices();
         RefreshFilteredCommands();
+
+        int savedScale = ScaleIndex;
+        OnPropertyChanged(nameof(ScaleNames));
+        ScaleIndex = savedScale;
+        OnPropertyChanged(nameof(ScaleIndex));
+
+        string autoPatLen = Loc.Instance["TrackerPatLenAuto"];
+        if (PatternLengthChoices[0] != autoPatLen)
+        {
+            PatternLengthChoices[0] = autoPatLen;
+            OnPropertyChanged(nameof(SelectedColumnPatternLengthIndex));
+        }
+
         OnPropertyChanged(nameof(DrumWriteBarTip));
+        OnPropertyChanged(nameof(StandaloneBpmText));
+
+        if (Snapshot is { } snap && HasSnapshot)
+        {
+            StatsText = FormatStatsText(snap);
+            UpdateBudgetMetrics(snap);
+        }
+        else
+        {
+            StatsText = _session.HasMidi ? Loc.Instance["TrackerNoSnapshotHint"] : Loc.Instance["NoMidiLoaded"];
+        }
+
         UpdateCellSummary();
+        VisualsChanged?.Invoke();
+    }
+
+    private static string FormatStatsText(PreviewTrackerSnapshot snap)
+    {
+        var models = string.Join("/", snap.ChipModels.Select(m => m == SidChipModel.Mos6581 ? "6581" : "8580"));
+        string dedup = snap.ReusePct.ToString("F0", Loc.Instance.CurrentCulture);
+        return $"{snap.NumSids}× SID ({models}) · {snap.TotalVoices}V · {snap.Patterns.Count} Patterns · {dedup} % Dedup · {snap.TsNum}/{snap.TsDen}";
     }
 
     public ProjectSession Session => _session;
@@ -233,7 +271,8 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
 
     private static readonly int?[] PatternLengthValues = [null, 8, 12, 16, 24, 32, 48, 64, 128];
 
-    public IReadOnlyList<string> PatternLengthChoices => [Loc.Instance["TrackerPatLenAuto"], "8", "12", "16", "24", "32", "48", "64", "128"];
+    public ObservableCollection<string> PatternLengthChoices { get; } =
+        [Loc.Instance["TrackerPatLenAuto"], "8", "12", "16", "24", "32", "48", "64", "128"];
 
     public decimal? FocusedPatternLengthSpin
     {
@@ -263,6 +302,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         }
         set
         {
+            if (value < 0) return;
             int ch = Math.Clamp(SelectedChannel, 0, _session.ChannelPatternLens.Length - 1);
             int clamped = Math.Clamp(value, 0, PatternLengthValues.Length - 1);
             int? next = PatternLengthValues[clamped];
@@ -407,9 +447,8 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
 
         if (Snapshot is { } snap && HasSnapshot)
         {
-            var models = string.Join("/", snap.ChipModels.Select(m => m == SidChipModel.Mos6581 ? "6581" : "8580"));
-            StatsText = $"{snap.NumSids}× SID ({models}) · {snap.TotalVoices}V · {snap.Patterns.Count} Patterns · {snap.ReusePct:F0}% Dedup · {snap.TsNum}/{snap.TsDen}";
-            OrderMatrixWidth = snap.NumSids switch { 1 => 142.0, 2 => 224.0, _ => 306.0 };
+            StatsText = FormatStatsText(snap);
+            OrderMatrixWidth = snap.NumSids switch { 1 => 148.0, 2 => 238.0, _ => 328.0 };
             HasMultiSid = snap.NumSids >= 2;
             HasThirdSid = snap.NumSids >= 3;
             if (ChipFilter > snap.NumSids)

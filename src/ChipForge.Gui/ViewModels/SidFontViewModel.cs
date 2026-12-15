@@ -102,9 +102,7 @@ public sealed partial class SidFontEntryItem(
     [ObservableProperty] private bool _isSelected;
 }
 
-public sealed record SidChipVoicePip(bool V1, bool V2, bool V3);
-
-/// <summary>One card in the 8-tier Variant Matrix (updated in-place to avoid visual tree teardown/jumps).</summary>
+/// <summary>One row in the 10-tier Variant Comparison Table (updated in-place to avoid visual tree teardown/jumps).</summary>
 public sealed partial class SidFontTierCardItem : ObservableObject
 {
     public SidFontTierCardItem(string kind, string displayName, string specSummary, int voiceCount, int chipCount, bool hasFilterSpec)
@@ -115,7 +113,7 @@ public sealed partial class SidFontTierCardItem : ObservableObject
         VoiceCount = voiceCount;
         ChipCount = chipCount;
         HasFilterSpec = hasFilterSpec;
-        ChipPips = BuildChipPips(voiceCount, chipCount);
+        VoicesText = $"{voiceCount}V/{chipCount}S";
     }
 
     public string Kind { get; }
@@ -125,38 +123,29 @@ public sealed partial class SidFontTierCardItem : ObservableObject
     public int ChipCount { get; }
     public bool HasFilterSpec { get; }
     public bool IsStereo => ChipCount >= 2;
-    public IReadOnlyList<SidChipVoicePip> ChipPips { get; }
+    public string VoicesText { get; }
 
     [ObservableProperty] private bool _isStored;
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private bool _usesFilter;
     [ObservableProperty] private string _fallbackLabel = "";
     [ObservableProperty] private string _lossText = "—";
+    [ObservableProperty] private string _shortLossText = "—";
+    [ObservableProperty] private string _tableLossText = "—";
+    [ObservableProperty] private string _sizeText = "—";
+    [ObservableProperty] private string _tableDeltaText = "—";
     [ObservableProperty] private string _deltaLossText = "";
     [ObservableProperty] private IBrush _deltaLossBrush = Brushes.Gray;
     [ObservableProperty] private string _costText = "";
     [ObservableProperty] private string _layerSummary = "";
+    [ObservableProperty] private string _flagModText = "";
+    [ObservableProperty] private bool _hasFlagMod;
+    [ObservableProperty] private string _rowTooltip = "";
     [ObservableProperty] private IBrush _accentBrush = Brushes.Gray;
     [ObservableProperty] private IBrush _borderBrush = Brushes.Transparent;
     [ObservableProperty] private SidFontTier? _effectiveTier;
     [ObservableProperty] private string _originBadge = "";
     [ObservableProperty] private bool _hasOriginBadge;
-
-    private static IReadOnlyList<SidChipVoicePip> BuildChipPips(int voices, int chips)
-    {
-        int c = Math.Clamp(chips, 1, 3);
-        var list = new List<SidChipVoicePip>(c);
-        if (c == 1)
-        {
-            list.Add(new SidChipVoicePip(voices >= 1, voices >= 2, voices >= 3));
-        }
-        else
-        {
-            for (int i = 0; i < c; i++)
-                list.Add(new SidChipVoicePip(true, false, false));
-        }
-        return list;
-    }
 }
 
 public sealed record SidFontLayerInspectorItem(
@@ -168,10 +157,28 @@ public sealed record SidFontLayerInspectorItem(
     string DetuneVolText,
     string WavetableText,
     SidFontLayer Layer,
+    bool HasActiveFilter = false,
+    bool HasWavetableSteps = false,
     string SecondaryVoiceTitle = "",
     string SecondaryVoiceDetail = "")
 {
     public bool HasSecondaryVoice => !string.IsNullOrWhiteSpace(SecondaryVoiceTitle);
+    public IBrush FilterBrush => HasActiveFilter ? VfdCyanBrushCached : MutedValueBrushCached;
+    public IBrush WaveformBrush => HasWavetableSteps ? VfdCyanBrushCached : MutedValueBrushCached;
+
+    private static IBrush VfdCyanBrushCached =>
+        Avalonia.Application.Current is { } app
+        && Avalonia.Controls.ResourceNodeExtensions.TryFindResource(app, "VfdCyanTextBrush", out var res)
+        && res is IBrush b
+            ? b
+            : Brushes.Cyan;
+
+    private static IBrush MutedValueBrushCached =>
+        Avalonia.Application.Current is { } app
+        && Avalonia.Controls.ResourceNodeExtensions.TryFindResource(app, "TextMutedBrush", out var res)
+        && res is IBrush b
+            ? b
+            : Brushes.Gray;
 }
 
 public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex, int durationIndex, int articulationIndex) : ObservableObject
@@ -184,6 +191,7 @@ public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex
     public string? AliasTargetKey { get; set; }
 
     [ObservableProperty] private bool _isExact;
+    [ObservableProperty] private bool _isAlias;
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private bool _isPlayingCell;
     [ObservableProperty] private bool _isAliasTargetHighlighted;
@@ -499,6 +507,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _activeCellSummary = "";
     [ObservableProperty] private string _crossEvalSummaryText = "";
     [ObservableProperty] private string _lossBreakdownText = "";
+    [ObservableProperty] private string _totalLossHeaderText = "";
+    [ObservableProperty] private string _lossHeaderTooltip = "";
     [ObservableProperty] private bool _isRenderingVisuals;
     [ObservableProperty] private bool _isExpandedDiagnostics;
     [ObservableProperty] private bool _isPackListExpanded;
@@ -554,9 +564,33 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         ? $"{Loc.Format("SidFontPackStackHeader", LoadedPacks.Count)} · {string.Join(" / ", LoadedPacks.Select(p => $"{p.Multispeed}×").Distinct())}"
         : "";
 
+    private string? _lastLoadedStatusPath;
+    private int _lastLoadedEntryCount;
+    private int _lastLoadedVisualCount;
+
     public SidFontViewModel(ProjectSession session)
     {
         _session = session;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+    }
+
+    private void OnLocaleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+
+        OnPropertyChanged(nameof(PackStackSummaryText));
+        OnPropertyChanged(nameof(Sf2RefTooltip));
+        OnPropertyChanged(nameof(AbTooltip));
+
+        if (!string.IsNullOrWhiteSpace(_lastLoadedStatusPath) && HasPacks)
+            StatusMessage = Loc.Format("SidFontPackLoaded", Path.GetFileName(_lastLoadedStatusPath), _lastLoadedEntryCount, _lastLoadedVisualCount);
+
+        for (int i = 0; i < LoadedPacks.Count && i < _stack.Packs.Count; i++)
+            LoadedPacks[i] = BuildPackItem(_loadedPaths[i], _stack.Packs[i]);
+        RefreshPackOrderMetadata();
+        RefreshAvailableSpeedVariants();
+        RefreshActiveCellAndTiers();
     }
 
     public bool HasActiveEntry => SelectedEntry is not null;
@@ -834,6 +868,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(ActiveStackBadgeText));
             OnPropertyChanged(nameof(PackStackSummaryText));
             ErrorMessage = "";
+            _lastLoadedStatusPath = path;
+            _lastLoadedEntryCount = pack.Bank.Entries.Count;
+            _lastLoadedVisualCount = pack.Visuals.Count;
             StatusMessage = Loc.Format("SidFontPackLoaded", Path.GetFileName(path), pack.Bank.Entries.Count, pack.Visuals.Count);
             RebuildCategoryBrowser();
             StackChanged?.Invoke();
@@ -1381,27 +1418,27 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             int tiLongMid   = RegisterTier("mid", "long",  "mid",  "retrigger");
             int tiLongHard  = RegisterTier("mid", "long",  "hard", "retrigger");
 
-            spans.Add(new(t, t + 0.92f, 1, 0, 0, 0, "▶ 1/5 Soft · Short"));
+            spans.Add(new(t, t + 0.92f, 1, 0, 0, 0, Loc.Instance["SidFontShowPerc1"]));
             for (int k = 0; k < 4; k++)
                 notes.Add(new(t + k * 0.22f, 0.16f, percNote, 0.45f, Channel: 0, TierIndex: tiShortSoft));
             t += 1.02f;
 
-            spans.Add(new(t, t + 0.92f, 1, 1, 0, 0, "▶ 2/5 Mid · Short"));
+            spans.Add(new(t, t + 0.92f, 1, 1, 0, 0, Loc.Instance["SidFontShowPerc2"]));
             for (int k = 0; k < 4; k++)
                 notes.Add(new(t + k * 0.22f, 0.18f, percNote, 0.78f, Channel: 0, TierIndex: tiShortMid));
             t += 1.02f;
 
-            spans.Add(new(t, t + 0.92f, 1, 2, 0, 0, "▶ 3/5 Hard · Short"));
+            spans.Add(new(t, t + 0.92f, 1, 2, 0, 0, Loc.Instance["SidFontShowPerc3"]));
             for (int k = 0; k < 4; k++)
                 notes.Add(new(t + k * 0.22f, 0.18f, percNote, 1.00f, Channel: 0, TierIndex: tiShortHard));
             t += 1.05f;
 
-            spans.Add(new(t, t + 1.80f, 1, 1, 1, 0, "▶ 4/5 Mid · Long"));
+            spans.Add(new(t, t + 1.80f, 1, 1, 1, 0, Loc.Instance["SidFontShowPerc4"]));
             notes.Add(new(t + 0.00f, 0.85f, percNote, 0.78f, Channel: 0, TierIndex: tiLongMid));
             notes.Add(new(t + 0.92f, 0.85f, percNote, 0.82f, Channel: 0, TierIndex: tiLongMid));
             t += 1.90f;
 
-            spans.Add(new(t, t + 2.10f, 1, 2, 1, 0, "▶ 5/5 Hard · Long"));
+            spans.Add(new(t, t + 2.10f, 1, 2, 1, 0, Loc.Instance["SidFontShowPerc5"]));
             notes.Add(new(t + 0.00f, 0.90f, percNote, 0.95f, Channel: 0, TierIndex: tiLongHard));
             notes.Add(new(t + 0.96f, 1.10f, percNote, 1.00f, Channel: 0, TierIndex: tiLongHard));
             t += 2.25f;
@@ -1661,7 +1698,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         var manifest = pack.Manifest;
         _loadedPaths.Add(path);
         _stack.AddPack(pack);
-        LoadedPacks.Add(new SidFontPackItem(path, manifest.Name, manifest.Version, manifest.PrimaryChip, manifest.Multispeed, 1, $"8580 · 1× · 1 Inst. (User)"));
+        LoadedPacks.Add(new SidFontPackItem(path, manifest.Name, manifest.Version, manifest.PrimaryChip, manifest.Multispeed, 1,
+            Loc.Format("SidFontInsOverlaySummary", manifest.PrimaryChip, manifest.Multispeed)));
         RefreshPackOrderMetadata();
         HasPacks = true;
         RebuildCategoryBrowser();
@@ -1730,7 +1768,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     string primaryChip = string.IsNullOrWhiteSpace(pack.Manifest.PrimaryChip) ? "8580" : pack.Manifest.PrimaryChip;
                     var tier = ResolveEffectiveTierForCell(res.Cell, primaryChip, SelectedTierKind);
                     if (tier is not null)
-                        lossPart = $" · Loss {tier.Loss:F3}";
+                        lossPart = string.Format(Loc.Instance.CurrentCulture, " · Loss {0:F3}", tier.Loss);
                 }
                 AvailableSpeedVariants.Add(new SidFontSpeedOption(
                     ms,
@@ -1816,6 +1854,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             ActiveCellSummary = "";
             CrossEvalSummaryText = "";
             LossBreakdownText = "";
+            TotalLossHeaderText = "";
+            LossHeaderTooltip = Loc.Instance["SidFontLossInfoTip"];
             ReferenceVisual = null;
             LiveSidVisual = null;
             VisualsUpdated?.Invoke();
@@ -1866,17 +1906,18 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         string vel = VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
         string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
 
+        var culture = Loc.Instance.CurrentCulture;
         string cellTag;
         if (IsPercussionEntry(item))
         {
-            cellTag = "One-Shot Percussion";
+            cellTag = Loc.Instance["SidFontOneShotPercussion"];
         }
         else if (_lastResolvedCell is { ResolvedAlias: { } alias })
         {
             string reasonPart = string.IsNullOrWhiteSpace(alias.Reason) ? "" : $" · {alias.Reason}";
-            string evalPart = alias.EvalLoss is { } ev ? $" · Eval {ev:F3}" : "";
-            string deltaPart = alias.DeltaLoss is { } dl ? $" · Δ {dl:+0.000;-0.000;0.000}" : "";
-            cellTag = $"{reg}/{dur}/{vel}/{art} (↪ {alias.Target}{reasonPart}{evalPart}{deltaPart})";
+            string evalPart = alias.EvalLoss is { } ev ? string.Format(culture, " · Eval {0:F3}", ev) : "";
+            string deltaPart = alias.DeltaLoss is { } dl ? string.Format(culture, " · Δ {0:+0.000;-0.000;0.000}", dl) : "";
+            cellTag = $"{reg}/{dur}/{vel}/{art} (AL → {alias.Target}{reasonPart}{evalPart}{deltaPart})";
         }
         else if (_lastResolvedCell is { IsExactMatch: false })
             cellTag = $"{reg}/{dur}/{vel}/{art} (Fallback → {cell.Register}/{cell.Duration}/{cell.VelocityBand}/{cell.Articulation})";
@@ -1888,15 +1929,15 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         {
             item.Name,
             cellTag,
-            $"{loudDb:+0.0;-0.0;0.0} dB",
-            $"{cell.Tiers.Count} Tiers",
+            string.Format(culture, "{0:+0.0;-0.0;0.0} dB", loudDb),
+            Loc.Format("SidFontTiersCount", cell.Tiers.Count),
         };
         if (!string.IsNullOrWhiteSpace(cell.Effort))
             meta.Add(cell.Effort);
         if (cell.TotalRestarts > 0)
             meta.Add($"{cell.TotalRestarts}R");
         if (activeTier is not null)
-            meta.Add($"{activeTier.EstimateSidMemoryBytes()} B");
+            meta.Add($"{activeTier.EstimateSidMemoryBytes().ToString(culture)} B");
         string updatedShort = FormatUtcShort(item.Entry.UpdatedUtc);
         if (updatedShort.Length > 0)
             meta.Add(updatedShort);
@@ -1950,6 +1991,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private void RebuildSamplerMatrix(SidFontEntry entry, bool isPerc, string? activeSourceKey = null)
     {
         EnsureMatrixInitialized(SamplerMatrixCells);
+        var culture = Loc.Instance.CurrentCulture;
         IBrush primaryText = ResolveThemeBrush("TextPrimaryBrush", "#E6E9EF");
         IBrush soloBrush = ResolveThemeBrush("SoloBrush", "#4DA3FF");
 
@@ -1964,6 +2006,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 string art = ArticulationOptions[q.ArticulationIndex];
                 q.CellKey = SidFontCellKey.Format(reg, dur, vel, art);
                 q.AliasTargetKey = null;
+                q.IsAlias = false;
                 q.IsAliasTargetHighlighted = false;
                 q.IsAliasSourceHighlighted = false;
                 bool isSel = q.RegisterIndex == SelectedRegisterIndex
@@ -1984,17 +2027,18 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     q.AccentBrush = MutedBorder;
                     q.TextBrush = soloBrush;
                     q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
-                    q.ContentOpacity = 0.55;
+                    q.ContentOpacity = 0.50;
                 }
                 else if (resolved is { IsExactMatch: true } hit)
                 {
                     float bestLoss = hit.Cell.Tiers.Count > 0 ? hit.Cell.Tiers.Min(t => t.Loss) : 0f;
                     string effortInfo = !string.IsNullOrWhiteSpace(hit.Cell.Effort) ? $" · {hit.Cell.Effort}" : "";
-                    string restartInfo = hit.Cell.TotalRestarts > 0 ? $" · {hit.Cell.TotalRestarts} Restarts" : "";
+                    string restartInfo = hit.Cell.TotalRestarts > 0 ? $" · {Loc.Format("SidFontRestartsCount", hit.Cell.TotalRestarts)}" : "";
                     q.IsExact = true;
                     q.IsSelected = isSel;
-                    q.MainText = $"{hit.Cell.Tiers.Count}T·{bestLoss:F2}";
-                    q.Tooltip = $"{reg} / {dur} / {vel} / {art}  ·  {hit.Cell.Tiers.Count} Tiers  ·  Loss {bestLoss:F3}{effortInfo}{restartInfo} {Loc.Instance["SidFontDblClickAudition"]}";
+                    q.MainText = string.Format(culture, "{0}T·{1:F2}", hit.Cell.Tiers.Count, bestLoss);
+                    q.Tooltip = string.Format(culture, "{0} / {1} / {2} / {3}  ·  {4}  ·  Loss {5:F3}{6}{7} {8}",
+                        reg, dur, vel, art, Loc.Format("SidFontTiersCount", hit.Cell.Tiers.Count), bestLoss, effortInfo, restartInfo, Loc.Instance["SidFontDblClickAudition"]);
                     q.AccentBrush = GetLossBrush(bestLoss, isPerc);
                     q.TextBrush = primaryText;
                     q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
@@ -2004,20 +2048,21 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 {
                     IBrush aliasBrush = alias.EvalLoss is { } evLoss ? GetLossBrush(evLoss, isPerc) : soloBrush;
                     string reasonTxt = string.IsNullOrWhiteSpace(alias.Reason) ? "" : $" · {alias.Reason}";
-                    string evalTxt = alias.EvalLoss is { } ev ? $" · Eval {ev:F3}" : "";
-                    string deltaTxt = alias.DeltaLoss is { } dl ? $" · Δ {dl:+0.000;-0.000;0.000}" : "";
-                    string restartTxt = alias.TotalRestarts > 0 ? $" · {alias.TotalRestarts} Restarts" : "";
+                    string evalTxt = alias.EvalLoss is { } ev ? string.Format(culture, " · Eval {0:F3}", ev) : "";
+                    string deltaTxt = alias.DeltaLoss is { } dl ? string.Format(culture, " · Δ {0:+0.000;-0.000;0.000}", dl) : "";
+                    string restartTxt = alias.TotalRestarts > 0 ? $" · {Loc.Format("SidFontRestartsCount", alias.TotalRestarts)}" : "";
                     q.IsExact = false;
+                    q.IsAlias = true;
                     q.IsSelected = isSel;
                     q.AliasTargetKey = SidFontCellKey.TryParse(alias.Target, out string tR, out string tD, out string tV, out string tA)
                         ? SidFontCellKey.Format(tR, tD, tV, tA)
                         : alias.Target;
-                    q.MainText = alias.EvalLoss is { } evShort ? $"↪ {evShort:F2}" : "↪";
-                    q.Tooltip = $"{reg} / {dur} / {vel} / {art}  (↪ {alias.Target}{reasonTxt}{evalTxt}{deltaTxt}{restartTxt})";
+                    q.MainText = alias.EvalLoss is { } evShort ? evShort.ToString("F2", culture) : "";
+                    q.Tooltip = $"{reg} / {dur} / {vel} / {art}  (AL → {alias.Target}{reasonTxt}{evalTxt}{deltaTxt}{restartTxt})";
                     q.AccentBrush = aliasBrush;
                     q.TextBrush = aliasBrush;
                     q.BorderBrush = isSel ? SelectedBorder : MutedBorder;
-                    q.ContentOpacity = 0.88;
+                    q.ContentOpacity = 0.50;
                 }
                 else
                 {
@@ -2033,11 +2078,11 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                         && fbRow.TryGetValue(quadKey, out float fbCrossLoss))
                     {
                         IBrush fbBrush = GetLossBrush(fbCrossLoss, isPerc);
-                        q.MainText = $"· {fbCrossLoss:F2}";
-                        q.Tooltip = $"{reg} / {dur} / {vel} / {art}  (Fallback → {fbKey} · Cross-Eval {fbCrossLoss:F3})";
+                        q.MainText = string.Format(culture, "· {0:F2}", fbCrossLoss);
+                        q.Tooltip = string.Format(culture, "{0} / {1} / {2} / {3}  (Fallback → {4} · Cross-Eval {5:F3})", reg, dur, vel, art, fbKey, fbCrossLoss);
                         q.AccentBrush = fbBrush;
                         q.TextBrush = fbBrush;
-                        q.ContentOpacity = 0.65;
+                        q.ContentOpacity = 0.55;
                     }
                     else
                     {
@@ -2118,6 +2163,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         }
         float span = maxLoss > minLoss ? Math.Max(0.25f, maxLoss - minLoss) : 0.25f;
         byte tintAlpha = IsLightTheme ? (byte)0x42 : (byte)0x4A;
+        var culture = Loc.Instance.CurrentCulture;
         IBrush primaryText = ResolveThemeBrush("TextPrimaryBrush", "#E6E9EF");
 
         foreach (var outer in CrossEvalMatrixCells)
@@ -2140,13 +2186,13 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 if (row is not null && row.TryGetValue(targetKey, out float loss))
                 {
                     string deltaTxt = selfLoss.HasValue && !isSource
-                        ? $" · Δ {(loss - selfLoss.Value):+0.000;-0.000;0.000}"
+                        ? string.Format(culture, " · Δ {0:+0.000;-0.000;0.000}", loss - selfLoss.Value)
                         : "";
                     float norm = Math.Clamp((loss - minLoss) / span, 0f, 1f);
                     Color baseColor = InterpolateHeatmapColor(norm);
                     q.IsExact = true;
-                    q.MainText = $"{loss:F2}";
-                    q.Tooltip = $"{targetKey}  ·  Cross-Eval {loss:F3}{deltaTxt}";
+                    q.MainText = loss.ToString("F2", culture);
+                    q.Tooltip = string.Format(culture, "{0}  ·  Cross-Eval {1:F3}{2}", targetKey, loss, deltaTxt);
                     q.AccentBrush = new SolidColorBrush(baseColor);
                     q.HeatmapBackground = new SolidColorBrush(Color.FromArgb(tintAlpha, baseColor.R, baseColor.G, baseColor.B));
                     q.TextBrush = primaryText;
@@ -2227,6 +2273,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         bool isPerc = IsPercussionEntry(entryItem);
         int targetMs = Math.Max(1, entryItem.Pack.Manifest.Multispeed);
 
+        var culture = Loc.Instance.CurrentCulture;
         for (int idx = 0; idx < AllTierSpecs.Length; idx++)
         {
             var spec = AllTierSpecs[idx];
@@ -2252,19 +2299,51 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             card.FallbackLabel = isStored
                 ? ""
                 : (effective is not null
-                    ? $"Fallback → {FormatTierKindName(effective.Kind)} · Loss {effective.Loss:F3}"
+                    ? Loc.Format("SidFontFallbackTip", FormatTierKindName(effective.Kind), effective.Loss.ToString("F3", culture))
                     : Loc.Instance["SidFontNotAvailable"]);
-            card.LossText = effective is not null ? $"Loss {loss:F3}" : "—";
+            card.LossText = effective is not null ? string.Format(culture, "Loss {0:F3}", loss) : "—";
+            card.ShortLossText = effective is not null ? loss.ToString("F3", culture) : "—";
+            card.TableLossText = isStored && effective is not null
+                ? loss.ToString("F3", culture)
+                : (effective is not null ? $"→ {FormatShortTierName(effective.Kind)}" : "—");
             float pctGain = baselineLoss > 0.001f ? dLoss / baselineLoss * 100f : 0f;
             card.DeltaLossText = isStored && dLoss > 0.0005f
                 ? (baselineLoss > 0.001f ? Loc.Format("SidFontDeltaPctVsBase", dLoss, pctGain) : Loc.Format("SidFontDeltaVsBase", dLoss))
                 : (isStored ? Loc.Instance["SidFontBase1vRef"] : "");
+            card.TableDeltaText = !isStored
+                ? "—"
+                : dLoss > 0.0005f
+                    ? (baselineLoss > 0.001f
+                        ? string.Format(culture, "−{0:F0} %", pctGain)
+                        : string.Format(culture, "−{0:F3}", dLoss))
+                    : Loc.Instance["SidFontBaseShort"];
             card.DeltaLossBrush = !isStored || dLoss <= 0.0005f
                 ? PrunedBrush
                 : (pctGain >= 15f ? LossVeryClose : pctGain >= 5f ? LossGood : PrunedBrush);
-            string tierDbTxt = effective?.LoudnessDb is { } tDb && MathF.Abs(tDb) >= 0.05f ? $" · {tDb:+0.0;-0.0;0.0} dB" : "";
+            string tierDbTxt = effective?.LoudnessDb is { } tDb && MathF.Abs(tDb) >= 0.05f
+                ? string.Format(culture, " · {0:+0.0;-0.0;0.0} dB", tDb)
+                : "";
             int memBytes = effective?.EstimateSidMemoryBytes() ?? 0;
-            card.CostText = effective is not null ? $"WT {wt} · {memBytes} B · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S{tierDbTxt}" : "";
+            card.SizeText = effective is not null ? $"{memBytes.ToString(culture)} B" : "—";
+            card.CostText = effective is not null ? $"WT {wt} · {memBytes.ToString(culture)} B · {effective.Voices}V/{Math.Max(1, effective.Chips.Count)}S{tierDbTxt}" : "";
+            bool anyRm = false, anySync = false;
+            if (effective is not null)
+            {
+                foreach (var layer in effective.Layers)
+                {
+                    var (hasRm, hasSync) = GetLayerModulationFlags(effective.Kind, layer);
+                    anyRm |= hasRm;
+                    anySync |= hasSync;
+                }
+            }
+            card.FlagModText = (anyRm, anySync) switch
+            {
+                (true, true) => "RM+S",
+                (true, false) => "RM",
+                (false, true) => "SYNC",
+                _ => card.IsStereo ? "ST" : "",
+            };
+            card.HasFlagMod = !string.IsNullOrEmpty(card.FlagModText);
             card.LayerSummary = effective is not null
                 ? string.Join(" + ", effective.Layers.Select(l =>
                 {
@@ -2277,9 +2356,12 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                         _ => "",
                     };
                     string rmTag = modTag.Length > 0 && l.Genome is { RingModRatio: > 0.01f } gm
-                        ? $" {modTag} {gm.RingModRatio:F2}×"
+                        ? string.Format(culture, " {0} {1:F2}×", modTag, gm.RingModRatio)
                         : "";
-                    return $"{l.Chip}{(l.Filter is { Enabled: > 0 } ? " FLT" : "")}{rmTag}{(MathF.Abs(l.DetuneCents) > 0.5f ? $" {l.DetuneCents:+0;-0}c" : "")} V${l.LayerVol:X1}";
+                    string detuneTag = MathF.Abs(l.DetuneCents) > 0.5f
+                        ? string.Format(culture, " {0:+0;-0}c", l.DetuneCents)
+                        : "";
+                    return $"{l.Chip}{(l.Filter is { Enabled: > 0 } ? " FLT" : "")}{rmTag}{detuneTag} V${l.LayerVol:X1}";
                 }))
                 : "";
             card.AccentBrush = !isStored ? PrunedBrush : GetLossBrush(loss, isPerc);
@@ -2296,6 +2378,12 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 card.OriginBadge = "";
                 card.HasOriginBadge = false;
             }
+            var tipParts = new List<string>(4) { $"{card.DisplayName} ({card.SpecSummary})" };
+            if (!string.IsNullOrWhiteSpace(card.FallbackLabel)) tipParts.Add(card.FallbackLabel);
+            if (!string.IsNullOrWhiteSpace(card.DeltaLossText)) tipParts.Add(card.DeltaLossText);
+            if (!string.IsNullOrWhiteSpace(card.CostText)) tipParts.Add(card.CostText);
+            if (!string.IsNullOrWhiteSpace(card.LayerSummary)) tipParts.Add(card.LayerSummary);
+            card.RowTooltip = string.Join("\n", tipParts);
         }
 
         ActiveTier = chosenEffective ?? cell.Tiers.FirstOrDefault();
@@ -2305,9 +2393,16 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         if (ActiveTier is { } t)
         {
+            string totalLossTxt = Loc.Format("SidFontTotalLoss", t.Loss);
+            TotalLossHeaderText = totalLossTxt;
             LossBreakdownText = t.LossBreakdown is { } lb
-                ? $"ERB {lb.Erb:F3} · ENV {lb.Env:F3} · VIB {lb.Vib:F3} · CHR {lb.Chroma:F3} · CLK {lb.Click:F3}"
-                : Loc.Format("SidFontTotalLoss", t.Loss);
+                ? string.Format(culture, "{0}  ·  ERB {1:F3} · ENV {2:F3} · VIB {3:F3} · CHR {4:F3} · CLK {5:F3}",
+                    totalLossTxt, lb.Erb, lb.Env, lb.Vib, lb.Chroma, lb.Click)
+                : totalLossTxt;
+            LossHeaderTooltip = t.LossBreakdown is { } lbt
+                ? string.Format(culture, "ERB {0:F3} · ENV {1:F3} · VIB {2:F3} · CHR {3:F3} · CLK {4:F3}\n\n{5}",
+                    lbt.Erb, lbt.Env, lbt.Vib, lbt.Chroma, lbt.Click, Loc.Instance["SidFontLossInfoTip"])
+                : Loc.Instance["SidFontLossInfoTip"];
 
             for (int i = 0; i < t.Layers.Count; i++)
             {
@@ -2317,28 +2412,30 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 bool hasModVoice = hasRm || hasSync;
                 string modLabel = (hasRm, hasSync) switch
                 {
-                    (true, true) => "Ring-Mod+Sync",
-                    (true, false) => "Ring-Mod",
-                    (false, true) => "Hard-Sync",
-                    _ => "Multi-Voice",
+                    (true, true) => Loc.Instance["SidFontModRingModSync"],
+                    (true, false) => Loc.Instance["SidFontModRingMod"],
+                    (false, true) => Loc.Instance["SidFontModHardSync"],
+                    _ => Loc.Instance["SidFontModMultiVoice"],
                 };
                 bool isSameChip = t.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
                     || t.Chips.Count <= 1;
                 int sidNum = isSameChip ? 1 : Math.Min(i + 1, t.Chips.Count);
                 string layerTitle = hasModVoice || (t.Voices >= 2 && t.Layers.Count == 1)
-                    ? $"Layer {i + 1} · SID {sidNum} ({Math.Max(2, t.Voices)}V {modLabel})"
-                    : $"Layer {i + 1} · SID {sidNum}";
-                string adsr = g is not null ? FormatAdsrDetailed(g.Ad, g.Sr, g.FirstWave, g.GateTimer) : "—";
+                    ? Loc.Format("SidFontLayerSidModTitle", i + 1, sidNum, Math.Max(2, t.Voices), modLabel)
+                    : Loc.Format("SidFontLayerSidTitle", i + 1, sidNum);
+                string adsr = g is not null ? FormatAdsrDetailed(g.Ad, g.Sr, g.FirstWave, g.GateTimer, culture) : "—";
                 string pulse = g is not null
-                    ? Loc.Format("SidFontPulseDetail", g.PtInit * 100.0 / 4095.0, g.PtInit, g.PtAttTicks, g.PtAttDelta, g.PtLfoTicks, g.PtLfoSpeed)
+                    ? Loc.Format("SidFontPulseRowFmt", (g.PtInit * 100.0 / 4095.0).ToString("F0", culture), g.PtInit, g.PtAttTicks, g.PtAttDelta, g.PtLfoTicks, g.PtLfoSpeed)
                     : "—";
+                bool hasActiveFilter = l.Filter is { Enabled: > 0 };
                 string flt = l.Filter is { Enabled: > 0 } f
-                    ? Loc.Format("SidFontFilterDetail", FormatFilterMode(f.Mode), f.Cutoff * 100 / 255, f.Cutoff, f.Res, f.EnvStart, f.EnvTicks)
+                    ? Loc.Format("SidFontFilterRowFmt", FormatFilterMode(f.Mode), (f.Cutoff * 100 / 255).ToString(culture), f.Cutoff, f.Res, f.EnvStart, f.EnvTicks)
                     : Loc.Instance["SidFontNoFilterDry"];
                 int layerBytes = l.ComputeTableCost().SidMemoryBytes(1);
-                string dv = $"{Loc.Format("SidFontDetuneVolDetail", l.Chip, l.DetuneCents, l.LayerVol, l.LayerVol)} · {layerBytes} B";
-                string wtStr = g is not null && g.WtRows.Count > 0
-                    ? string.Join("  →  ", g.WtRows.Select((r, idx) => $"{idx:D2}: {FormatWtStep(r.Wave, r.Note)}"))
+                string dv = Loc.Format("SidFontVoiceDetuneVol", l.Chip, l.DetuneCents.ToString("+0.0;-0.0;0.0", culture), l.LayerVol, l.LayerVol, layerBytes);
+                bool hasWtSteps = g is not null && g.WtRows.Count > 0;
+                string wtStr = hasWtSteps
+                    ? string.Join("  →  ", g!.WtRows.Select((r, rowIdx) => $"{rowIdx:D2}: {FormatWtStep(r.Wave, r.Note)}"))
                     : Loc.Instance["SidFontNoWavetableSteps"];
 
                 string secTitle = "";
@@ -2368,7 +2465,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     }
                 }
 
-                LayerDetails.Add(new SidFontLayerInspectorItem(i + 1, layerTitle, adsr, pulse, flt, dv, wtStr, l, secTitle, secDetail));
+                LayerDetails.Add(new SidFontLayerInspectorItem(i + 1, layerTitle, adsr, pulse, flt, dv, wtStr, l, hasActiveFilter, hasWtSteps, secTitle, secDetail));
             }
 
             _ = RenderLiveVisualAsync(t);
@@ -2376,6 +2473,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         else
         {
             LossBreakdownText = "";
+            TotalLossHeaderText = "";
+            LossHeaderTooltip = Loc.Instance["SidFontLossInfoTip"];
             LiveSidVisual = null;
             VisualsUpdated?.Invoke();
         }
@@ -2455,14 +2554,57 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         return string.Equals(art, "legato", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static readonly string[] AttackMs = ["2ms", "8ms", "16ms", "24ms", "38ms", "56ms", "68ms", "80ms", "100ms", "250ms", "500ms", "800ms", "1s", "3s", "5s", "8s"];
-    private static readonly string[] DecayRelMs = ["6ms", "24ms", "48ms", "72ms", "114ms", "168ms", "204ms", "240ms", "300ms", "750ms", "1.5s", "2.4s", "3s", "9s", "15s", "24s"];
+    private static string FormatAttackMs(int index) => index switch
+    {
+        0 => "2 ms",
+        1 => "8 ms",
+        2 => "16 ms",
+        3 => "24 ms",
+        4 => "38 ms",
+        5 => "56 ms",
+        6 => "68 ms",
+        7 => "80 ms",
+        8 => "100 ms",
+        9 => "250 ms",
+        10 => "500 ms",
+        11 => "800 ms",
+        12 => "1 s",
+        13 => "3 s",
+        14 => "5 s",
+        _ => "8 s",
+    };
 
-    private static string FormatAdsrDetailed(byte ad, byte sr, byte fw, byte gt)
+    private static string FormatDecayRelMs(int index, System.Globalization.CultureInfo culture) => index switch
+    {
+        0 => "6 ms",
+        1 => "24 ms",
+        2 => "48 ms",
+        3 => "72 ms",
+        4 => "114 ms",
+        5 => "168 ms",
+        6 => "204 ms",
+        7 => "240 ms",
+        8 => "300 ms",
+        9 => "750 ms",
+        10 => string.Format(culture, "{0:F1} s", 1.5),
+        11 => string.Format(culture, "{0:F1} s", 2.4),
+        12 => "3 s",
+        13 => "9 s",
+        14 => "15 s",
+        _ => "24 s",
+    };
+
+    private static string FormatAdsrDetailed(byte ad, byte sr, byte fw, byte gt, System.Globalization.CultureInfo culture)
     {
         int a = (ad >> 4) & 0x0F, d = ad & 0x0F;
         int s = (sr >> 4) & 0x0F, r = sr & 0x0F;
-        return $"Attack {AttackMs[a]} (${a:X})  ·  Decay {DecayRelMs[d]} (${d:X})  ·  Sustain {s * 100 / 15}% (${s:X})  ·  Release {DecayRelMs[r]} (${r:X})";
+        return Loc.Format(
+            "SidFontAdsrRowFmt",
+            FormatAttackMs(a),
+            FormatDecayRelMs(d, culture),
+            s * 100 / 15,
+            FormatDecayRelMs(r, culture),
+            a, d, s, r);
     }
 
     private static (bool HasRm, bool HasSync) GetLayerModulationFlags(string? tierKind, SidFontLayer layer)
@@ -2597,6 +2739,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         HasPacks = true;
         OnPropertyChanged(nameof(ActiveStackBadgeText));
         ErrorMessage = "";
+        _lastLoadedStatusPath = path;
+        _lastLoadedEntryCount = pack.Bank.Entries.Count;
+        _lastLoadedVisualCount = pack.Visuals.Count;
         StatusMessage = Loc.Format("SidFontPackLoaded", Path.GetFileName(path), pack.Bank.Entries.Count, pack.Visuals.Count);
         RebuildCategoryBrowser();
         StackChanged?.Invoke();
@@ -2604,9 +2749,10 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     private static SidFontPackItem BuildPackItem(string path, SidFontFile pack)
     {
+        var culture = Loc.Instance.CurrentCulture;
         var m = pack.Manifest;
         string name = string.IsNullOrWhiteSpace(m.Name) ? Path.GetFileNameWithoutExtension(path) : m.Name;
-        string summary = $"{m.PrimaryChip} · {m.Multispeed}× · {pack.Bank.Entries.Count} Inst.";
+        string summary = Loc.Format("SidFontPackSummaryFmt", m.PrimaryChip, m.Multispeed, pack.Bank.Entries.Count);
 
         var metaParts = new List<string>(4);
         if (!string.IsNullOrWhiteSpace(m.SourceSf2?.FileName))
@@ -2622,11 +2768,11 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (!string.IsNullOrWhiteSpace(m.SourceSf2?.FileName))
             tipLines.Add(Loc.Format("SidFontPackTipSource", m.SourceSf2.FileName));
         if (m.Engine is { } eng)
-            tipLines.Add($"Engine: Loss {eng.LossVersion} · {eng.Effort} · {eng.SampleRate / 1000} kHz");
+            tipLines.Add($"Engine: Loss {eng.LossVersion} · {eng.Effort} · {(eng.SampleRate / 1000).ToString(culture)} kHz");
         if (m.Coverage is { } cov && (cov.MedianLoss1v.HasValue || cov.MedianLossBest.HasValue))
         {
-            string m1 = cov.MedianLoss1v is { } l1 ? $"1V {l1:F3}" : "—";
-            string mb = cov.MedianLossBest is { } lb ? $"Best {lb:F3}" : "—";
+            string m1 = cov.MedianLoss1v is { } l1 ? string.Format(culture, "1V {0:F3}", l1) : "—";
+            string mb = cov.MedianLossBest is { } lb ? string.Format(culture, "Best {0:F3}", lb) : "—";
             tipLines.Add($"Median-Loss: {m1} · {mb}");
         }
         string created = FormatUtcShort(m.CreatedUtc);
@@ -2641,7 +2787,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     {
         if (string.IsNullOrWhiteSpace(isoUtc)) return "";
         if (DateTimeOffset.TryParse(isoUtc, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var dto))
-            return dto.ToLocalTime().ToString("dd.MM.yyyy HH:mm");
+            return dto.ToLocalTime().ToString("g", Loc.Instance.CurrentCulture);
         return isoUtc.Length >= 10 ? isoUtc[..10] : isoUtc;
     }
 
@@ -2652,6 +2798,21 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 return spec.Name;
         return kind ?? "";
     }
+
+    private static string FormatShortTierName(string? kind) => kind switch
+    {
+        SidFontTierKinds.Minimal => "Min",
+        SidFontTierKinds.Compact => "Cmp",
+        SidFontTierKinds.Dry1v => "Dry",
+        SidFontTierKinds.Filtered1v => "Flt",
+        SidFontTierKinds.SameChip2v => "SC2V",
+        SidFontTierKinds.SameChip3v => "SC3V",
+        SidFontTierKinds.CrossSid2v => "2S",
+        SidFontTierKinds.CrossSid3v => "3S",
+        SidFontTierKinds.CrossSid4v => "4V",
+        SidFontTierKinds.CrossSid6v => "6V",
+        _ => kind ?? "",
+    };
 
     private long _packMutationSeq;
 
@@ -2857,6 +3018,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
         ClearShowcaseHighlight();
         _audition.Dispose();
     }

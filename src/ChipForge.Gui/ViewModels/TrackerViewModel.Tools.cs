@@ -1496,8 +1496,7 @@ public sealed partial class TrackerViewModel
             PreviewAudioService.RebuildPreviewTimelineFromSnapshot(newSnap);
         Snapshot = newSnap;
         HasSnapshot = newSnap.TotalRows > 0;
-        var models = string.Join("/", newSnap.ChipModels.Select(m => m == SidChipModel.Mos6581 ? "6581" : "8580"));
-        StatsText = $"{newSnap.NumSids}× SID ({models}) · {newSnap.TotalVoices}V · {newSnap.Patterns.Count} Patterns · {newSnap.ReusePct:F0}% Dedup · {newSnap.TsNum}/{newSnap.TsDen}";
+        StatsText = FormatStatsText(newSnap);
         SelectedRow = Math.Clamp(SelectedRow, 0, Math.Max(0, newSnap.TotalRows - 1));
         SelectedChannel = Math.Clamp(SelectedChannel, 0, Math.Max(0, newSnap.TotalVoices - 1));
         UpdateBudgetMetrics(newSnap);
@@ -1509,26 +1508,27 @@ public sealed partial class TrackerViewModel
 
     private void UpdateBudgetMetrics(PreviewTrackerSnapshot snap)
     {
+        var culture = Loc.Instance.CurrentCulture;
         int? maxRam = int.TryParse(_session.MaxRamBytesText?.Trim(), out int parsedRam) && parsedRam > 0 ? parsedRam : null;
         var m = snap.ComputeBudgetMetrics(maxRam);
 
-        RamUsageText = $"{m.EstimatedTotalRamBytes / 1024.0:F1} / {m.TargetRamBytes / 1024.0:F1} KB";
+        RamUsageText = $"{(m.EstimatedTotalRamBytes / 1024.0).ToString("F1", culture)} / {(m.TargetRamBytes / 1024.0).ToString("F1", culture)} KB";
         RamProgressPct = Math.Clamp(m.RamRatio * 100.0, 0.0, 100.0);
         RamStatusBrush = BrushForRatio(m.RamRatio);
         RamTooltip = Loc.Format("TrackerRamTooltip",
-            $"{m.EstimatedTotalRamBytes:N0}",
-            $"{m.TargetRamBytes:N0}",
+            m.EstimatedTotalRamBytes.ToString("N0", culture),
+            m.TargetRamBytes.ToString("N0", culture),
             snap.NumSids,
-            $"{m.PlayerOverheadBytes:N0}",
+            m.PlayerOverheadBytes.ToString("N0", culture),
             m.PatternCount,
-            $"{m.PackedPatternBytes:N0}",
+            m.PackedPatternBytes.ToString("N0", culture),
             snap.TotalVoices,
-            $"{m.OrderTotalBytes:N0}",
+            m.OrderTotalBytes.ToString("N0", culture),
             m.OrderPeakChannelBytes,
             m.ActiveInstrumentCount,
-            $"{(m.ActiveInstrumentCount * 9) + ((m.WtRows + m.PtRows + m.FtRows + m.StRows) * 2):N0}");
+            ((m.ActiveInstrumentCount * 9) + ((m.WtRows + m.PtRows + m.FtRows + m.StRows) * 2)).ToString("N0", culture));
 
-        PatternsBudgetText = $"{m.PatternCount}/{m.MaxPatterns} ({snap.ReusePct:F0}% Dedup)";
+        PatternsBudgetText = $"{m.PatternCount}/{m.MaxPatterns} ({snap.ReusePct.ToString("F0", culture)} % Dedup)";
         PatternsStatusBrush = BrushForRatio(m.PatternRatio);
         InstBudgetText = $"{m.ActiveInstrumentCount}/{m.MaxInstruments}";
         InstStatusBrush = m.ActiveInstrumentCount > m.MaxInstruments
@@ -1543,7 +1543,7 @@ public sealed partial class TrackerViewModel
         OrderStatusBrush = BrushForRatio(m.OrderPeakRatio);
 
         var r = snap.EstimateRasterTime(_session.Multispeed, _session.VideoStandardIndex == 1);
-        RasterBudgetText = Loc.Format("TrackerRasterBudgetFmt", r.EstimatedLines, r.FrameLines, $"{r.CpuPct:F0}");
+        RasterBudgetText = Loc.Format("TrackerRasterBudgetFmt", r.EstimatedLines, r.FrameLines, r.CpuPct.ToString("F0", culture));
         RasterStatusBrush = r.CpuPct switch
         {
             > 70.0 => StatusRedBrush,

@@ -7,6 +7,36 @@
              x:Class="ChipForge.Gui.Views.TracksView"
              x:DataType="vm:MainViewModel">
   <UserControl.Styles>
+    <Style Selector="Border.trackRow">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="{DynamicResource LineSubtleBrush}" />
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
+      <Setter Property="Padding" Value="0,6,8,6" />
+      <Setter Property="MinHeight" Value="44" />
+    </Style>
+    <Style Selector="Border.trackRow:pointerover">
+      <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
+    </Style>
+    <Style Selector="Border.trackRow.disabled">
+      <Setter Property="Opacity" Value="0.55" />
+    </Style>
+    <Style Selector="Panel.trackDetailsCol, Border.trackDetailsCol">
+      <Setter Property="Width" Value="172" />
+    </Style>
+    <Style Selector="TextBlock.trackDetailsCompact">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <ContainerQuery Name="tracksRoot" Query="max-width:1095">
+      <Style Selector="Panel.trackDetailsCol, Border.trackDetailsCol">
+        <Setter Property="Width" Value="104" />
+      </Style>
+      <Style Selector="StackPanel.trackDetailsWide">
+        <Setter Property="IsVisible" Value="False" />
+      </Style>
+      <Style Selector="TextBlock.trackDetailsCompact">
+        <Setter Property="IsVisible" Value="True" />
+      </Style>
+    </ContainerQuery>
     <ContainerQuery Name="tracksRoot" Query="max-width:1080">
       <Style Selector="Border.tracksInspector">
         <Setter Property="Width" Value="240" />
@@ -18,8 +48,8 @@
 
     <!-- Left: Track Channel Strips -->
     <Grid Grid.Column="0" RowDefinitions="Auto,Auto,*" RowSpacing="10">
-      <DockPanel Grid.Row="0">
-        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+      <FlexPanel Grid.Row="0" Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="6">
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <TextBlock Classes="title" Text="{l:T WsTracks}" />
           <TextBlock Classes="mono muted" Text="{Binding Tracks.Summary}" />
           <Border Classes="badge"
@@ -31,7 +61,7 @@
                        Text="{Binding Tracks.UniqueInstrumentsText}" />
           </Border>
         </StackPanel>
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+        <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
           <Button Classes="dense" Classes.accent="{Binding Tracks.IsHighInstrumentPressure}"
                   Content="{Binding Tracks.ComboFromSelectionButtonText}"
                   Click="OnCreateComboFromSelectionClick"
@@ -42,8 +72,8 @@
                   ToolTip.Tip="{l:T EnableAllTracksTip}" />
           <Button Classes="dense" Content="{l:T BrowseMidi}" Click="OnOpenMidiClick"
                   ToolTip.Tip="{l:T BrowseMidiTip}" />
-        </StackPanel>
-      </DockPanel>
+        </FlexPanel>
+      </FlexPanel>
 
       <!-- Empty state -->
       <Border Grid.Row="2" Classes="card" Padding="24" IsVisible="{Binding !Tracks.HasTracks}" VerticalAlignment="Top">
@@ -55,31 +85,34 @@
         </StackPanel>
       </Border>
 
-      <!-- Column header + strip list (SharedSizeGroup guarantees aligned columns, never clipped) -->
-      <Grid Grid.Row="1" IsVisible="{Binding Tracks.HasTracks}" Grid.IsSharedSizeScope="True">
-        <Grid ColumnDefinitions="6,96,56,180,*,36,136" ColumnSpacing="8" Margin="1,0,13,0">
+      <!-- Column header + flat divider list -->
+      <Border Grid.Row="1" IsVisible="{Binding Tracks.HasTracks}"
+              BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,6">
+        <Grid ColumnDefinitions="6,92,52,Auto,*,32,126" ColumnSpacing="6" Margin="0,0,12,0">
           <TextBlock Grid.Column="1" Classes="section" Text="{l:T ColTrack}" />
           <TextBlock Grid.Column="2" Classes="section" Text="{l:T ColMs}" />
-          <TextBlock Grid.Column="3" Classes="section" Text="{l:T ColDetails}" />
+          <Border Grid.Column="3" Classes="trackDetailsCol">
+            <TextBlock Classes="section" Text="{l:T ColDetails}" />
+          </Border>
           <TextBlock Grid.Column="4" Classes="section" Text="{l:T ColInstrument}" />
           <TextBlock Grid.Column="5" Classes="section" Text="{l:T ColAudition}" HorizontalAlignment="Center" />
           <TextBlock Grid.Column="6" Classes="section" Text="{l:T ColRole}" />
         </Grid>
-      </Grid>
+      </Border>
 
       <ScrollViewer Grid.Row="2" IsVisible="{Binding Tracks.HasTracks}" Padding="0,0,4,0">
         <ItemsControl ItemsSource="{Binding Tracks.Tracks}">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
-              <StackPanel Spacing="5" />
+              <StackPanel Spacing="0" />
             </ItemsPanelTemplate>
           </ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="vm:TrackVm">
-              <Border Classes="strip" Classes.disabled="{Binding IsMuted}">
-                <Grid ColumnDefinitions="6,96,56,180,*,36,136" ColumnSpacing="8">
+              <Border Classes="trackRow" Classes.disabled="{Binding IsMuted}">
+                <Grid ColumnDefinitions="6,92,52,Auto,*,32,126" ColumnSpacing="6">
                   <!-- Track color stripe -->
-                  <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding ColorBrush}" HorizontalAlignment="Left" />
+                  <Border Grid.Column="0" Width="4" CornerRadius="2" Margin="0,2" Background="{Binding ColorBrush}" HorizontalAlignment="Left" />
 
                   <!-- Track index & percussion badge + Combo selection -->
                   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -99,21 +132,37 @@
                     <ToggleButton Classes="ms solo" Content="S" IsChecked="{Binding IsSolo}" ToolTip.Tip="{l:T SoloTrackTip}" />
                   </StackPanel>
 
-                  <!-- Notes count + visual pitch RangeBar -->
-                  <StackPanel Grid.Column="3" Spacing="3" VerticalAlignment="Center" Margin="0,0,8,0">
-                    <DockPanel>
-                      <TextBlock DockPanel.Dock="Left" Classes="mono muted" FontSize="10.5" Text="{Binding NotesText}" />
-                      <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Text="{Binding RangeText}" HorizontalAlignment="Right" />
-                    </DockPanel>
-                    <c:RangeBar Low="{Binding Low}" High="{Binding High}" BarBrush="{Binding ColorBrush}" Height="8" />
-                  </StackPanel>
+                  <!-- Notes count + visual pitch RangeBar (compact 1-line at narrow widths) -->
+                  <Panel Grid.Column="3" Classes="trackDetailsCol" VerticalAlignment="Center" Margin="0,0,6,0">
+                    <StackPanel Classes="trackDetailsWide" Spacing="3" VerticalAlignment="Center">
+                      <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" Classes="mono muted" FontSize="10.5" Text="{Binding NotesText}" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10.5" Text="{Binding RangeText}" HorizontalAlignment="Right" />
+                      </DockPanel>
+                      <c:RangeBar Low="{Binding Low}" High="{Binding High}" BarBrush="{Binding ColorBrush}" Height="8" />
+                    </StackPanel>
+                    <TextBlock Classes="trackDetailsCompact mono muted" FontSize="10.5"
+                               Text="{Binding CompactDetailsText}"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                  </Panel>
 
                   <!-- GM instrument override + transparent SidFont proposal / manual picker -->
                   <StackPanel Grid.Column="4" Spacing="3" VerticalAlignment="Center">
-                    <ComboBox Classes="dense" HorizontalAlignment="Stretch"
+                    <ComboBox Classes="dense" HorizontalAlignment="Stretch" MinWidth="160"
                               ItemsSource="{Binding GmItems}" SelectedIndex="{Binding ProgramIndex}" />
-                    <DockPanel>
-                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                      <Panel Grid.Column="0" VerticalAlignment="Center">
+                        <TextBlock Classes="mono" FontSize="10"
+                                   Foreground="{DynamicResource AccentBrush}"
+                                   IsVisible="{Binding HasManualSidFont}"
+                                   Text="{Binding SidFontProposalText}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <TextBlock Classes="mono muted" FontSize="10"
+                                   IsVisible="{Binding !HasManualSidFont}"
+                                   Text="{Binding SidFontProposalText}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      </Panel>
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                         <Button Classes="dense" Padding="6,1" MinHeight="20" FontSize="10.5"
                                 Content="{l:T TrackPickSidFont}" Click="OnPickSidFontClick" Tag="{Binding}" />
                         <Button Classes="icon small" Width="20" Height="20" IsVisible="{Binding HasManualSidFont}"
@@ -121,16 +170,7 @@
                           <TextBlock Text="×" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Center" />
                         </Button>
                       </StackPanel>
-                      <TextBlock Classes="mono" FontSize="10"
-                                 Foreground="{DynamicResource AccentBrush}"
-                                 IsVisible="{Binding HasManualSidFont}"
-                                 Text="{Binding SidFontProposalText}"
-                                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
-                      <TextBlock Classes="mono muted" FontSize="10"
-                                 IsVisible="{Binding !HasManualSidFont}"
-                                 Text="{Binding SidFontProposalText}"
-                                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
-                    </DockPanel>
+                    </Grid>
                   </StackPanel>
 
                   <!-- Single-track audition -->
@@ -193,9 +233,9 @@
             <TextBlock Classes="label" Text="{l:T AudibilityMode}" />
             <Border Classes="segGroup" HorizontalAlignment="Stretch">
               <UniformGrid Columns="2">
-                <RadioButton Classes="seg" GroupName="trkAud" Content="conservative"
+                <RadioButton Classes="seg" GroupName="trkAud" Content="{l:T AudibilityConservative}"
                              IsChecked="{Binding Session.AudibilityIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
-                <RadioButton Classes="seg" GroupName="trkAud" Content="relaxed"
+                <RadioButton Classes="seg" GroupName="trkAud" Content="{l:T AudibilityRelaxed}"
                              IsChecked="{Binding Session.AudibilityIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
               </UniformGrid>
             </Border>

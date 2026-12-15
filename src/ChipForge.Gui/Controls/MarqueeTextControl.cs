@@ -77,7 +77,7 @@ public sealed class MarqueeTextControl : Control
             _offsetX = 0;
             _direction = 1;
             _pauseTicks = 28;
-            ToolTip.SetTip(this, string.IsNullOrWhiteSpace(Text) || Text == "Leerlauf" ? null : Text);
+            UpdateTextTip();
             UpdateMetricsAndTimer();
         }
         else if (change.Property == FontSizeProperty || change.Property == FontFamilyProperty || change.Property == BoundsProperty)
@@ -86,15 +86,26 @@ public sealed class MarqueeTextControl : Control
         }
     }
 
+    private void UpdateTextTip()
+    {
+        ToolTip.SetTip(this, string.IsNullOrWhiteSpace(Text) || Text == Loc.Instance["ForgeWorkerIdle"] ? null : Text);
+    }
+
+    private void OnLocaleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => UpdateTextTip();
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
         StopTimer();
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+        UpdateTextTip();
         UpdateMetricsAndTimer();
     }
 

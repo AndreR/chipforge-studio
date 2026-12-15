@@ -70,8 +70,26 @@ public sealed class ForgeStageBarControl : Control
 
     public ForgeStageBarControl()
     {
-        ToolTip.SetTip(this, "Sub-Phasen: Sweep (Cyan) → Funnel (Violett) → Polish (Amber) → Multi-V / Same-SID / Finalize (Grün)");
+        UpdateTooltip();
     }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+        UpdateTooltip();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+    }
+
+    private void OnLocaleChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => UpdateTooltip();
+
+    private void UpdateTooltip() => ToolTip.SetTip(this, Loc.Instance["ForgeStageBarTip"]);
 
     public override void Render(DrawingContext context)
     {

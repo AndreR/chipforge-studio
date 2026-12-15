@@ -498,7 +498,7 @@ public sealed partial class StropheVm : ObservableObject
 
     public StrophePlanEntry Entry { get; }
     public int Position { get; }
-    public string Title => $"{Loc.Instance["StropheShort"]} {Position + 1}";
+    public string Title => Loc.Format("StropheTitleFmt", Position + 1);
     public string ShortTitle => $"S{Position + 1}";
     public int ActiveVoiceCount => (Entry.LeadMuted ? 0 : 1) + Entry.AccompanimentSlots.Count(a => !a.Muted);
     public string VoiceBudgetText => $"{ActiveVoiceCount}/{_owner.SidVoiceLimit}";
@@ -635,6 +635,7 @@ public sealed partial class StropheVm : ObservableObject
 
     internal void RefreshSummary()
     {
+        OnPropertyChanged(nameof(Title));
         OnPropertyChanged(nameof(Summary));
         OnPropertyChanged(nameof(ActiveVoiceCount));
         OnPropertyChanged(nameof(VoiceBudgetText));
@@ -740,14 +741,23 @@ public sealed partial class ArrangementViewModel : ObservableObject
                 foreach (var s in Strophes) s.RefreshSummary();
             }
         };
-        Loc.Instance.PropertyChanged += (_, _) =>
+        Loc.Instance.PropertyChanged += (_, e) =>
         {
-            StrophesItems = BuildStrophesItems();
+            if (e.PropertyName is not (null or "" or "Item[]"))
+                return;
+            string offText = Loc.Instance["StrophesOff"];
+            if (StrophesItems[1] != offText)
+            {
+                StrophesItems[1] = offText;
+                _session.RefreshStrophesIndexBinding();
+            }
             OrnamentLevelItems = BuildOrnamentLevelItems();
+            RefreshInstrumentItems();
+            RefreshSources();
+            foreach (var s in Strophes) s.RefreshSummary();
             foreach (var mv in MidiVoices) mv.RefreshLists();
             foreach (var s in Slots) s.RefreshLists();
         };
-        StrophesItems = BuildStrophesItems();
         OrnamentLevelItems = BuildOrnamentLevelItems();
         Rebuild();
     }
@@ -756,11 +766,12 @@ public sealed partial class ArrangementViewModel : ObservableObject
     public ObservableCollection<MidiVoiceVm> MidiVoices { get; } = [];
     public ObservableCollection<SlotVm> Slots { get; } = [];
     public List<string> RoleItems { get; } = [.. Catalog.AccompRoles];
-    [ObservableProperty] private List<string> _strophesItems = [];
+    public ObservableCollection<string> StrophesItems { get; } =
+        ["Auto", Loc.Instance["StrophesOff"], "2", "3", "4", "5", "6"];
     [ObservableProperty] private List<string> _ornamentLevelItems = [];
     [ObservableProperty] private StropheVm? _selected;
     [ObservableProperty] private List<string> _sourceItems = ["Auto"];
-    [ObservableProperty] private List<string> _instrumentItems = ["Auto (SidFont / Spur)"];
+    [ObservableProperty] private List<string> _instrumentItems = [Loc.Instance["ArrangementAutoSidFontTrack"]];
     [ObservableProperty] private bool _showMidiTracks;
     [ObservableProperty] private string _leadSourceSummary = "";
 
@@ -834,9 +845,6 @@ public sealed partial class ArrangementViewModel : ObservableObject
         OpenComboComposerRequested?.Invoke(distinct, suggestedName);
     }
 
-    private List<string> BuildStrophesItems() =>
-        ["Auto", Loc.Instance["StrophesOff"], "2", "3", "4", "5", "6"];
-
     private static List<string> BuildOrnamentLevelItems() =>
         [Loc.Instance["OrnOff"], Loc.Instance["OrnSubtle"], Loc.Instance["OrnMedium"], Loc.Instance["OrnRich"]];
 
@@ -885,22 +893,22 @@ public sealed partial class ArrangementViewModel : ObservableObject
         {
             string name = trkOv.SidFontEntryName ?? trkOv.SidFontEntryId!;
             string tier = string.IsNullOrWhiteSpace(trkOv.SidFontTierKind) ? "" : $" ({trkOv.SidFontTierKind})";
-            return $"Manuell → {name}{tier}";
+            return Loc.Format("ProposalManualFmt", name, tier);
         }
 
         if (!_session.UseSidFont || _session.ActiveSidFontStack is not { Packs.Count: > 0 } stack)
-            return "Fallback → Classic GM";
+            return Loc.Instance["ProposalFallbackClassicGm"];
 
         var summary = trkIdx.HasValue ? _session.TrackSummaries.FirstOrDefault(s => s.TrackIndex == trkIdx.Value) : null;
         if (summary is null)
-            return "Auto → SidFont";
+            return Loc.Instance["ProposalAutoSidFont"];
 
         int prog = trkOv?.ProgramOverride ?? summary.DefaultProgram;
         SidFontResolvedCell? resolved = summary.IsPercussion
             ? stack.ResolveGmPercussion(36, "mid", "retrigger", _session.Multispeed)
             : stack.ResolveGmProgram(prog, "mid", "long", "mid", "retrigger", _session.Multispeed);
         if (resolved is null)
-            return "Fallback → Classic GM";
+            return Loc.Instance["ProposalFallbackClassicGm"];
 
         var chipModels = Enumerable.Repeat(_session.Is6581 ? "6581" : "8580", Math.Max(1, _session.NumSids)).ToArray();
         var sel = SidFontStack.SelectBestTier(resolved.Cell, _session.VoiceCount, chipModels, filterAllowed: true, maxWtRows: 16);
@@ -923,8 +931,13 @@ public sealed partial class ArrangementViewModel : ObservableObject
                     if (ex.InstId > 0) subLayerIds.Add(ex.InstId);
             }
         }
+        foreach (var ins in insts)
+        {
+            if (ins.BakedFromInstId > 0 && subLayerIds.Contains(ins.BakedFromInstId))
+                subLayerIds.Add(ins.Id);
+        }
 
-        var items = new List<string>(insts.Count + 1) { "Auto (SidFont / Spur)" };
+        var items = new List<string>(insts.Count + 1) { Loc.Instance["ArrangementAutoSidFontTrack"] };
         foreach (var i in insts)
         {
             int extraCount = i.ExtraLayers is { Count: > 0 } el
@@ -935,12 +948,12 @@ public sealed partial class ArrangementViewModel : ObservableObject
 
             if (subLayerIds.Contains(i.Id))
             {
-                items.Add($"  ↳ #{i.Id:D2}  {i.Name} (Sub-Layer)");
+                items.Add($"  ↳ #{i.Id:D2}  {i.Name} ({Loc.Instance["InstTagSubLayer"]})");
                 continue;
             }
             if (gid > 0 && gid != i.Id)
             {
-                items.Add($"  ↳ #{i.Id:D2}  {i.Name} (Variante)");
+                items.Add($"  ↳ #{i.Id:D2}  {i.Name} ({Loc.Instance["InstTagVariant"]})");
                 continue;
             }
 
@@ -950,9 +963,9 @@ public sealed partial class ArrangementViewModel : ObservableObject
 
             string tag = (extraCount > 0, varCount > 1) switch
             {
-                (true, true) => $" ({1 + extraCount}V-Layer · Gruppe {varCount}×)",
-                (true, false) => $" ({1 + extraCount}V-Layer)",
-                (false, true) => $" (Gruppe · {varCount} Var.)",
+                (true, true) => $" ({Loc.Format("InstTagMultiLayerGroupFmt", 1 + extraCount, varCount)})",
+                (true, false) => $" ({Loc.Format("InstTagMultiLayerFmt", 1 + extraCount)})",
+                (false, true) => $" ({Loc.Format("InstTagGroupFmt", varCount)})",
                 _ => "",
             };
             items.Add($"#{i.Id:D2}  {i.Name}{tag}");
@@ -998,7 +1011,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
             + x.Summary.AvgPitch
             + (x.Summary.NoteCount >= 0.4 * maxLen ? 12.0 : -24.0));
         int prog = lead.Override?.ProgramOverride ?? lead.Summary.DefaultProgram;
-        string cov = $"{(int)Math.Round(lead.Summary.StartFrac * 100)}–{(int)Math.Round(lead.Summary.EndFrac * 100)}%";
+        string cov = $"{(int)Math.Round(lead.Summary.StartFrac * 100)}–{(int)Math.Round(lead.Summary.EndFrac * 100)} %";
         LeadSourceSummary = $"{Loc.Instance["ColTrack"]} {lead.Summary.TrackIndex} · {Catalog.GmShortName(prog)} · {lead.Summary.NoteCount} {Loc.Instance["NotesUnit"]} ({cov})";
     }
 
@@ -1041,7 +1054,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
                 + x.Summary.AvgPitch
                 + (x.Summary.NoteCount >= 0.4 * maxLen ? 12.0 : -24.0));
             int prog = lead.Override?.ProgramOverride ?? lead.Summary.DefaultProgram;
-            string cov = $"{(int)Math.Round(lead.Summary.StartFrac * 100)}–{(int)Math.Round(lead.Summary.EndFrac * 100)}%";
+            string cov = $"{(int)Math.Round(lead.Summary.StartFrac * 100)}–{(int)Math.Round(lead.Summary.EndFrac * 100)} %";
             leadTitle = $"{Loc.Instance["ColTrack"]} {lead.Summary.TrackIndex} · {Catalog.GmShortName(prog)}";
             leadMeta = $"Lead · {cov}";
             leadBrush = Catalog.TraceBrush(lead.Pos);
@@ -1058,7 +1071,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
                 int prog = slot.ProgramOverride ?? sum?.DefaultProgram ?? 73;
                 string title = $"{Loc.Instance["ColTrack"]} {trkIdx} · {Catalog.GmShortName(prog)}";
                 string meta = sum is not null
-                    ? $"{(int)Math.Round(sum.StartFrac * 100)}–{(int)Math.Round(sum.EndFrac * 100)}%"
+                    ? $"{(int)Math.Round(sum.StartFrac * 100)}–{(int)Math.Round(sum.EndFrac * 100)} %"
                     : "MIDI";
                 IBrush brush = Catalog.TraceBrush(pos >= 0 ? pos : trkIdx);
                 MidiVoices.Add(new MidiVoiceVm(this, value.Entry, slot, title, meta, brush, isLead: false));

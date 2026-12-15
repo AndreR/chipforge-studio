@@ -15,15 +15,19 @@
       <Setter Property="Padding" Value="10,8" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="VerticalContentAlignment" Value="Top" />
-      <Setter Property="MinWidth" Value="168" />
+      <Setter Property="MinWidth" Value="184" />
     </Style>
     <Style Selector="Button.stropheClip:pointerover /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
     </Style>
     <Style Selector="Button.stropheClip.selected">
-      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Background" Value="{DynamicResource VfdCyanSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource VfdCyanLineBrush}" />
+    </Style>
+    <Style Selector="Button.stropheClip.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource VfdCyanSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource VfdCyanLineBrush}" />
     </Style>
     <Style Selector="Border.voiceBadge">
       <Setter Property="Background" Value="{DynamicResource BgInputBrush}" />
@@ -70,6 +74,23 @@
       <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+    </Style>
+    <Style Selector="Button.comboTag">
+      <Setter Property="Background" Value="{DynamicResource VfdCyanSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource VfdCyanLineBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{DynamicResource VfdCyanTextBrush}" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="Padding" Value="9,2" />
+      <Setter Property="MinWidth" Value="72" />
+      <Setter Property="MinHeight" Value="20" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.comboTag:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgActiveBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource VfdCyanBrush}" />
     </Style>
   </UserControl.Styles>
 
@@ -170,10 +191,6 @@
                           <Border Classes="voiceBadge" Classes.warn="{Binding IsOverVoiceBudget}" ToolTip.Tip="{l:T VoiceBudgetTip}">
                             <TextBlock Classes="mono" FontSize="10" Text="{Binding VoiceBudgetText}" />
                           </Border>
-                          <Button Classes="accent dense" Padding="5,1" MinHeight="18" FontSize="9.5"
-                                  Content="{l:T ArrangementStropheComboBtn}" IsVisible="{Binding IsOverVoiceBudget}"
-                                  Tag="{Binding}" Click="OnCreateComboFromStropheClick"
-                                  ToolTip.Tip="{l:T ArrangementStropheComboTip}" />
                           <Button Classes="ghost icon small" Padding="3,2" Click="OnPlayStropheClick" Tag="{Binding}"
                                   ToolTip.Tip="{l:T PlayStropheTip}">
                             <PathIcon Classes="sm" Width="10" Height="10" Data="{StaticResource IconPlay}" />
@@ -195,12 +212,16 @@
                             <Border CornerRadius="3" Background="{DynamicResource BgInputBrush}" Padding="6,2" Opacity="{Binding Opacity}">
                               <Grid ColumnDefinitions="4,*" ColumnSpacing="6">
                                 <Border Grid.Column="0" Width="3" CornerRadius="1.5" Background="{Binding Brush}" />
-                                <TextBlock Grid.Column="1" FontSize="10.5" Text="{Binding Text}" TextTrimming="CharacterEllipsis" MaxWidth="148" />
+                                <TextBlock Grid.Column="1" FontSize="10.5" Text="{Binding Text}" TextTrimming="CharacterEllipsis" MaxWidth="168" />
                               </Grid>
                             </Border>
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
                       </ItemsControl>
+                      <Button Classes="comboTag" HorizontalAlignment="Left"
+                              Content="{l:T ArrangementStropheComboBtn}" IsVisible="{Binding IsOverVoiceBudget}"
+                              Tag="{Binding}" Click="OnCreateComboFromStropheClick"
+                              ToolTip.Tip="{l:T ArrangementStropheComboTip}" />
                     </StackPanel>
                   </Button>
                 </DataTemplate>
@@ -214,8 +235,8 @@
       <Border Classes="card" IsVisible="{Binding Arrangement.Selected, Converter={x:Static ObjectConverters.IsNotNull}}">
         <Grid RowDefinitions="Auto,*">
           <Border Classes="cardHeader">
-            <DockPanel>
-              <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="8" RowSpacing="6" Margin="0,4">
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <TextBlock Classes="title" FontSize="13" VerticalAlignment="Center"
                            Text="{Binding Arrangement.Selected.Title}" />
                 <Button Classes="dense ghost" Padding="6,2" Content="←" Click="OnMoveLeftClick"
@@ -228,14 +249,14 @@
                 <Button Classes="dense ghost" Padding="7,2" Content="{l:T PresetTutti}" Click="OnPresetClick" Tag="tutti" />
                 <Button Classes="dense ghost" Padding="7,2" Content="{l:T PresetInterlude}" Click="OnPresetClick" Tag="interlude" />
               </StackPanel>
-              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <Button Classes="dense" Content="{l:T DuplicateStrophe}" Click="OnDuplicateStropheClick" />
                 <Button Classes="dense" Content="{l:T NewSidInstBtn}" Click="OnCreateInstClick" />
                 <Button Classes="dense" Content="{l:T AddSlot}" Click="OnAddSlotClick" />
                 <Button Classes="dense danger" Content="{l:T DeleteStrophe}" Click="OnDeleteStropheClick"
                         IsVisible="{Binding Arrangement.CanDeleteStrophe}" />
               </StackPanel>
-            </DockPanel>
+            </FlexPanel>
           </Border>
 
           <StackPanel Grid.Row="1" Spacing="12" Margin="12">
@@ -244,13 +265,14 @@
             <StackPanel Spacing="5">
               <TextBlock Classes="section" Text="{l:T SectionLeadMelody}" />
 
-              <Grid ColumnDefinitions="6,56,28,198,*,30,104,132,36,36,28" ColumnSpacing="6" Margin="1,2,9,0">
+              <Grid ColumnDefinitions="6,56,28,176,*,30,104,118,68,36,28" ColumnSpacing="6" Margin="1,2,9,0">
                 <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="M / S" HorizontalAlignment="Center" />
                 <TextBlock Grid.Column="3" Classes="muted" FontSize="10" Text="{l:T ColTrack}" />
                 <TextBlock Grid.Column="4" Classes="muted" FontSize="10" Text="{l:T ColSidInstrument}" />
                 <TextBlock Grid.Column="6" Classes="muted" FontSize="10" Text="{l:T ColOctave}" />
                 <TextBlock Grid.Column="7" Classes="muted" FontSize="10" Text="{l:T ColDynamics}" />
-                <TextBlock Grid.Column="8" Classes="muted" FontSize="10" Text="{l:T ColOrnShort}" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="8" Classes="muted" FontSize="10" Text="{l:T ColOrnament}" HorizontalAlignment="Center"
+                           ToolTip.Tip="{l:T OrnamentTip}" />
                 <TextBlock Grid.Column="9" Classes="muted" FontSize="10" Text="{l:T ColPan}" HorizontalAlignment="Center"
                            IsVisible="{Binding Session.IsMultiSid}" />
               </Grid>
@@ -264,7 +286,7 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:MidiVoiceVm">
                     <Border Classes="strip" Classes.disabled="{Binding IsMuted}" Padding="0,4,8,4">
-                      <Grid ColumnDefinitions="6,56,28,198,*,30,104,132,36,36,28" ColumnSpacing="6">
+                      <Grid ColumnDefinitions="6,56,28,176,*,30,104,118,68,36,28" ColumnSpacing="6">
                         <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding ColorBrush}" HorizontalAlignment="Left" />
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" HorizontalAlignment="Center">
@@ -328,7 +350,7 @@
             <StackPanel Spacing="5">
               <TextBlock Classes="section" Text="{l:T SectionAccompSlots}" />
 
-              <Grid ColumnDefinitions="6,56,28,116,*,30,104,136,116,36,36,28" ColumnSpacing="6" Margin="1,2,9,0"
+              <Grid ColumnDefinitions="6,56,28,112,*,30,104,124,108,68,36,28" ColumnSpacing="6" Margin="1,2,9,0"
                     IsVisible="{Binding Arrangement.Slots.Count, Converter={x:Static l:Conv.Positive}}">
                 <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="M / S" HorizontalAlignment="Center" />
                 <TextBlock Grid.Column="3" Classes="muted" FontSize="10" Text="{l:T ColRole}" />
@@ -336,7 +358,8 @@
                 <TextBlock Grid.Column="6" Classes="muted" FontSize="10" Text="{l:T ColOctave}" />
                 <TextBlock Grid.Column="7" Classes="muted" FontSize="10" Text="{l:T ColActivity}" />
                 <TextBlock Grid.Column="8" Classes="muted" FontSize="10" Text="{l:T ColDynamics}" />
-                <TextBlock Grid.Column="9" Classes="muted" FontSize="10" Text="{l:T ColOrnShort}" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="9" Classes="muted" FontSize="10" Text="{l:T ColOrnament}" HorizontalAlignment="Center"
+                           ToolTip.Tip="{l:T OrnamentTip}" />
                 <TextBlock Grid.Column="10" Classes="muted" FontSize="10" Text="{l:T ColPan}" HorizontalAlignment="Center"
                            IsVisible="{Binding Session.IsMultiSid}" />
               </Grid>
@@ -350,7 +373,7 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:SlotVm">
                     <Border Classes="strip" Classes.disabled="{Binding IsMuted}" Padding="0,4,8,4">
-                      <Grid ColumnDefinitions="6,56,28,116,*,30,104,136,116,36,36,28" ColumnSpacing="6">
+                      <Grid ColumnDefinitions="6,56,28,112,*,30,104,124,108,68,36,28" ColumnSpacing="6">
                         <Border Grid.Column="0" Width="4" CornerRadius="4,0,0,4" Background="{Binding RoleBrush}" HorizontalAlignment="Left" />
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" HorizontalAlignment="Center">

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -138,6 +139,20 @@ public sealed class TimelinePlaylistControl : WidgetBase
     {
         ClipToBounds = true;
     }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e) => InvalidateVisual();
 
     public void SetData(
         IReadOnlyList<PlaylistLaneInfo> lanes,
@@ -303,7 +318,7 @@ public sealed class TimelinePlaylistControl : WidgetBase
                 ? new ImmutableSolidColorBrush(Color.FromArgb(isLight ? (byte)36 : (byte)40, 0x3B, 0x82, 0xF6))
                 : new ImmutableSolidColorBrush(Color.FromArgb(isLight ? (byte)32 : (byte)30, 0xFF, 0x9F, 0x2E));
             ctx.FillRectangle(sBg, new Rect(sx, syPin, sw, StropheBandHeight));
-            var sLabel = GetText($"Strophe {s + 1}", textFg, 10, mono: false, bold: true);
+            var sLabel = GetText(Loc.Format("StropheTitleFmt", s + 1), textFg, 10, mono: false, bold: true);
             ctx.DrawText(sLabel, new Point(sx + 6, syPin + (StropheBandHeight - sLabel.Height) * 0.5));
 
             for (int b = 0; b < _barsPerStrophe; b++)
@@ -376,7 +391,7 @@ public sealed class TimelinePlaylistControl : WidgetBase
 
         // Sticky top-left corner box
         ctx.FillRectangle(bgHeader, new Rect(sxPin, syPin, TrackHeaderWidth, HeaderHeight));
-        var cornerTxt = GetText("SPUREN / TAKTE", labelFg, 9.5, mono: true, bold: true);
+        var cornerTxt = GetText(Loc.Instance["TimelineTracksBarsHeader"], labelFg, 9.5, mono: true, bold: true);
         ctx.DrawText(cornerTxt, new Point(sxPin + 10, syPin + (HeaderHeight - cornerTxt.Height) * 0.5));
         ctx.DrawLine(Pen(gridLine, 1), new Point(sxPin, syPin + HeaderHeight), new Point(width, syPin + HeaderHeight));
         ctx.DrawLine(Pen(stropheLine, 1), new Point(sxPin + TrackHeaderWidth, syPin), new Point(sxPin + TrackHeaderWidth, height));

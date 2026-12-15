@@ -167,48 +167,21 @@ public partial class SidFontView : UserControl
 
     private static async Task<bool?> ConfirmReplaceMultiPackAsync(Window owner, int count)
     {
-        bool? result = null;
-        var dlg = new Window
+        var dlg = new Shell.StudioConfirmDialog(
+                title: Loc.Instance["SidFontReplaceMultiPackTitle"],
+                primaryText: Loc.Instance["SidFontReplaceAllBtn"],
+                cancelText: Loc.Instance["SidFontCancelBtn"],
+                secondaryText: Loc.Instance["SidFontStackInsteadBtn"],
+                tone: Shell.StudioDialogTone.Info,
+                iconResourceKey: "IconFolderOpen")
+            .WithMessage(Loc.Format("SidFontReplaceMultiPackPrompt", count));
+
+        return await dlg.ShowDialogAsync(owner) switch
         {
-            Title = Loc.Instance["SidFontOpenBtn"],
-            Width = 420,
-            SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false,
+            Shell.StudioDialogResult.Primary => false,
+            Shell.StudioDialogResult.Secondary => true,
+            _ => null,
         };
-
-        var btnReplace = new Button { Content = Loc.Instance["SidFontReplaceAllBtn"], Classes = { "accent", "dense" }, Padding = new Thickness(12, 6) };
-        var btnStack = new Button { Content = Loc.Instance["SidFontStackInsteadBtn"], Classes = { "ghost", "dense" }, Padding = new Thickness(12, 6) };
-        var btnCancel = new Button { Content = Loc.Instance["SidFontCancelBtn"], Classes = { "ghost", "dense" }, Padding = new Thickness(12, 6) };
-
-        btnReplace.Click += (_, _) => { result = false; dlg.Close(); };
-        btnStack.Click += (_, _) => { result = true; dlg.Close(); };
-        btnCancel.Click += (_, _) => { result = null; dlg.Close(); };
-
-        dlg.Content = new StackPanel
-        {
-            Margin = new Thickness(16),
-            Spacing = 12,
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = Loc.Format("SidFontReplaceMultiPackPrompt", count),
-                    TextWrapping = TextWrapping.Wrap,
-                    FontSize = 12.5,
-                },
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    Spacing = 8,
-                    Children = { btnCancel, btnStack, btnReplace },
-                },
-            },
-        };
-
-        await dlg.ShowDialog(owner);
-        return result;
     }
 
     private async void OnImportInsClick(object? sender, RoutedEventArgs e)

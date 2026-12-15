@@ -14,6 +14,52 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaTitleBarHeightHint="38"
         Background="{DynamicResource BgBaseBrush}">
+  <Window.Styles>
+    <Style Selector="ToggleButton.forgeSeg">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+      <Setter Property="Padding" Value="5,2" />
+      <Setter Property="MinHeight" Value="22" />
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="CornerRadius" Value="3" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{TemplateBinding CornerRadius}"
+                  Padding="{TemplateBinding Padding}">
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Foreground="{TemplateBinding Foreground}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ToggleButton.forgeSeg:pointerover">
+      <Setter Property="Background" Value="{DynamicResource BgHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.forgeSeg:checked">
+      <Setter Property="Background" Value="{DynamicResource VfdCyanSoftBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource VfdCyanTextBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="ToggleButton.forgeSeg:checked:pointerover">
+      <Setter Property="Background" Value="{DynamicResource VfdCyanSoftBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource VfdCyanTextBrush}" />
+    </Style>
+    <Style Selector="ToggleButton.forgeSeg:disabled">
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
+  </Window.Styles>
   <Grid RowDefinitions="38,*">
 
     <!-- ═════════════ Integrated Studio Title Bar (native OS title renders on left, caption buttons on right) ═════════════ -->
@@ -37,6 +83,10 @@
                   IsEnabled="{Binding IsRunning}" />
           <ToggleButton Classes="chip" Padding="8,0" Content="{l:T ForgeSummaryBtn}"
                         IsVisible="{Binding HasRunSummary}" IsChecked="{Binding ShowRunSummary}" />
+          <ToggleButton Classes="chip" Padding="8,0" Content="{l:T ForgeAuditLogToggle}"
+                        IsChecked="{Binding ShowAuditLog, Mode=TwoWay}"
+                        IsVisible="{Binding !IsDiscoverMode}"
+                        ToolTip.Tip="{l:T ForgeAuditLogTip}" />
         </StackPanel>
 
         <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
@@ -65,17 +115,17 @@
         </StackPanel>
 
         <TextBlock Grid.Column="2" Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}"
-                   VerticalAlignment="Center" Text="{Binding ProgressPercent, StringFormat={}{0:F1} %}" />
+                   VerticalAlignment="Center" Text="{Binding ProgressPercentText}" />
       </Grid>
     </Border>
 
-    <!-- ═════════════ Main Split: Left Options (308px) | Right Defrag Cluster-Map + Telemetry + Workers ═════════════ -->
-    <Grid Grid.Row="1" ColumnDefinitions="308,*" ColumnSpacing="10">
+    <!-- ═════════════ Main Split: Left Options (328px) | Right Defrag Cluster-Map + Telemetry + Workers ═════════════ -->
+    <Grid Grid.Row="1" ColumnDefinitions="328,*" ColumnSpacing="10">
 
       <!-- Left: Compact Studio Job Configuration -->
       <Border Grid.Column="0" Classes="card" Padding="10,8">
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel Spacing="7" Margin="0,0,4,10">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,0,16">
+          <StackPanel Spacing="7" Margin="0,0,4,0">
             <TextBlock Classes="section" Text="{l:T ForgeSectionSourceTarget}" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" RowDefinitions="Auto,Auto" RowSpacing="5">
               <TextBox Grid.Row="0" Grid.Column="0" Classes="dense mono" FontSize="10" Text="{Binding Sf2Path}"
@@ -91,15 +141,15 @@
             </Grid>
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="4">
-              <Button Grid.Column="0" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="6,3" FontSize="10"
+              <Button Grid.Column="0" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="5,3" FontSize="10"
                       ToolTip.Tip="{l:T ForgeSyncFromBaseTip}"
                       Click="OnSyncFromBaseClick" IsEnabled="{Binding CanStart}">
-                <TextBlock Text="{l:T ForgeSyncFromBaseBtn}" TextWrapping="Wrap" TextAlignment="Center" />
+                <TextBlock Text="{l:T ForgeSyncFromBaseShortBtn}" TextWrapping="Wrap" TextAlignment="Center" />
               </Button>
-              <Button Grid.Column="1" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="6,3" FontSize="10"
+              <Button Grid.Column="1" Classes="dense" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="5,3" FontSize="10"
                       ToolTip.Tip="{l:T ForgeBackportTip}"
                       Click="OnBackportFromHigherClick" IsEnabled="{Binding CanStart}">
-                <TextBlock Text="{l:T ForgeBackportBtn}" TextWrapping="Wrap" TextAlignment="Center" />
+                <TextBlock Text="{l:T ForgeBackportShortBtn}" TextWrapping="Wrap" TextAlignment="Center" />
               </Button>
             </Grid>
 
@@ -158,11 +208,13 @@
               <ToggleButton Grid.Row="1" Grid.Column="1" Name="GmPickerAnchor" Classes="chip" Padding="6,0" Content="▾"
                             IsChecked="{Binding IsGmPickerOpen, Mode=TwoWay}" IsEnabled="{Binding CanStart}"
                             ToolTip.Tip="{l:T ForgeGmPickerTip}" />
-              <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeMelodicToggle}" IsChecked="{Binding IncludeMelodic}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeCombosToggle}" IsChecked="{Binding IncludeCombos}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeDrumsToggle}" IsChecked="{Binding IncludeDrums}" IsEnabled="{Binding CanStart}" />
-              </StackPanel>
+              <Border Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Classes="segGroup" HorizontalAlignment="Stretch" IsEnabled="{Binding CanStart}">
+                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="2">
+                  <ToggleButton Grid.Column="0" Classes="forgeSeg" Content="{l:T ForgeMelodicToggle}" IsChecked="{Binding IncludeMelodic}" />
+                  <ToggleButton Grid.Column="1" Classes="forgeSeg" Content="{l:T ForgeCombosToggle}" IsChecked="{Binding IncludeCombos}" />
+                  <ToggleButton Grid.Column="2" Classes="forgeSeg" Content="{l:T ForgeDrumsToggle}" IsChecked="{Binding IncludeDrums}" />
+                </Grid>
+              </Border>
 
               <Popup PlacementTarget="{Binding #GmPickerAnchor}" Placement="BottomEdgeAlignedLeft"
                      IsOpen="{Binding IsGmPickerOpen, Mode=TwoWay}" IsLightDismissEnabled="True">
@@ -207,28 +259,34 @@
             <StackPanel Spacing="6" Opacity="{Binding MelodicDimsOpacity}" IsEnabled="{Binding CanEditMelodicDims}">
               <TextBlock Classes="section" Text="{l:T ForgeSectionCellDims}" />
 
-              <Grid ColumnDefinitions="64,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+              <Grid ColumnDefinitions="64,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="5" ColumnSpacing="6">
                 <TextBlock Grid.Row="0" Grid.Column="0" Classes="muted" FontSize="10" Text="{l:T ForgeDimRegisterLbl}" VerticalAlignment="Center" />
-                <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                  <ToggleButton Classes="chip" Padding="9,0" Content="Low" IsChecked="{Binding RegLow}" />
-                  <ToggleButton Classes="chip" Padding="9,0" Content="Mid" IsChecked="{Binding RegMid}" />
-                  <ToggleButton Classes="chip" Padding="9,0" Content="High" IsChecked="{Binding RegHigh}" />
-                </StackPanel>
+                <Border Grid.Row="0" Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
+                  <Grid ColumnDefinitions="*,*,*" ColumnSpacing="2">
+                    <ToggleButton Grid.Column="0" Classes="forgeSeg" Content="Low" IsChecked="{Binding RegLow}" />
+                    <ToggleButton Grid.Column="1" Classes="forgeSeg" Content="Mid" IsChecked="{Binding RegMid}" />
+                    <ToggleButton Grid.Column="2" Classes="forgeSeg" Content="High" IsChecked="{Binding RegHigh}" />
+                  </Grid>
+                </Border>
 
                 <TextBlock Grid.Row="1" Grid.Column="0" Classes="muted" FontSize="10" Text="{l:T ForgeDimDurationLbl}" VerticalAlignment="Center" />
-                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                  <ToggleButton Classes="chip" Padding="8,0" Content="Short" IsChecked="{Binding DurShort}" />
-                  <ToggleButton Classes="chip" Padding="8,0" Content="Long" IsChecked="{Binding DurLong}" />
-                  <ToggleButton Classes="chip" Padding="8,0" Content="Sust" IsChecked="{Binding DurSustained}" />
-                </StackPanel>
+                <Border Grid.Row="1" Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
+                  <Grid ColumnDefinitions="*,*,*" ColumnSpacing="2">
+                    <ToggleButton Grid.Column="0" Classes="forgeSeg" Content="Short" IsChecked="{Binding DurShort}" />
+                    <ToggleButton Grid.Column="1" Classes="forgeSeg" Content="Long" IsChecked="{Binding DurLong}" />
+                    <ToggleButton Grid.Column="2" Classes="forgeSeg" Content="Sust" IsChecked="{Binding DurSustained}" />
+                  </Grid>
+                </Border>
 
                 <TextBlock Grid.Row="2" Grid.Column="0" Classes="muted" FontSize="10" Text="{l:T ForgeDimVelocityLbl}" VerticalAlignment="Center" />
-                <WrapPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" ItemSpacing="4" LineSpacing="4">
-                  <ToggleButton Classes="chip" Padding="8,0" Content="Soft" IsChecked="{Binding VelSoft}" />
-                  <ToggleButton Classes="chip" Padding="8,0" Content="Mid" IsChecked="{Binding VelMid}" />
-                  <ToggleButton Classes="chip" Padding="8,0" Content="Hard" IsChecked="{Binding VelHard}" />
-                  <ToggleButton Classes="chip" Padding="8,0" Content="Legato" IsChecked="{Binding IncludeLegato}" IsEnabled="{Binding CanToggleDiscoverUnsupported}" />
-                </WrapPanel>
+                <Border Grid.Row="2" Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
+                  <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="2" RowSpacing="2">
+                    <ToggleButton Grid.Row="0" Grid.Column="0" Classes="forgeSeg" Content="Soft" IsChecked="{Binding VelSoft}" />
+                    <ToggleButton Grid.Row="0" Grid.Column="1" Classes="forgeSeg" Content="Mid" IsChecked="{Binding VelMid}" />
+                    <ToggleButton Grid.Row="1" Grid.Column="0" Classes="forgeSeg" Content="Hard" IsChecked="{Binding VelHard}" />
+                    <ToggleButton Grid.Row="1" Grid.Column="1" Classes="forgeSeg" Content="Legato" IsChecked="{Binding IncludeLegato}" IsEnabled="{Binding CanToggleDiscoverUnsupported}" />
+                  </Grid>
+                </Border>
               </Grid>
             </StackPanel>
 
@@ -270,14 +328,16 @@
                 <TextBox Classes="dense mono" Text="{Binding TargetLossText}" IsEnabled="{Binding CanStart}" />
               </StackPanel>
 
-              <WrapPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Orientation="Horizontal" ItemSpacing="4" LineSpacing="4" IsVisible="{Binding ShowOptimizationOptions}">
-                <ToggleButton Classes="chip" Padding="7,0" Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="7,0" Content="2V/3V (1-SID)" IsChecked="{Binding SameChipMultiVoice}" IsEnabled="{Binding CanStart}"
-                              ToolTip.Tip="{l:T ForgeSameChipMvTip}" />
-                <ToggleButton Classes="chip" Padding="7,0" Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
-                <ToggleButton Classes="chip" Padding="7,0" Content="{l:T ForgeMelodicGhostBtn}" IsChecked="{Binding DetectMelodicGhostHits}" IsEnabled="{Binding CanStart}"
-                              ToolTip.Tip="{l:T ForgeMelodicGhostTip}" />
-              </WrapPanel>
+              <Border Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Classes="segGroup" HorizontalAlignment="Stretch" IsVisible="{Binding ShowOptimizationOptions}">
+                <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="2" RowSpacing="2">
+                  <ToggleButton Grid.Row="0" Grid.Column="0" Classes="forgeSeg" Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
+                  <ToggleButton Grid.Row="0" Grid.Column="1" Classes="forgeSeg" Content="2V/3V (1-SID)" IsChecked="{Binding SameChipMultiVoice}" IsEnabled="{Binding CanStart}"
+                                ToolTip.Tip="{l:T ForgeSameChipMvTip}" />
+                  <ToggleButton Grid.Row="1" Grid.Column="0" Classes="forgeSeg" Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
+                  <ToggleButton Grid.Row="1" Grid.Column="1" Classes="forgeSeg" Content="{l:T ForgeMelodicGhostBtn}" IsChecked="{Binding DetectMelodicGhostHits}" IsEnabled="{Binding CanStart}"
+                                ToolTip.Tip="{l:T ForgeMelodicGhostTip}" />
+                </Grid>
+              </Border>
             </Grid>
 
             <CheckBox Classes="switch" Content="{l:T ForgeAutoPauseChk}" IsChecked="{Binding AutoPauseOnPlayback}"
@@ -294,8 +354,8 @@
         </ScrollViewer>
       </Border>
 
-      <!-- Right: Win95/98 Defrag Cluster-Map + GPU/CPU Telemetry + Live Workers -->
-      <Grid Grid.Column="1" RowDefinitions="*,Auto,Auto" RowSpacing="10">
+      <!-- Right: Win95/98 Defrag Cluster-Map + Compact 28px Telemetry Bar + Collapsible Live Workers -->
+      <Grid Grid.Column="1" RowDefinitions="*,Auto,Auto" RowSpacing="8">
 
         <!-- Win95/98-Style Defrag Cluster-Map OR Discover Bucket Overview -->
         <Border Grid.Row="0" Classes="card" Padding="10">
@@ -307,9 +367,6 @@
                   <Button Classes="dense" Padding="6,1" FontSize="10" Content="{l:T ForgeFullBankBtn}"
                           Command="{Binding ShowFullBankCommand}" IsEnabled="{Binding CanStart}"
                           ToolTip.Tip="{l:T ForgeFullBankTip}" />
-                  <ToggleButton Classes="chip" Padding="7,1" FontSize="10" Content="{l:T ForgeAuditLogToggle}"
-                                IsChecked="{Binding ShowAuditLog, Mode=TwoWay}"
-                                ToolTip.Tip="{l:T ForgeAuditLogTip}" />
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendOpen}" /></StackPanel>
@@ -653,21 +710,32 @@
           </Panel>
         </Border>
 
-        <!-- 60s Live GPU / CPU Telemetry Sparkline -->
-        <c:ForgeTelemetryChartControl Grid.Row="1" Name="TelemetryChart" Height="86" />
+        <!-- Merged Hardware Telemetry & Audit Counters / Worker Bar -->
+        <Border Grid.Row="1" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
+                BorderThickness="1" CornerRadius="4" Padding="8,4" MinHeight="28">
+          <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="10" RowSpacing="3">
+            <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}"
+                       Text="{Binding TelemetryBarText}" ToolTip.Tip="{Binding TelemetrySummaryText}"
+                       VerticalAlignment="Center" />
+            <TextBlock Classes="mono muted" FontSize="9.5"
+                       Text="{Binding TelemetryCenterText}" ToolTip.Tip="{Binding AuditCountersText}"
+                       TextWrapping="Wrap" IsVisible="{Binding !IsDiscoverMode}"
+                       VerticalAlignment="Center" />
+            <ToggleButton Classes="chip" MinHeight="20" Padding="7,0" FontSize="9.5"
+                          Content="{Binding WorkerDrawerToggleLabel}"
+                          IsChecked="{Binding IsWorkerDrawerOpen, Mode=TwoWay}"
+                          IsVisible="{Binding !IsDiscoverMode}"
+                          ToolTip.Tip="{l:T ForgeActiveWorkersTitle}" />
+          </FlexPanel>
+        </Border>
 
-        <!-- Bottom Panel: Active Workers (while running/idle) OR Run Summary Dashboard (after run finishes) -->
+        <!-- Bottom Panel: Active Workers (when running or expanded) OR Run Summary Dashboard (after run finishes) -->
         <Panel Grid.Row="2">
           <!-- Active Workers Live Sub-Stage Bars -->
           <Border Classes="card" Padding="10,8" IsVisible="{Binding ShowWorkerPanel}">
             <StackPanel Spacing="5">
               <DockPanel>
-                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                  <TextBlock Classes="section" Text="{l:T ForgeActiveWorkersTitle}" VerticalAlignment="Center" />
-                  <ToggleButton Classes="chip" Padding="7,0" FontSize="9.5" Content="{l:T ForgeAuditLogToggle}"
-                                IsChecked="{Binding ShowAuditLog, Mode=TwoWay}" IsVisible="{Binding !IsDiscoverMode}"
-                                ToolTip.Tip="{l:T ForgeAuditLogTip}" />
-                </StackPanel>
+                <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T ForgeActiveWorkersTitle}" VerticalAlignment="Center" />
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#38BDF8" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Sweep" /></StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#A78BFA" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Funnel" /></StackPanel>
@@ -675,7 +743,6 @@
                   <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Multi-V" /></StackPanel>
                 </StackPanel>
               </DockPanel>
-              <TextBlock Classes="mono muted" FontSize="9.5" Text="{Binding AuditCountersText}" TextTrimming="CharacterEllipsis" IsVisible="{Binding !IsDiscoverMode}" />
               <StackPanel Spacing="6" IsVisible="{Binding ShowAutoTrainerStats}">
                 <Border Background="{DynamicResource BgControlBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1" CornerRadius="4" Padding="8,4">
                   <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding AutoTrainerStatsText}" TextTrimming="CharacterEllipsis" />

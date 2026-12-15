@@ -20,9 +20,22 @@ namespace ChipForge.Gui.Controls;
 public sealed class TrackerOrderMatrixControl : Control
 {
     public const double HeaderHeight = 38.0;
-    public const double BarGutterWidth = 36.0;
-    public const double CellWidth = 28.0;
+    public const double BarGutterWidth = 44.0;
+    public const double CellWidth = 30.0;
     public const double RowHeight = 21.0;
+
+    private static readonly StreamGeometry PlayTriangleGeo = BuildPlayTriangle();
+
+    private static StreamGeometry BuildPlayTriangle()
+    {
+        var g = new StreamGeometry();
+        using var ctx = g.Open();
+        ctx.BeginFigure(new Point(0.0, 0.0), isFilled: true);
+        ctx.LineTo(new Point(6.0, 4.0));
+        ctx.LineTo(new Point(0.0, 8.0));
+        ctx.EndFigure(isClosed: true);
+        return g;
+    }
 
     private static readonly Typeface MonoFont = new("JetBrains Mono, Cascadia Mono, Consolas, monospace");
     private static readonly Typeface MonoBoldFont = new(MonoFont.FontFamily, FontStyle.Normal, FontWeight.SemiBold);
@@ -265,6 +278,8 @@ public sealed class TrackerOrderMatrixControl : Control
             {
                 ctx.FillRectangle(PlayRowBrush, rowRect);
                 ctx.FillRectangle(AmberBrush, new Rect(0, y, 2.5, RowHeight));
+                using (ctx.PushTransform(Matrix.CreateTranslation(4.5, y + (RowHeight - 8.0) * 0.5)))
+                    ctx.DrawGeometry(AmberBrush, null, PlayTriangleGeo);
             }
 
             // Strophe boundary separator
@@ -276,12 +291,12 @@ public sealed class TrackerOrderMatrixControl : Control
                     ctx.DrawLine(StropheSepPen, new Point(0, y), new Point(totalW, y));
             }
 
-            // Bar label in left gutter (dim dot if same bar as previous order row)
+            // Bar label in left gutter (12px reserved left of text for play triangle)
             int bar = snap.BarForRow(rowStart);
             int prevBar = i > 0 ? snap.BarForRow(_positionRows[i - 1]) : -1;
             string barLbl = bar == prevBar ? "·" : $"T{bar}";
             var barFt = GetCachedText(barLbl, 9.5, mono: true, i == playIdx ? AmberBrush : MutedTextBrush);
-            ctx.DrawText(barFt, new Point(bar == prevBar ? 14 : 5, y + (RowHeight - barFt.Height) * 0.5));
+            ctx.DrawText(barFt, new Point(bar == prevBar ? 19 : 13, y + (RowHeight - barFt.Height) * 0.5));
 
             // Pattern cells for each voice
             for (int ch = 0; ch < voices; ch++)
@@ -324,7 +339,10 @@ public sealed class TrackerOrderMatrixControl : Control
                         ? VoiceTextBrushes[vci]
                         : MutedTextBrush);
                 var ft = GetCachedText(txt, 9.5, mono: true, txtBrush, isStartOfEntry);
-                ctx.DrawText(ft, new Point(x + (CellWidth - ft.Width) * 0.5, y + (RowHeight - ft.Height) * 0.5));
+                double textX = isLoopSlot
+                    ? x + 10.5 + (CellWidth - 10.5 - ft.Width) * 0.5
+                    : x + (CellWidth - ft.Width) * 0.5;
+                ctx.DrawText(ft, new Point(textX, y + (RowHeight - ft.Height) * 0.5));
 
                 // Tiny repeat / transpose dot indicators on start cell
                 if (isStartOfEntry && (entry.RepeatCount > 1 || entry.Transpose != 0))
@@ -349,8 +367,8 @@ public sealed class TrackerOrderMatrixControl : Control
         ctx.FillRectangle(HeaderBgBrush, new Rect(0, hy, totalW, HeaderHeight));
         ctx.DrawLine(ChipSepPen, new Point(0, hy + HeaderHeight), new Point(totalW, hy + HeaderHeight));
 
-        var titleFt = GetCachedText("ORDER", 9.5, mono: false, MutedTextBrush, bold: true);
-        ctx.DrawText(titleFt, new Point(5, hy + 20));
+        var titleFt = GetCachedText("ORDER", 9.0, mono: false, MutedTextBrush, bold: true);
+        ctx.DrawText(titleFt, new Point(8, hy + 20));
 
         for (int chip = 0; chip < snap.NumSids; chip++)
         {
@@ -397,7 +415,18 @@ public sealed class TrackerOrderMatrixControl : Control
             string sharedHint = sharedChannels > 1
                 ? $"\n{Loc.Format("TrackerSharedPatternTip", $"P{entry.PatternId:X2}", sharedChannels)}"
                 : "";
-            ToolTip.SetTip(this, $"SID {(ch / 3) + 1} V{(ch % 3) + 1} · Ord #{entry.OrderIndex:X2} · Pattern {entry.PatternId:X2} (Takt {snap.BarForRow(entry.StartRow)}, {entry.PatternLength} Rows{rep}{tr}{loopTag}){sharedHint}");
+            ToolTip.SetTip(this, Loc.Format(
+                "TrackerOrderCellTip",
+                (ch / 3) + 1,
+                (ch % 3) + 1,
+                $"{entry.OrderIndex:X2}",
+                $"{entry.PatternId:X2}",
+                snap.BarForRow(entry.StartRow),
+                entry.PatternLength,
+                rep,
+                tr,
+                loopTag,
+                sharedHint));
         }
         else if (HoveredPatternId != -1)
         {

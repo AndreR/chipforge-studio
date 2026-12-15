@@ -154,7 +154,11 @@ public sealed partial class MainViewModel : ObservableObject
             ActiveWorkspace = Workspace.Tracker;
         };
         Log.ErrorLogged += _ => { if (AutoOpenConsoleOnError) ConsoleOpen = true; };
-        Loc.Instance.PropertyChanged += (_, _) => RaiseLocalizedTexts();
+        Loc.Instance.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is null or "" or "Item[]")
+                RaiseLocalizedTexts();
+        };
 
         _settingsSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         _settingsSaveTimer.Tick += (_, _) => { _settingsSaveTimer.Stop(); SaveSettings(); };
@@ -248,7 +252,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private Workspace _activeWorkspace = Workspace.Project;
     [ObservableProperty] private bool _canReturnToTracker;
     [ObservableProperty] private bool _consoleOpen;
-    [ObservableProperty] private double _consoleHeight = 200;
+    [ObservableProperty] private double _consoleHeight = 135;
     [ObservableProperty] private bool _monitorOpen = true;
     [ObservableProperty] private bool _monitorStageOpen;
     [ObservableProperty] private bool _stageHud = true;
@@ -328,10 +332,17 @@ public sealed partial class MainViewModel : ObservableObject
         && Tracker.SelectedSubColumn is TrackerSubColumn.FxCmd or TrackerSubColumn.FxDataHi or TrackerSubColumn.FxDataLo;
 
     public string StatusBarContextText => ShowCliPreview
-        ? CliPreview
+        ? FormatCliSummary()
         : (IsTrackerFxColumnActive
             ? Loc.Instance["StatusBarTrackerFxHint"]
             : Loc.Instance["StatusBarStandaloneHint"]);
+
+    private string FormatCliSummary()
+    {
+        string raw = (Session.InputPath ?? "").Trim().TrimEnd('\\', '/');
+        string name = Session.HasMidi ? Session.MidiFileName : Path.GetFileName(raw);
+        return string.IsNullOrWhiteSpace(name) ? CliPreview : $"{name} → .sng";
+    }
 
     public string StatusBarContextTip => ShowCliPreview
         ? CliPreview
@@ -460,7 +471,10 @@ public sealed partial class MainViewModel : ObservableObject
     public bool AutoOpenConsoleOnError { get; set; } = true;
 
     public List<string> Languages { get; }
-    public List<string> PresetNames => [
+    public ObservableCollection<string> PresetNames { get; } = new(BuildPresetNames());
+
+    private static string[] BuildPresetNames() =>
+    [
         ProjectSession.PresetDisplayName(ProjectSession.PresetStandard),
         ProjectSession.PresetDisplayName(ProjectSession.PresetMulti2),
         ProjectSession.PresetDisplayName(ProjectSession.PresetMulti3),
@@ -678,7 +692,19 @@ public sealed partial class MainViewModel : ObservableObject
     private void RaiseLocalizedTexts()
     {
         MidiInput.RefreshDevices();
-        OnPropertyChanged(nameof(PresetNames));
+        string[] updatedPresets = BuildPresetNames();
+        for (int i = 0; i < updatedPresets.Length; i++)
+        {
+            if (i < PresetNames.Count)
+            {
+                if (!string.Equals(PresetNames[i], updatedPresets[i], StringComparison.Ordinal))
+                    PresetNames[i] = updatedPresets[i];
+            }
+            else
+            {
+                PresetNames.Add(updatedPresets[i]);
+            }
+        }
         OnPropertyChanged(nameof(WorkspaceTitle));
         OnPropertyChanged(nameof(UndoTip));
         OnPropertyChanged(nameof(RedoTip));
