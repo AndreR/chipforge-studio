@@ -57,7 +57,7 @@ public static class SidVideoExporter
             psi.ArgumentList.Add("-f");
             psi.ArgumentList.Add("lavfi");
             psi.ArgumentList.Add("-i");
-            psi.ArgumentList.Add("nullsrc=s=128x128");
+            psi.ArgumentList.Add("nullsrc=s=256x256");
             psi.ArgumentList.Add("-frames:v");
             psi.ArgumentList.Add("1");
             psi.ArgumentList.Add("-c:v");
