@@ -95,7 +95,8 @@ public sealed class SidFontWorkflowTests : IDisposable
             Assert.True(qSust.IsExact);
 
             Assert.False(qLegatoAlias.IsExact);
-            Assert.StartsWith("↪", qLegatoAlias.MainText, StringComparison.Ordinal);
+            Assert.True(qLegatoAlias.IsAlias);
+            Assert.Equal(0.18f.ToString("F2", Loc.Instance.CurrentCulture), qLegatoAlias.MainText);
 
             Assert.False(qUnbuilt.IsExact);
             Assert.Equal("·", qUnbuilt.MainText);
@@ -134,9 +135,9 @@ public sealed class SidFontWorkflowTests : IDisposable
                 Assert.Same(tierCardRefsBefore[i], sf.TierCards[i]);
 
             Assert.True(qLegatoAlias.IsSelected);
-            Assert.Contains("↪", sf.ActiveCellSummary);
+            Assert.Contains("AL →", sf.ActiveCellSummary);
 
-            // Switch SelectedEntry to Drum entry (Loss 1.10f -> Green for drums, would be Red for melodic)
+            // Switch SelectedEntry to Drum entry (Loss 1.10f <= DrumVeryCloseMax 1.60f -> VeryClose emerald green for drums, Compromise for melodic)
             sf.SelectEntry(drumItem);
             Dispatcher.UIThread.RunJobs();
 
@@ -147,8 +148,8 @@ public sealed class SidFontWorkflowTests : IDisposable
             Assert.True(drumExactQuad.IsExact);
             var drumDryCard = Assert.Single(sf.SingleSid1vCards, c => c.Kind == SidFontTierKinds.Dry1v);
             Assert.True(drumDryCard.IsStored);
-            Assert.Equal(Color.Parse("#84CC16"), ExtractBrushColor(drumDryCard.AccentBrush));
-            Assert.Equal(Color.Parse("#84CC16"), ExtractBrushColor(drumExactQuad.AccentBrush));
+            Assert.Equal(Color.Parse("#10B981"), ExtractBrushColor(drumDryCard.AccentBrush));
+            Assert.Equal(Color.Parse("#10B981"), ExtractBrushColor(drumExactQuad.AccentBrush));
 
             // Verify audition methods guard and execute safely without throwing
             sf.AuditionSingleNote();
@@ -602,6 +603,36 @@ public sealed class SidFontWorkflowTests : IDisposable
                 Layers = [cross2vLayer0, cross2vLayer1],
             });
         }
+        pack.Bank.Entries.Add(new SidFontEntry
+        {
+            Id = "gm:040",
+            Name = "Violin",
+            Category = SidFontCategories.ForGmProgram(40),
+            GmProgram = 40,
+            Cells =
+            [
+                new SidFontCell
+                {
+                    Register = "mid",
+                    Duration = "short",
+                    VelocityBand = "mid",
+                    Articulation = "retrigger",
+                    LoudnessDb = -1.0f,
+                    Tiers =
+                    [
+                        new SidFontTier
+                        {
+                            Kind = SidFontTierKinds.Dry1v,
+                            Voices = 1,
+                            Chips = ["8580"],
+                            NeedsFilter = false,
+                            Loss = 0.20f,
+                            Layers = [pack.Bank.Entries[0].Cells[0].Tiers[0].Layers[0]],
+                        },
+                    ],
+                },
+            ],
+        });
         SidFontArchive.Save(sidFontPath, pack);
 
         string midiPath = Path.Combine(_tempDir, "two_track.mid");
@@ -852,7 +883,11 @@ public sealed class SidFontWorkflowTests : IDisposable
             Assert.True(PreviewAudioService.GetStatus().IsPlaying, "Full play did not start.");
             Assert.Contains(PreviewAudioService.LastPreviewTimeline, n => n.SidInstId == violinDef.Id);
             Assert.Contains(PreviewAudioService.LastPreviewTimeline, n => n.SidInstId == oboeDef.Id);
-            Assert.Contains(PreviewAudioService.LastPreviewTimeline, n => n.SidInstId == oboeDef.DualLayerInstId);
+            var oboeLayerIds = PreviewAudioService.LastSidInstruments
+                .Where(i => i.Id == oboeDef.DualLayerInstId || i.BakedFromInstId == oboeDef.DualLayerInstId)
+                .Select(i => i.Id)
+                .ToHashSet();
+            Assert.Contains(PreviewAudioService.LastPreviewTimeline, n => oboeLayerIds.Contains(n.SidInstId));
         }
         finally
         {
@@ -911,8 +946,10 @@ public sealed class SidFontWorkflowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             int violinId = vm.Synth.Selected!.Id;
 
-            vm.SidFont.SelectEntry(allEntries.First(e => e.Entry.GmProgram == 68));
+            var oboeEntry = allEntries.First(e => e.Entry.GmProgram == 68);
+            vm.SidFont.SelectEntry(oboeEntry);
             Dispatcher.UIThread.RunJobs();
+            SelectFirstCellWithTier(vm.SidFont, oboeEntry.Entry, SidFontTierKinds.SameChip2v);
             vm.SidFont.SelectTierCard(SidFontTierKinds.SameChip2v);
             vm.Synth.ImportFromSidFont(vm.SidFont, replaceSelected: false, asVariant: false);
             Dispatcher.UIThread.RunJobs();
@@ -955,8 +992,13 @@ public sealed class SidFontWorkflowTests : IDisposable
             Assert.True(PreviewAudioService.GetStatus().IsPlaying);
 
             var tl = PreviewAudioService.LastPreviewTimeline;
+            var oboeSubIds = PreviewAudioService.LastSidInstruments
+                .Where(i => i.Id == oboeSubId || i.BakedFromInstId == oboeSubId)
+                .Select(i => i.Id)
+                .ToHashSet();
+            oboeSubIds.Add(oboeSubId);
             int oboeL0 = tl.Count(n => n.SidInstId == oboeId);
-            int oboeL1 = tl.Count(n => n.SidInstId == oboeSubId);
+            int oboeL1 = tl.Count(n => oboeSubIds.Contains(n.SidInstId));
             Assert.Contains(tl, n => n.SidInstId == violinId);
             Assert.True(oboeL0 >= 30, $"Expected >=30 Oboe L0 (#{oboeId}) notes, got {oboeL0}");
             Assert.True(oboeL1 >= 30, $"Expected >=30 Oboe L1 (#{oboeSubId}) notes (including slurs), got {oboeL1}");
@@ -1020,8 +1062,10 @@ public sealed class SidFontWorkflowTests : IDisposable
             vm.Synth.ImportFromSidFont(vm.SidFont, replaceSelected: false, asVariant: false);
             Dispatcher.UIThread.RunJobs();
 
-            vm.SidFont.SelectEntry(allEntries.First(e => e.Entry.GmProgram == 68));
+            var oboeEntry = allEntries.First(e => e.Entry.GmProgram == 68);
+            vm.SidFont.SelectEntry(oboeEntry);
             Dispatcher.UIThread.RunJobs();
+            SelectFirstCellWithTier(vm.SidFont, oboeEntry.Entry, SidFontTierKinds.SameChip2v);
             vm.SidFont.SelectTierCard(SidFontTierKinds.SameChip2v);
             vm.Synth.ImportFromSidFont(vm.SidFont, replaceSelected: false, asVariant: false);
             Dispatcher.UIThread.RunJobs();
@@ -1310,5 +1354,15 @@ public sealed class SidFontWorkflowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             win.Close();
         }
+    }
+
+    private static void SelectFirstCellWithTier(SidFontViewModel sf, SidFontEntry entry, string tierKind)
+    {
+        var cell = entry.Cells.First(c => c.Tiers.Any(t => string.Equals(t.Kind, tierKind, StringComparison.OrdinalIgnoreCase)));
+        int ri = Array.IndexOf(sf.RegisterOptions, cell.Register);
+        int vi = Array.IndexOf(sf.VelocityOptions, cell.VelocityBand);
+        int di = Array.IndexOf(sf.DurationOptions, cell.Duration);
+        int ai = Array.IndexOf(sf.ArticulationOptions, cell.Articulation);
+        sf.SelectSamplerQuad(ri, vi, di, ai, audition: false);
     }
 }

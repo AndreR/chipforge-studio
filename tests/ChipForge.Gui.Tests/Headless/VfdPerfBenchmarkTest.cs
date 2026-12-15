@@ -192,7 +192,7 @@ public class VfdPerfBenchmarkTest
         vfdHeadersOnlyOp.RenderSkia(canvas);
         vfdPlusRollOp.RenderSkia(canvas);
         vfdOp.RenderSkia(canvas);
-        VfdDisplayControl.DrawTelemetryBar(canvas, new SKRect(0, 0, W, 28), "T021 $289", 1, "PAL 1X 50HZ", "9/9", true, "-5.4DB", 0.85f, false, 60, "120 BPM", false, true, "18.5/32.0K", 0, "54/312 17%", 0, null, "TESTSONG", "TESTER", "", 0);
+        VfdDisplayControl.DrawTelemetryBar(canvas, new SKRect(0, 0, W, 28), "T021 $289", 1, "PAL 1X 50HZ", "9/9", true, "-5.4DB", 0.85f, false, 60, "120 BPM", false, true, "18.5/32.0K", 0, "54/312 17%", 0, null, "TESTSONG", "TESTER", "", 0, 0.0);
 
         const int frames = 60;
         var sw = Stopwatch.StartNew();
@@ -217,7 +217,7 @@ public class VfdPerfBenchmarkTest
 
         sw.Restart();
         for (int f = 0; f < frames; f++)
-            VfdDisplayControl.DrawTelemetryBar(canvas, new SKRect(0, 0, W, 28), "T021 $289", 1, "PAL 1X 50HZ", "9/9", true, "-5.4DB", 0.85f, false, 60, "120 BPM", false, true, "18.5/32.0K", 0, "54/312 17%", 0, null, "TESTSONG", "TESTER", "", 0);
+            VfdDisplayControl.DrawTelemetryBar(canvas, new SKRect(0, 0, W, 28), "T021 $289", 1, "PAL 1X 50HZ", "9/9", true, "-5.4DB", 0.85f, false, 60, "120 BPM", false, true, "18.5/32.0K", 0, "54/312 17%", 0, null, "TESTSONG", "TESTER", "", 0, 0.0);
         sw.Stop();
         double vfdBarMs = sw.Elapsed.TotalMilliseconds / frames;
 
