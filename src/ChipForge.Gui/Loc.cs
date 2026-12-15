@@ -19,6 +19,21 @@ public sealed class Loc : INotifyPropertyChanged
 
     public string CurrentLanguage => _language;
 
+    public CultureInfo CurrentCulture => _language switch
+    {
+        "de" => CultureInfo.GetCultureInfo("de-DE"),
+        "en" => CultureInfo.GetCultureInfo("en-US"),
+        "es" => CultureInfo.GetCultureInfo("es-ES"),
+        "fi" => CultureInfo.GetCultureInfo("fi-FI"),
+        "fr" => CultureInfo.GetCultureInfo("fr-FR"),
+        "hu" => CultureInfo.GetCultureInfo("hu-HU"),
+        "it" => CultureInfo.GetCultureInfo("it-IT"),
+        "nl" => CultureInfo.GetCultureInfo("nl-NL"),
+        "pl" => CultureInfo.GetCultureInfo("pl-PL"),
+        "sv" => CultureInfo.GetCultureInfo("sv-SE"),
+        _ => CultureInfo.InvariantCulture,
+    };
+
     public string this[string key]
     {
         get
@@ -32,7 +47,7 @@ public sealed class Loc : INotifyPropertyChanged
     }
 
     public static string Format(string key, params object[] args)
-        => string.Format(CultureInfo.CurrentCulture, Instance[key], args);
+        => string.Format(Instance.CurrentCulture, Instance[key], args);
 
     private Loc()
     {
@@ -57,6 +72,7 @@ public sealed class Loc : INotifyPropertyChanged
         _language = normalized;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("Item[]"));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CurrentLanguage)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CurrentCulture)));
     }
 
     private void LoadEmbeddedFallbackEn()

@@ -92,7 +92,7 @@ public sealed class MidiInputService : IDisposable
         get => _selectedDeviceIndex;
         set
         {
-            if (_suppressSelectionApply)
+            if (_suppressSelectionApply || value < 0)
                 return;
             int clamped = Math.Clamp(value, 0, Math.Max(0, DeviceNames.Count - 1));
             if (clamped == _selectedDeviceIndex)
@@ -118,9 +118,16 @@ public sealed class MidiInputService : IDisposable
             _suppressSelectionApply = true;
             try
             {
-                DeviceNames.Clear();
-                foreach (var item in desired)
-                    DeviceNames.Add(item);
+                int common = Math.Min(DeviceNames.Count, desired.Count);
+                for (int i = 0; i < common; i++)
+                {
+                    if (!string.Equals(DeviceNames[i], desired[i], StringComparison.Ordinal))
+                        DeviceNames[i] = desired[i];
+                }
+                while (DeviceNames.Count < desired.Count)
+                    DeviceNames.Add(desired[DeviceNames.Count]);
+                while (DeviceNames.Count > desired.Count)
+                    DeviceNames.RemoveAt(DeviceNames.Count - 1);
             }
             finally
             {
