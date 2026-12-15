@@ -32,6 +32,16 @@
       <Setter Property="Background" Value="#04090C" />
       <Setter Property="BorderBrush" Value="#1C3442" />
     </Style>
+    <Style Selector="Border#StageRegsBorder">
+      <Setter Property="Background" Value="#111317" />
+      <Setter Property="BorderBrush" Value="#262D38" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="Border#StageRegsBorder.vfd">
+      <Setter Property="Background" Value="#04090C" />
+      <Setter Property="BorderBrush" Value="#25323D" />
+    </Style>
   </UserControl.Styles>
 
   <ThemeVariantScope RequestedThemeVariant="Dark">
@@ -205,26 +215,34 @@
 
       <!-- Expandable Hardware VFD Display Strip (1..3 SID Tubes) -->
       <Grid Grid.Row="2" x:Name="VfdStripGrid" Background="#090B0F"
-            Margin="12,8,12,0" ColumnSpacing="12"
+            Margin="12,8,12,0" ColumnSpacing="0"
             IsVisible="{Binding #VfdToggle.IsChecked}">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*" />
-          <ColumnDefinition Width="*" />
-          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="0" />
+          <ColumnDefinition Width="0" />
+          <ColumnDefinition Width="0" />
+          <ColumnDefinition Width="0" />
         </Grid.ColumnDefinitions>
         <c:VfdDisplayControl Grid.Column="0" x:Name="VfdChip0" Height="96" />
-        <c:VfdDisplayControl Grid.Column="1" x:Name="VfdChip1" Height="96" />
-        <c:VfdDisplayControl Grid.Column="2" x:Name="VfdChip2" Height="96" />
+        <c:VfdDisplayControl Grid.Column="2" x:Name="VfdChip1" Height="96" IsVisible="False" />
+        <c:VfdDisplayControl Grid.Column="4" x:Name="VfdChip2" Height="96" IsVisible="False" />
       </Grid>
 
       <!-- Live $D400–$D418 SID Hardware Register Telemetry Strip (1..3 Chips) -->
-      <Border Grid.Row="3" x:Name="StageRegsBorder" Classes="stageHud" BorderThickness="0,1,0,1" Padding="14,5"
-              Margin="0,6,0,0" IsVisible="{Binding #RegsToggle.IsChecked}">
-        <StackPanel Spacing="2">
-          <TextBlock Name="StageRegChip0" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextWrapping="Wrap" />
-          <TextBlock Name="StageRegChip1" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextWrapping="Wrap" IsVisible="False" />
-          <TextBlock Name="StageRegChip2" Classes="mono" FontSize="10.5" Foreground="#9FB5D6" TextWrapping="Wrap" IsVisible="False" />
-        </StackPanel>
+      <Border Grid.Row="3" x:Name="StageRegsBorder" Classes="stageHud"
+              Classes.vfd="{Binding StageVfdMode}"
+              ClipToBounds="True"
+              Margin="12,8,12,0" IsVisible="{Binding #RegsToggle.IsChecked}">
+        <Panel>
+          <Grid x:Name="StageRegsMonoGrid"
+                Margin="12,5"
+                ColumnDefinitions="Auto,Auto,32*,Auto,32*,Auto,32*,Auto,33*"
+                RowDefinitions="Auto,Auto,Auto"
+                RowSpacing="2"
+                IsVisible="{Binding !StageVfdMode}" />
+          <c:VfdRegsPanelControl x:Name="VfdRegsPanel" IsVisible="{Binding StageVfdMode}" />
+        </Panel>
       </Border>
 
       <!-- Full-Size Adaptive SID Oscilloscope Stage -->

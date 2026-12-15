@@ -2062,27 +2062,32 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             Assert.Equal("$D", vm.Tracker.InspectorMasterVolText);
             Assert.NotNull(win.CaptureRenderedFrame());
 
-            // Also verify ScopeStageView $D400 Regs toggle and StageRegChip0/1/2 visibility + formatted text
+            // Also verify ScopeStageView $D400 Regs toggle in VFD=OFF (5-column Grid) and VFD=ON (VfdRegsPanel) modes
             vm.MonitorStageOpen = true;
             vm.StageRegs = true;
+            vm.StageVfdMode = false;
             Dispatcher.UIThread.RunJobs();
             var stageView = win.GetVisualDescendants().OfType<ChipForge.Gui.Shell.ScopeStageView>().Single();
             var stageRegsBorder = stageView.FindControl<Border>("StageRegsBorder");
-            var stageRegChip0 = stageView.FindControl<TextBlock>("StageRegChip0");
-            var stageRegChip1 = stageView.FindControl<TextBlock>("StageRegChip1");
-            var stageRegChip2 = stageView.FindControl<TextBlock>("StageRegChip2");
+            var stageRegsMonoGrid = stageView.FindControl<Grid>("StageRegsMonoGrid");
+            var vfdRegsPanel = stageView.FindControl<VfdRegsPanelControl>("VfdRegsPanel");
             Assert.NotNull(stageRegsBorder);
+            Assert.NotNull(stageRegsMonoGrid);
+            Assert.NotNull(vfdRegsPanel);
             Assert.True(stageRegsBorder!.IsVisible);
-            Assert.NotNull(stageRegChip0);
-            Assert.NotNull(stageRegChip1);
-            Assert.NotNull(stageRegChip2);
-            Assert.True(stageRegChip0!.IsVisible);
-            Assert.True(stageRegChip1!.IsVisible);
-            Assert.False(stageRegChip2!.IsVisible);
-            Assert.StartsWith("S1 $D400", stageRegChip0.Text);
-            Assert.StartsWith("S2 $D420", stageRegChip1.Text);
-            Assert.Contains("FLT CUT:", stageRegChip0.Text);
-            Assert.Contains("FLT CUT:", stageRegChip1.Text);
+            Assert.True(stageRegsMonoGrid!.IsVisible);
+            Assert.False(vfdRegsPanel!.IsVisible);
+            Assert.DoesNotContain("vfd", stageRegsBorder.Classes);
+            AssertStageMonoRowState(stageRegsMonoGrid, row: 0, visible: true, "S1 $D400");
+            AssertStageMonoRowState(stageRegsMonoGrid, row: 1, visible: true, "S2 $D420");
+            AssertStageMonoRowState(stageRegsMonoGrid, row: 2, visible: false, expectedChipHeader: null);
+            Assert.NotNull(win.CaptureRenderedFrame());
+
+            vm.StageVfdMode = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(stageRegsMonoGrid.IsVisible);
+            Assert.True(vfdRegsPanel.IsVisible);
+            Assert.Contains("vfd", stageRegsBorder.Classes);
             Assert.NotNull(win.CaptureRenderedFrame());
 
             // Without a rendered SID buffer (plain PCM buffer loaded + stopped) -> Register Inspector falls back to static "SNAP"
@@ -2950,11 +2955,39 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             Assert.Equal("$D455–$D458", filterRangeText.Text);
 
-            // 2. ScopeStageView telemetry lines use TextWrapping="Wrap"
+            // 2. ScopeStageView 5-column $D400 Regs cells use TextWrapping="Wrap" and render 3-SID in VFD=OFF / VFD=ON
             var stageView = win.GetVisualDescendants().OfType<ChipForge.Gui.Shell.ScopeStageView>().Single();
-            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, stageView.FindControl<TextBlock>("StageRegChip0")!.TextWrapping);
-            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, stageView.FindControl<TextBlock>("StageRegChip1")!.TextWrapping);
-            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, stageView.FindControl<TextBlock>("StageRegChip2")!.TextWrapping);
+            var stageRegsBorder = stageView.FindControl<Border>("StageRegsBorder");
+            var stageRegsMonoGrid = stageView.FindControl<Grid>("StageRegsMonoGrid");
+            var vfdRegsPanel = stageView.FindControl<VfdRegsPanelControl>("VfdRegsPanel");
+            Assert.NotNull(stageRegsBorder);
+            Assert.NotNull(stageRegsMonoGrid);
+            Assert.NotNull(vfdRegsPanel);
+            var monoCells = stageRegsMonoGrid!.Children.OfType<TextBlock>().ToList();
+            Assert.Equal(15, monoCells.Count);
+            Assert.All(monoCells, cell => Assert.Equal(Avalonia.Media.TextWrapping.Wrap, cell.TextWrapping));
+
+            vm.MonitorStageOpen = true;
+            vm.StageRegs = true;
+            vm.StageVfdMode = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(stageRegsBorder!.IsVisible);
+            Assert.True(stageRegsMonoGrid.IsVisible);
+            Assert.False(vfdRegsPanel!.IsVisible);
+            AssertStageMonoRowState(stageRegsMonoGrid, row: 0, visible: true, "S1 $D400");
+            AssertStageMonoRowState(stageRegsMonoGrid, row: 1, visible: true, "S2 $D420");
+            AssertStageMonoRowState(stageRegsMonoGrid, row: 2, visible: true, "S3 $D440");
+
+            vm.StageVfdMode = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(stageRegsMonoGrid.IsVisible);
+            Assert.True(vfdRegsPanel.IsVisible);
+            Assert.Contains("vfd", stageRegsBorder.Classes);
+
+            vm.StageVfdMode = false;
+            vm.StageRegs = false;
+            vm.MonitorStageOpen = false;
+            Dispatcher.UIThread.RunJobs();
 
             // 3. Shift+F1 overlay documents both Ctrl+L behaviors & localized Ctrl+Ins / Ctrl+Shift+Back
             Assert.Contains(Loc.Instance["TrackerScLoopPattern"], loopDescText!.Text, StringComparison.Ordinal);
@@ -3303,5 +3336,36 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             instruments, [pat],
             [new byte[] { 0x00, 0xFF, 0x00 }, new byte[] { 0x00, 0xFF, 0x00 }, new byte[] { 0x00, 0xFF, 0x00 }],
             tables, numSids: 1, sidModel: "8580", multispeed: 1);
+    }
+
+    private static readonly int[] StageRegCellCols = [0, 2, 4, 6, 8];
+
+    private static void AssertStageMonoRowState(Grid monoGrid, int row, bool visible, string? expectedChipHeader)
+    {
+        foreach (int col in StageRegCellCols)
+        {
+            var cell = monoGrid.Children
+                .OfType<TextBlock>()
+                .Single(tb => Grid.GetRow(tb) == row && Grid.GetColumn(tb) == col);
+            Assert.Equal(visible, cell.IsVisible);
+        }
+
+        if (!visible)
+            return;
+
+        string ReadText(int col)
+        {
+            var cell = monoGrid.Children
+                .OfType<TextBlock>()
+                .Single(tb => Grid.GetRow(tb) == row && Grid.GetColumn(tb) == col);
+            return string.Concat(cell.Inlines!.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text));
+        }
+
+        if (expectedChipHeader is not null)
+            Assert.Equal(expectedChipHeader, ReadText(0));
+        Assert.StartsWith("V1 F:", ReadText(2));
+        Assert.StartsWith("V2 F:", ReadText(4));
+        Assert.StartsWith("V3 F:", ReadText(6));
+        Assert.StartsWith("FLT CUT:", ReadText(8));
     }
 }
