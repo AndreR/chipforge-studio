@@ -57,8 +57,21 @@ public sealed partial class ProjectSession : ObservableObject
         _autoSaveTimer.Start();
     }
 
-    private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e) =>
+    private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+
         RebuildStyleOptions(keepSelection: true);
+        OnPropertyChanged(nameof(MultispeedLabel));
+        OnPropertyChanged(nameof(SoundFontLabel));
+        if (StandaloneSong is { } s)
+            MidiInfo = string.IsNullOrWhiteSpace(s.ImportedSngPath)
+                ? FormatStandaloneMidiInfo(s)
+                : FormatImportedSngMidiInfo(s);
+        else if (MidiStats is { } ms)
+            MidiInfo = ms.ToString();
+    }
 
     public void ClearDirty()
     {
@@ -230,7 +243,21 @@ public sealed partial class ProjectSession : ObservableObject
     [ObservableProperty] private int _reverbIndex;           // Auto, On, Off
     [ObservableProperty] private int _audibilityIndex;       // conservative, relaxed
     [ObservableProperty] private string _tempoText = "";
-    [ObservableProperty] private int _strophesIndex;         // 0 = Auto, 1 = Off, 2..6
+    private int _strophesIndex; // 0 = Auto, 1 = Off, 2..6
+    public int StrophesIndex
+    {
+        get => _strophesIndex;
+        set
+        {
+            if (value < 0) return;
+            SetProperty(ref _strophesIndex, value);
+        }
+    }
+
+    private static readonly System.ComponentModel.PropertyChangedEventArgs StrophesIndexChangedArgs = new(nameof(StrophesIndex));
+
+    internal void RefreshStrophesIndexBinding() =>
+        base.OnPropertyChanged(StrophesIndexChangedArgs);
     [ObservableProperty] private int _accompanyModeIndex;    // Auto, On, Off
     [ObservableProperty] private int _accompanyStyleIndex;
     [ObservableProperty] private bool _score = true;
@@ -943,7 +970,9 @@ public sealed partial class ProjectSession : ObservableObject
     public bool IsTripleSid => NumSids >= 3;
     public bool Is6581 => Sid1ModelIndex == 1;
     public int VoiceCount => NumSids * 3;
-    public string MultispeedLabel => Multispeed == 0 ? "0.5× · 25 Hz" : $"{Multispeed}× · {Multispeed * BaseHz} Hz";
+    public string MultispeedLabel => Multispeed == 0
+        ? $"{0.5.ToString("0.#", Loc.Instance.CurrentCulture)}× · {BaseHz / 2} Hz"
+        : $"{Multispeed}× · {Multispeed * BaseHz} Hz";
     private int BaseHz => VideoStandardIndex == 1 ? 60 : 50;
     public bool HasSoundFont => !string.IsNullOrWhiteSpace(SoundFontPath) && File.Exists(SoundFontPath);
     public string SoundFontLabel => HasSoundFont ? Path.GetFileName(SoundFontPath) : Loc.Instance["Sf2Fallback"];
@@ -1238,6 +1267,13 @@ public sealed partial class ProjectSession : ObservableObject
         LoadMidiData(path);
     }
 
+    private static string FormatStandaloneMidiInfo(StandaloneSongSpec s) =>
+        Loc.Format("StandaloneMidiInfo", s.Bars, Math.Round(s.Bpm), s.TsNum, s.TsDen);
+
+    private string FormatImportedSngMidiInfo(StandaloneSongSpec s) =>
+        string.Create(Loc.Instance.CurrentCulture,
+            $"SNG · {Path.GetFileName(s.ImportedSngPath ?? "")} · {NumSids}× SID · {s.Arrangement?.Patterns.Count ?? 0} {Loc.Instance["ProjectInfoPatterns"]} · ~{s.Bpm:F0} BPM");
+
     public void StartNewStandaloneSong(double bpm = 120.0, int bars = 16, int tsNum = 4, int tsDen = 4, int rowsPerBeat = 4, int? numSidsIndex = null)
     {
         UndoHistory.Clear();
@@ -1275,7 +1311,7 @@ public sealed partial class ProjectSession : ObservableObject
             SongTitle = "Untitled SID";
         _arrangementEdited = false;
         MidiStats = null;
-        MidiInfo = $"Standalone · {StandaloneSong.Bars} Takte · {StandaloneSong.Bpm:F0} BPM · {StandaloneSong.TsNum}/{StandaloneSong.TsDen}";
+        MidiInfo = FormatStandaloneMidiInfo(StandaloneSong);
         TrackSummaries = [];
         TrackOverrides = [];
         StrophePlan = [];
@@ -1311,7 +1347,7 @@ public sealed partial class ProjectSession : ObservableObject
         if (tsDen.HasValue) StandaloneSong.TsDen = tsDen.Value;
         if (StandaloneSong.Arrangement is { } arr && StandaloneSong.Bars > prevBars)
             AppendEmptyBarsToArrangement(arr, StandaloneSong.Bars - prevBars, StandaloneSong.BarRows);
-        MidiInfo = $"Standalone · {StandaloneSong.Bars} Takte · {StandaloneSong.Bpm:F0} BPM · {StandaloneSong.TsNum}/{StandaloneSong.TsDen}";
+        MidiInfo = FormatStandaloneMidiInfo(StandaloneSong);
         OptionsChanged?.Invoke();
     }
 
@@ -1440,7 +1476,7 @@ public sealed partial class ProjectSession : ObservableObject
         MutableArrangement = null;
         _arrangementEdited = false;
         MidiStats = null;
-        MidiInfo = $"SNG · {Path.GetFileName(sngPath)} · {parsed.NumSids}× SID · {parsed.Patterns.Count} Patterns · ~{parsed.EstimatedBpm:F0} BPM";
+        MidiInfo = FormatImportedSngMidiInfo(StandaloneSong);
         TrackSummaries = [];
         TrackOverrides = [];
         StrophePlan = [];
@@ -2428,11 +2464,12 @@ public sealed partial class ProjectSession : ObservableObject
 public sealed record MidiFileStats(int Tracks, int Notes, double Bpm, int TimeSigNum, int TimeSigDen, double DurationSec)
 {
     public string DurationText => $"{(int)(DurationSec / 60):D2}:{(int)(DurationSec % 60):D2}";
-    public string BpmText => Bpm.ToString("F1", CultureInfo.InvariantCulture);
+    public string BpmText => Bpm.ToString("F1", Loc.Instance.CurrentCulture);
     public string TimeSigText => $"{TimeSigNum}/{TimeSigDen}";
 
     public override string ToString() =>
-        $"MIDI: {Tracks} tracks · {Notes} notes · {BpmText} BPM · {TimeSigText} · ~{DurationText}";
+        string.Create(Loc.Instance.CurrentCulture,
+            $"MIDI: {Tracks} {Loc.Instance["MidiStatsTracksUnit"]} · {Notes} {Loc.Instance["MidiStatsNotesUnit"]} · {BpmText} BPM · {TimeSigText} · ~{DurationText}");
 
     public static MidiFileStats? TryRead(string path)
     {
