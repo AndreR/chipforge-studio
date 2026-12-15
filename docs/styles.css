@@ -616,7 +616,21 @@ code, pre, .mono {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 16px;
-  align-items: flex-start;
+  align-items: center;
+}
+
+.footer-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.footer-vb-logo {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
 }
 
 .footer-links {
