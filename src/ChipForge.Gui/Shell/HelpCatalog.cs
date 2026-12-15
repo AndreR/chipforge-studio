@@ -17,6 +17,7 @@ public sealed record HelpArticle(
     string Id,
     string Title,
     string Subtitle,
+    string SidebarSubtitle,
     Workspace? RelatedWorkspace,
     IReadOnlyList<HelpSection> Sections);
 
@@ -112,7 +113,8 @@ public static class HelpCatalog
                         sections.Add(new HelpSection(s.Heading ?? "", s.Body ?? "", rows));
                     }
                 }
-                list.Add(new HelpArticle(a.Id ?? "", a.Title ?? "", a.Subtitle ?? "", ws, sections));
+                string fullSubtitle = a.Subtitle ?? "";
+                list.Add(new HelpArticle(a.Id ?? "", a.Title ?? "", fullSubtitle, ShortenSidebarSubtitle(fullSubtitle), ws, sections));
             }
             return list;
         }
@@ -120,6 +122,55 @@ public static class HelpCatalog
         {
             return null;
         }
+    }
+
+    private static readonly string[] SubtitleSeparators =
+    [
+        ", ", " & ", " · ", " und ", " and ", " oder ", " or ", " et ", " y ", " e ", " ja ", " és ", " en ", " i ", " och "
+    ];
+
+    internal static string ShortenSidebarSubtitle(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+
+        string trimmed = raw.Trim();
+        var rawParts = trimmed.Split(SubtitleSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (rawParts.Length >= 2)
+        {
+            var terms = new List<string>(3);
+            int totalLen = 0;
+            foreach (var part in rawParts)
+            {
+                string clean = part.Trim().TrimEnd('-', '–', ',');
+                if (clean.Length == 0)
+                    continue;
+                if (terms.Count == 3)
+                    break;
+                int addedLen = terms.Count == 0 ? clean.Length : 3 + clean.Length; // " · "
+                if (terms.Count > 0 && totalLen + addedLen > 38)
+                    break;
+                if (terms.Count == 0 && clean.Length > 38)
+                    return TrimAtWordBoundary(clean, 38);
+                terms.Add(clean);
+                totalLen += addedLen;
+            }
+            if (terms.Count > 0)
+                return string.Join(" · ", terms);
+        }
+
+        return trimmed.Length <= 38 ? trimmed : TrimAtWordBoundary(trimmed, 38);
+    }
+
+    private static string TrimAtWordBoundary(string text, int maxLen)
+    {
+        if (text.Length <= maxLen)
+            return text;
+        int cut = text.LastIndexOf(' ', maxLen);
+        if (cut >= 12)
+            return text[..cut].TrimEnd(',', '-', '–', ' ');
+        return text[..maxLen].TrimEnd(',', '-', '–', ' ');
     }
 
     private sealed class HelpCatalogDto

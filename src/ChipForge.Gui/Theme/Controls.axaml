@@ -48,7 +48,7 @@
       <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="{DynamicResource TextOnAccentColor}" />
       <SolidColorBrush x:Key="AccentButtonForegroundDisabled" Color="{DynamicResource TextMutedColor}" />
 
-      <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="{DynamicResource AccentColor}" />
+      <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="{DynamicResource VfdCyanSoftColor}" />
       <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="{DynamicResource BgHoverColor}" />
 
       <SolidColorBrush x:Key="TextControlBackground" Color="{DynamicResource BgInputColor}" />
@@ -90,14 +90,14 @@
       <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="{DynamicResource LineStrongColor}" />
       <SolidColorBrush x:Key="ComboBoxItemBackgroundPointerOver" Color="{DynamicResource BgHoverColor}" />
       <SolidColorBrush x:Key="ComboBoxItemBackgroundPressed" Color="{DynamicResource BgActiveColor}" />
-      <SolidColorBrush x:Key="ComboBoxItemBackgroundSelected" Color="{DynamicResource AccentSoftColor}" />
-      <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPointerOver" Color="{DynamicResource AccentSoftColor}" />
-      <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPressed" Color="{DynamicResource AccentSoftColor}" />
+      <SolidColorBrush x:Key="ComboBoxItemBackgroundSelected" Color="{DynamicResource VfdCyanSoftColor}" />
+      <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPointerOver" Color="{DynamicResource VfdCyanSoftColor}" />
+      <SolidColorBrush x:Key="ComboBoxItemBackgroundSelectedPressed" Color="{DynamicResource VfdCyanSoftColor}" />
       <Thickness x:Key="ComboBoxBorderThemeThickness">1</Thickness>
 
-      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="{DynamicResource AccentColor}" />
-      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="{DynamicResource AccentHoverColor}" />
-      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="{DynamicResource AccentPressedColor}" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="{DynamicResource VfdCyanColor}" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="{DynamicResource VfdCyanTextColor}" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="{DynamicResource VfdCyanColor}" />
       <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUnchecked" Color="{DynamicResource LineStrongColor}" />
       <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUnchecked" Color="{DynamicResource BgInputColor}" />
       <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUncheckedPointerOver" Color="{DynamicResource BgHoverColor}" />
@@ -174,7 +174,7 @@
         </Style>
         <Style Selector="^:checked">
           <Setter Property="Background" Value="{DynamicResource BgActiveBrush}" />
-          <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+          <Setter Property="Foreground" Value="{DynamicResource VfdCyanTextBrush}" />
           <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <Style Selector="^:disabled">
@@ -232,7 +232,7 @@
         <Setter Property="Padding" Value="8,0" />
         <Setter Property="MinHeight" Value="22" />
         <Setter Property="FontSize" Value="11" />
-        <Setter Property="CornerRadius" Value="11" />
+        <Setter Property="CornerRadius" Value="4" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
           <ControlTemplate>
@@ -257,9 +257,9 @@
           <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
         </Style>
         <Style Selector="^:checked">
-          <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
-          <Setter Property="BorderBrush" Value="{DynamicResource AccentLineBrush}" />
-          <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+          <Setter Property="Background" Value="{DynamicResource VfdCyanSoftBrush}" />
+          <Setter Property="BorderBrush" Value="{DynamicResource VfdCyanLineBrush}" />
+          <Setter Property="Foreground" Value="{DynamicResource VfdCyanTextBrush}" />
         </Style>
       </ControlTheme>
 
@@ -331,7 +331,7 @@
           </ControlTemplate>
         </Setter>
         <Style Selector="^:checked">
-          <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+          <Setter Property="Background" Value="{DynamicResource VfdCyanBrush}" />
         </Style>
         <Style Selector="^:checked /template/ Ellipse#PART_Knob">
           <Setter Property="RenderTransform" Value="translateX(12px)" />
@@ -675,7 +675,7 @@
   <Style Selector="TextBlock.value">
     <Setter Property="FontFamily" Value="{DynamicResource MonoFont}" />
     <Setter Property="FontSize" Value="11" />
-    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource VfdCyanTextBrush}" />
     <Setter Property="VerticalAlignment" Value="Center" />
   </Style>
   <Style Selector="TextBlock.lcd">

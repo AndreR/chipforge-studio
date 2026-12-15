@@ -1,0 +1,67 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ChipForge.Gui.Shell.StudioConfirmDialog"
+        Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
+        Width="472" SizeToContent="Height"
+        CanResize="False"
+        CanMaximize="False"
+        CanMinimize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="38"
+        Background="{DynamicResource BgBaseBrush}">
+  <Grid RowDefinitions="38,Auto,Auto" Background="{DynamicResource BgBaseBrush}">
+
+    <!-- Integrated Studio Titlebar (left reserved for native OS title, right for single close button) -->
+    <Border Grid.Row="0" Height="38"
+            Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource LineSubtleBrush}"
+            BorderThickness="0,0,0,1"
+            Padding="16,0,56,0"
+            PointerPressed="OnTitleBarPointerPressed" />
+
+    <!-- Body -->
+    <Border Grid.Row="1" Padding="20,18,20,18" Background="{DynamicResource BgBaseBrush}">
+      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
+        <Border Name="IconBadge" Grid.Column="0"
+                Width="34" Height="34" CornerRadius="6"
+                Background="{DynamicResource AccentSoftBrush}"
+                VerticalAlignment="Top" Margin="0,1,0,0">
+          <PathIcon Name="DialogIcon" Width="18" Height="18"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Foreground="{DynamicResource AccentBrush}"
+                    Data="{StaticResource IconWarning}" />
+        </Border>
+        <TextBlock Name="MessageText" Grid.Column="1"
+                   FontSize="12.5" LineHeight="19"
+                   Foreground="{DynamicResource TextPrimaryBrush}"
+                   VerticalAlignment="Center"
+                   TextWrapping="Wrap" />
+      </Grid>
+    </Border>
+
+    <!-- Studio Action Footer -->
+    <Border Grid.Row="2"
+            Background="{DynamicResource BgPanelBrush}"
+            BorderBrush="{DynamicResource LineSubtleBrush}"
+            BorderThickness="0,1,0,0"
+            Padding="18,12">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Name="CancelBtn" IsCancel="True" MinWidth="88" Padding="14,6"
+                  HorizontalContentAlignment="Center"
+                  Click="OnCancelClick" />
+          <Button Name="SecondaryBtn" IsVisible="False" MinWidth="88" Padding="14,6"
+                  HorizontalContentAlignment="Center"
+                  Click="OnSecondaryClick" />
+        </StackPanel>
+        <Button Name="PrimaryBtn" Grid.Column="2" Classes="primary" MinWidth="108" Padding="16,6"
+                Margin="16,0,0,0"
+                HorizontalContentAlignment="Center"
+                Click="OnPrimaryClick" />
+      </Grid>
+    </Border>
+
+  </Grid>
+</Window>

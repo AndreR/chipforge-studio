@@ -3,9 +3,9 @@
         xmlns:l="using:ChipForge.Gui"
         xmlns:shell="using:ChipForge.Gui.Shell"
         x:Class="ChipForge.Gui.Shell.HelpWindow"
-        Title="ChipForge Studio — Hilfe"
+        Title="{l:T HelpWindowTitle}"
         Icon="avares://ChipForge.Gui/Assets/chipforge.ico"
-        Width="900" Height="640"
+        Width="920" Height="640"
         MinWidth="680" MinHeight="480"
         WindowStartupLocation="CenterOwner"
         ExtendClientAreaToDecorationsHint="True"
@@ -44,7 +44,7 @@
     </Border>
 
     <!-- Main 2-Pane Manual Layout -->
-    <Grid Grid.Row="1" ColumnDefinitions="235,*">
+    <Grid Grid.Row="1" ColumnDefinitions="256,*">
 
       <!-- Left Chapter Sidebar -->
       <Border Grid.Column="0" Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,1,0" Padding="8">
