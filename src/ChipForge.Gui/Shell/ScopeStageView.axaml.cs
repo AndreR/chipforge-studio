@@ -2,7 +2,9 @@ using System;
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Media;
 using ChipForge.Core;
 using ChipForge.Gui.Controls;
@@ -37,6 +39,51 @@ public partial class ScopeStageView : UserControl
     private static readonly ChipFilterState OffFilterState = new("OFF", 0, 0, 0, false);
     private static readonly IBrush TempoNormalBrush = new SolidColorBrush(Color.Parse("#3DD6C6"));
     private static readonly IBrush TempoModifiedBrush = new SolidColorBrush(Color.Parse("#FFB257"));
+    private static readonly IBrush RegLabelBrush = new SolidColorBrush(Color.Parse("#6F7C94"));
+    private static readonly IBrush RegValueBrush = new SolidColorBrush(Color.Parse("#E6EEF8"));
+    private static readonly IBrush RegCyanBrush = new SolidColorBrush(VfdDisplayControl.VfdCyan);
+    private static readonly IBrush RegWaveIdleBrush = new SolidColorBrush(Color.Parse("#9FB5D6"));
+    private static readonly IBrush RegDimBrush = new SolidColorBrush(Color.Parse("#526078"));
+    private static readonly IBrush RegDividerBrush = new SolidColorBrush(Color.Parse("#1A2231"));
+
+    private sealed class MonoVoiceRuns
+    {
+        public readonly Run Prefix = new();
+        public readonly Run Freq = new();
+        public readonly Run Pw = new();
+        public readonly Run Ctrl = new();
+        public readonly Run Wave = new();
+    }
+
+    private sealed class MonoRegRow
+    {
+        public readonly TextBlock ChipCell = new() { FontSize = 10.0, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        public readonly TextBlock V1Cell = new() { FontSize = 10.0, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        public readonly TextBlock V2Cell = new() { FontSize = 10.0, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        public readonly TextBlock V3Cell = new() { FontSize = 10.0, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        public readonly TextBlock FltCell = new() { FontSize = 10.0, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+
+        public readonly Run ChipLabel = new() { Foreground = RegLabelBrush };
+        public readonly Run ChipAddr = new() { Foreground = RegCyanBrush, FontWeight = FontWeight.SemiBold };
+        public readonly MonoVoiceRuns V1 = new();
+        public readonly MonoVoiceRuns V2 = new();
+        public readonly MonoVoiceRuns V3 = new();
+        public readonly Run FltLabel = new();
+        public readonly Run Cut = new();
+        public readonly Run Res = new();
+        public readonly Run Route = new();
+        public readonly Run Mode = new();
+        public readonly Run Vol = new();
+
+        public void SetVisible(bool visible)
+        {
+            ChipCell.IsVisible = visible;
+            V1Cell.IsVisible = visible;
+            V2Cell.IsVisible = visible;
+            V3Cell.IsVisible = visible;
+            FltCell.IsVisible = visible;
+        }
+    }
 
     private MainViewModel? _vm;
     private readonly float[] _vfdBusPeaks = new float[3];
@@ -57,6 +104,15 @@ public partial class ScopeStageView : UserControl
     private int _cachedRamStatus;
     private string _cachedRasterText = "";
     private int _cachedRasterStatus;
+
+    private readonly MonoRegRow[] _monoRegRows = new MonoRegRow[3];
+    private readonly Border[] _monoRegDividers = new Border[4];
+    private readonly VfdRegChipData[] _vfdRegRowsBuf = new VfdRegChipData[3];
+    private readonly byte[] _lastRegSnapshot = new byte[3 * 25];
+    private readonly bool[] _lastRegValid = new bool[3];
+    private readonly string[] _lastRegAddr = ["", "", ""];
+    private int _lastRegChips = -1;
+    private bool? _lastRegVfdMode;
 
     private bool _rafRunning;
     private bool _rafScheduled;
@@ -80,6 +136,7 @@ public partial class ScopeStageView : UserControl
     public ScopeStageView()
     {
         InitializeComponent();
+        InitMonoRegGrid();
         StageScope.VoiceMuteToggled += v => _vm?.Preview.ToggleChannelMute(v);
         StageScope.VoiceSoloToggled += v => _vm?.Preview.ToggleChannelSolo(v);
         VfdTelemetryBar.TempoClicked += ToggleTempoDisplayMode;
@@ -90,6 +147,85 @@ public partial class ScopeStageView : UserControl
             if (e.Property == IsVisibleProperty && StageRegsBorder.IsVisible && IsVisible && _vm is not null && !_offlineConfig.HasValue)
                 OnStageFrame();
         };
+        VfdRegsPanel.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty && StageRegsBorder.IsVisible && IsVisible && _vm is not null && !_offlineConfig.HasValue)
+                OnStageFrame();
+        };
+    }
+
+    private void InitMonoRegGrid()
+    {
+        static Run Muted(string text) => new(text) { Foreground = RegLabelBrush };
+
+        static void PopulateVoiceCell(TextBlock tb, MonoVoiceRuns runs)
+        {
+            tb.Classes.Add("mono");
+            tb.Inlines!.Add(runs.Prefix);
+            tb.Inlines.Add(Muted(" F:"));
+            tb.Inlines.Add(runs.Freq);
+            tb.Inlines.Add(Muted(" PW:"));
+            tb.Inlines.Add(runs.Pw);
+            tb.Inlines.Add(Muted(" C:"));
+            tb.Inlines.Add(runs.Ctrl);
+            tb.Inlines.Add(Muted(" "));
+            tb.Inlines.Add(runs.Wave);
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            var div = new Border
+            {
+                Width = 1,
+                Background = RegDividerBrush,
+                Margin = new Thickness(7, 1, 9, 1),
+                VerticalAlignment = VerticalAlignment.Stretch,
+            };
+            Grid.SetColumn(div, i * 2 + 1);
+            Grid.SetRow(div, 0);
+            _monoRegDividers[i] = div;
+            StageRegsMonoGrid.Children.Add(div);
+        }
+
+        for (int r = 0; r < 3; r++)
+        {
+            var row = new MonoRegRow();
+            row.ChipCell.Classes.Add("mono");
+            row.ChipCell.Inlines!.Add(row.ChipLabel);
+            row.ChipCell.Inlines.Add(Muted(" "));
+            row.ChipCell.Inlines.Add(row.ChipAddr);
+
+            PopulateVoiceCell(row.V1Cell, row.V1);
+            PopulateVoiceCell(row.V2Cell, row.V2);
+            PopulateVoiceCell(row.V3Cell, row.V3);
+
+            row.FltCell.Classes.Add("mono");
+            row.FltCell.Inlines!.Add(row.FltLabel);
+            row.FltCell.Inlines.Add(Muted(" CUT:"));
+            row.FltCell.Inlines.Add(row.Cut);
+            row.FltCell.Inlines.Add(Muted(" R:"));
+            row.FltCell.Inlines.Add(row.Res);
+            row.FltCell.Inlines.Add(Muted(" "));
+            row.FltCell.Inlines.Add(row.Route);
+            row.FltCell.Inlines.Add(Muted(" "));
+            row.FltCell.Inlines.Add(row.Mode);
+            row.FltCell.Inlines.Add(Muted(" V:"));
+            row.FltCell.Inlines.Add(row.Vol);
+
+            Grid.SetRow(row.ChipCell, r); Grid.SetColumn(row.ChipCell, 0);
+            Grid.SetRow(row.V1Cell, r);   Grid.SetColumn(row.V1Cell, 2);
+            Grid.SetRow(row.V2Cell, r);   Grid.SetColumn(row.V2Cell, 4);
+            Grid.SetRow(row.V3Cell, r);   Grid.SetColumn(row.V3Cell, 6);
+            Grid.SetRow(row.FltCell, r);  Grid.SetColumn(row.FltCell, 8);
+
+            row.SetVisible(r == 0);
+            _monoRegRows[r] = row;
+            StageRegsMonoGrid.Children.Add(row.ChipCell);
+            StageRegsMonoGrid.Children.Add(row.V1Cell);
+            StageRegsMonoGrid.Children.Add(row.V2Cell);
+            StageRegsMonoGrid.Children.Add(row.V3Cell);
+            StageRegsMonoGrid.Children.Add(row.FltCell);
+        }
     }
 
     private void OnTempoTogglePointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
@@ -291,6 +427,11 @@ public partial class ScopeStageView : UserControl
         VfdTelemetryBar.IsVisible = config.ShowVfd;
         VfdStripGrid.IsVisible = config.ShowVfd;
         StageRegsBorder.IsVisible = config.ShowRegs;
+        StageRegsBorder.Classes.Set("vfd", config.ShowVfd);
+        StageRegsMonoGrid.IsVisible = !config.ShowVfd;
+        VfdRegsPanel.IsVisible = config.ShowVfd;
+        _lastRegChips = -1;
+        _lastRegVfdMode = null;
 
         StageScope.HideGroupHeaders = config.ShowVfd;
         StageScope.VfdMode = config.ShowVfd;
@@ -306,6 +447,8 @@ public partial class ScopeStageView : UserControl
     public void DetachOfflineExport()
     {
         _offlineConfig = null;
+        _lastRegChips = -1;
+        _lastRegVfdMode = null;
         StopRaf();
         DataContext = null;
     }
@@ -375,6 +518,25 @@ public partial class ScopeStageView : UserControl
         UpdateStageRegisters(p, s, chipCount, offlineFramePos: null);
     }
 
+    private static void SetRun(Run run, string text, IBrush foreground)
+    {
+        if (!string.Equals(run.Text, text, StringComparison.Ordinal))
+            run.Text = text;
+        if (!ReferenceEquals(run.Foreground, foreground))
+            run.Foreground = foreground;
+    }
+
+    private static void ApplyMonoVoice(MonoVoiceRuns runs, in VfdRegVoiceData v)
+    {
+        SetRun(runs.Prefix, v.Prefix, v.GateOn ? RegCyanBrush : RegLabelBrush);
+        IBrush hexBrush = !v.Valid ? RegDimBrush : (v.GateOn ? RegCyanBrush : RegValueBrush);
+        SetRun(runs.Freq, v.FreqHex, hexBrush);
+        SetRun(runs.Pw, v.PwHex, hexBrush);
+        SetRun(runs.Ctrl, v.CtrlHex, hexBrush);
+        IBrush waveBrush = v.GateOn ? RegCyanBrush : (v.HasWave ? RegWaveIdleBrush : RegDimBrush);
+        SetRun(runs.Wave, v.Wave7, waveBrush);
+    }
+
     private void UpdateStageRegisters(
         Services.PreviewController p,
         State.ProjectSession s,
@@ -385,28 +547,68 @@ public partial class ScopeStageView : UserControl
             return;
 
         int chips = p.IsSidPreview ? Math.Clamp(chipCount, 1, 3) : 1;
-        Span<byte> regs = stackalloc byte[25];
-        TextBlock[] rows = [StageRegChip0, StageRegChip1, StageRegChip2];
-
-        for (int c = 0; c < 3; c++)
+        bool isVfd = _offlineConfig?.ShowVfd ?? VfdRegsPanel.IsVisible;
+        bool layoutChanged = chips != _lastRegChips || isVfd != _lastRegVfdMode;
+        if (layoutChanged)
         {
-            var tb = rows[c];
-            bool visible = c < chips;
-            tb.IsVisible = visible;
-            if (!visible)
-                continue;
+            for (int c = 0; c < 3; c++)
+                _monoRegRows[c].SetVisible(c < chips);
+            for (int i = 0; i < 4; i++)
+                Grid.SetRowSpan(_monoRegDividers[i], chips);
+        }
 
+        Span<byte> regs = stackalloc byte[25];
+        bool anyChipChanged = layoutChanged;
+
+        for (int c = 0; c < chips; c++)
+        {
             bool ok = offlineFramePos is { } fp
                 ? PreviewAudioService.TryGetChipRegistersAt((long)fp, c, regs)
                 : PreviewAudioService.TryGetChipRegisters(c, regs);
 
-            string text = ok
-                ? SidRegisterFormatter.FormatStageChipLine(c, s.Sid2Address, regs)
-                : $"S{c + 1} {SidRegisterFormatter.FormatChipBaseAddress(c, s.Sid2Address)} │ --";
+            string addr = SidRegisterFormatter.FormatChipBaseAddress(c, s.Sid2Address);
+            var cachedSlice = _lastRegSnapshot.AsSpan(c * 25, 25);
+            bool same = !layoutChanged
+                && _lastRegValid[c] == ok
+                && string.Equals(_lastRegAddr[c], addr, StringComparison.Ordinal)
+                && (!ok || regs.SequenceEqual(cachedSlice));
 
-            if (!string.Equals(tb.Text, text, StringComparison.Ordinal))
-                tb.Text = text;
+            if (same)
+                continue;
+
+            anyChipChanged = true;
+            _lastRegValid[c] = ok;
+            _lastRegAddr[c] = addr;
+            if (ok)
+                regs.CopyTo(cachedSlice);
+
+            var data = VfdRegsPanelControl.FormatChipData(c, s.Sid2Address, regs, ok);
+            _vfdRegRowsBuf[c] = data;
+
+            if (!isVfd)
+            {
+                var row = _monoRegRows[c];
+                SetRun(row.ChipLabel, data.ChipLabel, RegLabelBrush);
+                SetRun(row.ChipAddr, data.Addr, RegCyanBrush);
+                ApplyMonoVoice(row.V1, data.V1);
+                ApplyMonoVoice(row.V2, data.V2);
+                ApplyMonoVoice(row.V3, data.V3);
+
+                SetRun(row.FltLabel, "FLT", data.FilterActive ? RegCyanBrush : RegLabelBrush);
+                IBrush fltHexBrush = !data.Valid ? RegDimBrush : (data.FilterActive ? RegCyanBrush : RegValueBrush);
+                SetRun(row.Cut, data.CutHex, fltHexBrush);
+                SetRun(row.Res, data.ResHex, fltHexBrush);
+                SetRun(row.Route, data.Routing7, data.HasRouting ? RegCyanBrush : RegDimBrush);
+                SetRun(row.Mode, data.Mode5, data.HasMode ? RegCyanBrush : RegDimBrush);
+                SetRun(row.Vol, data.VolHex, data.Valid ? RegValueBrush : RegDimBrush);
+            }
         }
+
+        _lastRegChips = chips;
+        _lastRegVfdMode = isVfd;
+
+        if (isVfd && anyChipChanged)
+            VfdRegsPanel.UpdateRegisters(chips, _vfdRegRowsBuf.AsSpan(0, chips));
     }
 
     private ChipFilterState GetCachedVfdFilterState(PreviewTrackerSnapshot? snap, int chipIdx, int curRow)
@@ -453,8 +655,10 @@ public partial class ScopeStageView : UserControl
         if (cols != _lastVfdCols)
         {
             _lastVfdCols = cols;
-            VfdStripGrid.ColumnDefinitions[1].Width = cols >= 2 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-            VfdStripGrid.ColumnDefinitions[2].Width = cols >= 3 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            VfdStripGrid.ColumnDefinitions[1].Width = cols >= 2 ? new GridLength(12) : new GridLength(0);
+            VfdStripGrid.ColumnDefinitions[2].Width = cols >= 2 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            VfdStripGrid.ColumnDefinitions[3].Width = cols >= 3 ? new GridLength(12) : new GridLength(0);
+            VfdStripGrid.ColumnDefinitions[4].Width = cols >= 3 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
             VfdChip1.IsVisible = cols >= 2;
             VfdChip2.IsVisible = cols >= 3;
         }

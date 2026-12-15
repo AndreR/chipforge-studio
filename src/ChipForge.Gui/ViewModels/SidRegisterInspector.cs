@@ -91,35 +91,4 @@ internal static class SidRegisterFormatter
         if ((modeVol & 0x80) != 0) parts.Add("3OFF");
         return parts.Count > 0 ? string.Join('+', parts) : "OFF";
     }
-
-    private static string FormatStageVoicePart(ReadOnlySpan<byte> regs, int v)
-    {
-        int o = v * 7;
-        ushort freq = (ushort)(regs[o] | (regs[o + 1] << 8));
-        ushort pw = (ushort)((regs[o + 2] | (regs[o + 3] << 8)) & 0x0FFF);
-        byte ctrl = regs[o + 4];
-        byte ad = regs[o + 5];
-        byte sr = regs[o + 6];
-        string flags = FormatCtrlFlags(ctrl);
-        return $"V{v + 1} F:{freq:X4} PW:{pw:X3} C:{ctrl:X2}({flags}) {ad:X2}/{sr:X2}";
-    }
-
-    public static string FormatStageChipLine(int chipIndex, string? sid2Address, ReadOnlySpan<byte> regs)
-    {
-        if (regs.Length < 25)
-            return "";
-        string addr = FormatChipBaseAddress(chipIndex, sid2Address);
-
-        byte cutLo = (byte)(regs[21] & 0x07);
-        byte cutHi = regs[22];
-        ushort cut11 = (ushort)(cutLo | (cutHi << 3));
-        byte resFilt = regs[23];
-        byte res = (byte)((resFilt >> 4) & 0x0F);
-        string fltVoices = FormatFilterVoiceMask(resFilt);
-        byte modeVol = regs[24];
-        string mode = FormatFilterModeWith3Off(modeVol);
-        byte vol = (byte)(modeVol & 0x0F);
-
-        return $"S{chipIndex + 1} {addr} │ {FormatStageVoicePart(regs, 0)} │ {FormatStageVoicePart(regs, 1)} │ {FormatStageVoicePart(regs, 2)} │ FLT CUT:{cut11:X3}({cutLo:X1}/{cutHi:X2}) R:{res:X1}({fltVoices}) {mode} V:{vol:X1}";
-    }
 }
