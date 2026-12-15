@@ -93,10 +93,11 @@ jobs:
         if: matrix.rid == 'win-x64' || matrix.rid == 'linux-x64'
         shell: pwsh
         run: |
+          $triple = if ("${{ matrix.rid }}" -eq "win-x64") { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" }
           $env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
-          cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release --target-dir native/chipforge_dsp/target/release_v3
+          cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release --target $triple --target-dir native/chipforge_dsp/target/release_v3
           $env:RUSTFLAGS = "-C target-cpu=x86-64-v4"
-          cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release --target-dir native/chipforge_dsp/target/release_v4
+          cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release --target $triple --target-dir native/chipforge_dsp/target/release_v4
 
       - name: Derive version from tag
         id: meta
@@ -117,11 +118,11 @@ jobs:
             $dst = "dist/${{ matrix.rid }}/$sub"
             Copy-Item $relPath "$dst/${{ matrix.rust_lib }}" -Force
             if ("${{ matrix.rid }}" -eq "win-x64") {
-              Copy-Item "native/chipforge_dsp/target/release_v3/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v3.dll" -Force
-              Copy-Item "native/chipforge_dsp/target/release_v4/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v4.dll" -Force
+              Copy-Item "native/chipforge_dsp/target/release_v3/x86_64-pc-windows-msvc/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v3.dll" -Force
+              Copy-Item "native/chipforge_dsp/target/release_v4/x86_64-pc-windows-msvc/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v4.dll" -Force
             } elseif ("${{ matrix.rid }}" -eq "linux-x64") {
-              Copy-Item "native/chipforge_dsp/target/release_v3/release/libchipforge_dsp.so" "$dst/libchipforge_dsp_v3.so" -Force
-              Copy-Item "native/chipforge_dsp/target/release_v4/release/libchipforge_dsp.so" "$dst/libchipforge_dsp_v4.so" -Force
+              Copy-Item "native/chipforge_dsp/target/release_v3/x86_64-unknown-linux-gnu/release/libchipforge_dsp.so" "$dst/libchipforge_dsp_v3.so" -Force
+              Copy-Item "native/chipforge_dsp/target/release_v4/x86_64-unknown-linux-gnu/release/libchipforge_dsp.so" "$dst/libchipforge_dsp_v4.so" -Force
             }
             if (Test-Path "sidfonts") {
               New-Item -ItemType Directory -Force -Path "$dst/sidfonts" | Out-Null
