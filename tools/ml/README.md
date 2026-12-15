@@ -1,14 +1,14 @@
 # ChipForge Autotone – ML Prototype (Stufe 1: Neural Seed Predictor & Layer-2 Residual)
 
-Non-destruktiver Proof-of-Concept für [NEURAL_SEED_SURROGATE_PLAN.de.md](file:///P:/GameDev/Dev/ChipForgeStudio/docs/NEURAL_SEED_SURROGATE_PLAN.de.md) — **ohne Änderungen** an der bestehenden ChipForge-Codebase.
+Non-destruktiver Proof-of-Concept für [NEURAL_SEED_SURROGATE_PLAN.de.md](../../docs/NEURAL_SEED_SURROGATE_PLAN.de.md) — **ohne Änderungen** an der bestehenden ChipForge-Codebase.
 
 ## Enthaltene Dateien
-- [ml_seed_proto.rs](file:///P:/GameDev/Dev/ChipForgeStudio/native/chipforge_dsp/examples/ml_seed_proto.rs): Standalone Rust/CUDA-Example (`gen`, `gen-layer2`, `dump-sf2`, `dump-sf2-specs`, `dump-layer2-specs`, `dump-sf2-l2-probes`, `eval`).
-- [extract_sidfont_targets.py](file:///P:/GameDev/Dev/ChipForgeStudio/tools/ml/extract_sidfont_targets.py): Extrahiert `1.141` HVSC/GM-Priors (`hvsc_priors.bin`), `5.220` loss-gewichtete Dual-SF2-Paare (`MuseScore_General.sf2` + `FluidR3_GM.sf2`) sowie `147` Layer-2-Residuum-Paare (`cross_sid_2v`) unter **striktem Ausschluss** aller 16 Holdout-Testprogramme (`0 %` Leakage).
-- [train_seed_predictor.py](file:///P:/GameDev/Dev/ChipForgeStudio/tools/ml/train_seed_predictor.py): PyTorch BF16 Tensor-Core-Trainer (`SeedPredictorV3Net`: 2D-CNN über `16×24` ERB-Grid + ResMLP, `2,893,840` Parameter, `K=24` parallele Heads, `N_TGT=22` inkl. Multi-Row-Wavetable, Best-of-K Winner-Takes-All Loss) + loss-gewichtete Stage-2-Domain-Adaptation + ONNX-Export.
-- [train_layer2_residual.py](file:///P:/GameDev/Dev/ChipForgeStudio/tools/ml/train_layer2_residual.py): PyTorch BF16 Trainer (`Layer2ResidualNet`: 2-Kanal 2D-CNN über `[ref_erb, diff_erb]` + ResMLP, `1,954,256` Parameter, `K=8` Heads) für 2-Voice-Residual-Vorhersage.
-- [seed_predictor.onnx](file:///P:/GameDev/Dev/ChipForgeStudio/tools/ml/seed_predictor.onnx): Exportiertes Runde-3-1V-Modell (`11.06 MB`, `K=24`, `0,285 ms` CPU-Latenz bei `batch=1`).
-- [layer2_predictor.onnx](file:///P:/GameDev/Dev/ChipForgeStudio/tools/ml/layer2_predictor.onnx): Exportiertes Runde-3-Layer-2-Modell (`7.48 MB`, `K=8`).
+- [ml_seed_proto.rs](../../native/chipforge_dsp/examples/ml_seed_proto.rs): Standalone Rust/CUDA-Example (`gen`, `gen-layer2`, `dump-sf2`, `dump-sf2-specs`, `dump-layer2-specs`, `dump-sf2-l2-probes`, `eval`).
+- [extract_sidfont_targets.py](extract_sidfont_targets.py): Extrahiert `1.141` HVSC/GM-Priors (`hvsc_priors.bin`), `5.220` loss-gewichtete Dual-SF2-Paare (`MuseScore_General.sf2` + `FluidR3_GM.sf2`) sowie `147` Layer-2-Residuum-Paare (`cross_sid_2v`) unter **striktem Ausschluss** aller 16 Holdout-Testprogramme (`0 %` Leakage).
+- [train_seed_predictor.py](train_seed_predictor.py): PyTorch BF16 Tensor-Core-Trainer (`SeedPredictorV3Net`: 2D-CNN über `16×24` ERB-Grid + ResMLP, `2,893,840` Parameter, `K=24` parallele Heads, `N_TGT=22` inkl. Multi-Row-Wavetable, Best-of-K Winner-Takes-All Loss) + loss-gewichtete Stage-2-Domain-Adaptation + ONNX-Export.
+- [train_layer2_residual.py](train_layer2_residual.py): PyTorch BF16 Trainer (`Layer2ResidualNet`: 2-Kanal 2D-CNN über `[ref_erb, diff_erb]` + ResMLP, `1,954,256` Parameter, `K=8` Heads) für 2-Voice-Residual-Vorhersage.
+- `seed_predictor.onnx`: Exportiertes Runde-3-1V-Modell (`11.06 MB`, `K=24`, `0,285 ms` CPU-Latenz bei `batch=1`).
+- `layer2_predictor.onnx`: Exportiertes Runde-3-Layer-2-Modell (`7.48 MB`, `K=8`).
 
 ---
 
