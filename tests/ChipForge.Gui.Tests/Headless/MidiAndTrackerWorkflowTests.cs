@@ -3182,4 +3182,126 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
         }
     }
+
+    [AvaloniaFact]
+    public async Task ImportSng_AfterProjectOrManualInstruments_ClearsManualModeAndRestoresSngInstruments()
+    {
+        using var _ = new SettingsBackupScope();
+        var win = new MainWindow { SkipAutoSaveRecoveryPrompt = true };
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            vm.Actions.ConfirmDiscardChangesAsync = null;
+            vm.ConfirmReduceSidCountAsync = null;
+            vm.ActiveWorkspace = Workspace.Tracker;
+            vm.AutoCreateBlankSongOnLaunch = true;
+            await vm.InitializeDefaultPlayableLaunchAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(PreviewAudioService.IsManualInstrumentMode);
+
+            // Load a bundled .chipforge project that enables manual instrument mode with custom patches
+            string cyberPath = ChipForge.Gui.State.ProjectSession.GetBundledExamplePaths()
+                .First(p => Path.GetFileName(p) == "cyber_arp_1sid.chipforge");
+            await vm.Actions.OpenExampleAsync(cyberPath);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(PreviewAudioService.IsManualInstrumentMode);
+            Assert.NotEmpty(PreviewAudioService.LastSidInstruments);
+
+            // Now import a 9-instrument .sng (> Cyber Arp's 7 instruments) — prior patches must NOT leak or truncate
+            var customSngBytes = BuildMultiInstrumentTestSng(instCount: 9);
+            string customSngPath = Path.Combine(_tempDir, "nine_insts_import.sng");
+            File.WriteAllBytes(customSngPath, customSngBytes);
+            var expected = SngReader.ReadFile(customSngPath);
+
+            await vm.Tracker.ImportSngFileAsync(customSngPath);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(PreviewAudioService.IsManualInstrumentMode);
+            Assert.Equal(expected.Instruments.Count, PreviewAudioService.LastSidInstruments.Count);
+            for (int i = 0; i < expected.Instruments.Count; i++)
+            {
+                var exp = expected.Instruments[i];
+                var act = PreviewAudioService.LastSidInstruments[i];
+                Assert.Equal(exp.Id, act.Id);
+                Assert.Equal(exp.Name, act.Name);
+                Assert.Equal(exp.Ad, act.Ad);
+                Assert.Equal(exp.Sr, act.Sr);
+                Assert.Equal(exp.WtPtr, act.WtPtr);
+                Assert.Equal(exp.PtPtr, act.PtPtr);
+                Assert.Equal(exp.FtPtr, act.FtPtr);
+                Assert.Equal(exp.StPtr, act.StPtr);
+                Assert.Equal(exp.FirstWave, act.FirstWave);
+                Assert.Equal(exp.GateTimer, act.GateTimer);
+                Assert.Equal(exp.VibDelay, act.VibDelay);
+            }
+
+            // Also import bundled chiptune_march.sng after customizing one of the current SNG instruments
+            PreviewAudioService.MarkInstrumentCustomized(PreviewAudioService.LastSidInstruments[0].Clone());
+            Assert.True(PreviewAudioService.IsManualInstrumentMode);
+
+            string marchPath = ChipForge.Gui.State.ProjectSession.GetBundledExamplePaths()
+                .First(p => Path.GetFileName(p) == "chiptune_march.sng");
+            var expectedMarch = SngReader.ReadFile(marchPath);
+
+            await vm.Tracker.ImportSngFileAsync(marchPath);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(PreviewAudioService.IsManualInstrumentMode);
+            Assert.Equal(expectedMarch.Instruments.Count, PreviewAudioService.LastSidInstruments.Count);
+            for (int i = 0; i < expectedMarch.Instruments.Count; i++)
+            {
+                Assert.Equal(expectedMarch.Instruments[i].Name, PreviewAudioService.LastSidInstruments[i].Name);
+                Assert.Equal(expectedMarch.Instruments[i].Ad, PreviewAudioService.LastSidInstruments[i].Ad);
+                Assert.Equal(expectedMarch.Instruments[i].Sr, PreviewAudioService.LastSidInstruments[i].Sr);
+            }
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    private static byte[] BuildMultiInstrumentTestSng(int instCount)
+    {
+        var instruments = new List<InstrumentDef>(instCount);
+        var wtL = new List<byte>();
+        var wtR = new List<byte>();
+        for (int i = 0; i < instCount; i++)
+        {
+            wtL.Add((byte)(i % 2 == 0 ? 0x41 : 0x21));
+            wtR.Add(0x00);
+            wtL.Add(Gt2Constants.TableEndJump);
+            wtR.Add((byte)(i * 2 + 1));
+            instruments.Add(new InstrumentDef
+            {
+                Id = i + 1,
+                Name = $"SngInst_{i + 1:D2}",
+                Ad = (byte)(0x10 + i),
+                Sr = (byte)(0xA0 + i),
+                WtPtr = i * 2 + 1,
+                FirstWave = 0xFF,
+                GateTimer = 0x02,
+            });
+        }
+        var pat = new TrackerRow[16];
+        Array.Fill(pat, TrackerRow.Empty);
+        pat[0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 48), Inst = 1 };
+        pat[4] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 52), Inst = (byte)Math.Min(instCount, 9) };
+        var tables = new SongTables();
+        tables.WtL.AddRange(wtL);
+        tables.WtR.AddRange(wtR);
+        return DualSid.SerializeSng(
+            "NineInstImport", "Test", "2026",
+            instruments, [pat],
+            [new byte[] { 0x00, 0xFF, 0x00 }, new byte[] { 0x00, 0xFF, 0x00 }, new byte[] { 0x00, 0xFF, 0x00 }],
+            tables, numSids: 1, sidModel: "8580", multispeed: 1);
+    }
 }
