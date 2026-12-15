@@ -102,8 +102,8 @@ code, pre, .mono {
 }
 
 .brand img {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 5px;
   display: block;
 }
@@ -256,6 +256,26 @@ code, pre, .mono {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+
+.hero-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.hero-emblem {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.hero-emblem img {
+  width: 112px;
+  height: 112px;
+  border-radius: 20px;
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  display: block;
 }
 
 /* Authentic VFD Dot-Matrix Glass Rack */
@@ -617,6 +637,10 @@ code, pre, .mono {
   .split-grid,
   .feature-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hero-emblem {
+    justify-content: flex-start;
   }
 
   .feature-cell {
