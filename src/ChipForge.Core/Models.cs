@@ -182,6 +182,7 @@ public sealed class InstrumentDef
     public int? BaseProg { get; set; }
     public int DrumLayerInstId { get; set; }
     public int DualLayerInstId { get; set; }
+    public int BakedFromInstId { get; set; }
     public List<ExtraVoiceLayerSpec>? ExtraLayers { get; set; }
     public InstrumentVariantRule? AutoVariantRule { get; set; }
     public AutotuneRmVariant? AutotuneRmVariant { get; set; }
@@ -219,6 +220,7 @@ public sealed class InstrumentDef
         BaseProg = BaseProg,
         DrumLayerInstId = DrumLayerInstId,
         DualLayerInstId = DualLayerInstId,
+        BakedFromInstId = BakedFromInstId,
         ExtraLayers = ExtraLayers is null ? null : [.. ExtraLayers],
         AutotuneRmVariant = AutotuneRmVariant,
         LufsProfile = LufsProfile,

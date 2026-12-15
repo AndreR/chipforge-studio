@@ -1354,9 +1354,14 @@ public static partial class Stage3Fx
                                     if (rx.Inst > 0) usedSet.Add(rx.Inst);
                             if (usedSet.Count < Gt2MaxInstruments)
                             {
-                                var cloneIns = instruments[insR0 - 1].Clone();
+                                var srcIns = instruments[insR0 - 1];
+                                var cloneIns = srcIns.Clone();
                                 cloneIns.Id = instruments.Count + 1;
                                 cloneIns.Sr = prevArg;
+                                cloneIns.AutoVariantRule = null;
+                                cloneIns.DualLayerInstId = 0;
+                                cloneIns.ExtraLayers = null;
+                                cloneIns.BakedFromInstId = srcIns.BakedFromInstId > 0 ? srcIns.BakedFromInstId : srcIns.Id;
                                 instruments.Add(cloneIns);
                                 chRows[cFb][0].Inst = (byte)cloneIns.Id;
                             }
@@ -1730,9 +1735,14 @@ public static partial class Stage3Fx
                     if (usedSetB.Count < Gt2MaxInstruments)
                     {
                         byte srArg = chRows[cBake][0].Data;
-                        var cloneIns = instruments[chRows[cBake][0].Inst - 1].Clone();
+                        var srcIns = instruments[chRows[cBake][0].Inst - 1];
+                        var cloneIns = srcIns.Clone();
                         cloneIns.Id = instruments.Count + 1;
                         cloneIns.Sr = srArg;
+                        cloneIns.AutoVariantRule = null;
+                        cloneIns.DualLayerInstId = 0;
+                        cloneIns.ExtraLayers = null;
+                        cloneIns.BakedFromInstId = srcIns.BakedFromInstId > 0 ? srcIns.BakedFromInstId : srcIns.Id;
                         instruments.Add(cloneIns);
                         chRows[cBake][0].Inst = (byte)cloneIns.Id;
                         chRows[cBake][0].Cmd = Gt2Constants.CmdNone;
@@ -1913,6 +1923,10 @@ public static partial class Stage3Fx
             clone.Id = ++maxInstId;
             clone.FtPtr = 0;
             clone.IsPerNoteFilter = false;
+            clone.AutoVariantRule = null;
+            clone.DualLayerInstId = 0;
+            clone.ExtraLayers = null;
+            clone.BakedFromInstId = origDef.BakedFromInstId > 0 ? origDef.BakedFromInstId : origDef.Id;
             instruments.Add(clone);
             instById[clone.Id] = clone;
             sectionManagedCloneCache[origInstId] = clone.Id;

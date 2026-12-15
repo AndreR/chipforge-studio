@@ -856,6 +856,10 @@ public static partial class Stage3Fx
                                 var clone = bDef.Clone();
                                 clone.Id = mutableInsts.Count + 1;
                                 clone.Sr = (byte)scaledSr;
+                                clone.AutoVariantRule = null;
+                                clone.DualLayerInstId = 0;
+                                clone.ExtraLayers = null;
+                                clone.BakedFromInstId = bDef.BakedFromInstId > 0 ? bDef.BakedFromInstId : spec.InstId;
                                 mutableInsts.Add(clone);
                                 bakedId = clone.Id;
                                 srBakeCache[bakeKey] = bakedId;

@@ -337,6 +337,11 @@ public static unsafe class PreviewAudioService
                         if (ex.InstId != instId) idsToRemove.Remove(ex.InstId);
                 }
             }
+            foreach (var ins in LastSidInstruments)
+            {
+                if (ins.BakedFromInstId > 0 && idsToRemove.Contains(ins.BakedFromInstId))
+                    idsToRemove.Add(ins.Id);
+            }
 
             var remaining = LastSidInstruments.Where(i => !idsToRemove.Contains(i.Id)).ToList();
             foreach (var rem in remaining)
@@ -422,6 +427,11 @@ public static unsafe class PreviewAudioService
                     foreach (var ex in other.ExtraLayers)
                         idsToRemove.Remove(ex.InstId);
                 }
+            }
+            foreach (var ins in LastSidInstruments)
+            {
+                if (ins.BakedFromInstId > 0 && idsToRemove.Contains(ins.BakedFromInstId))
+                    idsToRemove.Add(ins.Id);
             }
 
             var remaining = LastSidInstruments.Where(i => !idsToRemove.Contains(i.Id)).ToList();
@@ -1671,7 +1681,8 @@ public static unsafe class PreviewAudioService
             var allowed = data.ManualAllowedIds.Count > 0
                 ? data.ManualAllowedIds.ToHashSet()
                 : data.Entries.Select(e => e.Id).ToHashSet();
-            instruments.RemoveAll(i => !allowed.Contains(i.Id));
+            instruments.RemoveAll(i => !allowed.Contains(i.Id)
+                && !(i.BakedFromInstId > 0 && allowed.Contains(i.BakedFromInstId)));
         }
 
         foreach (var entry in data.Entries.OrderBy(e => e.Id))
@@ -1773,6 +1784,25 @@ public static unsafe class PreviewAudioService
             foreach (int pid in preservedIds)
                 if (instruments.Any(i => i.Id == pid)) usedIds.Add(pid);
         }
+        bool addedLayer;
+        do
+        {
+            addedLayer = false;
+            foreach (var ins in instruments)
+            {
+                if (!usedIds.Contains(ins.Id)) continue;
+                if (ins.DualLayerInstId > 0 && instruments.Any(i => i.Id == ins.DualLayerInstId))
+                    addedLayer |= usedIds.Add(ins.DualLayerInstId);
+                if (ins.ExtraLayers is { Count: > 0 })
+                {
+                    foreach (var ex in ins.ExtraLayers)
+                    {
+                        if (ex.InstId > 0 && instruments.Any(i => i.Id == ex.InstId))
+                            addedLayer |= usedIds.Add(ex.InstId);
+                    }
+                }
+            }
+        } while (addedLayer);
         if (usedIds.Count == 0)
             return;
 
@@ -1809,6 +1839,8 @@ public static unsafe class PreviewAudioService
             ins.Id = newId;
             if (ins.DualLayerInstId > 0)
                 ins.DualLayerInstId = idMap.TryGetValue(ins.DualLayerInstId, out int newDualId) ? newDualId : 0;
+            if (ins.BakedFromInstId > 0)
+                ins.BakedFromInstId = idMap.TryGetValue(ins.BakedFromInstId, out int newBakedId) ? newBakedId : 0;
             if (ins.ExtraLayers is { Count: > 0 })
             {
                 var remappedExtra = new List<ExtraVoiceLayerSpec>(ins.ExtraLayers.Count);
@@ -1837,7 +1869,8 @@ public static unsafe class PreviewAudioService
             if (_suppressAutoAllocation)
             {
                 LastSidInstruments = alloc.Instruments
-                    .Where(ins => _manualAllowedIds.Contains(ins.Id))
+                    .Where(ins => _manualAllowedIds.Contains(ins.Id)
+                        || (ins.BakedFromInstId > 0 && _manualAllowedIds.Contains(ins.BakedFromInstId)))
                     .ToList();
             }
             else
@@ -2576,7 +2609,10 @@ public static unsafe class PreviewAudioService
         {
             if (_manualInstrumentMode)
             {
-                instruments = instruments.Where(ins => _manualAllowedIds.Contains(ins.Id)).ToList();
+                instruments = instruments
+                    .Where(ins => _manualAllowedIds.Contains(ins.Id)
+                        || (ins.BakedFromInstId > 0 && _manualAllowedIds.Contains(ins.BakedFromInstId)))
+                    .ToList();
                 var presentIds = instruments.Select(i => i.Id).ToHashSet();
                 foreach (int allowedId in _manualAllowedIds.OrderBy(x => x))
                 {
