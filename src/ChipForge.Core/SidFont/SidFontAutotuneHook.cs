@@ -192,6 +192,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 exported.Id = slotId;
                 exported.IsAutotunedMelodic = false;
                 exported.IsAutotunedPerc = false;
+                exported.IsExplicitlyDryLayer = pnf is null || pnf.Value.FiltEnabled == 0;
                 exported.PrimaryLayerVol = layer0.LayerVol;
                 exported.SidFontEntryId = resolved.Entry.Id;
                 exported.SidFontCellKey = $"{resolved.Cell.Register}/{resolved.Cell.Duration}/{resolved.Cell.VelocityBand}/{resolved.Cell.Articulation}";
@@ -210,9 +211,6 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         string[] chipModels = DualSid.ResolveSidModels(request.SidModel, numSids, request.SidModels);
         bool filterAllowed = !string.Equals(request.FilterRouting, "off", StringComparison.OrdinalIgnoreCase);
         int maxWtRows = request.MaxClustersOverride is <= 12 ? 4 : 16;
-        int availableVoices = !request.Layering
-            ? 1
-            : numSids * 3;
 
         int maxRow = request.ActiveCleanEvents.Count > 0 ? request.ActiveCleanEvents.Max(e => e.R1) : 1;
         if (request.PercEvents.Count > 0)
@@ -233,6 +231,56 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         }
         if (sections.Count == 0)
             sections.Add((0, maxRow));
+
+        // Per-section polyphony headroom: activePoly + (tierVoices - 1) <= availableMelodicVoices.
+        // Evaluated per section so a solo intro keeps rich 2V/3V layers even if a dense chorus follows.
+        var secMaxVoices = new int[sections.Count];
+        {
+            var melPolyByRow = new int[maxRow];
+            foreach (var ev in request.ActiveCleanEvents)
+            {
+                int r0 = Math.Clamp(ev.R0, 0, maxRow - 1);
+                int r1 = Math.Clamp(ev.R1, r0 + 1, maxRow);
+                for (int r = r0; r < r1; r++)
+                    melPolyByRow[r]++;
+            }
+            var secPercCount = new int[sections.Count];
+            foreach (var pe in request.PercEvents)
+            {
+                int sIdx = 0;
+                for (int si = 0; si < sections.Count; si++)
+                {
+                    if (pe.R0 >= sections[si].R0 && pe.R0 < sections[si].R1) { sIdx = si; break; }
+                    if (pe.R0 >= sections[si].R0) sIdx = si;
+                }
+                secPercCount[sIdx]++;
+            }
+            for (int si = 0; si < sections.Count; si++)
+            {
+                if (!request.Layering)
+                {
+                    secMaxVoices[si] = 1;
+                    continue;
+                }
+                int r0 = sections[si].R0;
+                int r1 = Math.Min(maxRow, sections[si].R1);
+                var activeCounts = new List<int>(Math.Max(1, r1 - r0));
+                for (int r = r0; r < r1; r++)
+                {
+                    if (melPolyByRow[r] > 0)
+                        activeCounts.Add(melPolyByRow[r]);
+                }
+                int activePoly = 1;
+                if (activeCounts.Count > 0)
+                {
+                    activeCounts.Sort();
+                    int p90Idx = Math.Clamp((int)(0.90 * (activeCounts.Count - 1)), 0, activeCounts.Count - 1);
+                    activePoly = activeCounts[p90Idx];
+                }
+                int secAvailVoices = secPercCount[si] >= 4 ? Math.Max(1, numSids * 3 - 1) : (numSids * 3);
+                secMaxVoices[si] = Math.Clamp(secAvailVoices - activePoly + 1, 1, numSids * 3);
+            }
+        }
 
         int ResolveSectionId(int row)
         {
@@ -395,6 +443,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             return primaryId;
         }
 
+        var exportedMetaByInstId = new Dictionary<int, (SidFontResolvedCell Resolved, SidFontTier Tier, string FallbackLabel, int Pitch, int UsageCount)>();
+
         // 1. Melodic resolution
         if (request.ActiveCleanEvents.Count > 0)
         {
@@ -460,8 +510,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 _trackOverrides.TryGetValue(ev.Trk, out var trkOv);
                 SidFontResolvedCell? resolved = ResolveMelodicCellForPitch(
                     ev.Pitch, trkOv, pk, prog, ev.Progs, dur, vel, art, out string reg);
+                int evSec = ResolveSectionId(ev.R0);
+                int evMaxVoices = secMaxVoices[Math.Clamp(evSec, 0, secMaxVoices.Length - 1)];
+                int? evMaxPerChip = Math.Min(3, evMaxVoices);
                 SidFontTierSelection? sel = resolved is not null
-                    ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
+                    ? SidFontStack.SelectBestTier(resolved.Cell, evMaxVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind, evMaxPerChip)
                     : null;
 
                 if (resolved is not null && sel is not null)
@@ -470,7 +523,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 eventQueries.Add((ev, pk, prog, reg, dur, vel, art, resolved, sel));
             }
 
-            bool useTrackCoalescing = uniqueFineKeys.Count > MaxFineGrainedExportBudget;
+            // Count SL1/SL2 sub-layers toward the export budget so multi-voice tiers never blow past the 63-slot cap.
+            int uniqueFineInstSlots = 0;
+            foreach (var fk in uniqueFineKeys)
+                uniqueFineInstSlots += request.Layering ? Math.Max(1, fk.Tier.Layers.Count) : 1;
+
+            bool useTrackCoalescing = uniqueFineInstSlots > MaxFineGrainedExportBudget;
             if (!useTrackCoalescing)
             {
                 foreach (var item in eventQueries)
@@ -481,6 +539,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     int? instId = ExportResolvedTier(item.Resolved, item.Selection, $"GM{item.Prog:D3}", item.Ev.Pitch);
                     if (instId is not { } idVal)
                         continue;
+
+                    if (exportedMetaByInstId.TryGetValue(idVal, out var prevMeta))
+                        exportedMetaByInstId[idVal] = prevMeta with { UsageCount = prevMeta.UsageCount + 1 };
+                    else
+                        exportedMetaByInstId[idVal] = (item.Resolved, item.Selection.Tier, $"GM{item.Prog:D3}", item.Ev.Pitch, 1);
 
                     eventInstMap[item.Ev.Id] = idVal;
                     matchedEventIds.Add(item.Ev.Id);
@@ -509,11 +572,15 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     string vel = ClassifyVelocity(medVel, medDyn);
                     string art = domLegato ? "legato" : "retrigger";
 
+                    int trkMaxVoices = items
+                        .Select(x => secMaxVoices[Math.Clamp(ResolveSectionId(x.Ev.R0), 0, secMaxVoices.Length - 1)])
+                        .Min();
+
                     _trackOverrides.TryGetValue(trkGrp.Key.Trk, out var trkOv);
                     SidFontResolvedCell? resolved = ResolveMelodicCellForPitch(
                         medPitch, trkOv, trkGrp.Key.ProgKey, trkGrp.Key.Prog, items[0].Ev.Progs, dur, vel, art, out _);
                     SidFontTierSelection? sel = resolved is not null
-                        ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind)
+                        ? SidFontStack.SelectBestTier(resolved.Cell, trkMaxVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind, Math.Min(3, trkMaxVoices))
                         : null;
                     if (resolved is null || sel is null)
                         continue;
@@ -521,6 +588,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     int? instId = ExportResolvedTier(resolved, sel, $"GM{trkGrp.Key.Prog:D3}", medPitch);
                     if (instId is not { } idVal)
                         continue;
+
+                    exportedMetaByInstId[idVal] = (resolved, sel.Tier, $"GM{trkGrp.Key.Prog:D3}", medPitch, items.Count);
 
                     string shortOrLong = dur == "short" ? "short" : "long";
                     foreach (var item in items)
@@ -552,9 +621,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 double medDyn = pList.Select(e => e.Dyn).OrderBy(d => d).ElementAt(pList.Count / 2);
                 string velBand = ClassifyVelocity(medVel, medDyn);
 
+                int percMaxVoices = pList
+                    .Select(e => secMaxVoices[Math.Clamp(ResolveSectionId(e.R0), 0, secMaxVoices.Length - 1)])
+                    .Min();
                 SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger", request.Multispeed);
                 SidFontTierSelection? sel = resolved is not null
-                    ? SidFontStack.SelectBestTier(resolved.Cell, availableVoices, chipModels, filterAllowed, maxWtRows)
+                    ? SidFontStack.SelectBestTier(resolved.Cell, percMaxVoices, chipModels, filterAllowed, maxWtRows, maxVoicesPerChip: Math.Min(3, percMaxVoices))
                     : null;
 
                 if (resolved is null || sel is null)
@@ -616,6 +688,79 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             }
         }
 
+        // 3b. Budgeted Dry1v twin export for filtered melodic primaries so FilterSovereignty Viterbi can
+        // engage cleanly without overflowing GT2's 63-instrument ceiling.
+        var dryTwinMap = new Dictionary<int, Stage3Fx.DryTwinFallback>();
+        if (filterAllowed && exportedMetaByInstId.Count > 0)
+        {
+            var filteredPrimaries = exportedMetaByInstId
+                .Where(kv => kv.Key >= 1 && kv.Key <= instruments.Count
+                    && (instruments[kv.Key - 1].FtPtr > 0 || instruments[kv.Key - 1].IsPerNoteFilter))
+                .OrderByDescending(kv => kv.Value.UsageCount)
+                .ThenBy(kv => kv.Key)
+                .ToList();
+
+            if (filteredPrimaries.Count > 0)
+            {
+                const int SafeTwinCeiling = Gt2Constants.MaxInstruments - 4;
+                int freeSlots = Math.Max(0, SafeTwinCeiling - instruments.Count);
+                // Share dry twins per (EntryId, Register) when slots are tighter than filtered primaries.
+                bool shareByRegister = filteredPrimaries.Count > freeSlots;
+                var sharedDryCache = new Dictionary<(string EntryId, string Register), (int DryId, float DryLoss)>();
+
+                foreach (var (filtInstId, meta) in filteredPrimaries)
+                {
+                    var drySel = SidFontStack.SelectBestTier(
+                        meta.Resolved.Cell,
+                        availableVoices: 1,
+                        chipModels,
+                        filterAllowed: false,
+                        maxWtRows: maxWtRows,
+                        preferredTierKind: SidFontTierKinds.Dry1v);
+                    if (drySel is null || drySel.Tier.NeedsFilter || drySel.Tier.Layers.Count == 0)
+                        continue;
+
+                    var shareKey = (meta.Resolved.Entry.Id, meta.Resolved.Cell.Register);
+                    int dryId;
+                    float dryLoss;
+                    if (shareByRegister && sharedDryCache.TryGetValue(shareKey, out var cachedDry))
+                    {
+                        dryId = cachedDry.DryId;
+                        dryLoss = cachedDry.DryLoss;
+                    }
+                    else
+                    {
+                        if (instruments.Count >= SafeTwinCeiling)
+                        {
+                            if (sharedDryCache.TryGetValue(shareKey, out var fallbackCached))
+                            {
+                                dryId = fallbackCached.DryId;
+                                dryLoss = fallbackCached.DryLoss;
+                            }
+                            else
+                            {
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            int? expDryId = ExportResolvedTier(meta.Resolved, drySel, meta.FallbackLabel, meta.Pitch);
+                            if (expDryId is not { } dId || dId < 1 || dId > instruments.Count)
+                                continue;
+                            if (instruments[dId - 1].FtPtr != 0 || instruments[dId - 1].IsPerNoteFilter)
+                                continue;
+                            dryId = dId;
+                            dryLoss = drySel.Tier.Loss;
+                            sharedDryCache.TryAdd(shareKey, (dryId, dryLoss));
+                        }
+                    }
+
+                    double depCost = Math.Clamp((double)(dryLoss - meta.Tier.Loss), 0.15, 4.0);
+                    dryTwinMap[filtInstId] = new Stage3Fx.DryTwinFallback(dryId, depCost);
+                }
+            }
+        }
+
         // 4. Post-resolution filter alignment & song-calibrated LUFS profiling
         var postOpt = SidFontPostOptimizer.Optimize(
             request,
@@ -630,7 +775,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             lufsProfiles,
             chipAffinityMap,
             sectionFtPtrs,
-            sectionFtPtrsByChip);
+            sectionFtPtrsByChip,
+            percInstMap);
         chipAffinityMap = postOpt.ChipAffinityMap ?? chipAffinityMap;
         sectionFtPtrs = postOpt.SectionFtPtrs ?? sectionFtPtrs;
         sectionFtPtrsByChip = postOpt.SectionFtPtrsByChip ?? sectionFtPtrsByChip;
@@ -638,7 +784,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         if (exportedTierCache.Count > 0 || percInstMap.Count > 0)
         {
             string tiersTag = tierKindsUsed.Count > 0 ? string.Join(",", tierKindsUsed) : "none";
-            _log?.Invoke($"  [SidFont] Resolved {matchedEventIds.Count}/{request.ActiveCleanEvents.Count} melodic events ({exportedTierCache.Count} instruments), {matchedPercNotes.Count} drum notes [tiers={tiersTag}]");
+            _log?.Invoke($"  [SidFont] Resolved {matchedEventIds.Count}/{request.ActiveCleanEvents.Count} melodic events ({exportedTierCache.Count} instruments, {dryTwinMap.Count} dry twins), {matchedPercNotes.Count} drum notes [tiers={tiersTag}]");
         }
 
         return new AutotuneResult
@@ -651,6 +797,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             SectionFtPtrsByChip = sectionFtPtrsByChip,
             PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
+            DryTwinMap = dryTwinMap.Count > 0 ? dryTwinMap : null,
         };
     }
 
@@ -666,6 +813,16 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             {
                 NativeSidGenome g = layer.ResolveGenome();
                 NativeFilterSpec f = layer.ResolveFilter();
+                if (layer.LayerVol is >= 1 and < 15)
+                {
+                    int baseS = (g.Sr >> 4) & 0x0F;
+                    int baseR = g.Sr & 0x0F;
+                    if (baseS > 0)
+                    {
+                        int scS = Math.Max(1, Math.Min(baseS, (int)(baseS * (layer.LayerVol / 15.0) + 0.5)));
+                        g.Sr = (byte)((scS << 4) | baseR);
+                    }
+                }
                 bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
                 return LoudnessProfiler.MeasureGenomeProfile(in g, in f, is6581, multispeed);
             }

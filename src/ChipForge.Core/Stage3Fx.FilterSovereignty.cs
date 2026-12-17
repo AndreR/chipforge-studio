@@ -8,7 +8,11 @@ public static partial class Stage3Fx
 
     private sealed record FtProgInfo(int Mode, int ResMask, int Cutoff, int SteadyCutoff, int ContPtr);
 
-    private static FtProgInfo? ParseFtProgFromTables(IReadOnlyList<byte> ftLRef, IReadOnlyList<byte> ftRRef, int fpPtr)
+    private static FtProgInfo? ParseFtProgFromTables(
+        IReadOnlyList<byte> ftLRef,
+        IReadOnlyList<byte> ftRRef,
+        int fpPtr,
+        IReadOnlyDictionary<int, int>? ftJumpTargets = null)
     {
         if (fpPtr < 1 || fpPtr > ftLRef.Count || fpPtr > ftRRef.Count)
             return null;
@@ -30,9 +34,10 @@ public static partial class Stage3Fx
             byte fr = cur < ftRRef.Count ? ftRRef[cur] : (byte)0;
             if (fl == Gt2Constants.TableEndJump)
             {
-                if (fr == 0 || fr > ftLRef.Count)
+                int jmpTarget = ftJumpTargets is not null && ftJumpTargets.TryGetValue(cur + 1, out int sym) ? sym : fr;
+                if (jmpTarget == 0 || jmpTarget > ftLRef.Count)
                     break;
-                cur = fr - 1;
+                cur = jmpTarget - 1;
                 if (visitedF.Contains(cur))
                     break;
                 continue;
@@ -108,7 +113,7 @@ public static partial class Stage3Fx
             return 0;
         }
 
-        FtProgInfo? ParseFtProg(int fpPtr) => ParseFtProgFromTables(ftLRef, ftRRef, fpPtr);
+        FtProgInfo? ParseFtProg(int fpPtr) => ParseFtProgFromTables(ftLRef, ftRRef, fpPtr, tables.FtJumpTargets);
 
         var ftFadeCache = new Dictionary<(int SrcFp, int DstFp, int? OverrideC0), int>();
 
@@ -204,8 +209,7 @@ public static partial class Stage3Fx
             }
 
             int jmpDst = (dstFp < ftLRef.Count && ftLRef[dstFp] == 0x00) ? (dstFp + 1) : dstFp;
-            ftLRef.Add(Gt2Constants.TableEndJump);
-            ftRRef.Add((byte)(jmpDst & 0xFF));
+            tables.AppendFtJump(jmpDst);
             ftFadeCache[cacheK] = fadeStart;
             return fadeStart;
         }
@@ -258,8 +262,11 @@ public static partial class Stage3Fx
                 byte frC = ftRRef[nxtI];
                 if (flC == Gt2Constants.TableEndJump)
                 {
-                    if (frC >= baseFp && frC <= end1Based)
-                        frC = (byte)(newFp + (frC - baseFp));
+                    int symTarget = tables.GetFtJumpTarget(nxtI + 1);
+                    if (symTarget >= baseFp && symTarget <= end1Based)
+                        symTarget = newFp + (symTarget - baseFp);
+                    tables.AppendFtJump(symTarget);
+                    continue;
                 }
                 else if (flC >= 0x80)
                 {
@@ -270,8 +277,7 @@ public static partial class Stage3Fx
             }
             if (!foundEndJump)
             {
-                ftLRef.Add(Gt2Constants.TableEndJump);
-                ftRRef.Add(0x00);
+                tables.AppendFtJump(0);
             }
             viterbiMaskCloneCache[ck] = newFp;
             return newFp;
@@ -300,9 +306,10 @@ public static partial class Stage3Fx
                 byte fr = ftRRef[cur];
                 if (fl == Gt2Constants.TableEndJump)
                 {
-                    if (fr == 0 || fr > ftLRef.Count)
+                    int jmpTarget = tables.GetFtJumpTarget(cur + 1);
+                    if (jmpTarget == 0 || jmpTarget > ftLRef.Count)
                         break;
-                    cur = fr - 1;
+                    cur = jmpTarget - 1;
                     continue;
                 }
                 if (fl == 0x00)
@@ -405,7 +412,8 @@ public static partial class Stage3Fx
 
         bool IsExplicitlyDryInst(int instId, InstrumentDef ins) =>
             dryTwinIds.Contains(instId)
-            || string.Equals(ins.SidFontTierKind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase);
+            || string.Equals(ins.SidFontTierKind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
+            || (ins.IsExplicitlyDryLayer && !ins.IsPerNoteFilter && ins.FtPtr == 0 && origInstFp.GetValueOrDefault(instId, 0) == 0);
 
         int StripDryOnlyMaskBits(int fp, bool[] drySeenByLc, bool[] nonDryMelodicByLc)
         {
@@ -480,6 +488,8 @@ public static partial class Stage3Fx
                         if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc)
                         {
                             percByLc[lc] = true;
+                            if (!insD.IsPerNoteFilter && insD.FtPtr == 0 && origInstFp.GetValueOrDefault(insId, 0) == 0)
+                                drySeenByLc[lc] = true;
                             continue;
                         }
                         if (insD.IsRingmodModulator)
@@ -714,8 +724,7 @@ public static partial class Stage3Fx
                     ftLRef.Add(swL);
                     ftRRef.Add(swR);
                 }
-                ftLRef.Add(Gt2Constants.TableEndJump);
-                ftRRef.Add((byte)(loopDst & 0xFF));
+                tables.AppendFtJump(loopDst);
                 ftBreathCache[ck] = bPtr;
                 return bPtr;
             }
@@ -1046,6 +1055,72 @@ public static partial class Stage3Fx
                         {
                             chRows[ch][rStart].Inst = (byte)fb.DryInstId;
                             activeDrySub[lc] = fb.DryInstId;
+
+                            // Clean up orphaned SL1/SL2 secondary-layer notes already placed by Stage3Fx.ApplyDualVoiceLayering
+                            // whenever Viterbi replaces a multi-voice filtered primary with its 1V DryTwin.
+                            if (origId >= 1 && origId <= instruments.Count)
+                            {
+                                var origInsDef = instruments[origId - 1];
+                                HashSet<int>? orphanSubIds = null;
+                                if (origInsDef.DualLayerInstId > 0)
+                                {
+                                    orphanSubIds = [origInsDef.DualLayerInstId];
+                                }
+                                if (origInsDef.ExtraLayers is { Count: > 0 })
+                                {
+                                    orphanSubIds ??= [];
+                                    foreach (var ex in origInsDef.ExtraLayers)
+                                        if (ex.InstId > 0) orphanSubIds.Add(ex.InstId);
+                                }
+                                if (orphanSubIds is { Count: > 0 })
+                                {
+                                    for (int oc = 0; oc < chRows.Length; oc++)
+                                    {
+                                        if (oc == ch) continue;
+                                        if (!orphanSubIds.Contains(chRows[oc][rStart].Inst))
+                                            continue;
+                                        var secEv = chActiveEv[oc][rStart];
+                                        if (secEv is not null && !secEv.IsLayerSecondary)
+                                            continue;
+
+                                        static void ClearOrphanSubLayerRow(TrackerRow[] col, int rowIdx)
+                                        {
+                                            var cur = col[rowIdx];
+                                            if (cur.Cmd == Gt2Constants.CmdSetFilterPtr)
+                                            {
+                                                col[rowIdx] = new TrackerRow
+                                                {
+                                                    Note = Gt2Constants.NoteRest,
+                                                    Inst = 0,
+                                                    Cmd = cur.Cmd,
+                                                    Data = cur.Data,
+                                                };
+                                            }
+                                            else
+                                            {
+                                                col[rowIdx] = new TrackerRow { Note = Gt2Constants.NoteRest };
+                                            }
+                                        }
+
+                                        ClearOrphanSubLayerRow(chRows[oc], rStart);
+                                        chActiveEv[oc][rStart] = null;
+                                        for (int rr = rStart + 1; rr < totalRows; rr++)
+                                        {
+                                            if (secEv is not null && ReferenceEquals(chActiveEv[oc][rr], secEv))
+                                            {
+                                                ClearOrphanSubLayerRow(chRows[oc], rr);
+                                                chActiveEv[oc][rr] = null;
+                                            }
+                                            else
+                                            {
+                                                if (chRows[oc][rr].Note == Gt2Constants.NoteKeyOff && chRows[oc][rr].Inst == 0)
+                                                    ClearOrphanSubLayerRow(chRows[oc], rr);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1299,8 +1374,14 @@ public static partial class Stage3Fx
                                 if (insId <= 0 || insId > instruments.Count)
                                     continue;
                                 var insD = instruments[insId - 1];
-                                if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc || insD.IsRingmodModulator)
+                                if (insD.IsRingmodModulator)
                                     continue;
+                                if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc)
+                                {
+                                    if (!insD.IsPerNoteFilter && insD.FtPtr == 0 && origInstFp.GetValueOrDefault(insId, 0) == 0)
+                                        drySeen[lc] = true;
+                                    continue;
+                                }
                                 if (IsExplicitlyDryInst(insId, insD))
                                     drySeen[lc] = true;
                                 else
@@ -1490,8 +1571,9 @@ public static partial class Stage3Fx
                     if (ftLRef.Count >= 245)
                         return 0;
                     int rPtr = ftLRef.Count + 1;
-                    ftLRef.Add((byte)(infoR.Mode & 0xFF)); ftLRef.Add(Gt2Constants.TableEndJump);
-                    ftRRef.Add((byte)(newResMask & 0xFF)); ftRRef.Add((byte)(loopDst & 0xFF));
+                    ftLRef.Add((byte)(infoR.Mode & 0xFF));
+                    ftRRef.Add((byte)(newResMask & 0xFF));
+                    tables.AppendFtJump(loopDst);
                     ftRouteCache[ck] = rPtr;
                     return rPtr;
                 }
@@ -1549,8 +1631,7 @@ public static partial class Stage3Fx
                         ftLRef.Add(0x00);
                         ftRRef.Add((byte)(baseC & 0xFF));
                     }
-                    ftLRef.Add(Gt2Constants.TableEndJump);
-                    ftRRef.Add((byte)(loopDst & 0xFF));
+                    tables.AppendFtJump(loopDst);
                     ftPluckCache[ck] = pPtr;
                     return pPtr;
                 }
@@ -1874,6 +1955,18 @@ public static partial class Stage3Fx
             return true;
         }
 
+        var subLayerIds = new HashSet<int>();
+        foreach (var insSub in instruments)
+        {
+            if (insSub.DualLayerInstId > 0) subLayerIds.Add(insSub.DualLayerInstId);
+            if (insSub.DrumLayerInstId > 0) subLayerIds.Add(insSub.DrumLayerInstId);
+            if (insSub.ExtraLayers is { Count: > 0 })
+            {
+                foreach (var ex in insSub.ExtraLayers)
+                    if (ex.InstId > 0) subLayerIds.Add(ex.InstId);
+            }
+        }
+
         int GetOrCreateSectionManagedClone(int origInstId, int rowCtx, int chCtx)
         {
             if (sectionManagedCloneCache.TryGetValue(origInstId, out int cached))
@@ -1898,12 +1991,27 @@ public static partial class Stage3Fx
                     sectionManagedCloneCache[origInstId] = origInstId;
                     return origInstId;
                 }
+                // Never match BaseProg == null with null (preventing SidFont/autotuned drums from falling back to
+                // Id=1 'Holzfloete' or arbitrary BaseProg==null instruments in either allowClassicFallback mode),
+                // and never match melodic <-> percussion or sub-layers/chords/ringmod modulators.
+                bool origIsPerc = origDef.IsAutotunedPerc || GmPrograms.PercussionTransientInsts.Contains(origDef.Id);
                 int matchDryId = 0;
-                for (int di = 0; di < instruments.Count; di++)
+                if (!origIsPerc && origDef.BaseProg.HasValue)
                 {
-                    var cand = instruments[di];
-                    if (cand.FtPtr == 0 && cand.BaseProg == origDef.BaseProg && cand.Id != origInstId)
+                    for (int di = 0; di < instruments.Count; di++)
                     {
+                        var cand = instruments[di];
+                        if (cand.Id == origInstId
+                            || cand.FtPtr != 0
+                            || cand.IsPerNoteFilter
+                            || !cand.BaseProg.HasValue
+                            || cand.BaseProg.Value != origDef.BaseProg.Value
+                            || cand.IsAutotunedPerc
+                            || GmPrograms.PercussionTransientInsts.Contains(cand.Id)
+                            || cand.IsChord
+                            || cand.IsRingmodModulator
+                            || subLayerIds.Contains(cand.Id))
+                            continue;
                         matchDryId = cand.Id;
                         break;
                     }
@@ -2012,7 +2120,7 @@ public static partial class Stage3Fx
                 continue;
 
             int winFp = cmdWinFp > 0 ? cmdWinFp : noteOnPtrs[0].Ptr;
-            var winInfo = ParseFtProgFromTables(tables.FtL, tables.FtR, winFp);
+            var winInfo = ParseFtProgFromTables(tables.FtL, tables.FtR, winFp, tables.FtJumpTargets);
             int winMask = winInfo is not null ? (winInfo.ResMask & 0x07) : 0x07;
 
             // Keep the first matching note-on voice (or none if 0x0A owns it) and neutralize conflicting note-on FtPtrs.

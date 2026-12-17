@@ -404,6 +404,85 @@ public static partial class MedievalTheory
         return msEvents;
     }
 
+    /// <summary>
+    /// Returns true when <paramref name="plan"/> is an untouched 1-strophe neutral GUI plan
+    /// (generated solely to populate the Arrangement UI on MIDI load without user edits, overrides,
+    /// synthetic accompaniment slots, or audition mutes). Such neutral plans must not force
+    /// <see cref="ExpandShortPieceStrophes"/> or override <see cref="ChannelAllocator"/> voice scoring.
+    /// </summary>
+    public static bool IsNeutralUnmodifiedStrophePlan(IReadOnlyList<StrophePlanEntry>? plan)
+    {
+        if (plan is null || plan.Count != 1)
+            return false;
+
+        StrophePlanEntry sp = plan[0];
+        if (sp.LeadProgramOverride.HasValue
+            || sp.LeadSidInstrumentId.HasValue
+            || sp.LeadOctaveShift != 0
+            || Math.Abs(sp.LeadDynamicsScale - 1.0) > 1e-6
+            || sp.LeadMuted
+            || sp.LeadOrnamentLevel != 0
+            || sp.LeadStereoPan != 0
+            || sp.LeadBarOverrides is { Count: > 0 })
+        {
+            return false;
+        }
+
+        foreach (StropheAccompanimentSlot sl in sp.AccompanimentSlots)
+        {
+            bool isNeutralRole = string.Equals(sl.RoleId, "discantus", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(sl.RoleId, "percussion", StringComparison.OrdinalIgnoreCase);
+            if (!isNeutralRole
+                || !sl.SourceTrackIndex.HasValue
+                || sl.ProgramOverride.HasValue
+                || sl.SidInstrumentId.HasValue
+                || sl.OctaveShift != 0
+                || Math.Abs(sl.DynamicsScale - 1.0) > 1e-6
+                || Math.Abs(sl.ActivityScale - 1.0) > 1e-6
+                || sl.OrnamentLevel != 0
+                || sl.StereoPan != 0
+                || sl.Muted
+                || sl.BarOverrides is { Count: > 0 })
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Shared gating for accompaniment generation and strophe expansion used by both
+    /// <see cref="ConversionPipeline"/> and <see cref="PreviewAudioService"/> so export and live preview
+    /// stay 1:1 identical.
+    /// </summary>
+    public static (bool IsNeutralPlan, bool HasActiveSynthSlotInPlan, bool ShouldRunAccompaniment, bool ShouldExpandStrophes)
+        EvaluateAccompanimentAndStropheGating(
+            IReadOnlyList<StrophePlanEntry>? strophePlan,
+            AccompanimentMode accompany,
+            int? strophes)
+    {
+        bool isNeutralPlan = IsNeutralUnmodifiedStrophePlan(strophePlan);
+        bool hasActiveSynthSlotInPlan = strophePlan?.Any(sp =>
+            sp.AccompanimentSlots.Any(sl =>
+                !sl.Muted &&
+                sl.SourceTrackIndex is null &&
+                !string.Equals(sl.RoleId, "percussion", StringComparison.OrdinalIgnoreCase))) ?? false;
+
+        bool shouldRunAccompaniment = accompany == AccompanimentMode.On
+            || hasActiveSynthSlotInPlan
+            || (accompany == AccompanimentMode.Auto && !isNeutralPlan);
+
+        // When a neutral unmodified GUI plan is present, treat it as if no explicit StrophePlan were set:
+        // expand strophes only when explicitly requested (strophes >= 2) or when accompaniment is forced On (with strophes != 1).
+        bool shouldExpandStrophes = isNeutralPlan
+            ? (strophes is >= 2 || (accompany == AccompanimentMode.On && strophes != 1))
+            : (strophes != 1 || strophePlan is { Count: > 0 })
+              && (accompany != AccompanimentMode.Off || strophes is >= 2 || strophePlan is { Count: > 0 });
+
+        return (isNeutralPlan, hasActiveSynthSlotInPlan, shouldRunAccompaniment, shouldExpandStrophes);
+    }
+
     public static (List<QuantizedEvent> Events, int NewTotalRows, int? StropheStride) ExpandShortPieceStrophes(
         IReadOnlyList<QuantizedEvent> quantizedEvents,
         int totalRows,

@@ -249,11 +249,30 @@ public static partial class ChannelAllocator
 
         var songLufsProfile = new Dictionary<string, LoudnessProfileEntry>(MidiParser.GetLoudnessProfile(sidModel), StringComparer.Ordinal);
 
+        InstrumentDef? classicSlot1BeforeHook = allowClassicFallback && instruments.Count > 0 ? instruments[0] : null;
+        int classicCountBeforeHook = instruments.Count;
+
         var prep = PrepareAutotuneContext(
             activeCleanEvents, instruments, tables, fxPtrs, songLufsProfile,
             secPerRow, sidModel, barRows, multispeed, brightness, filterRouting,
             percEvents, numSids, chipModels, stereoStage, layering, maxRamBytes,
             autotune, autotuneMaxClusters, autotuneHook, autotuneCache);
+
+        // If an autotune hook (e.g. MixOverlayAutotuneHook) replaced/cleared the classic 1..72 bank,
+        // hardcoded classic IDs no longer exist at those slots and must not collide with overlay slots.
+        bool classicBankReplaced = allowClassicFallback
+            && (instruments.Count < classicCountBeforeHook
+                || (classicSlot1BeforeHook is not null && (instruments.Count == 0 || !ReferenceEquals(instruments[0], classicSlot1BeforeHook))));
+        bool effectiveClassicFallback = allowClassicFallback && !classicBankReplaced;
+        if (classicBankReplaced)
+        {
+            chordInstMap.Clear();
+            for (int gi = 0; gi < instruments.Count; gi++)
+            {
+                if (instruments[gi].WtPtr == 0 && instruments[gi].Name.StartsWith("Slot #", StringComparison.Ordinal))
+                    gapPlaceholderIds.Add(instruments[gi].Id);
+            }
+        }
 
         var autotuneRes = prep.AutotuneRes;
         var cantabileSlurInsts = prep.CantabileSlurInsts;
@@ -276,8 +295,8 @@ public static partial class ChannelAllocator
 
         (int InstId, int? TunedInst) ResolveInstForEv(QuantizedEvent evCand, int chCand, int secIdVal, int fluteCntVal, bool isTuttiVal)
         {
-            var res = ResolveInstForEvent(evCand, chCand, secIdVal, fluteCntVal, isTuttiVal, autotuneRes, secPerRow, homogeneousEnsemble, allowClassicFallback, instruments);
-            if (!allowClassicFallback)
+            var res = ResolveInstForEvent(evCand, chCand, secIdVal, fluteCntVal, isTuttiVal, autotuneRes, secPerRow, homogeneousEnsemble, effectiveClassicFallback, instruments);
+            if (!effectiveClassicFallback)
                 return (res.InstId >= 1 && res.InstId <= instruments.Count && !gapPlaceholderIds.Contains(res.InstId)) ? res : (0, null);
             if (res.InstId < 1 || res.InstId > instruments.Count)
                 return (Math.Clamp(res.InstId, 1, instruments.Count), res.TunedInst is { } ti ? Math.Clamp(ti, 1, instruments.Count) : null);
@@ -762,7 +781,7 @@ public static partial class ChannelAllocator
                             bool hasActiveMel0OnRow = distinct.Any(e => e.PrefCh == 0);
                             bool hasSimCh1Mate = distinct.Any(e => e.Id != eid && e.PrefCh == 1 && e.R0 == r);
                             bool noUpcomingMel0 = true;
-                            int laLimit = Math.Min(totalRows, (ev.R1 - ev.R0) >= 16 ? Math.Max(r + 12, ev.R1) : ev.R1);
+                            int laLimit = Math.Min(totalRows, Math.Max(r + 8, ev.R1));
                             for (int kla = r; kla < laLimit; kla++)
                             {
                                 if (rowActive[kla].Any(e => e.PrefCh == 0))
@@ -771,7 +790,7 @@ public static partial class ChannelAllocator
                                     break;
                                 }
                             }
-                            if (rk == 0 && ((ev.R1 - ev.R0) >= 16 || hasSimCh1Mate) && noUpcomingMel0)
+                            if (rk == 0 && !hasActiveMel0OnRow && noUpcomingMel0 && (!chBusy[0] || (ev.R1 - ev.R0) >= 8 || hasSimCh1Mate))
                                 primaryPref = [0, 1];
                             else
                                 primaryPref = [1];
@@ -892,9 +911,11 @@ public static partial class ChannelAllocator
                         int chipI = DualSid.SidChipOf(srcC);
                         var smDict = secMaskByChipId.TryGetValue(chipI, out var cd) ? cd : secMaskById;
                         int sm = smDict.GetValueOrDefault(GetSecId(r), 0x07);
-                        if ((sm & (1 << DualSid.LocalVoiceOf(srcC))) != 0 && (sm & (1 << DualSid.LocalVoiceOf(dstC))) == 0)
-                            return false;
-                        return true;
+                        if (sm == 0x07 || sm == 0x00)
+                            return true;
+                        bool srcFiltered = (sm & (1 << DualSid.LocalVoiceOf(srcC))) != 0;
+                        bool dstFiltered = (sm & (1 << DualSid.LocalVoiceOf(dstC))) != 0;
+                        return srcFiltered == dstFiltered;
                     }
 
                     // Step 3: Virtual Voice Spillover
@@ -1102,7 +1123,7 @@ public static partial class ChannelAllocator
 
                         if (isBassVoice && !GmPrograms.PercussionTransientInsts.Contains(inst))
                         {
-                            if (ev.Pitch >= 53 && inst is (35 or 38 or 71) && inst <= instruments.Count && !instruments[inst - 1].IsAutotunedMelodic)
+                            if (effectiveClassicFallback && ev.Pitch >= 53 && inst is (35 or 38 or 71) && inst <= instruments.Count && !instruments[inst - 1].IsAutotunedMelodic)
                             {
                                 int fbInst = ev.Progs.Any(p => GmPrograms.Violins.Contains(p) || GmPrograms.Gambas.Contains(p) || GmPrograms.Cellos.Contains(p)) ? 8 : 9;
                                 if (fbInst <= instruments.Count && !instruments[fbInst - 1].IsAutotunedMelodic)
@@ -1120,7 +1141,8 @@ public static partial class ChannelAllocator
 
                         var prevLp = lastPlayedEv[tCh];
                         bool isHarpEcho = false;
-                        if (inst == 7 &&
+                        if (effectiveClassicFallback &&
+                            inst == 7 &&
                             inst <= instruments.Count &&
                             !instruments[inst - 1].IsAutotunedMelodic &&
                             instruments.Count >= 39 &&
@@ -1168,7 +1190,10 @@ public static partial class ChannelAllocator
                         }
 
                         var insDef = (inst >= 1 && inst <= instruments.Count) ? instruments[inst - 1] : null;
-                        int scaledS = (int)((insDef?.BaseS ?? 10) * ev.Dyn + 0.5);
+                        int effBaseS = (insDef is not null && insDef.BaseS > 0 && insDef.PrimaryLayerVol is >= 1 and < 15)
+                            ? Math.Max(1, Math.Min(insDef.BaseS, (int)(insDef.BaseS * (insDef.PrimaryLayerVol / 15.0) + 0.5)))
+                            : (insDef?.BaseS ?? 10);
+                        int scaledS = (int)(effBaseS * ev.Dyn + 0.5);
                         double curLufs = MidiParser.GetInstLufs(inst, ev.Pitch, profileDict: songLufsProfile);
                         int targetChip = DualSid.SidChipOf(tCh);
 
@@ -1193,13 +1218,13 @@ public static partial class ChannelAllocator
                                 if (cInst > 0 && cInst <= instruments.Count && !instruments[cInst - 1].IsChord)
                                 {
                                     double vLufs = MidiParser.GetInstLufs(cInst, curC.Pitch, forDucking: true, profileDict: songLufsProfile);
-                                    int cBaseS = instruments[cInst - 1].BaseS;
+                                    int cEffBaseS = EffectiveBaseS(instruments[cInst - 1]);
                                     byte cOrigSr = curC.OrigSr ?? 0;
-                                    if (cBaseS > 0 && cOrigSr != 0)
+                                    if (cEffBaseS > 0 && cOrigSr != 0)
                                     {
                                         int cActS = (cOrigSr >> 4) & 0x0F;
-                                        if (cActS > 0 && cActS < cBaseS)
-                                            vLufs += 20.0 * Math.Log10(cActS / (double)cBaseS);
+                                        if (cActS > 0 && cActS < cEffBaseS)
+                                            vLufs += 20.0 * Math.Log10(cActS / (double)cEffBaseS);
                                     }
                                     activeVoicesLufs.Add(vLufs);
                                     bool cIsLead = numSids == 1 ? c == 0 : curC.PrefCh == 0;
@@ -1226,12 +1251,12 @@ public static partial class ChannelAllocator
                                         if (pInst > 0 && pInst <= instruments.Count && !instruments[pInst - 1].IsChord)
                                         {
                                             double vLufs = MidiParser.GetInstLufs(pInst, dEv.Pitch, forDucking: true, profileDict: songLufsProfile);
-                                            int pBaseS = instruments[pInst - 1].BaseS;
-                                            if (pBaseS > 0 && dEv.Dyn < 0.99)
+                                            int pEffBaseS = EffectiveBaseS(instruments[pInst - 1]);
+                                            if (pEffBaseS > 0 && dEv.Dyn < 0.99)
                                             {
-                                                int pActS = Math.Max(1, (int)(pBaseS * dEv.Dyn + 0.5));
-                                                if (pActS < pBaseS)
-                                                    vLufs += 20.0 * Math.Log10(pActS / (double)pBaseS);
+                                                int pActS = Math.Max(1, (int)(pEffBaseS * dEv.Dyn + 0.5));
+                                                if (pActS < pEffBaseS)
+                                                    vLufs += 20.0 * Math.Log10(pActS / (double)pEffBaseS);
                                             }
                                             activeVoicesLufs.Add(vLufs);
                                             bool dIsLead = numSids == 1 ? c == 0 : dEv.PrefCh == 0;
@@ -1417,6 +1442,7 @@ public static partial class ChannelAllocator
                                             cloneIns.Id = instruments.Count + 1;
                                             cloneIns.Ad = softAd;
                                             cloneIns.Sr = srArg;
+                                            cloneIns.PrimaryLayerVol = 15; // srArg already incorporates PrimaryLayerVol + dynamics scaling
                                             cloneIns.IsMelodicClone = true;
                                             instruments.Add(cloneIns);
                                             cid = cloneIns.Id;
@@ -1469,7 +1495,8 @@ public static partial class ChannelAllocator
                             .DefaultIfEmpty(ev.R1)
                             .Max();
                         ev.OrigInst = inst;
-                        ev.OrigSr = (insDef is not null && scaledS < insDef.BaseS) ? (byte)((scaledS << 4) | insDef.BaseR) : (byte)0;
+                        int evEffBaseS = insDef is not null ? EffectiveBaseS(insDef) : 0;
+                        ev.OrigSr = (insDef is not null && scaledS < evEffBaseS) ? (byte)((scaledS << 4) | insDef.BaseR) : (byte)0;
                         curEvId[tCh] = eid;
                         curEvObj[tCh] = ev;
                         curEnd[tCh] = Math.Max(ev.R1, Math.Max(prevHoldEnd, sameRoleUnisonEnd));
@@ -1578,7 +1605,10 @@ public static partial class ChannelAllocator
                         {
                             chRows[ch][r].Note = (byte)gtN;
                             chRows[ch][r].Inst = (byte)instS;
-                            int scaledSCont = (int)(insDefS.BaseS * sEv.Dyn + 0.5);
+                            int effBaseSCont = (insDefS.BaseS > 0 && insDefS.PrimaryLayerVol is >= 1 and < 15)
+                                ? Math.Max(1, Math.Min(insDefS.BaseS, (int)(insDefS.BaseS * (insDefS.PrimaryLayerVol / 15.0) + 0.5)))
+                                : insDefS.BaseS;
+                            int scaledSCont = (int)(effBaseSCont * sEv.Dyn + 0.5);
                             double curLufsS = MidiParser.GetInstLufs(instS, sEv.Pitch, profileDict: songLufsProfile);
                             bool isLeadS = numSids == 1 ? ch == 0 : sEv.PrefCh == 0;
                             bool isBassS = numSids == 1 ? ch == 2 : sEv.PrefCh == 2;
@@ -1606,7 +1636,7 @@ public static partial class ChannelAllocator
                             {
                                 chRows[ch][r].Cmd = Gt2Constants.CmdSetSr;
                                 chRows[ch][r].Data = (byte)((scaledSCont << 4) | insDefS.BaseR);
-                                sEv.OrigSr = chRows[ch][r].Data;
+                                sEv.OrigSr = scaledSCont < effBaseSCont ? chRows[ch][r].Data : (byte)0;
                             }
                             else
                             {
@@ -1686,7 +1716,7 @@ public static partial class ChannelAllocator
             percEvents, totalRows, barRows, chRows, chActiveEv,
             chPitchAt, chR0At, chInstAt, instruments, instMaxWtRel,
             songLufsProfile, percPlacedMeta, percInstMap, tables,
-            multispeed, secFtMapPerc, GetSecId, allowClassicFallback);
+            multispeed, secFtMapPerc, GetSecId, effectiveClassicFallback);
 
         var droppedMelEvents = new List<QuantizedEvent>();
         foreach (var rEvs in droppedAtRow)

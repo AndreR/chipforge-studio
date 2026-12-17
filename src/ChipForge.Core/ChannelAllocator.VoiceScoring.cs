@@ -536,8 +536,13 @@ public static partial class ChannelAllocator
             }
 
             var candTrks = byT.Keys.Where(t => !droneTrks.Contains(t) && !padTrks.Contains(t)).ToList();
-            int maxTLen = candTrks.Count > 0 ? candTrks.Max(t => byT[t].Count) : 0;
-            var substTrks = candTrks.Where(t => byT[t].Count >= Math.Max(12, (int)(0.15 * maxTLen))).ToList();
+            // Count distinct onset rows rather than raw polyphonic note count so 6-note chord strums do not
+            // inflate the threshold and filter out legitimate monophonic solos/counter-melodies.
+            var onsetCountByTrk = candTrks.ToDictionary(t => t, t => byT[t].Select(e => e.R0).Distinct().Count());
+            int maxOnsets = onsetCountByTrk.Count > 0 ? onsetCountByTrk.Values.Max() : 0;
+            var substTrks = candTrks.Where(t =>
+                onsetCountByTrk[t] >= Math.Max(8, (int)(0.12 * maxOnsets))
+                || (trkStats[t].Poly <= 0.35 && onsetCountByTrk[t] >= 12)).ToList();
             if (substTrks.Count >= 3)
             {
                 foreach (int t in substTrks.ToList())
@@ -882,27 +887,50 @@ public static partial class ChannelAllocator
             }
             else if (padTrks.Count > 0 && candTrks.Count > 0)
             {
-                var rankedMel = candTrks
-                    .OrderByDescending(t => MusicMath.Round(trkStats[t].AvgPitch, 1))
-                    .ThenByDescending(t => byT[t].Count)
-                    .ThenBy(t => t)
-                    .ToList();
-                double topAvg = trkStats[rankedMel[0]].AvgPitch;
-                for (int idxM = 0; idxM < rankedMel.Count; idxM++)
+                // Windowed/section-local melodic salience: evaluate active melodic candidates per musical window
+                // so a late-entering high solo (e.g. Ocarina starting at bar 17) never demotes the active Lead
+                // in earlier sections (bars 1..16).
+                int winRows = Math.Max(barRows * 4, 32);
+                int numWins = Math.Max(1, (totalRows + winRows - 1) / winRows);
+                var melCapable = candTrks.Where(t => trkStats[t].Poly <= 0.50).ToList();
+                var winTopTrk = new int?[numWins];
+                var winTopAvg = new double[numWins];
+                for (int w = 0; w < numWins; w++)
                 {
-                    int t = rankedMel[idxM];
-                    if (trkStats[t].AvgPitch >= topAvg - 3.0 && trkStats[t].Poly <= 0.50)
+                    int w0 = w * winRows;
+                    int w1 = w0 + winRows;
+                    var activeInWin = melCapable
+                        .Where(t => byT[t].Any(e => e.R0 < w1 && e.R1 > w0))
+                        .OrderByDescending(t => MusicMath.Round(trkStats[t].AvgPitch, 1))
+                        .ThenByDescending(t => onsetCountByTrk.GetValueOrDefault(t, byT[t].Count))
+                        .ThenBy(t => t)
+                        .ToList();
+                    if (activeInWin.Count > 0)
                     {
-                        int melPrio = idxM == 0 ? 12 : 11;
-                        foreach (var e in byT[t])
+                        winTopTrk[w] = activeInWin[0];
+                        winTopAvg[w] = trkStats[activeInWin[0]].AvgPitch;
+                    }
+                }
+
+                foreach (int t in candTrks)
+                {
+                    bool isMelCapable = trkStats[t].Poly <= 0.50;
+                    bool isLowBass = trkStats[t].AvgPitch <= 48.0 && candTrks.Count >= 2;
+                    foreach (var e in byT[t])
+                    {
+                        int w = Math.Clamp(e.R0 / winRows, 0, numWins - 1);
+                        if (isMelCapable && winTopTrk[w] is { } topT && trkStats[t].AvgPitch >= winTopAvg[w] - 3.0)
                         {
+                            int melPrio = t == topT ? 12 : 11;
                             e.PrefCh = 0;
                             e.Prio = Math.Max(e.Prio, melPrio);
                         }
-                    }
-                    else
-                    {
-                        foreach (var e in byT[t])
+                        else if (isLowBass)
+                        {
+                            e.PrefCh = 1;
+                            e.Prio = Math.Max(e.Prio, 7);
+                        }
+                        else
                         {
                             e.PrefCh = 1;
                             e.Prio = Math.Max(e.Prio, 6);
@@ -1224,6 +1252,57 @@ public static partial class ChannelAllocator
                     }
                 }
             }
+            else if (candTrks.Count >= 2)
+            {
+                // Generic windowed fallback when byT.Count >= 3 has neither pad/ostinato nor substTrks >= 3:
+                // pin highest active melodic voice per window to Ch0, lowest bass (<= 50) to Ch2, others to Ch1.
+                int winRows = Math.Max(barRows * 4, 32);
+                int numWins = Math.Max(1, (totalRows + winRows - 1) / winRows);
+                var melCapable = candTrks.Where(t => trkStats[t].Poly <= 0.50).ToList();
+                var pool = melCapable.Count > 0 ? melCapable : candTrks;
+                int lowestT = candTrks.MinBy(t => trkStats[t].AvgPitch);
+                bool hasTrueBass = trkStats[lowestT].AvgPitch <= 50.0;
+
+                for (int w = 0; w < numWins; w++)
+                {
+                    int w0 = w * winRows;
+                    int w1 = w0 + winRows;
+                    var activeInWin = pool
+                        .Where(t => byT[t].Any(e => e.R0 < w1 && e.R1 > w0))
+                        .OrderByDescending(t => MusicMath.Round(trkStats[t].AvgPitch, 1))
+                        .ThenByDescending(t => onsetCountByTrk.GetValueOrDefault(t, byT[t].Count))
+                        .ThenBy(t => t)
+                        .ToList();
+                    int? topT = activeInWin.Count > 0 ? activeInWin[0] : null;
+                    double topAvg = topT is { } tt ? trkStats[tt].AvgPitch : 0.0;
+
+                    foreach (int t in candTrks)
+                    {
+                        foreach (var e in byT[t])
+                        {
+                            if (e.R0 < w0 || e.R0 >= w1)
+                                continue;
+                            if (topT is { } leadId
+                                && trkStats[t].AvgPitch >= topAvg - 3.0
+                                && (trkStats[t].Poly <= 0.50 || (melCapable.Count == 0 && t == leadId)))
+                            {
+                                e.PrefCh = 0;
+                                e.Prio = Math.Max(e.Prio, t == leadId ? 11 : 10);
+                            }
+                            else if (hasTrueBass && t == lowestT)
+                            {
+                                e.PrefCh = 2;
+                                e.Prio = Math.Max(e.Prio, 8);
+                            }
+                            else
+                            {
+                                e.PrefCh = 1;
+                                e.Prio = Math.Max(e.Prio, 6);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         return cleanEvents;
@@ -1256,6 +1335,11 @@ public static partial class ChannelAllocator
         return (ev.Prio * 1.2 + roleW + motionBonus) * decayF * (0.6 + 0.4 * ev.Dyn) + attackBoost;
     }
 
+    private static int EffectiveBaseS(InstrumentDef insDef) =>
+        insDef.BaseS > 0 && insDef.PrimaryLayerVol is >= 1 and < 15
+            ? Math.Max(1, Math.Min(insDef.BaseS, (int)(insDef.BaseS * (insDef.PrimaryLayerVol / 15.0) + 0.5)))
+            : insDef.BaseS;
+
     private static int ComputeDuckedSustainForNewNote(
         QuantizedEvent ev,
         int eid,
@@ -1270,12 +1354,13 @@ public static partial class ChannelAllocator
         List<double> activeVoicesLufs,
         double? ch0Lufs)
     {
+        int effBaseS = EffectiveBaseS(insDef);
         double minVoiceLufs = activeVoicesLufs.Count > 0 ? activeVoicesLufs.Min() : curLufs;
         double softThresh = isBassVoice ? -26.0 : -28.0;
 
         if (curLufs <= softThresh && ev.Dyn >= 0.45 && !GmPrograms.UnpitchedPercInsts.Contains(inst))
         {
-            scaledS = Math.Max(insDef.BaseS - 1, scaledS);
+            scaledS = Math.Max(effBaseS - 1, scaledS);
         }
         else if (isLeadVoice)
         {
@@ -1288,10 +1373,10 @@ public static partial class ChannelAllocator
                                          curLufs > minVoiceLufs + 3.5 &&
                                          ((ev.R1 - ev.R0) >= 8 || ev.PrefCh != 0);
             double curActLufs = curLufs;
-            if (insDef.BaseS > 0 && scaledS > 0 && scaledS < insDef.BaseS)
-                curActLufs += 20.0 * Math.Log10(scaledS / (double)insDef.BaseS);
+            if (effBaseS > 0 && scaledS > 0 && scaledS < effBaseS)
+                curActLufs += 20.0 * Math.Log10(scaledS / (double)effBaseS);
             bool isLoudLeadOverSoftAcc = accLufsList.Count > 0 &&
-                                         insDef.BaseS >= 11 &&
+                                         effBaseS >= 11 &&
                                          curActLufs > maxAccLufs + 4.5;
             if (isPadOverDelicateSolo)
             {
@@ -1307,11 +1392,11 @@ public static partial class ChannelAllocator
             else if (!insDef.IsAutotunedMelodic)
             {
                 if (ev.Dyn >= 0.65 || maxAccDyn >= 0.70)
-                    scaledS = Math.Max(insDef.BaseS - 1, scaledS);
+                    scaledS = Math.Max(effBaseS - 1, scaledS);
                 else
                 {
                     double leadDyn = Math.Min(1.0, Math.Max(ev.Dyn, maxAccDyn) * 1.15);
-                    scaledS = Math.Max(scaledS, (int)(insDef.BaseS * leadDyn + 0.5));
+                    scaledS = Math.Max(scaledS, (int)(effBaseS * leadDyn + 0.5));
                 }
             }
         }
@@ -1329,13 +1414,13 @@ public static partial class ChannelAllocator
                 scaledS = Math.Max(Math.Min(6, scaledS), scaledS - duckAmount);
             }
             if (isTuttiBass && minVoiceLufs >= -29.0)
-                scaledS = Math.Max(insDef.BaseS - 1, scaledS);
+                scaledS = Math.Max(effBaseS - 1, scaledS);
         }
 
-        int minSFloor = (ev.Dyn < 0.35 && insDef.BaseS >= 2)
+        int minSFloor = (ev.Dyn < 0.35 && effBaseS >= 2)
             ? 1
-            : (insDef.BaseS >= 2 ? Math.Min(4, Math.Max(1, insDef.BaseS / 2)) : 0);
-        return Math.Max(minSFloor, Math.Min(insDef.BaseS, scaledS));
+            : (effBaseS >= 2 ? Math.Min(4, Math.Max(1, effBaseS / 2)) : 0);
+        return Math.Max(minSFloor, Math.Min(effBaseS, scaledS));
     }
 
     private static int ComputeDuckedSustainForResume(
@@ -1351,13 +1436,14 @@ public static partial class ChannelAllocator
         double? ch0LufsS,
         Dictionary<string, LoudnessProfileEntry> songLufsProfile)
     {
+        int effBaseSS = EffectiveBaseS(insDefS);
         double selfDuckLufs = MidiParser.GetInstLufs(instS, sEv.Pitch, forDucking: true, profileDict: songLufsProfile);
         double minLufsS = otherLufsS.Count > 0 ? Math.Min(selfDuckLufs, otherLufsS.Min()) : selfDuckLufs;
         double softThreshS = isBassS ? -26.0 : -28.0;
 
         if (curLufsS <= softThreshS && sEv.Dyn >= 0.45 && !GmPrograms.UnpitchedPercInsts.Contains(instS))
         {
-            scaledSCont = Math.Max(insDefS.BaseS - 1, scaledSCont);
+            scaledSCont = Math.Max(effBaseSS - 1, scaledSCont);
         }
         else if (isLeadS)
         {
@@ -1367,7 +1453,7 @@ public static partial class ChannelAllocator
                 int duckS = (int)(Math.Min(3.0, Math.Max(0.0, (curLufsS - minLufsS) / 3.0) * sEv.Dyn) + 0.5);
                 scaledSCont = Math.Max(Math.Min(8, scaledSCont), scaledSCont - duckS);
             }
-            else if (otherLufsS.Count > 0 && insDefS.BaseS >= 11 && curLufsS > maxAccLufsS + 4.5)
+            else if (otherLufsS.Count > 0 && effBaseSS >= 11 && curLufsS > maxAccLufsS + 4.5)
             {
                 double excessS = curLufsS - (maxAccLufsS + 3.5);
                 int duckS = (int)(Math.Min(5.0, Math.Max(1.0, excessS / 2.0)) + 0.5);
@@ -1389,7 +1475,7 @@ public static partial class ChannelAllocator
             }
         }
 
-        int minSSr = insDefS.BaseS >= 2 ? Math.Min(4, Math.Max(1, insDefS.BaseS / 2)) : 0;
-        return Math.Max(minSSr, Math.Min(insDefS.BaseS, scaledSCont));
+        int minSSr = effBaseSS >= 2 ? Math.Min(4, Math.Max(1, effBaseSS / 2)) : 0;
+        return Math.Max(minSSr, Math.Min(effBaseSS, scaledSCont));
     }
 }

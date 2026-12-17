@@ -1578,15 +1578,17 @@ public sealed partial class ProjectSession : ObservableObject
         if (enabled.Count == 0)
             return [];
 
-        int maxNotes = enabled.Max(s => s.NoteCount);
         var mel = enabled.Where(s => !s.IsPercussion && TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex)?.Role != TrackRoleOverride.Percussion).ToList();
+        // Match MedievalTheory.ExpandShortPieceStrophes: compute maxNotes strictly over melodic tracks (excluding percussion)
+        // so ProjectSession and ExpandShortPieceStrophes never disagree on leadTrk and silently drop a track.
+        int maxMelNotes = mel.Count > 0 ? mel.Max(s => s.NoteCount) : 0;
         int? leadTrk = mel.Count > 0
             ? mel.MaxBy(s =>
             {
                 var ov = TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex);
                 return (ov?.Role == TrackRoleOverride.Lead ? 100.0 : 0.0)
                     + s.AvgPitch
-                    + (s.NoteCount >= 0.4 * maxNotes ? 12.0 : -24.0);
+                    + (s.NoteCount >= 0.4 * maxMelNotes ? 12.0 : -24.0);
             })?.TrackIndex
             : null;
 

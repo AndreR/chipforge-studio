@@ -159,21 +159,38 @@ public static unsafe class PreviewAudioService
             byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
             if (w == Gt2Constants.TableEndJump)
             {
-                bool isExternalLoop = n > 0 && n < wtPtr;
+                int jumpTgt = tables.GetWtJumpTarget(idx + 1);
+                bool isExternalLoop = jumpTgt > 0 && jumpTgt < wtPtr;
                 if (isExternalLoop)
                     externalSteps?.Add(wt.Count);
-                byte loopRel = n == 0
+                byte loopRel = jumpTgt <= 0
                     ? (byte)0
                     : (isExternalLoop
-                        ? n
-                        : (byte)Math.Clamp(n - wtPtr + 1, 1, Math.Max(1, wt.Count)));
+                        ? (byte)Math.Clamp(jumpTgt, 1, 255)
+                        : (byte)Math.Clamp(jumpTgt - wtPtr + 1, 1, Math.Max(1, wt.Count)));
                 wt.Add((Gt2Constants.TableEndJump, loopRel));
                 break;
             }
-            byte relN = RelativizeWtOperand(w, n, wtPtr, ptPtr, ftPtr, out bool isExternalOp);
-            if (isExternalOp)
+            if (w == 0xF8)
+            {
+                int jumpTgt = tables.GetWtJumpTarget(idx + 1);
+                bool isExternalOp = jumpTgt > 0 && jumpTgt < wtPtr;
+                if (isExternalOp)
+                    externalSteps?.Add(wt.Count);
+                byte relN = jumpTgt <= 0
+                    ? (byte)0
+                    : (isExternalOp
+                        ? (byte)Math.Clamp(jumpTgt, 1, 255)
+                        : (byte)Math.Clamp(jumpTgt - wtPtr + 1, 1, 255));
+                wt.Add((w, relN));
+                idx++;
+                step++;
+                continue;
+            }
+            byte relN2 = RelativizeWtOperand(w, n, wtPtr, ptPtr, ftPtr, out bool isExternalOp2);
+            if (isExternalOp2)
                 externalSteps?.Add(wt.Count);
-            wt.Add((w, relN));
+            wt.Add((w, relN2));
             idx++;
             step++;
         }
@@ -735,15 +752,7 @@ public static unsafe class PreviewAudioService
         return copy;
     }
 
-    private static SongTables CloneTables(SongTables src)
-    {
-        var t = new SongTables();
-        t.WtL.AddRange(src.WtL); t.WtR.AddRange(src.WtR);
-        t.PtL.AddRange(src.PtL); t.PtR.AddRange(src.PtR);
-        t.FtL.AddRange(src.FtL); t.FtR.AddRange(src.FtR);
-        t.StL.AddRange(src.StL); t.StR.AddRange(src.StR);
-        return t;
-    }
+    private static SongTables CloneTables(SongTables src) => src.Clone();
 
     public static void SetTrackerSnapshot(PreviewTrackerSnapshot? snapshot)
     {
@@ -877,13 +886,10 @@ public static unsafe class PreviewAudioService
         int totRows = origTotalRows;
         string resolvedStyle = "none";
 
-        bool hasActiveSynthSlotInPlan = opts.StrophePlan?.Any(sp =>
-            sp.AccompanimentSlots.Any(sl =>
-                !sl.Muted &&
-                sl.SourceTrackIndex is null &&
-                !string.Equals(sl.RoleId, "percussion", StringComparison.OrdinalIgnoreCase))) ?? false;
+        var (isNeutralPlan, hasActiveSynthSlotInPlan, shouldRunAccompaniment, shouldExpandStrophes) =
+            MedievalTheory.EvaluateAccompanimentAndStropheGating(opts.StrophePlan, opts.Accompany, opts.Strophes);
 
-        if (opts.Accompany != AccompanimentMode.Off)
+        if (shouldRunAccompaniment)
         {
             var registry = AccompanimentStyleRegistry.CreateDefault();
             var ctx = new AccompanimentContext
@@ -910,10 +916,11 @@ public static unsafe class PreviewAudioService
         }
 
         int? stropheStrideRows = null;
-        if ((opts.Strophes != 1 || opts.StrophePlan is { Count: > 0 })
-            && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
+        if (shouldExpandStrophes)
         {
-            var effectivePlan = ConversionPipeline.SanitizePlanForAccompanyMode(opts.StrophePlan, opts.Accompany);
+            var effectivePlan = isNeutralPlan
+                ? null
+                : ConversionPipeline.SanitizePlanForAccompanyMode(opts.StrophePlan, opts.Accompany);
             var stropheRes = MedievalTheory.ExpandShortPieceStrophes(
                 qEvs, origTotalRows, parsed.Division, (int)Math.Round(grid), opts.MidiPath, parsed.Metadata, resolvedStyle, numSids,
                 forcedStrophes: opts.Strophes, strophePlan: effectivePlan);
@@ -948,16 +955,7 @@ public static unsafe class PreviewAudioService
         public AutotuneResult AutotuneSongInstruments(AutotuneRequest request)
         {
             if (overlayTables is not null)
-            {
-                request.Tables.WtL.Clear(); request.Tables.WtL.AddRange(overlayTables.WtL);
-                request.Tables.WtR.Clear(); request.Tables.WtR.AddRange(overlayTables.WtR);
-                request.Tables.PtL.Clear(); request.Tables.PtL.AddRange(overlayTables.PtL);
-                request.Tables.PtR.Clear(); request.Tables.PtR.AddRange(overlayTables.PtR);
-                request.Tables.FtL.Clear(); request.Tables.FtL.AddRange(overlayTables.FtL);
-                request.Tables.FtR.Clear(); request.Tables.FtR.AddRange(overlayTables.FtR);
-                request.Tables.StL.Clear(); request.Tables.StL.AddRange(overlayTables.StL);
-                request.Tables.StR.Clear(); request.Tables.StR.AddRange(overlayTables.StR);
-            }
+                request.Tables.CopyFrom(overlayTables);
 
             if (overlayInstruments is { Count: > 0 })
             {
@@ -1244,7 +1242,8 @@ public static unsafe class PreviewAudioService
         int len,
         byte* expectedL,
         byte* expectedR,
-        sbyte expectedLoop)
+        sbyte expectedLoop,
+        IReadOnlyDictionary<int, int>? jumpTargets = null)
     {
         if (ptr < 1 || len <= 0)
             return false;
@@ -1257,11 +1256,15 @@ public static unsafe class PreviewAudioService
             if (tblL[startIdx + i] != expectedL[i] || tblR[startIdx + i] != expectedR[i])
                 return false;
         }
-        byte expectedJump = expectedLoop >= 0 && expectedLoop < effLen
-            ? (byte)((ptr + expectedLoop) & 0xFF)
-            : (byte)0x00;
+        int expectedJump = expectedLoop >= 0 && expectedLoop < effLen
+            ? (ptr + expectedLoop)
+            : 0;
+        int jumpRow1Based = ptr + effLen;
+        int actualJump = jumpTargets is not null && jumpTargets.TryGetValue(jumpRow1Based, out int sym)
+            ? sym
+            : tblR[startIdx + effLen];
         return tblL[startIdx + effLen] == Gt2Constants.TableEndJump
-            && tblR[startIdx + effLen] == expectedJump;
+            && actualJump == expectedJump;
     }
 
     private static byte RelocateWtOperand(byte w, byte n, int wtBase, int ptBase, int ftBase, bool isExternal = false)
@@ -1323,7 +1326,7 @@ public static unsafe class PreviewAudioService
                 {
                     if (g.PtLen > 0)
                     {
-                        ptMatches = TableSequenceMatches(tables.PtL, tables.PtR, clone.PtPtr, g.PtLen, g.PtL, g.PtR, g.PtLoop);
+                        ptMatches = TableSequenceMatches(tables.PtL, tables.PtR, clone.PtPtr, g.PtLen, g.PtL, g.PtR, g.PtLoop, tables.PtJumpTargets);
                     }
                     else
                     {
@@ -1336,7 +1339,7 @@ public static unsafe class PreviewAudioService
                             && curG.PtLfoSpeed == g.PtLfoSpeed;
                     }
                 }
-                if (!ptMatches && tables.PtL.Count + Math.Max(4, (int)g.PtLen + 1) <= Gt2Constants.MaxTableRows)
+                if (!ptMatches)
                     clone.PtPtr = emitter.AppendPulseTable(tables, in g);
             }
 
@@ -1374,7 +1377,7 @@ public static unsafe class PreviewAudioService
                 {
                     if (f.FtLen > 0)
                     {
-                        ftMatches = TableSequenceMatches(tables.FtL, tables.FtR, clone.FtPtr, f.FtLen, f.FtL, f.FtR, f.FtLoop);
+                        ftMatches = TableSequenceMatches(tables.FtL, tables.FtR, clone.FtPtr, f.FtLen, f.FtL, f.FtR, f.FtLoop, tables.FtJumpTargets);
                     }
                     else
                     {
@@ -1397,7 +1400,7 @@ public static unsafe class PreviewAudioService
                             && curF.FiltStage2ResMask == f.FiltStage2ResMask;
                     }
                 }
-                if (!ftMatches && tables.FtL.Count + Math.Max(4, (int)f.FtLen + 1) <= Gt2Constants.MaxTableRows)
+                if (!ftMatches)
                 {
                     int ftPtr = emitter.AppendFilterProgram(tables, in f, is6581);
                     clone.FtPtr = ftPtr;
@@ -1427,6 +1430,16 @@ public static unsafe class PreviewAudioService
                         bool stepIsExternal = externalWtSteps?.Contains(wi) == true
                             || (externalWtSteps is null
                                 && IsMatchingExternalJumpInTable(w, n, tables.WtL[baseIdx + wi], tables.WtR[baseIdx + wi], basePtr, clone.PtPtr, clone.FtPtr));
+                        if (w is Gt2Constants.TableEndJump or 0xF8)
+                        {
+                            int expectedTarget = n == 0 ? 0 : (stepIsExternal ? n : basePtr + n - 1);
+                            if (tables.WtL[baseIdx + wi] != w || tables.GetWtJumpTarget(basePtr + wi) != expectedTarget)
+                            {
+                                alreadyPresent = false;
+                                break;
+                            }
+                            continue;
+                        }
                         byte expectedNr = RelocateWtOperand(w, n, basePtr, clone.PtPtr, clone.FtPtr, stepIsExternal);
                         if (tables.WtL[baseIdx + wi] != w || tables.WtR[baseIdx + wi] != expectedNr)
                         {
@@ -1441,13 +1454,28 @@ public static unsafe class PreviewAudioService
             {
                 clone.WtPtr = basePtr;
             }
-            else if (tables.WtL.Count + customWt.Count <= Gt2Constants.MaxTableRows)
+            else
             {
                 int startPtr = tables.WtL.Count + 1;
                 for (int wi = 0; wi < customWt.Count; wi++)
                 {
                     var (w, n) = customWt[wi];
                     bool stepIsExternal = externalWtSteps?.Contains(wi) == true;
+                    if (w == Gt2Constants.TableEndJump)
+                    {
+                        int target = n == 0 ? 0 : (stepIsExternal ? n : startPtr + n - 1);
+                        tables.AppendWtJump(target);
+                        continue;
+                    }
+                    if (w == 0xF8)
+                    {
+                        int target = n == 0 ? 0 : (stepIsExternal ? n : startPtr + n - 1);
+                        tables.WtL.Add(0xF8);
+                        tables.WtR.Add(target <= Gt2Constants.MaxTableRows ? (byte)target : (byte)0);
+                        if (target > Gt2Constants.MaxTableRows)
+                            tables.WtJumpTargets[tables.WtL.Count] = target;
+                        continue;
+                    }
                     byte nr = RelocateWtOperand(w, n, startPtr, clone.PtPtr, clone.FtPtr, stepIsExternal);
                     tables.WtL.Add(w);
                     tables.WtR.Add(nr);
@@ -1603,10 +1631,13 @@ public static unsafe class PreviewAudioService
             instruments.Clear();
             tables.WtL.Clear();
             tables.WtR.Clear();
+            tables.WtJumpTargets.Clear();
             tables.PtL.Clear();
             tables.PtR.Clear();
+            tables.PtJumpTargets.Clear();
             tables.FtL.Clear();
             tables.FtR.Clear();
+            tables.FtJumpTargets.Clear();
             tables.StL.Clear();
             tables.StR.Clear();
 
@@ -1667,6 +1698,7 @@ public static unsafe class PreviewAudioService
         {
             tables.FtL.Clear();
             tables.FtR.Clear();
+            tables.FtJumpTargets.Clear();
             foreach (var row in ftRows.Take(Gt2Constants.MaxTableRows))
             {
                 tables.FtL.Add(row.Wave);
@@ -1744,6 +1776,7 @@ public static unsafe class PreviewAudioService
         {
             tables.FtL.Clear();
             tables.FtR.Clear();
+            tables.FtJumpTargets.Clear();
             foreach (var (l, r) in _customFilterTable)
             {
                 tables.FtL.Add(l);
@@ -2235,6 +2268,11 @@ public static unsafe class PreviewAudioService
 
         int safeNumSids = Math.Clamp(numSids, 1, 3);
         int totalVoices = safeNumSids * 3;
+
+        // Compact on a deep playback-snapshot clone whenever raw tables exceed 255 rows or have >255 jump targets,
+        // leaving caller instruments / interactive Tracker IDs completely untouched.
+        (instruments, chRows, tables) = TablePruner.CompactForPlaybackSnapshot(
+            instruments, chRows, totalRows, tables, multispeed: ms, isNtsc: isNtsc);
 
         ushort mutedVoiceMask = 0;
         if (activeVoices is not null)
@@ -3575,6 +3613,7 @@ public static unsafe class PreviewAudioService
             {
                 _lastTables.FtL.Clear();
                 _lastTables.FtR.Clear();
+                _lastTables.FtJumpTargets.Clear();
                 foreach (var (fl, fr) in _customFilterTable)
                 {
                     _lastTables.FtL.Add(fl);
@@ -3907,8 +3946,9 @@ public static unsafe class PreviewAudioService
                         byte r = tables.PtR[idx0];
                         if (l == 0xFF)
                         {
-                            if (r >= ins.PtPtr && r < ins.PtPtr + count)
-                                jumpOffset = r - ins.PtPtr;
+                            int jumpTgt = tables.GetPtJumpTarget(idx0 + 1);
+                            if (jumpTgt >= ins.PtPtr && jumpTgt < ins.PtPtr + count)
+                                jumpOffset = jumpTgt - ins.PtPtr;
                             break;
                         }
                         if (count >= 16) break;
@@ -5141,8 +5181,24 @@ public static unsafe class PreviewAudioService
                 byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
                 if (w == Gt2Constants.TableEndJump)
                 {
-                    g.WtLoop = (sbyte)(n > 0 && n >= ins.WtPtr ? Math.Min(wtCount - 1, n - ins.WtPtr) : -1);
+                    int jumpTgt = tables.GetWtJumpTarget(idx + 1);
+                    g.WtLoop = (sbyte)(jumpTgt > 0 && jumpTgt >= ins.WtPtr ? Math.Min(wtCount - 1, jumpTgt - ins.WtPtr) : -1);
                     break;
+                }
+                if (w == 0xF8)
+                {
+                    int jumpTgt = tables.GetWtJumpTarget(idx + 1);
+                    bool isExternalF8 = jumpTgt > 0 && jumpTgt < ins.WtPtr;
+                    byte relF8 = jumpTgt <= 0
+                        ? (byte)0
+                        : (isExternalF8
+                            ? (byte)Math.Clamp(jumpTgt, 1, 255)
+                            : (byte)Math.Clamp(jumpTgt - ins.WtPtr + 1, 1, 255));
+                    g.WtWave[wtCount] = w;
+                    g.WtNote[wtCount] = sanitizeExternalJumps && isExternalF8 ? (byte)0 : relF8;
+                    wtCount++;
+                    idx++;
+                    continue;
                 }
                 byte rel = RelativizeWtOperand(w, n, ins.WtPtr, ins.PtPtr, ins.FtPtr, out bool isExternal);
                 g.WtWave[wtCount] = w;
