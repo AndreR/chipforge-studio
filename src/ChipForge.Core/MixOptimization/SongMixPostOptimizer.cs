@@ -2622,19 +2622,7 @@ public static class SongMixPostOptimizer
         return lines;
     }
 
-    private static SongTables CloneTables(SongTables src)
-    {
-        var copy = new SongTables();
-        copy.WtL.AddRange(src.WtL);
-        copy.WtR.AddRange(src.WtR);
-        copy.PtL.AddRange(src.PtL);
-        copy.PtR.AddRange(src.PtR);
-        copy.FtL.AddRange(src.FtL);
-        copy.FtR.AddRange(src.FtR);
-        copy.StL.AddRange(src.StL);
-        copy.StR.AddRange(src.StR);
-        return copy;
-    }
+    private static SongTables CloneTables(SongTables src) => src.Clone();
 
     private static string BuildBaseProgKey(QuantizedEvent ev) =>
         ev.Progs.Count > 0 ? string.Join(",", ev.Progs.OrderBy(p => p)) : $"p{ev.Prog}:t{ev.Trk}";

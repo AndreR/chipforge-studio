@@ -62,9 +62,7 @@ public sealed class TableEmitter
             tables.WtR.Add(n);
         }
 
-        tables.WtL.Add(Gt2Constants.TableEndJump);
-        byte jumpTarget = loopOffset is { } lo ? (byte)((startPtr + lo) & 0xFF) : (byte)0x00;
-        tables.WtR.Add(jumpTarget);
+        tables.AppendWtJump(loopOffset is { } lo ? startPtr + lo : 0);
 
         _wtCache[key] = startPtr;
         return startPtr;
@@ -126,9 +124,7 @@ public sealed class TableEmitter
             tables.PtR.Add(r);
         }
 
-        tables.PtL.Add(Gt2Constants.TableEndJump);
-        byte jumpTarget = loopOffset is { } lo ? (byte)((startPtr + lo) & 0xFF) : (byte)0x00;
-        tables.PtR.Add(jumpTarget);
+        tables.AppendPtJump(loopOffset is { } lo ? startPtr + lo : 0);
 
         _ptCache[key] = startPtr;
         return startPtr;
@@ -171,8 +167,7 @@ public sealed class TableEmitter
                 tables.FtL.Add(l);
                 tables.FtR.Add(r);
             }
-            tables.FtL.Add(Gt2Constants.TableEndJump);
-            tables.FtR.Add(rawLoop is { } rlo ? (byte)((rawStart + rlo) & 0xFF) : (byte)0x00);
+            tables.AppendFtJump(rawLoop is { } rlo ? rawStart + rlo : 0);
             _ftCache[rawKey] = rawStart;
             return rawStart;
         }
@@ -259,9 +254,7 @@ public sealed class TableEmitter
             tables.FtR.Add(r);
         }
 
-        tables.FtL.Add(Gt2Constants.TableEndJump);
-        byte jumpTarget = loopOffset is { } lo ? (byte)((startPtr + lo) & 0xFF) : (byte)0x00;
-        tables.FtR.Add(jumpTarget);
+        tables.AppendFtJump(loopOffset is { } lo ? startPtr + lo : 0);
 
         _ftCache[key] = startPtr;
         return startPtr;
@@ -273,25 +266,26 @@ public sealed class TableEmitter
     /// </summary>
     public int AppendFilterBypass(SongTables tables)
     {
-        for (int i = 0; i < tables.FtL.Count - 1; i++)
+        // Only return/allocate bypass pointers <= 254 because TrackerRow.Data (CmdSetFilterPtr 0x0A) is a 1-byte pointer.
+        int maxSearchIdx = Math.Min(tables.FtL.Count - 1, Gt2Constants.MaxTableRows - 1);
+        for (int i = 0; i < maxSearchIdx; i++)
         {
             if (tables.FtL[i] == Gt2Constants.FilterLp
                 && tables.FtR[i] == 0x00
                 && tables.FtL[i + 1] == Gt2Constants.TableEndJump
-                && tables.FtR[i + 1] == 0x00)
+                && tables.GetFtJumpTarget(i + 2) == 0)
             {
                 return i + 1;
             }
         }
 
-        if (tables.FtL.Count > 253)
+        if (tables.FtL.Count > Gt2Constants.MaxTableRows - 2)
             return 0;
 
         int startPtr = tables.FtL.Count + 1;
         tables.FtL.Add(Gt2Constants.FilterLp);
         tables.FtR.Add(0x00);
-        tables.FtL.Add(Gt2Constants.TableEndJump);
-        tables.FtR.Add(0x00);
+        tables.AppendFtJump(0);
         return startPtr;
     }
 
@@ -403,19 +397,20 @@ public static class GenomeTables
                 if (lw == Gt2Constants.TableEndJump)
                 {
                     ended = true;
-                    if (rw == 0)
+                    int symTarget = tables.GetWtJumpTarget(idx);
+                    if (symTarget == 0)
                     {
                         g.WtLoop = -1;
                     }
-                    else if (rw >= ins.WtPtr && rw < ins.WtPtr + cnt)
+                    else if (symTarget >= ins.WtPtr && symTarget < ins.WtPtr + cnt)
                     {
-                        g.WtLoop = (sbyte)(rw - ins.WtPtr);
+                        g.WtLoop = (sbyte)(symTarget - ins.WtPtr);
                     }
                     else
                     {
                         g.WtLoop = -1;
                         approximate = true;
-                        notes.Add($"WT jump target 0x{rw:X2} outside sequence [{ins.WtPtr}..{ins.WtPtr + cnt - 1}]");
+                        notes.Add($"WT jump target 0x{symTarget:X2} outside sequence [{ins.WtPtr}..{ins.WtPtr + cnt - 1}]");
                     }
                     break;
                 }
@@ -459,7 +454,7 @@ public static class GenomeTables
         }
         else if (ins.PtPtr >= 1 && ins.PtPtr <= tables.PtL.Count)
         {
-            var ptRows = ReadTableRows(tables.PtL, tables.PtR, ins.PtPtr, out int ptJumpTarget, out bool ptEnded);
+            var ptRows = ReadTableRows(tables.PtL, tables.PtR, tables.PtJumpTargets, ins.PtPtr, out int ptJumpTarget, out bool ptEnded);
             if (!ptEnded)
             {
                 approximate = true;
@@ -580,7 +575,7 @@ public static class GenomeTables
         var filter = new NativeFilterSpec();
         if (ins.FtPtr > 0 && ins.FtPtr <= tables.FtL.Count)
         {
-            var ftRows = ReadTableRows(tables.FtL, tables.FtR, ins.FtPtr, out int ftJumpTarget, out bool ftEnded);
+            var ftRows = ReadTableRows(tables.FtL, tables.FtR, tables.FtJumpTargets, ins.FtPtr, out int ftJumpTarget, out bool ftEnded);
             if (!ftEnded)
             {
                 approximate = true;
@@ -765,6 +760,7 @@ public static class GenomeTables
     private static List<(byte L, byte R)> ReadTableRows(
         IReadOnlyList<byte> colL,
         IReadOnlyList<byte> colR,
+        IReadOnlyDictionary<int, int>? jumpTargets,
         int startPtr,
         out int jumpTarget,
         out bool ended)
@@ -780,7 +776,7 @@ public static class GenomeTables
             byte r = colR[idx - 1];
             if (l == Gt2Constants.TableEndJump)
             {
-                jumpTarget = r;
+                jumpTarget = jumpTargets is not null && jumpTargets.TryGetValue(idx, out int sym) ? sym : r;
                 ended = true;
                 break;
             }

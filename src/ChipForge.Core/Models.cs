@@ -191,6 +191,7 @@ public sealed class InstrumentDef
     public string? SidFontEntryId { get; set; }
     public string? SidFontCellKey { get; set; }
     public string? SidFontTierKind { get; set; }
+    public bool IsExplicitlyDryLayer { get; set; }
     public bool IsSongLocalCombo { get; set; }
     public int BaseS => (Sr >> 4) & 0x0F;
     public int BaseR => Sr & 0x0F;
@@ -228,6 +229,7 @@ public sealed class InstrumentDef
         SidFontEntryId = SidFontEntryId,
         SidFontCellKey = SidFontCellKey,
         SidFontTierKind = SidFontTierKind,
+        IsExplicitlyDryLayer = IsExplicitlyDryLayer,
         IsSongLocalCombo = IsSongLocalCombo,
         AutoVariantRule = AutoVariantRule is null ? null : AutoVariantRule with { },
     };
@@ -254,17 +256,86 @@ public sealed class SongTables
     public List<byte> StL { get; } = [];
     public List<byte> StR { get; } = [];
 
+    /// <summary>
+    /// 1-based symbolic jump targets for table rows (e.g. 0xFF / 0xF8) so uncompacted raw tables &gt; 255 rows
+    /// never wrap modulo 256 before <see cref="TablePruner"/> compacts them into the 255-row GTS5 limit.
+    /// </summary>
+    public Dictionary<int, int> WtJumpTargets { get; } = [];
+    public Dictionary<int, int> PtJumpTargets { get; } = [];
+    public Dictionary<int, int> FtJumpTargets { get; } = [];
+
+    public void AppendWtJump(int targetPtr)
+    {
+        WtL.Add(Gt2Constants.TableEndJump);
+        WtR.Add(targetPtr is > 0 and <= 255 ? (byte)targetPtr : (byte)0x00);
+        if (targetPtr > 0)
+            WtJumpTargets[WtL.Count] = targetPtr;
+    }
+
+    public void AppendPtJump(int targetPtr)
+    {
+        PtL.Add(Gt2Constants.TableEndJump);
+        PtR.Add(targetPtr is > 0 and <= 255 ? (byte)targetPtr : (byte)0x00);
+        if (targetPtr > 0)
+            PtJumpTargets[PtL.Count] = targetPtr;
+    }
+
+    public void AppendFtJump(int targetPtr)
+    {
+        FtL.Add(Gt2Constants.TableEndJump);
+        FtR.Add(targetPtr is > 0 and <= 255 ? (byte)targetPtr : (byte)0x00);
+        if (targetPtr > 0)
+            FtJumpTargets[FtL.Count] = targetPtr;
+    }
+
+    public int GetWtJumpTarget(int row1Based) =>
+        WtJumpTargets.TryGetValue(row1Based, out int t)
+            ? t
+            : (row1Based >= 1 && row1Based <= WtR.Count ? WtR[row1Based - 1] : 0);
+
+    public int GetPtJumpTarget(int row1Based) =>
+        PtJumpTargets.TryGetValue(row1Based, out int t)
+            ? t
+            : (row1Based >= 1 && row1Based <= PtR.Count ? PtR[row1Based - 1] : 0);
+
+    public int GetFtJumpTarget(int row1Based) =>
+        FtJumpTargets.TryGetValue(row1Based, out int t)
+            ? t
+            : (row1Based >= 1 && row1Based <= FtR.Count ? FtR[row1Based - 1] : 0);
+
+    public bool HasJumpTargetAbove255()
+    {
+        foreach (int v in WtJumpTargets.Values)
+            if (v > 255) return true;
+        foreach (int v in PtJumpTargets.Values)
+            if (v > 255) return true;
+        foreach (int v in FtJumpTargets.Values)
+            if (v > 255) return true;
+        return false;
+    }
+
+    public void CopyFrom(SongTables src)
+    {
+        WtL.Clear(); WtL.AddRange(src.WtL);
+        WtR.Clear(); WtR.AddRange(src.WtR);
+        PtL.Clear(); PtL.AddRange(src.PtL);
+        PtR.Clear(); PtR.AddRange(src.PtR);
+        FtL.Clear(); FtL.AddRange(src.FtL);
+        FtR.Clear(); FtR.AddRange(src.FtR);
+        StL.Clear(); StL.AddRange(src.StL);
+        StR.Clear(); StR.AddRange(src.StR);
+        WtJumpTargets.Clear();
+        foreach (var kv in src.WtJumpTargets) WtJumpTargets[kv.Key] = kv.Value;
+        PtJumpTargets.Clear();
+        foreach (var kv in src.PtJumpTargets) PtJumpTargets[kv.Key] = kv.Value;
+        FtJumpTargets.Clear();
+        foreach (var kv in src.FtJumpTargets) FtJumpTargets[kv.Key] = kv.Value;
+    }
+
     public SongTables Clone()
     {
         var copy = new SongTables();
-        copy.WtL.AddRange(WtL);
-        copy.WtR.AddRange(WtR);
-        copy.PtL.AddRange(PtL);
-        copy.PtR.AddRange(PtR);
-        copy.FtL.AddRange(FtL);
-        copy.FtR.AddRange(FtR);
-        copy.StL.AddRange(StL);
-        copy.StR.AddRange(StR);
+        copy.CopyFrom(this);
         return copy;
     }
 }

@@ -37,7 +37,7 @@ public static class SidFontInsCodec
         bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
         string safeName = string.IsNullOrWhiteSpace(instrumentName) ? "SidFont Inst" : instrumentName.Trim();
 
-        return GenomeTables.ExportGenomeAsInstrument(
+        int? idOpt = GenomeTables.ExportGenomeAsInstrument(
             instruments,
             tables,
             emitter,
@@ -47,6 +47,9 @@ public static class SidFontInsCodec
             isPerc: isPerc,
             perNoteFilter: filter.FiltEnabled != 0 ? filter : null,
             is6581: is6581);
+        if (idOpt is { } idVal && idVal >= 1 && idVal <= instruments.Count && filter.FiltEnabled == 0)
+            instruments[idVal - 1].IsExplicitlyDryLayer = true;
+        return idOpt;
     }
 
     public static void ExportToInsFile(

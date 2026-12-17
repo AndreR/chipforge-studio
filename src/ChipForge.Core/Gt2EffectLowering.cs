@@ -48,15 +48,7 @@ public static class Gt2EffectLowering
                 maxInstId = ins.Id;
         }
 
-        var outTables = new SongTables();
-        outTables.WtL.AddRange(tables.WtL);
-        outTables.WtR.AddRange(tables.WtR);
-        outTables.PtL.AddRange(tables.PtL);
-        outTables.PtR.AddRange(tables.PtR);
-        outTables.FtL.AddRange(tables.FtL);
-        outTables.FtR.AddRange(tables.FtR);
-        outTables.StL.AddRange(tables.StL);
-        outTables.StR.AddRange(tables.StR);
+        var outTables = tables.Clone();
 
         var origPatterns = new List<IReadOnlyList<TrackerRow>>(patterns.Count);
         var outPatterns = new List<List<TrackerRow>>(patterns.Count);

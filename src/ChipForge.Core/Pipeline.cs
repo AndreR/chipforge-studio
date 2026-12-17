@@ -263,13 +263,10 @@ public sealed class ConversionPipeline
             int totRows = origTotalRows;
             int? stropheStride = null;
 
-            bool hasActiveSynthSlotInPlan = opts.StrophePlan?.Any(sp =>
-                sp.AccompanimentSlots.Any(sl =>
-                    !sl.Muted &&
-                    sl.SourceTrackIndex is null &&
-                    !string.Equals(sl.RoleId, "percussion", StringComparison.OrdinalIgnoreCase))) ?? false;
+            var (isNeutralPlan, hasActiveSynthSlotInPlan, shouldRunAccompaniment, shouldExpandStrophes) =
+                MedievalTheory.EvaluateAccompanimentAndStropheGating(opts.StrophePlan, opts.Accompany, opts.Strophes);
 
-            if (opts.Accompany != AccompanimentMode.Off)
+            if (shouldRunAccompaniment)
             {
                 var ctx = new AccompanimentContext
                 {
@@ -294,10 +291,11 @@ public sealed class ConversionPipeline
                 totRows = accRes.TotalRows > 0 ? accRes.TotalRows : totRows;
             }
 
-            if (expandStrophes && (opts.Strophes != 1 || opts.StrophePlan is { Count: > 0 })
-                && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
+            if (expandStrophes && shouldExpandStrophes)
             {
-                var effectivePlan = SanitizePlanForAccompanyMode(opts.StrophePlan, opts.Accompany);
+                var effectivePlan = isNeutralPlan
+                    ? null
+                    : SanitizePlanForAccompanyMode(opts.StrophePlan, opts.Accompany);
 
                 var stropheRes = MedievalTheory.ExpandShortPieceStrophes(
                     qEvs, origTotalRows, division, (int)Math.Round(grid), opts.MidiPath, midiMeta, resolvedStyle, numSids,

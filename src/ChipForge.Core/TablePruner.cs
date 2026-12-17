@@ -92,7 +92,8 @@ public static class TablePruner
             SongTables tables,
             int multispeed = 1,
             IReadOnlySet<int>? manualInstrumentIds = null,
-            bool isNtsc = false)
+            bool isNtsc = false,
+            bool scaleClassicWt = true)
     {
         var instById = new Dictionary<int, InstrumentDef>(instruments.Count);
         foreach (var i in instruments)
@@ -301,12 +302,18 @@ public static class TablePruner
         int hrGtTicks = Math.Max(1, Math.Min(physHrGt, maxLegalGt));
         int nohrSafeTicks = Math.Max(1, Math.Min(1, maxLegalGt));
 
-        static (List<byte> NewL, List<byte> NewR, Dictionary<int, int> OldToNew) PruneTable(
+        static (List<byte> NewL, List<byte> NewR, Dictionary<int, int> NewJumps, Dictionary<int, int> OldToNew) PruneTable(
             IReadOnlyList<byte> origL,
             IReadOnlyList<byte> origR,
+            IReadOnlyDictionary<int, int>? origJumps,
             IEnumerable<int> entryPtrs,
             bool followF8Jump = false)
         {
+            int ResolveJumpTarget(int row1Based) =>
+                origJumps is not null && origJumps.TryGetValue(row1Based, out int sym)
+                    ? sym
+                    : (row1Based >= 1 && row1Based <= origR.Count ? origR[row1Based - 1] : 0);
+
             var validEntries = entryPtrs.Where(p => p >= 1 && p <= origL.Count).Distinct().OrderBy(p => p).ToList();
             var stopPrograms = new Dictionary<TableSegKey, List<int>>();
             var loopPrograms = new Dictionary<(int LoopOff, TableSegKey Seg), List<int>>();
@@ -326,11 +333,12 @@ public static class TablePruner
                     int rVal = origR[idx - 1];
                     if (lVal == 0xFF)
                     {
-                        if (rVal == 0)
+                        int jmpTarget = ResolveJumpTarget(idx);
+                        if (jmpTarget == 0)
                         {
                             kind = "STOP";
                         }
-                        else if (posOf.TryGetValue(rVal, out int lo))
+                        else if (posOf.TryGetValue(jmpTarget, out int lo))
                         {
                             kind = "LOOP";
                             loopOff = lo;
@@ -379,6 +387,7 @@ public static class TablePruner
 
             var newL = new List<byte>();
             var newR = new List<byte>();
+            var newJumps = new Dictionary<int, int>();
             var oldToNew = new Dictionary<int, int>();
 
             // 1. Emit linear (STOP) programs longest-first so shorter identical suffixes share rows losslessly:
@@ -410,7 +419,7 @@ public static class TablePruner
                     oldToNew[sp] = basePtr;
             }
 
-            // 2. Emit unique self-contained looping (LOOP) programs once each:
+            // 2. Emit unique self-contained looping (LOOP) programs once each (keep int target until <=255 compaction):
             foreach (var lKey in loopPrograms.Keys.OrderBy(x => x.Seg.Length).ThenBy(x => x.LoopOff).ThenBy(x => x.Seg))
             {
                 int basePtr = newL.Count + 1;
@@ -419,8 +428,11 @@ public static class TablePruner
                     newL.Add(lv);
                     newR.Add(rv);
                 }
+                int absTarget = basePtr + lKey.LoopOff;
                 newL.Add(0xFF);
-                newR.Add((byte)((basePtr + lKey.LoopOff) & 0xFF));
+                newR.Add(absTarget is > 0 and <= 255 ? (byte)absTarget : (byte)0x00);
+                if (absTarget > 0)
+                    newJumps[newL.Count] = absTarget;
                 foreach (int sp in loopPrograms[lKey])
                     oldToNew[sp] = basePtr;
             }
@@ -437,11 +449,11 @@ public static class TablePruner
                     {
                         reachable.Add(idx);
                         byte lVal = origL[idx - 1];
-                        int rVal = origR[idx - 1];
                         if (lVal == 0xFF || (followF8Jump && lVal == 0xF8))
                         {
-                            if (rVal > 0 && !visited.Contains(rVal))
-                                idx = rVal;
+                            int jmpTarget = ResolveJumpTarget(idx);
+                            if (jmpTarget > 0 && !visited.Contains(jmpTarget))
+                                idx = jmpTarget;
                             else
                                 break;
                         }
@@ -461,16 +473,26 @@ public static class TablePruner
                 {
                     byte lVal = origL[old - 1];
                     int rVal = origR[old - 1];
-                    if ((lVal == 0xFF || (followF8Jump && lVal == 0xF8)) && rVal > 0)
-                        rVal = cMap.GetValueOrDefault(rVal, 0) & 0xFF;
-                    newL.Add(lVal);
-                    newR.Add((byte)(rVal & 0xFF));
+                    if (lVal == 0xFF || (followF8Jump && lVal == 0xF8))
+                    {
+                        int srcTarget = ResolveJumpTarget(old);
+                        int mapped = srcTarget > 0 ? cMap.GetValueOrDefault(srcTarget, 0) : 0;
+                        newL.Add(lVal);
+                        newR.Add(mapped is > 0 and <= 255 ? (byte)mapped : (byte)0x00);
+                        if (mapped > 0)
+                            newJumps[newL.Count] = mapped;
+                    }
+                    else
+                    {
+                        newL.Add(lVal);
+                        newR.Add((byte)(rVal & 0xFF));
+                    }
                 }
                 foreach (int sp in complexEntries)
                     oldToNew[sp] = cMap[sp];
             }
 
-            return (newL, newR, oldToNew);
+            return (newL, newR, newJumps, oldToNew);
         }
 
         static (List<byte> NewL, List<byte> NewR, Dictionary<int, int> OldToNew) PruneSpeedTable(
@@ -498,9 +520,9 @@ public static class TablePruner
             return (newL, newR, oldToNew);
         }
 
-        ((List<byte> L, List<byte> R, Dictionary<int, int> Map) Wt,
-         (List<byte> L, List<byte> R, Dictionary<int, int> Map) Pt,
-         (List<byte> L, List<byte> R, Dictionary<int, int> Map) Ft,
+        ((List<byte> L, List<byte> R, Dictionary<int, int> Jumps, Dictionary<int, int> Map) Wt,
+         (List<byte> L, List<byte> R, Dictionary<int, int> Jumps, Dictionary<int, int> Map) Pt,
+         (List<byte> L, List<byte> R, Dictionary<int, int> Jumps, Dictionary<int, int> Map) Ft,
          (List<byte> L, List<byte> R, Dictionary<int, int> Map) St,
          Dictionary<int, int> ScaledWpByInst) RunTablePruning(List<int> curInstIds, List<List<TrackerRow>> curPatterns)
         {
@@ -535,9 +557,10 @@ public static class TablePruner
             var cScaledWp = new Dictionary<int, int>();
             List<byte>? candWtL = null;
             List<byte>? candWtR = null;
+            Dictionary<int, int>? candWtJumps = null;
             Dictionary<int, int>? candMapWt = null;
 
-            if (msScaleGt > 1.0)
+            if (scaleClassicWt && msScaleGt > 1.0)
             {
                 int stepWtF = Math.Max(2, MusicMath.RoundToInt(msScaleGt));
                 var wtLW = new List<byte>(wtL);
@@ -574,7 +597,7 @@ public static class TablePruner
                         byte rwV = wtR[idxW - 1];
                         if (lwV == 0xFF)
                         {
-                            if (rwV != 0)
+                            if (tables.GetWtJumpTarget(idxW) != 0)
                                 isLinearUnscaled = false;
                             break;
                         }
@@ -643,18 +666,19 @@ public static class TablePruner
                         }
                     }
 
-                    (candWtL, candWtR, candMapWt) = PruneTable(wtLW, wtRW, candWtPtrs, followF8Jump: true);
+                    (candWtL, candWtR, candWtJumps, candMapWt) = PruneTable(wtLW, wtRW, tables.WtJumpTargets, candWtPtrs, followF8Jump: true);
                     if (candWtL.Count > 255)
                     {
                         cScaledWp.Clear();
                         candWtL = null;
+                        candWtJumps = null;
                     }
                 }
             }
 
-            var (cNWtL, cNWtR, cMapWt) = (candWtL is not null && candWtR is not null && candMapWt is not null)
-                ? (candWtL, candWtR, candMapWt)
-                : PruneTable(wtL, wtR, cWtPtrs, followF8Jump: true);
+            var (cNWtL, cNWtR, cNWtJumps, cMapWt) = (candWtL is not null && candWtR is not null && candWtJumps is not null && candMapWt is not null)
+                ? (candWtL, candWtR, candWtJumps, candMapWt)
+                : PruneTable(wtL, wtR, tables.WtJumpTargets, cWtPtrs, followF8Jump: true);
 
             for (int i = 0; i < cNWtL.Count; i++)
             {
@@ -668,16 +692,16 @@ public static class TablePruner
                     cFtPtrs.Add(rVal);
             }
 
-            var ptRes = PruneTable(ptL, ptR, cPtPtrs);
-            var ftRes = PruneTable(ftL, ftR, cFtPtrs);
+            var ptRes = PruneTable(ptL, ptR, tables.PtJumpTargets, cPtPtrs);
+            var ftRes = PruneTable(ftL, ftR, tables.FtJumpTargets, cFtPtrs);
             var stRes = PruneSpeedTable(stL, stR, cStPtrs);
-            return ((cNWtL, cNWtR, cMapWt), ptRes, ftRes, stRes, cScaledWp);
+            return ((cNWtL, cNWtR, cNWtJumps, cMapWt), ptRes, ftRes, stRes, cScaledWp);
         }
 
         var (wtRes, ptRes, ftRes, stRes, scaledWpByInst) = RunTablePruning(usedInstIds, patterns);
-        var (nWtL, nWtR, mapWt) = wtRes;
-        var (nPtL, nPtR, mapPt) = ptRes;
-        var (nFtL, nFtR, mapFt) = ftRes;
+        var (nWtL, nWtR, nWtJumps, mapWt) = wtRes;
+        var (nPtL, nPtR, nPtJumps, mapPt) = ptRes;
+        var (nFtL, nFtR, nFtJumps, mapFt) = ftRes;
         var (nStL, nStR, mapSt) = stRes;
 
         if (nWtL.Count > 255 || nPtL.Count > 255 || nFtL.Count > 255)
@@ -724,9 +748,9 @@ public static class TablePruner
                 usedInstIds = activeIds;
 
                 (wtRes, ptRes, ftRes, stRes, scaledWpByInst) = RunTablePruning(usedInstIds, patterns);
-                (nWtL, nWtR, mapWt) = wtRes;
-                (nPtL, nPtR, mapPt) = ptRes;
-                (nFtL, nFtR, mapFt) = ftRes;
+                (nWtL, nWtR, nWtJumps, mapWt) = wtRes;
+                (nPtL, nPtR, nPtJumps, mapPt) = ptRes;
+                (nFtL, nFtR, nFtJumps, mapFt) = ftRes;
                 (nStL, nStR, mapSt) = stRes;
             }
         }
@@ -736,6 +760,21 @@ public static class TablePruner
             if (tblL.Count > 255)
                 throw new InvalidOperationException($"Song {tblName} has {tblL.Count} rows after pruning, exceeding GoatTracker GTS5 hard limit of 255 rows!");
         }
+
+        static void FinalizeJumpTargets(string tblName, List<byte> tblL, List<byte> tblR, Dictionary<int, int> jumps)
+        {
+            foreach (var (row1Based, target) in jumps)
+            {
+                if (row1Based < 1 || row1Based > tblL.Count)
+                    continue;
+                if (target < 0 || target > tblL.Count || target > 255)
+                    throw new InvalidOperationException($"Song {tblName} row {row1Based:X2} has out-of-range jump target {target} (len={tblL.Count})!");
+                tblR[row1Based - 1] = (byte)target;
+            }
+        }
+        FinalizeJumpTargets("WTBL", nWtL, nWtR, nWtJumps);
+        FinalizeJumpTargets("PTBL", nPtL, nPtR, nPtJumps);
+        FinalizeJumpTargets("FTBL", nFtL, nFtR, nFtJumps);
 
         for (int idxW = 0; idxW < nWtL.Count; idxW++)
         {
@@ -860,6 +899,174 @@ public static class TablePruner
         newTables.StL.AddRange(nStL);
         newTables.StR.AddRange(nStR);
 
+        Validate6502Tables(newTables, newInsts, throwOnNoWaveform: false);
+
         return (newInsts, newPatterns, newTables);
+    }
+
+    /// <summary>
+    /// Validates compacted GTS5/6502 table invariants: &lt;= 255 rows per table, zero out-of-range 0xFF jump targets,
+    /// and zero 0xFF-&gt;0xFF jump chains/cycles (which hang the real 6502 GoatTracker player).
+    /// Scans active instruments' wavetables for missing waveform bytes (0x10..0xDF), returning diagnostic warnings
+    /// (or throwing when <paramref name="throwOnNoWaveform"/> is true).
+    /// </summary>
+    public static List<string> Validate6502Tables(
+        SongTables tables,
+        IReadOnlyList<InstrumentDef> instruments,
+        bool throwOnNoWaveform = false)
+    {
+        static void CheckTable(string name, IReadOnlyList<byte> colL, IReadOnlyList<byte> colR, IReadOnlyDictionary<int, int> jumps, bool allowF8)
+        {
+            if (colL.Count != colR.Count)
+                throw new InvalidOperationException($"6502 validator: {name} L/R length mismatch ({colL.Count} vs {colR.Count}).");
+            if (colL.Count > 255)
+                throw new InvalidOperationException($"6502 validator: {name} has {colL.Count} rows, exceeding GTS5 hard limit of 255.");
+
+            for (int i = 0; i < colL.Count; i++)
+            {
+                byte lv = colL[i];
+                if (lv != Gt2Constants.TableEndJump && !(allowF8 && lv == 0xF8))
+                    continue;
+
+                int target = jumps.TryGetValue(i + 1, out int sym) ? sym : colR[i];
+                if (target == 0)
+                    continue;
+                if (target < 1 || target > colL.Count || target > 255)
+                    throw new InvalidOperationException(
+                        $"6502 validator: {name} row 0x{i + 1:X2} has out-of-range jump target 0x{target:X2} (len={colL.Count}).");
+
+                if (lv == Gt2Constants.TableEndJump && colL[target - 1] == Gt2Constants.TableEndJump)
+                    throw new InvalidOperationException(
+                        $"6502 validator: {name} row 0x{i + 1:X2} jumps directly to another 0xFF row 0x{target:X2} (6502 CPU hang hazard).");
+            }
+        }
+
+        CheckTable("WTBL", tables.WtL, tables.WtR, tables.WtJumpTargets, allowF8: true);
+        CheckTable("PTBL", tables.PtL, tables.PtR, tables.PtJumpTargets, allowF8: false);
+        CheckTable("FTBL", tables.FtL, tables.FtR, tables.FtJumpTargets, allowF8: false);
+        if (tables.StL.Count > 255)
+            throw new InvalidOperationException($"6502 validator: STBL has {tables.StL.Count} rows, exceeding GTS5 hard limit of 255.");
+
+        var warnings = new List<string>();
+        foreach (InstrumentDef ins in instruments)
+        {
+            if (ins.WtPtr < 1 || ins.WtPtr > tables.WtL.Count)
+                continue;
+            bool hasExplicitFw = ins.FirstWave is >= 0x10 and < 0xF0;
+            bool hasWtWave = false;
+            int idx = ins.WtPtr;
+            var seen = new HashSet<int>();
+            while (idx >= 1 && idx <= tables.WtL.Count && seen.Add(idx))
+            {
+                byte lw = tables.WtL[idx - 1];
+                if (lw is >= 0x10 and < 0xE0)
+                {
+                    hasWtWave = true;
+                    break;
+                }
+                if (lw == Gt2Constants.TableEndJump || lw == 0xF8)
+                {
+                    int tgt = tables.GetWtJumpTarget(idx);
+                    if (tgt <= 0 || tgt > tables.WtL.Count)
+                        break;
+                    idx = tgt;
+                    continue;
+                }
+                if (lw == 0xF7)
+                {
+                    // 0xF7 (CMD_SET_WAVE) sets the live voice waveform directly from WtR.
+                    byte rw = idx <= tables.WtR.Count ? tables.WtR[idx - 1] : (byte)0;
+                    if (rw is >= 0x10 and < 0xF0)
+                    {
+                        hasWtWave = true;
+                        break;
+                    }
+                }
+                idx++;
+            }
+            if (!hasExplicitFw && !hasWtWave)
+            {
+                string msg = $"6502 validator: Instrument {ins.Id:X2} '{ins.Name}' (WT={ins.WtPtr:X2}, FW={ins.FirstWave:X2}) has no explicit waveform byte (0x10..0xDF).";
+                warnings.Add(msg);
+                if (throwOnNoWaveform)
+                    throw new InvalidOperationException(msg);
+            }
+        }
+
+        return warnings;
+    }
+
+    /// <summary>
+    /// Compacts raw unpruned tables on a deep playback-snapshot clone for live preview without modifying
+    /// caller instruments, TrackerRow arrays, or interactive Tracker IDs.
+    /// </summary>
+    public static (IReadOnlyList<InstrumentDef> Instruments, TrackerRow[][] ChRows, SongTables Tables) CompactForPlaybackSnapshot(
+        IReadOnlyList<InstrumentDef> instruments,
+        TrackerRow[][] chRows,
+        int totalRows,
+        SongTables tables,
+        int multispeed = 1,
+        bool isNtsc = false)
+    {
+        bool needsCompaction = tables.WtL.Count > 255
+            || tables.PtL.Count > 255
+            || tables.FtL.Count > 255
+            || tables.StL.Count > 255
+            || tables.HasJumpTargetAbove255();
+
+        if (!needsCompaction)
+        {
+            try
+            {
+                Validate6502Tables(tables, instruments, throwOnNoWaveform: false);
+                return (instruments, chRows, tables);
+            }
+            catch (InvalidOperationException)
+            {
+                needsCompaction = true;
+            }
+        }
+
+        // Pass 1 continuous pattern per channel so Inst == 0 continuation notes are never split across
+        // artificial 64-row boundaries (which would falsely trigger needsDefaultInst1).
+        int nCh = chRows.Length;
+        var patterns = new List<List<TrackerRow>>(nCh);
+        for (int ch = 0; ch < nCh; ch++)
+        {
+            var col = chRows[ch];
+            var pat = new List<TrackerRow>(totalRows);
+            for (int ri = 0; ri < totalRows; ri++)
+                pat.Add(ri < col.Length ? col[ri] : new TrackerRow { Note = Gt2Constants.NoteRest });
+            patterns.Add(pat);
+        }
+
+        var instClones = instruments.Select(i => i.Clone()).ToList();
+        // Protect all instruments from ADSR/GateTimer/FirstWave mutation in PruneUnusedInstrumentsAndTables
+        // so live playback does not jump audibly across the 255-row compaction threshold.
+        var preserveAllInsts = instClones.Select(i => i.Id).ToHashSet();
+        var tableClone = tables.Clone();
+        var (prunedInsts, prunedPatterns, prunedTables) = PruneUnusedInstrumentsAndTables(
+            instClones,
+            patterns,
+            tableClone,
+            multispeed: multispeed,
+            manualInstrumentIds: preserveAllInsts,
+            isNtsc: isNtsc,
+            scaleClassicWt: false);
+
+        var snapRows = new TrackerRow[nCh][];
+        for (int ch = 0; ch < nCh; ch++)
+        {
+            var dst = new TrackerRow[totalRows];
+            var pat = prunedPatterns[ch];
+            int count = Math.Min(pat.Count, totalRows);
+            for (int k = 0; k < count; k++)
+                dst[k] = pat[k];
+            for (int k = count; k < totalRows; k++)
+                dst[k] = new TrackerRow { Note = Gt2Constants.NoteRest };
+            snapRows[ch] = dst;
+        }
+
+        return (prunedInsts, snapRows, prunedTables);
     }
 }

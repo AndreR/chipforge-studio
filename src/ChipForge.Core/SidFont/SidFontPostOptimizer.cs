@@ -30,7 +30,8 @@ public static class SidFontPostOptimizer
         Dictionary<string, LoudnessProfileEntry> lufsProfiles,
         Dictionary<(int SecId, string ProgKey), int>? existingChipAffinity = null,
         Dictionary<int, int>? existingSectionFtPtrs = null,
-        Dictionary<int, Dictionary<int, int>>? existingSectionFtPtrsByChip = null)
+        Dictionary<int, Dictionary<int, int>>? existingSectionFtPtrsByChip = null,
+        IReadOnlyDictionary<int, int>? percInstMap = null)
     {
         string[] effectiveChipModels = chipModels is { Length: > 0 }
             ? chipModels
@@ -107,6 +108,7 @@ public static class SidFontPostOptimizer
 
         if (filterAllowed && sections.Count > 0 && request.ActiveCleanEvents.Count > 0)
         {
+            var maskedFpCache = new Dictionary<(int BaseFp, byte Mask), int>();
             for (int ci = 0; ci < numSids; ci++)
             {
                 var chipFt = sectionFtPtrsByChip[ci];
@@ -160,6 +162,39 @@ public static class SidFontPostOptimizer
                     if (ftWeights.Count > 0 && filtWeight >= dryWeight)
                     {
                         int bestFt = ftWeights.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key;
+
+                        // Pre-allocation section mask narrowing: only narrow 0x07 -> 0x03 when this chip genuinely
+                        // expects a dry/percussion channel in this section so FilterRoutingOk protects dry voices
+                        // without stripping chips whose 3 voices all carry filtered melody.
+                        if (bestFt >= 1 && bestFt <= tables.FtR.Count && (tables.FtR[bestFt - 1] & 0x07) == 0x07)
+                        {
+                            int sR0 = sections[secId].R0;
+                            int sR1 = sections[secId].R1;
+                            int dryPercHits = 0;
+                            int filtPercHits = 0;
+                            bool percExpectedOnChip = numSids == 1 || ci == numSids - 1;
+                            if (percExpectedOnChip && request.PercEvents.Count > 0)
+                            {
+                                foreach (var pe in request.PercEvents)
+                                {
+                                    if (pe.R0 < sR0 || pe.R0 >= sR1)
+                                        continue;
+                                    int pInstId = (pe.RawDrumNote is { } dn && percInstMap is not null && percInstMap.TryGetValue(dn, out int mappedP))
+                                        ? mappedP : 0;
+                                    bool pIsFilt = pInstId >= 1 && pInstId <= instruments.Count
+                                        && (instruments[pInstId - 1].IsPerNoteFilter || instruments[pInstId - 1].FtPtr > 0);
+                                    if (pIsFilt) filtPercHits++;
+                                    else dryPercHits++;
+                                }
+                            }
+                            bool hasDryPercVoice = dryPercHits >= 2 && dryPercHits >= filtPercHits;
+                            bool hasDryMelVoice = dryWeight > 0.0 && (dryWeight >= 0.15 * (filtWeight + dryWeight));
+                            if (hasDryPercVoice || hasDryMelVoice)
+                            {
+                                bestFt = CloneMaskedFilterProgram(tables, bestFt, 0x03, maskedFpCache);
+                            }
+                        }
+
                         chipFt[secId] = bestFt;
                     }
                 }
@@ -278,6 +313,16 @@ public static class SidFontPostOptimizer
                 try
                 {
                     var (genome, filter, _, _) = GenomeTables.ReadGenomeDetailed(instDef, tables, request.Multispeed);
+                    if (instDef.PrimaryLayerVol is >= 1 and < 15)
+                    {
+                        int baseS = (genome.Sr >> 4) & 0x0F;
+                        int baseR = genome.Sr & 0x0F;
+                        if (baseS > 0)
+                        {
+                            int scS = Math.Max(1, Math.Min(baseS, (int)(baseS * (instDef.PrimaryLayerVol / 15.0) + 0.5)));
+                            genome.Sr = (byte)((scS << 4) | baseR);
+                        }
+                    }
                     var prof = LoudnessProfiler.MeasureGenomeProfile(in genome, in filter, is6581, sampled, request.Multispeed);
                     instDef.LufsProfile = prof;
                     lufsProfiles[instId.ToString()] = prof;
@@ -298,6 +343,69 @@ public static class SidFontPostOptimizer
 
     internal static string BuildProgKey(QuantizedEvent ev) =>
         ev.Progs.Count > 0 ? string.Join(",", ev.Progs.OrderBy(p => p)) : $"p{ev.Prog}:t{ev.Trk}";
+
+    private static int CloneMaskedFilterProgram(
+        SongTables tables,
+        int baseFp,
+        byte targetMask,
+        Dictionary<(int BaseFp, byte Mask), int> cache)
+    {
+        if (baseFp < 1 || baseFp > tables.FtL.Count)
+            return baseFp;
+        byte headerL = tables.FtL[baseFp - 1];
+        if (headerL < 0x80 || headerL == Gt2Constants.TableEndJump)
+            return baseFp;
+        byte cleanMask = (byte)(targetMask & 0x07);
+        byte curResMask = tables.FtR[baseFp - 1];
+        if ((curResMask & 0x07) == cleanMask)
+            return baseFp;
+
+        var cacheKey = (baseFp, cleanMask);
+        if (cache.TryGetValue(cacheKey, out int cachedFp))
+            return cachedFp;
+
+        int origCount = tables.FtL.Count;
+        int endIdx = baseFp;
+        bool foundEndJump = false;
+        while (endIdx < origCount)
+        {
+            if (tables.FtL[endIdx] == Gt2Constants.TableEndJump)
+            {
+                foundEndJump = true;
+                break;
+            }
+            endIdx++;
+        }
+
+        int newFp = origCount + 1;
+        int bodyCount = foundEndJump ? (endIdx - baseFp + 1) : (origCount - baseFp);
+        int end1Based = baseFp + bodyCount;
+        tables.FtL.Add(headerL);
+        tables.FtR.Add((byte)((curResMask & 0xF8) | cleanMask));
+
+        int copyEnd = foundEndJump ? endIdx : (origCount - 1);
+        for (int nxtI = baseFp; nxtI <= copyEnd; nxtI++)
+        {
+            byte flC = tables.FtL[nxtI];
+            byte frC = tables.FtR[nxtI];
+            if (flC == Gt2Constants.TableEndJump)
+            {
+                int symTarget = tables.GetFtJumpTarget(nxtI + 1);
+                if (symTarget >= baseFp && symTarget <= end1Based)
+                    symTarget = newFp + (symTarget - baseFp);
+                tables.AppendFtJump(symTarget);
+                continue;
+            }
+            if (flC >= 0x80)
+                frC = (byte)((frC & 0xF8) | cleanMask);
+            tables.FtL.Add(flC);
+            tables.FtR.Add(frC);
+        }
+        if (!foundEndJump)
+            tables.AppendFtJump(0);
+        cache[cacheKey] = newFp;
+        return newFp;
+    }
 
     private static bool IsActiveFilterPtr(SongTables tables, int ftPtr)
     {
