@@ -48,7 +48,19 @@ public sealed class TableEmitter
         else
         {
             for (int i = 0; i < wtLen; i++)
-                rows.Add((genome.WtWave[i], genome.WtNote[i]));
+            {
+                byte w = genome.WtWave[i];
+                byte n = genome.WtNote[i];
+                if (w is 0xF1 or 0xF2 && n > 0)
+                {
+                    // GT2 WTBL 0xF1/0xF2 takes a 1-based STBL pointer (0x00 = stop);
+                    // allocate/reuse a deduplicated (0x00, speed) STBL row so TablePruner
+                    // and the 6502 player preserve the exact portamento speed.
+                    int stPtr = AppendPortamentoSpeedRow(tables, n);
+                    n = (byte)Math.Clamp(stPtr, 0, Gt2Constants.MaxTableRows);
+                }
+                rows.Add((w, n));
+            }
         }
 
         string key = BuildTableKey(rows, loopOffset);
@@ -290,6 +302,60 @@ public sealed class TableEmitter
     }
 
     /// <summary>
+    /// Appends or reuses a simple portamento speedtable row <c>(0x00, speed)</c>, returning a 1-based STBL pointer
+    /// within <c>1..255</c>. If STBL is already at the 255-row GTS5 limit, snaps to the nearest existing
+    /// <c>(0x00, existingSpeed)</c> row rather than overflowing the 1-byte WTBL operand.
+    /// </summary>
+    public int AppendPortamentoSpeedRow(SongTables tables, byte speed)
+    {
+        if (speed == 0)
+            return 0;
+
+        var key = ((byte)0x00, speed);
+        if (_stCache.TryGetValue(key, out int cached)
+            && cached >= 1 && cached <= tables.StL.Count && cached <= Gt2Constants.MaxTableRows
+            && tables.StL[cached - 1] == 0x00 && tables.StR[cached - 1] == speed)
+        {
+            return cached;
+        }
+
+        int scanMax = Math.Min(tables.StL.Count, Math.Min(tables.StR.Count, Gt2Constants.MaxTableRows));
+        for (int i = 0; i < scanMax; i++)
+        {
+            if (tables.StL[i] == 0x00 && tables.StR[i] == speed)
+            {
+                _stCache[key] = i + 1;
+                return i + 1;
+            }
+        }
+
+        if (tables.StL.Count < Gt2Constants.MaxTableRows)
+        {
+            tables.StL.Add(0x00);
+            tables.StR.Add(speed);
+            int ptr = tables.StL.Count;
+            _stCache[key] = ptr;
+            return ptr;
+        }
+
+        // STBL saturated at 255 rows: snap to nearest existing simple portamento row (StL == 0x00).
+        int bestPtr = 0;
+        int bestDist = int.MaxValue;
+        for (int i = 0; i < scanMax; i++)
+        {
+            if (tables.StL[i] != 0x00)
+                continue;
+            int dist = Math.Abs(tables.StR[i] - speed);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                bestPtr = i + 1;
+            }
+        }
+        return bestPtr;
+    }
+
+    /// <summary>
     /// Appends or reuses a calculated-vibrato speedtable row (L = 0x80 | (vibCmp &amp; 0x7F), R = clamp(vibShift, 2, 7)),
     /// returning the 1-based STBL pointer.
     /// </summary>
@@ -418,7 +484,23 @@ public static class GenomeTables
                 if (cnt < 16)
                 {
                     g.WtWave[cnt] = lw;
-                    g.WtNote[cnt] = rw;
+                    if (lw is 0xF1 or 0xF2 && rw > 0)
+                    {
+                        if (rw <= tables.StL.Count && rw <= tables.StR.Count && tables.StL[rw - 1] == 0x00)
+                        {
+                            g.WtNote[cnt] = tables.StR[rw - 1];
+                        }
+                        else
+                        {
+                            g.WtNote[cnt] = 0;
+                            approximate = true;
+                            notes.Add($"WT 0x{lw:X2} STBL ptr 0x{rw:X2} is not a simple (0x00, speed) row");
+                        }
+                    }
+                    else
+                    {
+                        g.WtNote[cnt] = rw;
+                    }
                     cnt++;
                 }
                 else

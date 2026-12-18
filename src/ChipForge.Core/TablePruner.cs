@@ -517,6 +517,55 @@ public static class TablePruner
                 }
                 oldToNew[old] = mapped;
             }
+
+            // If deduplicated STBL still exceeds the 255-row GTS5 limit, merge nearest-neighbor
+            // simple portamento entries (L == 0x00) so drum/melodic slides degrade smoothly instead of crashing.
+            while (newL.Count > Gt2Constants.MaxTableRows)
+            {
+                int bestA = -1;
+                int bestB = -1;
+                int bestDist = int.MaxValue;
+                for (int i = 0; i < newL.Count; i++)
+                {
+                    if (newL[i] != 0x00)
+                        continue;
+                    for (int j = i + 1; j < newL.Count; j++)
+                    {
+                        if (newL[j] != 0x00)
+                            continue;
+                        int dist = Math.Abs(newR[i] - newR[j]);
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                            bestA = i;
+                            bestB = j;
+                            if (dist <= 1)
+                                break;
+                        }
+                    }
+                    if (bestDist <= 1)
+                        break;
+                }
+                if (bestA < 0 || bestB < 0)
+                    break;
+
+                int keepPtr = bestA + 1;
+                int dropPtr = bestB + 1;
+                newR[bestA] = (byte)((newR[bestA] + newR[bestB] + 1) / 2);
+                newL.RemoveAt(bestB);
+                newR.RemoveAt(bestB);
+
+                var keys = oldToNew.Keys.ToList();
+                foreach (int k in keys)
+                {
+                    int cur = oldToNew[k];
+                    if (cur == dropPtr)
+                        oldToNew[k] = keepPtr;
+                    else if (cur > dropPtr)
+                        oldToNew[k] = cur - 1;
+                }
+            }
+
             return (newL, newR, oldToNew);
         }
 
@@ -946,6 +995,15 @@ public static class TablePruner
         CheckTable("FTBL", tables.FtL, tables.FtR, tables.FtJumpTargets, allowF8: false);
         if (tables.StL.Count > 255)
             throw new InvalidOperationException($"6502 validator: STBL has {tables.StL.Count} rows, exceeding GTS5 hard limit of 255.");
+
+        for (int i = 0; i < tables.WtL.Count; i++)
+        {
+            byte lw = tables.WtL[i];
+            byte rw = tables.WtR[i];
+            if (lw is 0xF1 or 0xF2 or 0xF3 or 0xF4 && rw > 0 && rw > tables.StL.Count)
+                throw new InvalidOperationException(
+                    $"6502 validator: WTBL row 0x{i + 1:X2} (0x{lw:X2}) references out-of-range STBL pointer 0x{rw:X2} (STBL len={tables.StL.Count}).");
+        }
 
         var warnings = new List<string>();
         foreach (InstrumentDef ins in instruments)

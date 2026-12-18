@@ -288,6 +288,40 @@ public static class SongMixPostOptimizer
                     ct);
             }
 
+            // Run true unnormalized SF2 loudness calibration AFTER Stage C1/C2/C3 so peak-normalized
+            // C1 polish never overwrites calibrated ADSR levels, C3 dry twins stay in lockstep,
+            // per-chip 6581/8580 models and $D418 chip master volumes are accounted for, and
+            // afterMixScore / final LUFS profiles reflect the calibrated mix.
+            if (!string.IsNullOrWhiteSpace(request.SoundFontPath) && File.Exists(request.SoundFontPath))
+            {
+                var preCalibAdSr = new Dictionary<int, (byte Ad, byte Sr)>(instruments.Count);
+                foreach (var ins in instruments)
+                    preCalibAdSr[ins.Id] = (ins.Ad, ins.Sr);
+
+                SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+                    request.SoundFontPath,
+                    request.ActiveCleanEvents,
+                    request.PercEvents,
+                    request.SecPerRow,
+                    multispeed,
+                    chipModels,
+                    eventInstMap,
+                    instruments,
+                    tables,
+                    dryTwinMap: dryTwinMap,
+                    instToChip: instToChip,
+                    chipMasterVolTimeline: chipMasterVolTimeline);
+
+                foreach (var ins in instruments)
+                {
+                    if (preCalibAdSr.TryGetValue(ins.Id, out var prev)
+                        && (prev.Ad != ins.Ad || prev.Sr != ins.Sr))
+                    {
+                        modifiedInstIds.Add(ins.Id);
+                    }
+                }
+            }
+
             ct.ThrowIfCancellationRequested();
             progress?.Report(new MixOptimizationProgress(92, "Finalize", "Evaluating normalized multi-criteria mix score (before vs after)..."));
             beforeMixScore = ComputeNormalizedMixScore(
@@ -576,6 +610,46 @@ public static class SongMixPostOptimizer
         var instClaimedKey = new Dictionary<int, TrackInstCacheKey>();
         var protectedBaselineIds = new HashSet<int>(request.BaselineAutotuneResult?.PercInstMap?.Values ?? Enumerable.Empty<int>());
 
+        HashSet<int> CollectActiveInstIds()
+        {
+            var active = new HashSet<int>(protectedBaselineIds);
+            foreach (int k in instClaimedKey.Keys) active.Add(k);
+            foreach (int k in instToTrack.Keys) active.Add(k);
+            foreach (int v in eventInstMap.Values) active.Add(v);
+            foreach (var kv in dryTwinMap)
+            {
+                active.Add(kv.Key);
+                active.Add(kv.Value.DryInstId);
+            }
+            ExpandReferencedSubLayerInstIds(active, instruments);
+            return active;
+        }
+
+        int CountActiveInstSlots() => CollectActiveInstIds().Count;
+
+        double ResolveTrueDryDepCost(int trk, string cellKey, string tierKind, double fallbackCost)
+        {
+            if (request.SidFontStack is not null
+                && analysisByTrack.TryGetValue(trk, out var trkAna)
+                && SidFontCellKey.TryParse(cellKey, out string r, out string d, out string v, out string a))
+            {
+                SidFontEntry? entry = !string.IsNullOrWhiteSpace(trkAna.SidFontEntryId)
+                    ? request.SidFontStack.ResolveById(trkAna.SidFontEntryId, multispeed)?.Entry
+                    : null;
+                entry ??= request.SidFontStack.ResolveGmProgram(trkAna.DominantProgram, "mid", "long", "mid", "retrigger", multispeed)?.Entry;
+                var cell = entry is not null ? SidFontStack.ResolveCell(entry, r, d, v, a)?.Cell : null;
+                if (cell is not null)
+                {
+                    var dryTier = cell.Tiers.FirstOrDefault(t => string.Equals(t.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase));
+                    var filtTier = cell.Tiers.FirstOrDefault(t => string.Equals(t.Kind, tierKind, StringComparison.OrdinalIgnoreCase))
+                        ?? cell.Tiers.FirstOrDefault(t => string.Equals(t.Kind, SidFontTierKinds.Filtered1v, StringComparison.OrdinalIgnoreCase));
+                    if (dryTier is not null && filtTier is not null)
+                        return Math.Clamp((double)(dryTier.Loss - filtTier.Loss), 0.0, 4.0);
+                }
+            }
+            return Math.Clamp(fallbackCost, 0.0, 4.0);
+        }
+
         int? ExportWithReclaim(
             in NativeSidGenome genome,
             string name,
@@ -584,19 +658,19 @@ public static class SongMixPostOptimizer
             bool is6581,
             int midiPitch)
         {
-            if (instruments.Count < Gt2Constants.MaxInstruments)
+            // Count actually active post-pruner instrument slots (ignoring unused 1..71 classic slots).
+            if (CountActiveInstSlots() < Gt2Constants.MaxInstruments - 8 && instruments.Count < byte.MaxValue)
             {
                 return GenomeTables.ExportGenomeAsInstrument(
                     instruments, tables, emitter, in genome, name, baseProg,
                     isPerc: false, perNoteFilter: perNoteFilter, is6581: is6581, midiPitch: midiPitch);
             }
 
-            // Reclaim an unreferenced baseline instrument slot so we never starve DryTwinMap / secondary layers.
-            var inUse = new HashSet<int>(protectedBaselineIds);
-            foreach (int k in instClaimedKey.Keys) inUse.Add(k);
-            foreach (int k in instToTrack.Keys) inUse.Add(k);
-            foreach (int v in eventInstMap.Values) inUse.Add(v);
-            foreach (var kv in dryTwinMap) { inUse.Add(kv.Key); inUse.Add(kv.Value.DryInstId); }
+            if (CountActiveInstSlots() >= Gt2Constants.MaxInstruments)
+                return null;
+
+            // Reclaim an unreferenced baseline instrument slot when instruments.Count is near byte.MaxValue.
+            var inUse = CollectActiveInstIds();
 
             int freeIdx = -1;
             for (int i = 0; i < instruments.Count; i++)
@@ -717,9 +791,9 @@ public static class SongMixPostOptimizer
                 }
             }
 
-            if (instruments.Count >= Gt2Constants.MaxInstruments)
+            if (CountActiveInstSlots() >= Gt2Constants.MaxInstruments - 8 || instruments.Count >= byte.MaxValue)
             {
-                // Respect GT2's 63-instrument hardware cap; reuse baseline instrument.
+                // Reserve 8 downstream slots for ChannelAllocator/Tempo/FilterSovereignty; reuse baseline instrument.
                 if (trackEventsLookup.TryGetValue(trk, out var fallbackEvs))
                 {
                     foreach (var ev in fallbackEvs)
@@ -804,7 +878,7 @@ public static class SongMixPostOptimizer
                                     List<(int SubId, int LayerChip)>? subFilteredLayers = null;
                                     for (int li = 1; li < tier.Layers.Count; li++)
                                     {
-                                        if (instruments.Count >= Gt2Constants.MaxInstruments)
+                                        if (CountActiveInstSlots() >= Gt2Constants.MaxInstruments - 8 || instruments.Count >= byte.MaxValue)
                                             break;
 
                                         var sl = tier.Layers[li];
@@ -884,7 +958,8 @@ public static class SongMixPostOptimizer
                                             if (subDryId > 0 && subDryId != subId && subDryId <= instruments.Count
                                                 && !instruments[subDryId - 1].IsPerNoteFilter && instruments[subDryId - 1].FtPtr == 0)
                                             {
-                                                dryTwinMap[subId] = new Stage3Fx.DryTwinFallback(subDryId, 0.18);
+                                                double subDepCost = ResolveTrueDryDepCost(trk, cellKey, tierKind, fallbackCost: 0.10);
+                                                dryTwinMap[subId] = new Stage3Fx.DryTwinFallback(subDryId, subDepCost);
                                             }
                                         }
                                     }
@@ -934,12 +1009,13 @@ public static class SongMixPostOptimizer
                         if (CanFitGenomeAndFilter(tables, in bg, in cloneFilter))
                         {
                             string prefix = forceDry ? "Dry" : (layer0SharedCompromise ? "Cmp" : "Var");
-                            int? cloneIdOpt = GenomeTables.ExportGenomeAsInstrument(
-                                instruments, tables, emitter, in bg,
+                            int? cloneIdOpt = ExportWithReclaim(
+                                in bg,
                                 $"{prefix} {baseDef.Name}" is { Length: > 15 } s ? s[..15] : $"{prefix} {baseDef.Name}",
-                                baseDef.BaseProg, false,
+                                baseDef.BaseProg ?? 0,
                                 perNoteFilter: cloneFilter.FiltEnabled != 0 ? cloneFilter : null,
-                                is6581: c6581);
+                                is6581: c6581,
+                                midiPitch: analysis?.MedianPitch ?? 60);
                             if (cloneIdOpt is { } cloneId)
                             {
                                 var cloneDef = instruments[cloneId - 1];
@@ -1043,7 +1119,8 @@ public static class SongMixPostOptimizer
                     int dryId = ResolveOrExportTrackTierInstrument(ev.Trk, SidFontTierKinds.Dry1v, cellKey, [primaryChip], dec, forceDry: true);
                     if (dryId > 0 && dryId != instId)
                     {
-                        dryTwinMap[instId] = new Stage3Fx.DryTwinFallback(dryId, 0.14);
+                        double trueDep = ResolveTrueDryDepCost(ev.Trk, cellKey, tierKind, fallbackCost: 0.08);
+                        dryTwinMap[instId] = new Stage3Fx.DryTwinFallback(dryId, trueDep);
                         FlagCompromise(dryId, CompromiseFlags.DryTwin);
                     }
                 }
@@ -1051,7 +1128,10 @@ public static class SongMixPostOptimizer
                 {
                     int dryId = ResolveOrExportTrackTierInstrument(ev.Trk, SidFontTierKinds.Dry1v, cellKey, [primaryChip], dec, forceDry: true);
                     if (dryId > 0 && dryId != instId)
-                        dryTwinMap[instId] = new Stage3Fx.DryTwinFallback(dryId, 0.18);
+                    {
+                        double trueDep = ResolveTrueDryDepCost(ev.Trk, cellKey, tierKind, fallbackCost: 0.08);
+                        dryTwinMap[instId] = new Stage3Fx.DryTwinFallback(dryId, trueDep);
+                    }
                 }
             }
         }
@@ -1265,7 +1345,8 @@ public static class SongMixPostOptimizer
 
             float baseGate = (float)Math.Clamp(analysis.MedianGateSec, 0.12, 1.50);
             int vel = Math.Clamp(analysis.MedianVelocity, 1, 127);
-            float velDyn = (float)Math.Clamp((vel / 127.0) * analysis.MedianDyn, 0.20, 1.0);
+            // MedianDyn already reflects MIDI velocity + CC7 + CC11; avoid double-multiplying by (vel / 127).
+            float velDyn = (float)Math.Clamp(analysis.MedianDyn, 0.20, 1.0);
 
             foreach (int pitch in distinctPitches)
             {
@@ -1506,8 +1587,7 @@ public static class SongMixPostOptimizer
                     var (g, f, _, _) = GenomeTables.ReadGenomeDetailed(inst, tables, multispeed);
                     float gate = (float)Math.Clamp(stats.MedianGateSec, 0.20, 0.85);
                     int vel = Math.Clamp(stats.MedianVel, 1, 127);
-                    float exprRatio = (float)Math.Clamp(stats.MedianDyn / Math.Max(0.15, vel / 127.0), 0.5, 1.5);
-                    float dyn = (float)Math.Clamp((vel / 127.0) * exprRatio, 0.20, 1.0);
+                    float dyn = (float)Math.Clamp(stats.MedianDyn, 0.20, 1.0);
                     float[] refWav = RenderSf2Cached(
                         request.SoundFontPath, stats.DominantProgram, stats.MedianPitch, gate, vel, stats.IsLegatoDominant, sampleRate, probeCache);
                     if (refWav.Length == 0)
@@ -1515,10 +1595,31 @@ public static class SongMixPostOptimizer
 
                     if (!trackRefScaled.ContainsKey(trk))
                     {
-                        var scaled = new float[refWav.Length];
-                        for (int i = 0; i < refWav.Length; i++)
-                            scaled[i] = refWav[i] * exprRatio;
-                        trackRefScaled[trk] = scaled;
+                        // Prefer unnormalized SF2 probe (true preset gain + Vel/CC7/CC11) for polyphonic mix balance;
+                        // fall back to normalized probe scaled by CC7/CC11 only when raw SF2 is unavailable.
+                        float[] rawMixRef = NativeDsp.RenderSf2ProbeRaw(
+                            request.SoundFontPath,
+                            [stats.DominantProgram],
+                            stats.MedianPitch,
+                            gate,
+                            gate + 0.25f,
+                            sampleRate,
+                            isPerc: false,
+                            vel,
+                            stats.MedianCc7,
+                            stats.MedianCc11);
+                        if (rawMixRef.Length > 0)
+                        {
+                            trackRefScaled[trk] = rawMixRef;
+                        }
+                        else
+                        {
+                            float fallbackGain = (float)Math.Clamp((stats.MedianCc7 / 127.0) * (stats.MedianCc11 / 127.0), 0.10, 1.0);
+                            var scaled = new float[refWav.Length];
+                            for (int i = 0; i < refWav.Length; i++)
+                                scaled[i] = refWav[i] * fallbackGain;
+                            trackRefScaled[trk] = scaled;
+                        }
                     }
 
                     bool isExplicitDry = FilterMaskAndCoherencePrimitives.IsExplicitlyDryInstrument(
@@ -1713,18 +1814,16 @@ public static class SongMixPostOptimizer
                     }
                 }
 
-                // 2. Joint Patch Co-Refinement moves between Lead & Accompaniment/Bass
+                // 2. Joint Patch Co-Refinement moves across Lead, Accompaniment, and Bass
                 var leadVoice = voices.OrderByDescending(v => v.Stats.IsMelodyRole ? 1 : 0).ThenByDescending(v => v.Prominence).First();
                 foreach (var v in voices)
                 {
-                    if (v.TrackIndex == leadVoice.TrackIndex)
-                        continue;
-
                     var origGenome = v.Genome;
                     var bestVoiceGenome = origGenome;
                     double bestMoveObj = curObjective;
 
-                    var candidateGenomes = BuildJointPatchMoves(in origGenome, in leadVoice.Genome, v.Stats.IsBassRole, v.Sample.GateSec);
+                    bool isLead = v.TrackIndex == leadVoice.TrackIndex;
+                    var candidateGenomes = BuildJointPatchMoves(in origGenome, in leadVoice.Genome, v.Stats.IsBassRole, v.Sample.GateSec, isLeadVoice: isLead);
                     foreach (var candG in candidateGenomes)
                     {
                         v.Genome = candG;
@@ -1906,8 +2005,8 @@ public static class SongMixPostOptimizer
             var distinctPitches = new[] { analysis.MinPitch, analysis.MedianPitch, analysis.MaxPitch }.Distinct().ToList();
             float baseGate = (float)Math.Clamp(analysis.MedianGateSec, 0.12, 1.50);
             int vel = Math.Clamp(analysis.MedianVelocity, 1, 127);
-            float exprRatio = (float)Math.Clamp(analysis.MedianDyn / Math.Max(0.15, vel / 127.0), 0.5, 1.5);
-            float velDyn = (float)Math.Clamp((vel / 127.0) * exprRatio, 0.20, 1.0);
+            // MedianDyn already encodes velocity + CC7 + CC11; avoid double-multiplying.
+            float velDyn = (float)Math.Clamp(analysis.MedianDyn, 0.20, 1.0);
 
             var refWavs = new List<float[]>(distinctPitches.Count);
             var samples = new List<NativeNoteSample>(distinctPitches.Count);
@@ -2004,6 +2103,32 @@ public static class SongMixPostOptimizer
                     int ftPtr = emitter.AppendFilterProgram(tables, in bestSweep, is6581, analysis.MedianPitch);
                     if (ftPtr > 0)
                     {
+                        // Preserve a dry twin with true deprivation cost (baseLoss - bestLoss) before adding per-note filter
+                        // so Stage C3 never creates an un-twinned dep=1.0 filter monopoly.
+                        if (!dryTwinMap.ContainsKey(instId) && inst.FtPtr == 0 && !inst.IsPerNoteFilter)
+                        {
+                            var activeIds = new HashSet<int>(eventInstMap.Values);
+                            foreach (var kv in dryTwinMap) { activeIds.Add(kv.Key); activeIds.Add(kv.Value.DryInstId); }
+                            if (request.BaselineAutotuneResult?.PercInstMap is { } pMap)
+                                foreach (int pid in pMap.Values) activeIds.Add(pid);
+                            ExpandReferencedSubLayerInstIds(activeIds, instruments);
+                            if (activeIds.Count < Gt2Constants.MaxInstruments - 8 && instruments.Count < byte.MaxValue)
+                            {
+                                var dryClone = inst.Clone();
+                                dryClone.Id = instruments.Count + 1;
+                                dryClone.FtPtr = 0;
+                                dryClone.IsPerNoteFilter = false;
+                                dryClone.IsExplicitlyDryLayer = true;
+                                dryClone.AutoVariantRule = null;
+                                dryClone.BakedFromInstId = inst.BakedFromInstId > 0 ? inst.BakedFromInstId : inst.Id;
+                                instruments.Add(dryClone);
+                                instToTrack[dryClone.Id] = analysis.TrackIndex;
+                                instToChip[dryClone.Id] = instToChip.GetValueOrDefault(instId, 0);
+                                double trueDep = Math.Clamp((double)(baseLoss - bestLoss), 0.0, 4.0);
+                                dryTwinMap[instId] = new Stage3Fx.DryTwinFallback(dryClone.Id, trueDep);
+                            }
+                        }
+
                         inst.IsPerNoteFilter = true;
                         inst.FtPtr = ftPtr;
                         modifiedInstIds.Add(instId);
@@ -2151,15 +2276,40 @@ public static class SongMixPostOptimizer
             .ToList();
     }
 
+    private static void ExpandReferencedSubLayerInstIds(HashSet<int> activeIds, List<InstrumentDef> instruments)
+    {
+        var queue = new Queue<int>(activeIds);
+        while (queue.Count > 0)
+        {
+            int id = queue.Dequeue();
+            if (id < 1 || id > instruments.Count)
+                continue;
+            var ins = instruments[id - 1];
+            if (ins.DualLayerInstId is int dlId && dlId >= 1 && dlId <= instruments.Count && activeIds.Add(dlId))
+                queue.Enqueue(dlId);
+            if (ins.DrumLayerInstId is int drmId && drmId >= 1 && drmId <= instruments.Count && activeIds.Add(drmId))
+                queue.Enqueue(drmId);
+            if (ins.ExtraLayers is { Count: > 0 } extras)
+            {
+                foreach (var ex in extras)
+                {
+                    if (ex.InstId >= 1 && ex.InstId <= instruments.Count && activeIds.Add(ex.InstId))
+                        queue.Enqueue(ex.InstId);
+                }
+            }
+        }
+    }
+
     internal static unsafe List<NativeSidGenome> BuildJointPatchMoves(
         in NativeSidGenome target,
         in NativeSidGenome lead,
         bool isBassRole,
-        float gateSec)
+        float gateSec,
+        bool isLeadVoice = false)
     {
         var moves = new List<NativeSidGenome>(10);
 
-        // 1. Accompaniment / Bass Sustain S +-1..2
+        // 1. Sustain S +-1..2
         int curS = (target.Sr >> 4) & 0x0F;
         int curR = target.Sr & 0x0F;
         int[] sDeltas = [-2, -1, 1, 2];
@@ -2182,43 +2332,46 @@ public static class SongMixPostOptimizer
             moves.Add(g);
         }
 
-        byte targetWave = target.WtLen > 0 ? target.WtWave[0] : target.FirstWave;
-        byte leadWave = lead.WtLen > 0 ? lead.WtWave[0] : lead.FirstWave;
-        byte targetFam = (byte)(targetWave & 0xF0);
-        byte leadFam = (byte)(leadWave & 0xF0);
-
-        // 3. PW separation between Lead & Accompaniment when both use Pulse (0x40)
-        if ((targetFam & 0x40) != 0 && (leadFam & 0x40) != 0)
+        if (!isLeadVoice)
         {
-            int curPw = target.PtInit & 0x0FFF;
-            int[] pwOffsets = [-0x180, 0x180];
-            foreach (int dp in pwOffsets)
+            byte targetWave = target.WtLen > 0 ? target.WtWave[0] : target.FirstWave;
+            byte leadWave = lead.WtLen > 0 ? lead.WtWave[0] : lead.FirstWave;
+            byte targetFam = (byte)(targetWave & 0xF0);
+            byte leadFam = (byte)(leadWave & 0xF0);
+
+            // 3. PW separation between Lead & Accompaniment when both use Pulse (0x40)
+            if ((targetFam & 0x40) != 0 && (leadFam & 0x40) != 0)
             {
-                int npw = Math.Clamp(curPw + dp, 0x0100, 0x0E80);
-                if (npw != curPw)
+                int curPw = target.PtInit & 0x0FFF;
+                int[] pwOffsets = [-0x180, 0x180];
+                foreach (int dp in pwOffsets)
                 {
-                    var g = target;
-                    g.PtInit = (ushort)npw;
-                    moves.Add(g);
+                    int npw = Math.Clamp(curPw + dp, 0x0100, 0x0E80);
+                    if (npw != curPw)
+                    {
+                        var g = target;
+                        g.PtInit = (ushort)npw;
+                        moves.Add(g);
+                    }
                 }
             }
-        }
 
-        // 4. Waveform contrast if Lead & Accompaniment share identical waveform family
-        if (targetFam == leadFam && target.WtLen > 0 && (targetWave & 0x80) == 0)
-        {
-            byte[] contrastWaves = isBassRole
-                ? [0x21, 0x41]
-                : [0x11, 0x41, 0x21];
-            foreach (byte cw in contrastWaves)
+            // 4. Waveform contrast if Lead & Accompaniment share identical waveform family
+            if (targetFam == leadFam && target.WtLen > 0 && (targetWave & 0x80) == 0)
             {
-                if ((cw & 0xF0) == targetFam)
-                    continue;
-                var g = target;
-                g.WtWave[0] = (byte)(cw | (targetWave & 0x06));
-                if ((cw & 0x40) != 0 && g.PtInit == 0)
-                    g.PtInit = 0x0600;
-                moves.Add(g);
+                byte[] contrastWaves = isBassRole
+                    ? [0x21, 0x41]
+                    : [0x11, 0x41, 0x21];
+                foreach (byte cw in contrastWaves)
+                {
+                    if ((cw & 0xF0) == targetFam)
+                        continue;
+                    var g = target;
+                    g.WtWave[0] = (byte)(cw | (targetWave & 0x06));
+                    if ((cw & 0x40) != 0 && g.PtInit == 0)
+                        g.PtInit = 0x0600;
+                    moves.Add(g);
+                }
             }
         }
 
@@ -2760,6 +2913,10 @@ public static class SongMixPostOptimizer
                     continue;
                 Record(iid, p.Index);
                 var ins = instruments[iid - 1];
+                if (ins.DualLayerInstId > 0)
+                    Record(ins.DualLayerInstId, p.Index);
+                if (ins.DrumLayerInstId > 0)
+                    Record(ins.DrumLayerInstId, p.Index);
                 if (ins.ExtraLayers is { Count: > 0 } extras)
                 {
                     foreach (var sp in extras)
@@ -2780,6 +2937,10 @@ public static class SongMixPostOptimizer
                     continue;
                 Record(pid, -1);
                 var pIns = instruments[pid - 1];
+                if (pIns.DualLayerInstId > 0)
+                    Record(pIns.DualLayerInstId, -1);
+                if (pIns.DrumLayerInstId > 0)
+                    Record(pIns.DrumLayerInstId, -1);
                 if (pIns.ExtraLayers is { Count: > 0 } pExtras)
                 {
                     foreach (var sp in pExtras)
@@ -2805,10 +2966,11 @@ public static class SongMixPostOptimizer
         Dictionary<int, int> instToTrack,
         Dictionary<int, int> instToChip,
         Dictionary<int, int> eventInstMap,
-        Dictionary<int, HashSet<int>> instPhrases)
+        Dictionary<int, HashSet<int>> instPhrases,
+        int maxInstruments = Gt2Constants.MaxInstruments)
     {
         if (origId < 1 || origId > instruments.Count
-            || instPhrases.Count >= Gt2Constants.MaxInstruments
+            || instPhrases.Count >= maxInstruments
             || instruments.Count >= byte.MaxValue)
         {
             return 0;
@@ -2893,13 +3055,16 @@ public static class SongMixPostOptimizer
                 }
             }
 
+            // Reserve 8 downstream instrument slots for ChannelAllocator (srCloneCache), Tempo, and FilterSovereignty.
+            const int stageC2CloneCeiling = Gt2Constants.MaxInstruments - 8;
             if (directInPhrase
-                && instPhrases.Count < Gt2Constants.MaxInstruments
+                && instPhrases.Count < stageC2CloneCeiling
                 && instruments.Count < byte.MaxValue)
             {
                 int cloneId = CloneInstrumentForPhrase(
                     origId, v.TrackIndex, chipIdx, phrase,
-                    instruments, dryTwinMap, instToTrack, instToChip, eventInstMap, instPhrases);
+                    instruments, dryTwinMap, instToTrack, instToChip, eventInstMap, instPhrases,
+                    maxInstruments: stageC2CloneCeiling);
                 if (cloneId > 0)
                 {
                     v.Inst = instruments[cloneId - 1];
@@ -2913,7 +3078,7 @@ public static class SongMixPostOptimizer
             {
                 bool parentShared = instPhrases.TryGetValue(dryParentId, out var parentSet) && parentSet.Count > 1;
                 int slotsNeeded = parentShared ? 2 : 1;
-                if (instPhrases.Count + slotsNeeded <= Gt2Constants.MaxInstruments
+                if (instPhrases.Count + slotsNeeded <= stageC2CloneCeiling
                     && instruments.Count + slotsNeeded <= byte.MaxValue)
                 {
                     int targetParentId = dryParentId;
@@ -3195,8 +3360,7 @@ public static class SongMixPostOptimizer
 
                 float sGate = (float)Math.Clamp(sStats.MedianGateSec, 0.20, 0.85);
                 int sVel = Math.Clamp(sStats.MedianVel, 1, 127);
-                float sExpr = (float)Math.Clamp(sStats.MedianDyn / Math.Max(0.15, sVel / 127.0), 0.5, 1.5);
-                float sDyn = (float)Math.Clamp((sVel / 127.0) * sExpr, 0.20, 1.0);
+                float sDyn = (float)Math.Clamp(sStats.MedianDyn, 0.20, 1.0);
                 float[] sRefWav = RenderSf2Cached(
                     request.SoundFontPath!, sStats.DominantProgram, sStats.MedianPitch, sGate, sVel, sStats.IsLegatoDominant, sampleRate, probeCache);
                 if (sRefWav.Length == 0)
@@ -3341,16 +3505,26 @@ public static class SongMixPostOptimizer
                     continue;
                 float gate = (float)Math.Clamp(stats.MedianGateSec, 0.20, 0.85);
                 int vel = Math.Clamp(stats.MedianVel, 1, 127);
-                float exprRatio = (float)Math.Clamp(stats.MedianDyn / Math.Max(0.15, vel / 127.0), 0.5, 1.5);
-                float[] rawRef = RenderSf2Cached(
-                    request.SoundFontPath, stats.DominantProgram, stats.MedianPitch, gate, vel, stats.IsLegatoDominant, sampleRate, probeCache);
-                if (rawRef.Length == 0)
-                    continue;
-
-                var scaled = new float[rawRef.Length];
-                for (int i = 0; i < rawRef.Length; i++)
-                    scaled[i] = rawRef[i] * exprRatio;
-                refTrackWavs[trk] = scaled;
+                int cc7 = Math.Clamp(stats.MedianCc7, 0, 127);
+                int cc11 = Math.Clamp(stats.MedianCc11, 0, 127);
+                float[] rawRef = NativeDsp.RenderSf2ProbeRaw(
+                    request.SoundFontPath!, [stats.DominantProgram], stats.MedianPitch, gate, gate + 0.25f, sampleRate, isPerc: false, vel, cc7, cc11);
+                if (rawRef.Length > 0)
+                {
+                    refTrackWavs[trk] = rawRef;
+                }
+                else
+                {
+                    float[] normRef = RenderSf2Cached(
+                        request.SoundFontPath!, stats.DominantProgram, stats.MedianPitch, gate, vel, stats.IsLegatoDominant, sampleRate, probeCache);
+                    if (normRef.Length == 0)
+                        continue;
+                    float scale = (float)Math.Clamp((cc7 / 127.0) * (cc11 / 127.0), 0.15, 1.0);
+                    var scaled = new float[normRef.Length];
+                    for (int i = 0; i < normRef.Length; i++)
+                        scaled[i] = normRef[i] * scale;
+                    refTrackWavs[trk] = scaled;
+                }
             }
 
             if (refTrackWavs.Count == 0)
@@ -3401,9 +3575,7 @@ public static class SongMixPostOptimizer
                         continue;
 
                     float gate = (float)Math.Clamp(stats.MedianGateSec, 0.20, 0.85);
-                    int vel = Math.Clamp(stats.MedianVel, 1, 127);
-                    float exprRatio = (float)Math.Clamp(stats.MedianDyn / Math.Max(0.15, vel / 127.0), 0.5, 1.5);
-                    float dyn = (float)Math.Clamp((vel / 127.0) * exprRatio, 0.20, 1.0);
+                    float dyn = (float)Math.Clamp(stats.MedianDyn, 0.20, 1.0);
 
                     var repEv = phrase.Events.FirstOrDefault(e => e.Trk == trk && e.R0 >= phrase.StartRow && e.R0 < phrase.EndRow)
                         ?? phrase.Events.FirstOrDefault(e => e.Trk == trk);
@@ -3530,9 +3702,7 @@ public static class SongMixPostOptimizer
                         : [dec?.TrackPrimaryChips.GetValueOrDefault(trk, 0) ?? 0];
 
                     float gate = (float)Math.Clamp(stats.MedianGateSec, 0.20, 0.85);
-                    int vel = Math.Clamp(stats.MedianVel, 1, 127);
-                    float exprRatio = (float)Math.Clamp(stats.MedianDyn / Math.Max(0.15, vel / 127.0), 0.5, 1.5);
-                    float dyn = (float)Math.Clamp((vel / 127.0) * exprRatio, 0.20, 1.0);
+                    float dyn = (float)Math.Clamp(stats.MedianDyn, 0.20, 1.0);
 
                     int chip0 = Math.Clamp(layerChips[0], 0, chipModels.Length - 1);
                     var rawInst = optimizedInstruments[rawInstId - 1];

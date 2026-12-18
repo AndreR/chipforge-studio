@@ -2233,6 +2233,19 @@ public static partial class Stage3Fx
             }
         }
 
+        // Count ACTUALLY USED instrument IDs across tracker rows (ignoring unused 1..71 classic slots
+        // that TablePruner removes), so the 63-slot ceiling reflects real post-pruner instrument count.
+        var activeUsedInstIds = new HashSet<int>();
+        for (int sc = 0; sc < chRows.Length; sc++)
+        {
+            var rowsCh = chRows[sc];
+            for (int sr = 0; sr < Math.Min(totalRows, rowsCh.Length); sr++)
+            {
+                if (rowsCh[sr].Inst > 0)
+                    activeUsedInstIds.Add(rowsCh[sr].Inst);
+            }
+        }
+
         int GetOrCreateSectionManagedClone(int origInstId, int rowCtx, int chCtx)
         {
             if (sectionManagedCloneCache.TryGetValue(origInstId, out int cached))
@@ -2241,7 +2254,7 @@ public static partial class Stage3Fx
             if (origDef is null)
                 return origInstId;
 
-            if (instruments.Count >= Gt2Constants.MaxInstruments || maxInstId >= byte.MaxValue)
+            if (activeUsedInstIds.Count >= Gt2Constants.MaxInstruments || maxInstId >= byte.MaxValue)
             {
                 if (dryMap is not null
                     && dryMap.TryGetValue(origInstId, out var fbDry)
@@ -2282,6 +2295,9 @@ public static partial class Stage3Fx
                 }
                 else if (!origIsPerc && origDef.BaseProg.HasValue)
                 {
+                    // Prefer exact SidFontCellKey match first, then closest compatible envelope
+                    // (rejecting sustain-regime swaps such as sustained BaseS>=6 -> pluck BaseS<=2).
+                    int bestScore = int.MaxValue;
                     for (int di = 0; di < instruments.Count; di++)
                     {
                         var cand = instruments[di];
@@ -2296,13 +2312,29 @@ public static partial class Stage3Fx
                             || cand.IsRingmodModulator
                             || subLayerIds.Contains(cand.Id))
                             continue;
-                        matchDryId = cand.Id;
-                        break;
+                        bool sameCell = !string.IsNullOrEmpty(origDef.SidFontCellKey)
+                            && string.Equals(cand.SidFontCellKey, origDef.SidFontCellKey, StringComparison.OrdinalIgnoreCase);
+                        if (!sameCell && ((origDef.BaseS >= 6 && cand.BaseS <= 2) || (origDef.BaseS <= 2 && cand.BaseS >= 6)))
+                            continue;
+                        int candA = (cand.Ad >> 4) & 0x0F;
+                        int candD = cand.Ad & 0x0F;
+                        int origA = (origDef.Ad >> 4) & 0x0F;
+                        int origD = origDef.Ad & 0x0F;
+                        int envDist = Math.Abs(cand.BaseS - origDef.BaseS) * 3
+                            + Math.Abs(candD - origD) * 2
+                            + Math.Abs(candA - origA);
+                        int score = sameCell ? envDist : 100 + envDist;
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            matchDryId = cand.Id;
+                        }
                     }
                 }
                 if (matchDryId > 0)
                 {
                     sectionManagedCloneCache[origInstId] = matchDryId;
+                    activeUsedInstIds.Add(matchDryId);
                     return matchDryId;
                 }
                 origDef.FtPtr = 0;
@@ -2321,6 +2353,7 @@ public static partial class Stage3Fx
             clone.BakedFromInstId = origDef.BakedFromInstId > 0 ? origDef.BakedFromInstId : origDef.Id;
             instruments.Add(clone);
             instById[clone.Id] = clone;
+            activeUsedInstIds.Add(clone.Id);
             sectionManagedCloneCache[origInstId] = clone.Id;
             return clone.Id;
         }
@@ -2435,6 +2468,7 @@ public static partial class Stage3Fx
                     newInstId = GetOrCreateSectionManagedClone(effInst, r, ch);
                 }
                 chRows[ch][r].Inst = (byte)newInstId;
+                activeUsedInstIds.Add(newInstId);
                 activeInst[lc] = newInstId;
             }
         }

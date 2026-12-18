@@ -2989,13 +2989,21 @@ public static unsafe class PreviewAudioService
         IReadOnlyList<(InstrumentDef Inst, float DetuneCents, byte LayerVol)> layers,
         int pitch,
         int multispeed,
+        float gateSec) =>
+        BuildLiveAuditionNotesWithInstIds(layers, pitch, multispeed, gateSec).Notes;
+
+    private static (NativeSidPreviewNote[] Notes, ushort[] InstIds) BuildLiveAuditionNotesWithInstIds(
+        IReadOnlyList<(InstrumentDef Inst, float DetuneCents, byte LayerVol)> layers,
+        int pitch,
+        int multispeed,
         float gateSec)
     {
         if (layers.Count == 0)
-            return [];
+            return ([], []);
 
         int keyPitch = Math.Clamp(pitch, 24, 96);
-        var notes = new NativeSidPreviewNote[layers.Count];
+        var builtNotes = new List<NativeSidPreviewNote>(layers.Count);
+        var builtInstIds = new List<ushort>(layers.Count);
         lock (_stateLock)
         {
             var tables = _lastTables ?? new SongTables();
@@ -3004,7 +3012,10 @@ public static unsafe class PreviewAudioService
                 var (ins, detuneCents, layerVol) = layers[i];
                 var (genome, filt, hasFilt) = BuildLiveGenomeAndFilterLocked(ins, tables, multispeed);
                 int transposeSemis = (int)Math.Round(detuneCents / 100.0f);
-                int layerPitch = Math.Clamp(keyPitch + transposeSemis, 12, 107);
+                int rawLayerPitch = keyPitch + transposeSemis;
+                if (i > 0 && (rawLayerPitch < Gt2Constants.MidiNoteOffset || rawLayerPitch > 107))
+                    continue;
+                int layerPitch = Math.Clamp(rawLayerPitch, Gt2Constants.MidiNoteOffset, 107);
                 int maxWtRel = 0;
                 int wtLen = Math.Clamp((int)genome.WtLen, 1, 16);
                 unsafe
@@ -3024,7 +3035,7 @@ public static unsafe class PreviewAudioService
                 }
 
                 float dynVal = Math.Clamp(0.95f * (Math.Clamp(layerVol, (byte)1, (byte)15) / 15.0f), 0.1f, 1.0f);
-                notes[i] = new NativeSidPreviewNote
+                builtNotes.Add(new NativeSidPreviewNote
                 {
                     StartSec = 0.0f,
                     DurSec = gateSec > 0.0f ? gateSec : 1.0f,
@@ -3033,10 +3044,11 @@ public static unsafe class PreviewAudioService
                     Genome = genome,
                     Filter = filt,
                     HasFilter = hasFilt ? (byte)1 : (byte)0,
-                };
+                });
+                builtInstIds.Add((ushort)Math.Clamp(ins.Id, 0, ushort.MaxValue));
             }
         }
-        return notes;
+        return (builtNotes.ToArray(), builtInstIds.ToArray());
     }
 
     public static void AuditionSidInstrumentLayers(
@@ -3050,12 +3062,11 @@ public static unsafe class PreviewAudioService
         if (layers.Count == 0)
             return;
 
-        int keyPitch = Math.Clamp(pitch, 24, 96);
-        var notes = BuildLiveAuditionNotes(layers, pitch, multispeed, gateSec);
-        var instIds = new ushort[layers.Count];
-        for (int i = 0; i < layers.Count; i++)
-            instIds[i] = (ushort)Math.Clamp(layers[i].Ins.Id, 0, ushort.MaxValue);
+        var (notes, instIds) = BuildLiveAuditionNotesWithInstIds(layers, pitch, multispeed, gateSec);
+        if (notes.Length == 0)
+            return;
 
+        int keyPitch = Math.Clamp(pitch, 24, 96);
         SyncLiveSpeedTable();
         float clampedVel = Math.Clamp(velocity, 0.0f, 1.0f);
         unsafe

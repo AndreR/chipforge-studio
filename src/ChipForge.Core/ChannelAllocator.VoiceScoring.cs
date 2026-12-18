@@ -1417,9 +1417,7 @@ public static partial class ChannelAllocator
                 scaledS = Math.Max(effBaseS - 1, scaledS);
         }
 
-        int minSFloor = (ev.Dyn < 0.35 && effBaseS >= 2)
-            ? 1
-            : (effBaseS >= 2 ? Math.Min(4, Math.Max(1, effBaseS / 2)) : 0);
+        int minSFloor = effBaseS >= 2 ? 1 : 0;
         return Math.Max(minSFloor, Math.Min(effBaseS, scaledS));
     }
 
@@ -1475,7 +1473,7 @@ public static partial class ChannelAllocator
             }
         }
 
-        int minSSr = effBaseSS >= 2 ? Math.Min(4, Math.Max(1, effBaseSS / 2)) : 0;
+        int minSSr = effBaseSS >= 2 ? 1 : 0;
         return Math.Max(minSSr, Math.Min(effBaseSS, scaledSCont));
     }
 }

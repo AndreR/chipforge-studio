@@ -38,17 +38,20 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
     private readonly IAutotuneHook? _fallbackHook;
     private readonly Action<string>? _log;
     private readonly Dictionary<int, TrackOverride> _trackOverrides;
+    private readonly string? _sf2Path;
 
     public SidFontAutotuneHook(
         SidFontStack stack,
         IAutotuneHook? fallbackHook = null,
         Action<string>? log = null,
-        IReadOnlyList<TrackOverride>? trackOverrides = null)
+        IReadOnlyList<TrackOverride>? trackOverrides = null,
+        string? sf2Path = null)
     {
         ArgumentNullException.ThrowIfNull(stack);
         _stack = stack;
         _fallbackHook = fallbackHook;
         _log = log;
+        _sf2Path = sf2Path;
         _trackOverrides = [];
         if (trackOverrides is not null)
         {
@@ -148,7 +151,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         if (resolved is null)
             return null;
 
-        SidFontTierSelection? sel = SidFontStack.SelectBestTier(
+        SidFontTierSelection? sel = SelectExportableBestTier(
             resolved.Cell,
             availableVoices: 1,
             availableChips: availableChips,
@@ -187,7 +190,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             SidFontResolvedCell? resolved = _stack.ResolveComboSlot(slotId, multispeed);
             if (resolved is null)
                 continue;
-            SidFontTierSelection? sel = SidFontStack.SelectBestTier(
+            SidFontTierSelection? sel = SelectExportableBestTier(
                 resolved.Cell,
                 availableVoices: 1,
                 availableChips: chipModels,
@@ -703,7 +706,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 int evMaxVoices = secMaxVoices[Math.Clamp(evSec, 0, secMaxVoices.Length - 1)];
                 int? evMaxPerChip = Math.Min(3, evMaxVoices);
                 SidFontTierSelection? sel = resolved is not null
-                    ? SidFontStack.SelectBestTier(resolved.Cell, evMaxVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind, evMaxPerChip)
+                    ? SelectExportableBestTier(resolved.Cell, evMaxVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind, evMaxPerChip)
                     : null;
 
                 eventQueries.Add(new MelodicEventQuery(ev, pk, prog, resolved, sel));
@@ -846,7 +849,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     int evMaxPerChip = Math.Min(3, evMaxVoices);
                     if (IsTierWithinHeadroom(chosenTier, evMaxVoices, evMaxPerChip))
                         return (chosenCell, chosenTier);
-                    var fallbackSel = SidFontStack.SelectBestTier(
+                    var fallbackSel = SelectExportableBestTier(
                         chosenCell, evMaxVoices, chipModels, filterAllowed, maxWtRows, grp.TrackOverride?.SidFontTierKind, evMaxPerChip);
                     if (fallbackSel is not null)
                         return (chosenCell, fallbackSel.Tier);
@@ -1044,7 +1047,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     .Min();
                 SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger", request.Multispeed);
                 SidFontTierSelection? sel = resolved is not null
-                    ? SidFontStack.SelectBestTier(resolved.Cell, percMaxVoices, chipModels, filterAllowed, maxWtRows, maxVoicesPerChip: Math.Min(3, percMaxVoices))
+                    ? SelectExportableBestTier(resolved.Cell, percMaxVoices, chipModels, filterAllowed, maxWtRows, maxVoicesPerChip: Math.Min(3, percMaxVoices))
                     : null;
 
                 if (resolved is null || sel is null)
@@ -1180,7 +1183,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         }
                     }
 
-                    double depCost = Math.Clamp((double)(dryLoss - meta.Tier.Loss), 0.15, 4.0);
+                    double depCost = Math.Clamp((double)(dryLoss - meta.Tier.Loss), 0.0, 4.0);
                     dryTwinMap[filtInstId] = new Stage3Fx.DryTwinFallback(dryId, depCost);
                 }
             }
@@ -1272,7 +1275,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 dryInst.SidFontTierKind = SidFontTierKinds.Dry1v;
                 dryInst.IsAutotunedPerc = true;
 
-                double depCost = Math.Clamp((double)(drySel.Tier.Loss - meta.Tier.Loss), 0.15, 4.0);
+                double depCost = Math.Clamp((double)(drySel.Tier.Loss - meta.Tier.Loss), 0.0, 4.0);
                 dryTwinMap[percInstId] = new Stage3Fx.DryTwinFallback(dryTwinId, depCost);
             }
         }
@@ -1292,7 +1295,9 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             chipAffinityMap,
             sectionFtPtrs,
             sectionFtPtrsByChip,
-            percInstMap);
+            percInstMap,
+            dryTwinMap,
+            _sf2Path);
         chipAffinityMap = postOpt.ChipAffinityMap ?? chipAffinityMap;
         sectionFtPtrs = postOpt.SectionFtPtrs ?? sectionFtPtrs;
         sectionFtPtrsByChip = postOpt.SectionFtPtrsByChip ?? sectionFtPtrsByChip;
@@ -1315,6 +1320,45 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
             DryTwinMap = dryTwinMap.Count > 0 ? dryTwinMap : null,
         };
+    }
+
+    /// <summary>
+    /// Returns true for 1-layer <c>same_chip_2v</c>/<c>same_chip_3v</c> tiers whose single layer carries
+    /// hardware RingMod/HardSync bits (<c>0x02</c>/<c>0x04</c>) without an exported modulator partner voice.
+    /// Exporting such a tier verbatim causes the carrier voice to modulate against whatever unrelated
+    /// voice happens to occupy <c>(ch + 2) % 3</c>.
+    /// </summary>
+    internal static bool IsUnexportableSingleLayerRingSync(SidFontTier tier) =>
+        tier.Layers.Count == 1
+        && (string.Equals(tier.Kind, SidFontTierKinds.SameChip2v, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(tier.Kind, SidFontTierKinds.SameChip3v, StringComparison.OrdinalIgnoreCase))
+        && tier.Layers[0].HasModBits();
+
+    /// <summary>
+    /// Wraps <see cref="SidFontStack.SelectBestTier"/> for real GT2/SNG export, filtering out
+    /// unexportable 1-layer RingMod/HardSync <c>same_chip_2v/3v</c> tiers while keeping
+    /// <see cref="SidFontStack.SelectBestTier"/> untouched for pure library queries and tests.
+    /// </summary>
+    internal static SidFontTierSelection? SelectExportableBestTier(
+        SidFontCell cell,
+        int availableVoices,
+        string[] availableChips,
+        bool filterAllowed = true,
+        int maxWtRows = 16,
+        string? preferredTierKind = null,
+        int? maxVoicesPerChip = null)
+    {
+        var sel = SidFontStack.SelectBestTier(
+            cell, availableVoices, availableChips, filterAllowed, maxWtRows, preferredTierKind, maxVoicesPerChip);
+        if (sel is null || !IsUnexportableSingleLayerRingSync(sel.Tier))
+            return sel;
+
+        var exportableTiers = cell.Tiers.Where(t => !IsUnexportableSingleLayerRingSync(t)).ToList();
+        if (exportableTiers.Count == 0)
+            return null;
+        var filteredCell = cell with { Tiers = exportableTiers };
+        return SidFontStack.SelectBestTier(
+            filteredCell, availableVoices, availableChips, filterAllowed, maxWtRows, preferredTierKind, maxVoicesPerChip);
     }
 
     private static LoudnessProfileEntry ComputeLayerLufsProfile(

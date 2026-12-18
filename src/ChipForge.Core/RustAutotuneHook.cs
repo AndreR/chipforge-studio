@@ -90,7 +90,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 var explicitPerc = percEvents.Where(e => explicitTrks.Contains(e.Trk)).ToList();
                 if (explicitMel.Count > 0 || explicitPerc.Count > 0)
                 {
-                    var sfTrackHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides);
+                    var sfTrackHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides, sf2Path: _soundFontPath);
                     var sfTrackRes = sfTrackHook.AutotuneSongInstruments(request with
                     {
                         ActiveCleanEvents = explicitMel,
@@ -158,7 +158,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
             if (uncoveredMelodic.Count > 0 || uncoveredPerc.Count > 0)
             {
-                var sidFontHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides);
+                var sidFontHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides, sf2Path: _soundFontPath);
                 var sfRes = sidFontHook.AutotuneSongInstruments(request with
                 {
                     ActiveCleanEvents = uncoveredMelodic,

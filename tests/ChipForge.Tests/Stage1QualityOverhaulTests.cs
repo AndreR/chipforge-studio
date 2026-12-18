@@ -168,23 +168,27 @@ public sealed class Stage1QualityOverhaulTests
         instruments.Add(new InstrumentDef { Id = 62, Name = "SF Lead", Ad = 0x09, Sr = 0xA8, WtPtr = 1, FtPtr = fp1, IsPerNoteFilter = true, IsAutotunedMelodic = true, BaseProg = 87 });
         instruments.Add(new InstrumentDef { Id = 63, Name = "SF Dr Pedal Hi-", Ad = 0x06, Sr = 0x47, WtPtr = 1, FtPtr = fp2, IsPerNoteFilter = true, IsAutotunedPerc = true, BaseProg = null });
 
+        const int totalRows = 68;
         var chRows = new TrackerRow[3][];
         var chActiveEv = new QuantizedEvent?[3][];
         for (int c = 0; c < 3; c++)
         {
-            chRows[c] = new TrackerRow[8];
-            chActiveEv[c] = new QuantizedEvent?[8];
-            for (int r = 0; r < 8; r++)
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            for (int r = 0; r < totalRows; r++)
                 chRows[c][r] = TrackerRow.Empty;
         }
         // Row 0 conflict: Lead (fp1) on Ch0 + Drum (fp2) on Ch2; Row 4 second drum hit so IsSafeToClearFtPtr returns false.
         chRows[0][0] = new TrackerRow { Note = 0x70, Inst = 62 };
         chRows[2][0] = new TrackerRow { Note = 0x60, Inst = 63 };
         chRows[2][4] = new TrackerRow { Note = 0x60, Inst = 63 };
+        // Reference all remaining 61 filler instruments (Id=1..61) on later rows so all 63 slots are genuinely active.
+        for (int id = 1; id <= 61; id++)
+            chRows[1][5 + id] = new TrackerRow { Note = 0x60, Inst = (byte)id };
 
         var origInstFp = new Dictionary<int, int> { [62] = fp1, [63] = fp2 };
         Stage3Fx.ApplyStage3FilterSovereignty(
-            chRows, chActiveEv, totalRows: 8, instruments, tables, origInstFp,
+            chRows, chActiveEv, totalRows: totalRows, instruments, tables, origInstFp,
             secFtMap: null, getSecIdFn: _ => 0);
 
         Assert.NotEqual((byte)1, chRows[2][0].Inst);

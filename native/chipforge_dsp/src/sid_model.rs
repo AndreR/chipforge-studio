@@ -1530,6 +1530,14 @@ impl FastGt2SidRenderer {
         )
     }
 
+    #[inline]
+    fn scale_sustain_nibble(base_s_idx: i32, velocity_dyn: f64) -> i32 {
+        let min_s_floor = if base_s_idx >= 2 { 1 } else { 0 };
+        ((base_s_idx as f64 * velocity_dyn + 0.5).floor() as i32)
+            .min(base_s_idx)
+            .max(min_s_floor)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn build_voice_frames_ex(
         &self,
@@ -1619,10 +1627,7 @@ impl FastGt2SidRenderer {
 
         let base_s_idx = ((genome.sr >> 4) & 0x0F) as i32;
         let base_r_idx = genome.sr & 0x0F;
-        let min_s_floor = if base_s_idx >= 2 { (base_s_idx / 2).clamp(1, 4) } else { 0 };
-        let scaled_s_idx = ((base_s_idx as f64 * velocity_dyn + 0.5).floor() as i32)
-            .min(base_s_idx)
-            .max(min_s_floor);
+        let scaled_s_idx = Self::scale_sustain_nibble(base_s_idx, velocity_dyn);
         let mut c_sr: u8 = ((scaled_s_idx as u8) << 4) | base_r_idx;
         let mut c_ad: u8 = genome.ad;
 
@@ -2069,10 +2074,7 @@ impl FastGt2SidRenderer {
                     c_rm_ratio = genome.ring_mod_ratio as f64;
                     let base_s_idx = ((genome.sr >> 4) & 0x0F) as i32;
                     let base_r_idx = genome.sr & 0x0F;
-                    let min_s_floor = if base_s_idx >= 2 { (base_s_idx / 2).clamp(1, 4) } else { 0 };
-                    let scaled_s_idx = ((base_s_idx as f64 * nw.dyn_val + 0.5).floor() as i32)
-                        .min(base_s_idx)
-                        .max(min_s_floor);
+                    let scaled_s_idx = Self::scale_sustain_nibble(base_s_idx, nw.dyn_val);
                     c_sr = ((scaled_s_idx as u8) << 4) | base_r_idx;
 
                     if firstwave >= 0xFE {

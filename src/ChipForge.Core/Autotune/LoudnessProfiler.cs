@@ -262,6 +262,110 @@ public static class LoudnessProfiler
         return -0.691 + 10.0 * Math.Log10(Math.Max(1e-9, meanSq));
     }
 
+    /// <summary>
+    /// Continuous, window-jump-free ITU-R BS.1770-4 K-weighted LUFS over the full active note
+    /// (<c>t = 0</c> through the last sample above <c>-50 dBFS</c>, minimum 40 ms).
+    /// Identical metric for unnormalized SF2 probes and synthesized SID notes so Attack-Decay plucks
+    /// (<c>BaseS == 0</c>), slow pads (<c>D &gt;= 8</c>), and sustained leads are compared apples-to-apples.
+    /// </summary>
+    public static double MeasureNoteEffectiveLufs(ReadOnlySpan<float> samples, uint sampleRate = DefaultSampleRate)
+    {
+        if (samples.Length == 0)
+            return -60.0;
+
+        double[] clean = ApplyDcBlocker(samples, sampleRate);
+        double[] kWeighted = ApplyKWeighting(clean, sampleRate);
+
+        double peakAbs = 0.0;
+        for (int i = 0; i < clean.Length; i++)
+        {
+            double a = Math.Abs(clean[i]);
+            if (a > peakAbs)
+                peakAbs = a;
+        }
+        if (peakAbs <= 1e-6)
+            return -60.0;
+
+        // Gate relative to signal peak (-40 dB below peak) and absolute floor (-80 dBFS)
+        // so both quiet unnormalized SF2 presets and loud SID renders integrate their real audible span.
+        double gateThresh = Math.Max(1e-4, peakAbs * 0.01);
+        int firstAbove = -1;
+        int lastAbove = -1;
+        for (int i = 0; i < clean.Length; i++)
+        {
+            if (Math.Abs(clean[i]) > gateThresh)
+            {
+                if (firstAbove < 0)
+                    firstAbove = i;
+                lastAbove = i;
+            }
+        }
+        if (firstAbove < 0 || lastAbove < firstAbove)
+            return -60.0;
+
+        int minLen = Math.Min(clean.Length - firstAbove, Math.Max(1, (int)(sampleRate * 0.04)));
+        int endIdx = Math.Min(clean.Length, Math.Max(firstAbove + minLen, lastAbove + 1));
+
+        double sumSq = 0.0;
+        for (int i = firstAbove; i < endIdx; i++)
+        {
+            double v = kWeighted[i];
+            sumSq += v * v;
+        }
+        double meanSq = double.IsFinite(sumSq) ? sumSq / (endIdx - firstAbove) : 0.0;
+        return -0.691 + 10.0 * Math.Log10(Math.Max(1e-9, meanSq));
+    }
+
+    /// <summary>
+    /// Synthesizes a single SID genome note at <paramref name="midiPitch"/> and <paramref name="gateSec"/>
+    /// (with chip calibration offset) and returns its continuous <see cref="MeasureNoteEffectiveLufs"/>.
+    /// </summary>
+    public static unsafe double MeasureGenomeEffectiveLufs(
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        int midiPitch,
+        float gateSec,
+        bool is6581,
+        int multispeed = 1,
+        uint sampleRate = DefaultSampleRate,
+        double? calibrationOffsetDb = null)
+    {
+        double offsetDb = calibrationOffsetDb ?? (is6581 ? CalibrationOffset6581Db : CalibrationOffset8580Db);
+        double linearGain = Math.Pow(10.0, offsetDb / 20.0);
+        float clampedGate = Math.Clamp(gateSec, 0.06f, 2.0f);
+        int cap = Math.Max(4096, (int)Math.Ceiling((clampedGate + 0.65) * sampleRate) + 256);
+        var buf = new float[cap];
+        byte chipFlag = is6581 ? (byte)1 : (byte)0;
+
+        fixed (float* pBuf = buf)
+        {
+            nuint written = NativeDsp.chipforge_synth_genome(
+                in genome,
+                in filter,
+                midiPitch,
+                clampedGate,
+                1.0f,
+                1,
+                sampleRate,
+                chipFlag,
+                multispeed,
+                1,
+                pBuf,
+                (nuint)buf.Length,
+                out _);
+            int len = Math.Clamp((int)written, 0, buf.Length);
+            if (len <= 0)
+                return -60.0;
+            if (Math.Abs(linearGain - 1.0) > 1e-6)
+            {
+                float g = (float)linearGain;
+                for (int i = 0; i < len; i++)
+                    buf[i] *= g;
+            }
+            return MeasureNoteEffectiveLufs(buf.AsSpan(0, len), sampleRate);
+        }
+    }
+
     public static double[] ApplyDcBlocker(ReadOnlySpan<float> samples, uint sampleRate)
     {
         double fs = Math.Max(8000.0, sampleRate);
