@@ -1898,6 +1898,33 @@ impl FastGt2SidRenderer {
         midi_pitch: i32,
         peak_norm: bool,
     ) -> Vec<f32> {
+        self.apply_filter_to_dry_ex_with_peak(
+            dry_out,
+            n_frames,
+            has_test_f0,
+            section_filter,
+            role_ch,
+            trim_test_f0,
+            aa_decimation,
+            midi_pitch,
+            peak_norm,
+        )
+        .0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_filter_to_dry_ex_with_peak(
+        &self,
+        dry_out: &[f32],
+        n_frames: usize,
+        has_test_f0: bool,
+        section_filter: Option<&FilterSpec>,
+        role_ch: u8,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+        midi_pitch: i32,
+        peak_norm: bool,
+    ) -> (Vec<f32>, f32) {
         let voice_bit = 1u8 << (role_ch & 0x07);
         let voice_is_filtered = section_filter.is_some_and(|sf| filter_is_active_for_voice_bit(sf, voice_bit));
 
@@ -1925,22 +1952,20 @@ impl FastGt2SidRenderer {
             }
         }
 
-        if peak_norm {
-            let mut peak = 0.0f32;
-            for &v in &out {
-                let av = v.abs();
-                if av > peak {
-                    peak = av;
-                }
-            }
-            if peak > 1.0 {
-                let inv = 1.0 / peak;
-                for v in &mut out {
-                    *v *= inv;
-                }
+        let mut peak = 0.0f32;
+        for &v in &out {
+            let av = v.abs();
+            if av > peak {
+                peak = av;
             }
         }
-        out
+        if peak_norm && peak > 1.0 {
+            let inv = 1.0 / peak;
+            for v in &mut out {
+                *v *= inv;
+            }
+        }
+        (out, peak)
     }
 
     /// Stateful single-voice channel synthesis across a sequence of
@@ -2387,6 +2412,35 @@ impl FastGt2SidRenderer {
         min_total_sec: Option<f64>,
         exact_total_sec: Option<f64>,
     ) -> (Vec<f32>, f32) {
+        let (out, env_peak, _) = self.synthesize_genome_with_len_exact_ex_with_peak(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            section_filter,
+            trim_test_f0,
+            aa_decimation,
+            min_total_sec,
+            exact_total_sec,
+        );
+        (out, env_peak)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesize_genome_with_len_exact_ex_with_peak(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        section_filter: Option<&FilterSpec>,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+        min_total_sec: Option<f64>,
+        exact_total_sec: Option<f64>,
+    ) -> (Vec<f32>, f32, f32) {
         let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry_with_len_detuned_exact_ex(
             genome,
             midi_pitch,
@@ -2399,7 +2453,7 @@ impl FastGt2SidRenderer {
             min_total_sec,
             exact_total_sec,
         );
-        let out = self.apply_filter_to_dry_ex(
+        let (out, raw_peak) = self.apply_filter_to_dry_ex_with_peak(
             &dry_out,
             n_frames,
             has_test_f0,
@@ -2408,8 +2462,9 @@ impl FastGt2SidRenderer {
             trim_test_f0,
             aa_decimation,
             midi_pitch,
+            true,
         );
-        (out, env_peak)
+        (out, env_peak, raw_peak)
     }
 }
 

@@ -233,6 +233,9 @@ public sealed partial class SidFontBuilderService
             if (ct.IsCancellationRequested)
                 break;
             string entryId = $"perc:{note:D2}";
+            // Extract proxy ERB signature over the same fixed 0.32s window used by
+            // DiscoverDrumScoreBatch / DiscoverGreenfield2v3vBatch; EvaluateBucketTrueLoss
+            // switches to RenderDynamicDrumProbe (0.32..1.25s) for true loss evaluation.
             float[] wav = RenderSf2Probe(options.Sf2Path, [0], note, 0.14f, 0.32f, sampleRate, isPerc: true);
             if (IsWavSilent(wav))
             {
@@ -244,8 +247,8 @@ public sealed partial class SidFontBuilderService
                 if (NativeDsp.TryExtractRefErbSig(wav, sampleRate, 48, 0.14f, sig))
                 {
                     string bucketKey = SidFontBucketStore.FormatBucketKey(entryId, SidFontCellKey.Format("any", "short", "mid", "retrigger"));
-                    // Keep the drum's own key note as its probe pitch so the final true-loss pass can
-                    // re-render an identical perc reference (gate 0.14 s / total 0.32 s) at this note.
+                    // Keep the drum's own key note as its probe pitch so EvaluateBucketTrueLoss can
+                    // re-render the dynamic perc reference (0.32..1.25 s) at this note.
                     drumSlots.Add(new DiscoverTargetSlot(bucketKey, note, "drums", 48, "short", 0.14f, "mid", 100, sig, [note], ComboLayers: null, IsPerc: true));
                 }
             }
@@ -563,9 +566,8 @@ public sealed partial class SidFontBuilderService
         if (pending.Count == 0)
             return;
 
-        // Drum probes are rendered as perc one-shots with their own fixed envelope (gate 0.14 s, total 0.32 s),
-        // mirroring the prep-time reference exactly; melodic slots keep gate + release tail.
-        float totalSec = slot.IsPerc ? 0.32f : slot.GateSec + 0.25f;
+        // Melodic slots use gate + 0.25 s release tail; drum true-loss uses RenderDynamicDrumProbe (0.32..1.25 s).
+        float melodicTotalSec = slot.GateSec + 0.25f;
         float dyn = slot.IsPerc ? 1.0f : VelocityBandToDyn(slot.Velocity);
         var samples = new NativeNoteSample[pitches.Length];
         var refs = new float[pitches.Length][];
@@ -574,10 +576,10 @@ public sealed partial class SidFontBuilderService
         {
             samples[k] = new NativeNoteSample { MidiPitch = pitches[k], GateSec = slot.GateSec, VelocityDyn = dyn };
             refs[k] = slot.IsPerc
-                ? RenderSf2Probe(sf2Path, [0], pitches[k], slot.GateSec, totalSec, sampleRate, isPerc: true)
+                ? RenderDynamicDrumProbe(sf2Path, pitches[k], sampleRate, gateSec: slot.GateSec)
                 : slot.ComboLayers is { Count: >= 2 } layers
-                    ? RenderSf2ComboProbe(sf2Path, layers, pitches[k], slot.GateSec, totalSec, sampleRate, slot.MidiVel)
-                    : RenderSf2Probe(sf2Path, [slot.Program], pitches[k], slot.GateSec, totalSec, sampleRate, isPerc: false, slot.MidiVel);
+                    ? RenderSf2ComboProbe(sf2Path, layers, pitches[k], slot.GateSec, melodicTotalSec, sampleRate, slot.MidiVel)
+                    : RenderSf2Probe(sf2Path, [slot.Program], pitches[k], slot.GateSec, melodicTotalSec, sampleRate, isPerc: false, slot.MidiVel);
             if (!IsWavSilent(refs[k]))
                 anyAudible = true;
         }

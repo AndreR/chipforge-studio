@@ -212,6 +212,73 @@ public sealed partial class SidFontBuilderService
         return result;
     }
 
+    /// <summary>
+    /// Renders an SF2 percussion probe whose total duration scales dynamically with the instrument's
+    /// real acoustic decay tail in <c>[0.32s, 1.25s]</c> (strictly <c>&lt;= 1.28s</c> so GPU
+    /// <c>RESID_DRUM_MAX_CHAT_FRAMES = 128</c> and CPU stay 1:1). Short kicks/snares stay fast at
+    /// ~0.32–0.45 s while long cymbals/open hi-hats expand to &gt;= 0.80 s so <c>far_tail_curve</c>
+    /// activates and prevents 24-second <c>SR=FF</c> release tails.
+    /// </summary>
+    internal static float[] RenderDynamicDrumProbe(
+        string sf2,
+        int note,
+        uint sampleRate,
+        float gateSec = 0.14f)
+    {
+        const float MaxDrumSec = 1.25f;
+        float[] full = RenderSf2Probe(sf2, [0], note, gateSec, MaxDrumSec, sampleRate, isPerc: true);
+        if (full.Length == 0)
+            return full;
+
+        int targetLen = ComputeDynamicDrumProbeLength(full, sampleRate);
+        return targetLen == full.Length ? full : full[..targetLen];
+    }
+
+    internal static int ComputeDynamicDrumProbeLength(ReadOnlySpan<float> full, uint sampleRate)
+    {
+        const float MinDrumSec = 0.32f;
+        const float MaxDrumSec = 1.25f;
+        if (full.Length == 0)
+            return 0;
+
+        float peak = 0f;
+        for (int i = 0; i < full.Length; i++)
+        {
+            float a = MathF.Abs(full[i]);
+            if (a > peak)
+                peak = a;
+        }
+        if (peak <= 1e-6f)
+            return Math.Min(full.Length, Math.Max(256, (int)MathF.Ceiling(MinDrumSec * sampleRate)));
+
+        // Scan backwards in 20 ms blocks for the last audible block (>= max(1e-4, peak * 0.015) ≈ -36.5 dB).
+        float thresh = MathF.Max(1e-4f, peak * 0.015f);
+        int block = Math.Max(64, (int)(sampleRate * 0.02f));
+        int lastAudibleSample = Math.Min(full.Length, (int)(MinDrumSec * sampleRate));
+        for (int end = full.Length; end > lastAudibleSample; end -= block)
+        {
+            int start = Math.Max(0, end - block);
+            double sumSq = 0.0;
+            for (int i = start; i < end; i++)
+            {
+                double v = full[i];
+                sumSq += v * v;
+            }
+            float rms = (float)Math.Sqrt(sumSq / Math.Max(1, end - start));
+            if (rms >= thresh)
+            {
+                lastAudibleSample = end;
+                break;
+            }
+        }
+
+        float audibleSec = lastAudibleSample / (float)sampleRate;
+        // Quantize to 50 ms steps (+80 ms release margin) for cache stability while staying <= 1.25 s.
+        float targetSec = Math.Clamp(MathF.Ceiling((audibleSec + 0.08f) * 20f) / 20f, MinDrumSec, MaxDrumSec);
+        int minClamp = Math.Min(256, full.Length);
+        return Math.Clamp((int)MathF.Ceiling(targetSec * sampleRate), minClamp, full.Length);
+    }
+
     private static unsafe float[] RenderSf2ComboProbe(
         string sf2,
         IReadOnlyList<SidFontComboLayer> layers,
@@ -589,7 +656,7 @@ public sealed partial class SidFontBuilderService
         int voicesMode = 1)
         => NativeDsp.EvalGenomeLoss(refs, samples, in genome, in filter, sampleRate, is6581, multispeed, voicesMode);
 
-    private static unsafe float[] RenderTierMonoForLoudness(
+    internal static unsafe float[] RenderTierMonoForLoudness(
         SidFontTier tier,
         int midiPitch,
         float gateSec,
@@ -597,7 +664,8 @@ public sealed partial class SidFontBuilderService
         int multispeed,
         uint sampleRate,
         bool is6581,
-        bool aaDecimation)
+        bool aaDecimation,
+        float? totalSecOverride = null)
     {
         if (tier.Layers.Count == 0)
             return [];
@@ -605,20 +673,22 @@ public sealed partial class SidFontBuilderService
         if (tier.Layers.Count > 1)
         {
             return SidFontRenderer.RenderTierMonoAndVisual(
-                tier, midiPitch, gateSec, velocityDyn, multispeed, sampleRate, aaDecimation).MonoPcm;
+                tier, midiPitch, gateSec, velocityDyn, multispeed, sampleRate, aaDecimation, totalSecOverride).MonoPcm;
         }
 
         var layer = tier.Layers[0];
         NativeSidGenome g = layer.ResolveGenome();
         NativeFilterSpec f = layer.ResolveFilter();
-        int totalSamples = Math.Max(2048, (int)Math.Ceiling((gateSec + 0.25f) * sampleRate));
+        float totalSec = totalSecOverride is > 0f ? totalSecOverride.Value : (gateSec + 0.25f);
+        int totalSamples = SidFontRenderer.ComputeProbeSampleCount(totalSec, sampleRate);
         var buf = new float[totalSamples];
         fixed (float* pOut = buf)
         {
-            nuint written = NativeDsp.chipforge_synth_genome(
-                in g, in f, midiPitch, gateSec, velocityDyn,
+            nuint written = NativeDsp.chipforge_synth_genome_exact(
+                in g, in f, midiPitch, gateSec, totalSec, velocityDyn,
                 Math.Max(1, tier.Voices), sampleRate,
                 is6581 ? (byte)1 : (byte)0, Math.Max(1, multispeed),
+                aaDecimation ? (byte)1 : (byte)0,
                 trimTestF0: 0, pOut, (nuint)buf.Length, out _);
             int actual = Math.Clamp((int)written, 0, buf.Length);
             return actual == buf.Length ? buf : buf[..actual];

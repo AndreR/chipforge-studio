@@ -1188,7 +1188,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         if (melodicWork.Count > 0)
             _ = RenderSf2Probe(sf2Path, [melodicWork[0].Program], melodicWork[0].Pitches[0], melodicWork[0].GateSec, melodicWork[0].GateSec + 0.25f, sampleRate, isPerc: false);
         else if (drumWork.Count > 0)
-            _ = RenderSf2Probe(sf2Path, [0], drumWork[0].Note, 0.14f, 0.32f, sampleRate, isPerc: true);
+            _ = RenderDynamicDrumProbe(sf2Path, drumWork[0].Note, sampleRate, gateSec: 0.14f);
 
         var tracker = new SidFontProgressTracker(totalRequested, workers, subProgressReader: ReadWorkerSubProgress);
         if (skipped > 0)

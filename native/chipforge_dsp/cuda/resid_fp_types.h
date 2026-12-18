@@ -227,6 +227,7 @@ struct SharedFilterJobSpecGpu {
 // ============================================================================
 
 // 52 bytes POD
+// 56 bytes POD
 struct MixStftSpecGpu {
     uint32_t lib_idx;
     uint32_t fixed_idx;
@@ -240,6 +241,7 @@ struct MixStftSpecGpu {
     float    brightness;
     float    static_pitch_loss;
     float    gate_sec;          // < 0.0f => None
+    float    pre_norm_raw_peak; // max(fixed_weighted_raw_peak * inv_gain, (lib_raw_peak > 1 ? lib_raw_peak * layer_gain * inv_gain : 0))
     uint8_t  genome_ad;
     uint8_t  genome_gatetimer;
     uint8_t  multispeed;

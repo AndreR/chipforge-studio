@@ -2383,7 +2383,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             let eval_fine = |&(base_l, g): &(f32, SidGenome)| -> (f32, SidGenome) {
                 let mut cand_feats = Vec::with_capacity(samples.len());
                 for (i, s) in samples.iter().enumerate() {
-                    let (wav_c, ep_c) = renderer.synthesize_genome_with_len_exact_ex(
+                    let (wav_c, ep_c, raw_peak_c) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
                         &g,
                         s.midi_pitch,
                         s.gate_sec as f64,
@@ -2398,12 +2398,13 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                     let flags = ref_feats
                         .get(i)
                         .map_or(0, |rf| candidate_patch_flags(&g, section_filter, rf, false));
-                    cand_feats.push(compute_audio_features_with_flags(
+                    cand_feats.push(compute_audio_features_with_peak(
                         &wav_c,
                         renderer.sr,
                         s.midi_pitch,
                         Some(s.gate_sec as f64),
                         ep_c,
+                        Some(raw_peak_c),
                         flags,
                     ));
                 }
@@ -2427,7 +2428,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                 let exact_sec = uniform_exact_total_sec(samples, ref_feats);
                 let mut cand_feats = Vec::with_capacity(samples.len());
                 for (i, s) in samples.iter().enumerate() {
-                    let (wav_c, ep_c) = renderer.synthesize_genome_with_len_exact_ex(
+                    let (wav_c, ep_c, raw_peak_c) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
                         &global_best_genome,
                         s.midi_pitch,
                         s.gate_sec as f64,
@@ -2442,12 +2443,13 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                     let flags = ref_feats
                         .get(i)
                         .map_or(0, |rf| candidate_patch_flags(&global_best_genome, section_filter, rf, false));
-                    cand_feats.push(compute_audio_features_with_flags(
+                    cand_feats.push(compute_audio_features_with_peak(
                         &wav_c,
                         renderer.sr,
                         s.midi_pitch,
                         Some(s.gate_sec as f64),
                         ep_c,
+                        Some(raw_peak_c),
                         flags,
                     ));
                 }

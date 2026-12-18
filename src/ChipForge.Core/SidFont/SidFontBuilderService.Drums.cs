@@ -119,17 +119,8 @@ public sealed partial class SidFontBuilderService
                     OnCellStarted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey);
                     ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
 
-                    float[] wav = RenderSf2Probe(ctx.Sf2Path, [0], item.Note, 0.14f, 0.32f, ctx.SampleRate, isPerc: true);
-                    SidFontVisualRecord? existingDrumVis = null;
-                    if (item.ExistingCell?.VisualId is int existingDrumVisId)
-                    {
-                        lock (ctx.Sync)
-                        {
-                            if (existingDrumVisId >= 0 && existingDrumVisId < ctx.Visuals.Count)
-                                existingDrumVis = ctx.Visuals[existingDrumVisId];
-                        }
-                    }
-                    SidFontVisualRecord? visualRec = ctx.Options.IncludeVisuals && existingDrumVis is null
+                    float[] wav = RenderDynamicDrumProbe(ctx.Sf2Path, item.Note, ctx.SampleRate, gateSec: 0.14f);
+                    SidFontVisualRecord? visualRec = ctx.Options.IncludeVisuals
                         ? SidFontVisuals.ComputeVisualRecord(wav, (int)ctx.SampleRate)
                         : null;
 
@@ -498,23 +489,22 @@ public sealed partial class SidFontBuilderService
                     if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
                         drumCandidates.AddRange(item.ExistingCell.Tiers);
 
-                    SidFontVisualRecord? drumRefVis = visualRec ?? existingDrumVis;
+                    SidFontVisualRecord? drumRefVis = visualRec;
                     List<SidFontTier> drumPruned = SidFontArchive.ParetoPruneTiers(drumCandidates)
                         .Select(t =>
                         {
-                            if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
-                                return t;
                             float[] tWav = RenderTierMonoForLoudness(
                                 t, item.Note, 0.14f, 1.0f,
-                                ctx.Multispeed, ctx.SampleRate, ctx.Is6581, drumAaDecimation);
+                                ctx.Multispeed, ctx.SampleRate, ctx.Is6581, drumAaDecimation,
+                                totalSecOverride: wav.Length / (float)ctx.SampleRate);
                             drumRefVis ??= SidFontVisuals.ComputeVisualRecord(wav, (int)ctx.SampleRate);
                             var sidVis = SidFontVisuals.ComputeVisualRecord(tWav, (int)ctx.SampleRate);
                             var metrics = SidFontVisuals.ComputeSpectrogramMetrics(drumRefVis, sidVis);
                             return t with
                             {
-                                LoudnessDb = t.LoudnessDb ?? SidFontVisuals.ComputeGainDb(wav, tWav),
-                                SpecDeltaDb = t.SpecDeltaDb ?? (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
-                                SpecCorr2D = t.SpecCorr2D ?? (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
+                                LoudnessDb = SidFontVisuals.ComputeGainDb(wav, tWav),
+                                SpecDeltaDb = (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
+                                SpecCorr2D = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
                             };
                         })
                         .ToList();

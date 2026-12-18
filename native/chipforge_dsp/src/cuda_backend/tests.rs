@@ -633,7 +633,7 @@ fn pearson_corr(a: &[f32], b: &[f32]) -> f64 {
 
 #[test]
 fn test_stage2b_gpu_features_and_loss_parity() {
-    use crate::loss::{compute_audio_features, compute_patch_loss};
+    use crate::loss::{compute_audio_features, compute_audio_features_with_peak, compute_patch_loss};
     let Some(eng) = global_cuda_engine() else {
         eprintln!("skipping CUDA test: no CUDA GPU available");
         return;
@@ -679,10 +679,12 @@ fn test_stage2b_gpu_features_and_loss_parity() {
             wave, fw, ad, sr_a, pw, pitch, gate_sec, rm, filt.as_ref(), false, trim_f0,
         );
         nf_common = nf;
-        let (cpu_w, cpu_ep) = cpu_8580.synthesize_genome_ex(
-            &g, pitch, gate_sec, 1.0, 1, filt.as_ref(), trim_f0, true,
+        let (cpu_w, cpu_ep, cpu_rp) = cpu_8580.synthesize_genome_with_len_exact_ex_with_peak(
+            &g, pitch, gate_sec, 1.0, 1, filt.as_ref(), trim_f0, true, None, None,
         );
-        cpu_feats.push(compute_audio_features(&cpu_w, sr, pitch, Some(gate_sec), cpu_ep));
+        cpu_feats.push(compute_audio_features_with_peak(
+            &cpu_w, sr, pitch, Some(gate_sec), cpu_ep, Some(cpu_rp), RESID_PATCH_FLAG_IS_REF,
+        ));
         jobs.push(job);
         genomes.push(g);
         pitches.push(pitch);
@@ -888,8 +890,8 @@ fn test_stage2b_gpu_features_and_loss_parity() {
     let mut grid_cpu = Vec::with_capacity(32);
     let mut grid_gpu = Vec::with_capacity(32);
     for (i, fs) in specs.iter().enumerate() {
-        let cw = cpu_8580.apply_filter_to_dry_ex(&dry_w, nf_d, false, Some(fs), 0, false, true, 64);
-        let cf = compute_audio_features(&cw, sr, 64, Some(gate_sec), ep_d);
+        let (cw, c_rp) = cpu_8580.apply_filter_to_dry_ex_with_peak(&dry_w, nf_d, false, Some(fs), 0, false, true, 64, true);
+        let cf = compute_audio_features_with_peak(&cw, sr, 64, Some(gate_sec), ep_d, Some(c_rp), RESID_PATCH_FLAG_IS_REF);
         let cl = compute_patch_loss(std::slice::from_ref(&cpu_feats[2]), &[cf], &genomes[2], &[1.0], 0.0);
         let gl = compute_patch_loss(std::slice::from_ref(&cpu_feats[2]), &[gpu_gf[i].clone()], &genomes[2], &[1.0], 0.0);
         assert!((gl - cl).abs() <= 0.005, "Filter grid loss diff at #{i}: gl={gl} vs cl={cl}");
@@ -905,8 +907,10 @@ fn test_stage2b_gpu_features_and_loss_parity() {
     let (g6, job6, nf6) = build_simple_genome_and_job(
         0x41, 0xFF, 0x07, 0x96, 0x0400, 58, gate_sec, 1.498, Some(&f_lp), true, false,
     );
-    let (cw6, ep6) = cpu_6581.synthesize_genome_ex(&g6, 58, gate_sec, 1.0, 1, Some(&f_lp), false, true);
-    let cf6 = compute_audio_features(&cw6, sr, 58, Some(gate_sec), ep6);
+    let (cw6, ep6, rp6) = cpu_6581.synthesize_genome_with_len_exact_ex_with_peak(
+        &g6, 58, gate_sec, 1.0, 1, Some(&f_lp), false, true, None, None,
+    );
+    let cf6 = compute_audio_features_with_peak(&cw6, sr, 58, Some(gate_sec), ep6, Some(rp6), RESID_PATCH_FLAG_IS_REF);
     let gf6 = eng
         .render_fused_features_batch_ex(
             &[job6], &[58], &[Some(gate_sec)], nf6, cpu_6581.samples_per_frame, nf6 * cpu_6581.samples_per_frame, sr, true, true, true,
@@ -920,7 +924,7 @@ fn test_stage2b_gpu_features_and_loss_parity() {
 #[test]
 fn test_stage2b_benchmark_1704_filter_grid_48khz_aa() {
     use crate::autotune::{build_preferred_filter_grid, NoteSample};
-    use crate::loss::{compute_audio_features, compute_patch_loss};
+    use crate::loss::{compute_audio_features, compute_audio_features_with_peak, compute_patch_loss};
     use rayon::prelude::*;
     use std::time::Instant;
 
@@ -1080,7 +1084,7 @@ fn test_stage2b_benchmark_1704_filter_grid_48khz_aa() {
 
     // Stage 2a benchmark (breakdown: GPU render+D2H vs CPU features+loss)
     let t2a = Instant::now();
-    let (wavs_2a, eps_2a) = eng.render_fused_batch_ex(
+    let (wavs_2a, eps_2a, rps_2a) = eng.render_fused_batch_with_peaks_ex(
         &jobs, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
     ).unwrap();
     let ms_2a_gpu = t2a.elapsed().as_secs_f64() * 1000.0;
@@ -1090,7 +1094,10 @@ fn test_stage2b_benchmark_1704_filter_grid_48khz_aa() {
             let b_idx = p / n_f;
             let base = p * n_s;
             let cf: Vec<AudioFeatures> = (0..n_s)
-                .map(|si| compute_audio_features(&wavs_2a[base + si], sr, samples[si].midi_pitch, Some(samples[si].gate_sec as f64), eps_2a[base + si]))
+                .map(|si| compute_audio_features_with_peak(
+                    &wavs_2a[base + si], sr, samples[si].midi_pitch, Some(samples[si].gate_sec as f64),
+                    eps_2a[base + si], Some(rps_2a[base + si]), RESID_PATCH_FLAG_IS_REF,
+                ))
                 .collect();
             compute_patch_loss(&ref_feats, &cf, &bases[b_idx], &dyns, 0.0)
         })
@@ -1113,8 +1120,8 @@ fn test_stage2b_benchmark_1704_filter_grid_48khz_aa() {
             let cf: Vec<AudioFeatures> = (0..n_s)
                 .map(|si| {
                     let (ref dry, nf, ht0, ep) = dry_caches[b_idx][si];
-                    let w = renderer.apply_filter_to_dry_ex(dry, nf, ht0, Some(&grid[f_idx]), 0, true, true, samples[si].midi_pitch);
-                    compute_audio_features(&w, sr, samples[si].midi_pitch, Some(samples[si].gate_sec as f64), ep)
+                    let (w, rp) = renderer.apply_filter_to_dry_ex_with_peak(dry, nf, ht0, Some(&grid[f_idx]), 0, true, true, samples[si].midi_pitch, true);
+                    compute_audio_features_with_peak(&w, sr, samples[si].midi_pitch, Some(samples[si].gate_sec as f64), ep, Some(rp), RESID_PATCH_FLAG_IS_REF)
                 })
                 .collect();
             compute_patch_loss(&ref_feats, &cf, &bases[b_idx], &dyns, 0.0)
@@ -1376,10 +1383,12 @@ fn test_phase2_gpu_native_loss_parity() {
                 ring_mod_ratio: g.ring_mod_ratio,
             };
             nf_common = vf.n_frames;
-            let (w, ep) = cpu_8580.synthesize_genome_ex(
-                &g, pitch, gate_sec, 1.0, 1, filt.as_ref(), trim_f0, true,
+            let (w, ep, rp) = cpu_8580.synthesize_genome_with_len_exact_ex_with_peak(
+                &g, pitch, gate_sec, 1.0, 1, filt.as_ref(), trim_f0, true, None, None,
             );
-            cpu_feats_all.push(compute_audio_features(&w, sr, pitch, Some(gate_sec), ep));
+            cpu_feats_all.push(crate::loss::compute_audio_features_with_peak(
+                &w, sr, pitch, Some(gate_sec), ep, Some(rp), RESID_PATCH_FLAG_IS_REF,
+            ));
             jobs.push(job);
             job_pitches.push(pitch);
             job_gates.push(Some(gate_sec));
@@ -1699,9 +1708,10 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
     );
     let _ = fg;
     let n_out = nf * spf;
-    let (fixed_wav, fixed_ep) = cpu_8580.synthesize_genome_ex(&fg, pitch, gate_sec, 1.0, 1, None, false, false);
+    let (fixed_wav, fixed_ep, fixed_rp) =
+        cpu_8580.synthesize_genome_with_len_exact_ex_with_peak(&fg, pitch, gate_sec, 1.0, 1, None, false, false, None, None);
     let fixed_bank = eng
-        .render_fixed_wavs_to_stft_bank(&[&fixed_wav], &[fixed_ep], n_out, sr)
+        .render_fixed_wavs_to_stft_bank(&[&fixed_wav], &[fixed_ep], &[fixed_rp], n_out, sr)
         .unwrap();
 
     let lib_specs = [
@@ -1743,6 +1753,7 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
             &lib_jobs,
             &[&fixed_wav],
             &[fixed_ep],
+            &[fixed_rp],
             &mixes,
             &ref_h,
             &mix_genomes,
@@ -1766,6 +1777,7 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
             &lib_jobs,
             &[&fixed_wav],
             &[fixed_ep],
+            &[fixed_rp],
             &mixes,
             &ref_h,
             &mix_genomes,
@@ -2043,7 +2055,7 @@ fn test_phase5b_gpu_drum_loss_parity() {
             &[&dry_wav], &[0, 0], &[false, false], &ref_h, &[dry_g, dry_g], nf_common, spf, &fg_specs, n_out, sr, false, true, false,
         )
         .unwrap();
-    let fg_cpu_wavs = eng.apply_filter_grid_batch_ex(&dry_wav, nf_common, spf, &fg_specs, n_out, sr, false, true, false, false).unwrap();
+    let (fg_cpu_wavs, _) = eng.apply_filter_grid_batch_ex(&dry_wav, nf_common, spf, &fg_specs, n_out, sr, false, true, false, false).unwrap();
     for (i, w) in fg_cpu_wavs.iter().enumerate() {
         let cdf = compute_drum_audio_features(w, sr);
         let cl = compute_drum_patch_loss(&ref_df, &cdf, Some(&dry_g));
@@ -2189,7 +2201,7 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
         let (dry_g, _, _) = build_simple_genome_and_job(0x41, 0xFF, 0x16, 0x94, 0x0400, 57, gate_sec, 1.0, None, false, false);
         let (dry_cpu, _, _, _) = cpu_8580.synthesize_prefilter_dry_with_len_detuned_ex(&dry_g, 57, gate_sec, 1.0, 1, false, 0.0, false, None);
         let unfilt_frames = build_static_filter_frames(None, false, nf, 57);
-        let fg_gpu = eng
+        let (fg_gpu, _) = eng
             .apply_filter_grid_batch_ex(&dry_cpu, nf, spf, &[unfilt_frames], n_out, sr, false, false, false, true)
             .unwrap();
         let fg_cpu = cpu_8580.synthesize_genome_ex(&dry_g, 57, gate_sec, 1.0, 1, None, false, false).0;
@@ -2721,9 +2733,10 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
     // 4. Exercise resid_fp_mix_stft_loss_batch (STFT mix kernel) on tonal vs noise layer mix
     let mut fixed_quiet = g_saw;
     fixed_quiet.sr = 0x16;
-    let (fixed_wav, fixed_ep) = renderer.synthesize_genome_ex(&fixed_quiet, pitch_mid, gate_long, 0.25, 1, None, false, true);
+    let (fixed_wav, fixed_ep, fixed_rp) =
+        renderer.synthesize_genome_with_len_exact_ex_with_peak(&fixed_quiet, pitch_mid, gate_long, 0.25, 1, None, false, true, None, None);
     let fixed_bank = eng
-        .render_fixed_wavs_to_stft_bank(&[&fixed_wav], &[fixed_ep], n_out_l, sr)
+        .render_fixed_wavs_to_stft_bank(&[&fixed_wav], &[fixed_ep], &[fixed_rp], n_out_l, sr)
         .expect("render_fixed_wavs_to_stft_bank failed");
     let lib_bank = eng
         .render_jobs_to_stft_bank(&stft_jobs, nf_l, spf, n_out_l, sr, false, true, false)
@@ -2750,6 +2763,263 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
         "STFT mix kernel Wiener-Khinchin ACF must strongly penalize 0x81 noise layer vs tonal saw: noise={:.3}, saw={:.3}",
         stft_mix_losses[1],
         stft_mix_losses[0]
+    );
+}
+
+#[test]
+fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
+    use crate::drums::{compute_drum_audio_features, compute_drum_patch_loss};
+    use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("Skipping Stage 5B CUDA parity test (no CUDA GPU / PTX)");
+        return;
+    };
+
+    let sr = 48_000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let gate_sec = 0.50f64;
+    let pitch = 45i32;
+
+    // 1. B1: Unnormalized resonant peak (> 1.65) parity between CPU and GPU
+    let f_res15 = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xB0, // LP+BP
+        filt_cutoff: 0x38,
+        filt_res: 15,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
+    let (g_clean, job_clean, nf) = build_simple_genome_and_job(
+        0x41, 0xFF, 0x08, 0xA6, 0x0800, pitch, gate_sec, 1.0, None, false, false,
+    );
+    let (g_boom, job_boom, _) = build_simple_genome_and_job(
+        0x41, 0xFF, 0x08, 0xA6, 0x0580, pitch, gate_sec, 1.0, Some(&f_res15), false, false,
+    );
+    let n_out = nf * spf;
+
+    let (w_clean, ep_clean, rp_clean) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+        &g_clean, pitch, gate_sec, 1.0, 1, None, false, true, None, None,
+    );
+    let (w_boom, ep_boom, rp_boom) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+        &g_boom, pitch, gate_sec, 1.0, 1, Some(&f_res15), false, true, None, None,
+    );
+    assert!(
+        rp_clean < 1.65 && rp_boom > 1.75,
+        "Expected clean pulse raw_peak < 1.65 ({rp_clean:.3}) and Res=15 LP+BP raw_peak > 1.75 ({rp_boom:.3})"
+    );
+
+    let f_clean_cpu = compute_audio_features_with_peak(&w_clean, sr, pitch, Some(gate_sec), ep_clean, Some(rp_clean), RESID_PATCH_FLAG_IS_REF);
+    let f_boom_cpu = compute_audio_features_with_peak(&w_boom, sr, pitch, Some(gate_sec), ep_boom, Some(rp_boom), RESID_PATCH_FLAG_IS_REF);
+
+    let gpu_feats = eng
+        .render_fused_features_batch_ex(
+            &[job_clean.clone(), job_boom.clone()],
+            &[pitch, pitch],
+            &[Some(gate_sec), Some(gate_sec)],
+            nf,
+            spf,
+            n_out,
+            sr,
+            false,
+            true,
+            true,
+        )
+        .expect("render_fused_features_batch_ex failed");
+    assert!(
+        (gpu_feats[0].raw_peak - rp_clean).abs() < 1e-3 && (gpu_feats[1].raw_peak - rp_boom).abs() < 1e-3,
+        "GPU raw_peak mismatch: clean=({:.4} vs {:.4}), boom=({:.4} vs {:.4})",
+        gpu_feats[0].raw_peak, rp_clean, gpu_feats[1].raw_peak, rp_boom
+    );
+
+    // Loss against clean reference: GPU scalar loss must match CPU < 1e-3 and reflect peak_excess
+    let ref_h = eng.upload_ref_features(std::slice::from_ref(&f_clean_cpu)).unwrap();
+    let gpu_losses = eng
+        .render_fused_losses_batch_ex(
+            &[job_clean, job_boom],
+            &ref_h,
+            &[g_clean, g_boom],
+            &[pitch, pitch],
+            &[Some(gate_sec), Some(gate_sec)],
+            &[1.0],
+            None,
+            nf,
+            spf,
+            n_out,
+            sr,
+            false,
+            true,
+            true,
+            0.0,
+            1,
+            false,
+            false,
+        )
+        .expect("render_fused_losses_batch_ex failed");
+    let cpu_loss_clean = compute_patch_loss(std::slice::from_ref(&f_clean_cpu), std::slice::from_ref(&f_clean_cpu), &g_clean, &[1.0], 0.0);
+    let cpu_loss_boom = compute_patch_loss(std::slice::from_ref(&f_clean_cpu), std::slice::from_ref(&f_boom_cpu), &g_boom, &[1.0], 0.0);
+    assert!(cpu_loss_clean.abs() < 1e-5 && gpu_losses[0].abs() < 1e-4, "self_loss must stay ~0: cpu={cpu_loss_clean}, gpu={}", gpu_losses[0]);
+    assert!((gpu_losses[1] - cpu_loss_boom).abs() < 1e-3, "Res=15 loss CPU/GPU mismatch: cpu={cpu_loss_boom:.5}, gpu={:.5}", gpu_losses[1]);
+
+    // 1b. B1 Cross-SID & STFT Mix GPU parity with peak_norm=true and resonant layer raw_peak > 1.65
+    let mut fixed_quiet_g = g_clean;
+    fixed_quiet_g.sr = 0x16;
+    let (fq_wav, fq_ep, fq_rp) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+        &fixed_quiet_g, pitch, gate_sec, 0.20, 1, None, false, true, None, None,
+    );
+    let fq_gain = 1.0f32 / 15.0f32;
+    let fq_scaled: Vec<f32> = fq_wav.iter().map(|&v| v * fq_gain).collect();
+    let fq_weighted_rp = if fq_rp > 1.0 { fq_rp * fq_gain } else { 0.0 };
+    let mix_specs = vec![
+        CrossSidMixSpec { layer_job_idx: 0, fixed_idx: 0, layer_vol: 15, fixed_gain_sum: fq_gain, midi_pitch: pitch, gate_sec: Some(gate_sec) },
+        CrossSidMixSpec { layer_job_idx: 1, fixed_idx: 0, layer_vol: 15, fixed_gain_sum: fq_gain, midi_pitch: pitch, gate_sec: Some(gate_sec) },
+    ];
+    let (job_clean_m, job_boom_m) = {
+        let (_, jc, _) = build_simple_genome_and_job(0x41, 0xFF, 0x08, 0xA6, 0x0800, pitch, gate_sec, 1.0, None, false, false);
+        let (_, jb, _) = build_simple_genome_and_job(0x41, 0xFF, 0x08, 0xA6, 0x0580, pitch, gate_sec, 1.0, Some(&f_res15), false, false);
+        (jc, jb)
+    };
+    let expected_boom_mix_rp = rp_boom * (1.0 / (fq_gain + 1.0));
+    assert!(expected_boom_mix_rp > 1.65, "Test setup requires weighted mix raw_peak > 1.65, got {expected_boom_mix_rp:.3}");
+
+    // 1b-i: render_cross_sid_layer_mix_features_with_flags preserves pre-norm raw_peak > 1.65
+    let mix_feats_gpu = eng
+        .render_cross_sid_layer_mix_features_with_flags(
+            &[job_clean_m.clone(), job_boom_m.clone()],
+            &[&fq_scaled],
+            &[fq_ep],
+            &[fq_weighted_rp],
+            &mix_specs,
+            None,
+            nf,
+            spf,
+            n_out,
+            sr,
+            false,
+            true,
+            true,
+        )
+        .expect("render_cross_sid_layer_mix_features_with_flags failed");
+    assert!(
+        (mix_feats_gpu[1].raw_peak - expected_boom_mix_rp).abs() < 5e-3,
+        "Cross-SID mix GPU features lost pre-norm raw_peak: gpu={:.4}, expected={:.4}",
+        mix_feats_gpu[1].raw_peak, expected_boom_mix_rp
+    );
+
+    // 1b-ii: render_cross_sid_layer_mix_losses_ex matches CPU loss (< 1e-3) including peak_excess
+    let mix_losses_gpu = eng
+        .render_cross_sid_layer_mix_losses_ex(
+            &[job_clean_m.clone(), job_boom_m.clone()],
+            &[&fq_scaled],
+            &[fq_ep],
+            &[fq_weighted_rp],
+            &mix_specs,
+            &ref_h,
+            &[g_clean, g_boom],
+            &[1.0],
+            None,
+            nf,
+            spf,
+            n_out,
+            sr,
+            false,
+            true,
+            true,
+            0.0,
+            1,
+            false,
+            false,
+        )
+        .expect("render_cross_sid_layer_mix_losses_ex failed");
+    let (cpu_mix_boom, cpu_mix_pk) = crate::shared_opt::mix_fixed_and_layer_vol_with_peak(&fq_scaled, fq_gain, &w_boom, 15);
+    let cpu_mix_rp = cpu_mix_pk.max(fq_weighted_rp / (fq_gain + 1.0)).max(expected_boom_mix_rp);
+    let cpu_mix_f = compute_audio_features_with_peak(&cpu_mix_boom, sr, pitch, Some(gate_sec), fq_ep.max(ep_boom), Some(cpu_mix_rp), RESID_PATCH_FLAG_IS_REF);
+    let cpu_mix_loss = compute_patch_loss(std::slice::from_ref(&f_clean_cpu), std::slice::from_ref(&cpu_mix_f), &g_boom, &[1.0], 0.0);
+    assert!(
+        (mix_losses_gpu[1] - cpu_mix_loss).abs() < 2e-3,
+        "Cross-SID mix GPU loss mismatch on Res=15 raw_peak > 1.65: gpu={:.5}, cpu={:.5}",
+        mix_losses_gpu[1], cpu_mix_loss
+    );
+
+    // 1b-iii: eval_stft_mix_losses_batch (peak_norm=true) propagates pre-norm raw_peak > 1.65 into peak_excess
+    let lib_bank_pk = eng
+        .render_jobs_to_stft_bank(&[job_clean_m, job_boom_m], nf, spf, n_out, sr, false, true, true)
+        .expect("render_jobs_to_stft_bank failed");
+    assert!(
+        (lib_bank_pk.raw_peaks[1] - rp_boom).abs() < 2e-3,
+        "VramStftBank raw_peaks[1] mismatch: got={:.4}, expected={:.4}",
+        lib_bank_pk.raw_peaks[1], rp_boom
+    );
+    let mut fixed_bank_pk = eng
+        .render_fixed_wavs_to_stft_bank(&[&fq_scaled], &[fq_ep], &[fq_weighted_rp], n_out, sr)
+        .expect("render_fixed_wavs_to_stft_bank failed");
+    let stft_losses_with_pk = eng
+        .eval_stft_mix_losses_batch(&lib_bank_pk, &fixed_bank_pk, &mix_specs, &ref_h, &[g_clean, g_boom], &[1.0], 0.0, 1, false)
+        .expect("eval_stft_mix_losses_batch (with raw_peak) failed");
+    let mut lib_bank_zero_pk = lib_bank_pk;
+    lib_bank_zero_pk.raw_peaks = vec![0.0, 0.0];
+    fixed_bank_pk.raw_peaks = vec![0.0];
+    let stft_losses_without_pk = eng
+        .eval_stft_mix_losses_batch(&lib_bank_zero_pk, &fixed_bank_pk, &mix_specs, &ref_h, &[g_clean, g_boom], &[1.0], 0.0, 1, false)
+        .expect("eval_stft_mix_losses_batch (without raw_peak) failed");
+    assert!(
+        stft_losses_with_pk[1] > stft_losses_without_pk[1] + 0.01,
+        "STFT mix loss must apply peak_excess when pre-norm raw_peak > 1.65: with_pk={:.5}, without_pk={:.5}",
+        stft_losses_with_pk[1], stft_losses_without_pk[1]
+    );
+
+    // 2. B3: Drum narrowband-tone excess parity on CPU and GPU (broadband hi-hat ref vs tonal triangle beep)
+    let drum_gate = 0.14f64;
+    let drum_n_out = (sr as f64 * 0.40) as usize;
+    let mut ref_hh = vec![0.0f32; drum_n_out];
+    let mut rng_state = 0x1234_5678_9ABC_DEF0u64;
+    for (i, s) in ref_hh.iter_mut().enumerate() {
+        rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let u = ((rng_state >> 33) as f32 / (u32::MAX as f32 * 0.5)) - 1.0;
+        let t = i as f32 / sr as f32;
+        let env = (-t / 0.09).exp();
+        *s = u * env * 0.85;
+    }
+    let ref_drum_f = compute_drum_audio_features(&ref_hh, sr);
+    assert!(ref_drum_f.flatness_body > 0.25, "Broadband hi-hat ref should have flatness_body > 0.25, got {:.4}", ref_drum_f.flatness_body);
+    let self_drum_l = compute_drum_patch_loss(&ref_drum_f, &ref_drum_f, None);
+    assert!(self_drum_l.abs() < 1e-5, "Drum self_loss(x, x) must be 0, got {self_drum_l}");
+
+    let (g_noise_hh, job_noise_hh, nf_d) = build_simple_genome_and_job(
+        0x81, 0xFF, 0x05, 0x05, 0x0800, 84, drum_gate, 1.0, None, false, false,
+    );
+    let (g_beep_hh, job_beep_hh, _) = build_simple_genome_and_job(
+        0x11, 0xFF, 0x05, 0x05, 0x0800, 84, drum_gate, 1.0, None, false, false,
+    );
+    let (w_d_noise, _) = renderer.synthesize_genome_with_len_exact_ex(&g_noise_hh, 84, drum_gate, 1.0, 1, None, false, true, None, Some(0.40));
+    let (w_d_beep, _) = renderer.synthesize_genome_with_len_exact_ex(&g_beep_hh, 84, drum_gate, 1.0, 1, None, false, true, None, Some(0.40));
+    let n_common_d = w_d_noise.len().min(w_d_beep.len()).min(drum_n_out);
+    let ref_drum_h = eng.upload_drum_ref_features(std::slice::from_ref(&ref_drum_f), sr, n_common_d).unwrap();
+    let gpu_drum_l = eng
+        .render_fused_drum_losses_batch_ex(
+            &[job_noise_hh, job_beep_hh],
+            &ref_drum_h,
+            &[], // acoustic-only narrowband penalty must work even without cand_genome!
+            nf_d,
+            spf,
+            n_common_d,
+            sr,
+            false,
+            true,
+            true,
+        )
+        .expect("render_fused_drum_losses_batch_ex failed");
+    let cpu_d_noise = compute_drum_patch_loss(&ref_drum_f, &compute_drum_audio_features(&w_d_noise[..n_common_d], sr), None);
+    let cpu_d_beep = compute_drum_patch_loss(&ref_drum_f, &compute_drum_audio_features(&w_d_beep[..n_common_d], sr), None);
+    assert!(
+        (gpu_drum_l[0] - cpu_d_noise).abs() < 1e-2 && (gpu_drum_l[1] - cpu_d_beep).abs() < 1e-2,
+        "Drum narrowband CPU/GPU mismatch: noise=({:.4} vs {:.4}), beep=({:.4} vs {:.4})",
+        gpu_drum_l[0], cpu_d_noise, gpu_drum_l[1], cpu_d_beep
+    );
+    assert!(
+        cpu_d_beep > cpu_d_noise + 1.5 && gpu_drum_l[1] > gpu_drum_l[0] + 1.5,
+        "Broadband hi-hat must strongly penalize tonal triangle beep: cpu(beep={cpu_d_beep:.3} vs noise={cpu_d_noise:.3}), gpu=({:.3} vs {:.3})",
+        gpu_drum_l[1], gpu_drum_l[0]
     );
 }
 }

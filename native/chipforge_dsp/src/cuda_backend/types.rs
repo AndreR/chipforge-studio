@@ -456,13 +456,14 @@ pub struct MixStftSpecGpu {
     pub brightness: f32,
     pub static_pitch_loss: f32,
     pub gate_sec: f32,
+    pub pre_norm_raw_peak: f32,
     pub genome_ad: u8,
     pub genome_gatetimer: u8,
     pub multispeed: u8,
     pub flags: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<MixStftSpecGpu>() == 52);
+const _: () = assert!(std::mem::size_of::<MixStftSpecGpu>() == 56);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -643,6 +644,7 @@ pub struct VramStftBank {
     pub has_extfilt: bool,
     pub env_peaks: Vec<f32>,
     pub raw_stats: Vec<f32>,
+    pub raw_peaks: Vec<f32>,
     pub(crate) recycled_slots: Option<std::sync::Arc<std::sync::Mutex<Vec<usize>>>>,
 }
 
@@ -1250,6 +1252,7 @@ pub(super) struct MixSpecGpu {
     pub(super) layer_gain: f32,
     pub(super) inv_gain: f32,
     pub(super) fixed_peak: f32,
+    pub(super) fixed_raw_peak: f32,
 }
 
 #[inline]
@@ -1350,6 +1353,7 @@ mod win_types {
         pub(in crate::cuda_backend) dry_pad: Vec<f32>,
         pub(in crate::cuda_backend) out_flat: Vec<f32>,
         pub(in crate::cuda_backend) ep: Vec<f32>,
+        pub(in crate::cuda_backend) raw_pk: Vec<f32>,
         pub(in crate::cuda_backend) mask_indices: Vec<i32>,
         pub(in crate::cuda_backend) dry_indices: Vec<i32>,
         pub(in crate::cuda_backend) gate_sec: Vec<f32>,
@@ -1391,6 +1395,7 @@ mod win_types {
         pub(in crate::cuda_backend) dry: GpuBuffer,
         pub(in crate::cuda_backend) out: GpuBuffer,
         pub(in crate::cuda_backend) ep: GpuBuffer,
+        pub(in crate::cuda_backend) raw_pk: GpuBuffer,
         pub(in crate::cuda_backend) mask_indices: GpuBuffer,
         pub(in crate::cuda_backend) dry_indices: GpuBuffer,
         pub(in crate::cuda_backend) gate_sec: GpuBuffer,
@@ -1399,6 +1404,7 @@ mod win_types {
         pub(in crate::cuda_backend) out_feats: GpuBuffer,
         pub(in crate::cuda_backend) mix_out: GpuBuffer,
         pub(in crate::cuda_backend) mix_ep: GpuBuffer,
+        pub(in crate::cuda_backend) mix_raw_pk: GpuBuffer,
         pub(in crate::cuda_backend) mix_specs: GpuBuffer,
         pub(in crate::cuda_backend) loss_jobs: GpuBuffer,
         pub(in crate::cuda_backend) out_losses: GpuBuffer,
@@ -1426,6 +1432,7 @@ mod win_types {
                 dry: GpuBuffer::empty(),
                 out: GpuBuffer::empty(),
                 ep: GpuBuffer::empty(),
+                raw_pk: GpuBuffer::empty(),
                 mask_indices: GpuBuffer::empty(),
                 dry_indices: GpuBuffer::empty(),
                 gate_sec: GpuBuffer::empty(),
@@ -1434,6 +1441,7 @@ mod win_types {
                 out_feats: GpuBuffer::empty(),
                 mix_out: GpuBuffer::empty(),
                 mix_ep: GpuBuffer::empty(),
+                mix_raw_pk: GpuBuffer::empty(),
                 mix_specs: GpuBuffer::empty(),
                 loss_jobs: GpuBuffer::empty(),
                 out_losses: GpuBuffer::empty(),
@@ -1476,6 +1484,7 @@ mod win_types {
             self.dry.free(api);
             self.out.free(api);
             self.ep.free(api);
+            self.raw_pk.free(api);
             self.mask_indices.free(api);
             self.dry_indices.free(api);
             self.gate_sec.free(api);
@@ -1484,6 +1493,7 @@ mod win_types {
             self.out_feats.free(api);
             self.mix_out.free(api);
             self.mix_ep.free(api);
+            self.mix_raw_pk.free(api);
             self.mix_specs.free(api);
             self.loss_jobs.free(api);
             self.out_losses.free(api);

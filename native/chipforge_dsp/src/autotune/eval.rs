@@ -63,7 +63,7 @@ pub(crate) fn eval_single_genome_ms_ex(
     let mut dyns = Vec::with_capacity(samples.len());
     let exact_sec = uniform_exact_total_sec(samples, ref_feats);
     for (i, s) in samples.iter().enumerate() {
-        let (wav_c, env_peak) = renderer.synthesize_genome_with_len_exact_ex(
+        let (wav_c, env_peak, raw_peak) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
             genome,
             s.midi_pitch,
             s.gate_sec as f64,
@@ -80,12 +80,13 @@ pub(crate) fn eval_single_genome_ms_ex(
             .map_or(if fast_f1 { RESID_PATCH_FLAG_FAST_F1 } else { 0 }, |rf| {
                 candidate_patch_flags(genome, section_filter, rf, fast_f1)
             });
-        cand_feats.push(compute_audio_features_with_flags(
+        cand_feats.push(compute_audio_features_with_peak(
             &wav_c,
             renderer.sr,
             s.midi_pitch,
             Some(s.gate_sec as f64),
             env_peak,
+            Some(raw_peak),
             flags,
         ));
         dyns.push(s.velocity_dyn);
@@ -139,11 +140,11 @@ pub(super) fn try_render_note_jobs_cuda(
     jobs_with_idx: Vec<(usize, crate::cuda_backend::GpuNoteJob)>,
     renderer: &FastGt2SidRenderer,
     aa_decim: bool,
-) -> Option<(Vec<Vec<f32>>, Vec<f32>)> {
+) -> Option<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>)> {
     let cuda = crate::cuda_backend::global_cuda_engine()?;
     let total = jobs_with_idx.len();
     if total == 0 {
-        return Some((Vec::new(), Vec::new()));
+        return Some((Vec::new(), Vec::new(), Vec::new()));
     }
 
     let first_nf = jobs_with_idx[0].1.frame_ctrl.len().max(1);
@@ -170,7 +171,7 @@ pub(super) fn try_render_note_jobs_cuda(
             return cuda.submit_fused_waveforms_microbatch(jobs, meta).ok();
         }
         return cuda
-            .render_fused_batch_ex(
+            .render_fused_batch_with_peaks_ex(
                 &jobs,
                 first_nf,
                 renderer.samples_per_frame,
@@ -192,12 +193,13 @@ pub(super) fn try_render_note_jobs_cuda(
 
     let mut out_wavs = vec![Vec::new(); total];
     let mut out_eps = vec![0.0f32; total];
+    let mut out_raw_pks = vec![0.0f32; total];
     for (nf, bucket) in buckets {
         let n_out = nf * renderer.samples_per_frame;
         let orig_indices: Vec<usize> = bucket.iter().map(|(i, _)| *i).collect();
         let jobs: Vec<crate::cuda_backend::GpuNoteJob> =
             bucket.into_iter().map(|(_, j)| j).collect();
-        let (wavs, eps) = if crate::cuda_backend::cuda_microbatch_enabled()
+        let (wavs, eps, raw_pks) = if crate::cuda_backend::cuda_microbatch_enabled()
             && jobs.len() < crate::cuda_backend::gpu_target_batch()
         {
             let meta = crate::cuda_backend::MicroBatchMeta {
@@ -211,7 +213,7 @@ pub(super) fn try_render_note_jobs_cuda(
             };
             cuda.submit_fused_waveforms_microbatch(jobs, meta).ok()?
         } else {
-            cuda.render_fused_batch_ex(
+            cuda.render_fused_batch_with_peaks_ex(
                 &jobs,
                 nf,
                 renderer.samples_per_frame,
@@ -223,12 +225,13 @@ pub(super) fn try_render_note_jobs_cuda(
             )
             .ok()?
         };
-        for ((orig_i, w), ep) in orig_indices.into_iter().zip(wavs).zip(eps) {
+        for (((orig_i, w), ep), rpk) in orig_indices.into_iter().zip(wavs).zip(eps).zip(raw_pks) {
             out_wavs[orig_i] = w;
             out_eps[orig_i] = ep;
+            out_raw_pks[orig_i] = rpk;
         }
     }
-    Some((out_wavs, out_eps))
+    Some((out_wavs, out_eps, out_raw_pks))
 }
 
 #[inline]
@@ -679,18 +682,19 @@ pub(super) fn eval_population_cached_ex(
                     (0..uncached.len()).map(score_one).collect()
                 })
             } else {
-                try_render_note_jobs_cuda(jobs_with_idx, renderer, aa_decimation).map(|(wavs, eps)| {
+                try_render_note_jobs_cuda(jobs_with_idx, renderer, aa_decimation).map(|(wavs, eps, raw_pks)| {
                     let score_one = |g_idx: usize| -> (GenomeCacheKey, f32) {
                         let (ref ck, ref g) = uncached[g_idx];
                         let base = g_idx * n_s;
                         let mut cand_feats = Vec::with_capacity(n_s);
                         for (s_idx, s) in samples.iter().enumerate() {
-                            cand_feats.push(compute_audio_features_with_flags(
+                            cand_feats.push(compute_audio_features_with_peak(
                                 &wavs[base + s_idx],
                                 renderer.sr,
                                 s.midi_pitch,
                                 Some(s.gate_sec as f64),
                                 eps[base + s_idx],
+                                Some(raw_pks[base + s_idx]),
                                 job_flags[base + s_idx],
                             ));
                         }
@@ -978,7 +982,7 @@ pub(super) fn make_cross_filter(mode: u8, cutoff: u8, res: u8) -> FilterSpec {
     }
 }
 
-pub(super) fn render_single_chip_layer(
+pub(super) fn render_single_chip_layer_with_peak(
     g: &SidGenome,
     f_opt: Option<&FilterSpec>,
     detune_cents: f32,
@@ -986,7 +990,30 @@ pub(super) fn render_single_chip_layer(
     renderer: &FastGt2SidRenderer,
     aa_decim: bool,
     exact_total_sec: Option<f64>,
-) -> (Vec<f32>, f32) {
+) -> (Vec<f32>, f32, f32) {
+    render_single_chip_layer_with_len_peak(
+        g,
+        f_opt,
+        detune_cents,
+        sample,
+        renderer,
+        aa_decim,
+        None,
+        exact_total_sec,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_single_chip_layer_with_len_peak(
+    g: &SidGenome,
+    f_opt: Option<&FilterSpec>,
+    detune_cents: f32,
+    sample: &NoteSample,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+    min_total_sec: Option<f64>,
+    exact_total_sec: Option<f64>,
+) -> (Vec<f32>, f32, f32) {
     let (dry, n_frames, has_t0, env_peak) = renderer.synthesize_prefilter_dry_with_len_detuned_exact_ex(
         g,
         sample.midi_pitch,
@@ -996,10 +1023,10 @@ pub(super) fn render_single_chip_layer(
         true,
         detune_cents,
         aa_decim,
-        None,
+        min_total_sec,
         exact_total_sec,
     );
-    let wav = renderer.apply_filter_to_dry_ex(
+    let (wav, raw_peak) = renderer.apply_filter_to_dry_ex_with_peak(
         &dry,
         n_frames,
         has_t0,
@@ -1008,6 +1035,28 @@ pub(super) fn render_single_chip_layer(
         true,
         aa_decim,
         sample.midi_pitch,
+        true,
+    );
+    (wav, env_peak, raw_peak)
+}
+
+pub(super) fn render_single_chip_layer(
+    g: &SidGenome,
+    f_opt: Option<&FilterSpec>,
+    detune_cents: f32,
+    sample: &NoteSample,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+    exact_total_sec: Option<f64>,
+) -> (Vec<f32>, f32) {
+    let (wav, env_peak, _) = render_single_chip_layer_with_peak(
+        g,
+        f_opt,
+        detune_cents,
+        sample,
+        renderer,
+        aa_decim,
+        exact_total_sec,
     );
     (wav, env_peak)
 }
@@ -1019,6 +1068,15 @@ pub fn render_cross_sid_mix(
     aa_decim: bool,
 ) -> (Vec<f32>, f32) {
     render_cross_sid_mix_exact(layers, sample, renderer, aa_decim, None)
+}
+
+pub fn render_cross_sid_mix_with_peak(
+    layers: &[(&SidGenome, Option<&FilterSpec>, f32, u8)],
+    sample: &NoteSample,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+) -> (Vec<f32>, f32, f32) {
+    render_cross_sid_mix_exact_with_peak(layers, sample, renderer, aa_decim, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1038,13 +1096,16 @@ pub(crate) fn eval_cross_sid_layers_ms_ex(
     let mut dyns = Vec::with_capacity(samples.len());
     let exact_sec = uniform_exact_total_sec(samples, ref_feats);
     for s in samples {
-        let (mix, ep_max) = render_cross_sid_mix_exact(layers, s, renderer, aa_decim, exact_sec);
-        cand_feats.push(compute_audio_features(
+        let (mix, ep_max, raw_peak) =
+            render_cross_sid_mix_exact_with_peak(layers, s, renderer, aa_decim, exact_sec);
+        cand_feats.push(compute_audio_features_with_peak(
             &mix,
             renderer.sr,
             s.midi_pitch,
             Some(s.gate_sec as f64),
             ep_max,
+            Some(raw_peak),
+            RESID_PATCH_FLAG_IS_REF,
         ));
         dyns.push(s.velocity_dyn);
     }
@@ -1193,10 +1254,10 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                     }
                 }
 
-                if let Some((all_w, all_p)) = try_render_note_jobs_cuda(prefix_jobs, renderer, aa_decim)
+                if let Some((all_w, all_p, all_r)) = try_render_note_jobs_cuda(prefix_jobs, renderer, aa_decim)
                 {
                     let n_multi = multi_tier_idx.len();
-                    let mut owned_fixed: Vec<(Vec<Vec<f32>>, Vec<f32>, f32)> =
+                    let mut owned_fixed: Vec<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32)> =
                         Vec::with_capacity(n_multi);
                     let mut last_layer_jobs: Vec<crate::cuda_backend::GpuNoteJob> =
                         Vec::with_capacity(n_multi * n_s);
@@ -1210,6 +1271,7 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                             owned_fixed.push(scale_layer_wavs(
                                 &all_w[b0..b0 + n_s],
                                 &all_p[b0..b0 + n_s],
+                                &all_r[b0..b0 + n_s],
                                 layers[0].3,
                             ));
                         } else {
@@ -1218,9 +1280,11 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                             owned_fixed.push(sum_two_weighted_layer_wavs(
                                 &all_w[b0..b0 + n_s],
                                 &all_p[b0..b0 + n_s],
+                                &all_r[b0..b0 + n_s],
                                 layers[0].3,
                                 &all_w[b1..b1 + n_s],
                                 &all_p[b1..b1 + n_s],
+                                &all_r[b1..b1 + n_s],
                                 layers[1].3,
                             ));
                         }
@@ -1248,9 +1312,9 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                         }
                     }
 
-                    let fixed_groups: Vec<(&[Vec<f32>], &[f32], f32)> = owned_fixed
+                    let fixed_groups: Vec<(&[Vec<f32>], &[f32], &[f32], f32)> = owned_fixed
                         .iter()
-                        .map(|(fw, fp, fg)| (fw.as_slice(), fp.as_slice(), *fg))
+                        .map(|(fw, fp, fr, fg)| (fw.as_slice(), fp.as_slice(), fr.as_slice(), *fg))
                         .collect();
                     let mix_cands: Vec<(usize, usize, u8, &SidGenome)> = multi_tier_idx
                         .iter()
@@ -1560,10 +1624,10 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                     prefix_ranges.push((start, samp_sub.len()));
                 }
 
-                if let Some((all_w, all_p)) =
+                if let Some((all_w, all_p, all_r)) =
                     try_render_note_jobs_cuda(prefix_jobs, renderer, aa_decim)
                 {
-                    let mut owned_fixed: Vec<(Vec<Vec<f32>>, Vec<f32>, f32)> =
+                    let mut owned_fixed: Vec<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32)> =
                         Vec::with_capacity(pair_prefix_ids.len());
                     let mut last_layer_jobs: Vec<crate::cuda_backend::GpuNoteJob> = Vec::new();
                     let mut pair_job_slices: Vec<(usize, usize, usize, usize, usize, usize)> =
@@ -1578,6 +1642,7 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                             owned_fixed.push(scale_layer_wavs(
                                 &all_w[s0..s0 + l0],
                                 &all_p[s0..s0 + l0],
+                                &all_r[s0..s0 + l0],
                                 layers[0].3,
                             ));
                         } else {
@@ -1586,9 +1651,11 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                             owned_fixed.push(sum_two_weighted_layer_wavs(
                                 &all_w[s0..s0 + l0],
                                 &all_p[s0..s0 + l0],
+                                &all_r[s0..s0 + l0],
                                 layers[0].3,
                                 &all_w[s1..s1 + l1],
                                 &all_p[s1..s1 + l1],
+                                &all_r[s1..s1 + l1],
                                 layers[1].3,
                             ));
                         }
@@ -1631,7 +1698,7 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                     {
                         let n_out = max_nf * renderer.samples_per_frame;
                         let mut common_fixed_len = n_out;
-                        for (fw, _, _) in &owned_fixed {
+                        for (fw, _, _, _) in &owned_fixed {
                             for w in fw {
                                 common_fixed_len = common_fixed_len.min(w.len());
                             }
@@ -1641,12 +1708,14 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                         {
                             let mut b_fixed_refs: Vec<&[f32]> = Vec::new();
                             let mut b_fixed_peaks: Vec<f32> = Vec::new();
+                            let mut b_fixed_raw_peaks: Vec<f32> = Vec::new();
                             let mut fixed_offsets: Vec<usize> = Vec::with_capacity(owned_fixed.len());
-                            for (fw, fp, _) in &owned_fixed {
+                            for (fw, fp, fr, _) in &owned_fixed {
                                 fixed_offsets.push(b_fixed_refs.len());
                                 for (s_idx, w) in fw.iter().enumerate() {
                                     b_fixed_refs.push(&w[..common_fixed_len]);
                                     b_fixed_peaks.push(fp[s_idx]);
+                                    b_fixed_raw_peaks.push(fr[s_idx]);
                                 }
                             }
 
@@ -1656,7 +1725,7 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                                 let (t_i, b_i, fg_idx, job_start, n_s_k, _) = *item;
                                 let layers = &tiers[t_i].0;
                                 let last_vol = layers[layers.len() - 1].3;
-                                let fg_gain = owned_fixed[fg_idx].2;
+                                let fg_gain = owned_fixed[fg_idx].3;
                                 let f_off = fixed_offsets[fg_idx];
                                 let samp_sub = targets[bucket[b_i]].1;
                                 item.5 = b_mixes.len();
@@ -1677,6 +1746,7 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                                 &last_layer_jobs,
                                 &b_fixed_refs,
                                 &b_fixed_peaks,
+                                &b_fixed_raw_peaks,
                                 &b_mixes,
                                 None,
                                 max_nf,
@@ -1788,15 +1858,44 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
     }
 }
 
-pub(super) fn render_cross_sid_mix_exact(
+pub fn render_cross_sid_mix_exact(
     layers: &[(&SidGenome, Option<&FilterSpec>, f32, u8)],
     sample: &NoteSample,
     renderer: &FastGt2SidRenderer,
     aa_decim: bool,
     exact_total_sec: Option<f64>,
 ) -> (Vec<f32>, f32) {
+    let (mix, max_ep, _) = render_cross_sid_mix_with_len_peak(
+        layers,
+        sample,
+        renderer,
+        aa_decim,
+        exact_total_sec,
+        exact_total_sec,
+    );
+    (mix, max_ep)
+}
+
+pub(super) fn render_cross_sid_mix_exact_with_peak(
+    layers: &[(&SidGenome, Option<&FilterSpec>, f32, u8)],
+    sample: &NoteSample,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+    exact_total_sec: Option<f64>,
+) -> (Vec<f32>, f32, f32) {
+    render_cross_sid_mix_with_len_peak(layers, sample, renderer, aa_decim, None, exact_total_sec)
+}
+
+fn render_cross_sid_mix_with_len_peak(
+    layers: &[(&SidGenome, Option<&FilterSpec>, f32, u8)],
+    sample: &NoteSample,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+    min_total_sec: Option<f64>,
+    exact_total_sec: Option<f64>,
+) -> (Vec<f32>, f32, f32) {
     if layers.is_empty() {
-        return (Vec::new(), 0.0);
+        return (Vec::new(), 0.0, 0.0);
     }
     let total_gain: f32 = layers
         .iter()
@@ -1806,20 +1905,25 @@ pub(super) fn render_cross_sid_mix_exact(
     let inv_gain = 1.0f32 / total_gain;
     let mut mix: Vec<f32> = Vec::new();
     let mut max_ep = 0.0f32;
+    let mut max_layer_scaled_peak = 0.0f32;
     for &(g, f_opt, detune_cents, vol) in layers {
-        let (y, ep) = render_single_chip_layer(
+        let (y, ep, y_raw_peak) = render_single_chip_layer_with_len_peak(
             g,
             f_opt,
             detune_cents,
             sample,
             renderer,
             aa_decim,
+            min_total_sec,
             exact_total_sec,
         );
         if ep > max_ep {
             max_ep = ep;
         }
         let g_k = layer_vol_to_gain(vol) * inv_gain;
+        if y_raw_peak > 1.0 {
+            max_layer_scaled_peak = max_layer_scaled_peak.max(y_raw_peak * g_k);
+        }
         if mix.is_empty() {
             mix = y.into_iter().map(|v| v * g_k).collect();
         } else {
@@ -1836,13 +1940,14 @@ pub(super) fn render_cross_sid_mix_exact(
             peak = av;
         }
     }
+    let raw_peak = peak.max(max_layer_scaled_peak);
     if peak > 1.0 {
         let inv_p = 1.0 / peak;
         for v in &mut mix {
             *v *= inv_p;
         }
     }
-    (mix, max_ep)
+    (mix, max_ep, raw_peak)
 }
 
 /// Renders a Cross-SID multi-layer note into interleaved stereo `f32` (`L0, R0, L1, R1, ...`),
@@ -1991,7 +2096,7 @@ pub fn render_cross_sid_mix_stereo(
     (stereo, max_ep)
 }
 
-pub(super) fn render_layer_wavs(
+pub(super) fn render_layer_wavs_with_peak(
     g: &SidGenome,
     f: &FilterSpec,
     detune_cents: f32,
@@ -1999,46 +2104,84 @@ pub(super) fn render_layer_wavs(
     ref_feats: &[AudioFeatures],
     renderer: &FastGt2SidRenderer,
     aa_decim: bool,
-) -> (Vec<Vec<f32>>, Vec<f32>) {
+) -> (Vec<Vec<f32>>, Vec<f32>, Vec<f32>) {
     let f_opt = active_filter_opt(f);
     let exact_sec = uniform_exact_total_sec(samples, ref_feats);
     let mut wavs = Vec::with_capacity(samples.len());
     let mut peaks = Vec::with_capacity(samples.len());
+    let mut raw_peaks = Vec::with_capacity(samples.len());
     for s in samples {
-        let (w, ep) =
-            render_single_chip_layer(g, f_opt, detune_cents, s, renderer, aa_decim, exact_sec);
+        let (w, ep, rp) = render_single_chip_layer_with_peak(
+            g,
+            f_opt,
+            detune_cents,
+            s,
+            renderer,
+            aa_decim,
+            exact_sec,
+        );
         wavs.push(w);
         peaks.push(ep);
+        raw_peaks.push(rp);
     }
-    (wavs, peaks)
+    (wavs, peaks, raw_peaks)
+}
+
+#[inline]
+pub(super) fn combine_mix_raw_peak(
+    mix_peak: f32,
+    fixed_weighted_raw_peak: f32,
+    fixed_gain_sum: f32,
+    layer_raw_peak: f32,
+    layer_vol: u8,
+) -> f32 {
+    let g_k = layer_vol_to_gain(layer_vol);
+    let inv_gain = 1.0f32 / (fixed_gain_sum + g_k).max(1e-6);
+    let mut raw_pk = mix_peak;
+    if fixed_weighted_raw_peak > 0.0 {
+        raw_pk = raw_pk.max(fixed_weighted_raw_peak * inv_gain);
+    }
+    if layer_raw_peak > 1.0 {
+        raw_pk = raw_pk.max(layer_raw_peak * g_k * inv_gain);
+    }
+    raw_pk
 }
 
 pub(super) fn scale_layer_wavs(
     wavs: &[Vec<f32>],
     peaks: &[f32],
+    raw_peaks: &[f32],
     vol: u8,
-) -> (Vec<Vec<f32>>, Vec<f32>, f32) {
+) -> (Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32) {
     let g = layer_vol_to_gain(vol);
     let scaled_wavs: Vec<Vec<f32>> = wavs
         .iter()
         .map(|w| w.iter().map(|&v| v * g).collect())
         .collect();
-    (scaled_wavs, peaks.to_vec(), g)
+    let weighted_raw_peaks: Vec<f32> = raw_peaks
+        .iter()
+        .map(|&rp| if rp > 1.0 { rp * g } else { 0.0 })
+        .collect();
+    (scaled_wavs, peaks.to_vec(), weighted_raw_peaks, g)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sum_two_weighted_layer_wavs(
     a_wavs: &[Vec<f32>],
     a_peaks: &[f32],
+    a_raw_peaks: &[f32],
     a_vol: u8,
     b_wavs: &[Vec<f32>],
     b_peaks: &[f32],
+    b_raw_peaks: &[f32],
     b_vol: u8,
-) -> (Vec<Vec<f32>>, Vec<f32>, f32) {
+) -> (Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32) {
     let ga = layer_vol_to_gain(a_vol);
     let gb = layer_vol_to_gain(b_vol);
     let n_s = a_wavs.len().min(b_wavs.len());
     let mut out_wavs = Vec::with_capacity(n_s);
     let mut out_peaks = Vec::with_capacity(n_s);
+    let mut out_raw_peaks = Vec::with_capacity(n_s);
     for i in 0..n_s {
         let n = a_wavs[i].len().min(b_wavs[i].len());
         let mut sum = Vec::with_capacity(n);
@@ -2047,17 +2190,24 @@ pub(super) fn sum_two_weighted_layer_wavs(
         }
         out_wavs.push(sum);
         out_peaks.push(a_peaks[i].max(b_peaks[i]));
+        let ar = a_raw_peaks.get(i).copied().unwrap_or(0.0);
+        let br = b_raw_peaks.get(i).copied().unwrap_or(0.0);
+        let aw = if ar > 1.0 { ar * ga } else { 0.0 };
+        let bw = if br > 1.0 { br * gb } else { 0.0 };
+        out_raw_peaks.push(aw.max(bw));
     }
-    (out_wavs, out_peaks, ga + gb)
+    (out_wavs, out_peaks, out_raw_peaks, ga + gb)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn eval_rendered_layer_vols_ex(
     layer_wavs: &[Vec<f32>],
     layer_peaks: &[f32],
+    layer_raw_peaks: &[f32],
     cand_vols: &[u8],
     fixed_sum_wavs: &[Vec<f32>],
     fixed_peaks: &[f32],
+    fixed_raw_peaks: &[f32],
     fixed_gain_sum: f32,
     primary_g1: &SidGenome,
     samples: &[NoteSample],
@@ -2075,19 +2225,27 @@ pub(super) fn eval_rendered_layer_vols_ex(
         let vol = vol_raw.clamp(1, 15);
         let mut cand_feats = Vec::with_capacity(samples.len());
         for (i, s) in samples.iter().enumerate() {
-            let mix = mix_fixed_and_layer_vol(
+            let (mix, mix_peak) = mix_fixed_and_layer_vol_with_peak(
                 &fixed_sum_wavs[i],
                 fixed_gain_sum,
                 &layer_wavs[i],
                 vol,
             );
+            let raw_peak = combine_mix_raw_peak(
+                mix_peak,
+                fixed_raw_peaks.get(i).copied().unwrap_or(0.0),
+                fixed_gain_sum,
+                layer_raw_peaks.get(i).copied().unwrap_or(0.0),
+                vol,
+            );
             let ep_max = fixed_peaks[i].max(layer_peaks[i]);
-            cand_feats.push(compute_audio_features_with_flags(
+            cand_feats.push(compute_audio_features_with_peak(
                 &mix,
                 sr,
                 s.midi_pitch,
                 Some(s.gate_sec as f64),
                 ep_max,
+                Some(raw_peak),
                 flags,
             ));
         }
@@ -2119,9 +2277,11 @@ pub(super) fn eval_rendered_layer_vols_ex(
 pub(super) fn eval_rendered_layer_vols(
     layer_wavs: &[Vec<f32>],
     layer_peaks: &[f32],
+    layer_raw_peaks: &[f32],
     cand_vols: &[u8],
     fixed_sum_wavs: &[Vec<f32>],
     fixed_peaks: &[f32],
+    fixed_raw_peaks: &[f32],
     fixed_gain_sum: f32,
     primary_g1: &SidGenome,
     samples: &[NoteSample],
@@ -2135,9 +2295,11 @@ pub(super) fn eval_rendered_layer_vols(
     eval_rendered_layer_vols_ex(
         layer_wavs,
         layer_peaks,
+        layer_raw_peaks,
         cand_vols,
         fixed_sum_wavs,
         fixed_peaks,
+        fixed_raw_peaks,
         fixed_gain_sum,
         primary_g1,
         samples,
@@ -2159,6 +2321,7 @@ pub(super) fn eval_layer_against_fixed(
     cand_vol: u8,
     fixed_sum_wavs: &[Vec<f32>],
     fixed_peaks: &[f32],
+    fixed_raw_peaks: &[f32],
     fixed_gain_sum: f32,
     primary_g1_if_fixed: Option<&SidGenome>,
     samples: &[NoteSample],
@@ -2175,7 +2338,7 @@ pub(super) fn eval_layer_against_fixed(
     let flags = if fast_f1 { RESID_PATCH_FLAG_FAST_F1 } else { 0 };
     let exact_sec = uniform_exact_total_sec(samples, ref_feats);
     for (i, s) in samples.iter().enumerate() {
-        let (y, ep) = render_single_chip_layer(
+        let (y, ep, y_raw_peak) = render_single_chip_layer_with_peak(
             cand_g,
             f_opt,
             cand_detune_cents,
@@ -2184,14 +2347,23 @@ pub(super) fn eval_layer_against_fixed(
             aa_decim,
             exact_sec,
         );
-        let mix = mix_fixed_and_layer_vol(&fixed_sum_wavs[i], fixed_gain_sum, &y, cand_vol);
+        let (mix, mix_peak) =
+            mix_fixed_and_layer_vol_with_peak(&fixed_sum_wavs[i], fixed_gain_sum, &y, cand_vol);
+        let raw_peak = combine_mix_raw_peak(
+            mix_peak,
+            fixed_raw_peaks.get(i).copied().unwrap_or(0.0),
+            fixed_gain_sum,
+            y_raw_peak,
+            cand_vol,
+        );
         let ep_max = fixed_peaks[i].max(ep);
-        cand_feats.push(compute_audio_features_with_flags(
+        cand_feats.push(compute_audio_features_with_peak(
             &mix,
             renderer.sr,
             s.midi_pitch,
             Some(s.gate_sec as f64),
             ep_max,
+            Some(raw_peak),
             flags,
         ));
         dyns.push(s.velocity_dyn);
@@ -2210,7 +2382,7 @@ pub(super) fn eval_layer_against_fixed(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_eval_cross_sid_mix_batches_cuda(
     layer_jobs: &[crate::cuda_backend::GpuNoteJob],
-    fixed_groups: &[(&[Vec<f32>], &[f32], f32)],
+    fixed_groups: &[(&[Vec<f32>], &[f32], &[f32], f32)],
     mix_cands: &[(usize, usize, u8, &SidGenome)],
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
@@ -2246,7 +2418,7 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
             let n_out = max_nf * renderer.samples_per_frame;
             let mut common_fixed_len = n_out;
             let mut fixed_ok = true;
-            for &(fw, fp, _) in fixed_groups {
+            for &(fw, fp, _, _) in fixed_groups {
                 if fw.len() < n_s || fp.len() < n_s {
                     fixed_ok = false;
                     break;
@@ -2261,17 +2433,19 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
             {
                 let mut b_fixed_refs: Vec<&[f32]> = Vec::with_capacity(fixed_groups.len() * n_s);
                 let mut b_fixed_peaks: Vec<f32> = Vec::with_capacity(fixed_groups.len() * n_s);
-                for &(fw, fp, _) in fixed_groups {
+                let mut b_fixed_raw_peaks: Vec<f32> = Vec::with_capacity(fixed_groups.len() * n_s);
+                for &(fw, fp, fr, _) in fixed_groups {
                     for s_idx in 0..n_s {
                         b_fixed_refs.push(&fw[s_idx][..common_fixed_len]);
                         b_fixed_peaks.push(fp[s_idx]);
+                        b_fixed_raw_peaks.push(fr.get(s_idx).copied().unwrap_or(0.0));
                     }
                 }
                 let mut b_mixes = Vec::with_capacity(n_cands * n_s);
                 let mut mix_genomes = Vec::with_capacity(n_cands);
                 for &(lg_idx, fg_idx, vol, pg) in mix_cands {
                     mix_genomes.push(*pg);
-                    let fg_gain = fixed_groups[fg_idx].2;
+                    let fg_gain = fixed_groups[fg_idx].3;
                     for (s_idx, samp) in samples.iter().enumerate() {
                         b_mixes.push(crate::cuda_backend::CrossSidMixSpec {
                             layer_job_idx: lg_idx * n_s + s_idx,
@@ -2293,6 +2467,7 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
                     layer_jobs,
                     &b_fixed_refs,
                     &b_fixed_peaks,
+                    &b_fixed_raw_peaks,
                     &b_mixes,
                     &ref_h,
                     &mix_genomes,
@@ -2326,7 +2501,7 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
             .unwrap_or(1);
         let n_out = nf0 * renderer.samples_per_frame;
         let mut flen = n_out;
-        for &(fw, _, _) in fixed_groups {
+        for &(fw, _, _, _) in fixed_groups {
             if s_idx >= fw.len() {
                 return None;
             }
@@ -2354,7 +2529,7 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
 
         let common_fixed_len = {
             let mut m = n_out;
-            for &(fw, _, _) in fixed_groups {
+            for &(fw, _, _, _) in fixed_groups {
                 for &s_idx in &s_indices {
                     m = m.min(fw[s_idx].len());
                 }
@@ -2363,16 +2538,18 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
         };
         let mut b_fixed_refs: Vec<&[f32]> = Vec::with_capacity(n_fg * b_s);
         let mut b_fixed_peaks: Vec<f32> = Vec::with_capacity(n_fg * b_s);
-        for &(fw, fp, _) in fixed_groups {
+        let mut b_fixed_raw_peaks: Vec<f32> = Vec::with_capacity(n_fg * b_s);
+        for &(fw, fp, fr, _) in fixed_groups {
             for &s_idx in &s_indices {
                 b_fixed_refs.push(&fw[s_idx][..common_fixed_len]);
                 b_fixed_peaks.push(fp[s_idx]);
+                b_fixed_raw_peaks.push(fr.get(s_idx).copied().unwrap_or(0.0));
             }
         }
 
         let mut b_mixes = Vec::with_capacity(n_cands * b_s);
         for &(lg_idx, fg_idx, vol, _) in mix_cands {
-            let fg_gain = fixed_groups[fg_idx].2;
+            let fg_gain = fixed_groups[fg_idx].3;
             for (local_s, &s_idx) in s_indices.iter().enumerate() {
                 let samp = &samples[s_idx];
                 b_mixes.push(crate::cuda_backend::CrossSidMixSpec {
@@ -2396,6 +2573,7 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
                 &b_jobs,
                 &b_fixed_refs,
                 &b_fixed_peaks,
+                &b_fixed_raw_peaks,
                 &b_mixes,
                 b_flags.as_deref(),
                 nf,
@@ -2449,6 +2627,7 @@ pub(super) fn eval_filter_list_against_fixed(
     filters: &[FilterSpec],
     fixed_sum_wavs: &[Vec<f32>],
     fixed_peaks: &[f32],
+    fixed_raw_peaks: &[f32],
     fixed_gain_sum: f32,
     primary_g1_if_fixed: Option<&SidGenome>,
     samples: &[NoteSample],
@@ -2509,7 +2688,7 @@ pub(super) fn eval_filter_list_against_fixed(
             .collect();
         if let Some(losses) = try_eval_cross_sid_mix_batches_cuda(
             &flat_jobs,
-            &[(fixed_sum_wavs, fixed_peaks, fixed_gain_sum)],
+            &[(fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum)],
             &mix_cands,
             samples,
             ref_feats,
@@ -2525,24 +2704,33 @@ pub(super) fn eval_filter_list_against_fixed(
         }
         let jobs_with_idx: Vec<(usize, crate::cuda_backend::GpuNoteJob)> =
             flat_jobs.into_iter().enumerate().collect();
-        if let Some((wavs, eps)) = try_render_note_jobs_cuda(jobs_with_idx, renderer, aa_decim) {
+        if let Some((wavs, eps, raw_pks)) = try_render_note_jobs_cuda(jobs_with_idx, renderer, aa_decim) {
             let score_f = |f_idx: usize| -> f32 {
                 let base = f_idx * n_s;
                 let mut cand_feats = Vec::with_capacity(n_s);
                 for (i, s) in samples.iter().enumerate() {
-                    let mix = mix_fixed_and_layer_vol(
+                    let (mix, mix_peak) = mix_fixed_and_layer_vol_with_peak(
                         &fixed_sum_wavs[i],
                         fixed_gain_sum,
                         &wavs[base + i],
                         cand_vol,
                     );
+                    let raw_peak = combine_mix_raw_peak(
+                        mix_peak,
+                        fixed_raw_peaks.get(i).copied().unwrap_or(0.0),
+                        fixed_gain_sum,
+                        raw_pks[base + i],
+                        cand_vol,
+                    );
                     let ep_max = fixed_peaks[i].max(eps[base + i]);
-                    cand_feats.push(compute_audio_features(
+                    cand_feats.push(compute_audio_features_with_peak(
                         &mix,
                         renderer.sr,
                         s.midi_pitch,
                         Some(s.gate_sec as f64),
                         ep_max,
+                        Some(raw_peak),
+                        RESID_PATCH_FLAG_IS_REF,
                     ));
                 }
                 compute_patch_loss_ms(ref_feats, &cand_feats, primary_g1, &dyns, brightness, ms_val)
@@ -2579,7 +2767,7 @@ pub(super) fn eval_filter_list_against_fixed(
         let mut cand_feats = Vec::with_capacity(samples.len());
         for (i, s) in samples.iter().enumerate() {
             let (ref dry, n_frames, has_t0, env_peak) = dry_cache[i];
-            let y = renderer.apply_filter_to_dry_ex(
+            let (y, y_raw_peak) = renderer.apply_filter_to_dry_ex_with_peak(
                 dry,
                 n_frames,
                 has_t0,
@@ -2588,15 +2776,30 @@ pub(super) fn eval_filter_list_against_fixed(
                 true,
                 aa_decim,
                 s.midi_pitch,
+                true,
             );
-            let mix = mix_fixed_and_layer_vol(&fixed_sum_wavs[i], fixed_gain_sum, &y, cand_vol);
+            let (mix, mix_peak) = mix_fixed_and_layer_vol_with_peak(
+                &fixed_sum_wavs[i],
+                fixed_gain_sum,
+                &y,
+                cand_vol,
+            );
+            let raw_peak = combine_mix_raw_peak(
+                mix_peak,
+                fixed_raw_peaks.get(i).copied().unwrap_or(0.0),
+                fixed_gain_sum,
+                y_raw_peak,
+                cand_vol,
+            );
             let ep_max = fixed_peaks[i].max(env_peak);
-            cand_feats.push(compute_audio_features(
+            cand_feats.push(compute_audio_features_with_peak(
                 &mix,
                 renderer.sr,
                 s.midi_pitch,
                 Some(s.gate_sec as f64),
                 ep_max,
+                Some(raw_peak),
+                RESID_PATCH_FLAG_IS_REF,
             ));
         }
         compute_patch_loss_ms(ref_feats, &cand_feats, primary_g1, &dyns, brightness, ms_val)

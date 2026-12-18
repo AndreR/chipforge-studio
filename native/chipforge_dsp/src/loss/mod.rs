@@ -112,7 +112,9 @@ mod features;
 mod masks;
 mod patch_loss;
 
-pub use features::{compute_audio_features, compute_audio_features_with_flags};
+pub use features::{
+    compute_audio_features, compute_audio_features_with_flags, compute_audio_features_with_peak,
+};
 pub use masks::{ErbConsts, FeatureMasks, ERB_CONSTS};
 use masks::{get_feature_masks, get_tls_hanning, get_tls_real_fft, next_5_smooth_even, percentile_active};
 pub use patch_loss::{

@@ -775,7 +775,7 @@ public sealed partial class SidFontBuilderService
         {
             var first = reevalWork[0];
             if (first.IsDrum)
-                _ = RenderSf2Probe(sf2Path, [0], first.ProgramOrNote, 0.14f, 0.32f, sampleRate, isPerc: true);
+                _ = RenderDynamicDrumProbe(sf2Path, first.ProgramOrNote, sampleRate, gateSec: 0.14f);
             else if (first.Pitches is { Length: > 0 }
                      && SidFontDurationSpecs.Specs.TryGetValue(first.Cell.Duration, out var dSpec))
                 _ = RenderSf2Probe(sf2Path, [first.ProgramOrNote], first.Pitches[0], dSpec.GateSec, dSpec.GateSec + 0.25f, sampleRate, isPerc: false);
@@ -887,7 +887,7 @@ public sealed partial class SidFontBuilderService
 
                         if (item.IsDrum)
                         {
-                            float[] wav = RenderSf2Probe(sf2Path, [0], item.ProgramOrNote, 0.14f, 0.32f, sampleRate, isPerc: true);
+                            float[] wav = RenderDynamicDrumProbe(sf2Path, item.ProgramOrNote, sampleRate, gateSec: 0.14f);
                             var sample = new NativeNoteSample { MidiPitch = item.ProgramOrNote, GateSec = 0.14f, VelocityDyn = 1.0f };
                             cellRefVisual = SidFontVisuals.ComputeVisualRecord(wav, (int)sampleRate);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.DrumOptimize, oldBestLoss);
@@ -914,7 +914,8 @@ public sealed partial class SidFontBuilderService
                                     wav, in sample, tier, sampleRate, is6581, multispeed, enableAaDecimation: 1);
                                 float finalLoss = float.IsFinite(evalLoss) && evalLoss > 0f ? evalLoss : tier.Loss;
                                 float[] tierMonoWav = RenderTierMonoForLoudness(
-                                    tier, item.ProgramOrNote, 0.14f, 1.0f, multispeed, sampleRate, is6581, aaDecimation: true);
+                                    tier, item.ProgramOrNote, 0.14f, 1.0f, multispeed, sampleRate, is6581, aaDecimation: true,
+                                    totalSecOverride: wav.Length / (float)sampleRate);
                                 float gainDb = SidFontVisuals.ComputeGainDb(wav, tierMonoWav);
                                 var sidVis = SidFontVisuals.ComputeVisualRecord(tierMonoWav, (int)sampleRate);
                                 var metrics = SidFontVisuals.ComputeSpectrogramMetrics(cellRefVisual, sidVis);
@@ -1225,7 +1226,7 @@ public sealed partial class SidFontBuilderService
             {
                 if (!drumCache.TryGetValue(cacheKey, out var cached))
                 {
-                    float[] wav = RenderSf2Probe(sf2Path, [0], percNote, 0.14f, 0.32f, sampleRate, isPerc: true);
+                    float[] wav = RenderDynamicDrumProbe(sf2Path, percNote, sampleRate, gateSec: 0.14f);
                     var sample = new NativeNoteSample { MidiPitch = percNote, GateSec = 0.14f, VelocityDyn = 1.0f };
                     cached = (wav, sample);
                     drumCache[cacheKey] = cached;

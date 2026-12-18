@@ -121,7 +121,7 @@ mod win_mb {
 
     struct PendingWavReq {
         jobs: Vec<GpuNoteJob>,
-        slot: Arc<MicroBatchSlot<(Vec<Vec<f32>>, Vec<f32>)>>,
+        slot: Arc<MicroBatchSlot<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>)>>,
     }
 
     struct PendingLossReq {
@@ -444,7 +444,7 @@ mod win_mb {
                     self.mb_total_jobs
                         .fetch_add(chunk_jobs_len as u64, Ordering::Relaxed);
 
-                    match self.render_fused_batch_ex(
+                    match self.render_fused_batch_with_peaks_ex(
                         &all_jobs,
                         meta.n_frames,
                         meta.samples_per_frame,
@@ -454,13 +454,15 @@ mod win_mb {
                         meta.aa_decimation,
                         meta.peak_norm,
                     ) {
-                        Ok((all_wavs, all_eps)) => {
+                        Ok((all_wavs, all_eps, all_raw_pks)) => {
                             let mut wav_it = all_wavs.into_iter();
                             let mut ep_it = all_eps.into_iter();
+                            let mut raw_it = all_raw_pks.into_iter();
                             for (slot, len) in slots {
                                 let wav_part: Vec<Vec<f32>> = wav_it.by_ref().take(len).collect();
                                 let ep_part: Vec<f32> = ep_it.by_ref().take(len).collect();
-                                slot.resolve(Ok((wav_part, ep_part)));
+                                let raw_part: Vec<f32> = raw_it.by_ref().take(len).collect();
+                                slot.resolve(Ok((wav_part, ep_part, raw_part)));
                             }
                         }
                         Err(e) => {
@@ -598,7 +600,7 @@ mod win_mb {
                         };
 
                         let mut slot = self.acquire_slot()?;
-                        let (d_out, d_ep) = slot.run_fused_to_device(
+                        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
                             self,
                             &all_jobs,
                             perm_opt.as_deref(),
@@ -614,6 +616,7 @@ mod win_mb {
                             self,
                             d_out,
                             d_ep,
+                            d_raw_pk,
                             0.0,
                             &s_pitches,
                             &s_gates,
@@ -883,13 +886,13 @@ mod win_mb {
             &self,
             jobs: Vec<GpuNoteJob>,
             meta: MicroBatchMeta,
-        ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
+        ) -> Result<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>), String> {
             let n = jobs.len();
             if n == 0 {
-                return Ok((Vec::new(), Vec::new()));
+                return Ok((Vec::new(), Vec::new(), Vec::new()));
             }
             if meta.n_out_samples == 0 {
-                return Ok((vec![Vec::new(); n], vec![0.0f32; n]));
+                return Ok((vec![Vec::new(); n], vec![0.0f32; n], vec![0.0f32; n]));
             }
 
             let slot = MicroBatchSlot::new();

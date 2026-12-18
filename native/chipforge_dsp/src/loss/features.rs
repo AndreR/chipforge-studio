@@ -7,12 +7,13 @@ pub fn compute_audio_features(
     gate_sec: Option<f64>,
     env_peak: f32,
 ) -> AudioFeatures {
-    compute_audio_features_with_flags(
+    compute_audio_features_with_peak(
         wav,
         sr,
         midi_pitch,
         gate_sec,
         env_peak,
+        None,
         RESID_PATCH_FLAG_IS_REF,
     )
 }
@@ -23,6 +24,18 @@ pub fn compute_audio_features_with_flags(
     midi_pitch: i32,
     gate_sec: Option<f64>,
     env_peak: f32,
+    flags: u32,
+) -> AudioFeatures {
+    compute_audio_features_with_peak(wav, sr, midi_pitch, gate_sec, env_peak, None, flags)
+}
+
+pub fn compute_audio_features_with_peak(
+    wav: &[f32],
+    sr: u32,
+    midi_pitch: i32,
+    gate_sec: Option<f64>,
+    env_peak: f32,
+    raw_peak_override: Option<f32>,
     flags: u32,
 ) -> AudioFeatures {
     let is_ref = (flags & RESID_PATCH_FLAG_IS_REF) != 0;
@@ -1728,6 +1741,12 @@ pub fn compute_audio_features_with_flags(
         }
         early_pitch_dev_st = top2_dev;
     }
+
+    let raw_peak = if let Some(rp) = raw_peak_override {
+        raw_peak.max(rp)
+    } else {
+        raw_peak
+    };
 
     AudioFeatures {
         rms: norm_rms,

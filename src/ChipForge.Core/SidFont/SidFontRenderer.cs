@@ -12,7 +12,7 @@ public readonly record struct SidSequenceNoteInput(
     int TierIndex = 0);
 
 /// <summary>
-/// Safe managed wrappers around <see cref="NativeDsp.chipforge_render_cross_sid_note"/>,
+/// Safe managed wrappers around <see cref="NativeDsp.chipforge_render_cross_sid_note_exact"/>,
 /// <see cref="NativeDsp.chipforge_render_cross_sid_note_stereo"/>, and
 /// <see cref="NativeDsp.chipforge_render_sidfont_sequence_stereo"/> for <see cref="SidFontTier"/> auditioning
 /// and live <see cref="SidFontVisualRecord"/> extraction.
@@ -21,6 +21,9 @@ public static class SidFontRenderer
 {
     public const uint DefaultSampleRate = 48000;
 
+    internal static int ComputeProbeSampleCount(float totalSec, uint sampleRate) =>
+        Math.Max(2048, (int)Math.Ceiling((double)totalSec * sampleRate));
+
     public static unsafe (float[] MonoPcm, SidFontVisualRecord Visual) RenderTierMonoAndVisual(
         SidFontTier tier,
         int midiPitch,
@@ -28,7 +31,8 @@ public static class SidFontRenderer
         float velocityDyn,
         int multispeed,
         uint sampleRate = DefaultSampleRate,
-        bool aaDecimation = true)
+        bool aaDecimation = true,
+        float? totalSecOverride = null)
     {
         if (tier.Layers.Count == 0 || !NativeDsp.IsAvailable())
             return ([], new SidFontVisualRecord());
@@ -36,9 +40,10 @@ public static class SidFontRenderer
         int layerCount = ExtractLayerSpecs(tier, out var genomes, out var filters, out var detunes, out var vols);
 
         byte is6581 = string.Equals(tier.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
-        // Match SidFontBuildCommand's SF2 probe window (gateSec + 0.25s tail) for exact 1:1 spectrogram/RMS alignment
-        int totalSamples = (int)((gateSec + 0.25f) * sampleRate);
-        var outBuf = new float[Math.Max(2048, totalSamples)];
+        // Match SidFontBuildCommand's SF2 probe window (gateSec + 0.25s tail, or dynamic drum duration) for exact 1:1 spectrogram/RMS alignment
+        float totalSec = totalSecOverride is > 0f ? totalSecOverride.Value : (gateSec + 0.25f);
+        int totalSamples = ComputeProbeSampleCount(totalSec, sampleRate);
+        var outBuf = new float[totalSamples];
 
         nuint written;
         fixed (NativeSidGenome* pG = genomes)
@@ -47,9 +52,9 @@ public static class SidFontRenderer
         fixed (byte* pV = vols)
         fixed (float* pOut = outBuf)
         {
-            written = NativeDsp.chipforge_render_cross_sid_note(
+            written = NativeDsp.chipforge_render_cross_sid_note_exact(
                 pG, pF, pD, pV, (nuint)layerCount,
-                midiPitch, gateSec, velocityDyn,
+                midiPitch, gateSec, totalSec, velocityDyn,
                 sampleRate, is6581, Math.Max(1, multispeed),
                 aaDecimation ? (byte)1 : (byte)0,
                 pOut, (nuint)outBuf.Length);
