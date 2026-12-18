@@ -1081,7 +1081,7 @@
   "TrackerDrumNoPatchesHint": "(Tutti gli slot batteria usano il fallback #01 – assegna/importa patch batteria in Synth)",
   "TrackerDrumWriteBarTip": "Scrivi il pattern batteria attivo a 16 step nella battuta corrente della voce selezionata",
   "TrackerDrumFallbackTip": "Nota: Tutti e 4 gli slot batteria puntano al momento a #01 (nessun patch batteria nel brano). Puoi importare o assegnare patch nella scheda Synth.",
-  "PresetStandardTip": "Preset standard: 1× MOS 8580 SID ($D400), PAL, 1× (50 Hz), pieno margine stereo e automazione.",
+  "PresetStandardTip": "Preset standard: 1× MOS 8580 SID ($D400), PAL, 4× (200 Hz), pieno margine stereo e automazione.",
   "PresetMulti2Tip": "Multi-SID 2 chip: Dual 8580 ($D400 + $D420), 6 voci, palco stereo orchestrale.",
   "PresetMulti3Tip": "Multi-SID 3 chip: Triple 8580 ($D400 + $D420 + $D440), 9 voci per arrangiamenti densi.",
   "PresetRomTip": "Budget ROM C64: Limita la RAM del player rilocato a ≤ 5120 byte e disattiva le scritture del volume master.",
@@ -1543,5 +1543,7 @@
   "TrackerScKeyPageHomeEnd": "PagSu/Giù · Home/Fine",
   "TrackerScKeyEnterSynthReset": "Invio / Ctrl+R",
   "TrackerScKeyUndoOctave": "Ctrl+Z/Y · ,/.",
-  "TrackerScKeyExpandShrink": "Ctrl+Maiusc+E / D"
+  "TrackerScKeyExpandShrink": "Ctrl+Maiusc+E / D",
+  "HardwareRasterWarn3Sid4x": "3-SID a 4× supera il tempo raster di un C64 PAL standard — ideale per sidplayfp o Ultimate 64 Turbo (usa 1×/2× su C64 standard).",
+  "HardwareRasterNote2Sid4x": "Carico raster C64 elevato — verifica il budget CPU nel Tracker per hardware PAL standard."
 }

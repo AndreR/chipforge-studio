@@ -976,6 +976,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RefreshPackOrderMetadata();
         HasPacks = LoadedPacks.Count > 0;
         OnPropertyChanged(nameof(ActiveStackBadgeText));
+        OnPropertyChanged(nameof(PackStackSummaryText));
         RebuildCategoryBrowser();
         StackChanged?.Invoke();
     }
@@ -2667,30 +2668,110 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             .First();
     }
 
+    private const string DefaultPack1xFileName = "Default_GM_8580_1x.sidfont";
+    private const string DefaultPack2xFileName = "Default_GM_8580_2x.sidfont";
+    private const string DefaultPack4xFileName = "Default_GM_8580_4x.sidfont";
+
+    internal static bool IsDefaultManagedPackFileName(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        string fileName = Path.GetFileName(path);
+        return string.Equals(fileName, DefaultPack1xFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, DefaultPack2xFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, DefaultPack4xFileName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string GetPreferredDefaultPackFileName(int multispeed) =>
+        multispeed >= 4
+            ? DefaultPack4xFileName
+            : multispeed >= 2
+                ? DefaultPack2xFileName
+                : DefaultPack1xFileName;
+
+    internal static string? ResolveDefaultPackPathForMultispeed(
+        int multispeed,
+        string? currentPackPath = null,
+        bool honorEnvOverride = true)
+    {
+        if (honorEnvOverride)
+        {
+            string? envSidFont = Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SIDFONT");
+            if (!string.IsNullOrWhiteSpace(envSidFont) && File.Exists(envSidFont))
+                return envSidFont;
+        }
+
+        string preferred = GetPreferredDefaultPackFileName(multispeed);
+        string[] candidateFileNames = preferred switch
+        {
+            DefaultPack4xFileName => [DefaultPack4xFileName, DefaultPack2xFileName, DefaultPack1xFileName],
+            DefaultPack2xFileName => [DefaultPack2xFileName, DefaultPack1xFileName, DefaultPack4xFileName],
+            _ => [DefaultPack1xFileName, DefaultPack2xFileName, DefaultPack4xFileName],
+        };
+
+        string? currentDir = string.IsNullOrWhiteSpace(currentPackPath)
+            ? null
+            : Path.GetDirectoryName(currentPackPath);
+        string appSidFontsDir = Path.Combine(AppContext.BaseDirectory, "sidfonts");
+        string localAppDataSidFontsDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "ChipForge",
+            "sidfonts");
+
+        foreach (string fileName in candidateFileNames)
+        {
+            if (!string.IsNullOrEmpty(currentDir))
+            {
+                string currentCandidate = Path.Combine(currentDir, fileName);
+                if (File.Exists(currentCandidate))
+                    return currentCandidate;
+            }
+
+            string appCandidate = Path.Combine(appSidFontsDir, fileName);
+            if (File.Exists(appCandidate))
+                return appCandidate;
+
+            string localCandidate = Path.Combine(localAppDataSidFontsDir, fileName);
+            if (File.Exists(localCandidate))
+                return localCandidate;
+
+            var parent = new DirectoryInfo(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)).Parent;
+            for (int i = 0; i < 6 && parent is not null; i++, parent = parent.Parent)
+            {
+                string repoCandidate = Path.Combine(parent.FullName, "sidfonts", fileName);
+                if (File.Exists(repoCandidate))
+                    return repoCandidate;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool AreSameFullPath(string a, string b)
+    {
+        try
+        {
+            return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     public void SyncDefaultPackForMultispeed(int multispeed)
     {
         _speedOverride = null;
-        if (_loadedPaths.Count == 1)
+        if (_loadedPaths.Count == 1 && IsDefaultManagedPackFileName(_loadedPaths[0]))
         {
             string currentPath = _loadedPaths[0];
-            string fileName = Path.GetFileName(currentPath);
-            bool isDefault1x = string.Equals(fileName, "Default_GM_8580_1x.sidfont", StringComparison.OrdinalIgnoreCase);
-            bool isDefault2x = string.Equals(fileName, "Default_GM_8580_2x.sidfont", StringComparison.OrdinalIgnoreCase);
-            if (isDefault1x || isDefault2x)
+            string? targetPath = ResolveDefaultPackPathForMultispeed(multispeed, currentPath, honorEnvOverride: false);
+            if (!string.IsNullOrWhiteSpace(targetPath)
+                && File.Exists(targetPath)
+                && !AreSameFullPath(currentPath, targetPath))
             {
-                string targetName = multispeed >= 2 ? "Default_GM_8580_2x.sidfont" : "Default_GM_8580_1x.sidfont";
-                if (!string.Equals(fileName, targetName, StringComparison.OrdinalIgnoreCase))
-                {
-                    string? dir = Path.GetDirectoryName(currentPath);
-                    string candidate1 = string.IsNullOrEmpty(dir) ? "" : Path.Combine(dir, targetName);
-                    string candidate2 = Path.Combine(AppContext.BaseDirectory, "sidfonts", targetName);
-                    string? targetPath = File.Exists(candidate1) ? candidate1 : (File.Exists(candidate2) ? candidate2 : null);
-                    if (targetPath is not null)
-                    {
-                        LoadPackFile(targetPath, append: false);
-                        return;
-                    }
-                }
+                LoadPackFile(targetPath, append: false);
+                return;
             }
         }
 
@@ -2698,26 +2779,43 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             RebuildCategoryBrowser();
     }
 
-    public async Task AutoLoadKnownSidFontsAsync()
+    public Task AutoLoadKnownSidFontsAsync() =>
+        AutoLoadKnownSidFontsCoreAsync(SidFontArchive.Load);
+
+    internal async Task AutoLoadKnownSidFontsCoreAsync(Func<string, SidFontFile> archiveLoader)
     {
         if (HasPacks) return;
-        string? envSidFont = Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SIDFONT");
-        string[] candidates =
-        [
-            .. (string.IsNullOrWhiteSpace(envSidFont) ? Array.Empty<string>() : [envSidFont]),
-            Path.Combine(AppContext.BaseDirectory, "sidfonts", "Default_GM_8580_1x.sidfont"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChipForge", "sidfonts", "Default_GM_8580_1x.sidfont"),
-        ];
-        string? found = candidates.FirstOrDefault(File.Exists);
+        long seqBefore = _packMutationSeq;
+        int targetMs = _session.Multispeed;
+        string? found = ResolveDefaultPackPathForMultispeed(targetMs, honorEnvOverride: true);
         if (string.IsNullOrWhiteSpace(found)) return;
 
         try
         {
-            var pack = await Task.Run(() => SidFontArchive.Load(found));
+            var pack = await Task.Run(() => archiveLoader(found));
+            if (_packMutationSeq != seqBefore || HasPacks)
+                return;
+
+            while (_session.Multispeed != targetMs)
+            {
+                targetMs = _session.Multispeed;
+                string? updatedFound = ResolveDefaultPackPathForMultispeed(targetMs, honorEnvOverride: true);
+                if (string.IsNullOrWhiteSpace(updatedFound))
+                    return;
+                if (AreSameFullPath(updatedFound, found))
+                    break;
+                found = updatedFound;
+                pack = await Task.Run(() => archiveLoader(found));
+                if (_packMutationSeq != seqBefore || HasPacks)
+                    return;
+            }
+
             ApplyLoadedPack(found, pack, append: false);
         }
         catch (Exception ex)
         {
+            if (_packMutationSeq != seqBefore || HasPacks)
+                return;
             ErrorMessage = $"{Path.GetFileName(found)}: {ex.Message}";
             StatusMessage = Loc.Format("SidFontLoadError", ex.Message);
         }
@@ -2725,6 +2823,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     private void ApplyLoadedPack(string path, SidFontFile pack, bool append)
     {
+        _packMutationSeq++;
         if (!append)
         {
             _stack = new SidFontStack();
@@ -2740,6 +2839,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         RefreshPackOrderMetadata();
         HasPacks = true;
         OnPropertyChanged(nameof(ActiveStackBadgeText));
+        OnPropertyChanged(nameof(PackStackSummaryText));
         ErrorMessage = "";
         UpdateStatusForLoadedPack(path, pack);
         RebuildCategoryBrowser();

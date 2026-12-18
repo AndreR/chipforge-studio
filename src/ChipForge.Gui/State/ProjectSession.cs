@@ -65,6 +65,7 @@ public sealed partial class ProjectSession : ObservableObject
         RebuildStyleOptions(keepSelection: true);
         OnPropertyChanged(nameof(MultispeedLabel));
         OnPropertyChanged(nameof(SoundFontLabel));
+        OnPropertyChanged(nameof(HardwareRasterWarningText));
         if (StandaloneSong is { } s)
             MidiInfo = string.IsNullOrWhiteSpace(s.ImportedSngPath)
                 ? FormatStandaloneMidiInfo(s)
@@ -227,7 +228,7 @@ public sealed partial class ProjectSession : ObservableObject
     };
 
     public void CycleViceStereoMode() => ViceStereoModeIndex = (ViceStereoModeIndex + 1) % 3;
-    [ObservableProperty] private int _multispeed = 1;        // 0 = 0.5x .. 16
+    [ObservableProperty] private int _multispeed = 4;        // 0 = 0.5x .. 16
     [ObservableProperty] private int _videoStandardIndex;    // PAL, NTSC
     [ObservableProperty] private string _maxRamBytesText = "";
     [ObservableProperty] private bool _noMasterVol;
@@ -973,6 +974,14 @@ public sealed partial class ProjectSession : ObservableObject
     public string MultispeedLabel => Multispeed == 0
         ? $"{0.5.ToString("0.#", Loc.Instance.CurrentCulture)}× · {BaseHz / 2} Hz"
         : $"{Multispeed}× · {Multispeed * BaseHz} Hz";
+    public bool IsHardwareRasterWarningSevere => NumSids >= 3 && Multispeed >= 4;
+    public bool HasHardwareRasterWarning =>
+        IsHardwareRasterWarningSevere || (NumSids == 2 && Multispeed >= 4) || (NumSids >= 3 && Multispeed >= 2);
+    public string HardwareRasterWarningText => IsHardwareRasterWarningSevere
+        ? Loc.Instance["HardwareRasterWarn3Sid4x"]
+        : HasHardwareRasterWarning
+            ? Loc.Instance["HardwareRasterNote2Sid4x"]
+            : string.Empty;
     private int BaseHz => VideoStandardIndex == 1 ? 60 : 50;
     public bool HasSoundFont => !string.IsNullOrWhiteSpace(SoundFontPath) && File.Exists(SoundFontPath);
     public string SoundFontLabel => HasSoundFont ? Path.GetFileName(SoundFontPath) : Loc.Instance["Sf2Fallback"];
@@ -1037,6 +1046,9 @@ public sealed partial class ProjectSession : ObservableObject
                 OnPropertyChanged(nameof(IsTripleSid));
                 OnPropertyChanged(nameof(VoiceCount));
                 OnPropertyChanged(nameof(HardwareSummary));
+                OnPropertyChanged(nameof(IsHardwareRasterWarningSevere));
+                OnPropertyChanged(nameof(HasHardwareRasterWarning));
+                OnPropertyChanged(nameof(HardwareRasterWarningText));
                 break;
             case nameof(ViceStereoModeIndex):
                 OnPropertyChanged(nameof(IsViceStereoActive));
@@ -1052,6 +1064,9 @@ public sealed partial class ProjectSession : ObservableObject
             case nameof(Multispeed) or nameof(VideoStandardIndex):
                 OnPropertyChanged(nameof(MultispeedLabel));
                 OnPropertyChanged(nameof(HardwareSummary));
+                OnPropertyChanged(nameof(IsHardwareRasterWarningSevere));
+                OnPropertyChanged(nameof(HasHardwareRasterWarning));
+                OnPropertyChanged(nameof(HardwareRasterWarningText));
                 break;
             case nameof(SoundFontPath):
                 OnPropertyChanged(nameof(HasSoundFont));
@@ -1067,7 +1082,8 @@ public sealed partial class ProjectSession : ObservableObject
 
         if (_suspendOptionEvents || NonOptionProps.Contains(name) || name is nameof(NumSids) or nameof(MaxSubtuneCount) or nameof(IsMultiSid)
             or nameof(IsTripleSid) or nameof(VoiceCount) or nameof(HardwareSummary) or nameof(Is6581)
-            or nameof(MultispeedLabel) or nameof(HasSoundFont) or nameof(SoundFontLabel) or nameof(MaxRamBytes)
+            or nameof(MultispeedLabel) or nameof(IsHardwareRasterWarningSevere) or nameof(HasHardwareRasterWarning)
+            or nameof(HardwareRasterWarningText) or nameof(HasSoundFont) or nameof(SoundFontLabel) or nameof(MaxRamBytes)
             or nameof(StrophesValue) or nameof(HasMidi) or nameof(MidiFileName))
             return;
 
@@ -1132,11 +1148,11 @@ public sealed partial class ProjectSession : ObservableObject
             switch (key)
             {
                 case PresetStandard:
-                    Sid1ModelIndex = 0; NumSidsIndex = 0; Multispeed = 1; MaxRamBytesText = ""; NoMasterVol = false;
+                    Sid1ModelIndex = 0; NumSidsIndex = 0; Multispeed = 4; MaxRamBytesText = ""; NoMasterVol = false;
                     AccompanyModeIndex = 0; AccompanyStyleIndex = 0;
                     break;
                 case PresetMulti2:
-                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; NumSidsIndex = 1; Sid2Address = "$D420"; Multispeed = 1;
+                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; NumSidsIndex = 1; Sid2Address = "$D420"; Multispeed = 4;
                     MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
                     break;
                 case PresetMulti3:
@@ -1148,7 +1164,7 @@ public sealed partial class ProjectSession : ObservableObject
                         return;
                     }
                     Sid1ModelIndex = 0; Sid2ModelIndex = 0; Sid3ModelIndex = 0; NumSidsIndex = 2; Sid2Address = "$D420";
-                    Multispeed = 1; MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
+                    Multispeed = 4; MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
                     break;
                 case PresetRomBudget:
                     Sid1ModelIndex = 0; NumSidsIndex = 0; Multispeed = 1; MaxRamBytesText = "5120"; NoMasterVol = true;

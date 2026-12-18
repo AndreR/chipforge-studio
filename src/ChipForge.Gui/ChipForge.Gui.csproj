@@ -31,6 +31,14 @@
     </Content>
   </ItemGroup>
 
+  <ItemGroup Condition="Exists('..\..\sidfonts')">
+    <None Include="..\..\sidfonts\Default_GM_8580_*.sidfont">
+      <Link>sidfonts\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Visible>false</Visible>
+    </None>
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.2.1" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />

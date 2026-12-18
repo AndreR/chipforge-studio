@@ -1081,7 +1081,7 @@
   "TrackerDrumNoPatchesHint": "(Wszystkie sloty perkusji używają zapasowego #01 – przypisz/zaimportuj patche perkusji w Synth)",
   "TrackerDrumWriteBarTip": "Zapisz aktywny 16-krokowy wzór perkusji w bieżącym takcie wybranego głosu",
   "TrackerDrumFallbackTip": "Uwaga: Wszystkie 4 sloty perkusji wskazują obecnie na #01 (brak patcha perkusyjnego w utworze). Możesz je zaimportować lub przypisać w zakładce Synth.",
-  "PresetStandardTip": "Preset standardowy: 1× MOS 8580 SID ($D400), PAL, 1× (50 Hz), pełny zapas stereo i automatyzacji.",
+  "PresetStandardTip": "Preset standardowy: 1× MOS 8580 SID ($D400), PAL, 4× (200 Hz), pełny zapas stereo i automatyzacji.",
   "PresetMulti2Tip": "Multi-SID 2-układowy: Dual 8580 ($D400 + $D420), 6 głosów, orkiestrowa scena stereo.",
   "PresetMulti3Tip": "Multi-SID 3-układowy: Triple 8580 ($D400 + $D420 + $D440), 9 głosów do gęstych aranżacji.",
   "PresetRomTip": "Budżet ROM C64: Ogranicza RAM relokowanego odtwarzacza do ≤ 5120 bajtów i wyłącza zapisy głośności głównej.",
@@ -1543,5 +1543,7 @@
   "TrackerScKeyPageHomeEnd": "PgUp/Dn · Home/End",
   "TrackerScKeyEnterSynthReset": "Enter / Ctrl+R",
   "TrackerScKeyUndoOctave": "Ctrl+Z/Y · ,/.",
-  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D"
+  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D",
+  "HardwareRasterWarn3Sid4x": "3-SID przy 4× przekracza czas rastra zwykłego PAL C64 — najlepiej do sidplayfp lub Ultimate 64 Turbo (dla zwykłego C64 użyj 1×/2×).",
+  "HardwareRasterNote2Sid4x": "Zwiększone obciążenie rastra C64 — sprawdź budżet CPU w Trackerze dla zwykłego sprzętu PAL."
 }

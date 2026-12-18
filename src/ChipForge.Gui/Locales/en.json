@@ -1081,7 +1081,7 @@
   "TrackerDrumNoPatchesHint": "(All drum slots use fallback #01 – assign/import drum patches in Synth)",
   "TrackerDrumWriteBarTip": "Write active 16-step drum pattern into the current bar of the selected voice",
   "TrackerDrumFallbackTip": "Note: All 4 drum slots currently point to #01 (no drum patch in song). You can import or assign drum patches in the Synth tab.",
-  "PresetStandardTip": "Standard preset: 1× MOS 8580 SID ($D400), PAL, 1× (50 Hz), full stereo & automation headroom.",
+  "PresetStandardTip": "Standard preset: 1× MOS 8580 SID ($D400), PAL, 4× (200 Hz), full stereo & automation headroom.",
   "PresetMulti2Tip": "Multi-SID 2-Chip: Dual 8580 ($D400 + $D420), 6 voices, orchestral stereo stage.",
   "PresetMulti3Tip": "Multi-SID 3-Chip: Triple 8580 ($D400 + $D420 + $D440), 9 voices for dense arrangements.",
   "PresetRomTip": "C64 ROM Budget: Caps relocated player RAM at ≤ 5120 bytes and disables master volume writes.",
@@ -1543,5 +1543,7 @@
   "TrackerScKeyPageHomeEnd": "PgUp/Dn · Hm/End",
   "TrackerScKeyEnterSynthReset": "Enter / Ctrl+R",
   "TrackerScKeyUndoOctave": "Ctrl+Z/Y · ,/.",
-  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D"
+  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D",
+  "HardwareRasterWarn3Sid4x": "3-SID at 4× exceeds stock PAL C64 raster time — best for sidplayfp or Ultimate 64 Turbo (use 1×/2× for stock C64).",
+  "HardwareRasterNote2Sid4x": "Increased C64 raster load — verify CPU budget in Tracker for stock PAL hardware."
 }
