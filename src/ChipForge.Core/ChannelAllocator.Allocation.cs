@@ -1405,34 +1405,74 @@ public static partial class ChannelAllocator
                                 chRows[tCh][r].Data = (byte)((scaledS << 4) | insDef.BaseR);
                             }
 
-                            bool isSustAdInst = insDef is not null &&
-                                                insDef.BaseS >= 4 &&
-                                                !insDef.IsChord &&
-                                                !GmPrograms.PercussionTransientInsts.Contains(inst) &&
-                                                !isHarpEcho;
-                            if (isSustAdInst && insDef is not null && ev.Dyn < 0.48)
+                            if (insDef is not null && !insDef.IsChord && !isHarpEcho)
                             {
+                                static double GetSidAttS(int attackNibble) => attackNibble switch
+                                {
+                                    < 0 => 0.002,
+                                    < 12 => SidAttS[attackNibble],
+                                    12 => 1.0,
+                                    13 => 3.0,
+                                    14 => 5.0,
+                                    _ => 8.0
+                                };
+
                                 int baseA = (insDef.Ad >> 4) & 0x0F;
                                 int baseD = insDef.Ad & 0x0F;
                                 double evDurS = Math.Max(1, ev.R1 - ev.R0) * secPerRow;
-                                int softA = baseA;
-                                if (baseA >= 3 && insDef.BaseS >= 8)
+                                double maxAttS = 0.65 * evDurS;
+                                bool slowAttackForNote = baseA > 0 && GetSidAttS(baseA) > maxAttS;
+                                int targetA = baseA;
+                                int targetD = baseD;
+
+                                if (slowAttackForNote && (chRows[tCh][r].Cmd == Gt2Constants.CmdNone || chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr))
                                 {
-                                    softA = Math.Min(11, baseA + 1);
-                                    while (softA > baseA && SidAttS[softA] > 0.30 * evDurS)
-                                        softA--;
+                                    int shortA = baseA;
+                                    while (shortA > 0 && GetSidAttS(shortA) > maxAttS)
+                                        shortA--;
+                                    targetA = shortA;
                                 }
-                                int softD = baseD;
-                                if (baseA <= 3 && baseD >= 7 && evDurS <= 0.45 && ev.Dyn < 0.42)
+
+                                bool isSustAdInst = insDef.BaseS >= 4 &&
+                                                    !GmPrograms.PercussionTransientInsts.Contains(inst);
+                                if (isSustAdInst && ev.Dyn < 0.48)
                                 {
-                                    int dDrop = ev.Dyn < 0.16 ? 4 : (ev.Dyn < 0.26 ? 3 : (ev.Dyn < 0.34 ? 2 : 1));
-                                    softD = Math.Max(4, baseD - dDrop);
+                                    if (!slowAttackForNote && baseA >= 3 && insDef.BaseS >= 8)
+                                    {
+                                        int softA = Math.Min(11, baseA + 1);
+                                        while (softA > baseA && GetSidAttS(softA) > 0.30 * evDurS)
+                                            softA--;
+                                        targetA = softA;
+                                    }
+                                    if (baseA <= 3 && baseD >= 7 && evDurS <= 0.45 && ev.Dyn < 0.42)
+                                    {
+                                        int dDrop = ev.Dyn < 0.16 ? 4 : (ev.Dyn < 0.26 ? 3 : (ev.Dyn < 0.34 ? 2 : 1));
+                                        targetD = Math.Max(4, baseD - dDrop);
+                                    }
                                 }
-                                if (softA > baseA || softD < baseD)
+                                else if (insDef.BaseS == 0 && ev.Dyn < 0.72 && chRows[tCh][r].Cmd == Gt2Constants.CmdNone)
                                 {
-                                    byte softAd = (byte)((softA << 4) | softD);
+                                    // Pluck/percussive instruments have Sustain=0, so 6xy has no effect.
+                                    // Gently tighten Decay via 5xy (CmdSetAd) for softer dynamics.
+                                    if (baseD >= 5)
+                                    {
+                                        int dDrop = (int)Math.Round(Math.Clamp((0.72 - ev.Dyn) / 0.64, 0.0, 1.0) * 3.0);
+                                        if (dDrop > 0)
+                                        {
+                                            int softD = Math.Max(3, baseD - dDrop);
+                                            if (softD != baseD)
+                                                targetD = softD;
+                                        }
+                                    }
+                                }
+
+                                if (targetA != baseA || targetD < baseD)
+                                {
+                                    byte softAd = (byte)((targetA << 4) | targetD);
                                     int maxCloneCap = maxRamBytes is not null ? 56 : 60;
-                                    if (chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr && usedInstSet.Count < maxCloneCap && srCloneCache.Count < 12)
+                                    if ((slowAttackForNote || (isSustAdInst && ev.Dyn < 0.48)) &&
+                                        chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr &&
+                                        usedInstSet.Count < maxCloneCap && instruments.Count < byte.MaxValue && srCloneCache.Count < 12)
                                     {
                                         byte srArg = chRows[tCh][r].Data;
                                         var ckSrAd = (inst, softAd, srArg);
@@ -1462,27 +1502,13 @@ public static partial class ChannelAllocator
                                         chRows[tCh][r].Data = 0;
                                         scaledS = insDef.BaseS;
                                     }
-                                    else if (chRows[tCh][r].Cmd == Gt2Constants.CmdNone)
+                                    else if (chRows[tCh][r].Cmd == Gt2Constants.CmdNone
+                                        || (slowAttackForNote && chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr))
                                     {
+                                        if (chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr)
+                                            scaledS = EffectiveBaseS(insDef); // 5xy replaces 6xy, so keep ev.OrigSr aligned with emitted hardware sustain.
                                         chRows[tCh][r].Cmd = Gt2Constants.CmdSetAd;
                                         chRows[tCh][r].Data = softAd;
-                                    }
-                                }
-                            }
-                            else if (insDef is not null && insDef.BaseS == 0 && !insDef.IsChord && !isHarpEcho && ev.Dyn < 0.72 && chRows[tCh][r].Cmd == Gt2Constants.CmdNone)
-                            {
-                                // Pluck/percussive instruments have Sustain=0, so 6xy has no effect.
-                                // Gently tighten Decay via 5xy (CmdSetAd) for softer dynamics.
-                                int baseA = (insDef.Ad >> 4) & 0x0F;
-                                int baseD = insDef.Ad & 0x0F;
-                                if (baseD >= 5)
-                                {
-                                    int dDrop = ev.Dyn < 0.35 ? 3 : (ev.Dyn < 0.55 ? 2 : 1);
-                                    int softD = Math.Max(3, baseD - dDrop);
-                                    if (softD < baseD)
-                                    {
-                                        chRows[tCh][r].Cmd = Gt2Constants.CmdSetAd;
-                                        chRows[tCh][r].Data = (byte)((baseA << 4) | softD);
                                     }
                                 }
                             }
@@ -1701,7 +1727,7 @@ public static partial class ChannelAllocator
         ApplyEnsembleMicroDetune(
             chRows, chActiveEv, chInstAt, instruments, totalRows, numCh, secPerRow, msAlloc, stDetune, isNtsc);
 
-        if (msAlloc >= 2)
+        if (msAlloc >= 2 && numCh <= 3)
         {
             ApplyHighSpeedMultiplexing(
                 chRows, chActiveEv, droppedAtRow, instruments, tables, instMaxWtRel,
@@ -1838,6 +1864,7 @@ public static partial class ChannelAllocator
         }
 
         var dryTwinFallbacks = autotune ? autotuneRes?.DryTwinMap : null;
+        var phraseDryTwinTracksByChip = autotune ? autotuneRes?.PhraseDryTwinTracksByChip : null;
         for (int chipI = 0; chipI < numSids; chipI++)
         {
             IReadOnlyDictionary<int, int>? chipSecFt = (secFtMapByChip is not null && secFtMapByChip.TryGetValue(chipI, out var fm))
@@ -1845,7 +1872,8 @@ public static partial class ChannelAllocator
                 : (chipI == 0 ? secFtMap : null);
             Stage3Fx.ApplyStage3FilterSovereignty(
                 chRows, chActiveEv, totalRows, instruments, tables, origInstFp, chipSecFt, GetSecId,
-                chipModels[chipI], multispeed, barRows, DualSid.ChipChannels(chipI), globalFiltInstsBySec, dryTwinFallbacks, secPerRow);
+                chipModels[chipI], multispeed, barRows, DualSid.ChipChannels(chipI), globalFiltInstsBySec, dryTwinFallbacks, secPerRow,
+                chipIdx: chipI, phraseDryTwinTracksByChip: phraseDryTwinTracksByChip);
         }
 
         var chipMasterVolTimeline = autotune ? autotuneRes?.ChipMasterVolTimeline : null;
@@ -2165,7 +2193,7 @@ public static partial class ChannelAllocator
                 if (insB < 1 || insB > instruments.Count)
                     continue;
                 var insBD = instruments[insB - 1];
-                if (insBD.IsChord || GmPrograms.PercussionTransientInsts.Contains(insB) || insBD.BaseS < 7)
+                if (insBD.IsChord || GmPrograms.PercussionTransientInsts.Contains(insB) || insBD.BaseS < 7 || !string.IsNullOrEmpty(insBD.SidFontEntryId))
                     continue;
                 bool nextLegatoDepB = false;
                 int endLeg = Math.Min(totalRows, evB.R1 + 2);
@@ -2252,7 +2280,7 @@ public static partial class ChannelAllocator
                 if (insM < 1 || insM > instruments.Count)
                     continue;
                 var insMD = instruments[insM - 1];
-                if (insMD.IsChord || GmPrograms.PercussionTransientInsts.Contains(insM) || insMD.BaseS < 8)
+                if (insMD.IsChord || GmPrograms.PercussionTransientInsts.Contains(insM) || insMD.BaseS < 8 || !string.IsNullOrEmpty(insMD.SidFontEntryId))
                     continue;
                 bool nextLegatoDep = false;
                 int endLegM = Math.Min(totalRows, evM.R1 + 2);

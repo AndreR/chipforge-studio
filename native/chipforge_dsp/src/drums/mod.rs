@@ -32,6 +32,7 @@ mod tests;
 pub use features::{
     compute_drum_audio_features, compute_drum_diff_compass, compute_drum_patch_loss,
 };
+pub(crate) use features::compute_drum_tonal_noise_pen;
 use features::{
     drum_dual_gate_identical, eval_drum_cands, eval_drum_dual_gate, log48_bin_bounds, DRUM_TLS,
 };
@@ -80,6 +81,7 @@ pub struct DrumAudioFeatures {
     pub decay_ratio: f32,
     pub am_chatter: f32,
     pub hf_band_chatter: f32,
+    pub fine_mod_ring: f32,
     pub f0_curve: [f32; 8],
     pub centroid_curve: [f32; 8],
 }

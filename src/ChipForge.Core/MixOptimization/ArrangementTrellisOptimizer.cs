@@ -194,7 +194,19 @@ public static class ArrangementTrellisOptimizer
             // Keep medGate unweighted so occasional long-tail notes still trigger NeedsLongGateCheck
             // while sameDurationBucket prevents forceUnified from merging distinct duration buckets.
             double medGate = Math.Max(0.05, gates[gates.Length / 2]);
+            double p85Gate = gates[(int)Math.Floor(0.85 * (gates.Length - 1))];
             double maxGate = gates[^1];
+            double totalGateWeight = 0.0;
+            double sustainedGateWeight = 0.0;
+            for (int ei = 0; ei < trkEvs.Count; ei++)
+            {
+                double gSec = Math.Max(1, trkEvs[ei].R1 - trkEvs[ei].R0) * safeSecPerRow;
+                totalGateWeight += gSec;
+                if (gSec >= 0.45)
+                    sustainedGateWeight += gSec;
+            }
+            bool hasGenuineSustainedNotes = p85Gate >= 0.45
+                || (maxGate >= 0.45 && totalGateWeight > 0.0 && (sustainedGateWeight / totalGateWeight) >= 0.25);
 
             int domProg = trkEvs
                 .GroupBy(e => e.Prog)
@@ -360,8 +372,15 @@ public static class ArrangementTrellisOptimizer
             if (resolvedCells.TryGetValue(unifiedKey, out basePair))
             {
                 hasLateTailMod = HasLateTailModulationRisk(basePair.Tier);
+                static bool IsAllZeroSustain(SidFontTier tier) =>
+                    tier.Layers.Count > 0 && tier.Layers.All(l => ((l.ResolveGenome().Sr >> 4) & 0x0F) == 0);
 
-                if (maxGate > cellTestedGate * 1.35)
+                bool shortPluckWithSustainedNotes =
+                    string.Equals(uDur, "short", StringComparison.OrdinalIgnoreCase)
+                    && IsAllZeroSustain(basePair.Tier)
+                    && hasGenuineSustainedNotes;
+
+                if (maxGate > cellTestedGate * 1.35 || shortPluckWithSustainedNotes)
                 {
                     bool upgradedCell = false;
                     string[] longerDurs = uDur switch
@@ -385,15 +404,22 @@ public static class ArrangementTrellisOptimizer
                         if (candSel is null || candSel.Tier.Layers.Count == 0 || basePair.Tier.Layers.Count == 0)
                             continue;
 
-                        bool compatible = FilterMaskAndCoherencePrimitives.ComputePatchSeamDistance(basePair.Tier, candSel.Tier) < 0.65
-                            && Math.Abs(candSel.Tier.Loss - basePair.Tier.Loss) <= 0.15f;
+                        bool candHasSustain = !IsAllZeroSustain(candSel.Tier);
+                        bool pluckToSustainUpgrade = shortPluckWithSustainedNotes && candHasSustain;
+                        double seamDist = FilterMaskAndCoherencePrimitives.ComputePatchSeamDistance(basePair.Tier, candSel.Tier);
+                        bool compatible = pluckToSustainUpgrade
+                            // Allow the intentional zero-sustain->sustaining envelope jump while blocking unrelated wave/filter/mod jumps.
+                            ? (candSel.Tier.Loss <= basePair.Tier.Loss + 0.22f && seamDist < 1.25)
+                            : (seamDist < 0.65 && Math.Abs(candSel.Tier.Loss - basePair.Tier.Loss) <= 0.15f);
                         if (compatible)
                         {
                             unifiedKey = SidFontCellKey.Format(uReg, candDur, uVel, uArt);
                             cellTestedGate = candTested;
                             basePair = (candRes.Value.Cell, candSel.Tier);
                             hasLateTailMod = HasLateTailModulationRisk(candSel.Tier);
-                            if (maxGate <= cellTestedGate * 1.35)
+                            if (candHasSustain)
+                                shortPluckWithSustainedNotes = false;
+                            if (maxGate <= cellTestedGate * 1.35 && !shortPluckWithSustainedNotes)
                             {
                                 upgradedCell = true;
                                 break;
@@ -2156,7 +2182,7 @@ public static class ArrangementTrellisOptimizer
         return r.Length == 0 || a.Length == 0 || string.Equals(r, a, StringComparison.Ordinal);
     }
 
-    private static bool IsTierCompatibleWithChipModels(SidFontTier tier, string[] chipModels)
+    internal static bool IsTierCompatibleWithChipModels(SidFontTier tier, string[] chipModels)
     {
         if (chipModels.Length == 0)
             return false;

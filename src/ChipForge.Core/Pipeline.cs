@@ -327,7 +327,7 @@ public sealed class ConversionPipeline
                 sidModels: chipModels,
                 stereoStage: opts.StereoStage.ToCliString(),
                 layering: opts.Layering,
-                returnSounding: true,
+                returnSounding: false,
                 autotuneHook: effectiveAutotuneHook,
                 isNtsc: isNtsc);
 
@@ -339,23 +339,15 @@ public sealed class ConversionPipeline
                     alloc.Instruments, alloc.Tables, midiCustom, is6581: is6581, standaloneMode: false);
             }
 
-            var soundingQ = (alloc.SoundingEvents ?? [])
-                .Select(s => new QuantizedEvent { R0 = s.R0, R1 = s.R1, Pitch = s.Pitch, Prog = s.Prog, Dyn = s.Dyn })
-                .ToList();
-
             var (estSec, tempoLog) = ChannelAllocator.ApplyExpressiveMidiTempos(
                 alloc.ChRows, tempos, minT, grid, division, totRows,
                 overrideTempo: opts.TrackerTempo,
-                quantizedEvents: soundingQ,
                 origTotalRows: origTotalRows,
                 stropheStride: stropheStride,
                 enableMicroEq: enableMicroEq,
-                noMasterVol: opts.NoMasterVol,
                 tables: alloc.Tables,
                 multispeed: multispeed,
-                sidModel: sidModel,
                 instruments: alloc.Instruments,
-                sidModels: chipModels,
                 isNtsc: isNtsc);
 
             TrackerCellOverride.ApplyTo(alloc.ChRows, opts.TrackerOverrides);

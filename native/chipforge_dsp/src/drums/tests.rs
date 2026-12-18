@@ -554,3 +554,317 @@ fn test_drum_gpu_vs_cpu_snare_parity() {
         "Multi-Dry FG GPU vs CPU mismatch: fg_diff={fg_diff:.6}, winner_diff={fg_winner_diff:.6}"
     );
 }
+
+#[test]
+fn test_stage6_drum_fine_mod_ring_and_wt_loop_tonal_noise_parity() {
+    let sr = 48000u32;
+    let n_target = 19200usize; // 0.40 s @ 48 kHz
+    let target_sec = n_target as f64 / (sr as f64);
+    let eff_pitch = 60i32;
+    let gate_long = 0.25f64;
+    let gate_short = 0.25f64;
+    let renderer = FastGt2SidRenderer::new(sr, false, 4); // 4x PAL 8580
+    let (gt_hr, _) = compute_physical_gatetimers(4);
+
+    // 1. Smooth filtered-noise cymbal reference (non-looping 0x81 noise + HP filter)
+    let g_smooth = make_drum_genome(
+        &[(0x81, 0xDF)],
+        0x0400,
+        -1,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let hp_filt = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x40, // HP
+        filt_voice_mask: 0x07,
+        filt_cutoff: 0x68,
+        filt_res: 2,
+        ..FilterSpec::default()
+    };
+    let (mut w_smooth, _) = renderer.synthesize_genome_with_len_ex(
+        &g_smooth,
+        eff_pitch,
+        gate_long,
+        1.0,
+        1,
+        Some(&hp_filt),
+        true,
+        true,
+        Some(target_sec + 0.025),
+    );
+    w_smooth.truncate(n_target);
+    let f_smooth = compute_drum_audio_features(&w_smooth, sr);
+    assert!(
+        f_smooth.flatness_body >= 0.20,
+        "expected broadband noise cymbal ref, got flatness_body={}",
+        f_smooth.flatness_body
+    );
+
+    // 2. PERC 51-style tonal<->noise WT loop: [51:D7 21:DC 81:DF], wt_loop=0
+    let g_perc51 = make_drum_genome(
+        &[(0x51, 0xD7), (0x21, 0xDC), (0x81, 0xDF)],
+        0x0400,
+        0,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let (mut w_perc51, _) = renderer.synthesize_genome_with_len_ex(
+        &g_perc51,
+        eff_pitch,
+        gate_long,
+        1.0,
+        1,
+        None,
+        true,
+        true,
+        Some(target_sec + 0.025),
+    );
+    w_perc51.truncate(n_target);
+    let f_perc51 = compute_drum_audio_features(&w_perc51, sr);
+
+    // 3. PERC 53-style F2 portamento-noise WT loop: [81:98 F2:FF 01:80], wt_loop=0 (plus raw [81:CF F2:15 01:80] in parity batch)
+    let g_perc53 = make_drum_genome(
+        &[(0x81, 0x98), (0xF2, 0xFF), (0x01, 0x80)],
+        0x0400,
+        0,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let (mut w_perc53, _) = renderer.synthesize_genome_with_len_ex(
+        &g_perc53,
+        eff_pitch,
+        gate_long,
+        1.0,
+        1,
+        Some(&hp_filt),
+        true,
+        true,
+        Some(target_sec + 0.025),
+    );
+    w_perc53.truncate(n_target);
+    let f_perc53 = compute_drum_audio_features(&w_perc53, sr);
+
+    assert!(
+        f_perc51.fine_mod_ring > f_smooth.fine_mod_ring + 0.08,
+        "PERC 51 tonal<->noise loop must yield higher fine_mod_ring than smooth noise (perc51={}, smooth={})",
+        f_perc51.fine_mod_ring,
+        f_smooth.fine_mod_ring
+    );
+    assert!(
+        f_perc53.fine_mod_ring > f_smooth.fine_mod_ring + 0.04,
+        "PERC 53 F2 portamento-noise loop must yield higher fine_mod_ring than smooth noise (perc53={}, smooth={})",
+        f_perc53.fine_mod_ring,
+        f_smooth.fine_mod_ring
+    );
+
+    // Verify wt_loop >= 0 tonal_noise_pen fix & preserved wt_loop < 0 behavior
+    let g_nonloop_noise_tail = make_drum_genome(
+        &[(0x51, 0xD7), (0x81, 0xDF)],
+        0x0400,
+        -1,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let g_pure_tonal_loop = make_drum_genome(
+        &[(0x51, 0xD7), (0x21, 0xDC)],
+        0x0400,
+        0,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let pen_nonloop = compute_drum_tonal_noise_pen(f_smooth.flatness_body, &g_nonloop_noise_tail);
+    let pen_perc51 = compute_drum_tonal_noise_pen(f_smooth.flatness_body, &g_perc51);
+    let pen_pure_loop = compute_drum_tonal_noise_pen(f_smooth.flatness_body, &g_pure_tonal_loop);
+    assert!(pen_nonloop == 0.0, "non-looping WT ending in 0x81 must stay unpenalized, got {pen_nonloop}");
+    assert!(
+        (pen_perc51 - 1.60 * (2.0 / 3.0)).abs() < 1e-5,
+        "PERC 51 2/3 tonal loop must get scaled tonal_noise_pen, got {pen_perc51}"
+    );
+    assert!(
+        (pen_pure_loop - 2.60).abs() < 1e-5,
+        "pure tonal loop must keep full 2.60 tonal_noise_pen, got {pen_pure_loop}"
+    );
+
+    let loss_self = compute_drum_patch_loss(&f_smooth, &f_smooth, Some(&g_smooth));
+    let loss_perc51 = compute_drum_patch_loss(&f_smooth, &f_perc51, Some(&g_perc51));
+    let loss_perc53 = compute_drum_patch_loss(&f_smooth, &f_perc53, Some(&g_perc53));
+    assert!(loss_self < 1e-5);
+    assert!(
+        loss_perc51 > 1.5,
+        "PERC 51 must be strongly penalized (fine_mod_ring + wt_loop tonal_noise_pen), got {loss_perc51}"
+    );
+    assert!(
+        loss_perc53 > 0.3,
+        "PERC 53 F2 portamento-noise loop must be penalized, got {loss_perc53}"
+    );
+
+    // 4. CUDA CPU/GPU 1:1 parity on eval_drum_cands (>= 16 cands)
+    if let Some(cuda) = crate::cuda_backend::global_cuda_engine() {
+        if cuda.has_drum_loss_gpu() {
+            let g_perc53_raw = make_drum_genome(
+                &[(0x81, 0xCF), (0xF2, 0x15), (0x01, 0x80)],
+                0x0400,
+                0,
+                0x09,
+                0x09,
+                gt_hr,
+                1.498,
+                eff_pitch,
+                4,
+            );
+            let mut parity_cands = vec![g_smooth, g_perc51, g_perc53, g_perc53_raw];
+            for k in 0..12u8 {
+                let g_pad = match k % 3 {
+                    0 => make_drum_genome(
+                        &[(0x41, 0xCC), (0x81, 0xD8 + (k & 3))],
+                        0x0400,
+                        0,
+                        0x09,
+                        0x09,
+                        gt_hr,
+                        1.498,
+                        eff_pitch,
+                        4,
+                    ),
+                    1 => make_drum_genome(
+                        &[(0x81, 0x96 + k), (0xF2, 0xE0 + (k & 15)), (0x01, 0x80)],
+                        0x0400,
+                        0,
+                        0x09,
+                        0x09,
+                        gt_hr,
+                        1.498,
+                        eff_pitch,
+                        4,
+                    ),
+                    _ => make_drum_genome(
+                        &[(0x81, 0xD4 + (k & 3)), (0x81, 0xCE)],
+                        0x0400,
+                        -1,
+                        0x09,
+                        0x09,
+                        gt_hr,
+                        1.498,
+                        eff_pitch,
+                        4,
+                    ),
+                };
+                parity_cands.push(g_pad);
+            }
+            let gpu_losses = eval_drum_cands(
+                &parity_cands,
+                None,
+                eff_pitch,
+                gate_long,
+                gate_short,
+                n_target,
+                &f_smooth,
+                &renderer,
+                true,
+            );
+            let jobs: Vec<crate::cuda_backend::GpuNoteJob> = parity_cands
+                .iter()
+                .map(|g| {
+                    let vf = renderer.build_voice_frames_ex(
+                        g,
+                        eff_pitch,
+                        gate_long,
+                        1.0,
+                        1,
+                        true,
+                        Some(target_sec + 0.025),
+                        None,
+                        0.0,
+                    );
+                    let nf = vf.n_frames;
+                    crate::cuda_backend::GpuNoteJob {
+                        frame_ctrl: vf.frame_ctrl,
+                        frame_freq: vf.frame_freq,
+                        frame_pw: vf.frame_pw,
+                        frame_ad: vf.frame_ad,
+                        frame_sr: vf.frame_sr,
+                        frame_cut: vec![0xFF; nf],
+                        frame_res: vec![0; nf],
+                        frame_fmode: vec![0x90; nf],
+                        voice_is_filtered: false,
+                        trim_test_f0: vf.has_test_f0,
+                        ring_mod_ratio: g.ring_mod_ratio,
+                    }
+                })
+                .collect();
+            let nf_max = jobs.iter().map(|j| j.frame_ctrl.len()).max().unwrap_or(1);
+            let n_out = nf_max * renderer.samples_per_frame;
+            let n_eval = (n_target + renderer.samples_per_frame).min(n_out);
+            let (gpu_wavs, _) = cuda
+                .render_fused_batch_ex(
+                    &jobs,
+                    nf_max,
+                    renderer.samples_per_frame,
+                    n_eval,
+                    renderer.sr,
+                    renderer.is_6581,
+                    true,
+                    true,
+                )
+                .expect("render_fused_batch_ex failed");
+            let mut max_loss_diff = 0.0f32;
+            let mut max_e2e_diff = 0.0f32;
+            for (ci, g) in parity_cands.iter().enumerate() {
+                let mut w_gpu = gpu_wavs[ci].clone();
+                w_gpu.truncate(n_target);
+                let gwav_cpu_loss = compute_drum_patch_loss(
+                    &f_smooth,
+                    &compute_drum_audio_features(&w_gpu, sr),
+                    Some(g),
+                );
+                let loss_diff = (gpu_losses[ci] - gwav_cpu_loss).abs();
+                if loss_diff > max_loss_diff {
+                    max_loss_diff = loss_diff;
+                }
+                let cpu_e2e = eval_drum_dual_gate(
+                    g,
+                    None,
+                    eff_pitch,
+                    gate_long,
+                    gate_short,
+                    n_target,
+                    &f_smooth,
+                    &renderer,
+                );
+                let e2e_diff = (gpu_losses[ci] - cpu_e2e).abs();
+                if e2e_diff > max_e2e_diff {
+                    max_e2e_diff = e2e_diff;
+                }
+            }
+            assert!(
+                max_loss_diff < 1e-3,
+                "Stage 6.3 CPU/GPU drum loss parity mismatch: max_loss_diff={max_loss_diff:.6}"
+            );
+            assert!(
+                max_e2e_diff < 2e-2,
+                "Stage 6.3 CPU/GPU e2e eval_drum_cands parity mismatch: max_e2e_diff={max_e2e_diff:.6}"
+            );
+        }
+    }
+}

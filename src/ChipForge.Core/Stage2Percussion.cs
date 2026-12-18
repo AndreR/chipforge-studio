@@ -288,9 +288,10 @@ public static class Stage2Percussion
         {
             int effBarRows = Math.Max(4, barRows > 0 ? barRows : 16);
             int[] baseFreeOrder = numCh >= 9
-                ? [8, 7, 5, 4, 2, 1, 6, 3, 0]
-                : [5, 4, 2, 1, 3, 0];
+                ? [8, 7, 6, 5, 4, 2, 1, 3, 0]
+                : [5, 4, 3, 2, 1, 0];
             int primaryPercCh = numCh >= 9 ? 8 : 5;
+            int primaryPercChip = primaryPercCh / 3;
             HashSet<int> leadGuardChs = numCh >= 9 ? [0, 3, 6] : [0, 3];
 
             var usedPercByRow = new Dictionary<int, HashSet<int>>();
@@ -426,12 +427,12 @@ public static class Stage2Percussion
                 int bR0 = bIdx * effBarRows;
                 int bR1 = Math.Min(totalRows, bR0 + effBarRows + 2);
                 var orderTrials = new List<int[]>();
-                if (prefCh is { } pc && !leadGuardChs.Contains(pc))
+                if (prefCh is { } pc && (!leadGuardChs.Contains(pc) || pc / 3 == primaryPercChip))
                     orderTrials.Add([pc, .. baseFreeOrder.Where(x => x != pc)]);
                 orderTrials.Add(baseFreeOrder);
                 foreach (int anchorC in baseFreeOrder)
                 {
-                    if (!leadGuardChs.Contains(anchorC) && anchorC != prefCh)
+                    if ((!leadGuardChs.Contains(anchorC) || anchorC / 3 == primaryPercChip) && anchorC != prefCh)
                         orderTrials.Add([anchorC, .. baseFreeOrder.Where(x => x != anchorC)]);
                 }
 
@@ -470,9 +471,14 @@ public static class Stage2Percussion
                         int pevVel = pev.Vel;
                         bool isHf = pr == GmPrograms.PercCymbal || pr == GmPrograms.PercSnare ||
                                     GmPrograms.HighBells.Contains(pr) || GmPrograms.Shaker.Contains(pr);
+                        bool isPerNoteDrum = pInst >= 1 && pInst <= instruments.Count &&
+                                             instruments[pInst - 1].IsPerNoteFilter &&
+                                             instruments[pInst - 1].FtPtr > 0;
                         int[] effOrd = pev.LockCh is { } lockedC && lockedC >= 0 && lockedC < numCh
                             ? [lockedC]
-                            : (isHf ? trialOrd.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray() : trialOrd);
+                            : (!isPerNoteDrum && isHf
+                                ? trialOrd.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray()
+                                : trialOrd);
                         foreach (int c in effOrd)
                         {
                             if (CanPlaceMulti(c, r, pInst, pevVel, isAccent, simBusy, simInst, simVel, simUsed, simNotes))
@@ -494,7 +500,7 @@ public static class Stage2Percussion
                                 }
                                 sSet.Add(c);
                                 chCounts[c] = chCounts.GetValueOrDefault(c) + 1;
-                                if (isHf && IsChLpFiltered(c, r))
+                                if (!isPerNoteDrum && isHf && IsChLpFiltered(c, r))
                                     lpHfHits++;
                                 plan.Add((c, r, pr, pInst, effPPitch, pNote, pDur, pevVel));
                                 break;
@@ -586,7 +592,14 @@ public static class Stage2Percussion
                             else if (GmPrograms.Timpani.Contains(pr) && cymbalRows.Contains(r))
                                 coreOrd = [.. baseFreeOrder.Where(c => c != primaryPercCh), primaryPercCh];
                             else if (pr == GmPrograms.PercSnare)
-                                coreOrd = baseFreeOrder.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray();
+                            {
+                                bool isPerNoteSnare = pInst >= 1 && pInst <= instruments.Count &&
+                                                      instruments[pInst - 1].IsPerNoteFilter &&
+                                                      instruments[pInst - 1].FtPtr > 0;
+                                coreOrd = !isPerNoteSnare
+                                    ? baseFreeOrder.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray()
+                                    : baseFreeOrder;
+                            }
                             else
                                 coreOrd = baseFreeOrder;
 
@@ -636,9 +649,16 @@ public static class Stage2Percussion
                                 if (!allowClassicFallback && (pInst < 1 || pInst > instruments.Count))
                                     continue;
                                 int pevVel = pev.Vel;
+                                bool isHf = pr == GmPrograms.PercCymbal || pr == GmPrograms.PercSnare ||
+                                            GmPrograms.HighBells.Contains(pr) || GmPrograms.Shaker.Contains(pr);
+                                bool isPerNoteDrum = pInst >= 1 && pInst <= instruments.Count &&
+                                                     instruments[pInst - 1].IsPerNoteFilter &&
+                                                     instruments[pInst - 1].FtPtr > 0;
                                 int[] phraseOrd = pev.LockCh is { } lockedC && lockedC >= 0 && lockedC < numCh
                                     ? [lockedC]
-                                    : baseFreeOrder;
+                                    : (!isPerNoteDrum && isHf
+                                        ? baseFreeOrder.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray()
+                                        : baseFreeOrder);
                                 foreach (int c in phraseOrd)
                                 {
                                     if (CanPlaceMulti(c, r, pInst, pevVel, isAccent, percBusy, percBusyInst, percBusyVel, usedPercByRow, null))

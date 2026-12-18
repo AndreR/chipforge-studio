@@ -336,10 +336,12 @@ struct DrumRefFeaturesGpu {
     float decay_ratio;
     float am_chatter;
     float hf_band_chatter;
+    float fine_mod_ring;
     float f0_curve[8];
     float centroid_curve[8];
     uint32_t sr;
     int32_t  n_samples;
+    float    _pad_fmr;
 };
 
 // 16 bytes POD

@@ -5381,6 +5381,158 @@ __device__ void drum_eval_window_stats(
     __syncthreads();
 }
 
+__device__ __noinline__ float drum_periodic_peak_ratio(
+    const float* __restrict__ vals,
+    int act_n,
+    int b_lo,
+    int b_hi,
+    float2* __restrict__ fmr_fft,
+    float* __restrict__ s_red,
+    int tid,
+    int bdim
+) {
+    if (tid == 0) {
+        const double n_f = (double)act_n;
+        const double mean_t = 0.5 * (n_f - 1.0);
+        double sum_y = 0.0;
+        double sum_ay = 0.0;
+        for (int i = 0; i < act_n; ++i) {
+            const double y = (double)vals[i];
+            sum_y += y;
+            sum_ay += fabs(y);
+        }
+        const double mean_y = sum_y / n_f;
+        const double mean_dc = sum_ay / n_f;
+        double num = 0.0, den = 0.0;
+        for (int i = 0; i < act_n; ++i) {
+            const double dt = (double)i - mean_t;
+            num += dt * ((double)vals[i] - mean_y);
+            den += dt * dt;
+        }
+        const double slope = (den > 1e-12) ? (num / den) : 0.0;
+        const double intercept = mean_y - slope * mean_t;
+        double sum_det2 = 0.0;
+        for (int i = 0; i < act_n; ++i) {
+            const double det = (double)vals[i] - (intercept + slope * (double)i);
+            sum_det2 += det * det;
+        }
+        const double rms_ac = sqrt(sum_det2 / n_f);
+        double depth = rms_ac / (mean_dc + 0.05);
+        if (depth < 0.0) depth = 0.0;
+        if (depth > 1.0) depth = 1.0;
+        s_red[0] = (float)intercept;
+        s_red[1] = (float)slope;
+        s_red[2] = (float)depth;
+    }
+    __syncthreads();
+    const float depth = s_red[2];
+    const float intercept = s_red[0];
+    const float slope = s_red[1];
+    __syncthreads();
+    if (depth <= 0.0f) return 0.0f;
+
+    if (tid < act_n) {
+        const float det = vals[tid] - (intercept + slope * (float)tid);
+        const float w = 0.5f - 0.5f * cosf(2.0f * 3.14159265358979323846f * (float)tid / (float)(act_n - 1));
+        fmr_fft[tid] = c_make(det * w, 0.0f);
+    } else if (tid < 256) {
+        fmr_fft[tid] = c_make(0.0f, 0.0f);
+    }
+    __syncthreads();
+    smem_fft_radix2(fmr_fft, 256, +1, tid, bdim);
+
+    float l_tot = 0.0f, l_max = 0.0f;
+    if (tid >= 1 && tid <= 127) {
+        const float2 c = fmr_fft[tid];
+        const float p = c.x * c.x + c.y * c.y;
+        l_tot = p;
+        if (tid >= b_lo && tid <= b_hi) {
+            l_max = p;
+        }
+    }
+    float tot_p = 0.0f, dum0 = 0.0f, max_band_p = 0.0f;
+    block_reduce_sum2_max1(l_tot, 0.0f, l_max, s_red, tid, bdim, &tot_p, &dum0, &max_band_p);
+    if (tid == 0 && tot_p >= 1e-12f) {
+        return fminf(fmaxf(sqrtf(max_band_p / tot_p) * depth, 0.0f), 1.0f);
+    }
+    return 0.0f;
+}
+
+__device__ __noinline__ float drum_eval_fine_mod_ring(
+    const float* __restrict__ wav,
+    int n_samples,
+    unsigned int sr,
+    float inv_peak,
+    float2* __restrict__ smem_tail,
+    float* __restrict__ s_red,
+    int tid,
+    int bdim
+) {
+    float fine_mod_ring = 0.0f;
+    const int start_s = min((int)llround(0.030 * (double)sr), n_samples);
+    const int end_s   = min((int)llround(0.420 * (double)sr), n_samples);
+    const int hop2    = max((int)llround(0.002 * (double)sr), 16);
+    const int n_f     = min((end_s > start_s) ? ((end_s - start_s) / hop2) : 0, 192);
+    if (n_f >= 16) {
+        float2* fmr_fft = smem_tail;
+        float*  fmr_rms = (float*)(smem_tail + 256);
+        float*  fmr_hf  = fmr_rms + 192;
+        const int warp = tid >> 5;
+        const int lane = tid & 31;
+        const int n_warps = bdim >> 5;
+        for (int fi = warp; fi < n_f; fi += n_warps) {
+            const int s0 = start_s + fi * hop2;
+            const int s1 = min(s0 + hop2, end_s);
+            const int len = s1 - s0;
+            float sq = 0.0f;
+            float dsq = 0.0f;
+            if (lane == 0 && len > 0) {
+                const float v0 = __ldg(&wav[s0]) * inv_peak;
+                sq += v0 * v0;
+            }
+            for (int k = s0 + 1 + lane; k < s1; k += 32) {
+                const float v1 = __ldg(&wav[k]) * inv_peak;
+                const float v0 = __ldg(&wav[k - 1]) * inv_peak;
+                const float d = v1 - v0;
+                sq += v1 * v1;
+                dsq += d * d;
+            }
+            const float sum_sq = warp_reduce_sum(sq);
+            const float sum_dsq = warp_reduce_sum(dsq);
+            if (lane == 0) {
+                fmr_rms[fi] = (len > 0) ? sqrtf(sum_sq / (float)len) : 0.0f;
+                fmr_hf[fi]  = (sum_sq > 1e-12f)
+                    ? fminf(fmaxf(sum_dsq / (2.0f * sum_sq), 0.0f), 2.0f)
+                    : 0.0f;
+            }
+        }
+        __syncthreads();
+        if (tid == 0) {
+            int act_n = 0;
+            for (int i = n_f - 1; i >= 0; --i) {
+                if (fmr_rms[i] >= 0.03f) {
+                    act_n = i + 1;
+                    break;
+                }
+            }
+            s_red[3] = (float)act_n;
+        }
+        __syncthreads();
+        const int act_n = (int)s_red[3];
+        if (act_n >= 16) {
+            const float fs_hop = (float)sr / (float)hop2;
+            const int b_lo = max((int)ceilf(20.0f * 256.0f / fs_hop), 2);
+            const int b_hi = min((int)floorf(180.0f * 256.0f / fs_hop), 126);
+            const float r_rms = drum_periodic_peak_ratio(fmr_rms, act_n, b_lo, b_hi, fmr_fft, s_red, tid, bdim);
+            const float r_hf  = drum_periodic_peak_ratio(fmr_hf,  act_n, b_lo, b_hi, fmr_fft, s_red, tid, bdim);
+            if (tid == 0) {
+                fine_mod_ring = fmaxf(r_rms, r_hf);
+            }
+        }
+    }
+    return fine_mod_ring;
+}
+
 extern "C" __global__ __launch_bounds__(256) void resid_fp_eval_drum_loss_batch(
     const float* __restrict__ samples_in,      // [batch_size * sample_note_stride]
     const DrumRefFeaturesGpu* __restrict__ ref_feats,
@@ -5795,6 +5947,14 @@ extern "C" __global__ __launch_bounds__(256) void resid_fp_eval_drum_loss_batch(
         __syncthreads();
     }
 
+    // 6b. Fine 2 ms modulation ring periodicity (fine_mod_ring -> D.f[12]), reusing &D.s_fft[1024]
+    {
+        const float fine_mod_ring = drum_eval_fine_mod_ring(
+            wav, n_samples, dm->sr, inv_peak, &D.s_fft[1024], D.s_red, tid, bdim);
+        if (tid == 0) D.f[12] = fine_mod_ring;
+        __syncthreads();
+    }
+
     // 7. Compute scalar compute_drum_patch_loss on thread 0
     if (tid != 0) return;
 
@@ -5906,6 +6066,8 @@ extern "C" __global__ __launch_bounds__(256) void resid_fp_eval_drum_loss_batch(
     const float flat_def = fmaxf(rf->flatness_body - D.f[3] - 0.04f, 0.0f);
     const float crest_ex = fmaxf(D.f[5] - rf->crest_body - 0.08f, 0.0f);
     const float narrowband_tone_pen = broadband_w * (2.20f * flat_def * flat_def + 2.50f * crest_ex * crest_ex);
+    const float fmr_ex = fmaxf(D.f[12] - rf->fine_mod_ring - 0.04f, 0.0f);
+    const float fmr_pen = 1.40f * fmr_ex * fmr_ex + 0.35f * fmr_ex;
 
     // Pearson correlation over 72 ERB bands (trans+body+tail) and 48 fine bins
     auto pearson_arr = [](const float* a0, const float* b0, int n0,
@@ -5956,5 +6118,6 @@ extern "C" __global__ __launch_bounds__(256) void resid_fp_eval_drum_loss_batch(
         + 1.35f * d_corr_erb
         + 0.75f * d_corr_fine
         + narrowband_tone_pen
-        + job.tonal_noise_pen;
+        + job.tonal_noise_pen
+        + fmr_pen;
 }

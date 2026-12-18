@@ -66,6 +66,77 @@ public static partial class Stage3Fx
         return new FtProgInfo(mode, resMask, cutoff, steadyCutoff, contPtr);
     }
 
+    private static void ClearOrphanSubLayerRow(TrackerRow[] col, int rowIdx)
+    {
+        var cur = col[rowIdx];
+        if (cur.Cmd == Gt2Constants.CmdSetFilterPtr)
+        {
+            col[rowIdx] = new TrackerRow
+            {
+                Note = Gt2Constants.NoteRest,
+                Inst = 0,
+                Cmd = cur.Cmd,
+                Data = cur.Data,
+            };
+        }
+        else
+        {
+            col[rowIdx] = new TrackerRow { Note = Gt2Constants.NoteRest };
+        }
+    }
+
+    private static void ClearOrphanSubLayerNotes(
+        TrackerRow[][] chRows,
+        QuantizedEvent?[][] chActiveEv,
+        int totalRows,
+        int primaryCh,
+        int rStart,
+        InstrumentDef origInsDef)
+    {
+        HashSet<int>? orphanSubIds = null;
+        if (origInsDef.DualLayerInstId > 0)
+            orphanSubIds = [origInsDef.DualLayerInstId];
+        if (origInsDef.ExtraLayers is { Count: > 0 })
+        {
+            orphanSubIds ??= [];
+            foreach (var ex in origInsDef.ExtraLayers)
+            {
+                if (ex.InstId > 0)
+                    orphanSubIds.Add(ex.InstId);
+            }
+        }
+        if (orphanSubIds is not { Count: > 0 })
+            return;
+
+        for (int oc = 0; oc < chRows.Length; oc++)
+        {
+            if (oc == primaryCh)
+                continue;
+            if (!orphanSubIds.Contains(chRows[oc][rStart].Inst))
+                continue;
+            var secEv = chActiveEv[oc][rStart];
+            if (secEv is not null && !secEv.IsLayerSecondary)
+                continue;
+
+            ClearOrphanSubLayerRow(chRows[oc], rStart);
+            chActiveEv[oc][rStart] = null;
+            for (int rr = rStart + 1; rr < totalRows; rr++)
+            {
+                if (secEv is not null && ReferenceEquals(chActiveEv[oc][rr], secEv))
+                {
+                    ClearOrphanSubLayerRow(chRows[oc], rr);
+                    chActiveEv[oc][rr] = null;
+                }
+                else
+                {
+                    if (chRows[oc][rr].Note == Gt2Constants.NoteKeyOff && chRows[oc][rr].Inst == 0)
+                        ClearOrphanSubLayerRow(chRows[oc], rr);
+                    break;
+                }
+            }
+        }
+    }
+
     public static void ApplyStage3FilterSovereignty(
         TrackerRow[][] chRows,
         QuantizedEvent?[][] chActiveEv,
@@ -81,7 +152,9 @@ public static partial class Stage3Fx
         (int C0, int C1, int C2)? chipChTuple = null,
         IReadOnlyDictionary<int, HashSet<int>>? globalFiltInstsBySec = null,
         IReadOnlyDictionary<int, DryTwinFallback>? dryTwinFallbacks = null,
-        double secPerRow = 0.08)
+        double secPerRow = 0.08,
+        int chipIdx = 0,
+        Dictionary<(int ChipIdx, int SecId), HashSet<int>>? phraseDryTwinTracksByChip = null)
     {
         var (c0, c1, c2) = chipChTuple ?? (0, 1, 2);
         int[] chipChArr = [c0, c1, c2];
@@ -110,6 +183,35 @@ public static partial class Stage3Fx
                 ftLRef.Add(Gt2Constants.FilterLp); ftLRef.Add(Gt2Constants.TableEndJump);
                 ftRRef.Add(0x00); ftRRef.Add(0x00);
                 return ftBypassFp.Value;
+            }
+            return 0;
+        }
+
+        var ftMaskHoldCache = new Dictionary<(byte Mode, byte Res, byte Mask), int>();
+        int GetOrCreateMaskHoldFp(byte mode, byte res, byte mask)
+        {
+            byte mHeader = (byte)((mode & 0x70) | 0x80);
+            byte rByte = (byte)(((res & 0x0F) << 4) | (mask & 0x07));
+            var ck = (mHeader, rByte, (byte)(mask & 0x07));
+            if (ftMaskHoldCache.TryGetValue(ck, out int cached))
+                return cached;
+            for (int idxM = 0; idxM < ftLRef.Count - 1; idxM++)
+            {
+                if (ftLRef[idxM] == mHeader && ftRRef[idxM] == rByte &&
+                    ftLRef[idxM + 1] == Gt2Constants.TableEndJump && tables.GetFtJumpTarget(idxM + 2) == 0)
+                {
+                    ftMaskHoldCache[ck] = idxM + 1;
+                    return idxM + 1;
+                }
+            }
+            if (ftLRef.Count <= Gt2Constants.MaxTableRows - 2)
+            {
+                int fp = ftLRef.Count + 1;
+                ftLRef.Add(mHeader);
+                ftRRef.Add(rByte);
+                tables.AppendFtJump(0);
+                ftMaskHoldCache[ck] = fp;
+                return fp;
             }
             return 0;
         }
@@ -347,6 +449,53 @@ public static partial class Stage3Fx
         var dryTwinIds = new HashSet<int>();
         foreach (var fbVal in dryMap.Values)
             dryTwinIds.Add(fbVal.DryInstId);
+
+        // Phrase-level Trellis DryTwin enforcement: honor Trellis's per-phrase "Filtered OR Dry" decision
+        // deterministically across the entire phrase so no beat-by-beat ping-pong occurs in Viterbi.
+        if (phraseDryTwinTracksByChip is { Count: > 0 } && totalRows > 0)
+        {
+            var origCurInst = new int[3];
+            var emittedCurInst = new int[3];
+            for (int r = 0; r < totalRows; r++)
+            {
+                int secIdR = getSecIdFn(r);
+                phraseDryTwinTracksByChip.TryGetValue((chipIdx, secIdR), out var dryTrkSet);
+                for (int lc = 0; lc < 3; lc++)
+                {
+                    int ch = chipChArr[lc];
+                    var row = chRows[ch][r];
+                    bool isNoteOn = row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax;
+                    if (row.Inst > 0)
+                    {
+                        origCurInst[lc] = row.Inst;
+                        emittedCurInst[lc] = row.Inst;
+                    }
+
+                    if (!isNoteOn)
+                        continue;
+
+                    var ev = chActiveEv[ch][r];
+                    bool swapToDry = dryTrkSet is not null && ev is not null && dryTrkSet.Contains(ev.Trk);
+                    if (swapToDry)
+                    {
+                        int origId = row.Inst > 0 ? row.Inst : origCurInst[lc];
+                        if (origId > 0 && dryMap.TryGetValue(origId, out var dryFb))
+                        {
+                            chRows[ch][r].Inst = (byte)dryFb.DryInstId;
+                            emittedCurInst[lc] = dryFb.DryInstId;
+                            if (origId >= 1 && origId <= instruments.Count)
+                                ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, r, instruments[origId - 1]);
+                        }
+                    }
+                    else if (row.Inst == 0 && origCurInst[lc] > 0 && emittedCurInst[lc] != origCurInst[lc])
+                    {
+                        // Restore the original filtered instrument if a prior phrase swapped this channel to Dry1v.
+                        chRows[ch][r].Inst = (byte)origCurInst[lc];
+                        emittedCurInst[lc] = origCurInst[lc];
+                    }
+                }
+            }
+        }
 
         bool IsExplicitlyDryInst(int instId, InstrumentDef ins) =>
             FilterMaskAndCoherencePrimitives.IsExplicitlyDryInstrument(instId, ins, origInstFp, dryTwinIds);
@@ -913,9 +1062,16 @@ public static partial class Stage3Fx
 
                     segOrigFp[t, lc] = fp;
                     TryGetFilterHardwareProps(fp, out byte mode, out int cutoff, out byte res, out bool hasSweep);
-                    double dep = isDryCand
+                    var activeEv = chActiveEv[chipChArr[lc]][rStart];
+                    double prioScale = activeEv is not null
+                        ? 0.55 + 0.08 * Math.Clamp(activeEv.Prio, 0, 14)
+                        : 1.0;
+                    double baseDep = isDryCand
                         ? fb.FilterDeprivationCost
-                        : (ins.IsAutotunedPerc ? 0.45 + 0.06 * res + (hasSweep ? 0.20 : 0.0) : 1.0);
+                        : (ins.IsAutotunedPerc
+                            ? 0.45 + 0.06 * res + (hasSweep ? 0.20 : 0.0)
+                            : 0.50 + 0.05 * res + (hasSweep ? 0.20 : 0.0));
+                    double dep = baseDep * prioScale;
                     bool prevActive = t > 0 && rowActive[boundaries[t - 1], lc];
                     bool gateHeld = prevActive && (!noteOn || legato);
 
@@ -959,9 +1115,12 @@ public static partial class Stage3Fx
 
             if (hasDryCandidateOnChip && (dryTwinFallbacks is not null || hasContention))
             {
-                // Continuous gap-proportional owner hold bonus reduces rapid bar-by-bar filter flip-flopping
-                // between competing instruments while allowing clean section transitions.
-                var decisions = SolveFilterTimelineViterbi(viterbiSegs, shortGapHoldBonus: 0.14);
+                // Continuous gap-proportional owner hold bonus + dry-flip seam penalty reduces rapid
+                // filtered<->dry ping-pong inside continuous phrases while allowing clean section transitions.
+                var decisions = SolveFilterTimelineViterbi(
+                    viterbiSegs,
+                    shortGapHoldBonus: 0.14,
+                    dryFlipPenalty: 0.35);
                 viterbiApplied = true;
                 int prevPlacedFp = 0;
                 var activeDrySub = new int[3];
@@ -1023,68 +1182,7 @@ public static partial class Stage3Fx
                             // Clean up orphaned SL1/SL2 secondary-layer notes already placed by Stage3Fx.ApplyDualVoiceLayering
                             // whenever Viterbi replaces a multi-voice filtered primary with its 1V DryTwin.
                             if (origId >= 1 && origId <= instruments.Count)
-                            {
-                                var origInsDef = instruments[origId - 1];
-                                HashSet<int>? orphanSubIds = null;
-                                if (origInsDef.DualLayerInstId > 0)
-                                {
-                                    orphanSubIds = [origInsDef.DualLayerInstId];
-                                }
-                                if (origInsDef.ExtraLayers is { Count: > 0 })
-                                {
-                                    orphanSubIds ??= [];
-                                    foreach (var ex in origInsDef.ExtraLayers)
-                                        if (ex.InstId > 0) orphanSubIds.Add(ex.InstId);
-                                }
-                                if (orphanSubIds is { Count: > 0 })
-                                {
-                                    for (int oc = 0; oc < chRows.Length; oc++)
-                                    {
-                                        if (oc == ch) continue;
-                                        if (!orphanSubIds.Contains(chRows[oc][rStart].Inst))
-                                            continue;
-                                        var secEv = chActiveEv[oc][rStart];
-                                        if (secEv is not null && !secEv.IsLayerSecondary)
-                                            continue;
-
-                                        static void ClearOrphanSubLayerRow(TrackerRow[] col, int rowIdx)
-                                        {
-                                            var cur = col[rowIdx];
-                                            if (cur.Cmd == Gt2Constants.CmdSetFilterPtr)
-                                            {
-                                                col[rowIdx] = new TrackerRow
-                                                {
-                                                    Note = Gt2Constants.NoteRest,
-                                                    Inst = 0,
-                                                    Cmd = cur.Cmd,
-                                                    Data = cur.Data,
-                                                };
-                                            }
-                                            else
-                                            {
-                                                col[rowIdx] = new TrackerRow { Note = Gt2Constants.NoteRest };
-                                            }
-                                        }
-
-                                        ClearOrphanSubLayerRow(chRows[oc], rStart);
-                                        chActiveEv[oc][rStart] = null;
-                                        for (int rr = rStart + 1; rr < totalRows; rr++)
-                                        {
-                                            if (secEv is not null && ReferenceEquals(chActiveEv[oc][rr], secEv))
-                                            {
-                                                ClearOrphanSubLayerRow(chRows[oc], rr);
-                                                chActiveEv[oc][rr] = null;
-                                            }
-                                            else
-                                            {
-                                                if (chRows[oc][rr].Note == Gt2Constants.NoteKeyOff && chRows[oc][rr].Inst == 0)
-                                                    ClearOrphanSubLayerRow(chRows[oc], rr);
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                                ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, rStart, instruments[origId - 1]);
                         }
                     }
 
@@ -2153,6 +2251,210 @@ public static partial class Stage3Fx
                         }
                     }
                 }
+            }
+        }
+
+        // Post-Stage-3.2 hardware $D417 cleanup & dry-drum un-trapping pass:
+        // Simulate exact GT2 c0 -> c1 -> c2 tick-0 $D417 state across all rows to
+        // (a) eliminate redundant 0x0A commands on non-per-note rows when hardware already holds identical state, and
+        // (b) un-trap explicitly dry notes/drums (FtPtr == 0) still covered by a lingering $D417 routing mask.
+        if (totalRows > 0)
+        {
+            int curHwFp = 0;
+            int curHwMask = 0;
+            byte curHwMode = 0;
+            int curHwCut = -1;
+            byte curHwRes = 0;
+            bool curHwHasSweep = false;
+            var simInstByLc = new int[3];
+
+            for (int r = 0; r < totalRows; r++)
+            {
+                int postRowFp = curHwFp;
+                int postRowMask = curHwMask;
+                byte postRowMode = curHwMode;
+                int postRowCut = curHwCut;
+                byte postRowRes = curHwRes;
+                bool postRowHasSweep = curHwHasSweep;
+
+                bool anyPerNoteTriggerOnRow = false;
+                int lastPerNoteLcOnRow = -1;
+                int dryTriggeredMask = 0;
+                bool stoppedOnRow = false;
+
+                int secFpR = secFpByRow[r];
+                int secMaskR = (secFpR >= 1 && secFpR <= ftRRef.Count && ftLRef[secFpR - 1] >= 0x80 && ftLRef[secFpR - 1] != Gt2Constants.TableEndJump)
+                    ? (ftRRef[secFpR - 1] & 0x07)
+                    : 0;
+
+                for (int lc = 0; lc < 3; lc++)
+                {
+                    int ch = chipChArr[lc];
+                    var row = chRows[ch][r];
+                    if (row.Inst > 0)
+                        simInstByLc[lc] = row.Inst;
+
+                    int effInst = simInstByLc[lc];
+                    bool isNoteOn = row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                        && row.Cmd != Gt2Constants.CmdTonePorta;
+
+                    if (isNoteOn && effInst >= 1 && effInst <= instruments.Count)
+                    {
+                        var ins = instruments[effInst - 1];
+                        if (ins.FtPtr > 0)
+                        {
+                            anyPerNoteTriggerOnRow = true;
+                            lastPerNoteLcOnRow = lc;
+                            if (TryGetFilterHardwareProps(ins.FtPtr, out byte nMode, out int nCut, out byte nRes, out bool nSweep))
+                            {
+                                postRowFp = ins.FtPtr;
+                                postRowMask = ftRRef[ins.FtPtr - 1] & 0x07;
+                                postRowMode = nMode;
+                                postRowCut = nCut;
+                                postRowRes = nRes;
+                                postRowHasSweep = nSweep;
+                            }
+                        }
+                        else if (IsExplicitlyDryInst(effInst, ins)
+                            || ins.IsAutotunedPerc
+                            || GmPrograms.PercussionTransientInsts.Contains(effInst))
+                        {
+                            bool routedBySec = secFpR > 0 && (secMaskR & (1 << lc)) != 0;
+                            if (!routedBySec)
+                                dryTriggeredMask |= 1 << lc;
+                        }
+                    }
+
+                    if (row.Cmd == Gt2Constants.CmdStopFilter && row.Data == 0)
+                    {
+                        // GT2 filter stop halts FTBL execution/sweeps while hardware $D417 remains latched.
+                        stoppedOnRow = true;
+                        postRowHasSweep = false;
+                    }
+                    else if (row.Cmd == Gt2Constants.CmdSetFilterPtr)
+                    {
+                        if (row.Data == 0)
+                        {
+                            // GT2 0x0A 00 halts FTBL execution/sweeps while hardware $D417 remains latched.
+                            stoppedOnRow = true;
+                            postRowHasSweep = false;
+                        }
+                        else if (TryGetFilterHardwareProps(row.Data, out byte cMode, out int cCut, out byte cRes, out bool cSweep))
+                        {
+                            int cMask = ftRRef[row.Data - 1] & 0x07;
+                            if (!anyPerNoteTriggerOnRow
+                                && !stoppedOnRow
+                                && postRowFp > 0
+                                && !postRowHasSweep
+                                && !cSweep
+                                && cMask == postRowMask
+                                && cMode == postRowMode
+                                && cCut == postRowCut
+                                && cRes == postRowRes)
+                            {
+                                chRows[ch][r].Cmd = Gt2Constants.CmdNone;
+                                chRows[ch][r].Data = 0;
+                            }
+                            else
+                            {
+                                postRowFp = row.Data;
+                                postRowMask = cMask;
+                                postRowMode = cMode;
+                                postRowCut = cCut;
+                                postRowRes = cRes;
+                                postRowHasSweep = cSweep;
+                            }
+                        }
+                    }
+                }
+
+                if (dryTriggeredMask != 0 && postRowFp > 0 && (postRowMask & dryTriggeredMask) != 0)
+                {
+                    int safeMask = postRowMask & ~dryTriggeredMask;
+                    int fixFp;
+                    bool isMaskHold = false;
+                    if (safeMask == 0)
+                    {
+                        fixFp = GetOrCreateBypassFp();
+                    }
+                    else if (postRowHasSweep)
+                    {
+                        // Avoid restarting a live sweep from FTBL step 0; a header-only [mode|0x80, res|mask, FF:00]
+                        // updates $D417 while leaving the live $D415/$D416 cutoff untouched and halting the sweep.
+                        fixFp = GetOrCreateMaskHoldFp(postRowMode, postRowRes, (byte)safeMask);
+                        if (fixFp > 0 && fixFp <= Gt2Constants.MaxTableRows)
+                            isMaskHold = true;
+                        else
+                            fixFp = GetOrCreateBypassFp();
+                    }
+                    else
+                    {
+                        fixFp = GetOrCreateMaskedFp(postRowFp, (byte)safeMask);
+                        if (fixFp <= 0 || fixFp > Gt2Constants.MaxTableRows || fixFp == postRowFp)
+                            fixFp = GetOrCreateBypassFp();
+                    }
+
+                    if (fixFp > 0 && fixFp <= Gt2Constants.MaxTableRows)
+                    {
+                        // Match GT2 c0->c1->c2 order and EnforceChipZeroFilterConflictsInternal (which keeps cmdPtrs[^1]):
+                        // update the highest-channel existing 0x0A (>= lastPerNoteLcOnRow) in-place first, else pick a free slot.
+                        int targetCh = -1;
+                        foreach (int cFp in chipRevTuple)
+                        {
+                            int lcFp = Array.IndexOf(chipChArr, cFp);
+                            if (lcFp < lastPerNoteLcOnRow)
+                                continue;
+                            if (chRows[cFp][r].Cmd == Gt2Constants.CmdSetFilterPtr)
+                            {
+                                targetCh = cFp;
+                                break;
+                            }
+                        }
+                        if (targetCh < 0)
+                        {
+                            foreach (int cFp in chipRevTuple)
+                            {
+                                int lcFp = Array.IndexOf(chipChArr, cFp);
+                                if (lcFp < lastPerNoteLcOnRow)
+                                    continue;
+                                if (chRows[cFp][r].Cmd == Gt2Constants.CmdNone)
+                                {
+                                    targetCh = cFp;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (targetCh >= 0)
+                        {
+                            chRows[targetCh][r].Cmd = Gt2Constants.CmdSetFilterPtr;
+                            chRows[targetCh][r].Data = (byte)fixFp;
+                            if (isMaskHold)
+                            {
+                                postRowFp = fixFp;
+                                postRowMask = safeMask;
+                                postRowCut = -1; // Live cutoff is unknown after halting a sweep mid-flight.
+                                postRowHasSweep = false;
+                            }
+                            else if (TryGetFilterHardwareProps(fixFp, out byte fMode, out int fCut, out byte fRes, out bool fSweep))
+                            {
+                                postRowFp = fixFp;
+                                postRowMask = ftRRef[fixFp - 1] & 0x07;
+                                postRowMode = fMode;
+                                postRowCut = fCut;
+                                postRowRes = fRes;
+                                postRowHasSweep = fSweep;
+                            }
+                        }
+                    }
+                }
+
+                curHwFp = postRowFp;
+                curHwMask = postRowMask;
+                curHwMode = postRowMode;
+                curHwCut = postRowCut;
+                curHwRes = postRowRes;
+                curHwHasSweep = postRowHasSweep;
             }
         }
 
