@@ -173,7 +173,8 @@ public static class SongMixPostOptimizer
             instToTrack,
             instToChip,
             compromiseFilterByInst,
-            compromised) = MaterializeTrellisDecisions(
+            compromised,
+            phraseDryTwinTracksByChip) = MaterializeTrellisDecisions(
                 request,
                 phrases,
                 trellis,
@@ -284,6 +285,9 @@ public static class SongMixPostOptimizer
                 chipMasterVolTimeline = baseRes.ChipMasterVolTimeline is not null
                     ? new Dictionary<(int ChipIdx, int Row), byte>(baseRes.ChipMasterVolTimeline)
                     : new Dictionary<(int ChipIdx, int Row), byte>();
+                phraseDryTwinTracksByChip = baseRes.PhraseDryTwinTracksByChip is not null
+                    ? baseRes.PhraseDryTwinTracksByChip.ToDictionary(kv => kv.Key, kv => new HashSet<int>(kv.Value))
+                    : new Dictionary<(int ChipIdx, int SecId), HashSet<int>>();
                 compromised.Clear();
                 compromiseFilterByInst.Clear();
                 instToTrack.Clear();
@@ -603,6 +607,7 @@ public static class SongMixPostOptimizer
             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
             DryTwinMap = dryTwinMap.Count > 0 ? dryTwinMap : null,
             ChipMasterVolTimeline = chipMasterVolTimeline.Count > 0 ? chipMasterVolTimeline : null,
+            PhraseDryTwinTracksByChip = phraseDryTwinTracksByChip.Count > 0 ? phraseDryTwinTracksByChip : null,
         };
 
         progress?.Report(new MixOptimizationProgress(100, "Done", "Mix optimization complete."));
@@ -676,7 +681,8 @@ public static class SongMixPostOptimizer
         Dictionary<int, int> InstToTrack,
         Dictionary<int, int> InstToChip,
         Dictionary<int, (int ChipIdx, NativeFilterSpec CompromiseFilter)> CompromiseFilterByInst,
-        Dictionary<int, CompromiseFlags> CompromisedReasons) MaterializeTrellisDecisions(
+        Dictionary<int, CompromiseFlags> CompromisedReasons,
+        Dictionary<(int ChipIdx, int SecId), HashSet<int>> PhraseDryTwinTracksByChip) MaterializeTrellisDecisions(
             MixOptimizationRequest request,
             IReadOnlyList<MusicalPhrase> phrases,
             ArrangementTrellisResult trellis,
@@ -713,6 +719,7 @@ public static class SongMixPostOptimizer
         var instToChip = new Dictionary<int, int>();
         var compromiseFilterByInst = new Dictionary<int, (int ChipIdx, NativeFilterSpec CompromiseFilter)>();
         var compromised = new Dictionary<int, CompromiseFlags>();
+        var phraseDryTwinTracksByChip = new Dictionary<(int ChipIdx, int SecId), HashSet<int>>();
 
         void FlagCompromise(int instId, CompromiseFlags flag)
         {
@@ -968,11 +975,35 @@ public static class SongMixPostOptimizer
                 if (cell is not null)
                 {
                     string targetKind = forceDry ? SidFontTierKinds.Dry1v : tierKind;
-                    var tier = cell.Tiers.FirstOrDefault(t => string.Equals(t.Kind, targetKind, StringComparison.OrdinalIgnoreCase))
+                    string[] targetChipModels = forceDry
+                        ? [chipModels[Math.Clamp(layerChips[0], 0, numSids - 1)]]
+                        : layerChips.Select(ci => chipModels[Math.Clamp(ci, 0, numSids - 1)]).ToArray();
+                    if (targetChipModels.Length == 0)
+                        targetChipModels = chipModels;
+
+                    bool IsCompatibleHealthyTier(SidFontTier t) =>
+                        t.Layers.Count > 0
+                        && !SidFontArchive.TierHasNoWaveform(t)
+                        && !SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(t)
+                        && ArrangementTrellisOptimizer.IsTierCompatibleWithChipModels(t, targetChipModels);
+
+                    bool IsEligibleFallback(SidFontTier t)
+                    {
+                        if (!IsCompatibleHealthyTier(t))
+                            return false;
+                        if (!filterAllowed && t.NeedsFilter)
+                            return false;
+                        if (!request.Layering && t.Voices > 1)
+                            return false;
+                        bool isCross = t.Kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v || t.Chips.Count > 1;
+                        return !isCross || t.Layers.Count <= Math.Max(1, layerChips.Length);
+                    }
+
+                    var tier = cell.Tiers.Where(t => IsCompatibleHealthyTier(t) && string.Equals(t.Kind, targetKind, StringComparison.OrdinalIgnoreCase)).OrderBy(t => t.Loss).FirstOrDefault()
                         ?? (forceDry
-                            ? cell.Tiers.Where(t => !t.NeedsFilter && t.Voices == 1).OrderBy(t => t.Loss).FirstOrDefault()
-                                ?? cell.Tiers.Where(t => !t.NeedsFilter).OrderBy(t => t.Voices).ThenBy(t => t.Loss).FirstOrDefault()
-                            : cell.Tiers.OrderBy(t => t.Loss).FirstOrDefault());
+                            ? cell.Tiers.Where(t => IsCompatibleHealthyTier(t) && !t.NeedsFilter && t.Voices == 1).OrderBy(t => t.Loss).FirstOrDefault()
+                                ?? cell.Tiers.Where(t => IsCompatibleHealthyTier(t) && !t.NeedsFilter).OrderBy(t => t.Voices).ThenBy(t => t.Loss).FirstOrDefault()
+                            : cell.Tiers.Where(IsEligibleFallback).OrderBy(t => t.Loss).FirstOrDefault());
 
                     if (tier is { Layers.Count: > 0 })
                     {
@@ -1259,6 +1290,13 @@ public static class SongMixPostOptimizer
                 else if (chipFilter.Policy == ChipFilterPolicy.ExclusiveOwnerPlusDryTwins
                     && chipFilter.DryTwinTrackIndices.Contains(ev.Trk))
                 {
+                    if (!phraseDryTwinTracksByChip.TryGetValue((primaryChip, pIdx), out var dryTrkSet))
+                    {
+                        dryTrkSet = [];
+                        phraseDryTwinTracksByChip[(primaryChip, pIdx)] = dryTrkSet;
+                    }
+                    dryTrkSet.Add(ev.Trk);
+
                     int dryId = ResolveOrExportTrackTierInstrument(ev.Trk, SidFontTierKinds.Dry1v, cellKey, [primaryChip], dec, forceDry: true);
                     if (dryId > 0 && dryId != instId)
                     {
@@ -1400,7 +1438,8 @@ public static class SongMixPostOptimizer
             instToTrack,
             instToChip,
             compromiseFilterByInst,
-            compromised);
+            compromised,
+            phraseDryTwinTracksByChip);
     }
 
     private static unsafe (int PolishedCount, int LongGateFixedCount) RunStageC1TargetedPolish(

@@ -569,11 +569,15 @@ pub struct DrumRefFeaturesGpu {
     pub decay_ratio: f32,
     pub am_chatter: f32,
     pub hf_band_chatter: f32,
+    pub fine_mod_ring: f32,
     pub f0_curve: [f32; 8],
     pub centroid_curve: [f32; 8],
     pub sr: u32,
     pub n_samples: i32,
+    pub _pad_fmr: f32,
 }
+
+const _: () = assert!(std::mem::size_of::<DrumRefFeaturesGpu>() == 720);
 
 impl Default for DrumRefFeaturesGpu {
     fn default() -> Self {
@@ -606,10 +610,12 @@ impl DrumRefFeaturesGpu {
             decay_ratio: af.decay_ratio,
             am_chatter: af.am_chatter,
             hf_band_chatter: af.hf_band_chatter,
+            fine_mod_ring: af.fine_mod_ring,
             f0_curve: af.f0_curve,
             centroid_curve: af.centroid_curve,
             sr,
             n_samples: n_samples as i32,
+            _pad_fmr: 0.0,
         }
     }
 }
@@ -861,30 +867,7 @@ pub(super) fn build_drum_masks_gpu(sr: u32, n: usize) -> Box<DrumMasksGpu> {
 }
 
 pub(super) fn compute_drum_tonal_noise_pen(ref_flat_b: f32, g: &SidGenome) -> f32 {
-    if ref_flat_b < 0.20 {
-        return 0.0;
-    }
-    let n = (g.wt_len as usize).min(16);
-    let mut last_w = None;
-    let mut any_noise = false;
-    for i in 0..n {
-        let wb = g.wt_wave[i];
-        if (0x10..0xF0).contains(&wb) {
-            let w = wb & 0xF0;
-            last_w = Some(w);
-            if w == 0x80 {
-                any_noise = true;
-            }
-        }
-    }
-    let mut pen = 0.0f32;
-    if last_w != Some(0x80) {
-        pen += 1.60;
-    }
-    if !any_noise {
-        pen += 1.00;
-    }
-    pen
+    crate::drums::compute_drum_tonal_noise_pen(ref_flat_b, g)
 }
 
 #[cfg(windows)]

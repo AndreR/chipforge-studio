@@ -1033,6 +1033,7 @@ public static unsafe class PreviewAudioService
                 PercInstMap = overlay.PercInstMap,
                 LufsProfiles = overlay.LufsProfiles,
                 DryTwinMap = overlay.DryTwinMap,
+                PhraseDryTwinTracksByChip = overlay.PhraseDryTwinTracksByChip,
                 ChipMasterVolTimeline = rescaledVols,
             };
         }
@@ -1064,6 +1065,7 @@ public static unsafe class PreviewAudioService
                 PercInstMap = baseRes.PercInstMap,
                 LufsProfiles = baseRes.LufsProfiles,
                 DryTwinMap = baseRes.DryTwinMap,
+                PhraseDryTwinTracksByChip = baseRes.PhraseDryTwinTracksByChip,
                 ChipMasterVolTimeline = volTimeline.Count > 0 ? volTimeline : null,
                 State = baseRes.State,
             };
@@ -1169,23 +1171,15 @@ public static unsafe class PreviewAudioService
             preseededWavetables: preseededWavetables,
             isNtsc: opts.VideoStandard == VideoStandard.Ntsc);
 
-        var soundingQ = (alloc.SoundingEvents ?? [])
-            .Select(s => new QuantizedEvent { R0 = s.R0, R1 = s.R1, Pitch = s.Pitch, Prog = s.Prog, Dyn = s.Dyn })
-            .ToList();
-
         ChannelAllocator.ApplyExpressiveMidiTempos(
             alloc.ChRows, arr.Parsed.Tempos, arr.MinT, arr.Grid, arr.Parsed.Division, arr.TotRows,
             overrideTempo: opts.TrackerTempo,
-            quantizedEvents: soundingQ,
             origTotalRows: arr.OrigTotalRows,
             stropheStride: arr.StropheStrideRows,
             enableMicroEq: true,
-            noMasterVol: opts.NoMasterVol,
             tables: alloc.Tables,
             multispeed: arr.Ms,
-            sidModel: sidModelStr,
             instruments: alloc.Instruments,
-            sidModels: arr.ChipModels,
             isNtsc: opts.VideoStandard == VideoStandard.Ntsc);
 
         double[] rowTimes = ComputeSidAllocationRowTimes(alloc.ChRows, alloc.Tables, arr.TotRows, arr.Ms, opts.VideoStandard, arr.SecPerRow);

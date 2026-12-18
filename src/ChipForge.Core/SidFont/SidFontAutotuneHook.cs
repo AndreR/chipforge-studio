@@ -1138,14 +1138,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 foreach (var (filtInstId, meta) in filteredPrimaries)
                 {
-                    var drySel = SidFontStack.SelectBestTier(
-                        meta.Resolved.Cell,
-                        availableVoices: 1,
-                        chipModels,
-                        filterAllowed: false,
-                        maxWtRows: maxWtRows,
-                        preferredTierKind: SidFontTierKinds.Dry1v);
-                    if (drySel is null || drySel.Tier.NeedsFilter || drySel.Tier.Layers.Count == 0)
+                    var dryCandidate = FindHealthyDry1vTier(meta.Resolved, chipModels, maxWtRows);
+                    if (dryCandidate is not var (dryResolved, drySel))
                         continue;
 
                     var shareKey = (meta.Resolved.Entry.Id, meta.Resolved.Cell.Register);
@@ -1172,7 +1166,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         }
                         else
                         {
-                            int? expDryId = ExportResolvedTier(meta.Resolved, drySel, meta.FallbackLabel, meta.Pitch);
+                            int? expDryId = ExportResolvedTier(dryResolved, drySel, meta.FallbackLabel, meta.Pitch);
                             if (expDryId is not { } dId || dId < 1 || dId > instruments.Count)
                                 continue;
                             if (instruments[dId - 1].FtPtr != 0 || instruments[dId - 1].IsPerNoteFilter)
@@ -1193,56 +1187,6 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         // to an unfiltered drum twin without exceeding GT2's 63-instrument ceiling.
         if (filterAllowed && exportedPercMetaByInstId.Count > 0)
         {
-            static (SidFontResolvedCell Resolved, SidFontTierSelection Selection)? FindHealthyDry1vTier(
-                SidFontResolvedCell resolved,
-                string[] chipModels,
-                int maxWtRows)
-            {
-                static bool IsHealthyDry1v(SidFontTierSelection? sel) =>
-                    sel is not null
-                    && string.Equals(sel.Tier.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
-                    && !sel.Tier.NeedsFilter
-                    && sel.Tier.Layers.Count > 0
-                    && !SidFontArchive.TierHasNoWaveform(sel.Tier)
-                    && sel.Tier.Layers[0].ResolveFilter().FiltEnabled == 0;
-
-                var direct = SidFontStack.SelectBestTier(
-                    resolved.Cell,
-                    availableVoices: 1,
-                    chipModels,
-                    filterAllowed: false,
-                    maxWtRows: maxWtRows,
-                    preferredTierKind: SidFontTierKinds.Dry1v);
-                if (IsHealthyDry1v(direct))
-                    return (resolved, direct!);
-
-                SidFontCell? bestCell = null;
-                SidFontTierSelection? bestSel = null;
-                foreach (var cell in resolved.Entry.Cells)
-                {
-                    if (ReferenceEquals(cell, resolved.Cell))
-                        continue;
-                    var candSel = SidFontStack.SelectBestTier(
-                        cell,
-                        availableVoices: 1,
-                        chipModels,
-                        filterAllowed: false,
-                        maxWtRows: maxWtRows,
-                        preferredTierKind: SidFontTierKinds.Dry1v);
-                    if (!IsHealthyDry1v(candSel))
-                        continue;
-                    if (bestSel is null || candSel!.Tier.Loss < bestSel.Tier.Loss)
-                    {
-                        bestCell = cell;
-                        bestSel = candSel;
-                    }
-                }
-
-                return bestCell is not null && bestSel is not null
-                    ? (resolved with { Cell = bestCell }, bestSel)
-                    : null;
-            }
-
             var filteredPercs = exportedPercMetaByInstId
                 .Where(kv => kv.Key >= 1 && kv.Key <= instruments.Count
                     && (instruments[kv.Key - 1].FtPtr > 0 || instruments[kv.Key - 1].IsPerNoteFilter))
@@ -1359,6 +1303,75 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         var filteredCell = cell with { Tiers = exportableTiers };
         return SidFontStack.SelectBestTier(
             filteredCell, availableVoices, availableChips, filterAllowed, maxWtRows, preferredTierKind, maxVoicesPerChip);
+    }
+
+    private static (SidFontResolvedCell Resolved, SidFontTierSelection Selection)? FindHealthyDry1vTier(
+        SidFontResolvedCell resolved,
+        string[] chipModels,
+        int maxWtRows)
+    {
+        static bool IsHealthyDry1v(SidFontTierSelection? sel) =>
+            sel is not null
+            && string.Equals(sel.Tier.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
+            && !sel.Tier.NeedsFilter
+            && sel.Tier.Layers.Count > 0
+            && !SidFontArchive.TierHasNoWaveform(sel.Tier)
+            && sel.Tier.Layers[0].ResolveFilter().FiltEnabled == 0;
+
+        static SidFontTierSelection? SelectHealthyDry1v(SidFontCell cell, string[] chips, int maxWt)
+        {
+            var direct = SidFontStack.SelectBestTier(
+                cell,
+                availableVoices: 1,
+                chips,
+                filterAllowed: false,
+                maxWtRows: maxWt,
+                preferredTierKind: SidFontTierKinds.Dry1v);
+            if (IsHealthyDry1v(direct))
+                return direct;
+
+            var healthyTiers = cell.Tiers.Where(t => !SidFontArchive.TierHasNoWaveform(t)).ToList();
+            if (healthyTiers.Count == 0 || healthyTiers.Count == cell.Tiers.Count)
+                return null;
+            var filtered = cell with { Tiers = healthyTiers };
+            var retry = SidFontStack.SelectBestTier(
+                filtered,
+                availableVoices: 1,
+                chips,
+                filterAllowed: false,
+                maxWtRows: maxWt,
+                preferredTierKind: SidFontTierKinds.Dry1v);
+            return IsHealthyDry1v(retry) ? retry : null;
+        }
+
+        var directMatch = SelectHealthyDry1v(resolved.Cell, chipModels, maxWtRows);
+        if (directMatch is not null)
+            return (resolved, directMatch);
+
+        SidFontCell? bestCell = null;
+        SidFontTierSelection? bestSel = null;
+        bool bestSameReg = false;
+        foreach (var cell in resolved.Entry.Cells)
+        {
+            if (ReferenceEquals(cell, resolved.Cell))
+                continue;
+            var candSel = SelectHealthyDry1v(cell, chipModels, maxWtRows);
+            if (candSel is null)
+                continue;
+            bool sameReg = string.Equals(cell.Register, resolved.Cell.Register, StringComparison.OrdinalIgnoreCase);
+            if (bestSel is null
+                || (sameReg && !bestSameReg)
+                || (sameReg == bestSameReg && candSel.Tier.Loss < bestSel.Tier.Loss))
+            {
+                bestCell = cell;
+                bestSel = candSel;
+                bestSameReg = sameReg;
+            }
+        }
+
+        return bestCell is not null && bestSel is not null
+            ? (resolved with { Cell = bestCell }, bestSel)
+            : null;
     }
 
     private static LoudnessProfileEntry ComputeLayerLufsProfile(

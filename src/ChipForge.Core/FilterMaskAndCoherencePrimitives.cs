@@ -421,6 +421,19 @@ internal static class FilterMaskAndCoherencePrimitives
             }
         }
 
+        int sA = (ga.Sr >> 4) & 0x0F;
+        int sB = (gb.Sr >> 4) & 0x0F;
+        dist += 0.30 * (Math.Abs(sA - sB) / 15.0);
+        // Smooth decaying-pluck (s == 0) vs. sustaining-tone (s > 0) mismatch
+        if ((sA == 0) != (sB == 0))
+        {
+            int sNonZero = sA > 0 ? sA : sB;
+            int dZero = sA == 0 ? (ga.Ad & 0x0F) : (gb.Ad & 0x0F);
+            // Shorter decay on the S=0 patch amplifies the sustain discontinuity continuously
+            double decayFactor = Math.Clamp((13.0 - dZero) / 8.0, 0.25, 1.0);
+            dist += 0.50 * (sNonZero / 15.0) * decayFactor;
+        }
+
         return dist;
     }
 

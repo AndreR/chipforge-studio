@@ -655,6 +655,13 @@ public sealed partial class SidFontBuilderService
         return false;
     }
 
+    private static bool IsSustainingDuration(string? dur) =>
+        string.Equals(dur, "long", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(dur, "sustained", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTierZeroSustain(SidFontTier tier) =>
+        tier.Layers.Count > 0 && tier.Layers.All(l => ((l.ResolveGenome().Sr >> 4) & 0x0F) == 0);
+
     private bool TryHandleCrossCellAnchorAlias(
         BuildRunContext ctx,
         MelodicWorkItem item,
@@ -673,12 +680,25 @@ public sealed partial class SidFontBuilderService
         {
             SidFontCell? anchorCell = null;
             SidFontTier? anchorTier = null;
+            bool targetSustains = SidFontCellKey.TryParse(item.CellKey, out _, out string targetDur, out _, out _)
+                && IsSustainingDuration(targetDur);
             lock (ctx.Sync)
             {
                 if (ctx.EntryMap.TryGetValue(item.EntryId, out var curE) && curE.Cells.Count > 0)
                 {
                     anchorCell = curE.Cells
-                        .Where(c => c.Tiers.Count > 0)
+                        .Where(c =>
+                        {
+                            if (c.Tiers.Count == 0)
+                                return false;
+                            if (targetSustains && string.Equals(c.Duration, "short", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var bt = c.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
+                                if (bt is not null && IsTierZeroSustain(bt))
+                                    return false;
+                            }
+                            return true;
+                        })
                         .OrderByDescending(c => string.Equals(c.Register, "mid", StringComparison.OrdinalIgnoreCase)
                             && string.Equals(c.Duration, "long", StringComparison.OrdinalIgnoreCase))
                         .ThenBy(c => c.Tiers.Min(t => t.Loss))
@@ -1451,8 +1471,14 @@ public sealed partial class SidFontBuilderService
         var bestUpgradeForTarget = new Dictionary<string, (string SrcKey, SidFontTier SrcTier, float ExactLoss)>(StringComparer.OrdinalIgnoreCase);
         foreach (var (targetKey, info) in candidateTargets)
         {
-            if (!SidFontCellKey.TryParse(targetKey, out _, out _, out _, out string tArt))
+            if (!SidFontCellKey.TryParse(targetKey, out _, out string tDur, out _, out string tArt))
                 continue;
+
+            bool targetIsSustainingDur = IsSustainingDuration(tDur);
+            SidFontCell? targetEffCell = info.RealCell
+                ?? (info.Alias is not null && realCells.TryGetValue(info.Alias.Target, out var alCell) ? alCell : null);
+            bool targetHasSustain = targetEffCell is not null
+                && targetEffCell.Tiers.Any(t => t.Layers.Count > 0 && !IsTierZeroSustain(t));
 
             bool isMissingTarget = !info.IsReal && info.Alias is null;
             // Pure float tie-breaker (1e-4f) without artificial hysteresis; Phase 3 preserves any better per-kind tiers on real cells.
@@ -1468,12 +1494,20 @@ public sealed partial class SidFontBuilderService
             {
                 if (string.Equals(targetKey, src.Key, StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (!SidFontCellKey.TryParse(src.Key, out _, out _, out _, out string srcArt))
+                if (!SidFontCellKey.TryParse(src.Key, out _, out string srcDur, out _, out string srcArt))
                     continue;
                 if (!isMissingTarget && !string.Equals(tArt, srcArt, StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 SidFontTier srcTier = src.BestTier!;
+                if (targetIsSustainingDur
+                    && string.Equals(srcDur, "short", StringComparison.OrdinalIgnoreCase)
+                    && IsTierZeroSustain(srcTier)
+                    && (targetHasSustain || isMissingTarget))
+                {
+                    continue;
+                }
+
                 if (!srcTier.CrossEvalMatrix!.TryGetValue(targetKey, out float matrixLoss))
                     continue;
                 if (!float.IsFinite(matrixLoss) || matrixLoss < 0f || matrixLoss > bestMatrixLoss)
@@ -1608,6 +1642,12 @@ public sealed partial class SidFontBuilderService
             if (string.Equals(finalSrcForB, bKey, StringComparison.OrdinalIgnoreCase) || !realCells.ContainsKey(finalSrcForB))
                 continue;
 
+            var bCell = bInfo.RealCell;
+            var bBestTier = bCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
+            bool bIsShortZeroSustain = string.Equals(bCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                && bBestTier is not null
+                && IsTierZeroSustain(bBestTier);
+
             // Pick a candidate target (that isn't wB.SrcKey, isn't a real cell protected as a source, and hasn't already been relocated)
             string? c1Key = relocationCandidates.FirstOrDefault(d =>
                 !string.Equals(d, wB.SrcKey, StringComparison.OrdinalIgnoreCase) &&
@@ -1616,6 +1656,8 @@ public sealed partial class SidFontBuilderService
                 !relocatedOriginalTo.ContainsValue(d) &&
                 !aliasMap.Values.Any(a => string.Equals(a.Target, d, StringComparison.OrdinalIgnoreCase)) &&
                 !bestUpgradeForTarget.Values.Any(u => string.Equals(u.SrcKey, d, StringComparison.OrdinalIgnoreCase)) &&
+                (!bIsShortZeroSustain || !SidFontCellKey.TryParse(d, out _, out string dDur, out _, out _) || !IsSustainingDuration(dDur)
+                    || (realCells.TryGetValue(d, out var dCellS) && !dCellS.Tiers.Any(t => t.Layers.Count > 0 && !IsTierZeroSustain(t)))) &&
                 (bHas1Sid || !realCells.TryGetValue(d, out var dCell) || !dCell.Tiers.Any(t => t.Chips.Count <= 1 && t.Layers.Count > 0)));
             if (c1Key is null || !SidFontCellKey.TryParse(c1Key, out string cReg, out string cDur, out string cVel, out string cArt))
                 continue;
@@ -1635,8 +1677,6 @@ public sealed partial class SidFontBuilderService
             if (targetByKey is null || !targetByKey.TryGetValue(c1Key, out var c1Target))
                 continue;
 
-            var bCell = bInfo.RealCell;
-            var bBestTier = bCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
             float c1CurrentLoss = realCells.TryGetValue(c1Key, out var existingC1Cell) && existingC1Cell.Tiers.Count > 0
                 ? existingC1Cell.Tiers.Min(t => t.Loss)
                 : (aliasMap.TryGetValue(c1Key, out var c1Al) && c1Al.EvalLoss is { } alLoss ? alLoss : float.PositiveInfinity);
@@ -1779,11 +1819,21 @@ public sealed partial class SidFontBuilderService
 
                 if (ceTarget is not null)
                 {
+                    bool p3Sustaining = SidFontCellKey.TryParse(targetKey, out _, out string p3Dur, out _, out _)
+                        && IsSustainingDuration(p3Dur);
                     var srcBestByKind = new Dictionary<string, (SidFontTier Tier, float Loss)>(StringComparer.OrdinalIgnoreCase);
                     foreach (var st in srcCell.Tiers)
                     {
                         if (st.Layers.Count == 0)
                             continue;
+                        if (p3Sustaining
+                            && string.Equals(srcCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                            && IsTierZeroSustain(st)
+                            && existingByKind.TryGetValue(st.Kind, out var exTier)
+                            && !IsTierZeroSustain(exTier))
+                        {
+                            continue;
+                        }
                         float stLoss;
                         if (exactLossCache is not null)
                         {

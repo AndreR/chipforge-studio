@@ -1,0 +1,707 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using ChipForge.Core;
+using ChipForge.Core.Autotune;
+using ChipForge.Core.SidFont;
+
+namespace ChipForge.Tests;
+
+public sealed class Stage6QualityAndSovereigntyTests
+{
+    [Fact]
+    public void HighSpeedMultiplexing_SkippedOnMultiSidAndSidFont_NoOctaveArpeggioClones()
+    {
+        static void AssertNoOctaveCloneForBass(int numSids)
+        {
+            var sfBass = new InstrumentDef
+            {
+                Id = 72,
+                Name = "SF Bass",
+                Ad = 0x09,
+                Sr = 0xD8, // BaseS = 13
+                GateTimer = Gt2Constants.DefaultGateTimer,
+                FirstWave = Gt2Constants.FirstWaveTestGate,
+                IsAutotunedMelodic = true,
+                BaseProg = 33,
+                SidFontEntryId = "gm_033",
+            };
+            var preseededWavetables = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+            {
+                [72] = [(0x21, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+            };
+
+            var events = new List<QuantizedEvent>();
+            int eid = 1;
+            int[] startRows = [0, 6, 12];
+            int fillerVoices = numSids * 3 - 1;
+
+            foreach (int r0 in startRows)
+            {
+                int r1 = r0 + 4;
+                // Primary SidFont bass note on V3 (ch = 2)
+                events.Add(new QuantizedEvent
+                {
+                    Id = eid++,
+                    R0 = r0,
+                    R1 = r1,
+                    Pitch = 36,
+                    Vel = 110,
+                    Dyn = 0.95,
+                    Prog = 33,
+                    Progs = [33],
+                    Trk = 1,
+                    Prio = 10,
+                    PrefCh = 2,
+                    LockCh = numSids >= 2 ? 2 : null,
+                    IsBassRole = true,
+                    ForcedInst = 72,
+                });
+
+                // Occupy all remaining voices on the chip(s)
+                for (int fi = 0; fi < fillerVoices; fi++)
+                {
+                    events.Add(new QuantizedEvent
+                    {
+                        Id = eid++,
+                        R0 = r0,
+                        R1 = r1,
+                        Pitch = 60 + fi * 2,
+                        Vel = 100,
+                        Dyn = 0.90,
+                        Prog = 40 + (fi % 8),
+                        Progs = [40 + (fi % 8)],
+                        Trk = 10 + fi,
+                        Prio = 8,
+                        PrefCh = fi == 0 ? 0 : (fi == 1 ? 1 : (int?)null),
+                    });
+                }
+
+                // Simultaneous +12st accompaniment note on separate track so it gets dropped
+                events.Add(new QuantizedEvent
+                {
+                    Id = eid++,
+                    R0 = r0,
+                    R1 = r1,
+                    Pitch = 48,
+                    Vel = 45,
+                    Dyn = 0.35,
+                    Prog = 81,
+                    Progs = [81],
+                    Trk = 99,
+                    Prio = 1,
+                    IsAccompaniment = true,
+                });
+            }
+
+            var res = ChannelAllocator.AllocateChannels(
+                events,
+                totalRows: 18,
+                autotune: false,
+                secPerRow: 0.08,
+                sidModel: "8580",
+                barRows: 16,
+                multispeed: 4,
+                numSids: numSids,
+                preseededInstruments: [sfBass],
+                preseededWavetables: preseededWavetables);
+
+            Assert.DoesNotContain(res.Instruments, ins => ins.Name.Contains("+8v", StringComparison.Ordinal));
+
+            var usedBassInst = res.Instruments[72 - 1];
+            Assert.True(usedBassInst.WtPtr >= 1 && usedBassInst.WtPtr <= res.Tables.WtL.Count);
+            var visited = new HashSet<int>();
+            int wtIdx = usedBassInst.WtPtr;
+            while (wtIdx >= 1 && wtIdx <= res.Tables.WtL.Count && visited.Add(wtIdx))
+            {
+                byte lw = res.Tables.WtL[wtIdx - 1];
+                byte rw = res.Tables.WtR[wtIdx - 1];
+                if (lw == Gt2Constants.TableEndJump)
+                    break;
+                Assert.NotEqual((byte)0x0C, rw);
+                wtIdx++;
+            }
+
+            Assert.Contains(res.ChRows, col => col.Any(row => row.Inst == 72));
+        }
+
+        AssertNoOctaveCloneForBass(numSids: 3);
+        AssertNoOctaveCloneForBass(numSids: 1);
+    }
+
+    [Fact]
+    public void ApplyExpressiveMidiTempos_DoesNotEmitLegacyMasterVolJitter_WithoutExplicitTimeline()
+    {
+        const int numCh = 9;
+        const int totalRows = 32;
+        var built = SidTables.BuildTablesAndInstruments(new List<List<int>>(), sidModel: "8580", multispeed: 4);
+
+        var chRows = new TrackerRow[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chRows[c] = Enumerable.Range(0, totalRows).Select(_ => TrackerRow.Empty).ToArray();
+            for (int r = 0; r < totalRows; r += 4)
+            {
+                chRows[c][r] = new TrackerRow { Note = 0x80, Inst = 1 };
+            }
+        }
+
+        var tempos = new List<(int Tick, int TempoUs)>
+        {
+            (0, 500000),
+            (960, 545454),
+            (1920, 461538),
+        };
+
+        var (_, tempoLog) = ChannelAllocator.ApplyExpressiveMidiTempos(
+            chRows,
+            tempos,
+            minT: 0,
+            grid: 120.0,
+            division: 480,
+            totalRows: totalRows,
+            tables: built.Tables,
+            multispeed: 4,
+            instruments: built.Instruments);
+
+        Assert.True(tempoLog.Count >= 2);
+        for (int c = 0; c < numCh; c++)
+        {
+            for (int r = 0; r < totalRows; r++)
+            {
+                Assert.NotEqual(Gt2Constants.CmdSetMasterVol, chRows[c][r].Cmd);
+            }
+        }
+    }
+
+    [Fact]
+    public void Stage2Percussion_3Sid_UsesFreeSid3VoiceBeforeSpillingToMelodicSid2()
+    {
+        const int numCh = 9;
+        const int totalRows = 16;
+        const int barRows = 16;
+        var built = SidTables.BuildTablesAndInstruments(new List<List<int>>(), sidModel: "8580", multispeed: 4);
+
+        var chRows = new TrackerRow[numCh][];
+        var chActiveEv = new QuantizedEvent?[numCh][];
+        var chPitchAt = new int[numCh][];
+        var chR0At = new int[numCh][];
+        var chInstAt = new int[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chRows[c] = Enumerable.Range(0, totalRows).Select(_ => TrackerRow.Empty).ToArray();
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            chPitchAt[c] = new int[totalRows];
+            chR0At[c] = new int[totalRows];
+            chInstAt[c] = new int[totalRows];
+        }
+
+        // Foreground melody active on SID2_V1 (ch = 3) and SID2_V2 (ch = 4)
+        var mel1 = new QuantizedEvent { Id = 1, R0 = 0, R1 = 8, Pitch = 72, Vel = 100, Dyn = 0.90, Prog = 40, Trk = 1 };
+        var mel2 = new QuantizedEvent { Id = 2, R0 = 0, R1 = 8, Pitch = 67, Vel = 95, Dyn = 0.85, Prog = 41, Trk = 2 };
+        chRows[3][0] = new TrackerRow { Note = 0x9C, Inst = 1 };
+        chRows[4][0] = new TrackerRow { Note = 0x97, Inst = 1 };
+        for (int r = 0; r < 8; r++)
+        {
+            chActiveEv[3][r] = mel1;
+            chActiveEv[4][r] = mel2;
+        }
+
+        // Simultaneous Kick + Snare + Closed HiHat on row 0; SID3_V1 (ch = 6) is completely free/silent.
+        var percEvents = new List<QuantizedEvent>
+        {
+            new() { Id = 10, R0 = 0, R1 = 1, Pitch = 36, Vel = 115, Dyn = 1.0, Prog = GmPrograms.PercTimpani, RawDrumNote = 36, IsDrum = true },
+            new() { Id = 11, R0 = 0, R1 = 1, Pitch = 38, Vel = 110, Dyn = 0.95, Prog = GmPrograms.PercSnare, RawDrumNote = 38, IsDrum = true },
+            new() { Id = 12, R0 = 0, R1 = 1, Pitch = 42, Vel = 90, Dyn = 0.80, Prog = GmPrograms.PercShaker, RawDrumNote = 42, IsDrum = true },
+        };
+
+        var percPlacedMeta = new Dictionary<(int Ch, int Row), PercPlacedMeta>();
+        Stage2Percussion.MultiplexStage2Percussion(
+            percEvents,
+            totalRows,
+            barRows,
+            chRows,
+            chActiveEv,
+            chPitchAt,
+            chR0At,
+            chInstAt,
+            built.Instruments,
+            new Dictionary<int, int>(),
+            percPlacedMeta: percPlacedMeta,
+            tables: built.Tables,
+            multispeed: 4);
+
+        Assert.True(percPlacedMeta.ContainsKey((8, 0)), "Expected high-priority percussion on SID3_V3 (ch=8).");
+        Assert.True(percPlacedMeta.ContainsKey((7, 0)), "Expected second percussion hit on SID3_V2 (ch=7).");
+        Assert.True(percPlacedMeta.TryGetValue((6, 0), out var hhMeta), "Expected Closed HiHat on free SID3_V1 (ch=6).");
+        Assert.Equal(GmPrograms.PercShaker, hhMeta.Prog);
+        Assert.InRange(chRows[6][0].Note, Gt2Constants.NoteMin, Gt2Constants.NoteMax);
+
+        Assert.Equal(Gt2Constants.NoteRest, chRows[5][0].Note);
+        Assert.False(percPlacedMeta.ContainsKey((5, 0)));
+    }
+
+    [Fact]
+    public void FilterSovereignty_PhraseDryTwinTracks_EnforcesConsistentDryAcrossEntirePhraseAndRestoresNextPhrase()
+    {
+        var tables = new SongTables();
+        tables.FtL.AddRange([Gt2Constants.FilterLp, 0x00, Gt2Constants.TableEndJump]);
+        tables.FtR.AddRange([0x82, 0x30, 0x00]); // Mask = 0x02 (ch 1)
+
+        var instFiltered = new InstrumentDef
+        {
+            Id = 1,
+            Name = "Filtered Lead",
+            Ad = 0x04,
+            Sr = 0xA4,
+            WtPtr = 1,
+            FtPtr = 1,
+            IsPerNoteFilter = true,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+        };
+        var instDryTwin = new InstrumentDef
+        {
+            Id = 2,
+            Name = "Dry Twin Lead",
+            Ad = 0x04,
+            Sr = 0xA4,
+            WtPtr = 1,
+            FtPtr = 0,
+            IsPerNoteFilter = false,
+            IsExplicitlyDryLayer = true,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+        };
+        var instruments = new List<InstrumentDef> { instFiltered, instDryTwin };
+
+        const int totalRows = 32;
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = Enumerable.Range(0, totalRows).Select(_ => TrackerRow.Empty).ToArray();
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+        }
+
+        int[] noteRows = [0, 4, 8, 12, 16, 20, 24, 28];
+        int eid = 1;
+        foreach (int r0 in noteRows)
+        {
+            var ev = new QuantizedEvent
+            {
+                Id = eid++,
+                R0 = r0,
+                R1 = r0 + 4,
+                Pitch = 64 + (r0 % 7),
+                Vel = 100,
+                Dyn = 0.85,
+                Prog = 80,
+                Trk = 1,
+            };
+            // Row 16 uses legato (Inst == 0) to verify restoring back to filtered inst 1 at Phrase 1 start.
+            byte rowInst = r0 == 16 ? (byte)0 : (byte)1;
+            chRows[1][r0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + 36), Inst = rowInst };
+            for (int r = r0; r < r0 + 4; r++)
+                chActiveEv[1][r] = ev;
+        }
+
+        var origInstFp = new Dictionary<int, int> { [1] = 1 };
+        var dryTwins = new Dictionary<int, Stage3Fx.DryTwinFallback> { [1] = new(2, 0.40) };
+        var phraseDryTwinTracksByChip = new Dictionary<(int ChipIdx, int SecId), HashSet<int>>
+        {
+            [(0, 0)] = [1], // Track 1 is DryTwin only in Phrase 0 (rows 0..15)
+        };
+
+        Stage3Fx.ApplyStage3FilterSovereignty(
+            chRows,
+            chActiveEv,
+            totalRows,
+            instruments,
+            tables,
+            origInstFp,
+            secFtMap: null,
+            getSecIdFn: r => r < 16 ? 0 : 1,
+            multispeed: 4,
+            barRows: 16,
+            dryTwinFallbacks: dryTwins,
+            secPerRow: 0.08,
+            chipIdx: 0,
+            phraseDryTwinTracksByChip: phraseDryTwinTracksByChip);
+
+        foreach (int r0 in new[] { 0, 4, 8, 12 })
+        {
+            Assert.Equal((byte)2, chRows[1][r0].Inst);
+        }
+
+        Assert.Equal((byte)1, chRows[1][16].Inst);
+    }
+
+    [Fact]
+    public void FilterSovereignty_PostStage32Pass_ClearsRedundant0x0A_AndUntrapsDryDrumAfterFilteredDrum()
+    {
+        var tables = new SongTables();
+        tables.FtL.AddRange([Gt2Constants.FilterLp, 0x00, Gt2Constants.TableEndJump]);
+        tables.FtR.AddRange([0x84, 0x40, 0x00]); // Mask = 0x04 (V3 / lc = 2), steady cutoff 0x40
+
+        var instFilteredDrum = new InstrumentDef
+        {
+            Id = 1,
+            Name = "Filtered Drum",
+            Ad = 0x04,
+            Sr = 0x02,
+            WtPtr = 1,
+            FtPtr = 1,
+            IsPerNoteFilter = true,
+            IsAutotunedPerc = true,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+        };
+        var instDryDrum = new InstrumentDef
+        {
+            Id = 2,
+            Name = "Dry Drum",
+            Ad = 0x04,
+            Sr = 0x02,
+            WtPtr = 1,
+            FtPtr = 0,
+            IsPerNoteFilter = false,
+            IsAutotunedPerc = true,
+            IsExplicitlyDryLayer = true,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+        };
+        var instruments = new List<InstrumentDef> { instFilteredDrum, instDryDrum };
+
+        const int totalRows = 8;
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = Enumerable.Range(0, totalRows).Select(_ => TrackerRow.Empty).ToArray();
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+        }
+
+        // Row 0: V3 (lc = 2) triggers filtered per-note drum.
+        var evFilt = new QuantizedEvent { Id = 1, R0 = 0, R1 = 1, Pitch = 48, Vel = 100, Dyn = 1.0, IsDrum = true };
+        chRows[2][0] = new TrackerRow { Note = 0x80, Inst = 1 };
+        chActiveEv[2][0] = evFilt;
+
+        // Row 1: key-off on V3 + redundant 0x0A repeating identical non-sweeping FtPtr = 1.
+        chRows[2][1] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+        chRows[0][1] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetFilterPtr, Data = 1 };
+
+        // Row 4: explicitly dry drum on V3 with no other voice writing $D417.
+        var evDry = new QuantizedEvent { Id = 2, R0 = 4, R1 = 5, Pitch = 52, Vel = 100, Dyn = 1.0, IsDrum = true };
+        chRows[2][4] = new TrackerRow { Note = 0x84, Inst = 2 };
+        chActiveEv[2][4] = evDry;
+
+        Stage3Fx.ApplyStage3FilterSovereignty(
+            chRows,
+            chActiveEv,
+            totalRows,
+            instruments,
+            tables,
+            origInstFp: new Dictionary<int, int> { [1] = 1 },
+            secFtMap: null,
+            getSecIdFn: _ => 0,
+            multispeed: 4,
+            barRows: 16,
+            secPerRow: 0.08);
+
+        Assert.Equal(Gt2Constants.CmdNone, chRows[0][1].Cmd);
+        Assert.Equal((byte)0, chRows[0][1].Data);
+
+        int? row4FilterPtr = null;
+        for (int c = 0; c < 3; c++)
+        {
+            if (chRows[c][4].Cmd == Gt2Constants.CmdSetFilterPtr)
+            {
+                row4FilterPtr = chRows[c][4].Data;
+                break;
+            }
+        }
+        Assert.NotNull(row4FilterPtr);
+        Assert.InRange(row4FilterPtr.Value, 1, tables.FtR.Count);
+        byte row4Mask = (byte)(tables.FtR[row4FilterPtr.Value - 1] & 0x07);
+        Assert.Equal((byte)0, (byte)(row4Mask & 0x04));
+    }
+
+    [Fact]
+    public void PhysicalAttackShortening_ShortensSlowAttackPadOn70msNote_RegardlessOfHighVelocity()
+    {
+        var synthStrings = new InstrumentDef
+        {
+            Id = 72,
+            Name = "SynthStrings",
+            Ad = 0x93, // BaseA = 9 (250ms), D = 3
+            Sr = 0x8A, // BaseS = 8
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+            IsAutotunedMelodic = true,
+            BaseProg = 50,
+        };
+        var preseededWavetables = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [72] = [(0x41, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+        };
+
+        var ev = new QuantizedEvent
+        {
+            Id = 1,
+            R0 = 0,
+            R1 = 1,
+            Pitch = 60,
+            Vel = 115,
+            Dyn = 0.90,
+            Prog = 50,
+            Progs = [50],
+            Trk = 1,
+            ForcedInst = 72,
+        };
+
+        var res = ChannelAllocator.AllocateChannels(
+            [ev],
+            totalRows: 4,
+            autotune: false,
+            secPerRow: 0.07,
+            sidModel: "8580",
+            barRows: 16,
+            multispeed: 4,
+            numSids: 1,
+            preseededInstruments: [synthStrings],
+            preseededWavetables: preseededWavetables);
+
+        TrackerRow? hit = null;
+        for (int c = 0; c < res.ChRows.Length; c++)
+        {
+            if (res.ChRows[c][0].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+            {
+                hit = res.ChRows[c][0];
+                break;
+            }
+        }
+        Assert.NotNull(hit);
+        byte effAd = hit.Value.Cmd == Gt2Constants.CmdSetAd
+            ? hit.Value.Data
+            : res.Instruments[hit.Value.Inst - 1].Ad;
+        int attackNibble = (effAd >> 4) & 0x0F;
+        int decayNibble = effAd & 0x0F;
+        Assert.InRange(attackNibble, 0, 4);
+        Assert.Equal(3, decayNibble);
+        // At Dyn=0.90 (scaledS=7 < BaseS=8), baking into an SR+AD clone must preserve both shortened attack and scaled sustain.
+        Assert.NotEqual(Gt2Constants.CmdSetAd, hit.Value.Cmd);
+        Assert.Equal((byte)0x7A, res.Instruments[hit.Value.Inst - 1].Sr);
+    }
+
+    [Fact]
+    public unsafe void ComputeLayerSeamDistance_PenalizesZeroSustainPluckVsSustainedTone()
+    {
+        NativeSidGenome MakeTriGenome(byte ad, byte sr)
+        {
+            var g = new NativeSidGenome
+            {
+                Ad = ad,
+                Sr = sr,
+                GateTimer = Gt2Constants.DefaultGateTimer,
+                FirstWave = Gt2Constants.FirstWaveTestGate,
+                WtLen = 1,
+                WtLoop = -1,
+                PtInit = 0x0800,
+                MaxGateSec = 1.0f,
+                DurRows = 8,
+            };
+            g.WtWave[0] = 0x11;
+            g.WtNote[0] = 0x00;
+            return g;
+        }
+
+        NativeFilterSpec noFilter = default;
+        // Identical waveform/filter (0x11, no filter) and shared Ad (0x05), differing only in Sr.
+        var gPluck = MakeTriGenome(ad: 0x05, sr: 0x02);
+        var gSust7 = MakeTriGenome(ad: 0x05, sr: 0x73);
+        var gSust8 = MakeTriGenome(ad: 0x05, sr: 0x83);
+
+        var layerPluck = SidFontLayer.FromNative(in gPluck, in noFilter, "8580");
+        var layerSust7 = SidFontLayer.FromNative(in gSust7, in noFilter, "8580");
+        var layerSust8 = SidFontLayer.FromNative(in gSust8, in noFilter, "8580");
+
+        double pluckVsSustDist = FilterMaskAndCoherencePrimitives.ComputeLayerSeamDistance(layerPluck, layerSust7);
+        double sustVsSustDist = FilterMaskAndCoherencePrimitives.ComputeLayerSeamDistance(layerSust7, layerSust8);
+
+        Assert.True(pluckVsSustDist >= 0.25, $"Expected pluck vs sustained seam distance >= 0.25, got {pluckVsSustDist:F4}");
+        Assert.True(pluckVsSustDist > sustVsSustDist, $"Expected pluck vs sustained ({pluckVsSustDist:F4}) > sustained vs sustained ({sustVsSustDist:F4})");
+    }
+
+    [Fact]
+    public void Stage2Percussion_DryHfDrum_AvoidsLpFilteredPrimaryPercChip()
+    {
+        const int numCh = 9;
+        const int totalRows = 16;
+        var chRows = new TrackerRow[numCh][];
+        var chActiveEv = new QuantizedEvent?[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+        }
+
+        var tables = new SongTables();
+        // FT(1): LP filter on all 3 voices (0x90:07 00:20 FF:00) assigned to SID3 (chip 2).
+        tables.FtL.Add(0x90); tables.FtR.Add(0x07);
+        tables.FtL.Add(0x00); tables.FtR.Add(0x20);
+        tables.FtL.Add(Gt2Constants.TableEndJump); tables.FtR.Add(0x00);
+
+        var dryHiHat = new InstrumentDef
+        {
+            Id = 1,
+            Name = "DryHiHat",
+            Ad = 0x05,
+            Sr = 0x02,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+            IsAutotunedPerc = true,
+            FtPtr = 0,
+        };
+        var instruments = new List<InstrumentDef> { dryHiHat };
+        var percEv = new QuantizedEvent
+        {
+            Id = 1,
+            R0 = 0,
+            R1 = 1,
+            Pitch = 42,
+            RawDrumNote = 42,
+            Vel = 100,
+            Dyn = 0.8,
+            Prog = GmPrograms.PercShaker,
+            Progs = [GmPrograms.PercShaker],
+            IsDrum = true,
+            ForcedInst = 1,
+        };
+        var secFtMapByChip = new Dictionary<int, Dictionary<int, int>>
+        {
+            [2] = new Dictionary<int, int> { [0] = 1 },
+        };
+
+        var chPitchAt = new int[numCh][];
+        var chR0At = new int[numCh][];
+        var chInstAt = new int[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chPitchAt[c] = new int[totalRows];
+            chR0At[c] = new int[totalRows];
+            chInstAt[c] = new int[totalRows];
+        }
+
+        Stage2Percussion.MultiplexStage2Percussion(
+            [percEv],
+            totalRows,
+            barRows: 16,
+            chRows,
+            chActiveEv,
+            chPitchAt,
+            chR0At,
+            chInstAt,
+            instruments,
+            new Dictionary<int, int> { [1] = 0 },
+            new Dictionary<string, LoudnessProfileEntry>(),
+            percPlacedMeta: null,
+            percInstMap: null,
+            tables: tables,
+            multispeed: 4,
+            secFtMapByChip: secFtMapByChip,
+            getSecIdFn: _ => 0,
+            allowClassicFallback: false);
+
+        // SID3 (ch 6,7,8) is LP-filtered; dry HF HiHat should pick an unfiltered channel on SID2/SID1.
+        int placedCh = -1;
+        for (int c = 0; c < numCh; c++)
+        {
+            if (chRows[c][0].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+            {
+                placedCh = c;
+                break;
+            }
+        }
+        Assert.InRange(placedCh, 0, 5);
+    }
+
+    [Fact]
+    public void FilterSovereignty_PostStage32Pass_UpdatesExistingHigher0x0A_AndUsesMaskHoldForSweep()
+    {
+        const int totalRows = 8;
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+        }
+
+        var tables = new SongTables();
+        // FT(1): Sweeping LP filter on V1+V3 (0x90:25 00:10 08:02 FF:00)
+        tables.FtL.Add(0x90); tables.FtR.Add(0x25);
+        tables.FtL.Add(0x00); tables.FtR.Add(0x10);
+        tables.FtL.Add(0x08); tables.FtR.Add(0x02);
+        tables.FtL.Add(Gt2Constants.TableEndJump); tables.FtR.Add(0x00);
+
+        var filtLead = new InstrumentDef
+        {
+            Id = 1,
+            Name = "FiltSweepLead",
+            Ad = 0x08,
+            Sr = 0xC8,
+            FtPtr = 1,
+            IsPerNoteFilter = true,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+        };
+        var dryDrum = new InstrumentDef
+        {
+            Id = 2,
+            Name = "DryDrum",
+            Ad = 0x04,
+            Sr = 0x02,
+            FtPtr = 0,
+            IsAutotunedPerc = true,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+        };
+        var instruments = new List<InstrumentDef> { filtLead, dryDrum };
+
+        // Row 0: V1 triggers sweeping filter (0x05 = V1+V3).
+        chRows[0][0] = new TrackerRow { Note = 0x70, Inst = 1 };
+        // Row 4: V3 triggers dry drum while V1 sustains, with an existing 0x0A on V3 (ch 2) pointing to FT(1).
+        chRows[2][4] = new TrackerRow { Note = 0x6C, Inst = 2, Cmd = Gt2Constants.CmdSetFilterPtr, Data = 1 };
+
+        Stage3Fx.ApplyStage3FilterSovereignty(
+            chRows,
+            chActiveEv,
+            totalRows,
+            instruments,
+            tables,
+            origInstFp: new Dictionary<int, int> { [1] = 1 },
+            secFtMap: null,
+            getSecIdFn: _ => 0,
+            multispeed: 4,
+            barRows: 16,
+            secPerRow: 0.08);
+
+        // Must update V3's existing 0x0A in-place (not emit a competing lower-channel 0x0A)
+        Assert.Equal(Gt2Constants.CmdNone, chRows[0][4].Cmd);
+        Assert.Equal(Gt2Constants.CmdNone, chRows[1][4].Cmd);
+        Assert.Equal(Gt2Constants.CmdSetFilterPtr, chRows[2][4].Cmd);
+
+        int fixFp = chRows[2][4].Data;
+        Assert.InRange(fixFp, 2, tables.FtL.Count - 1);
+        Assert.Equal((byte)0x90, tables.FtL[fixFp - 1]);
+        // Mask keeps V1 (bit 0) and clears V3 (bit 2).
+        Assert.Equal((byte)0x01, (byte)(tables.FtR[fixFp - 1] & 0x07));
+        // Header-only mask-hold ends immediately (FF:00) so the live cutoff is NOT reset to Step 0.
+        Assert.Equal(Gt2Constants.TableEndJump, tables.FtL[fixFp]);
+    }
+}

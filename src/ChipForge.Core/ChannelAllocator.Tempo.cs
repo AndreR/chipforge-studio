@@ -291,16 +291,12 @@ public static partial class ChannelAllocator
         int division,
         int totalRows,
         int? overrideTempo = null,
-        IReadOnlyList<QuantizedEvent>? quantizedEvents = null,
         int? origTotalRows = null,
         int? stropheStride = null,
         bool enableMicroEq = true,
-        bool noMasterVol = false,
         SongTables? tables = null,
         int multispeed = 1,
-        string sidModel = "8580",
         List<InstrumentDef>? instruments = null,
-        IEnumerable<string>? sidModels = null,
         bool isNtsc = false)
     {
         if (totalRows <= 0)
@@ -801,174 +797,6 @@ public static partial class ChannelAllocator
         }
 
         SyncSid3TempoRows(chRows, totalRows, instruments, tables);
-
-        bool hasExplicitMasterVol = false;
-        for (int cMv = 0; cMv < numCh && !hasExplicitMasterVol; cMv++)
-        {
-            int rLim = Math.Min(totalRows, chRows[cMv].Length);
-            for (int rMv = 0; rMv < rLim; rMv++)
-            {
-                if (chRows[cMv][rMv].Cmd == Gt2Constants.CmdSetMasterVol)
-                {
-                    hasExplicitMasterVol = true;
-                    break;
-                }
-            }
-        }
-
-        int numSidsMv = Math.Max(1, numCh / 3);
-        string[] chipModelsMv = DualSid.ResolveSidModels(sidModel, numSidsMv, sidModels);
-        if (!hasExplicitMasterVol && !noMasterVol && chipModelsMv.All(m => m == "8580") && quantizedEvents is { Count: > 0 } && totalRows > 0)
-        {
-            var rowActiveDyns = new List<double>[totalRows];
-            for (int r = 0; r < totalRows; r++)
-                rowActiveDyns[r] = [];
-            foreach (var e in quantizedEvents)
-            {
-                int er0 = Math.Max(0, e.R0);
-                int er1 = Math.Min(totalRows, e.R1);
-                for (int rk = er0; rk < er1; rk++)
-                    rowActiveDyns[rk].Add(e.Dyn);
-            }
-
-            var rowDyn = new double?[totalRows];
-            for (int r = 0; r < totalRows; r++)
-            {
-                if (rowActiveDyns[r].Count > 0)
-                    rowDyn[r] = rowActiveDyns[r].Average();
-            }
-
-            var validAvgs = new List<double>();
-            double lastValid = 0.75;
-            var smoothedDyn = new double[totalRows];
-            for (int r = 0; r < totalRows; r++)
-            {
-                double sumW = 0.0;
-                int cntW = 0;
-                int wEnd = Math.Min(totalRows, r + 5);
-                for (int k = Math.Max(0, r - 3); k < wEnd; k++)
-                {
-                    if (rowDyn[k] is { } dVal)
-                    {
-                        sumW += dVal;
-                        cntW++;
-                    }
-                }
-                double avgV;
-                if (cntW > 0)
-                {
-                    avgV = sumW / cntW;
-                    lastValid = avgV;
-                    validAvgs.Add(avgV);
-                }
-                else
-                {
-                    avgV = lastValid;
-                }
-                smoothedDyn[r] = avgV;
-            }
-
-            if (validAvgs.Count == 0)
-                validAvgs.Add(0.75);
-            validAvgs.Sort();
-            int nSa = validAvgs.Count;
-            double p15 = validAvgs[Math.Max(0, (int)(0.15 * (nSa - 1)))];
-            double p50 = validAvgs[Math.Max(0, (int)(0.50 * (nSa - 1)))];
-            double p90 = validAvgs[Math.Max(0, (int)(0.90 * (nSa - 1)))];
-            double dynSpan = p90 - p15;
-
-            int DynToMv(double avgV)
-            {
-                if (dynSpan < 0.06)
-                {
-                    if (p50 >= 0.85) return 15;
-                    if (p50 >= 0.72) return 14;
-                    if (p50 >= 0.58) return 13;
-                    return 12;
-                }
-                double rel = (avgV - p15) / Math.Max(0.08, dynSpan);
-                if (avgV < 0.35) return 10;
-                if (rel < 0.15) return 11;
-                if (rel < 0.38) return 12;
-                if (rel < 0.65) return 13;
-                if (rel < 0.88) return 14;
-                return 15;
-            }
-
-            var desiredMv = new int[totalRows];
-            for (int r = 0; r < totalRows; r++)
-                desiredMv[r] = DynToMv(smoothedDyn[r]);
-
-            int[] chipChs = new[] { 2, 1, 0 }.Where(ck => ck < numCh).ToArray();
-            if (chipChs.Length > 0)
-            {
-                int curV = 15;
-                int target0 = desiredMv[0];
-                int lastMvR = 0;
-                bool placedMv = false;
-                for (int rMv = 0; rMv <= 1 && rMv < totalRows; rMv++)
-                {
-                    foreach (int c in chipChs.OrderBy(ck => chRows[ck][rMv].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax ? 1 : 0))
-                    {
-                        if (chRows[c][rMv].Cmd == Gt2Constants.CmdNone)
-                        {
-                            chRows[c][rMv].Cmd = Gt2Constants.CmdSetMasterVol;
-                            chRows[c][rMv].Data = (byte)target0;
-                            curV = target0;
-                            lastMvR = rMv;
-                            placedMv = true;
-                            break;
-                        }
-                    }
-                    if (placedMv)
-                        break;
-                }
-
-                for (int r = 4; r < totalRows; r++)
-                {
-                    int t = desiredMv[r];
-                    if (t == curV)
-                        continue;
-                    int stepDir = t > curV ? 1 : -1;
-                    int minStepGap = Math.Abs(t - curV) >= 2 ? 4 : 6;
-                    if (r - lastMvR < minStepGap)
-                        continue;
-
-                    bool sustainedDir = true;
-                    int endChk = Math.Min(totalRows, r + 4);
-                    for (int k = r; k < endChk; k++)
-                    {
-                        if ((desiredMv[k] - curV) * stepDir <= 0)
-                        {
-                            sustainedDir = false;
-                            break;
-                        }
-                    }
-                    if (!sustainedDir)
-                        continue;
-
-                    int nextV = curV + stepDir;
-                    foreach (int rTry in new[] { r, Math.Min(totalRows - 1, r + 1) })
-                    {
-                        bool placedStep = false;
-                        foreach (int c in chipChs.OrderBy(ck => chRows[ck][rTry].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax ? 1 : 0))
-                        {
-                            if (chRows[c][rTry].Cmd == Gt2Constants.CmdNone)
-                            {
-                                chRows[c][rTry].Cmd = Gt2Constants.CmdSetMasterVol;
-                                chRows[c][rTry].Data = (byte)nextV;
-                                curV = nextV;
-                                lastMvR = rTry;
-                                placedStep = true;
-                                break;
-                            }
-                        }
-                        if (placedStep)
-                            break;
-                    }
-                }
-            }
-        }
 
         if (tables is not null && instruments is not null)
             Stage3Fx.EnforceAllChipsZeroFilterConflicts(chRows, instruments, tables, Math.Max(1, numCh / 3), totalRows);
