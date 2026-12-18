@@ -423,7 +423,10 @@ public static class SongMixPostOptimizer
                     tables,
                     dryTwinMap: dryTwinMap,
                     instToChip: instToChip,
-                    chipMasterVolTimeline: chipMasterVolTimeline);
+                    chipMasterVolTimeline: chipMasterVolTimeline,
+                    allowMasterVol: !request.NoMasterVol,
+                    residualMasterVolOut: chipMasterVolTimeline,
+                    barRows: request.BarRows);
 
                 foreach (var ins in instruments)
                 {

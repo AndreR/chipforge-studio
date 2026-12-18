@@ -36,7 +36,8 @@ public sealed record AutotuneRequest(
     bool Layering,
     int? MaxClustersOverride,
     object? CachedState,
-    bool ReturnState
+    bool ReturnState,
+    bool NoMasterVol = false
 );
 
 public interface IAutotuneHook

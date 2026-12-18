@@ -34,7 +34,8 @@ public static partial class ChannelAllocator
         bool autotune,
         int? autotuneMaxClusters,
         IAutotuneHook? autotuneHook,
-        AutotuneResult? autotuneCache)
+        AutotuneResult? autotuneCache,
+        bool noMasterVol = false)
     {
         AutotuneResult? autotuneRes = null;
         if (autotuneHook is ChipForge.Core.SidFont.SidFontAutotuneHook sfHook)
@@ -69,7 +70,8 @@ public static partial class ChannelAllocator
                     layering && maxRamBytes is null,
                     autotuneMaxClusters,
                     autotuneCache?.State,
-                    autotuneCache is not null && autotuneCache.State is null
+                    autotuneCache is not null && autotuneCache.State is null,
+                    noMasterVol
                 );
                 autotuneRes = autotuneHook.AutotuneSongInstruments(req);
                 if (autotuneCache is not null && autotuneRes.State is not null)

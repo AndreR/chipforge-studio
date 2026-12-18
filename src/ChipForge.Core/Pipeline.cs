@@ -329,7 +329,8 @@ public sealed class ConversionPipeline
                 layering: opts.Layering,
                 returnSounding: false,
                 autotuneHook: effectiveAutotuneHook,
-                isNtsc: isNtsc);
+                isNtsc: isNtsc,
+                noMasterVol: opts.NoMasterVol);
 
             bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
             HashSet<int>? manualIds = null;

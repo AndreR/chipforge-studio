@@ -1263,6 +1263,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
             DryTwinMap = dryTwinMap.Count > 0 ? dryTwinMap : null,
+            ChipMasterVolTimeline = postOpt.ChipMasterVolTimeline,
         };
     }
 
