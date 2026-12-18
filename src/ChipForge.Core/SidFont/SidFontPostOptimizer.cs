@@ -5,7 +5,8 @@ namespace ChipForge.Core.SidFont;
 public sealed record SidFontPostOptimizeOutput(
     Dictionary<(int SecId, string ProgKey), int>? ChipAffinityMap,
     Dictionary<int, int>? SectionFtPtrs,
-    Dictionary<int, Dictionary<int, int>>? SectionFtPtrsByChip
+    Dictionary<int, Dictionary<int, int>>? SectionFtPtrsByChip,
+    Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline = null
 );
 
 /// <summary>
@@ -256,10 +257,13 @@ public static class SidFontPostOptimizer
         }
 
         // 2.5 Unnormalized SF2-to-SID track loudness calibration (AD/SR hardware shaping for quiet tracks
-        // including slow-decay pads like AD=9E and BaseS==0 plucks — never smearing pluck Attack).
+        // including slow-decay pads like AD=9E and BaseS==0 plucks — never smearing pluck Attack, plus
+        // solo-chip 8580 $D418 fallback when ADSR hits BaseS<=1 / BaseD<=3 floor).
+        Dictionary<(int ChipIdx, int Row), byte>? residualMvTimeline = null;
         if (canMeasureNativeLufs && eventInstMap.Count > 0 && request.ActiveCleanEvents.Count > 0
             && !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
         {
+            residualMvTimeline = request.NoMasterVol ? null : new Dictionary<(int ChipIdx, int Row), byte>();
             CalibrateTrackLoudnessAgainstSf2(
                 sf2Path,
                 request.ActiveCleanEvents,
@@ -273,7 +277,10 @@ public static class SidFontPostOptimizer
                 dryTwinMap,
                 chipAffinity,
                 ResolveSectionId,
-                BuildProgKey);
+                BuildProgKey,
+                allowMasterVol: !request.NoMasterVol,
+                residualMasterVolOut: residualMvTimeline,
+                barRows: request.BarRows);
         }
 
         // 3. Song-calibrated LUFS profiling on actually played notes
@@ -364,7 +371,8 @@ public static class SidFontPostOptimizer
         return new SidFontPostOptimizeOutput(
             ChipAffinityMap: chipAffinity is { Count: > 0 } ? chipAffinity : null,
             SectionFtPtrs: sectionFtPtrs is { Count: > 0 } ? sectionFtPtrs : null,
-            SectionFtPtrsByChip: hasAnyFt ? sectionFtPtrsByChip : null);
+            SectionFtPtrsByChip: hasAnyFt ? sectionFtPtrsByChip : null,
+            ChipMasterVolTimeline: residualMvTimeline is { Count: > 0 } ? residualMvTimeline : null);
     }
 
     /// <summary>
@@ -389,7 +397,10 @@ public static class SidFontPostOptimizer
         Func<int, int>? resolveSectionId = null,
         Func<QuantizedEvent, string>? buildProgKey = null,
         IReadOnlyDictionary<int, int>? instToChip = null,
-        IReadOnlyDictionary<(int ChipIdx, int Row), byte>? chipMasterVolTimeline = null)
+        IReadOnlyDictionary<(int ChipIdx, int Row), byte>? chipMasterVolTimeline = null,
+        bool allowMasterVol = true,
+        Dictionary<(int ChipIdx, int Row), byte>? residualMasterVolOut = null,
+        int barRows = 16)
     {
         if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path) || melodicEvents.Count == 0)
             return;
@@ -398,8 +409,8 @@ public static class SidFontPostOptimizer
         var trackSf2Lufs = new Dictionary<int, double>();
         var trackSidLufs = new Dictionary<int, double>();
         var trackProbeCtx = new Dictionary<int, (int Pitch, float Gate, float Dyn, bool Is6581)>();
+        var trackChipByIdx = new Dictionary<int, int>();
         var instOwnerTracks = new Dictionary<int, HashSet<int>>();
-        var trackDominantInst = new Dictionary<int, int>();
 
         // Pre-index $D418 master volume changes per chip so tracks already attenuated on low-$D418 chips
         // are not double-attenuated via Sustain/Decay.
@@ -475,7 +486,6 @@ public static class SidFontPostOptimizer
                 continue;
 
             int domInstId = instCounts.OrderByDescending(kv => kv.Value).First().Key;
-            trackDominantInst[trk] = domInstId;
 
             float[] rawSf2 = NativeDsp.RenderSf2ProbeRaw(
                 sf2Path, [prog], medPitch, medGate, medGate + 0.25f, ProbeSr, isPerc: false, medVel, medCc7, medCc11);
@@ -499,6 +509,7 @@ public static class SidFontPostOptimizer
                     chipIdx = Math.Clamp(chipAffinity.GetValueOrDefault((resolveSectionId(repEv.R0), buildProgKey(repEv)), 0), 0, chipModels.Length - 1);
                 }
             }
+            trackChipByIdx[trk] = chipIdx;
             bool is6581 = chipModels[chipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
 
             try
@@ -664,6 +675,7 @@ public static class SidFontPostOptimizer
         }
 
         // Pass 2: apply closed-loop hardware-accurate attenuation once per instrument in deterministic ID order.
+        var achievedDropByInstId = new Dictionary<int, double>();
         foreach (var (instId, attenDb) in minExcessByInstId.OrderBy(kv => kv.Key))
         {
             if (attenDb <= 2.5)
@@ -719,6 +731,7 @@ public static class SidFontPostOptimizer
                 return double.IsFinite(cDb) ? baseInstDb - cDb : 0.0;
             }
 
+            double achievedDropDb = 0.0;
             if (baseS >= 2)
             {
                 double gain = Math.Pow(10.0, -attenDb / 20.0);
@@ -769,6 +782,11 @@ public static class SidFontPostOptimizer
                             break;
                         }
                     }
+                    achievedDropDb = Math.Max(0.0, dropDb);
+                }
+                else if (targetS < baseS)
+                {
+                    achievedDropDb = Math.Max(0.0, 20.0 * Math.Log10(baseS / Math.Max(1.0, targetS)));
                 }
 
                 if (targetS < baseS)
@@ -799,9 +817,205 @@ public static class SidFontPostOptimizer
                             break;
                         }
                     }
+                    achievedDropDb = Math.Max(0.0, dropDb);
+                }
+                else if (targetD < baseD)
+                {
+                    achievedDropDb = Math.Max(0.0, (baseD - targetD) * 3.5);
                 }
                 if (targetD < baseD)
                     ins.Ad = (byte)((baseA << 4) | targetD);
+            }
+            achievedDropByInstId[instId] = achievedDropDb;
+        }
+
+        // Pass 3: Quiet-chip 8580 $D418 fallback when ADSR calibration hit the BaseS<=1 / BaseD<=3 floor
+        // and EVERY active track on a chip span (no louder track or drum present) still has > 2.5 dB excess.
+        if (allowMasterVol && residualMasterVolOut is not null)
+        {
+            ApplyQuietChipResidualMasterVol(
+                melodicEvents,
+                percEvents,
+                chipModels,
+                eventInstMap,
+                instToChip,
+                chipAffinity,
+                resolveSectionId,
+                buildProgKey,
+                trackChipByIdx,
+                minExcessByInstId,
+                achievedDropByInstId,
+                ResolveMasterVolAtRow,
+                Math.Max(4, barRows),
+                residualMasterVolOut);
+        }
+    }
+
+    private static void ApplyQuietChipResidualMasterVol(
+        IReadOnlyList<QuantizedEvent> melodicEvents,
+        IReadOnlyList<QuantizedEvent>? percEvents,
+        string[] chipModels,
+        IReadOnlyDictionary<int, int> eventInstMap,
+        IReadOnlyDictionary<int, int>? instToChip,
+        Dictionary<(int SecId, string ProgKey), int>? chipAffinity,
+        Func<int, int>? resolveSectionId,
+        Func<QuantizedEvent, string>? buildProgKey,
+        IReadOnlyDictionary<int, int> trackChipByIdx,
+        IReadOnlyDictionary<int, double> minExcessByInstId,
+        IReadOnlyDictionary<int, double> achievedDropByInstId,
+        Func<int, int, byte> resolveBaseMasterVolAtRow,
+        int barRows,
+        Dictionary<(int ChipIdx, int Row), byte> residualMasterVolOut)
+    {
+        var instResidualDb = new Dictionary<int, double>();
+        foreach (var (instId, instMinExcess) in minExcessByInstId)
+        {
+            if (instMinExcess <= 2.5)
+                continue;
+            double achieved = achievedDropByInstId.GetValueOrDefault(instId, 0.0);
+            double residual = instMinExcess - achieved;
+            if (residual > 2.5)
+                instResidualDb[instId] = residual;
+        }
+        if (instResidualDb.Count == 0)
+            return;
+
+        int numSids = chipModels.Length;
+        int maxSongRow = 0;
+        var chipIntervals = new List<(int R0, int R1, int InstId)>[numSids];
+        var chipOnsets = new Dictionary<int, HashSet<int>>();
+        for (int c = 0; c < numSids; c++)
+        {
+            chipIntervals[c] = [];
+            chipOnsets[c] = [];
+        }
+
+        foreach (var ev in melodicEvents)
+        {
+            int r0 = Math.Max(0, ev.R0);
+            int r1 = Math.Max(r0 + 1, ev.R1);
+            if (r1 > maxSongRow)
+                maxSongRow = r1;
+
+            bool hasEvInst = eventInstMap.TryGetValue(ev.Id, out int evInstId);
+            int chipIdx = 0;
+            if (numSids > 1)
+            {
+                if (instToChip is not null && hasEvInst && instToChip.TryGetValue(evInstId, out int mappedChip))
+                    chipIdx = Math.Clamp(mappedChip, 0, numSids - 1);
+                else if (chipAffinity is not null && resolveSectionId is not null && buildProgKey is not null)
+                    chipIdx = Math.Clamp(chipAffinity.GetValueOrDefault((resolveSectionId(r0), buildProgKey(ev)), trackChipByIdx.GetValueOrDefault(ev.Trk, 0)), 0, numSids - 1);
+                else
+                    chipIdx = Math.Clamp(trackChipByIdx.GetValueOrDefault(ev.Trk, 0), 0, numSids - 1);
+            }
+
+            // Key intervals by actual event instrument so mixed loud/shared instruments on a quiet track
+            // block $D418 drops while same-track quiet register/articulation variants stay cohesive.
+            int intervalInstId = hasEvInst && instResidualDb.ContainsKey(evInstId) ? evInstId : -1;
+            chipIntervals[chipIdx].Add((r0, r1, intervalInstId));
+            chipOnsets[chipIdx].Add(r0);
+        }
+
+        if (percEvents is { Count: > 0 })
+        {
+            int percChip = numSids - 1;
+            foreach (var pv in percEvents)
+            {
+                int r0 = Math.Max(0, pv.R0);
+                int r1 = Math.Max(r0 + 1, pv.R1);
+                if (r1 > maxSongRow)
+                    maxSongRow = r1;
+                chipIntervals[percChip].Add((r0, r1, -1));
+            }
+        }
+
+        // Sweep-line per 8580 chip: compute the minimum residual excess across ALL simultaneously active tracks.
+        // Emit ONE clean phrase-level $D418 drop & restore per span of at least 1 full bar (barRows) so
+        // inter-note overhangs never trigger rapid $D418 Digi-clicks.
+        for (int chipIdx = 0; chipIdx < numSids; chipIdx++)
+        {
+            if (chipModels[chipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase))
+                continue; // 6581 clicks audibly on $D418 changes.
+
+            var ivs = chipIntervals[chipIdx];
+            if (ivs.Count == 0)
+                continue;
+
+            var boundsSet = new SortedSet<int>();
+            foreach (var (r0, r1, _) in ivs)
+            {
+                boundsSet.Add(r0);
+                boundsSet.Add(r1);
+            }
+            var bounds = boundsSet.ToList();
+            if (bounds.Count < 2)
+                continue;
+
+            // Compute atomic segments (start, end, targetMv) where EVERY active instrument has residualDb > 2.5.
+            var mergedDrops = new List<(int R0, int R1, byte TargetMv)>();
+            for (int bi = 0; bi < bounds.Count - 1; bi++)
+            {
+                int s0 = bounds[bi];
+                int s1 = bounds[bi + 1];
+                if (s1 <= s0)
+                    continue;
+
+                bool hasActive = false;
+                double minResidual = double.PositiveInfinity;
+                for (int k = 0; k < ivs.Count; k++)
+                {
+                    var iv = ivs[k];
+                    if (iv.R0 >= s1 || iv.R1 <= s0)
+                        continue;
+                    hasActive = true;
+                    if (iv.InstId < 0 || !instResidualDb.TryGetValue(iv.InstId, out double iRes))
+                    {
+                        minResidual = 0.0;
+                        break;
+                    }
+                    if (iRes < minResidual)
+                        minResidual = iRes;
+                }
+
+                if (!hasActive || !double.IsFinite(minResidual) || minResidual <= 2.5)
+                    continue;
+
+                byte baseMv = resolveBaseMasterVolAtRow(chipIdx, s0);
+                byte targetMv = (byte)Math.Clamp((int)Math.Round(baseMv * Math.Pow(10.0, -minResidual / 20.0)), 1, baseMv);
+                if (targetMv >= baseMv)
+                    continue;
+
+                if (mergedDrops.Count > 0 && mergedDrops[^1].R1 == s0 && mergedDrops[^1].TargetMv == targetMv)
+                    mergedDrops[^1] = (mergedDrops[^1].R0, s1, targetMv);
+                else
+                    mergedDrops.Add((s0, s1, targetMv));
+            }
+
+            foreach (var (spanR0, spanR1, targetMv) in mergedDrops)
+            {
+                if (spanR1 - spanR0 < barRows)
+                    continue; // Beat-grid bar floor prevents rapid inter-note $D418 stepping clicks.
+
+                if (!chipOnsets[chipIdx].Any(o => o >= spanR0 && o < spanR1))
+                    continue;
+
+                if (residualMasterVolOut.Count > 0)
+                {
+                    var midKeysToRemove = residualMasterVolOut
+                        .Where(kv => kv.Key.ChipIdx == chipIdx && kv.Key.Row > spanR0 && kv.Key.Row < spanR1 && kv.Value >= targetMv)
+                        .Select(kv => kv.Key)
+                        .ToList();
+                    foreach (var mk in midKeysToRemove)
+                        residualMasterVolOut.Remove(mk);
+                }
+
+                if (residualMasterVolOut.TryGetValue((chipIdx, spanR0), out byte prevMv))
+                    residualMasterVolOut[(chipIdx, spanR0)] = Math.Min(prevMv, targetMv);
+                else
+                    residualMasterVolOut[(chipIdx, spanR0)] = targetMv;
+
+                if (spanR1 < maxSongRow && !residualMasterVolOut.ContainsKey((chipIdx, spanR1)))
+                    residualMasterVolOut[(chipIdx, spanR1)] = resolveBaseMasterVolAtRow(chipIdx, spanR1);
             }
         }
     }

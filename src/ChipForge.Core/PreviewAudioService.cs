@@ -1169,7 +1169,8 @@ public static unsafe class PreviewAudioService
             allowClassicFallback: false,
             preseededInstruments: preseeded,
             preseededWavetables: preseededWavetables,
-            isNtsc: opts.VideoStandard == VideoStandard.Ntsc);
+            isNtsc: opts.VideoStandard == VideoStandard.Ntsc,
+            noMasterVol: opts.NoMasterVol);
 
         ChannelAllocator.ApplyExpressiveMidiTempos(
             alloc.ChRows, arr.Parsed.Tempos, arr.MinT, arr.Grid, arr.Parsed.Division, arr.TotRows,

@@ -704,4 +704,100 @@ public sealed class Stage6QualityAndSovereigntyTests
         // Header-only mask-hold ends immediately (FF:00) so the live cutoff is NOT reset to Step 0.
         Assert.Equal(Gt2Constants.TableEndJump, tables.FtL[fixFp]);
     }
+
+    [Fact]
+    public void CalibrateTrackLoudness_SoloChipResidualMasterVol_Lowers8580OnlyWhenAdsrHitsFloor_AndHonorsNoMasterVolAnd6581()
+    {
+        string sf2 = @"C:\C64\SoundFonts\MuseScore_General.sf2";
+        if (!File.Exists(sf2))
+            return;
+
+        var tables = new SongTables();
+        // Simple sawtooth wavetable at WT(1)
+        tables.WtL.Add(0x21); tables.WtR.Add(0x00);
+        tables.WtL.Add(Gt2Constants.TableEndJump); tables.WtR.Add(0x00);
+
+        var bassInst = new InstrumentDef { Id = 1, Name = "Bass", Ad = 0x0A, Sr = 0xC8, WtPtr = 1, BaseProg = 33 };
+        var quietPad = new InstrumentDef { Id = 2, Name = "QuietPad", Ad = 0x93, Sr = 0x1A, WtPtr = 1, BaseProg = 50 }; // BaseS=1, BaseD=3 floor
+        var loudLead = new InstrumentDef { Id = 3, Name = "LoudLead", Ad = 0x0A, Sr = 0xC8, WtPtr = 1, BaseProg = 87 };
+        var instruments = new List<InstrumentDef> { bassInst, quietPad, loudLead };
+
+        // Quiet pad + quiet string ensemble share chip 1 during rows 16..48 while loudLead plays before (0..16) and after (48..64).
+        var quietEns = new InstrumentDef { Id = 4, Name = "QuietEns", Ad = 0x54, Sr = 0x19, WtPtr = 1, BaseProg = 48 };
+        instruments.Add(quietEns);
+        var evLeadBefore = new QuantizedEvent { Id = 1, R0 = 0, R1 = 16, Pitch = 72, Vel = 127, Cc7 = 100, Cc11 = 127, Dyn = 0.9, Prog = 87, Progs = [87], Trk = 1 };
+        var evPadSolo = new QuantizedEvent { Id = 2, R0 = 16, R1 = 48, Pitch = 59, Vel = 127, Cc7 = 25, Cc11 = 127, Dyn = 0.9, Prog = 50, Progs = [50], Trk = 2 };
+        var evEnsCo = new QuantizedEvent { Id = 4, R0 = 16, R1 = 48, Pitch = 55, Vel = 96, Cc7 = 35, Cc11 = 127, Dyn = 0.5, Prog = 48, Progs = [48], Trk = 3 };
+        var evLeadAfter = new QuantizedEvent { Id = 3, R0 = 48, R1 = 64, Pitch = 72, Vel = 127, Cc7 = 100, Cc11 = 127, Dyn = 0.9, Prog = 87, Progs = [87], Trk = 1 };
+        // Short 2-row quiet overhang on chip 0 (below barRows=16) must NOT trigger rapid $D418 jitter.
+        var quietPadChip0 = new InstrumentDef { Id = 5, Name = "QuietPadChip0", Ad = 0x93, Sr = 0x1A, WtPtr = 1, BaseProg = 50 };
+        instruments.Add(quietPadChip0);
+        var evBassTail = new QuantizedEvent { Id = 5, R0 = 0, R1 = 62, Pitch = 36, Vel = 127, Cc7 = 100, Cc11 = 127, Dyn = 0.9, Prog = 33, Progs = [33], Trk = 0 };
+        var evShortOverhang = new QuantizedEvent { Id = 6, R0 = 62, R1 = 64, Pitch = 59, Vel = 127, Cc7 = 25, Cc11 = 127, Dyn = 0.9, Prog = 50, Progs = [50], Trk = 4 };
+
+        var evInstMap = new Dictionary<int, int> { [1] = 3, [2] = 2, [3] = 3, [4] = 4, [5] = 1, [6] = 5 };
+        var instToChip = new Dictionary<int, int> { [1] = 0, [2] = 1, [3] = 1, [4] = 1, [5] = 0 };
+        var melEvents = new[] { evBassTail, evShortOverhang, evLeadBefore, evPadSolo, evEnsCo, evLeadAfter };
+
+        // 1. 8580 with allowMasterVol=true -> lowers chip 1 at row 16, restores to 15 at row 48,
+        //    and ignores the 2-row quiet overhang on chip 0.
+        var mvOut8580 = new Dictionary<(int ChipIdx, int Row), byte>();
+        SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+            sf2, melEvents, percEvents: null, secPerRow: 0.07, multispeed: 4,
+            chipModels: ["8580", "8580"], evInstMap,
+            instruments.Select(i => i.Clone()).ToList(), tables,
+            instToChip: instToChip, allowMasterVol: true, residualMasterVolOut: mvOut8580, barRows: 16);
+
+        Assert.True(mvOut8580.TryGetValue((1, 16), out byte droppedVol), "Expected chip 1 $D418 drop at solo pad start row 16.");
+        Assert.InRange(droppedVol, (byte)1, (byte)14);
+        Assert.True(mvOut8580.TryGetValue((1, 48), out byte restoredVol), "Expected chip 1 $D418 restore at row 48 when lead resumes.");
+        Assert.Equal((byte)15, restoredVol);
+        Assert.DoesNotContain(mvOut8580.Keys, k => k.ChipIdx == 0);
+
+        // 1a. Pre-existing higher entry strictly inside (16, 48) must be removed so $D418 never jumps back up mid-phrase,
+        //     while row 48 still restores to the immutable pre-Pass-3 baseline (14).
+        var mvOutMidSpan = new Dictionary<(int ChipIdx, int Row), byte>
+        {
+            [(1, 32)] = 14,
+        };
+        SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+            sf2, melEvents, percEvents: null, secPerRow: 0.07, multispeed: 4,
+            chipModels: ["8580", "8580"], evInstMap,
+            instruments.Select(i => i.Clone()).ToList(), tables,
+            instToChip: instToChip, chipMasterVolTimeline: mvOutMidSpan, allowMasterVol: true, residualMasterVolOut: mvOutMidSpan, barRows: 16);
+        Assert.True(mvOutMidSpan.TryGetValue((1, 16), out byte midSpanDropVol));
+        Assert.InRange(midSpanDropVol, (byte)1, (byte)13);
+        Assert.False(mvOutMidSpan.ContainsKey((1, 32)), "Pre-existing higher mid-span entry at row 32 must be removed when superseded by a deeper phrase drop.");
+        Assert.True(mvOutMidSpan.TryGetValue((1, 48), out byte midSpanRestoredVol));
+        Assert.Equal((byte)14, midSpanRestoredVol);
+
+        // 1b. Non-dominant loud instrument event on a quiet track must block $D418 drop during its overlap.
+        var evMixedLoudOnQuietTrack = new QuantizedEvent { Id = 7, R0 = 16, R1 = 48, Pitch = 72, Vel = 127, Cc7 = 100, Cc11 = 127, Dyn = 0.9, Prog = 87, Progs = [87], Trk = 2 };
+        var evInstMapMixed = new Dictionary<int, int>(evInstMap) { [7] = 3 };
+        var mvOutMixed = new Dictionary<(int ChipIdx, int Row), byte>();
+        SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+            sf2, [.. melEvents, evMixedLoudOnQuietTrack], percEvents: null, secPerRow: 0.07, multispeed: 4,
+            chipModels: ["8580", "8580"], evInstMapMixed,
+            instruments.Select(i => i.Clone()).ToList(), tables,
+            instToChip: instToChip, allowMasterVol: true, residualMasterVolOut: mvOutMixed, barRows: 16);
+        Assert.DoesNotContain(mvOutMixed.Keys, k => k.ChipIdx == 1 && k.Row == 16);
+
+        // 2. allowMasterVol=false -> no entries emitted.
+        var mvOutDisabled = new Dictionary<(int ChipIdx, int Row), byte>();
+        SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+            sf2, melEvents, percEvents: null, secPerRow: 0.07, multispeed: 4,
+            chipModels: ["8580", "8580"], evInstMap,
+            instruments.Select(i => i.Clone()).ToList(), tables,
+            instToChip: instToChip, allowMasterVol: false, residualMasterVolOut: mvOutDisabled, barRows: 16);
+        Assert.Empty(mvOutDisabled);
+
+        // 3. 6581 on chip 1 -> never emit $D418 changes on 6581.
+        var mvOut6581 = new Dictionary<(int ChipIdx, int Row), byte>();
+        SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+            sf2, melEvents, percEvents: null, secPerRow: 0.07, multispeed: 4,
+            chipModels: ["8580", "6581"], evInstMap,
+            instruments.Select(i => i.Clone()).ToList(), tables,
+            instToChip: instToChip, allowMasterVol: true, residualMasterVolOut: mvOut6581, barRows: 16);
+        Assert.Empty(mvOut6581);
+    }
 }

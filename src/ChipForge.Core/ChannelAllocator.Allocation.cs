@@ -27,12 +27,13 @@ public static partial class ChannelAllocator
         bool allowClassicFallback = true,
         IReadOnlyList<InstrumentDef>? preseededInstruments = null,
         IReadOnlyDictionary<int, IReadOnlyList<(byte Wave, byte Note)>>? preseededWavetables = null,
-        bool isNtsc = false) =>
+        bool isNtsc = false,
+        bool noMasterVol = false) =>
         AllocateChannels(
             quantizedEvents, totalRows, autotune, secPerRow, sidModel, barRows,
             autotuneMaxClusters, autotuneHook, autotuneCache, multispeed, reverb,
             maxRamBytes, returnSounding, voiceAlloc, brightness, filterRouting,
-            audibilityMode, numSids, sidModels, stereoStage, layering, allowClassicFallback, preseededInstruments, preseededWavetables, isNtsc);
+            audibilityMode, numSids, sidModels, stereoStage, layering, allowClassicFallback, preseededInstruments, preseededWavetables, isNtsc, noMasterVol);
 
     public static AllocationResult AllocateChannels(
         IReadOnlyList<QuantizedEvent> quantizedEvents,
@@ -59,7 +60,8 @@ public static partial class ChannelAllocator
         bool allowClassicFallback = true,
         IReadOnlyList<InstrumentDef>? preseededInstruments = null,
         IReadOnlyDictionary<int, IReadOnlyList<(byte Wave, byte Note)>>? preseededWavetables = null,
-        bool isNtsc = false)
+        bool isNtsc = false,
+        bool noMasterVol = false)
     {
         numSids = Math.Max(1, Math.Min(3, numSids));
         int numCh = numSids * 3;
@@ -256,7 +258,7 @@ public static partial class ChannelAllocator
             activeCleanEvents, instruments, tables, fxPtrs, songLufsProfile,
             secPerRow, sidModel, barRows, multispeed, brightness, filterRouting,
             percEvents, numSids, chipModels, stereoStage, layering, maxRamBytes,
-            autotune, autotuneMaxClusters, autotuneHook, autotuneCache);
+            autotune, autotuneMaxClusters, autotuneHook, autotuneCache, noMasterVol);
 
         // If an autotune hook (e.g. MixOverlayAutotuneHook) replaced/cleared the classic 1..72 bank,
         // hardcoded classic IDs no longer exist at those slots and must not collide with overlay slots.
