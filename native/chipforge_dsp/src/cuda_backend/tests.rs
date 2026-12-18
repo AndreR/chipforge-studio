@@ -2444,4 +2444,312 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
         );
     }
 }
+
+#[test]
+fn test_stage2_no_wf_cold_start_and_invariants() {
+    let mut g = SidGenome::default();
+    g.ad = 0x59;
+    g.sr = 0xA8;
+    g.gatetimer = 0x82;
+    g.firstwave = 0xFF;
+    g.wt_len = 2;
+    g.wt_wave[0] = 0x81;
+    g.wt_note[0] = 0xD8;
+    g.wt_wave[1] = 0xF5;
+    g.wt_note[1] = 0x5C;
+
+    // enforce_nohr_noise_invariant must NOT strip leading 0x81 when only 0xF5 command follows
+    crate::sid_model::enforce_nohr_noise_invariant(&mut g, 4);
+    assert!(
+        crate::sid_model::genome_has_explicit_waveform(&g),
+        "enforce_nohr_noise_invariant stripped 0x81 into a NO_WF [0xF5:5C] genome!"
+    );
+
+    // Cold-start parity: an explicitly NO_WF genome ([0xF5:5C], FW=0xFF) must produce zero signal (no invented 0x41!)
+    let mut no_wf = SidGenome::default();
+    no_wf.ad = 0x09;
+    no_wf.sr = 0xF8;
+    no_wf.firstwave = 0xFF;
+    no_wf.wt_len = 1;
+    no_wf.wt_wave[0] = 0xF5;
+    no_wf.wt_note[0] = 0x5C;
+    assert!(!crate::sid_model::genome_has_explicit_waveform(&no_wf));
+    let renderer = FastGt2SidRenderer::new(24_000, false, 1);
+    let (wav, _) = renderer.synthesize_genome_ex(&no_wf, 60, 0.30, 1.0, 1, None, false, true);
+    let peak = wav.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
+    assert!(
+        peak < 1e-4,
+        "NO_WF genome must stay silent under GT2 cold-start parity (no invented 0x41), got peak={peak}"
+    );
+
+    // enforce_explicit_waveform_invariant repairs NO_WF genomes cleanly
+    crate::sid_model::enforce_explicit_waveform_invariant(&mut no_wf, 0x21);
+    assert!(crate::sid_model::genome_has_explicit_waveform(&no_wf));
+}
+
+#[test]
+fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
+    use crate::loss::{compute_audio_features, compute_patch_loss};
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("Skipping CUDA Stage2 DC/WK parity test: no GPU");
+        return;
+    };
+    let sr = 24_000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let gate_sec = 0.40f64;
+
+    // 1. High-DC-offset narrow pulse vs clean sawtooth at low bass E2 (MIDI 40 = 82.4 Hz)
+    let mut g_dc = SidGenome::default();
+    g_dc.ad = 0x08;
+    g_dc.sr = 0xF6;
+    g_dc.firstwave = 0xFF;
+    g_dc.wt_len = 1;
+    g_dc.wt_wave[0] = 0x41;
+    g_dc.pt_init = 0x0040; // extreme asymmetric pulse -> strong time-domain DC offset
+
+    let mut g_saw = SidGenome::default();
+    g_saw.ad = 0x08;
+    g_saw.sr = 0xF6;
+    g_saw.firstwave = 0xFF;
+    g_saw.wt_len = 1;
+    g_saw.wt_wave[0] = 0x21;
+
+    let mut g_noise = SidGenome::default();
+    g_noise.ad = 0x08;
+    g_noise.sr = 0xF6;
+    g_noise.firstwave = 0xFF;
+    g_noise.wt_len = 1;
+    g_noise.wt_wave[0] = 0x81;
+    g_noise.wt_note[0] = 0xD8;
+
+    let genomes = [g_dc, g_saw, g_noise];
+    let pitches = [40i32, 40, 60];
+    let gates = [Some(gate_sec), Some(gate_sec), Some(gate_sec)];
+
+    let mut jobs = Vec::new();
+    let mut cpu_feats = Vec::new();
+    let mut nf_common = 0usize;
+    for i in 0..genomes.len() {
+        let vf = renderer.build_voice_frames(&genomes[i], pitches[i], gate_sec, 1.0, 1, false, None, 0.0);
+        nf_common = vf.n_frames;
+        let (cw, ep) = renderer.synthesize_genome_ex(&genomes[i], pitches[i], gate_sec, 1.0, 1, None, false, true);
+        cpu_feats.push(compute_audio_features(&cw, sr, pitches[i], gates[i], ep));
+        jobs.push(GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: vec![0xFF; nf_common],
+            frame_res: vec![0; nf_common],
+            frame_fmode: vec![0x90; nf_common],
+            voice_is_filtered: false,
+            trim_test_f0: false,
+            ring_mod_ratio: genomes[i].ring_mod_ratio,
+        });
+    }
+
+    let n_out = nf_common * spf;
+    let gpu_feats = eng
+        .render_fused_features_batch_ex(&jobs, &pitches, &gates, nf_common, spf, n_out, sr, false, true, true)
+        .expect("GPU feature extraction failed");
+
+    for i in 0..genomes.len() {
+        let diff = (cpu_feats[i].max_dc_offset - gpu_feats[i].max_dc_offset).abs();
+        assert!(
+            diff <= 2e-3,
+            "max_dc_offset CPU/GPU parity mismatch for case {i}: cpu={:.6}, gpu={:.6} (gpu raw_pk={:.6}, raw_rms={:.6}, n_frames={}, e_acf={:.4}, s_acf={:.4})",
+            cpu_feats[i].max_dc_offset,
+            gpu_feats[i].max_dc_offset,
+            gpu_feats[i].raw_peak,
+            gpu_feats[i].raw_rms,
+            gpu_feats[i].n_frames,
+            gpu_feats[i].early_acf,
+            gpu_feats[i].sust_acf
+        );
+    }
+    assert!(
+        cpu_feats[0].max_dc_offset > cpu_feats[1].max_dc_offset + 0.35,
+        "Extreme narrow pulse must exhibit much larger pre-DC-blocker DC offset than saw: pulse={:.3}, saw={:.3}",
+        cpu_feats[0].max_dc_offset,
+        cpu_feats[1].max_dc_offset
+    );
+
+    // 2. Verify tonal-strength-scaled sustain ACF penalty strongly prefers tonal saw over 0x81 noise for a tonal reference
+    let mut ref_tonal = cpu_feats[1].clone();
+    ref_tonal.tonal_strength = 0.90;
+    let loss_tonal = compute_patch_loss(
+        std::slice::from_ref(&ref_tonal),
+        std::slice::from_ref(&cpu_feats[1]),
+        &g_saw,
+        &[1.0],
+        0.0,
+    );
+    let loss_noise = compute_patch_loss(
+        std::slice::from_ref(&ref_tonal),
+        std::slice::from_ref(&cpu_feats[2]),
+        &g_noise,
+        &[1.0],
+        0.0,
+    );
+    assert!(
+        loss_noise > loss_tonal + 2.0,
+        "Pure 0x81 noise must be heavily penalized against tonal ref: noise={loss_noise:.3}, tonal={loss_tonal:.3}"
+    );
+
+    // 3. Exercise BOTH pure-STFT GPU kernels (resid_fp_analytic_filter_loss_batch & resid_fp_mix_stft_loss_batch)
+    // with gate_sec = 0.60s so Stage F1 (last_aud_f >= sust_s0 + 8) is active and would immediately expose any
+    // S.s_mean_pow clobber, DC scaling bias, or broken Wiener-Khinchin ACF.
+    let gate_long = 0.60f64;
+    let pitch_mid = 60i32;
+    let (ref_wav_l, ref_ep_l) = renderer.synthesize_genome_ex(&g_saw, pitch_mid, gate_long, 1.0, 1, None, false, true);
+    let mut ref_feat_l = compute_audio_features(&ref_wav_l, sr, pitch_mid, Some(gate_long), ref_ep_l);
+    ref_feat_l.tonal_strength = 0.90;
+    let ref_h = eng.upload_ref_features(&[ref_feat_l.clone()]).expect("upload_ref_features failed");
+
+    let (dry_saw, nf_l, _, ep_saw) = renderer.synthesize_prefilter_dry_ex(&g_saw, pitch_mid, gate_long, 1.0, 1, false, true);
+    let (dry_dc, _, _, ep_dc) = renderer.synthesize_prefilter_dry_ex(&g_dc, pitch_mid, gate_long, 1.0, 1, false, true);
+    let (dry_noise, _, _, ep_noise) = renderer.synthesize_prefilter_dry_ex(&g_noise, pitch_mid, gate_long, 1.0, 1, false, true);
+    let n_out_l = nf_l * spf;
+
+    let mut stft_jobs = Vec::with_capacity(3);
+    for g in [g_saw, g_dc, g_noise] {
+        let vf = renderer.build_voice_frames(&g, pitch_mid, gate_long, 1.0, 1, false, None, 0.0);
+        stft_jobs.push(GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: vec![0xFF; nf_l],
+            frame_res: vec![0; nf_l],
+            frame_fmode: vec![0x90; nf_l],
+            voice_is_filtered: false,
+            trim_test_f0: false,
+            ring_mod_ratio: g.ring_mod_ratio,
+        });
+    }
+    let dry_vram = eng
+        .render_dry_batch_to_vram(&stft_jobs, nf_l, spf, n_out_l, sr, false, true)
+        .expect("render_dry_batch_to_vram failed");
+    let dry_stft = eng
+        .extract_stft_bank_from_vram(&dry_vram, nf_l, spf, n_out_l)
+        .expect("extract_stft_bank_from_vram failed");
+    let filt_frames = vec![
+        (vec![0xFFu8; nf_l], vec![0u8; nf_l], vec![0x90u8; nf_l], false),
+        (vec![0xFFu8; nf_l], vec![0u8; nf_l], vec![0x90u8; nf_l], false),
+        (vec![0xFFu8; nf_l], vec![0u8; nf_l], vec![0x90u8; nf_l], false),
+    ];
+    let an_losses = eng
+        .eval_analytic_8580_filter_grid_losses(
+            &dry_stft,
+            &[0i32, 1, 2],
+            &filt_frames,
+            &[pitch_mid, pitch_mid, pitch_mid],
+            &[Some(gate_long), Some(gate_long), Some(gate_long)],
+            &ref_h,
+            &[g_saw, g_dc, g_noise],
+            &[1.0],
+            nf_l,
+            false,
+            0.0,
+            1,
+            false,
+        )
+        .expect("eval_analytic_8580_filter_grid_losses failed");
+    let td_losses = eng
+        .apply_multi_dry_filter_grid_losses_batch_ex(
+            &[&dry_saw, &dry_dc, &dry_noise],
+            &[0i32, 1, 2],
+            &[ep_saw, ep_dc, ep_noise],
+            &[false, false, false],
+            &[pitch_mid, pitch_mid, pitch_mid],
+            &[Some(gate_long), Some(gate_long), Some(gate_long)],
+            &ref_h,
+            &[g_saw, g_dc, g_noise],
+            &[1.0],
+            None,
+            nf_l,
+            spf,
+            &filt_frames,
+            n_out_l,
+            sr,
+            false,
+            true,
+            true,
+            0.0,
+            1,
+            false,
+            false,
+        )
+        .expect("apply_multi_dry_filter_grid_losses_batch_ex failed");
+
+    assert!(
+        an_losses[2] > an_losses[0] + 2.0,
+        "Analytic STFT kernel Wiener-Khinchin ACF must strongly penalize 0x81 noise vs tonal saw: noise={:.3}, saw={:.3}",
+        an_losses[2],
+        an_losses[0]
+    );
+    assert!(
+        an_losses[1] > an_losses[0] + 0.5,
+        "Analytic STFT kernel DC offset must penalize extreme asymmetric pulse vs saw: dc={:.3}, saw={:.3}",
+        an_losses[1],
+        an_losses[0]
+    );
+    for (idx, label) in [(0, "saw"), (1, "dc_pulse")] {
+        let abs_diff = (an_losses[idx] - td_losses[idx]).abs();
+        let tol = 0.15 * td_losses[idx].max(1.0) + 0.5;
+        assert!(
+            abs_diff <= tol,
+            "Analytic STFT vs time-domain GPU loss diverged for {label}: analytic={:.4}, td={:.4} (diff={:.4} > tol={:.4})",
+            an_losses[idx],
+            td_losses[idx],
+            abs_diff,
+            tol
+        );
+    }
+    // For pure 0x81 noise, time-domain includes random-pitch vibrato/sample-click terms (~100+),
+    // while STFT analytic must still preserve strict ordering saw < dc_pulse < noise with huge margin.
+    assert!(
+        an_losses[2] > an_losses[1] && td_losses[2] > td_losses[1],
+        "Both analytic and time-domain GPU must rank noise worse than dc_pulse: an={:?}, td={:?}",
+        an_losses,
+        td_losses
+    );
+
+    // 4. Exercise resid_fp_mix_stft_loss_batch (STFT mix kernel) on tonal vs noise layer mix
+    let mut fixed_quiet = g_saw;
+    fixed_quiet.sr = 0x16;
+    let (fixed_wav, fixed_ep) = renderer.synthesize_genome_ex(&fixed_quiet, pitch_mid, gate_long, 0.25, 1, None, false, true);
+    let fixed_bank = eng
+        .render_fixed_wavs_to_stft_bank(&[&fixed_wav], &[fixed_ep], n_out_l, sr)
+        .expect("render_fixed_wavs_to_stft_bank failed");
+    let lib_bank = eng
+        .render_jobs_to_stft_bank(&stft_jobs, nf_l, spf, n_out_l, sr, false, true, false)
+        .expect("render_jobs_to_stft_bank failed");
+    let mixes = vec![
+        CrossSidMixSpec { layer_job_idx: 0, fixed_idx: 0, layer_vol: 15, fixed_gain_sum: 0.2, midi_pitch: pitch_mid, gate_sec: Some(gate_long) },
+        CrossSidMixSpec { layer_job_idx: 2, fixed_idx: 0, layer_vol: 15, fixed_gain_sum: 0.2, midi_pitch: pitch_mid, gate_sec: Some(gate_long) },
+    ];
+    let stft_mix_losses = eng
+        .eval_stft_mix_losses_batch(
+            &lib_bank,
+            &fixed_bank,
+            &mixes,
+            &ref_h,
+            &[g_saw, g_noise],
+            &[1.0],
+            0.0,
+            1,
+            false,
+        )
+        .expect("eval_stft_mix_losses_batch failed");
+    assert!(
+        stft_mix_losses[1] > stft_mix_losses[0] + 1.5,
+        "STFT mix kernel Wiener-Khinchin ACF must strongly penalize 0x81 noise layer vs tonal saw: noise={:.3}, saw={:.3}",
+        stft_mix_losses[1],
+        stft_mix_losses[0]
+    );
+}
 }

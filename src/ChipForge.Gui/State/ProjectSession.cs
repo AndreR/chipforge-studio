@@ -1924,6 +1924,34 @@ public sealed partial class ProjectSession : ObservableObject
                 ActiveSidFontStack = !string.IsNullOrWhiteSpace(ActiveSidFontPaths)
                     ? SidFontStack.LoadFromPathSpec(ActiveSidFontPaths)
                     : null;
+                if (ActiveSidFontStack is { Packs.Count: > 0 } loadedStack)
+                {
+                    var affectedPackLabels = new List<string>();
+                    int totalAffectedEntries = 0;
+                    int totalAffectedLayers = 0;
+                    foreach (var pack in loadedStack.Packs)
+                    {
+                        var (affectedEntries, affectedLayers) = SidFontArchive.CountNoWaveformLayers(pack.Bank);
+                        if (affectedLayers > 0)
+                        {
+                            string packLabel = !string.IsNullOrWhiteSpace(pack.Manifest.Name)
+                                ? pack.Manifest.Name
+                                : (!string.IsNullOrWhiteSpace(pack.Manifest.Id) ? pack.Manifest.Id : "SidFont");
+                            affectedPackLabels.Add(packLabel);
+                            totalAffectedEntries += affectedEntries;
+                            totalAffectedLayers += affectedLayers;
+                        }
+                    }
+
+                    if (totalAffectedLayers > 0)
+                    {
+                        NotifyStatus(Loc.Format(
+                            "SidFontLegacyNoWfWarning",
+                            string.Join(", ", affectedPackLabels),
+                            totalAffectedLayers,
+                            totalAffectedEntries));
+                    }
+                }
             }
             else
             {

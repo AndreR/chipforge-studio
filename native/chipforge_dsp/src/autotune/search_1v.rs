@@ -1189,6 +1189,7 @@ pub(super) fn truncate_wt_compact(g: &SidGenome, max_rows: usize, multispeed: i3
     set_wt_rows_with_loop(&mut out, &rows, loop_idx);
     sanitize_pulsetable(&mut out);
     enforce_nohr_noise_invariant(&mut out, multispeed.max(0));
+    crate::sid_model::enforce_explicit_waveform_invariant(&mut out, 0x41);
     clamp_cmd_setsr_invariant(&mut out);
     out
 }
@@ -4040,6 +4041,10 @@ pub fn focused_48k_coord_polish(
                         c.wt_note[0] = 0x00;
                     }
                     c.wt_wave[bi] = w;
+                    // Coupled (wave, note) reset: switching noise -> tonal must clear fixed-pitch noise note >= 0x81
+                    if (w & 0x80) == 0 && c.wt_note[bi] >= 0x81 {
+                        c.wt_note[bi] = 0x00;
+                    }
                     sanitize_pulsetable(&mut c);
                     finalize_adsr(&mut c);
                     if c != best {
@@ -4143,7 +4148,9 @@ pub fn focused_48k_coord_polish(
                         combo_all.wt_loop = -1;
                         combo_all.wt_note[0] = 0x00;
                     }
-                    combo_all.wt_wave[bi] = g.wt_wave[bi.min((g.wt_len as usize).saturating_sub(1))];
+                    let src_bi = bi.min((g.wt_len as usize).saturating_sub(1));
+                    combo_all.wt_wave[bi] = g.wt_wave[src_bi];
+                    combo_all.wt_note[bi] = g.wt_note[src_bi];
                 }
                 if let Some(g) = axis_best[5].1 {
                     combo_all.pt_init = g.pt_init;
@@ -4207,6 +4214,9 @@ pub fn focused_48k_coord_polish(
                     c.wt_note[0] = 0x00;
                 }
                 c.wt_wave[bi] = w;
+                if (w & 0x80) == 0 && c.wt_note[bi] >= 0x81 {
+                    c.wt_note[bi] = 0x00;
+                }
                 sanitize_pulsetable(&mut c);
                 finalize_adsr(&mut c);
                 c

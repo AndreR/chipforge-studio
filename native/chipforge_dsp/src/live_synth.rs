@@ -285,7 +285,7 @@ impl LiveVoice {
             last_note: 48,
             cur_freq_word: 0,
             target_freq_word: 0,
-            cur_wave: 0x41,
+            cur_wave: 0x00,
             cur_gate: 0xFE,
             cur_ad: 0x09,
             cur_sr: 0x88,
@@ -418,10 +418,11 @@ impl LiveVoice {
         self.wt_ptr = 1;
         self.wt_wavetime = 0;
 
-        let init_wt_wave = if self.wt_len > 0 && (0x10..0xF0).contains(&self.genome.wt_wave[0]) {
+        // GT2 hardware cold-start parity (gplay.c:195): never invent 0x41 when WT starts without waveform.
+        let init_wt_wave = if self.wt_len > 0 && (0x10..0xE0).contains(&self.genome.wt_wave[0]) {
             self.genome.wt_wave[0]
         } else {
-            0x41
+            0x00
         };
         let firstwave = self.genome.firstwave;
         self.cur_wave = if firstwave >= 0xFE || firstwave == 0 {
@@ -538,10 +539,10 @@ impl LiveVoice {
         } else {
             None
         };
-        let init_wt_wave = if self.wt_len > 0 && (0x10..0xF0).contains(&self.genome.wt_wave[0]) {
+        let init_wt_wave = if self.wt_len > 0 && (0x10..0xE0).contains(&self.genome.wt_wave[0]) {
             self.genome.wt_wave[0]
         } else {
-            0x41
+            0x00
         };
         if self.wt_ptr == 0 && self.wt_len > 0 {
             if let Some(l) = self.wt_loop {

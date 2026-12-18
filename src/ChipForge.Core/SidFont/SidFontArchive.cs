@@ -170,16 +170,98 @@ public static class SidFontArchive
     }
 
     /// <summary>
+    /// Returns true when <paramref name="layer"/> contains at least one explicit SID waveform byte
+    /// (<c>FirstWave</c> in <c>0x10..0xDF</c>, a wavetable row with <c>Wave</c> in <c>0x10..0xDF</c>,
+    /// or a <c>0xF7</c> row whose <c>Note</c> byte is in <c>0x10..0xDF</c>).
+    /// </summary>
+    public static bool LayerHasExplicitWaveform(SidFontLayer layer)
+    {
+        ArgumentNullException.ThrowIfNull(layer);
+        if (layer.Genome is null && string.IsNullOrWhiteSpace(layer.GenomeHex))
+            return false;
+
+        var g = layer.ResolveGenome();
+        if (g.FirstWave is >= 0x10 and <= 0xDF)
+            return true;
+
+        int wtCount = Math.Clamp((int)g.WtLen, 0, 16);
+        unsafe
+        {
+            for (int i = 0; i < wtCount; i++)
+            {
+                byte w = g.WtWave[i];
+                if (w is >= 0x10 and <= 0xDF || (w == 0xF7 && g.WtNote[i] is >= 0x10 and <= 0xDF))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Counts entries and individual layers in <paramref name="bank"/> that lack an explicit SID waveform
+    /// (<c>NO_WF</c>), which stay silent under strict GT2 hardware parity.
+    /// </summary>
+    public static (int AffectedEntries, int AffectedLayers) CountNoWaveformLayers(SidFontBank bank)
+    {
+        ArgumentNullException.ThrowIfNull(bank);
+        int affectedEntries = 0;
+        int affectedLayers = 0;
+        foreach (var entry in bank.Entries)
+        {
+            bool entryAffected = false;
+            foreach (var cell in entry.Cells)
+            {
+                foreach (var tier in cell.Tiers)
+                {
+                    foreach (var layer in tier.Layers)
+                    {
+                        if (!LayerHasExplicitWaveform(layer))
+                        {
+                            affectedLayers++;
+                            entryAffected = true;
+                        }
+                    }
+                }
+            }
+
+            if (entryAffected)
+                affectedEntries++;
+        }
+
+        return (affectedEntries, affectedLayers);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="tier"/> has zero layers or any layer lacks an explicit SID waveform.
+    /// </summary>
+    public static bool TierHasNoWaveform(SidFontTier tier)
+    {
+        ArgumentNullException.ThrowIfNull(tier);
+        return tier.Layers.Count == 0 || tier.Layers.Any(l => !LayerHasExplicitWaveform(l));
+    }
+
+    /// <summary>
     /// Removes duplicate <c>(genome, filter)</c> tiers and Pareto-dominated tiers so cost -&gt; loss
     /// strictly improves by at least a loss-proportional threshold (capped at <paramref name="minGain"/>,
     /// floored at <c>0.002</c> when <paramref name="minGain"/> &gt; 0) over cheaper-or-equal alternatives.
+    /// Invalid (<c>!float.IsFinite(Loss)</c>) tiers are always discarded, and <c>NO_WF</c> tiers never
+    /// survive or dominate when at least one valid waveform tier exists in <paramref name="candidates"/>.
     /// </summary>
     public static List<SidFontTier> ParetoPruneTiers(IEnumerable<SidFontTier> candidates, float minGain = 0.010f)
     {
         ArgumentNullException.ThrowIfNull(candidates);
 
+        var finiteCandidates = candidates.Where(t => float.IsFinite(t.Loss)).ToList();
+        if (finiteCandidates.Count == 0)
+            return [];
+
+        bool hasHealthyWaveformTier = finiteCandidates.Any(t => !TierHasNoWaveform(t));
+        IEnumerable<SidFontTier> validCandidates = hasHealthyWaveformTier
+            ? finiteCandidates.Where(t => !TierHasNoWaveform(t))
+            : finiteCandidates;
+
         // 1. Keep at most one tier per Kind: lowest loss first, tie-breaking by lower WtRows/Voices.
-        var bestByKind = candidates
+        var bestByKind = validCandidates
             .Select(c => new TierCandidate(c, GetCost(c), BuildLayerSignature(c)))
             .GroupBy(c => c.Tier.Kind ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .Select(g => g

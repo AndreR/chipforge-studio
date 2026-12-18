@@ -871,6 +871,7 @@
   "SidFontLblWavetable": "WAVETABLE",
   "SidFontPackLoaded": "{0} loaded ({1} instruments, {2} visuals).",
   "SidFontLoadError": "Error loading: {0}",
+  "SidFontLegacyNoWfWarning": "{0}: {1} legacy NO_WF layer(s) across {2} instrument(s) have no waveform, stay silent under GT2 hardware parity, and should be rebuilt/re-evaluated.",
   "SidFontShowIntro": "▶ 1/6 Intro · Low · Long · Soft (1V)",
   "SidFontShowTheme": "▶ 2/6 Theme · Mid · Long · Soft · Legato (2V)",
   "SidFontShowVar": "▶ 3/6 Variation · Low/Mid/High · Short (3V)",

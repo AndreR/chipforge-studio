@@ -52,6 +52,7 @@ pub fn compute_audio_features_with_flags(
     };
 
     let mut rms_env = vec![0.0f32; n_frames];
+    let mut frame_dc_off = vec![0.0f32; n_frames];
     let mut spec_mat = vec![0.0f32; n_frames * n_bins];
     let mut spec_pow = vec![0.0f32; n_frames * n_bins];
 
@@ -63,15 +64,20 @@ pub fn compute_audio_features_with_flags(
         let s0 = f * hop;
         let frame = &w_slice[s0..s0 + win_len];
         let mut sum_sq = 0.0f32;
+        let mut sum_v = 0.0f32;
         for i in 0..win_len {
             let v = frame[i];
             sum_sq += v * v;
+            sum_v += v;
             in_buf[i] = v * masks.window[i];
         }
         if in_buf.len() > win_len {
             in_buf[win_len..].fill(0.0);
         }
-        rms_env[f] = (sum_sq / (win_len as f32) + 1e-8).sqrt();
+        let rms_f = (sum_sq / (win_len as f32) + 1e-8).sqrt();
+        rms_env[f] = rms_f;
+        // Pre-DC-blocker time-domain DC offset ratio |mean(frame)| / rms(frame)
+        frame_dc_off[f] = ((sum_v / (win_len as f32)).abs() / rms_f).min(1.0);
         let _ = masks.fft_main.process_with_scratch(&mut in_buf, &mut out_buf, &mut scratch);
         let row_off = f * n_bins;
         for b in 0..n_bins {
@@ -97,6 +103,12 @@ pub fn compute_audio_features_with_flags(
         .max(max_rms * 0.25)
         .max(1e-6);
     let norm_rms: Vec<f32> = rms_env.iter().map(|&r| r / (p95_rms + 1e-6)).collect();
+    let mut max_dc_offset = 0.0f32;
+    for f in 0..n_frames {
+        if norm_rms[f] >= 0.05 && frame_dc_off[f] > max_dc_offset {
+            max_dc_offset = frame_dc_off[f];
+        }
+    }
     let mut last_aud_f = 0usize;
     for f in (0..n_frames).rev() {
         if norm_rms[f] >= 0.04 {
@@ -1788,6 +1800,7 @@ pub fn compute_audio_features_with_flags(
         max_interior_hf_burst,
         max_interior_sample_click,
         max_interior_dc_thump,
+        max_dc_offset,
         max_interior_erb_notch,
         max_interior_rms_dropout,
         chroma_vec,

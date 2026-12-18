@@ -491,6 +491,53 @@ pub fn sanitize_pulsetable(g: &mut SidGenome) {
     g.pt_lfo_speed = lfo_s as u8;
 }
 
+/// Returns `true` iff `g` produces at least one explicit SID oscillator waveform
+/// via `firstwave` (`0x10..0xDF`), a WT waveform row (`0x10..0xDF`), or WT command `0xF7` (`0x10..0xDF`).
+#[inline]
+pub fn genome_has_explicit_waveform(g: &SidGenome) -> bool {
+    if (0x10..0xE0).contains(&g.firstwave) {
+        return true;
+    }
+    let n = (g.wt_len as usize).min(16);
+    for i in 0..n {
+        let w = g.wt_wave[i];
+        if (0x10..0xE0).contains(&w) {
+            return true;
+        }
+        if w == 0xF7 && (0x10..0xE0).contains(&g.wt_note[i]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Ensures `g` contains at least one explicit waveform row (`0x10..0xDF`) so `NO_WF` genomes
+/// (e.g. `[0xF5:5C]` without a waveform byte) can never survive search, mutation, or compact truncation.
+pub fn enforce_explicit_waveform_invariant(g: &mut SidGenome, fallback_wave: u8) {
+    if genome_has_explicit_waveform(g) {
+        return;
+    }
+    let wf = if (0x10..0xE0).contains(&fallback_wave) {
+        fallback_wave
+    } else {
+        0x41
+    };
+    let n = (g.wt_len as usize).min(16);
+    if n == 0 {
+        g.wt_wave[0] = wf;
+        g.wt_note[0] = 0x00;
+        g.wt_len = 1;
+        g.wt_loop = -1;
+    } else if n < 16 {
+        g.wt_wave[n] = wf;
+        g.wt_note[n] = 0x00;
+        g.wt_len = (n + 1) as u8;
+    } else {
+        g.wt_wave[n - 1] = wf;
+        g.wt_note[n - 1] = 0x00;
+    }
+}
+
 pub fn enforce_nohr_noise_invariant(g: &mut SidGenome, multispeed: i32) {
     let gt = g.gatetimer;
     let n = (g.wt_len as usize).min(16);
@@ -510,7 +557,13 @@ pub fn enforce_nohr_noise_invariant(g: &mut SidGenome, multispeed: i32) {
         while n - start >= 2 && (0x01..=0x0F).contains(&g.wt_wave[start]) {
             start += 1;
         }
-        if start < n && g.wt_wave[start] > 0x0F {
+        // Only strip leading 0x81 if an actual concrete oscillator waveform (0x10..0xDF) follows,
+        // never when only silent (0xE0..0xEF) or WT command (0xF0..0xFF, e.g. 0xF5/0xF6) rows follow.
+        let remaining_has_wf = (start..n).any(|idx| {
+            let w = g.wt_wave[idx];
+            (0x10..0xE0).contains(&w) || (w == 0xF7 && (0x10..0xE0).contains(&g.wt_note[idx]))
+        });
+        if start < n && (0x10..0xE0).contains(&g.wt_wave[start]) && remaining_has_wf {
             let new_len = n - start;
             for i in 0..new_len {
                 g.wt_wave[i] = g.wt_wave[start + i];
@@ -1544,10 +1597,12 @@ impl FastGt2SidRenderer {
         let mut c_vibtime: u8 = 0;
         let mut c_porta_speed: i32 = 0;
 
-        let init_wt_wave = if wt_len > 0 && (0x10..0xF0).contains(&genome.wt_wave[0]) {
+        // GT2 hardware cold-start parity (gplay.c:195: cptr->wave = 0): never invent a 0x41 pulse
+        // when the wavetable lacks a concrete leading waveform (e.g. 0xF5/0xF6 ADSR-only rows).
+        let init_wt_wave = if wt_len > 0 && (0x10..0xE0).contains(&genome.wt_wave[0]) {
             genome.wt_wave[0]
         } else {
-            0x41
+            0x00
         };
         let mut c_wave = if firstwave >= 0xFE || firstwave == 0 {
             init_wt_wave
@@ -1932,7 +1987,7 @@ impl FastGt2SidRenderer {
         let mut win_idx = 0usize;
         let mut cur_win: Option<&NoteWindow<'_>> = None;
         let mut c_rm_ratio = 1.498f64;
-        let mut c_wave: u8 = 0x11;
+        let mut c_wave: u8 = 0x00;
         let mut c_gate: u8 = 0xFE;
         let mut c_freq: i32 = gt2_note_to_freq_word(48) as i32;
         let mut c_pulse: i32 = 0x0800;
@@ -1990,10 +2045,10 @@ impl FastGt2SidRenderer {
                     c_vibtime = 0;
                     c_porta_speed = 0;
                     let firstwave = genome.firstwave;
-                    let init_wt_wave = if wt_len > 0 && (0x10..0xF0).contains(&wt_wave[0]) {
+                    let init_wt_wave = if wt_len > 0 && (0x10..0xE0).contains(&wt_wave[0]) {
                         wt_wave[0]
                     } else {
-                        0x41
+                        0x00
                     };
                     c_wave = if firstwave >= 0xFE || firstwave == 0 {
                         init_wt_wave

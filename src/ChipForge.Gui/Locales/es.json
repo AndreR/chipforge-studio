@@ -830,6 +830,7 @@
   "SidFontLblWavetable": "WAVETABLE",
   "SidFontPackLoaded": "{0} cargado ({1} instrumentos, {2} visuales).",
   "SidFontLoadError": "Error al cargar: {0}",
+  "SidFontLegacyNoWfWarning": "{0}: {1} capa(s) heredada(s) NO_WF en {2} instrumento(s) no tienen forma de onda, permanecen en silencio bajo paridad de hardware GT2 y deben reconstruirse o reevaluarse.",
   "SidFontShowIntro": "▶ 1/6 Intro · Grave · Largo · Suave (1V)",
   "SidFontShowTheme": "▶ 2/6 Tema · Medio · Largo · Suave · Legato (2V)",
   "SidFontShowVar": "▶ 3/6 Variación · Grave/Medio/Agudo · Corto (3V)",

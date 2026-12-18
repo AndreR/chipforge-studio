@@ -1994,7 +1994,8 @@ impl ChannelPlayerState {
             freq: gt2_note_to_freq_word(48),
             target_freq: gt2_note_to_freq_word(48),
             gate: 0xFE,
-            wave: 0x41,
+            // Exact GT2 hardware cold-start parity (gplay.c:195: cptr->wave = 0).
+            wave: 0x00,
             ad: 0x09,
             sr: 0xA6,
             pulse: 0x0800,
@@ -2419,15 +2420,9 @@ impl ChipChunkRenderState {
                     ch.gate = 0xFF;
                     if ch.wt_ptr > 0 {
                         run_wtbl = false;
-                    } else if (inst.first_wave & 0xF0) == 0 {
-                        // Safety fallback if instrument specifies 0x09 with empty WTBL
-                        ch.wave = 0x41;
                     }
                 } else {
                     ch.gate = 0xFF;
-                    if ch.wt_ptr == 0 {
-                        ch.wave = 0x41;
-                    }
                 }
 
                 if inst.ft_ptr > 0 {
