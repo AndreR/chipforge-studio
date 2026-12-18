@@ -88,10 +88,10 @@ pub fn compute_genome_pitch_penalty(ref_f: &AudioFeatures, genome: &SidGenome) -
         };
         let mut ptr = 1usize;
         let mut wavetime = 0u8;
-        let mut cur_wave = if (0x10..0xF0).contains(&genome.wt_wave[0]) {
+        let mut cur_wave = if (0x10..0xE0).contains(&genome.wt_wave[0]) {
             genome.wt_wave[0]
         } else {
-            0x41
+            0x00
         };
         let mut cur_rel_st: i32 = 0;
         let mut cur_is_abs = false;
@@ -150,7 +150,7 @@ pub fn compute_genome_pitch_penalty(ref_f: &AudioFeatures, genome: &SidGenome) -
             if !skip_tickn_effects && porta_speed != 0 {
                 porta_accum = porta_accum.saturating_add(porta_speed);
             }
-            if (0x10..0x80).contains(&cur_wave) {
+            if cur_wave == 0x00 || (0x10..0x80).contains(&cur_wave) {
                 let note_off_pitch = cur_is_abs || (cur_rel_st % 12) != 0;
                 let porta_off_pitch = porta_accum.abs() >= 16;
                 if note_off_pitch || porta_off_pitch {
@@ -200,6 +200,8 @@ pub fn compute_patch_loss_ms(
 ) -> f32 {
     let mut total_loss = 0.0f64;
     let mut total_weight = 0.0f64;
+    let mut max_sample_loss = 0.0f64;
+    let mut valid_sample_cnt = 0usize;
     let tick_ms = 20.0 / (multispeed.max(1) as f64);
 
     for (idx_s, (ref_f, cand_f)) in ref_feats_list.iter().zip(cand_feats_list.iter()).enumerate() {
@@ -226,6 +228,10 @@ pub fn compute_patch_loss_ms(
         let att_lag_ex = ((cand_att_ms / eff_gate_ms) - 0.30).max(0.0);
         let att_lag_w = 4.5;
         let peak_deficit = (0.25 / (cand_f.raw_peak as f64).max(1e-4)).ln().max(0.0);
+        // Gentle continuous reference-relative headroom penalty above max(ref.raw_peak, 0.90)
+        // so self_loss(x, x) == 0 while extreme filter-resonance saturation above the reference is discouraged.
+        let peak_ceil = (ref_f.raw_peak as f64).max(0.90);
+        let peak_excess = ((cand_f.raw_peak as f64) - peak_ceil).max(0.0);
 
         let sust_rms_scale = ((ref_f.sust_late_rms as f64) / 0.35).clamp(0.0, 1.0);
         let sid_mix_rms_floor = 0.24 * sust_rms_scale;
@@ -234,6 +240,7 @@ pub fn compute_patch_loss_ms(
         let headroom_loss = 3.0 * env_starv * env_starv
             + att_lag_w * att_lag_ex * att_lag_ex
             + 0.5 * peak_deficit * peak_deficit
+            + 3.0 * peak_excess * peak_excess
             + (1.2 * sust_rms_scale) * rms_deficit * rms_deficit;
 
         // 1. Multi-Resolution ADSR Envelope Trajectory (Linear + Full-Duration Log-dB)
@@ -666,13 +673,23 @@ pub fn compute_patch_loss_ms(
         let sust_crest_ex = ((cand_f.sust_crest - ref_f.sust_crest).abs() as f64 - 0.10).max(0.0);
         let early_acf_ex = ((cand_f.early_acf - ref_f.early_acf).abs() as f64 - 0.12).max(0.0);
         let sust_acf_ex = ((cand_f.sust_acf - ref_f.sust_acf).abs() as f64 - 0.12).max(0.0);
+        // Continuous ref-tonality-scaled sustain periodicity deficit (preserves brief 1-2 frame attack chiff,
+        // penalizes tonal sustain replaced by unpitched 0x81 noise).
+        let tonal_sust_acf_pen = if ref_f.sust_acf > 0.0 || cand_f.sust_acf > 0.0 {
+            let tonal_w = ((ref_f.tonal_strength as f64 - 0.25) / 0.45).clamp(0.0, 1.0);
+            let sust_acf_def = ((ref_f.sust_acf - cand_f.sust_acf) as f64 - 0.14).max(0.0);
+            tonal_w * (1.2 * sust_acf_def + 4.5 * sust_acf_def * sust_acf_def)
+        } else {
+            0.0
+        };
         let flatness_crest_loss = 2.8 * (early_flat_ex * early_flat_ex + sust_flat_ex * sust_flat_ex)
             + 0.25 * (early_flat_ex + sust_flat_ex)
             + 0.65 * (eb_ex + sb_ex)
             + 2.8 * (eb_ex * eb_ex + sb_ex * sb_ex)
             + 1.2 * (early_crest_ex * early_crest_ex + sust_crest_ex * sust_crest_ex)
             + 2.5 * (early_acf_ex * early_acf_ex + sust_acf_ex * sust_acf_ex)
-            + 0.45 * (early_acf_ex + sust_acf_ex);
+            + 0.45 * (early_acf_ex + sust_acf_ex)
+            + tonal_sust_acf_pen;
 
         // 16x24 2D-ERB Structural Match (SpecDelta + Pearson 2D-Correlation + Sustain Band Excess)
         let n_2d = ref_f.erb_grid_16x24.len();
@@ -789,6 +806,8 @@ pub fn compute_patch_loss_ms(
             (cand_f.max_interior_sample_click as f64 - ref_f.max_interior_sample_click as f64 - 0.35).max(0.0);
         let dc_thump_ex =
             (cand_f.max_interior_dc_thump as f64 - ref_f.max_interior_dc_thump as f64 - 0.015).max(0.0);
+        let dc_off_ex =
+            (cand_f.max_dc_offset as f64 - ref_f.max_dc_offset as f64 - 0.12).max(0.0);
         let erb_notch_ex =
             (cand_f.max_interior_erb_notch as f64 - ref_f.max_interior_erb_notch as f64 - 0.025).max(0.0);
         let rms_dropout_ex =
@@ -807,7 +826,9 @@ pub fn compute_patch_loss_ms(
             + 8.0 * erb_notch_ex * erb_notch_ex
             + (5.0 * rms_dropout_ex + 14.0 * rms_dropout_ex * rms_dropout_ex) * dropout_scale
             + (0.9 * hf_burst_ex + 0.45 * sample_click_ex) * hf_burst_scale
-            + 8.0 * dc_thump_ex;
+            + 8.0 * dc_thump_ex
+            + 2.5 * dc_off_ex
+            + 10.0 * dc_off_ex * dc_off_ex;
 
         let sample_loss = headroom_loss
             + 0.16 * env_loss
@@ -860,12 +881,25 @@ pub fn compute_patch_loss_ms(
 
         total_loss += sample_loss * dur_weight;
         total_weight += dur_weight;
+        if sample_loss > max_sample_loss {
+            max_sample_loss = sample_loss;
+        }
+        valid_sample_cnt += 1;
     }
 
     if total_weight <= 1e-6 {
         return if ref_feats_list.is_empty() { 0.0 } else { 10.0 };
     }
-    (total_loss / total_weight) as f32
+    let mean_loss = total_loss / total_weight;
+    let spread_pen = if valid_sample_cnt >= 2 {
+        // Scale-invariant cross-pitch spread penalty: strongly penalizes single-pitch resonant overfit
+        // on low-loss candidates without amplifying float diffs on extreme high-loss dead filters.
+        let rel_spread = ((max_sample_loss - mean_loss) / (mean_loss + 0.40) - 0.15).max(0.0);
+        0.35 * rel_spread + 0.50 * rel_spread * rel_spread
+    } else {
+        0.0
+    };
+    (mean_loss + spread_pen) as f32
 }
 
 /// Stage-2 Coarse-to-Fine Top-K rescore penalty:

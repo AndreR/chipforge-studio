@@ -299,14 +299,32 @@ mod win_mb {
             let base = c * n_samples;
             let mut sum_l = 0.0f64;
             let mut sum_w = 0.0f64;
+            let mut max_s_loss = 0.0f64;
+            let mut valid_cnt = 0usize;
             for s in 0..n_samples {
-                sum_l += note_losses[base + s] as f64;
-                sum_w += note_weights[base + s] as f64;
+                let lw = note_losses[base + s] as f64;
+                let w = note_weights[base + s] as f64;
+                sum_l += lw;
+                sum_w += w;
+                if w > 1e-6 {
+                    let sl = lw / w;
+                    if sl > max_s_loss {
+                        max_s_loss = sl;
+                    }
+                    valid_cnt += 1;
+                }
             }
             if sum_w <= 1e-6 {
                 out.push(if n_samples > 0 { 10.0 } else { 0.0 });
             } else {
-                out.push((sum_l / sum_w) as f32);
+                let mean_loss = sum_l / sum_w;
+                let spread_pen = if valid_cnt >= 2 {
+                    let rel_spread = ((max_s_loss - mean_loss) / (mean_loss + 0.40) - 0.15).max(0.0);
+                    0.35 * rel_spread + 0.50 * rel_spread * rel_spread
+                } else {
+                    0.0
+                };
+                out.push((mean_loss + spread_pen) as f32);
             }
         }
         out

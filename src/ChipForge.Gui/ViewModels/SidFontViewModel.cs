@@ -567,6 +567,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     private string? _lastLoadedStatusPath;
     private int _lastLoadedEntryCount;
     private int _lastLoadedVisualCount;
+    private int _lastLoadedNoWfEntries;
+    private int _lastLoadedNoWfLayers;
 
     public SidFontViewModel(ProjectSession session)
     {
@@ -584,7 +586,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(AbTooltip));
 
         if (!string.IsNullOrWhiteSpace(_lastLoadedStatusPath) && HasPacks)
-            StatusMessage = Loc.Format("SidFontPackLoaded", Path.GetFileName(_lastLoadedStatusPath), _lastLoadedEntryCount, _lastLoadedVisualCount);
+            StatusMessage = FormatLoadedPackStatus(_lastLoadedStatusPath, _lastLoadedEntryCount, _lastLoadedVisualCount, _lastLoadedNoWfEntries, _lastLoadedNoWfLayers);
 
         for (int i = 0; i < LoadedPacks.Count && i < _stack.Packs.Count; i++)
             LoadedPacks[i] = BuildPackItem(_loadedPaths[i], _stack.Packs[i]);
@@ -868,10 +870,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(ActiveStackBadgeText));
             OnPropertyChanged(nameof(PackStackSummaryText));
             ErrorMessage = "";
-            _lastLoadedStatusPath = path;
-            _lastLoadedEntryCount = pack.Bank.Entries.Count;
-            _lastLoadedVisualCount = pack.Visuals.Count;
-            StatusMessage = Loc.Format("SidFontPackLoaded", Path.GetFileName(path), pack.Bank.Entries.Count, pack.Visuals.Count);
+            UpdateStatusForLoadedPack(path, pack);
             RebuildCategoryBrowser();
             StackChanged?.Invoke();
         }
@@ -900,6 +899,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         ActiveTier = null;
         ReferenceVisual = null;
         LiveSidVisual = null;
+        _lastLoadedStatusPath = null;
+        _lastLoadedNoWfEntries = 0;
+        _lastLoadedNoWfLayers = 0;
         StatusMessage = "";
         VisualsUpdated?.Invoke();
         StackChanged?.Invoke();
@@ -2739,13 +2741,36 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         HasPacks = true;
         OnPropertyChanged(nameof(ActiveStackBadgeText));
         ErrorMessage = "";
-        _lastLoadedStatusPath = path;
-        _lastLoadedEntryCount = pack.Bank.Entries.Count;
-        _lastLoadedVisualCount = pack.Visuals.Count;
-        StatusMessage = Loc.Format("SidFontPackLoaded", Path.GetFileName(path), pack.Bank.Entries.Count, pack.Visuals.Count);
+        UpdateStatusForLoadedPack(path, pack);
         RebuildCategoryBrowser();
         StackChanged?.Invoke();
     }
+
+    private void UpdateStatusForLoadedPack(string path, SidFontFile pack)
+    {
+        _lastLoadedStatusPath = path;
+        _lastLoadedEntryCount = pack.Bank.Entries.Count;
+        _lastLoadedVisualCount = pack.Visuals.Count;
+        var (affectedEntries, affectedLayers) = SidFontArchive.CountNoWaveformLayers(pack.Bank);
+        _lastLoadedNoWfEntries = affectedEntries;
+        _lastLoadedNoWfLayers = affectedLayers;
+
+        string status = FormatLoadedPackStatus(
+            path, _lastLoadedEntryCount, _lastLoadedVisualCount, affectedEntries, affectedLayers);
+        StatusMessage = status;
+        if (affectedLayers > 0)
+            _session.NotifyStatus(status);
+    }
+
+    private static string FormatLoadedPackStatus(
+        string path,
+        int entryCount,
+        int visualCount,
+        int noWfEntries,
+        int noWfLayers) =>
+        noWfLayers > 0
+            ? Loc.Format("SidFontLegacyNoWfWarning", Path.GetFileName(path), noWfLayers, noWfEntries)
+            : Loc.Format("SidFontPackLoaded", Path.GetFileName(path), entryCount, visualCount);
 
     private static SidFontPackItem BuildPackItem(string path, SidFontFile pack)
     {
@@ -2953,6 +2978,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     LoadedPacks[existingIdx] = BuildPackItem(fullPath, pack);
                 RefreshPackOrderMetadata();
                 OnPropertyChanged(nameof(ActiveStackBadgeText));
+                UpdateStatusForLoadedPack(fullPath, pack);
                 RebuildCategoryBrowser();
                 StackChanged?.Invoke();
             }

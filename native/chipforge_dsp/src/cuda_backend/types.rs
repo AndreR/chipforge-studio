@@ -131,9 +131,10 @@ pub struct GpuAudioFeatures {
     pub n_frames: i32,
     pub n_eframes: i32,
     pub max_interior_rms_dropout: f32,
+    pub max_dc_offset: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 14_712);
+const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 14_716);
 
 impl Default for GpuAudioFeatures {
     fn default() -> Self {
@@ -227,6 +228,7 @@ impl GpuAudioFeatures {
             max_interior_hf_burst: self.max_interior_hf_burst,
             max_interior_sample_click: self.max_interior_sample_click,
             max_interior_dc_thump: self.max_interior_dc_thump,
+            max_dc_offset: self.max_dc_offset,
             max_interior_erb_notch: self.max_interior_erb_notch,
             max_interior_rms_dropout: self.max_interior_rms_dropout,
             chroma_vec: self.chroma_vec,
@@ -318,6 +320,7 @@ impl GpuAudioFeatures {
         dst.max_interior_hf_burst = af.max_interior_hf_burst;
         dst.max_interior_sample_click = af.max_interior_sample_click;
         dst.max_interior_dc_thump = af.max_interior_dc_thump;
+        dst.max_dc_offset = af.max_dc_offset;
         dst.max_interior_erb_notch = af.max_interior_erb_notch;
         dst.max_interior_rms_dropout = af.max_interior_rms_dropout;
         dst.tonal_pitch_st = af.tonal_pitch_st;
@@ -1579,6 +1582,13 @@ mod win_types {
                             delta_bytes,
                         ),
                     )?;
+                    // Non-blocking worker streams do not sync with default stream 0; ensure <=64 KB pushbuffer DMA
+                    // has landed in VRAM before any worker stream launches a kernel reading d_masks.
+                    if let Some(sync_fn) = api.cu_stream_synchronize {
+                        api.check("cuStreamSynchronize(masks)", sync_fn(std::ptr::null_mut()))?;
+                    } else {
+                        api.check("cuCtxSynchronize(masks)", (api.cu_ctx_synchronize)())?;
+                    }
                 }
                 self.d_masks_uploaded_len = len;
             }

@@ -806,6 +806,8 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
     __syncthreads();
 
     // 1 warp per frame: coalesced loads + warp-shuffle reduction, 1 __syncthreads() total!
+    // Store per-frame pre-DC-blocker time-domain DC offset ratio |mean|/rms in the unused upper half of s_u.stft.fft (0 extra SMEM).
+    float* s_dc_off_tmp = ((float*)s_u.stft.fft) + RESID_FEAT_MAX_FRAMES;
     {
         const int warp = tid >> 5;
         const int lane = tid & 31;
@@ -813,14 +815,19 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         for (int f = warp; f < n_frames; f += n_warps) {
             const int s0 = f * hop;
             float f_sq = 0.0f;
+            float f_sum_v = 0.0f;
             for (int i = lane; i < win_len; i += 32) {
                 const int idx = s0 + i;
                 const float v = (idx < wav_len) ? __ldg(&wav[idx]) : 0.0f;
                 f_sq += v * v;
+                f_sum_v += v;
             }
             const float sum_sq = warp_reduce_sum(f_sq);
+            const float sum_v = warp_reduce_sum(f_sum_v);
             if (lane == 0) {
-                s_rms_env[f] = sqrtf(sum_sq / (float)win_len + 1e-8f);
+                const float rms_f = sqrtf(sum_sq / (float)win_len + 1e-8f);
+                s_rms_env[f] = rms_f;
+                s_dc_off_tmp[f] = fminf(1.0f, fabsf(sum_v / (float)win_len) / rms_f);
             }
         }
         __syncthreads();
@@ -834,11 +841,16 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         float* sort_tmp = (float*)s_u.stft.fft;
         float p95 = dev_percentile_active(s_rms_env, n_frames, 95, 100, 0.05f, sort_tmp);
         p95 = fmaxf(fmaxf(p95, max_rms * 0.25f), 1e-6f);
+        float max_dc_offset = 0.0f;
         for (int f = 0; f < n_frames; ++f) {
             const float nr = s_rms_env[f] / (p95 + 1e-6f);
             s_norm_rms[f] = nr;
             dst->rms[f] = nr;
+            if (nr >= 0.05f && s_dc_off_tmp[f] > max_dc_offset) {
+                max_dc_offset = s_dc_off_tmp[f];
+            }
         }
+        dst->max_dc_offset = max_dc_offset;
 
         const float gs = (note_gate_sec != nullptr) ? note_gate_sec[note_idx] : -1.0f;
         int gate_f = (gs >= 0.0f)
@@ -2746,6 +2758,8 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const float att_lag_ex = fmaxf((cand_att_ms / eff_gate_ms) - 0.30f, 0.0f);
     const float att_lag_w = 4.5f;
     const float peak_deficit = fmaxf(logf(0.25f / fmaxf(cf->raw_peak, 1e-4f)), 0.0f);
+    const float peak_ceil = fmaxf(rf->raw_peak, 0.90f);
+    const float peak_excess = fmaxf(cf->raw_peak - peak_ceil, 0.0f);
 
     const float sust_rms_scale = fminf(fmaxf(rf->sust_late_rms / 0.35f, 0.0f), 1.0f);
     const float sid_mix_rms_floor = 0.24f * sust_rms_scale;
@@ -2754,6 +2768,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const float headroom_loss = 3.0f * env_starv * env_starv
         + att_lag_w * att_lag_ex * att_lag_ex
         + 0.5f * peak_deficit * peak_deficit
+        + 3.0f * peak_excess * peak_excess
         + (1.2f * sust_rms_scale) * rms_deficit * rms_deficit;
 
     // 1. Multi-Resolution ADSR Envelope Trajectory + Post-Gate Release Envelope
@@ -3142,8 +3157,15 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     if (!fast_f1_loss) {
         const float early_acf_ex = fmaxf(fabsf(cf->early_acf - rf->early_acf) - 0.12f, 0.0f);
         const float sust_acf_ex  = fmaxf(fabsf(cf->sust_acf - rf->sust_acf) - 0.12f, 0.0f);
+        float tonal_sust_acf_pen = 0.0f;
+        if (rf->sust_acf > 0.0f || cf->sust_acf > 0.0f) {
+            const float tonal_w = fminf(fmaxf((rf->tonal_strength - 0.25f) / 0.45f, 0.0f), 1.0f);
+            const float sust_acf_def = fmaxf((rf->sust_acf - cf->sust_acf) - 0.14f, 0.0f);
+            tonal_sust_acf_pen = tonal_w * (1.2f * sust_acf_def + 4.5f * sust_acf_def * sust_acf_def);
+        }
         acf_term = 2.5f * (early_acf_ex * early_acf_ex + sust_acf_ex * sust_acf_ex)
-            + 0.45f * (early_acf_ex + sust_acf_ex);
+            + 0.45f * (early_acf_ex + sust_acf_ex)
+            + tonal_sust_acf_pen;
     }
     const float flatness_crest_loss = 2.8f * (early_flat_ex * early_flat_ex + sust_flat_ex * sust_flat_ex)
         + 0.25f * (early_flat_ex + sust_flat_ex)
@@ -3260,6 +3282,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const float hf_burst_ex       = fmaxf(cf->max_interior_hf_burst - rf->max_interior_hf_burst - 0.12f, 0.0f);
     const float sample_click_ex   = fmaxf(cf->max_interior_sample_click - rf->max_interior_sample_click - 0.35f, 0.0f);
     const float dc_thump_ex       = fmaxf(cf->max_interior_dc_thump - rf->max_interior_dc_thump - 0.015f, 0.0f);
+    const float dc_off_ex         = fmaxf(cf->max_dc_offset - rf->max_dc_offset - 0.12f, 0.0f);
     const float erb_notch_ex      = fmaxf(cf->max_interior_erb_notch - rf->max_interior_erb_notch - 0.025f, 0.0f);
     const float rms_dropout_ex    = fmaxf(cf->max_interior_rms_dropout - rf->max_interior_rms_dropout - 0.04f, 0.0f);
     const float hf_burst_scale    = fminf(fmaxf((rf->tonal_strength - 0.15f) / 0.20f, 0.0f), 1.0f);
@@ -3276,7 +3299,9 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + 8.0f * erb_notch_ex * erb_notch_ex
         + (5.0f * rms_dropout_ex + 14.0f * rms_dropout_ex * rms_dropout_ex) * dropout_scale
         + (0.9f * hf_burst_ex + 0.45f * sample_click_ex) * hf_burst_scale
-        + 8.0f * dc_thump_ex;
+        + 8.0f * dc_thump_ex
+        + 2.5f * dc_off_ex
+        + 10.0f * dc_off_ex * dc_off_ex;
 
     float sample_loss = headroom_loss
         + 0.16f * env_loss
@@ -3462,6 +3487,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_stft_batch
 struct StftEvalSmem {
     float   s_pow[RESID_FEAT_MAX_BINS];
     float   s_mean_pow[RESID_FEAT_MAX_BINS];
+    float   s_early_pow[RESID_FEAT_MAX_BINS];
     float   s_rms_env[RESID_FEAT_MAX_FRAMES];
     float   s_norm_rms[RESID_FEAT_MAX_FRAMES];
     float   s_dc_ratio[RESID_FEAT_MAX_FRAMES];
@@ -3490,7 +3516,65 @@ struct StftEvalSmem {
     float   s_f[32];
     int32_t s_i[32];
     float   s_tmp_diffs[24];
+    float   s_early_acf_wk;
+    float   s_sust_acf_wk;
+    float   s_max_dc_off;
+    int32_t s_early_pow_cnt;
 };
+
+// Hann-window-compensated Wiener-Khinchin periodicity estimate from one-sided power spectrum pow_arr[0..m->n_bins].
+// Skips DC bin 0 (exact zero-mean equivalence), projects onto 7 lags in [0.94..1.06] * T0 = sr / f0,
+// and compensates for the normalized Hann window autocorrelation W_acf(tau / win_len).
+__device__ __noinline__ float dev_wiener_khinchin_acf(
+    const float* __restrict__ pow_arr,
+    const FeatureMasksGpu* __restrict__ m,
+    float* __restrict__ s_red,
+    int tid,
+    int bdim
+) {
+    const float f0_f32 = m->f0;
+    const int n_bins = m->n_bins;
+    const int m_main = m->m_main;
+    const int win_len = m->win_len;
+    if (f0_f32 < 40.0f || n_bins < 8 || m_main < 16 || win_len < 16) return 0.0f;
+    const float t0 = (float)m->sr / f0_f32;
+    const float inv_n = 1.0f / (float)m_main;
+    const float inv_win = 1.0f / (float)win_len;
+    const float two_pi = 6.2831853071795864769f;
+    const int last_bin = n_bins - 1;
+
+    float l_r0 = 0.0f;
+    for (int b = 1 + tid; b < n_bins; b += bdim) {
+        const float w = (b == last_bin) ? 1.0f : 2.0f;
+        l_r0 += w * pow_arr[b];
+    }
+    const float r0 = block_reduce_sum(l_r0, s_red, tid, bdim);
+    __syncthreads();
+    if (r0 <= 1e-12f) return 0.0f;
+
+    float best_acf = 0.0f;
+    for (int li = 0; li < 7; ++li) {
+        const float tau = t0 * (0.94f + 0.02f * (float)li);
+        const float u_win = tau * inv_win;
+        if (u_win >= 0.72f) continue;
+        float su, cu;
+        __sincosf(two_pi * u_win, &su, &cu);
+        const float w_acf = (2.0f / 3.0f) * (1.0f - u_win) * (1.0f + 0.5f * cu) + su * (1.0f / two_pi);
+        if (w_acf < 0.06f) continue;
+
+        const float step_ang = two_pi * tau * inv_n;
+        float l_rk = 0.0f;
+        for (int b = 1 + tid; b < n_bins; b += bdim) {
+            const float w = (b == last_bin) ? 1.0f : 2.0f;
+            l_rk += w * pow_arr[b] * __cosf((float)b * step_ang);
+        }
+        const float rk = block_reduce_sum(l_rk, s_red, tid, bdim);
+        __syncthreads();
+        const float acf = rk / (r0 * w_acf);
+        if (acf > best_acf) best_acf = acf;
+    }
+    return fminf(fmaxf(best_acf, 0.0f), 1.0f);
+}
 
 __device__ void stft_eval_init_schedule(
     StftEvalSmem& S,
@@ -3503,6 +3587,7 @@ __device__ void stft_eval_init_schedule(
 ) {
     for (int b = tid; b < m->n_bins; b += bdim) {
         S.s_mean_pow[b] = 0.0f;
+        S.s_early_pow[b] = 0.0f;
     }
     if (tid < 16) {
         S.s_harm_att[tid] = 0.0f;
@@ -3652,6 +3737,10 @@ __device__ void stft_eval_init_schedule(
         S.s_f[29] = 0.0f; // inter_peak_aud_sum
         S.s_f[30] = 0.0f; // inter_peak_sust_sum
         S.s_f[31] = 0.0f; // am_mod_slow
+        S.s_early_acf_wk = 0.0f;
+        S.s_sust_acf_wk = 0.0f;
+        S.s_max_dc_off = 0.0f;
+        S.s_early_pow_cnt = 0;
     }
     __syncthreads();
     // Re-zero s_mean_pow prefix that was used as sort scratch in dev_percentile_active
@@ -3778,6 +3867,7 @@ __device__ void stft_eval_process_frame(
     float l_tot = 0.0f, l_sub = 0.0f, l_int = 0.0f, l_dc = 0.0f, l_fe = 0.0f, l_wf = 0.0f;
     float l_max_tot_p = 0.0f, l_max_int_p = 0.0f;
     const bool accum_sust = (f >= sust_s0 && f < sust_s1 && S.s_norm_rms[f] >= 0.05f);
+    const bool accum_early = (!fast_f1_loss && f >= 1 && f < early_end && S.s_norm_rms[f] >= 0.04f);
     for (int b = tid; b < n_bins; b += bdim) {
         const float p = S.s_pow[b];
         l_tot += p;
@@ -3795,6 +3885,7 @@ __device__ void stft_eval_process_frame(
             l_wf += mag * fr;
         }
         if (accum_sust) S.s_mean_pow[b] += p;
+        if (accum_early) S.s_early_pow[b] += p;
     }
     float tot_p, sub_p, int_p, dc_p, fe_p, wf_p;
     block_reduce_sum6(l_tot, l_sub, l_int, l_dc, l_fe, l_wf, S.s_red, tid, bdim, &tot_p, &sub_p, &int_p, &dc_p, &fe_p, &wf_p);
@@ -3809,9 +3900,16 @@ __device__ void stft_eval_process_frame(
         S.s_sub_ratio[f] = sub_p / tot8;
         S.s_inter_ratio[f] = int_p / tot8;
         S.s_dc_ratio[f] = dc_p / (tot_p + 1e-9f);
+        if (S.s_norm_rms[f] >= 0.05f) {
+            // Exact Parseval-matched Hann DC offset ratio: |mean_hann| / rms = sqrt(S.s_pow[0]) / (0.5 * win_len * rms)
+            const float dc_denom = fmaxf(0.5f * (float)m->win_len * S.s_rms_env[f], 1e-12f);
+            const float dc_off_f = fminf(1.0f, sqrtf(fmaxf(S.s_pow[0], 0.0f)) / dc_denom);
+            if (dc_off_f > S.s_max_dc_off) S.s_max_dc_off = dc_off_f;
+        }
         const float chz = wf_p / (fe_p + 1e-7f);
         S.s_centroid_oct[f] = log2f(fmaxf(chz, f0_floor) / f0_f32);
         if (accum_sust) S.s_i[10] += 1;
+        if (accum_early) S.s_early_pow_cnt += 1;
         if (has_inter) {
             const float pk_ratio = fmaxf(max_int_p / fmaxf(max_tot_p, 1e-12f), 1e-5f);
             const float pk_db = fminf(fmaxf(10.0f * log10f(pk_ratio), -45.0f), 0.0f);
@@ -4168,6 +4266,20 @@ __device__ float stft_eval_finalize_loss(
     }
     __syncthreads();
 
+    // Early & Sustain Wiener-Khinchin Pitch Periodicity MUST run before Stage F1 reuses S.s_mean_pow as s_vwork!
+    if (!fast_f1_loss && m->f0 >= 40.0f) {
+        if (S.s_early_pow_cnt > 0) {
+            const float e_acf = dev_wiener_khinchin_acf(S.s_early_pow, m, S.s_red, tid, bdim);
+            if (tid == 0) S.s_early_acf_wk = e_acf;
+            __syncthreads();
+        }
+        if (S.s_i[10] > 0) {
+            const float s_acf = dev_wiener_khinchin_acf(S.s_mean_pow, m, S.s_red, tid, bdim);
+            if (tid == 0) S.s_sust_acf_wk = s_acf;
+            __syncthreads();
+        }
+    }
+
     // Stage F1: Fast (8..25 Hz) and Slow (2.5..8.0 Hz) AM-Tremolo on S.s_norm_rms[sust_s0..last_aud_f]
     if (last_aud_f >= sust_s0 + 8) {
         const int n_am = last_aud_f - sust_s0;
@@ -4322,12 +4434,15 @@ __device__ float stft_eval_finalize_loss(
     const float att_lag_ex = fmaxf((cand_att_ms / eff_gate_ms) - 0.30f, 0.0f);
     const float att_lag_w = 4.5f;
     const float peak_deficit = fmaxf(logf(0.25f / fmaxf(cand_raw_peak, 1e-4f)), 0.0f);
+    const float peak_ceil = fmaxf(rf->raw_peak, 0.90f);
+    const float peak_excess = fmaxf(cand_raw_peak - peak_ceil, 0.0f);
     const float sust_rms_scale = fminf(fmaxf(rf->sust_late_rms / 0.35f, 0.0f), 1.0f);
     const float target_rms = fmaxf(rf->raw_rms, 0.24f * sust_rms_scale) * fminf(fmaxf(vel_dyn, 0.20f), 1.0f);
     const float rms_deficit = fmaxf(logf(target_rms / fmaxf(cand_raw_rms, 1e-4f)), 0.0f);
     const float headroom_loss = 3.0f * env_starv * env_starv
         + att_lag_w * att_lag_ex * att_lag_ex
         + 0.5f * peak_deficit * peak_deficit
+        + 3.0f * peak_excess * peak_excess
         + (1.2f * sust_rms_scale) * rms_deficit * rms_deficit;
 
     float env_sum = 0.0f, db_l1_sum = 0.0f, db_l2_sum = 0.0f, tail_cut_sum = 0.0f;
@@ -4585,6 +4700,21 @@ __device__ float stft_eval_finalize_loss(
     const float hang_loss = 0.65f * rel_hang_ex * rel_hang_ex + 0.45f * sust_hang_ex * sust_hang_ex;
 
     // Roughness & AM-Flutter
+    float sample_loss = headroom_loss
+        + 0.16f * env_loss + 0.24f * env_db_loss + 0.18f * early_decay_loss
+        + 0.07f * decay_drop_loss + rel_def_loss + 0.22f * rel_env_loss + hang_loss
+        + env_ramp_loss
+        + 0.06f * att_seq_loss + static_pitch_loss + early_pitch_loss
+        + 0.05f * (early_h_sum * (1.0f / 16.0f)) + 0.15f * (sust_h_sum * (1.0f / 16.0f))
+        + 0.45f * sust_h_inv_max * sust_h_inv_max + 0.18f * sust_h_def_max * sust_h_def_max
+        + 0.75f * sust_fine_excess_max * sust_fine_excess_max + 0.60f * sust_fine_excess_mean_sq
+        + 0.25f * sust_fine_deficit_mean_sq
+        + 0.12f * (low_h14_sum * 0.25f) + 0.10f * low_h_slope_loss + 0.03f * (rel_h_sum * (1.0f / 16.0f))
+        + 0.22f * sust_erb_loss + 0.05f * re_loss + 0.05f * ae_loss
+        + 0.06f * max_w_abs * max_w_abs + 0.65f * sust_inv_max * sust_inv_max
+        + 0.22f * (pres_sum * (1.0f / 6.0f)) + 0.40f * hf_harsh_loss + 0.16f * hf_missing_loss
+        + S.s_f[28];
+
     const float spec_rough = (S.s_i[13] > 0) ? (S.s_f[15] / (float)S.s_i[13] + 0.65f * S.s_f[16]) : 0.0f;
     float amp_rough = 0.0f;
     {
@@ -4605,19 +4735,19 @@ __device__ float stft_eval_finalize_loss(
     const float spec_rd = fmaxf(spec_rough - rf->spec_roughness * 1.12f - 0.012f, 0.0f);
     const float amp_rd = fmaxf(amp_rough - rf->amp_roughness * 1.12f - 0.008f, 0.0f);
     const float amp_def = (rf->amp_roughness > 0.03f) ? fmaxf(rf->amp_roughness * 0.75f - amp_rough, 0.0f) : 0.0f;
-    const float roughness_loss = 1.5f * spec_rd + 16.0f * spec_rd * spec_rd
+    sample_loss += 1.5f * spec_rd + 16.0f * spec_rd * spec_rd
         + 1.5f * amp_rd + 16.0f * amp_rd * amp_rd
         + 1.5f * amp_def + 12.0f * amp_def * amp_def;
 
     const float am_fast = S.s_f[25];
     const float am_ex = fmaxf(am_fast - rf->am_mod_fast * 1.15f - 0.015f, 0.0f);
     const float am_def = (rf->am_mod_fast > 0.04f) ? fmaxf(rf->am_mod_fast * 0.80f - am_fast, 0.0f) : 0.0f;
-    const float am_fast_loss = 0.75f * am_ex + 6.5f * am_ex * am_ex + 1.8f * am_def + 10.0f * am_def * am_def;
+    sample_loss += 0.75f * am_ex + 6.5f * am_ex * am_ex + 1.8f * am_def + 10.0f * am_def * am_def;
 
     const float am_slow = S.s_f[31];
     const float am_slow_ex = fmaxf(am_slow - rf->am_mod_slow * 1.15f - 0.015f, 0.0f);
     const float am_slow_def = fmaxf(rf->am_mod_slow * 0.80f - am_slow - 0.012f, 0.0f);
-    const float am_slow_loss = 0.70f * am_slow_ex + 5.0f * am_slow_ex * am_slow_ex
+    sample_loss += 0.70f * am_slow_ex + 5.0f * am_slow_ex * am_slow_ex
         + 1.10f * am_slow_def + 7.5f * am_slow_def * am_slow_def;
 
     // Sub-rumble & interharm
@@ -4641,7 +4771,7 @@ __device__ float stft_eval_finalize_loss(
     const float int_ex = fmaxf(interharm - rf->interharm_ratio - 0.020f, 0.0f);
     const float int_def = fmaxf(rf->interharm_ratio - interharm - 0.025f, 0.0f);
     const float ipeak_ex = fmaxf(interharm_pk - rf->interharm_peak - 0.06f, 0.0f);
-    const float impurity_loss = 1.2f * sub_ex + 8.0f * sub_ex * sub_ex
+    sample_loss += 1.2f * sub_ex + 8.0f * sub_ex * sub_ex
         + 0.85f * int_ex + 4.5f * int_ex * int_ex
         + 0.45f * int_def + 2.0f * int_def * int_def
         + 0.65f * ipeak_ex + 2.4f * ipeak_ex * ipeak_ex;
@@ -4659,11 +4789,29 @@ __device__ float stft_eval_finalize_loss(
     const float sb_ex = fmaxf(fabsf(sbf - rf->sust_band_flatness) - 0.04f, 0.0f);
     const float ec_ex = fmaxf(fabsf(ec - rf->early_crest) - 0.10f, 0.0f);
     const float sc_ex = fmaxf(fabsf(sc - rf->sust_crest) - 0.10f, 0.0f);
-    const float flatness_crest_loss = 2.8f * (ef_ex * ef_ex + sf_ex * sf_ex)
+    float acf_term = 0.0f;
+    if (!fast_f1_loss) {
+        // Match CPU features.rs / resid_fp_extract_features_batch: empty early or sustain windows independently return 0.0f.
+        const float wk_early_acf = (S.s_early_pow_cnt > 0) ? S.s_early_acf_wk : 0.0f;
+        const float wk_sust_acf = (S.s_i[10] > 0) ? S.s_sust_acf_wk : 0.0f;
+        const float early_acf_ex = fmaxf(fabsf(wk_early_acf - rf->early_acf) - 0.12f, 0.0f);
+        const float sust_acf_ex  = fmaxf(fabsf(wk_sust_acf - rf->sust_acf) - 0.12f, 0.0f);
+        float tonal_sust_acf_pen = 0.0f;
+        if (rf->sust_acf > 0.0f || wk_sust_acf > 0.0f) {
+            const float tonal_w = fminf(fmaxf((rf->tonal_strength - 0.25f) / 0.45f, 0.0f), 1.0f);
+            const float sust_acf_def = fmaxf((rf->sust_acf - wk_sust_acf) - 0.14f, 0.0f);
+            tonal_sust_acf_pen = tonal_w * (1.2f * sust_acf_def + 4.5f * sust_acf_def * sust_acf_def);
+        }
+        acf_term = 2.5f * (early_acf_ex * early_acf_ex + sust_acf_ex * sust_acf_ex)
+            + 0.45f * (early_acf_ex + sust_acf_ex)
+            + tonal_sust_acf_pen;
+    }
+    sample_loss += 2.8f * (ef_ex * ef_ex + sf_ex * sf_ex)
         + 0.25f * (ef_ex + sf_ex)
         + 0.65f * (eb_ex + sb_ex)
         + 2.8f * (eb_ex * eb_ex + sb_ex * sb_ex)
-        + 1.2f * (ec_ex * ec_ex + sc_ex * sc_ex);
+        + 1.2f * (ec_ex * ec_ex + sc_ex * sc_ex)
+        + acf_term;
 
     // Chroma
     float rcn2 = 0.0f, cdot = 0.0f;
@@ -4672,10 +4820,9 @@ __device__ float stft_eval_finalize_loss(
         rcn2 += rc * rc;
         cdot += rc * S.s_chroma[i];
     }
-    float chroma_loss = 0.0f;
     if (rcn2 > 0.25f) {
         const float cd = fminf(fmaxf(1.0f - cdot, 0.0f), 1.0f);
-        chroma_loss = 0.85f * cd + 1.15f * cd * cd;
+        sample_loss += 0.85f * cd + 1.15f * cd * cd;
     }
 
     // Centroid
@@ -4702,6 +4849,7 @@ __device__ float stft_eval_finalize_loss(
     const float sc_d = (rf->sust_centroid - sust_c) / 1.8f;
     const float ac_d = (rf->att_centroid - att_c) / 1.8f;
     const float cd_d = (rf->centroid_drop - (att_c - sust_c)) / 1.5f;
+    sample_loss += 0.03f * sc_d * sc_d + 0.02f * ac_d * ac_d + 0.04f * cd_d * cd_d;
 
     // Spectral smoothness guard
     const float sj_ex = fmaxf(S.s_f[17] - rf->max_interior_spec_jump - 0.05f, 0.0f);
@@ -4709,6 +4857,7 @@ __device__ float stft_eval_finalize_loss(
     const float flb_ex = fmaxf(S.s_f[21] - rf->max_interior_full_erb_burst - 0.025f, 0.0f);
     const float upj_ex = fmaxf(S.s_f[22] - rf->max_interior_up_erb_jump - 0.04f, 0.0f);
     const float dct_ex = fmaxf(S.s_f[23] - rf->max_interior_dc_thump - 0.015f, 0.0f);
+    const float dc_off_ex = fmaxf(S.s_max_dc_off - rf->max_dc_offset - 0.12f, 0.0f);
     const float en_ex  = fmaxf(S.s_f[24] - rf->max_interior_erb_notch - 0.025f, 0.0f);
     float max_rms_dropout = 0.0f;
     {
@@ -4737,30 +4886,11 @@ __device__ float stft_eval_finalize_loss(
     }
     const float rd_ex = fmaxf(max_rms_dropout - rf->max_interior_rms_dropout - 0.04f, 0.0f);
     const float rd_scale = 0.35f + 0.65f * fminf(fmaxf((rf->tonal_strength - 0.15f) / 0.20f, 0.0f), 1.0f);
-    const float smoothness_loss = 2.4f * sj_ex + 3.0f * hfb_ex + 3.2f * flb_ex
+    sample_loss += 2.4f * sj_ex + 3.0f * hfb_ex + 3.2f * flb_ex
         + 4.5f * upj_ex + 8.0f * upj_ex * upj_ex
         + 4.5f * en_ex + 8.0f * en_ex * en_ex + 8.0f * dct_ex
+        + 2.5f * dc_off_ex + 10.0f * dc_off_ex * dc_off_ex
         + (5.0f * rd_ex + 14.0f * rd_ex * rd_ex) * rd_scale;
-
-    const float sample_loss = headroom_loss
-        + 0.16f * env_loss + 0.24f * env_db_loss + 0.18f * early_decay_loss
-        + 0.07f * decay_drop_loss + rel_def_loss + 0.22f * rel_env_loss + hang_loss
-        + env_ramp_loss
-        + 0.06f * att_seq_loss + static_pitch_loss + early_pitch_loss + chroma_loss
-        + 0.05f * (early_h_sum * (1.0f / 16.0f)) + 0.15f * (sust_h_sum * (1.0f / 16.0f))
-        + 0.45f * sust_h_inv_max * sust_h_inv_max + 0.18f * sust_h_def_max * sust_h_def_max
-        + 0.75f * sust_fine_excess_max * sust_fine_excess_max + 0.60f * sust_fine_excess_mean_sq
-        + 0.25f * sust_fine_deficit_mean_sq
-        + 0.12f * (low_h14_sum * 0.25f) + 0.10f * low_h_slope_loss + 0.03f * (rel_h_sum * (1.0f / 16.0f))
-        + 0.22f * sust_erb_loss + 0.05f * re_loss + 0.05f * ae_loss
-        + 0.06f * max_w_abs * max_w_abs + 0.65f * sust_inv_max * sust_inv_max
-        + 0.22f * (pres_sum * (1.0f / 6.0f)) + 0.40f * hf_harsh_loss + 0.16f * hf_missing_loss
-        + roughness_loss + am_fast_loss + am_slow_loss
-        + impurity_loss
-        + flatness_crest_loss
-        + 0.03f * sc_d * sc_d + 0.02f * ac_d * ac_d + 0.04f * cd_d * cd_d
-        + smoothness_loss
-        + S.s_f[28];
 
     return sample_loss * dur_weight;
 }
@@ -4784,9 +4914,9 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_mix_stft_loss_batc
     const int tid = (int)threadIdx.x;
     const int bdim = (int)blockDim.x;
 
-    const MixStftSpecGpu sp = specs[j];
-    const FeatureMasksGpu* __restrict__ m = &masks_arr[sp.mask_idx];
-    const GpuAudioFeatures* __restrict__ rf = &ref_feats[sp.ref_idx];
+    const MixStftSpecGpu* __restrict__ sp = &specs[j];
+    const FeatureMasksGpu* __restrict__ m = &masks_arr[sp->mask_idx];
+    const GpuAudioFeatures* __restrict__ rf = &ref_feats[sp->ref_idx];
     const int n_bins = m->n_bins;
     const int m_main = m->m_main;
     const int win_len = m->win_len;
@@ -4799,10 +4929,10 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_mix_stft_loss_batc
 
     __shared__ StftEvalSmem S;
 
-    const float2* __restrict__ l_base = lib_stft + ((size_t)sp.lib_idx * (size_t)max_frames) * (size_t)stft_bins_stride;
-    const float2* __restrict__ f_base = fixed_stft + ((size_t)sp.fixed_idx * (size_t)max_frames) * (size_t)stft_bins_stride;
-    const float inv_g2 = sp.inv_gain * sp.inv_gain;
-    const float lg = sp.layer_gain;
+    const float2* __restrict__ l_base = lib_stft + ((size_t)sp->lib_idx * (size_t)max_frames) * (size_t)stft_bins_stride;
+    const float2* __restrict__ f_base = fixed_stft + ((size_t)sp->fixed_idx * (size_t)max_frames) * (size_t)stft_bins_stride;
+    const float inv_g2 = sp->inv_gain * sp->inv_gain;
+    const float lg = sp->layer_gain;
     const float parseval_norm = 1.0f / fmaxf((float)m_main * 0.375f * (float)win_len, 1.0f);
 
     // Pass 1: exact Parseval frame RMS on mixed spectrum (1 warp per frame)
@@ -4833,10 +4963,10 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_mix_stft_loss_batc
     }
     const float sum_frame_ms = block_reduce_sum(l_mean_sq, S.s_red, tid, bdim);
 
-    stft_eval_init_schedule(S, m, rf, n_frames, sp.gate_sec, tid, bdim);
+    stft_eval_init_schedule(S, m, rf, n_frames, sp->gate_sec, tid, bdim);
 
     // Pass 2: stream mixed power spectrum per frame into S.s_pow and reduce features
-    const bool fast_f1 = (sp.flags & 0x01u) != 0u;
+    const bool fast_f1 = (sp->flags & 0x01u) != 0u;
     for (int f = 0; f < n_frames; ++f) {
         const float2* __restrict__ lp = l_base + (size_t)f * (size_t)stft_bins_stride;
         const float2* __restrict__ fp = f_base + (size_t)f * (size_t)stft_bins_stride;
@@ -4851,18 +4981,18 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_mix_stft_loss_batc
         stft_eval_process_frame(S, m, rf, f, n_frames, fast_f1, tid, bdim);
     }
 
-    const float fixed_pk_raw = __ldg(&fixed_raw_stats[sp.fixed_idx * 2 + 1]);
-    const float layer_pk_raw = __ldg(&lib_raw_stats[sp.lib_idx * 2 + 1]);
-    const float peak_unnorm = (fixed_pk_raw + lg * layer_pk_raw) * sp.inv_gain;
+    const float fixed_pk_raw = __ldg(&fixed_raw_stats[sp->fixed_idx * 2 + 1]);
+    const float layer_pk_raw = __ldg(&lib_raw_stats[sp->lib_idx * 2 + 1]);
+    const float peak_unnorm = (fixed_pk_raw + lg * layer_pk_raw) * sp->inv_gain;
     const float peak_scale = (peak_unnorm > 1.0f) ? (1.0f / peak_unnorm) : 1.0f;
     const float cand_raw_rms = sqrtf(sum_frame_ms / (float)n_frames) * peak_scale;
     const float cand_raw_peak = fminf(peak_unnorm, 1.0f);
-    const float cand_env_peak = fmaxf(sp.fixed_peak, sp.layer_peak);
+    const float cand_env_peak = fmaxf(sp->fixed_peak, sp->layer_peak);
 
     const float w_loss = stft_eval_finalize_loss(
         S, m, rf, n_frames, cand_raw_rms, cand_raw_peak, cand_env_peak,
-        sp.vel_dyn, sp.brightness, sp.static_pitch_loss,
-        sp.genome_ad, sp.genome_gatetimer, sp.multispeed, fast_f1, tid, bdim
+        sp->vel_dyn, sp->brightness, sp->static_pitch_loss,
+        sp->genome_ad, sp->genome_gatetimer, sp->multispeed, fast_f1, tid, bdim
     );
     if (tid == 0) {
         const int32_t r_gf = rf->gate_frames;

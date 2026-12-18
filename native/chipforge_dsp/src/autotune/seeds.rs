@@ -124,6 +124,7 @@ pub(super) fn simplify_wavetable(g: &mut SidGenome) {
             break;
         }
     }
+    crate::sid_model::enforce_explicit_waveform_invariant(g, 0x41);
 }
 
 pub fn generate_coarse_sweep_candidates_ex(
@@ -1225,6 +1226,8 @@ pub fn mutate_genome_ex(
                 };
                 let new_n = if new_w == 0x81 {
                     rng.random_range(0xD0u8..0xE0u8)
+                } else if (new_w & 0x80) == 0 && rn >= 0x81 {
+                    0x00
                 } else {
                     rn
                 };
@@ -1480,6 +1483,7 @@ pub fn mutate_genome_ex(
             new_wt_loop = -1;
         }
         set_wt_rows_with_loop(&mut g, &wt[..max_len], new_wt_loop);
+        crate::sid_model::enforce_explicit_waveform_invariant(&mut g, sust_w);
     } else if choice == 2 {
         let pw_delta = if temperature >= 0.4 {
             rng.random_range(-256..=256)

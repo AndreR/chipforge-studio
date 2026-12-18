@@ -2691,6 +2691,11 @@ impl CudaResidEngine {
                     total_bytes,
                 ),
             )?;
+            if let Some(sync_fn) = self.api.cu_stream_synchronize {
+                self.api.check("cuStreamSynchronize(ref_feats)", sync_fn(std::ptr::null_mut()))?;
+            } else {
+                self.api.check("cuCtxSynchronize(ref_feats)", (self.api.cu_ctx_synchronize)())?;
+            }
         }
         let arc_feats = Arc::new(ref_feats.to_vec());
         rc.ref_slots[slot_idx].hash = hash;
@@ -4312,6 +4317,11 @@ impl CudaResidEngine {
                 "cuMemcpyHtoD_v2(drum_masks)",
                 (self.api.cu_memcpy_htod)(d_masks, gpu_masks.as_ptr() as *const c_void, masks_bytes),
             )?;
+            if let Some(sync_fn) = self.api.cu_stream_synchronize {
+                self.api.check("cuStreamSynchronize(drum_refs)", sync_fn(std::ptr::null_mut()))?;
+            } else {
+                self.api.check("cuCtxSynchronize(drum_refs)", (self.api.cu_ctx_synchronize)())?;
+            }
         }
         let d_refs = refs_buf.ptr;
         let d_masks = masks_buf.ptr;
