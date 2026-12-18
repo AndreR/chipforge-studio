@@ -1081,7 +1081,7 @@
   "TrackerDrumNoPatchesHint": "(Alla trumplatser använder reserv #01 – tilldela/importera trumpatchar i Synth)",
   "TrackerDrumWriteBarTip": "Skriv aktivt 16-stegs trummönster till aktuell takt för vald röst",
   "TrackerDrumFallbackTip": "Obs: Alla 4 trumplatser pekar för närvarande på #01 (ingen trumpatch i låten). Du kan importera eller tilldela trumpatchar i Synth-fliken.",
-  "PresetStandardTip": "Standardförinställning: 1× MOS 8580 SID ($D400), PAL, 1× (50 Hz), fullt stereo- och automationsutrymme.",
+  "PresetStandardTip": "Standardförinställning: 1× MOS 8580 SID ($D400), PAL, 4× (200 Hz), fullt stereo- och automationsutrymme.",
   "PresetMulti2Tip": "Multi-SID 2-chip: Dual 8580 ($D400 + $D420), 6 röster, orkestral stereoscen.",
   "PresetMulti3Tip": "Multi-SID 3-chip: Triple 8580 ($D400 + $D420 + $D440), 9 röster för täta arrangemang.",
   "PresetRomTip": "C64 ROM-budget: Begränsar omlokaliserad spelares RAM till ≤ 5120 byte och inaktiverar skrivning till mastervolym.",
@@ -1543,5 +1543,7 @@
   "TrackerScKeyPageHomeEnd": "PgUp/Dn · Home/End",
   "TrackerScKeyEnterSynthReset": "Enter / Ctrl+R",
   "TrackerScKeyUndoOctave": "Ctrl+Z/Y · ,/.",
-  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D"
+  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D",
+  "HardwareRasterWarn3Sid4x": "3-SID i 4× överskrider rastertiden på en standard PAL C64 — bäst för sidplayfp eller Ultimate 64 Turbo (använd 1×/2× på standard C64).",
+  "HardwareRasterNote2Sid4x": "Ökad C64-rasterbelastning — kontrollera CPU-budgeten i Trackern för standard PAL-hårdvara."
 }

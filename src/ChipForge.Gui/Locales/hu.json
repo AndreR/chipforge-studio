@@ -1081,7 +1081,7 @@
   "TrackerDrumNoPatchesHint": "(Minden dobslot a #01 tartalékot használja – rendelj/importálj dobpatcheket a Synthben)",
   "TrackerDrumWriteBarTip": "Az aktív 16 lépéses dobminta beírása a kijelölt szólam aktuális ütemébe",
   "TrackerDrumFallbackTip": "Megjegyzés: Mind a 4 dobslot jelenleg a #01-re mutat (nincs dobpatch a dalban). A Synth fülön importálhatsz vagy rendelhetsz hozzá dobpatcheket.",
-  "PresetStandardTip": "Alap előbeállítás: 1× MOS 8580 SID ($D400), PAL, 1× (50 Hz), teljes sztereó és automatizálási tartalék.",
+  "PresetStandardTip": "Alap előbeállítás: 1× MOS 8580 SID ($D400), PAL, 4× (200 Hz), teljes sztereó és automatizálási tartalék.",
   "PresetMulti2Tip": "Multi-SID 2-chip: Dual 8580 ($D400 + $D420), 6 szólam, zenekari sztereó színpad.",
   "PresetMulti3Tip": "Multi-SID 3-chip: Triple 8580 ($D400 + $D420 + $D440), 9 szólam sűrű hangszerelésekhez.",
   "PresetRomTip": "C64 ROM keret: ≤ 5120 bájt RAM-ban korlátozza az áthelyezett lejátszót, és letiltja a master hangerő írásait.",
@@ -1543,5 +1543,7 @@
   "TrackerScKeyPageHomeEnd": "PgUp/Dn · Home/End",
   "TrackerScKeyEnterSynthReset": "Enter / Ctrl+R",
   "TrackerScKeyUndoOctave": "Ctrl+Z/Y · ,/.",
-  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D"
+  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D",
+  "HardwareRasterWarn3Sid4x": "A 3-SID 4×-es sebességen túllépi a gyári PAL C64 raszteridejét — sidplayfp-hez vagy Ultimate 64 Turbóhoz ajánlott (gyári C64-en 1×/2×).",
+  "HardwareRasterNote2Sid4x": "Megnövekedett C64 raszterterhelés — ellenőrizd a CPU-keretet a Trackerben gyári PAL hardverhez."
 }

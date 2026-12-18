@@ -1081,7 +1081,7 @@
   "TrackerDrumNoPatchesHint": "(Alle drumslots gebruiken terugval #01 – wijs/importeer drumpatches in Synth)",
   "TrackerDrumWriteBarTip": "Actief 16-staps drumpatroon naar de huidige maat van de geselecteerde stem schrijven",
   "TrackerDrumFallbackTip": "Let op: Alle 4 drumslots wijzen momenteel naar #01 (geen drumpatch in song). Je kunt drumpatches importeren of toewijzen op het tabblad Synth.",
-  "PresetStandardTip": "Standaardpreset: 1× MOS 8580 SID ($D400), PAL, 1× (50 Hz), volledige stereo- en automatiseringsruimte.",
+  "PresetStandardTip": "Standaardpreset: 1× MOS 8580 SID ($D400), PAL, 4× (200 Hz), volledige stereo- en automatiseringsruimte.",
   "PresetMulti2Tip": "Multi-SID 2-chip: Dual 8580 ($D400 + $D420), 6 stemmen, orkestraal stereopodium.",
   "PresetMulti3Tip": "Multi-SID 3-chip: Triple 8580 ($D400 + $D420 + $D440), 9 stemmen voor rijke arrangementen.",
   "PresetRomTip": "C64 ROM-budget: Beperkt het gereloceerde player-RAM tot ≤ 5120 bytes en schakelt master-volumeschrijfacties uit.",
@@ -1543,5 +1543,7 @@
   "TrackerScKeyPageHomeEnd": "PgUp/Dn · Home/End",
   "TrackerScKeyEnterSynthReset": "Enter / Ctrl+R",
   "TrackerScKeyUndoOctave": "Ctrl+Z/Y · ,/.",
-  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D"
+  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D",
+  "HardwareRasterWarn3Sid4x": "3-SID op 4× overschrijdt de rastertijd van een standaard PAL C64 — ideaal voor sidplayfp of Ultimate 64 Turbo (gebruik 1×/2× voor standaard C64).",
+  "HardwareRasterNote2Sid4x": "Verhoogde C64-rasterbelasting — controleer het CPU-budget in de Tracker voor standaard PAL-hardware."
 }

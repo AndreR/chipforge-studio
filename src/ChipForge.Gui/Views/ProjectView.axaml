@@ -262,7 +262,7 @@
                   <TextBlock DockPanel.Dock="Left" Classes="label" Text="{l:T Multispeed}" />
                   <TextBlock DockPanel.Dock="Right" Classes="value" Text="{Binding Session.MultispeedLabel}" HorizontalAlignment="Right" />
                 </DockPanel>
-                <c:ValueStepper Name="MultispeedStepper" Minimum="0" Maximum="16" DefaultValue="1"
+                <c:ValueStepper Name="MultispeedStepper" Minimum="0" Maximum="16" DefaultValue="4"
                                 Value="{Binding Session.Multispeed}"
                                 ToolTip.Tip="{l:T MultispeedTip}" />
               </StackPanel>
@@ -272,6 +272,15 @@
                 <TextBox Classes="mono dense" Text="{Binding Session.MaxRamBytesText}" PlaceholderText="{l:T MaxRamPlaceholder}" />
               </StackPanel>
             </Grid>
+
+            <Border Classes="rasterWarn"
+                    Classes.severe="{Binding Session.IsHardwareRasterWarningSevere}"
+                    IsVisible="{Binding Session.HasHardwareRasterWarning}">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="7">
+                <PathIcon Grid.Column="0" Classes="sm" Data="{StaticResource IconWarning}" />
+                <TextBlock Grid.Column="1" Text="{Binding Session.HardwareRasterWarningText}" />
+              </Grid>
+            </Border>
 
             <WrapPanel Orientation="Horizontal" ItemSpacing="14" LineSpacing="4">
               <CheckBox Classes="switch" Content="{l:T NoMasterVol}" IsChecked="{Binding Session.NoMasterVol}" />

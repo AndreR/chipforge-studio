@@ -1081,7 +1081,7 @@
   "TrackerDrumNoPatchesHint": "(Kaikki rumpupaikat käyttävät varapaikkaa #01 – määritä/tuo rumpupatchit Synthissä)",
   "TrackerDrumWriteBarTip": "Kirjoita aktiivinen 16-askeleen rumpukuvio valitun äänen nykyiseen tahtiin",
   "TrackerDrumFallbackTip": "Huomautus: Kaikki 4 rumpupaikkaa osoittavat nyt paikkaan #01 (kappaleessa ei ole rumpupatchia). Voit tuoda tai määrittää rumpupatcheja Synth-välilehdellä.",
-  "PresetStandardTip": "Vakioesiasetus: 1× MOS 8580 SID ($D400), PAL, 1× (50 Hz), täysi stereo- ja automaatiovara.",
+  "PresetStandardTip": "Vakioesiasetus: 1× MOS 8580 SID ($D400), PAL, 4× (200 Hz), täysi stereo- ja automaatiovara.",
   "PresetMulti2Tip": "Multi-SID 2-piiri: Dual 8580 ($D400 + $D420), 6 ääntä, orkesterimainen stereonäyttämö.",
   "PresetMulti3Tip": "Multi-SID 3-piiri: Triple 8580 ($D400 + $D420 + $D440), 9 ääntä rikkaisiin sovituksiin.",
   "PresetRomTip": "C64 ROM -budjetti: Rajoittaa siirretyn soittimen RAM-muistin ≤ 5120 tavuun ja poistaa master-äänenvoimakkuuden kirjoitukset.",
@@ -1543,5 +1543,7 @@
   "TrackerScKeyPageHomeEnd": "PgUp/Dn · Home/End",
   "TrackerScKeyEnterSynthReset": "Enter / Ctrl+R",
   "TrackerScKeyUndoOctave": "Ctrl+Z/Y · ,/.",
-  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D"
+  "TrackerScKeyExpandShrink": "Ctrl+Shift+E / D",
+  "HardwareRasterWarn3Sid4x": "3-SID 4×-nopeudella ylittää vakio-PAL-C64:n rasteriajan — paras sidplayfp:lle tai Ultimate 64 Turbolle (käytä vakio-C64:llä 1×/2×).",
+  "HardwareRasterNote2Sid4x": "Kohonnut C64-rasterikuorma — tarkista CPU-budjetti Trackerissa vakio-PAL-laitteistolle."
 }

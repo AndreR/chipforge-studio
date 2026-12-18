@@ -182,7 +182,6 @@ public sealed partial class MainViewModel : ObservableObject
             if (e.PropertyName == nameof(ProjectSession.NumSidsIndex))
                 OnSessionNumSidsChanged();
         };
-        SidFont.SyncDefaultPackForMultispeed(Session.Multispeed);
         UpdateCliPreview();
     }
 
@@ -761,7 +760,15 @@ public sealed partial class MainViewModel : ObservableObject
                 }
                 if (s.CollapsedSidFontCategories is not null)
                     SidFont.SetCollapsedCategories(s.CollapsedSidFontCategories);
-                if (s.SidFontPaths is { Count: > 0 })
+                if (s.SidFontPaths is { Count: 1 } && SidFontViewModel.IsDefaultManagedPackFileName(s.SidFontPaths[0]))
+                {
+                    string sp = s.SidFontPaths[0];
+                    string resolvedPath = SidFontViewModel.ResolveDefaultPackPathForMultispeed(
+                        Session.Multispeed, sp, honorEnvOverride: true) ?? sp;
+                    if (!string.IsNullOrWhiteSpace(resolvedPath) && File.Exists(resolvedPath))
+                        SidFont.LoadPackFile(resolvedPath, append: false);
+                }
+                else if (s.SidFontPaths is { Count: > 0 })
                 {
                     bool first = true;
                     foreach (var sp in s.SidFontPaths)

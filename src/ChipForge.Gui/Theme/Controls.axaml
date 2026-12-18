@@ -645,6 +645,36 @@
     <Setter Property="Opacity" Value="0.55" />
   </Style>
 
+  <!-- ================= Raster-Time Notice / Warning Banner ================= -->
+  <Style Selector="Border.rasterWarn">
+    <Setter Property="Background" Value="{DynamicResource VfdCyanSoftBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource VfdCyanLineBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Padding" Value="8,6" />
+  </Style>
+  <Style Selector="Border.rasterWarn PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource VfdCyanTextBrush}" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+    <Setter Property="Margin" Value="0,2,0,0" />
+  </Style>
+  <Style Selector="Border.rasterWarn TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.rasterWarn.severe">
+    <Setter Property="Background" Value="{DynamicResource WarnSoftBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource WarnBrush}" />
+  </Style>
+  <Style Selector="Border.rasterWarn.severe PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
+  </Style>
+  <Style Selector="Border.rasterWarn.severe TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
+  </Style>
+
   <!-- ================= Typography ================= -->
   <Style Selector="TextBlock.title">
     <Setter Property="FontSize" Value="14" />

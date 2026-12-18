@@ -137,7 +137,7 @@
           </StackPanel>
           <Button.Flyout>
             <Flyout Placement="BottomEdgeAlignedLeft">
-              <StackPanel Spacing="8" MinWidth="312" Margin="4">
+              <StackPanel Spacing="8" MinWidth="312" MaxWidth="360" Margin="4">
                 <TextBlock Classes="section" Text="{l:T SectionHardwareQuick}" Margin="0,0,0,2" />
 
                 <Grid ColumnDefinitions="104,*" ColumnSpacing="10">
@@ -196,10 +196,19 @@
                 <Grid ColumnDefinitions="104,*" ColumnSpacing="10">
                   <TextBlock Classes="label" Text="{l:T Multispeed}" />
                   <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                    <c:ValueStepper Minimum="0" Maximum="16" DefaultValue="1" Value="{Binding Session.Multispeed}" HorizontalAlignment="Stretch" />
+                    <c:ValueStepper Minimum="0" Maximum="16" DefaultValue="4" Value="{Binding Session.Multispeed}" HorizontalAlignment="Stretch" />
                     <TextBlock Grid.Column="1" Classes="value" Text="{Binding Session.MultispeedLabel}" VerticalAlignment="Center" MinWidth="78" TextAlignment="Right" />
                   </Grid>
                 </Grid>
+
+                <Border Classes="rasterWarn"
+                        Classes.severe="{Binding Session.IsHardwareRasterWarningSevere}"
+                        IsVisible="{Binding Session.HasHardwareRasterWarning}">
+                  <Grid ColumnDefinitions="Auto,*" ColumnSpacing="7">
+                    <PathIcon Grid.Column="0" Classes="sm" Data="{StaticResource IconWarning}" />
+                    <TextBlock Grid.Column="1" Text="{Binding Session.HardwareRasterWarningText}" />
+                  </Grid>
+                </Border>
               </StackPanel>
             </Flyout>
           </Button.Flyout>
