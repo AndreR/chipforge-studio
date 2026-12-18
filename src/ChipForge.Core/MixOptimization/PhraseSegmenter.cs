@@ -43,6 +43,9 @@ public sealed record MusicalPhrase
     public Dictionary<int, TrackAmbitusStats> TrackAmbitus { get; init; } = [];
     public Dictionary<int, double> TrackProminence { get; init; } = [];
     public bool HasPercussion { get; init; }
+    public int PercEventCount { get; init; }
+    public int PercAudibleRows { get; init; }
+    public double PercDensity { get; init; }
     public IReadOnlyList<QuantizedEvent> Events { get; init; } = [];
 }
 
@@ -230,13 +233,31 @@ public static class PhraseSegmenter
             if (phraseEvents.Count == 0)
                 continue;
 
-            bool hasPerc = false;
-            for (int b = bStart; b < bEnd; b++)
+            int percEventCount = 0;
+            int percAudibleRows = 0;
+            for (int i = 0; i < combinedPercEvents.Count; i++)
             {
-                if (barHasPerc[b])
+                var pe = combinedPercEvents[i];
+                int peEnd = Math.Max(pe.R1, pe.R0 + 2);
+                if (pe.R0 < endRow && peEnd > startRow)
                 {
-                    hasPerc = true;
-                    break;
+                    percEventCount++;
+                    percAudibleRows += Math.Max(1, Math.Min(endRow, peEnd) - Math.Max(startRow, pe.R0));
+                }
+            }
+            int phraseRowSpan = Math.Max(1, endRow - startRow);
+            double percDensity = Math.Clamp(percAudibleRows / (double)phraseRowSpan, 0.0, 1.0);
+
+            bool hasPerc = percEventCount > 0;
+            if (!hasPerc)
+            {
+                for (int b = bStart; b < bEnd; b++)
+                {
+                    if (barHasPerc[b])
+                    {
+                        hasPerc = true;
+                        break;
+                    }
                 }
             }
 
@@ -259,6 +280,9 @@ public static class PhraseSegmenter
                 TrackAmbitus = ambitus,
                 TrackProminence = prominence,
                 HasPercussion = hasPerc,
+                PercEventCount = percEventCount,
+                PercAudibleRows = percAudibleRows,
+                PercDensity = percDensity,
                 Events = phraseEvents,
             });
         }

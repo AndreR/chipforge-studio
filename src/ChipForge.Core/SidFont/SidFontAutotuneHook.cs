@@ -3,6 +3,15 @@ using ChipForge.Core.Autotune;
 namespace ChipForge.Core.SidFont;
 
 /// <summary>
+/// Per-phrase observation bucket for <see cref="SidFontAutotuneHook.SolveTrackPhraseViterbi"/>,
+/// aggregating all cell observations and total duration weight in a single musical phrase.
+/// </summary>
+internal sealed record PhraseCellObservation(
+    IReadOnlyList<(string CellKey, SidFontCell Cell, SidFontTier Tier, double Weight)> Observations,
+    bool PrecededByRest,
+    double TotalWeight);
+
+/// <summary>
 /// <see cref="IAutotuneHook"/> implementation that resolves GM melodic instruments and GM drum notes
 /// from a <see cref="SidFontStack"/> (honoring register, duration, velocity, articulation, explicit aliases,
 /// chip model/count, Cross-SID 2V/3V &amp; Same-Chip 2V layering, and LUFS loudness profiles), optionally
@@ -11,6 +20,19 @@ namespace ChipForge.Core.SidFont;
 public sealed class SidFontAutotuneHook : IAutotuneHook
 {
     private const int MaxFineGrainedExportBudget = 36;
+
+    private readonly record struct MelodicEventQuery(
+        QuantizedEvent Ev,
+        string ProgKey,
+        int Prog,
+        SidFontResolvedCell? Resolved,
+        SidFontTierSelection? Selection);
+
+    private sealed record TrackPhraseGroup(
+        SidFontEntry Entry,
+        TrackOverride? TrackOverride,
+        List<PhraseCellObservation> PhraseObservations,
+        List<List<MelodicEventQuery>> PhraseItems);
 
     private readonly SidFontStack _stack;
     private readonly IAutotuneHook? _fallbackHook;
@@ -202,6 +224,172 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         }
     }
 
+    /// <summary>
+    /// Solves per-phrase cell assignment for a single track via exact forward Viterbi DP over the
+    /// track's observed cells, balancing cross-evaluated stay-loss against seam-aware switch cost.
+    /// </summary>
+    internal static IReadOnlyList<(string CellKey, SidFontCell Cell, SidFontTier Tier)> SolveTrackPhraseViterbi(
+        SidFontEntry entry,
+        IReadOnlyList<PhraseCellObservation> phrases,
+        double lambdaBudget)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(phrases);
+
+        if (phrases.Count == 0)
+            return [];
+
+        var byKey = new Dictionary<string, (string CellKey, SidFontCell Cell, Dictionary<SidFontTier, double> TierWeights)>(
+            StringComparer.OrdinalIgnoreCase);
+        for (int p = 0; p < phrases.Count; p++)
+        {
+            var obsList = phrases[p].Observations;
+            for (int oi = 0; oi < obsList.Count; oi++)
+            {
+                var obs = obsList[oi];
+                double w = Math.Max(0.0, obs.Weight);
+                if (!byKey.TryGetValue(obs.CellKey, out var bucket))
+                {
+                    bucket = (obs.CellKey, obs.Cell, new Dictionary<SidFontTier, double>(ReferenceEqualityComparer.Instance));
+                    byKey[obs.CellKey] = bucket;
+                }
+                bucket.TierWeights[obs.Tier] = bucket.TierWeights.GetValueOrDefault(obs.Tier, 0.0) + w;
+            }
+        }
+
+        if (byKey.Count == 0)
+            return [];
+
+        var candidates = new List<(string CellKey, SidFontCell Cell, SidFontTier Tier)>(byKey.Count);
+        foreach (var (_, bucket) in byKey)
+        {
+            SidFontTier repTier = bucket.TierWeights
+                .OrderByDescending(kv => kv.Value)
+                .ThenBy(kv => float.IsFinite(kv.Key.Loss) ? kv.Key.Loss : float.MaxValue)
+                .First().Key;
+            candidates.Add((bucket.CellKey, bucket.Cell, repTier));
+        }
+
+        int pCount = phrases.Count;
+        int kCount = candidates.Count;
+        if (kCount == 1)
+        {
+            var single = candidates[0];
+            var singleResult = new (string CellKey, SidFontCell Cell, SidFontTier Tier)[pCount];
+            Array.Fill(singleResult, single);
+            return singleResult;
+        }
+
+        var phraseWeights = new double[pCount];
+        for (int p = 0; p < pCount; p++)
+            phraseWeights[p] = Math.Max(0.0, phrases[p].TotalWeight);
+        Array.Sort(phraseWeights);
+        double medianPhraseWeight = phraseWeights[pCount / 2];
+        double refPhraseWeight = Math.Max(1.0, medianPhraseWeight);
+
+        var seamDist = new double[kCount, kCount];
+        for (int i = 0; i < kCount; i++)
+        {
+            for (int j = i + 1; j < kCount; j++)
+            {
+                double d = FilterMaskAndCoherencePrimitives.ComputePatchSeamDistance(
+                    candidates[i].Tier, candidates[j].Tier);
+                seamDist[i, j] = d;
+                seamDist[j, i] = d;
+            }
+        }
+
+        double ComputeEmissionCost(int pIdx, int cIdx)
+        {
+            var phrase = phrases[pIdx];
+            if (phrase.Observations.Count == 0)
+                return 0.0;
+
+            double denom = phrase.TotalWeight > 0.0 ? phrase.TotalWeight : 0.0;
+            if (denom <= 0.0)
+            {
+                for (int oi = 0; oi < phrase.Observations.Count; oi++)
+                    denom += Math.Max(0.0, phrase.Observations[oi].Weight);
+            }
+            if (denom <= 0.0)
+                return 0.0;
+
+            var cand = candidates[cIdx];
+            double weightedAvgStayLoss = 0.0;
+            for (int oi = 0; oi < phrase.Observations.Count; oi++)
+            {
+                var obs = phrase.Observations[oi];
+                double w = Math.Max(0.0, obs.Weight);
+                if (w <= 0.0)
+                    continue;
+                double stayLoss = FilterMaskAndCoherencePrimitives.ResolveCrossEvalStayLoss(
+                    entry, cand.CellKey, cand.Tier, obs.CellKey, obs.Tier);
+                weightedAvgStayLoss += (w / denom) * stayLoss;
+            }
+
+            double phraseWeightFactor = Math.Clamp(Math.Max(0.0, phrase.TotalWeight) / refPhraseWeight, 0.25, 2.5);
+            return phraseWeightFactor * weightedAvgStayLoss;
+        }
+
+        double safeLambda = Math.Max(0.0, lambdaBudget);
+        var dpPrev = new double[kCount];
+        var dpCurr = new double[kCount];
+        var backPtr = new int[pCount, kCount];
+
+        for (int ci = 0; ci < kCount; ci++)
+        {
+            dpPrev[ci] = ComputeEmissionCost(0, ci);
+            backPtr[0, ci] = ci;
+        }
+
+        for (int p = 1; p < pCount; p++)
+        {
+            double restDiscount = phrases[p].PrecededByRest ? 0.35 : 1.0;
+            for (int nextIdx = 0; nextIdx < kCount; nextIdx++)
+            {
+                int bestPrev = nextIdx;
+                double bestCost = dpPrev[nextIdx];
+
+                for (int prevIdx = 0; prevIdx < kCount; prevIdx++)
+                {
+                    if (prevIdx == nextIdx)
+                        continue;
+                    double switchCost = (safeLambda + 0.65 * seamDist[prevIdx, nextIdx]) * restDiscount;
+                    double candCost = dpPrev[prevIdx] + switchCost;
+                    if (candCost < bestCost - 1e-12)
+                    {
+                        bestCost = candCost;
+                        bestPrev = prevIdx;
+                    }
+                }
+
+                dpCurr[nextIdx] = bestCost + ComputeEmissionCost(p, nextIdx);
+                backPtr[p, nextIdx] = bestPrev;
+            }
+            (dpPrev, dpCurr) = (dpCurr, dpPrev);
+        }
+
+        int bestLast = 0;
+        double bestTotal = dpPrev[0];
+        for (int ci = 1; ci < kCount; ci++)
+        {
+            if (dpPrev[ci] < bestTotal - 1e-12)
+            {
+                bestTotal = dpPrev[ci];
+                bestLast = ci;
+            }
+        }
+
+        var chosen = new (string CellKey, SidFontCell Cell, SidFontTier Tier)[pCount];
+        int cur = bestLast;
+        for (int p = pCount - 1; p >= 0; p--)
+        {
+            chosen[p] = candidates[cur];
+            cur = backPtr[p, cur];
+        }
+        return chosen;
+    }
+
     public AutotuneResult AutotuneSongInstruments(AutotuneRequest request)
     {
         if (request.ActiveCleanEvents.Count == 0 && request.PercEvents.Count == 0)
@@ -293,6 +481,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         }
 
         var instruments = request.Instruments;
+        int initialInstCount = instruments.Count;
         var tables = request.Tables;
         var emitter = new TableEmitter(tables);
         var lufsProfiles = new Dictionary<string, LoudnessProfileEntry>(StringComparer.Ordinal);
@@ -444,14 +633,14 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         }
 
         var exportedMetaByInstId = new Dictionary<int, (SidFontResolvedCell Resolved, SidFontTier Tier, string FallbackLabel, int Pitch, int UsageCount)>();
+        var exportedPercMetaByInstId = new Dictionary<int, (SidFontResolvedCell Resolved, SidFontTier Tier, string FallbackLabel, int UsageCount)>();
 
-        // 1. Melodic resolution
+        // 1. Melodic resolution via per-track Phrase-Viterbi coherence
         if (request.ActiveCleanEvents.Count > 0)
         {
             HashSet<int> legatoIds = DetectLegatoEventIds(request.ActiveCleanEvents, request.SecPerRow);
 
-            var eventQueries = new List<(QuantizedEvent Ev, string ProgKey, int Prog, string Reg, string Dur, string Vel, string Art, SidFontResolvedCell? Resolved, SidFontTierSelection? Selection)>(request.ActiveCleanEvents.Count);
-            var uniqueFineKeys = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier, int KeytrackPitch)>();
+            var eventQueries = new List<MelodicEventQuery>(request.ActiveCleanEvents.Count);
             var comboEntryIdCache = new Dictionary<string, string?>(StringComparer.Ordinal);
 
             SidFontResolvedCell? ResolveMelodicCellForPitch(
@@ -509,7 +698,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 _trackOverrides.TryGetValue(ev.Trk, out var trkOv);
                 SidFontResolvedCell? resolved = ResolveMelodicCellForPitch(
-                    ev.Pitch, trkOv, pk, prog, ev.Progs, dur, vel, art, out string reg);
+                    ev.Pitch, trkOv, pk, prog, ev.Progs, dur, vel, art, out _);
                 int evSec = ResolveSectionId(ev.R0);
                 int evMaxVoices = secMaxVoices[Math.Clamp(evSec, 0, secMaxVoices.Length - 1)];
                 int? evMaxPerChip = Math.Min(3, evMaxVoices);
@@ -517,89 +706,318 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     ? SidFontStack.SelectBestTier(resolved.Cell, evMaxVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind, evMaxPerChip)
                     : null;
 
-                if (resolved is not null && sel is not null)
-                    uniqueFineKeys.Add((resolved.Entry.Id, resolved.Cell, sel.Tier, TierHasFilterKeytrack(sel.Tier) ? ev.Pitch : 60));
-
-                eventQueries.Add((ev, pk, prog, reg, dur, vel, art, resolved, sel));
+                eventQueries.Add(new MelodicEventQuery(ev, pk, prog, resolved, sel));
             }
 
-            // Count SL1/SL2 sub-layers toward the export budget so multi-voice tiers never blow past the 63-slot cap.
-            int uniqueFineInstSlots = 0;
-            foreach (var fk in uniqueFineKeys)
-                uniqueFineInstSlots += request.Layering ? Math.Max(1, fk.Tier.Layers.Count) : 1;
+            var songPhrases = MixOptimization.PhraseSegmenter.SegmentPhrases(
+                request.ActiveCleanEvents,
+                maxRow,
+                request.BarRows,
+                request.SecPerRow,
+                sf2Path: null,
+                percEvents: request.PercEvents);
 
-            bool useTrackCoalescing = uniqueFineInstSlots > MaxFineGrainedExportBudget;
-            if (!useTrackCoalescing)
+            int ResolvePhraseIndex(QuantizedEvent ev)
             {
-                foreach (var item in eventQueries)
+                if (songPhrases.Count == 0)
+                    return 0;
+                for (int pi = 0; pi < songPhrases.Count; pi++)
                 {
-                    if (item.Resolved is null || item.Selection is null)
-                        continue;
-
-                    int? instId = ExportResolvedTier(item.Resolved, item.Selection, $"GM{item.Prog:D3}", item.Ev.Pitch);
-                    if (instId is not { } idVal)
-                        continue;
-
-                    if (exportedMetaByInstId.TryGetValue(idVal, out var prevMeta))
-                        exportedMetaByInstId[idVal] = prevMeta with { UsageCount = prevMeta.UsageCount + 1 };
-                    else
-                        exportedMetaByInstId[idVal] = (item.Resolved, item.Selection.Tier, $"GM{item.Prog:D3}", item.Ev.Pitch, 1);
-
-                    eventInstMap[item.Ev.Id] = idVal;
-                    matchedEventIds.Add(item.Ev.Id);
-
-                    int secId = ResolveSectionId(item.Ev.R0);
-                    string shortOrLong = string.Equals(item.Dur, "short", StringComparison.OrdinalIgnoreCase) ? "short" : "long";
-                    instMap.TryAdd((secId, item.ProgKey, null, null, shortOrLong), idVal);
-                    instMap.TryAdd((null, item.ProgKey, null, null, shortOrLong), idVal);
-                    instMap.TryAdd((null, item.ProgKey, null, null, null), idVal);
+                    if (ev.R0 >= songPhrases[pi].StartRow && ev.R0 < songPhrases[pi].EndRow)
+                        return pi;
                 }
-            }
-            else
-            {
-                // Coalesce to dominant cell per (Trk, ProgKey) so total instruments stay comfortably below GT2's 63 cap.
-                foreach (var trkGrp in eventQueries.GroupBy(q => (q.Ev.Trk, q.ProgKey, q.Prog)))
+                for (int pi = 0; pi < songPhrases.Count; pi++)
                 {
-                    var items = trkGrp.ToList();
-                    var sortedPitches = items.Select(x => x.Ev.Pitch).OrderBy(p => p).ToList();
-                    int medPitch = sortedPitches[sortedPitches.Count / 2];
-                    double medGate = items.Select(x => Math.Max(1, x.Ev.R1 - x.Ev.R0) * request.SecPerRow).OrderBy(d => d).ElementAt(items.Count / 2);
-                    int medVel = items.Select(x => x.Ev.Vel).OrderBy(v => v).ElementAt(items.Count / 2);
-                    double medDyn = items.Select(x => x.Ev.Dyn).OrderBy(d => d).ElementAt(items.Count / 2);
-                    bool domLegato = items.Count(x => x.Art == "legato") * 2 >= items.Count;
-
-                    string dur = ClassifyDuration(medGate);
-                    string vel = ClassifyVelocity(medVel, medDyn);
-                    string art = domLegato ? "legato" : "retrigger";
-
-                    int trkMaxVoices = items
-                        .Select(x => secMaxVoices[Math.Clamp(ResolveSectionId(x.Ev.R0), 0, secMaxVoices.Length - 1)])
-                        .Min();
-
-                    _trackOverrides.TryGetValue(trkGrp.Key.Trk, out var trkOv);
-                    SidFontResolvedCell? resolved = ResolveMelodicCellForPitch(
-                        medPitch, trkOv, trkGrp.Key.ProgKey, trkGrp.Key.Prog, items[0].Ev.Progs, dur, vel, art, out _);
-                    SidFontTierSelection? sel = resolved is not null
-                        ? SidFontStack.SelectBestTier(resolved.Cell, trkMaxVoices, chipModels, filterAllowed, maxWtRows, trkOv?.SidFontTierKind, Math.Min(3, trkMaxVoices))
-                        : null;
-                    if (resolved is null || sel is null)
-                        continue;
-
-                    int? instId = ExportResolvedTier(resolved, sel, $"GM{trkGrp.Key.Prog:D3}", medPitch);
-                    if (instId is not { } idVal)
-                        continue;
-
-                    exportedMetaByInstId[idVal] = (resolved, sel.Tier, $"GM{trkGrp.Key.Prog:D3}", medPitch, items.Count);
-
-                    string shortOrLong = dur == "short" ? "short" : "long";
-                    foreach (var item in items)
+                    if (ev.R0 < songPhrases[pi].EndRow && ev.R1 > songPhrases[pi].StartRow)
+                        return pi;
+                }
+                int bestIdx = 0;
+                int bestDist = int.MaxValue;
+                for (int pi = 0; pi < songPhrases.Count; pi++)
+                {
+                    int dist = ev.R0 < songPhrases[pi].StartRow
+                        ? songPhrases[pi].StartRow - ev.R0
+                        : ev.R0 - songPhrases[pi].EndRow;
+                    if (dist < bestDist)
                     {
-                        eventInstMap[item.Ev.Id] = idVal;
-                        matchedEventIds.Add(item.Ev.Id);
-                        instMap.TryAdd((ResolveSectionId(item.Ev.R0), trkGrp.Key.ProgKey, null, null, shortOrLong), idVal);
+                        bestDist = dist;
+                        bestIdx = pi;
                     }
-                    instMap.TryAdd((null, trkGrp.Key.ProgKey, null, null, shortOrLong), idVal);
-                    instMap.TryAdd((null, trkGrp.Key.ProgKey, null, null, null), idVal);
+                }
+                return bestIdx;
+            }
+
+            static bool IsTierWithinHeadroom(SidFontTier tier, int maxVoices, int maxVoicesPerChip)
+            {
+                int voices = Math.Max(1, tier.Voices);
+                if (voices > maxVoices)
+                    return false;
+                int tierChips = tier.Chips is { Count: > 0 } ? tier.Chips.Count : 1;
+                return SidFontTierKinds.ComputeMaxVoicesPerChip(voices, tierChips) <= maxVoicesPerChip;
+            }
+
+            static int ComputeMedianPitch(IReadOnlyList<MelodicEventQuery> items)
+            {
+                var pitches = new int[items.Count];
+                for (int i = 0; i < items.Count; i++)
+                    pitches[i] = items[i].Ev.Pitch;
+                Array.Sort(pitches);
+                return pitches[pitches.Length / 2];
+            }
+
+            var trackGroups = new List<TrackPhraseGroup>();
+            foreach (var trkGrp in eventQueries
+                .Where(q => q.Resolved is not null && q.Selection is not null)
+                .GroupBy(q => (q.Ev.Trk, q.ProgKey, q.Prog, EntryId: q.Resolved!.Entry.Id)))
+            {
+                var itemsByPhrase = new SortedDictionary<int, List<MelodicEventQuery>>();
+                SidFontEntry? grpEntry = null;
+                foreach (var item in trkGrp)
+                {
+                    grpEntry ??= item.Resolved!.Entry;
+                    int pIdx = ResolvePhraseIndex(item.Ev);
+                    if (!itemsByPhrase.TryGetValue(pIdx, out var pList))
+                    {
+                        pList = [];
+                        itemsByPhrase[pIdx] = pList;
+                    }
+                    pList.Add(item);
+                }
+
+                if (grpEntry is null || itemsByPhrase.Count == 0)
+                    continue;
+
+                var phraseItemsList = new List<List<MelodicEventQuery>>(itemsByPhrase.Count);
+                var phraseObsList = new List<PhraseCellObservation>(itemsByPhrase.Count);
+                int prevActivePhraseIdx = -1;
+                foreach (var (pIdx, pItems) in itemsByPhrase)
+                {
+                    bool baseRest = pIdx < songPhrases.Count && songPhrases[pIdx].PrecededByRest;
+                    bool precededByRest = prevActivePhraseIdx < 0
+                        ? baseRest
+                        : (baseRest || pIdx > prevActivePhraseIdx + 1);
+                    prevActivePhraseIdx = pIdx;
+
+                    var obsList = new List<(string CellKey, SidFontCell Cell, SidFontTier Tier, double Weight)>(pItems.Count);
+                    double totalWeight = 0.0;
+                    for (int i = 0; i < pItems.Count; i++)
+                    {
+                        var it = pItems[i];
+                        SidFontCell cell = it.Resolved!.Cell;
+                        string cellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
+                        double weight = Math.Max(1.0, it.Ev.R1 - it.Ev.R0);
+                        obsList.Add((cellKey, cell, it.Selection!.Tier, weight));
+                        totalWeight += weight;
+                    }
+
+                    phraseItemsList.Add(pItems);
+                    phraseObsList.Add(new PhraseCellObservation(obsList, precededByRest, totalWeight));
+                }
+
+                _trackOverrides.TryGetValue(trkGrp.Key.Trk, out var trkOv);
+                trackGroups.Add(new TrackPhraseGroup(
+                    grpEntry,
+                    trkOv,
+                    phraseObsList,
+                    phraseItemsList));
+            }
+
+            if (trackGroups.Count > 0)
+            {
+                IReadOnlyList<(string CellKey, SidFontCell Cell, SidFontTier Tier)>[] SolveAllGroups(double lambda)
+                {
+                    var results = new IReadOnlyList<(string CellKey, SidFontCell Cell, SidFontTier Tier)>[trackGroups.Count];
+                    for (int gi = 0; gi < trackGroups.Count; gi++)
+                    {
+                        var grp = trackGroups[gi];
+                        results[gi] = SolveTrackPhraseViterbi(grp.Entry, grp.PhraseObservations, lambda);
+                    }
+                    return results;
+                }
+
+                (SidFontCell Cell, SidFontTier Tier) ResolveEffectiveCellAndTier(
+                    TrackPhraseGroup grp,
+                    MelodicEventQuery item,
+                    SidFontCell chosenCell,
+                    SidFontTier chosenTier)
+                {
+                    int evSec = ResolveSectionId(item.Ev.R0);
+                    int evMaxVoices = secMaxVoices[Math.Clamp(evSec, 0, secMaxVoices.Length - 1)];
+                    int evMaxPerChip = Math.Min(3, evMaxVoices);
+                    if (IsTierWithinHeadroom(chosenTier, evMaxVoices, evMaxPerChip))
+                        return (chosenCell, chosenTier);
+                    var fallbackSel = SidFontStack.SelectBestTier(
+                        chosenCell, evMaxVoices, chipModels, filterAllowed, maxWtRows, grp.TrackOverride?.SidFontTierKind, evMaxPerChip);
+                    if (fallbackSel is not null)
+                        return (chosenCell, fallbackSel.Tier);
+                    return (item.Resolved!.Cell, item.Selection!.Tier);
+                }
+
+                Dictionary<(int GroupIdx, string CellKey), int> BuildCellMedianPitches(
+                    IReadOnlyList<(string CellKey, SidFontCell Cell, SidFontTier Tier)>[] solutions)
+                {
+                    var pitchesByGroupCell = new Dictionary<(int GroupIdx, string CellKey), List<int>>();
+                    for (int gi = 0; gi < trackGroups.Count; gi++)
+                    {
+                        var grp = trackGroups[gi];
+                        var sol = solutions[gi];
+                        for (int bi = 0; bi < grp.PhraseItems.Count; bi++)
+                        {
+                            string ck = sol[bi].CellKey;
+                            var k = (gi, ck);
+                            if (!pitchesByGroupCell.TryGetValue(k, out var list))
+                            {
+                                list = [];
+                                pitchesByGroupCell[k] = list;
+                            }
+                            foreach (var it in grp.PhraseItems[bi])
+                                list.Add(it.Ev.Pitch);
+                        }
+                    }
+
+                    var medians = new Dictionary<(int GroupIdx, string CellKey), int>(pitchesByGroupCell.Count);
+                    foreach (var (k, list) in pitchesByGroupCell)
+                    {
+                        list.Sort();
+                        medians[k] = list[list.Count / 2];
+                    }
+                    return medians;
+                }
+
+                (int TotalSlots, bool AnyMultiCell) EvaluateSlotBudget(
+                    IReadOnlyList<(string CellKey, SidFontCell Cell, SidFontTier Tier)>[] solutions,
+                    int keytrackMode)
+                {
+                    var slotKeys = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier, int KtPitch)>();
+                    int totalSlots = 0;
+                    bool anyMultiCell = false;
+                    var cellMedians = keytrackMode == 2 ? BuildCellMedianPitches(solutions) : null;
+
+                    for (int gi = 0; gi < trackGroups.Count; gi++)
+                    {
+                        var grp = trackGroups[gi];
+                        var sol = solutions[gi];
+                        var grpCells = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                        for (int bi = 0; bi < grp.PhraseItems.Count; bi++)
+                        {
+                            var (cellKey, chosenCell, chosenTier) = sol[bi];
+                            grpCells.Add(cellKey);
+                            var pItems = grp.PhraseItems[bi];
+                            int phraseMedianPitch = keytrackMode == 1 ? ComputeMedianPitch(pItems) : 60;
+
+                            for (int ii = 0; ii < pItems.Count; ii++)
+                            {
+                                var item = pItems[ii];
+                                var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
+                                int ktPitch = 60;
+                                if (TierHasFilterKeytrack(effTier))
+                                {
+                                    ktPitch = keytrackMode switch
+                                    {
+                                        1 => phraseMedianPitch,
+                                        2 => cellMedians![(gi, cellKey)],
+                                        _ => item.Ev.Pitch,
+                                    };
+                                }
+
+                                var sk = (grp.Entry.Id, effCell, effTier, ktPitch);
+                                if (slotKeys.Add(sk))
+                                    totalSlots += request.Layering ? Math.Max(1, effTier.Layers.Count) : 1;
+                            }
+                        }
+
+                        if (grpCells.Count > 1)
+                            anyMultiCell = true;
+                    }
+
+                    return (totalSlots, anyMultiCell);
+                }
+
+                double lambdaBudget = 0.14 + 0.04 * Math.Max(0, trackGroups.Count - 3);
+                var bestSolutions = SolveAllGroups(lambdaBudget);
+                var (bestSlots, anyMultiCell) = EvaluateSlotBudget(bestSolutions, keytrackMode: 0);
+
+                for (int step = 0; step < 8 && bestSlots > MaxFineGrainedExportBudget && anyMultiCell; step++)
+                {
+                    lambdaBudget = lambdaBudget * 1.85 + 0.12;
+                    var candSolutions = SolveAllGroups(lambdaBudget);
+                    var (candSlots, candMultiCell) = EvaluateSlotBudget(candSolutions, keytrackMode: 0);
+                    if (candSlots < bestSlots)
+                    {
+                        bestSlots = candSlots;
+                        bestSolutions = candSolutions;
+                    }
+                    anyMultiCell = candMultiCell;
+                }
+
+                int keytrackMode = 0;
+                if (bestSlots > MaxFineGrainedExportBudget)
+                {
+                    var (phraseKtSlots, _) = EvaluateSlotBudget(bestSolutions, keytrackMode: 1);
+                    if (phraseKtSlots < bestSlots)
+                    {
+                        bestSlots = phraseKtSlots;
+                        keytrackMode = 1;
+                    }
+                }
+                if (bestSlots > MaxFineGrainedExportBudget)
+                {
+                    var (cellKtSlots, _) = EvaluateSlotBudget(bestSolutions, keytrackMode: 2);
+                    if (cellKtSlots < bestSlots)
+                    {
+                        bestSlots = cellKtSlots;
+                        keytrackMode = 2;
+                    }
+                }
+
+                var finalCellMedians = keytrackMode == 2 ? BuildCellMedianPitches(bestSolutions) : null;
+
+                for (int gi = 0; gi < trackGroups.Count; gi++)
+                {
+                    var grp = trackGroups[gi];
+                    var sol = bestSolutions[gi];
+
+                    for (int bi = 0; bi < grp.PhraseItems.Count; bi++)
+                    {
+                        var (cellKey, chosenCell, chosenTier) = sol[bi];
+                        var pItems = grp.PhraseItems[bi];
+                        int phraseMedianPitch = keytrackMode == 1 ? ComputeMedianPitch(pItems) : 60;
+
+                        for (int ii = 0; ii < pItems.Count; ii++)
+                        {
+                            var item = pItems[ii];
+                            var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
+                            int effPitch = keytrackMode switch
+                            {
+                                1 when TierHasFilterKeytrack(effTier) => phraseMedianPitch,
+                                2 when TierHasFilterKeytrack(effTier) => finalCellMedians![(gi, cellKey)],
+                                _ => item.Ev.Pitch,
+                            };
+
+                            var chosenResolved = item.Resolved! with { Cell = effCell };
+                            var chosenSelection = new SidFontTierSelection(effTier, effTier, 0f);
+                            int? instId = ExportResolvedTier(chosenResolved, chosenSelection, $"GM{item.Prog:D3}", effPitch);
+                            if (instId is not { } idVal)
+                                continue;
+
+                            if (exportedMetaByInstId.TryGetValue(idVal, out var prevMeta))
+                                exportedMetaByInstId[idVal] = prevMeta with { UsageCount = prevMeta.UsageCount + 1 };
+                            else
+                                exportedMetaByInstId[idVal] = (chosenResolved, effTier, $"GM{item.Prog:D3}", effPitch, 1);
+
+                            eventInstMap[item.Ev.Id] = idVal;
+                            matchedEventIds.Add(item.Ev.Id);
+
+                            int secId = ResolveSectionId(item.Ev.R0);
+                            string shortOrLong = string.Equals(effCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                                ? "short"
+                                : "long";
+                            instMap.TryAdd((secId, item.ProgKey, null, null, shortOrLong), idVal);
+                            instMap.TryAdd((null, item.ProgKey, null, null, shortOrLong), idVal);
+                            instMap.TryAdd((null, item.ProgKey, null, null, null), idVal);
+                        }
+                    }
                 }
             }
         }
@@ -644,6 +1062,10 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 percInstMap[drumNote] = pid;
                 matchedPercNotes.Add(drumNote);
+                if (exportedPercMetaByInstId.TryGetValue(pid, out var prevPercMeta))
+                    exportedPercMetaByInstId[pid] = prevPercMeta with { UsageCount = prevPercMeta.UsageCount + pList.Count };
+                else
+                    exportedPercMetaByInstId[pid] = (resolved, sel.Tier, $"Perc {drumNote}", pList.Count);
             }
         }
 
@@ -688,8 +1110,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             }
         }
 
-        // 3b. Budgeted Dry1v twin export for filtered melodic primaries so FilterSovereignty Viterbi can
-        // engage cleanly without overflowing GT2's 63-instrument ceiling.
+        // 3b. Budgeted Dry1v twin export for filtered melodic & drum primaries so FilterSovereignty Viterbi
+        // can engage cleanly without overflowing GT2's 63-instrument ceiling (reserving 4 slots for Stage3Fx clones).
+        // Count exported song instruments relative to initialInstCount (since request.Instruments starts with
+        // 71 pre-pruner static classic instruments that TablePruner discards after allocation).
+        const int SafeTwinCeiling = Gt2Constants.MaxInstruments - 4;
+        int ActiveExportedInstCount() => Math.Max(0, instruments.Count - initialInstCount);
         var dryTwinMap = new Dictionary<int, Stage3Fx.DryTwinFallback>();
         if (filterAllowed && exportedMetaByInstId.Count > 0)
         {
@@ -702,8 +1128,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
             if (filteredPrimaries.Count > 0)
             {
-                const int SafeTwinCeiling = Gt2Constants.MaxInstruments - 4;
-                int freeSlots = Math.Max(0, SafeTwinCeiling - instruments.Count);
+                int freeSlots = Math.Max(0, SafeTwinCeiling - ActiveExportedInstCount());
                 // Share dry twins per (EntryId, Register) when slots are tighter than filtered primaries.
                 bool shareByRegister = filteredPrimaries.Count > freeSlots;
                 var sharedDryCache = new Dictionary<(string EntryId, string Register), (int DryId, float DryLoss)>();
@@ -730,7 +1155,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     }
                     else
                     {
-                        if (instruments.Count >= SafeTwinCeiling)
+                        if (ActiveExportedInstCount() >= SafeTwinCeiling || instruments.Count >= byte.MaxValue)
                         {
                             if (sharedDryCache.TryGetValue(shareKey, out var fallbackCached))
                             {
@@ -758,6 +1183,97 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     double depCost = Math.Clamp((double)(dryLoss - meta.Tier.Loss), 0.15, 4.0);
                     dryTwinMap[filtInstId] = new Stage3Fx.DryTwinFallback(dryId, depCost);
                 }
+            }
+        }
+
+        // 3.3 Budgeted Dry1v twin export for filtered drums so FilterSovereignty can fall back
+        // to an unfiltered drum twin without exceeding GT2's 63-instrument ceiling.
+        if (filterAllowed && exportedPercMetaByInstId.Count > 0)
+        {
+            static (SidFontResolvedCell Resolved, SidFontTierSelection Selection)? FindHealthyDry1vTier(
+                SidFontResolvedCell resolved,
+                string[] chipModels,
+                int maxWtRows)
+            {
+                static bool IsHealthyDry1v(SidFontTierSelection? sel) =>
+                    sel is not null
+                    && string.Equals(sel.Tier.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
+                    && !sel.Tier.NeedsFilter
+                    && sel.Tier.Layers.Count > 0
+                    && !SidFontArchive.TierHasNoWaveform(sel.Tier)
+                    && sel.Tier.Layers[0].ResolveFilter().FiltEnabled == 0;
+
+                var direct = SidFontStack.SelectBestTier(
+                    resolved.Cell,
+                    availableVoices: 1,
+                    chipModels,
+                    filterAllowed: false,
+                    maxWtRows: maxWtRows,
+                    preferredTierKind: SidFontTierKinds.Dry1v);
+                if (IsHealthyDry1v(direct))
+                    return (resolved, direct!);
+
+                SidFontCell? bestCell = null;
+                SidFontTierSelection? bestSel = null;
+                foreach (var cell in resolved.Entry.Cells)
+                {
+                    if (ReferenceEquals(cell, resolved.Cell))
+                        continue;
+                    var candSel = SidFontStack.SelectBestTier(
+                        cell,
+                        availableVoices: 1,
+                        chipModels,
+                        filterAllowed: false,
+                        maxWtRows: maxWtRows,
+                        preferredTierKind: SidFontTierKinds.Dry1v);
+                    if (!IsHealthyDry1v(candSel))
+                        continue;
+                    if (bestSel is null || candSel!.Tier.Loss < bestSel.Tier.Loss)
+                    {
+                        bestCell = cell;
+                        bestSel = candSel;
+                    }
+                }
+
+                return bestCell is not null && bestSel is not null
+                    ? (resolved with { Cell = bestCell }, bestSel)
+                    : null;
+            }
+
+            var filteredPercs = exportedPercMetaByInstId
+                .Where(kv => kv.Key >= 1 && kv.Key <= instruments.Count
+                    && (instruments[kv.Key - 1].FtPtr > 0 || instruments[kv.Key - 1].IsPerNoteFilter))
+                .OrderByDescending(kv => kv.Value.UsageCount)
+                .ThenBy(kv => kv.Key)
+                .ToList();
+
+            foreach (var (percInstId, meta) in filteredPercs)
+            {
+                var dryCandidate = FindHealthyDry1vTier(meta.Resolved, chipModels, maxWtRows);
+                if (dryCandidate is not var (dryResolved, drySel))
+                    continue;
+
+                var dryCacheKey = (dryResolved.Entry.Id, dryResolved.Cell, drySel.Tier, 60);
+                if (!exportedTierCache.ContainsKey(dryCacheKey)
+                    && (ActiveExportedInstCount() >= SafeTwinCeiling || instruments.Count >= byte.MaxValue))
+                {
+                    continue;
+                }
+
+                int? expDryId = ExportResolvedTier(dryResolved, drySel, meta.FallbackLabel, 60);
+                if (expDryId is not { } dryTwinId || dryTwinId < 1 || dryTwinId > instruments.Count)
+                    continue;
+
+                var dryInst = instruments[dryTwinId - 1];
+                if (dryInst.FtPtr != 0 || dryInst.IsPerNoteFilter)
+                    continue;
+
+                dryInst.IsExplicitlyDryLayer = true;
+                dryInst.SidFontTierKind = SidFontTierKinds.Dry1v;
+                dryInst.IsAutotunedPerc = true;
+
+                double depCost = Math.Clamp((double)(drySel.Tier.Loss - meta.Tier.Loss), 0.15, 4.0);
+                dryTwinMap[percInstId] = new Stage3Fx.DryTwinFallback(dryTwinId, depCost);
             }
         }
 

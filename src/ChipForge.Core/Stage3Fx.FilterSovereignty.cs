@@ -215,73 +215,9 @@ public static partial class Stage3Fx
         }
 
         var viterbiMaskCloneCache = new Dictionary<(int BaseFp, byte Mask), int>();
-        int GetOrCreateMaskedFp(int baseFp, byte targetMask)
-        {
-            if (baseFp < 1 || baseFp > ftLRef.Count)
-                return baseFp;
-            byte headerL = ftLRef[baseFp - 1];
-            if (headerL < 0x80 || headerL == Gt2Constants.TableEndJump)
-                return baseFp;
-            byte cleanMask = (byte)(targetMask & 0x07);
-            byte curResMask = ftRRef[baseFp - 1];
-            if ((curResMask & 0x07) == cleanMask)
-                return baseFp;
-
-            var ck = (baseFp, cleanMask);
-            if (viterbiMaskCloneCache.TryGetValue(ck, out int cached))
-                return cached;
-
-            int origCount = ftLRef.Count;
-            int endIdx = baseFp;
-            bool foundEndJump = false;
-            while (endIdx < origCount)
-            {
-                if (ftLRef[endIdx] == Gt2Constants.TableEndJump)
-                {
-                    foundEndJump = true;
-                    break;
-                }
-                endIdx++;
-            }
-
-            int bodyCount = foundEndJump ? (endIdx - baseFp + 1) : (origCount - baseFp);
-            int neededRows = 1 + bodyCount + (foundEndJump ? 0 : 1);
-            if (origCount + neededRows > Gt2Constants.MaxOrderBytes)
-                return baseFp;
-
-            int newFp = origCount + 1;
-            int end1Based = baseFp + bodyCount;
-            byte newResMask = (byte)((curResMask & 0xF8) | cleanMask);
-            ftLRef.Add(headerL);
-            ftRRef.Add(newResMask);
-
-            int copyEnd = foundEndJump ? endIdx : (origCount - 1);
-            for (int nxtI = baseFp; nxtI <= copyEnd; nxtI++)
-            {
-                byte flC = ftLRef[nxtI];
-                byte frC = ftRRef[nxtI];
-                if (flC == Gt2Constants.TableEndJump)
-                {
-                    int symTarget = tables.GetFtJumpTarget(nxtI + 1);
-                    if (symTarget >= baseFp && symTarget <= end1Based)
-                        symTarget = newFp + (symTarget - baseFp);
-                    tables.AppendFtJump(symTarget);
-                    continue;
-                }
-                else if (flC >= 0x80)
-                {
-                    frC = (byte)((frC & 0xF8) | cleanMask);
-                }
-                ftLRef.Add(flC);
-                ftRRef.Add(frC);
-            }
-            if (!foundEndJump)
-            {
-                tables.AppendFtJump(0);
-            }
-            viterbiMaskCloneCache[ck] = newFp;
-            return newFp;
-        }
+        int GetOrCreateMaskedFp(int baseFp, byte targetMask) =>
+            FilterMaskAndCoherencePrimitives.CloneMaskedFilterProgram(
+                tables, baseFp, targetMask, viterbiMaskCloneCache, Gt2Constants.MaxTableRows);
 
         bool TryGetFilterHardwareProps(int fpPtr, out byte mode, out int cutoff, out byte res, out bool hasSweep)
         {
@@ -364,7 +300,6 @@ public static partial class Stage3Fx
             {
                 var ins = instruments[idxIns - 1];
                 if (subLayerIds.Contains(idxIns) ||
-                    ins.IsAutotunedPerc ||
                     ins.IsRingmodModulator ||
                     GmPrograms.PercussionTransientInsts.Contains(idxIns))
                     continue;
@@ -383,7 +318,9 @@ public static partial class Stage3Fx
             {
                 if (gList.Count < 2)
                     continue;
-                var dryCands = gList.Where(d => !d.IsPerNoteFilter && d.FtPtr == 0 && origInstFp.GetValueOrDefault(d.Id, 0) == 0).ToList();
+                var dryCands = gList
+                    .Where(d => FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(d.Id, d, origInstFp))
+                    .ToList();
                 if (dryCands.Count == 0)
                     continue;
                 foreach (var fIns in gList)
@@ -411,25 +348,18 @@ public static partial class Stage3Fx
             dryTwinIds.Add(fbVal.DryInstId);
 
         bool IsExplicitlyDryInst(int instId, InstrumentDef ins) =>
-            dryTwinIds.Contains(instId)
-            || string.Equals(ins.SidFontTierKind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
-            || (ins.IsExplicitlyDryLayer && !ins.IsPerNoteFilter && ins.FtPtr == 0 && origInstFp.GetValueOrDefault(instId, 0) == 0);
+            FilterMaskAndCoherencePrimitives.IsExplicitlyDryInstrument(instId, ins, origInstFp, dryTwinIds);
 
         int StripDryOnlyMaskBits(int fp, bool[] drySeenByLc, bool[] nonDryMelodicByLc)
         {
             if (fp < 1 || fp > ftRRef.Count)
                 return fp;
-            int curMask = ftRRef[fp - 1] & 0x07;
-            int dryOnlyBits = 0;
-            for (int lc = 0; lc < 3; lc++)
-            {
-                if ((curMask & (1 << lc)) != 0 && drySeenByLc[lc] && !nonDryMelodicByLc[lc])
-                    dryOnlyBits |= 1 << lc;
-            }
-            if (dryOnlyBits == 0)
+            byte curMask = (byte)(ftRRef[fp - 1] & 0x07);
+            byte strippedMask = FilterMaskAndCoherencePrimitives.StripDryOnlyBitsFromMask(
+                curMask, drySeenByLc, nonDryMelodicByLc);
+            if (strippedMask == curMask)
                 return fp;
-            int strippedMask = curMask & ~dryOnlyBits;
-            return strippedMask == 0 ? 0 : GetOrCreateMaskedFp(fp, (byte)strippedMask);
+            return strippedMask == 0 ? 0 : GetOrCreateMaskedFp(fp, strippedMask);
         }
 
         Dictionary<int, int>? effSecFtMap = secFtMap is not null ? new Dictionary<int, int>(secFtMap) : null;
@@ -487,9 +417,16 @@ public static partial class Stage3Fx
                         var insD = instruments[insId - 1];
                         if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc)
                         {
-                            percByLc[lc] = true;
-                            if (!insD.IsPerNoteFilter && insD.FtPtr == 0 && origInstFp.GetValueOrDefault(insId, 0) == 0)
+                            if (FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(insId, insD, origInstFp))
+                            {
+                                percByLc[lc] = true;
                                 drySeenByLc[lc] = true;
+                                continue;
+                            }
+                            // Filtered SidFont/autotuned percussion participates on equal footing with melodic filtered voices.
+                            nonDryMelodicByLc[lc] = true;
+                            if ((curMask & (1 << lc)) != 0)
+                                filtInsts.Add(insId);
                             continue;
                         }
                         if (insD.IsRingmodModulator)
@@ -950,7 +887,8 @@ public static partial class Stage3Fx
                     int fp = (ins.IsPerNoteFilter && ins.FtPtr > 0)
                         ? ins.FtPtr
                         : origInstFp.GetValueOrDefault(instId, 0);
-                    bool excluded = !isDryCand && (GmPrograms.PercussionTransientInsts.Contains(instId) || ins.IsAutotunedPerc || ins.IsRingmodModulator || ins.IsChord);
+                    bool isPercDry = (GmPrograms.PercussionTransientInsts.Contains(instId) || ins.IsAutotunedPerc) && fp == 0;
+                    bool excluded = !isDryCand && (isPercDry || ins.IsRingmodModulator || ins.IsChord);
                     bool isExplicitlyDry = !isDryCand && fp == 0 && IsExplicitlyDryInst(instId, ins);
                     if (fp == 0 && !excluded && !isExplicitlyDry && secFp > 0 && (secMask & (1 << lc)) != 0)
                         fp = secFp;
@@ -974,7 +912,9 @@ public static partial class Stage3Fx
 
                     segOrigFp[t, lc] = fp;
                     TryGetFilterHardwareProps(fp, out byte mode, out int cutoff, out byte res, out bool hasSweep);
-                    double dep = isDryCand ? fb.FilterDeprivationCost : 1.0;
+                    double dep = isDryCand
+                        ? fb.FilterDeprivationCost
+                        : (ins.IsAutotunedPerc ? 0.45 + 0.06 * res + (hasSweep ? 0.20 : 0.0) : 1.0);
                     bool prevActive = t > 0 && rowActive[boundaries[t - 1], lc];
                     bool gateHeld = prevActive && (!noteOn || legato);
 
@@ -1001,12 +941,10 @@ public static partial class Stage3Fx
                         for (int b = a + 1; b < 3; b++)
                         {
                             if (!vs[b].NeedsFilter) continue;
-                            if (vs[a].FilterMode != vs[b].FilterMode ||
-                                vs[a].FilterMode == 0 ||
-                                vs[a].HasActiveSweep ||
-                                vs[b].HasActiveSweep ||
-                                Math.Abs(vs[a].FilterCutoff - vs[b].FilterCutoff) > 12 ||
-                                Math.Abs((vs[a].FilterRes & 0x0F) - (vs[b].FilterRes & 0x0F)) > 2)
+                            if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                    vs[a].FilterMode, vs[a].FilterCutoff, vs[a].FilterRes, vs[a].HasActiveSweep,
+                                    vs[b].FilterMode, vs[b].FilterCutoff, vs[b].FilterRes, vs[b].HasActiveSweep,
+                                    maxCutoffDelta: 12, maxResDelta: 2))
                             {
                                 hasContention = true;
                                 break;
@@ -1272,7 +1210,8 @@ public static partial class Stage3Fx
                 if (ins0 > 0 &&
                     !GmPrograms.PercussionTransientInsts.Contains(ins0) &&
                     !instruments[ins0 - 1].IsChord &&
-                    !instruments[ins0 - 1].IsAutotunedPerc)
+                    !(instruments[ins0 - 1].IsPerNoteFilter && instruments[ins0 - 1].FtPtr > 0) &&
+                    (!instruments[ins0 - 1].IsAutotunedPerc || origInstFp.GetValueOrDefault(ins0, 0) > 0))
                 {
                     firstCh0MelR ??= r;
                     lastSeenFp = origInstFp.GetValueOrDefault(ins0, 0);
@@ -1282,7 +1221,9 @@ public static partial class Stage3Fx
                     foreach (int cF in new[] { c1, c2 })
                     {
                         int insF = chRows[cF][r].Inst;
-                        if (insF > 0 && origInstFp.GetValueOrDefault(insF, 0) > 0)
+                        if (insF > 0
+                            && !(instruments[insF - 1].IsPerNoteFilter && instruments[insF - 1].FtPtr > 0)
+                            && origInstFp.GetValueOrDefault(insF, 0) > 0)
                         {
                             lastSeenFp = origInstFp[insF];
                             break;
@@ -1378,8 +1319,10 @@ public static partial class Stage3Fx
                                     continue;
                                 if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc)
                                 {
-                                    if (!insD.IsPerNoteFilter && insD.FtPtr == 0 && origInstFp.GetValueOrDefault(insId, 0) == 0)
+                                    if (FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(insId, insD, origInstFp))
                                         drySeen[lc] = true;
+                                    else
+                                        nonDrySeen[lc] = true;
                                     continue;
                                 }
                                 if (IsExplicitlyDryInst(insId, insD))
@@ -1795,6 +1738,329 @@ public static partial class Stage3Fx
             }
         }
 
+        // Stage 3.2 Chip-Global GT2 Per-Note Filter Mask Budget:
+        // Enforce hardware-legal $D417 voice masks on all per-note filtered instruments (ins.FtPtr > 0)
+        // on this chip so an unmasked 0x07 instrument never routes sustaining Dry1v / dry-percussion /
+        // incompatible voices through its filter, while preserving bitwise-union masks across simultaneously
+        // compatible filtered voices (preventing $D417 bit cancellation).
+        if (totalRows > 0)
+        {
+            // 1. Track active instrument on every local channel (lc = 0..2) of this chip across all rows.
+            var chipActiveInst = new int[totalRows, 3];
+            var chipCurInst = new int[3];
+            var chipCurAct = new bool[3];
+            for (int r = 0; r < totalRows; r++)
+            {
+                for (int lc = 0; lc < 3; lc++)
+                {
+                    var row = chRows[chipChArr[lc]][r];
+                    if (row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                    {
+                        if (row.Inst > 0)
+                            chipCurInst[lc] = row.Inst;
+                        chipCurAct[lc] = chipCurInst[lc] > 0;
+                    }
+                    else if (row.Note == Gt2Constants.NoteKeyOff)
+                    {
+                        chipCurAct[lc] = false;
+                    }
+                    else if (row.Note == Gt2Constants.NoteKeyOn && chipCurInst[lc] > 0)
+                    {
+                        chipCurAct[lc] = true;
+                    }
+                    chipActiveInst[r, lc] = chipCurAct[lc] ? chipCurInst[lc] : 0;
+                }
+            }
+
+            // 2. Determine global chip usage of every instrument across ALL chips
+            //    so in-place ins.FtPtr narrowing never corrupts another chip sharing the same instId.
+            var instChipSet = new Dictionary<int, HashSet<int>>();
+            for (int chAll = 0; chAll < chRows.Length; chAll++)
+            {
+                int chipOfCh = chAll / 3;
+                int curAllInst = 0;
+                for (int r = 0; r < totalRows; r++)
+                {
+                    var rowAll = chRows[chAll][r];
+                    if (rowAll.Inst > 0)
+                        curAllInst = rowAll.Inst;
+                    if (rowAll.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax && curAllInst > 0)
+                    {
+                        if (!instChipSet.TryGetValue(curAllInst, out var cSet))
+                        {
+                            cSet = [];
+                            instChipSet[curAllInst] = cSet;
+                        }
+                        cSet.Add(chipOfCh);
+                    }
+                }
+            }
+
+            // 3. Collect desired hardware-legal 3-bit masks per (instId, lc, row) for all per-note filtered triggers on this chip.
+            var triggerDesiredMasks = new List<(int Row, int Lc, int InstId, int BaseFp, byte DesiredMask)>();
+            var instDistinctMasks = new Dictionary<int, HashSet<byte>>();
+            Span<bool> wantsFiltSpan = stackalloc bool[3];
+            Span<bool> explDrySpan = stackalloc bool[3];
+
+            for (int r = 0; r < totalRows; r++)
+            {
+                for (int lc = 0; lc < 3; lc++)
+                {
+                    int ch = chipChArr[lc];
+                    var row = chRows[ch][r];
+                    if (row.Note is < Gt2Constants.NoteMin or > Gt2Constants.NoteMax || row.Cmd == Gt2Constants.CmdTonePorta)
+                        continue;
+                    int instId = chipActiveInst[r, lc];
+                    if (instId < 1 || instId > instruments.Count)
+                        continue;
+                    var ins = instruments[instId - 1];
+                    if (ins.FtPtr <= 0 || ins.FtPtr > ftLRef.Count)
+                        continue;
+                    byte hdrL = ftLRef[ins.FtPtr - 1];
+                    if (hdrL < 0x80 || hdrL == Gt2Constants.TableEndJump)
+                        continue;
+
+                    TryGetFilterHardwareProps(ins.FtPtr, out byte ownMode, out int ownCut, out byte ownRes, out bool ownSweep);
+                    wantsFiltSpan.Clear();
+                    explDrySpan.Clear();
+                    wantsFiltSpan[lc] = true;
+
+                    // Inspect sustaining voices on the other two channels across this note's FULL audible span
+                    // (without an arbitrary 16-row cutoff, and continuing across CmdTonePorta legato rows).
+                    int spanEnd = totalRows;
+                    for (int rr = r + 1; rr < totalRows; rr++)
+                    {
+                        var nr = chRows[ch][rr];
+                        if (nr.Note == Gt2Constants.NoteKeyOff
+                            || (nr.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                                && nr.Cmd != Gt2Constants.CmdTonePorta))
+                        {
+                            spanEnd = rr;
+                            break;
+                        }
+                    }
+
+                    for (int otherLc = 0; otherLc < 3; otherLc++)
+                    {
+                        if (otherLc == lc)
+                            continue;
+                        bool otherSawCompat = false;
+                        bool otherSawDryOrIncompat = false;
+                        for (int rr = r; rr < spanEnd; rr++)
+                        {
+                            int oInstId = chipActiveInst[rr, otherLc];
+                            if (oInstId < 1 || oInstId > instruments.Count)
+                                continue;
+                            var oIns = instruments[oInstId - 1];
+                            if (oIns.IsRingmodModulator)
+                                continue;
+                            int oFp = oIns.FtPtr > 0 ? oIns.FtPtr : origInstFp.GetValueOrDefault(oInstId, 0);
+                            if (oFp <= 0 || IsExplicitlyDryInst(oInstId, oIns))
+                            {
+                                otherSawDryOrIncompat = true;
+                                continue;
+                            }
+                            if (TryGetFilterHardwareProps(oFp, out byte oMode, out int oCut, out byte oRes, out bool oSweep)
+                                && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                    ownMode, ownCut, ownRes, ownSweep,
+                                    oMode, oCut, oRes, oSweep,
+                                    maxCutoffDelta: 12, maxResDelta: 2))
+                            {
+                                otherSawCompat = true;
+                            }
+                            else
+                            {
+                                otherSawDryOrIncompat = true;
+                            }
+                        }
+
+                        if (otherSawCompat && !otherSawDryOrIncompat)
+                            wantsFiltSpan[otherLc] = true;
+                        else if (otherSawDryOrIncompat)
+                            explDrySpan[otherLc] = true;
+                    }
+
+                    byte desiredMask = FilterMaskAndCoherencePrimitives.ComputeUnionFilterMask(wantsFiltSpan, explDrySpan);
+                    if (desiredMask == 0)
+                        desiredMask = (byte)(1 << lc);
+
+                    triggerDesiredMasks.Add((r, lc, instId, ins.FtPtr, desiredMask));
+                    if (!instDistinctMasks.TryGetValue(instId, out var mSet))
+                    {
+                        mSet = [];
+                        instDistinctMasks[instId] = mSet;
+                    }
+                    mSet.Add(desiredMask);
+                }
+            }
+
+            // 4. Apply the 3 hardware-legal strategies:
+            //    (1) Exclusive single-chip single-mask owner (1 << lc) or (2) consistent union mask -> static ins.FtPtr narrowing.
+            //    (3) Channel-rotating / context-varying / multi-chip shared owner -> per-(instId, mask) clone (max 3 clones per base, <= 63 insts),
+            //        else dynamic 0x0A strictly on free FX rows (never displacing portamento/vibrato/ADSR).
+            var inPlaceHandledInsts = new HashSet<int>();
+            foreach (var (instId, mSet) in instDistinctMasks)
+            {
+                if (mSet.Count != 1)
+                    continue;
+                int chipUseCnt = instChipSet.TryGetValue(instId, out var cSet) ? cSet.Count : 1;
+                if (chipUseCnt > 1)
+                    continue;
+                byte singleMask = mSet.First();
+                var ins = instruments[instId - 1];
+                byte curMask = (byte)(ftRRef[ins.FtPtr - 1] & 0x07);
+                if (curMask != singleMask)
+                {
+                    int narrowedFp = FilterMaskAndCoherencePrimitives.CloneMaskedFilterProgram(
+                        tables, ins.FtPtr, singleMask, viterbiMaskCloneCache, int.MaxValue);
+                    if (narrowedFp > 0)
+                        ins.FtPtr = narrowedFp;
+                }
+                inPlaceHandledInsts.Add(instId);
+            }
+
+            var usedInstIdsForMaskBudget = new HashSet<int>();
+            foreach (var chX in chRows)
+                foreach (var rx in chX)
+                    if (rx.Inst > 0) usedInstIdsForMaskBudget.Add(rx.Inst);
+            var instMaskCloneCache = new Dictionary<(int BaseInstId, byte Mask), int>();
+            var cloneCountPerBaseInst = new Dictionary<int, int>();
+            var activeEmittedInstByLc = new int[3];
+
+            foreach (var (r, lc, instId, baseFp, desiredMask) in triggerDesiredMasks)
+            {
+                int ch = chipChArr[lc];
+                if (chRows[ch][r].Inst > 0)
+                    activeEmittedInstByLc[lc] = chRows[ch][r].Inst;
+
+                if (inPlaceHandledInsts.Contains(instId))
+                {
+                    if (chRows[ch][r].Inst == 0 && activeEmittedInstByLc[lc] != instId)
+                    {
+                        chRows[ch][r].Inst = (byte)instId;
+                        activeEmittedInstByLc[lc] = instId;
+                    }
+                    continue;
+                }
+                var ins = instruments[instId - 1];
+                if (ins.FtPtr < 1 || ins.FtPtr > ftRRef.Count)
+                    continue;
+                byte curMask = (byte)(ftRRef[ins.FtPtr - 1] & 0x07);
+                if (curMask == desiredMask)
+                {
+                    if (chRows[ch][r].Inst == 0 && activeEmittedInstByLc[lc] != instId)
+                    {
+                        chRows[ch][r].Inst = (byte)instId;
+                        activeEmittedInstByLc[lc] = instId;
+                    }
+                    continue;
+                }
+
+                var cloneKey = (instId, desiredMask);
+                int cloneId = 0;
+                if (instMaskCloneCache.TryGetValue(cloneKey, out int cachedClone))
+                {
+                    cloneId = cachedClone;
+                }
+                else if (usedInstIdsForMaskBudget.Count < Gt2MaxInstruments
+                         && instruments.Count < byte.MaxValue
+                         && cloneCountPerBaseInst.GetValueOrDefault(instId, 0) < 3)
+                {
+                    int maskedFp = FilterMaskAndCoherencePrimitives.CloneMaskedFilterProgram(
+                        tables, baseFp, desiredMask, viterbiMaskCloneCache, int.MaxValue);
+                    if (maskedFp != baseFp && maskedFp > 0)
+                    {
+                        var clone = ins.Clone();
+                        clone.Id = instruments.Count + 1;
+                        clone.FtPtr = maskedFp;
+                        clone.AutoVariantRule = null;
+                        clone.DualLayerInstId = 0;
+                        clone.ExtraLayers = null;
+                        clone.BakedFromInstId = ins.BakedFromInstId > 0 ? ins.BakedFromInstId : ins.Id;
+                        instruments.Add(clone);
+                        cloneId = clone.Id;
+                        instMaskCloneCache[cloneKey] = cloneId;
+                        usedInstIdsForMaskBudget.Add(cloneId);
+                        cloneCountPerBaseInst[instId] = cloneCountPerBaseInst.GetValueOrDefault(instId, 0) + 1;
+                    }
+                }
+
+                if (cloneId > 0)
+                {
+                    chRows[ch][r].Inst = (byte)cloneId;
+                    activeEmittedInstByLc[lc] = cloneId;
+                }
+                else
+                {
+                    // Restore base inst if an earlier note on this channel had switched to a different clone.
+                    if (chRows[ch][r].Inst == 0 && activeEmittedInstByLc[lc] != instId)
+                    {
+                        chRows[ch][r].Inst = (byte)instId;
+                        activeEmittedInstByLc[lc] = instId;
+                    }
+                    // Fallback when 63-instrument budget is full: emit dynamic 0x0A strictly on a free FX row
+                    // at channel >= lc (GT2 c0->c1->c2 tick order) with a 1-byte-safe FT pointer (<= 255).
+                    int fxFp = GetOrCreateMaskedFp(baseFp, desiredMask);
+                    if (fxFp >= 1 && fxFp <= Gt2Constants.MaxTableRows && fxFp != baseFp)
+                    {
+                        foreach (int cFp in chipRevTuple)
+                        {
+                            int lcFp = Array.IndexOf(chipChArr, cFp);
+                            if (lcFp < lc)
+                                continue;
+                            if (chRows[cFp][r].Cmd == Gt2Constants.CmdNone && (cFp == ch || !StartsPerNoteFilter(cFp, r)))
+                            {
+                                chRows[cFp][r].Cmd = Gt2Constants.CmdSetFilterPtr;
+                                chRows[cFp][r].Data = (byte)fxFp;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Reconcile any same-row 0x0A on a higher channel (GT2 c0->c1->c2 tick order) that would
+            //    override a Stage-3.2 narrowed per-note FtPtr with a wider mask (e.g. including silent/dry bits)
+            //    when no Viterbi pass placed an intentional override.
+            if (!viterbiApplied)
+            {
+                foreach (var (r, lc, instId, _, desiredMask) in triggerDesiredMasks)
+                {
+                    int ch = chipChArr[lc];
+                    int effRowInst = chRows[ch][r].Inst > 0 ? chRows[ch][r].Inst : instId;
+                    if (effRowInst < 1 || effRowInst > instruments.Count)
+                        continue;
+                    int effFp = instruments[effRowInst - 1].FtPtr;
+                    if (effFp < 1 || effFp > ftRRef.Count || (ftRRef[effFp - 1] & 0x07) != desiredMask)
+                        continue;
+
+                    TryGetFilterHardwareProps(effFp, out byte effMode, out int effCut, out byte effRes, out bool effSweep);
+                    for (int otherLc = lc; otherLc < 3; otherLc++)
+                    {
+                        int otherCh = chipChArr[otherLc];
+                        if (chRows[otherCh][r].Cmd != Gt2Constants.CmdSetFilterPtr || chRows[otherCh][r].Data == 0)
+                            continue;
+                        int cmdFp = chRows[otherCh][r].Data;
+                        if (cmdFp < 1 || cmdFp > ftRRef.Count)
+                            continue;
+                        byte cmdMask = (byte)(ftRRef[cmdFp - 1] & 0x07);
+                        if (cmdMask == desiredMask)
+                            continue;
+                        if (TryGetFilterHardwareProps(cmdFp, out byte cMode, out int cCut, out byte cRes, out bool cSweep)
+                            && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                effMode, effCut, effRes, effSweep,
+                                cMode, cCut, cRes, cSweep,
+                                maxCutoffDelta: 12, maxResDelta: 2))
+                        {
+                            // Narrowed per-note FtPtr already sets the exact hardware-legal mask on this row.
+                            chRows[otherCh][r].Cmd = Gt2Constants.CmdNone;
+                            chRows[otherCh][r].Data = 0;
+                        }
+                    }
+                }
+            }
+        }
+
         // Hardware Zero-Conflict Enforcement: guarantee that no single row on this SID chip
         // simultaneously triggers 2+ distinct FtPtrs (via 0x0A CmdSetFilterPtr and/or note-on FtPtr).
         if (totalRows > 0)
@@ -1996,7 +2262,25 @@ public static partial class Stage3Fx
                 // and never match melodic <-> percussion or sub-layers/chords/ringmod modulators.
                 bool origIsPerc = origDef.IsAutotunedPerc || GmPrograms.PercussionTransientInsts.Contains(origDef.Id);
                 int matchDryId = 0;
-                if (!origIsPerc && origDef.BaseProg.HasValue)
+                if (origIsPerc && !string.IsNullOrEmpty(origDef.SidFontEntryId))
+                {
+                    for (int di = 0; di < instruments.Count; di++)
+                    {
+                        var cand = instruments[di];
+                        if (cand.Id == origInstId
+                            || cand.FtPtr != 0
+                            || cand.IsPerNoteFilter
+                            || !cand.IsAutotunedPerc
+                            || !string.Equals(cand.SidFontEntryId, origDef.SidFontEntryId, StringComparison.Ordinal)
+                            || cand.IsChord
+                            || cand.IsRingmodModulator
+                            || subLayerIds.Contains(cand.Id))
+                            continue;
+                        matchDryId = cand.Id;
+                        break;
+                    }
+                }
+                else if (!origIsPerc && origDef.BaseProg.HasValue)
                 {
                     for (int di = 0; di < instruments.Count; di++)
                     {

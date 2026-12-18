@@ -230,6 +230,14 @@ public sealed record ComboInstrumentSuggestion
     public string? MatchedSidFontComboId { get; init; }
 }
 
+public sealed record MixScoreBreakdown(
+    double ChromaLoss,
+    double MultiBandSpectralBalanceLoss,
+    double Erb2DContrastLoss,
+    double LeadAccompSeparationLoss,
+    double RefRelativeDcAndPeakPenalty,
+    double Total);
+
 public sealed record MixOptimizationReport
 {
     public bool RanWithSf2 { get; init; }
@@ -240,6 +248,8 @@ public sealed record MixOptimizationReport
     public int UnifiedSubVariants { get; init; }
     public double BeforeMixLoss { get; init; }
     public double AfterMixLoss { get; init; }
+    public MixScoreBreakdown? BeforeMixScore { get; init; }
+    public MixScoreBreakdown? AfterMixScore { get; init; }
     public List<ComboInstrumentSuggestion> ComboSuggestions { get; init; } = [];
     public List<string> SummaryLines { get; init; } = [];
 }

@@ -142,7 +142,7 @@ public static class SidFontPostOptimizer
                         double w = Math.Max(1, ev.R1 - ev.R0);
                         var inst = instruments[instId - 1];
                         int ftPtr = inst.FtPtr;
-                        if (inst.IsPerNoteFilter && IsActiveFilterPtr(tables, ftPtr))
+                        if (inst.IsPerNoteFilter && FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, ftPtr))
                         {
                             filtWeight += w;
                             ftWeights[ftPtr] = ftWeights.GetValueOrDefault(ftPtr) + w;
@@ -191,7 +191,8 @@ public static class SidFontPostOptimizer
                             bool hasDryMelVoice = dryWeight > 0.0 && (dryWeight >= 0.15 * (filtWeight + dryWeight));
                             if (hasDryPercVoice || hasDryMelVoice)
                             {
-                                bestFt = CloneMaskedFilterProgram(tables, bestFt, 0x03, maskedFpCache);
+                                bestFt = FilterMaskAndCoherencePrimitives.CloneMaskedFilterProgram(
+                                    tables, bestFt, 0x03, maskedFpCache, Gt2Constants.MaxTableRows);
                             }
                         }
 
@@ -211,11 +212,13 @@ public static class SidFontPostOptimizer
                     int fp = chipFt.GetValueOrDefault(sPrev, 0);
                     int fm = chipFt.GetValueOrDefault(sMid, 0);
                     int fn = chipFt.GetValueOrDefault(sNext, 0);
-                    if (IsActiveFilterPtr(tables, fp) && fp == fn && fm != fp)
+                    if (FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, fp) && fp == fn && fm != fp)
                     {
                         bool canBridge = fm > 0
-                            ? IsActiveFilterPtr(tables, fm) && AreFilterPtrsCompatible(tables, fp, fm)
-                            : secFilteredPtrs.TryGetValue(sMid, out var midPtrs) && midPtrs.Any(p => AreFilterPtrsCompatible(tables, fp, p));
+                            ? FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, fm)
+                              && FilterMaskAndCoherencePrimitives.AreFilterPtrsCompatible(tables, fp, fm)
+                            : secFilteredPtrs.TryGetValue(sMid, out var midPtrs)
+                              && midPtrs.Any(p => FilterMaskAndCoherencePrimitives.AreFilterPtrsCompatible(tables, fp, p));
                         if (canBridge)
                         {
                             chipFt[sMid] = fp;
@@ -225,7 +228,7 @@ public static class SidFontPostOptimizer
 
                 // Emit explicit 0x90 0x00 FTBL bypass for any active section on this chip that has no filter
                 // while at least one other section on this chip uses a filter.
-                bool anyFilteredOnChip = chipFt.Values.Any(ptr => IsActiveFilterPtr(tables, ptr));
+                bool anyFilteredOnChip = chipFt.Values.Any(ptr => FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, ptr));
                 if (anyFilteredOnChip)
                 {
                     int bypassPtr = emitter.AppendFilterBypass(tables);
@@ -343,100 +346,6 @@ public static class SidFontPostOptimizer
 
     internal static string BuildProgKey(QuantizedEvent ev) =>
         ev.Progs.Count > 0 ? string.Join(",", ev.Progs.OrderBy(p => p)) : $"p{ev.Prog}:t{ev.Trk}";
-
-    private static int CloneMaskedFilterProgram(
-        SongTables tables,
-        int baseFp,
-        byte targetMask,
-        Dictionary<(int BaseFp, byte Mask), int> cache)
-    {
-        if (baseFp < 1 || baseFp > tables.FtL.Count)
-            return baseFp;
-        byte headerL = tables.FtL[baseFp - 1];
-        if (headerL < 0x80 || headerL == Gt2Constants.TableEndJump)
-            return baseFp;
-        byte cleanMask = (byte)(targetMask & 0x07);
-        byte curResMask = tables.FtR[baseFp - 1];
-        if ((curResMask & 0x07) == cleanMask)
-            return baseFp;
-
-        var cacheKey = (baseFp, cleanMask);
-        if (cache.TryGetValue(cacheKey, out int cachedFp))
-            return cachedFp;
-
-        int origCount = tables.FtL.Count;
-        int endIdx = baseFp;
-        bool foundEndJump = false;
-        while (endIdx < origCount)
-        {
-            if (tables.FtL[endIdx] == Gt2Constants.TableEndJump)
-            {
-                foundEndJump = true;
-                break;
-            }
-            endIdx++;
-        }
-
-        int newFp = origCount + 1;
-        int bodyCount = foundEndJump ? (endIdx - baseFp + 1) : (origCount - baseFp);
-        int end1Based = baseFp + bodyCount;
-        tables.FtL.Add(headerL);
-        tables.FtR.Add((byte)((curResMask & 0xF8) | cleanMask));
-
-        int copyEnd = foundEndJump ? endIdx : (origCount - 1);
-        for (int nxtI = baseFp; nxtI <= copyEnd; nxtI++)
-        {
-            byte flC = tables.FtL[nxtI];
-            byte frC = tables.FtR[nxtI];
-            if (flC == Gt2Constants.TableEndJump)
-            {
-                int symTarget = tables.GetFtJumpTarget(nxtI + 1);
-                if (symTarget >= baseFp && symTarget <= end1Based)
-                    symTarget = newFp + (symTarget - baseFp);
-                tables.AppendFtJump(symTarget);
-                continue;
-            }
-            if (flC >= 0x80)
-                frC = (byte)((frC & 0xF8) | cleanMask);
-            tables.FtL.Add(flC);
-            tables.FtR.Add(frC);
-        }
-        if (!foundEndJump)
-            tables.AppendFtJump(0);
-        cache[cacheKey] = newFp;
-        return newFp;
-    }
-
-    private static bool IsActiveFilterPtr(SongTables tables, int ftPtr)
-    {
-        if (ftPtr < 1 || ftPtr > tables.FtL.Count)
-            return false;
-        byte cmd = tables.FtL[ftPtr - 1];
-        if (cmd < 0x80 || cmd == Gt2Constants.TableEndJump)
-            return false;
-        return (tables.FtR[ftPtr - 1] & 0x07) != 0;
-    }
-
-    private static bool AreFilterPtrsCompatible(SongTables tables, int ptrA, int ptrB)
-    {
-        if (!IsActiveFilterPtr(tables, ptrA) || !IsActiveFilterPtr(tables, ptrB))
-            return false;
-        byte modeA = (byte)(tables.FtL[ptrA - 1] & 0x70);
-        byte modeB = (byte)(tables.FtL[ptrB - 1] & 0x70);
-        if (modeA != modeB)
-            return false;
-        byte maskA = (byte)(tables.FtR[ptrA - 1] & 0x07);
-        byte maskB = (byte)(tables.FtR[ptrB - 1] & 0x07);
-        if (maskA != maskB)
-            return false;
-        if (ptrA < tables.FtL.Count && tables.FtL[ptrA] < 0x80
-            && ptrB < tables.FtL.Count && tables.FtL[ptrB] < 0x80)
-        {
-            if (Math.Abs(tables.FtR[ptrA] - tables.FtR[ptrB]) > 0x20)
-                return false;
-        }
-        return true;
-    }
 
     private static int ResolveRoleCh(QuantizedEvent ev)
     {
