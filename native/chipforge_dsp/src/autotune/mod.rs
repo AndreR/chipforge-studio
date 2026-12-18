@@ -1,11 +1,12 @@
 use crate::loss::{
-    compute_audio_features, compute_audio_features_with_flags, compute_patch_loss_ms,
-    AudioFeatures, RESID_PATCH_FLAG_FAST_F1, RESID_PATCH_FLAG_PITCH_STATIC,
-    RESID_PATCH_FLAG_SKIP_TICK_FLUX,
+    compute_audio_features, compute_audio_features_with_peak,
+    compute_patch_loss_ms, AudioFeatures, RESID_PATCH_FLAG_FAST_F1, RESID_PATCH_FLAG_IS_REF,
+    RESID_PATCH_FLAG_PITCH_STATIC, RESID_PATCH_FLAG_SKIP_TICK_FLUX,
 };
 use crate::resid_fp::EnvelopeGeneratorFp;
 use crate::shared_opt::{
-    active_filter_opt, hz_to_gt2_cutoff_byte, layer_vol_to_gain, mix_fixed_and_layer_vol,
+    active_filter_opt, hz_to_gt2_cutoff_byte, layer_vol_to_gain,
+    mix_fixed_and_layer_vol_with_peak,
 };
 use crate::sid_model::{
     compute_physical_gatetimers, enforce_nohr_noise_invariant, genome_patch_flags,
@@ -630,7 +631,12 @@ use cross_sid::*;
 use same_chip::*;
 
 #[allow(unused_imports)]
-pub use eval::{eval_single_genome, eval_single_genome_ex, render_cross_sid_mix, render_cross_sid_mix_stereo};
+pub(crate) use cross_sid::layer_pitch_in_gt2_range;
+#[allow(unused_imports)]
+pub use eval::{
+    eval_single_genome, eval_single_genome_ex, render_cross_sid_mix, render_cross_sid_mix_exact,
+    render_cross_sid_mix_stereo, render_cross_sid_mix_with_peak,
+};
 #[allow(unused_imports)]
 pub(crate) use eval::{eval_single_genome_ms_ex, eval_genome_filter_pairs_ms_ex, eval_cross_sid_layers_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_cross_matrix_buckets_ms_ex};
 #[allow(unused_imports)]

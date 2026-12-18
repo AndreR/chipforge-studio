@@ -1681,7 +1681,7 @@ pub(super) fn screen_filter_grid_for_bases(
             };
             let ff_long = build_ff(nf_long);
             let n_out_l = dry_long.len() / os;
-            if let Ok(wavs_l) = cuda.apply_filter_grid_batch_ex(
+            if let Ok((wavs_l, _)) = cuda.apply_filter_grid_batch_ex(
                 &dry_long,
                 nf_long,
                 renderer.samples_per_frame,
@@ -1710,6 +1710,7 @@ pub(super) fn screen_filter_grid_for_bases(
                         t0_short,
                         true,
                     )
+                    .map(|(w, _)| w)
                     .ok()
                 };
                 if let Some(wavs_s) = wavs_s_opt {

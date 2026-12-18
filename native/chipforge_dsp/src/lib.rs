@@ -29,15 +29,20 @@ use autotune::{
     optimize_melodic_same_chip_ex, refine_cross_sid_mod_variants_ex,
     refine_cross_sid_variants_with_buckets_ex, refine_filtered_1v_ex,
     refine_instrument_variants_ex, refine_legato_retrigger, render_cross_sid_mix,
-    render_cross_sid_mix_stereo, should_use_rayon, trim_preroll_silence, CrossSidVariantsResult,
-    InstrumentVariantsResult, NoteSample, SearchOptions,
+    render_cross_sid_mix_exact, render_cross_sid_mix_stereo, render_cross_sid_mix_with_peak,
+    should_use_rayon,
+    trim_preroll_silence, CrossSidVariantsResult, InstrumentVariantsResult, NoteSample,
+    SearchOptions,
 };
 use drums::{
     eval_drum_cross_sid_loss, optimize_drum_all_tiers_ex, optimize_drum_cross_sid_2v,
     optimize_drum_cross_sid_3v, optimize_drum_patch_ex, optimize_drum_same_chip_2v, Drum2SidResult,
     Drum3SidResult,
 };
-use loss::{compute_audio_features, compute_patch_loss_ms, AudioFeatures};
+use loss::{
+    compute_audio_features, compute_audio_features_with_peak, compute_patch_loss_ms,
+    AudioFeatures, RESID_PATCH_FLAG_IS_REF,
+};
 use once_cell::sync::Lazy;
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
@@ -814,6 +819,65 @@ pub unsafe extern "C" fn chipforge_synth_genome(
     )
 }
 
+/// Synthesizes a single `SidGenome` note over an exact total duration (`total_sec > 0.0`, else
+/// default `gate_sec + 0.45`) with optional AA decimation for exact 1:1 SF2/SID probe alignment
+/// (including long dynamic drum tails up to `1.25 s`).
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_synth_genome_exact(
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    velocity_dyn: f32,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+    trim_test_f0: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+    out_env_peak: *mut f32,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if genome.is_null() {
+                return 0;
+            }
+            let g = &*genome;
+            let f_opt = if filter.is_null() {
+                None
+            } else {
+                Some(&*filter)
+            };
+            let exact_sec = if total_sec.is_finite() && total_sec > 0.0 {
+                Some((total_sec as f64).min(4.0))
+            } else {
+                None
+            };
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            let (wav, env_peak) = renderer.synthesize_genome_with_len_exact_ex(
+                g,
+                midi_pitch,
+                gate_sec as f64,
+                velocity_dyn as f64,
+                voices_mode,
+                f_opt,
+                trim_test_f0 != 0,
+                enable_aa_decimation != 0,
+                exact_sec,
+                exact_sec,
+            );
+            if !out_env_peak.is_null() {
+                *out_env_peak = env_peak;
+            }
+            write_f32_out(&wav, out_buf, out_len)
+        }),
+    )
+}
+
 /// Synthesizes a single `SidGenome` note into `out_buf` WITHOUT `peak > 1.0` normalization,
 /// preserving real hardware filter resonance gain for loudness profiling and polyphonic mix evaluation.
 /// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
@@ -1186,13 +1250,16 @@ pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
             let mut cand_feats = Vec::with_capacity(num_samples);
             let mut dyns = Vec::with_capacity(num_samples);
             for s in samp_slice {
-                let (mix, ep_max) = render_cross_sid_mix(&layers, s, &renderer, aa_decim);
-                cand_feats.push(compute_audio_features(
+                let (mix, ep_max, raw_peak) =
+                    render_cross_sid_mix_with_peak(&layers, s, &renderer, aa_decim);
+                cand_feats.push(compute_audio_features_with_peak(
                     &mix,
                     renderer.sr,
                     s.midi_pitch,
                     Some(s.gate_sec as f64),
                     ep_max,
+                    Some(raw_peak),
+                    RESID_PATCH_FLAG_IS_REF,
                 ));
                 dyns.push(s.velocity_dyn);
             }
@@ -2104,6 +2171,60 @@ pub unsafe extern "C" fn chipforge_render_cross_sid_note(
             let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
             let (wav, _) =
                 render_cross_sid_mix(&layers, &sample, &renderer, enable_aa_decimation != 0);
+            write_f32_out(&wav, out_buf, out_len)
+        }),
+    )
+}
+
+/// Renders a Cross-SID multi-layer note (`num_layers` in `1..=3`) over an exact total duration
+/// (`total_sec > 0.0`, else default `gate_sec + 0.45`) into mono `f32` PCM for 1:1 SF2/SID alignment.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_render_cross_sid_note_exact(
+    genomes: *const SidGenome,
+    filters: *const FilterSpec,
+    detune_cents: *const f32,
+    layer_vol: *const u8,
+    num_layers: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    velocity_dyn: f32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if num_layers == 0 || num_layers > 3 {
+                return 0;
+            }
+            let Some(layers) =
+                collect_layer_tuples(genomes, filters, detune_cents, layer_vol, num_layers)
+            else {
+                return 0;
+            };
+            let sample = NoteSample {
+                midi_pitch,
+                gate_sec,
+                velocity_dyn,
+            };
+            let exact_sec = if total_sec.is_finite() && total_sec > 0.0 {
+                Some((total_sec as f64).min(4.0))
+            } else {
+                None
+            };
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            let (wav, _) = render_cross_sid_mix_exact(
+                &layers,
+                &sample,
+                &renderer,
+                enable_aa_decimation != 0,
+                exact_sec,
+            );
             write_f32_out(&wav, out_buf, out_len)
         }),
     )

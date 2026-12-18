@@ -99,8 +99,11 @@ pub fn compute_genome_pitch_penalty(ref_f: &AudioFeatures, genome: &SidGenome) -
         let mut porta_accum: i32 = 0;
         let mut held_nonzero_frames = 0usize;
         let mut max_held_st = 0.0f64;
+        let mut held_note_off_frames = 0usize;
+        let mut max_note_off_st = 0.0f64;
+        let mut mid_note_test_resets = 0usize;
         let sim_frames = ref_f.gate_frames.clamp(8, 64);
-        for _f in 0..sim_frames {
+        for f_idx in 0..sim_frames {
             let mut skip_tickn_effects = false;
             if ptr >= 1 && ptr <= wt_len {
                 let wb = genome.wt_wave[ptr - 1];
@@ -121,6 +124,11 @@ pub fn compute_genome_pitch_penalty(ref_f: &AudioFeatures, genome: &SidGenome) -
                 } else {
                     let advance_row = if wb > 0x0F {
                         cur_wave = if wb < 0xE0 { wb } else { wb & 0x0F };
+                        // Detect genuine GT2 TEST-bit oscillator resets (bit 3 in explicit waveforms
+                        // 0x18..0xDF or silent-control 0xE8..0xEF; 0x00..0x0F are wait rows, not TEST!).
+                        if f_idx >= 1 && (cur_wave & 0x08) != 0 {
+                            mid_note_test_resets += 1;
+                        }
                         true
                     } else if wavetime != wb {
                         wavetime = wavetime.wrapping_add(1);
@@ -168,12 +176,31 @@ pub fn compute_genome_pitch_penalty(ref_f: &AudioFeatures, genome: &SidGenome) -
                         0.0
                     };
                     max_held_st = max_held_st.max(note_st.max(porta_st));
+                    if note_off_pitch {
+                        held_note_off_frames += 1;
+                        max_note_off_st = max_note_off_st.max(note_st);
+                    }
                 }
             }
         }
         if held_nonzero_frames > 2 {
             let excess_f = (held_nonzero_frames - 2) as f64;
             wt_held_pitch_loss = 0.45 * excess_f * max_held_st.max(1.0);
+        }
+        // Continuous penalty for short (1..2 frame) explicit non-octave WT pitch blips (e.g. +2st on frame 1)
+        // and mid-note TEST-bit oscillator resets on smooth, pitch-steady tonal references.
+        // Octave chiffs (12 % 12 == 0) and 1-tick stopped portamento scoops stay penalty-free.
+        // Note: early_pitch_dev_st has a 0.50 st quantization floor on steady tones (EARLY_PITCH_RATIO_LUT).
+        let tonal_smooth = ((ref_f.tonal_strength as f64 - 0.40) / 0.25).clamp(0.0, 1.0)
+            * ((1.25 - ref_f.early_pitch_dev_st as f64) / 0.75).clamp(0.0, 1.0);
+        if tonal_smooth > 0.0 {
+            if held_note_off_frames >= 1 {
+                wt_held_pitch_loss +=
+                    0.35 * tonal_smooth * (held_note_off_frames.min(2) as f64) * max_note_off_st.max(1.0);
+            }
+            if mid_note_test_resets >= 1 {
+                wt_held_pitch_loss += 0.45 * tonal_smooth * (mid_note_test_resets.min(6) as f64);
+            }
         }
     }
 
@@ -228,9 +255,10 @@ pub fn compute_patch_loss_ms(
         let att_lag_ex = ((cand_att_ms / eff_gate_ms) - 0.30).max(0.0);
         let att_lag_w = 4.5;
         let peak_deficit = (0.25 / (cand_f.raw_peak as f64).max(1e-4)).ln().max(0.0);
-        // Gentle continuous reference-relative headroom penalty above max(ref.raw_peak, 0.90)
-        // so self_loss(x, x) == 0 while extreme filter-resonance saturation above the reference is discouraged.
-        let peak_ceil = (ref_f.raw_peak as f64).max(0.90);
+        // Gentle continuous reference-relative headroom penalty above max(ref.raw_peak, 1.65)
+        // so self_loss(x, x) == 0 and clean unfiltered pulse/saw waves (<= ~1.35..1.60 after AC
+        // coupling) stay unpenalized while extreme filter-resonance overdrive (> 1.65) is discouraged.
+        let peak_ceil = (ref_f.raw_peak as f64).max(1.65);
         let peak_excess = ((cand_f.raw_peak as f64) - peak_ceil).max(0.0);
 
         let sust_rms_scale = ((ref_f.sust_late_rms as f64) / 0.35).clamp(0.0, 1.0);

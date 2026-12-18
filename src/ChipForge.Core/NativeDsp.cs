@@ -482,6 +482,24 @@ public static unsafe partial class NativeDsp
         out float outEnvPeak);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_synth_genome_exact(
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        float velocityDyn,
+        int voicesMode,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation,
+        byte trimTestF0,
+        float* outBuf,
+        nuint outLen,
+        out float outEnvPeak);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_synth_genome_raw(
         in NativeSidGenome genome,
         in NativeFilterSpec filter,
@@ -837,6 +855,24 @@ public static unsafe partial class NativeDsp
         nuint numLayers,
         int midiPitch,
         float gateSec,
+        float velocityDyn,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation,
+        float* outBuf,
+        nuint outLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_render_cross_sid_note_exact(
+        NativeSidGenome* genomes,
+        NativeFilterSpec* filters,
+        float* detuneCents,
+        byte* layerVol,
+        nuint numLayers,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
         float velocityDyn,
         uint sampleRate,
         byte is6581,

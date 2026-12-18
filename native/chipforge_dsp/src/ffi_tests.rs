@@ -4641,4 +4641,111 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_stage5b_wt_non_octave_blip_midnote_test_and_cross_sid_range() {
+        use crate::loss::compute_genome_pitch_penalty;
+        // Build a real smooth tonal harmonic reference (440 Hz A4 with H1..H4, 0.50 s gate)
+        let sr = 48_000u32;
+        let n = (sr as f64 * 0.75) as usize;
+        let mut ref_wav = vec![0.0f32; n];
+        for (i, s) in ref_wav.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            let env = if t < 0.015 { t / 0.015 } else if t < 0.50 { 1.0 } else { (1.0 - (t - 0.50) / 0.25).max(0.0) };
+            let w = 2.0 * std::f64::consts::PI * 440.0 * t;
+            let sig = w.sin() + 0.50 * (2.0 * w).sin() + 0.30 * (3.0 * w).sin() + 0.20 * (4.0 * w).sin();
+            *s = (sig * 0.45 * env) as f32;
+        }
+        let smooth_ref = compute_audio_features(&ref_wav, sr, 69, Some(0.50), 1.0);
+        assert!(
+            smooth_ref.tonal_strength >= 0.55 && smooth_ref.early_pitch_dev_st <= 0.55,
+            "unexpected smooth_ref features: tonal_strength={}, early_pitch_dev_st={}",
+            smooth_ref.tonal_strength,
+            smooth_ref.early_pitch_dev_st
+        );
+
+        // 1. +2st 1-frame non-octave WT blip (11:00 -> 11:02 -> 11:00) must be penalized
+        let mut g_blip = SidGenome::default();
+        g_blip.wt_len = 3;
+        g_blip.wt_wave[0] = 0x11; g_blip.wt_note[0] = 0x00;
+        g_blip.wt_wave[1] = 0x11; g_blip.wt_note[1] = 0x02;
+        g_blip.wt_wave[2] = 0x11; g_blip.wt_note[2] = 0x00;
+        let p_blip = compute_genome_pitch_penalty(&smooth_ref, &g_blip);
+        assert!(p_blip > 0.15, "Expected +2st WT blip penalty > 0.15, got {p_blip:.4}");
+
+        // 2. GT2 wait row (0x09 <= 0x0F) is NOT a TEST-bit reset and must stay 0.0
+        let mut g_wait = SidGenome::default();
+        g_wait.wt_len = 3;
+        g_wait.wt_wave[0] = 0x11; g_wait.wt_note[0] = 0x00;
+        g_wait.wt_wave[1] = 0x09; g_wait.wt_note[1] = 0x80;
+        g_wait.wt_wave[2] = 0x11; g_wait.wt_note[2] = 0x00;
+        let p_wait = compute_genome_pitch_penalty(&smooth_ref, &g_wait);
+        assert!(p_wait.abs() < 1e-6, "GT2 wait row 0x09 must not trigger TEST-bit penalty, got {p_wait:.4}");
+
+        // 3. Genuine mid-note TEST-bit reset (0x19: wb > 0x0F && (wb & 0x08) != 0) must be penalized
+        let mut g_test = SidGenome::default();
+        g_test.wt_len = 3;
+        g_test.wt_wave[0] = 0x11; g_test.wt_note[0] = 0x00;
+        g_test.wt_wave[1] = 0x19; g_test.wt_note[1] = 0x00;
+        g_test.wt_wave[2] = 0x11; g_test.wt_note[2] = 0x00;
+        let p_test = compute_genome_pitch_penalty(&smooth_ref, &g_test);
+        assert!(p_test > 0.15, "Expected mid-note TEST-bit 0x19 penalty > 0.15, got {p_test:.4}");
+
+        // 4. Octave chiff (+12st) must stay 0.0
+        let mut g_oct = SidGenome::default();
+        g_oct.wt_len = 2;
+        g_oct.wt_wave[0] = 0x11; g_oct.wt_note[0] = 0x0C;
+        g_oct.wt_wave[1] = 0x11; g_oct.wt_note[1] = 0x00;
+        let p_oct = compute_genome_pitch_penalty(&smooth_ref, &g_oct);
+        assert!(p_oct.abs() < 1e-6, "Octave chiff (+12st) must not be penalized, got {p_oct:.4}");
+
+        // 5. B4: Cross-SID GT2 hardware pitch range guard [12..107]
+        let g_plain = SidGenome::default();
+        assert!(!crate::autotune::layer_pitch_in_gt2_range(30, 42, -2400.0, &g_plain));
+        assert!(!crate::autotune::layer_pitch_in_gt2_range(30, 42, -3600.0, &g_plain));
+        assert!(crate::autotune::layer_pitch_in_gt2_range(30, 42, -1200.0, &g_plain));
+        assert!(!crate::autotune::layer_pitch_in_gt2_range(84, 96, 2400.0, &g_plain));
+        assert!(crate::autotune::layer_pitch_in_gt2_range(84, 96, 0.0, &g_plain));
+
+        // 6. B3 FFI exact-duration rendering (> 0.59 s dynamic drum tail)
+        let mut g_crash = SidGenome::default();
+        g_crash.ad = 0x04;
+        g_crash.sr = 0xFC; // long release tail (~3s)
+        g_crash.wt_len = 1;
+        g_crash.wt_wave[0] = 0x81;
+        g_crash.wt_note[0] = 0xDF;
+        let f_none = FilterSpec::default();
+        let sr_d = 22_050u32;
+        let total_sec = 1.20f32;
+        let cap = (total_sec * sr_d as f32).ceil() as usize + 1024;
+        let mut out_1v = vec![0.0f32; cap];
+        let mut ep_1v = 0.0f32;
+        let n_1v = unsafe {
+            chipforge_synth_genome_exact(
+                &g_crash, &f_none, 49, 0.14, total_sec, 1.0, 1, sr_d, 0, 4, 1, 0,
+                out_1v.as_mut_ptr(), out_1v.len(), &mut ep_1v,
+            )
+        };
+        assert!(n_1v >= (1.15 * sr_d as f32) as usize, "chipforge_synth_genome_exact truncated at {n_1v}");
+        let tail_rms_1v: f32 = (out_1v[(0.70 * sr_d as f32) as usize..n_1v].iter().map(|v| v * v).sum::<f32>()
+            / (n_1v - (0.70 * sr_d as f32) as usize).max(1) as f32).sqrt();
+        assert!(tail_rms_1v > 1e-3, "Expected audible crash tail after 0.70s in exact 1v render, got {tail_rms_1v}");
+
+        let gs = [g_crash, g_crash];
+        let fs = [f_none, f_none];
+        let dets = [0.0f32, 0.0f32];
+        let vols = [15u8, 12u8];
+        let mut out_2v = vec![0.0f32; cap];
+        let n_2v = unsafe {
+            chipforge_render_cross_sid_note_exact(
+                gs.as_ptr(), fs.as_ptr(), dets.as_ptr(), vols.as_ptr(), 2,
+                49, 0.14, total_sec, 1.0, sr_d, 0, 4, 1,
+                out_2v.as_mut_ptr(), out_2v.len(),
+            )
+        };
+        assert!(n_2v >= (1.15 * sr_d as f32) as usize, "chipforge_render_cross_sid_note_exact truncated at {n_2v}");
+        let tail_rms_2v: f32 = (out_2v[(0.70 * sr_d as f32) as usize..n_2v].iter().map(|v| v * v).sum::<f32>()
+            / (n_2v - (0.70 * sr_d as f32) as usize).max(1) as f32).sqrt();
+        assert!(tail_rms_2v > 1e-3, "Expected audible crash tail after 0.70s in exact 2v render, got {tail_rms_2v}");
+    }
 }

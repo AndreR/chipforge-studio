@@ -39,7 +39,7 @@ impl CudaStreamSlot {
         is_6581: bool,
         aa_decimation: bool,
         peak_norm: bool,
-    ) -> Result<(CUdeviceptr, CUdeviceptr), String> {
+    ) -> Result<(CUdeviceptr, CUdeviceptr, CUdeviceptr), String> {
         let batch_size = jobs.len();
         let max_frames = n_frames.max(1);
         let spf = samples_per_frame.max(1);
@@ -144,6 +144,10 @@ impl CudaStreamSlot {
             .dev_scratch
             .ep
             .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
+        let d_raw_pk = self
+            .dev_scratch
+            .raw_pk
+            .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
 
         unsafe {
             let api = &engine.api;
@@ -195,6 +199,7 @@ impl CudaStreamSlot {
             let mut arg_n_frames = d_n_frames;
             let mut arg_out = d_out;
             let mut arg_ep = d_ep;
+            let mut arg_raw_pk = d_raw_pk;
             let mut arg_batch = batch_size as i32;
             let mut arg_max_frames = max_frames as i32;
             let mut arg_spf = spf as i32;
@@ -204,7 +209,7 @@ impl CudaStreamSlot {
             let mut arg_out_note_stride = n_out_samples as i32;
             let mut arg_out_sample_stride = 1i32;
 
-            let mut params: [*mut c_void; 23] = [
+            let mut params: [*mut c_void; 24] = [
                 (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ctrl) as *mut CUdeviceptr as *mut c_void,
@@ -220,6 +225,7 @@ impl CudaStreamSlot {
                 (&mut arg_n_frames) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ep) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_raw_pk) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_batch) as *mut i32 as *mut c_void,
                 (&mut arg_max_frames) as *mut i32 as *mut c_void,
                 (&mut arg_spf) as *mut i32 as *mut c_void,
@@ -258,7 +264,7 @@ impl CudaStreamSlot {
                 PROF_SYNTH_CALLS.fetch_add(1, Ordering::Relaxed);
             }
         }
-        Ok((d_out, d_ep))
+        Ok((d_out, d_ep, d_raw_pk))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -277,7 +283,7 @@ impl CudaStreamSlot {
         aa_decimation: bool,
         trim_test_f0_default: bool,
         peak_norm: bool,
-    ) -> Result<CUdeviceptr, String> {
+    ) -> Result<(CUdeviceptr, CUdeviceptr), String> {
         let batch_size = filter_frames.len();
         let n_dry_bufs = dry_wavs.len().max(1);
         let max_frames = n_frames.max(1);
@@ -357,6 +363,10 @@ impl CudaStreamSlot {
             .dev_scratch
             .out
             .ensure(&engine.api, total_out * std::mem::size_of::<f32>())?;
+        let d_raw_pk = self
+            .dev_scratch
+            .raw_pk
+            .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
 
         let dry_src_ptr = if dry_wavs.len() == 1 && dry_wavs[0].len() >= expected_dry {
             dry_wavs[0].as_ptr()
@@ -401,6 +411,7 @@ impl CudaStreamSlot {
             let mut arg_flags = d_flags;
             let mut arg_note_n_frames: CUdeviceptr = 0;
             let mut arg_out = d_out;
+            let mut arg_raw_pk = d_raw_pk;
             let mut arg_batch = batch_size as i32;
             let mut arg_max_frames = max_frames as i32;
             let mut arg_spf = spf as i32;
@@ -416,7 +427,7 @@ impl CudaStreamSlot {
             let mut arg_out_note_stride = n_out_samples as i32;
             let mut arg_out_sample_stride = 1i32;
 
-            let mut params: [*mut c_void; 20] = [
+            let mut params: [*mut c_void; 21] = [
                 (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_dry) as *mut CUdeviceptr as *mut c_void,
@@ -427,6 +438,7 @@ impl CudaStreamSlot {
                 (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_note_n_frames) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_raw_pk) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_batch) as *mut i32 as *mut c_void,
                 (&mut arg_max_frames) as *mut i32 as *mut c_void,
                 (&mut arg_spf) as *mut i32 as *mut c_void,
@@ -459,7 +471,7 @@ impl CudaStreamSlot {
                 ),
             )?;
         }
-        Ok(d_out)
+        Ok((d_out, d_raw_pk))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -468,6 +480,7 @@ impl CudaStreamSlot {
         engine: &CudaResidEngine,
         d_samples: CUdeviceptr,
         d_ep: CUdeviceptr,
+        d_raw_peaks: CUdeviceptr,
         env_peak_scalar: f32,
         midi_pitches: &[i32],
         gate_secs: &[Option<f64>],
@@ -593,8 +606,9 @@ impl CudaStreamSlot {
             let mut arg_stride = n_out_samples as i32;
             let mut arg_ep_scalar = env_peak_scalar;
             let mut arg_patch_flags = d_patch_flags;
+            let mut arg_raw_peaks = d_raw_peaks;
 
-            let mut params: [*mut c_void; 12] = [
+            let mut params: [*mut c_void; 13] = [
                 (&mut arg_samples) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ep) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_gate) as *mut CUdeviceptr as *mut c_void,
@@ -607,6 +621,7 @@ impl CudaStreamSlot {
                 (&mut arg_stride) as *mut i32 as *mut c_void,
                 (&mut arg_ep_scalar) as *mut f32 as *mut c_void,
                 (&mut arg_patch_flags) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_raw_peaks) as *mut CUdeviceptr as *mut c_void,
             ];
 
             let prof_t0 = if cuda_prof_enabled() {
@@ -646,6 +661,7 @@ impl CudaStreamSlot {
         engine: &CudaResidEngine,
         d_samples: CUdeviceptr,
         d_ep: CUdeviceptr,
+        d_raw_peaks: CUdeviceptr,
         env_peak_scalar: f32,
         midi_pitches: &[i32],
         gate_secs: &[Option<f64>],
@@ -665,6 +681,7 @@ impl CudaStreamSlot {
             engine,
             d_samples,
             d_ep,
+            d_raw_peaks,
             env_peak_scalar,
             midi_pitches,
             gate_secs,
@@ -837,7 +854,7 @@ impl CudaStreamSlot {
         is_6581: bool,
         aa_decimation: bool,
         peak_norm: bool,
-    ) -> Result<(CUdeviceptr, CUdeviceptr), String> {
+    ) -> Result<(CUdeviceptr, CUdeviceptr, CUdeviceptr), String> {
         let fn_shared = engine
             .fn_shared_filter
             .ok_or_else(|| "CUDA PTX lacks resid_fp_shared_filter_batch".to_string())?;
@@ -927,6 +944,10 @@ impl CudaStreamSlot {
             .dev_scratch
             .out
             .ensure(&engine.api, total_out * std::mem::size_of::<f32>())?;
+        let d_raw_pk = self
+            .dev_scratch
+            .raw_pk
+            .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
 
         unsafe {
             let api = &engine.api;
@@ -954,6 +975,7 @@ impl CudaStreamSlot {
             let mut arg_res = d_res;
             let mut arg_fmode = d_fmode;
             let mut arg_out = d_out;
+            let mut arg_raw_pk = d_raw_pk;
             let mut arg_batch = batch_size as i32;
             let mut arg_max_frames = max_frames as i32;
             let mut arg_spf = spf as i32;
@@ -965,7 +987,7 @@ impl CudaStreamSlot {
             let mut arg_out_note_stride = n_out_samples as i32;
             let mut arg_out_sample_stride = 1i32;
 
-            let mut params: [*mut c_void; 20] = [
+            let mut params: [*mut c_void; 21] = [
                 (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_v1) as *mut CUdeviceptr as *mut c_void,
@@ -976,6 +998,7 @@ impl CudaStreamSlot {
                 (&mut arg_res) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_fmode) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_raw_pk) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_batch) as *mut i32 as *mut c_void,
                 (&mut arg_max_frames) as *mut i32 as *mut c_void,
                 (&mut arg_spf) as *mut i32 as *mut c_void,
@@ -1008,7 +1031,7 @@ impl CudaStreamSlot {
                 ),
             )?;
         }
-        Ok((d_out, d_ep))
+        Ok((d_out, d_ep, d_raw_pk))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1876,19 +1899,48 @@ impl CudaResidEngine {
         aa_decimation: bool,
         peak_norm: bool,
     ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
+        let (wavs, eps, _) = self.render_fused_batch_with_peaks_ex(
+            jobs,
+            n_frames,
+            samples_per_frame,
+            n_out_samples,
+            sample_rate,
+            is_6581,
+            aa_decimation,
+            peak_norm,
+        )?;
+        Ok((wavs, eps))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_fused_batch_with_peaks_ex(
+        &self,
+        jobs: &[GpuNoteJob],
+        n_frames: usize,
+        samples_per_frame: usize,
+        n_out_samples: usize,
+        sample_rate: u32,
+        is_6581: bool,
+        aa_decimation: bool,
+        peak_norm: bool,
+    ) -> Result<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>), String> {
         let batch_size = jobs.len();
         if batch_size == 0 {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
         }
         if n_out_samples == 0 {
-            return Ok((vec![Vec::new(); batch_size], vec![0.0f32; batch_size]));
+            return Ok((
+                vec![Vec::new(); batch_size],
+                vec![0.0f32; batch_size],
+                vec![0.0f32; batch_size],
+            ));
         }
         let total_out = batch_size
             .checked_mul(n_out_samples)
             .ok_or_else(|| "CUDA batch output sample count overflow".to_string())?;
 
         let mut slot = self.acquire_slot()?;
-        let (d_out, d_ep) = slot.run_fused_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
             self,
             jobs,
             None,
@@ -1903,6 +1955,7 @@ impl CudaResidEngine {
 
         slot.host_scratch.out_flat.resize(total_out, 0.0);
         slot.host_scratch.ep.resize(batch_size, 0.0);
+        let mut raw_peaks = vec![0.0f32; batch_size];
         unsafe {
             let stream = slot.stream;
             self.dtoh_async(
@@ -1919,6 +1972,13 @@ impl CudaResidEngine {
                 stream,
                 "dtoh(ep)",
             )?;
+            self.dtoh_async(
+                raw_peaks.as_mut_ptr() as *mut c_void,
+                d_raw_pk,
+                batch_size * std::mem::size_of::<f32>(),
+                stream,
+                "dtoh(raw_pk)",
+            )?;
             self.sync_stream(stream, "sync(render_fused)")?;
         }
 
@@ -1929,7 +1989,7 @@ impl CudaResidEngine {
             wavs.push(out_flat[start..start + n_out_samples].to_vec());
         }
         let eps = slot.host_scratch.ep[..batch_size].to_vec();
-        Ok((wavs, eps))
+        Ok((wavs, eps, raw_peaks))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2029,7 +2089,7 @@ impl CudaResidEngine {
             });
 
             let mut slot = self.acquire_slot()?;
-            let (d_out, d_ep) = slot.run_fused_to_device(
+            let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
                 self,
                 jobs,
                 Some(&order),
@@ -2045,6 +2105,7 @@ impl CudaResidEngine {
                 self,
                 d_out,
                 d_ep,
+                d_raw_pk,
                 0.0,
                 &s_pitches,
                 &s_gates,
@@ -2063,7 +2124,7 @@ impl CudaResidEngine {
         }
 
         let mut slot = self.acquire_slot()?;
-        let (d_out, d_ep) = slot.run_fused_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
             self,
             jobs,
             None,
@@ -2079,6 +2140,7 @@ impl CudaResidEngine {
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             midi_pitches,
             gate_secs,
@@ -2113,6 +2175,7 @@ impl CudaResidEngine {
             false,
             true,
         )
+        .map(|(wavs, _)| wavs)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2128,20 +2191,20 @@ impl CudaResidEngine {
         aa_decimation: bool,
         trim_test_f0: bool,
         peak_norm: bool,
-    ) -> Result<Vec<Vec<f32>>, String> {
+    ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
         let batch_size = filter_frames.len();
         if batch_size == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         if n_out_samples == 0 || dry_wav.is_empty() {
-            return Ok(vec![vec![0.0f32; n_out_samples]; batch_size]);
+            return Ok((vec![vec![0.0f32; n_out_samples]; batch_size], vec![0.0f32; batch_size]));
         }
         let total_out = batch_size
             .checked_mul(n_out_samples)
             .ok_or_else(|| "CUDA filter grid output count overflow".to_string())?;
 
         let mut slot = self.acquire_slot()?;
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, d_raw_pk) = slot.run_filter_grid_to_device(
             self,
             &[dry_wav],
             None,
@@ -2158,6 +2221,7 @@ impl CudaResidEngine {
         )?;
 
         slot.host_scratch.out_flat.resize(total_out, 0.0);
+        slot.host_scratch.raw_pk.resize(batch_size, 0.0);
         unsafe {
             let stream = slot.stream;
             self.dtoh_async(
@@ -2167,16 +2231,24 @@ impl CudaResidEngine {
                 stream,
                 "dtoh(filter_grid_out)",
             )?;
+            self.dtoh_async(
+                slot.host_scratch.raw_pk.as_mut_ptr() as *mut c_void,
+                d_raw_pk,
+                batch_size * std::mem::size_of::<f32>(),
+                stream,
+                "dtoh(filter_grid_raw_pk)",
+            )?;
             self.sync_stream(stream, "sync(filter_grid)")?;
         }
 
         let out_flat = &slot.host_scratch.out_flat;
+        let raw_peaks = slot.host_scratch.raw_pk[..batch_size].to_vec();
         let mut wavs = Vec::with_capacity(batch_size);
         for i in 0..batch_size {
             let start = i * n_out_samples;
             wavs.push(out_flat[start..start + n_out_samples].to_vec());
         }
-        Ok(wavs)
+        Ok((wavs, raw_peaks))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2208,7 +2280,7 @@ impl CudaResidEngine {
             return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
         }
         let mut slot = self.acquire_slot()?;
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, d_raw_pk) = slot.run_filter_grid_to_device(
             self,
             &[dry_wav],
             None,
@@ -2227,6 +2299,7 @@ impl CudaResidEngine {
             self,
             d_out,
             0,
+            d_raw_pk,
             env_peak,
             &[midi_pitch],
             &[gate_sec],
@@ -2309,7 +2382,7 @@ impl CudaResidEngine {
             return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
         }
         let mut slot = self.acquire_slot()?;
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, d_raw_pk) = slot.run_filter_grid_to_device(
             self,
             dry_wavs,
             Some(dry_indices),
@@ -2343,6 +2416,7 @@ impl CudaResidEngine {
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             midi_pitches,
             gate_secs,
@@ -2362,6 +2436,7 @@ impl CudaResidEngine {
         layer_jobs: &[GpuNoteJob],
         fixed_wavs: &[&[f32]],
         fixed_peaks: &[f32],
+        fixed_raw_peaks: &[f32],
         mixes: &[CrossSidMixSpec],
         n_frames: usize,
         samples_per_frame: usize,
@@ -2375,6 +2450,7 @@ impl CudaResidEngine {
             layer_jobs,
             fixed_wavs,
             fixed_peaks,
+            fixed_raw_peaks,
             mixes,
             None,
             n_frames,
@@ -2393,6 +2469,7 @@ impl CudaResidEngine {
         layer_jobs: &[GpuNoteJob],
         fixed_wavs: &[&[f32]],
         fixed_peaks: &[f32],
+        fixed_raw_peaks: &[f32],
         mixes: &[CrossSidMixSpec],
         patch_flags: Option<&[u32]>,
         n_frames: usize,
@@ -2461,7 +2538,7 @@ impl CudaResidEngine {
         }
         let mut slot = self.acquire_slot()?;
 
-        let (d_layer_wavs, d_layer_eps) = slot.run_fused_to_device(
+        let (d_layer_wavs, d_layer_eps, d_layer_raw_pk) = slot.run_fused_to_device(
             self,
             layer_jobs,
             perm_opt.as_deref(),
@@ -2512,6 +2589,10 @@ impl CudaResidEngine {
             .dev_scratch
             .mix_ep
             .ensure(&self.api, max_chunk_len * std::mem::size_of::<f32>())?;
+        let d_mix_raw_pk = slot
+            .dev_scratch
+            .mix_raw_pk
+            .ensure(&self.api, max_chunk_len * std::mem::size_of::<f32>())?;
         let d_mix_specs = slot
             .dev_scratch
             .mix_specs
@@ -2545,6 +2626,7 @@ impl CudaResidEngine {
                     layer_gain: g_k,
                     inv_gain,
                     fixed_peak: fixed_peaks[sp.fixed_idx],
+                    fixed_raw_peak: fixed_raw_peaks.get(sp.fixed_idx).copied().unwrap_or(0.0),
                 });
                 chunk_pitches.push(sp.midi_pitch);
                 chunk_gates.push(sp.gate_sec);
@@ -2563,22 +2645,26 @@ impl CudaResidEngine {
 
                 let mut arg_layer = d_layer_wavs;
                 let mut arg_lep = d_layer_eps;
+                let mut arg_lraw = d_layer_raw_pk;
                 let mut arg_fixed = d_fixed;
                 let mut arg_specs = d_mix_specs;
                 let mut arg_out = d_mix_out;
                 let mut arg_oep = d_mix_ep;
+                let mut arg_oraw = d_mix_raw_pk;
                 let mut arg_nmix = c_len as i32;
                 let mut arg_nout = n_out_samples as i32;
                 let mut arg_nfix = fixed_len as i32;
                 let mut arg_fstride = fixed_len as i32;
 
-                let mut params: [*mut c_void; 10] = [
+                let mut params: [*mut c_void; 12] = [
                     (&mut arg_layer) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_lep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_lraw) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_fixed) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_specs) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_oep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_oraw) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_nmix) as *mut i32 as *mut c_void,
                     (&mut arg_nout) as *mut i32 as *mut c_void,
                     (&mut arg_nfix) as *mut i32 as *mut c_void,
@@ -2607,6 +2693,7 @@ impl CudaResidEngine {
                 self,
                 d_mix_out,
                 d_mix_ep,
+                d_mix_raw_pk,
                 0.0,
                 &chunk_pitches,
                 &chunk_gates,
@@ -2812,7 +2899,7 @@ impl CudaResidEngine {
         );
         let loss_jobs = std::mem::take(&mut slot.host_scratch.loss_jobs);
 
-        let (d_out, d_ep) = slot.run_fused_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
             self,
             jobs,
             perm_opt.as_deref(),
@@ -2828,6 +2915,7 @@ impl CudaResidEngine {
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             s_pitches.as_deref().unwrap_or(midi_pitches),
             s_gates.as_deref().unwrap_or(gate_secs),
@@ -2906,7 +2994,7 @@ impl CudaResidEngine {
         );
         let loss_jobs = std::mem::take(&mut slot.host_scratch.loss_jobs);
 
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, d_raw_pk) = slot.run_filter_grid_to_device(
             self,
             dry_wavs,
             Some(dry_indices),
@@ -2940,6 +3028,7 @@ impl CudaResidEngine {
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             midi_pitches,
             gate_secs,
@@ -2966,6 +3055,7 @@ impl CudaResidEngine {
         layer_jobs: &[GpuNoteJob],
         fixed_wavs: &[&[f32]],
         fixed_peaks: &[f32],
+        fixed_raw_peaks: &[f32],
         mixes: &[CrossSidMixSpec],
         ref_handle: &RefFeaturesHandle,
         genomes: &[SidGenome],
@@ -3046,7 +3136,7 @@ impl CudaResidEngine {
             .ok_or_else(|| "CUDA PTX lacks resid_fp_mix_layers_batch".to_string())?;
         let mut slot = self.acquire_slot()?;
 
-        let (d_layer_wavs, d_layer_eps) = slot.run_fused_to_device(
+        let (d_layer_wavs, d_layer_eps, d_layer_raw_pk) = slot.run_fused_to_device(
             self,
             layer_jobs,
             perm_opt.as_deref(),
@@ -3093,6 +3183,10 @@ impl CudaResidEngine {
             .dev_scratch
             .mix_ep
             .ensure(&self.api, max_chunk_len * std::mem::size_of::<f32>())?;
+        let d_mix_raw_pk = slot
+            .dev_scratch
+            .mix_raw_pk
+            .ensure(&self.api, max_chunk_len * std::mem::size_of::<f32>())?;
         let d_mix_specs = slot
             .dev_scratch
             .mix_specs
@@ -3128,6 +3222,7 @@ impl CudaResidEngine {
                     layer_gain: g_k,
                     inv_gain,
                     fixed_peak: fixed_peaks[sp.fixed_idx],
+                    fixed_raw_peak: fixed_raw_peaks.get(sp.fixed_idx).copied().unwrap_or(0.0),
                 });
                 chunk_pitches.push(sp.midi_pitch);
                 chunk_gates.push(sp.gate_sec);
@@ -3146,22 +3241,26 @@ impl CudaResidEngine {
 
                 let mut arg_layer = d_layer_wavs;
                 let mut arg_lep = d_layer_eps;
+                let mut arg_lraw = d_layer_raw_pk;
                 let mut arg_fixed = d_fixed;
                 let mut arg_specs = d_mix_specs;
                 let mut arg_out = d_mix_out;
                 let mut arg_oep = d_mix_ep;
+                let mut arg_oraw = d_mix_raw_pk;
                 let mut arg_nmix = c_len as i32;
                 let mut arg_nout = n_out_samples as i32;
                 let mut arg_nfix = fixed_len as i32;
                 let mut arg_fstride = fixed_len as i32;
 
-                let mut params: [*mut c_void; 10] = [
+                let mut params: [*mut c_void; 12] = [
                     (&mut arg_layer) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_lep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_lraw) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_fixed) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_specs) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_oep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_oraw) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_nmix) as *mut i32 as *mut c_void,
                     (&mut arg_nout) as *mut i32 as *mut c_void,
                     (&mut arg_nfix) as *mut i32 as *mut c_void,
@@ -3190,6 +3289,7 @@ impl CudaResidEngine {
                 self,
                 d_mix_out,
                 d_mix_ep,
+                d_mix_raw_pk,
                 0.0,
                 &chunk_pitches,
                 &chunk_gates,
@@ -3456,7 +3556,7 @@ impl CudaResidEngine {
         let total_out = batch_size * n_out_samples;
         let mut slot = self.acquire_slot()?;
 
-        let (d_out, _) = slot.run_shared_filter_to_device(
+        let (d_out, _, _) = slot.run_shared_filter_to_device(
             self,
             dry_v1.d_dry,
             dry_v2.d_dry,
@@ -3554,7 +3654,7 @@ impl CudaResidEngine {
         );
         let loss_jobs = std::mem::take(&mut slot.host_scratch.loss_jobs);
 
-        let (d_out, d_ep) = slot.run_shared_filter_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_shared_filter_to_device(
             self,
             dry_v1.d_dry,
             dry_v2.d_dry,
@@ -3573,6 +3673,7 @@ impl CudaResidEngine {
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             &midi_pitches,
             &gate_secs,
@@ -3684,6 +3785,7 @@ impl CudaResidEngine {
                 let mut arg_flags = d_flags;
                 let mut arg_nnf: CUdeviceptr = 0;
                 let mut arg_out = d_out;
+                let mut arg_raw_pk: CUdeviceptr = 0;
                 let mut arg_b = batch_size as i32;
                 let mut arg_mf = max_frames as i32;
                 let mut arg_spf = spf as i32;
@@ -3695,7 +3797,7 @@ impl CudaResidEngine {
                 let mut arg_ons = n_out_samples as i32;
                 let mut arg_oss = 1i32;
 
-                let mut params: [*mut c_void; 20] = [
+                let mut params: [*mut c_void; 21] = [
                     (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_dry) as *mut CUdeviceptr as *mut c_void,
@@ -3706,6 +3808,7 @@ impl CudaResidEngine {
                     (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_nnf) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_raw_pk) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_b) as *mut i32 as *mut c_void,
                     (&mut arg_mf) as *mut i32 as *mut c_void,
                     (&mut arg_spf) as *mut i32 as *mut c_void,
@@ -3754,6 +3857,7 @@ impl CudaResidEngine {
             has_extfilt,
             env_peaks: dry_wavs.env_peaks.clone(),
             raw_stats,
+            raw_peaks: vec![0.0f32; batch_size],
             recycled_slots: Some(Arc::clone(&self.recycled_stft_slots)),
         })
     }
@@ -3778,7 +3882,7 @@ impl CudaResidEngine {
         let recycled_idx = self.recycled_stft_slots.lock().ok().and_then(|mut g| g.pop());
         let mut slot = self.acquire_slot()?;
 
-        let (d_out, d_ep) = slot.run_fused_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
             self,
             jobs,
             None,
@@ -3791,6 +3895,7 @@ impl CudaResidEngine {
             peak_norm,
         )?;
         slot.host_scratch.ep.resize(batch_size, 0.0);
+        slot.host_scratch.raw_pk.resize(batch_size, 0.0);
         unsafe {
             self.dtoh_async(
                 slot.host_scratch.ep.as_mut_ptr() as *mut c_void,
@@ -3799,11 +3904,19 @@ impl CudaResidEngine {
                 slot.stream,
                 "dtoh(stft_ep)",
             )?;
+            self.dtoh_async(
+                slot.host_scratch.raw_pk.as_mut_ptr() as *mut c_void,
+                d_raw_pk,
+                batch_size * std::mem::size_of::<f32>(),
+                slot.stream,
+                "dtoh(stft_raw_pk)",
+            )?;
         }
 
         let (slot_idx, d_stft, d_rms_env, d_raw_stats, stft_frames, n_bins, m_main) =
             slot.extract_stft_to_slot(self, d_out, batch_size, n_out_samples, sr, recycled_idx)?;
         let env_peaks = slot.host_scratch.ep[..batch_size].to_vec();
+        let raw_peaks = slot.host_scratch.raw_pk[..batch_size].to_vec();
         let raw_stats = slot.host_scratch.out_weights[..batch_size * 2].to_vec();
 
         Ok(VramStftBank {
@@ -3820,6 +3933,7 @@ impl CudaResidEngine {
             has_extfilt: true,
             env_peaks,
             raw_stats,
+            raw_peaks,
             recycled_slots: Some(Arc::clone(&self.recycled_stft_slots)),
         })
     }
@@ -3829,6 +3943,7 @@ impl CudaResidEngine {
         &self,
         fixed_wavs: &[&[f32]],
         fixed_peaks: &[f32],
+        fixed_raw_peaks: &[f32],
         n_out_samples: usize,
         sample_rate: u32,
     ) -> Result<VramStftBank, String> {
@@ -3869,6 +3984,9 @@ impl CudaResidEngine {
         let (slot_idx, d_stft, d_rms_env, d_raw_stats, stft_frames, n_bins, m_main) =
             slot.extract_stft_to_slot(self, d_wavs, batch_size, n_out_samples, sr, recycled_idx)?;
         let raw_stats = slot.host_scratch.out_weights[..batch_size * 2].to_vec();
+        let raw_peaks: Vec<f32> = (0..batch_size)
+            .map(|i| fixed_raw_peaks.get(i).copied().unwrap_or(0.0))
+            .collect();
 
         Ok(VramStftBank {
             slot_idx,
@@ -3884,6 +4002,7 @@ impl CudaResidEngine {
             has_extfilt: true,
             env_peaks: fixed_peaks[..batch_size].to_vec(),
             raw_stats,
+            raw_peaks,
             recycled_slots: Some(Arc::clone(&self.recycled_stft_slots)),
         })
     }
@@ -3953,6 +4072,10 @@ impl CudaResidEngine {
                     let static_pitch_loss =
                         compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g) as f32 + vib_penalty;
                     let vel_dyn = sample_dyns.get(s).copied().unwrap_or(1.0);
+                    let fix_raw = fixed_bank.raw_peaks.get(sp.fixed_idx).copied().unwrap_or(0.0) * inv_gain;
+                    let lib_raw_val = lib_bank.raw_peaks.get(sp.layer_job_idx).copied().unwrap_or(0.0);
+                    let lib_raw = if lib_raw_val > 1.0 { lib_raw_val * g_k * inv_gain } else { 0.0 };
+                    let pre_norm_raw_peak = fix_raw.max(lib_raw);
                     specs.push(MixStftSpecGpu {
                         lib_idx: sp.layer_job_idx as u32,
                         fixed_idx: sp.fixed_idx as u32,
@@ -3966,6 +4089,7 @@ impl CudaResidEngine {
                         brightness,
                         static_pitch_loss,
                         gate_sec: sp.gate_sec.map_or(-1.0f32, |v| v as f32),
+                        pre_norm_raw_peak,
                         genome_ad: g.ad,
                         genome_gatetimer: g.gatetimer,
                         multispeed: ms,
@@ -4410,7 +4534,7 @@ impl CudaResidEngine {
 
         let mut slot = self.acquire_slot()?;
 
-        let (d_out, _) = slot.run_fused_to_device(
+        let (d_out, _, _) = slot.run_fused_to_device(
             self,
             jobs,
             perm_opt.as_deref(),
@@ -4479,7 +4603,7 @@ impl CudaResidEngine {
 
         let mut slot = self.acquire_slot()?;
 
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, _) = slot.run_filter_grid_to_device(
             self,
             dry_wavs,
             Some(dry_indices),

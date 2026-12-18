@@ -907,4 +907,131 @@ public sealed class Stage5AQualityAndCalibrationTests
         Assert.NotEqual(leadChip, guitarChip);
         Assert.Equal((byte)15, dec.ChipMasterVols.GetValueOrDefault(leadChip, (byte)15));
     }
+
+    [Fact]
+    public void Stage5B_DynamicDrumProbeLength_ScalesFromShortKickToLongCrashCymbal()
+    {
+        const uint sr = 48_000;
+        int fullLen = (int)(1.25f * sr);
+
+        // 1. Silent probe -> minimum floor (0.32 s)
+        var silent = new float[fullLen];
+        int silentLen = SidFontBuilderService.ComputeDynamicDrumProbeLength(silent, sr);
+        Assert.InRange(silentLen / (float)sr, 0.31f, 0.33f);
+
+        // 2. Short kick/snare (exponential decay tau = 35 ms -> -36.5 dB at ~145 ms -> quantized <= 0.45 s)
+        var shortKick = new float[fullLen];
+        for (int i = 0; i < fullLen; i++)
+            shortKick[i] = MathF.Sin(2f * MathF.PI * 110f * i / sr) * MathF.Exp(-i / (sr * 0.035f));
+        int kickLen = SidFontBuilderService.ComputeDynamicDrumProbeLength(shortKick, sr);
+        Assert.InRange(kickLen / (float)sr, 0.32f, 0.45f);
+
+        // 3. Long crash cymbal (exponential decay tau = 450 ms -> still loud at 1.25 s -> capped <= 1.25 s)
+        var longCrash = new float[fullLen];
+        for (int i = 0; i < fullLen; i++)
+            longCrash[i] = MathF.Sin(2f * MathF.PI * 3400f * i / sr) * MathF.Exp(-i / (sr * 0.45f));
+        int crashLen = SidFontBuilderService.ComputeDynamicDrumProbeLength(longCrash, sr);
+        Assert.InRange(crashLen / (float)sr, 1.00f, 1.25f);
+    }
+
+    [Fact]
+    public void Stage5B_ComputeDynamicDrumProbeLength_HandlesShortAndEmptyArraysSafely()
+    {
+        const uint sr = 48_000;
+        Assert.Equal(0, SidFontBuilderService.ComputeDynamicDrumProbeLength([], sr));
+
+        var shortLoud = new float[100];
+        for (int i = 0; i < shortLoud.Length; i++)
+            shortLoud[i] = 0.5f * MathF.Sin(2f * MathF.PI * 440f * i / sr);
+        Assert.Equal(100, SidFontBuilderService.ComputeDynamicDrumProbeLength(shortLoud, sr));
+
+        var shortSilent = new float[100];
+        Assert.Equal(100, SidFontBuilderService.ComputeDynamicDrumProbeLength(shortSilent, sr));
+    }
+
+    [Fact]
+    public unsafe void Stage5B_RenderTierExactDuration_PreservesDynamicDrumTailAbove059s()
+    {
+        Assert.True(NativeDsp.IsAvailable(), "NativeDsp must be available");
+
+        const uint sr = 22_050;
+        const float gateSec = 0.14f;
+        const float totalSec = 1.20f;
+        int minExpectedSamples = (int)(1.15 * sr);
+        int tailStartSample = (int)(0.70 * sr);
+
+        var gSaw = new NativeSidGenome
+        {
+            Ad = 0x00,
+            Sr = 0xFC,
+            GateTimer = 2,
+            FirstWave = 0x09,
+            WtLen = 1,
+            WtLoop = -1,
+            PtInit = 0x0800,
+            MaxGateSec = 1.5f,
+            DurRows = 16,
+        };
+        gSaw.WtWave[0] = 0x21; // Saw + gate
+        gSaw.WtNote[0] = 0x00;
+
+        var gNoise = new NativeSidGenome
+        {
+            Ad = 0x00,
+            Sr = 0xFC,
+            GateTimer = 2,
+            FirstWave = 0x09,
+            WtLen = 1,
+            WtLoop = -1,
+            PtInit = 0x0800,
+            MaxGateSec = 1.5f,
+            DurRows = 16,
+        };
+        gNoise.WtWave[0] = 0x81; // Noise + gate
+        gNoise.WtNote[0] = 0x00;
+
+        NativeFilterSpec flatFilter = default;
+        var layerSaw = SidFontLayer.FromNative(in gSaw, in flatFilter, "8580");
+        var layerNoise = SidFontLayer.FromNative(in gNoise, in flatFilter, "8580");
+
+        var tier1 = new SidFontTier
+        {
+            Kind = SidFontTierKinds.Dry1v,
+            Voices = 1,
+            Chips = ["8580"],
+            Layers = [layerSaw],
+        };
+        var tier2 = new SidFontTier
+        {
+            Kind = SidFontTierKinds.CrossSid2v,
+            Voices = 2,
+            Chips = ["8580", "8580"],
+            Layers = [layerSaw, layerNoise],
+        };
+
+        foreach (var tier in new[] { tier1, tier2 })
+        {
+            var (visMono, _) = SidFontRenderer.RenderTierMonoAndVisual(
+                tier, midiPitch: 48, gateSec: gateSec, velocityDyn: 1.0f,
+                multispeed: 1, sampleRate: sr, aaDecimation: true, totalSecOverride: totalSec);
+            Assert.True(
+                visMono.Length >= minExpectedSamples,
+                $"RenderTierMonoAndVisual({tier.Kind}) returned {visMono.Length} samples (< {minExpectedSamples})");
+            double visTailEnergy = 0.0;
+            for (int i = tailStartSample; i < visMono.Length; i++)
+                visTailEnergy += (double)visMono[i] * visMono[i];
+            Assert.True(visTailEnergy > 1e-6, $"RenderTierMonoAndVisual({tier.Kind}) tail energy after 0.70s was {visTailEnergy}");
+
+            var loudMono = SidFontBuilderService.RenderTierMonoForLoudness(
+                tier, midiPitch: 48, gateSec: gateSec, velocityDyn: 1.0f,
+                multispeed: 1, sampleRate: sr, is6581: false, aaDecimation: true, totalSecOverride: totalSec);
+            Assert.True(
+                loudMono.Length >= minExpectedSamples,
+                $"RenderTierMonoForLoudness({tier.Kind}) returned {loudMono.Length} samples (< {minExpectedSamples})");
+            double loudTailEnergy = 0.0;
+            for (int i = tailStartSample; i < loudMono.Length; i++)
+                loudTailEnergy += (double)loudMono[i] * loudMono[i];
+            Assert.True(loudTailEnergy > 1e-6, $"RenderTierMonoForLoudness({tier.Kind}) tail energy after 0.70s was {loudTailEnergy}");
+        }
+    }
 }

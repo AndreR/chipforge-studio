@@ -1092,6 +1092,7 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1350,6 +1351,9 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
     if (env_peak_out != nullptr) {
         env_peak_out[note_idx] = env_peak_raw / 255.0f;
     }
+    if (raw_peak_out != nullptr) {
+        raw_peak_out[note_idx] = out_peak;
+    }
 }
 
 // Generic fused entry point (supports mixed 8580/6581 and AA on/off)
@@ -1369,6 +1373,7 @@ extern "C" __global__ void resid_fp_render_fused_batch(
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1381,7 +1386,7 @@ extern "C" __global__ void resid_fp_render_fused_batch(
     resid_fp_render_fused_impl<0, 0>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out,
+        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, aa_decimation,
         out_note_stride, out_sample_stride
     );
@@ -1404,6 +1409,7 @@ extern "C" __global__ void resid_fp_render_fused_8580_aa(
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1416,7 +1422,7 @@ extern "C" __global__ void resid_fp_render_fused_8580_aa(
     resid_fp_render_fused_impl<1, 1>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out,
+        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, aa_decimation,
         out_note_stride, out_sample_stride
     );
@@ -1439,6 +1445,7 @@ extern "C" __global__ void resid_fp_render_fused_6581_aa(
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1451,7 +1458,7 @@ extern "C" __global__ void resid_fp_render_fused_6581_aa(
     resid_fp_render_fused_impl<2, 1>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out,
+        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, aa_decimation,
         out_note_stride, out_sample_stride
     );
@@ -1474,6 +1481,7 @@ extern "C" __global__ __launch_bounds__(128, 5) void resid_fp_render_fused_8580_
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1486,7 +1494,7 @@ extern "C" __global__ __launch_bounds__(128, 5) void resid_fp_render_fused_8580_
     resid_fp_render_fused_impl<1, 2>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out,
+        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, 0,
         out_note_stride, out_sample_stride
     );
@@ -1509,6 +1517,7 @@ extern "C" __global__ void resid_fp_render_fused_6581_1x(
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1521,7 +1530,7 @@ extern "C" __global__ void resid_fp_render_fused_6581_1x(
     resid_fp_render_fused_impl<2, 0>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out,
+        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, 0,
         out_note_stride, out_sample_stride
     );
@@ -1617,6 +1626,7 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
     const uint8_t* __restrict__ note_flags,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1844,6 +1854,9 @@ __device__ __forceinline__ void resid_fp_apply_filter_impl(
             out_ptr[(size_t)k * (size_t)out_sample_stride] *= inv_peak;
         }
     }
+    if (raw_peak_out != nullptr) {
+        raw_peak_out[note_idx] = out_peak;
+    }
 }
 
 extern "C" __global__ void resid_fp_apply_filter_batch(
@@ -1857,6 +1870,7 @@ extern "C" __global__ void resid_fp_apply_filter_batch(
     const uint8_t* __restrict__ note_flags,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1871,7 +1885,7 @@ extern "C" __global__ void resid_fp_apply_filter_batch(
     resid_fp_apply_filter_impl<0>(
         tables_8580, tables_6581, dry_in, dry_indices,
         frames_cut, frames_res, frames_fmode, note_flags, note_n_frames,
-        out_samples, batch_size, max_frames, samples_per_frame, n_out_samples,
+        out_samples, raw_peak_out, batch_size, max_frames, samples_per_frame, n_out_samples,
         sample_rate, aa_decimation, dry_note_stride, dry_sample_stride,
         out_note_stride, out_sample_stride
     );
@@ -1888,6 +1902,7 @@ extern "C" __global__ void resid_fp_apply_filter_8580(
     const uint8_t* __restrict__ note_flags,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1902,7 +1917,7 @@ extern "C" __global__ void resid_fp_apply_filter_8580(
     resid_fp_apply_filter_impl<1>(
         tables_8580, tables_6581, dry_in, dry_indices,
         frames_cut, frames_res, frames_fmode, note_flags, note_n_frames,
-        out_samples, batch_size, max_frames, samples_per_frame, n_out_samples,
+        out_samples, raw_peak_out, batch_size, max_frames, samples_per_frame, n_out_samples,
         sample_rate, aa_decimation, dry_note_stride, dry_sample_stride,
         out_note_stride, out_sample_stride
     );
@@ -1919,6 +1934,7 @@ extern "C" __global__ void resid_fp_apply_filter_6581(
     const uint8_t* __restrict__ note_flags,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -1933,7 +1949,7 @@ extern "C" __global__ void resid_fp_apply_filter_6581(
     resid_fp_apply_filter_impl<2>(
         tables_8580, tables_6581, dry_in, dry_indices,
         frames_cut, frames_res, frames_fmode, note_flags, note_n_frames,
-        out_samples, batch_size, max_frames, samples_per_frame, n_out_samples,
+        out_samples, raw_peak_out, batch_size, max_frames, samples_per_frame, n_out_samples,
         sample_rate, aa_decimation, dry_note_stride, dry_sample_stride,
         out_note_stride, out_sample_stride
     );
@@ -1980,6 +1996,7 @@ extern "C" __global__ void resid_fp_shared_filter_batch(
     const uint8_t* __restrict__ frames_res,
     const uint8_t* __restrict__ frames_fmode,
     float* __restrict__ out_samples,
+    float* __restrict__ raw_peak_out,
     int32_t batch_size,
     int32_t max_frames,
     int32_t samples_per_frame,
@@ -2197,6 +2214,9 @@ extern "C" __global__ void resid_fp_shared_filter_batch(
         for (int32_t k = 0; k < limit; ++k) {
             out_ptr[(size_t)k * (size_t)out_sample_stride] *= inv_peak;
         }
+    }
+    if (raw_peak_out != nullptr) {
+        raw_peak_out[note_idx] = out_peak;
     }
 }
 

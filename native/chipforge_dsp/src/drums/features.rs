@@ -1464,6 +1464,12 @@ pub fn compute_drum_patch_loss(
     }
 
     let tonal_f0_w = ((0.22 - ref_flat_b) / 0.07).clamp(0.0, 1.0);
+    // Continuous narrowband-tone excess penalty when reference body is broadband noisy (e.g. hi-hats/cymbals)
+    // and candidate injects a narrow tonal beep (lower flatness / higher spectral crest than reference).
+    let broadband_w = ((ref_flat_b - 0.10) / 0.15).clamp(0.0, 1.0);
+    let flat_def = (ref_flat_b - cand_feat.flatness_body - 0.04).max(0.0);
+    let crest_ex = (cand_feat.crest_body - ref_feat.crest_body - 0.08).max(0.0);
+    let narrowband_tone_pen = broadband_w * (2.20 * flat_def * flat_def + 2.50 * crest_ex * crest_ex);
 
     #[inline]
     fn pearson_corr_slices(a_slices: &[&[f32]], b_slices: &[&[f32]]) -> f32 {
@@ -1537,6 +1543,7 @@ pub fn compute_drum_patch_loss(
         + 0.45 * max_band_dev * max_band_dev
         + 1.35 * d_corr_erb
         + 0.75 * d_corr_fine
+        + narrowband_tone_pen
         + tonal_noise_pen
 }
 
