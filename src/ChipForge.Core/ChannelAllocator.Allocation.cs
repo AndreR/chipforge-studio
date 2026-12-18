@@ -2118,63 +2118,58 @@ public static partial class ChannelAllocator
 
                 double baseFreq = MidiPitchToSidFreq(ev.Pitch);
                 double curFreq = baseFreq;
-                int activeSpd = 0;
+                int prevStPtr = 0;
+                int prevSignedSpd = 0;
 
                 for (int rr = runR0; rr < runR1; rr++)
                 {
+                    // In GT2 (gplay.c:408-418) and audio_player.rs, CmdNone (0x00) stops any active 0x01/0x02
+                    // slide immediately, so every bending row must emit its own 0x01/0x02 + STBL pointer.
+                    if (!CanWriteBendFx(col[rr].Cmd, col[rr].Data))
+                    {
+                        prevStPtr = 0;
+                        prevSignedSpd = 0;
+                        continue;
+                    }
+
                     double nextDeltaRow = (rr + 1) - ev.R0;
                     double targetSt = SampleCurveAt(curve, nextDeltaRow);
                     double targetFreq = MidiPitchToSidFreq(ev.Pitch + targetSt);
                     int desiredSpd = (int)Math.Clamp(Math.Round((targetFreq - curFreq) / effTicksPerRow), -0x7FFF, 0x7FFF);
 
-                    bool canWrite = CanWriteBendFx(col[rr].Cmd, col[rr].Data);
-
                     if (desiredSpd == 0 || Math.Abs(targetFreq - curFreq) < 2.0)
                     {
-                        if (activeSpd != 0 && canWrite)
+                        prevStPtr = 0;
+                        prevSignedSpd = 0;
+                        continue;
+                    }
+
+                    int tol = Math.Max(2, (int)Math.Round(Math.Abs(prevSignedSpd) * 0.12));
+                    int stPtr;
+                    int signedQ;
+                    if (prevStPtr > 0 && prevSignedSpd != 0 && Math.Sign(desiredSpd) == Math.Sign(prevSignedSpd) && Math.Abs(desiredSpd - prevSignedSpd) <= tol)
+                    {
+                        stPtr = prevStPtr;
+                        signedQ = prevSignedSpd;
+                    }
+                    else
+                    {
+                        stPtr = GetOrAddLiteralStSpeed(Math.Abs(desiredSpd));
+                        if (stPtr <= 0)
                         {
-                            col[rr].Cmd = activeSpd > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
-                            col[rr].Data = 0x00;
-                            activeSpd = 0;
+                            prevStPtr = 0;
+                            prevSignedSpd = 0;
+                            continue;
                         }
-                        curFreq += activeSpd * effTicksPerRow;
-                        continue;
+                        int qMag = (tables.StL[stPtr - 1] << 8) | tables.StR[stPtr - 1];
+                        signedQ = desiredSpd > 0 ? qMag : -qMag;
                     }
 
-                    int tol = Math.Max(2, (int)Math.Round(Math.Abs(activeSpd) * 0.12));
-                    if (activeSpd != 0 && Math.Sign(desiredSpd) == Math.Sign(activeSpd) && Math.Abs(desiredSpd - activeSpd) <= tol)
-                    {
-                        // Maintain current constant slide slope without emitting a redundant command.
-                        curFreq += activeSpd * effTicksPerRow;
-                        continue;
-                    }
-
-                    if (!canWrite)
-                    {
-                        curFreq += activeSpd * effTicksPerRow;
-                        continue;
-                    }
-
-                    int stPtr = GetOrAddLiteralStSpeed(Math.Abs(desiredSpd));
-                    if (stPtr <= 0)
-                    {
-                        curFreq += activeSpd * effTicksPerRow;
-                        continue;
-                    }
-
-                    int qMag = (tables.StL[stPtr - 1] << 8) | tables.StR[stPtr - 1];
-                    int signedQ = desiredSpd > 0 ? qMag : -qMag;
                     col[rr].Cmd = signedQ > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
                     col[rr].Data = (byte)stPtr;
-                    activeSpd = signedQ;
-                    curFreq += activeSpd * effTicksPerRow;
-                }
-
-                // Clear active slide cleanly on the row after the note if it continues without a new note trigger.
-                if (activeSpd != 0 && runR1 < totalRows && col[runR1].Note == Gt2Constants.NoteRest && col[runR1].Cmd == Gt2Constants.CmdNone && col[runR1].Data == 0)
-                {
-                    col[runR1].Cmd = activeSpd > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
-                    col[runR1].Data = 0x00;
+                    prevStPtr = stPtr;
+                    prevSignedSpd = signedQ;
+                    curFreq = Math.Clamp(curFreq + (signedQ * effTicksPerRow), 1.0, 65535.0);
                 }
             }
         }
