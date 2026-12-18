@@ -60,19 +60,10 @@ public static partial class Stage3Fx
     {
         if (!owner.IsActive || !owner.NeedsFilter || !other.IsActive || !other.NeedsFilter)
             return false;
-        // Active filter sweeps cannot share $D417 with another voice without corrupting the sweep or the other voice.
-        if (owner.HasActiveSweep || other.HasActiveSweep)
-            return false;
-        // Require explicit hardware filter parameters on both voices to enable $D417 sharing.
-        if (owner.FilterMode == 0 || other.FilterMode == 0 || owner.FilterCutoff < 0 || other.FilterCutoff < 0)
-            return false;
-        if (owner.FilterMode != other.FilterMode)
-            return false;
-        if (Math.Abs((owner.FilterRes & 0x0F) - (other.FilterRes & 0x0F)) > 2)
-            return false;
-        int ownerCut = Math.Min(255, owner.FilterCutoff);
-        int otherCut = Math.Min(255, other.FilterCutoff);
-        return Math.Abs(ownerCut - otherCut) <= 12;
+        return FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            owner.FilterMode, owner.FilterCutoff, owner.FilterRes, owner.HasActiveSweep,
+            other.FilterMode, other.FilterCutoff, other.FilterRes, other.HasActiveSweep,
+            maxCutoffDelta: 12, maxResDelta: 2);
     }
 
     private static byte ComputeRoutingMask(
