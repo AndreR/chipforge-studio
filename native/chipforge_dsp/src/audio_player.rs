@@ -5576,9 +5576,20 @@ mod tests {
                 .unwrap_or(0)
         };
 
+        struct StemTestCleanup(std::path::PathBuf, std::path::PathBuf);
+        impl Drop for StemTestCleanup {
+            fn drop(&mut self) {
+                crate::chipforge_audio_stop();
+                let _ = std::fs::remove_file(&self.0);
+                let _ = std::fs::remove_file(&self.1);
+            }
+        }
+
         let tmp = std::env::temp_dir();
-        let p_v0 = tmp.join("cf_test_stem_v0.wav");
-        let p_v1 = tmp.join("cf_test_stem_v1.wav");
+        let pid = std::process::id();
+        let p_v0 = tmp.join(format!("cf_test_stem_v0_{pid}.wav"));
+        let p_v1 = tmp.join(format!("cf_test_stem_v1_{pid}.wav"));
+        let _cleanup = StemTestCleanup(p_v0.clone(), p_v1.clone());
 
         // V0 solo (`mute_mask = 0b110`) must carry real audio.
         let f0 = load_sid_preview_chips_progressive_slices(
@@ -5600,9 +5611,7 @@ mod tests {
 
         let peak_v0 = read_max_abs(&p_v0);
         let peak_v1 = read_max_abs(&p_v1);
-        let _ = std::fs::remove_file(&p_v0);
-        let _ = std::fs::remove_file(&p_v1);
-        crate::chipforge_audio_stop();
+        drop(_cleanup);
 
         assert!(peak_v0 > 1000, "Expected audible V0 stem, got peak {peak_v0}");
         assert_eq!(peak_v1, 0, "Expected silent V1 stem when muted, got peak {peak_v1}");
