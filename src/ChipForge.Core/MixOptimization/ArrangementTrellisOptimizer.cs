@@ -242,7 +242,7 @@ public static class ArrangementTrellisOptimizer
                 var resCell = SidFontStack.ResolveCell(entry, vr, vd, vv, va);
                 if (resCell is null)
                     continue;
-                var tierSel = SidFontStack.SelectBestTier(
+                var tierSel = SidFontAutotuneHook.SelectExportableBestTier(
                     resCell.Value.Cell,
                     maxVoices,
                     effChips,
@@ -348,7 +348,7 @@ public static class ArrangementTrellisOptimizer
                         if (!string.Equals(candRes.Value.Cell.Duration, candDur, StringComparison.OrdinalIgnoreCase))
                             continue;
 
-                        var candSel = SidFontStack.SelectBestTier(
+                        var candSel = SidFontAutotuneHook.SelectExportableBestTier(
                             candRes.Value.Cell, maxVoices, effChips, filterAllowed, 16, trkOv?.SidFontTierKind);
                         if (candSel is null || candSel.Tier.Layers.Count == 0 || basePair.Tier.Layers.Count == 0)
                             continue;
@@ -774,7 +774,12 @@ public static class ArrangementTrellisOptimizer
                         unifiedCellKey = SidFontCellKey.Format(unifiedCell.Register, unifiedCell.Duration, unifiedCell.VelocityBand, unifiedCell.Articulation);
                 }
 
-                if (localCell is null && unifiedCell is not null)
+                bool forceUnified = analysis is not null
+                    && analysis.UnifyToSingleCell
+                    && !analysis.HasTimbralDiscontinuity
+                    && unifiedCell is not null
+                    && unifiedCell.Tiers.Count > 0;
+                if (forceUnified || (localCell is null && unifiedCell is not null))
                 {
                     localCell = unifiedCell;
                     resolvedCellKey = unifiedCellKey;
@@ -896,6 +901,7 @@ public static class ArrangementTrellisOptimizer
                     string.Equals(t.Kind, preferredKind, StringComparison.OrdinalIgnoreCase)
                     && t.Layers.Count > 0
                     && (!t.NeedsFilter || filterAllowed)
+                    && !SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(t)
                     && IsTierCompatibleWithChipModels(t, chipModels));
 
                 foreach (string kind in CandidateTierOrder)
@@ -915,6 +921,7 @@ public static class ArrangementTrellisOptimizer
                     var tier = localCell.Tiers
                         .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
                             && (!t.NeedsFilter || filterAllowed)
+                            && !SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(t)
                             && IsTierCompatibleWithChipModels(t, chipModels))
                         .OrderBy(t => t.Loss)
                         .FirstOrDefault();
@@ -1520,6 +1527,19 @@ public static class ArrangementTrellisOptimizer
         for (int c = 0; c < numSids; c++)
             voicesByChip[c] = [];
 
+        // Compute relative SF2 loudness across active tracks in this phrase so 8580 multi-SID
+        // $D418 grouping naturally isolates quiet background pads from loud foreground tracks.
+        double maxPhraseRawSf2 = double.NegativeInfinity;
+        if (numSids > 1 && allowDynamicMasterVol)
+        {
+            foreach (var st in phrase.TrackAmbitus.Values)
+            {
+                if (st.RawSf2LufsDb is { } ldb && double.IsFinite(ldb) && ldb > maxPhraseRawSf2)
+                    maxPhraseRawSf2 = ldb;
+            }
+        }
+        bool hasPhraseRawSf2 = double.IsFinite(maxPhraseRawSf2) && maxPhraseRawSf2 > -58.0;
+
         double totalLoss = 0.0;
         for (int i = 0; i < chosenOpt.Length; i++)
         {
@@ -1534,12 +1554,27 @@ public static class ArrangementTrellisOptimizer
             if (opt.TotalVoices > 1 && (maxRamBytes is <= 5600 || voiceAlloc == VoiceAllocationMode.Fixed))
                 totalLoss += 0.22 * (opt.TotalVoices - 1);
 
+            double trackRelSf2Db = 0.0;
+            if (hasPhraseRawSf2
+                && phrase.TrackAmbitus.TryGetValue(opt.TrackIndex, out var trkAmb)
+                && trkAmb.RawSf2LufsDb is { } trkSf2Db
+                && double.IsFinite(trkSf2Db))
+            {
+                trackRelSf2Db = Math.Clamp(trkSf2Db - maxPhraseRawSf2, -24.0, 0.0);
+            }
+
             int layerCount = Math.Max(1, Math.Min(layerChips.Length, opt.LayerVols.Length));
             double layerWeight = opt.Prominence / layerCount;
             for (int li = 0; li < layerCount; li++)
             {
                 int targetChip = Math.Clamp(layerChips[li], 0, numSids - 1);
                 byte vol = li < opt.LayerVols.Length ? opt.LayerVols[li] : (byte)15;
+                if (hasPhraseRawSf2 && trackRelSf2Db < -3.0)
+                {
+                    // Map true SF2 attenuation gently into 8580 chip $D418 desired volume [4..15]
+                    // across all layers of the track so multi-voice quiet pads stay balanced.
+                    vol = (byte)Math.Clamp((int)Math.Round(vol * Math.Pow(10.0, trackRelSf2Db / 26.0)), 4, 15);
+                }
                 int baseS = li < opt.LayerBaseS.Length ? opt.LayerBaseS[li] : 8;
                 bool needsFilt = li < opt.LayerNeedsFilter.Length && opt.LayerNeedsFilter[li];
                 var fSpec = li < opt.LayerFilters.Length ? opt.LayerFilters[li] : default;
@@ -1645,6 +1680,9 @@ public static class ArrangementTrellisOptimizer
                 volCandidates = [15];
             }
 
+            bool percActiveOnChip = phrase.HasPercussion && c == numSids - 1;
+            double percMvWeight = percActiveOnChip ? Math.Max(0.25, 0.55 * Math.Max(0.25, phrase.PercDensity)) : 0.0;
+
             foreach (byte candVol in volCandidates)
             {
                 double vLoss = 0.0;
@@ -1676,6 +1714,17 @@ public static class ArrangementTrellisOptimizer
                     double dbLoss = 0.025 * unabsorbableDb + 0.0020 * unabsorbableDb * unabsorbableDb;
                     vLoss += v.LayerWeight * dbLoss;
                 }
+
+                // Account for active percussion on the percussion chip (DesiredVol = 15, BaseS = 0):
+                // drums cannot boost above $D418, so a quiet melodic sub-layer must never crush the
+                // percussion chip's MasterVol (e.g. to 2/15 = -18 dB).
+                if (percActiveOnChip && candVol < 15)
+                {
+                    double percDeltaDb = Math.Abs(20.0 * Math.Log10(Math.Max(1.0, candVol) / 15.0));
+                    double percDbLoss = 0.025 * percDeltaDb + 0.0020 * percDeltaDb * percDeltaDb;
+                    vLoss += percMvWeight * percDbLoss;
+                }
+
                 if (vLoss < bestVolLoss)
                 {
                     bestVolLoss = vLoss;

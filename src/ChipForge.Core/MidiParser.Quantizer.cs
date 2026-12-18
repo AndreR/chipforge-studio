@@ -399,6 +399,8 @@ public static partial class MidiParser
                     Prio = prio,
                     Dyn = dyn,
                     Cc1 = n.Cc1,
+                    Cc7 = n.Cc7,
+                    Cc11 = n.Cc11,
                     Pb = n.PitchBend,
                     Pan = notePan,
                     RawDrumNote = n.RawDrumNote,
@@ -1180,6 +1182,8 @@ public static partial class MidiParser
                 ex.Prio = ev.Prio;
                 ex.Prog = ev.Prog;
                 ex.Trk = ev.Trk;
+                ex.Cc7 = ev.Cc7;
+                ex.Cc11 = ev.Cc11;
             }
             if (!isP)
                 ex.Progs.UnionWith(ev.Progs);

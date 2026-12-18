@@ -1882,6 +1882,231 @@ mod tests {
         assert!(rms(&fb_vel127) > rms(&fb_vel32), "fallback vel=127 RMS must exceed vel=32 RMS");
     }
 
+    fn build_minimal_test_sf2_bytes() -> Vec<u8> {
+        fn push_chunk(dst: &mut Vec<u8>, id: &[u8; 4], payload: &[u8]) {
+            dst.extend_from_slice(id);
+            dst.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            dst.extend_from_slice(payload);
+            if payload.len() % 2 != 0 {
+                dst.push(0);
+            }
+        }
+        fn push_list(dst: &mut Vec<u8>, list_type: &[u8; 4], body: &[u8]) {
+            let mut payload = Vec::with_capacity(4 + body.len());
+            payload.extend_from_slice(list_type);
+            payload.extend_from_slice(body);
+            push_chunk(dst, b"LIST", &payload);
+        }
+        fn fixed_name(s: &str) -> [u8; 20] {
+            let mut out = [0u8; 20];
+            let b = s.as_bytes();
+            let n = b.len().min(19);
+            out[..n].copy_from_slice(&b[..n]);
+            out
+        }
+
+        // INFO list
+        let mut info = Vec::new();
+        push_chunk(&mut info, b"ifil", &[2, 0, 1, 0]);
+        push_chunk(&mut info, b"isng", b"EMU8000\0");
+        push_chunk(&mut info, b"INAM", b"TestSF2\0");
+
+        // sdta list: 200-sample 440 Hz sine wave at ~22050 Hz (50 samples/period -> 4 exact periods)
+        let n_samp = 200usize;
+        let mut smpl = Vec::with_capacity((n_samp + 46) * 2);
+        for i in 0..n_samp {
+            let v = ((i as f64 / 50.0) * std::f64::consts::TAU).sin();
+            let s16 = (v * 16000.0).round() as i16;
+            smpl.extend_from_slice(&s16.to_le_bytes());
+        }
+        for _ in 0..46 {
+            smpl.extend_from_slice(&0i16.to_le_bytes());
+        }
+        let mut sdta = Vec::new();
+        push_chunk(&mut sdta, b"smpl", &smpl);
+
+        // pdta list
+        let mut phdr = Vec::new();
+        phdr.extend_from_slice(&fixed_name("TestPiano"));
+        phdr.extend_from_slice(&0u16.to_le_bytes()); // preset 0
+        phdr.extend_from_slice(&0u16.to_le_bytes()); // bank 0
+        phdr.extend_from_slice(&0u16.to_le_bytes()); // bag 0
+        phdr.extend_from_slice(&[0u8; 12]);
+        phdr.extend_from_slice(&fixed_name("EOP"));
+        phdr.extend_from_slice(&0u16.to_le_bytes());
+        phdr.extend_from_slice(&0u16.to_le_bytes());
+        phdr.extend_from_slice(&1u16.to_le_bytes());
+        phdr.extend_from_slice(&[0u8; 12]);
+
+        let mut pbag = Vec::new();
+        pbag.extend_from_slice(&0u16.to_le_bytes());
+        pbag.extend_from_slice(&0u16.to_le_bytes());
+        pbag.extend_from_slice(&1u16.to_le_bytes());
+        pbag.extend_from_slice(&0u16.to_le_bytes());
+
+        let pmod = [0u8; 10];
+
+        let mut pgen = Vec::new();
+        pgen.extend_from_slice(&41u16.to_le_bytes()); // instrument
+        pgen.extend_from_slice(&0u16.to_le_bytes());
+        pgen.extend_from_slice(&[0u8; 4]);
+
+        let mut inst = Vec::new();
+        inst.extend_from_slice(&fixed_name("TestInst"));
+        inst.extend_from_slice(&0u16.to_le_bytes());
+        inst.extend_from_slice(&fixed_name("EOI"));
+        inst.extend_from_slice(&1u16.to_le_bytes());
+
+        let mut ibag = Vec::new();
+        ibag.extend_from_slice(&0u16.to_le_bytes());
+        ibag.extend_from_slice(&0u16.to_le_bytes());
+        ibag.extend_from_slice(&3u16.to_le_bytes());
+        ibag.extend_from_slice(&0u16.to_le_bytes());
+
+        let imod = [0u8; 10];
+
+        let mut igen = Vec::new();
+        igen.extend_from_slice(&54u16.to_le_bytes()); // sampleModes = loop continuously
+        igen.extend_from_slice(&1u16.to_le_bytes());
+        igen.extend_from_slice(&58u16.to_le_bytes()); // overridingRootKey = 69
+        igen.extend_from_slice(&69u16.to_le_bytes());
+        igen.extend_from_slice(&53u16.to_le_bytes()); // sampleID = 0
+        igen.extend_from_slice(&0u16.to_le_bytes());
+        igen.extend_from_slice(&[0u8; 4]);
+
+        let mut shdr = Vec::new();
+        shdr.extend_from_slice(&fixed_name("Sine"));
+        shdr.extend_from_slice(&0u32.to_le_bytes()); // start
+        shdr.extend_from_slice(&(n_samp as u32).to_le_bytes()); // end
+        shdr.extend_from_slice(&0u32.to_le_bytes()); // startLoop
+        shdr.extend_from_slice(&(n_samp as u32).to_le_bytes()); // endLoop
+        shdr.extend_from_slice(&22050u32.to_le_bytes()); // sampleRate
+        shdr.push(69u8); // origPitch
+        shdr.push(0u8); // pitchCorrection
+        shdr.extend_from_slice(&0u16.to_le_bytes()); // sampleLink
+        shdr.extend_from_slice(&1u16.to_le_bytes()); // monoSample
+        shdr.extend_from_slice(&[0u8; 46]); // EOS
+
+        let mut pdta = Vec::new();
+        push_chunk(&mut pdta, b"phdr", &phdr);
+        push_chunk(&mut pdta, b"pbag", &pbag);
+        push_chunk(&mut pdta, b"pmod", &pmod);
+        push_chunk(&mut pdta, b"pgen", &pgen);
+        push_chunk(&mut pdta, b"inst", &inst);
+        push_chunk(&mut pdta, b"ibag", &ibag);
+        push_chunk(&mut pdta, b"imod", &imod);
+        push_chunk(&mut pdta, b"igen", &igen);
+        push_chunk(&mut pdta, b"shdr", &shdr);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(b"sfbk");
+        push_list(&mut body, b"INFO", &info);
+        push_list(&mut body, b"sdta", &sdta);
+        push_list(&mut body, b"pdta", &pdta);
+
+        let mut riff = Vec::with_capacity(8 + body.len());
+        riff.extend_from_slice(b"RIFF");
+        riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        riff.extend_from_slice(&body);
+        riff
+    }
+
+    #[test]
+    fn test_ffi_render_sf2_probe_raw_validation_and_scaling() {
+        let sr = 22050u32;
+        let progs = [0i32];
+        let n = (0.35f32 * sr as f32).round() as usize;
+        let mut buf = vec![0.0f32; n];
+
+        let empty_c = std::ffi::CString::new("   ").unwrap();
+        let missing_c = std::ffi::CString::new(r"Z:\nonexistent_chipforge_probe_test_12345.sf2").unwrap();
+
+        // 1. Invalid paths and pointers must return 0 for both length-query and render calls.
+        unsafe {
+            assert_eq!(chipforge_render_sf2_probe_raw(std::ptr::null(), progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 96, 100, 127, std::ptr::null_mut(), 0), 0);
+            assert_eq!(chipforge_render_sf2_probe_raw(std::ptr::null(), progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 96, 100, 127, buf.as_mut_ptr(), n), 0);
+            assert_eq!(chipforge_render_sf2_probe_raw(empty_c.as_ptr(), progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 96, 100, 127, std::ptr::null_mut(), 0), 0);
+            assert_eq!(chipforge_render_sf2_probe_raw(missing_c.as_ptr(), progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 96, 100, 127, std::ptr::null_mut(), 0), 0);
+            assert_eq!(chipforge_render_sf2_probe_raw(missing_c.as_ptr(), progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, 96, 100, 127, buf.as_mut_ptr(), n), 0);
+        }
+
+        // 2. Write a deterministic minimal SF2 to a temp file so this test NEVER skips on any host.
+        let tmp_path = std::env::temp_dir().join(format!("chipforge_raw_probe_test_{}.sf2", std::process::id()));
+        std::fs::write(&tmp_path, build_minimal_test_sf2_bytes()).expect("write minimal test SF2");
+        let tmp_c = std::ffi::CString::new(tmp_path.to_string_lossy().as_ref()).unwrap();
+
+        // Null `progs` with `num_progs > 0` must be rejected with 0 instead of defaulting to GM 0.
+        unsafe {
+            assert_eq!(chipforge_render_sf2_probe_raw(tmp_c.as_ptr(), std::ptr::null(), 1, 60, 0.20, 0.35, sr, 0, 96, 100, 127, std::ptr::null_mut(), 0), 0);
+            assert_eq!(chipforge_render_sf2_probe_raw(tmp_c.as_ptr(), std::ptr::null(), 1, 60, 0.20, 0.35, sr, 0, 96, 100, 127, buf.as_mut_ptr(), n), 0);
+        }
+
+        // Length query on a valid SF2 returns exact sample count `n`.
+        let queried = unsafe {
+            chipforge_render_sf2_probe_raw(tmp_c.as_ptr(), progs.as_ptr(), progs.len(), 69, 0.20, 0.35, sr, 0, 100, 100, 127, std::ptr::null_mut(), 0)
+        };
+        assert_eq!(queried, n, "length query must return expected sample count");
+
+        let mut raw_cc100 = vec![0.0f32; n];
+        let mut raw_cc30 = vec![0.0f32; n];
+        let mut raw_cc11_32 = vec![0.0f32; n];
+        let mut norm_vel = vec![0.0f32; n];
+        unsafe {
+            assert_eq!(chipforge_render_sf2_probe_raw(tmp_c.as_ptr(), progs.as_ptr(), progs.len(), 69, 0.20, 0.35, sr, 0, 100, 100, 127, raw_cc100.as_mut_ptr(), n), n);
+            assert_eq!(chipforge_render_sf2_probe_raw(tmp_c.as_ptr(), progs.as_ptr(), progs.len(), 69, 0.20, 0.35, sr, 0, 100, 30, 127, raw_cc30.as_mut_ptr(), n), n);
+            assert_eq!(chipforge_render_sf2_probe_raw(tmp_c.as_ptr(), progs.as_ptr(), progs.len(), 69, 0.20, 0.35, sr, 0, 100, 100, 32, raw_cc11_32.as_mut_ptr(), n), n);
+            assert_eq!(chipforge_render_sf2_probe_vel(tmp_c.as_ptr(), progs.as_ptr(), progs.len(), 69, 0.20, 0.35, sr, 0, 100, norm_vel.as_mut_ptr(), n), n);
+        }
+
+        let _ = std::fs::remove_file(&tmp_path);
+
+        let rms = |xs: &[f32]| (xs.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / xs.len() as f64).sqrt();
+        let peak = |xs: &[f32]| xs.iter().fold(0.0f32, |acc, &x| acc.max(x.abs()));
+
+        assert!(rms(&raw_cc100) > 1e-4, "minimal SF2 raw probe must produce non-silent audio");
+        assert!(rms(&raw_cc100) > rms(&raw_cc30) * 1.5, "raw SF2 CC7=100 must exceed CC7=30");
+        assert!(rms(&raw_cc100) > rms(&raw_cc11_32) * 1.5, "raw SF2 CC11=127 must exceed CC11=32");
+        assert!(peak(&norm_vel) > 0.80, "normalized probe must peak near 0.85 (got {})", peak(&norm_vel));
+        assert!(peak(&raw_cc30) < peak(&norm_vel) * 0.5, "unnormalized raw probe must preserve true quiet gain without 0.85 peak normalization");
+    }
+
+    #[test]
+    fn test_sid_model_continuous_sustain_scaling_parity() {
+        let renderer = FastGt2SidRenderer::new(22050, false, 1);
+        let mut g = SidGenome::default();
+        g.ad = 0x04;
+        g.sr = 0x86; // base_s = 8
+        g.wt_len = 1;
+        g.wt_wave[0] = 0x21;
+        g.wt_note[0] = 0x00;
+
+        // Monotonicity & continuity across the former 0.35 boundary:
+        let mut prev_s = 0u8;
+        for step in 1..=20 {
+            let dyn_v = step as f64 * 0.05;
+            let seq = renderer.build_voice_frames_ex(&g, 60, 0.25, dyn_v, 1, true, None, None, 0.0);
+            let s_nibble = (seq.frame_sr[2] >> 4) & 0x0F;
+            assert!(s_nibble >= prev_s, "sustain nibble must be monotonic with velocity_dyn (step={step}, prev={prev_s}, cur={s_nibble})");
+            prev_s = s_nibble;
+        }
+        let s_349 = (renderer.build_voice_frames_ex(&g, 60, 0.25, 0.349, 1, true, None, None, 0.0).frame_sr[2] >> 4) & 0x0F;
+        let s_350 = (renderer.build_voice_frames_ex(&g, 60, 0.25, 0.350, 1, true, None, None, 0.0).frame_sr[2] >> 4) & 0x0F;
+        assert_eq!(s_349, s_350, "no discontinuous sustain jump at velocity_dyn=0.35 (349={s_349}, 350={s_350})");
+
+        // Exact parity between build_voice_frames_ex and synthesize_channel_sequence_dry at low velocity (<0.35):
+        let single_wav = renderer.synthesize_genome(&g, 60, 0.30, 0.25, 1, None, true).0;
+        let seq_wav = renderer.synthesize_channel_sequence_dry(
+            &[(0.0, 0.30, &g, 60, 0.25)],
+            single_wav.len() as f64 / 22050.0,
+        );
+        let rms = |xs: &[f32]| (xs.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / xs.len() as f64).sqrt();
+        let tail_start = (22050 * 15 / 100).min(single_wav.len().min(seq_wav.len()));
+        let tail_end = (22050 * 28 / 100).min(single_wav.len().min(seq_wav.len()));
+        let r1 = rms(&single_wav[tail_start..tail_end]);
+        let r2 = rms(&seq_wav[tail_start..tail_end]);
+        assert!((r1 - r2).abs() < 0.02, "single-note and channel-sequence sustain must match at low dyn (r1={r1:.4}, r2={r2:.4})");
+    }
+
     #[test]
     fn test_render_sf2_combo_probe_ffi() {
         let sr = 22050u32;

@@ -997,6 +997,63 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_render_sf2_probe_raw(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
+        int* progs,
+        nuint numProgs,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        byte isPerc,
+        byte velocity,
+        byte cc7,
+        byte cc11,
+        float* outBuf,
+        nuint outLen);
+
+    /// <summary>
+    /// Renders an unnormalized SF2 probe with explicit velocity, CC7, and CC11 so song-level
+    /// loudness calibration sees real SoundFont preset gain + MIDI channel volume/expression.
+    /// Returns an empty array if native DSP or SF2 is unavailable.
+    /// </summary>
+    public static float[] RenderSf2ProbeRaw(
+        string? sf2Path,
+        ReadOnlySpan<int> progs,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        bool isPerc,
+        int velocity,
+        int cc7 = 100,
+        int cc11 = 127)
+    {
+        if (!IsAvailable() || string.IsNullOrWhiteSpace(sf2Path))
+            return [];
+        byte velB = (byte)Math.Clamp(velocity, 1, 127);
+        byte cc7B = (byte)Math.Clamp(cc7, 0, 127);
+        byte cc11B = (byte)Math.Clamp(cc11, 0, 127);
+        byte percB = isPerc ? (byte)1 : (byte)0;
+        fixed (int* pProgs = progs)
+        {
+            nuint req = chipforge_render_sf2_probe_raw(
+                sf2Path, pProgs, (nuint)progs.Length, midiPitch, gateSec, totalSec, sampleRate, percB, velB, cc7B, cc11B, null, 0);
+            if (req == 0)
+                return [];
+            var buf = new float[(int)req];
+            fixed (float* pOut = buf)
+            {
+                nuint written = chipforge_render_sf2_probe_raw(
+                    sf2Path, pProgs, (nuint)progs.Length, midiPitch, gateSec, totalSec, sampleRate, percB, velB, cc7B, cc11B, pOut, req);
+                if (written == 0)
+                    return [];
+                return (int)written == buf.Length ? buf : buf[..(int)written];
+            }
+        }
+    }
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_render_sf2_combo_probe(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         NativeSf2MixLayer* layers,

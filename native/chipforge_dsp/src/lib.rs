@@ -3379,6 +3379,69 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe_vel(
     )
 }
 
+/// Unnormalized SF2 probe with explicit MIDI velocity (`1..=127`), CC7 (`0..=127`), and CC11 (`0..=127`).
+/// Preserves intrinsic SoundFont preset gain for song-level loudness calibration.
+/// Returns `0` when `sf2_path` is null/empty or fails to load (never fabricates a synthetic fallback).
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_render_sf2_probe_raw(
+    sf2_path: *const c_char,
+    progs: *const i32,
+    num_progs: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    is_perc: u8,
+    velocity: u8,
+    cc7: u8,
+    cc11: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let sr = sample_rate.max(8000);
+            if sf2_path.is_null() {
+                return 0;
+            }
+            let sf2_str = CStr::from_ptr(sf2_path).to_str().unwrap_or("");
+            if sf2_str.trim().is_empty() {
+                return 0;
+            }
+            let progs_slice: &[i32] = if num_progs == 0 {
+                &[]
+            } else {
+                match slice_from_raw_checked(progs, num_progs) {
+                    Some(s) => s,
+                    None => return 0,
+                }
+            };
+            if out_buf.is_null() || out_len == 0 {
+                if crate::sf2_synth::load_soundfont_cached(sf2_str).is_err() {
+                    return 0;
+                }
+                return crate::sf2_synth::sanitize_probe_durations(gate_sec, total_sec, sr).0;
+            }
+            match crate::sf2_synth::render_sf2_probe_raw(
+                sf2_str,
+                progs_slice,
+                midi_pitch,
+                gate_sec,
+                total_sec,
+                sr,
+                is_perc != 0,
+                velocity,
+                cc7,
+                cc11,
+            ) {
+                Ok(wav) => write_f32_out(&wav, out_buf, out_len),
+                Err(_) => 0,
+            }
+        }),
+    )
+}
+
 /// Multi-layer SF2 combo probe: renders each `Sf2MixLayer` (bank, prog, gain, transpose) on an
 /// isolated synthesizer instance, sums with layer weights, and peak-normalizes. Falls back to a
 /// weighted deterministic synthetic probe if `sf2_path` is null/empty or fails to load.

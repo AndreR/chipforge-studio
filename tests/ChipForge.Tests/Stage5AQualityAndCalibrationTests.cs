@@ -1,0 +1,704 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using ChipForge.Core;
+using ChipForge.Core.Autotune;
+using ChipForge.Core.MixOptimization;
+using ChipForge.Core.SidFont;
+
+namespace ChipForge.Tests;
+
+public sealed class Stage5AQualityAndCalibrationTests
+{
+    [Fact]
+    public unsafe void GenomeTables_F1F2Portamento_AllocatesDeduplicatedStblRows_SurvivesTablePruner_AndRoundTrips()
+    {
+        var tables = new SongTables();
+        var emitter = new TableEmitter();
+        var instruments = new List<InstrumentDef>();
+
+        var g = new NativeSidGenome
+        {
+            Ad = 0x09,
+            Sr = 0x38,
+            GateTimer = 2,
+            FirstWave = 0x09,
+            WtLen = 5,
+            WtLoop = -1,
+            PtInit = 0x0800,
+            MaxGateSec = 0.5f,
+            DurRows = 4,
+        };
+        g.WtWave[0] = 0x11; g.WtNote[0] = 0xC6;
+        g.WtWave[1] = 0x60; g.WtNote[1] = 0xA4;
+        g.WtWave[2] = 0xF5; g.WtNote[2] = 0x03;
+        g.WtWave[3] = 0xF2; g.WtNote[3] = 0x18; // Raw portamento down speed 0x18
+        g.WtWave[4] = 0xF1; g.WtNote[4] = 0xA2; // Raw portamento up speed 0xA2
+
+        int? id = GenomeTables.ExportGenomeAsInstrument(
+            instruments, tables, emitter, in g, "Kick Drum", baseProg: null, isPerc: true);
+        Assert.NotNull(id);
+        var ins = instruments[id.Value - 1];
+
+        // WTBL must store 1-based STBL pointers (NOT raw 0x18 / 0xA2).
+        int wtStart = ins.WtPtr - 1;
+        byte ptrDown = tables.WtR[wtStart + 3];
+        byte ptrUp = tables.WtR[wtStart + 4];
+        Assert.InRange(ptrDown, (byte)1, (byte)tables.StL.Count);
+        Assert.InRange(ptrUp, (byte)1, (byte)tables.StL.Count);
+        Assert.Equal((byte)0x00, tables.StL[ptrDown - 1]);
+        Assert.Equal((byte)0x18, tables.StR[ptrDown - 1]);
+        Assert.Equal((byte)0x00, tables.StL[ptrUp - 1]);
+        Assert.Equal((byte)0xA2, tables.StR[ptrUp - 1]);
+
+        // ReadGenomeDetailed must dereference STBL back to raw 8-bit speeds cleanly.
+        var (rtG, _, approx, _) = GenomeTables.ReadGenomeDetailed(ins, tables, multispeed: 4);
+        Assert.False(approx);
+        Assert.Equal((byte)0x18, rtG.WtNote[3]);
+        Assert.Equal((byte)0xA2, rtG.WtNote[4]);
+
+        // TablePruner must preserve both portamento speeds instead of zeroing to F2:00 / F1:00.
+        var pat = new List<TrackerRow>
+        {
+            new() { Note = Gt2Constants.NoteMin + 24, Inst = (byte)ins.Id },
+            new() { Note = Gt2Constants.NoteRest },
+        };
+        var (pInsts, _, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
+            instruments, [pat], tables, multispeed: 4, scaleClassicWt: false);
+        TablePruner.Validate6502Tables(pTables, pInsts, throwOnNoWaveform: true);
+
+        var pIns = Assert.Single(pInsts);
+        var (postG, _, postApprox, _) = GenomeTables.ReadGenomeDetailed(pIns, pTables, multispeed: 4);
+        Assert.False(postApprox);
+        Assert.Equal((byte)0x18, postG.WtNote[3]);
+        Assert.Equal((byte)0xA2, postG.WtNote[4]);
+    }
+
+    [Fact]
+    public void TablePruner_StblOverflow_QuantizesNearestSimplePortamentoRowsWithin255Limit()
+    {
+        var tables = new SongTables();
+        var instruments = new List<InstrumentDef>();
+        var pat = new List<TrackerRow>();
+
+        // Create 260 distinct (0x00, speed) STBL rows referenced via 0xF2 in WTBL.
+        // Note: 1-byte WtR can hold 1..255; add 10 vibrato rows + 250 portamento rows = 260 STBL rows via CmdPortaDown + WTBL.
+        for (int v = 0; v < 10; v++)
+        {
+            tables.StL.Add((byte)(0x80 | (2 + v * 2)));
+            tables.StR.Add((byte)(3 + (v % 4)));
+        }
+        for (int s = 1; s <= 250; s++)
+        {
+            tables.StL.Add(0x00);
+            tables.StR.Add((byte)s);
+        }
+
+        // Reference all 260 STBL rows: 10 via vibrato StPtr on instruments, 245 via WTBL 0xF2, plus 5 via pattern CmdPortaDown.
+        for (int i = 0; i < 10; i++)
+        {
+            int wtPtr = tables.WtL.Count + 1;
+            tables.WtL.Add(0x21); tables.WtR.Add(0x00);
+            tables.AppendWtJump(0);
+            instruments.Add(new InstrumentDef
+            {
+                Id = i + 1,
+                Name = $"Vib{i}",
+                Ad = 0x09,
+                Sr = 0xA4,
+                WtPtr = wtPtr,
+                StPtr = i + 1,
+                VibDelay = 4,
+                GateTimer = 2,
+                FirstWave = 0x09,
+            });
+            pat.Add(new TrackerRow { Note = Gt2Constants.NoteMin + 36, Inst = (byte)(i + 1) });
+        }
+
+        // One drum instrument referencing STBL pointers 11..255 via pattern CmdPortaDown.
+        for (int ptr = 11; ptr <= 255; ptr++)
+            pat.Add(new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdPortaDown, Data = (byte)ptr });
+
+        // Add one more STBL entry referenced by another instrument's StPtr > 255? No, test 256+ directly via StPtr=256..260!
+        for (int extra = 256; extra <= 260; extra++)
+        {
+            int id = instruments.Count + 1;
+            instruments.Add(new InstrumentDef
+            {
+                Id = id,
+                Name = $"Extra{extra}",
+                Ad = 0x09,
+                Sr = 0xA4,
+                WtPtr = instruments[0].WtPtr,
+                StPtr = extra,
+                GateTimer = 2,
+                FirstWave = 0x09,
+            });
+            pat.Add(new TrackerRow { Note = Gt2Constants.NoteMin + 36, Inst = (byte)id });
+        }
+
+        var (pInsts, _, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
+            instruments, [pat], tables, multispeed: 4, scaleClassicWt: false);
+
+        Assert.True(pTables.StL.Count <= Gt2Constants.MaxTableRows,
+            $"Pruned STBL must fit within 255 rows, got {pTables.StL.Count}");
+        TablePruner.Validate6502Tables(pTables, pInsts, throwOnNoWaveform: true);
+    }
+
+    [Fact]
+    public void ApplyRingmodBells_SkipsSidFontPercussion_AndDoesNotOverwriteWith81CA5500()
+    {
+        var tables = new SongTables();
+        tables.WtL.Add(0x81); tables.WtR.Add(0xDF);
+        tables.AppendWtJump(0);
+
+        var sfCymbal = new InstrumentDef
+        {
+            Id = 1,
+            Name = "SF Dr Ride Cymb",
+            Ad = 0x0A,
+            Sr = 0x1A,
+            WtPtr = 1,
+            GateTimer = 2,
+            FirstWave = 0x09,
+            IsAutotunedPerc = true,
+            SidFontEntryId = "perc:51",
+            SidFontCellKey = "mid/short/mid/retrigger",
+        };
+        var instruments = new List<InstrumentDef> { sfCymbal };
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        var chInstAt = new int[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = Enumerable.Range(0, 8).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray();
+            chActiveEv[c] = new QuantizedEvent?[8];
+            chInstAt[c] = new int[8];
+        }
+        chRows[0][0] = new TrackerRow { Note = Gt2Constants.NoteMin + 24, Inst = 1 };
+        chInstAt[0][0] = 1;
+        var percMeta = new Dictionary<(int Ch, int Row), PercPlacedMeta>
+        {
+            [(0, 0)] = new PercPlacedMeta(GmPrograms.PercCymbal, 1, 0, 4, 100, 51),
+        };
+
+        int applied = Stage3Fx.ApplyRingmodBells(
+            chRows, chActiveEv, chInstAt, totalRows: 8, instruments,
+            instMaxWtRel: new Dictionary<int, int> { [1] = 0 },
+            tables, secPerRow: 0.08, multispeed: 4,
+            chTailRing: null, percPlacedMeta: percMeta, sidModel: "8580");
+
+        Assert.Equal(0, applied);
+        Assert.Equal((byte)1, chRows[0][0].Inst);
+        Assert.DoesNotContain(instruments, i => i.Name == "RingMod Silent");
+    }
+
+    [Fact]
+    public unsafe void SelectExportableBestTier_ExcludesSingleLayerRingSync_PreservesMultiLayerAndDry()
+    {
+        var rmGenome = new NativeSidGenome { Ad = 0x0A, Sr = 0x84, GateTimer = 2, FirstWave = 0x09, WtLen = 1, WtLoop = -1 };
+        rmGenome.WtWave[0] = 0x17; // Tri + Ring + Sync (HasModBits == true!)
+        rmGenome.WtNote[0] = 0x00;
+
+        var cleanGenome = new NativeSidGenome { Ad = 0x0A, Sr = 0x84, GateTimer = 2, FirstWave = 0x09, WtLen = 1, WtLoop = -1 };
+        cleanGenome.WtWave[0] = 0x21;
+        cleanGenome.WtNote[0] = 0x00;
+
+        var rmTier = new SidFontTier
+        {
+            Kind = SidFontTierKinds.SameChip2v,
+            Voices = 2,
+            Chips = ["8580"],
+            Loss = 0.20f,
+            Layers = [new SidFontLayer { Chip = "8580", Genome = SidFontGenomeData.FromNative(in rmGenome) }],
+        };
+        var cleanTier = new SidFontTier
+        {
+            Kind = SidFontTierKinds.Dry1v,
+            Voices = 1,
+            Chips = ["8580"],
+            Loss = 0.45f,
+            Layers = [new SidFontLayer { Chip = "8580", Genome = SidFontGenomeData.FromNative(in cleanGenome) }],
+        };
+        var cell = new SidFontCell
+        {
+            Register = "mid",
+            Duration = "long",
+            VelocityBand = "mid",
+            Articulation = "retrigger",
+            Tiers = [rmTier, cleanTier],
+        };
+
+        Assert.True(SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(rmTier));
+        Assert.False(SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(cleanTier));
+
+        var sel = SidFontAutotuneHook.SelectExportableBestTier(cell, availableVoices: 3, availableChips: ["8580"], filterAllowed: true);
+        Assert.NotNull(sel);
+        Assert.Equal(SidFontTierKinds.Dry1v, sel!.Tier.Kind);
+    }
+
+    [Fact]
+    public void DualVoiceLayering_SkipsOutOfRangeDetuneCents_NeverClampsToDissonantInterval()
+    {
+        var tables = new SongTables();
+        tables.WtL.Add(0x11); tables.WtR.Add(0x00); tables.AppendWtJump(0);
+        tables.WtL.Add(0x11); tables.WtR.Add(0x02); tables.AppendWtJump(0); // +2st remainder paired with -60st detune!
+
+        var subInst = new InstrumentDef
+        {
+            Id = 2, Name = "SL1 Lead", Ad = 0x05, Sr = 0x93, WtPtr = 3, GateTimer = 2, FirstWave = 0x09,
+        };
+        var primInst = new InstrumentDef
+        {
+            Id = 1,
+            Name = "SF Lead",
+            Ad = 0x05,
+            Sr = 0x93,
+            WtPtr = 1,
+            GateTimer = 2,
+            FirstWave = 0x09,
+            DualLayerInstId = 2,
+            ExtraLayers = [new ExtraVoiceLayerSpec(InstId: 2, CrossChip: false, TargetChipOffset: 0, DetuneCents: -5991.5f, LayerVol: 10)],
+        };
+
+        var instruments = new List<InstrumentDef> { primInst, subInst };
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        var chInstAt = new int[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = Enumerable.Range(0, 8).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray();
+            chActiveEv[c] = new QuantizedEvent?[8];
+            chInstAt[c] = new int[8];
+        }
+        // Pitch 60 + (-60) = 0 < 12 -> out of range! Must be skipped, NOT clamped to MIDI 12 (+2st dissonant).
+        chRows[0][0] = new TrackerRow { Note = (byte)(Gt2Constants.NoteMin + (60 - Gt2Constants.MidiNoteOffset)), Inst = 1 };
+        chInstAt[0][0] = 1;
+        chActiveEv[0][0] = new QuantizedEvent { Id = 1, R0 = 0, R1 = 4, Pitch = 60, Vel = 100, Dyn = 1.0, Prog = 87, Trk = 0 };
+
+        int layered = Stage3Fx.ApplyDualVoiceLayering(
+            chRows, chActiveEv, chInstAt, totalRows: 8, instruments,
+            instMaxWtRel: new Dictionary<int, int> { [1] = 0, [2] = 2 },
+            audibilityMap: null, chTailRing: null, tables: tables, multispeed: 4);
+
+        Assert.Equal(0, layered);
+        Assert.Equal(Gt2Constants.NoteRest, chRows[1][0].Note);
+        Assert.Equal(Gt2Constants.NoteRest, chRows[2][0].Note);
+    }
+
+    [Fact]
+    public void FilterSovereignty_CountsActiveUsedInstruments_Not71ClassicSlots()
+    {
+        var tables = new SongTables();
+        tables.WtL.Add(0x21); tables.WtR.Add(0x00); tables.AppendWtJump(0);
+        // Active per-note filter at FTBL row 1 (LP cut=0x30 mask=0x07)
+        tables.FtL.Add(0x90); tables.FtR.Add(0x07);
+        tables.FtL.Add(0x00); tables.FtR.Add(0x30);
+        tables.AppendFtJump(0);
+        // Distinct section filter at FTBL row 4 (LP cut=0x60 mask=0x07)
+        tables.FtL.Add(0x90); tables.FtR.Add(0x07);
+        tables.FtL.Add(0x00); tables.FtR.Add(0x60);
+        tables.AppendFtJump(0);
+
+        // Start with 71 unused classic slots + 1 active SidFont instrument at ID 72 (high/long SR=93)
+        // and 1 unrelated dry instrument at ID 73 (mid/short SR=02, same BaseProg=87).
+        var instruments = new List<InstrumentDef>();
+        for (int i = 1; i <= 71; i++)
+            instruments.Add(new InstrumentDef { Id = i, Name = $"Classic{i}", Ad = 0x09, Sr = 0xA4, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 });
+        instruments.Add(new InstrumentDef
+        {
+            Id = 72, Name = "SF Lead HighLong", BaseProg = 87, Ad = 0x05, Sr = 0x93, WtPtr = 1, FtPtr = 1,
+            IsPerNoteFilter = true, SidFontEntryId = "gm:087", SidFontCellKey = "high/long/mid/retrigger",
+            GateTimer = 2, FirstWave = 0x09,
+        });
+        instruments.Add(new InstrumentDef
+        {
+            Id = 73, Name = "SF Lead MidShort", BaseProg = 87, Ad = 0x1A, Sr = 0x02, WtPtr = 1, FtPtr = 0,
+            IsPerNoteFilter = false, SidFontEntryId = "gm:087", SidFontCellKey = "mid/short/mid/retrigger",
+            GateTimer = 2, FirstWave = 0x09,
+        });
+
+        var chRows = new TrackerRow[3][];
+        for (int c = 0; c < 3; c++)
+            chRows[c] = Enumerable.Range(0, 8).Select(_ => new TrackerRow { Note = Gt2Constants.NoteRest }).ToArray();
+        // Row 0 has a conflicting 0x0A section filter on Ch0 while Ch1 plays Inst 72; Ch1 also plays Inst 72 at row 4 without conflict.
+        chRows[0][0] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetFilterPtr, Data = 4 };
+        chRows[1][0] = new TrackerRow { Note = Gt2Constants.NoteMin + 48, Inst = 72 };
+        chRows[1][4] = new TrackerRow { Note = Gt2Constants.NoteMin + 50, Inst = 72 };
+
+        Stage3Fx.EnforceChipZeroFilterConflicts(
+            chRows, totalRows: 8, instruments, tables, chipChTuple: null, dryTwinFallbacks: null);
+
+        // Because only 1 active instrument was used (far below 63!), FilterSovereignty must clone Inst 72 (preserving SR=93!)
+        // rather than triggering the 63-slot emergency fallback to Inst 73 (SR=02)!
+        byte resolvedInstId = chRows[1][0].Inst;
+        Assert.NotEqual((byte)73, resolvedInstId);
+        var resolvedDef = instruments.Single(i => i.Id == resolvedInstId);
+        Assert.Equal((byte)0x93, resolvedDef.Sr);
+        Assert.Equal(0, resolvedDef.FtPtr);
+    }
+
+    [Fact]
+    public void ArrangementTrellis_PercussionProtectsChipMasterVol_FromQuietSubLayerCrash()
+    {
+        // On 2-SID 8580 with active percussion on chip 1 (last chip), a quiet melodic sub-layer (LayerVol=2)
+        // must NOT crash chip 1's $D418 MasterVol to 2/15.
+        var tables = new SongTables();
+        tables.WtL.Add(0x21); tables.WtR.Add(0x00); tables.AppendWtJump(0);
+
+        var padSub = new InstrumentDef { Id = 2, Name = "SL1 Pad", Ad = 0x8A, Sr = 0xA8, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+        var padPrim = new InstrumentDef
+        {
+            Id = 1,
+            Name = "SF Pad",
+            BaseProg = 50,
+            Ad = 0x8A,
+            Sr = 0xA8,
+            WtPtr = 1,
+            GateTimer = 2,
+            FirstWave = 0x09,
+            PrimaryLayerVol = 15,
+            DualLayerInstId = 2,
+            ExtraLayers = [new ExtraVoiceLayerSpec(InstId: 2, CrossChip: true, TargetChipOffset: 1, DetuneCents: 0f, LayerVol: 2)],
+        };
+        var instruments = new List<InstrumentDef> { padPrim, padSub };
+
+        var ev = new QuantizedEvent { Id = 1, R0 = 0, R1 = 16, Pitch = 60, Vel = 100, Dyn = 0.8, Prog = 50, Trk = 0 };
+        var percEvs = Enumerable.Range(0, 8)
+            .Select(i => new QuantizedEvent { Id = 100 + i, R0 = i * 2, R1 = i * 2 + 1, Pitch = 36, RawDrumNote = 36, Vel = 110, Dyn = 1.0, Trk = 9, IsDrum = true })
+            .ToList();
+
+        var phrases = PhraseSegmenter.SegmentPhrases([ev], totalRows: 16, barRows: 8, secPerRow: 0.12, sf2Path: null, percEvents: percEvs);
+        var analyses = ArrangementTrellisOptimizer.AnalyzeTrackAmbitusAndCoherence(
+            [ev], secPerRow: 0.12, sidFontStack: null, numSids: 2, chipModels: ["8580", "8580"], filterAllowed: true, multispeed: 4);
+        var analysisByTrack = analyses.ToDictionary(a => a.TrackIndex);
+        var trellis = ArrangementTrellisOptimizer.OptimizeArrangement(
+            phrases, analysisByTrack, instruments, tables, sidFontStack: null,
+            numSids: 2, chipModels: ["8580", "8580"], filterAllowed: true, layering: true, multispeed: 4,
+            baselineEventInstMap: new Dictionary<int, int> { [1] = 1 },
+            stereoStage: StereoStageMode.Orchestral, allowDynamicMasterVol: true, audibilityMode: AudibilityMode.Conservative);
+
+        Assert.NotEmpty(trellis.PhraseDecisions);
+        byte percChipMv = trellis.PhraseDecisions[0].ChipMasterVols.GetValueOrDefault(1, (byte)15);
+        Assert.True(percChipMv >= 12, $"Percussion chip $D418 must stay high (>=12) despite quiet sub-layer, got {percChipMv}");
+    }
+
+    [Fact]
+    public void LoudnessProfiler_MeasureNoteEffectiveLufs_IsContinuousAcrossBaseS6And7()
+    {
+        if (!NativeDsp.IsAvailable())
+            Assert.Skip("NativeDsp unavailable");
+
+        var filtOff = new NativeFilterSpec();
+        var gS7 = new NativeSidGenome { Ad = 0x28, Sr = 0x74, GateTimer = 2, FirstWave = 0x09, WtLen = 1, WtLoop = -1, PtInit = 0x0800 };
+        var gS6 = new NativeSidGenome { Ad = 0x28, Sr = 0x64, GateTimer = 2, FirstWave = 0x09, WtLen = 1, WtLoop = -1, PtInit = 0x0800 };
+        unsafe
+        {
+            gS7.WtWave[0] = 0x21; gS7.WtNote[0] = 0x00;
+            gS6.WtWave[0] = 0x21; gS6.WtNote[0] = 0x00;
+        }
+
+        double lufsS7 = LoudnessProfiler.MeasureGenomeEffectiveLufs(in gS7, in filtOff, midiPitch: 60, gateSec: 0.50f, is6581: false, multispeed: 4);
+        double lufsS6 = LoudnessProfiler.MeasureGenomeEffectiveLufs(in gS6, in filtOff, midiPitch: 60, gateSec: 0.50f, is6581: false, multispeed: 4);
+
+        // Lowering S from 7 -> 6 must monotonically lower (never jump higher!) continuous note LUFS.
+        Assert.True(lufsS6 <= lufsS7 + 0.1, $"Continuous LUFS must decrease from S=7 ({lufsS7:F2}) to S=6 ({lufsS6:F2})");
+        Assert.True(lufsS7 - lufsS6 < 3.0, $"Continuous LUFS step S=7 -> S=6 must be smooth (got {lufsS7 - lufsS6:F2} dB)");
+    }
+
+    private static string WriteMinimalTestSf2(params int[] gmPrograms)
+    {
+        var progs = gmPrograms.Length > 0 ? gmPrograms.Distinct().OrderBy(p => p).ToArray() : [0];
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+
+        static byte[] MakeChunk(string id, byte[] payload)
+        {
+            using var c = new MemoryStream();
+            using var w = new BinaryWriter(c);
+            w.Write(System.Text.Encoding.ASCII.GetBytes(id));
+            w.Write((uint)payload.Length);
+            w.Write(payload);
+            if ((payload.Length & 1) != 0) w.Write((byte)0);
+            return c.ToArray();
+        }
+        static byte[] MakeList(string listType, byte[] body)
+        {
+            var payload = new byte[4 + body.Length];
+            System.Text.Encoding.ASCII.GetBytes(listType).CopyTo(payload, 0);
+            body.CopyTo(payload, 4);
+            return MakeChunk("LIST", payload);
+        }
+        static byte[] FixedName(string s)
+        {
+            var b = new byte[20];
+            var ascii = System.Text.Encoding.ASCII.GetBytes(s);
+            Array.Copy(ascii, b, Math.Min(ascii.Length, 19));
+            return b;
+        }
+        static byte[] Concat(params byte[][] parts)
+        {
+            var outBuf = new byte[parts.Sum(p => p.Length)];
+            int off = 0;
+            foreach (var p in parts) { p.CopyTo(outBuf, off); off += p.Length; }
+            return outBuf;
+        }
+
+        byte[] info = Concat(
+            MakeChunk("ifil", [2, 0, 1, 0]),
+            MakeChunk("isng", System.Text.Encoding.ASCII.GetBytes("EMU8000\0")),
+            MakeChunk("INAM", System.Text.Encoding.ASCII.GetBytes("TestSF2\0")));
+
+        const int nSamp = 200;
+        var smplMs = new MemoryStream((nSamp + 46) * 2);
+        using (var sw = new BinaryWriter(smplMs))
+        {
+            for (int i = 0; i < nSamp; i++)
+            {
+                double v = Math.Sin((i / 50.0) * 2.0 * Math.PI);
+                sw.Write((short)Math.Round(v * 16000.0));
+            }
+            for (int i = 0; i < 46; i++) sw.Write((short)0);
+        }
+        byte[] sdta = MakeChunk("smpl", smplMs.ToArray());
+
+        var phdrMs = new MemoryStream();
+        var pbagMs = new MemoryStream();
+        var pgenMs = new MemoryStream();
+        using (var pw = new BinaryWriter(phdrMs))
+        using (var pbw = new BinaryWriter(pbagMs))
+        using (var pgw = new BinaryWriter(pgenMs))
+        {
+            for (int i = 0; i < progs.Length; i++)
+            {
+                pw.Write(FixedName($"Prog{progs[i]}"));
+                pw.Write((ushort)progs[i]); // preset
+                pw.Write((ushort)0);        // bank 0
+                pw.Write((ushort)i);        // bag index
+                pw.Write(new byte[12]);
+
+                pbw.Write((ushort)i);       // gen index
+                pbw.Write((ushort)0);       // mod index
+
+                pgw.Write((ushort)41);      // instrument oper
+                pgw.Write((ushort)0);       // inst 0
+            }
+            pw.Write(FixedName("EOP"));
+            pw.Write((ushort)0);
+            pw.Write((ushort)0);
+            pw.Write((ushort)progs.Length);
+            pw.Write(new byte[12]);
+
+            pbw.Write((ushort)progs.Length);
+            pbw.Write((ushort)0);
+
+            pgw.Write((ushort)0);
+            pgw.Write((ushort)0);
+        }
+
+        var instMs = new MemoryStream();
+        using (var iw = new BinaryWriter(instMs))
+        {
+            iw.Write(FixedName("TestInst")); iw.Write((ushort)0);
+            iw.Write(FixedName("EOI")); iw.Write((ushort)1);
+        }
+        var ibagMs = new MemoryStream();
+        using (var ibw = new BinaryWriter(ibagMs))
+        {
+            ibw.Write((ushort)0); ibw.Write((ushort)0);
+            ibw.Write((ushort)3); ibw.Write((ushort)0);
+        }
+        var igenMs = new MemoryStream();
+        using (var igw = new BinaryWriter(igenMs))
+        {
+            igw.Write((ushort)54); igw.Write((ushort)1);  // sampleModes = loop
+            igw.Write((ushort)58); igw.Write((ushort)69); // overridingRootKey = 69
+            igw.Write((ushort)53); igw.Write((ushort)0);  // sampleID = 0
+            igw.Write((ushort)0); igw.Write((ushort)0);
+        }
+        var shdrMs = new MemoryStream();
+        using (var shw = new BinaryWriter(shdrMs))
+        {
+            shw.Write(FixedName("Sine"));
+            shw.Write((uint)0);
+            shw.Write((uint)nSamp);
+            shw.Write((uint)0);
+            shw.Write((uint)nSamp);
+            shw.Write((uint)22050);
+            shw.Write((byte)69);
+            shw.Write((sbyte)0);
+            shw.Write((ushort)0);
+            shw.Write((ushort)1);
+            shw.Write(new byte[46]);
+        }
+
+        byte[] pdta = Concat(
+            MakeChunk("phdr", phdrMs.ToArray()),
+            MakeChunk("pbag", pbagMs.ToArray()),
+            MakeChunk("pmod", new byte[10]),
+            MakeChunk("pgen", pgenMs.ToArray()),
+            MakeChunk("inst", instMs.ToArray()),
+            MakeChunk("ibag", ibagMs.ToArray()),
+            MakeChunk("imod", new byte[10]),
+            MakeChunk("igen", igenMs.ToArray()),
+            MakeChunk("shdr", shdrMs.ToArray()));
+
+        byte[] body = Concat(
+            System.Text.Encoding.ASCII.GetBytes("sfbk"),
+            MakeList("INFO", info),
+            MakeList("sdta", sdta),
+            MakeList("pdta", pdta));
+
+        bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
+        bw.Write((uint)body.Length);
+        bw.Write(body);
+
+        string path = Path.Combine(Path.GetTempPath(), $"chipforge_stage5a_test_{Guid.NewGuid():N}.sf2");
+        File.WriteAllBytes(path, ms.ToArray());
+        return path;
+    }
+
+    [Fact]
+    public void SidFontPostOptimizer_CalibrateTrackLoudnessAgainstSf2_AttenuatesSlowDecayPadAndPluckWithoutSmearingAttack()
+    {
+        Assert.True(NativeDsp.IsAvailable(), "NativeDsp must be available for SF2 loudness calibration tests");
+        string sf2 = WriteMinimalTestSf2(26, 50, 87);
+        try
+        {
+            var tables = new SongTables();
+            tables.WtL.Add(0x21); tables.WtR.Add(0x00); tables.AppendWtJump(0);
+
+            // Track 0: Loud foreground Lead (CC7=100, Vel=120, Bass/Lead)
+            // Track 1: Quiet background slow-decay SynthStrings pad (CC7=30, AD=9E = 15s decay, SR=EA)
+            // Track 2: Quiet background BaseS==0 pluck (CC7=30, AD=0A, SR=04)
+            var instLead = new InstrumentDef { Id = 1, Name = "Lead", BaseProg = 87, Ad = 0x05, Sr = 0x93, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+            var instPad = new InstrumentDef { Id = 2, Name = "SynthStrings", BaseProg = 50, Ad = 0x9E, Sr = 0xEA, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+            var instPluck = new InstrumentDef { Id = 3, Name = "Pluck", BaseProg = 26, Ad = 0x0A, Sr = 0x04, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+            var instruments = new List<InstrumentDef> { instLead, instPad, instPluck };
+
+            var evs = new List<QuantizedEvent>
+            {
+                new() { Id = 1, R0 = 0, R1 = 8, Pitch = 72, Vel = 120, Cc7 = 100, Cc11 = 127, Dyn = 1.0, Prog = 87, Trk = 0 },
+                new() { Id = 2, R0 = 0, R1 = 16, Pitch = 60, Vel = 100, Cc7 = 30, Cc11 = 127, Dyn = 0.25, Prog = 50, Trk = 1 },
+                new() { Id = 3, R0 = 0, R1 = 8, Pitch = 55, Vel = 90, Cc7 = 30, Cc11 = 127, Dyn = 0.22, Prog = 26, Trk = 2 },
+            };
+            var eventInstMap = new Dictionary<int, int> { [1] = 1, [2] = 2, [3] = 3 };
+
+            SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+                sf2, evs, percEvents: null, secPerRow: 0.08, multispeed: 4,
+                chipModels: ["8580"], eventInstMap, instruments, tables);
+
+            // Foreground lead stays untouched at full volume.
+            Assert.Equal((byte)0x93, instLead.Sr);
+
+            // Slow-decay pad (AD=9E SR=EA) must lower S AND shorten slow Decay proportionally so it leaves the 0xFF Attack peak!
+            Assert.True(instPad.BaseS < 0x0E, $"Quiet pad S should be attenuated below 14, got {instPad.BaseS}");
+            Assert.True((instPad.Ad & 0x0F) < 0x0E, $"Quiet slow-decay pad D should be shortened below 14, got {instPad.Ad & 0x0F}");
+
+            // BaseS==0 pluck (AD=0A SR=04) must shorten D while NEVER smearing Attack (A must remain 0!).
+            Assert.Equal(0, (instPluck.Ad >> 4) & 0x0F);
+            Assert.True((instPluck.Ad & 0x0F) < 0x0A, $"Quiet BaseS==0 pluck D should be shortened below 10, got {instPluck.Ad & 0x0F}");
+        }
+        finally
+        {
+            try { File.Delete(sf2); } catch { }
+        }
+    }
+
+    [Fact]
+    public void BuildJointPatchMoves_LeadVoiceNeverProposesWaveformSelfContrast()
+    {
+        var leadGenome = new NativeSidGenome
+        {
+            Ad = 0x05,
+            Sr = 0x94,
+            PtInit = 0x0800,
+            WtLen = 1,
+            WtLoop = -1,
+            GateTimer = 2,
+            FirstWave = 0x09,
+        };
+        unsafe
+        {
+            leadGenome.WtWave[0] = 0x41; // Pulse
+            leadGenome.WtNote[0] = 0x00;
+        }
+
+        var leadMoves = SongMixPostOptimizer.BuildJointPatchMoves(in leadGenome, in leadGenome, isBassRole: false, gateSec: 0.40f, isLeadVoice: true);
+        var accMoves = SongMixPostOptimizer.BuildJointPatchMoves(in leadGenome, in leadGenome, isBassRole: false, gateSec: 0.40f, isLeadVoice: false);
+
+        // Lead voice may refine ADSR Sustain/Release, but must NOT swap its own waveform family or PW against itself.
+        Assert.NotEmpty(leadMoves);
+        unsafe
+        {
+            Assert.All(leadMoves, m =>
+            {
+                Assert.Equal((byte)0x41, m.WtWave[0]);
+                Assert.Equal((ushort)0x0800, m.PtInit);
+            });
+            // Accompaniment sharing Pulse with Lead MUST still get waveform/PW contrast moves.
+            Assert.Contains(accMoves, m => (m.WtWave[0] & 0xF0) != 0x40);
+            Assert.Contains(accMoves, m => m.PtInit != 0x0800);
+        }
+    }
+
+    [Fact]
+    public void SidFontPostOptimizer_CalibrateTrackLoudnessAgainstSf2_AttenuatesSubLayerBaseS1AndHonorsMasterVolCredit()
+    {
+        Assert.True(NativeDsp.IsAvailable(), "NativeDsp must be available for SF2 loudness calibration tests");
+        string sf2 = WriteMinimalTestSf2(50, 87);
+        try
+        {
+            var tables = new SongTables();
+            tables.WtL.Add(0x21); tables.WtR.Add(0x00); tables.AppendWtJump(0);
+
+            // Track 0: Loud foreground Lead on Chip 0 (MasterVol=15)
+            // Track 1: Quiet pad with BaseS==1 (AD=4C SR=14) + sub-layer (Id=3, AD=4C SR=E4) on Chip 0 (MasterVol=15)
+            // Track 2: Quiet pad (AD=4C SR=E4) on Chip 0 (MasterVol=15) -> full S attenuation
+            // Track 3: Identical quiet pad (AD=4C SR=E4) on Chip 1 where $D418 MasterVol is already 3/15 (~ -14 dB) -> less S attenuation
+            var instLead = new InstrumentDef { Id = 1, Name = "Lead", BaseProg = 87, Ad = 0x05, Sr = 0x93, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+            var instBaseS1 = new InstrumentDef
+            {
+                Id = 2, Name = "QuietBaseS1", BaseProg = 50, Ad = 0x4C, Sr = 0x14, WtPtr = 1, GateTimer = 2, FirstWave = 0x09,
+                DualLayerInstId = 3,
+                ExtraLayers = [new ExtraVoiceLayerSpec(InstId: 3, CrossChip: false, TargetChipOffset: 0, DetuneCents: 0f, LayerVol: 12)],
+            };
+            var instSub = new InstrumentDef { Id = 3, Name = "QuietSub", BaseProg = 50, Ad = 0x4C, Sr = 0xE4, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+            var instFullMvChip = new InstrumentDef { Id = 4, Name = "FullMvChipPad", BaseProg = 50, Ad = 0x4C, Sr = 0xE4, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+            var instLowMvChip = new InstrumentDef { Id = 5, Name = "LowMvChipPad", BaseProg = 50, Ad = 0x4C, Sr = 0xE4, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+            var instruments = new List<InstrumentDef> { instLead, instBaseS1, instSub, instFullMvChip, instLowMvChip };
+
+            var evs = new List<QuantizedEvent>
+            {
+                new() { Id = 1, R0 = 0, R1 = 8, Pitch = 72, Vel = 120, Cc7 = 100, Cc11 = 127, Dyn = 1.0, Prog = 87, Trk = 0 },
+                new() { Id = 2, R0 = 0, R1 = 16, Pitch = 60, Vel = 100, Cc7 = 30, Cc11 = 127, Dyn = 0.25, Prog = 50, Trk = 1 },
+                new() { Id = 3, R0 = 0, R1 = 16, Pitch = 60, Vel = 100, Cc7 = 30, Cc11 = 127, Dyn = 0.25, Prog = 50, Trk = 2 },
+                new() { Id = 4, R0 = 0, R1 = 16, Pitch = 60, Vel = 100, Cc7 = 30, Cc11 = 127, Dyn = 0.25, Prog = 50, Trk = 3 },
+            };
+            var eventInstMap = new Dictionary<int, int> { [1] = 1, [2] = 2, [3] = 4, [4] = 5 };
+            var instToChip = new Dictionary<int, int> { [1] = 0, [2] = 0, [3] = 0, [4] = 0, [5] = 1 };
+            var mvTimeline = new Dictionary<(int ChipIdx, int Row), byte> { [(1, 0)] = 3 };
+
+            SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+                sf2, evs, percEvents: null, secPerRow: 0.08, multispeed: 4,
+                chipModels: ["8580", "8580"], eventInstMap, instruments, tables,
+                instToChip: instToChip, chipMasterVolTimeline: mvTimeline);
+
+            // BaseS==1 instrument must shorten slow Decay without raising Attack.
+            Assert.Equal(4, (instBaseS1.Ad >> 4) & 0x0F);
+            Assert.True((instBaseS1.Ad & 0x0F) < 0x0C, $"BaseS==1 quiet instrument must shorten Decay < 12, got {instBaseS1.Ad & 0x0F}");
+
+            // Sub-layer (Id=3) must also be attenuated alongside its primary (Id=2).
+            Assert.True(instSub.BaseS < 0x0E, $"Sub-layer BaseS should be attenuated below 14, got {instSub.BaseS}");
+
+            // Chip-1 pad already at $D418=3/15 (-14 dB) must be attenuated strictly LESS than identical Chip-0 pad (at $D418=15/15).
+            Assert.True(instLowMvChip.BaseS > instFullMvChip.BaseS,
+                $"Chip-1 pad already attenuated via $D418=3 should keep higher Sustain ({instLowMvChip.BaseS}) than identical Chip-0 pad ({instFullMvChip.BaseS})");
+        }
+        finally
+        {
+            try { File.Delete(sf2); } catch { }
+        }
+    }
+}

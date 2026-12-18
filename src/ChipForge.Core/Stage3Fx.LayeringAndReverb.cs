@@ -288,8 +288,9 @@ public static partial class Stage3Fx
                 if (noteR1 <= r)
                     continue;
 
-                if (srcDef.IsChord || srcDef.IsRingmodCarrier || srcDef.IsRingmodModulator ||
-                    RingmodFusedSkipInsts.Contains(srcInst))
+                if (srcDef.IsChord || srcDef.IsRingmodCarrier || srcDef.IsRingmodModulator
+                    || RingmodFusedSkipInsts.Contains(srcInst)
+                    || (atRmVar is null && (!string.IsNullOrEmpty(srcDef.SidFontEntryId) || srcDef.IsAutotunedPerc || srcDef.IsAutotunedMelodic)))
                     continue;
 
                 bool isPresetHarm = bellProg is { } bp && RingmodPresetHarmonicProfiles.ContainsKey(bp);
@@ -819,14 +820,20 @@ public static partial class Stage3Fx
                     if (chosenB is not { } cbChosen)
                         continue;
 
-                    if (spec.CrossChip)
-                        usedChips.Add(DualSid.SidChipOf(cbChosen));
-
                     var bDef = instruments[spec.InstId - 1];
                     int transposeSemis = (int)Math.Round(spec.DetuneCents / 100.0f);
                     float microDetuneCents = spec.DetuneCents - transposeSemis * 100.0f;
-                    int layerPitch = Math.Clamp(cPitch + transposeSemis, 12, 107);
+                    int rawLayerPitch = cPitch + transposeSemis;
+                    // Never clamp an out-of-range sub-layer onto MIDI 12/107 (which breaks negative-octave + WT
+                    // remainder cancellation into dissonant +2/+6 intervals); skip unplayable sub-layer notes cleanly.
+                    if (rawLayerPitch < Gt2Constants.MidiNoteOffset || rawLayerPitch > 107)
+                        continue;
+                    int layerPitch = rawLayerPitch;
                     int bNote = MidiParser.MidiPitchToGt(layerPitch, instMaxWtRel.GetValueOrDefault(spec.InstId, 0));
+
+                    if (spec.CrossChip)
+                        usedChips.Add(DualSid.SidChipOf(cbChosen));
+
                     chRows[cbChosen][r].Note = (byte)bNote;
                     chRows[cbChosen][r].Inst = (byte)spec.InstId;
 

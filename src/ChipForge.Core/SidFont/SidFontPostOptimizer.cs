@@ -31,7 +31,9 @@ public static class SidFontPostOptimizer
         Dictionary<(int SecId, string ProgKey), int>? existingChipAffinity = null,
         Dictionary<int, int>? existingSectionFtPtrs = null,
         Dictionary<int, Dictionary<int, int>>? existingSectionFtPtrsByChip = null,
-        IReadOnlyDictionary<int, int>? percInstMap = null)
+        IReadOnlyDictionary<int, int>? percInstMap = null,
+        IReadOnlyDictionary<int, Stage3Fx.DryTwinFallback>? dryTwinMap = null,
+        string? sf2Path = null)
     {
         string[] effectiveChipModels = chipModels is { Length: > 0 }
             ? chipModels
@@ -253,6 +255,27 @@ public static class SidFontPostOptimizer
                 sectionFtPtrs[kv.Key] = kv.Value;
         }
 
+        // 2.5 Unnormalized SF2-to-SID track loudness calibration (AD/SR hardware shaping for quiet tracks
+        // including slow-decay pads like AD=9E and BaseS==0 plucks — never smearing pluck Attack).
+        if (canMeasureNativeLufs && eventInstMap.Count > 0 && request.ActiveCleanEvents.Count > 0
+            && !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
+        {
+            CalibrateTrackLoudnessAgainstSf2(
+                sf2Path,
+                request.ActiveCleanEvents,
+                request.PercEvents,
+                request.SecPerRow,
+                request.Multispeed,
+                effectiveChipModels,
+                eventInstMap,
+                instruments,
+                tables,
+                dryTwinMap,
+                chipAffinity,
+                ResolveSectionId,
+                BuildProgKey);
+        }
+
         // 3. Song-calibrated LUFS profiling on actually played notes
         if (canMeasureNativeLufs && eventInstMap.Count > 0 && request.ActiveCleanEvents.Count > 0)
         {
@@ -342,6 +365,321 @@ public static class SidFontPostOptimizer
             ChipAffinityMap: chipAffinity is { Count: > 0 } ? chipAffinity : null,
             SectionFtPtrs: sectionFtPtrs is { Count: > 0 } ? sectionFtPtrs : null,
             SectionFtPtrsByChip: hasAnyFt ? sectionFtPtrsByChip : null);
+    }
+
+    /// <summary>
+    /// Calibrates exported melodic SID instruments against true UNNORMALIZED SoundFont track loudness
+    /// (preserving intrinsic SF2 preset gain + MIDI Velocity, CC7, and CC11).
+    /// Applies hardware-accurate attenuation when a track's SID output exceeds its SF2 balance by &gt; 2.5 dB:
+    /// scales 4-bit Sustain (<c>S</c>), shortens slow Decay (<c>D &gt;= 6</c>) so pads actually leave the
+    /// <c>0xFF</c> Attack peak, and shortens <c>D</c> on <c>BaseS == 0</c> plucks without smearing Attack.
+    /// </summary>
+    internal static void CalibrateTrackLoudnessAgainstSf2(
+        string sf2Path,
+        IReadOnlyList<QuantizedEvent> melodicEvents,
+        IReadOnlyList<QuantizedEvent>? percEvents,
+        double secPerRow,
+        int multispeed,
+        string[] chipModels,
+        IReadOnlyDictionary<int, int> eventInstMap,
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        IReadOnlyDictionary<int, Stage3Fx.DryTwinFallback>? dryTwinMap = null,
+        Dictionary<(int SecId, string ProgKey), int>? chipAffinity = null,
+        Func<int, int>? resolveSectionId = null,
+        Func<QuantizedEvent, string>? buildProgKey = null,
+        IReadOnlyDictionary<int, int>? instToChip = null,
+        IReadOnlyDictionary<(int ChipIdx, int Row), byte>? chipMasterVolTimeline = null)
+    {
+        if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path) || melodicEvents.Count == 0)
+            return;
+
+        const uint ProbeSr = 22050;
+        var trackSf2Lufs = new Dictionary<int, double>();
+        var trackSidLufs = new Dictionary<int, double>();
+        var instOwnerTracks = new Dictionary<int, HashSet<int>>();
+        var trackDominantInst = new Dictionary<int, int>();
+
+        // Pre-index $D418 master volume changes per chip so tracks already attenuated on low-$D418 chips
+        // are not double-attenuated via Sustain/Decay.
+        Dictionary<int, List<(int Row, byte Vol)>>? masterVolByChip = null;
+        if (chipMasterVolTimeline is { Count: > 0 })
+        {
+            masterVolByChip = new Dictionary<int, List<(int Row, byte Vol)>>();
+            foreach (var ((cIdx, rRow), vol) in chipMasterVolTimeline)
+            {
+                if (!masterVolByChip.TryGetValue(cIdx, out var list))
+                {
+                    list = [];
+                    masterVolByChip[cIdx] = list;
+                }
+                list.Add((rRow, vol));
+            }
+            foreach (var list in masterVolByChip.Values)
+                list.Sort((a, b) => a.Row.CompareTo(b.Row));
+        }
+
+        byte ResolveMasterVolAtRow(int chipIdx, int row)
+        {
+            if (masterVolByChip is null || !masterVolByChip.TryGetValue(chipIdx, out var list) || list.Count == 0)
+                return 15;
+            byte cur = 15;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Row <= row)
+                    cur = list[i].Vol;
+                else
+                    break;
+            }
+            return Math.Clamp(cur, (byte)1, (byte)15);
+        }
+
+        foreach (var grp in melodicEvents.GroupBy(e => e.Trk))
+        {
+            var evs = grp.ToList();
+            if (evs.Count == 0)
+                continue;
+
+            int trk = grp.Key;
+            int prog = evs.GroupBy(e => e.Prog).OrderByDescending(g => g.Count()).First().Key;
+            var pitches = evs.Select(e => e.Pitch).OrderBy(p => p).ToList();
+            var vels = evs.Select(e => e.Vel).OrderBy(v => v).ToList();
+            var cc7s = evs.Select(e => e.Cc7).OrderBy(v => v).ToList();
+            var cc11s = evs.Select(e => e.Cc11).OrderBy(v => v).ToList();
+            var gates = evs.Select(e => (float)Math.Clamp(Math.Max(1, e.R1 - e.R0) * secPerRow, 0.08, 1.5)).OrderBy(g => g).ToList();
+
+            int medPitch = pitches[pitches.Count / 2];
+            int medVel = Math.Clamp(vels[vels.Count / 2], 1, 127);
+            int medCc7 = Math.Clamp(cc7s[cc7s.Count / 2], 0, 127);
+            int medCc11 = Math.Clamp(cc11s[cc11s.Count / 2], 0, 127);
+            float medGate = gates[gates.Count / 2];
+
+            // Map every instrument used by this track (prevent attenuating instruments shared with loud tracks).
+            var instCounts = new Dictionary<int, int>();
+            foreach (var ev in evs)
+            {
+                if (!eventInstMap.TryGetValue(ev.Id, out int iid) || iid < 1 || iid > instruments.Count)
+                    continue;
+                instCounts[iid] = instCounts.GetValueOrDefault(iid) + 1;
+                if (!instOwnerTracks.TryGetValue(iid, out var owners))
+                {
+                    owners = [];
+                    instOwnerTracks[iid] = owners;
+                }
+                owners.Add(trk);
+            }
+            if (instCounts.Count == 0)
+                continue;
+
+            int domInstId = instCounts.OrderByDescending(kv => kv.Value).First().Key;
+            trackDominantInst[trk] = domInstId;
+
+            float[] rawSf2 = NativeDsp.RenderSf2ProbeRaw(
+                sf2Path, [prog], medPitch, medGate, medGate + 0.25f, ProbeSr, isPerc: false, medVel, medCc7, medCc11);
+            if (rawSf2.Length == 0)
+                continue;
+            double sf2Db = LoudnessProfiler.MeasureNoteEffectiveLufs(rawSf2, ProbeSr);
+            if (!double.IsFinite(sf2Db) || sf2Db <= -59.0)
+                continue;
+
+            var instDef = instruments[domInstId - 1];
+            int chipIdx = 0;
+            if (chipModels.Length > 1)
+            {
+                if (instToChip is not null && instToChip.TryGetValue(domInstId, out int mappedChip))
+                {
+                    chipIdx = Math.Clamp(mappedChip, 0, chipModels.Length - 1);
+                }
+                else if (chipAffinity is not null && resolveSectionId is not null && buildProgKey is not null)
+                {
+                    var repEv = evs[evs.Count / 2];
+                    chipIdx = Math.Clamp(chipAffinity.GetValueOrDefault((resolveSectionId(repEv.R0), buildProgKey(repEv)), 0), 0, chipModels.Length - 1);
+                }
+            }
+            bool is6581 = chipModels[chipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
+
+            try
+            {
+                var (genome, filter, _, _) = GenomeTables.ReadGenomeDetailed(instDef, tables, multispeed);
+                if (instDef.PrimaryLayerVol is >= 1 and < 15)
+                {
+                    int bS = (genome.Sr >> 4) & 0x0F;
+                    int bR = genome.Sr & 0x0F;
+                    if (bS > 0)
+                    {
+                        int scS = Math.Max(1, Math.Min(bS, (int)(bS * (instDef.PrimaryLayerVol / 15.0) + 0.5)));
+                        genome.Sr = (byte)((scS << 4) | bR);
+                    }
+                }
+                double sidDb = LoudnessProfiler.MeasureGenomeEffectiveLufs(
+                    in genome, in filter, medPitch, medGate, is6581, multispeed, ProbeSr);
+                if (double.IsFinite(sidDb) && sidDb > -59.0)
+                {
+                    if (masterVolByChip is not null)
+                    {
+                        var vols = evs.Select(e => ResolveMasterVolAtRow(chipIdx, e.R0)).OrderBy(v => v).ToList();
+                        byte medMasterVol = vols[vols.Count / 2];
+                        if (medMasterVol < 15)
+                            sidDb += 20.0 * Math.Log10(medMasterVol / 15.0);
+                    }
+                    trackSf2Lufs[trk] = sf2Db;
+                    trackSidLufs[trk] = sidDb;
+                }
+            }
+            catch
+            {
+                // Skip track if native measurement fails.
+            }
+        }
+
+        if (trackSf2Lufs.Count < 2)
+            return;
+
+        double maxSf2 = trackSf2Lufs.Values.Max();
+        // Also sample foreground percussion SF2 level if present so quiet melodic tracks calibrate against
+        // drums too when drums are the loudest foreground element in the MIDI.
+        if (percEvents is { Count: > 0 })
+        {
+            var topDrums = percEvents
+                .Where(e => (e.RawDrumNote ?? e.Pitch) is >= 35 and <= 81)
+                .GroupBy(e => e.RawDrumNote ?? e.Pitch)
+                .OrderByDescending(g => g.Count())
+                .Take(3);
+            foreach (var dg in topDrums)
+            {
+                var dEvs = dg.ToList();
+                int dVel = Math.Clamp(dEvs.Select(e => e.Vel).OrderBy(v => v).ElementAt(dEvs.Count / 2), 1, 127);
+                int dCc7 = Math.Clamp(dEvs.Select(e => e.Cc7).OrderBy(v => v).ElementAt(dEvs.Count / 2), 0, 127);
+                int dCc11 = Math.Clamp(dEvs.Select(e => e.Cc11).OrderBy(v => v).ElementAt(dEvs.Count / 2), 0, 127);
+                float[] rawDrum = NativeDsp.RenderSf2ProbeRaw(
+                    sf2Path, [], dg.Key, 0.22f, 0.45f, ProbeSr, isPerc: true, dVel, dCc7, dCc11);
+                if (rawDrum.Length > 0)
+                {
+                    double drumDb = LoudnessProfiler.MeasureNoteEffectiveLufs(rawDrum, ProbeSr);
+                    if (double.IsFinite(drumDb) && drumDb > maxSf2)
+                        maxSf2 = drumDb;
+                }
+            }
+        }
+
+        // Compute foreground reference (sidDb - sf2Db) across active foreground melodic tracks
+        // (within 8 dB of loudest track in SF2). Because SID cannot boost above BaseS=15, anchor to
+        // the quietest foreground melodic offset (bounded to 6 dB below the hottest foreground track
+        // so one ultra-quiet outlier cannot over-attenuate the entire mix).
+        var fgOffsets = new List<double>();
+        foreach (var (trk, sf2Db) in trackSf2Lufs)
+        {
+            if (sf2Db >= maxSf2 - 8.0 && trackSidLufs.TryGetValue(trk, out double sidDb))
+                fgOffsets.Add(sidDb - sf2Db);
+        }
+        if (fgOffsets.Count == 0)
+        {
+            foreach (var (trk, sf2Db) in trackSf2Lufs)
+            {
+                if (trackSidLufs.TryGetValue(trk, out double sidDb))
+                    fgOffsets.Add(sidDb - sf2Db);
+            }
+        }
+        if (fgOffsets.Count == 0)
+            return;
+
+        double anchorOffset = Math.Max(fgOffsets.Min(), fgOffsets.Max() - 6.0);
+        var trackExcessDb = new Dictionary<int, double>();
+        foreach (var (trk, sf2Db) in trackSf2Lufs)
+        {
+            if (!trackSidLufs.TryGetValue(trk, out double sidDb))
+                continue;
+            double excess = (sidDb - sf2Db) - anchorOffset;
+            trackExcessDb[trk] = Math.Clamp(excess, 0.0, 18.0);
+        }
+
+        // Pass 1 (order-independent): aggregate the MINIMUM required attenuation across all owners
+        // of every primary instrument, its DryTwin, and its sub-layers (DualLayerInstId / ExtraLayers).
+        var minExcessByInstId = new Dictionary<int, double>();
+        void ConstrainInstExcess(int id, double excess)
+        {
+            if (id < 1 || id > instruments.Count)
+                return;
+            if (minExcessByInstId.TryGetValue(id, out double cur))
+                minExcessByInstId[id] = Math.Min(cur, excess);
+            else
+                minExcessByInstId[id] = excess;
+        }
+
+        foreach (var (instId, owners) in instOwnerTracks)
+        {
+            if (instId < 1 || instId > instruments.Count)
+                continue;
+            double minExcess = double.PositiveInfinity;
+            foreach (int trk in owners)
+            {
+                if (trackExcessDb.TryGetValue(trk, out double ex))
+                    minExcess = Math.Min(minExcess, ex);
+                else
+                    minExcess = 0.0;
+            }
+            if (!double.IsFinite(minExcess))
+                minExcess = 0.0;
+
+            ConstrainInstExcess(instId, minExcess);
+
+            // Propagate constraint deterministically to DryTwin and sub-layers so shared targets
+            // take the minimum across all referencing primaries regardless of dictionary iteration order.
+            if (dryTwinMap is not null && dryTwinMap.TryGetValue(instId, out var dryFb))
+                ConstrainInstExcess(dryFb.DryInstId, minExcess);
+
+            var primaryIns = instruments[instId - 1];
+            if (primaryIns.DualLayerInstId is int dlId && dlId >= 1 && dlId <= instruments.Count)
+                ConstrainInstExcess(dlId, minExcess);
+            if (primaryIns.ExtraLayers is { Count: > 0 } extras)
+            {
+                foreach (var exLayer in extras)
+                    ConstrainInstExcess(exLayer.InstId, minExcess);
+            }
+        }
+
+        // Pass 2: apply continuous hardware-accurate attenuation once per instrument in deterministic ID order.
+        foreach (var (instId, attenDb) in minExcessByInstId.OrderBy(kv => kv.Key))
+        {
+            if (attenDb <= 2.5)
+                continue;
+
+            var ins = instruments[instId - 1];
+            if (ins.IsAutotunedPerc || ins.IsRingmodModulator)
+                continue;
+
+            int baseA = (ins.Ad >> 4) & 0x0F;
+            int baseD = ins.Ad & 0x0F;
+            int baseS = (ins.Sr >> 4) & 0x0F;
+            int baseR = ins.Sr & 0x0F;
+
+            if (baseS >= 2)
+            {
+                double gain = Math.Pow(10.0, -attenDb / 20.0);
+                int targetS = Math.Clamp((int)Math.Round(baseS * gain), 1, baseS);
+                if (targetS < baseS)
+                {
+                    ins.Sr = (byte)((targetS << 4) | baseR);
+                    // Hardware SID physics: Attack always charges to 0xFF before decaying to S.
+                    // Shorten slow Decay (D >= 6) proportionally to attenDb so pads physically leave
+                    // the 0xFF peak and settle at targetS without abruptly collapsing mild adjustments.
+                    if (baseD >= 6)
+                    {
+                        int dDrop = Math.Clamp((int)Math.Round(attenDb / 1.8), 1, Math.Max(1, baseD - 3));
+                        int targetD = Math.Max(3, baseD - dDrop);
+                        ins.Ad = (byte)((baseA << 4) | targetD);
+                    }
+                }
+            }
+            else if (baseD >= 5)
+            {
+                // BaseS == 0 (AD pluck) or BaseS == 1 (already minimum non-zero sustain):
+                // shorten Decay proportionally while NEVER raising Attack (preserves transient).
+                int dDrop = Math.Clamp((int)Math.Round(attenDb / 3.5), 1, Math.Max(1, baseD - 3));
+                int targetD = Math.Max(3, baseD - dDrop);
+                ins.Ad = (byte)((baseA << 4) | targetD);
+            }
+        }
     }
 
     internal static string BuildProgKey(QuantizedEvent ev) =>

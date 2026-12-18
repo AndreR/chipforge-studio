@@ -220,9 +220,9 @@ fn peak_normalize_mono(mono: &mut [f32], target_peak: f32) {
     }
 }
 
-/// Renders a single probe note (or layered programs) using `rustysynth` with explicit MIDI velocity (`1..=127`).
+/// Internal SF2 single-note renderer with explicit MIDI velocity, CC7, CC11, and optional 0.85 peak normalization.
 #[allow(clippy::too_many_arguments)]
-pub fn render_sf2_probe_with_vel(
+fn render_sf2_probe_core(
     sf2_path: &str,
     progs: &[i32],
     midi_pitch: i32,
@@ -231,6 +231,9 @@ pub fn render_sf2_probe_with_vel(
     sample_rate: u32,
     is_perc: bool,
     velocity: u8,
+    cc7: u8,
+    cc11: u8,
+    normalize_peak: bool,
 ) -> Result<Vec<f32>, String> {
     let sf2 = load_soundfont_cached(sf2_path)?;
     let sr = sample_rate.max(8000);
@@ -245,13 +248,26 @@ pub fn render_sf2_probe_with_vel(
 
     let pitch = midi_pitch.clamp(0, 127);
     let vel = velocity.clamp(1, 127) as i32;
+    let cc7_i32 = cc7.min(127) as i32;
+    let cc11_i32 = cc11.min(127) as i32;
     let mut active_channels: Vec<i32> = Vec::new();
 
+    let apply_ccs = |s: &mut Synthesizer, ch: i32| {
+        if cc7_i32 != 100 {
+            s.process_midi_message(ch, 0xB0, 7, cc7_i32);
+        }
+        if cc11_i32 != 127 {
+            s.process_midi_message(ch, 0xB0, 11, cc11_i32);
+        }
+    };
+
     if is_perc {
+        apply_ccs(&mut synth, 9);
         synth.note_on(9, pitch, vel);
         active_channels.push(9);
     } else if progs.is_empty() {
         synth.process_midi_message(0, 0xC0, 0, 0);
+        apply_ccs(&mut synth, 0);
         synth.note_on(0, pitch, vel);
         active_channels.push(0);
     } else {
@@ -263,6 +279,7 @@ pub fn render_sf2_probe_with_vel(
             let ch_i32 = ch as i32;
             let p_clamped = prog.clamp(0, 127);
             synth.process_midi_message(ch_i32, 0xC0, p_clamped, 0);
+            apply_ccs(&mut synth, ch_i32);
             synth.note_on(ch_i32, pitch, vel);
             active_channels.push(ch_i32);
         }
@@ -288,11 +305,50 @@ pub fn render_sf2_probe_with_vel(
         mono[i] = 0.5 * (left[i] + right[i]);
     }
 
-    // Peak-normalize non-silent SF2 probe renders (`peak > 1e-5`) to 0.85 so quiet presets
-    // (e.g. MuseScore Piano ~ -51 dB) stay well above loss floors and match A/B WAV loudness.
-    peak_normalize_mono(&mut mono, 0.85);
+    if normalize_peak {
+        // Peak-normalize non-silent SF2 probe renders (`peak > 1e-5`) to 0.85 so quiet presets
+        // (e.g. MuseScore Piano ~ -51 dB) stay well above loss floors and match A/B WAV loudness.
+        peak_normalize_mono(&mut mono, 0.85);
+    }
 
     Ok(mono)
+}
+
+/// Renders a single probe note (or layered programs) using `rustysynth` with explicit MIDI velocity (`1..=127`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_sf2_probe_with_vel(
+    sf2_path: &str,
+    progs: &[i32],
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    is_perc: bool,
+    velocity: u8,
+) -> Result<Vec<f32>, String> {
+    render_sf2_probe_core(
+        sf2_path, progs, midi_pitch, gate_sec, total_sec, sample_rate, is_perc, velocity, 100, 127, true,
+    )
+}
+
+/// Renders an UNNORMALIZED single probe note with explicit MIDI velocity, CC7 (Channel Volume),
+/// and CC11 (Expression) to preserve true SoundFont preset loudness for song-mix calibration.
+#[allow(clippy::too_many_arguments)]
+pub fn render_sf2_probe_raw(
+    sf2_path: &str,
+    progs: &[i32],
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    is_perc: bool,
+    velocity: u8,
+    cc7: u8,
+    cc11: u8,
+) -> Result<Vec<f32>, String> {
+    render_sf2_probe_core(
+        sf2_path, progs, midi_pitch, gate_sec, total_sec, sample_rate, is_perc, velocity, cc7, cc11, false,
+    )
 }
 
 /// Renders a multi-layer SF2 combo probe by synthesizing each `Sf2MixLayer` on an isolated

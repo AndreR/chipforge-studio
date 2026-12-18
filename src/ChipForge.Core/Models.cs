@@ -58,6 +58,8 @@ public sealed class QuantizedEvent
     public int? ForcedInst { get; set; }
     public int Pan { get; set; } = 64;
     public int Cc1 { get; set; }
+    public int Cc7 { get; set; } = 100;
+    public int Cc11 { get; set; } = 127;
     public int Pb { get; set; }
     public bool IsAccompaniment { get; set; }
     public bool IsChord { get; set; }
@@ -108,6 +110,8 @@ public sealed class QuantizedEvent
         ForcedInst = ForcedInst,
         Pan = Pan,
         Cc1 = Cc1,
+        Cc7 = Cc7,
+        Cc11 = Cc11,
         Pb = Pb,
         IsAccompaniment = IsAccompaniment,
         IsChord = IsChord,

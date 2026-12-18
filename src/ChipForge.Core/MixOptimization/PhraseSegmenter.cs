@@ -14,6 +14,9 @@ public sealed record TrackAmbitusStats
     public int MinVel { get; init; }
     public int MedianVel { get; init; }
     public int MaxVel { get; init; }
+    public int MedianCc7 { get; init; } = 100;
+    public int MedianCc11 { get; init; } = 127;
+    public double? RawSf2LufsDb { get; set; }
     public double MinGateSec { get; init; }
     public double MedianGateSec { get; init; }
     public double MaxGateSec { get; init; }
@@ -55,7 +58,7 @@ public sealed record MusicalPhrase
 /// </summary>
 public static class PhraseSegmenter
 {
-    private readonly record struct ProbeCacheKey(int Program, int Pitch, int GateMs, int Vel, bool Legato);
+    private readonly record struct ProbeCacheKey(int Program, int Pitch, int GateMs, int Vel, int Cc7, int Cc11, bool Legato);
 
     /// <summary>
     /// Segments <paramref name="events"/> into bar-aligned <see cref="MusicalPhrase"/> regions.
@@ -210,7 +213,7 @@ public static class PhraseSegmenter
         if (rawRanges.Count == 0)
             rawRanges.Add((0, numBars, false));
 
-        var probeCache = new Dictionary<ProbeCacheKey, double>();
+        var probeCache = new Dictionary<ProbeCacheKey, (double Lufs, bool IsRaw)>();
         bool canUseSf2 = !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path) && NativeDsp.IsAvailable();
         var phrases = new List<MusicalPhrase>(rawRanges.Count);
 
@@ -303,7 +306,7 @@ public static class PhraseSegmenter
         ArgumentNullException.ThrowIfNull(trackAmbitus);
 
         bool canUseSf2 = !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path) && NativeDsp.IsAvailable();
-        var cache = new Dictionary<ProbeCacheKey, double>();
+        var cache = new Dictionary<ProbeCacheKey, (double Lufs, bool IsRaw)>();
         return ComputeLoudnessWeightedProminenceInternal(
             phraseEvents,
             trackAmbitus,
@@ -335,6 +338,8 @@ public static class PhraseSegmenter
         {
             var pitches = new int[evs.Count];
             var vels = new int[evs.Count];
+            var cc7s = new int[evs.Count];
+            var cc11s = new int[evs.Count];
             var dyns = new double[evs.Count];
             var gates = new double[evs.Count];
             var activeRowSet = new HashSet<int>();
@@ -352,6 +357,8 @@ public static class PhraseSegmenter
                 var ev = evs[i];
                 pitches[i] = ev.Pitch;
                 vels[i] = Math.Clamp(ev.Vel, 1, 127);
+                cc7s[i] = Math.Clamp(ev.Cc7, 0, 127);
+                cc11s[i] = Math.Clamp(ev.Cc11, 0, 127);
                 dyns[i] = Math.Clamp(ev.Dyn, 0.05, 1.0);
                 gates[i] = Math.Max(1, ev.R1 - ev.R0) * secPerRow;
 
@@ -381,6 +388,8 @@ public static class PhraseSegmenter
 
             Array.Sort(pitches);
             Array.Sort(vels);
+            Array.Sort(cc7s);
+            Array.Sort(cc11s);
             Array.Sort(dyns);
             Array.Sort(gates);
 
@@ -395,6 +404,8 @@ public static class PhraseSegmenter
                 MinVel = vels[0],
                 MedianVel = vels[mid],
                 MaxVel = vels[^1],
+                MedianCc7 = cc7s[mid],
+                MedianCc11 = cc11s[mid],
                 MinGateSec = gates[0],
                 MedianGateSec = gates[mid],
                 MaxGateSec = gates[^1],
@@ -420,7 +431,7 @@ public static class PhraseSegmenter
         IReadOnlyDictionary<int, TrackAmbitusStats> trackAmbitus,
         double secPerRow,
         string? sf2Path,
-        Dictionary<ProbeCacheKey, double> probeCache)
+        Dictionary<ProbeCacheKey, (double Lufs, bool IsRaw)> probeCache)
     {
         var rawWeights = new Dictionary<int, double>(trackAmbitus.Count);
         if (trackAmbitus.Count == 0)
@@ -433,7 +444,9 @@ public static class PhraseSegmenter
         foreach (var (trk, stats) in trackAmbitus)
         {
             double roleWeight = ResolveRoleWeight(stats);
-            double exprGain = Math.Clamp((stats.MedianVel / 127.0) * stats.MedianDyn, 0.05, 1.0);
+            double exprGain = Math.Clamp(
+                (stats.MedianVel / 127.0) * (stats.MedianCc7 / 127.0) * (stats.MedianCc11 / 127.0),
+                0.05, 1.0);
             double activityFactor = 0.85 + 0.15 * Math.Clamp(stats.ActiveRows / (double)maxActiveRows, 0.0, 1.0);
             double perceptualLoudness = exprGain;
 
@@ -442,37 +455,56 @@ public static class PhraseSegmenter
                 double gateSec = Math.Clamp(stats.MedianGateSec, 0.08, 1.40);
                 int gateMs = (int)Math.Round(gateSec * 1000.0);
                 int vel = Math.Clamp(stats.MedianVel, 1, 127);
-                var cacheKey = new ProbeCacheKey(stats.DominantProgram, stats.MedianPitch, gateMs, vel, stats.IsLegatoDominant);
+                int cc7 = Math.Clamp(stats.MedianCc7, 0, 127);
+                int cc11 = Math.Clamp(stats.MedianCc11, 0, 127);
+                var cacheKey = new ProbeCacheKey(stats.DominantProgram, stats.MedianPitch, gateMs, vel, cc7, cc11, stats.IsLegatoDominant);
 
-                if (!probeCache.TryGetValue(cacheKey, out double probeLufs))
+                if (!probeCache.TryGetValue(cacheKey, out var cachedProbe))
                 {
-                    float[] wav = SidFontRenderer.RenderSf2ReferenceMono(
+                    float[] rawWav = NativeDsp.RenderSf2ProbeRaw(
                         sf2Path,
-                        stats.DominantProgram,
-                        isPercussion: false,
+                        [stats.DominantProgram],
                         stats.MedianPitch,
                         (float)gateSec,
+                        (float)(gateSec + 0.25),
                         sampleRate: 22050,
-                        midiVelocity: vel,
-                        legato: stats.IsLegatoDominant);
+                        isPerc: false,
+                        velocity: vel,
+                        cc7: cc7,
+                        cc11: cc11);
 
-                    if (wav.Length > 0)
+                    double probeLufs;
+                    bool isRaw = rawWav.Length > 0;
+                    if (isRaw)
                     {
-                        probeLufs = MeasureProbeLufsForGate(wav, gateSec, sampleRate: 22050);
+                        probeLufs = LoudnessProfiler.MeasureNoteEffectiveLufs(rawWav, sampleRate: 22050);
                     }
                     else
                     {
-                        probeLufs = double.NaN;
+                        float[] wav = SidFontRenderer.RenderSf2ReferenceMono(
+                            sf2Path,
+                            stats.DominantProgram,
+                            isPercussion: false,
+                            stats.MedianPitch,
+                            (float)gateSec,
+                            sampleRate: 22050,
+                            midiVelocity: vel,
+                            legato: stats.IsLegatoDominant);
+
+                        probeLufs = wav.Length > 0
+                            ? MeasureProbeLufsForGate(wav, gateSec, sampleRate: 22050)
+                                + 20.0 * Math.Log10(Math.Max(0.10, (cc7 / 127.0) * (cc11 / 127.0)))
+                            : double.NaN;
                     }
-                    probeCache[cacheKey] = probeLufs;
+                    cachedProbe = (probeLufs, isRaw);
+                    probeCache[cacheKey] = cachedProbe;
                 }
 
-                if (double.IsFinite(probeLufs) && probeLufs > -49.0)
+                if (double.IsFinite(cachedProbe.Lufs) && cachedProbe.Lufs > -59.0)
                 {
-                    // Apply phrase dynamics scaling on top of MIDI velocity-rendered SF2 loudness,
-                    // then convert dB LUFS to Stevens perceptual loudness (doubles every +10 dB).
-                    double effectiveLufs = probeLufs + 20.0 * Math.Log10(Math.Max(0.10, stats.MedianDyn));
-                    double soneLike = Math.Pow(10.0, Math.Clamp(effectiveLufs + 36.0, 0.0, 36.0) * 0.030103);
+                    if (cachedProbe.IsRaw)
+                        stats.RawSf2LufsDb = cachedProbe.Lufs;
+                    double soneLike = Math.Pow(10.0, Math.Clamp(cachedProbe.Lufs + 54.0, 0.0, 54.0) * 0.030103);
                     perceptualLoudness = Math.Max(0.08, soneLike);
                 }
             }
