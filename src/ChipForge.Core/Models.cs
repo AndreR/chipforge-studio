@@ -3,6 +3,9 @@ using ChipForge.Core.SidFont;
 
 namespace ChipForge.Core;
 
+public sealed record PitchBendPoint(int DeltaTick, double Semitones);
+public sealed record PitchBendRowPoint(double DeltaRow, double Semitones);
+
 public sealed record MidiNoteRaw(
     int StartTick,
     int DurTick,
@@ -13,7 +16,10 @@ public sealed record MidiNoteRaw(
     int Cc11,
     int Cc1,
     int PitchBend,
-    int? RawDrumNote = null
+    int? RawDrumNote = null,
+    IReadOnlyList<PitchBendPoint>? PitchBendCurve = null,
+    int PortamentoTime = 0,
+    int? PortamentoSourceNote = null
 );
 
 public sealed class MidiMetadata
@@ -61,6 +67,9 @@ public sealed class QuantizedEvent
     public int Cc7 { get; set; } = 100;
     public int Cc11 { get; set; } = 127;
     public int Pb { get; set; }
+    public IReadOnlyList<PitchBendRowPoint>? PbCurve { get; set; }
+    public int PortaTime { get; set; }
+    public int? PortaSourceNote { get; set; }
     public bool IsAccompaniment { get; set; }
     public bool IsChord { get; set; }
     public bool IsBassRole { get; set; }
@@ -113,6 +122,9 @@ public sealed class QuantizedEvent
         Cc7 = Cc7,
         Cc11 = Cc11,
         Pb = Pb,
+        PbCurve = PbCurve is null ? null : [.. PbCurve],
+        PortaTime = PortaTime,
+        PortaSourceNote = PortaSourceNote,
         IsAccompaniment = IsAccompaniment,
         IsChord = IsChord,
         IsBassRole = IsBassRole,

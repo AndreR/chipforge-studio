@@ -176,6 +176,23 @@ public static partial class MidiParser
                         var nxtN = pNotes[idxP + 1];
                         int newDur = (nxtN.StartTick + nxtN.DurTick) - curN.StartTick;
                         int? gmDnM = curN.RawDrumNote ?? nxtN.RawDrumNote;
+                        IReadOnlyList<PitchBendPoint>? mergedPbCurve = curN.PitchBendCurve;
+                        if (nxtN.PitchBendCurve is { Count: > 0 } nxtCurve)
+                        {
+                            int dtShift = nxtN.StartTick - curN.StartTick;
+                            var combined = curN.PitchBendCurve is { Count: > 0 } curCurve
+                                ? new List<PitchBendPoint>(curCurve)
+                                : new List<PitchBendPoint> { new(0, 0.0) };
+                            foreach (var pt in nxtCurve)
+                            {
+                                var shifted = new PitchBendPoint(pt.DeltaTick + dtShift, pt.Semitones);
+                                if (combined[^1].DeltaTick == shifted.DeltaTick)
+                                    combined[^1] = shifted;
+                                else
+                                    combined.Add(shifted);
+                            }
+                            mergedPbCurve = combined;
+                        }
                         pNotes[idxP + 1] = new MidiNoteRaw(
                             curN.StartTick,
                             newDur,
@@ -185,8 +202,11 @@ public static partial class MidiParser
                             Math.Max(curN.Cc7, nxtN.Cc7),
                             Math.Max(curN.Cc11, nxtN.Cc11),
                             Math.Max(curN.Cc1, nxtN.Cc1),
-                            curN.PitchBend,
-                            gmDnM);
+                            curN.PitchBend != 0 ? curN.PitchBend : nxtN.PitchBend,
+                            gmDnM,
+                            mergedPbCurve,
+                            Math.Max(curN.PortamentoTime, nxtN.PortamentoTime),
+                            curN.PortamentoSourceNote ?? nxtN.PortamentoSourceNote);
                         idxP++;
                         continue;
                     }
@@ -248,7 +268,11 @@ public static partial class MidiParser
                                             segCc7,
                                             segCc11,
                                             segStart.Cc1,
-                                            segStart.PitchBend));
+                                            segStart.PitchBend,
+                                            null,
+                                            segStart.PitchBendCurve,
+                                            segStart.PortamentoTime,
+                                            segStart.PortamentoSourceNote));
                                         segStart = rN;
                                         segMaxV = rN.Velocity;
                                         segCc7 = rN.Cc7;
@@ -271,7 +295,11 @@ public static partial class MidiParser
                                     segCc7,
                                     segCc11,
                                     segStart.Cc1,
-                                    segStart.PitchBend));
+                                    segStart.PitchBend,
+                                    null,
+                                    segStart.PitchBendCurve,
+                                    segStart.PortamentoTime,
+                                    segStart.PortamentoSourceNote));
                             }
                             else
                             {
@@ -402,6 +430,11 @@ public static partial class MidiParser
                     Cc7 = n.Cc7,
                     Cc11 = n.Cc11,
                     Pb = n.PitchBend,
+                    PbCurve = n.PitchBendCurve is { Count: > 0 } pbc
+                        ? pbc.Select(pt => new PitchBendRowPoint(pt.DeltaTick / grid, pt.Semitones)).ToList()
+                        : null,
+                    PortaTime = n.PortamentoTime,
+                    PortaSourceNote = n.PortamentoSourceNote,
                     Pan = notePan,
                     RawDrumNote = n.RawDrumNote,
                     OrigVel = n.Velocity,
@@ -1200,6 +1233,9 @@ public static partial class MidiParser
             ex.Cc1 = Math.Max(ex.Cc1, ev.Cc1);
             if (ex.Pb == 0 && ev.Pb != 0)
                 ex.Pb = ev.Pb;
+            ex.PbCurve ??= ev.PbCurve;
+            ex.PortaTime = Math.Max(ex.PortaTime, ev.PortaTime);
+            ex.PortaSourceNote ??= ev.PortaSourceNote;
             if (!evTremPad)
                 ex.IsTremPad = false;
 
