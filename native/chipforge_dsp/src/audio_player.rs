@@ -3629,9 +3629,11 @@ pub fn export_current_wav(path: &str) -> Result<(), String> {
     file.write_all(b"data").map_err(|e| e.to_string())?;
     file.write_all(&data_bytes.to_le_bytes()).map_err(|e| e.to_string())?;
 
+    let mute_mask = PLAYER.live_voice_mute_mask.load(Ordering::Relaxed);
+    let stereo_mode = VICE_STEREO_MODE.load(Ordering::Relaxed);
     let mut raw = Vec::with_capacity(export_frames * 4);
     for f in 0..export_frames {
-        let (l, r) = data.sample_lr(f);
+        let (l, r) = data.sample_lr_with_mute(f, mute_mask, stereo_mode);
         let ql = (l.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         let qr = (r.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         raw.extend_from_slice(&ql.to_le_bytes());
@@ -5532,5 +5534,77 @@ mod tests {
         assert_eq!(r3[24] & 0x70, 0x40);
 
         crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn export_current_wav_respects_live_voice_mute_mask() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let sr = 22050_u32;
+        let row_times = [0.0_f64, 0.25, 0.50];
+        let chip_is_6581 = [false];
+        // Channel-major [ch][row]: V0 plays a loud saw note, V1 & V2 are completely silent.
+        let rows = [
+            NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+        ];
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x00,
+            sr: 0xF0,
+            gate_timer: 0x02,
+            first_wave: 0x21,
+            vib_delay: 0,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 0,
+            pt_ptr: 0,
+            ft_ptr: 0,
+            st_ptr: 0,
+        }];
+
+        let read_max_abs = |path: &std::path::Path| -> i16 {
+            let bytes = std::fs::read(path).expect("read exported wav");
+            assert!(bytes.len() > 44);
+            bytes[44..]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]).saturating_abs())
+                .max()
+                .unwrap_or(0)
+        };
+
+        let tmp = std::env::temp_dir();
+        let p_v0 = tmp.join("cf_test_stem_v0.wav");
+        let p_v1 = tmp.join("cf_test_stem_v1.wav");
+
+        // V0 solo (`mute_mask = 0b110`) must carry real audio.
+        let f0 = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0b110, 2, &row_times, &rows, &insts,
+            &[], &[], &[], &[], &[], &[], &[], &[], false,
+        );
+        assert!(f0 > 0);
+        wait_for_progressive_done(f0);
+        export_current_wav(p_v0.to_str().unwrap()).expect("export v0 wav");
+
+        // V1 solo (`mute_mask = 0b101`) must be completely silent (NOT full mix!).
+        let f1 = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0b101, 2, &row_times, &rows, &insts,
+            &[], &[], &[], &[], &[], &[], &[], &[], false,
+        );
+        assert!(f1 > 0);
+        wait_for_progressive_done(f1);
+        export_current_wav(p_v1.to_str().unwrap()).expect("export v1 wav");
+
+        let peak_v0 = read_max_abs(&p_v0);
+        let peak_v1 = read_max_abs(&p_v1);
+        let _ = std::fs::remove_file(&p_v0);
+        let _ = std::fs::remove_file(&p_v1);
+        crate::chipforge_audio_stop();
+
+        assert!(peak_v0 > 1000, "Expected audible V0 stem, got peak {peak_v0}");
+        assert_eq!(peak_v1, 0, "Expected silent V1 stem when muted, got peak {peak_v1}");
     }
 }
