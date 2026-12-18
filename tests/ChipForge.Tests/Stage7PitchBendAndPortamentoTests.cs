@@ -147,17 +147,17 @@ public sealed class Stage7PitchBendAndPortamentoTests
             var rows = alloc.ChRows[ch];
             var downs = Enumerable.Range(0, 12).Where(r => rows[r].Cmd == Gt2Constants.CmdPortaDown && rows[r].Data > 0).ToList();
             var ups = Enumerable.Range(0, 12).Where(r => rows[r].Cmd == Gt2Constants.CmdPortaUp && rows[r].Data > 0).ToList();
-            Assert.NotEmpty(downs);
-            Assert.NotEmpty(ups);
-            Assert.True(downs.First() < ups.First(), $"Expected bend down before return up on ch {ch}.");
+            Assert.True(downs.Count >= 3, $"Expected continuous 0x02 across bend-down rows on ch {ch}, got {downs.Count}.");
+            Assert.True(ups.Count >= 2, $"Expected continuous 0x01 across return-up rows on ch {ch}, got {ups.Count}.");
+            Assert.True(downs.Last() < ups.First(), $"Expected bend down to finish before return up on ch {ch}.");
             // Literal STBL speeds must be non-zero and fit <= 255.
             int dPtr = rows[downs.First()].Data;
             Assert.InRange(dPtr, 1, alloc.Tables.StL.Count);
             Assert.True(alloc.Tables.StL[dPtr - 1] <= 0x7F);
-            // Slide must stop cleanly after return-to-zero.
-            bool hasStop = Enumerable.Range(ups.Last() + 1, 16 - (ups.Last() + 1))
-                .Any(r => (rows[r].Cmd is Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown) && rows[r].Data == 0);
-            Assert.True(hasStop, $"Expected explicit slide stop (0x01/0x02 0x00) on ch {ch}.");
+            // In GT2 (gplay.c:408-418), CmdNone (or Data==0) stops the slide immediately after return-to-zero.
+            var afterReturn = rows[ups.Last() + 1];
+            Assert.True(afterReturn.Cmd == Gt2Constants.CmdNone || afterReturn.Data == 0,
+                $"Expected slide stop (CmdNone or Data==0) after return-to-zero on ch {ch}, got {afterReturn.Cmd:X2}{afterReturn.Data:X2}.");
         }
     }
 
