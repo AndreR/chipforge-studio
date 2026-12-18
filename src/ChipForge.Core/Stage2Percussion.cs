@@ -1364,7 +1364,7 @@ public static class Stage2Percussion
                 chRows[chChosen][r0E].Note = (byte)gtN;
                 chRows[chChosen][r0E].Inst = (byte)instId;
                 var insDef = instruments[instId - 1];
-                int minSFloor = insDef.BaseS >= 2 ? Math.Min(4, Math.Max(1, insDef.BaseS / 2)) : 0;
+                int minSFloor = insDef.BaseS >= 2 ? 1 : 0;
                 int scaledS = Math.Max(minSFloor, Math.Min(insDef.BaseS, (int)(insDef.BaseS * ev.Dyn + 0.5)));
                 if (scaledS < insDef.BaseS && chRows[chChosen][r0E].Cmd == 0)
                 {

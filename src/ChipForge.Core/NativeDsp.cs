@@ -482,6 +482,22 @@ public static unsafe partial class NativeDsp
         out float outEnvPeak);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_synth_genome_raw(
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        int midiPitch,
+        float gateSec,
+        float velocityDyn,
+        int voicesMode,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte trimTestF0,
+        float* outBuf,
+        nuint outLen,
+        out float outEnvPeak);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern float chipforge_eval_loss(
         float** refWavs,
         nuint* refLens,

@@ -397,6 +397,7 @@ public static class SidFontPostOptimizer
         const uint ProbeSr = 22050;
         var trackSf2Lufs = new Dictionary<int, double>();
         var trackSidLufs = new Dictionary<int, double>();
+        var trackProbeCtx = new Dictionary<int, (int Pitch, float Gate, float Dyn, bool Is6581)>();
         var instOwnerTracks = new Dictionary<int, HashSet<int>>();
         var trackDominantInst = new Dictionary<int, int>();
 
@@ -444,12 +445,14 @@ public static class SidFontPostOptimizer
             int prog = evs.GroupBy(e => e.Prog).OrderByDescending(g => g.Count()).First().Key;
             var pitches = evs.Select(e => e.Pitch).OrderBy(p => p).ToList();
             var vels = evs.Select(e => e.Vel).OrderBy(v => v).ToList();
+            var dyns = evs.Select(e => Math.Clamp(e.Dyn, 0.08, 1.0)).OrderBy(d => d).ToList();
             var cc7s = evs.Select(e => e.Cc7).OrderBy(v => v).ToList();
             var cc11s = evs.Select(e => e.Cc11).OrderBy(v => v).ToList();
             var gates = evs.Select(e => (float)Math.Clamp(Math.Max(1, e.R1 - e.R0) * secPerRow, 0.08, 1.5)).OrderBy(g => g).ToList();
 
             int medPitch = pitches[pitches.Count / 2];
             int medVel = Math.Clamp(vels[vels.Count / 2], 1, 127);
+            float medDyn = (float)Math.Clamp(dyns[dyns.Count / 2], 0.08, 1.0);
             int medCc7 = Math.Clamp(cc7s[cc7s.Count / 2], 0, 127);
             int medCc11 = Math.Clamp(cc11s[cc11s.Count / 2], 0, 127);
             float medGate = gates[gates.Count / 2];
@@ -511,8 +514,10 @@ public static class SidFontPostOptimizer
                         genome.Sr = (byte)((scS << 4) | bR);
                     }
                 }
+                // Measure unnormalized SID output at the track's real playback medDyn (>= 0.08) so
+                // MIDI Vel/CC7/CC11 scaling already applied by ChannelAllocator is NEVER double-attenuated.
                 double sidDb = LoudnessProfiler.MeasureGenomeEffectiveLufs(
-                    in genome, in filter, medPitch, medGate, is6581, multispeed, ProbeSr);
+                    in genome, in filter, medPitch, medGate, is6581, multispeed, ProbeSr, velocityDyn: medDyn);
                 if (double.IsFinite(sidDb) && sidDb > -59.0)
                 {
                     if (masterVolByChip is not null)
@@ -524,6 +529,7 @@ public static class SidFontPostOptimizer
                     }
                     trackSf2Lufs[trk] = sf2Db;
                     trackSidLufs[trk] = sidDb;
+                    trackProbeCtx[trk] = (medPitch, medGate, medDyn, is6581);
                 }
             }
             catch
@@ -583,7 +589,7 @@ public static class SidFontPostOptimizer
         if (fgOffsets.Count == 0)
             return;
 
-        double anchorOffset = Math.Max(fgOffsets.Min(), fgOffsets.Max() - 6.0);
+        double anchorOffset = Math.Max(fgOffsets.Min(), fgOffsets.Max() - 10.0);
         var trackExcessDb = new Dictionary<int, double>();
         foreach (var (trk, sf2Db) in trackSf2Lufs)
         {
@@ -594,16 +600,27 @@ public static class SidFontPostOptimizer
         }
 
         // Pass 1 (order-independent): aggregate the MINIMUM required attenuation across all owners
-        // of every primary instrument, its DryTwin, and its sub-layers (DualLayerInstId / ExtraLayers).
+        // of every primary instrument, its DryTwin, and its sub-layers (DualLayerInstId / ExtraLayers),
+        // along with the governing owner track's probe context for closed-loop verification.
         var minExcessByInstId = new Dictionary<int, double>();
-        void ConstrainInstExcess(int id, double excess)
+        var probeCtxByInstId = new Dictionary<int, (int Pitch, float Gate, float Dyn, bool Is6581)>();
+        void ConstrainInstExcess(int id, double excess, (int Pitch, float Gate, float Dyn, bool Is6581)? ctx)
         {
             if (id < 1 || id > instruments.Count)
                 return;
             if (minExcessByInstId.TryGetValue(id, out double cur))
-                minExcessByInstId[id] = Math.Min(cur, excess);
+            {
+                if (excess < cur)
+                {
+                    minExcessByInstId[id] = excess;
+                    if (ctx is { } c) probeCtxByInstId[id] = c;
+                }
+            }
             else
+            {
                 minExcessByInstId[id] = excess;
+                if (ctx is { } c) probeCtxByInstId[id] = c;
+            }
         }
 
         foreach (var (instId, owners) in instOwnerTracks)
@@ -611,34 +628,42 @@ public static class SidFontPostOptimizer
             if (instId < 1 || instId > instruments.Count)
                 continue;
             double minExcess = double.PositiveInfinity;
-            foreach (int trk in owners)
+            int governingTrk = -1;
+            foreach (int trk in owners.OrderBy(t => t))
             {
-                if (trackExcessDb.TryGetValue(trk, out double ex))
-                    minExcess = Math.Min(minExcess, ex);
-                else
-                    minExcess = 0.0;
+                double ex = trackExcessDb.TryGetValue(trk, out double foundEx) ? foundEx : 0.0;
+                if (ex < minExcess)
+                {
+                    minExcess = ex;
+                    governingTrk = trk;
+                }
             }
             if (!double.IsFinite(minExcess))
                 minExcess = 0.0;
 
-            ConstrainInstExcess(instId, minExcess);
+            (int Pitch, float Gate, float Dyn, bool Is6581)? ownerCtx =
+                governingTrk >= 0 && trackProbeCtx.TryGetValue(governingTrk, out var foundCtx)
+                    ? foundCtx
+                    : null;
+
+            ConstrainInstExcess(instId, minExcess, ownerCtx);
 
             // Propagate constraint deterministically to DryTwin and sub-layers so shared targets
             // take the minimum across all referencing primaries regardless of dictionary iteration order.
             if (dryTwinMap is not null && dryTwinMap.TryGetValue(instId, out var dryFb))
-                ConstrainInstExcess(dryFb.DryInstId, minExcess);
+                ConstrainInstExcess(dryFb.DryInstId, minExcess, ownerCtx);
 
             var primaryIns = instruments[instId - 1];
             if (primaryIns.DualLayerInstId is int dlId && dlId >= 1 && dlId <= instruments.Count)
-                ConstrainInstExcess(dlId, minExcess);
+                ConstrainInstExcess(dlId, minExcess, ownerCtx);
             if (primaryIns.ExtraLayers is { Count: > 0 } extras)
             {
                 foreach (var exLayer in extras)
-                    ConstrainInstExcess(exLayer.InstId, minExcess);
+                    ConstrainInstExcess(exLayer.InstId, minExcess, ownerCtx);
             }
         }
 
-        // Pass 2: apply continuous hardware-accurate attenuation once per instrument in deterministic ID order.
+        // Pass 2: apply closed-loop hardware-accurate attenuation once per instrument in deterministic ID order.
         foreach (var (instId, attenDb) in minExcessByInstId.OrderBy(kv => kv.Key))
         {
             if (attenDb <= 2.5)
@@ -653,23 +678,103 @@ public static class SidFontPostOptimizer
             int baseS = (ins.Sr >> 4) & 0x0F;
             int baseR = ins.Sr & 0x0F;
 
+            // Measure baseline unnormalized LUFS for closed-loop verification (prevents open-loop over-crushing).
+            bool hasClosedLoop = false;
+            double baseInstDb = 0.0;
+            NativeSidGenome baseGenome = default;
+            NativeFilterSpec baseFilter = default;
+            (int Pitch, float Gate, float Dyn, bool Is6581) ctx = default;
+
+            double MeasureCandidateDb(int candD, int candS)
+            {
+                var cg = baseGenome;
+                cg.Ad = (byte)((baseA << 4) | candD);
+                int effS = (ins.PrimaryLayerVol is >= 1 and < 15 && candS > 0)
+                    ? Math.Max(1, Math.Min(candS, (int)(candS * (ins.PrimaryLayerVol / 15.0) + 0.5)))
+                    : candS;
+                cg.Sr = (byte)((effS << 4) | baseR);
+                return LoudnessProfiler.MeasureGenomeEffectiveLufs(
+                    in cg, in baseFilter, ctx.Pitch, ctx.Gate, ctx.Is6581, multispeed, ProbeSr, velocityDyn: ctx.Dyn);
+            }
+
+            if (probeCtxByInstId.TryGetValue(instId, out ctx))
+            {
+                try
+                {
+                    var (g0, f0, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables, multispeed);
+                    baseGenome = g0;
+                    baseFilter = f0;
+                    baseInstDb = MeasureCandidateDb(baseD, baseS);
+                    hasClosedLoop = double.IsFinite(baseInstDb) && baseInstDb > -59.0;
+                }
+                catch
+                {
+                    hasClosedLoop = false;
+                }
+            }
+
+            double MeasureCandidateDropDb(int candD, int candS)
+            {
+                double cDb = MeasureCandidateDb(candD, candS);
+                return double.IsFinite(cDb) ? baseInstDb - cDb : 0.0;
+            }
+
             if (baseS >= 2)
             {
                 double gain = Math.Pow(10.0, -attenDb / 20.0);
                 int targetS = Math.Clamp((int)Math.Round(baseS * gain), 1, baseS);
-                if (targetS < baseS)
+                // Protect fast-attack sustained melodies (A==0, BaseS>=4) against turning into 0xFF-peak clicks
+                // unless closed-loop measurement confirms the full drop is still required.
+                if (baseA == 0 && baseS >= 4)
+                    targetS = Math.Max(targetS, Math.Max(2, (int)Math.Ceiling(baseS * 0.35)));
+                int targetD = baseD;
+                if (targetS < baseS && baseD >= 6)
                 {
-                    ins.Sr = (byte)((targetS << 4) | baseR);
-                    // Hardware SID physics: Attack always charges to 0xFF before decaying to S.
-                    // Shorten slow Decay (D >= 6) proportionally to attenDb so pads physically leave
-                    // the 0xFF peak and settle at targetS without abruptly collapsing mild adjustments.
-                    if (baseD >= 6)
+                    int dDrop = Math.Clamp((int)Math.Round(attenDb / 1.8), 1, Math.Max(1, baseD - 3));
+                    targetD = Math.Max(3, baseD - dDrop);
+                }
+
+                if (hasClosedLoop && (targetS < baseS || targetD < baseD))
+                {
+                    double dropDb = MeasureCandidateDropDb(targetD, targetS);
+                    // Relax if open-loop S+D drop overshot target attenDb by > 1.5 dB.
+                    while (dropDb > attenDb + 1.5 && (targetS < baseS || targetD < baseD))
                     {
-                        int dDrop = Math.Clamp((int)Math.Round(attenDb / 1.8), 1, Math.Max(1, baseD - 3));
-                        int targetD = Math.Max(3, baseD - dDrop);
-                        ins.Ad = (byte)((baseA << 4) | targetD);
+                        int nextS = targetS < baseS ? targetS + 1 : targetS;
+                        int nextD = (nextS == targetS && targetD < baseD) ? targetD + 1 : targetD;
+                        double nextDrop = MeasureCandidateDropDb(nextD, nextS);
+                        if (Math.Abs(nextDrop - attenDb) <= Math.Abs(dropDb - attenDb))
+                        {
+                            targetS = nextS;
+                            targetD = nextD;
+                            dropDb = nextDrop;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                    // If fast-attack floor left significant uncalibrated excess (> 3 dB), step S down gently.
+                    while (dropDb < attenDb - 3.0 && targetS > 1)
+                    {
+                        int nextS = targetS - 1;
+                        double nextDrop = MeasureCandidateDropDb(targetD, nextS);
+                        if (nextDrop <= attenDb + 1.5)
+                        {
+                            targetS = nextS;
+                            dropDb = nextDrop;
+                        }
+                        else
+                        {
+                            break;
+                        }
                     }
                 }
+
+                if (targetS < baseS)
+                    ins.Sr = (byte)((targetS << 4) | baseR);
+                if (targetD < baseD)
+                    ins.Ad = (byte)((baseA << 4) | targetD);
             }
             else if (baseD >= 5)
             {
@@ -677,7 +782,26 @@ public static class SidFontPostOptimizer
                 // shorten Decay proportionally while NEVER raising Attack (preserves transient).
                 int dDrop = Math.Clamp((int)Math.Round(attenDb / 3.5), 1, Math.Max(1, baseD - 3));
                 int targetD = Math.Max(3, baseD - dDrop);
-                ins.Ad = (byte)((baseA << 4) | targetD);
+                if (hasClosedLoop && targetD < baseD)
+                {
+                    double dropDb = MeasureCandidateDropDb(targetD, baseS);
+                    while (dropDb > attenDb + 1.5 && targetD < baseD)
+                    {
+                        int nextD = targetD + 1;
+                        double nextDrop = MeasureCandidateDropDb(nextD, baseS);
+                        if (Math.Abs(nextDrop - attenDb) <= Math.Abs(dropDb - attenDb))
+                        {
+                            targetD = nextD;
+                            dropDb = nextDrop;
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                }
+                if (targetD < baseD)
+                    ins.Ad = (byte)((baseA << 4) | targetD);
             }
         }
     }

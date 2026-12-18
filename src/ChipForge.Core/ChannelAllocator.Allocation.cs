@@ -1845,7 +1845,7 @@ public static partial class ChannelAllocator
                 : (chipI == 0 ? secFtMap : null);
             Stage3Fx.ApplyStage3FilterSovereignty(
                 chRows, chActiveEv, totalRows, instruments, tables, origInstFp, chipSecFt, GetSecId,
-                chipModels[chipI], multispeed, barRows, DualSid.ChipChannels(chipI), globalFiltInstsBySec, dryTwinFallbacks);
+                chipModels[chipI], multispeed, barRows, DualSid.ChipChannels(chipI), globalFiltInstsBySec, dryTwinFallbacks, secPerRow);
         }
 
         var chipMasterVolTimeline = autotune ? autotuneRes?.ChipMasterVolTimeline : null;

@@ -1872,6 +1872,32 @@ impl FastGt2SidRenderer {
         aa_decimation: bool,
         midi_pitch: i32,
     ) -> Vec<f32> {
+        self.apply_filter_to_dry_ex_opt(
+            dry_out,
+            n_frames,
+            has_test_f0,
+            section_filter,
+            role_ch,
+            trim_test_f0,
+            aa_decimation,
+            midi_pitch,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_filter_to_dry_ex_opt(
+        &self,
+        dry_out: &[f32],
+        n_frames: usize,
+        has_test_f0: bool,
+        section_filter: Option<&FilterSpec>,
+        role_ch: u8,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+        midi_pitch: i32,
+        peak_norm: bool,
+    ) -> Vec<f32> {
         let voice_bit = 1u8 << (role_ch & 0x07);
         let voice_is_filtered = section_filter.is_some_and(|sf| filter_is_active_for_voice_bit(sf, voice_bit));
 
@@ -1899,17 +1925,19 @@ impl FastGt2SidRenderer {
             }
         }
 
-        let mut peak = 0.0f32;
-        for &v in &out {
-            let av = v.abs();
-            if av > peak {
-                peak = av;
+        if peak_norm {
+            let mut peak = 0.0f32;
+            for &v in &out {
+                let av = v.abs();
+                if av > peak {
+                    peak = av;
+                }
             }
-        }
-        if peak > 1.0 {
-            let inv = 1.0 / peak;
-            for v in &mut out {
-                *v *= inv;
+            if peak > 1.0 {
+                let inv = 1.0 / peak;
+                for v in &mut out {
+                    *v *= inv;
+                }
             }
         }
         out
@@ -2233,6 +2261,43 @@ impl FastGt2SidRenderer {
         );
         dry_full.resize(n_samp_req, 0.0);
         dry_full
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesize_genome_raw(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        section_filter: Option<&FilterSpec>,
+        trim_test_f0: bool,
+    ) -> (Vec<f32>, f32) {
+        let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry_with_len_detuned_exact_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            trim_test_f0,
+            0.0,
+            false,
+            None,
+            None,
+        );
+        let out = self.apply_filter_to_dry_ex_opt(
+            &dry_out,
+            n_frames,
+            has_test_f0,
+            section_filter,
+            genome.role_ch,
+            trim_test_f0,
+            false,
+            midi_pitch,
+            false,
+        );
+        (out, env_peak)
     }
 
     pub fn synthesize_genome(

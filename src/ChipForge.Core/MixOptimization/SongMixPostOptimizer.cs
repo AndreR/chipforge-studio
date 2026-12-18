@@ -201,76 +201,129 @@ public static class SongMixPostOptimizer
         var modifiedInstIds = new HashSet<int>();
         MixScoreBreakdown? beforeMixScore = null;
         MixScoreBreakdown? afterMixScore = null;
+        bool stageBRolledBack = false;
+        var effectiveTrellis = trellis;
 
         if (canRunSf2 && phrases.Count > 0)
         {
             var probeCache = new Dictionary<Sf2ProbeKey, float[]>();
             uint sampleRate = request.Effort == MixOptimizationEffort.Thorough ? 48000u : 22050u;
 
-            // Stage C1: Targeted Patch Polish
-            progress?.Report(new MixOptimizationProgress(48, "Stage C1", "Polishing compromised & long-gate patches against SF2..."));
-            var c1Stats = RunStageC1TargetedPolish(
-                request,
-                analysisByTrack,
-                compromised,
-                compromiseFilterByInst,
-                instToTrack,
-                instToChip,
-                eventInstMap,
-                chipAffinityMap,
-                sections,
-                instruments,
-                tables,
-                emitter,
-                chipModels,
-                multispeed,
-                sampleRate,
-                probeCache,
-                modifiedInstIds,
-                progress,
-                ct);
-            c1PolishedCount = c1Stats.PolishedCount;
-            c1LongGateFixed = c1Stats.LongGateFixedCount;
-
-            ct.ThrowIfCancellationRequested();
-
-            // Stage C2: Polyphonic Mix Filter & Joint Patch Co-Refinement
-            progress?.Report(new MixOptimizationProgress(72, "Stage C2", "Refining polyphonic mix filters & lead/accompaniment separation..."));
-            c2RefinedPhrases = RunStageC2PolyphonicCoRefinement(
+            // Stage-B (Trellis) monotonicity gate against baseline:
+            // if Trellis degrades normalized mix quality vs. baseline, preserve the clean baseline arrangement
+            // and still run unnormalized SF2 loudness calibration on it rather than shipping a worse arrangement.
+            progress?.Report(new MixOptimizationProgress(44, "Stage B Gate", "Evaluating trellis arrangement against baseline mix score..."));
+            beforeMixScore = ComputeNormalizedMixScore(
                 request,
                 phrases,
                 trellis,
-                compromised,
-                dryTwinMap,
-                instToTrack,
-                instToChip,
-                eventInstMap,
-                chipAffinityMap,
-                sectionFtPtrsByChip,
-                sectionFtPtrs,
+                analysisByTrack,
+                useBaselineArrangement: true,
                 instruments,
                 tables,
-                emitter,
+                eventInstMap,
+                dryTwinMap,
+                sectionFtPtrsByChip,
                 chipModels,
-                filterAllowed,
                 multispeed,
                 secPerRow,
                 sampleRate,
-                probeCache,
-                modifiedInstIds,
-                progress,
-                ct);
+                probeCache);
+            var stageBScore = ComputeNormalizedMixScore(
+                request,
+                phrases,
+                trellis,
+                analysisByTrack,
+                useBaselineArrangement: false,
+                instruments,
+                tables,
+                eventInstMap,
+                dryTwinMap,
+                sectionFtPtrsByChip,
+                chipModels,
+                multispeed,
+                secPerRow,
+                sampleRate,
+                probeCache);
 
-            if (filterAllowed)
+            var stageBWinnerScore = stageBScore;
+            if (request.BaselineAutotuneResult is { } baseRes && stageBScore.Total > beforeMixScore.Total + 0.005)
             {
-                ct.ThrowIfCancellationRequested();
-                progress?.Report(new MixOptimizationProgress(88, "Stage C3", "Checking exclusive-filter voices for per-note attack sweeps..."));
-                RunStageC3PerNoteFilterSweeps(
+                stageBRolledBack = true;
+                stageBWinnerScore = beforeMixScore;
+                unifiedSubVariants = 0;
+                effectiveTrellis = new ArrangementTrellisResult
+                {
+                    PhraseDecisions = [],
+                    BaselineMixLoss = trellis.BaselineMixLoss,
+                    OptimizedMixLoss = trellis.BaselineMixLoss,
+                    ResolvedFilterConflicts = 0,
+                    ChipVolumeAdjustments = 0,
+                    TierChanges = 0,
+                };
+                instruments = request.Instruments.Select(i => i.Clone()).ToList();
+                tables = CloneTables(request.Tables);
+                emitter = new TableEmitter(tables);
+                sections = baseRes.Sections is { Count: > 0 } bSecs ? [.. bSecs] : sections;
+                eventInstMap = baseRes.EventInstMap is not null
+                    ? new Dictionary<int, int>(baseRes.EventInstMap)
+                    : new Dictionary<int, int>();
+                instMap = new Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int>(baseRes.InstMap);
+                chipAffinityMap = baseRes.ChipAffinityMap is not null
+                    ? new Dictionary<(int SecId, string ProgKey), int>(baseRes.ChipAffinityMap)
+                    : new Dictionary<(int SecId, string ProgKey), int>();
+                sectionFtPtrs = baseRes.SectionFtPtrs is not null
+                    ? new Dictionary<int, int>(baseRes.SectionFtPtrs)
+                    : new Dictionary<int, int>();
+                sectionFtPtrsByChip = baseRes.SectionFtPtrsByChip is not null
+                    ? baseRes.SectionFtPtrsByChip.ToDictionary(kv => kv.Key, kv => new Dictionary<int, int>(kv.Value))
+                    : new Dictionary<int, Dictionary<int, int>>();
+                dryTwinMap = baseRes.DryTwinMap is not null
+                    ? new Dictionary<int, Stage3Fx.DryTwinFallback>(baseRes.DryTwinMap)
+                    : new Dictionary<int, Stage3Fx.DryTwinFallback>();
+                chipMasterVolTimeline = baseRes.ChipMasterVolTimeline is not null
+                    ? new Dictionary<(int ChipIdx, int Row), byte>(baseRes.ChipMasterVolTimeline)
+                    : new Dictionary<(int ChipIdx, int Row), byte>();
+                compromised.Clear();
+                compromiseFilterByInst.Clear();
+                instToTrack.Clear();
+                instToChip.Clear();
+                foreach (var ev in request.ActiveCleanEvents)
+                {
+                    if (eventInstMap.TryGetValue(ev.Id, out int iid) && iid >= 1 && iid <= instruments.Count)
+                    {
+                        instToTrack.TryAdd(iid, ev.Trk);
+                        int baseSecId = ResolveBaselineSectionId(
+                            ev.R0, request.BarRows, baseRes.Sections, chipAffinityMap, sectionFtPtrsByChip, sectionFtPtrs);
+                        string disambig = BuildDisambiguatedProgKey(ev, shared: true);
+                        string bKey = BuildBaseProgKey(ev);
+                        int chipIdx = chipAffinityMap.TryGetValue((baseSecId, disambig), out int dc)
+                            ? dc
+                            : chipAffinityMap.GetValueOrDefault((baseSecId, bKey), 0);
+                        instToChip.TryAdd(iid, Math.Clamp(chipIdx, 0, Math.Max(0, chipModels.Length - 1)));
+                    }
+                }
+            }
+
+            // Snapshot post-Stage-B state so Stage C regressions can roll back cleanly without losing Stage B gains.
+            var preStageCInstruments = instruments.Select(i => i.Clone()).ToList();
+            var preStageCTables = tables.Clone();
+            var preStageCDryTwinMap = new Dictionary<int, Stage3Fx.DryTwinFallback>(dryTwinMap);
+            var preStageCSectionFtPtrs = new Dictionary<int, int>(sectionFtPtrs);
+            var preStageCSectionFtPtrsByChip = sectionFtPtrsByChip.ToDictionary(kv => kv.Key, kv => new Dictionary<int, int>(kv.Value));
+            var preStageCEventInstMap = new Dictionary<int, int>(eventInstMap);
+            var preStageCInstToTrack = new Dictionary<int, int>(instToTrack);
+            var preStageCInstToChip = new Dictionary<int, int>(instToChip);
+
+            if (!stageBRolledBack)
+            {
+                // Stage C1: Targeted Patch Polish
+                progress?.Report(new MixOptimizationProgress(48, "Stage C1", "Polishing compromised & long-gate patches against SF2..."));
+                var c1Stats = RunStageC1TargetedPolish(
                     request,
-                    phrases,
-                    trellis,
                     analysisByTrack,
-                    dryTwinMap,
+                    compromised,
+                    compromiseFilterByInst,
                     instToTrack,
                     instToChip,
                     eventInstMap,
@@ -286,14 +339,70 @@ public static class SongMixPostOptimizer
                     modifiedInstIds,
                     progress,
                     ct);
+                c1PolishedCount = c1Stats.PolishedCount;
+                c1LongGateFixed = c1Stats.LongGateFixedCount;
+
+                ct.ThrowIfCancellationRequested();
+
+                // Stage C2: Polyphonic Mix Filter & Joint Patch Co-Refinement
+                progress?.Report(new MixOptimizationProgress(72, "Stage C2", "Refining polyphonic mix filters & lead/accompaniment separation..."));
+                c2RefinedPhrases = RunStageC2PolyphonicCoRefinement(
+                    request,
+                    phrases,
+                    trellis,
+                    compromised,
+                    dryTwinMap,
+                    instToTrack,
+                    instToChip,
+                    eventInstMap,
+                    chipAffinityMap,
+                    sectionFtPtrsByChip,
+                    sectionFtPtrs,
+                    instruments,
+                    tables,
+                    emitter,
+                    chipModels,
+                    filterAllowed,
+                    multispeed,
+                    secPerRow,
+                    sampleRate,
+                    probeCache,
+                    modifiedInstIds,
+                    progress,
+                    ct);
+
+                if (filterAllowed)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress?.Report(new MixOptimizationProgress(88, "Stage C3", "Checking exclusive-filter voices for per-note attack sweeps..."));
+                    RunStageC3PerNoteFilterSweeps(
+                        request,
+                        phrases,
+                        trellis,
+                        analysisByTrack,
+                        dryTwinMap,
+                        instToTrack,
+                        instToChip,
+                        eventInstMap,
+                        chipAffinityMap,
+                        sections,
+                        instruments,
+                        tables,
+                        emitter,
+                        chipModels,
+                        multispeed,
+                        sampleRate,
+                        probeCache,
+                        modifiedInstIds,
+                        progress,
+                        ct);
+                }
             }
 
-            // Run true unnormalized SF2 loudness calibration AFTER Stage C1/C2/C3 so peak-normalized
-            // C1 polish never overwrites calibrated ADSR levels, C3 dry twins stay in lockstep,
-            // per-chip 6581/8580 models and $D418 chip master volumes are accounted for, and
-            // afterMixScore / final LUFS profiles reflect the calibrated mix.
-            if (!string.IsNullOrWhiteSpace(request.SoundFontPath) && File.Exists(request.SoundFontPath))
+            void RunSf2LoudnessCalibration()
             {
+                if (string.IsNullOrWhiteSpace(request.SoundFontPath) || !File.Exists(request.SoundFontPath))
+                    return;
                 var preCalibAdSr = new Dictionary<int, (byte Ad, byte Sr)>(instruments.Count);
                 foreach (var ins in instruments)
                     preCalibAdSr[ins.Id] = (ins.Ad, ins.Sr);
@@ -322,30 +431,61 @@ public static class SongMixPostOptimizer
                 }
             }
 
+            // Evaluate Stage C against Stage B BEFORE loudness calibration (apples-to-apples pre-calibration
+            // comparison) so loudness calibration shifts never trigger false Stage-C rollbacks.
+            if (!stageBRolledBack)
+            {
+                ct.ThrowIfCancellationRequested();
+                var postStageCPreCalibScore = ComputeNormalizedMixScore(
+                    request,
+                    phrases,
+                    effectiveTrellis,
+                    analysisByTrack,
+                    useBaselineArrangement: false,
+                    instruments,
+                    tables,
+                    eventInstMap,
+                    dryTwinMap,
+                    sectionFtPtrsByChip,
+                    chipModels,
+                    multispeed,
+                    secPerRow,
+                    sampleRate,
+                    probeCache,
+                    useBaselineInstruments: false);
+
+                if (postStageCPreCalibScore.Total > stageBWinnerScore.Total + 0.005)
+                {
+                    instruments = preStageCInstruments;
+                    tables = preStageCTables;
+                    emitter = new TableEmitter(tables);
+                    dryTwinMap = preStageCDryTwinMap;
+                    sectionFtPtrs = preStageCSectionFtPtrs;
+                    sectionFtPtrsByChip = preStageCSectionFtPtrsByChip;
+                    eventInstMap = preStageCEventInstMap;
+                    instToTrack = preStageCInstToTrack;
+                    instToChip = preStageCInstToChip;
+                    modifiedInstIds.Clear();
+                    c1PolishedCount = 0;
+                    c1LongGateFixed = 0;
+                    c2RefinedPhrases = 0;
+                }
+            }
+
+            // Run true unnormalized SF2 loudness calibration AFTER Stage C acceptance so peak-normalized
+            // C1 polish never overwrites calibrated ADSR levels, C3 dry twins stay in lockstep,
+            // per-chip 6581/8580 models and $D418 chip master volumes are accounted for, and
+            // final afterMixScore / LUFS profiles reflect the calibrated mix.
+            RunSf2LoudnessCalibration();
+
             ct.ThrowIfCancellationRequested();
             progress?.Report(new MixOptimizationProgress(92, "Finalize", "Evaluating normalized multi-criteria mix score (before vs after)..."));
-            beforeMixScore = ComputeNormalizedMixScore(
-                request,
-                phrases,
-                trellis,
-                analysisByTrack,
-                useBaselineArrangement: true,
-                instruments,
-                tables,
-                eventInstMap,
-                dryTwinMap,
-                sectionFtPtrsByChip,
-                chipModels,
-                multispeed,
-                secPerRow,
-                sampleRate,
-                probeCache);
             afterMixScore = ComputeNormalizedMixScore(
                 request,
                 phrases,
-                trellis,
+                effectiveTrellis,
                 analysisByTrack,
-                useBaselineArrangement: false,
+                useBaselineArrangement: stageBRolledBack,
                 instruments,
                 tables,
                 eventInstMap,
@@ -355,7 +495,8 @@ public static class SongMixPostOptimizer
                 multispeed,
                 secPerRow,
                 sampleRate,
-                probeCache);
+                probeCache,
+                useBaselineInstruments: false);
         }
 
         // Re-measure LUFS profiles for all modified (and newly exported) instruments.
@@ -390,15 +531,15 @@ public static class SongMixPostOptimizer
         else
         {
             double normScale = Math.Max(1.0, phrases.Count);
-            beforeLoss = Math.Round(1.0 - Math.Exp(-Math.Max(0.0, trellis.BaselineMixLoss) / normScale), 4);
-            afterLoss = Math.Round(1.0 - Math.Exp(-Math.Max(0.0, trellis.OptimizedMixLoss) / normScale), 4);
+            beforeLoss = Math.Round(1.0 - Math.Exp(-Math.Max(0.0, effectiveTrellis.BaselineMixLoss) / normScale), 4);
+            afterLoss = Math.Round(1.0 - Math.Exp(-Math.Max(0.0, effectiveTrellis.OptimizedMixLoss) / normScale), 4);
         }
 
         var summaryLines = BuildSummaryLines(
             canRunSf2,
             sw.Elapsed.TotalSeconds,
             phrases.Count,
-            trellis,
+            effectiveTrellis,
             unifiedSubVariants,
             durationOverrunFlagged,
             c1PolishedCount,
@@ -407,14 +548,16 @@ public static class SongMixPostOptimizer
             comboSuggestions.Count,
             beforeLoss,
             afterLoss);
+        if (stageBRolledBack)
+            summaryLines.Add("Stage B arrangement reverted to baseline (stage-B mix score exceeded baseline); kept unnormalized SF2 loudness calibration.");
 
         var report = new MixOptimizationReport
         {
             RanWithSf2 = canRunSf2,
             ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 3),
-            ResolvedFilterConflicts = trellis.ResolvedFilterConflicts,
-            ChipVolumeAdjustments = trellis.ChipVolumeAdjustments,
-            TierChanges = trellis.TierChanges,
+            ResolvedFilterConflicts = effectiveTrellis.ResolvedFilterConflicts,
+            ChipVolumeAdjustments = effectiveTrellis.ChipVolumeAdjustments,
+            TierChanges = effectiveTrellis.TierChanges,
             UnifiedSubVariants = unifiedSubVariants,
             BeforeMixLoss = beforeLoss,
             AfterMixLoss = afterLoss,
@@ -424,7 +567,7 @@ public static class SongMixPostOptimizer
             SummaryLines = summaryLines,
         };
 
-        var phraseDecisions = trellis.PhraseDecisions
+        var phraseDecisions = effectiveTrellis.PhraseDecisions
             .Select(d => new ProjectMixPhraseDecision
             {
                 StartRow = d.StartRow,
@@ -473,7 +616,7 @@ public static class SongMixPostOptimizer
             Report = report,
             Phrases = phrases,
             TrackAnalyses = trackAnalyses,
-            ArrangementDecisions = trellis.PhraseDecisions,
+            ArrangementDecisions = effectiveTrellis.PhraseDecisions,
             ComboSuggestions = comboSuggestions,
         };
     }
@@ -1907,6 +2050,12 @@ public static class SongMixPostOptimizer
             {
                 if (!chipFtMap.ContainsKey(pIdx))
                 {
+                    // Never overwrite ExclusiveOwner/SharedCompromise phrases with bypassPtr; only backfill explicit Bypass phrases.
+                    bool shouldBypass = pIdx >= trellis.PhraseDecisions.Count
+                        || !trellis.PhraseDecisions[pIdx].ChipFilters.TryGetValue(c, out var cfPol)
+                        || cfPol.Policy == ChipFilterPolicy.Bypass;
+                    if (!shouldBypass)
+                        continue;
                     chipFtMap[pIdx] = bypassPtr;
                     if (c == 0)
                         sectionFtPtrs[pIdx] = bypassPtr;
@@ -2104,8 +2253,8 @@ public static class SongMixPostOptimizer
                     if (ftPtr > 0)
                     {
                         // Preserve a dry twin with true deprivation cost (baseLoss - bestLoss) before adding per-note filter
-                        // so Stage C3 never creates an un-twinned dep=1.0 filter monopoly.
-                        if (!dryTwinMap.ContainsKey(instId) && inst.FtPtr == 0 && !inst.IsPerNoteFilter)
+                        // so Stage C3 never creates an un-twinned dep=1.0 filter monopoly (including previously static FtPtr > 0).
+                        if (!dryTwinMap.ContainsKey(instId) && !inst.IsPerNoteFilter)
                         {
                             var activeIds = new HashSet<int>(eventInstMap.Values);
                             foreach (var kv in dryTwinMap) { activeIds.Add(kv.Key); activeIds.Add(kv.Value.DryInstId); }
@@ -2393,7 +2542,7 @@ public static class SongMixPostOptimizer
         var buf = new float[cap];
         fixed (float* pBuf = buf)
         {
-            nuint written = NativeDsp.chipforge_synth_genome(
+            nuint written = NativeDsp.chipforge_synth_genome_raw(
                 in genome,
                 in filter,
                 pitch,
@@ -3467,12 +3616,13 @@ public static class SongMixPostOptimizer
         int multispeed,
         double secPerRow,
         uint sampleRate,
-        Dictionary<Sf2ProbeKey, float[]> probeCache)
+        Dictionary<Sf2ProbeKey, float[]> probeCache,
+        bool useBaselineInstruments = true)
     {
         if (phrases.Count == 0 || string.IsNullOrWhiteSpace(request.SoundFontPath))
             return new MixScoreBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 
-        var evalPhrases = SelectRepresentativePhrases(phrases, 4);
+        var evalPhrases = SelectRepresentativePhrases(phrases, 8);
         bool hasMixedChipModels = chipModels.Any(m => m.Contains("6581", StringComparison.OrdinalIgnoreCase))
             && chipModels.Any(m => !m.Contains("6581", StringComparison.OrdinalIgnoreCase));
         float cal8580RelTo6581 = (float)Math.Pow(
@@ -3549,8 +3699,8 @@ public static class SongMixPostOptimizer
 
             if (useBaselineArrangement)
             {
-                var baseInstruments = request.Instruments;
-                var baseTables = request.Tables;
+                var baseInstruments = useBaselineInstruments ? request.Instruments : optimizedInstruments;
+                var baseTables = useBaselineInstruments ? request.Tables : optimizedTables;
                 var baseEvMap = request.BaselineAutotuneResult?.EventInstMap;
                 var baseAffinity = request.BaselineAutotuneResult?.ChipAffinityMap;
                 var baseVolTimeline = request.BaselineAutotuneResult?.ChipMasterVolTimeline;

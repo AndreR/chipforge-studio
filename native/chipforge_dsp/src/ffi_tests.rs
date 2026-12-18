@@ -2108,6 +2108,49 @@ mod tests {
     }
 
     #[test]
+    fn test_ffi_synth_genome_raw_preserves_resonant_peak_above_one() {
+        let mut g = SidGenome::default();
+        g.ad = 0x44;
+        g.sr = 0xF4;
+        g.firstwave = 0xFF;
+        g.gatetimer = 0x81;
+        g.pt_init = 0x0800;
+        g.wt_len = 1;
+        g.wt_loop = -1;
+        g.wt_wave[0] = 0x41;
+        g.wt_note[0] = 0x00;
+
+        let f = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xB0, // LP+BP
+            filt_cutoff: 0x04,
+            filt_res: 15, // high Q resonant boost on bass harmonics
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+
+        let mut env_norm = 0.0f32;
+        let mut env_raw = 0.0f32;
+        let req = unsafe {
+            chipforge_synth_genome_raw(&g, &f, 43, 0.45, 1.0, 1, 22050, 0, 4, 1, std::ptr::null_mut(), 0, &mut env_raw)
+        };
+        assert!(req > 2000, "length query must return valid sample count, got {req}");
+
+        let mut buf_norm = vec![0.0f32; req];
+        let mut buf_raw = vec![0.0f32; req];
+        unsafe {
+            assert_eq!(chipforge_synth_genome(&g, &f, 43, 0.45, 1.0, 1, 22050, 0, 4, 1, buf_norm.as_mut_ptr(), req, &mut env_norm), req);
+            assert_eq!(chipforge_synth_genome_raw(&g, &f, 43, 0.45, 1.0, 1, 22050, 0, 4, 1, buf_raw.as_mut_ptr(), req, &mut env_raw), req);
+        }
+
+        let peak_norm = buf_norm.iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+        let peak_raw = buf_raw.iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+        assert!(peak_norm <= 1.0001, "normalized synth_genome must clamp peak <= 1.0, got {peak_norm}");
+        assert!(peak_raw > 1.05, "raw synth_genome must preserve unnormalized resonant peak > 1.05, got {peak_raw}");
+        assert!(peak_raw > peak_norm * 1.05, "raw resonant peak ({peak_raw}) must exceed peak-normalized ({peak_norm})");
+    }
+
+    #[test]
     fn test_render_sf2_combo_probe_ffi() {
         let sr = 22050u32;
         let layers = [

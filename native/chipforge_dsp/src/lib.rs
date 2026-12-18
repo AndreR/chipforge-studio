@@ -814,6 +814,55 @@ pub unsafe extern "C" fn chipforge_synth_genome(
     )
 }
 
+/// Synthesizes a single `SidGenome` note into `out_buf` WITHOUT `peak > 1.0` normalization,
+/// preserving real hardware filter resonance gain for loudness profiling and polyphonic mix evaluation.
+/// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_synth_genome_raw(
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    midi_pitch: i32,
+    gate_sec: f32,
+    velocity_dyn: f32,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    trim_test_f0: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+    out_env_peak: *mut f32,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if genome.is_null() {
+                return 0;
+            }
+            let g = &*genome;
+            let f_opt = if filter.is_null() {
+                None
+            } else {
+                Some(&*filter)
+            };
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            let (wav, env_peak) = renderer.synthesize_genome_raw(
+                g,
+                midi_pitch,
+                gate_sec as f64,
+                velocity_dyn as f64,
+                voices_mode,
+                f_opt,
+                trim_test_f0 != 0,
+            );
+            if !out_env_peak.is_null() {
+                *out_env_peak = env_peak;
+            }
+            write_f32_out(&wav, out_buf, out_len)
+        }),
+    )
+}
+
 /// Evaluates psychoacoustic patch loss between reference audio buffers and a candidate `SidGenome`.
 /// Returns a negative value (`-1.0`) if input pointers are invalid.
 #[no_mangle]
