@@ -285,6 +285,7 @@ public static partial class ChannelAllocator
         var secMaskById = prep.SecMaskById;
         var secMaskByChipId = prep.SecMaskByChipId;
 
+        int stPortaMed = fxPtrs["porta_med"];
         int stPortaFast = fxPtrs["porta_fast"];
         int stPortaExpr = fxPtrs["porta_expr"];
         int stDetune = fxPtrs["detune"];
@@ -1363,31 +1364,38 @@ public static partial class ChannelAllocator
                                                dpSigned is 5 or 7 &&
                                                (ev.R1 - ev.R0) >= 6;
 
-                        if (canLegatoTransition && hasMidiBend)
+                        bool samePatchForPorta = prevR0Ins > 0 &&
+                                                 (inst == prevR0Ins ||
+                                                  (insDef is not null && prevInsDef is not null &&
+                                                   !string.IsNullOrEmpty(insDef.SidFontEntryId) &&
+                                                   string.Equals(insDef.SidFontEntryId, prevInsDef.SidFontEntryId, StringComparison.Ordinal) &&
+                                                   string.Equals(insDef.SidFontCellKey, prevInsDef.SidFontCellKey, StringComparison.Ordinal)));
+
+                        bool isMidiPortamento = ev.PortaTime > 0 &&
+                                                samePatchForPorta &&
+                                                prevEvC is not null &&
+                                                prevEvC.Trk == ev.Trk &&
+                                                prevEvC.Pitch != ev.Pitch &&
+                                                (ev.PortaSourceNote is null || ev.PortaSourceNote == prevEvC.Pitch) &&
+                                                Math.Abs(ev.Pitch - prevEvC.Pitch) <= 24 &&
+                                                (prevEndedEnd[tCh] == r || prevEvC.R1 == r) &&
+                                                r > 0 &&
+                                                chRows[tCh][r - 1].Note != Gt2Constants.NoteKeyOff;
+
+                        int? slurPortaData = isMidiPortamento
+                            ? (ev.PortaTime <= 20 ? stPortaFast : (ev.PortaTime <= 60 ? stPortaExpr : stPortaMed))
+                            : (canLegatoTransition && hasMidiBend) ? stPortaFast
+                            : isLyricalLeapUp ? stPortaExpr
+                            : isCantabileStepSlur ? 0x00
+                            : null;
+
+                        if (slurPortaData is { } portaData)
                         {
                             curSlurRows[tCh] += ev.R1 - ev.R0;
                             curSlurNotes[tCh]++;
                             chRows[tCh][r].Inst = 0;
                             chRows[tCh][r].Cmd = Gt2Constants.CmdTonePorta;
-                            chRows[tCh][r].Data = (byte)stPortaFast;
-                            if (curSoundingInst[tCh] == 0) curSoundingInst[tCh] = inst;
-                        }
-                        else if (isLyricalLeapUp)
-                        {
-                            curSlurRows[tCh] += ev.R1 - ev.R0;
-                            curSlurNotes[tCh]++;
-                            chRows[tCh][r].Inst = 0;
-                            chRows[tCh][r].Cmd = Gt2Constants.CmdTonePorta;
-                            chRows[tCh][r].Data = (byte)stPortaExpr;
-                            if (curSoundingInst[tCh] == 0) curSoundingInst[tCh] = inst;
-                        }
-                        else if (isCantabileStepSlur)
-                        {
-                            curSlurRows[tCh] += ev.R1 - ev.R0;
-                            curSlurNotes[tCh]++;
-                            chRows[tCh][r].Inst = 0;
-                            chRows[tCh][r].Cmd = Gt2Constants.CmdTonePorta;
-                            chRows[tCh][r].Data = 0x00;
+                            chRows[tCh][r].Data = (byte)portaData;
                             if (curSoundingInst[tCh] == 0) curSoundingInst[tCh] = inst;
                         }
                         else
@@ -1975,6 +1983,9 @@ public static partial class ChannelAllocator
             }
         }
 
+        ApplyMidiPitchBends(
+            chRows, chActiveEv, tables, totalRows, numCh, secPerRow, msAlloc, isNtsc);
+
         for (int idxLp = 1; idxLp <= instruments.Count; idxLp++)
         {
             if (songLufsProfile.TryGetValue(idxLp.ToString(), out var lpEntry))
@@ -1988,6 +1999,185 @@ public static partial class ChannelAllocator
         }
 
         return new AllocationResult(chRows, instruments, tables, ChipMasterVolTimeline: chipMasterVolTimeline);
+    }
+
+    private static void ApplyMidiPitchBends(
+        TrackerRow[][] chRows,
+        QuantizedEvent?[][] chActiveEv,
+        SongTables tables,
+        int totalRows,
+        int numCh,
+        double secPerRow,
+        double msAlloc,
+        bool isNtsc)
+    {
+        if (totalRows <= 0 || numCh <= 0)
+            return;
+
+        double clk = isNtsc ? 1022727.0 : 985248.0;
+        double baseFps = isNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        // GT2 applies 0x01/0x02 slide speed on ticks 1..nTicks-1 (tick 0 loads note/cmd).
+        double ticksPerRow = Math.Max(1.0, Math.Round(secPerRow * baseFps * Math.Max(1.0, msAlloc)));
+        double effTicksPerRow = Math.Max(1.0, ticksPerRow - 1.0);
+
+        double MidiPitchToSidFreq(double midiPitch)
+        {
+            double hz = 440.0 * Math.Pow(2.0, (Math.Clamp(midiPitch, 12.0, 107.0) - 69.0) / 12.0);
+            return Math.Clamp(hz * 16777216.0 / clk, 1.0, 65535.0);
+        }
+
+        double SampleCurveAt(IReadOnlyList<PitchBendRowPoint> curve, double deltaRow)
+        {
+            if (curve.Count == 1 || deltaRow <= curve[0].DeltaRow)
+                return curve[0].Semitones;
+            if (deltaRow >= curve[^1].DeltaRow)
+                return curve[^1].Semitones;
+            for (int i = 0; i < curve.Count - 1; i++)
+            {
+                var a = curve[i];
+                var b = curve[i + 1];
+                if (deltaRow >= a.DeltaRow && deltaRow <= b.DeltaRow)
+                {
+                    double span = b.DeltaRow - a.DeltaRow;
+                    if (span <= 1e-9)
+                        return b.Semitones;
+                    double t = (deltaRow - a.DeltaRow) / span;
+                    return a.Semitones + ((b.Semitones - a.Semitones) * t);
+                }
+            }
+            return curve[^1].Semitones;
+        }
+
+        // Only write pitch-bend commands into free FX slots so no note-on or mid-note FX (filter, ADSR, wave, vibrato, inline arp) is ever clobbered.
+        static bool CanWriteBendFx(byte cmd, byte data) =>
+            cmd == Gt2Constants.CmdNone && data == 0;
+
+        var stSpeedCache = new Dictionary<int, int>();
+        for (int i = 0; i < tables.StL.Count && i < tables.StR.Count; i++)
+        {
+            byte l = tables.StL[i];
+            byte r = tables.StR[i];
+            if (l <= 0x7F)
+            {
+                int val = (l << 8) | r;
+                if (val > 0)
+                    stSpeedCache.TryAdd(val, i + 1);
+            }
+        }
+
+        int GetOrAddLiteralStSpeed(int magnitude)
+        {
+            int mag = Math.Clamp(magnitude, 1, 0x7FFF);
+            if (stSpeedCache.TryGetValue(mag, out int cached))
+                return cached;
+
+            if (tables.StL.Count < Gt2Constants.MaxTableRows && tables.StR.Count < Gt2Constants.MaxTableRows)
+            {
+                tables.StL.Add((byte)((mag >> 8) & 0x7F));
+                tables.StR.Add((byte)(mag & 0xFF));
+                int ptr = tables.StL.Count;
+                stSpeedCache[mag] = ptr;
+                return ptr;
+            }
+
+            // Table full: reuse nearest existing literal speed entry (never exceed 255 rows).
+            int bestPtr = 0;
+            int bestDiff = int.MaxValue;
+            foreach (var (spd, ptr) in stSpeedCache)
+            {
+                int diff = Math.Abs(spd - mag);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestPtr = ptr;
+                }
+            }
+            return bestPtr;
+        }
+
+        for (int ch = 0; ch < numCh; ch++)
+        {
+            var col = chRows[ch];
+            var evCol = chActiveEv[ch];
+            int r = 0;
+            while (r < totalRows)
+            {
+                var ev = evCol[r];
+                if (ev is null || ev.IsDrum || ev.PbCurve is not { Count: >= 1 } curve)
+                {
+                    r++;
+                    continue;
+                }
+
+                int runR0 = r;
+                while (r < totalRows && ReferenceEquals(evCol[r], ev))
+                    r++;
+                int runR1 = r;
+                if (runR1 - runR0 <= 1)
+                    continue;
+
+                double baseFreq = MidiPitchToSidFreq(ev.Pitch);
+                double curFreq = baseFreq;
+                int activeSpd = 0;
+
+                for (int rr = runR0; rr < runR1; rr++)
+                {
+                    double nextDeltaRow = (rr + 1) - ev.R0;
+                    double targetSt = SampleCurveAt(curve, nextDeltaRow);
+                    double targetFreq = MidiPitchToSidFreq(ev.Pitch + targetSt);
+                    int desiredSpd = (int)Math.Clamp(Math.Round((targetFreq - curFreq) / effTicksPerRow), -0x7FFF, 0x7FFF);
+
+                    bool canWrite = CanWriteBendFx(col[rr].Cmd, col[rr].Data);
+
+                    if (desiredSpd == 0 || Math.Abs(targetFreq - curFreq) < 2.0)
+                    {
+                        if (activeSpd != 0 && canWrite)
+                        {
+                            col[rr].Cmd = activeSpd > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
+                            col[rr].Data = 0x00;
+                            activeSpd = 0;
+                        }
+                        curFreq += activeSpd * effTicksPerRow;
+                        continue;
+                    }
+
+                    int tol = Math.Max(2, (int)Math.Round(Math.Abs(activeSpd) * 0.12));
+                    if (activeSpd != 0 && Math.Sign(desiredSpd) == Math.Sign(activeSpd) && Math.Abs(desiredSpd - activeSpd) <= tol)
+                    {
+                        // Maintain current constant slide slope without emitting a redundant command.
+                        curFreq += activeSpd * effTicksPerRow;
+                        continue;
+                    }
+
+                    if (!canWrite)
+                    {
+                        curFreq += activeSpd * effTicksPerRow;
+                        continue;
+                    }
+
+                    int stPtr = GetOrAddLiteralStSpeed(Math.Abs(desiredSpd));
+                    if (stPtr <= 0)
+                    {
+                        curFreq += activeSpd * effTicksPerRow;
+                        continue;
+                    }
+
+                    int qMag = (tables.StL[stPtr - 1] << 8) | tables.StR[stPtr - 1];
+                    int signedQ = desiredSpd > 0 ? qMag : -qMag;
+                    col[rr].Cmd = signedQ > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
+                    col[rr].Data = (byte)stPtr;
+                    activeSpd = signedQ;
+                    curFreq += activeSpd * effTicksPerRow;
+                }
+
+                // Clear active slide cleanly on the row after the note if it continues without a new note trigger.
+                if (activeSpd != 0 && runR1 < totalRows && col[runR1].Note == Gt2Constants.NoteRest && col[runR1].Cmd == Gt2Constants.CmdNone && col[runR1].Data == 0)
+                {
+                    col[runR1].Cmd = activeSpd > 0 ? Gt2Constants.CmdPortaUp : Gt2Constants.CmdPortaDown;
+                    col[runR1].Data = 0x00;
+                }
+            }
+        }
     }
 
     private static void ApplyEnsembleMicroDetune(

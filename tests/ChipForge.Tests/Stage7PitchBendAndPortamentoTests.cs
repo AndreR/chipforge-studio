@@ -1,0 +1,316 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using ChipForge.Core;
+
+namespace ChipForge.Tests;
+
+public sealed class Stage7PitchBendAndPortamentoTests
+{
+    private static string WriteTempSmf(byte[] trackBody, int division = 480)
+    {
+        var bytes = new List<byte>();
+        bytes.AddRange("MThd"u8.ToArray());
+        bytes.AddRange([0x00, 0x00, 0x00, 0x06]);
+        bytes.AddRange([0x00, 0x00, 0x00, 0x01]);
+        bytes.Add((byte)((division >> 8) & 0xFF));
+        bytes.Add((byte)(division & 0xFF));
+        bytes.AddRange("MTrk"u8.ToArray());
+        int len = trackBody.Length;
+        bytes.Add((byte)((len >> 24) & 0xFF));
+        bytes.Add((byte)((len >> 16) & 0xFF));
+        bytes.Add((byte)((len >> 8) & 0xFF));
+        bytes.Add((byte)(len & 0xFF));
+        bytes.AddRange(trackBody);
+        string path = Path.Combine(Path.GetTempPath(), $"cf_s7_{Guid.NewGuid():N}.mid");
+        File.WriteAllBytes(path, bytes.ToArray());
+        return path;
+    }
+
+    private static void AddVlq(List<byte> buf, int val)
+    {
+        var stack = new Stack<byte>();
+        stack.Push((byte)(val & 0x7F));
+        val >>= 7;
+        while (val > 0)
+        {
+            stack.Push((byte)((val & 0x7F) | 0x80));
+            val >>= 7;
+        }
+        buf.AddRange(stack);
+    }
+
+    [Fact]
+    public void SmfReader_ParsesRpnBendRange_FullPitchBendCurve_AndPortamentoCcs()
+    {
+        var trk = new List<byte>();
+        // Set RPN 0,0 -> bend range = ±12 semitones on ch 0
+        AddVlq(trk, 0); trk.AddRange([0xB0, 101, 0]);
+        AddVlq(trk, 0); trk.AddRange([0xB0, 100, 0]);
+        AddVlq(trk, 0); trk.AddRange([0xB0, 6, 12]);
+        AddVlq(trk, 0); trk.AddRange([0xB0, 38, 0]);
+        // Enable Portamento (CC65=100, CC5=18) on ch 0
+        AddVlq(trk, 0); trk.AddRange([0xB0, 65, 100]);
+        AddVlq(trk, 0); trk.AddRange([0xB0, 5, 18]);
+        // Program 87 (Lead 8)
+        AddVlq(trk, 0); trk.AddRange([0xC0, 87]);
+        // Note C5 (72) for 960 ticks
+        AddVlq(trk, 0); trk.AddRange([0x90, 72, 100]);
+        // Pitch bend down to -4096 (-6 semitones at ±12 st range!) at tick 480
+        AddVlq(trk, 480); trk.AddRange([0xE0, 0x00, 0x20]); // val = 4096 -> -4096
+        // Return to 0 at tick 720
+        AddVlq(trk, 240); trk.AddRange([0xE0, 0x00, 0x40]); // val = 8192 -> 0
+        // Note off at tick 960
+        AddVlq(trk, 240); trk.AddRange([0x80, 72, 0]);
+        // Reset All Controllers (CC121) -> clears CC65
+        AddVlq(trk, 0); trk.AddRange([0xB0, 121, 0]);
+        // Second note D5 (74) must have PortamentoTime == 0
+        AddVlq(trk, 0); trk.AddRange([0x90, 74, 100]);
+        AddVlq(trk, 480); trk.AddRange([0x80, 74, 0]);
+        // End of track
+        AddVlq(trk, 0); trk.AddRange([0xFF, 0x2F, 0x00]);
+
+        string path = WriteTempSmf(trk.ToArray());
+        try
+        {
+            var parsed = MidiParser.ParseMidiFull(path);
+            Assert.Single(parsed.Tracks);
+            Assert.Equal(2, parsed.Tracks[0].Count);
+
+            var n0 = parsed.Tracks[0][0];
+            Assert.Equal(18, n0.PortamentoTime);
+            Assert.Equal(-1, n0.PitchBend);
+            Assert.NotNull(n0.PitchBendCurve);
+            Assert.Contains(n0.PitchBendCurve!, p => p.DeltaTick == 480 && Math.Abs(p.Semitones - (-6.0)) < 0.05);
+            Assert.Contains(n0.PitchBendCurve!, p => p.DeltaTick == 720 && Math.Abs(p.Semitones) < 0.05);
+
+            var n1 = parsed.Tracks[0][1];
+            Assert.Equal(0, n1.PortamentoTime);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ChannelAllocator_EmitsInNotePitchBendDownAndReturnOnMultiSidChord_IgnoringKeywords()
+    {
+        // Two-note synth lead chord (GM 87, BaseS = 4) forced to chip 1 (ch 3 & ch 4) — NO medieval keyword, NOT ch0/ch1!
+        var leadInst = new InstrumentDef
+        {
+            Id = 1,
+            Name = "SF Lead 8",
+            Ad = 0x09,
+            Sr = 0x48, // BaseS = 4 (< 8!)
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+            IsAutotunedMelodic = true,
+            BaseProg = 87,
+            SidFontEntryId = "gm:087",
+        };
+        var wt = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [1] = [(0x21, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+        };
+        var pbCurve = new List<PitchBendRowPoint>
+        {
+            new(0.0, 0.0),
+            new(4.0, 0.0),
+            new(8.0, -1.0),
+            new(10.0, 0.0),
+        };
+        var events = new List<QuantizedEvent>
+        {
+            new()
+            {
+                Id = 1, R0 = 0, R1 = 12, Pitch = 77, Vel = 110, Dyn = 0.85, Prog = 87, Progs = [87],
+                Trk = 0, Prio = 10, PrefCh = 3, LockCh = 3, ForcedInst = 1, Pb = -1, PbCurve = pbCurve,
+            },
+            new()
+            {
+                Id = 2, R0 = 0, R1 = 12, Pitch = 80, Vel = 110, Dyn = 0.85, Prog = 87, Progs = [87],
+                Trk = 0, Prio = 10, PrefCh = 4, LockCh = 4, ForcedInst = 1, Pb = -1, PbCurve = pbCurve,
+            },
+        };
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(
+            events, totalRows: 16, secPerRow: 0.07, barRows: 8, multispeed: 4,
+            numSids: 2,
+            preseededInstruments: [leadInst],
+            preseededWavetables: wt,
+            allowClassicFallback: false);
+
+        foreach (int ch in new[] { 3, 4 })
+        {
+            var rows = alloc.ChRows[ch];
+            var downs = Enumerable.Range(0, 12).Where(r => rows[r].Cmd == Gt2Constants.CmdPortaDown && rows[r].Data > 0).ToList();
+            var ups = Enumerable.Range(0, 12).Where(r => rows[r].Cmd == Gt2Constants.CmdPortaUp && rows[r].Data > 0).ToList();
+            Assert.NotEmpty(downs);
+            Assert.NotEmpty(ups);
+            Assert.True(downs.First() < ups.First(), $"Expected bend down before return up on ch {ch}.");
+            // Literal STBL speeds must be non-zero and fit <= 255.
+            int dPtr = rows[downs.First()].Data;
+            Assert.InRange(dPtr, 1, alloc.Tables.StL.Count);
+            Assert.True(alloc.Tables.StL[dPtr - 1] <= 0x7F);
+            // Slide must stop cleanly after return-to-zero.
+            bool hasStop = Enumerable.Range(ups.Last() + 1, 16 - (ups.Last() + 1))
+                .Any(r => (rows[r].Cmd is Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown) && rows[r].Data == 0);
+            Assert.True(hasStop, $"Expected explicit slide stop (0x01/0x02 0x00) on ch {ch}.");
+        }
+    }
+
+    [Fact]
+    public void ChannelAllocator_EmitsTonePortaForMidiPortamentoCc_WithoutMedievalKeywords_AndNotAcrossRest()
+    {
+        var ocarina = new InstrumentDef
+        {
+            Id = 1,
+            Name = "SF Ocarina",
+            Ad = 0x19,
+            Sr = 0x59, // BaseS = 5 (< 8!)
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+            IsAutotunedMelodic = true,
+            BaseProg = 79,
+            SidFontEntryId = "gm:079",
+        };
+        var wt = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [1] = [(0x11, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+        };
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, R0 = 0, R1 = 4, Pitch = 72, Vel = 100, Dyn = 0.8, Prog = 79, Progs = [79], Trk = 0, Prio = 10, PrefCh = 5, LockCh = 5, ForcedInst = 1, PortaTime = 12 },
+            // Touching legato note on ch 5 -> MUST emit CmdTonePorta (0x03)
+            new() { Id = 2, R0 = 4, R1 = 8, Pitch = 76, Vel = 100, Dyn = 0.8, Prog = 79, Progs = [79], Trk = 0, Prio = 10, PrefCh = 5, LockCh = 5, ForcedInst = 1, PortaTime = 12 },
+            // Gap of 2 rows (8..10) -> must NOT emit CmdTonePorta
+            new() { Id = 3, R0 = 10, R1 = 14, Pitch = 79, Vel = 100, Dyn = 0.8, Prog = 79, Progs = [79], Trk = 0, Prio = 10, PrefCh = 5, LockCh = 5, ForcedInst = 1, PortaTime = 12 },
+        };
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(
+            events, totalRows: 16, secPerRow: 0.07, barRows: 8, multispeed: 4,
+            numSids: 2,
+            preseededInstruments: [ocarina],
+            preseededWavetables: wt,
+            allowClassicFallback: false);
+
+        Assert.Equal(Gt2Constants.CmdTonePorta, alloc.ChRows[5][4].Cmd);
+        Assert.True(alloc.ChRows[5][4].Data > 0);
+        Assert.NotEqual(Gt2Constants.CmdTonePorta, alloc.ChRows[5][10].Cmd);
+    }
+
+    [Fact]
+    public void ChannelAllocator_MidiPortamento_DoesNotSwallowInstrumentChange_AndPrebentStartBendsFromNoteOn()
+    {
+        var instA = new InstrumentDef
+        {
+            Id = 1,
+            Name = "SF Ocarina",
+            Ad = 0x19,
+            Sr = 0x59,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+            IsAutotunedMelodic = true,
+            BaseProg = 79,
+            SidFontEntryId = "gm:079",
+        };
+        var instB = new InstrumentDef
+        {
+            Id = 2,
+            Name = "SF Lead 8",
+            Ad = 0x09,
+            Sr = 0x69,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+            IsAutotunedMelodic = true,
+            BaseProg = 87,
+            SidFontEntryId = "gm:087",
+        };
+        var wt = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [1] = [(0x11, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+            [2] = [(0x21, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+        };
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, R0 = 0, R1 = 4, Pitch = 72, Vel = 100, Dyn = 0.8, Prog = 79, Progs = [79], Trk = 0, Prio = 10, PrefCh = 5, LockCh = 5, ForcedInst = 1, PortaTime = 12 },
+            // Instrument change on touching note (1 -> 2): MUST emit Inst = 2, NOT CmdTonePorta with Inst = 0!
+            new() { Id = 2, R0 = 4, R1 = 8, Pitch = 76, Vel = 100, Dyn = 0.8, Prog = 87, Progs = [87], Trk = 0, Prio = 10, PrefCh = 5, LockCh = 5, ForcedInst = 2, PortaTime = 12 },
+            // Pre-bent note (curve[0].Semitones = -1.0) on ch 4 must bend downward cleanly from note-on frequency.
+            new()
+            {
+                Id = 3, R0 = 0, R1 = 6, Pitch = 69, Vel = 100, Dyn = 0.8, Prog = 87, Progs = [87],
+                Trk = 1, Prio = 10, PrefCh = 4, LockCh = 4, ForcedInst = 2, Pb = -1,
+                PbCurve = [new(0.0, -1.0), new(6.0, -1.0)],
+            },
+        };
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(
+            events, totalRows: 12, secPerRow: 0.07, barRows: 8, multispeed: 4,
+            numSids: 2,
+            preseededInstruments: [instA, instB],
+            preseededWavetables: wt,
+            allowClassicFallback: false);
+
+        Assert.Equal((byte)2, alloc.ChRows[5][4].Inst);
+        Assert.NotEqual(Gt2Constants.CmdTonePorta, alloc.ChRows[5][4].Cmd);
+        Assert.Contains(Enumerable.Range(0, 6), r => alloc.ChRows[4][r].Cmd == Gt2Constants.CmdPortaDown && alloc.ChRows[4][r].Data > 0);
+    }
+
+    [Fact]
+    public void SmfReader_RpnMsbResetsCents_AndCc5ZeroDoesNotForcePortamento()
+    {
+        var trk = new List<byte>();
+        // Set RPN 0,0 -> 2 semitones + 50 cents
+        AddVlq(trk, 0); trk.AddRange([0xB0, 101, 0]);
+        AddVlq(trk, 0); trk.AddRange([0xB0, 100, 0]);
+        AddVlq(trk, 0); trk.AddRange([0xB0, 6, 2]);
+        AddVlq(trk, 0); trk.AddRange([0xB0, 38, 50]);
+        // Now update ONLY MSB (CC 6 = 4) -> cents MUST reset to 0 (range = ±4.0 st, NOT ±4.5 st!)
+        AddVlq(trk, 0); trk.AddRange([0xB0, 6, 4]);
+        // Enable CC65 with CC5 = 0 -> PortaTime must remain 0!
+        AddVlq(trk, 0); trk.AddRange([0xB0, 65, 100]);
+        AddVlq(trk, 0); trk.AddRange([0xB0, 5, 0]);
+        AddVlq(trk, 0); trk.AddRange([0xC0, 87]);
+        AddVlq(trk, 0); trk.AddRange([0x90, 69, 100]);
+        AddVlq(trk, 240); trk.AddRange([0xE0, 0x00, 0x60]); // +4096 -> +2.0 st @ ±4.0 st
+        AddVlq(trk, 240); trk.AddRange([0x80, 69, 0]);
+        AddVlq(trk, 0); trk.AddRange([0xFF, 0x2F, 0x00]);
+
+        string path = WriteTempSmf(trk.ToArray());
+        try
+        {
+            var parsed = MidiParser.ParseMidiFull(path);
+            var n = parsed.Tracks[0][0];
+            Assert.Equal(0, n.PortamentoTime);
+            Assert.NotNull(n.PitchBendCurve);
+            Assert.Contains(n.PitchBendCurve!, p => p.DeltaTick == 240 && Math.Abs(p.Semitones - 2.0) < 0.05);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Quantizer_CoalescingMicroNote_ShiftsNextPitchBendCurveByStartDelta()
+    {
+        // Micro-note (20 ticks) at tick 0 with no bend, followed immediately at tick 20 by a long note (960 ticks)
+        // carrying a pitch bend at DeltaTick = 240 (absolute tick 260).
+        var tracks = new List<IReadOnlyList<MidiNoteRaw>>
+        {
+            new List<MidiNoteRaw>
+            {
+                new(0, 20, 69, 90, 87, 100, 127, 0, 0),
+                new(20, 960, 69, 100, 87, 100, 127, 0, -1, null, [new(0, 0.0), new(240, -1.0)]),
+            },
+        };
+        var (events, _, _) = MidiParser.NormalizeAndQuantizeTracks(tracks, grid: 60.0, division: 480);
+        var ev = Assert.Single(events, e => e.Pitch == 69);
+        Assert.NotNull(ev.PbCurve);
+        // Absolute bend tick 260 relative to merged note start 0 at grid=60 -> DeltaRow ≈ 260/60 = 4.333 (NOT 240/60 = 4.000!)
+        Assert.Contains(ev.PbCurve!, p => Math.Abs(p.Semitones - (-1.0)) < 0.05 && Math.Abs(p.DeltaRow - (260.0 / 60.0)) < 0.05);
+    }
+}
