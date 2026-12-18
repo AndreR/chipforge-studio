@@ -80,7 +80,8 @@ public static partial class Stage3Fx
         int barRows = 16,
         (int C0, int C1, int C2)? chipChTuple = null,
         IReadOnlyDictionary<int, HashSet<int>>? globalFiltInstsBySec = null,
-        IReadOnlyDictionary<int, DryTwinFallback>? dryTwinFallbacks = null)
+        IReadOnlyDictionary<int, DryTwinFallback>? dryTwinFallbacks = null,
+        double secPerRow = 0.08)
     {
         var (c0, c1, c2) = chipChTuple ?? (0, 1, 2);
         int[] chipChArr = [c0, c1, c2];
@@ -958,16 +959,41 @@ public static partial class Stage3Fx
 
             if (hasDryCandidateOnChip && (dryTwinFallbacks is not null || hasContention))
             {
-                var decisions = SolveFilterTimelineViterbi(viterbiSegs);
+                // Continuous gap-proportional owner hold bonus reduces rapid bar-by-bar filter flip-flopping
+                // between competing instruments while allowing clean section transitions.
+                var decisions = SolveFilterTimelineViterbi(viterbiSegs, shortGapHoldBonus: 0.14);
                 viterbiApplied = true;
                 int prevPlacedFp = 0;
                 var activeDrySub = new int[3];
+                // Hardware MOS 6581/8580 ADSR release durations (seconds) for R nibble 0..15.
+                ReadOnlySpan<double> sidReleaseSec =
+                [
+                    0.006, 0.024, 0.048, 0.072, 0.114, 0.168, 0.204, 0.240,
+                    0.300, 0.750, 1.500, 2.400, 3.000, 9.000, 15.000, 24.000,
+                ];
+                double effSecPerRow = secPerRow > 1e-4 ? secPerRow : 0.08;
+                var filteredReleaseUntilRow = new int[3];
+                var prevRowWasFilteredActive = new bool[3];
+                var lastFilteredInstR = new int[3];
 
                 for (int t = 0; t < segCount; t++)
                 {
                     int rStart = boundaries[t];
                     int rEnd = boundaries[t + 1];
                     var dec = decisions[t];
+
+                    // Update audible filtered release-tail windows per local voice before applying bypass logic.
+                    for (int lc = 0; lc < 3; lc++)
+                    {
+                        if (segIsNoteOn[t, lc])
+                            filteredReleaseUntilRow[lc] = 0;
+                        if (prevRowWasFilteredActive[lc] && !rowActive[rStart, lc])
+                        {
+                            int rNib = Math.Clamp(lastFilteredInstR[lc], 0, 15);
+                            int relRows = Math.Clamp((int)Math.Ceiling(sidReleaseSec[rNib] / effSecPerRow), 1, Math.Max(1, totalRows));
+                            filteredReleaseUntilRow[lc] = Math.Max(filteredReleaseUntilRow[lc], rStart + relRows);
+                        }
+                    }
 
                     // Apply DryTwin note-on instrument substitutions and track active DryTwin across legato (Inst == 0) rows.
                     for (int lc = 0; lc < 3; lc++)
@@ -1114,14 +1140,37 @@ public static partial class Stage3Fx
                         bool ownerPerNote = effOwner >= 0 && StartsPerNoteFilter(chipChArr[ownerIdx], rStart);
 
                         bool placed = false;
+                        int ownerLoadedFp = 0;
+                        if (effOwner >= 0 && segIsNoteOn[t, effOwner])
+                        {
+                            int ownerCh = chipChArr[effOwner];
+                            int curOwnerInst = chRows[ownerCh][rStart].Inst;
+                            if (curOwnerInst >= 1 && curOwnerInst <= instruments.Count &&
+                                instruments[curOwnerInst - 1].IsPerNoteFilter &&
+                                instruments[curOwnerInst - 1].FtPtr > 0)
+                            {
+                                ownerLoadedFp = instruments[curOwnerInst - 1].FtPtr;
+                            }
+                        }
+
                         if (!ownerStartsSameExactFp && (targetFp != prevPlacedFp || t == 0 || ownerPerNote))
                         {
                             int placedFp = targetFp;
                             if (!ownerPerNote && prevPlacedFp > 0 && targetFp != prevPlacedFp)
                             {
-                                int fadeFp = GetOrBuildFadeFp(prevPlacedFp, targetFp);
-                                if (fadeFp > 0)
-                                    placedFp = fadeFp;
+                                var prevInfoChk = ParseFtProg(prevPlacedFp);
+                                var tgtInfoChk = ParseFtProg(targetFp);
+                                // Only crossfade when transitioning between distinct filter cutoffs/modes;
+                                // never fire a fade when merely narrowing the routing mask of the same filter.
+                                bool sameCutoffAndMode = prevInfoChk is not null && tgtInfoChk is not null
+                                    && prevInfoChk.Mode == tgtInfoChk.Mode
+                                    && prevInfoChk.Cutoff == tgtInfoChk.Cutoff;
+                                if (!sameCutoffAndMode)
+                                {
+                                    int fadeFp = GetOrBuildFadeFp(prevPlacedFp, targetFp);
+                                    if (fadeFp > 0)
+                                        placedFp = fadeFp;
+                                }
                             }
 
                             // Prefer channels executing at or after owner in GT2 c0->c1->c2 tick order when owner triggers IsPerNoteFilter.
@@ -1145,6 +1194,12 @@ public static partial class Stage3Fx
                             prevPlacedFp = targetFp;
                             secTransRows.Add(rStart);
                         }
+                        else if (ownerLoadedFp > 0)
+                        {
+                            // Hardware GT2 executed ownerInst.FtPtr on rStart even though FX columns were occupied;
+                            // keep prevPlacedFp synchronized so later rows never fade from a stale earlier instrument.
+                            prevPlacedFp = ownerLoadedFp;
+                        }
                         if (!ownerPerNote)
                         {
                             hasAnyFp = true;
@@ -1157,36 +1212,76 @@ public static partial class Stage3Fx
                         // Physically, $D417 bypass is only needed when an actually active, unfiltered voice
                         // would otherwise be routed through prevPlacedFp's voice mask. Holding prevPlacedFp across
                         // silent gaps avoids audible $D417 switching clicks and unwanted filter-sweep re-triggers.
+                        // Furthermore, if another voice on the chip is still ringing in its filtered release tail,
+                        // narrow the routing mask instead of firing global [90:00] bypass (prevents organ-swell noise tails).
                         var prevInfo = ParseFtProg(prevPlacedFp);
                         int prevMask = prevInfo is not null ? (prevInfo.ResMask & 0x07) : 0x07;
-                        bool anyActiveUnfilteredInMask = false;
+                        int unfilteredActiveMask = 0;
+                        int releaseProtectedMask = 0;
                         for (int lc = 0; lc < 3; lc++)
                         {
-                            if ((prevMask & (1 << lc)) == 0 || !rowActive[rStart, lc])
+                            int bit = 1 << lc;
+                            if ((prevMask & bit) == 0)
                                 continue;
-                            if (activeDrySub[lc] > 0 || segOrigFp[t, lc] == 0)
+                            if (rowActive[rStart, lc])
                             {
-                                anyActiveUnfilteredInMask = true;
-                                break;
+                                if (activeDrySub[lc] > 0 || segOrigFp[t, lc] == 0)
+                                    unfilteredActiveMask |= bit;
+                            }
+                            else if (rStart < filteredReleaseUntilRow[lc])
+                            {
+                                releaseProtectedMask |= bit;
                             }
                         }
-                        if (anyActiveUnfilteredInMask)
+                        if (unfilteredActiveMask != 0)
                         {
-                            int bypassFp = GetOrCreateBypassFp();
-                            if (bypassFp > 0)
+                            int narrowedMask = prevMask & ~unfilteredActiveMask;
+                            int emitFp = 0;
+                            int nextPrevFp = 0;
+                            if ((narrowedMask & releaseProtectedMask) != 0)
+                            {
+                                int narrowedFp = GetOrCreateMaskedFp(prevPlacedFp, (byte)narrowedMask);
+                                // Require narrowedFp != prevPlacedFp so FT overflow (which returns baseFp unchanged)
+                                // falls through cleanly to GetOrCreateBypassFp() instead of leaving dry voices filtered.
+                                if (narrowedFp > 0 && narrowedFp != prevPlacedFp && narrowedFp <= Gt2Constants.MaxTableRows)
+                                {
+                                    emitFp = narrowedFp;
+                                    nextPrevFp = narrowedFp;
+                                }
+                            }
+                            if (emitFp == 0)
+                                emitFp = GetOrCreateBypassFp();
+
+                            if (emitFp > 0)
                             {
                                 foreach (int cFp in chipRevTuple)
                                 {
                                     if (chRows[cFp][rStart].Cmd == Gt2Constants.CmdNone && !StartsPerNoteFilter(cFp, rStart))
                                     {
                                         chRows[cFp][rStart].Cmd = Gt2Constants.CmdSetFilterPtr;
-                                        chRows[cFp][rStart].Data = (byte)bypassFp;
+                                        chRows[cFp][rStart].Data = (byte)emitFp;
                                         secTransRows.Add(rStart);
                                         break;
                                     }
                                 }
                             }
-                            prevPlacedFp = 0;
+                            prevPlacedFp = nextPrevFp;
+                        }
+                    }
+
+                    // Track which voices were actively routed through the hardware filter on this segment
+                    // so their release tails are protected on subsequent key-off rows.
+                    var curHwInfo = prevPlacedFp > 0 ? ParseFtProg(prevPlacedFp) : null;
+                    int curHwMask = curHwInfo is not null ? (curHwInfo.ResMask & 0x07) : 0;
+                    for (int lc = 0; lc < 3; lc++)
+                    {
+                        bool filtAct = rowActive[rStart, lc] && segOrigFp[t, lc] > 0 && (curHwMask & (1 << lc)) != 0 && activeDrySub[lc] == 0;
+                        prevRowWasFilteredActive[lc] = filtAct;
+                        if (filtAct)
+                        {
+                            int iid = rowInst[rStart, lc];
+                            if (iid >= 1 && iid <= instruments.Count)
+                                lastFilteredInstR[lc] = instruments[iid - 1].Sr & 0x0F;
                         }
                     }
                 }
@@ -2456,10 +2551,13 @@ public static partial class Stage3Fx
 
                 bool voiceInWinMask = (winMask & (1 << lc)) != 0;
                 int newInstId;
-                if (!voiceInWinMask
+                DryTwinFallback fb = default;
+                bool hasDryTwin = !voiceInWinMask
                     && dryMap is not null
-                    && dryMap.TryGetValue(effInst, out var fb)
-                    && FindInst(fb.DryInstId) is { FtPtr: 0 })
+                    && (dryMap.TryGetValue(effInst, out fb)
+                        || (FindInst(effInst) is { BakedFromInstId: > 0 } effDef && dryMap.TryGetValue(effDef.BakedFromInstId, out fb)))
+                    && FindInst(fb.DryInstId) is { FtPtr: 0 };
+                if (hasDryTwin)
                 {
                     newInstId = fb.DryInstId;
                 }

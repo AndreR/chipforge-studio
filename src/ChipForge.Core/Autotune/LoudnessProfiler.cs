@@ -264,7 +264,7 @@ public static class LoudnessProfiler
 
     /// <summary>
     /// Continuous, window-jump-free ITU-R BS.1770-4 K-weighted LUFS over the full active note
-    /// (<c>t = 0</c> through the last sample above <c>-50 dBFS</c>, minimum 40 ms).
+    /// (<c>t = 0</c> through the last sample above <c>max(-80 dBFS, -40 dB below peak)</c>, minimum 40 ms).
     /// Identical metric for unnormalized SF2 probes and synthesized SID notes so Attack-Decay plucks
     /// (<c>BaseS == 0</c>), slow pads (<c>D &gt;= 8</c>), and sustained leads are compared apples-to-apples.
     /// </summary>
@@ -317,7 +317,8 @@ public static class LoudnessProfiler
     }
 
     /// <summary>
-    /// Synthesizes a single SID genome note at <paramref name="midiPitch"/> and <paramref name="gateSec"/>
+    /// Synthesizes a single SID genome note UNNORMALIZED (preserving resonant filter boost above 1.0)
+    /// at <paramref name="midiPitch"/>, <paramref name="gateSec"/>, and <paramref name="velocityDyn"/>
     /// (with chip calibration offset) and returns its continuous <see cref="MeasureNoteEffectiveLufs"/>.
     /// </summary>
     public static unsafe double MeasureGenomeEffectiveLufs(
@@ -328,23 +329,25 @@ public static class LoudnessProfiler
         bool is6581,
         int multispeed = 1,
         uint sampleRate = DefaultSampleRate,
-        double? calibrationOffsetDb = null)
+        double? calibrationOffsetDb = null,
+        float velocityDyn = 1.0f)
     {
         double offsetDb = calibrationOffsetDb ?? (is6581 ? CalibrationOffset6581Db : CalibrationOffset8580Db);
         double linearGain = Math.Pow(10.0, offsetDb / 20.0);
         float clampedGate = Math.Clamp(gateSec, 0.06f, 2.0f);
+        float clampedDyn = Math.Clamp(velocityDyn, 0.08f, 1.0f);
         int cap = Math.Max(4096, (int)Math.Ceiling((clampedGate + 0.65) * sampleRate) + 256);
         var buf = new float[cap];
         byte chipFlag = is6581 ? (byte)1 : (byte)0;
 
         fixed (float* pBuf = buf)
         {
-            nuint written = NativeDsp.chipforge_synth_genome(
+            nuint written = NativeDsp.chipforge_synth_genome_raw(
                 in genome,
                 in filter,
                 midiPitch,
                 clampedGate,
-                1.0f,
+                clampedDyn,
                 1,
                 sampleRate,
                 chipFlag,

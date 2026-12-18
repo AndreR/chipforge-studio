@@ -336,6 +336,41 @@ internal static class FilterMaskAndCoherencePrimitives
         return dist;
     }
 
+    /// <summary>
+    /// Detects severe envelope-class (pluck <c>BaseS == 0</c> vs. sustained <c>BaseS &gt;= 4</c>)
+    /// or non-octave wavetable pitch-offset (<c>wtNote % 12 != 0</c>) discontinuities between
+    /// two candidate tiers. Used by <c>UnifyToSingleCell</c> without penalizing legitimate
+    /// octave attack chiffs in <see cref="ComputeLayerSeamDistance"/>.
+    /// </summary>
+    internal static unsafe bool HasEnvelopeOrPitchDiscontinuity(SidFontTier tierA, SidFontTier tierB)
+    {
+        if (ReferenceEquals(tierA, tierB) || tierA.Layers.Count == 0 || tierB.Layers.Count == 0)
+            return false;
+
+        var ga = tierA.Layers[0].ResolveGenome();
+        var gb = tierB.Layers[0].ResolveGenome();
+
+        int sA = (ga.Sr >> 4) & 0x0F;
+        int sB = (gb.Sr >> 4) & 0x0F;
+        if ((sA == 0 && sB >= 4) || (sB == 0 && sA >= 4))
+            return true;
+
+        static bool HasNonOctaveWtPitchOffset(in NativeSidGenome g)
+        {
+            int len = Math.Clamp((int)g.WtLen, 0, 16);
+            for (int i = 0; i < len; i++)
+            {
+                byte w = g.WtWave[i];
+                byte n = g.WtNote[i];
+                if (w is >= 0x10 and < 0xF0 && n > 0 && n < Gt2Constants.NoteMin && (n % 12) != 0)
+                    return true;
+            }
+            return false;
+        }
+
+        return HasNonOctaveWtPitchOffset(in ga) != HasNonOctaveWtPitchOffset(in gb);
+    }
+
     internal static unsafe double ComputeLayerSeamDistance(SidFontLayer a, SidFontLayer b)
     {
         var ga = a.ResolveGenome();

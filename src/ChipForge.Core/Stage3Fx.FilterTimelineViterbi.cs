@@ -252,7 +252,8 @@ public static partial class Stage3Fx
         double sweepAbortPenalty = 1.5,
         double noteOnSwitchPenalty = 0.02,
         double modeJumpPenalty = 0.40,
-        double cutoffJumpPenalty = 0.50)
+        double cutoffJumpPenalty = 0.50,
+        double shortGapHoldBonus = 0.0)
     {
         ArgumentNullException.ThrowIfNull(segments);
         int n = segments.Count;
@@ -264,6 +265,7 @@ public static partial class Stage3Fx
         noteOnSwitchPenalty = SanitizeNonNegative(noteOnSwitchPenalty);
         modeJumpPenalty = SanitizeNonNegative(modeJumpPenalty);
         cutoffJumpPenalty = SanitizeNonNegative(cutoffJumpPenalty);
+        shortGapHoldBonus = SanitizeNonNegative(shortGapHoldBonus);
 
         double durSum = 0.0;
         int durCount = 0;
@@ -307,11 +309,19 @@ public static partial class Stage3Fx
         }
 
         // Forward DP
+        var prevLastNonBypass = new int[S];
+        var currLastNonBypass = new int[S];
+        var prevGapTicks = new double[S];
+        var currGapTicks = new double[S];
+        for (int s = 0; s < S; s++)
+            prevLastNonBypass[s] = s > 0 ? s : 0;
+
         var prevSeg = seg0;
         for (int t = 1; t < n; t++)
         {
             var curSeg = segments[t];
             int rowBase = t * S;
+            double segDur = Math.Max(1.0, Math.Max(curSeg.V0.DurationTicks, Math.Max(curSeg.V1.DurationTicks, curSeg.V2.DurationTicks)));
             for (int s = 0; s < S; s++)
             {
                 byte curMask = ComputeRoutingMask(in curSeg, s);
@@ -320,12 +330,16 @@ public static partial class Stage3Fx
                 {
                     currCost[s] = double.PositiveInfinity;
                     back[rowBase + s] = 0;
+                    currLastNonBypass[s] = 0;
+                    currGapTicks[s] = 0.0;
                     continue;
                 }
 
                 double em = ComputeEmissionCost(in curSeg, curMask, invRefDur);
                 double best = double.PositiveInfinity;
                 byte bestPrev = 0;
+                int bestLastOwner = s > 0 ? s : 0;
+                double bestGap = 0.0;
                 for (int ps = 0; ps < S; ps++)
                 {
                     double pc = prevCost[ps];
@@ -341,18 +355,41 @@ public static partial class Stage3Fx
                         noteOnSwitchPenalty,
                         modeJumpPenalty,
                         cutoffJumpPenalty);
+                    if (shortGapHoldBonus > 0.0 && s > 0)
+                    {
+                        int effPrevOwner = ps > 0 ? ps : prevLastNonBypass[ps];
+                        if (effPrevOwner > 0 && effPrevOwner != s)
+                        {
+                            double gap = ps > 0 ? 0.0 : prevGapTicks[ps];
+                            tc += shortGapHoldBonus / (1.0 + gap * 0.25);
+                        }
+                    }
                     double c = pc + tc + em;
                     if (c < best)
                     {
                         best = c;
                         bestPrev = (byte)ps;
+                        if (s > 0)
+                        {
+                            bestLastOwner = s;
+                            bestGap = 0.0;
+                        }
+                        else
+                        {
+                            bestLastOwner = ps > 0 ? ps : prevLastNonBypass[ps];
+                            bestGap = (ps > 0 ? 0.0 : prevGapTicks[ps]) + segDur;
+                        }
                     }
                 }
                 currCost[s] = best;
                 back[rowBase + s] = bestPrev;
+                currLastNonBypass[s] = bestLastOwner;
+                currGapTicks[s] = bestGap;
             }
             currCost.CopyTo(prevCost);
             currMasks.CopyTo(prevMasks);
+            currLastNonBypass.CopyTo(prevLastNonBypass);
+            currGapTicks.CopyTo(prevGapTicks);
             prevSeg = curSeg;
         }
 

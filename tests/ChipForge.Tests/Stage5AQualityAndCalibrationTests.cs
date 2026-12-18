@@ -701,4 +701,210 @@ public sealed class Stage5AQualityAndCalibrationTests
             try { File.Delete(sf2); } catch { }
         }
     }
+
+    [Fact]
+    public void LoudnessProfiler_MeasureGenomeEffectiveLufs_UsesUnnormalizedResonantGainAndVelocityDyn()
+    {
+        Assert.True(NativeDsp.IsAvailable(), "NativeDsp must be available");
+
+        var g = new NativeSidGenome
+        {
+            Ad = 0x44, Sr = 0xF4, FirstWave = 0xFF, GateTimer = 0x81, PtInit = 0x0800, WtLen = 1, WtLoop = -1,
+        };
+        unsafe { g.WtWave[0] = 0x41; g.WtNote[0] = 0x00; }
+
+        var fHighQ = new NativeFilterSpec
+        {
+            FiltEnabled = 1, FiltMode = 0xB0, FiltCutoff = 0x04, FiltRes = 15, FiltVoiceMask = 0x07,
+        };
+        var fLowQ = new NativeFilterSpec
+        {
+            FiltEnabled = 1, FiltMode = 0xB0, FiltCutoff = 0x04, FiltRes = 0, FiltVoiceMask = 0x07,
+        };
+
+        double lufsHighQ = LoudnessProfiler.MeasureGenomeEffectiveLufs(in g, in fHighQ, 43, 0.45f, is6581: false, multispeed: 4, calibrationOffsetDb: 0.0, velocityDyn: 1.0f);
+        double lufsLowQ = LoudnessProfiler.MeasureGenomeEffectiveLufs(in g, in fLowQ, 43, 0.45f, is6581: false, multispeed: 4, calibrationOffsetDb: 0.0, velocityDyn: 1.0f);
+        double lufsQuietDyn = LoudnessProfiler.MeasureGenomeEffectiveLufs(in g, in fHighQ, 43, 0.45f, is6581: false, multispeed: 4, calibrationOffsetDb: 0.0, velocityDyn: 0.25f);
+
+        // Compare unnormalized MeasureGenomeEffectiveLufs (0 dB offset) against peak-normalized chipforge_synth_genome
+        // to prove resonant >1.0 peaks are no longer crushed by peak normalization.
+        var normBuf = new float[(int)(1.2 * 22050) + 256];
+        nuint written;
+        unsafe
+        {
+            fixed (float* pNorm = normBuf)
+            {
+                written = NativeDsp.chipforge_synth_genome(
+                    in g, in fHighQ, 43, 0.45f, 1.0f, 1, 22050u, 0, 4, 1, pNorm, (nuint)normBuf.Length, out _);
+            }
+        }
+        int normLen = Math.Clamp((int)written, 0, normBuf.Length);
+        double lufsHighQNorm = LoudnessProfiler.MeasureNoteEffectiveLufs(normBuf.AsSpan(0, normLen), 22050u);
+
+        // Unnormalized synthesis must expose the real high-Q resonant loudness boost (strictly louder than
+        // both peak-normalized rendering and Res=0) AND respond to velocityDyn!
+        Assert.True(lufsHighQ > lufsHighQNorm + 0.3, $"Unnormalized resonant bass ({lufsHighQ:F2} dB) must exceed peak-normalized ({lufsHighQNorm:F2} dB)");
+        Assert.True(lufsHighQ > lufsLowQ + 1.5, $"High-Q resonant bass ({lufsHighQ:F2} dB) must measure >1.5 dB louder than Res=0 ({lufsLowQ:F2} dB)");
+        Assert.True(lufsHighQ > lufsQuietDyn + 4.0, $"velDyn=1.0 ({lufsHighQ:F2} dB) must measure >4 dB louder than velDyn=0.25 ({lufsQuietDyn:F2} dB)");
+    }
+
+    [Fact]
+    public void FilterSovereignty_ReleaseTailProtection_NarrowsMaskInsteadOfGlobalBypass()
+    {
+        // Reproduces SID3_V2 HiHat (R=7 = 240ms tail, filtered BP) hitting Key-Off while SID3_V3 plays a dry Bass Drum:
+        // Stage3Fx must NOT emit global [90:00] bypass that rips the filter off SID3_V2's audible release tail!
+        var tables = new SongTables();
+        tables.WtL.Add(0x81); tables.WtR.Add(0xDF); tables.AppendWtJump(0);
+        // FT@1: BP Res=6 Mask=0x07 (before narrowing), Cut=0xB9
+        int fpHiHat = tables.FtL.Count + 1;
+        tables.FtL.Add(0xA0); tables.FtR.Add(0x67);
+        tables.FtL.Add(0x00); tables.FtR.Add(0xB9);
+        tables.AppendFtJump(0);
+
+        var instHiHat = new InstrumentDef
+        {
+            Id = 1, Name = "SF Dr HiHat", Ad = 0x07, Sr = 0x27, WtPtr = 1, FtPtr = fpHiHat,
+            IsPerNoteFilter = true, IsAutotunedPerc = true, GateTimer = 2, FirstWave = 0x09,
+        };
+        var instDryHiHat = new InstrumentDef
+        {
+            Id = 2, Name = "Dry HiHat", Ad = 0x07, Sr = 0x27, WtPtr = 1, FtPtr = 0,
+            IsPerNoteFilter = false, IsAutotunedPerc = true, IsExplicitlyDryLayer = true, GateTimer = 2, FirstWave = 0x09,
+        };
+        var instDryKick = new InstrumentDef
+        {
+            Id = 3, Name = "Dry Kick", Ad = 0x09, Sr = 0x36, WtPtr = 1, FtPtr = 0,
+            IsPerNoteFilter = false, IsAutotunedPerc = true, IsExplicitlyDryLayer = true, GateTimer = 2, FirstWave = 0x09,
+        };
+        var instruments = new List<InstrumentDef> { instHiHat, instDryHiHat, instDryKick };
+
+        const int totalRows = 12;
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = Enumerable.Range(0, totalRows).Select(_ => TrackerRow.Empty).ToArray();
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+        }
+
+        // Row 0: Ch1 starts filtered HiHat (R=7, mask=0x07) while all 3 FX columns are busy on Row 0,
+        // so hardware loads instHiHat.FtPtr (mask=0x07) directly via ownerLoadedFp.
+        // Row 1: Ch1 hits Key-Off (===), entering its audible 240ms release tail, while Ch2 starts a dry Kick.
+        // FilterSovereignty must narrow the mask on Row 1 (keeping bit 1 for Ch1's release tail and clearing bit 2 for dry Ch2),
+        // NEVER firing global [90:00] bypass (mask == 0x00).
+        var evHh = new QuantizedEvent { Id = 11, R0 = 0, R1 = 1, Pitch = 60, Vel = 100, Dyn = 1.0, IsDrum = true };
+        var evKick = new QuantizedEvent { Id = 10, R0 = 1, R1 = 5, Pitch = 36, Vel = 110, Dyn = 1.0, IsDrum = true };
+        chRows[0][0] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetTempo, Data = 0x06 };
+        chRows[1][0] = new TrackerRow { Note = 0x90, Inst = 1, Cmd = Gt2Constants.CmdSetAd, Data = 0x07 };
+        chRows[2][0] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetMasterVol, Data = 0x0F };
+        chRows[1][1] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+        chRows[2][1] = new TrackerRow { Note = 0x78, Inst = 3 };
+        chActiveEv[1][0] = evHh;
+        for (int r = 1; r < 5; r++) chActiveEv[2][r] = evKick;
+
+        var origInstFp = new Dictionary<int, int> { [1] = fpHiHat };
+        var dryTwins = new Dictionary<int, Stage3Fx.DryTwinFallback> { [1] = new(2, 0.35) };
+
+        Stage3Fx.ApplyStage3FilterSovereignty(
+            chRows, chActiveEv, totalRows, instruments, tables, origInstFp,
+            secFtMap: null, getSecIdFn: _ => 0, multispeed: 4, barRows: 16,
+            dryTwinFallbacks: dryTwins, secPerRow: 0.06);
+
+        bool foundFilterCmd = false;
+        for (int c = 0; c < 3; c++)
+        {
+            if (chRows[c][1].Cmd == Gt2Constants.CmdSetFilterPtr)
+            {
+                foundFilterCmd = true;
+                int fp = chRows[c][1].Data;
+                Assert.True(fp >= 1 && fp <= tables.FtR.Count);
+                byte mask = (byte)(tables.FtR[fp - 1] & 0x07);
+                Assert.True((mask & 0x02) != 0, $"Row 1 0x0A filter mask 0x{mask:X2} stripped bit 1 during Ch1 release tail!");
+                Assert.True((mask & 0x04) == 0, $"Row 1 0x0A filter mask 0x{mask:X2} leaked filter onto dry Ch2!");
+            }
+        }
+        Assert.True(foundFilterCmd, "Expected a 0x0A filter command on Row 1 to narrow the filter mask for Ch1's release tail while excluding dry Ch2.");
+    }
+
+    [Fact]
+    public void CoherencePrimitives_HasEnvelopeOrPitchDiscontinuity_DetectsPluckAndOffPitchBlip()
+    {
+        var gSust = new NativeSidGenome { Ad = 0x05, Sr = 0x63, WtLen = 1, WtLoop = -1, GateTimer = 7, FirstWave = 0x09 };
+        var gPluck = new NativeSidGenome { Ad = 0x19, Sr = 0x02, WtLen = 1, WtLoop = -1, GateTimer = 7, FirstWave = 0x09 };
+        var gBlip = new NativeSidGenome { Ad = 0x05, Sr = 0x63, WtLen = 3, WtLoop = -1, GateTimer = 7, FirstWave = 0x09 };
+        unsafe
+        {
+            gSust.WtWave[0] = 0x11; gSust.WtNote[0] = 0x00;
+            gPluck.WtWave[0] = 0x11; gPluck.WtNote[0] = 0x00;
+            gBlip.WtWave[0] = 0x11; gBlip.WtNote[0] = 0x00;
+            gBlip.WtWave[1] = 0x11; gBlip.WtNote[1] = 0x02; // +2st off-pitch blip
+            gBlip.WtWave[2] = 0x11; gBlip.WtNote[2] = 0x00;
+        }
+
+        var tSust = new SidFontTier { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Layers = [new SidFontLayer { Chip = "8580", Genome = SidFontGenomeData.FromNative(in gSust) }] };
+        var tPluck = new SidFontTier { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Layers = [new SidFontLayer { Chip = "8580", Genome = SidFontGenomeData.FromNative(in gPluck) }] };
+        var tBlip = new SidFontTier { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Layers = [new SidFontLayer { Chip = "8580", Genome = SidFontGenomeData.FromNative(in gBlip) }] };
+
+        Assert.True(FilterMaskAndCoherencePrimitives.HasEnvelopeOrPitchDiscontinuity(tSust, tPluck));
+        Assert.True(FilterMaskAndCoherencePrimitives.HasEnvelopeOrPitchDiscontinuity(tSust, tBlip));
+        Assert.False(FilterMaskAndCoherencePrimitives.HasEnvelopeOrPitchDiscontinuity(tSust, tSust));
+    }
+
+    [Fact]
+    public void ArrangementTrellis_BeamSearchProtectsForegroundMelodyMasterVolAndAccountsFor3VoicePolyphony()
+    {
+        // 3-SID phrase with: Track 0 foreground melody (Lead), Track 1 3-note polyphonic quiet Guitar chords, Track 2 Bass, plus Percussion.
+        var tables = new SongTables();
+        tables.WtL.Add(0x21); tables.WtR.Add(0x00); tables.AppendWtJump(0);
+
+        var instruments = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Lead", BaseProg = 87, Ad = 0x05, Sr = 0x93, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 },
+            new() { Id = 2, Name = "Guitar", BaseProg = 26, Ad = 0x25, Sr = 0x62, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 },
+            new() { Id = 3, Name = "Bass", BaseProg = 33, Ad = 0x44, Sr = 0xE4, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 },
+        };
+
+        var evs = new List<QuantizedEvent>();
+        int eid = 1;
+        for (int r = 0; r < 16; r += 2)
+        {
+            // Track 0: Foreground Melody
+            evs.Add(new QuantizedEvent { Id = eid++, R0 = r, R1 = r + 2, Pitch = 74, Vel = 115, Cc7 = 100, Dyn = 0.95, Prog = 87, Trk = 0, IsMelodyRole = true });
+            // Track 1: 3-note simultaneous Guitar chord (quiet accompaniment)
+            evs.Add(new QuantizedEvent { Id = eid++, R0 = r, R1 = r + 2, Pitch = 59, Vel = 70, Cc7 = 35, Dyn = 0.25, Prog = 26, Trk = 1, IsAccompaniment = true });
+            evs.Add(new QuantizedEvent { Id = eid++, R0 = r, R1 = r + 2, Pitch = 62, Vel = 70, Cc7 = 35, Dyn = 0.25, Prog = 26, Trk = 1, IsAccompaniment = true });
+            evs.Add(new QuantizedEvent { Id = eid++, R0 = r, R1 = r + 2, Pitch = 67, Vel = 70, Cc7 = 35, Dyn = 0.25, Prog = 26, Trk = 1, IsAccompaniment = true });
+            // Track 2: Bass
+            evs.Add(new QuantizedEvent { Id = eid++, R0 = r, R1 = r + 2, Pitch = 43, Vel = 110, Cc7 = 100, Dyn = 0.90, Prog = 33, Trk = 2, IsBassRole = true });
+        }
+        var percEvs = Enumerable.Range(0, 8)
+            .Select(i => new QuantizedEvent { Id = 1000 + i, R0 = i * 2, R1 = i * 2 + 1, Pitch = 36, RawDrumNote = 36, Vel = 110, Dyn = 1.0, Trk = 9, IsDrum = true })
+            .ToList();
+
+        var phrases = PhraseSegmenter.SegmentPhrases(evs, totalRows: 16, barRows: 8, secPerRow: 0.08, sf2Path: null, percEvents: percEvs);
+        Assert.NotEmpty(phrases);
+        // Intra-track polyphony for 3-note Guitar chords must be detected as 3!
+        Assert.Equal(3, phrases[0].TrackAmbitus[1].P90PolyVoices);
+
+        // Simulate real SF2 loudness gap (Guitar 14 dB quieter than Lead/Bass)
+        phrases[0].TrackAmbitus[0].RawSf2LufsDb = -26.0;
+        phrases[0].TrackAmbitus[1].RawSf2LufsDb = -40.0;
+        phrases[0].TrackAmbitus[2].RawSf2LufsDb = -26.0;
+
+        var analyses = ArrangementTrellisOptimizer.AnalyzeTrackAmbitusAndCoherence(
+            evs, secPerRow: 0.08, sidFontStack: null, numSids: 3, chipModels: ["8580", "8580", "8580"], filterAllowed: true, multispeed: 4);
+        var baseMap = evs.ToDictionary(e => e.Id, e => e.Trk + 1);
+        var trellis = ArrangementTrellisOptimizer.OptimizeArrangement(
+            phrases, analyses.ToDictionary(a => a.TrackIndex), instruments, tables, sidFontStack: null,
+            numSids: 3, chipModels: ["8580", "8580", "8580"], filterAllowed: true, layering: true, multispeed: 4,
+            baselineEventInstMap: baseMap, stereoStage: StereoStageMode.Orchestral,
+            allowDynamicMasterVol: true, audibilityMode: AudibilityMode.Conservative);
+
+        var dec = trellis.PhraseDecisions[0];
+        int leadChip = dec.TrackPrimaryChips[0];
+        int guitarChip = dec.TrackPrimaryChips[1];
+        // 3-voice quiet Guitar must NOT crowd Lead's chip, and Lead's chip $D418 must stay at full 15!
+        Assert.NotEqual(leadChip, guitarChip);
+        Assert.Equal((byte)15, dec.ChipMasterVols.GetValueOrDefault(leadChip, (byte)15));
+    }
 }

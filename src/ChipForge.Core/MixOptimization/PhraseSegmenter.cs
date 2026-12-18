@@ -22,6 +22,7 @@ public sealed record TrackAmbitusStats
     public double MaxGateSec { get; init; }
     public int NoteCount { get; init; }
     public int ActiveRows { get; init; }
+    public int P90PolyVoices { get; init; } = 1;
     public double MedianDyn { get; init; } = 1.0;
     public int DominantProgram { get; init; }
     public IReadOnlyList<int> Progs { get; init; } = [];
@@ -342,7 +343,7 @@ public static class PhraseSegmenter
             var cc11s = new int[evs.Count];
             var dyns = new double[evs.Count];
             var gates = new double[evs.Count];
-            var activeRowSet = new HashSet<int>();
+            var activeRowCounts = new Dictionary<int, int>();
             var progCounts = new Dictionary<int, int>();
             var allProgs = new HashSet<int>();
             int melodyVotes = 0;
@@ -365,7 +366,7 @@ public static class PhraseSegmenter
                 int r0 = Math.Max(startRow, ev.R0);
                 int r1 = Math.Min(endRow, ev.R1);
                 for (int r = r0; r < r1; r++)
-                    activeRowSet.Add(r);
+                    activeRowCounts[r] = activeRowCounts.GetValueOrDefault(r) + 1;
 
                 progCounts[ev.Prog] = progCounts.GetValueOrDefault(ev.Prog) + 1;
                 if (ev.Progs.Count > 0)
@@ -396,6 +397,14 @@ public static class PhraseSegmenter
             int mid = evs.Count / 2;
             int domProg = progCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key;
 
+            int p90Poly = 1;
+            if (activeRowCounts.Count > 0)
+            {
+                var polyVals = activeRowCounts.Values.OrderBy(v => v).ToArray();
+                int idx90 = Math.Clamp((int)Math.Floor(0.90 * (polyVals.Length - 1)), 0, polyVals.Length - 1);
+                p90Poly = Math.Clamp(polyVals[idx90], 1, 3);
+            }
+
             result[trk] = new TrackAmbitusStats
             {
                 MinPitch = pitches[0],
@@ -410,7 +419,8 @@ public static class PhraseSegmenter
                 MedianGateSec = gates[mid],
                 MaxGateSec = gates[^1],
                 NoteCount = evs.Count,
-                ActiveRows = Math.Max(1, activeRowSet.Count),
+                ActiveRows = Math.Max(1, activeRowCounts.Count),
+                P90PolyVoices = p90Poly,
                 MedianDyn = dyns[mid],
                 DominantProgram = domProg,
                 Progs = [.. allProgs.OrderBy(p => p)],
