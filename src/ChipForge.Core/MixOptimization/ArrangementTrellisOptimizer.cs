@@ -373,7 +373,11 @@ public static class ArrangementTrellisOptimizer
             {
                 hasLateTailMod = HasLateTailModulationRisk(basePair.Tier);
                 static bool IsAllZeroSustain(SidFontTier tier) =>
-                    tier.Layers.Count > 0 && tier.Layers.All(l => ((l.ResolveGenome().Sr >> 4) & 0x0F) == 0);
+                    tier.Layers.Count > 0 && tier.Layers.All(l =>
+                    {
+                        var g = l.ResolveGenome();
+                        return ((FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(in g).Sr >> 4) & 0x0F) == 0;
+                    });
 
                 bool shortPluckWithSustainedNotes =
                     string.Equals(uDur, "short", StringComparison.OrdinalIgnoreCase)

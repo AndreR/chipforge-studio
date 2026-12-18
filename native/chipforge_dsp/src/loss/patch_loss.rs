@@ -297,6 +297,10 @@ pub fn compute_patch_loss_ms(
             0.0
         };
         let env_db_loss = 0.5 * (db_l1_sum / nf as f64) + (db_l2_sum / nf as f64) + 0.8 * tail_cut_loss;
+        let sust_late_def = (ref_f.sust_late_rms as f64 - cand_f.sust_late_rms as f64).max(0.0);
+        let tail_collapse_loss = 4.0 * tail_cut_loss
+            + 12.0 * tail_cut_loss * tail_cut_loss
+            + 3.2 * sust_late_def * sust_late_def;
 
         let ns_fine = ref_f.onset_rms_fine.len().min(cand_f.onset_rms_fine.len());
         let mut onset_sum = 0.0f64;
@@ -861,6 +865,7 @@ pub fn compute_patch_loss_ms(
         let sample_loss = headroom_loss
             + 0.16 * env_loss
             + 0.24 * env_db_loss
+            + tail_collapse_loss
             + 0.18 * early_decay_loss
             + 0.16 * onset_env_loss
             + 0.18 * onset_punch_loss

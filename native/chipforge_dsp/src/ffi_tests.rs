@@ -4748,4 +4748,73 @@ mod tests {
             / (n_2v - (0.70 * sr_d as f32) as usize).max(1) as f32).sqrt();
         assert!(tail_rms_2v > 1e-3, "Expected audible crash tail after 0.70s in exact 2v render, got {tail_rms_2v}");
     }
+
+    #[test]
+    fn test_sustained_tail_collapse_incurs_strong_penalty() {
+        use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
+        let sr = 48_000u32;
+        let gate_sec = 0.85f64;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // Sustained reference (similar to Lead 8 mid/long: S=7, D=12)
+        let mut g_sust = SidGenome::default();
+        g_sust.ad = 0x0C;
+        g_sust.sr = 0x73;
+        g_sust.wt_len = 1;
+        g_sust.wt_wave[0] = 0x21;
+        let (w_sust, ep_sust, rp_sust) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &g_sust, 65, gate_sec, 1.0, 1, None, true, true, None, None,
+        );
+        let f_sust = compute_audio_features_with_peak(
+            &w_sust, sr, 65, Some(gate_sec), ep_sust, Some(rp_sust), 0,
+        );
+
+        // Fast-decaying S=0 patch (same waveform, like Lead 8 mid/short: AD=1A, SR=02)
+        let mut g_dead = g_sust;
+        g_dead.ad = 0x1A;
+        g_dead.sr = 0x02;
+        let (w_dead, ep_dead, rp_dead) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &g_dead, 65, gate_sec, 1.0, 1, None, true, true, None, None,
+        );
+        let f_dead = compute_audio_features_with_peak(
+            &w_dead, sr, 65, Some(gate_sec), ep_dead, Some(rp_dead), 0,
+        );
+
+        // Slightly lower sustain S=6 patch (minor deviation, must stay low-loss)
+        let mut g_near = g_sust;
+        g_near.sr = 0x63;
+        let (w_near, ep_near, rp_near) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &g_near, 65, gate_sec, 1.0, 1, None, true, true, None, None,
+        );
+        let f_near = compute_audio_features_with_peak(
+            &w_near, sr, 65, Some(gate_sec), ep_near, Some(rp_near), 0,
+        );
+
+        // Fast-collapsing S=0 patch (D=6 -> dead silent early in the held note)
+        let mut g_sil = g_sust;
+        g_sil.ad = 0x16;
+        g_sil.sr = 0x02;
+        let (w_sil, ep_sil, rp_sil) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &g_sil, 65, gate_sec, 1.0, 1, None, true, true, None, None,
+        );
+        let f_sil = compute_audio_features_with_peak(
+            &w_sil, sr, 65, Some(gate_sec), ep_sil, Some(rp_sil), 0,
+        );
+
+        let self_loss = compute_patch_loss(&[f_sust.clone()], &[f_sust.clone()], &g_sust, &[1.0], 0.0);
+        let near_loss = compute_patch_loss(&[f_sust.clone()], &[f_near], &g_near, &[1.0], 0.0);
+        let dead_loss = compute_patch_loss(&[f_sust.clone()], &[f_dead], &g_dead, &[1.0], 0.0);
+        let sil_loss = compute_patch_loss(&[f_sust], &[f_sil], &g_sil, &[1.0], 0.0);
+
+        assert!(self_loss.abs() < 1e-5, "self_loss must stay 0, got {self_loss}");
+        assert!(near_loss < 0.05, "minor S=7->S=6 sustain change must stay gentle, got {near_loss}");
+        assert!(
+            dead_loss > 1.00 && dead_loss > near_loss * 25.0,
+            "S=0 collapsing tail against 0.85s sustained ref must incur strong loss (got {dead_loss}, near {near_loss})"
+        );
+        assert!(
+            sil_loss > dead_loss + 1.0,
+            "early-silence D=6/S=0 patch must score far worse than D=10/S=0 (got {sil_loss}, dead {dead_loss})"
+        );
+    }
 }

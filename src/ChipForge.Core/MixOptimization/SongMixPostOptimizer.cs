@@ -4381,12 +4381,12 @@ public static class SongMixPostOptimizer
     private static SongTables CloneTables(SongTables src) => src.Clone();
 
     private static string BuildBaseProgKey(QuantizedEvent ev) =>
-        ev.Progs.Count > 0 ? string.Join(",", ev.Progs.OrderBy(p => p)) : $"p{ev.Prog}:t{ev.Trk}";
+        SidFont.SidFontPostOptimizer.BuildProgKey(ev);
 
     private static string BuildDisambiguatedProgKey(QuantizedEvent ev, bool shared)
     {
         string baseKey = BuildBaseProgKey(ev);
-        if (!shared || ev.Progs.Count == 0)
+        if (!shared)
             return baseKey;
         return $"{baseKey}:t{ev.Trk}";
     }

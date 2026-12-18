@@ -21,12 +21,6 @@ public static partial class ChannelAllocator
         "oboe", "krummhorn", "gemshorn", "portativ", "zink", "cembalo", "laute", "harfe"
     ];
 
-    private static readonly double[] SidAttS =
-        [0.002, 0.008, 0.016, 0.024, 0.038, 0.056, 0.068, 0.080, 0.100, 0.250, 0.500, 0.800];
-
-    private static string MakeProgKey(IEnumerable<int> progs) =>
-        string.Join(",", progs.OrderBy(p => p));
-
     private static (List<QuantizedEvent> CleanEvents, List<QuantizedEvent> PercEvents) DeduplicateQuantizedEvents(
         IReadOnlyList<QuantizedEvent> quantizedEvents)
     {

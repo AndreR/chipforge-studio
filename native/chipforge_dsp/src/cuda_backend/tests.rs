@@ -3022,4 +3022,108 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
         gpu_drum_l[1], gpu_drum_l[0]
     );
 }
+
+#[test]
+fn test_sustained_tail_collapse_gpu_parity() {
+    use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
+    let Some(eng) = global_cuda_engine() else {
+        eprintln!("Skipping CUDA tail_collapse parity test: no GPU");
+        return;
+    };
+    let sr = 48_000u32;
+    let gate_sec = 0.85f64;
+    let pitch = 65i32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+
+    let make_g = |ad: u8, sr_b: u8| -> SidGenome {
+        let mut g = SidGenome::default();
+        g.ad = ad;
+        g.sr = sr_b;
+        g.wt_len = 1;
+        g.wt_wave[0] = 0x21;
+        g
+    };
+    let g_sust = make_g(0x0C, 0x73);
+    let g_near = make_g(0x0C, 0x63);
+    let g_dead = make_g(0x1A, 0x02);
+    let g_sil  = make_g(0x16, 0x02);
+    let genomes = [g_sust, g_near, g_dead, g_sil];
+
+    let (w_ref, ep_ref, rp_ref) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+        &g_sust, pitch, gate_sec, 1.0, 1, None, true, true, None, None,
+    );
+    let f_ref = compute_audio_features_with_peak(&w_ref, sr, pitch, Some(gate_sec), ep_ref, Some(rp_ref), RESID_PATCH_FLAG_IS_REF);
+    let ref_h = eng.upload_ref_features(&[f_ref.clone()]).expect("upload_ref_features failed");
+
+    let mut jobs = Vec::with_capacity(genomes.len());
+    let mut cpu_losses = Vec::with_capacity(genomes.len());
+    let mut nf_common = 0usize;
+    for g in &genomes {
+        let vf = renderer.build_voice_frames(g, pitch, gate_sec, 1.0, 1, true, None, 0.0);
+        nf_common = vf.n_frames;
+        let (w, ep, rp) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            g, pitch, gate_sec, 1.0, 1, None, true, true, None, None,
+        );
+        let f = compute_audio_features_with_peak(&w, sr, pitch, Some(gate_sec), ep, Some(rp), 0);
+        cpu_losses.push(compute_patch_loss(&[f_ref.clone()], &[f], g, &[1.0], 0.0));
+        jobs.push(GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: vec![0xFF; nf_common],
+            frame_res: vec![0; nf_common],
+            frame_fmode: vec![0x90; nf_common],
+            voice_is_filtered: false,
+            trim_test_f0: vf.has_test_f0,
+            ring_mod_ratio: g.ring_mod_ratio,
+        });
+    }
+    let n_out = nf_common * spf;
+    let pitches = vec![pitch; genomes.len()];
+    let gates = vec![Some(gate_sec); genomes.len()];
+
+    // 1. Time-domain fused kernel (resid_fp_eval_loss_batch)
+    let gpu_td = eng
+        .render_fused_losses_batch_ex(
+            &jobs, &ref_h, &genomes, &pitches, &gates, &[1.0], None,
+            nf_common, spf, n_out, sr, false, true, true, 0.0, 1, false, false,
+        )
+        .expect("render_fused_losses_batch_ex failed");
+
+    // 2. Analytic STFT kernel (stft_eval_finalize_loss)
+    let dry_vram = eng
+        .render_dry_batch_to_vram(&jobs, nf_common, spf, n_out, sr, false, true)
+        .expect("render_dry_batch_to_vram failed");
+    let dry_stft = eng
+        .extract_stft_bank_from_vram(&dry_vram, nf_common, spf, n_out)
+        .expect("extract_stft_bank_from_vram failed");
+    let filt_frames = vec![(vec![0xFFu8; nf_common], vec![0u8; nf_common], vec![0x90u8; nf_common], false); genomes.len()];
+    let gpu_stft = eng
+        .eval_analytic_8580_filter_grid_losses(
+            &dry_stft, &[0i32, 1, 2, 3], &filt_frames, &pitches, &gates, &ref_h, &genomes,
+            &[1.0], nf_common, true, 0.0, 1, false,
+        )
+        .expect("eval_analytic_8580_filter_grid_losses failed");
+
+    for (i, label) in ["sust_self", "near_s6", "dead_s0_d10", "sil_s0_d6"].iter().enumerate() {
+        let diff_td = (gpu_td[i] - cpu_losses[i]).abs();
+        assert!(
+            diff_td < 1e-4,
+            "tail_collapse TD GPU/CPU parity mismatch [{label}]: cpu={:.6} gpu={:.6} diff={diff_td:.2e}",
+            cpu_losses[i], gpu_td[i]
+        );
+    }
+    assert!(gpu_td[2] > 1.0 && gpu_td[3] > gpu_td[2] + 1.0);
+    // Analytic STFT uses Hann-windowed Parseval RMS (shifting p95 on steep S=0 decays) as a screening
+    // approximation; verify tight self/near parity and strong monotonic collapse penalty.
+    assert!(gpu_stft[0] < 0.08 && gpu_stft[1] < 0.10, "STFT self/near too high: {:?}", gpu_stft);
+    assert!(
+        gpu_stft[2] > 0.70 && gpu_stft[2] > gpu_stft[1] * 10.0 && gpu_stft[3] > gpu_stft[2] + 5.0,
+        "STFT must preserve strong tail-collapse penalty ordering: {:?}",
+        gpu_stft
+    );
+}
 }

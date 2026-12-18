@@ -1101,7 +1101,7 @@ public static partial class Stage3Fx
                             if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                                     vs[a].FilterMode, vs[a].FilterCutoff, vs[a].FilterRes, vs[a].HasActiveSweep,
                                     vs[b].FilterMode, vs[b].FilterCutoff, vs[b].FilterRes, vs[b].HasActiveSweep,
-                                    maxCutoffDelta: 12, maxResDelta: 2))
+                                    maxCutoffDelta: 12, maxResDelta: 3))
                             {
                                 hasContention = true;
                                 break;
@@ -1124,12 +1124,7 @@ public static partial class Stage3Fx
                 viterbiApplied = true;
                 int prevPlacedFp = 0;
                 var activeDrySub = new int[3];
-                // Hardware MOS 6581/8580 ADSR release durations (seconds) for R nibble 0..15.
-                ReadOnlySpan<double> sidReleaseSec =
-                [
-                    0.006, 0.024, 0.048, 0.072, 0.114, 0.168, 0.204, 0.240,
-                    0.300, 0.750, 1.500, 2.400, 3.000, 9.000, 15.000, 24.000,
-                ];
+                ReadOnlySpan<double> sidReleaseSec = SidRelSecTable;
                 double effSecPerRow = secPerRow > 1e-4 ? secPerRow : 0.08;
                 var filteredReleaseUntilRow = new int[3];
                 var prevRowWasFilteredActive = new bool[3];
@@ -1216,7 +1211,28 @@ public static partial class Stage3Fx
                     {
                         int origFp = segOrigFp[t, effOwner];
                         if (origFp > 0)
+                        {
+                            // Keep the filter routing bit set for inactive voices still ringing in a
+                            // compatible filtered release tail so $D417 never unfilters a tail mid-decay.
+                            if (prevPlacedFp > 0 && effMask != 0 && effMask != 0x07
+                                && TryGetFilterHardwareProps(prevPlacedFp, out byte prevMode, out int prevCut, out byte prevRes, out bool prevSweep)
+                                && TryGetFilterHardwareProps(origFp, out byte newMode, out int newCut, out byte newRes, out bool newSweep)
+                                && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                    prevMode, prevCut, prevRes, prevSweep,
+                                    newMode, newCut, newRes, newSweep,
+                                    maxCutoffDelta: 12, maxResDelta: 3))
+                            {
+                                var prevInfoRel = ParseFtProg(prevPlacedFp);
+                                int prevMaskRel = prevInfoRel is not null ? (prevInfoRel.ResMask & 0x07) : 0;
+                                for (int lc = 0; lc < 3; lc++)
+                                {
+                                    int bit = 1 << lc;
+                                    if ((prevMaskRel & bit) != 0 && !rowActive[rStart, lc] && rStart < filteredReleaseUntilRow[lc])
+                                        effMask |= (byte)bit;
+                                }
+                            }
                             targetFp = GetOrCreateMaskedFp(origFp, effMask);
+                        }
                     }
 
                     if (targetFp > 0)
@@ -1379,7 +1395,7 @@ public static partial class Stage3Fx
                         {
                             int iid = rowInst[rStart, lc];
                             if (iid >= 1 && iid <= instruments.Count)
-                                lastFilteredInstR[lc] = instruments[iid - 1].Sr & 0x0F;
+                                lastFilteredInstR[lc] = FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(instruments[iid - 1], tables).Sr & 0x0F;
                         }
                     }
                 }
@@ -2057,7 +2073,7 @@ public static partial class Stage3Fx
                                 && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                                     ownMode, ownCut, ownRes, ownSweep,
                                     oMode, oCut, oRes, oSweep,
-                                    maxCutoffDelta: 12, maxResDelta: 2))
+                                    maxCutoffDelta: 12, maxResDelta: 3))
                             {
                                 otherSawCompat = true;
                             }
@@ -2243,7 +2259,7 @@ public static partial class Stage3Fx
                             && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                                 effMode, effCut, effRes, effSweep,
                                 cMode, cCut, cRes, cSweep,
-                                maxCutoffDelta: 12, maxResDelta: 2))
+                                maxCutoffDelta: 12, maxResDelta: 3))
                         {
                             // Narrowed per-note FtPtr already sets the exact hardware-legal mask on this row.
                             chRows[otherCh][r].Cmd = Gt2Constants.CmdNone;
