@@ -80,7 +80,7 @@ public static class SidFontPostOptimizer
                     var orderedPitches = evs.Select(e => e.Pitch).OrderBy(p => p).ToList();
                     int medPitch = orderedPitches[orderedPitches.Count / 2];
                     double centHz = 440.0 * Math.Pow(2.0, (medPitch - 69.0) / 12.0);
-                    int? domProg = evs[0].Progs.Count > 0 ? evs[0].Progs.OrderBy(p => p).First() : evs[0].Prog;
+                    int? domProg = evs[0].Prog;
                     list.Add(new ChipPartitionTask
                     {
                         SecId = secGrp.Key,
@@ -996,23 +996,31 @@ public static class SidFontPostOptimizer
                 if (spanR1 - spanR0 < barRows)
                     continue; // Beat-grid bar floor prevents rapid inter-note $D418 stepping clicks.
 
-                if (!chipOnsets[chipIdx].Any(o => o >= spanR0 && o < spanR1))
+                int dropRow = int.MaxValue;
+                foreach (int o in chipOnsets[chipIdx])
+                {
+                    if (o >= spanR0 && o < spanR1 && o < dropRow)
+                        dropRow = o;
+                }
+                if (dropRow == int.MaxValue)
                     continue;
 
                 if (residualMasterVolOut.Count > 0)
                 {
                     var midKeysToRemove = residualMasterVolOut
-                        .Where(kv => kv.Key.ChipIdx == chipIdx && kv.Key.Row > spanR0 && kv.Key.Row < spanR1 && kv.Value >= targetMv)
+                        .Where(kv => kv.Key.ChipIdx == chipIdx && kv.Key.Row > dropRow && kv.Key.Row < spanR1 && kv.Value >= targetMv)
                         .Select(kv => kv.Key)
                         .ToList();
                     foreach (var mk in midKeysToRemove)
                         residualMasterVolOut.Remove(mk);
                 }
 
-                if (residualMasterVolOut.TryGetValue((chipIdx, spanR0), out byte prevMv))
-                    residualMasterVolOut[(chipIdx, spanR0)] = Math.Min(prevMv, targetMv);
+                // Anchor the $D418 drop at the first quiet note onset (not at the preceding loud note's
+                // key-off row) so MOS 6581/8580 release tails finish cleanly without a mid-decay step click.
+                if (residualMasterVolOut.TryGetValue((chipIdx, dropRow), out byte prevMv))
+                    residualMasterVolOut[(chipIdx, dropRow)] = Math.Min(prevMv, targetMv);
                 else
-                    residualMasterVolOut[(chipIdx, spanR0)] = targetMv;
+                    residualMasterVolOut[(chipIdx, dropRow)] = targetMv;
 
                 if (spanR1 < maxSongRow && !residualMasterVolOut.ContainsKey((chipIdx, spanR1)))
                     residualMasterVolOut[(chipIdx, spanR1)] = resolveBaseMasterVolAtRow(chipIdx, spanR1);
@@ -1020,8 +1028,14 @@ public static class SidFontPostOptimizer
         }
     }
 
+    /// <summary>
+    /// Canonical instrument key for chip-affinity partitioning and <c>InstMap</c> lookup.
+    /// Uses the event's winning primary program (<see cref="QuantizedEvent.Prog"/>) consistently
+    /// so pitch-unison merges (which union secondary tracks' programs into <see cref="QuantizedEvent.Progs"/>)
+    /// and empty <c>Progs</c> clones cannot split a single instrument onto another SID chip or miss lookups.
+    /// </summary>
     internal static string BuildProgKey(QuantizedEvent ev) =>
-        ev.Progs.Count > 0 ? string.Join(",", ev.Progs.OrderBy(p => p)) : $"p{ev.Prog}:t{ev.Trk}";
+        ev.Prog.ToString();
 
     private static int ResolveRoleCh(QuantizedEvent ev)
     {

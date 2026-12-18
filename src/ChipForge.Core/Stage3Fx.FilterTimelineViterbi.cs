@@ -63,7 +63,7 @@ public static partial class Stage3Fx
         return FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
             owner.FilterMode, owner.FilterCutoff, owner.FilterRes, owner.HasActiveSweep,
             other.FilterMode, other.FilterCutoff, other.FilterRes, other.HasActiveSweep,
-            maxCutoffDelta: 12, maxResDelta: 2);
+            maxCutoffDelta: 12, maxResDelta: 3);
     }
 
     private static byte ComputeRoutingMask(

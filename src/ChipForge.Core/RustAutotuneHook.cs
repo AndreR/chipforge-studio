@@ -333,11 +333,11 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     int medPitch = orderedPitches[orderedPitches.Count / 2];
                     double meanPan = evs.Average(e => (double)e.Pan);
                     bool hasExplicitPan = evs.Any(e => e.HasExplicitPan);
-                    int? domProg = evs[0].Progs.Count > 0 ? evs[0].Progs.OrderBy(p => p).First() : evs[0].Prog;
+                    int? domProg = evs[0].Prog;
 
                     double centHz = 440.0 * Math.Pow(2.0, (medPitch - 69.0) / 12.0);
                     var repEv = evs[evs.Count / 2];
-                    int[] repProgs = repEv.Progs.Count > 0 ? [.. repEv.Progs.OrderBy(p => p)] : [repEv.Prog];
+                    int[] repProgs = [repEv.Prog];
                     float repGate = (float)Math.Clamp((repEv.R1 - repEv.R0) * request.SecPerRow, 0.06, 1.20);
                     if (TryPickAudioRefSample(repEv.Prog, repProgs, repEv.Pitch, repGate, out var cWav, out _))
                     {
@@ -428,7 +428,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     for (int i = 0; i < repEvs.Count; i++)
                     {
                         var ev = repEvs[i];
-                        int[] progs = ev.Progs.Count > 0 ? [.. ev.Progs.OrderBy(p => p)] : [ev.Prog];
+                        int[] progs = [ev.Prog];
                         float gateSec = (float)Math.Clamp((ev.R1 - ev.R0) * request.SecPerRow, 0.06, 1.20);
                         float totalSec = gateSec + 0.25f;
 
@@ -447,7 +447,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                                 VelocityDyn = (float)Math.Clamp(ev.Dyn, 0.2, 1.0),
                             };
                         }
-                        int baseId = SidTables.MapProgsAndRoleToInst(ev.Progs, 1, false, false, false, ev.Vel);
+                        int baseId = SidTables.MapProgsAndRoleToInst(new HashSet<int> { ev.Prog }, 1, false, false, false, ev.Vel);
                         seedGenomes[i] = BuildSeedGenome(instruments, tables, baseId, samples[i].GateSec, ev.R1 - ev.R0, request.Multispeed);
                     }
 
@@ -493,7 +493,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
             if (repEvs.Count == 0)
                 continue;
 
-            int[] progs = repEvs[0].Progs.Count > 0 ? [.. repEvs[0].Progs.OrderBy(p => p)] : [repEvs[0].Prog];
+            int primaryProg = repEvs[0].Prog;
+            int[] progs = [primaryProg];
             List<float[]> refWavs;
             NativeNoteSample[] samples;
             float maxGate = 0.0f;
@@ -539,15 +540,15 @@ public sealed class RustAutotuneHook : IAutotuneHook
             int entryChipIdx = grp.Key.ChipIdx;
             byte entryIs6581 = chipModels[entryChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
             var usedFilter = sectionFiltersByChip[entryChipIdx].TryGetValue(repSecId, out var sf1) ? sf1 : defaultFilter;
-            int baseId = SidTables.MapProgsAndRoleToInst(repEvs[0].Progs, 1, false, false, false, repEvs[0].Vel);
+            int baseId = SidTables.MapProgsAndRoleToInst(new HashSet<int> { primaryProg }, 1, false, false, false, repEvs[0].Vel);
             var seedG = BuildSeedGenome(instruments, tables, baseId, maxGate, avgDurRows, request.Multispeed);
-            if (_sidFontStack is not null && progs.Length > 0)
+            if (_sidFontStack is not null)
             {
                 string regHint = SidFontAutotuneHook.ClassifyRegister(repEvs[0].Pitch);
                 string durHint = SidFontAutotuneHook.ClassifyDuration(maxGate);
                 string velHint = SidFontAutotuneHook.ClassifyVelocity(repEvs[0].Vel, repEvs[0].Dyn);
                 var sfWarm = SidFontAutotuneHook.ResolveWarmStartSeed(
-                    _sidFontStack, progs[0], regHint, durHint, velHint, "retrigger", chipModels, allowFilter);
+                    _sidFontStack, primaryProg, regHint, durHint, velHint, "retrigger", chipModels, allowFilter);
                 if (sfWarm is { } warm)
                 {
                     seedG = warm.Genome;
@@ -582,7 +583,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     ProgKey = grp.Key.ProgKey,
                     Progs = progs,
                     ShortOrLong = grp.Key.ShortOrLong,
-                    BaseProg = progs.Length > 0 ? (int?)progs[0] : null,
+                    BaseProg = primaryProg,
                     RefWavs = refWavs,
                     Samples = samples,
                     SectionIds = secIds,

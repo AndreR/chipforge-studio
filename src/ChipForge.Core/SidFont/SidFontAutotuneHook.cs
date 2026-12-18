@@ -649,7 +649,6 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             SidFontResolvedCell? ResolveMelodicCellForPitch(
                 int pitch,
                 TrackOverride? trkOv,
-                string pk,
                 int prog,
                 IReadOnlyCollection<int> progs,
                 string dur,
@@ -667,10 +666,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 {
                     if (progs.Count >= 2)
                     {
-                        if (!comboEntryIdCache.TryGetValue(pk, out string? comboId))
+                        string comboKey = string.Join(",", progs.OrderBy(p => p));
+                        if (!comboEntryIdCache.TryGetValue(comboKey, out string? comboId))
                         {
                             comboId = _stack.ResolveComboPrograms(progs, request.Multispeed)?.Id;
-                            comboEntryIdCache[pk] = comboId;
+                            comboEntryIdCache[comboKey] = comboId;
                         }
                         if (!string.IsNullOrEmpty(comboId))
                             resolved = _stack.ResolveEntryCell(comboId, reg, dur, vel, art, request.Multispeed);
@@ -701,7 +701,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 _trackOverrides.TryGetValue(ev.Trk, out var trkOv);
                 SidFontResolvedCell? resolved = ResolveMelodicCellForPitch(
-                    ev.Pitch, trkOv, pk, prog, ev.Progs, dur, vel, art, out _);
+                    ev.Pitch, trkOv, prog, ev.Progs, dur, vel, art, out _);
                 int evSec = ResolveSectionId(ev.R0);
                 int evMaxVoices = secMaxVoices[Math.Clamp(evSec, 0, secMaxVoices.Length - 1)];
                 int? evMaxPerChip = Math.Min(3, evMaxVoices);
@@ -771,7 +771,10 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             var trackGroups = new List<TrackPhraseGroup>();
             foreach (var trkGrp in eventQueries
                 .Where(q => q.Resolved is not null && q.Selection is not null)
-                .GroupBy(q => (q.Ev.Trk, q.ProgKey, q.Prog, EntryId: q.Resolved!.Entry.Id)))
+                // Group by (Track, EntryId) rather than ProgKey so unison-merged events carrying extra
+                // co-sounding Progs (e.g. "48,87" alongside "87" resolving to the same gm:087 entry)
+                // stay unified inside one SolveTrackPhraseViterbi sequence instead of flipping timbres.
+                .GroupBy(q => (q.Ev.Trk, EntryId: q.Resolved!.Entry.Id)))
             {
                 var itemsByPhrase = new SortedDictionary<int, List<MelodicEventQuery>>();
                 SidFontEntry? grpEntry = null;
@@ -844,6 +847,18 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     SidFontCell chosenCell,
                     SidFontTier chosenTier)
                 {
+                    if (item.Resolved is { } rawResolved && item.Selection is { } rawSel
+                        && !ReferenceEquals(chosenCell, rawResolved.Cell))
+                    {
+                        double durSec = Math.Max(1, item.Ev.R1 - item.Ev.R0) * request.SecPerRow;
+                        if (FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(
+                            chosenCell, chosenTier, rawResolved.Cell, rawSel.Tier, durSec))
+                        {
+                            chosenCell = rawResolved.Cell;
+                            chosenTier = rawSel.Tier;
+                        }
+                    }
+
                     int evSec = ResolveSectionId(item.Ev.R0);
                     int evMaxVoices = secMaxVoices[Math.Clamp(evSec, 0, secMaxVoices.Length - 1)];
                     int evMaxPerChip = Math.Min(3, evMaxVoices);
@@ -1016,9 +1031,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                             string shortOrLong = string.Equals(effCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
                                 ? "short"
                                 : "long";
-                            instMap.TryAdd((secId, item.ProgKey, null, null, shortOrLong), idVal);
-                            instMap.TryAdd((null, item.ProgKey, null, null, shortOrLong), idVal);
-                            instMap.TryAdd((null, item.ProgKey, null, null, null), idVal);
+                            if (!chosenResolved.Entry.Id.StartsWith("combo:", StringComparison.OrdinalIgnoreCase))
+                            {
+                                instMap.TryAdd((secId, item.ProgKey, null, null, shortOrLong), idVal);
+                                instMap.TryAdd((null, item.ProgKey, null, null, shortOrLong), idVal);
+                                instMap.TryAdd((null, item.ProgKey, null, null, null), idVal);
+                            }
                         }
                     }
                 }

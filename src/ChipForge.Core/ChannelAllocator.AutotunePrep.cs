@@ -265,7 +265,7 @@ public static partial class ChannelAllocator
         if (autotuneRes is { EventInstMap: { Count: > 0 } evMap } && evMap.TryGetValue(evCand.Id, out int evInst))
             return (evInst, evInst);
 
-        string pkC = MakeProgKey(evCand.Progs);
+        string pkC = SidFont.SidFontPostOptimizer.BuildProgKey(evCand);
         int dbC = MidiParser.QuantizeDurationToMusicalBin(Math.Max(1, evCand.R1 - evCand.R0), secPerRow);
         string stC = dbC <= 3 ? "short" : "long";
         int localCh = MusicMath.Mod(chCand, 3);

@@ -1,0 +1,406 @@
+using System;
+using System.Collections.Generic;
+using ChipForge.Core;
+using ChipForge.Core.Autotune;
+using ChipForge.Core.SidFont;
+
+namespace ChipForge.Tests;
+
+public sealed class Stage8SustainedTailProtectionTests
+{
+    private static unsafe SidFontTier MakeSimpleTier(
+        string kind,
+        byte ad,
+        byte sr,
+        float loss,
+        byte wave = 0x21,
+        Dictionary<string, float>? crossEval = null,
+        params (byte W, byte N)[] extraWt)
+    {
+        var g = new NativeSidGenome
+        {
+            Ad = ad,
+            Sr = sr,
+            FirstWave = 0xFF,
+            GateTimer = 0x02,
+            PtInit = 0x0800,
+        };
+        g.WtWave[0] = wave;
+        g.WtNote[0] = 0x00;
+        int len = 1;
+        for (int i = 0; i < extraWt.Length && len < 16; i++)
+        {
+            g.WtWave[len] = extraWt[i].W;
+            g.WtNote[len] = extraWt[i].N;
+            len++;
+        }
+        g.WtLen = (byte)len;
+
+        return new SidFontTier
+        {
+            Kind = kind,
+            Voices = kind == SidFontTierKinds.CrossSid2v ? 2 : 1,
+            Chips = ["8580"],
+            Loss = loss,
+            CrossEvalMatrix = crossEval,
+            Layers =
+            [
+                new SidFontLayer
+                {
+                    Chip = "8580",
+                    LayerVol = 15,
+                    Genome = SidFontGenomeData.FromNative(in g),
+                }
+            ],
+        };
+    }
+
+    [Fact]
+    public void EstimateSidDecayDropDb_MatchesMos6581_8580Physics_AndHonorsWtOverrides()
+    {
+        // D=10 (1.500 s), S=0, A=1 (8 ms): after 0.85 s ~ -23.6 dB; S=7 (level 119): ~ -6.6 dB
+        double dropDead = FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(baseA: 1, baseD: 10, baseS: 0, durationSec: 0.85);
+        double dropSust = FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(baseA: 0, baseD: 12, baseS: 7, durationSec: 0.85);
+        Assert.InRange(dropDead, 22.0, 25.0);
+        Assert.InRange(dropSust, 6.0, 7.0);
+
+        // Slow attack A=11 (800 ms) has not entered decay phase at 0.50 s
+        double dropSlowAtt = FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(baseA: 11, baseD: 0, baseS: 0, durationSec: 0.50);
+        Assert.Equal(0.0, dropSlowAtt, precision: 6);
+
+        // WT SETAD (0xF5) / SETSR (0xF6) override to S=7 must prevent false collapse detection
+        var wtSustTier = MakeSimpleTier(SidFontTierKinds.Dry1v, ad: 0x1A, sr: 0x02, loss: 0.45f, wave: 0x21, crossEval: null, (0xF5, 0x0C), (0xF6, 0x73));
+        var (maxS, minDrop) = FilterMaskAndCoherencePrimitives.EvaluateTierSustainProfile(wtSustTier, durationSec: 0.85);
+        Assert.Equal(7, maxS);
+        Assert.InRange(minDrop, 6.0, 7.0);
+    }
+
+    [Fact]
+    public void ShouldPreserveSustainedRawCell_ProtectsCompatibleLongNotes_AndRejectsRegisterOrTimbreJumps()
+    {
+        var midShortCell = new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger" };
+        var midLongCell = new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger" };
+        var highLongCell = new SidFontCell { Register = "high", Duration = "long", VelocityBand = "mid", Articulation = "retrigger" };
+
+        var shortDead = MakeSimpleTier(SidFontTierKinds.Dry1v, ad: 0x1A, sr: 0x02, loss: 0.45f, wave: 0x21);
+        var longSust = MakeSimpleTier(SidFontTierKinds.Dry1v, ad: 0x0C, sr: 0x73, loss: 0.83f, wave: 0x21);
+        var longSustTri = MakeSimpleTier(SidFontTierKinds.Dry1v, ad: 0x0C, sr: 0x73, loss: 0.83f, wave: 0x11);
+
+        // Compatible same-register, same-waveform long 0.85 s note -> preserve sustained cell
+        Assert.True(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, shortDead, midLongCell, longSust, durationSec: 0.85));
+
+        // Cross-register jump (mid -> high) must be rejected even with identical waveform
+        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, shortDead, highLongCell, longSust, durationSec: 0.85));
+
+        // Orthogonal waveform family jump (Sawtooth 0x21 -> Triangle 0x11) must be rejected
+        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, shortDead, midLongCell, longSustTri, durationSec: 0.85));
+
+        // Severe filter cutoff+resonance jump (cut=11,res=3 -> cut=39,res=12, matching Lead 8 M8) must be rejected
+        var gShortF = shortDead.Layers[0].ResolveGenome();
+        var gLongF = longSust.Layers[0].ResolveGenome();
+        var fShort = new NativeFilterSpec { FiltEnabled = 1, FiltMode = 0x90, FiltCutoff = 11, FiltRes = 3, FiltVoiceMask = 7 };
+        var fLongBright = new NativeFilterSpec { FiltEnabled = 1, FiltMode = 0x90, FiltCutoff = 39, FiltRes = 12, FiltVoiceMask = 7 };
+        var filtShort = new SidFontTier { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], Loss = 0.45f, Layers = [SidFontLayer.FromNative(in gShortF, in fShort, "8580")] };
+        var filtLongBright = new SidFontTier { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], Loss = 0.83f, Layers = [SidFontLayer.FromNative(in gLongF, in fLongBright, "8580")] };
+        // Same-register severe filter cutoff+resonance jump (cut=11,res=3 -> cut=39,res=12) must be rejected
+        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, filtShort, midLongCell, filtLongBright, durationSec: 0.85));
+        Assert.True(FilterMaskAndCoherencePrimitives.ComputePatchTimbreDistance(filtShort, filtLongBright) > 0.45);
+
+        // Short 0.14 s note: drop delta stays well under 6 dB -> keep unified cell
+        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, shortDead, midLongCell, longSust, durationSec: 0.14));
+
+        // Never switch when raw cell does not have higher sustain
+        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midLongCell, longSust, midShortCell, shortDead, durationSec: 0.85));
+
+        // Multi-layer chosen tier with a sustaining second layer must NOT trigger override
+        var multiSust = new SidFontTier
+        {
+            Kind = SidFontTierKinds.CrossSid2v,
+            Voices = 2,
+            Chips = ["8580", "8580"],
+            Loss = 0.25f,
+            Layers = [shortDead.Layers[0], longSust.Layers[0]],
+        };
+        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, multiSust, midLongCell, longSust, durationSec: 0.85));
+    }
+
+    [Fact]
+    public void SidFontAutotuneHook_PreservesSustainedMidLongCell_InsideShortDominatedPhrase()
+    {
+        // Reproduces Lead 8 (GM 87) Balkan phrase structure: many short notes (S=0 winner)
+        // plus one 0.85 s long note whose own cell is mid/long (S=7) with CrossEvalMatrix from old loss.
+        var shortTier = MakeSimpleTier(
+            SidFontTierKinds.Dry1v,
+            ad: 0x1A,
+            sr: 0x02,
+            loss: 0.45f,
+            crossEval: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/short/mid/retrigger"] = 0.45f,
+                ["mid/long/mid/retrigger"] = 1.62f,
+            });
+        var longTier = MakeSimpleTier(
+            SidFontTierKinds.Dry1v,
+            ad: 0x0C,
+            sr: 0x73,
+            loss: 0.83f,
+            crossEval: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/short/mid/retrigger"] = 1.23f,
+                ["mid/long/mid/retrigger"] = 0.83f,
+            });
+
+        var entry = new SidFontEntry
+        {
+            Id = "gm:087",
+            Name = "Lead 8 (bass + lead)",
+            Category = SidFontCategories.ForGmProgram(87),
+            GmProgram = 87,
+            RegisterAnchors = [38, 65, 92],
+            Cells =
+            [
+                new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [shortTier] },
+                new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [longTier] },
+            ],
+        };
+
+        var stack = new SidFontStack(
+        [
+            new SidFontFile
+            {
+                Manifest = new SidFontManifest { Id = "test_s8", Name = "Stage 8 Test", Multispeed = 4, PrimaryChip = "8580" },
+                Bank = new SidFontBank { Entries = [entry] },
+            }
+        ]);
+
+        // 16 short notes (0.14 s = 2 rows at 0.07 s/row) + 1 long note (0.84 s = 12 rows) in the same phrase
+        const double secPerRow = 0.07;
+        var events = new List<QuantizedEvent>();
+        int id = 1;
+        for (int i = 0; i < 16; i++)
+        {
+            int r0 = i * 2;
+            events.Add(new QuantizedEvent { Id = id++, R0 = r0, R1 = r0 + 2, Pitch = 65, Vel = 100, Cc7 = 100, Cc11 = 127, Dyn = 0.8, Prog = 87, Progs = [87], Trk = 4 });
+        }
+        int longEventId = id;
+        events.Add(new QuantizedEvent { Id = longEventId, R0 = 32, R1 = 44, Pitch = 65, Vel = 100, Cc7 = 100, Cc11 = 127, Dyn = 0.8, Prog = 87, Progs = [87], Trk = 4 });
+
+        var buildRes = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+        var req = new AutotuneRequest(
+            events, buildRes.Instruments, buildRes.Tables, buildRes.FxPtrs,
+            new Dictionary<string, LoudnessProfileEntry>(), secPerRow, "8580", 16, 1, 0.0, "auto",
+            new HashSet<int>(), [], 1, ["8580"], "orchestral", false, 4, null, false);
+
+        var hook = new SidFontAutotuneHook(stack);
+        var res = hook.AutotuneSongInstruments(req);
+
+        Assert.NotNull(res.EventInstMap);
+        Assert.True(res.EventInstMap.TryGetValue(1, out int shortInstId));
+        Assert.True(res.EventInstMap.TryGetValue(longEventId, out int longInstId));
+
+        var shortInst = buildRes.Instruments[shortInstId - 1];
+        var longInst = buildRes.Instruments[longInstId - 1];
+
+        Assert.Equal("mid/short/mid/retrigger", shortInst.SidFontCellKey);
+        Assert.Equal(0, shortInst.BaseS);
+        Assert.Equal("mid/long/mid/retrigger", longInst.SidFontCellKey);
+        Assert.Equal(7, longInst.BaseS);
+    }
+
+    [Fact]
+    public void FilterSovereignty_PreservesCompatibleFilterMaskBit_ForInactiveVoiceInReleaseTail()
+    {
+        // Reproduces M8b r=248 (17.32 s): ch0 (LP cut=16, res=0, R=3) enters release tail while
+        // ch1 triggers a compatible LP (cut=11, res=3). Both share the chip filter without unfiltering
+        // ch0's release tail (maxResDelta=3 matches ArrangementTrellisOptimizer).
+        var tables = new SongTables();
+        int AppendStaticLp(byte res, byte cut)
+        {
+            int fp = tables.FtL.Count + 1;
+            tables.FtL.Add(Gt2Constants.FilterLp);
+            tables.FtR.Add((byte)((res << 4) | 0x07));
+            tables.FtL.Add(0x00);
+            tables.FtR.Add(cut);
+            tables.AppendFtJump(0);
+            return fp;
+        }
+
+        int fpCh0 = AppendStaticLp(res: 0, cut: 16);
+        int fpCh1 = AppendStaticLp(res: 3, cut: 11);
+
+        var instruments = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "LeadLong", Ad = 0x0C, Sr = 0x73, FtPtr = fpCh0, IsPerNoteFilter = true, IsAutotunedMelodic = true },
+            new() { Id = 2, Name = "LeadLongDry", Ad = 0x0C, Sr = 0x73, FtPtr = 0, IsAutotunedMelodic = true, IsExplicitlyDryLayer = true },
+            new() { Id = 3, Name = "LeadShort", Ad = 0x1A, Sr = 0x02, FtPtr = fpCh1, IsPerNoteFilter = true, IsAutotunedMelodic = true },
+            new() { Id = 4, Name = "LeadShortDry", Ad = 0x1A, Sr = 0x02, FtPtr = 0, IsAutotunedMelodic = true, IsExplicitlyDryLayer = true },
+        };
+
+        const int totalRows = 16;
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+        }
+
+        var ev0 = new QuantizedEvent { Id = 1, Trk = 0, Pitch = 72, R0 = 0, R1 = 4 };
+        chRows[0][0] = new TrackerRow { Note = 0x70, Inst = 1 };
+        for (int r = 0; r < 4; r++) chActiveEv[0][r] = ev0;
+        chRows[0][4] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+
+        var ev1 = new QuantizedEvent { Id = 2, Trk = 0, Pitch = 75, R0 = 4, R1 = 8 };
+        chRows[1][4] = new TrackerRow { Note = 0x73, Inst = 3 };
+        for (int r = 4; r < 8; r++) chActiveEv[1][r] = ev1;
+        chRows[1][8] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+
+        var origInstFp = new Dictionary<int, int> { [1] = fpCh0, [3] = fpCh1 };
+        var dryFallbacks = new Dictionary<int, Stage3Fx.DryTwinFallback>
+        {
+            [1] = new(2, 0.50),
+            [3] = new(4, 0.45),
+        };
+
+        Stage3Fx.ApplyStage3FilterSovereignty(
+            chRows, chActiveEv, totalRows, instruments, tables, origInstFp,
+            secFtMap: null, getSecIdFn: _ => 0, dryTwinFallbacks: dryFallbacks);
+
+        // Neither voice should be flipped to DryTwin when LP filters differ only by cut=16/res=0 vs cut=11/res=3.
+        Assert.Equal((byte)1, chRows[0][0].Inst);
+        Assert.Equal((byte)3, chRows[1][4].Inst);
+        // Active filter at row 4 must keep bit 0 (ch0 release tail) enabled alongside bit 1 (ch1).
+        int activeFpAt4 = instruments[chRows[1][4].Inst - 1].FtPtr;
+        for (int c = 0; c < 3; c++)
+        {
+            if (chRows[c][4].Cmd == Gt2Constants.CmdSetFilterPtr && chRows[c][4].Data > 0)
+                activeFpAt4 = chRows[c][4].Data;
+        }
+        Assert.True(activeFpAt4 >= 1 && activeFpAt4 <= tables.FtR.Count);
+        Assert.Equal(0x03, tables.FtR[activeFpAt4 - 1] & 0x03);
+    }
+
+    [Fact]
+    public void SidFontAutotuneHook_UnisonMergedProgKeysResolvingToSameEntry_StayInOneViterbiGroup()
+    {
+        // Reproduces M8d r=0/16/64/80/128/192: unison events carrying Progs=[48,87] alongside Progs=[87]
+        // both resolve to gm:087 and must stay in one phrase Viterbi group rather than splitting onto mid/short.
+        var shortTier = MakeSimpleTier(
+            SidFontTierKinds.Dry1v, ad: 0x1A, sr: 0x02, loss: 0.57f, wave: 0x11,
+            crossEval: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/short/mid/retrigger"] = 0.57f,
+                ["mid/long/mid/retrigger"] = 2.69f,
+            });
+        var longTier = MakeSimpleTier(
+            SidFontTierKinds.Dry1v, ad: 0x0C, sr: 0x73, loss: 1.02f, wave: 0x21,
+            crossEval: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/short/mid/retrigger"] = 1.23f,
+                ["mid/long/mid/retrigger"] = 1.02f,
+            });
+        var entry = new SidFontEntry
+        {
+            Id = "gm:087",
+            Name = "Lead 8 (bass + lead)",
+            Category = SidFontCategories.ForGmProgram(87),
+            GmProgram = 87,
+            RegisterAnchors = [38, 65, 92],
+            Cells =
+            [
+                new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [shortTier] },
+                new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [longTier] },
+            ],
+        };
+        var stack = new SidFontStack(
+        [
+            new SidFontFile
+            {
+                Manifest = new SidFontManifest { Id = "test_s8_unison", Name = "Stage 8 Unison Test", Multispeed = 4, PrimaryChip = "8580" },
+                Bank = new SidFontBank { Entries = [entry] },
+            }
+        ]);
+
+        const double secPerRow = 0.07;
+        var events = new List<QuantizedEvent>
+        {
+            // One short unison event carrying merged Progs=[48,87] (Prog=87 -> resolves to gm:087)
+            new() { Id = 1, R0 = 0, R1 = 4, Pitch = 72, Vel = 100, Cc7 = 100, Cc11 = 127, Dyn = 0.8, Prog = 87, Progs = [48, 87], Trk = 3 },
+            // Long note carrying Progs=[87] (same track, same gm:087 entry) in the same phrase
+            new() { Id = 2, R0 = 4, R1 = 16, Pitch = 72, Vel = 100, Cc7 = 100, Cc11 = 127, Dyn = 0.8, Prog = 87, Progs = [87], Trk = 3 },
+            new() { Id = 3, R0 = 16, R1 = 28, Pitch = 75, Vel = 100, Cc7 = 100, Cc11 = 127, Dyn = 0.8, Prog = 87, Progs = [87], Trk = 3 },
+        };
+
+        var buildRes = SidTables.BuildTablesAndInstruments(Array.Empty<ChordSpec>(), "8580", 1);
+        var req = new AutotuneRequest(
+            events, buildRes.Instruments, buildRes.Tables, buildRes.FxPtrs,
+            new Dictionary<string, LoudnessProfileEntry>(), secPerRow, "8580", 16, 1, 0.0, "auto",
+            new HashSet<int>(), [], 1, ["8580"], "orchestral", false, 4, null, false);
+
+        var res = new SidFontAutotuneHook(stack).AutotuneSongInstruments(req);
+        Assert.NotNull(res.EventInstMap);
+        int idUnison = res.EventInstMap[1];
+        int idLong = res.EventInstMap[2];
+        Assert.Equal(buildRes.Instruments[idLong - 1].SidFontCellKey, buildRes.Instruments[idUnison - 1].SidFontCellKey);
+        Assert.Equal("mid/long/mid/retrigger", buildRes.Instruments[idUnison - 1].SidFontCellKey);
+    }
+
+    [Fact]
+    public void SidFontPostOptimizer_UnisonMergedProgs_StayOnWinningProgramChipAffinity()
+    {
+        // Reproduces M8f r=248/1272: Lead 8 (Prog=87, Trk=3) colliding on pitch G4 with Guitar (26) and
+        // Strings (48) carries Progs=[26,48,87]. ChipAffinityMap must key by winning Prog ("87") so that
+        // the dyad note is never exiled to SID 1 (unfiltered dry sawtooth) while its partner stays on SID 2.
+        var tables = new SongTables();
+        var emitter = new TableEmitter(tables);
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = 0, R1 = 16, Pitch = 43, Prog = 33, Progs = [33], IsBassRole = true, Dyn = 0.7 },
+            new() { Id = 2, Trk = 2, R0 = 0, R1 = 16, Pitch = 59, Prog = 26, Progs = [26], Dyn = 0.4 },
+            new() { Id = 3, Trk = 1, R0 = 0, R1 = 16, Pitch = 55, Prog = 48, Progs = [48], Dyn = 0.4 },
+            new() { Id = 4, Trk = 3, R0 = 0, R1 = 8, Pitch = 71, Prog = 87, Progs = [87], IsMelodyRole = true, Dyn = 0.6 },
+            new() { Id = 5, Trk = 3, R0 = 8, R1 = 16, Pitch = 67, Prog = 87, Progs = [26, 48, 87], IsMelodyRole = true, Dyn = 0.65 },
+            new() { Id = 6, Trk = 4, R0 = 0, R1 = 16, Pitch = 81, Prog = 79, Progs = [79], Dyn = 0.5 },
+        };
+        var req = new AutotuneRequest(
+            events, [], tables, new Dictionary<string, int>(), new Dictionary<string, LoudnessProfileEntry>(),
+            0.07, "8580", 16, 4, 0.0, "auto", new HashSet<int>(), [], 3, ["8580", "8580", "8580"],
+            "spectral", true, null, null, false);
+
+        var outOpt = SidFontPostOptimizer.Optimize(
+            req, [(0, 32)], new Dictionary<int, int>(), [], tables, emitter,
+            ["8580", "8580", "8580"], true, false, new Dictionary<string, LoudnessProfileEntry>());
+
+        Assert.NotNull(outOpt.ChipAffinityMap);
+        Assert.Equal("87", SidFontPostOptimizer.BuildProgKey(events[4]));
+        Assert.Equal("87", SidFontPostOptimizer.BuildProgKey(new QuantizedEvent { Trk = 3, Prog = 87, Progs = [] }));
+        Assert.False(outOpt.ChipAffinityMap!.ContainsKey((0, "26,48,87")));
+        Assert.True(outOpt.ChipAffinityMap.ContainsKey((0, "87")));
+    }
+
+    [Fact]
+    public unsafe void ResolveEffectiveAdsr_FollowsF8JumpsAndStopsAtFF()
+    {
+        var g = new NativeSidGenome { Ad = 0x1A, Sr = 0x02, WtLen = 5 };
+        g.WtWave[0] = 0xF8; g.WtNote[0] = 3;   // Jump to 1-based row 3 (index 2)
+        g.WtWave[1] = 0xF6; g.WtNote[1] = 0x11; // Skipped by jump
+        g.WtWave[2] = 0xF6; g.WtNote[2] = 0x73; // Executed: sustain = 7, release = 3
+        g.WtWave[3] = 0xFF; g.WtNote[3] = 0;    // End of wavetable
+        g.WtWave[4] = 0xF6; g.WtNote[4] = 0x00; // Unreachable after 0xFF
+
+        var (adG, srG) = FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(in g);
+        Assert.Equal((byte)0x1A, adG);
+        Assert.Equal((byte)0x73, srG);
+
+        var tables = new SongTables();
+        tables.WtL.Add(0xF8); tables.WtR.Add(3); tables.WtJumpTargets[1] = 3;
+        tables.WtL.Add(0xF6); tables.WtR.Add(0x11);
+        tables.WtL.Add(0xF6); tables.WtR.Add(0x95);
+        tables.WtL.Add(0xFF); tables.WtR.Add(0); tables.WtJumpTargets[4] = 0;
+        tables.WtL.Add(0xF6); tables.WtR.Add(0x00);
+        var ins = new InstrumentDef { Id = 1, Ad = 0x0C, Sr = 0x02, WtPtr = 1 };
+        var (adI, srI) = FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(ins, tables);
+        Assert.Equal((byte)0x0C, adI);
+        Assert.Equal((byte)0x95, srI);
+    }
+}

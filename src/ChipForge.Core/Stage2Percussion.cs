@@ -1311,7 +1311,7 @@ public static class Stage2Percussion
 
             if (chipAffinityMap is not null && numCh >= 6)
             {
-                var progsKey = string.Join(",", (m[0].Progs.Count > 0 ? m[0].Progs : [m[0].Prog]).OrderBy(x => x));
+                string progsKey = SidFont.SidFontPostOptimizer.BuildProgKey(m[0]);
                 if (chipAffinityMap.TryGetValue((getSecIdFn(mR0), progsKey), out int mAff))
                 {
                     var (c0, c1, c2) = DualSid.ChipChannels(mAff);

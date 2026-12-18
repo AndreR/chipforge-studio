@@ -721,7 +721,7 @@ public static partial class ChannelAllocator
                     {
                         int? affChip = null;
                         if (chipAffinityMap is not null &&
-                            chipAffinityMap.TryGetValue((GetSecId(r), MakeProgKey(ev.Progs)), out int acVal))
+                            chipAffinityMap.TryGetValue((GetSecId(r), SidFont.SidFontPostOptimizer.BuildProgKey(ev)), out int acVal))
                         {
                             affChip = acVal;
                         }
@@ -1005,7 +1005,7 @@ public static partial class ChannelAllocator
                     {
                         int[] candShare;
                         if (numSids >= 2 && chipAffinityMap is not null &&
-                            chipAffinityMap.TryGetValue((GetSecId(r), MakeProgKey(ev.Progs)), out int affSh) &&
+                            chipAffinityMap.TryGetValue((GetSecId(r), SidFont.SidFontPostOptimizer.BuildProgKey(ev)), out int affSh) &&
                             affSh >= 0 && affSh < numSids)
                         {
                             var (sc0, sc1, sc2) = DualSid.ChipChannels(affSh);
@@ -1417,15 +1417,8 @@ public static partial class ChannelAllocator
 
                             if (insDef is not null && !insDef.IsChord && !isHarpEcho)
                             {
-                                static double GetSidAttS(int attackNibble) => attackNibble switch
-                                {
-                                    < 0 => 0.002,
-                                    < 12 => SidAttS[attackNibble],
-                                    12 => 1.0,
-                                    13 => 3.0,
-                                    14 => 5.0,
-                                    _ => 8.0
-                                };
+                                static double GetSidAttS(int attackNibble) =>
+                                    FilterMaskAndCoherencePrimitives.SidAttackSecTable[Math.Clamp(attackNibble, 0, 15)];
 
                                 int baseA = (insDef.Ad >> 4) & 0x0F;
                                 int baseD = insDef.Ad & 0x0F;

@@ -2844,6 +2844,10 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const float env_loss = env_sum * inv_nf;
     const float tail_cut_loss = (tail_cut_cnt > 0) ? (tail_cut_sum / (float)tail_cut_cnt) : 0.0f;
     const float env_db_loss = 0.5f * (db_l1_sum * inv_nf) + (db_l2_sum * inv_nf) + 0.8f * tail_cut_loss;
+    const float sust_late_def = fmaxf(rf->sust_late_rms - cf->sust_late_rms, 0.0f);
+    const float tail_collapse_loss = 4.0f * tail_cut_loss
+        + 12.0f * tail_cut_loss * tail_cut_loss
+        + 3.2f * sust_late_def * sust_late_def;
 
     float rel_env_loss = 0.0f;
     if (nf > rel_s + 1) {
@@ -3328,6 +3332,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     float sample_loss = headroom_loss
         + 0.16f * env_loss
         + 0.24f * env_db_loss
+        + tail_collapse_loss
         + 0.18f * early_decay_loss
         + 0.16f * onset_env_loss
         + 0.18f * onset_punch_loss
@@ -4563,6 +4568,10 @@ __device__ float stft_eval_finalize_loss(
         + (rf->sust_late_rms - cand_sl_r) * (rf->sust_late_rms - cand_sl_r))
         + 0.25f * (rf->rel_rms - cand_rl_r) * (rf->rel_rms - cand_rl_r)
         + 0.45f * (rf->rel_late_rms - cand_rll_r) * (rf->rel_late_rms - cand_rll_r);
+    const float sust_late_def = fmaxf(rf->sust_late_rms - cand_sl_r, 0.0f);
+    const float tail_collapse_loss = 4.0f * tail_cut_loss
+        + 12.0f * tail_cut_loss * tail_cut_loss
+        + 3.2f * sust_late_def * sust_late_def;
 
     float rel_def_loss = 0.0f;
     if (rf->rel_rms > 0.08f) {
@@ -4723,7 +4732,7 @@ __device__ float stft_eval_finalize_loss(
 
     // Roughness & AM-Flutter
     float sample_loss = headroom_loss
-        + 0.16f * env_loss + 0.24f * env_db_loss + 0.18f * early_decay_loss
+        + 0.16f * env_loss + 0.24f * env_db_loss + tail_collapse_loss + 0.18f * early_decay_loss
         + 0.07f * decay_drop_loss + rel_def_loss + 0.22f * rel_env_loss + hang_loss
         + env_ramp_loss
         + 0.06f * att_seq_loss + static_pitch_loss + early_pitch_loss

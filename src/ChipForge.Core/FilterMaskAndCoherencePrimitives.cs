@@ -197,7 +197,7 @@ internal static class FilterMaskAndCoherencePrimitives
         byte resB,
         bool hasSweepB,
         int maxCutoffDelta = 12,
-        int maxResDelta = 2)
+        int maxResDelta = 3)
     {
         if (hasSweepA || hasSweepB)
             return false;
@@ -336,6 +336,216 @@ internal static class FilterMaskAndCoherencePrimitives
         return dist;
     }
 
+    internal static readonly double[] SidAttackSecTable =
+    [
+        0.002, 0.008, 0.016, 0.024, 0.038, 0.056, 0.068, 0.080,
+        0.100, 0.250, 0.500, 0.800, 1.000, 3.000, 5.000, 8.000
+    ];
+
+    /// <summary>
+    /// Extracts the effective sustain-phase <c>(AD, SR)</c> registers for a genome, honoring
+    /// wavetable <c>0xF5</c> (<c>SETAD</c>) and <c>0xF6</c> (<c>SETSR</c>) overrides while
+    /// following <c>0xF8</c> jumps and stopping at <c>0xFF</c> (cycle-safe).
+    /// </summary>
+    internal static unsafe (byte Ad, byte Sr) ResolveEffectiveAdsr(in NativeSidGenome g)
+    {
+        byte ad = g.Ad;
+        byte sr = g.Sr;
+        int len = Math.Clamp((int)g.WtLen, 0, 16);
+        ushort visited = 0;
+        int idx = 0;
+        int steps = 0;
+        while (idx >= 0 && idx < len && steps < 32)
+        {
+            if ((visited & (1 << idx)) != 0)
+                break;
+            visited |= (ushort)(1 << idx);
+            steps++;
+            byte w = g.WtWave[idx];
+            if (w == Gt2Constants.TableEndJump)
+                break;
+            if (w == 0xF8)
+            {
+                int target = g.WtNote[idx];
+                if (target <= 0 || target > len)
+                    break;
+                idx = target - 1;
+                continue;
+            }
+            if (w == 0xF5)
+                ad = g.WtNote[idx];
+            else if (w == 0xF6)
+                sr = g.WtNote[idx];
+            idx++;
+        }
+        return (ad, sr);
+    }
+
+    /// <summary>
+    /// Extracts the effective sustain-phase <c>(AD, SR)</c> registers for an exported
+    /// <see cref="InstrumentDef"/> by walking its GT2 wavetable for <c>0xF5</c>/<c>0xF6</c>
+    /// overrides (following <c>0xF8</c> jumps and stopping at <c>0xFF</c>).
+    /// </summary>
+    internal static (byte Ad, byte Sr) ResolveEffectiveAdsr(InstrumentDef ins, SongTables tables)
+    {
+        byte ad = ins.Ad;
+        byte sr = ins.Sr;
+        if (ins.WtPtr < 1 || ins.WtPtr > tables.WtL.Count)
+            return (ad, sr);
+        var visited = new HashSet<int>();
+        int idx = ins.WtPtr - 1;
+        int steps = 0;
+        while (idx >= 0 && idx < tables.WtL.Count && steps < 32 && visited.Add(idx))
+        {
+            steps++;
+            byte w = tables.WtL[idx];
+            if (w == Gt2Constants.TableEndJump)
+                break;
+            if (w == 0xF8)
+            {
+                int target = tables.GetWtJumpTarget(idx + 1);
+                if (target <= 0 || target > tables.WtL.Count)
+                    break;
+                idx = target - 1;
+                continue;
+            }
+            byte n = idx < tables.WtR.Count ? tables.WtR[idx] : (byte)0;
+            if (w == 0xF5)
+                ad = n;
+            else if (w == 0xF6)
+                sr = n;
+            idx++;
+        }
+        return (ad, sr);
+    }
+
+    /// <summary>
+    /// Predicts the MOS 6581/8580 hardware ADSR envelope drop in dB over <paramref name="durationSec"/>
+    /// after subtracting attack time, using the exact 6-segment LFSR exponential divider weights
+    /// (255→93→54→26→14→6→0, period multipliers 1,2,4,8,16,30) scaled to
+    /// <see cref="Stage3Fx.SidRelSecTable"/>[baseD], clamped at sustain level <c>17 * baseS</c>.
+    /// </summary>
+    internal static double EstimateSidDecayDropDb(int baseA, int baseD, int baseS, double durationSec)
+    {
+        if (durationSec <= 0.0 || baseS >= 15)
+            return 0.0;
+
+        double attackSec = SidAttackSecTable[Math.Clamp(baseA, 0, 15)];
+        double decayDur = durationSec - attackSec;
+        if (decayDur <= 0.0)
+            return 0.0;
+
+        double targetLevel = Math.Clamp(baseS, 0, 15) * 17.0;
+        double totalDecaySec = Stage3Fx.SidRelSecTable[Math.Clamp(baseD, 0, 15)];
+        // Exact MOS 6581/8580 reSID exponential-counter segments:
+        // (255-93)*1 + (93-54)*2 + (54-26)*4 + (26-14)*8 + (14-6)*16 + (6-0)*30 = 756.
+        const double totalWeightedSteps = 756.0;
+        double remainingSteps = (decayDur / Math.Max(totalDecaySec, 1e-6)) * totalWeightedSteps;
+        double level = 255.0;
+
+        ReadOnlySpan<(double Lo, double Mult)> segments =
+        [
+            (93.0, 1.0),
+            (54.0, 2.0),
+            (26.0, 4.0),
+            (14.0, 8.0),
+            (6.0, 16.0),
+            (0.0, 30.0),
+        ];
+
+        for (int i = 0; i < segments.Length && remainingSteps > 0.0 && level > targetLevel; i++)
+        {
+            double segLo = Math.Max(segments[i].Lo, targetLevel);
+            double maxDrop = level - segLo;
+            if (maxDrop <= 0.0)
+                continue;
+            double stepsNeeded = maxDrop * segments[i].Mult;
+            if (remainingSteps >= stepsNeeded)
+            {
+                level = segLo;
+                remainingSteps -= stepsNeeded;
+            }
+            else
+            {
+                level -= remainingSteps / segments[i].Mult;
+                remainingSteps = 0.0;
+            }
+        }
+
+        level = Math.Max(level, Math.Max(targetLevel, 1.0));
+        return Math.Max(0.0, 20.0 * Math.Log10(255.0 / level));
+    }
+
+    internal static (int MaxSustain, double MinDropDb) EvaluateTierSustainProfile(SidFontTier tier, double durationSec)
+    {
+        if (tier.Layers.Count == 0)
+            return (0, 0.0);
+
+        int maxS = 0;
+        double minDropDb = double.MaxValue;
+        for (int li = 0; li < tier.Layers.Count; li++)
+        {
+            var g = tier.Layers[li].ResolveGenome();
+            var (ad, sr) = ResolveEffectiveAdsr(in g);
+            int baseA = (ad >> 4) & 0x0F;
+            int baseD = ad & 0x0F;
+            int baseS = (sr >> 4) & 0x0F;
+            if (baseS > maxS)
+                maxS = baseS;
+            double dropDb = EstimateSidDecayDropDb(baseA, baseD, baseS, durationSec);
+            if (dropDb < minDropDb)
+                minDropDb = dropDb;
+        }
+        return (maxS, minDropDb == double.MaxValue ? 0.0 : minDropDb);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when a phrase-unified tier decays by at least half-amplitude
+    /// (6 dB) more than the note's own higher-sustain resolved tier over <paramref name="durationSec"/>
+    /// according to MOS 6581/8580 hardware ADSR physics, <b>without</b> jumping across registers or
+    /// incompatible waveform/filter timbres.
+    /// </summary>
+    internal static bool ShouldPreserveSustainedRawCell(
+        SidFontCell chosenCell,
+        SidFontTier chosenTier,
+        SidFontCell rawCell,
+        SidFontTier rawTier,
+        double durationSec)
+    {
+        if (!string.Equals(chosenCell.Register, rawCell.Register, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (ComputePatchTimbreDistance(chosenTier, rawTier) > 0.45)
+            return false;
+
+        var (chosenMaxS, chosenDropDb) = EvaluateTierSustainProfile(chosenTier, durationSec);
+        var (rawMaxS, rawDropDb) = EvaluateTierSustainProfile(rawTier, durationSec);
+        if (rawMaxS <= chosenMaxS)
+            return false;
+        return chosenDropDb - rawDropDb >= 6.0;
+    }
+
+    /// <summary>
+    /// Computes patch-to-patch timbre distance excluding ADSR sustain/envelope differences,
+    /// isolating waveform family, ring-mod/sync bits, duty-cycle symmetry, filter topology/cutoff/res,
+    /// and layer count.
+    /// </summary>
+    internal static double ComputePatchTimbreDistance(SidFontTier tierA, SidFontTier tierB)
+    {
+        if (ReferenceEquals(tierA, tierB) || tierA.Layers.Count == 0 || tierB.Layers.Count == 0)
+            return 0.0;
+
+        int minLayers = Math.Min(tierA.Layers.Count, tierB.Layers.Count);
+        int maxLayers = Math.Max(tierA.Layers.Count, tierB.Layers.Count);
+        double dist = minLayers != maxLayers ? 0.70 * (maxLayers - minLayers) : 0.0;
+        for (int li = 0; li < minLayers; li++)
+        {
+            double weight = li == 0 ? 1.0 : 0.45;
+            dist += weight * ComputeLayerSeamDistance(tierA.Layers[li], tierB.Layers[li], includeEnvelope: false);
+        }
+        return dist;
+    }
+
     /// <summary>
     /// Detects severe envelope-class (pluck <c>BaseS == 0</c> vs. sustained <c>BaseS &gt;= 4</c>)
     /// or non-octave wavetable pitch-offset (<c>wtNote % 12 != 0</c>) discontinuities between
@@ -350,8 +560,10 @@ internal static class FilterMaskAndCoherencePrimitives
         var ga = tierA.Layers[0].ResolveGenome();
         var gb = tierB.Layers[0].ResolveGenome();
 
-        int sA = (ga.Sr >> 4) & 0x0F;
-        int sB = (gb.Sr >> 4) & 0x0F;
+        var (_, effSrA) = ResolveEffectiveAdsr(in ga);
+        var (_, effSrB) = ResolveEffectiveAdsr(in gb);
+        int sA = (effSrA >> 4) & 0x0F;
+        int sB = (effSrB >> 4) & 0x0F;
         if ((sA == 0 && sB >= 4) || (sB == 0 && sA >= 4))
             return true;
 
@@ -371,7 +583,7 @@ internal static class FilterMaskAndCoherencePrimitives
         return HasNonOctaveWtPitchOffset(in ga) != HasNonOctaveWtPitchOffset(in gb);
     }
 
-    internal static unsafe double ComputeLayerSeamDistance(SidFontLayer a, SidFontLayer b)
+    internal static unsafe double ComputeLayerSeamDistance(SidFontLayer a, SidFontLayer b, bool includeEnvelope = true)
     {
         var ga = a.ResolveGenome();
         var gb = b.ResolveGenome();
@@ -421,14 +633,19 @@ internal static class FilterMaskAndCoherencePrimitives
             }
         }
 
-        int sA = (ga.Sr >> 4) & 0x0F;
-        int sB = (gb.Sr >> 4) & 0x0F;
+        if (!includeEnvelope)
+            return dist;
+
+        var (effAdA, effSrA) = ResolveEffectiveAdsr(in ga);
+        var (effAdB, effSrB) = ResolveEffectiveAdsr(in gb);
+        int sA = (effSrA >> 4) & 0x0F;
+        int sB = (effSrB >> 4) & 0x0F;
         dist += 0.30 * (Math.Abs(sA - sB) / 15.0);
         // Smooth decaying-pluck (s == 0) vs. sustaining-tone (s > 0) mismatch
         if ((sA == 0) != (sB == 0))
         {
             int sNonZero = sA > 0 ? sA : sB;
-            int dZero = sA == 0 ? (ga.Ad & 0x0F) : (gb.Ad & 0x0F);
+            int dZero = sA == 0 ? (effAdA & 0x0F) : (effAdB & 0x0F);
             // Shorter decay on the S=0 patch amplifies the sustain discontinuity continuously
             double decayFactor = Math.Clamp((13.0 - dZero) / 8.0, 0.25, 1.0);
             dist += 0.50 * (sNonZero / 15.0) * decayFactor;
