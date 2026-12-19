@@ -169,6 +169,88 @@ public class CoreParityTests
         return midi.ToArray();
     }
 
+    [Fact]
+    public void Pipeline_FidelityReport_UsesMutableArrangementNoteOns()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), "chipforge_fid_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            string midPath = Path.Combine(tmpDir, "test_melody.mid");
+            File.WriteAllBytes(midPath, BuildSimpleTestMidi()); // 9 melodic notes
+
+            var pipeline = new ConversionPipeline();
+
+            var emptyArr = MutableArrangementData.CreateDefault(numChannels: 3, bars: 1, patternLen: 16);
+            var emptyRes = pipeline.Convert(new ConversionOptions
+            {
+                MidiPath = midPath,
+                SngPath = Path.Combine(tmpDir, "empty_arr.sng"),
+                Accompany = AccompanimentMode.Off,
+                AccompanyStyle = "none",
+                FidelityReport = true,
+                MutableArrangement = emptyArr,
+            }, ct: TestContext.Current.CancellationToken);
+            Assert.NotNull(emptyRes.FidelityReport);
+            Assert.Equal(0.0, emptyRes.FidelityReport.NoteRetention, precision: 6);
+
+            var partialArr = MutableArrangementData.CreateDefault(numChannels: 3, bars: 1, patternLen: 16);
+            var ch0Rows = partialArr.Patterns[0].ToTrackerRows();
+            ch0Rows[0] = new TrackerRow { Note = 0x80, Inst = 1 };
+            ch0Rows[4] = new TrackerRow { Note = 0x82 }; // inherits Inst 1
+            ch0Rows[8] = new TrackerRow { Note = 0x84, Inst = 1 };
+            partialArr.Patterns[0] = MutablePatternData.FromTrackerRows(ch0Rows);
+
+            var partialRes = pipeline.Convert(new ConversionOptions
+            {
+                MidiPath = midPath,
+                SngPath = Path.Combine(tmpDir, "partial_arr.sng"),
+                Accompany = AccompanimentMode.Off,
+                AccompanyStyle = "none",
+                FidelityReport = true,
+                MutableArrangement = partialArr,
+            }, ct: TestContext.Current.CancellationToken);
+            Assert.NotNull(partialRes.FidelityReport);
+            Assert.Equal(3.0 / 9.0, partialRes.FidelityReport.NoteRetention, precision: 6);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ChannelAllocator_PlacedSourceCount_WeightsPadChordBundles()
+    {
+        var chordEv = new QuantizedEvent
+        {
+            Id = 0,
+            R0 = 0,
+            R1 = 16,
+            Pitch = 60,
+            Vel = 100,
+            Dyn = 1.0,
+            Prog = 48,
+            Progs = [48],
+            Trk = 0,
+            Prio = 4,
+            PadChordIvs = [0, 4, 7],
+        };
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(
+            [chordEv],
+            totalRows: 32,
+            autotune: false,
+            secPerRow: 0.125,
+            sidModel: "8580",
+            barRows: 16,
+            numSids: 1,
+            returnSounding: false);
+
+        Assert.Equal(3, alloc.PlacedSourceMelodicCount);
+        Assert.Equal(0, alloc.PlacedSourceDrumCount);
+    }
+
     private sealed class DummyTestStyle : IAccompanimentStyle
     {
         public string Id => "dummy";

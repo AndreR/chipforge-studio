@@ -459,6 +459,7 @@ public static partial class ChannelAllocator
 
         var chRows = new TrackerRow[numCh][];
         var chActiveEv = new QuantizedEvent?[numCh][];
+        var bundledChordNoteCounts = new Dictionary<QuantizedEvent, int>(ReferenceEqualityComparer.Instance);
         var chPitchAt = new int[numCh][];
         var chR0At = new int[numCh][];
         var chInstAt = new int[numCh][];
@@ -700,6 +701,8 @@ public static partial class ChannelAllocator
                             lastPlayedEv[1] = ev;
                             chBusy[1] = true;
                             silentRows[1] = 0;
+                            if (cs.Ivs.Length > 1)
+                                bundledChordNoteCounts[ev] = cs.Ivs.Length;
                             foreach (int midId in cs.AbsIds)
                                 evAssignedCh[midId] = 1;
                             chordAssigned = true;
@@ -1992,7 +1995,7 @@ public static partial class ChannelAllocator
                 instruments[idxLp - 1].LufsProfile = lpEntry;
         }
 
-        var (placedMelodic, placedDrums) = CountPlacedSourceEvents(chActiveEv, numCh, totalRows, percPlacedMeta.Count + stage2FusedDrums);
+        var (placedMelodic, placedDrums) = CountPlacedSourceEvents(chActiveEv, numCh, totalRows, percPlacedMeta.Count + stage2FusedDrums, bundledChordNoteCounts);
         if (returnSounding)
         {
             var soundingEvents = BuildSoundingEvents(chActiveEv, numCh, totalRows);
@@ -2259,7 +2262,8 @@ public static partial class ChannelAllocator
         QuantizedEvent?[][] chActiveEv,
         int numCh,
         int totalRows,
-        int stage2PlacedDrums)
+        int stage2PlacedDrums,
+        Dictionary<QuantizedEvent, int>? bundledChordNoteCounts = null)
     {
         var seen = new HashSet<QuantizedEvent>(ReferenceEqualityComparer.Instance);
         int melodic = 0;
@@ -2274,10 +2278,15 @@ public static partial class ChannelAllocator
                 if (ev.IsReverbEcho || ev.IsLayerSecondary || ev.IsRingmodMod || ev.IsStrumOvertone
                     || ev.IsSynthAccompany || ev.IsCodaSynth || ev.IsStropheRepeat || ev.FromShadow || ev.IsTremPad)
                     continue;
+                int noteWeight = 1;
+                if (ev.PadChordIvs is { Count: > 1 } padIvs)
+                    noteWeight = Math.Max(noteWeight, padIvs.Count);
+                if (bundledChordNoteCounts is not null && bundledChordNoteCounts.TryGetValue(ev, out int bundled))
+                    noteWeight = Math.Max(noteWeight, bundled);
                 if (ev.IsDrum || ev.RawDrumNote.HasValue || GmPrograms.AllPercProgs.Contains(ev.Prog))
-                    drums++;
+                    drums += noteWeight;
                 else
-                    melodic++;
+                    melodic += noteWeight;
             }
         }
         return (melodic, drums);

@@ -283,11 +283,14 @@ public sealed class ConversionPipeline
             List<byte[]> chOrders;
             int optPatternLen;
             double bestReuse;
+            int placedMelodicCount = alloc.PlacedSourceMelodicCount;
+            int placedDrumCount = alloc.PlacedSourceDrumCount;
             if (opts.MutableArrangement is { Patterns.Count: > 0 } mutArr)
             {
                 (patterns, chOrders, var mutChRows, totRows, optPatternLen, bestReuse) = BuildAndPruneMutableArrangement(
                     mutArr, numCh, trueSecPerRow, opts.VideoStandard, multispeed, opts.TrackerOverrides, injectInitialTempo: false);
                 chRowsList = mutChRows.Select(c => c.ToList()).ToList();
+                (placedMelodicCount, placedDrumCount) = CountMutableArrangementNoteOns(chRowsList, alloc.Instruments);
             }
             else
             {
@@ -303,7 +306,7 @@ public sealed class ConversionPipeline
             return new PipelineRunOutput(
                 qEvs, totRows, chRowsList, alloc.Instruments, lowInsts, lowPats, chOrders, lowTables,
                 estSec, tempoLog, optPatternLen, bestReuse,
-                alloc.PlacedSourceMelodicCount, alloc.PlacedSourceDrumCount);
+                placedMelodicCount, placedDrumCount);
         }
 
         PipelineRunOutput? output = null;
@@ -1401,6 +1404,34 @@ public sealed class ConversionPipeline
 
         public override bool Equals(object? obj) => obj is PatternKey other && Equals(other);
         public override int GetHashCode() => _hash;
+    }
+
+    private static (int Melodic, int Drums) CountMutableArrangementNoteOns(
+        List<List<TrackerRow>> chRows,
+        List<InstrumentDef> instruments)
+    {
+        int melodic = 0;
+        int drums = 0;
+        for (int c = 0; c < chRows.Count; c++)
+        {
+            var rows = chRows[c];
+            int lastInst = 0;
+            for (int r = 0; r < rows.Count; r++)
+            {
+                var row = rows[r];
+                if (row.Inst > 0)
+                    lastInst = row.Inst;
+                if (row.Note < Gt2Constants.NoteMin || row.Note > Gt2Constants.NoteMax)
+                    continue;
+                bool isPerc = GmPrograms.PercussionTransientInsts.Contains(lastInst)
+                    || (lastInst >= 1 && lastInst <= instruments.Count && instruments[lastInst - 1].IsAutotunedPerc);
+                if (isPerc)
+                    drums++;
+                else
+                    melodic++;
+            }
+        }
+        return (melodic, drums);
     }
 
     private static ConversionFidelityReport ComputeFidelityReport(
