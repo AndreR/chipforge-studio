@@ -13,7 +13,7 @@ pub mod sid_model;
 use audio_player::{
     audio_status, export_current_wav, get_scope_and_spectrum, get_scope_and_spectrum_at,
     load_pcm_buffer, pause_audio, play_audio, render_midi_preview_pcm, render_sid_preview_pcm,
-    seek_audio, set_audio_loop, set_audio_speed, stop_audio, MidiPreviewNote, SidPreviewNote,
+    seek_audio, set_audio_loop, set_audio_speed, stop_audio, MidiPreviewCtrl, MidiPreviewNote, SidPreviewNote,
 };
 pub use audio_player::{
     NativeTrackerPreviewInst, NativeTrackerPreviewRow, NativeTrackerPreviewSong,
@@ -235,21 +235,31 @@ pub unsafe extern "C" fn chipforge_audio_load_midi_preview(
     sf2_path: *const c_char,
     notes: *const MidiPreviewNote,
     num_notes: usize,
+    ctrls: *const MidiPreviewCtrl,
+    num_ctrls: usize,
     sample_rate: u32,
 ) -> usize {
     ffi_guard(
         0,
         AssertUnwindSafe(|| {
-            let sr = sample_rate.max(22050);
+            let sr = sample_rate.clamp(22050, 192_000);
             let Some(note_slice) = slice_from_raw_checked(notes, num_notes) else {
                 return load_pcm_buffer(Vec::new(), sr);
+            };
+            let ctrl_slice: &[MidiPreviewCtrl] = if num_ctrls == 0 {
+                &[]
+            } else {
+                let Some(slice) = slice_from_raw_checked(ctrls, num_ctrls) else {
+                    return load_pcm_buffer(Vec::new(), sr);
+                };
+                slice
             };
             let sf2_opt = if sf2_path.is_null() {
                 None
             } else {
                 CStr::from_ptr(sf2_path).to_str().ok()
             };
-            let pcm = render_midi_preview_pcm(sf2_opt, note_slice, sr);
+            let pcm = render_midi_preview_pcm(sf2_opt, note_slice, ctrl_slice, sr);
             load_pcm_buffer(pcm, sr)
         }),
     )
@@ -266,7 +276,7 @@ pub unsafe extern "C" fn chipforge_audio_load_sid_preview(
     ffi_guard(
         0,
         AssertUnwindSafe(|| {
-            let sr = sample_rate.max(22050);
+            let sr = sample_rate.clamp(22050, 192_000);
             let Some(note_slice) = slice_from_raw_checked(notes, num_notes) else {
                 return load_pcm_buffer(Vec::new(), sr);
             };
@@ -288,7 +298,7 @@ pub unsafe extern "C" fn chipforge_audio_load_sid_preview_voices(
     ffi_guard(
         0,
         AssertUnwindSafe(|| {
-            let sr = sample_rate.max(22050);
+            let sr = sample_rate.clamp(22050, 192_000);
             let Some(note_slice) = slice_from_raw_checked(notes, num_notes) else {
                 return audio_player::load_pcm_buffer(Vec::new(), sr);
             };
@@ -317,7 +327,7 @@ pub unsafe extern "C" fn chipforge_audio_load_sid_preview_voices_progressive(
     ffi_guard(
         0,
         AssertUnwindSafe(|| {
-            let sr = sample_rate.max(22050);
+            let sr = sample_rate.clamp(22050, 192_000);
             let Some(note_slice) = slice_from_raw_checked(notes, num_notes) else {
                 return audio_player::load_pcm_buffer(Vec::new(), sr);
             };

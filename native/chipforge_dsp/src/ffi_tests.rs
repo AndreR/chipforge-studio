@@ -313,7 +313,7 @@ mod tests {
             vel: 100,
             prog: 0,
         }];
-        let midi_pcm = render_midi_preview_pcm(None, &midi_notes, 44100);
+        let midi_pcm = render_midi_preview_pcm(None, &midi_notes, &[], 44100);
         assert!(midi_pcm.len() > 20000);
         assert!(midi_pcm.iter().any(|&v| v.abs() > 0.01));
 
@@ -344,6 +344,44 @@ mod tests {
         assert!(voices[0].is_empty(), "unused voice 0 should not allocate");
         assert!(!voices[2].is_empty(), "active voice 2 should have real samples");
         assert!(voices[2].iter().any(|&s| s.abs() > 500), "voice 2 should contain audible waveform");
+    }
+
+    #[test]
+    fn ffi_load_midi_preview_validates_ctrls_pointer_and_accepts_valid_ctrls() {
+        let _guard = audio_player::AUDIO_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let note = MidiPreviewNote {
+            start_sec: 0.0,
+            dur_sec: 0.25,
+            channel: 0,
+            pitch: 60,
+            vel: 100,
+            prog: 0,
+        };
+        let ctrl = MidiPreviewCtrl {
+            time_sec: 0.0,
+            channel: 0,
+            kind: audio_player::MIDI_CTRL_KIND_CC,
+            number: 7,
+            value: 64,
+        };
+        unsafe {
+            let n_ok = chipforge_audio_load_midi_preview(std::ptr::null(), &note, 1, &ctrl, 1, 44100);
+            assert!(n_ok > 10000);
+            // Null ctrls with zero length is valid (no controller events).
+            let n_empty_ctrls = chipforge_audio_load_midi_preview(std::ptr::null(), &note, 1, std::ptr::null(), 0, 44100);
+            assert!(n_empty_ctrls > 10000);
+            // Null ctrls with non-zero length is rejected safely.
+            let n_null = chipforge_audio_load_midi_preview(std::ptr::null(), &note, 1, std::ptr::null(), 1, 44100);
+            assert_eq!(n_null, 0);
+            // u32-aligned backing buffer guarantees +1 byte offset is unaligned for align_of::<MidiPreviewCtrl>() == 4.
+            let words = [0u32; (std::mem::size_of::<MidiPreviewCtrl>() / 4) + 2];
+            let unaligned = (words.as_ptr() as *const u8).add(1) as *const MidiPreviewCtrl;
+            let n_unaligned = chipforge_audio_load_midi_preview(std::ptr::null(), &note, 1, unaligned, 1, 44100);
+            assert_eq!(n_unaligned, 0);
+            stop_audio();
+        }
     }
 
     fn genome_to_hex(g: &SidGenome) -> String {

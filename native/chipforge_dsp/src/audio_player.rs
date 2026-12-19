@@ -97,18 +97,41 @@ pub struct NativeTrackerPreviewSong {
     pub st_len: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MidiEvKind {
-    NoteOff = 0,
-    NoteOn = 1,
+/// Channel controller / pitch-bend event for the SoundFont MIDI preview (time in seconds).
+///
+/// `kind == 0`: control change (`number` = controller 0..127, `value` = 0..127).
+/// `kind == 1`: pitch bend (`value` = raw 14-bit 0..16383, `number` ignored).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MidiPreviewCtrl {
+    pub time_sec: f32,
+    pub channel: i32,
+    pub kind: i32,
+    pub number: i32,
+    pub value: i32,
 }
 
-#[derive(Clone, Copy)]
+pub const MIDI_CTRL_KIND_CC: i32 = 0;
+pub const MIDI_CTRL_KIND_PITCH_BEND: i32 = 1;
+
+/// Variant order is the tie-break order at identical sample positions:
+/// note-offs first, then channel state (controllers / bend), then note-ons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MidiEvKind {
+    NoteOff = 0,
+    Control = 1,
+    PitchBend = 2,
+    NoteOn = 3,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct ScheduledMidiEv {
     sample_idx: usize,
     kind: MidiEvKind,
     channel: i32,
+    /// Pitch for notes, controller number for `Control`.
     pitch: i32,
+    /// Velocity for notes, controller value (`Control`) or raw 14-bit bend (`PitchBend`).
     vel: i32,
     prog: i32,
 }
@@ -124,13 +147,83 @@ fn sanitize_sec(val: f32, min_val: f64, max_val: f64) -> f64 {
     }
 }
 
-/// Renders a list of `MidiPreviewNote` into interleaved stereo PCM (`f32`, 2 channels).
+/// SoundFont preview polyphony (rustysynth default is 64, which steals voices in dense MIDI passages).
+const MIDI_PREVIEW_MAX_POLYPHONY: usize = 256;
+
+/// Builds the time-ordered synth event list for the SoundFont preview.
+fn schedule_midi_events(
+    notes: &[MidiPreviewNote],
+    ctrls: &[MidiPreviewCtrl],
+    sr: u32,
+    total_frames: usize,
+) -> Vec<ScheduledMidiEv> {
+    let mut events = Vec::with_capacity(notes.len() * 2 + ctrls.len());
+    let max_end_sec = (total_frames as f64) / (sr as f64);
+    for n in notes {
+        let st = sanitize_sec(n.start_sec, 0.0, MAX_PREVIEW_SEC);
+        let dur = sanitize_sec(n.dur_sec, 0.03, MAX_PREVIEW_SEC);
+        let s_on = ((st * sr as f64).round() as usize).min(total_frames.saturating_sub(1));
+        let s_off = (((st + dur).min(MAX_PREVIEW_SEC) * sr as f64).round() as usize).min(total_frames);
+        let ch = n.channel.clamp(0, 15);
+        let pitch = n.pitch.clamp(0, 127);
+        let vel = n.vel.clamp(1, 127);
+        let prog = n.prog.clamp(0, 127);
+        events.push(ScheduledMidiEv {
+            sample_idx: s_on,
+            kind: MidiEvKind::NoteOn,
+            channel: ch,
+            pitch,
+            vel,
+            prog,
+        });
+        events.push(ScheduledMidiEv {
+            sample_idx: s_off.max(s_on.saturating_add(1)),
+            kind: MidiEvKind::NoteOff,
+            channel: ch,
+            pitch,
+            vel: 0,
+            prog,
+        });
+    }
+    for c in ctrls {
+        let at = sanitize_sec(c.time_sec, 0.0, MAX_PREVIEW_SEC);
+        if at > max_end_sec {
+            continue;
+        }
+        let sample_idx = ((at * sr as f64).round() as usize).min(total_frames.saturating_sub(1));
+        let channel = c.channel.clamp(0, 15);
+        match c.kind {
+            MIDI_CTRL_KIND_CC => events.push(ScheduledMidiEv {
+                sample_idx,
+                kind: MidiEvKind::Control,
+                channel,
+                pitch: c.number.clamp(0, 127),
+                vel: c.value.clamp(0, 127),
+                prog: 0,
+            }),
+            MIDI_CTRL_KIND_PITCH_BEND => events.push(ScheduledMidiEv {
+                sample_idx,
+                kind: MidiEvKind::PitchBend,
+                channel,
+                pitch: 0,
+                vel: c.value.clamp(0, 16383),
+                prog: 0,
+            }),
+            _ => {}
+        }
+    }
+    events.sort_by_key(|e| (e.sample_idx, e.kind as u8));
+    events
+}
+
+/// Renders a list of `MidiPreviewNote` (plus channel controller / pitch-bend events) into interleaved stereo PCM (`f32`, 2 channels).
 pub fn render_midi_preview_pcm(
     sf2_path: Option<&str>,
     notes: &[MidiPreviewNote],
+    ctrls: &[MidiPreviewCtrl],
     sample_rate: u32,
 ) -> Vec<f32> {
-    let sr = sample_rate.max(22050);
+    let sr = sample_rate.clamp(22050, 192_000);
     if notes.is_empty() {
         return Vec::new();
     }
@@ -139,7 +232,7 @@ pub fn render_midi_preview_pcm(
         .iter()
         .map(|n| {
             let st = sanitize_sec(n.start_sec, 0.0, MAX_PREVIEW_SEC);
-            let dur = sanitize_sec(n.dur_sec, 0.04, MAX_PREVIEW_SEC);
+            let dur = sanitize_sec(n.dur_sec, 0.03, MAX_PREVIEW_SEC);
             (st + dur).min(MAX_PREVIEW_SEC)
         })
         .fold(0.0_f64, f64::max)
@@ -155,36 +248,9 @@ pub fn render_midi_preview_pcm(
         if let Ok(sf2) = load_soundfont_cached(path) {
             let mut settings = SynthesizerSettings::new(sr as i32);
             settings.enable_reverb_and_chorus = true;
+            settings.maximum_polyphony = MIDI_PREVIEW_MAX_POLYPHONY;
             if let Ok(mut synth) = Synthesizer::new(&sf2, &settings) {
-                let mut events = Vec::with_capacity(notes.len() * 2);
-                for n in notes {
-                    let st = sanitize_sec(n.start_sec, 0.0, MAX_PREVIEW_SEC);
-                    let dur = sanitize_sec(n.dur_sec, 0.03, MAX_PREVIEW_SEC);
-                    let s_on = ((st * sr as f64).round() as usize).min(total_frames.saturating_sub(1));
-                    let s_off = (((st + dur).min(MAX_PREVIEW_SEC) * sr as f64).round() as usize)
-                        .min(total_frames);
-                    let ch = n.channel.clamp(0, 15);
-                    let pitch = n.pitch.clamp(0, 127);
-                    let vel = n.vel.clamp(1, 127);
-                    let prog = n.prog.clamp(0, 127);
-                    events.push(ScheduledMidiEv {
-                        sample_idx: s_on,
-                        kind: MidiEvKind::NoteOn,
-                        channel: ch,
-                        pitch,
-                        vel,
-                        prog,
-                    });
-                    events.push(ScheduledMidiEv {
-                        sample_idx: s_off.max(s_on.saturating_add(1)),
-                        kind: MidiEvKind::NoteOff,
-                        channel: ch,
-                        pitch,
-                        vel: 0,
-                        prog,
-                    });
-                }
-                events.sort_by_key(|e| (e.sample_idx, e.kind as u8));
+                let events = schedule_midi_events(notes, ctrls, sr, total_frames);
 
                 let mut last_prog = [-1_i32; 16];
                 let mut pcm = vec![0.0_f32; total_samples];
@@ -208,6 +274,17 @@ pub fn render_midi_preview_pcm(
                             MidiEvKind::NoteOff => {
                                 synth.note_off(ev.channel, ev.pitch);
                             }
+                            MidiEvKind::Control => {
+                                // Bank Select (CC 0 / CC 32) invalidates cached program so the next NoteOn
+                                // re-emits 0xC0 even when the program number is unchanged.
+                                if ev.pitch == 0 || ev.pitch == 32 {
+                                    last_prog[ev.channel as usize] = -1;
+                                }
+                                synth.process_midi_message(ev.channel, 0xB0, ev.pitch, ev.vel);
+                            }
+                            MidiEvKind::PitchBend => {
+                                synth.process_midi_message(ev.channel, 0xE0, ev.vel & 0x7F, (ev.vel >> 7) & 0x7F);
+                            }
                         }
                         ev_idx += 1;
                     }
@@ -226,7 +303,9 @@ pub fn render_midi_preview_pcm(
                     }
                     cur_frame += step;
                 }
-                normalize_stereo_peak(&mut pcm, 0.90);
+                // Clip guard only: the render keeps its absolute SoundFont level (no content-dependent
+                // loudness change); it is attenuated solely when the mix would exceed full scale.
+                normalize_stereo_peak(&mut pcm, 1.0);
                 return pcm;
             }
         }
@@ -236,7 +315,7 @@ pub fn render_midi_preview_pcm(
     let mut pcm = vec![0.0_f32; total_samples];
     for n in notes {
         let st = sanitize_sec(n.start_sec, 0.0, MAX_PREVIEW_SEC);
-        let dur = sanitize_sec(n.dur_sec, 0.04, MAX_PREVIEW_SEC);
+        let dur = sanitize_sec(n.dur_sec, 0.03, MAX_PREVIEW_SEC);
         let start = ((st * sr as f64).round() as usize).min(total_frames);
         let len = ((dur * sr as f64).round() as usize).min(total_frames);
         let end = start.saturating_add(len).min(total_frames);
@@ -266,7 +345,7 @@ pub fn render_midi_preview_pcm(
             pcm[f * 2 + 1] += v;
         }
     }
-    normalize_stereo_peak(&mut pcm, 0.88);
+    normalize_stereo_peak(&mut pcm, 1.0);
     pcm
 }
 
@@ -3644,10 +3723,60 @@ pub fn export_current_wav(path: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
+pub(crate) static AUDIO_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    static AUDIO_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+    fn note(start: f32, dur: f32, ch: i32, pitch: i32) -> MidiPreviewNote {
+        MidiPreviewNote { start_sec: start, dur_sec: dur, channel: ch, pitch, vel: 100, prog: 5 }
+    }
+
+    #[test]
+    fn midi_preview_schedule_orders_note_off_then_controls_then_note_on_at_same_sample() {
+        let notes = [note(0.0, 1.0, 3, 60), note(1.0, 1.0, 3, 62)];
+        let ctrls = [
+            MidiPreviewCtrl { time_sec: 1.0, channel: 3, kind: MIDI_CTRL_KIND_CC, number: 7, value: 40 },
+            MidiPreviewCtrl { time_sec: 1.0, channel: 3, kind: MIDI_CTRL_KIND_PITCH_BEND, number: 0, value: 12000 },
+        ];
+        let ev = schedule_midi_events(&notes, &ctrls, 1000, 5000);
+        let at_1s: Vec<MidiEvKind> = ev.iter().filter(|e| e.sample_idx == 1000).map(|e| e.kind).collect();
+        assert_eq!(
+            at_1s,
+            vec![MidiEvKind::NoteOff, MidiEvKind::Control, MidiEvKind::PitchBend, MidiEvKind::NoteOn]
+        );
+        assert!(ev.windows(2).all(|w| w[0].sample_idx <= w[1].sample_idx));
+    }
+
+    #[test]
+    fn midi_preview_schedule_clamps_controller_values_and_drops_unknown_kinds() {
+        let notes = [note(0.0, 0.5, 0, 60)];
+        let ctrls = [
+            MidiPreviewCtrl { time_sec: 0.0, channel: 99, kind: MIDI_CTRL_KIND_CC, number: 500, value: -3 },
+            MidiPreviewCtrl { time_sec: 0.1, channel: 0, kind: MIDI_CTRL_KIND_PITCH_BEND, number: 0, value: 99_999 },
+            MidiPreviewCtrl { time_sec: 0.2, channel: 0, kind: 42, number: 1, value: 1 },
+            MidiPreviewCtrl { time_sec: f32::NAN, channel: 0, kind: MIDI_CTRL_KIND_CC, number: 1, value: 64 },
+        ];
+        let ev = schedule_midi_events(&notes, &ctrls, 1000, 5000);
+        let cc: Vec<_> = ev.iter().filter(|e| e.kind == MidiEvKind::Control).collect();
+        assert_eq!(cc.len(), 2, "unknown controller kinds are dropped, NaN time is clamped to 0");
+        assert_eq!((cc[0].channel, cc[0].pitch, cc[0].vel), (15, 127, 0));
+        let pb = ev.iter().find(|e| e.kind == MidiEvKind::PitchBend).unwrap();
+        assert_eq!(pb.vel, 16383);
+        assert_eq!(ev.iter().filter(|e| e.kind == MidiEvKind::PitchBend).count(), 1);
+    }
+
+    #[test]
+    fn midi_preview_without_soundfont_ignores_controllers_but_still_renders() {
+        let notes = [note(0.0, 0.25, 0, 60)];
+        let ctrls = [MidiPreviewCtrl { time_sec: 0.0, channel: 0, kind: MIDI_CTRL_KIND_CC, number: 7, value: 10 }];
+        let pcm = render_midi_preview_pcm(None, &notes, &ctrls, 44100);
+        assert!(pcm.iter().any(|&v| v.abs() > 0.01));
+    }
+
+
+    use super::AUDIO_TEST_LOCK;
 
     fn make_test_sid_note(start_sec: f32, dur_sec: f32, pitch: i32) -> SidPreviewNote {
         SidPreviewNote {
