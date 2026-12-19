@@ -109,9 +109,8 @@ public static class ConvertCommand
                         _ => ChipForge.Core.MixOptimization.MixOptimizationEffort.Standard,
                     };
                     break;
-                case "--score":
-                case "-s":
-                    opts.Score = true;
+                case "--fidelity":
+                    opts.FidelityReport = true;
                     break;
                 case "--title":
                     opts.SongTitle = Next();
@@ -180,6 +179,25 @@ public static class ConvertCommand
         Console.WriteLine($"  -> SNG: {res.SngPath}");
         if (res.SidPath is not null)
             Console.WriteLine($"  -> SID: {res.SidPath} ({res.RelocatedBytes} B)");
+        if (opts.FidelityReport && res.FidelityReport is { } fidelity)
+        {
+            string ramText = fidelity.RamBudgetBytes is int budget
+                ? FormattableString.Invariant($" (RAM {fidelity.RelocatedBytes} / {budget} B)")
+                : string.Empty;
+            Console.WriteLine(FormattableString.Invariant(
+                $"  -> Fidelity: notes kept {fidelity.NoteRetention:P1}, ZX02 {fidelity.FootprintBytes} B{ramText}"));
+            var audio = SidAudioVerifier.VerifyConversionResult(opts, res);
+            if (audio is null)
+            {
+                Console.WriteLine("  -> Audio fidelity: skipped (needs --sf2, the source MIDI and the native DSP library)");
+            }
+            else
+            {
+                Console.WriteLine($"  -> Audio fidelity: {SidAudioVerifier.FormatSummary(audio)}");
+                foreach (string issue in audio.Issues)
+                    Console.WriteLine($"     [ISSUE] {issue}");
+            }
+        }
         return 0;
     }
 
@@ -198,7 +216,7 @@ public static class ConvertCommand
               --sid-model 8580|6581  Primary SID model (--sid-models 8580,6581,... for mixed chips)
               --multispeed 1|2|4     Player speed multiplier
               --accompany / --no-accompany / --accompany-style <style>
-              --no-layering / --no-master-vol / --score
+              --no-layering / --no-master-vol / --fidelity
               --mix-opt              Run post-import Mix & Filter optimization pass
               --mix-opt-effort E     fast|standard|thorough (default: fast)
             """);

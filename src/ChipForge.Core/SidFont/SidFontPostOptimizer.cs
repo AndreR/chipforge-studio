@@ -883,6 +883,15 @@ public static class SidFontPostOptimizer
         }
     }
 
+    /// <summary>
+    /// Onset-anchored <c>$D418</c> residual attenuation matrix:
+    /// <list type="bullet">
+    ///   <item><description><c>8580</c> + Autotune + SF2 reference: active on quiet chip spans (&gt; 2.5 dB residual excess).</description></item>
+    ///   <item><description><c>6581</c>: disabled to avoid hardware DC-offset clicking on master volume steps.</description></item>
+    ///   <item><description>Without SF2 reference: disabled (no unnormalized target loudness available).</description></item>
+    ///   <item><description>Classic mode (<c>Autotune=false</c>): disabled (hand-balanced classic instruments; legacy <c>0x0D</c> block removed in <c>7764625</c>).</description></item>
+    /// </list>
+    /// </summary>
     internal static void ApplyQuietChipResidualMasterVol(
         IReadOnlyList<QuantizedEvent> melodicEvents,
         IReadOnlyList<QuantizedEvent>? percEvents,

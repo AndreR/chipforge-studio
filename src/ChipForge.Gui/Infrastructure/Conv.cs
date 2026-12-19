@@ -37,12 +37,12 @@ public static class Conv
     public static readonly IValueConverter IntDouble =
         new FuncValueConverter<int, double>(i => i, d => (int)Math.Round(d));
 
-    /// <summary>Score (0..100) to a status brush (ok / accent / warn / error).</summary>
-    public static readonly IValueConverter ScoreBrush = new FuncValueConverter<double, IBrush>(v => v switch
+    /// <summary>Colour of a note-retention percentage (0..100), muted when absent.</summary>
+    public static readonly IValueConverter RetentionBrush = new FuncValueConverter<double?, IBrush>(v => v switch
     {
-        >= 88 => new SolidColorBrush(Color.Parse("#3DD68C")),
-        >= 78 => new SolidColorBrush(Color.Parse("#FF9F2E")),
-        >= 65 => new SolidColorBrush(Color.Parse("#F5B841")),
+        null => new SolidColorBrush(Color.Parse("#8B929E")),
+        >= 90 => new SolidColorBrush(Color.Parse("#3DD68C")),
+        >= 60 => new SolidColorBrush(Color.Parse("#F5B841")),
         _ => new SolidColorBrush(Color.Parse("#F2555A")),
     });
 

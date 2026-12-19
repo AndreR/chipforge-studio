@@ -127,7 +127,7 @@ public sealed class Stage8SustainedTailProtectionTests
     [Fact]
     public void SidFontAutotuneHook_PreservesSustainedMidLongCell_InsideShortDominatedPhrase()
     {
-        // Reproduces Lead 8 (GM 87) Balkan phrase structure: many short notes (S=0 winner)
+        // Reproduces a Lead 8 (GM 87) phrase structure: many short notes (S=0 winner)
         // plus one 0.85 s long note whose own cell is mid/long (S=7) with CrossEvalMatrix from old loss.
         var shortTier = MakeSimpleTier(
             SidFontTierKinds.Dry1v,
@@ -682,4 +682,133 @@ public sealed class Stage8SustainedTailProtectionTests
         Assert.Contains("gm:004", changedIds);
         Assert.Contains("gm:004", finalizeIds);
     }
+
+    [Fact]
+    public void CalibrateTrackLoudness_WithoutSf2_LeavesInstrumentsAndMasterVolUntouched()
+    {
+        var tables = new SongTables();
+        var inst = new InstrumentDef { Id = 1, Name = "Pad", Ad = 0x9A, Sr = 0xD8, BaseProg = 48 };
+        var instruments = new List<InstrumentDef> { inst };
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = 0, R1 = 32, Pitch = 60, Vel = 100, Cc7 = 40, Cc11 = 127, Dyn = 0.4, Prog = 48, Progs = [48] },
+        };
+        var mvOut = new Dictionary<(int ChipIdx, int Row), byte>();
+
+        SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+            sf2Path: "",
+            events,
+            percEvents: null,
+            secPerRow: 0.07,
+            multispeed: 4,
+            chipModels: ["8580"],
+            new Dictionary<int, int> { [1] = 1 },
+            instruments,
+            tables,
+            allowMasterVol: true,
+            residualMasterVolOut: mvOut,
+            barRows: 16);
+
+        Assert.Equal((byte)0x9A, inst.Ad);
+        Assert.Equal((byte)0xD8, inst.Sr);
+        Assert.Empty(mvOut);
+    }
+
+    [Fact]
+    public void ChannelAllocator_ClassicMode_DoesNotEmitMasterVol()
+    {
+        var classicInst = new InstrumentDef
+        {
+            Id = 1,
+            Name = "ClassicSaw",
+            Ad = 0x0A,
+            Sr = 0xC8,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+        };
+        var wt = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [1] = [(0x21, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+        };
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, R0 = 0, R1 = 16, Pitch = 60, Vel = 100, Dyn = 0.3, Prog = 48, Progs = [48], Trk = 0, Prio = 10, PrefCh = 0, LockCh = 0, ForcedInst = 1 },
+            new() { Id = 2, R0 = 16, R1 = 32, Pitch = 64, Vel = 127, Dyn = 1.0, Prog = 80, Progs = [80], Trk = 1, Prio = 10, PrefCh = 1, LockCh = 1, ForcedInst = 1 },
+        };
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(
+            events, totalRows: 32, secPerRow: 0.07, barRows: 16, multispeed: 4,
+            numSids: 1, preseededInstruments: [classicInst], preseededWavetables: wt,
+            autotune: false, allowClassicFallback: true);
+
+        Assert.DoesNotContain(alloc.ChRows.SelectMany(col => col), row => row.Cmd == Gt2Constants.CmdSetMasterVol);
+    }
+
+    private static Dictionary<(int ChipIdx, int Row), byte> RunQuietChipMasterVol(
+        string chipModel,
+        int eventR0,
+        int eventR1,
+        int eventInstId,
+        double minExcessDb,
+        int barRows = 16)
+    {
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = eventR0, R1 = eventR1, Pitch = 60, Vel = 100, Dyn = 0.4, Prog = 48, Progs = [48] },
+        };
+        var mvOut = new Dictionary<(int ChipIdx, int Row), byte>();
+        SidFontPostOptimizer.ApplyQuietChipResidualMasterVol(
+            events,
+            percEvents: null,
+            chipModels: [chipModel],
+            eventInstMap: new Dictionary<int, int> { [1] = eventInstId },
+            instToChip: null,
+            chipAffinity: null,
+            resolveSectionId: null,
+            buildProgKey: null,
+            trackChipByIdx: new Dictionary<int, int> { [0] = 0 },
+            minExcessByInstId: new Dictionary<int, double> { [1] = minExcessDb },
+            achievedDropByInstId: new Dictionary<int, double> { [1] = 0.0 },
+            resolveBaseMasterVolAtRow: (_, _) => 15,
+            barRows: barRows,
+            residualMasterVolOut: mvOut);
+        return mvOut;
+    }
+
+    [Fact]
+    public void QuietChipMasterVol_8580_EmitsAttenuationAnchoredAtFirstOnset()
+    {
+        var mv = RunQuietChipMasterVol("8580", eventR0: 0, eventR1: 32, eventInstId: 1, minExcessDb: 6.0);
+
+        // 15 * 10^(-6/20) = 7.52 -> 8
+        Assert.Equal((byte)8, Assert.Single(mv).Value);
+        Assert.True(mv.ContainsKey((0, 0)));
+    }
+
+    [Fact]
+    public void QuietChipMasterVol_6581_IsDisabled()
+    {
+        Assert.Empty(RunQuietChipMasterVol("6581", eventR0: 0, eventR1: 32, eventInstId: 1, minExcessDb: 6.0));
+    }
+
+    [Fact]
+    public void QuietChipMasterVol_ExcessBelowThreshold_IsDisabled()
+    {
+        Assert.Empty(RunQuietChipMasterVol("8580", eventR0: 0, eventR1: 32, eventInstId: 1, minExcessDb: 2.0));
+    }
+
+    [Fact]
+    public void QuietChipMasterVol_SpanShorterThanOneBar_IsDisabled()
+    {
+        Assert.Empty(RunQuietChipMasterVol("8580", eventR0: 0, eventR1: 8, eventInstId: 1, minExcessDb: 6.0, barRows: 16));
+    }
+
+    [Fact]
+    public void QuietChipMasterVol_UncalibratedInstrumentOnSameSpan_BlocksDrop()
+    {
+        // Event instrument (id 7) has no residual entry -> the span contains an instrument that is not quiet.
+        Assert.Empty(RunQuietChipMasterVol("8580", eventR0: 0, eventR1: 32, eventInstId: 7, minExcessDb: 6.0));
+    }
+
+
 }

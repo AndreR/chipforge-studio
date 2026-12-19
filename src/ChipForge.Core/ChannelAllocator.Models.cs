@@ -52,5 +52,7 @@ public sealed record AllocationResult(
     List<InstrumentDef> Instruments,
     SongTables Tables,
     IReadOnlyList<SoundingEvent>? SoundingEvents = null,
-    Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline = null
+    Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline = null,
+    int PlacedSourceMelodicCount = 0,
+    int PlacedSourceDrumCount = 0
 );

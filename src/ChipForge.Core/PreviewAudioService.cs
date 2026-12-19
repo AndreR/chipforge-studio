@@ -473,7 +473,7 @@ public static unsafe class PreviewAudioService
 
     public static List<MidiTrackSummary> InspectTracks(string midiPath)
     {
-        var parsed = MidiParser.ParseMidiFull(midiPath);
+        var parsed = MidiParser.ParseMidiFull(midiPath, includeInaudibleNotes: true);
         int maxEndTick = parsed.Tracks
             .SelectMany(t => t)
             .Select(n => n.StartTick + Math.Max(1, n.DurTick))
@@ -499,8 +499,8 @@ public static unsafe class PreviewAudioService
 
     public static List<StrophePlanEntry> BuildDefaultStrophePlan(ConversionOptions opts)
     {
-        var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
-        var tracks = ApplyTrackFilter(parsed.Tracks, opts.TrackOverrides);
+        var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan, includeInaudibleNotes: true);
+        var tracks = ApplyTrackFilter(MidiParser.FilterAudibleNotes(parsed.Tracks), opts.TrackOverrides);
         int ms = Math.Clamp(opts.Multispeed, 0, 16);
         double grid = MidiParser.DetectOptimalGrid(tracks, parsed.Division, parsed.MainBpm, multispeed: ms, maxRows: 4000);
         var (baseEvents, _, origTotalRows) = MidiParser.NormalizeAndQuantizeTracks(
@@ -540,8 +540,8 @@ public static unsafe class PreviewAudioService
 
     public static PreviewTimelineMeta EstimateTimelineMeta(ConversionOptions opts)
     {
-        var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
-        var tracks = ApplyTrackFilter(parsed.Tracks, opts.TrackOverrides);
+        var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan, includeInaudibleNotes: true);
+        var tracks = ApplyTrackFilter(MidiParser.FilterAudibleNotes(parsed.Tracks), opts.TrackOverrides);
         int ms = Math.Clamp(opts.Multispeed, 0, 16);
         double grid = MidiParser.DetectOptimalGrid(tracks, parsed.Division, parsed.MainBpm, multispeed: ms, maxRows: 6000);
         var (baseEvents, _, origTotalRows) = MidiParser.NormalizeAndQuantizeTracks(
@@ -573,7 +573,7 @@ public static unsafe class PreviewAudioService
         IReadOnlyList<TrackOverride>? trackOverrides = null,
         IReadOnlySet<int>? activeTracks = null)
     {
-        var parsed = MidiParser.ParseMidiFull(midiPath);
+        var parsed = MidiParser.ParseMidiFull(midiPath, includeInaudibleNotes: true);
         var byTrack = trackOverrides?.ToDictionary(o => o.TrackIndex);
         var tempos = parsed.Tempos.OrderBy(t => t.Tick).ToList();
         int div = Math.Max(1, parsed.Division);
@@ -605,7 +605,10 @@ public static unsafe class PreviewAudioService
         }
 
         var notes = new List<NativeMidiPreviewNote>(1024);
+        var ctrls = new List<NativeMidiPreviewCtrl>(1024);
         var timeline = new List<PreviewNoteEvent>(1024);
+        var emittedSynthChCtrls = new HashSet<int>();
+        var emittedPercSourceCtrls = new HashSet<int>();
         int melodicChCounter = 0;
         for (int ti = 0; ti < parsed.Tracks.Count; ti++)
         {
@@ -619,10 +622,40 @@ public static unsafe class PreviewAudioService
             if (trk.Count == 0)
                 continue;
 
-            bool isPerc = ov?.Role == TrackRoleOverride.Percussion || trk.Any(n => n.RawDrumNote.HasValue);
-            int ch = isPerc ? 9 : melodicChCounter++;
-            if (!isPerc && ch >= 9) ch++;
-            ch = Math.Min(15, ch);
+            int sourceCh = ti < parsed.TrackChannels.Count ? parsed.TrackChannels[ti] : -1;
+            bool isSourcePerc = sourceCh == 9 || trk.Any(n => n.RawDrumNote.HasValue);
+            bool isPerc = ov?.Role == TrackRoleOverride.Percussion || isSourcePerc;
+            bool melodicOverflow = false;
+            int ch;
+            if (isPerc)
+            {
+                ch = 9;
+            }
+            else
+            {
+                ch = melodicChCounter++;
+                if (ch >= 9) ch++;
+                if (ch > 15)
+                {
+                    ch = 15;
+                    melodicOverflow = true;
+                }
+            }
+
+            if (ti < parsed.TrackChannelEvents.Count)
+            {
+                if (isPerc)
+                {
+                    // Only forward genuine percussion-channel events (never redirect melodic bends onto ch9),
+                    // and emit each shared source channel's stream once to avoid duplicated CCs/bends.
+                    if (isSourcePerc && sourceCh == 9 && emittedPercSourceCtrls.Add(sourceCh))
+                        ctrls.AddRange(BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, TickToSec));
+                }
+                else if (!melodicOverflow && emittedSynthChCtrls.Add(ch))
+                {
+                    ctrls.AddRange(BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, TickToSec));
+                }
+            }
 
             foreach (var n in trk)
             {
@@ -637,7 +670,7 @@ public static unsafe class PreviewAudioService
                     StartSec = (float)startSec,
                     DurSec = (float)durSec,
                     Channel = ch,
-                    Pitch = clampedPitch,
+                    Pitch = ResolveMidiPreviewPitch(n, isPerc),
                     Vel = Math.Clamp(n.Velocity, 1, 127),
                     Prog = clampedProg,
                 });
@@ -654,13 +687,43 @@ public static unsafe class PreviewAudioService
         }
 
         var arr = notes.ToArray();
+        var ctrlArr = ctrls.ToArray();
         fixed (NativeMidiPreviewNote* pNotes = arr)
+        fixed (NativeMidiPreviewCtrl* pCtrls = ctrlArr)
         {
             return (ulong)NativeDsp.chipforge_audio_load_midi_preview(
                 string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,
                 pNotes,
                 (nuint)arr.Length,
+                pCtrls,
+                (nuint)ctrlArr.Length,
                 DefaultSampleRate);
+        }
+    }
+
+    /// <summary>
+    /// Pitch sent to the SoundFont: percussion notes carry the original GM drum key (<see cref="MidiNoteRaw.RawDrumNote"/>);
+    /// <see cref="MidiNoteRaw.Pitch"/> is only the SID-oriented remapped pitch and would select the wrong drum sample.
+    /// </summary>
+    internal static int ResolveMidiPreviewPitch(MidiNoteRaw n, bool isPerc) =>
+        Math.Clamp(isPerc && n.RawDrumNote.HasValue ? n.RawDrumNote.Value : n.Pitch, 0, 127);
+
+    /// <summary>Converts the source-file controller / pitch-bend events of one channel into timed preview events.</summary>
+    internal static IEnumerable<NativeMidiPreviewCtrl> BuildMidiPreviewControls(
+        IReadOnlyList<MidiChannelEvent> events,
+        int synthChannel,
+        Func<int, double> tickToSec)
+    {
+        foreach (var e in events)
+        {
+            yield return new NativeMidiPreviewCtrl
+            {
+                TimeSec = (float)tickToSec(e.Tick),
+                Channel = synthChannel,
+                Kind = e.IsPitchBend ? NativeMidiPreviewCtrl.KindPitchBend : NativeMidiPreviewCtrl.KindControlChange,
+                Number = e.IsPitchBend ? 0 : e.Number,
+                Value = e.Value,
+            };
         }
     }
 
@@ -868,8 +931,8 @@ public static unsafe class PreviewAudioService
 
     private static ArrangedMidiData ArrangeMidiForAllocation(ConversionOptions opts, bool suppressAuto = false)
     {
-        var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
-        var tracks = ApplyTrackFilter(parsed.Tracks, opts.TrackOverrides);
+        var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan, includeInaudibleNotes: true);
+        var tracks = ApplyTrackFilter(MidiParser.FilterAudibleNotes(parsed.Tracks), opts.TrackOverrides);
         int ms = Math.Clamp(opts.Multispeed, 0, 16);
         int numSids = Math.Clamp(opts.NumSids, 1, 3);
 
@@ -5094,7 +5157,7 @@ public static unsafe class PreviewAudioService
         LastPreviewTimeline = [new PreviewNoteEvent(0.0, 0.45, 0, note.Pitch, isPerc ? (byte)0x81 : (byte)0x21, note.Prog)];
         NativeDsp.chipforge_audio_load_midi_preview(
             string.IsNullOrWhiteSpace(sf2Path) ? null : sf2Path,
-            &note, 1, DefaultSampleRate);
+            &note, 1, null, 0, DefaultSampleRate);
         NativeDsp.chipforge_audio_play();
     }
 

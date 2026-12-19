@@ -74,9 +74,9 @@
         <TextBlock Classes="mono" FontSize="10" Text="{Binding SidFont.ActiveStackBadgeText}" VerticalAlignment="Center" />
       </ToggleButton>
 
-      <!-- Last score pill -->
-      <Border Grid.Column="4" Classes="badge" Name="ScorePill" IsVisible="False">
-        <TextBlock Name="ScorePillText" Classes="mono" FontSize="10.5" />
+      <!-- Last conversion fidelity pill -->
+      <Border Grid.Column="4" Classes="badge" Name="FidelityPill" IsVisible="False">
+        <TextBlock Name="FidelityPillText" Classes="mono" FontSize="10.5" />
       </Border>
 
       <!-- Live CLI one-liner (MIDI/Batch) or Tracker composition hints (Standalone) -->

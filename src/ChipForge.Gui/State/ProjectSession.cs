@@ -261,7 +261,7 @@ public sealed partial class ProjectSession : ObservableObject
         base.OnPropertyChanged(StrophesIndexChangedArgs);
     [ObservableProperty] private int _accompanyModeIndex;    // Auto, On, Off
     [ObservableProperty] private int _accompanyStyleIndex;
-    [ObservableProperty] private bool _score = true;
+    [ObservableProperty] private bool _fidelityReport = true;
 
     // ───────────────────────────── Autotune / DSP / SidFont ─────────────────────────────
     [ObservableProperty] private bool _autotune;
@@ -1168,7 +1168,7 @@ public sealed partial class ProjectSession : ObservableObject
                     break;
                 case PresetRomBudget:
                     Sid1ModelIndex = 0; NumSidsIndex = 0; Multispeed = 1; MaxRamBytesText = "5120"; NoMasterVol = true;
-                    Score = true; AccompanyModeIndex = 0;
+                    FidelityReport = true; AccompanyModeIndex = 0;
                     break;
                 default:
                     return;
@@ -1898,7 +1898,7 @@ public sealed partial class ProjectSession : ObservableObject
             ReverbIndex = m.Engine.Reverb switch { true => 1, false => 2, _ => 0 };
             Brightness = m.Engine.Brightness;
             NoMasterVol = m.Engine.NoMasterVol;
-            Score = m.Engine.Score;
+            FidelityReport = m.Engine.FidelityReport;
             Autotune = m.Engine.Autotune;
             AutotuneAlways = m.Engine.AutotuneAlways;
             TempoText = m.Engine.TrackerTempo?.ToString() ?? "";
@@ -2210,7 +2210,7 @@ public sealed partial class ProjectSession : ObservableObject
                     Reverb = ReverbIndex switch { 1 => true, 2 => false, _ => null },
                     Brightness = Math.Round(Brightness, 2),
                     NoMasterVol = NoMasterVol,
-                    Score = Score,
+                    FidelityReport = FidelityReport,
                     Autotune = opts?.Autotune ?? Autotune,
                     AutotuneAlways = AutotuneAlways,
                     TrackerTempo = opts?.TrackerTempo,
@@ -2314,7 +2314,7 @@ public sealed partial class ProjectSession : ObservableObject
             Layering = Layering,
             MaxRamBytes = maxRamBytes,
             NoMasterVol = NoMasterVol,
-            Score = Score,
+            FidelityReport = FidelityReport,
             Gt2RelocPath = NullIfBlank(Gt2RelocPath),
             Zx02Path = NullIfBlank(Zx02Path),
             Strophes = StrophesValue,
@@ -2399,7 +2399,7 @@ public sealed partial class ProjectSession : ObservableObject
         Layering = src.Layering,
         MaxRamBytes = src.MaxRamBytes,
         NoMasterVol = src.NoMasterVol,
-        Score = src.Score,
+        FidelityReport = src.FidelityReport,
         Gt2RelocPath = src.Gt2RelocPath,
         Zx02Path = src.Zx02Path,
         Strophes = src.Strophes,
@@ -2466,7 +2466,7 @@ public sealed partial class ProjectSession : ObservableObject
         if (!styleId.Equals("auto", StringComparison.OrdinalIgnoreCase)) args.Add($"--accompany-style {styleId}");
         if (!Layering) args.Add("--no-layering");
         if (NoMasterVol) args.Add("--no-master-vol");
-        if (Score) args.Add("--score");
+        if (FidelityReport) args.Add("--fidelity");
         if (NullIfBlank(MaxRamBytesText) is { } maxRam) args.Add($"--max-ram-bytes {maxRam}");
 
         if (UseSidFont && NullIfBlank(ActiveSidFontPaths) is { } sfPaths)

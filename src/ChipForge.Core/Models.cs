@@ -35,9 +35,19 @@ public sealed class MidiMetadata
     public string? Copyright { get; set; }
 }
 
+/// <summary>
+/// Raw channel event of the source MIDI file (controller or pitch bend) for faithful SoundFont playback.
+/// <see cref="IsPitchBend"/>: <see cref="Value"/> is the raw 14-bit bend (0..16383); otherwise the controller value (0..127).
+/// </summary>
+public readonly record struct MidiChannelEvent(int Tick, bool IsPitchBend, int Number, int Value);
+
 public sealed class ParsedMidi
 {
     public List<List<MidiNoteRaw>> Tracks { get; init; } = [];
+    /// <summary>MIDI channel (0..15) of each entry in <see cref="Tracks"/>.</summary>
+    public List<int> TrackChannels { get; init; } = [];
+    /// <summary>Controller / pitch-bend events of the channel of each entry in <see cref="Tracks"/>, in file order.</summary>
+    public List<List<MidiChannelEvent>> TrackChannelEvents { get; init; } = [];
     public List<List<(int Tick, int Cc11)>> TrackCc11 { get; init; } = [];
     public int Division { get; init; } = 480;
     public double MainBpm { get; init; } = 120.0;
@@ -1166,7 +1176,8 @@ public sealed class ConversionOptions
     public int?[]? ChannelPatternLens { get; set; }
     public AccompanimentMode Accompany { get; set; } = AccompanimentMode.Auto;
     public string AccompanyStyle { get; set; } = "auto";
-    public bool Score { get; set; }
+    /// <summary>Print / show the conversion fidelity report after the conversion.</summary>
+    public bool FidelityReport { get; set; }
     public bool Autotune { get; set; }
     public bool AutotuneAlways { get; set; }
     public string? SoundFontPath { get; set; }
@@ -1211,20 +1222,24 @@ public sealed class ConversionOptions
     public ProjectInstrumentsData? CustomInstruments { get; set; }
 }
 
-public sealed class QualityScoreBreakdown
+/// <summary>
+/// How faithfully a conversion kept the source material, from quantities the pipeline measures directly:
+/// the share of the source's melodic notes that were scored into the song and the size of the result.
+/// Audio agreement with the SoundFont rendering is measured separately (see <c>SidAudioVerifier</c>).
+/// </summary>
+public sealed class ConversionFidelityReport
 {
-    public double Polyphony { get; init; }
-    public double Harmonic { get; init; }
-    public double RhythmPerc { get; init; }
-    public double Duration { get; init; }
-    public double Footprint { get; init; }
-}
+    /// <summary>Share of source MIDI notes placed into the song (melodic notes, or total notes for drum-only MIDIs), in [0, 1].</summary>
+    public double NoteRetention { get; init; }
 
-public sealed class QualityScoreReport
-{
-    public double Total { get; init; }
-    public string Tier { get; init; } = "";
-    public QualityScoreBreakdown Breakdown { get; init; } = new();
+    /// <summary>Uncompressed relocated C64 RAM size in bytes (comparable against <see cref="RamBudgetBytes"/>), or 0 when relocation did not run.</summary>
+    public int RelocatedBytes { get; init; }
+
+    /// <summary>ZX02-compressed size of the relocated song in bytes, or 0 when no ZX02 output was produced.</summary>
+    public int FootprintBytes { get; init; }
+
+    /// <summary>Configured C64 RAM budget for the song in bytes, if any.</summary>
+    public int? RamBudgetBytes { get; init; }
 }
 
 public sealed class ConversionResult
@@ -1236,7 +1251,7 @@ public sealed class ConversionResult
     public double DurationSec { get; init; }
     public int RelocatedBytes { get; init; }
     public int Zx02Bytes { get; init; }
-    public QualityScoreReport? ScoreReport { get; init; }
+    public ConversionFidelityReport? FidelityReport { get; init; }
     public bool RelocSucceeded { get; init; }
 }
 

@@ -121,8 +121,8 @@ public static class Stage2Percussion
         }
     }
 
-    /// <summary>Stage 2: Zero-Latency Percussion Multiplexing &amp; 50 Hz Wavetable Transient Fusion.</summary>
-    public static void MultiplexStage2Percussion(
+    /// <summary>Stage 2: Zero-Latency Percussion Multiplexing &amp; 50 Hz Wavetable Transient Fusion. Returns the count of placed 1-SID fused/re-articulated hits not tracked in <paramref name="percPlacedMeta"/>.</summary>
+    public static int MultiplexStage2Percussion(
         IReadOnlyList<QuantizedEvent> percEvents,
         int totalRows,
         int barRows,
@@ -143,7 +143,7 @@ public static class Stage2Percussion
         bool allowClassicFallback = true)
     {
         if (percEvents.Count == 0 || totalRows <= 0)
-            return;
+            return 0;
 
         _ = multispeed;
 
@@ -781,10 +781,11 @@ public static class Stage2Percussion
                     }
                 }
             }
-            return;
+            return 0;
         }
 
         // 1-SID (3-channel) Percussion Multiplexing + 50 Hz Wavetable Transient Fusion
+        int fusedPlacedCount = 0;
         foreach (var kv in percByR.OrderBy(x => x.Key))
         {
             int r = kv.Key;
@@ -1022,6 +1023,7 @@ public static class Stage2Percussion
                                 usedPercCh.Add(c);
                                 placed = true;
                                 fusedOnRow = true;
+                                fusedPlacedCount++;
                                 break;
                             }
                         }
@@ -1068,6 +1070,7 @@ public static class Stage2Percussion
                                     usedPercCh.Add(2);
                                     placed = true;
                                     fusedOnRow = true;
+                                    fusedPlacedCount++;
                                     break;
                                 }
                             }
@@ -1097,11 +1100,13 @@ public static class Stage2Percussion
                         usedPercCh.Add(c);
                         placed = true;
                         fusedOnRow = true;
+                        fusedPlacedCount++;
                         break;
                     }
                 }
             }
         }
+        return fusedPlacedCount;
     }
 
     public static int FillOpportunisticVoiceSlots(

@@ -882,7 +882,7 @@ public static partial class ChannelAllocator
             else if (padTrks.Count > 0 && candTrks.Count > 0)
             {
                 // Windowed/section-local melodic salience: evaluate active melodic candidates per musical window
-                // so a late-entering high solo (e.g. Ocarina starting at bar 17) never demotes the active Lead
+                // so a late-entering high solo (e.g. a high solo instrument entering late in the piece) never demotes the active Lead
                 // in earlier sections (bars 1..16).
                 int winRows = Math.Max(barRows * 4, 32);
                 int numWins = Math.Max(1, (totalRows + winRows - 1) / winRows);

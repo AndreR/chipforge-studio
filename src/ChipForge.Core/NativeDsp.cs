@@ -91,6 +91,24 @@ public struct NativeMidiPreviewNote
     public int Prog;
 }
 
+/// <summary>
+/// Channel controller / pitch-bend event of the SoundFont MIDI preview.
+/// <see cref="Kind"/> 0 = control change (<see cref="Number"/> = controller, <see cref="Value"/> 0..127),
+/// 1 = pitch bend (<see cref="Value"/> = raw 14-bit 0..16383).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeMidiPreviewCtrl
+{
+    public const int KindControlChange = 0;
+    public const int KindPitchBend = 1;
+
+    public float TimeSec;
+    public int Channel;
+    public int Kind;
+    public int Number;
+    public int Value;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public struct NativeSidSequenceNote
 {
@@ -1140,6 +1158,8 @@ public static unsafe partial class NativeDsp
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         NativeMidiPreviewNote* notes,
         nuint numNotes,
+        NativeMidiPreviewCtrl* ctrls,
+        nuint numCtrls,
         uint sampleRate);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]

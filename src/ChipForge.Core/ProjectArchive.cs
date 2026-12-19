@@ -54,7 +54,7 @@ public sealed record ProjectEngineSpec
     public bool? Reverb { get; init; }
     public double Brightness { get; init; }
     public bool NoMasterVol { get; init; }
-    public bool Score { get; init; }
+    public bool FidelityReport { get; init; }
     public bool Autotune { get; init; } = true;
     public bool AutotuneAlways { get; init; }
     public int? TrackerTempo { get; init; }
@@ -478,7 +478,7 @@ public static class ProjectArchive
         options.Reverb = m.Engine.Reverb;
         options.Brightness = m.Engine.Brightness;
         options.NoMasterVol = m.Engine.NoMasterVol;
-        options.Score = m.Engine.Score;
+        options.FidelityReport = m.Engine.FidelityReport;
         options.Autotune = m.Engine.Autotune;
         options.AutotuneAlways = m.Engine.AutotuneAlways;
         options.TrackerTempo = m.Engine.TrackerTempo;

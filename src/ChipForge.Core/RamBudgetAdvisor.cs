@@ -119,7 +119,7 @@ public static class RamBudgetAdvisor
         ChannelPatternLens = src.ChannelPatternLens,
         Accompany = src.Accompany,
         AccompanyStyle = src.AccompanyStyle,
-        Score = src.Score,
+        FidelityReport = src.FidelityReport,
         Autotune = src.Autotune,
         AutotuneAlways = src.AutotuneAlways,
         AutotuneEffort = src.AutotuneEffort,

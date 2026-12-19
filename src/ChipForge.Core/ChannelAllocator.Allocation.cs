@@ -1733,18 +1733,18 @@ public static partial class ChannelAllocator
         ApplyEnsembleMicroDetune(
             chRows, chActiveEv, chInstAt, instruments, totalRows, numCh, secPerRow, msAlloc, stDetune, isNtsc);
 
-        if (msAlloc >= 2 && numCh <= 3)
+        if (msAlloc >= 2)
         {
             ApplyHighSpeedMultiplexing(
                 chRows, chActiveEv, droppedAtRow, instruments, tables, instMaxWtRel,
-                usedInstSet, totalRows, effVoiceAlloc, msAlloc, autotuneSecs);
+                usedInstSet, totalRows, numCh, effVoiceAlloc, msAlloc, autotuneSecs);
         }
 
         var percPlacedMeta = new Dictionary<(int Ch, int Row), PercPlacedMeta>();
         var percInstMap = autotune ? autotuneRes?.PercInstMap : null;
         var secFtMapPerc = autotune ? autotuneRes?.SectionFtPtrsByChip : null;
 
-        Stage2Percussion.MultiplexStage2Percussion(
+        int stage2FusedDrums = Stage2Percussion.MultiplexStage2Percussion(
             percEvents, totalRows, barRows, chRows, chActiveEv,
             chPitchAt, chR0At, chInstAt, instruments, instMaxWtRel,
             songLufsProfile, percPlacedMeta, percInstMap, tables,
@@ -1992,13 +1992,14 @@ public static partial class ChannelAllocator
                 instruments[idxLp - 1].LufsProfile = lpEntry;
         }
 
+        var (placedMelodic, placedDrums) = CountPlacedSourceEvents(chActiveEv, numCh, totalRows, percPlacedMeta.Count + stage2FusedDrums);
         if (returnSounding)
         {
             var soundingEvents = BuildSoundingEvents(chActiveEv, numCh, totalRows);
-            return new AllocationResult(chRows, instruments, tables, soundingEvents, chipMasterVolTimeline);
+            return new AllocationResult(chRows, instruments, tables, soundingEvents, chipMasterVolTimeline, placedMelodic, placedDrums);
         }
 
-        return new AllocationResult(chRows, instruments, tables, ChipMasterVolTimeline: chipMasterVolTimeline);
+        return new AllocationResult(chRows, instruments, tables, ChipMasterVolTimeline: chipMasterVolTimeline, PlacedSourceMelodicCount: placedMelodic, PlacedSourceDrumCount: placedDrums);
     }
 
     private static void ApplyMidiPitchBends(
@@ -2254,6 +2255,34 @@ public static partial class ChannelAllocator
         }
     }
 
+    private static (int Melodic, int Drums) CountPlacedSourceEvents(
+        QuantizedEvent?[][] chActiveEv,
+        int numCh,
+        int totalRows,
+        int stage2PlacedDrums)
+    {
+        var seen = new HashSet<QuantizedEvent>(ReferenceEqualityComparer.Instance);
+        int melodic = 0;
+        int drums = stage2PlacedDrums;
+        for (int c = 0; c < numCh; c++)
+        {
+            for (int r = 0; r < totalRows; r++)
+            {
+                var ev = chActiveEv[c][r];
+                if (ev is null || !seen.Add(ev))
+                    continue;
+                if (ev.IsReverbEcho || ev.IsLayerSecondary || ev.IsRingmodMod || ev.IsStrumOvertone
+                    || ev.IsSynthAccompany || ev.IsCodaSynth || ev.IsStropheRepeat || ev.FromShadow || ev.IsTremPad)
+                    continue;
+                if (ev.IsDrum || ev.RawDrumNote.HasValue || GmPrograms.AllPercProgs.Contains(ev.Prog))
+                    drums++;
+                else
+                    melodic++;
+            }
+        }
+        return (melodic, drums);
+    }
+
     private static void ApplyHighSpeedMultiplexing(
         TrackerRow[][] chRows,
         QuantizedEvent?[][] chActiveEv,
@@ -2263,6 +2292,7 @@ public static partial class ChannelAllocator
         Dictionary<int, int> instMaxWtRel,
         HashSet<int> usedInstSet,
         int totalRows,
+        int numCh,
         string effVoiceAlloc,
         double msAlloc,
         List<(int R0, int R1)> autotuneSecs)
@@ -2276,7 +2306,7 @@ public static partial class ChannelAllocator
             var ck = (baseInstId, ivsKey);
             if (cacheDict.TryGetValue(ck, out int cached))
                 return cached;
-            if (usedInstSet.Count >= 61)
+            if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= 61)
                 return null;
 
             var baseDef = instruments[baseInstId - 1];
@@ -2360,9 +2390,25 @@ public static partial class ChannelAllocator
             return cid;
         }
 
-        // 3b-1: Octave-Bass Flipping
+        // 3b-1: Octave-Bass Flipping (across all chips & channels in the active layout)
         var octBassSlots = new HashSet<(int Ch, int R)>();
-        int[] bassChPool = effVoiceAlloc == "poly" ? [2, 1, 0] : [2];
+        int numChips = Math.Max(1, numCh / 3);
+        var bassPoolList = new List<int>(numCh);
+        for (int chip = 0; chip < numChips; chip++)
+        {
+            int cb = chip * 3;
+            if (effVoiceAlloc == "poly")
+            {
+                if (cb + 2 < numCh) bassPoolList.Add(cb + 2);
+                if (cb + 1 < numCh) bassPoolList.Add(cb + 1);
+                if (cb < numCh) bassPoolList.Add(cb);
+            }
+            else if (cb + 2 < numCh)
+            {
+                bassPoolList.Add(cb + 2);
+            }
+        }
+        int[] bassChPool = [.. bassPoolList];
         var bassTotalByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), int>();
         var bassEligByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), List<(int R, int Cb, QuantizedEvent EvB, int InsB)>>();
         var bassHitsByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), int>();
@@ -2447,8 +2493,16 @@ public static partial class ChannelAllocator
             }
         }
 
-        // 3b-2: 2-Voice Harmonic Multiplexing
-        int[] muxChPool = effVoiceAlloc == "poly" ? [1, 2, 0] : [1, 0];
+        // 3b-2: 2-Voice Harmonic Multiplexing (across all chips & channels)
+        var muxPoolList = new List<int>(numCh);
+        for (int chip = 0; chip < numChips; chip++)
+        {
+            int cb = chip * 3;
+            if (cb + 1 < numCh) muxPoolList.Add(cb + 1);
+            if (effVoiceAlloc == "poly" && cb + 2 < numCh) muxPoolList.Add(cb + 2);
+            if (cb < numCh) muxPoolList.Add(cb);
+        }
+        int[] muxChPool = [.. muxPoolList];
         var muxTotalByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), int>();
         var muxEligByGrp = new Dictionary<(int SecId, int Ch, InstrumentFamily Fam), List<(int R, int Cm, QuantizedEvent EvM, int InsM, int[] DroppedIvs)>>();
 
@@ -2549,7 +2603,7 @@ public static partial class ChannelAllocator
                 else
                 {
                     var otherIvs = new HashSet<int>();
-                    for (int oc = 0; oc <= 2; oc++)
+                    for (int oc = 0; oc < numCh; oc++)
                     {
                         if (oc == cM) continue;
                         var evO = chActiveEv[oc][r];

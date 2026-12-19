@@ -100,14 +100,14 @@ public class CoreParityTests
                     SngPath = sngOut,
                     Accompany = style == "none" ? AccompanimentMode.Off : AccompanimentMode.On,
                     AccompanyStyle = style,
-                    Score = true,
+                    FidelityReport = true,
                 });
 
                 Assert.True(File.Exists(res.SngPath));
                 byte[] bytes = File.ReadAllBytes(res.SngPath);
                 Assert.True(bytes.Length > 100);
                 Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
-                Assert.NotNull(res.ScoreReport);
+                Assert.NotNull(res.FidelityReport);
             }
 
             // Also verify 2-SID (6-voice) and 3-SID (9-voice) conversion
