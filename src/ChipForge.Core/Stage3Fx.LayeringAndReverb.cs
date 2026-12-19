@@ -911,6 +911,10 @@ public static partial class Stage3Fx
                         Dyn = effDyn,
                         Prog = ev.Prog,
                         Progs = [.. ev.Progs],
+                        Pb = ev.Pb,
+                        PbCurve = ev.PbCurve,
+                        PortaTime = ev.PortaTime,
+                        PortaSourceNote = ev.PortaSourceNote,
                         IsLayerSecondary = true,
                     };
                     for (int k = r; k < r1; k++)

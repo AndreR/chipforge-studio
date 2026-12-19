@@ -199,7 +199,7 @@ public sealed record SidFontBuildSummary(
 /// </summary>
 public sealed partial class SidFontBuilderService : IDisposable
 {
-    public const string CurrentLossVersion = "v8.4";
+    public const string CurrentLossVersion = "v8.5";
 
     private static (int[] Anchors, Dictionary<string, int[]> Pitches) ResolveProgramRegisterSpec(
         string sf2Path,

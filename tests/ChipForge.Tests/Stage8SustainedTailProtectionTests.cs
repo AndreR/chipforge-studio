@@ -403,4 +403,210 @@ public sealed class Stage8SustainedTailProtectionTests
         Assert.Equal((byte)0x0C, adI);
         Assert.Equal((byte)0x95, srI);
     }
+
+    [Fact]
+    public void SidFontPostOptimizer_AdjacentQuietSpans_DoNotSpikeMasterVolToFullScale()
+    {
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = 0, R1 = 32, Pitch = 60, Prog = 48, Progs = [48], Dyn = 0.5 },
+            new() { Id = 2, Trk = 1, R0 = 32, R1 = 64, Pitch = 64, Prog = 50, Progs = [50], Dyn = 0.5 },
+            new() { Id = 3, Trk = 2, R0 = 64, R1 = 80, Pitch = 67, Prog = 80, Progs = [80], Dyn = 0.9 },
+        };
+        var trackChip = new Dictionary<int, int> { [0] = 0, [1] = 0, [2] = 0 };
+        var minExcess = new Dictionary<int, double> { [1] = 10.0, [2] = 14.0 };
+        var achieved = new Dictionary<int, double> { [1] = 2.0, [2] = 2.0 };
+        var mvOut = new Dictionary<(int ChipIdx, int Row), byte>();
+
+        SidFontPostOptimizer.ApplyQuietChipResidualMasterVol(
+            events,
+            percEvents: null,
+            chipModels: ["8580"],
+            new Dictionary<int, int> { [1] = 1, [2] = 2 },
+            instToChip: null,
+            chipAffinity: null,
+            resolveSectionId: _ => 0,
+            buildProgKey: null,
+            trackChip,
+            minExcess,
+            achieved,
+            resolveBaseMasterVolAtRow: (_, _) => 15,
+            barRows: 16,
+            mvOut);
+
+        // Must drop at row 0 and transition smoothly at row 32 WITHOUT spiking back to 15 in between.
+        Assert.True(mvOut.TryGetValue((0, 0), out byte mv0) && mv0 < 15);
+        Assert.True(mvOut.TryGetValue((0, 32), out byte mv32) && mv32 < mv0);
+        // Restore only at row 64 when loud note starts.
+        Assert.Equal((byte)15, mvOut[(0, 64)]);
+    }
+
+    [Fact]
+    public void SidFontPostOptimizer_NonAdjacentQuietSpans_RestoresMasterVolAtGapAndAnchorsNextAtOnset()
+    {
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = 0, R1 = 32, Pitch = 60, Prog = 48, Progs = [48], Dyn = 0.5 },
+            new() { Id = 2, Trk = 1, R0 = 32, R1 = 48, Pitch = 67, Prog = 80, Progs = [80], Dyn = 0.9 },
+            new() { Id = 3, Trk = 0, R0 = 48, R1 = 80, Pitch = 62, Prog = 48, Progs = [48], Dyn = 0.5 },
+            new() { Id = 4, Trk = 1, R0 = 80, R1 = 96, Pitch = 67, Prog = 80, Progs = [80], Dyn = 0.9 },
+        };
+        var trackChip = new Dictionary<int, int> { [0] = 0, [1] = 0 };
+        var minExcess = new Dictionary<int, double> { [1] = 10.0 };
+        var achieved = new Dictionary<int, double> { [1] = 2.0 };
+        var mvOut = new Dictionary<(int ChipIdx, int Row), byte>();
+
+        SidFontPostOptimizer.ApplyQuietChipResidualMasterVol(
+            events,
+            percEvents: null,
+            chipModels: ["8580"],
+            new Dictionary<int, int> { [1] = 1, [2] = 2, [3] = 1, [4] = 2 },
+            instToChip: null,
+            chipAffinity: null,
+            resolveSectionId: _ => 0,
+            buildProgKey: null,
+            trackChip,
+            minExcess,
+            achieved,
+            resolveBaseMasterVolAtRow: (_, _) => 15,
+            barRows: 16,
+            mvOut);
+
+        Assert.True(mvOut.TryGetValue((0, 0), out byte mv0) && mv0 < 15);
+        Assert.Equal((byte)15, mvOut[(0, 32)]);
+        Assert.True(mvOut.TryGetValue((0, 48), out byte mv48) && mv48 < 15);
+        Assert.Equal((byte)15, mvOut[(0, 80)]);
+    }
+
+    [Fact]
+    public void SyncSid3TempoRows_Respects63UsedInstrumentLimit()
+    {
+        const int totalRows = 16;
+        var tables = new SongTables();
+        var instruments = new List<InstrumentDef>();
+        for (int i = 1; i <= 65; i++)
+            instruments.Add(new InstrumentDef { Id = i, Name = $"I{i}", Ad = 0x0A, Sr = 0xC8 });
+
+        var chRows = new TrackerRow[9][];
+        for (int c = 0; c < 9; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+        }
+
+        // Mark 63 distinct instruments (1..63) as actively used across rows so no 64th may be baked.
+        // Note: instruments.Count (65) < byte.MaxValue (255), isolating the GT2 63-slot active limit.
+        for (int i = 0; i < 63; i++)
+        {
+            int c = i % 6;
+            int r = i / 6;
+            chRows[c][r].Note = Gt2Constants.NoteMin + 12;
+            chRows[c][r].Inst = (byte)(i + 1);
+        }
+        chRows[0][0].Cmd = Gt2Constants.CmdSetTempo;
+        chRows[0][0].Data = 0x06;
+        chRows[6][0].Note = Gt2Constants.NoteMin + 24;
+        chRows[6][0].Inst = 1;
+        chRows[6][0].Cmd = Gt2Constants.CmdSetSr;
+        chRows[6][0].Data = 0x95;
+
+        int countBefore = instruments.Count;
+        ChannelAllocator.SyncSid3TempoRows(chRows, totalRows, instruments, tables);
+        Assert.Equal(countBefore, instruments.Count);
+        Assert.Equal((byte)1, chRows[6][0].Inst);
+    }
+
+    [Fact]
+    public void Expression_CompactEvenBarsMultirate_HalvesEmptyOddRowsAndDetuneSpeed()
+    {
+        const int totalRows = 32;
+        var tables = new SongTables();
+        tables.StL.Add(0x00);
+        tables.StR.Add(0x08); // STBL ptr 1 -> low-byte detune speed 8
+
+        var chRows = new List<List<TrackerRow>>();
+        for (int c = 0; c < 3; c++)
+        {
+            var col = new List<TrackerRow>(totalRows);
+            for (int r = 0; r < totalRows; r++)
+                col.Add(new TrackerRow { Note = Gt2Constants.NoteRest });
+            chRows.Add(col);
+        }
+        chRows[0][0] = new TrackerRow { Note = Gt2Constants.NoteMin + 24, Inst = 1, Cmd = 0x0F, Data = 0x06 };
+        chRows[1][0] = new TrackerRow { Note = Gt2Constants.NoteMin + 36, Inst = 2, Cmd = 0x01, Data = 0x01 };
+        // Occupied row 2 (becomes odd row 1 after pass 1) prevents a second halving pass (32 -> 16 only).
+        chRows[2][2] = new TrackerRow { Note = Gt2Constants.NoteMin + 12, Inst = 1 };
+        chRows[2][18] = new TrackerRow { Note = Gt2Constants.NoteMin + 12, Inst = 1 };
+
+        var (compacted, newTotal, compactedBars) = Expression.CompactEvenBarsMultirate(
+            chRows, totalRows, barRows: 16, tables: tables, multispeed: 1);
+
+        Assert.Equal(16, newTotal);
+        Assert.Equal(2, compactedBars);
+        Assert.Equal((byte)0x0F, compacted[0][0].Cmd);
+        Assert.Equal((byte)0x0C, compacted[0][0].Data); // doubled tempo 6 -> 12
+        byte halvedPtr = compacted[1][0].Data;
+        Assert.InRange(halvedPtr, (byte)1, (byte)tables.StR.Count);
+        Assert.Equal((byte)0x00, tables.StL[halvedPtr - 1]);
+        Assert.Equal((byte)0x04, tables.StR[halvedPtr - 1]); // halved detune 8 -> 4
+    }
+
+    [Fact]
+    public void ChannelAllocator_ApplyMidiPitchBends_UsesFoldedTrackerNoteBaseFrequency()
+    {
+        // High WT relative offset (+24) forces MidiPitchToGt(84, 24) to fold down one octave (84 -> 72).
+        var leadInst = new InstrumentDef
+        {
+            Id = 1,
+            Name = "HighWtLead",
+            Ad = 0x09,
+            Sr = 0xC8,
+            GateTimer = Gt2Constants.DefaultGateTimer,
+            FirstWave = Gt2Constants.FirstWaveTestGate,
+            IsAutotunedMelodic = true,
+            BaseProg = 80,
+        };
+        var wt = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [1] = [(0x21, 0x18), (Gt2Constants.TableEndJump, 0x01)], // +24 semitones relative
+        };
+
+        var curve = new List<PitchBendRowPoint>
+        {
+            new(0.0, 0.0),
+            new(4.0, 2.0),
+        };
+        var events = new List<QuantizedEvent>
+        {
+            new()
+            {
+                Id = 1, R0 = 0, R1 = 4, Pitch = 84, Vel = 127, Dyn = 1.0,
+                Prog = 80, Progs = [80], Trk = 0, Prio = 10, PrefCh = 0, LockCh = 0, ForcedInst = 1,
+                PbCurve = curve,
+            },
+        };
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(
+            events, totalRows: 8, secPerRow: 0.12, barRows: 8, multispeed: 1,
+            numSids: 1, preseededInstruments: [leadInst], preseededWavetables: wt, allowClassicFallback: false);
+
+        var row0 = alloc.ChRows[0][0];
+        Assert.Equal(Gt2Constants.CmdPortaUp, row0.Cmd);
+        int stPtr = row0.Data;
+        Assert.InRange(stPtr, 1, alloc.Tables.StL.Count);
+        int emittedSpd = (alloc.Tables.StL[stPtr - 1] << 8) | alloc.Tables.StR[stPtr - 1];
+
+        // Compute expected speed from the actual emitted tracker note vs unfolded MIDI pitch 84.
+        int emittedMidiPitch = row0.Note - Gt2Constants.NoteMin + Gt2Constants.MidiNoteOffset;
+        Assert.True(emittedMidiPitch < 84, $"Expected WT octave fold below 84, got {emittedMidiPitch}.");
+        double effTicksPerRow = Math.Max(1.0, 0.12 * GmPrograms.PalFps * 1.0);
+        static double Freq(double p) => 440.0 * Math.Pow(2.0, (p - 69.0) / 12.0) * (16777216.0 / 985248.0);
+        double expectedFolded = (Freq(emittedMidiPitch + 0.5) - Freq(emittedMidiPitch)) / effTicksPerRow;
+        double wrongUnfolded = (Freq(84.5) - Freq(84.0)) / effTicksPerRow;
+
+        Assert.True(
+            Math.Abs(emittedSpd - expectedFolded) < Math.Abs(emittedSpd - wrongUnfolded),
+            $"Expected bend speed near folded {expectedFolded:F1} instead of unfolded {wrongUnfolded:F1}, got {emittedSpd}.");
+    }
 }

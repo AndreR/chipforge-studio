@@ -21,13 +21,16 @@ description: >-
   # Cwd: P:\GameDev\Dev\ChipForgeStudio\native\chipforge_dsp
   .\build.ps1          # Release + automatic ScopeCppSDK vc15 fallback & DLL copy
   .\build.ps1 -Native  # Local Zen3/AVX2 native build (chipforge_dsp_native.dll)
+  # Load the same vc15 PATH/INCLUDE/LIB env block from build.ps1 before cargo test (avoids link.exe not found):
   cargo +stable-x86_64-pc-windows-msvc test --release
   ```
+- **CUDA Parity Test Setup (`firstwave: 0x09`):** `SidGenome::default()` sets `firstwave: 0x09`; when CPU uses `trim_test_f0 = true`, pass `trim_test_f0: vf.has_test_f0` in `GpuNoteJob` and `RESID_PATCH_FLAG_IS_REF` for `f_ref` (otherwise `sust_self` mismatches).
 - **GUI File-Lock Note:** If `ChipForge.Gui` is running, it locks `src/ChipForge.Gui/bin/Debug/net10.0/ChipForge.Core.dll` (`MSB3027`). Build `ChipForge.Tools.csproj` standalone or close the GUI before rebuilding it.
-- **Mandatory Sync Targets:** Copy `target/release/chipforge_dsp.dll` to:
+- **Mandatory Sync Targets & SHA256 Check:** `build_cuda.ps1` emits `native/chipforge_dsp/cuda/build/resid_fp_batch.ptx` (not `cuda/resid_fp_batch.ptx`). Sync BOTH `chipforge_dsp.dll` and `chipforge_dsp_native.dll` to:
   1. `native/chipforge_dsp/target/native/release/chipforge_dsp.dll` (Tier-1 source for `ChipForge.Core.csproj`)
   2. `bin_dev/chipforge_dsp_native.dll` & `bin_dev/chipforge_dsp.dll`
-  3. `tools/ChipForge.Tools/bin/Release/net10.0/chipforge_dsp_native.dll` (plus `resid_fp_batch.ptx` whenever CUDA changed)
+  3. `tools/ChipForge.Tools/bin/Release/net10.0/` & `src/ChipForge.Gui/bin/Release/net10.0/` (plus `resid_fp_batch.ptx` to those dirs, `src/ChipForge.Cli/bin/Release/net10.0/`, and `tests/ChipForge.Tests/bin/Release/net10.0/` whenever CUDA changed)
+  Confirm identical hashes with `Get-FileHash -Algorithm SHA256` to catch stale `chipforge_dsp.dll` copies.
 
 ## 2. `.sidfont` v1 Build & Improve Recipes (RTX 4090 Sweet Spot)
 - **Standard Thorough Build (`1.4 cells/min` on RTX 4090):**

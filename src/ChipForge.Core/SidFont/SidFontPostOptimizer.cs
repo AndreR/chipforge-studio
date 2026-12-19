@@ -280,7 +280,8 @@ public static class SidFontPostOptimizer
                 BuildProgKey,
                 allowMasterVol: !request.NoMasterVol,
                 residualMasterVolOut: residualMvTimeline,
-                barRows: request.BarRows);
+                barRows: request.BarRows,
+                percInstMap: percInstMap);
         }
 
         // 3. Song-calibrated LUFS profiling on actually played notes
@@ -400,7 +401,8 @@ public static class SidFontPostOptimizer
         IReadOnlyDictionary<(int ChipIdx, int Row), byte>? chipMasterVolTimeline = null,
         bool allowMasterVol = true,
         Dictionary<(int ChipIdx, int Row), byte>? residualMasterVolOut = null,
-        int barRows = 16)
+        int barRows = 16,
+        IReadOnlyDictionary<int, int>? percInstMap = null)
     {
         if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path) || melodicEvents.Count == 0)
             return;
@@ -549,14 +551,18 @@ public static class SidFontPostOptimizer
             }
         }
 
-        if (trackSf2Lufs.Count < 2)
+        if (trackSf2Lufs.Count == 0 || (trackSf2Lufs.Count < 2 && (percEvents is null || percEvents.Count == 0)))
             return;
 
         double maxSf2 = trackSf2Lufs.Values.Max();
-        // Also sample foreground percussion SF2 level if present so quiet melodic tracks calibrate against
-        // drums too when drums are the loudest foreground element in the MIDI.
+        var drumLevels = new List<(double Sf2Db, double SidDb)>();
+        // Also sample foreground percussion SF2 (and SID when percInstMap is provided) so quiet melodic
+        // tracks calibrate against foreground drums rather than only updating maxSf2.
         if (percEvents is { Count: > 0 })
         {
+            int percChip = chipModels.Length <= 1 ? 0 : chipModels.Length - 1;
+            bool percIs6581 = chipModels.Length > percChip
+                && chipModels[percChip].Contains("6581", StringComparison.OrdinalIgnoreCase);
             var topDrums = percEvents
                 .Where(e => (e.RawDrumNote ?? e.Pitch) is >= 35 and <= 81)
                 .GroupBy(e => e.RawDrumNote ?? e.Pitch)
@@ -573,21 +579,47 @@ public static class SidFontPostOptimizer
                 if (rawDrum.Length > 0)
                 {
                     double drumDb = LoudnessProfiler.MeasureNoteEffectiveLufs(rawDrum, ProbeSr);
-                    if (double.IsFinite(drumDb) && drumDb > maxSf2)
-                        maxSf2 = drumDb;
+                    if (double.IsFinite(drumDb))
+                    {
+                        if (drumDb > maxSf2)
+                            maxSf2 = drumDb;
+                        if (percInstMap is not null && percInstMap.TryGetValue(dg.Key, out int dInstId)
+                            && dInstId >= 1 && dInstId <= instruments.Count)
+                        {
+                            var dIns = instruments[dInstId - 1];
+                            var (dg0, df0, _, _) = GenomeTables.ReadGenomeDetailed(dIns, tables, multispeed);
+                            float dDyn = (float)Math.Clamp(dEvs.Select(e => e.Dyn).OrderBy(d => d).ElementAt(dEvs.Count / 2), 0.08, 1.0);
+                            int dPitch = dEvs.Select(e => e.Pitch).OrderBy(p => p).ElementAt(dEvs.Count / 2);
+                            double drumSidDb = LoudnessProfiler.MeasureGenomeEffectiveLufs(
+                                in dg0, in df0, dPitch, 0.22f, percIs6581, multispeed, ProbeSr, velocityDyn: dDyn);
+                            if (dIns.PrimaryLayerVol is >= 1 and < 15)
+                                drumSidDb += 20.0 * Math.Log10(dIns.PrimaryLayerVol / 15.0);
+                            int dMedRow = dEvs.Select(e => e.R0).OrderBy(r => r).ElementAt(dEvs.Count / 2);
+                            byte dMv = ResolveMasterVolAtRow(percChip, dMedRow);
+                            if (dMv < 15)
+                                drumSidDb += 20.0 * Math.Log10(dMv / 15.0);
+                            if (double.IsFinite(drumSidDb))
+                                drumLevels.Add((drumDb, drumSidDb));
+                        }
+                    }
                 }
             }
         }
 
-        // Compute foreground reference (sidDb - sf2Db) across active foreground melodic tracks
-        // (within 8 dB of loudest track in SF2). Because SID cannot boost above BaseS=15, anchor to
-        // the quietest foreground melodic offset (bounded to 6 dB below the hottest foreground track
+        // Compute foreground reference (sidDb - sf2Db) across active foreground melodic tracks and
+        // foreground drums (within 8 dB of loudest element in SF2). Because SID cannot boost above BaseS=15,
+        // anchor to the quietest foreground offset (bounded to 10 dB below the hottest foreground offset
         // so one ultra-quiet outlier cannot over-attenuate the entire mix).
         var fgOffsets = new List<double>();
         foreach (var (trk, sf2Db) in trackSf2Lufs)
         {
             if (sf2Db >= maxSf2 - 8.0 && trackSidLufs.TryGetValue(trk, out double sidDb))
                 fgOffsets.Add(sidDb - sf2Db);
+        }
+        foreach (var (drumSf2Db, drumSidDb) in drumLevels)
+        {
+            if (drumSf2Db >= maxSf2 - 8.0)
+                fgOffsets.Add(drumSidDb - drumSf2Db);
         }
         if (fgOffsets.Count == 0)
         {
@@ -851,7 +883,7 @@ public static class SidFontPostOptimizer
         }
     }
 
-    private static void ApplyQuietChipResidualMasterVol(
+    internal static void ApplyQuietChipResidualMasterVol(
         IReadOnlyList<QuantizedEvent> melodicEvents,
         IReadOnlyList<QuantizedEvent>? percEvents,
         string[] chipModels,
@@ -991,6 +1023,7 @@ public static class SidFontPostOptimizer
                     mergedDrops.Add((s0, s1, targetMv));
             }
 
+            var placedDrops = new List<(int SpanR0, int DropRow, int SpanR1, byte TargetMv)>();
             foreach (var (spanR0, spanR1, targetMv) in mergedDrops)
             {
                 if (spanR1 - spanR0 < barRows)
@@ -1004,6 +1037,14 @@ public static class SidFontPostOptimizer
                 }
                 if (dropRow == int.MaxValue)
                     continue;
+
+                placedDrops.Add((spanR0, dropRow, spanR1, targetMv));
+            }
+
+            for (int pi = 0; pi < placedDrops.Count; pi++)
+            {
+                var (_, dropRow, spanR1, targetMv) = placedDrops[pi];
+                bool adjacentNext = pi + 1 < placedDrops.Count && placedDrops[pi + 1].SpanR0 <= spanR1;
 
                 if (residualMasterVolOut.Count > 0)
                 {
@@ -1022,7 +1063,9 @@ public static class SidFontPostOptimizer
                 else
                     residualMasterVolOut[(chipIdx, dropRow)] = targetMv;
 
-                if (spanR1 < maxSongRow && !residualMasterVolOut.ContainsKey((chipIdx, spanR1)))
+                // Do not spike back to baseMv between directly adjacent quiet spans — let the next span's
+                // dropRow transition smoothly from targetMv to next.TargetMv instead.
+                if (!adjacentNext && spanR1 < maxSongRow && !residualMasterVolOut.ContainsKey((chipIdx, spanR1)))
                     residualMasterVolOut[(chipIdx, spanR1)] = resolveBaseMasterVolAtRow(chipIdx, spanR1);
             }
         }
