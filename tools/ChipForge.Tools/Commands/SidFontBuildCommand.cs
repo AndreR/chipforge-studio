@@ -101,6 +101,7 @@ public static class SidFontBuildCommand
                 File.ReadAllText(combosJsonPath),
                 new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         }
+        bool includeCombos = combos is { Count: > 0 } || (progsArg is null && drumsArg is null);
         string seedModeArg = (ap.GetString("seed-mode", "best")!).ToLowerInvariant();
         if (seedModeArg is not ("mapped" or "best" or "both"))
             throw new ArgumentException($"Invalid --seed-mode '{seedModeArg}'. Expected mapped|best|both.");
@@ -137,6 +138,7 @@ public static class SidFontBuildCommand
             IncludeMelodic = includeMelodic,
             Drums = drumNotes,
             IncludeDrums = includeDrums,
+            IncludeCombos = includeCombos,
             Combos = combos,
             Registers = regs ?? SidFontBuildOptions.DefaultRegisters,
             Durations = durs ?? SidFontBuildOptions.DefaultDurations,
