@@ -201,6 +201,31 @@ public sealed partial class SidFontBuilderService : IDisposable
 {
     public const string CurrentLossVersion = "v8.5";
 
+    /// <summary>
+    /// Computes which entries must run post-build alias/matrix finalization and cross-entry inheritance.
+    /// Relies on the builder replacing <see cref="SidFontEntry"/> instances via <c>with</c> rather than mutating
+    /// <see cref="SidFontEntry.Cells"/> or <see cref="SidFontEntry.Aliases"/> in-place.
+    /// </summary>
+    internal static (HashSet<string> ChangedEntryIds, List<string> FinalizeIds) ComputePostBuildDirtyEntries(
+        IReadOnlyDictionary<string, SidFontEntry> initialEntryRefs,
+        IReadOnlyDictionary<string, SidFontEntry> currentEntries)
+    {
+        var changedIds = new HashSet<string>(StringComparer.Ordinal);
+        var finalizeIds = new List<string>();
+        foreach (var (eid, curEntry) in currentEntries)
+        {
+            bool mutated = !initialEntryRefs.TryGetValue(eid, out var initEntry) || !ReferenceEquals(initEntry, curEntry);
+            if (mutated)
+                changedIds.Add(eid);
+
+            bool needsMatrixOrAliasEval = curEntry.Cells.Any(c => c.Tiers.Any(t => t.Layers.Count > 0 && t.CrossEvalMatrix is null))
+                || (curEntry.Aliases is { Count: > 0 } al && al.Values.Any(a => !a.IsSilentProbe && !a.EvalLoss.HasValue));
+            if (mutated || needsMatrixOrAliasEval)
+                finalizeIds.Add(eid);
+        }
+        return (changedIds, finalizeIds);
+    }
+
     private static (int[] Anchors, Dictionary<string, int[]> Pitches) ResolveProgramRegisterSpec(
         string sf2Path,
         int gmProgram,
@@ -1347,19 +1372,10 @@ public sealed partial class SidFontBuilderService : IDisposable
         if (!cancelled)
         {
             int anyPostFixedInt = 0;
+            var (initialChangedIds, finalizeIds) = ComputePostBuildDirtyEntries(initialEntryRefs, entryMap);
             var changedEntryIds = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
-            var finalizeIds = new List<string>();
-            foreach (var (eid, curEntry) in entryMap)
-            {
-                bool mutated = !initialEntryRefs.TryGetValue(eid, out var initEntry) || !ReferenceEquals(initEntry, curEntry);
-                if (mutated)
-                    changedEntryIds[eid] = 1;
-
-                bool needsMatrixOrAliasEval = curEntry.Cells.Any(c => c.Tiers.Any(t => t.Layers.Count > 0 && t.CrossEvalMatrix is null))
-                    || (curEntry.Aliases is { Count: > 0 } al && al.Values.Any(a => !a.IsSilentProbe && !a.EvalLoss.HasValue));
-                if (mutated || needsMatrixOrAliasEval)
-                    finalizeIds.Add(eid);
-            }
+            foreach (string cid in initialChangedIds)
+                changedEntryIds[cid] = 1;
 
             if (finalizeIds.Count > 0)
             {

@@ -609,4 +609,90 @@ public sealed class Stage8SustainedTailProtectionTests
             Math.Abs(emittedSpd - expectedFolded) < Math.Abs(emittedSpd - wrongUnfolded),
             $"Expected bend speed near folded {expectedFolded:F1} instead of unfolded {wrongUnfolded:F1}, got {emittedSpd}.");
     }
+
+    [Fact]
+    public void ComputePostBuildDirtyEntries_TracksReplacedAndIncompleteEntries_AndShowsInPlaceLimit()
+    {
+        static SidFontTier MakeCompleteTier(float loss = 0.5f) => new()
+        {
+            Kind = SidFontTierKinds.Dry1v,
+            Voices = 1,
+            Loss = loss,
+            Layers = [new SidFontLayer { Chip = "8580", GenomeHex = "00" }],
+            CrossEvalMatrix = new Dictionary<string, float> { ["mid/long/mid/retrigger"] = loss },
+        };
+
+        var cleanEntry = new SidFontEntry
+        {
+            Id = "gm:001",
+            GmProgram = 1,
+            Cells = [new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [MakeCompleteTier()] }],
+        };
+        var nullMatrixEntry = new SidFontEntry
+        {
+            Id = "gm:002",
+            GmProgram = 2,
+            Cells = [new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [MakeCompleteTier() with { CrossEvalMatrix = null }] }],
+        };
+        var nullAliasLossEntry = new SidFontEntry
+        {
+            Id = "gm:003",
+            GmProgram = 3,
+            Cells = [new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [MakeCompleteTier()] }],
+            Aliases = new Dictionary<string, SidFontCellAlias>
+            {
+                ["mid/short/mid/retrigger"] = new() { Target = "mid/long/mid/retrigger", Reason = "cross_eval_fill", EvalLoss = null },
+            },
+        };
+        var replacedEntryOrig = new SidFontEntry
+        {
+            Id = "gm:004",
+            GmProgram = 4,
+            Cells = [new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [MakeCompleteTier()] }],
+        };
+        var inPlaceEntry = new SidFontEntry
+        {
+            Id = "gm:005",
+            GmProgram = 5,
+            Cells = [new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [MakeCompleteTier()] }],
+        };
+
+        var initialRefs = new Dictionary<string, SidFontEntry>(StringComparer.Ordinal)
+        {
+            [cleanEntry.Id] = cleanEntry,
+            [nullMatrixEntry.Id] = nullMatrixEntry,
+            [nullAliasLossEntry.Id] = nullAliasLossEntry,
+            [replacedEntryOrig.Id] = replacedEntryOrig,
+            [inPlaceEntry.Id] = inPlaceEntry,
+        };
+
+        // Simulate proper immutable replacement (`with`) on gm:004 and deliberate in-place mutation on gm:005.
+        var replacedEntryNew = replacedEntryOrig with { UpdatedUtc = "2026-12-19T00:00:00Z" };
+        inPlaceEntry.Cells.Add(new SidFontCell { Register = "low", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [MakeCompleteTier(0.4f)] });
+
+        var currentEntries = new Dictionary<string, SidFontEntry>(StringComparer.Ordinal)
+        {
+            [cleanEntry.Id] = cleanEntry,
+            [nullMatrixEntry.Id] = nullMatrixEntry,
+            [nullAliasLossEntry.Id] = nullAliasLossEntry,
+            [replacedEntryNew.Id] = replacedEntryNew,
+            [inPlaceEntry.Id] = inPlaceEntry,
+        };
+
+        var (changedIds, finalizeIds) = SidFontBuilderService.ComputePostBuildDirtyEntries(initialRefs, currentEntries);
+
+        Assert.DoesNotContain("gm:001", changedIds);
+        Assert.DoesNotContain("gm:001", finalizeIds);
+
+        Assert.Contains("gm:002", finalizeIds);
+        Assert.Contains("gm:003", finalizeIds);
+
+        Assert.Contains("gm:004", changedIds);
+        Assert.Contains("gm:004", finalizeIds);
+
+        // Counter-example documenting the ReferenceEquals boundary: in-place list mutation is NOT detected
+        // unless the builder replaces the SidFontEntry instance via `with`.
+        Assert.DoesNotContain("gm:005", changedIds);
+        Assert.DoesNotContain("gm:005", finalizeIds);
+    }
 }
