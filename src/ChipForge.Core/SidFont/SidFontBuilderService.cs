@@ -1125,6 +1125,8 @@ public sealed partial class SidFontBuilderService : IDisposable
             pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
         }
 
+        var initialEntryRefs = new Dictionary<string, SidFontEntry>(entryMap, StringComparer.Ordinal);
+
         var bucketStore = File.Exists(SidFontBucketStore.GetDefaultBucketPath(outPath))
             ? SidFontBucketStore.LoadOrCreate(outPath)
             : null;
@@ -1345,16 +1347,36 @@ public sealed partial class SidFontBuilderService : IDisposable
         if (!cancelled)
         {
             int anyPostFixedInt = 0;
-            var allEntryIds = entryMap.Keys.ToList();
-            Parallel.ForEach(
-                allEntryIds,
-                new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
-                eid =>
-                {
-                    if (FinalizeEntryAliases(ctx, eid))
-                        Interlocked.Exchange(ref anyPostFixedInt, 1);
-                });
-            if (ApplyCrossEntryTierInheritance(ctx) > 0)
+            var changedEntryIds = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+            var finalizeIds = new List<string>();
+            foreach (var (eid, curEntry) in entryMap)
+            {
+                bool mutated = !initialEntryRefs.TryGetValue(eid, out var initEntry) || !ReferenceEquals(initEntry, curEntry);
+                if (mutated)
+                    changedEntryIds[eid] = 1;
+
+                bool needsMatrixOrAliasEval = curEntry.Cells.Any(c => c.Tiers.Any(t => t.Layers.Count > 0 && t.CrossEvalMatrix is null))
+                    || (curEntry.Aliases is { Count: > 0 } al && al.Values.Any(a => !a.IsSilentProbe && !a.EvalLoss.HasValue));
+                if (mutated || needsMatrixOrAliasEval)
+                    finalizeIds.Add(eid);
+            }
+
+            if (finalizeIds.Count > 0)
+            {
+                Parallel.ForEach(
+                    finalizeIds,
+                    new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
+                    eid =>
+                    {
+                        if (FinalizeEntryAliases(ctx, eid))
+                        {
+                            changedEntryIds[eid] = 1;
+                            Interlocked.Exchange(ref anyPostFixedInt, 1);
+                        }
+                    });
+            }
+
+            if (changedEntryIds.Count > 0 && ApplyCrossEntryTierInheritance(ctx, new HashSet<string>(changedEntryIds.Keys, StringComparer.Ordinal)) > 0)
                 anyPostFixedInt = 1;
             if (anyPostFixedInt != 0 || !File.Exists(outPath))
                 SidFontArchive.Save(outPath, BuildSnapshot());

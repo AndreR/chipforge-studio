@@ -2101,8 +2101,11 @@ public sealed partial class SidFontBuilderService
         return false;
     }
 
-    private int ApplyCrossEntryTierInheritance(BuildRunContext ctx)
+    private int ApplyCrossEntryTierInheritance(BuildRunContext ctx, IReadOnlySet<string>? dirtyEntryIds = null)
     {
+        if (dirtyEntryIds is { Count: 0 })
+            return 0;
+
         Dictionary<string, SidFontEntry> snapshotMap;
         IReadOnlyList<SidFontVisualRecord>? visualsSnap;
         lock (ctx.Sync)
@@ -2136,6 +2139,13 @@ public sealed partial class SidFontBuilderService
                 }
                 if (related.Count == 0)
                     return;
+
+                if (dirtyEntryIds is not null
+                    && !dirtyEntryIds.Contains(targetEntry.Id)
+                    && !related.Any(r => dirtyEntryIds.Contains(r.Id)))
+                {
+                    return;
+                }
 
                 int tProg = targetEntry.GmProgram ?? Math.Clamp(targetEntry.ComboLayers![0].Program, 0, 127);
                 int[]? tAnchors = targetEntry.RegisterAnchors;
