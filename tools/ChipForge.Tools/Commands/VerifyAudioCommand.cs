@@ -16,6 +16,9 @@ public static class VerifyAudioCommand
         string? midiPath = null;
         string? sf2Path = null;
         string sidModel = "8580";
+        string? sidWavPath = null;
+        string? refWavPath = null;
+        int? multispeed = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -32,6 +35,15 @@ public static class VerifyAudioCommand
                 case "--sid-model":
                     sidModel = Next();
                     break;
+                case "--multispeed":
+                    multispeed = int.Parse(Next());
+                    break;
+                case "--sid-wav":
+                    sidWavPath = Next();
+                    break;
+                case "--ref-wav":
+                    refWavPath = Next();
+                    break;
                 default:
                     if (!a.StartsWith('-') && string.IsNullOrWhiteSpace(sngPath))
                         sngPath = a;
@@ -41,7 +53,7 @@ public static class VerifyAudioCommand
             }
         }
 
-        var report = SidAudioVerifier.VerifySngFile(sngPath, midiPath, sf2Path, sidModel);
+        var report = SidAudioVerifier.VerifySngFile(sngPath, midiPath, sf2Path, sidModel, sidWavPath, refWavPath, multispeed);
         Console.WriteLine($"VERIFY-AUDIO: {Path.GetFileName(sngPath)} -> {(report.Passed ? "PASS" : "FAIL")}");
         Console.WriteLine($"  Duration={report.DurationSec:F1}s | Peak={report.PeakAbs:F4} | Clipped={report.ClippedSamples} | DC={report.DcOffset:F5}");
         Console.WriteLine($"  MedianRMS={report.MedianRmsDb:F1} dB | MaxSectionDev={report.MaxSectionDeviationDb:F1} dB | SilenceDrops={report.SilenceDropCount}");
@@ -61,6 +73,9 @@ public static class VerifyAudioCommand
               --midi <path>         Optional source MIDI for reference comparison
               --sf2 <path>          Optional SoundFont (.sf2) for reference comparison
               --sid-model 8580|6581 Target SID model (default: 8580)
+              --multispeed N        Playback speed multiplier; required for SNGs without a GTUltra footer (e.g. 1-SID), otherwise it is guessed from the initial tempo
+              --sid-wav <path>      Write the rendered SID audio to a WAV file
+              --ref-wav <path>      Write the MIDI+SF2 reference render to a WAV file (needs --midi and --sf2)
             """);
     }
 }

@@ -24,11 +24,51 @@ public sealed record SidAudioAuditReport
 /// </summary>
 public static class SidAudioVerifier
 {
+    /// <summary>
+    /// Audio agreement of a finished conversion with the SoundFont rendering of its source MIDI.
+    /// Returns <c>null</c> when the source MIDI, a SoundFont or the native renderer is unavailable.
+    /// Uses (and resets) the global preview audio engine, so it must not run while a preview is playing.
+    /// </summary>
+    public static SidAudioAuditReport? VerifyConversionResult(ConversionOptions opts, ConversionResult result)
+    {
+        if (string.IsNullOrWhiteSpace(opts.MidiPath) || !File.Exists(opts.MidiPath)
+            || string.IsNullOrWhiteSpace(opts.SoundFontPath) || !File.Exists(opts.SoundFontPath)
+            || !File.Exists(result.SngPath) || !NativeDsp.IsAvailable())
+            return null;
+
+        string[]? chipModels = opts.SidModels is { Length: > 0 }
+            ? opts.SidModels.Select(m => m == SidChipModel.Mos6581 ? "6581" : "8580").ToArray()
+            : null;
+        return VerifySngFile(
+            result.SngPath,
+            opts.MidiPath,
+            opts.SoundFontPath,
+            opts.SidModel == SidChipModel.Mos6581 ? "6581" : "8580",
+            multispeedOverride: opts.Multispeed,
+            sidModels: chipModels,
+            trackOverrides: opts.TrackOverrides,
+            isNtscOverride: opts.VideoStandard == VideoStandard.Ntsc);
+    }
+
+    /// <summary>One-line, culture-invariant summary of an audio audit.</summary>
+    public static string FormatSummary(SidAudioAuditReport r)
+    {
+        string drift = r.SpectralDrift is { } sd ? sd.ToString("F4", System.Globalization.CultureInfo.InvariantCulture) : "n/a";
+        return FormattableString.Invariant(
+            $"{(r.Passed ? "PASS" : "FAIL")} | spectral drift {drift} | section loudness deviation {r.MaxSectionDeviationDb:F1} dB | median RMS {r.MedianRmsDb:F1} dB | clipped samples {r.ClippedSamples} | silence drops {r.SilenceDropCount}");
+    }
+
     public static SidAudioAuditReport VerifySngFile(
         string sngPath,
         string? midiPath = null,
         string? sf2Path = null,
-        string sidModel = "8580")
+        string sidModel = "8580",
+        string? sidWavExportPath = null,
+        string? refWavExportPath = null,
+        int? multispeedOverride = null,
+        IReadOnlyList<string>? sidModels = null,
+        IReadOnlyList<TrackOverride>? trackOverrides = null,
+        bool? isNtscOverride = null)
     {
         if (string.IsNullOrWhiteSpace(sngPath) || !File.Exists(sngPath))
             throw new FileNotFoundException($"SNG file not found: '{sngPath}'", sngPath);
@@ -36,18 +76,43 @@ public static class SidAudioVerifier
         if (!NativeDsp.IsAvailable())
             throw new InvalidOperationException("Native chipforge_dsp library is not available for SID audio rendering.");
 
-        var sng = SngReader.ReadFile(sngPath);
-        double[] rowTimes = BuildRowTimesFromSng(sng);
-        float[] sidMono = RenderSngToMonoPcm(sng, rowTimes, sidModel, out uint sampleRate);
+        var sng = SngReader.ReadFile(sngPath, multispeedOverride);
+        int effectiveMultispeed = multispeedOverride ?? sng.DetectedMultispeed;
+        bool isNtsc = isNtscOverride ?? sng.IsNtsc;
+        double[] rowTimes = BuildRowTimesFromSng(sng, multispeedOverride, isNtscOverride);
+        float[] sidMono = RenderSngToMonoPcm(sng, rowTimes, sidModel, sidModels, effectiveMultispeed, isNtsc, sidWavExportPath, out uint sampleRate, out bool sidTimedOut);
 
         float[] refMono = [];
+        bool refTimedOut = false;
         if (!string.IsNullOrWhiteSpace(midiPath) && File.Exists(midiPath)
             && !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
         {
-            refMono = RenderMidiSf2ToMonoPcm(midiPath, sf2Path);
+            refMono = RenderMidiSf2ToMonoPcm(midiPath, sf2Path, trackOverrides, refWavExportPath, out refTimedOut);
         }
 
-        return VerifyPcm(sidMono, sampleRate, sng, rowTimes, refMono);
+        var report = VerifyPcm(sidMono, sampleRate, sng, rowTimes, refMono);
+        if (sidTimedOut || refTimedOut)
+        {
+            var issues = new List<string>(report.Issues);
+            if (sidTimedOut)
+                issues.Add("SID audio preview render timed out before completion; buffer may be truncated.");
+            if (refTimedOut)
+                issues.Add("MIDI+SF2 reference render timed out before completion; buffer may be truncated.");
+            return new SidAudioAuditReport
+            {
+                Passed = false,
+                DurationSec = report.DurationSec,
+                PeakAbs = report.PeakAbs,
+                ClippedSamples = report.ClippedSamples,
+                DcOffset = report.DcOffset,
+                SilenceDropCount = report.SilenceDropCount,
+                MedianRmsDb = report.MedianRmsDb,
+                MaxSectionDeviationDb = report.MaxSectionDeviationDb,
+                SpectralDrift = report.SpectralDrift,
+                Issues = issues,
+            };
+        }
+        return report;
     }
 
     public static SidAudioAuditReport VerifyPcm(
@@ -203,10 +268,12 @@ public static class SidAudioVerifier
         };
     }
 
-    internal static double[] BuildRowTimesFromSng(ParsedSngSong sng)
+    internal static double[] BuildRowTimesFromSng(ParsedSngSong sng, int? multispeedOverride = null, bool? isNtscOverride = null)
     {
-        double msScale = sng.DetectedMultispeed == 0 ? 0.5 : Math.Max(1, sng.DetectedMultispeed);
-        double tickHz = GmPrograms.PalFps * msScale;
+        int multispeed = multispeedOverride ?? sng.DetectedMultispeed;
+        double msScale = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
+        double frameHz = (isNtscOverride ?? sng.IsNtsc) ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        double tickHz = frameHz * msScale;
         return SngReader.ComputeRowTimestamps(
             sng.ExpandedRows,
             sng.Tables,
@@ -241,8 +308,14 @@ public static class SidAudioVerifier
         ParsedSngSong sng,
         double[] rowTimes,
         string sidModel,
-        out uint sampleRate)
+        IReadOnlyList<string>? sidModels,
+        int multispeed,
+        bool isNtsc,
+        string? wavExportPath,
+        out uint sampleRate,
+        out bool timedOut)
     {
+        timedOut = false;
         sampleRate = 44100;
         int numSids = Math.Clamp(sng.NumSids, 1, 3);
         int numCh = numSids * 3;
@@ -280,14 +353,20 @@ public static class SidAudioVerifier
         }
 
         byte[] chipIs6581 = new byte[numSids];
-        if (sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase))
-            Array.Fill(chipIs6581, (byte)1);
+        bool defaultIs6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        for (int c = 0; c < numSids; c++)
+        {
+            bool is6581 = sidModels is not null && c < sidModels.Count
+                ? sidModels[c].Contains("6581", StringComparison.OrdinalIgnoreCase)
+                : defaultIs6581;
+            chipIs6581[c] = is6581 ? (byte)1 : (byte)0;
+        }
 
         NativeDsp.chipforge_audio_stop();
         NativeDsp.chipforge_audio_set_vice_stereo(0);
         ulong totalFrames = NativeDsp.LoadSidPreviewChipsProgressive(
             (uint)numSids,
-            Math.Max(0, sng.DetectedMultispeed),
+            Math.Max(0, multispeed),
             sampleRate,
             0,
             chipIs6581,
@@ -302,17 +381,20 @@ public static class SidAudioVerifier
             CollectionsMarshal.AsSpan(sng.Tables.FtL),
             CollectionsMarshal.AsSpan(sng.Tables.FtR),
             CollectionsMarshal.AsSpan(sng.Tables.StL),
-            CollectionsMarshal.AsSpan(sng.Tables.StR));
+            CollectionsMarshal.AsSpan(sng.Tables.StR),
+            isNtsc: isNtsc);
 
         if (totalFrames == 0)
             return [];
 
-        WaitForAudioRenderDone();
+        timedOut = !WaitForAudioRenderDone();
         string tmpWav = Path.Combine(Path.GetTempPath(), $"chipforge_verify_{Guid.NewGuid():N}.wav");
         try
         {
             if (NativeDsp.chipforge_audio_export_wav(tmpWav) == 0 || !File.Exists(tmpWav))
                 return [];
+            if (!string.IsNullOrWhiteSpace(wavExportPath))
+                CopyWavWithDirectory(tmpWav, wavExportPath);
             return ReadWavMono(tmpWav);
         }
         finally
@@ -322,19 +404,27 @@ public static class SidAudioVerifier
         }
     }
 
-    private static float[] RenderMidiSf2ToMonoPcm(string midiPath, string sf2Path)
+    private static float[] RenderMidiSf2ToMonoPcm(
+        string midiPath,
+        string sf2Path,
+        IReadOnlyList<TrackOverride>? trackOverrides,
+        string? wavExportPath,
+        out bool timedOut)
     {
+        timedOut = false;
         NativeDsp.chipforge_audio_stop();
-        ulong totalFrames = PreviewAudioService.LoadMidiPreview(midiPath, sf2Path);
+        ulong totalFrames = PreviewAudioService.LoadMidiPreview(midiPath, sf2Path, trackOverrides);
         if (totalFrames == 0)
             return [];
 
-        WaitForAudioRenderDone();
+        timedOut = !WaitForAudioRenderDone();
         string tmpWav = Path.Combine(Path.GetTempPath(), $"chipforge_verify_ref_{Guid.NewGuid():N}.wav");
         try
         {
             if (NativeDsp.chipforge_audio_export_wav(tmpWav) == 0 || !File.Exists(tmpWav))
                 return [];
+            if (!string.IsNullOrWhiteSpace(wavExportPath))
+                CopyWavWithDirectory(tmpWav, wavExportPath);
             return ReadWavMono(tmpWav);
         }
         finally
@@ -344,7 +434,16 @@ public static class SidAudioVerifier
         }
     }
 
-    private static void WaitForAudioRenderDone()
+    private static void CopyWavWithDirectory(string srcPath, string dstPath)
+    {
+        string fullDst = Path.GetFullPath(dstPath);
+        string? dir = Path.GetDirectoryName(fullDst);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        File.Copy(srcPath, fullDst, overwrite: true);
+    }
+
+    private static bool WaitForAudioRenderDone()
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < 30000)
@@ -352,9 +451,10 @@ public static class SidAudioVerifier
             NativeDsp.chipforge_audio_status(out _, out nuint tot, out _, out _);
             nuint buffered = NativeDsp.chipforge_audio_buffered_frames();
             if (tot > 0 && buffered >= tot)
-                break;
+                return true;
             Thread.Sleep(25);
         }
+        return false;
     }
 
     private static float[] ReadWavMono(string wavPath)
