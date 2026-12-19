@@ -965,7 +965,7 @@ public sealed partial class ProjectSession : ObservableObject
         && File.Exists(InputPath?.Trim() ?? "");
     public bool IsStandaloneMode => StandaloneSong is not null;
     public bool HasActiveSong => HasMidi || IsStandaloneMode;
-    public string MidiFileName => HasMidi ? Path.GetFileName((InputPath ?? "").Trim()) : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? "Neuer SID-Song" : SongTitle) : "");
+    public string MidiFileName => HasMidi ? Path.GetFileName((InputPath ?? "").Trim()) : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? Loc.Instance["StandaloneNewSongTitle"] : SongTitle) : "");
     public int NumSids => Math.Clamp(NumSidsIndex + 1, 1, 3);
     public bool IsMultiSid => NumSids >= 2;
     public bool IsTripleSid => NumSids >= 3;

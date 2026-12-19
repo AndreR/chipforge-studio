@@ -710,7 +710,7 @@ public sealed class Stage6QualityAndSovereigntyTests
     {
         string sf2 = @"C:\C64\SoundFonts\MuseScore_General.sf2";
         if (!File.Exists(sf2))
-            return;
+            Assert.Skip($"Missing local SF2 fixture: {sf2}");
 
         var tables = new SongTables();
         // Simple sawtooth wavetable at WT(1)
