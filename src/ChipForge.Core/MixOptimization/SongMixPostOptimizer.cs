@@ -426,7 +426,8 @@ public static class SongMixPostOptimizer
                     chipMasterVolTimeline: chipMasterVolTimeline,
                     allowMasterVol: !request.NoMasterVol,
                     residualMasterVolOut: chipMasterVolTimeline,
-                    barRows: request.BarRows);
+                    barRows: request.BarRows,
+                    percInstMap: request.BaselineAutotuneResult?.PercInstMap);
 
                 foreach (var ins in instruments)
                 {
@@ -479,15 +480,13 @@ public static class SongMixPostOptimizer
                 }
             }
 
-            // Run true unnormalized SF2 loudness calibration AFTER Stage C acceptance so peak-normalized
-            // C1 polish never overwrites calibrated ADSR levels, C3 dry twins stay in lockstep,
-            // per-chip 6581/8580 models and $D418 chip master volumes are accounted for, and
-            // final afterMixScore / LUFS profiles reflect the calibrated mix.
-            RunSf2LoudnessCalibration();
-
-            ct.ThrowIfCancellationRequested();
-            progress?.Report(new MixOptimizationProgress(92, "Finalize", "Evaluating normalized multi-criteria mix score (before vs after)..."));
-            afterMixScore = ComputeNormalizedMixScore(
+            // Snapshot pre-calibration state and verify calibration improves (or does not regress) the
+            // normalized mix score, using the live chipMasterVolTimeline even after Stage-B rollback.
+            var preCalibInstruments = instruments.Select(i => i.Clone()).ToList();
+            var preCalibTables = tables.Clone();
+            var preCalibVolTimeline = new Dictionary<(int ChipIdx, int Row), byte>(chipMasterVolTimeline);
+            var preCalibModifiedIds = new HashSet<int>(modifiedInstIds);
+            var preCalibScore = ComputeNormalizedMixScore(
                 request,
                 phrases,
                 effectiveTrellis,
@@ -503,7 +502,51 @@ public static class SongMixPostOptimizer
                 secPerRow,
                 sampleRate,
                 probeCache,
-                useBaselineInstruments: false);
+                useBaselineInstruments: false,
+                overrideMasterVolTimeline: chipMasterVolTimeline);
+
+            // Run true unnormalized SF2 loudness calibration AFTER Stage C acceptance so peak-normalized
+            // C1 polish never overwrites calibrated ADSR levels, C3 dry twins stay in lockstep,
+            // per-chip 6581/8580 models and $D418 chip master volumes are accounted for, and
+            // final afterMixScore / LUFS profiles reflect the calibrated mix.
+            RunSf2LoudnessCalibration();
+
+            ct.ThrowIfCancellationRequested();
+            progress?.Report(new MixOptimizationProgress(92, "Finalize", "Evaluating normalized multi-criteria mix score (before vs after)..."));
+            var postCalibScore = ComputeNormalizedMixScore(
+                request,
+                phrases,
+                effectiveTrellis,
+                analysisByTrack,
+                useBaselineArrangement: stageBRolledBack,
+                instruments,
+                tables,
+                eventInstMap,
+                dryTwinMap,
+                sectionFtPtrsByChip,
+                chipModels,
+                multispeed,
+                secPerRow,
+                sampleRate,
+                probeCache,
+                useBaselineInstruments: false,
+                overrideMasterVolTimeline: chipMasterVolTimeline);
+
+            if (postCalibScore.Total > preCalibScore.Total + 0.005)
+            {
+                instruments = preCalibInstruments;
+                tables = preCalibTables;
+                emitter = new TableEmitter(tables);
+                chipMasterVolTimeline = preCalibVolTimeline;
+                modifiedInstIds.Clear();
+                foreach (int id in preCalibModifiedIds)
+                    modifiedInstIds.Add(id);
+                afterMixScore = preCalibScore;
+            }
+            else
+            {
+                afterMixScore = postCalibScore;
+            }
         }
 
         // Re-measure LUFS profiles for all modified (and newly exported) instruments.
@@ -3659,7 +3702,8 @@ public static class SongMixPostOptimizer
         double secPerRow,
         uint sampleRate,
         Dictionary<Sf2ProbeKey, float[]> probeCache,
-        bool useBaselineInstruments = true)
+        bool useBaselineInstruments = true,
+        IReadOnlyDictionary<(int ChipIdx, int Row), byte>? overrideMasterVolTimeline = null)
     {
         if (phrases.Count == 0 || string.IsNullOrWhiteSpace(request.SoundFontPath))
             return new MixScoreBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -3745,7 +3789,7 @@ public static class SongMixPostOptimizer
                 var baseTables = useBaselineInstruments ? request.Tables : optimizedTables;
                 var baseEvMap = request.BaselineAutotuneResult?.EventInstMap;
                 var baseAffinity = request.BaselineAutotuneResult?.ChipAffinityMap;
-                var baseVolTimeline = request.BaselineAutotuneResult?.ChipMasterVolTimeline;
+                var baseVolTimeline = overrideMasterVolTimeline ?? request.BaselineAutotuneResult?.ChipMasterVolTimeline;
                 var baseSecFtByChip = request.BaselineAutotuneResult?.SectionFtPtrsByChip;
                 var baseSecFt = request.BaselineAutotuneResult?.SectionFtPtrs;
                 var baseDryTwinIds = request.BaselineAutotuneResult?.DryTwinMap is { Count: > 0 } baseDtMap
@@ -3920,7 +3964,9 @@ public static class SongMixPostOptimizer
                             effId, layerInst, origInstFp: null, dryTwinIds: dryTwinIdSet);
                         bool c6581 = chipModels[layerChip].Contains("6581", StringComparison.OrdinalIgnoreCase);
                         byte chipFlag = c6581 ? (byte)1 : (byte)0;
-                        byte masterVol = dec?.ChipMasterVols.GetValueOrDefault(layerChip, (byte)15) ?? (byte)15;
+                        byte masterVol = overrideMasterVolTimeline is { Count: > 0 }
+                            ? ResolveTimelineMasterVol(overrideMasterVolTimeline, layerChip, phrase.StartRow)
+                            : (dec?.ChipMasterVols.GetValueOrDefault(layerChip, (byte)15) ?? (byte)15);
                         float masterGain = Math.Clamp(masterVol, (byte)1, (byte)15) / 15.0f;
                         float calGain = hasMixedChipModels && !c6581 ? cal8580RelTo6581 : 1.0f;
 

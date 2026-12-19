@@ -920,7 +920,6 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         for (int bi = 0; bi < grp.PhraseItems.Count; bi++)
                         {
                             var (cellKey, chosenCell, chosenTier) = sol[bi];
-                            grpCells.Add(cellKey);
                             var pItems = grp.PhraseItems[bi];
                             int phraseMedianPitch = keytrackMode == 1 ? ComputeMedianPitch(pItems) : 60;
 
@@ -928,13 +927,15 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                             {
                                 var item = pItems[ii];
                                 var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
+                                string effCellKey = SidFontCellKey.Format(effCell.Register, effCell.Duration, effCell.VelocityBand, effCell.Articulation);
+                                grpCells.Add(effCellKey);
                                 int ktPitch = 60;
                                 if (TierHasFilterKeytrack(effTier))
                                 {
                                     ktPitch = keytrackMode switch
                                     {
                                         1 => phraseMedianPitch,
-                                        2 => cellMedians![(gi, cellKey)],
+                                        2 => cellMedians!.TryGetValue((gi, effCellKey), out int cm) ? cm : cellMedians[(gi, cellKey)],
                                         _ => item.Ev.Pitch,
                                     };
                                 }
@@ -1006,10 +1007,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         {
                             var item = pItems[ii];
                             var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
+                            string effCellKey = SidFontCellKey.Format(effCell.Register, effCell.Duration, effCell.VelocityBand, effCell.Articulation);
                             int effPitch = keytrackMode switch
                             {
                                 1 when TierHasFilterKeytrack(effTier) => phraseMedianPitch,
-                                2 when TierHasFilterKeytrack(effTier) => finalCellMedians![(gi, cellKey)],
+                                2 when TierHasFilterKeytrack(effTier) => finalCellMedians!.TryGetValue((gi, effCellKey), out int fcm) ? fcm : finalCellMedians[(gi, cellKey)],
                                 _ => item.Ev.Pitch,
                             };
 
@@ -1095,6 +1097,10 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         Dictionary<int, Dictionary<int, int>>? sectionFtPtrsByChip = null;
         Dictionary<(int SecId, string ProgKey), int>? chipAffinityMap = null;
 
+        Dictionary<int, Stage3Fx.DryTwinFallback>? fbDryTwinMap = null;
+        Dictionary<(int ChipIdx, int Row), byte>? fbChipMasterVolTimeline = null;
+        Dictionary<(int ChipIdx, int SecId), HashSet<int>>? fbPhraseDryTwinTracksByChip = null;
+
         var unmatchedMelodic = request.ActiveCleanEvents.Where(e => !matchedEventIds.Contains(e.Id)).ToList();
         if (_fallbackHook is not null && (unmatchedMelodic.Count > 0 || unmatchedPerc.Count > 0))
         {
@@ -1128,6 +1134,13 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 sectionFtPtrs = fbRes.SectionFtPtrs;
                 sectionFtPtrsByChip = fbRes.SectionFtPtrsByChip;
                 chipAffinityMap = fbRes.ChipAffinityMap;
+                fbDryTwinMap = fbRes.DryTwinMap;
+                fbChipMasterVolTimeline = fbRes.ChipMasterVolTimeline;
+                fbPhraseDryTwinTracksByChip = fbRes.PhraseDryTwinTracksByChip;
+            }
+            else if (fbRes.DryTwinMap is { Count: > 0 })
+            {
+                fbDryTwinMap = new Dictionary<int, Stage3Fx.DryTwinFallback>(fbRes.DryTwinMap);
             }
         }
 
@@ -1270,6 +1283,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             _log?.Invoke($"  [SidFont] Resolved {matchedEventIds.Count}/{request.ActiveCleanEvents.Count} melodic events ({exportedTierCache.Count} instruments, {dryTwinMap.Count} dry twins), {matchedPercNotes.Count} drum notes [tiers={tiersTag}]");
         }
 
+        if (fbDryTwinMap is { Count: > 0 })
+        {
+            foreach (var kv in fbDryTwinMap)
+                dryTwinMap.TryAdd(kv.Key, kv.Value);
+        }
+
         return new AutotuneResult
         {
             InstMap = instMap,
@@ -1281,7 +1300,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
             DryTwinMap = dryTwinMap.Count > 0 ? dryTwinMap : null,
-            ChipMasterVolTimeline = postOpt.ChipMasterVolTimeline,
+            ChipMasterVolTimeline = postOpt.ChipMasterVolTimeline ?? fbChipMasterVolTimeline,
+            PhraseDryTwinTracksByChip = fbPhraseDryTwinTracksByChip,
         };
     }
 

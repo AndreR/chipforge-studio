@@ -1486,6 +1486,9 @@ public static partial class ChannelAllocator
                                             cloneIns.Ad = softAd;
                                             cloneIns.Sr = srArg;
                                             cloneIns.PrimaryLayerVol = 15; // srArg already incorporates PrimaryLayerVol + dynamics scaling
+                                            cloneIns.BakedFromInstId = insDef.BakedFromInstId > 0 ? insDef.BakedFromInstId : inst;
+                                            cloneIns.DualLayerInstId = 0;
+                                            cloneIns.ExtraLayers = null;
                                             cloneIns.IsMelodicClone = true;
                                             instruments.Add(cloneIns);
                                             cid = cloneIns.Id;
@@ -1940,14 +1943,18 @@ public static partial class ChannelAllocator
                     var bakeKey = (insId, srArg);
                     if (!mvSrBakeCache.TryGetValue(bakeKey, out int bakedId))
                     {
-                        if (instruments.Count >= Gt2Constants.MaxInstruments)
+                        if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= Gt2Constants.MaxInstruments)
                             continue;
                         var cloneIns = instruments[insId - 1].Clone();
                         cloneIns.Id = instruments.Count + 1;
                         cloneIns.Sr = srArg;
                         cloneIns.IsMelodicClone = true;
+                        cloneIns.BakedFromInstId = instruments[insId - 1].BakedFromInstId > 0 ? instruments[insId - 1].BakedFromInstId : insId;
+                        cloneIns.DualLayerInstId = 0;
+                        cloneIns.ExtraLayers = null;
                         instruments.Add(cloneIns);
                         bakedId = cloneIns.Id;
+                        usedInstSet.Add(bakedId);
                         if (cloneIns.LufsProfile is not null)
                             songLufsProfile[bakedId.ToString()] = cloneIns.LufsProfile;
                         instMaxWtRel[bakedId] = instMaxWtRel.GetValueOrDefault(insId, 0);
@@ -2106,10 +2113,15 @@ public static partial class ChannelAllocator
                 while (r < totalRows && ReferenceEquals(evCol[r], ev))
                     r++;
                 int runR1 = r;
-                if (runR1 - runR0 <= 1)
+                if (runR1 - runR0 <= 0)
                     continue;
 
-                double baseFreq = MidiPitchToSidFreq(ev.Pitch);
+                // Use emitted tracker note pitch when available so WT octave folding in MidiPitchToGt
+                // stays aligned with the actual $D400 base frequency on hardware.
+                int basePitch = col[runR0].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+                    ? (col[runR0].Note - Gt2Constants.NoteMin + Gt2Constants.MidiNoteOffset)
+                    : ev.Pitch;
+                double baseFreq = MidiPitchToSidFreq(basePitch);
                 double curFreq = baseFreq;
                 int prevStPtr = 0;
                 int prevSignedSpd = 0;
@@ -2127,7 +2139,7 @@ public static partial class ChannelAllocator
 
                     double nextDeltaRow = (rr + 1) - ev.R0;
                     double targetSt = SampleCurveAt(curve, nextDeltaRow);
-                    double targetFreq = MidiPitchToSidFreq(ev.Pitch + targetSt);
+                    double targetFreq = MidiPitchToSidFreq(basePitch + targetSt);
                     int desiredSpd = (int)Math.Clamp(Math.Round((targetFreq - curFreq) / effTicksPerRow), -0x7FFF, 0x7FFF);
 
                     if (desiredSpd == 0 || Math.Abs(targetFreq - curFreq) < 2.0)

@@ -76,6 +76,10 @@ public sealed class RustAutotuneHook : IAutotuneHook
         Dictionary<(int SecId, string ProgKey), int>? sfTrackChipAffinity = null;
         Dictionary<int, int>? sfTrackSectionFtPtrs = null;
         Dictionary<int, Dictionary<int, int>>? sfTrackSectionFtPtrsByChip = null;
+        List<(int R0, int R1)>? sfTrackSections = null;
+        Dictionary<int, Stage3Fx.DryTwinFallback>? sfTrackDryTwinMap = null;
+        Dictionary<(int ChipIdx, int Row), byte>? sfTrackMasterVolTimeline = null;
+        Dictionary<(int ChipIdx, int SecId), HashSet<int>>? sfTrackPhraseDryTwinTracksByChip = null;
 
         // Always honor explicit per-track SidFont overrides from TracksView even when AutotuneAlways is active.
         if (_sidFontStack is not null && _trackOverrides is { Count: > 0 })
@@ -111,6 +115,10 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     sfTrackChipAffinity = sfTrackRes.ChipAffinityMap;
                     sfTrackSectionFtPtrs = sfTrackRes.SectionFtPtrs;
                     sfTrackSectionFtPtrsByChip = sfTrackRes.SectionFtPtrsByChip;
+                    sfTrackSections = sfTrackRes.Sections;
+                    sfTrackDryTwinMap = sfTrackRes.DryTwinMap;
+                    sfTrackMasterVolTimeline = sfTrackRes.ChipMasterVolTimeline;
+                    sfTrackPhraseDryTwinTracksByChip = sfTrackRes.PhraseDryTwinTracksByChip;
 
                     melodicEvents = melodicEvents.Where(e => !eventInstMap.ContainsKey(e.Id)).ToList();
                     percEvents = percEvents.Where(e => e.RawDrumNote is not int dn || !percInstMap.ContainsKey(dn)).ToList();
@@ -126,6 +134,9 @@ public sealed class RustAutotuneHook : IAutotuneHook
                             SectionFtPtrsByChip = sfTrackRes.SectionFtPtrsByChip,
                             PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
                             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
+                            DryTwinMap = sfTrackRes.DryTwinMap,
+                            ChipMasterVolTimeline = sfTrackRes.ChipMasterVolTimeline,
+                            PhraseDryTwinTracksByChip = sfTrackRes.PhraseDryTwinTracksByChip,
                         };
                     }
                 }
@@ -200,8 +211,14 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         InstMap = instMap,
                         EventInstMap = eventInstMap.Count > 0 ? eventInstMap : null,
                         Sections = sfRes.Sections,
+                        ChipAffinityMap = sfRes.ChipAffinityMap,
+                        SectionFtPtrs = sfRes.SectionFtPtrs,
+                        SectionFtPtrsByChip = sfRes.SectionFtPtrsByChip,
                         PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
                         LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
+                        DryTwinMap = sfRes.DryTwinMap,
+                        ChipMasterVolTimeline = sfRes.ChipMasterVolTimeline,
+                        PhraseDryTwinTracksByChip = sfRes.PhraseDryTwinTracksByChip,
                     };
                 }
             }
@@ -215,8 +232,15 @@ public sealed class RustAutotuneHook : IAutotuneHook
             {
                 InstMap = instMap,
                 EventInstMap = eventInstMap.Count > 0 ? eventInstMap : null,
+                Sections = sfTrackSections ?? [],
+                ChipAffinityMap = sfTrackChipAffinity,
+                SectionFtPtrs = sfTrackSectionFtPtrs,
+                SectionFtPtrsByChip = sfTrackSectionFtPtrsByChip,
                 PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
                 LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
+                DryTwinMap = sfTrackDryTwinMap,
+                ChipMasterVolTimeline = sfTrackMasterVolTimeline,
+                PhraseDryTwinTracksByChip = sfTrackPhraseDryTwinTracksByChip,
             };
 
         var instruments = request.Instruments;

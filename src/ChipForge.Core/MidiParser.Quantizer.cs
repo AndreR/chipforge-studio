@@ -251,6 +251,10 @@ public static partial class MidiParser
                                 int segMaxV = segStart.Velocity;
                                 int segCc7 = segStart.Cc7;
                                 int segCc11 = segStart.Cc11;
+                                int segPb = segStart.PitchBend;
+                                IReadOnlyList<PitchBendPoint>? segPbCurve = segStart.PitchBendCurve;
+                                int segPortaTime = segStart.PortamentoTime;
+                                int? segPortaSrc = segStart.PortamentoSourceNote;
                                 for (int idxRn = 1; idxRn < run.Count; idxRn++)
                                 {
                                     var rN = run[idxRn];
@@ -268,21 +272,31 @@ public static partial class MidiParser
                                             segCc7,
                                             segCc11,
                                             segStart.Cc1,
-                                            segStart.PitchBend,
+                                            segPb,
                                             null,
-                                            segStart.PitchBendCurve,
-                                            segStart.PortamentoTime,
-                                            segStart.PortamentoSourceNote));
+                                            segPbCurve,
+                                            segPortaTime,
+                                            segPortaSrc));
                                         segStart = rN;
                                         segMaxV = rN.Velocity;
                                         segCc7 = rN.Cc7;
                                         segCc11 = rN.Cc11;
+                                        segPb = rN.PitchBend;
+                                        segPbCurve = rN.PitchBendCurve;
+                                        segPortaTime = rN.PortamentoTime;
+                                        segPortaSrc = rN.PortamentoSourceNote;
                                     }
                                     else
                                     {
                                         segMaxV = Math.Max(segMaxV, rN.Velocity);
                                         segCc7 = Math.Max(segCc7, rN.Cc7);
                                         segCc11 = Math.Max(segCc11, rN.Cc11);
+                                        if (segPb == 0 && rN.PitchBend != 0)
+                                            segPb = rN.PitchBend;
+                                        segPbCurve ??= rN.PitchBendCurve;
+                                        if (rN.PortamentoTime > segPortaTime)
+                                            segPortaTime = rN.PortamentoTime;
+                                        segPortaSrc ??= rN.PortamentoSourceNote;
                                     }
                                 }
                                 var lastN = run[^1];
@@ -295,11 +309,11 @@ public static partial class MidiParser
                                     segCc7,
                                     segCc11,
                                     segStart.Cc1,
-                                    segStart.PitchBend,
+                                    segPb,
                                     null,
-                                    segStart.PitchBendCurve,
-                                    segStart.PortamentoTime,
-                                    segStart.PortamentoSourceNote));
+                                    segPbCurve,
+                                    segPortaTime,
+                                    segPortaSrc));
                             }
                             else
                             {
