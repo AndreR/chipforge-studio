@@ -650,12 +650,6 @@ public sealed class Stage8SustainedTailProtectionTests
             GmProgram = 4,
             Cells = [new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [MakeCompleteTier()] }],
         };
-        var inPlaceEntry = new SidFontEntry
-        {
-            Id = "gm:005",
-            GmProgram = 5,
-            Cells = [new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [MakeCompleteTier()] }],
-        };
 
         var initialRefs = new Dictionary<string, SidFontEntry>(StringComparer.Ordinal)
         {
@@ -663,12 +657,11 @@ public sealed class Stage8SustainedTailProtectionTests
             [nullMatrixEntry.Id] = nullMatrixEntry,
             [nullAliasLossEntry.Id] = nullAliasLossEntry,
             [replacedEntryOrig.Id] = replacedEntryOrig,
-            [inPlaceEntry.Id] = inPlaceEntry,
         };
 
-        // Simulate proper immutable replacement (`with`) on gm:004 and deliberate in-place mutation on gm:005.
+        // Note: SidFontEntry.Cells/Aliases and SidFontCell.Tiers are now IReadOnlyList/IReadOnlyDictionary,
+        // so direct in-place mutations like `inPlaceEntry.Cells.Add(...)` are prevented at compile time.
         var replacedEntryNew = replacedEntryOrig with { UpdatedUtc = "2026-12-19T00:00:00Z" };
-        inPlaceEntry.Cells.Add(new SidFontCell { Register = "low", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [MakeCompleteTier(0.4f)] });
 
         var currentEntries = new Dictionary<string, SidFontEntry>(StringComparer.Ordinal)
         {
@@ -676,7 +669,6 @@ public sealed class Stage8SustainedTailProtectionTests
             [nullMatrixEntry.Id] = nullMatrixEntry,
             [nullAliasLossEntry.Id] = nullAliasLossEntry,
             [replacedEntryNew.Id] = replacedEntryNew,
-            [inPlaceEntry.Id] = inPlaceEntry,
         };
 
         var (changedIds, finalizeIds) = SidFontBuilderService.ComputePostBuildDirtyEntries(initialRefs, currentEntries);
@@ -689,10 +681,5 @@ public sealed class Stage8SustainedTailProtectionTests
 
         Assert.Contains("gm:004", changedIds);
         Assert.Contains("gm:004", finalizeIds);
-
-        // Counter-example documenting the ReferenceEquals boundary: in-place list mutation is NOT detected
-        // unless the builder replaces the SidFontEntry instance via `with`.
-        Assert.DoesNotContain("gm:005", changedIds);
-        Assert.DoesNotContain("gm:005", finalizeIds);
     }
 }

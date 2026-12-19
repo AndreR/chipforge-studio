@@ -2657,7 +2657,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         return parts.Count > 0 ? $"{string.Join(" + ", parts)} (${mode:X2})" : $"Filter ${mode:X2}";
     }
 
-    private static SidFontCell? FindBestMatchingCell(List<SidFontCell> cells, string reg, string dur, string vel, string art)
+    private static SidFontCell? FindBestMatchingCell(IReadOnlyList<SidFontCell> cells, string reg, string dur, string vel, string art)
     {
         if (cells.Count == 0) return null;
         return cells

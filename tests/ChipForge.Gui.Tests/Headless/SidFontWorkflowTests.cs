@@ -588,21 +588,34 @@ public sealed class SidFontWorkflowTests : IDisposable
         using var _ = new SettingsBackupScope();
         string sidFontPath = Path.Combine(_tempDir, "workflow_test.sidfont");
         var pack = BuildSyntheticPack();
+        var updatedEntry0Cells = new List<SidFontCell>(pack.Bank.Entries[0].Cells.Count);
         foreach (var cell in pack.Bank.Entries[0].Cells)
         {
-            if (cell.Tiers.Count == 0 || cell.Tiers[0].Layers.Count == 0) continue;
+            if (cell.Tiers.Count == 0 || cell.Tiers[0].Layers.Count == 0)
+            {
+                updatedEntry0Cells.Add(cell);
+                continue;
+            }
             var cross2vLayer0 = cell.Tiers[0].Layers[0];
             var cross2vLayer1 = cross2vLayer0 with { DetuneCents = 6f, LayerVol = 13 };
-            cell.Tiers.Add(new SidFontTier
+            updatedEntry0Cells.Add(cell with
             {
-                Kind = SidFontTierKinds.CrossSid2v,
-                Voices = 2,
-                Chips = ["8580", "8580"],
-                NeedsFilter = true,
-                Loss = 0.08f,
-                Layers = [cross2vLayer0, cross2vLayer1],
+                Tiers =
+                [
+                    .. cell.Tiers,
+                    new SidFontTier
+                    {
+                        Kind = SidFontTierKinds.CrossSid2v,
+                        Voices = 2,
+                        Chips = ["8580", "8580"],
+                        NeedsFilter = true,
+                        Loss = 0.08f,
+                        Layers = [cross2vLayer0, cross2vLayer1],
+                    },
+                ],
             });
         }
+        pack.Bank.Entries[0] = pack.Bank.Entries[0] with { Cells = updatedEntry0Cells };
         pack.Bank.Entries.Add(new SidFontEntry
         {
             Id = "gm:040",

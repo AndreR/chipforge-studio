@@ -584,11 +584,11 @@ public sealed record SidFontEntry
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int[]? KeyRange { get; set; }
 
-    public List<SidFontCell> Cells { get; init; } = [];
+    public IReadOnlyList<SidFontCell> Cells { get; init; } = [];
 
     [JsonPropertyName("aliases")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public Dictionary<string, SidFontCellAlias>? Aliases { get; init; }
+    public IReadOnlyDictionary<string, SidFontCellAlias>? Aliases { get; init; }
 
     /// <summary>
     /// Optional cell-to-cell loss matrix: <c>CrossEvalMatrix[sourceCellKey][targetRefCellKey] = loss</c>,
@@ -623,7 +623,7 @@ public sealed record SidFontCell
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Effort { get; init; }
 
-    public List<SidFontTier> Tiers { get; init; } = [];
+    public IReadOnlyList<SidFontTier> Tiers { get; init; } = [];
 }
 
 public sealed record SidFontLossBreakdown
