@@ -1620,15 +1620,19 @@ impl CudaResidEngine {
             let fn_analytic_filter_loss = get_fn(b"resid_fp_analytic_filter_loss_batch\0");
             let fn_eval_drum_loss = get_fn(b"resid_fp_eval_drum_loss_batch\0");
 
-            // Request 100% shared memory carveout (100 KB on SM 8.9) for high-SMEM blocks
+            // Request shared memory carveout on SM 8.9 for high-SMEM blocks (avoid cutting L1 on 64 B kernels).
             if let (Some(fn_feat), Some(set_attr)) = (fn_extract_features, api.cu_func_set_attribute) {
                 let _ = set_attr(fn_feat, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
             }
             if let (Some(fn_drum), Some(set_attr)) = (fn_eval_drum_loss, api.cu_func_set_attribute) {
                 let _ = set_attr(fn_drum, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
             }
-            if let (Some(fn_8580_1x), Some(set_attr)) = (fn_fused_8580_1x, api.cu_func_set_attribute) {
-                let _ = set_attr(fn_8580_1x, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
+            // 2 blocks × 22,828 B = 45,656 B: 50% carveout (~64 KB SMEM / ~64 KB L1) gives headroom without starving L1.
+            if let (Some(fn_mix), Some(set_attr)) = (fn_mix_stft_loss, api.cu_func_set_attribute) {
+                let _ = set_attr(fn_mix, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 50);
+            }
+            if let (Some(fn_an), Some(set_attr)) = (fn_analytic_filter_loss, api.cu_func_set_attribute) {
+                let _ = set_attr(fn_an, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 50);
             }
 
             let (

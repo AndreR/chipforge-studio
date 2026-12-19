@@ -262,16 +262,10 @@ fn test_v23_diff_spec_compass_steering_and_blue_island() {
 
 #[test]
 fn test_drum_gpu_vs_cpu_snare_parity() {
-    let Some(_cuda) = crate::cuda_backend::global_cuda_engine() else {
-        eprintln!("SKIP test_drum_gpu_vs_cpu_snare_parity (no CUDA)");
+    let Some(cuda) = crate::cuda_backend::require_cuda_engine_or_skip("test_drum_gpu_vs_cpu_snare_parity") else {
         return;
     };
-    if !crate::cuda_backend::global_cuda_engine()
-        .map_or(false, |c| c.has_drum_loss_gpu())
-    {
-        eprintln!("SKIP test_drum_gpu_vs_cpu_snare_parity (no drum loss GPU kernel)");
-        return;
-    }
+    assert!(cuda.has_drum_loss_gpu(), "PTX must expose the drum loss GPU kernel");
     let sr = 48000u32;
     let n_target = 15360usize; // 0.32 s @ 48 kHz
     let eff_pitch = 60i32;
@@ -720,9 +714,9 @@ fn test_stage6_drum_fine_mod_ring_and_wt_loop_tonal_noise_parity() {
     );
 
     // 4. CUDA CPU/GPU 1:1 parity on eval_drum_cands (>= 16 cands)
-    if let Some(cuda) = crate::cuda_backend::global_cuda_engine() {
-        if cuda.has_drum_loss_gpu() {
-            let g_perc53_raw = make_drum_genome(
+    if let Some(cuda) = crate::cuda_backend::require_cuda_engine_or_skip("test_stage6_drum_fine_mod_ring_and_wt_loop_tonal_noise_parity") {
+        assert!(cuda.has_drum_loss_gpu(), "PTX must expose the drum loss GPU kernel");
+        let g_perc53_raw = make_drum_genome(
                 &[(0x81, 0xCF), (0xF2, 0x15), (0x01, 0x80)],
                 0x0400,
                 0,
@@ -865,6 +859,5 @@ fn test_stage6_drum_fine_mod_ring_and_wt_loop_tonal_noise_parity() {
                 max_e2e_diff < 2e-2,
                 "Stage 6.3 CPU/GPU e2e eval_drum_cands parity mismatch: max_e2e_diff={max_e2e_diff:.6}"
             );
-        }
     }
 }

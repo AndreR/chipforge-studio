@@ -156,8 +156,7 @@ fn build_simple_genome_and_job(
 
 #[test]
 fn test_global_cuda_engine_detects_gpu() {
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("skipping CUDA test: no CUDA GPU available");
+    let Some(eng) = require_cuda_engine_or_skip("test_global_cuda_engine_detects_gpu") else {
         return;
     };
     assert!(eng.sm_major() >= 7, "SM major {} < 7", eng.sm_major());
@@ -174,8 +173,7 @@ fn test_global_cuda_engine_detects_gpu() {
 
 #[test]
 fn test_render_fused_batch_parity_8580_6581_sync_ringmod_aa() {
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("skipping CUDA test: no CUDA GPU available");
+    let Some(eng) = require_cuda_engine_or_skip("test_render_fused_batch_parity_8580_6581_sync_ringmod_aa") else {
         return;
     };
     let gate_sec = 0.75;
@@ -378,8 +376,7 @@ fn test_render_fused_batch_parity_8580_6581_sync_ringmod_aa() {
 
 #[test]
 fn test_render_multistage_pt_ft_parity_cpu_gpu() {
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("skipping CUDA test: no CUDA GPU available");
+    let Some(eng) = require_cuda_engine_or_skip("test_render_multistage_pt_ft_parity_cpu_gpu") else {
         return;
     };
     let sample_rate = 48_000u32;
@@ -434,8 +431,7 @@ fn test_render_multistage_pt_ft_parity_cpu_gpu() {
 
 #[test]
 fn test_apply_filter_grid_batch_parity_64_specs() {
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("skipping CUDA test: no CUDA GPU available");
+    let Some(eng) = require_cuda_engine_or_skip("test_apply_filter_grid_batch_parity_64_specs") else {
         return;
     };
     let sample_rate = 48_000u32;
@@ -565,8 +561,7 @@ fn test_apply_filter_grid_batch_parity_64_specs() {
 
 #[test]
 fn test_multithreaded_cuda_context_safety() {
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("skipping CUDA test: no CUDA GPU available");
+    let Some(eng) = require_cuda_engine_or_skip("test_multithreaded_cuda_context_safety") else {
         return;
     };
     let f_lp = FilterSpec {
@@ -634,8 +629,7 @@ fn pearson_corr(a: &[f32], b: &[f32]) -> f64 {
 #[test]
 fn test_stage2b_gpu_features_and_loss_parity() {
     use crate::loss::{compute_audio_features, compute_audio_features_with_peak, compute_patch_loss};
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("skipping CUDA test: no CUDA GPU available");
+    let Some(eng) = require_cuda_engine_or_skip("test_stage2b_gpu_features_and_loss_parity") else {
         return;
     };
     assert!(eng.has_gpu_feature_extraction(), "PTX must include resid_fp_extract_features_batch");
@@ -928,8 +922,7 @@ fn test_stage2b_benchmark_1704_filter_grid_48khz_aa() {
     use rayon::prelude::*;
     use std::time::Instant;
 
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("skipping CUDA test: no CUDA GPU available");
+    let Some(eng) = require_cuda_engine_or_skip("test_stage2b_benchmark_1704_filter_grid_48khz_aa") else {
         return;
     };
     let sr = 48_000u32;
@@ -1159,8 +1152,7 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
     use std::sync::Barrier;
     use std::time::Instant;
 
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("skipping CUDA test: no CUDA GPU available");
+    let Some(eng) = require_cuda_engine_or_skip("test_microbatcher_multi_worker_gpu_throughput") else {
         return;
     };
     assert!(eng.has_gpu_feature_extraction());
@@ -1288,8 +1280,7 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
 #[test]
 fn test_phase2_gpu_native_loss_parity() {
     use crate::loss::{compute_audio_features, compute_patch_loss_ms, eval_fine_am_ring_penalty};
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("Skipping test_phase2_gpu_native_loss_parity (no CUDA GPU / PTX)");
+    let Some(eng) = require_cuda_engine_or_skip("test_phase2_gpu_native_loss_parity") else {
         return;
     };
     assert!(eng.has_gpu_loss_eval(), "PTX must expose resid_fp_eval_loss_batch");
@@ -1485,8 +1476,7 @@ fn test_phase2_gpu_native_loss_parity() {
 #[test]
 fn test_phase2_shared_filter_parity() {
     use crate::loss::{compute_audio_features, compute_patch_loss};
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("Skipping test_phase2_shared_filter_parity (no CUDA GPU / PTX)");
+    let Some(eng) = require_cuda_engine_or_skip("test_phase2_shared_filter_parity") else {
         return;
     };
     assert!(eng.has_shared_filter_gpu(), "PTX must expose resid_fp_shared_filter_batch");
@@ -1671,8 +1661,7 @@ fn test_phase2_shared_filter_parity() {
 #[test]
 fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
     use crate::loss::compute_audio_features;
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("Skipping Phase 3B STFT/Analytic tests (no CUDA GPU / PTX)");
+    let Some(eng) = require_cuda_engine_or_skip("test_phase3b_stft_mix_loss_and_analytic_filter_parity") else {
         return;
     };
     assert!(eng.has_stft_bank_gpu(), "PTX must expose STFT bank kernels");
@@ -1949,8 +1938,7 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
 #[test]
 fn test_phase5b_gpu_drum_loss_parity() {
     use crate::drums::{compute_drum_audio_features, compute_drum_patch_loss};
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("Skipping Phase 5B Drum GPU loss test (no CUDA GPU / PTX)");
+    let Some(eng) = require_cuda_engine_or_skip("test_phase5b_gpu_drum_loss_parity") else {
         return;
     };
     assert!(eng.has_drum_loss_gpu(), "PTX must expose resid_fp_eval_drum_loss_batch");
@@ -2067,8 +2055,7 @@ fn test_phase5b_gpu_drum_loss_parity() {
 
 #[test]
 fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("Skipping 8580 1x + ExternalFilter ramp test (no CUDA GPU / PTX)");
+    let Some(eng) = require_cuda_engine_or_skip("test_speedup_8580_1x_and_extfilt_ramp_parity") else {
         return;
     };
 
@@ -2239,8 +2226,7 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
 #[test]
 fn test_four_stream_concurrent_loss_and_wav_parity() {
     use crate::loss::compute_audio_features;
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("Skipping 4-stream concurrent test (no CUDA GPU / PTX)");
+    let Some(eng) = require_cuda_engine_or_skip("test_four_stream_concurrent_loss_and_wav_parity") else {
         return;
     };
 
@@ -2334,8 +2320,7 @@ fn test_four_stream_concurrent_loss_and_wav_parity() {
 
 #[test]
 fn test_ftbl_voice_mask_cpu_gpu_parity() {
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("skipping CUDA test: no CUDA GPU available");
+    let Some(eng) = require_cuda_engine_or_skip("test_ftbl_voice_mask_cpu_gpu_parity") else {
         return;
     };
     let sr = 48_000u32;
@@ -2502,8 +2487,7 @@ fn test_stage2_no_wf_cold_start_and_invariants() {
 #[test]
 fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
     use crate::loss::{compute_audio_features, compute_patch_loss};
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("Skipping CUDA Stage2 DC/WK parity test: no GPU");
+    let Some(eng) = require_cuda_engine_or_skip("test_stage2_dc_offset_and_wiener_khinchin_gpu_parity") else {
         return;
     };
     let sr = 24_000u32;
@@ -2770,8 +2754,7 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
 fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
     use crate::drums::{compute_drum_audio_features, compute_drum_patch_loss};
     use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("Skipping Stage 5B CUDA parity test (no CUDA GPU / PTX)");
+    let Some(eng) = require_cuda_engine_or_skip("test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity") else {
         return;
     };
 
@@ -3026,8 +3009,7 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
 #[test]
 fn test_sustained_tail_collapse_gpu_parity() {
     use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
-    let Some(eng) = global_cuda_engine() else {
-        eprintln!("Skipping CUDA tail_collapse parity test: no GPU");
+    let Some(eng) = require_cuda_engine_or_skip("test_sustained_tail_collapse_gpu_parity") else {
         return;
     };
     let sr = 48_000u32;
@@ -3124,6 +3106,130 @@ fn test_sustained_tail_collapse_gpu_parity() {
         gpu_stft[2] > 0.70 && gpu_stft[2] > gpu_stft[1] * 10.0 && gpu_stft[3] > gpu_stft[2] + 5.0,
         "STFT must preserve strong tail-collapse penalty ordering: {:?}",
         gpu_stft
+    );
+}
+
+#[test]
+fn test_spread_pen_multi_sample_gpu_parity() {
+    use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
+    let Some(eng) = require_cuda_engine_or_skip("test_spread_pen_multi_sample_gpu_parity") else {
+        return;
+    };
+
+    let sr = 24_000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let gate_sec = 0.35f64;
+    let pitches = [48i32, 60, 72];
+    let gate_secs: [Option<f64>; 3] = [Some(gate_sec), Some(0.28), Some(0.45)];
+    let weights = [0.6f32, 1.0, 0.8];
+
+    let mut g_ref = SidGenome::default();
+    g_ref.ad = 0x0C;
+    g_ref.sr = 0x94;
+    g_ref.wt_len = 1;
+    g_ref.wt_wave[0] = 0x21; // clean sawtooth
+
+    let mut g_bad = g_ref;
+    g_bad.wt_wave[0] = 0x41;
+    g_bad.pt_init = 0x0080;
+
+    let max_gate_sec = gate_secs.iter().filter_map(|&g| g).fold(0.0f64, f64::max);
+    let min_total_sec = Some(max_gate_sec + 0.45);
+    let mut ref_feats = Vec::with_capacity(pitches.len());
+    let mut cand_feats = Vec::with_capacity(pitches.len());
+    let mut jobs = Vec::with_capacity(pitches.len());
+    let mut max_nf = 0usize;
+    let mut single_note_losses = Vec::with_capacity(pitches.len());
+    let mut dur_weights = Vec::with_capacity(pitches.len());
+
+    for (si, &p) in pitches.iter().enumerate() {
+        let gs = gate_secs[si].unwrap();
+        // One candidate genome (g_bad) for all pitches; the reference equals the candidate at 48/60 (~0 loss)
+        // and is a saw at 72 (large loss), yielding a real cross-pitch max-vs-mean spread.
+        let g_refp = if p == 72 { g_ref } else { g_bad };
+        let (wr, epr, rpr) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &g_refp, p, gs, 1.0, 1, None, true, true, min_total_sec, None,
+        );
+        let fr = compute_audio_features_with_peak(&wr, sr, p, Some(gs), epr, Some(rpr), RESID_PATCH_FLAG_IS_REF);
+        dur_weights.push(((fr.gate_frames as f64 / 25.0).clamp(0.4, 3.0)).sqrt());
+        ref_feats.push(fr.clone());
+
+        let (wc, epc, rpc) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &g_bad, p, gs, 1.0, 1, None, true, true, min_total_sec, None,
+        );
+        let fc = compute_audio_features_with_peak(&wc, sr, p, Some(gs), epc, Some(rpc), 0);
+        let l1 = compute_patch_loss(std::slice::from_ref(&fr), std::slice::from_ref(&fc), &g_bad, &[weights[si]], 0.0);
+        single_note_losses.push(l1);
+        cand_feats.push(fc);
+
+        let vf = renderer.build_voice_frames(&g_bad, p, gs, 1.0, 1, true, min_total_sec, 0.0);
+        if vf.n_frames > max_nf {
+            max_nf = vf.n_frames;
+        }
+        let nf = vf.n_frames;
+        jobs.push(GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: vec![0xFF; nf],
+            frame_res: vec![0; nf],
+            frame_fmode: vec![0x90; nf],
+            voice_is_filtered: false,
+            trim_test_f0: vf.has_test_f0,
+            ring_mod_ratio: g_bad.ring_mod_ratio,
+        });
+    }
+
+    let cpu_multi = compute_patch_loss(&ref_feats, &cand_feats, &g_bad, &weights, 0.0);
+    let weighted_mean = single_note_losses
+        .iter()
+        .zip(dur_weights.iter())
+        .map(|(&l, &dw)| (l as f64) * dw)
+        .sum::<f64>()
+        / dur_weights.iter().sum::<f64>();
+    assert!(
+        (cpu_multi as f64) > weighted_mean + 0.01,
+        "Expected spread_pen to activate across multi-pitch samples: cpu_multi={cpu_multi:.5}, weighted_mean={weighted_mean:.5}"
+    );
+
+    // Exercise the real GPU multi-sample batch path (n_samples = 3, heterogeneous gates & weights,
+    // append_loss_jobs_for_candidates, CUDA out_weights, and reduce_note_losses_to_candidates).
+    let ref_h = eng.upload_ref_features(&ref_feats).expect("upload_ref_features failed");
+    let gpu_losses = eng
+        .render_fused_losses_batch_ex(
+            &jobs,
+            &ref_h,
+            &[g_bad],
+            &pitches,
+            &gate_secs,
+            &weights,
+            None,
+            max_nf,
+            spf,
+            max_nf * spf,
+            sr,
+            false,
+            true,
+            true,
+            0.0,
+            1,
+            false,
+            false,
+        )
+        .expect("render_fused_losses_batch_ex (multi-sample) failed");
+    assert_eq!(gpu_losses.len(), 1);
+    let diff_multi = (gpu_losses[0] - cpu_multi).abs();
+    println!(
+        "spread_pen multi-sample parity: cpu={cpu_multi:.6} gpu={:.6} weighted_mean={weighted_mean:.6} diff={diff_multi:.2e}",
+        gpu_losses[0]
+    );
+    assert!(
+        diff_multi < 1e-3,
+        "spread_pen multi-sample GPU/CPU parity mismatch: cpu={cpu_multi:.6} gpu={:.6} diff={diff_multi:.2e}",
+        gpu_losses[0]
     );
 }
 }

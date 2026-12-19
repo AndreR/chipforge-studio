@@ -96,3 +96,18 @@ pub use microbatch::{
 
 #[cfg(test)]
 mod tests;
+
+/// Test-only GPU gate: returns the engine, or logs a loud SKIPPED line. Set CHIPFORGE_REQUIRE_GPU=1 to make a missing GPU a hard failure.
+#[cfg(test)]
+pub(crate) fn require_cuda_engine_or_skip(test_name: &str) -> Option<&'static CudaResidEngine> {
+    match global_cuda_engine() {
+        Some(eng) => Some(eng),
+        None => {
+            if std::env::var("CHIPFORGE_REQUIRE_GPU").ok().as_deref() == Some("1") {
+                panic!("{test_name}: CHIPFORGE_REQUIRE_GPU=1 is set, but no CUDA GPU is available");
+            }
+            eprintln!("SKIPPED ({test_name}): no CUDA GPU available (set CHIPFORGE_REQUIRE_GPU=1 to fail instead)");
+            None
+        }
+    }
+}
