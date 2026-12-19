@@ -86,7 +86,29 @@ mod win_mb {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
-    const MAX_MICROBATCH_CHUNK: usize = 8192;
+    const MAX_MICROBATCH_CHUNK: usize = 32768;
+
+    #[cfg(test)]
+    pub(in crate::cuda_backend) static MB_MULTI_REF_LAUNCHES: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    #[inline]
+    pub(in crate::cuda_backend) fn dynamic_microbatch_chunk(
+        max_dev_scratch_bytes: usize,
+        n_out_samples: usize,
+        include_feat_scratch: bool,
+    ) -> usize {
+        let feat_bytes = if include_feat_scratch {
+            RESID_FEAT_SCRATCH_FLOATS * std::mem::size_of::<f32>()
+        } else {
+            0
+        };
+        let bytes_per_job = n_out_samples
+            .max(1)
+            .saturating_mul(std::mem::size_of::<f32>())
+            .saturating_add(feat_bytes);
+        (max_dev_scratch_bytes / bytes_per_job.max(1)).clamp(1, MAX_MICROBATCH_CHUNK)
+    }
 
     struct MicroBatchSlot<T> {
         done: Mutex<Option<Result<T, String>>>,
@@ -144,7 +166,7 @@ mod win_mb {
         leader_collecting: bool,
         feat_buckets: Vec<(MicroBatchMeta, Vec<PendingFeatReq>)>,
         wav_buckets: Vec<(MicroBatchMeta, Vec<PendingWavReq>)>,
-        loss_buckets: Vec<((MicroBatchMeta, u64), Vec<PendingLossReq>)>,
+        loss_buckets: Vec<(MicroBatchMeta, Vec<PendingLossReq>)>,
         total_jobs: usize,
         pending_submitters: usize,
     }
@@ -170,14 +192,13 @@ mod win_mb {
             }
         }
 
-        fn push_loss(&mut self, meta: MicroBatchMeta, ref_d_ptr: u64, req: PendingLossReq) {
+        fn push_loss(&mut self, meta: MicroBatchMeta, req: PendingLossReq) {
             self.total_jobs += req.jobs.len();
             self.pending_submitters += 1;
-            let key = (meta, ref_d_ptr);
-            if let Some((_, list)) = self.loss_buckets.iter_mut().find(|(k, _)| *k == key) {
+            if let Some((_, list)) = self.loss_buckets.iter_mut().find(|(k, _)| *k == meta) {
                 list.push(req);
             } else {
-                self.loss_buckets.push((key, vec![req]));
+                self.loss_buckets.push((meta, vec![req]));
             }
         }
 
@@ -207,7 +228,7 @@ mod win_mb {
     pub(in crate::cuda_backend) struct DrainedMicroBatch {
         feat_buckets: Vec<(MicroBatchMeta, Vec<PendingFeatReq>)>,
         wav_buckets: Vec<(MicroBatchMeta, Vec<PendingWavReq>)>,
-        loss_buckets: Vec<((MicroBatchMeta, u64), Vec<PendingLossReq>)>,
+        loss_buckets: Vec<(MicroBatchMeta, Vec<PendingLossReq>)>,
     }
 
     impl Drop for DrainedMicroBatch {
@@ -349,12 +370,13 @@ mod win_mb {
 
         fn flush_drained_microbatch(&self, mut drained: DrainedMicroBatch) {
             for (meta, mut reqs) in drained.feat_buckets.drain(..) {
+                let max_chunk = dynamic_microbatch_chunk(self.max_dev_scratch_bytes, meta.n_out_samples, true);
                 while !reqs.is_empty() {
                     let mut take_count = 0usize;
                     let mut chunk_jobs_len = 0usize;
                     while take_count < reqs.len() {
                         let next_len = reqs[take_count].jobs.len();
-                        if take_count > 0 && chunk_jobs_len + next_len > MAX_MICROBATCH_CHUNK {
+                        if take_count > 0 && chunk_jobs_len + next_len > max_chunk {
                             break;
                         }
                         chunk_jobs_len += next_len;
@@ -420,12 +442,13 @@ mod win_mb {
             }
 
             for (meta, mut reqs) in drained.wav_buckets.drain(..) {
+                let max_chunk = dynamic_microbatch_chunk(self.max_dev_scratch_bytes, meta.n_out_samples, false);
                 while !reqs.is_empty() {
                     let mut take_count = 0usize;
                     let mut chunk_jobs_len = 0usize;
                     while take_count < reqs.len() {
                         let next_len = reqs[take_count].jobs.len();
-                        if take_count > 0 && chunk_jobs_len + next_len > MAX_MICROBATCH_CHUNK {
+                        if take_count > 0 && chunk_jobs_len + next_len > max_chunk {
                             break;
                         }
                         chunk_jobs_len += next_len;
@@ -474,21 +497,20 @@ mod win_mb {
                 }
             }
 
-            for ((meta, _ref_d_ptr), mut reqs) in drained.loss_buckets.drain(..) {
+            for (meta, mut reqs) in drained.loss_buckets.drain(..) {
+                let max_chunk = dynamic_microbatch_chunk(self.max_dev_scratch_bytes, meta.n_out_samples, true);
                 while !reqs.is_empty() {
                     let mut take_count = 0usize;
                     let mut chunk_jobs_len = 0usize;
                     while take_count < reqs.len() {
                         let next_len = reqs[take_count].jobs.len();
-                        if take_count > 0 && chunk_jobs_len + next_len > MAX_MICROBATCH_CHUNK {
+                        if take_count > 0 && chunk_jobs_len + next_len > max_chunk {
                             break;
                         }
                         chunk_jobs_len += next_len;
                         take_count += 1;
                     }
                     let chunk: Vec<PendingLossReq> = reqs.drain(..take_count).collect();
-                    let ref_h = chunk[0].ref_handle.clone();
-                    let n_samples = ref_h.len().max(1);
                     let any_custom_flags = chunk.iter().any(|r| r.patch_flags.is_some());
                     let mut all_jobs = Vec::with_capacity(chunk_jobs_len);
                     let mut all_pitches = Vec::with_capacity(chunk_jobs_len);
@@ -499,23 +521,38 @@ mod win_mb {
                         Vec::new()
                     };
                     let mut all_loss_jobs = Vec::with_capacity(chunk_jobs_len);
+                    let mut ref_handles: Vec<RefFeaturesHandle> = Vec::with_capacity(chunk.len());
+                    let mut ref_ptrs: Vec<u64> = Vec::with_capacity(chunk.len());
                     let mut slots = Vec::with_capacity(chunk.len());
                     let mut job_offset = 0usize;
 
                     for r in chunk {
                         let j_len = r.jobs.len();
                         let n_cands = r.genomes.len();
+                        let r_n_samples = r.ref_handle.len().max(1);
+                        let ref_group_idx = if let Some(idx) = ref_ptrs.iter().position(|&p| p == r.ref_handle.d_ptr) {
+                            idx
+                        } else {
+                            let idx = ref_ptrs.len();
+                            ref_ptrs.push(r.ref_handle.d_ptr);
+                            ref_handles.push(r.ref_handle.clone());
+                            idx
+                        };
+                        assert!(
+                            ref_group_idx <= u16::MAX as usize && r_n_samples <= u16::MAX as usize,
+                            "Multi-ref PatchLossJobGpu u16 packing overflow: ref_group_idx={ref_group_idx}, r_n_samples={r_n_samples}"
+                        );
                         let flags_byte = (if r.include_fine_am { 0x01u8 } else { 0u8 })
                             | (if r.fast_f1_loss { 0x02u8 } else { 0u8 });
                         for c in 0..n_cands {
                             let g = &r.genomes[c];
-                            for s in 0..n_samples {
-                                let feat_idx = (job_offset + c * n_samples + s) as u32;
+                            for s in 0..r_n_samples {
+                                let feat_idx = (job_offset + c * r_n_samples + s) as u32;
                                 let spl = compute_genome_pitch_penalty(&r.ref_handle.ref_feats[s], g) as f32;
                                 let vel_dyn = r.sample_dyns.get(s).copied().unwrap_or(1.0);
                                 all_loss_jobs.push(PatchLossJobGpu {
                                     feat_idx,
-                                    ref_idx: s as u32,
+                                    ref_idx: ((ref_group_idx as u32) << 16) | (s as u32),
                                     vel_dyn,
                                     brightness: r.brightness,
                                     static_pitch_loss: spl,
@@ -536,15 +573,25 @@ mod win_mb {
                                 all_flags.resize(all_flags.len() + j_len, RESID_PATCH_FLAG_IS_REF);
                             }
                         }
-                        slots.push((r.slot, n_cands));
+                        slots.push((r.slot, n_cands, r_n_samples));
                         job_offset += j_len;
+                    }
+                    let use_ref_ptrs = ref_ptrs.len() > 1;
+                    let single_ref_ptr = ref_ptrs[0];
+                    if !use_ref_ptrs {
+                        for lj in &mut all_loss_jobs {
+                            lj.ref_idx &= 0xFFFF;
+                        }
+                    } else {
+                        #[cfg(test)]
+                        MB_MULTI_REF_LAUNCHES.fetch_add(1, Ordering::Relaxed);
                     }
 
                     self.mb_launches.fetch_add(1, Ordering::Relaxed);
                     self.mb_total_jobs
                         .fetch_add(chunk_jobs_len as u64, Ordering::Relaxed);
 
-                    let exec_res: Result<Vec<f32>, String> = (|| {
+                    let exec_res: Result<Vec<Vec<f32>>, String> = (|| {
                         let batch_size = all_jobs.len();
                         let (perm_opt, inv_perm): (Option<Vec<usize>>, Vec<usize>) =
                             if optimal_fused_block_dim(batch_size) >= 2 {
@@ -625,26 +672,37 @@ mod win_mb {
                             meta.n_out_samples,
                             meta.sample_rate,
                         )?;
-                        slot.eval_loss_from_device(self, d_cand_feats, ref_h.d_ptr, &all_loss_jobs)?;
-                        let total_cands = all_loss_jobs.len() / n_samples;
-                        Ok(reduce_note_losses_to_candidates(
-                            &slot.host_scratch.out_losses,
-                            &slot.host_scratch.out_weights,
-                            total_cands,
-                            n_samples,
-                        ))
+                        slot.eval_loss_from_device(
+                            self,
+                            d_cand_feats,
+                            single_ref_ptr,
+                            if use_ref_ptrs { Some(&ref_ptrs) } else { None },
+                            &all_loss_jobs,
+                        )?;
+                        let _keep_refs_alive = &ref_handles;
+                        let mut out_parts = Vec::with_capacity(slots.len());
+                        let mut off = 0usize;
+                        for &(_, n_cands, r_n_samples) in &slots {
+                            let len = n_cands * r_n_samples;
+                            out_parts.push(reduce_note_losses_to_candidates(
+                                &slot.host_scratch.out_losses[off..off + len],
+                                &slot.host_scratch.out_weights[off..off + len],
+                                n_cands,
+                                r_n_samples,
+                            ));
+                            off += len;
+                        }
+                        Ok(out_parts)
                     })();
 
                     match exec_res {
-                        Ok(all_cand_losses) => {
-                            let mut it = all_cand_losses.into_iter();
-                            for (slot, n_cands) in slots {
-                                let part: Vec<f32> = it.by_ref().take(n_cands).collect();
+                        Ok(parts) => {
+                            for ((slot, _, _), part) in slots.into_iter().zip(parts.into_iter()) {
                                 slot.resolve(Ok(part));
                             }
                         }
                         Err(e) => {
-                            for (slot, _) in slots {
+                            for (slot, _, _) in slots {
                                 slot.resolve(Err(e.clone()));
                             }
                         }
@@ -737,7 +795,6 @@ mod win_mb {
             }
 
             let slot = MicroBatchSlot::new();
-            let ref_d_ptr = ref_handle.d_ptr;
             let req = PendingLossReq {
                 jobs,
                 ref_handle: ref_handle.clone(),
@@ -759,7 +816,7 @@ mod win_mb {
                     .mb_state
                     .lock()
                     .map_err(|_| "CUDA micro-batch queue poisoned".to_string())?;
-                guard.push_loss(meta, ref_d_ptr, req);
+                guard.push_loss(meta, req);
                 if guard.leader_collecting {
                     let now_ms = self.epoch_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     self.last_concurrent_ms.store(now_ms.max(1), Ordering::Relaxed);

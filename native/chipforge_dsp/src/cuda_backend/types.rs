@@ -1274,7 +1274,7 @@ pub(super) fn warp_sort_key(job: &GpuNoteJob) -> u32 {
 pub(super) fn optimal_fused_block_dim(batch_size: usize) -> u32 {
     if batch_size >= 3072 {
         32
-    } else if batch_size >= 1536 {
+    } else if batch_size >= 1024 {
         16
     } else {
         1
@@ -1390,6 +1390,7 @@ mod win_types {
         pub(in crate::cuda_backend) mix_raw_pk: GpuBuffer,
         pub(in crate::cuda_backend) mix_specs: GpuBuffer,
         pub(in crate::cuda_backend) loss_jobs: GpuBuffer,
+        pub(in crate::cuda_backend) ref_ptrs: GpuBuffer,
         pub(in crate::cuda_backend) out_losses: GpuBuffer,
         pub(in crate::cuda_backend) out_weights: GpuBuffer,
         pub(in crate::cuda_backend) shared_specs: GpuBuffer,
@@ -1427,6 +1428,7 @@ mod win_types {
                 mix_raw_pk: GpuBuffer::empty(),
                 mix_specs: GpuBuffer::empty(),
                 loss_jobs: GpuBuffer::empty(),
+                ref_ptrs: GpuBuffer::empty(),
                 out_losses: GpuBuffer::empty(),
                 out_weights: GpuBuffer::empty(),
                 shared_specs: GpuBuffer::empty(),
@@ -1436,18 +1438,21 @@ mod win_types {
             }
         }
 
-        pub(in crate::cuda_backend) unsafe fn trim_oversized(&mut self, api: &CudaDriverApi) {
-            const MAX_DEV_SCRATCH_BYTES: usize = 128 * 1024 * 1024;
-            if self.dry.cap_bytes > MAX_DEV_SCRATCH_BYTES {
+        pub(in crate::cuda_backend) unsafe fn trim_oversized(
+            &mut self,
+            api: &CudaDriverApi,
+            max_dev_scratch_bytes: usize,
+        ) {
+            if self.dry.cap_bytes > max_dev_scratch_bytes {
                 self.dry.free(api);
             }
-            if self.out.cap_bytes > MAX_DEV_SCRATCH_BYTES {
+            if self.out.cap_bytes > max_dev_scratch_bytes {
                 self.out.free(api);
             }
-            if self.mix_out.cap_bytes > MAX_DEV_SCRATCH_BYTES {
+            if self.mix_out.cap_bytes > max_dev_scratch_bytes {
                 self.mix_out.free(api);
             }
-            if self.feat_scratch.cap_bytes > MAX_DEV_SCRATCH_BYTES {
+            if self.feat_scratch.cap_bytes > max_dev_scratch_bytes {
                 self.feat_scratch.free(api);
             }
         }
@@ -1479,6 +1484,7 @@ mod win_types {
             self.mix_raw_pk.free(api);
             self.mix_specs.free(api);
             self.loss_jobs.free(api);
+            self.ref_ptrs.free(api);
             self.out_losses.free(api);
             self.out_weights.free(api);
             self.shared_specs.free(api);

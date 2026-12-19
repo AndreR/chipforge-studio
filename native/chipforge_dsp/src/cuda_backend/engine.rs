@@ -15,6 +15,31 @@ static PROF_FEAT_US: AtomicU64 = AtomicU64::new(0);
 static PROF_FEAT_CALLS: AtomicU64 = AtomicU64::new(0);
 static PROF_LOSS_US: AtomicU64 = AtomicU64::new(0);
 static PROF_LOSS_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_STFT_MIX_US: AtomicU64 = AtomicU64::new(0);
+static PROF_STFT_MIX_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_ANALYTIC_US: AtomicU64 = AtomicU64::new(0);
+static PROF_ANALYTIC_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_DRUM_US: AtomicU64 = AtomicU64::new(0);
+static PROF_DRUM_CALLS: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn print_cuda_prof_line() {
+    eprintln!(
+        "[CUDA_PROF] synth({}):{:.1}ms feat({}):{:.1}ms loss({}):{:.1}ms stft_mix({}):{:.1}ms analytic({}):{:.1}ms drum({}):{:.1}ms",
+        PROF_SYNTH_CALLS.load(Ordering::Relaxed),
+        PROF_SYNTH_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_FEAT_CALLS.load(Ordering::Relaxed),
+        PROF_FEAT_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_LOSS_CALLS.load(Ordering::Relaxed),
+        PROF_LOSS_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_STFT_MIX_CALLS.load(Ordering::Relaxed),
+        PROF_STFT_MIX_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_ANALYTIC_CALLS.load(Ordering::Relaxed),
+        PROF_ANALYTIC_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_DRUM_CALLS.load(Ordering::Relaxed),
+        PROF_DRUM_US.load(Ordering::Relaxed) as f64 / 1e3,
+    );
+}
 
 #[inline]
 fn cuda_prof_enabled() -> bool {
@@ -737,6 +762,7 @@ impl CudaStreamSlot {
         engine: &CudaResidEngine,
         d_cand_feats: CUdeviceptr,
         d_ref_feats: CUdeviceptr,
+        ref_ptrs: Option<&[u64]>,
         loss_jobs: &[PatchLossJobGpu],
     ) -> Result<(), String> {
         let n_jobs = loss_jobs.len();
@@ -749,6 +775,23 @@ impl CudaStreamSlot {
         let jobs_bytes = n_jobs * std::mem::size_of::<PatchLossJobGpu>();
         let f32_bytes = n_jobs * std::mem::size_of::<f32>();
         let d_loss_jobs = self.dev_scratch.loss_jobs.ensure(&engine.api, jobs_bytes)?;
+        let d_ref_ptrs: CUdeviceptr = if let Some(ptrs) = ref_ptrs {
+            debug_assert!(!ptrs.is_empty(), "ref_ptrs must be non-empty when provided");
+            let ptrs_bytes = ptrs.len() * std::mem::size_of::<u64>();
+            let dp = self.dev_scratch.ref_ptrs.ensure(&engine.api, ptrs_bytes)?;
+            unsafe {
+                engine.htod_async(
+                    dp,
+                    ptrs.as_ptr() as *const c_void,
+                    ptrs_bytes,
+                    self.stream,
+                    "htod(ref_ptrs)",
+                )?;
+            }
+            dp
+        } else {
+            0
+        };
         let d_out_losses = self.dev_scratch.out_losses.ensure(&engine.api, f32_bytes)?;
         let d_out_weights = self.dev_scratch.out_weights.ensure(&engine.api, f32_bytes)?;
 
@@ -768,14 +811,16 @@ impl CudaStreamSlot {
 
             let mut arg_cand = d_cand_feats;
             let mut arg_ref = d_ref_feats;
+            let mut arg_ref_ptrs = d_ref_ptrs;
             let mut arg_jobs = d_loss_jobs;
             let mut arg_out_l = d_out_losses;
             let mut arg_out_w = d_out_weights;
             let mut arg_n = n_jobs as i32;
 
-            let mut params: [*mut c_void; 6] = [
+            let mut params: [*mut c_void; 7] = [
                 (&mut arg_cand) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ref) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_ref_ptrs) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_jobs) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out_l) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out_w) as *mut CUdeviceptr as *mut c_void,
@@ -824,16 +869,8 @@ impl CudaStreamSlot {
             engine.sync_stream(stream, "sync(eval_loss)")?;
             if let Some(t0) = prof_t0 {
                 PROF_LOSS_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
-                let lc = PROF_LOSS_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
-                eprintln!(
-                    "[CUDA_PROF] synth({}):{:.1}ms feat({}):{:.1}ms loss({}):{:.1}ms",
-                    PROF_SYNTH_CALLS.load(Ordering::Relaxed),
-                    PROF_SYNTH_US.load(Ordering::Relaxed) as f64 / 1e3,
-                    PROF_FEAT_CALLS.load(Ordering::Relaxed),
-                    PROF_FEAT_US.load(Ordering::Relaxed) as f64 / 1e3,
-                    lc,
-                    PROF_LOSS_US.load(Ordering::Relaxed) as f64 / 1e3,
-                );
+                PROF_LOSS_CALLS.fetch_add(1, Ordering::Relaxed);
+                print_cuda_prof_line();
             }
         }
         Ok(())
@@ -1213,6 +1250,7 @@ impl CudaStreamSlot {
         let d_out = self.dev_scratch.out_losses.ensure(&engine.api, out_bytes)?;
         self.host_scratch.out_losses.resize(n_jobs, 0.0);
 
+        let prof_t0 = cuda_prof_enabled().then(Instant::now);
         unsafe {
             let api = &engine.api;
             let stream = self.stream;
@@ -1259,6 +1297,11 @@ impl CudaStreamSlot {
                 "dtoh(drum_losses)",
             )?;
             engine.sync_stream(stream, "sync(eval_drum_loss)")?;
+            if let Some(t0) = prof_t0 {
+                PROF_DRUM_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                PROF_DRUM_CALLS.fetch_add(1, Ordering::Relaxed);
+                print_cuda_prof_line();
+            }
         }
         Ok(self.host_scratch.out_losses[..n_jobs].to_vec())
     }
@@ -1298,6 +1341,7 @@ pub struct CudaResidEngine {
     pub(super) refs: Mutex<RefCaches>,
     pub(super) vram_pools: Mutex<VramSlotPools>,
     pub(super) vram_pool_budget_bytes: usize,
+    pub(super) max_dev_scratch_bytes: usize,
     pub(super) slots: Vec<Mutex<CudaStreamSlot>>,
     pub(super) slot_cursor: AtomicUsize,
     pub(super) recycled_dry_slots: Arc<Mutex<Vec<usize>>>,
@@ -1315,6 +1359,7 @@ unsafe impl Send for CudaResidEngine {}
 pub(super) struct AcquiredSlot<'a> {
     guard: std::sync::MutexGuard<'a, CudaStreamSlot>,
     api: &'a CudaDriverApi,
+    max_dev_scratch_bytes: usize,
 }
 
 impl<'a> std::ops::Deref for AcquiredSlot<'a> {
@@ -1333,7 +1378,9 @@ impl<'a> std::ops::DerefMut for AcquiredSlot<'a> {
 impl<'a> Drop for AcquiredSlot<'a> {
     fn drop(&mut self) {
         unsafe {
-            self.guard.dev_scratch.trim_oversized(self.api);
+            self.guard
+                .dev_scratch
+                .trim_oversized(self.api, self.max_dev_scratch_bytes);
         }
         self.guard.host_scratch.trim_oversized();
     }
@@ -1719,6 +1766,8 @@ impl CudaResidEngine {
                 }));
             }
 
+            let max_dev_scratch_bytes = (vram_pool_budget_bytes / slots.len().max(1))
+                .clamp(256 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
             Some(Self {
                 device_name,
                 sm_major,
@@ -1751,6 +1800,7 @@ impl CudaResidEngine {
                 refs: Mutex::new(RefCaches::new()),
                 vram_pools: Mutex::new(VramSlotPools::new()),
                 vram_pool_budget_bytes,
+                max_dev_scratch_bytes,
                 slots,
                 slot_cursor: AtomicUsize::new(0),
                 recycled_dry_slots: Arc::new(Mutex::new(Vec::new())),
@@ -1772,6 +1822,7 @@ impl CudaResidEngine {
                 return Ok(AcquiredSlot {
                     guard,
                     api: &self.api,
+                    max_dev_scratch_bytes: self.max_dev_scratch_bytes,
                 });
             }
         }
@@ -1782,6 +1833,7 @@ impl CudaResidEngine {
         Ok(AcquiredSlot {
             guard,
             api: &self.api,
+            max_dev_scratch_bytes: self.max_dev_scratch_bytes,
         })
     }
 
@@ -2928,7 +2980,7 @@ impl CudaResidEngine {
             n_out_samples,
             sample_rate,
         )?;
-        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, &loss_jobs);
+        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, None, &loss_jobs);
         slot.host_scratch.loss_jobs = loss_jobs;
         res?;
 
@@ -3041,7 +3093,7 @@ impl CudaResidEngine {
             n_out_samples,
             sample_rate,
         )?;
-        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, &loss_jobs);
+        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, None, &loss_jobs);
         slot.host_scratch.loss_jobs = loss_jobs;
         res?;
 
@@ -3177,8 +3229,12 @@ impl CudaResidEngine {
             }
         }
 
-        // Ensure chunk size is an exact multiple of n_samples so candidate chunks stay aligned!
-        let cands_per_chunk = (2048 / n_samples).max(1);
+        let mix_bytes_per_job = n_out_samples
+            .max(1)
+            .saturating_mul(std::mem::size_of::<f32>())
+            .saturating_add(RESID_FEAT_SCRATCH_FLOATS * std::mem::size_of::<f32>());
+        let mix_chunk_cap = (self.max_dev_scratch_bytes / mix_bytes_per_job.max(1)).clamp(1, 16384);
+        let cands_per_chunk = (mix_chunk_cap / n_samples).max(1);
         let max_mix_chunk = cands_per_chunk * n_samples;
         let max_chunk_len = n_mixes.min(max_mix_chunk);
         let mix_samples_bytes = max_chunk_len * n_out_samples * std::mem::size_of::<f32>();
@@ -3315,7 +3371,7 @@ impl CudaResidEngine {
                 &mut slot.host_scratch.loss_jobs,
             );
             let loss_jobs = std::mem::take(&mut slot.host_scratch.loss_jobs);
-            let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, &loss_jobs);
+            let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, None, &loss_jobs);
             slot.host_scratch.loss_jobs = loss_jobs;
             res?;
             out_cand_losses.extend(reduce_note_losses_to_candidates(
@@ -3686,7 +3742,7 @@ impl CudaResidEngine {
             n_out_samples,
             sample_rate,
         )?;
-        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, &loss_jobs);
+        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, None, &loss_jobs);
         slot.host_scratch.loss_jobs = loss_jobs;
         res?;
 
@@ -4112,6 +4168,7 @@ impl CudaResidEngine {
         slot.host_scratch.out_losses.resize(n_mixes, 0.0);
         slot.host_scratch.out_weights.resize(n_mixes, 0.0);
 
+        let prof_t0 = cuda_prof_enabled().then(Instant::now);
         let res = unsafe {
             let api = &self.api;
             let stream = slot.stream;
@@ -4172,6 +4229,11 @@ impl CudaResidEngine {
                 })
                 .and_then(|_| self.sync_stream(stream, "sync(eval_stft_mix_losses)"))
         };
+        if let Some(t0) = prof_t0 {
+            PROF_STFT_MIX_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_STFT_MIX_CALLS.fetch_add(1, Ordering::Relaxed);
+            print_cuda_prof_line();
+        }
         slot.host_scratch.stft_specs = specs;
         res?;
 
@@ -4312,6 +4374,7 @@ impl CudaResidEngine {
         slot.host_scratch.out_losses.resize(n_jobs, 0.0);
         slot.host_scratch.out_weights.resize(n_jobs, 0.0);
 
+        let prof_t0 = cuda_prof_enabled().then(Instant::now);
         let res = unsafe {
             let api = &self.api;
             let hs = &slot.host_scratch;
@@ -4364,6 +4427,11 @@ impl CudaResidEngine {
                 .and_then(|_| self.dtoh_async(slot.host_scratch.out_weights.as_mut_ptr() as *mut c_void, d_out_weights, f32_bytes, stream, "dtoh(an_weights)"))
                 .and_then(|_| self.sync_stream(stream, "sync(eval_analytic)"))
         };
+        if let Some(t0) = prof_t0 {
+            PROF_ANALYTIC_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_ANALYTIC_CALLS.fetch_add(1, Ordering::Relaxed);
+            print_cuda_prof_line();
+        }
         slot.host_scratch.analytic_jobs = jobs;
         res?;
 

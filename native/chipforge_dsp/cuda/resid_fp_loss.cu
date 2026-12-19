@@ -441,14 +441,14 @@ __device__ float dev_compute_acf_window(
     int w0,
     int w1,
     uint32_t sr,
-    double f0,
+    float f0,
     float* s_x,   // >= 6144 floats (in s_fft)
     float* s_red, // >= 64 floats
     int tid,
     int bdim
 ) {
     int end = (w1 < wav_len) ? w1 : wav_len;
-    if (f0 < 40.0 || end <= w0 + 64) return 0.0f;
+    if (f0 < 40.0f || end <= w0 + 64) return 0.0f;
     int wlen = end - w0;
     if (wlen > 6144) wlen = 6144;
     if (wlen < 64) return 0.0f;
@@ -469,10 +469,10 @@ __device__ float dev_compute_acf_window(
     const float tot_x2 = block_reduce_sum(l_x2, s_red, tid, bdim);
     if (tot_x2 <= 1e-6f * (float)wlen) return 0.0f;
 
-    const double t0 = (double)sr / f0;
-    int l0 = (int)llround(t0 * 0.94);
+    const float t0 = (float)sr / f0;
+    int l0 = (int)llroundf(t0 * 0.94f);
     if (l0 < 4) l0 = 4;
-    int l1 = (int)llround(t0 * 1.06);
+    int l1 = (int)llroundf(t0 * 1.06f);
     if (l1 <= l0 || l1 + 32 > wlen) return 0.0f;
     const int step = (l1 > l0 + 31) ? ((l1 - l0 + 30) / 31) : 1;
     const int n_lags = (l1 - l0) / step + 1;
@@ -544,12 +544,12 @@ __device__ float dev_compute_tick_spec_flux(
     if (hop <= 2048 && last_aud_f > att_end + 1) {
         int t_fft = 1024;
         while (t_fft < hop * 2 && t_fft < 2048) t_fft <<= 1;
-        const double df_t = (double)sr / (double)t_fft;
-        int t_k0 = (int)ceil(50.0 / df_t);
+        const float inv_df_t = (float)t_fft / (float)sr;
+        int t_k0 = (int)ceilf(50.0f * inv_df_t);
         if (t_k0 < 1) t_k0 = 1;
         const int max_half = (t_fft >> 1) - 1;
         if (t_k0 > max_half) t_k0 = max_half;
-        int t_k1 = (int)floor(6000.0 / df_t);
+        int t_k1 = (int)floorf(6000.0f * inv_df_t);
         if (t_k1 < t_k0) t_k1 = t_k0;
         if (t_k1 > max_half) t_k1 = max_half;
         const int k_cnt = t_k1 - t_k0 + 1;
@@ -861,7 +861,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
 
         const float gs = (note_gate_sec != nullptr) ? note_gate_sec[note_idx] : -1.0f;
         int gate_f = (gs >= 0.0f)
-            ? (int)llround((double)gs * RESID_PAL_FPS)
+            ? (int)llroundf(gs * (float)RESID_PAL_FPS)
             : ((n_frames > 12) ? (n_frames - 12) : 4);
         if (n_frames > 4) {
             if (gate_f < 2) gate_f = 2;
@@ -918,7 +918,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         }
 
         const float gs_val = (gs >= 0.0f) ? gs : 0.220f;
-        const double gate_s = (gs >= 0.0f) ? (double)gs : ((double)gate_f / RESID_PAL_FPS);
+        const float gate_s = (gs >= 0.0f) ? gs : ((float)gate_f * (1.0f / (float)RESID_PAL_FPS));
         int spec_f1 = n_frames;
 
         int pitch_s0_init = (int)llround(0.06 * RESID_PAL_FPS);
@@ -1809,19 +1809,19 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
     {
         float* s_erms = s_u.stage_c.erms;
         const float gs_val = s_f[4];
-        const double onset_sec_cap = fmin((double)gs_val, 0.220);
-        const double rise_sec_cap = fmax(fmin((double)gs_val, 0.95), onset_sec_cap);
+        const float onset_sec_cap = fminf(gs_val, 0.220f);
+        const float rise_sec_cap = fmaxf(fminf(gs_val, 0.95f), onset_sec_cap);
         const int e_hop = m->e_hop;
         const int e_win = m->e_win;
 
-        int e_len = (int)llround(onset_sec_cap * (double)sr) + e_win;
+        int e_len = (int)llroundf(onset_sec_cap * (float)sr) + e_win;
         if (e_len > wav_len) e_len = wav_len;
         if (e_len < e_win + e_hop * 3) e_len = e_win + e_hop * 3;
         int n_eframes = (e_len - e_win) / e_hop + 1;
         if (n_eframes < 4) n_eframes = 4;
         if (n_eframes > RESID_FEAT_MAX_EFRAMES) n_eframes = RESID_FEAT_MAX_EFRAMES;
 
-        int r_len = (int)llround(rise_sec_cap * (double)sr) + e_win;
+        int r_len = (int)llroundf(rise_sec_cap * (float)sr) + e_win;
         if (r_len > wav_len) r_len = wav_len;
         if (r_len < e_len) r_len = e_len;
         int n_rframes = (r_len - e_win) / e_hop + 1;
@@ -1858,8 +1858,8 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             }
             dst->n_eframes = n_eframes;
 
-            const double early_cap = fmin((double)gs_val, 0.250);
-            int early_win_n = (int)llround(early_cap * (double)sr / (double)e_hop);
+            const float early_cap = fminf(gs_val, 0.250f);
+            int early_win_n = (int)llroundf(early_cap * (float)sr / (float)e_hop);
             if (early_win_n < 4) early_win_n = 4;
             if (early_win_n > n_rframes) early_win_n = n_rframes;
             float early_peak = 1e-6f;
@@ -1967,13 +1967,13 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         __syncthreads();
     } else {
         const float gs_val = s_f[4];
-        const double onset_sec_cap = fmin((double)gs_val, 0.220);
+        const float onset_sec_cap = fminf(gs_val, 0.220f);
         const int s_hop = m->s_hop;
         const int s_win = m->s_win;
         const int s_nbins = m->s_nbins;
         const int m_short = m->m_short;
 
-        int onset_samp_len = (int)llround(onset_sec_cap * (double)sr) + s_win;
+        int onset_samp_len = (int)llroundf(onset_sec_cap * (float)sr) + s_win;
         if (onset_samp_len > wav_len) onset_samp_len = wav_len;
         if (onset_samp_len < s_win + s_hop * 3) onset_samp_len = s_win + s_hop * 3;
         int n_sframes = (onset_samp_len - s_win) / s_hop + 1;
@@ -2110,13 +2110,13 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         float* s_d2_pk = s_u.stage_e.d2_pk;
         float* s_tmp = s_u.stage_e.tmp;
 
-        const double gate_s = (double)s_f[5];
+        const float gate_s = s_f[5];
         const int hop_20 = (sr >= 50u) ? (int)(sr / 50u) : 1;
-        int i0_20 = (int)llround(0.015 * (double)sr);
+        int i0_20 = (int)llroundf(0.015f * (float)sr);
         if (i0_20 > wav_len) i0_20 = wav_len;
         int i1_20 = (last_aud_f > 0) ? ((last_aud_f + 1) * hop) : 0;
         if (i1_20 > wav_len) i1_20 = wav_len;
-        const int gate_samp = (int)llround(gate_s * (double)sr);
+        const int gate_samp = (int)llroundf(gate_s * (float)sr);
         const int gate_knee_bin = (gate_samp >= i0_20) ? ((gate_samp - i0_20) / hop_20) : -10;
 
         const int warp = tid >> 5;
@@ -2139,7 +2139,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         }
 
         const int hop_10 = (sr >= 400u) ? (int)(sr / 100u) : 4;
-        const int d2_step = (int)llround((double)sr / 11025.0);
+        const int d2_step = (int)llroundf((float)sr * (1.0f / 11025.0f));
         const int d2_s = (d2_step > 1) ? d2_step : 1;
         const int n_10 = (i1_20 > i0_20 + hop_10 * 3) ? ((i1_20 - i0_20) / hop_10) : 0;
         const int n_10_cap = (n_10 > 512) ? 512 : n_10;
@@ -2372,7 +2372,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             const int b_start = (v_lo_b > 0) ? (v_lo_b - 1) : 0;
             const int b_end = (v_hi_b + 1 <= v_fft_len / 2) ? (v_hi_b + 1) : (v_fft_len / 2);
             const int k_bins = b_end - b_start + 1;
-            const double df_v = (double)sr / (double)v_fft_len;
+            const float df_v = (float)sr / (float)v_fft_len;
             const float min_pk_scale = 0.12f * 0.353553f * (float)v_win;
 
             if (tid == 0) s_i[20] = 0; // n_fi
@@ -2441,7 +2441,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                         }
                         const int idx = s_i[20];
                         if (idx < 256) {
-                            s_f_inst[idx] = (float)(((double)pk_abs + (double)delta) * df_v);
+                            s_f_inst[idx] = ((float)pk_abs + delta) * df_v;
                             s_f_idxs[idx] = f;
                             s_i[20] = idx + 1;
                         }
@@ -2570,20 +2570,20 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             }
             __syncthreads();
         } else {
-            const double acf_gate_s = (double)s_f[5];
-            int e_acf_s0 = (int)llround(0.020 * (double)sr);
+            const float acf_gate_s = s_f[5];
+            int e_acf_s0 = (int)llroundf(0.020f * (float)sr);
             if (e_acf_s0 > wav_len) e_acf_s0 = wav_len;
-            int e_acf_s1 = (int)llround(fmax(fmin(acf_gate_s - 0.01, 0.140), 0.040) * (double)sr);
+            int e_acf_s1 = (int)llroundf(fmaxf(fminf(acf_gate_s - 0.01f, 0.140f), 0.040f) * (float)sr);
             if (e_acf_s1 > wav_len) e_acf_s1 = wav_len;
             if (e_acf_s1 > e_acf_s0 + 6144) e_acf_s1 = e_acf_s0 + 6144;
             const float early_acf = dev_compute_acf_window(
-                wav, wav_len, e_acf_s0, e_acf_s1, sr, (double)f0_f32, s_u.acf_x, s_red, tid, bdim
+                wav, wav_len, e_acf_s0, e_acf_s1, sr, f0_f32, s_u.acf_x, s_red, tid, bdim
             );
 
-            int su_acf_s1 = (int)llround(acf_gate_s * (double)sr);
+            int su_acf_s1 = (int)llroundf(acf_gate_s * (float)sr);
             if (su_acf_s1 > wav_len) su_acf_s1 = wav_len;
-            const int min_su_len_a = (int)llround(0.060 * (double)sr);
-            const int min_su_len_b = (int)ceil(3.0 * (double)sr / fmax((double)f0_f32, 40.0)) + 64;
+            const int min_su_len_a = (int)llroundf(0.060f * (float)sr);
+            const int min_su_len_b = (int)ceilf(3.0f * (float)sr / fmaxf(f0_f32, 40.0f)) + 64;
             const int min_su_len = (min_su_len_a > min_su_len_b) ? min_su_len_a : min_su_len_b;
             int su_acf_s0 = sust_s0 * hop;
             const int su_floor = (su_acf_s1 > min_su_len) ? (su_acf_s1 - min_su_len) : 0;
@@ -2592,7 +2592,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             if (su_acf_s0 < e_cap) su_acf_s0 = e_cap;
             const int su_acf_s1_cap = (su_acf_s1 < su_acf_s0 + 6144) ? su_acf_s1 : (su_acf_s0 + 6144);
             const float sust_acf = dev_compute_acf_window(
-                wav, wav_len, su_acf_s0, su_acf_s1_cap, sr, (double)f0_f32, s_u.acf_x, s_red, tid, bdim
+                wav, wav_len, su_acf_s0, su_acf_s1_cap, sr, f0_f32, s_u.acf_x, s_red, tid, bdim
             );
             if (tid == 0) {
                 dst->early_acf = early_acf;
@@ -2740,6 +2740,7 @@ __device__ __forceinline__ float loss_rms_to_db_norm(float r) {
 extern "C" __global__ void resid_fp_eval_loss_batch(
     const GpuAudioFeatures* __restrict__ cand_feats,
     const GpuAudioFeatures* __restrict__ ref_feats,
+    const GpuAudioFeatures* const* __restrict__ ref_ptrs,
     const PatchLossJobGpu* __restrict__ jobs,
     float* __restrict__ out_note_losses,
     float* __restrict__ out_note_weights,
@@ -2749,7 +2750,11 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     if (j >= n_jobs) return;
 
     const PatchLossJobGpu job = jobs[j];
-    const GpuAudioFeatures* __restrict__ rf = &ref_feats[job.ref_idx];
+    const uint32_t ref_group = job.ref_idx >> 16;
+    const uint32_t ref_local = job.ref_idx & 0xFFFFu;
+    const GpuAudioFeatures* __restrict__ rf = ref_ptrs
+        ? (ref_ptrs[ref_group] + ref_local)
+        : &ref_feats[ref_local];
     const GpuAudioFeatures* __restrict__ cf = &cand_feats[job.feat_idx];
 
     const int32_t r_nf = rf->n_frames;
@@ -3648,7 +3653,7 @@ __device__ void stft_eval_init_schedule(
         }
 
         int gate_f = (gate_sec >= 0.0f)
-            ? (int)llround((double)gate_sec * RESID_PAL_FPS)
+            ? (int)llroundf(gate_sec * (float)RESID_PAL_FPS)
             : ((n_frames > 12) ? (n_frames - 12) : 4);
         if (n_frames > 4) {
             if (gate_f < 2) gate_f = 2;

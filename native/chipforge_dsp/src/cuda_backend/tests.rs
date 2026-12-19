@@ -1201,6 +1201,7 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
         .unwrap();
 
     let ref_rms: [f32; 4] = std::array::from_fn(|i| ref_feats[i].raw_rms);
+    let _mb_guard = MICROBATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (launches_before, jobs_before) = eng.microbatch_stats();
     let n_workers = 16usize;
     let iters_per_worker = 10usize;
@@ -1433,6 +1434,7 @@ fn test_phase2_gpu_native_loss_parity() {
     }
 
     // Verify micro-batched loss submission across 4 concurrent workers
+    let _mb_guard = MICROBATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let meta = MicroBatchMeta {
         sample_rate: sr,
         is_6581: false,
@@ -1471,6 +1473,183 @@ fn test_phase2_gpu_native_loss_parity() {
         assert!((out[1] - cpu_l1).abs() < 1e-4, "worker {w} cand 1 diff");
     }
     eprintln!("Phase 2 GPU-native scalar loss parity PASS (< 1e-4, single + 3-pitch + fine_am + microbatch)");
+}
+
+static MICROBATCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity() {
+    use crate::loss::{compute_audio_features_with_peak, compute_patch_loss_ms, eval_fine_am_ring_penalty};
+    let Some(eng) = require_cuda_engine_or_skip("test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity") else {
+        return;
+    };
+    assert!(eng.has_gpu_loss_eval(), "PTX must expose resid_fp_eval_loss_batch");
+
+    // Verify dynamic_microbatch_chunk respects VRAM budget including fixed feat_scratch (64 KB/job)
+    let feat_scratch_bytes = crate::cuda_backend::RESID_FEAT_SCRATCH_FLOATS * std::mem::size_of::<f32>();
+    let c_48k_512m = crate::cuda_backend::microbatch::dynamic_microbatch_chunk(512 * 1024 * 1024, 59_396, true);
+    let bytes_48k = c_48k_512m * (59_396 * 4 + feat_scratch_bytes);
+    assert!(bytes_48k <= 512 * 1024 * 1024, "48kHz chunk exceeded 512MB budget: {c_48k_512m} jobs = {bytes_48k} B");
+    let c_short_2g = crate::cuda_backend::microbatch::dynamic_microbatch_chunk(2 * 1024 * 1024 * 1024, 4_000, true);
+    let feat_short = c_short_2g * feat_scratch_bytes;
+    assert!(feat_short <= 2 * 1024 * 1024 * 1024, "short-note chunk feat_scratch exceeded 2GB budget: {c_short_2g} jobs = {feat_short} B");
+    let c_wav_2g = crate::cuda_backend::microbatch::dynamic_microbatch_chunk(2 * 1024 * 1024 * 1024, 4_000, false);
+    assert!(c_wav_2g >= c_short_2g);
+
+    let sr = 24_000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let gate_sec = 0.24f64;
+    let min_total_sec = Some(gate_sec + 0.45);
+    let brightness = 0.0f32;
+    let multispeed = 1u8;
+
+    // 3 distinct RefFeaturesHandles with heterogeneous n_samples (1, 3, 2)
+    let ref_specs: Vec<(u8, u16, Vec<i32>, Vec<f32>)> = vec![
+        (0x21, 0x0800, vec![60], vec![1.0]),
+        (0x41, 0x0400, vec![48, 60, 72], vec![0.7, 1.0, 0.8]),
+        (0x11, 0x0800, vec![55, 67], vec![0.9, 0.6]),
+    ];
+    let mut cand_genomes = Vec::new();
+    for &(w, pw) in &[(0x21u8, 0x0800u16), (0x41u8, 0x0280u16)] {
+        let mut g = SidGenome::default();
+        g.ad = 0x16;
+        g.sr = 0x94;
+        g.wt_len = 1;
+        g.wt_wave[0] = w;
+        g.pt_init = pw;
+        cand_genomes.push(g);
+    }
+
+    let mut worker_data = Vec::new();
+    let mut nf_common = 0usize;
+    for &(rw, rpw, ref pitches, ref dyns) in &ref_specs {
+        let mut rg = SidGenome::default();
+        rg.ad = 0x0C;
+        rg.sr = 0xA4;
+        rg.wt_len = 1;
+        rg.wt_wave[0] = rw;
+        rg.pt_init = rpw;
+        for &p in pitches {
+            let vf = renderer.build_voice_frames(&rg, p, gate_sec, 1.0, 1, true, min_total_sec, 0.0);
+            nf_common = nf_common.max(vf.n_frames);
+        }
+        worker_data.push((rg, pitches.clone(), dyns.clone()));
+    }
+    let n_out = nf_common * spf;
+    let meta = MicroBatchMeta {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf_common,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
+
+    let mut prepared = Vec::new();
+    for (rg, pitches, dyns) in worker_data {
+        let mut ref_feats = Vec::new();
+        for &p in &pitches {
+            let (wr, epr, rpr) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+                &rg, p, gate_sec, 1.0, 1, None, true, true, min_total_sec, None,
+            );
+            ref_feats.push(compute_audio_features_with_peak(&wr, sr, p, Some(gate_sec), epr, Some(rpr), RESID_PATCH_FLAG_IS_REF));
+        }
+        let ref_h = eng.upload_ref_features(&ref_feats).expect("upload_ref_features failed");
+        let mut jobs = Vec::new();
+        let mut job_pitches = Vec::new();
+        let mut job_gates = Vec::new();
+        let mut expected = Vec::new();
+        for cg in &cand_genomes {
+            let mut c_feats = Vec::new();
+            for &p in &pitches {
+                let (wc, epc, rpc) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+                    cg, p, gate_sec, 1.0, 1, None, true, true, min_total_sec, None,
+                );
+                c_feats.push(compute_audio_features_with_peak(&wc, sr, p, Some(gate_sec), epc, Some(rpc), 0));
+                let vf = renderer.build_voice_frames(cg, p, gate_sec, 1.0, 1, true, min_total_sec, 0.0);
+                let nf = vf.n_frames;
+                jobs.push(GpuNoteJob {
+                    frame_ctrl: vf.frame_ctrl,
+                    frame_freq: vf.frame_freq,
+                    frame_pw: vf.frame_pw,
+                    frame_ad: vf.frame_ad,
+                    frame_sr: vf.frame_sr,
+                    frame_cut: vec![0xFF; nf],
+                    frame_res: vec![0; nf],
+                    frame_fmode: vec![0x90; nf],
+                    voice_is_filtered: false,
+                    trim_test_f0: vf.has_test_f0,
+                    ring_mod_ratio: cg.ring_mod_ratio,
+                });
+                job_pitches.push(p);
+                job_gates.push(Some(gate_sec));
+            }
+            let l = compute_patch_loss_ms(&ref_feats, &c_feats, cg, &dyns, brightness, multispeed)
+                + eval_fine_am_ring_penalty(&ref_feats, &c_feats);
+            expected.push(l);
+        }
+        prepared.push((ref_h, jobs, job_pitches, job_gates, dyns, expected));
+    }
+
+    // Verify all 3 RefFeaturesHandles are distinct device pointers
+    assert_ne!(prepared[0].0.d_ptr, prepared[1].0.d_ptr);
+    assert_ne!(prepared[1].0.d_ptr, prepared[2].0.d_ptr);
+    assert_ne!(prepared[0].0.d_ptr, prepared[2].0.d_ptr);
+
+    struct ActiveWorkersGuard(usize);
+    impl Drop for ActiveWorkersGuard {
+        fn drop(&mut self) {
+            crate::cuda_backend::set_active_workers_hint(self.0);
+        }
+    }
+
+    let _mb_guard = MICROBATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _aw_guard = ActiveWorkersGuard(crate::cuda_backend::active_workers_hint());
+    crate::cuda_backend::set_active_workers_hint(prepared.len());
+    let prev_multi_ref = crate::cuda_backend::microbatch::MB_MULTI_REF_LAUNCHES
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(prepared.len()));
+    let handles: Vec<_> = prepared
+        .into_iter()
+        .enumerate()
+        .map(|(wi, (rh, jobs, jp, jg, dyns, expected))| {
+            let gens = cand_genomes.clone();
+            let bar = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                bar.wait();
+                let out = eng
+                    .submit_fused_losses_microbatch(
+                        jobs, &rh, gens, jp, jg, dyns, None, brightness, multispeed, true, false, meta,
+                    )
+                    .expect("multi-ref submit_fused_losses_microbatch failed");
+                (wi, out, expected)
+            })
+        })
+        .collect();
+    let mut results = Vec::new();
+    for h in handles {
+        results.push(h.join().unwrap());
+    }
+    let multi_ref_delta = crate::cuda_backend::microbatch::MB_MULTI_REF_LAUNCHES
+        .load(std::sync::atomic::Ordering::Relaxed)
+        - prev_multi_ref;
+    assert!(
+        multi_ref_delta >= 1,
+        "Expected multi-ref ref_ptrs kernel branch to execute for 3 distinct ref_handles, got multi_ref_delta={multi_ref_delta}"
+    );
+    for (wi, out, expected) in results {
+        assert_eq!(out.len(), expected.len());
+        for (ci, (&g, &e)) in out.iter().zip(expected.iter()).enumerate() {
+            let diff = (g - e).abs();
+            assert!(
+                diff < 1e-4,
+                "multi-ref worker {wi} cand {ci} parity mismatch: cpu={e:.6} gpu={g:.6} diff={diff:.2e}"
+            );
+        }
+    }
+    eprintln!("Multi-ref ref_ptrs heterogeneous-samples microbatch parity PASS (3 refs [1,3,2] -> 1 launch, < 1e-4)");
 }
 
 #[test]
