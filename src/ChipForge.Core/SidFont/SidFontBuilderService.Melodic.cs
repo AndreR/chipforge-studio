@@ -1907,7 +1907,7 @@ public sealed partial class SidFontBuilderService
                             if (rt.Layers.Count == 0 || !float.IsFinite(rt.Loss) || rt.Loss <= 0f)
                                 continue;
                             if (rt.Voices >= 2 || (legatoTier is not null && rt.Loss < legatoTier.Loss) || existingLegatoCell is not null)
-                                legCandidates.Add(rt with { LoudnessDb = rt.LoudnessDb, SpecDeltaDb = rt.SpecDeltaDb, SpecCorr2D = rt.SpecCorr2D, CrossEvalMatrix = null });
+                                legCandidates.Add(rt with { LoudnessDb = rt.LoudnessDb, SpecDeltaDb = rt.SpecDeltaDb, SpecCorr2D = rt.SpecCorr2D, CrossEvalMatrix = null, QualityProfile = null });
                         }
                         var legPruned = SidFontArchive.ParetoPruneTiers(legCandidates);
                         if (legPruned.Count > 0)

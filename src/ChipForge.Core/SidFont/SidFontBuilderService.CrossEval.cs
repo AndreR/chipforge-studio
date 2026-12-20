@@ -1809,6 +1809,7 @@ public sealed partial class SidFontBuilderService
                         SpecDeltaDb = mDelta,
                         SpecCorr2D = mCorr,
                         CrossEvalMatrix = null,
+                        QualityProfile = null,
                     });
                 }
             }
@@ -2352,6 +2353,7 @@ public sealed partial class SidFontBuilderService
                                         SpecDeltaDb = mDelta,
                                         SpecCorr2D = mCorr,
                                         CrossEvalMatrix = null,
+                                        QualityProfile = null,
                                     };
                                 }
                             }

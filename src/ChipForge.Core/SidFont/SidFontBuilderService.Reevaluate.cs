@@ -919,13 +919,16 @@ public sealed partial class SidFontBuilderService
                                 float gainDb = SidFontVisuals.ComputeGainDb(wav, tierMonoWav);
                                 var sidVis = SidFontVisuals.ComputeVisualRecord(tierMonoWav, (int)sampleRate);
                                 var metrics = SidFontVisuals.ComputeSpectrogramMetrics(cellRefVisual, sidVis);
-                                updatedTiers.Add(tier with
+                                var qp = SidFontQualityGate.EvaluateProfile(tierMonoWav, wav, sampleRate, 0.14f, tier);
+                                var upd = tier with
                                 {
                                     Loss = finalLoss,
                                     LoudnessDb = gainDb,
                                     SpecDeltaDb = (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
                                     SpecCorr2D = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
-                                });
+                                    QualityProfile = qp,
+                                };
+                                updatedTiers.Add(SidFontQualityGate.AttachCompatibleCrossEvalStats(upd, item.Cell));
                             }
                         }
                         else
@@ -980,24 +983,35 @@ public sealed partial class SidFontBuilderService
                                     refs, samples, tier, sampleRate, is6581, multispeed, voicesMode,
                                     enableAaDecimation: 1, enableOnsetAlign: 1);
                                 float finalLoss = float.IsFinite(evalLoss) && evalLoss > 0f ? evalLoss : tier.Loss;
-                                float[] tierMonoWav = RenderTierMonoForLoudness(
-                                    tier, pitches[centerIdx], gateSec, velDyn, multispeed, sampleRate, is6581, aaDecimation: true);
+                                var anchorWavs = new List<float[]>(pitches.Length);
+                                for (int ai = 0; ai < pitches.Length; ai++)
+                                {
+                                    anchorWavs.Add(RenderTierMonoForLoudness(
+                                        tier, pitches[ai], gateSec, velDyn, multispeed, sampleRate, is6581, aaDecimation: true));
+                                }
+                                float[] tierMonoWav = anchorWavs[centerIdx];
                                 float gainDb = SidFontVisuals.ComputeGainDb(refs[centerIdx], tierMonoWav);
                                 var sidVis = SidFontVisuals.ComputeVisualRecord(tierMonoWav, (int)sampleRate);
                                 var metrics = SidFontVisuals.ComputeSpectrogramMetrics(cellRefVisual, sidVis);
-                                updatedTiers.Add(tier with
+                                var qp = SidFontQualityGate.EvaluateProfileForAnchors(anchorWavs, refs, sampleRate, gateSec, tier);
+                                var upd = tier with
                                 {
                                     Loss = finalLoss,
                                     LoudnessDb = gainDb,
                                     SpecDeltaDb = (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
                                     SpecCorr2D = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
-                                });
+                                    QualityProfile = qp,
+                                };
+                                updatedTiers.Add(SidFontQualityGate.AttachCompatibleCrossEvalStats(upd, item.Cell));
                             }
                         }
 
                         s_managedSubProgress.TryRemove(workerId, out _);
                         List<SidFontTier> prunedTiers = SidFontArchive.ParetoPruneTiers(updatedTiers);
-                        SidFontTier bestTier = prunedTiers.OrderBy(t => t.Loss).First();
+                        SidFontTier bestTier = prunedTiers
+                            .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                            .ThenBy(t => t.Loss)
+                            .First();
                         float newBestLoss = bestTier.Loss;
                         float cellLoudnessDb = bestTier.LoudnessDb ?? item.Cell.LoudnessDb;
                         bool lossWorsened = newBestLoss > oldBestLoss + 0.01f;
