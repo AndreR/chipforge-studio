@@ -142,8 +142,6 @@ def invoke_agy_shard(
         agy_bin,
         "-p",
         prompt,
-        "--agent",
-        "reviewer",
         "--output-format",
         "json",
         "--json-schema",
