@@ -1,9 +1,12 @@
 use crate::audio_player::{MidiPreviewCtrl, MidiPreviewNote, NativeTrackerPreviewSong};
+use crate::diagnostics::ab_compare::analyze_ab_diagnostics;
 use crate::diagnostics::capture::{capture_ab_bundle, capture_sng_bundle, DiagCaptureConfig};
 use crate::diagnostics::detectors::{analyze_sng_diagnostics, analyze_wav_diagnostics};
-use crate::diagnostics::events::{NativeDefectSpan, NativeWavHygieneReport};
+use crate::diagnostics::events::{NativeAbMetrics, NativeDefectSpan, NativeWavHygieneReport};
 use crate::{ffi_guard, slice_from_raw_checked, slice_from_raw_mut_checked};
 use std::ffi::CStr;
+use std::fs::File;
+use std::io::Write;
 use std::os::raw::c_char;
 use std::panic::AssertUnwindSafe;
 
@@ -540,6 +543,308 @@ pub unsafe extern "C" fn chipforge_diag_analyze_sng(
                 }
                 Err(_) => -4,
             }
+        }),
+    )
+}
+
+/// Writes interleaved 16-bit PCM stereo WAV cleanly without touching global audio state.
+fn write_stereo_wav_16bit(path: &str, left: &[f32], right: &[f32], sr: u32) -> Result<(), String> {
+    let frames = left.len().min(right.len());
+    if frames == 0 {
+        return Err("Empty PCM buffer".to_string());
+    }
+    let data_bytes = (frames * 2 * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let byte_rate = sr * 4;
+    let mut f = File::create(path).map_err(|e| format!("Failed to create WAV '{path}': {e}"))?;
+    f.write_all(b"RIFF").map_err(|e| e.to_string())?;
+    f.write_all(&riff_size.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(b"WAVEfmt ").map_err(|e| e.to_string())?;
+    f.write_all(&16u32.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&1u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&2u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&sr.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&byte_rate.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&4u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&16u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(b"data").map_err(|e| e.to_string())?;
+    f.write_all(&data_bytes.to_le_bytes()).map_err(|e| e.to_string())?;
+    let mut raw = Vec::with_capacity(frames * 4);
+    for i in 0..frames {
+        let ql = (left[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let qr = (right[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        raw.extend_from_slice(&ql.to_le_bytes());
+        raw.extend_from_slice(&qr.to_le_bytes());
+    }
+    f.write_all(&raw).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Runs full lockstep Etappe-3 A/B analysis: multi-tap SID capture, dry parallel `rustysynth`
+/// reference capture, stereo-aware simultaneous masking, 75 ms chroma / octave / envelope / timbre
+/// checks, salience recall vs. `HARDWARE_POLYPHONY_CEILING`, `VitalityGuardrails`, and all
+/// intrinsic `.sng` detectors.
+///
+/// # Safety
+/// All non-null pointers must be valid, aligned, and readable/writable for their stated counts.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_diag_analyze_ab(
+    song: *const NativeTrackerPreviewSong,
+    config: *const NativeDiagCaptureConfig,
+    attrs: *const NativeTickAttribution,
+    attr_len: usize,
+    sf2_path: *const c_char,
+    notes: *const MidiPreviewNote,
+    num_notes: usize,
+    ctrls: *const MidiPreviewCtrl,
+    num_ctrls: usize,
+    out_report: *mut NativeDiagCaptureReport,
+    out_ab: *mut NativeAbMetrics,
+    out_spans: *mut NativeDefectSpan,
+    max_spans: usize,
+) -> i32 {
+    ffi_guard(
+        -99,
+        AssertUnwindSafe(|| {
+            if song.is_null() || out_report.is_null() || out_ab.is_null() {
+                return -1;
+            }
+            let attr_slice = if attrs.is_null() || attr_len == 0 {
+                &[]
+            } else if let Some(s) = slice_from_raw_checked(attrs, attr_len) {
+                s
+            } else {
+                return -2;
+            };
+            let cfg = if config.is_null() {
+                DiagCaptureConfig::default()
+            } else {
+                DiagCaptureConfig::from(&*config)
+            };
+            let song_ref = &*song;
+            let Some((
+                num_sids,
+                chip_6581,
+                n_sids,
+                row_times,
+                rows,
+                insts,
+                wt_l,
+                wt_r,
+                pt_l,
+                pt_r,
+                ft_l,
+                ft_r,
+                st_l,
+                st_r,
+            )) = unpack_tracker_song(song_ref)
+            else {
+                return -3;
+            };
+            let sf2_str = if sf2_path.is_null() {
+                ""
+            } else {
+                CStr::from_ptr(sf2_path).to_str().unwrap_or("")
+            };
+            let note_slice = if num_notes == 0 {
+                &[]
+            } else if let Some(s) = slice_from_raw_checked(notes, num_notes) {
+                s
+            } else {
+                return -5;
+            };
+            let ctrl_slice = if num_ctrls == 0 {
+                &[]
+            } else if let Some(s) = slice_from_raw_checked(ctrls, num_ctrls) {
+                s
+            } else {
+                return -6;
+            };
+
+            match capture_ab_bundle(
+                num_sids,
+                &chip_6581[..n_sids],
+                song_ref.multispeed,
+                song_ref.muted_voice_mask,
+                song_ref.total_rows,
+                row_times,
+                rows,
+                insts,
+                wt_l,
+                wt_r,
+                pt_l,
+                pt_r,
+                ft_l,
+                ft_r,
+                st_l,
+                st_r,
+                song_ref.is_ntsc != 0,
+                &cfg,
+                sf2_str,
+                note_slice,
+                ctrl_slice,
+            ) {
+                Ok(bundle) => {
+                    let mut rep = NativeDiagCaptureReport::default();
+                    fill_report_from_sid(&mut rep, &bundle.sid);
+                    let (ab_metrics, spans) = if let Some(ref r) = bundle.reference {
+                        rep.active_ref_channel_mask = r.active_channel_mask;
+                        rep.ref_lufs_raw = r.raw_hygiene.integrated_lufs;
+                        rep.ref_true_peak_dbtp = r.raw_hygiene.true_peak_dbtp;
+                        analyze_ab_diagnostics(
+                            &bundle.sid,
+                            r,
+                            attr_slice,
+                            song_ref.total_rows,
+                            note_slice,
+                        )
+                    } else {
+                        (
+                            NativeAbMetrics::default(),
+                            analyze_sng_diagnostics(&bundle.sid, attr_slice, song_ref.total_rows),
+                        )
+                    };
+                    *out_report = rep;
+                    *out_ab = ab_metrics;
+                    if max_spans > 0 && !out_spans.is_null() {
+                        if let Some(dst) = slice_from_raw_mut_checked(out_spans, max_spans) {
+                            let copy_n = spans.len().min(dst.len());
+                            dst[..copy_n].copy_from_slice(&spans[..copy_n]);
+                        }
+                    }
+                    spans.len() as i32
+                }
+                Err(_) => -4,
+            }
+        }),
+    )
+}
+
+/// Renders stateless dry 48 kHz WAV file(s) (`sid_wav_path` and optional `ref_wav_path`) without
+/// mutating global `PLAYER` audio state. Returns `0` on success, `< 0` on error.
+///
+/// # Safety
+/// All non-null pointers must be valid, aligned, and readable for their stated counts.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_diag_render_ab_wavs(
+    song: *const NativeTrackerPreviewSong,
+    config: *const NativeDiagCaptureConfig,
+    sid_wav_path: *const c_char,
+    ref_wav_path: *const c_char,
+    sf2_path: *const c_char,
+    notes: *const MidiPreviewNote,
+    num_notes: usize,
+    ctrls: *const MidiPreviewCtrl,
+    num_ctrls: usize,
+) -> i32 {
+    ffi_guard(
+        -99,
+        AssertUnwindSafe(|| {
+            if song.is_null() {
+                return -1;
+            }
+            let cfg = if config.is_null() {
+                DiagCaptureConfig::default()
+            } else {
+                DiagCaptureConfig::from(&*config)
+            };
+            let song_ref = &*song;
+            let Some((
+                num_sids,
+                chip_6581,
+                n_sids,
+                row_times,
+                rows,
+                insts,
+                wt_l,
+                wt_r,
+                pt_l,
+                pt_r,
+                ft_l,
+                ft_r,
+                st_l,
+                st_r,
+            )) = unpack_tracker_song(song_ref)
+            else {
+                return -3;
+            };
+            let sf2_str = if sf2_path.is_null() {
+                ""
+            } else {
+                CStr::from_ptr(sf2_path).to_str().unwrap_or("")
+            };
+            let note_slice = if num_notes == 0 {
+                &[]
+            } else if let Some(s) = slice_from_raw_checked(notes, num_notes) {
+                s
+            } else {
+                return -5;
+            };
+            let ctrl_slice = if num_ctrls == 0 {
+                &[]
+            } else if let Some(s) = slice_from_raw_checked(ctrls, num_ctrls) {
+                s
+            } else {
+                return -6;
+            };
+
+            let Ok(bundle) = capture_ab_bundle(
+                num_sids,
+                &chip_6581[..n_sids],
+                song_ref.multispeed,
+                song_ref.muted_voice_mask,
+                song_ref.total_rows,
+                row_times,
+                rows,
+                insts,
+                wt_l,
+                wt_r,
+                pt_l,
+                pt_r,
+                ft_l,
+                ft_r,
+                st_l,
+                st_r,
+                song_ref.is_ntsc != 0,
+                &cfg,
+                sf2_str,
+                note_slice,
+                ctrl_slice,
+            ) else {
+                return -4;
+            };
+
+            if !sid_wav_path.is_null() {
+                if let Ok(p) = CStr::from_ptr(sid_wav_path).to_str() {
+                    if !p.trim().is_empty()
+                        && write_stereo_wav_16bit(
+                            p,
+                            &bundle.sid.sid_master_l,
+                            &bundle.sid.sid_master_r,
+                            bundle.sid.sample_rate,
+                        )
+                        .is_err()
+                    {
+                        return -7;
+                    }
+                }
+            }
+            if !ref_wav_path.is_null() {
+                if let (Ok(p), Some(ref r)) = (CStr::from_ptr(ref_wav_path).to_str(), bundle.reference) {
+                    if !p.trim().is_empty()
+                        && write_stereo_wav_16bit(
+                            p,
+                            &r.ref_master_l,
+                            &r.ref_master_r,
+                            r.sample_rate,
+                        )
+                        .is_err()
+                    {
+                        return -8;
+                    }
+                }
+            }
+            0
         }),
     )
 }

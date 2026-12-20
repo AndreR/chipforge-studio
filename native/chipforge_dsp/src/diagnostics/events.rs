@@ -17,6 +17,42 @@ pub enum FactorCode {
     Filter6581Imd = 12,
     Filter6581CornerRisk = 13,
     AdsrMissedAttack = 14,
+    OctaveOrArpError = 15,
+    EnvelopeMismatch = 16,
+    TimbreClash = 17,
+    MaskedInMix = 18,
+    OverpoweringInMix = 19,
+    SalienceNoteDrop = 20,
+    StereoPhaseCancel = 21,
+}
+
+impl FactorCode {
+    pub fn from_u16(v: u16) -> Self {
+        match v {
+            1 => Self::PitchDetune,
+            2 => Self::VibratoDrift,
+            3 => Self::RoughModulation,
+            4 => Self::DissonantClashIntra,
+            5 => Self::DissonantClashInter,
+            6 => Self::HarshSharpness,
+            7 => Self::ResonanceSpike,
+            8 => Self::IntrusiveDominance,
+            9 => Self::ClickGlitch,
+            10 => Self::SustainChop,
+            11 => Self::Filter6581Collapse,
+            12 => Self::Filter6581Imd,
+            13 => Self::Filter6581CornerRisk,
+            14 => Self::AdsrMissedAttack,
+            15 => Self::OctaveOrArpError,
+            16 => Self::EnvelopeMismatch,
+            17 => Self::TimbreClash,
+            18 => Self::MaskedInMix,
+            19 => Self::OverpoweringInMix,
+            20 => Self::SalienceNoteDrop,
+            21 => Self::StereoPhaseCancel,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// Severity tiers shared byte-for-byte with C# `DiagSeverity`.
@@ -40,6 +76,10 @@ pub enum FaultDomain {
     HardwarePolyphonyCeiling = 5,
 }
 
+pub const VITALITY_FLAG_BRIGHTNESS_COLLAPSED: u32 = 1 << 0;
+pub const VITALITY_FLAG_DUTY_THINNED: u32 = 1 << 1;
+pub const VITALITY_FLAG_TRANSIENT_CREST_LOST: u32 = 1 << 2;
+
 /// Blittable hygiene summary for standalone WAV analysis (`56` bytes, align `8`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -54,6 +94,28 @@ pub struct NativeWavHygieneReport {
     pub raw_peak: f32,
     pub dc_offset: f32,
     pub sub_rumble_db: f32,
+    pub _pad0: u32,
+}
+
+/// Blittable A/B comparison & anti-reward-hacking vitality metrics (`64` bytes, align `8`).
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeAbMetrics {
+    pub brightness_retention: f32,
+    pub sid_high_erb_share: f32,
+    pub voiced_duty_cycle: f32,
+    pub sid_active_voice_sec: f32,
+    pub transient_crest_ratio: f32,
+    pub sid_transient_crest: f32,
+    pub windowed_chroma_cosine_mean: f32,
+    pub salience_note_recall: f32,
+    pub macro_dynamics_corr: f32,
+    pub ceiling_constrained_frames: u32,
+    pub total_evaluated_frames: u32,
+    pub vitality_flags: u32,
+    pub ref_high_erb_share: f32,
+    pub ref_active_voice_sec: f32,
+    pub ref_transient_crest: f32,
     pub _pad0: u32,
 }
 
@@ -142,23 +204,7 @@ pub fn merge_defect_events(
 
     let flush = |acc: Acc, out: &mut Vec<NativeDefectSpan>| {
         let dur_ms = ((acc.span.end_frame.saturating_sub(acc.span.start_frame)) as f64 * 1000.0) / sr;
-        let min_ms = min_dur_for(match acc.span.factor_code {
-            1 => FactorCode::PitchDetune,
-            2 => FactorCode::VibratoDrift,
-            3 => FactorCode::RoughModulation,
-            4 => FactorCode::DissonantClashIntra,
-            5 => FactorCode::DissonantClashInter,
-            6 => FactorCode::HarshSharpness,
-            7 => FactorCode::ResonanceSpike,
-            8 => FactorCode::IntrusiveDominance,
-            9 => FactorCode::ClickGlitch,
-            10 => FactorCode::SustainChop,
-            11 => FactorCode::Filter6581Collapse,
-            12 => FactorCode::Filter6581Imd,
-            13 => FactorCode::Filter6581CornerRisk,
-            14 => FactorCode::AdsrMissedAttack,
-            _ => FactorCode::Unknown,
-        });
+        let min_ms = min_dur_for(FactorCode::from_u16(acc.span.factor_code));
         if dur_ms >= min_ms {
             let mut s = acc.span;
             s.mean_value = if acc.count > 0 {
@@ -260,6 +306,8 @@ mod tests {
     fn event_ffi_struct_layouts_match_spec() {
         assert_eq!(std::mem::size_of::<NativeWavHygieneReport>(), 56);
         assert_eq!(std::mem::align_of::<NativeWavHygieneReport>(), 8);
+        assert_eq!(std::mem::size_of::<NativeAbMetrics>(), 64);
+        assert_eq!(std::mem::align_of::<NativeAbMetrics>(), 8);
         assert_eq!(std::mem::size_of::<NativeDefectSpan>(), 80);
         assert_eq!(std::mem::align_of::<NativeDefectSpan>(), 8);
     }

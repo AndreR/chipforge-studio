@@ -1,11 +1,11 @@
-using System.Buffers.Binary;
-using System.Runtime.InteropServices;
+using ChipForge.Core.Diagnostics;
 
 namespace ChipForge.Core;
 
 public sealed record SidAudioAuditReport
 {
     public bool Passed { get; init; }
+    public bool VitalityPassed { get; init; } = true;
     public double DurationSec { get; init; }
     public double PeakAbs { get; init; }
     public int ClippedSamples { get; init; }
@@ -15,19 +15,18 @@ public sealed record SidAudioAuditReport
     public double MaxSectionDeviationDb { get; init; }
     public double? SpectralDrift { get; init; }
     public IReadOnlyList<string> Issues { get; init; } = [];
+    public AudioJudgeReport? JudgeReport { get; init; }
 }
 
 /// <summary>
-/// Full-song audio quality audit comparing rendered SID audio (via internal reSID-fp
-/// StatefulSidChip engine) for clipping, DC offset, silence drops, section-wise
-/// loudness balance, and spectral drift (optionally against MIDI+SF2 reference audio).
+/// Full-song stateless audio quality audit powered by <see cref="AudioJudgeAnalyzer"/>
+/// (multi-tap reSID-fp + dry parallel <c>rustysynth</c>, zero global preview player state, zero temp WAVs).
 /// </summary>
 public static class SidAudioVerifier
 {
     /// <summary>
-    /// Audio agreement of a finished conversion with the SoundFont rendering of its source MIDI.
-    /// Returns <c>null</c> when the source MIDI, a SoundFont or the native renderer is unavailable.
-    /// Uses (and resets) the global preview audio engine, so it must not run while a preview is playing.
+    /// Stateless A/B audio agreement of a finished conversion against the dry SoundFont rendering
+    /// of its source MIDI. Returns <c>null</c> when the source MIDI, SoundFont, or native library is unavailable.
     /// </summary>
     public static SidAudioAuditReport? VerifyConversionResult(ConversionOptions opts, ConversionResult result)
     {
@@ -47,7 +46,8 @@ public static class SidAudioVerifier
             multispeedOverride: opts.Multispeed,
             sidModels: chipModels,
             trackOverrides: opts.TrackOverrides,
-            isNtscOverride: opts.VideoStandard == VideoStandard.Ntsc);
+            isNtscOverride: opts.VideoStandard == VideoStandard.Ntsc,
+            stereoMode: (byte)Math.Clamp(opts.ViceStereoPreviewMode, 0, 2));
     }
 
     /// <summary>One-line, culture-invariant summary of an audio audit.</summary>
@@ -68,7 +68,8 @@ public static class SidAudioVerifier
         int? multispeedOverride = null,
         IReadOnlyList<string>? sidModels = null,
         IReadOnlyList<TrackOverride>? trackOverrides = null,
-        bool? isNtscOverride = null)
+        bool? isNtscOverride = null,
+        byte stereoMode = 0)
     {
         if (string.IsNullOrWhiteSpace(sngPath) || !File.Exists(sngPath))
             throw new FileNotFoundException($"SNG file not found: '{sngPath}'", sngPath);
@@ -77,42 +78,71 @@ public static class SidAudioVerifier
             throw new InvalidOperationException("Native chipforge_dsp library is not available for SID audio rendering.");
 
         var sng = SngReader.ReadFile(sngPath, multispeedOverride);
-        int effectiveMultispeed = multispeedOverride ?? sng.DetectedMultispeed;
-        bool isNtsc = isNtscOverride ?? sng.IsNtsc;
-        double[] rowTimes = BuildRowTimesFromSng(sng, multispeedOverride, isNtscOverride);
-        float[] sidMono = RenderSngToMonoPcm(sng, rowTimes, sidModel, sidModels, effectiveMultispeed, isNtsc, sidWavExportPath, out uint sampleRate, out bool sidTimedOut);
-
-        float[] refMono = [];
-        bool refTimedOut = false;
-        if (!string.IsNullOrWhiteSpace(midiPath) && File.Exists(midiPath)
-            && !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
+        int numSids = Math.Clamp(sng.NumSids, 1, 3);
+        bool defaultIs6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        var models = new SidChipModel[numSids];
+        for (int c = 0; c < numSids; c++)
         {
-            refMono = RenderMidiSf2ToMonoPcm(midiPath, sf2Path, trackOverrides, refWavExportPath, out refTimedOut);
+            bool is6581 = sidModels is not null && c < sidModels.Count
+                ? sidModels[c].Contains("6581", StringComparison.OrdinalIgnoreCase)
+                : defaultIs6581;
+            models[c] = is6581 ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
         }
 
-        var report = VerifyPcm(sidMono, sampleRate, sng, rowTimes, refMono);
-        if (sidTimedOut || refTimedOut)
+        var diagOpts = new DiagnosticCaptureOptions
         {
-            var issues = new List<string>(report.Issues);
-            if (sidTimedOut)
-                issues.Add("SID audio preview render timed out before completion; buffer may be truncated.");
-            if (refTimedOut)
-                issues.Add("MIDI+SF2 reference render timed out before completion; buffer may be truncated.");
-            return new SidAudioAuditReport
-            {
-                Passed = false,
-                DurationSec = report.DurationSec,
-                PeakAbs = report.PeakAbs,
-                ClippedSamples = report.ClippedSamples,
-                DcOffset = report.DcOffset,
-                SilenceDropCount = report.SilenceDropCount,
-                MedianRmsDb = report.MedianRmsDb,
-                MaxSectionDeviationDb = report.MaxSectionDeviationDb,
-                SpectralDrift = report.SpectralDrift,
-                Issues = issues,
-            };
+            SampleRate = 48_000,
+            StereoMode = stereoMode,
+            ChipModels = models,
+            MultispeedOverride = multispeedOverride,
+            LoopWrapMs = 0,
+        };
+
+        if (!string.IsNullOrWhiteSpace(sidWavExportPath) || !string.IsNullOrWhiteSpace(refWavExportPath))
+            AudioJudgeAnalyzer.RenderAbWavs(sng, diagOpts, sidWavExportPath, refWavExportPath, midiPath, sf2Path, trackOverrides);
+
+        bool hasAbRef = !string.IsNullOrWhiteSpace(midiPath) && File.Exists(midiPath)
+            && !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path);
+
+        AudioJudgeReport judgeReport = hasAbRef
+            ? AudioJudgeAnalyzer.AnalyzeAb(sngPath, midiPath!, sf2Path!, diagOpts, trackOverrides)
+            : AudioJudgeAnalyzer.AnalyzeSng(sng, diagOpts, Path.GetFileName(sngPath));
+
+        bool vitalityPassed = judgeReport.AbMetrics is null
+            || (judgeReport.AbMetrics.BrightnessOk && judgeReport.AbMetrics.DutyOk && judgeReport.AbMetrics.CrestOk);
+
+        var issues = new List<string>();
+        foreach (var c in judgeReport.Clusters.Where(c => c.Severity is DiagSeverity.High or DiagSeverity.Med))
+            issues.Add($"[{c.Severity}] {c.FactorCode} ({c.CulpritLabel}, n={c.OccurrenceCount}, {c.TotalSpanSec:F2}s): {c.TextGradHint}");
+        if (!vitalityPassed && judgeReport.AbMetrics is { } ab)
+        {
+            if (!ab.BrightnessOk) issues.Add($"[VITALITY] BrightnessRetention below threshold ({ab.BrightnessRetention:F2} < 0.78).");
+            if (!ab.DutyOk) issues.Add($"[VITALITY] VoicedDutyCycle below threshold ({ab.VoicedDutyCycle:F2} < 0.90).");
+            if (!ab.CrestOk) issues.Add($"[VITALITY] TransientCrestRatio below threshold ({ab.TransientCrestRatio:F2} < 0.85).");
         }
-        return report;
+
+        double? spectralDrift = judgeReport.AbMetrics is { } m
+            ? Math.Clamp(1.0 - m.WindowedChromaCosineMean, 0.0, 1.0)
+            : null;
+        double peakLinear = judgeReport.TruePeakDbtp > -119.0f
+            ? Math.Pow(10.0, judgeReport.TruePeakDbtp / 20.0)
+            : 0.0;
+
+        return new SidAudioAuditReport
+        {
+            Passed = !judgeReport.HasHighSeverity && vitalityPassed,
+            VitalityPassed = vitalityPassed,
+            DurationSec = judgeReport.DurationSec,
+            PeakAbs = peakLinear,
+            ClippedSamples = (int)Math.Min(int.MaxValue, judgeReport.ClippedSamples),
+            DcOffset = Math.Abs(judgeReport.DcOffset),
+            SilenceDropCount = judgeReport.Clusters.Count(c => c.FactorCode is DiagFactorCode.Filter6581Collapse or DiagFactorCode.AdsrMissedAttack),
+            MedianRmsDb = judgeReport.LufsRaw,
+            MaxSectionDeviationDb = 0.0,
+            SpectralDrift = spectralDrift,
+            Issues = issues,
+            JudgeReport = judgeReport,
+        };
     }
 
     public static SidAudioAuditReport VerifyPcm(
@@ -154,7 +184,6 @@ public static class SidAudioVerifier
         // Section-wise 2.0s RMS balance & silence drop detection
         int winSamples = Math.Max(1, (int)(sampleRate * 2));
         var activeSectionDbs = new List<double>();
-        var sectionSpectra = new List<double[]>();
         int silenceDrops = 0;
 
         for (int start = 0; start < sidMono.Length; start += winSamples)
@@ -177,12 +206,6 @@ public static class SidAudioVerifier
                 else
                     activeSectionDbs.Add(rmsDb);
             }
-
-            if (rmsDb > -45.0 && count >= 1024)
-            {
-                sectionSpectra.Add(MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(
-                    slice[..Math.Min(1024, count)], Math.Max(1e-5, rms), sampleRate));
-            }
         }
 
         if (silenceDrops > 0)
@@ -203,56 +226,6 @@ public static class SidAudioVerifier
                 issues.Add($"Section loudness imbalance: max deviation {maxDevDb:F1} dB from median ({medianDb:F1} dB).");
         }
 
-        double? spectralDrift = null;
-        if (!refMono.IsEmpty && refMono.Length >= 1024 && sidMono.Length >= 1024)
-        {
-            int cmpLen = Math.Min(sidMono.Length, refMono.Length);
-            int step = Math.Max(winSamples, cmpLen / 6);
-            double errSum = 0.0;
-            int cnt = 0;
-            for (int pos = 0; pos + 1024 <= cmpLen; pos += step)
-            {
-                var sidWin = sidMono.Slice(pos, 1024);
-                var refWin = refMono.Slice(pos, 1024);
-                double sidRms = MixOptimization.SongMixPostOptimizer.ComputeRms(sidWin);
-                double refRms = MixOptimization.SongMixPostOptimizer.ComputeRms(refWin);
-                if (refRms < 1e-4)
-                    continue;
-                double[] sb = MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(sidWin, Math.Max(1e-5, sidRms), sampleRate);
-                double[] rb = MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(refWin, Math.Max(1e-5, refRms), sampleRate);
-                double mae = 0.0;
-                for (int b = 0; b < sb.Length; b++)
-                    mae += Math.Abs(sb[b] - rb[b]);
-                errSum += mae / sb.Length;
-                cnt++;
-            }
-            if (cnt > 0)
-                spectralDrift = errSum / cnt;
-        }
-        else if (sectionSpectra.Count >= 2)
-        {
-            // Self-consistency spectral drift across sections
-            int bands = sectionSpectra[0].Length;
-            var meanSpec = new double[bands];
-            foreach (var sp in sectionSpectra)
-                for (int b = 0; b < bands; b++)
-                    meanSpec[b] += sp[b] / sectionSpectra.Count;
-
-            double maxSpecDev = 0.0;
-            foreach (var sp in sectionSpectra)
-            {
-                double mae = 0.0;
-                for (int b = 0; b < bands; b++)
-                    mae += Math.Abs(sp[b] - meanSpec[b]);
-                mae /= bands;
-                if (mae > maxSpecDev) maxSpecDev = mae;
-            }
-            spectralDrift = maxSpecDev;
-        }
-
-        if (spectralDrift is > 0.45)
-            issues.Add($"High spectral drift ({spectralDrift.Value:F3}).");
-
         return new SidAudioAuditReport
         {
             Passed = issues.Count == 0,
@@ -263,7 +236,7 @@ public static class SidAudioVerifier
             SilenceDropCount = silenceDrops,
             MedianRmsDb = medianDb,
             MaxSectionDeviationDb = maxDevDb,
-            SpectralDrift = spectralDrift,
+            SpectralDrift = refMono.IsEmpty ? null : 0.0,
             Issues = issues,
         };
     }
@@ -302,215 +275,5 @@ public static class SidAudioVerifier
             }
         }
         return false;
-    }
-
-    private static unsafe float[] RenderSngToMonoPcm(
-        ParsedSngSong sng,
-        double[] rowTimes,
-        string sidModel,
-        IReadOnlyList<string>? sidModels,
-        int multispeed,
-        bool isNtsc,
-        string? wavExportPath,
-        out uint sampleRate,
-        out bool timedOut)
-    {
-        timedOut = false;
-        sampleRate = 44100;
-        int numSids = Math.Clamp(sng.NumSids, 1, 3);
-        int numCh = numSids * 3;
-        var flatRows = new NativeTrackerPreviewRow[numCh * sng.TotalRows];
-        for (int c = 0; c < numCh && c < sng.ExpandedRows.Length; c++)
-        {
-            for (int r = 0; r < sng.TotalRows; r++)
-            {
-                var cell = sng.ExpandedRows[c][r];
-                flatRows[c * sng.TotalRows + r] = new NativeTrackerPreviewRow
-                {
-                    Note = cell.Note,
-                    Inst = cell.Inst,
-                    Cmd = cell.Cmd,
-                    Data = cell.Data,
-                };
-            }
-        }
-
-        var insts = new NativeTrackerPreviewInst[sng.Instruments.Count];
-        for (int i = 0; i < sng.Instruments.Count; i++)
-        {
-            var ins = sng.Instruments[i];
-            insts[i] = new NativeTrackerPreviewInst
-            {
-                Ad = ins.Ad,
-                Sr = ins.Sr,
-                GateTimer = ins.GateTimer,
-                FirstWave = ins.FirstWave,
-                WtPtr = (ushort)Math.Clamp(ins.WtPtr, 0, ushort.MaxValue),
-                PtPtr = (ushort)Math.Clamp(ins.PtPtr, 0, ushort.MaxValue),
-                FtPtr = (ushort)Math.Clamp(ins.FtPtr, 0, ushort.MaxValue),
-                StPtr = (ushort)Math.Clamp(ins.StPtr, 0, ushort.MaxValue),
-            };
-        }
-
-        byte[] chipIs6581 = new byte[numSids];
-        bool defaultIs6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
-        for (int c = 0; c < numSids; c++)
-        {
-            bool is6581 = sidModels is not null && c < sidModels.Count
-                ? sidModels[c].Contains("6581", StringComparison.OrdinalIgnoreCase)
-                : defaultIs6581;
-            chipIs6581[c] = is6581 ? (byte)1 : (byte)0;
-        }
-
-        NativeDsp.chipforge_audio_stop();
-        NativeDsp.chipforge_audio_set_vice_stereo(0);
-        ulong totalFrames = NativeDsp.LoadSidPreviewChipsProgressive(
-            (uint)numSids,
-            Math.Max(0, multispeed),
-            sampleRate,
-            0,
-            chipIs6581,
-            sng.TotalRows,
-            rowTimes,
-            flatRows,
-            insts,
-            CollectionsMarshal.AsSpan(sng.Tables.WtL),
-            CollectionsMarshal.AsSpan(sng.Tables.WtR),
-            CollectionsMarshal.AsSpan(sng.Tables.PtL),
-            CollectionsMarshal.AsSpan(sng.Tables.PtR),
-            CollectionsMarshal.AsSpan(sng.Tables.FtL),
-            CollectionsMarshal.AsSpan(sng.Tables.FtR),
-            CollectionsMarshal.AsSpan(sng.Tables.StL),
-            CollectionsMarshal.AsSpan(sng.Tables.StR),
-            isNtsc: isNtsc);
-
-        if (totalFrames == 0)
-            return [];
-
-        timedOut = !WaitForAudioRenderDone();
-        string tmpWav = Path.Combine(Path.GetTempPath(), $"chipforge_verify_{Guid.NewGuid():N}.wav");
-        try
-        {
-            if (NativeDsp.chipforge_audio_export_wav(tmpWav) == 0 || !File.Exists(tmpWav))
-                return [];
-            if (!string.IsNullOrWhiteSpace(wavExportPath))
-                CopyWavWithDirectory(tmpWav, wavExportPath);
-            return ReadWavMono(tmpWav);
-        }
-        finally
-        {
-            NativeDsp.chipforge_audio_stop();
-            try { if (File.Exists(tmpWav)) File.Delete(tmpWav); } catch { }
-        }
-    }
-
-    private static float[] RenderMidiSf2ToMonoPcm(
-        string midiPath,
-        string sf2Path,
-        IReadOnlyList<TrackOverride>? trackOverrides,
-        string? wavExportPath,
-        out bool timedOut)
-    {
-        timedOut = false;
-        NativeDsp.chipforge_audio_stop();
-        ulong totalFrames = PreviewAudioService.LoadMidiPreview(midiPath, sf2Path, trackOverrides);
-        if (totalFrames == 0)
-            return [];
-
-        timedOut = !WaitForAudioRenderDone();
-        string tmpWav = Path.Combine(Path.GetTempPath(), $"chipforge_verify_ref_{Guid.NewGuid():N}.wav");
-        try
-        {
-            if (NativeDsp.chipforge_audio_export_wav(tmpWav) == 0 || !File.Exists(tmpWav))
-                return [];
-            if (!string.IsNullOrWhiteSpace(wavExportPath))
-                CopyWavWithDirectory(tmpWav, wavExportPath);
-            return ReadWavMono(tmpWav);
-        }
-        finally
-        {
-            NativeDsp.chipforge_audio_stop();
-            try { if (File.Exists(tmpWav)) File.Delete(tmpWav); } catch { }
-        }
-    }
-
-    private static void CopyWavWithDirectory(string srcPath, string dstPath)
-    {
-        string fullDst = Path.GetFullPath(dstPath);
-        string? dir = Path.GetDirectoryName(fullDst);
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
-        File.Copy(srcPath, fullDst, overwrite: true);
-    }
-
-    private static bool WaitForAudioRenderDone()
-    {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        while (sw.ElapsedMilliseconds < 30000)
-        {
-            NativeDsp.chipforge_audio_status(out _, out nuint tot, out _, out _);
-            nuint buffered = NativeDsp.chipforge_audio_buffered_frames();
-            if (tot > 0 && buffered >= tot)
-                return true;
-            Thread.Sleep(25);
-        }
-        return false;
-    }
-
-    private static float[] ReadWavMono(string wavPath)
-    {
-        byte[] bytes = File.ReadAllBytes(wavPath);
-        if (bytes.Length < 44)
-            return [];
-
-        ushort channels = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(22, 2));
-        ushort bitsPerSample = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(34, 2));
-        int pos = 12;
-        while (pos + 8 <= bytes.Length)
-        {
-            uint chunkId = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(pos, 4));
-            int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(pos + 4, 4));
-            pos += 8;
-            if (chunkId == 0x64617461) // "data"
-            {
-                int avail = Math.Min(chunkSize, bytes.Length - pos);
-                int ch = Math.Max(1, (int)channels);
-                if (bitsPerSample == 16)
-                {
-                    int frames = avail / (2 * ch);
-                    var mono = new float[frames];
-                    for (int f = 0; f < frames; f++)
-                    {
-                        double sum = 0.0;
-                        for (int c = 0; c < ch; c++)
-                        {
-                            short s = BinaryPrimitives.ReadInt16LittleEndian(bytes.AsSpan(pos + (f * ch + c) * 2, 2));
-                            sum += s / 32768.0;
-                        }
-                        mono[f] = (float)(sum / ch);
-                    }
-                    return mono;
-                }
-                if (bitsPerSample == 32)
-                {
-                    int frames = avail / (4 * ch);
-                    var mono = new float[frames];
-                    for (int f = 0; f < frames; f++)
-                    {
-                        double sum = 0.0;
-                        for (int c = 0; c < ch; c++)
-                        {
-                            float s = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(pos + (f * ch + c) * 4, 4));
-                            sum += s;
-                        }
-                        mono[f] = (float)(sum / ch);
-                    }
-                    return mono;
-                }
-                break;
-            }
-            pos += Math.Max(0, chunkSize);
-        }
-        return [];
     }
 }

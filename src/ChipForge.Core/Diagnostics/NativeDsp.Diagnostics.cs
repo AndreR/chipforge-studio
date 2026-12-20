@@ -119,6 +119,44 @@ public enum DiagFactorCode : ushort
     Filter6581Imd = 12,
     Filter6581CornerRisk = 13,
     AdsrMissedAttack = 14,
+    OctaveOrArpError = 15,
+    EnvelopeMismatch = 16,
+    TimbreClash = 17,
+    MaskedInMix = 18,
+    OverpoweringInMix = 19,
+    SalienceNoteDrop = 20,
+    StereoPhaseCancel = 21,
+}
+
+public static class DiagVitalityFlags
+{
+    public const uint BrightnessCollapsed = 1u << 0;
+    public const uint DutyThinned = 1u << 1;
+    public const uint TransientCrestLost = 1u << 2;
+}
+
+/// <summary>
+/// Blittable A/B comparison &amp; anti-reward-hacking vitality metrics matching Rust <c>NativeAbMetrics</c> (64 bytes, align 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Size = 64)]
+public struct NativeAbMetrics
+{
+    public float BrightnessRetention;
+    public float SidHighErbShare;
+    public float VoicedDutyCycle;
+    public float SidActiveVoiceSec;
+    public float TransientCrestRatio;
+    public float SidTransientCrest;
+    public float WindowedChromaCosineMean;
+    public float SalienceNoteRecall;
+    public float MacroDynamicsCorr;
+    public uint CeilingConstrainedFrames;
+    public uint TotalEvaluatedFrames;
+    public uint VitalityFlags;
+    public float RefHighErbShare;
+    public float RefActiveVoiceSec;
+    public float RefTransientCrest;
+    public uint Pad0;
 }
 
 public enum DiagSeverity : byte
@@ -230,4 +268,32 @@ public static unsafe partial class NativeDsp
         NativeDiagCaptureReport* outReport,
         NativeDefectSpan* outSpans,
         nuint maxSpans);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int chipforge_diag_analyze_ab(
+        NativeTrackerPreviewSong* song,
+        NativeDiagCaptureConfig* config,
+        NativeTickAttribution* attrs,
+        nuint attrLen,
+        string? sf2Path,
+        NativeMidiPreviewNote* notes,
+        nuint numNotes,
+        NativeMidiPreviewCtrl* ctrls,
+        nuint numCtrls,
+        NativeDiagCaptureReport* outReport,
+        NativeAbMetrics* outAb,
+        NativeDefectSpan* outSpans,
+        nuint maxSpans);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int chipforge_diag_render_ab_wavs(
+        NativeTrackerPreviewSong* song,
+        NativeDiagCaptureConfig* config,
+        string? sidWavPath,
+        string? refWavPath,
+        string? sf2Path,
+        NativeMidiPreviewNote* notes,
+        nuint numNotes,
+        NativeMidiPreviewCtrl* ctrls,
+        nuint numCtrls);
 }

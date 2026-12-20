@@ -45,6 +45,29 @@ public sealed class DefectCluster
     public required string TextGradHint { get; init; }
 }
 
+public sealed class AbVitalityMetrics
+{
+    public float BrightnessRetention { get; init; } = 1.0f;
+    public float SidHighErbShare { get; init; }
+    public float RefHighErbShare { get; init; }
+    public float VoicedDutyCycle { get; init; } = 1.0f;
+    public float SidActiveVoiceSec { get; init; }
+    public float RefActiveVoiceSec { get; init; }
+    public float TransientCrestRatio { get; init; } = 1.0f;
+    public float SidTransientCrest { get; init; }
+    public float RefTransientCrest { get; init; }
+    public float WindowedChromaCosineMean { get; init; } = 1.0f;
+    public float SalienceNoteRecall { get; init; } = 1.0f;
+    public float MacroDynamicsCorr { get; init; } = 1.0f;
+    public uint CeilingConstrainedFrames { get; init; }
+    public uint TotalEvaluatedFrames { get; init; }
+    public uint VitalityFlags { get; init; }
+
+    public bool BrightnessOk => (VitalityFlags & DiagVitalityFlags.BrightnessCollapsed) == 0;
+    public bool DutyOk => (VitalityFlags & DiagVitalityFlags.DutyThinned) == 0;
+    public bool CrestOk => (VitalityFlags & DiagVitalityFlags.TransientCrestLost) == 0;
+}
+
 public sealed class AudioJudgeReport
 {
     public required string Mode { get; init; }
@@ -62,6 +85,7 @@ public sealed class AudioJudgeReport
     public string HardwareLabel { get; init; } = "";
     public long LoopSeamFrame { get; init; } = -1;
     public float LoopSeamMaxStep { get; init; }
+    public AbVitalityMetrics? AbMetrics { get; init; }
     public required IReadOnlyList<DefectCluster> Clusters { get; init; }
 
     public bool HasHighSeverity => Clusters.Any(c => c.Severity == DiagSeverity.High);
@@ -176,6 +200,122 @@ public static class AudioJudgeAnalyzer
             LoopSeamMaxStep = rep.LoopSeamMaxStep,
             Clusters = clusters,
         };
+    }
+
+    public static AudioJudgeReport AnalyzeAb(
+        string sngPath,
+        string midiPath,
+        string sf2Path,
+        DiagnosticCaptureOptions? options = null,
+        IReadOnlyList<TrackOverride>? trackOverrides = null,
+        TickAttributionMap? attribution = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sngPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(midiPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sf2Path);
+        var opts = options ?? new DiagnosticCaptureOptions();
+        var sng = SngReader.ReadFile(sngPath, multispeedOverride: opts.MultispeedOverride);
+        var convOpts = new ConversionOptions
+        {
+            MidiPath = midiPath,
+            SngPath = sngPath,
+            SoundFontPath = sf2Path,
+            NumSids = sng.NumSids,
+            Multispeed = opts.MultispeedOverride ?? sng.DetectedMultispeed,
+            TrackOverrides = trackOverrides,
+        };
+        var convRes = new ConversionResult { SngPath = sngPath };
+        var attr = attribution ?? TickAttributionMap.FromConversion(convOpts, convRes, sng);
+        return AnalyzeAb(sng, midiPath, sf2Path, opts, trackOverrides, attr, Path.GetFileName(midiPath));
+    }
+
+    public static AudioJudgeReport AnalyzeAb(
+        ParsedSngSong sng,
+        string midiPath,
+        string sf2Path,
+        DiagnosticCaptureOptions? options = null,
+        IReadOnlyList<TrackOverride>? trackOverrides = null,
+        TickAttributionMap? attribution = null,
+        string? sourceName = null)
+    {
+        ArgumentNullException.ThrowIfNull(sng);
+        ArgumentException.ThrowIfNullOrWhiteSpace(midiPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sf2Path);
+        var opts = options ?? new DiagnosticCaptureOptions();
+        var attr = attribution ?? TickAttributionMap.FromParsedSng(sng);
+        var (notes, ctrls) = AudioJudgeCaptureService.ExtractDryMidiEvents(midiPath, trackOverrides);
+        var (rep, ab, spans) = InvokeAnalyzeAb(sng, opts, attr, sf2Path, notes, ctrls);
+
+        double sr = Math.Max(1u, rep.SampleRate);
+        double durSec = rep.TotalFrames / sr;
+        double activeStart = rep.FirstActiveFrame / sr;
+        double activeEnd = rep.LastActiveFrame / sr;
+        double activeDur = Math.Max(0.01, activeEnd > activeStart ? activeEnd - activeStart : durSec);
+
+        var clusters = BuildClusters(spans, rep.SampleRate, activeDur, attr);
+        int ms = opts.MultispeedOverride ?? sng.DetectedMultispeed;
+        string hw = FormatHardwareLabel(sng.NumSids, opts.ChipModels, sng.IsNtsc, ms);
+
+        return new AudioJudgeReport
+        {
+            Mode = "AB_MID_SF2_SID",
+            SourceName = sourceName ?? sng.Title,
+            SampleRate = rep.SampleRate,
+            DurationSec = durSec,
+            ActiveStartSec = activeStart,
+            ActiveEndSec = activeEnd,
+            LufsRaw = rep.SidLufsRaw,
+            TruePeakDbtp = rep.SidTruePeakDbtp,
+            DcOffset = rep.SidDcOffset,
+            SubRumbleDb = rep.SidSubRumbleDb,
+            ClippedSamples = rep.SidClippedSamples,
+            NumSids = (int)rep.NumSids,
+            HardwareLabel = hw,
+            LoopSeamFrame = rep.LoopSeamFrame,
+            LoopSeamMaxStep = rep.LoopSeamMaxStep,
+            AbMetrics = new AbVitalityMetrics
+            {
+                BrightnessRetention = ab.BrightnessRetention,
+                SidHighErbShare = ab.SidHighErbShare,
+                RefHighErbShare = ab.RefHighErbShare,
+                VoicedDutyCycle = ab.VoicedDutyCycle,
+                SidActiveVoiceSec = ab.SidActiveVoiceSec,
+                RefActiveVoiceSec = ab.RefActiveVoiceSec,
+                TransientCrestRatio = ab.TransientCrestRatio,
+                SidTransientCrest = ab.SidTransientCrest,
+                RefTransientCrest = ab.RefTransientCrest,
+                WindowedChromaCosineMean = ab.WindowedChromaCosineMean,
+                SalienceNoteRecall = ab.SalienceNoteRecall,
+                MacroDynamicsCorr = ab.MacroDynamicsCorr,
+                CeilingConstrainedFrames = ab.CeilingConstrainedFrames,
+                TotalEvaluatedFrames = ab.TotalEvaluatedFrames,
+                VitalityFlags = ab.VitalityFlags,
+            },
+            Clusters = clusters,
+        };
+    }
+
+    /// <summary>
+    /// Statelessly exports dry 48 kHz WAV file(s) without mutating global <see cref="PreviewAudioService"/> state.
+    /// </summary>
+    public static void RenderAbWavs(
+        ParsedSngSong sng,
+        DiagnosticCaptureOptions opts,
+        string? sidWavPath,
+        string? refWavPath,
+        string? midiPath,
+        string? sf2Path,
+        IReadOnlyList<TrackOverride>? trackOverrides = null)
+    {
+        ArgumentNullException.ThrowIfNull(sng);
+        NativeMidiPreviewNote[] notes = [];
+        NativeMidiPreviewCtrl[] ctrls = [];
+        if (!string.IsNullOrWhiteSpace(midiPath) && File.Exists(midiPath)
+            && !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
+        {
+            (notes, ctrls) = AudioJudgeCaptureService.ExtractDryMidiEvents(midiPath, trackOverrides);
+        }
+        InvokeRenderAbWavs(sng, opts, sidWavPath, refWavPath, sf2Path, notes, ctrls);
     }
 
     private static string FormatHardwareLabel(int numSids, SidChipModel[]? models, bool isNtsc, int ms)
@@ -424,6 +564,20 @@ public static class AudioJudgeAnalyzer
             $"6581 filter cutoff lies close to bias-corner collapse; give extra cutoff margin for dark/bright 6581 chips.",
         DiagFactorCode.AdsrMissedAttack =>
             $"Ensure {culprit} has audible attack & physical hard-restart gap before retrigger (avoid stalled AD=0xF0/SR=0x00).",
+        DiagFactorCode.OctaveOrArpError =>
+            $"Check {culprit} octave transpose / arpeggio chord intervals against dry SF2 reference (delta={peakVal:0.00}).",
+        DiagFactorCode.EnvelopeMismatch =>
+            $"Match {culprit} ADSR decay/sustain envelope to SF2 note contour (sone delta={peakVal:0.00}).",
+        DiagFactorCode.TimbreClash =>
+            $"Bring {culprit} harmonic brightness/waveform closer to its SF2 timbral role (centroid/f0={peakVal:0.0}).",
+        DiagFactorCode.MaskedInMix =>
+            $"Lower {target ?? "masker"} energy in {fLo:0}..{fHi:0} Hz (LP cutoff or quieter waveform) OR raise {culprit} presence (dSMR={peakVal:0.0} dB).",
+        DiagFactorCode.OverpoweringInMix =>
+            $"Attenuate {culprit} mix presence ({peakVal:+0.0;-0.0} dB dSMR) so competing channels remain balanced.",
+        DiagFactorCode.SalienceNoteDrop =>
+            $"Preserve top-salience melody/bass voice around {fLo:0} Hz in voice allocator (idle/lower-salience voice available).",
+        DiagFactorCode.StereoPhaseCancel =>
+            $"Check multi-SID stereo panning/detune polarity to avoid mono cancellation ({peakVal:0.0} dB in {fLo:0}..{fHi:0} Hz).",
         _ => $"Inspect {culprit} around {fLo:0}..{fHi:0} Hz.",
     };
 
@@ -697,6 +851,346 @@ public static class AudioJudgeAnalyzer
                 }
                 return (report, buf.Take(total).ToArray());
             }
+        }
+    }
+
+    private static unsafe (NativeDiagCaptureReport Report, NativeAbMetrics Ab, NativeDefectSpan[] Spans) InvokeAnalyzeAb(
+        ParsedSngSong sng,
+        DiagnosticCaptureOptions opts,
+        TickAttributionMap attr,
+        string sf2Path,
+        ReadOnlySpan<NativeMidiPreviewNote> notes,
+        ReadOnlySpan<NativeMidiPreviewCtrl> ctrls)
+    {
+        int nSids = Math.Clamp(sng.NumSids, 1, 3);
+        int nCh = nSids * 3;
+        int totalRows = sng.TotalRows;
+        int ms = opts.MultispeedOverride ?? sng.DetectedMultispeed;
+        double frameHz = sng.IsNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
+
+        var chip6581 = new byte[nSids];
+        if (opts.ChipModels is { Length: > 0 })
+        {
+            for (int c = 0; c < nSids; c++)
+            {
+                var model = c < opts.ChipModels.Length ? opts.ChipModels[c] : opts.ChipModels[^1];
+                chip6581[c] = (byte)(model == SidChipModel.Mos6581 ? 1 : 0);
+            }
+        }
+
+        var rowTimes = SngReader.ComputeRowTimestamps(sng.ExpandedRows, sng.Tables, totalRows, tickHz, sng.InitialTempoTicks);
+        var rows = new NativeTrackerPreviewRow[nCh * totalRows];
+        for (int ch = 0; ch < nCh; ch++)
+        {
+            var col = ch < sng.ExpandedRows.Length ? sng.ExpandedRows[ch] : [];
+            int dstBase = ch * totalRows;
+            for (int r = 0; r < totalRows; r++)
+            {
+                var cell = r < col.Length ? col[r] : TrackerRow.Empty;
+                rows[dstBase + r] = new NativeTrackerPreviewRow
+                {
+                    Note = cell.Note,
+                    Inst = cell.Inst,
+                    Cmd = cell.Cmd,
+                    Data = cell.Data,
+                };
+            }
+        }
+
+        var insts = new NativeTrackerPreviewInst[sng.Instruments.Count];
+        for (int i = 0; i < sng.Instruments.Count; i++)
+        {
+            var ins = sng.Instruments[i];
+            insts[i] = new NativeTrackerPreviewInst
+            {
+                Ad = ins.Ad,
+                Sr = ins.Sr,
+                GateTimer = ins.GateTimer,
+                FirstWave = ins.FirstWave,
+                VibDelay = ins.VibDelay,
+                IsPerNoteFilter = (byte)(ins.IsPerNoteFilter ? 1 : 0),
+                Pad = 0,
+                WtPtr = (ushort)Math.Clamp(ins.WtPtr, 0, ushort.MaxValue),
+                PtPtr = (ushort)Math.Clamp(ins.PtPtr, 0, ushort.MaxValue),
+                FtPtr = (ushort)Math.Clamp(ins.FtPtr, 0, ushort.MaxValue),
+                StPtr = (ushort)Math.Clamp(ins.StPtr, 0, ushort.MaxValue),
+            };
+        }
+
+        byte[] wtL = sng.Tables.WtL.ToArray();
+        byte[] wtR = sng.Tables.WtR.ToArray();
+        byte[] ptL = sng.Tables.PtL.ToArray();
+        byte[] ptR = sng.Tables.PtR.ToArray();
+        byte[] ftL = sng.Tables.FtL.ToArray();
+        byte[] ftR = sng.Tables.FtR.ToArray();
+        byte[] stL = sng.Tables.StL.ToArray();
+        byte[] stR = sng.Tables.StR.ToArray();
+        nuint wtLen = (nuint)Math.Min(wtL.Length, wtR.Length);
+        nuint ptLen = (nuint)Math.Min(ptL.Length, ptR.Length);
+        nuint ftLen = (nuint)Math.Min(ftL.Length, ftR.Length);
+        nuint stLen = (nuint)Math.Min(stL.Length, stR.Length);
+
+        int loopRow = opts.LoopRowOverride ?? attr.LoopRow;
+        uint wrapMs = loopRow >= 0 && loopRow < totalRows ? opts.LoopWrapMs : 0u;
+        var cfg = NativeDiagCaptureConfig.CreateDefault(
+            opts.SampleRate,
+            opts.StereoMode,
+            opts.NormalizeLufs,
+            opts.TargetLufs,
+            opts.PrerollMs,
+            opts.LfsrSeed,
+            loopRow,
+            wrapMs);
+
+        fixed (byte* pChip6581 = chip6581)
+        fixed (double* pRowTimes = rowTimes)
+        fixed (NativeTrackerPreviewRow* pRows = rows)
+        fixed (NativeTrackerPreviewInst* pInsts = insts)
+        fixed (byte* pWtL = wtL)
+        fixed (byte* pWtR = wtR)
+        fixed (byte* pPtL = ptL)
+        fixed (byte* pPtR = ptR)
+        fixed (byte* pFtL = ftL)
+        fixed (byte* pFtR = ftR)
+        fixed (byte* pStL = stL)
+        fixed (byte* pStR = stR)
+        fixed (NativeTickAttribution* pAttrs = attr.Cells)
+        fixed (NativeMidiPreviewNote* pNotes = notes)
+        fixed (NativeMidiPreviewCtrl* pCtrls = ctrls)
+        {
+            var song = new NativeTrackerPreviewSong
+            {
+                NumSids = (uint)nSids,
+                Multispeed = ms,
+                SampleRate = cfg.SampleRate,
+                MutedVoiceMask = opts.MutedVoiceMask,
+                IsNtsc = (byte)(sng.IsNtsc ? 1 : 0),
+                Pad0 = 0,
+                ChipIs6581 = pChip6581,
+                TotalRows = (nuint)totalRows,
+                RowTimes = pRowTimes,
+                Rows = pRows,
+                Insts = pInsts,
+                NumInsts = (nuint)insts.Length,
+                WtL = wtLen > 0 ? pWtL : null,
+                WtR = wtLen > 0 ? pWtR : null,
+                WtLen = wtLen,
+                PtL = ptLen > 0 ? pPtL : null,
+                PtR = ptLen > 0 ? pPtR : null,
+                PtLen = ptLen,
+                FtL = ftLen > 0 ? pFtL : null,
+                FtR = ftLen > 0 ? pFtR : null,
+                FtLen = ftLen,
+                StL = stLen > 0 ? pStL : null,
+                StR = stLen > 0 ? pStR : null,
+                StLen = stLen,
+            };
+
+            NativeDiagCaptureReport report = default;
+            NativeAbMetrics ab = default;
+            int cap = 1024;
+            var buf = new NativeDefectSpan[cap];
+            fixed (NativeDefectSpan* pOut = buf)
+            {
+                int total = NativeDsp.chipforge_diag_analyze_ab(
+                    &song,
+                    &cfg,
+                    attr.Cells.Length > 0 ? pAttrs : null,
+                    (nuint)attr.Cells.Length,
+                    sf2Path,
+                    notes.IsEmpty ? null : pNotes,
+                    (nuint)notes.Length,
+                    ctrls.IsEmpty ? null : pCtrls,
+                    (nuint)ctrls.Length,
+                    &report,
+                    &ab,
+                    pOut,
+                    (nuint)cap);
+                if (total < 0)
+                    throw new InvalidOperationException($"chipforge_diag_analyze_ab failed with error code {total}.");
+                if (total > cap)
+                {
+                    buf = new NativeDefectSpan[total];
+                    fixed (NativeDefectSpan* pOut2 = buf)
+                    {
+                        total = NativeDsp.chipforge_diag_analyze_ab(
+                            &song,
+                            &cfg,
+                            attr.Cells.Length > 0 ? pAttrs : null,
+                            (nuint)attr.Cells.Length,
+                            sf2Path,
+                            notes.IsEmpty ? null : pNotes,
+                            (nuint)notes.Length,
+                            ctrls.IsEmpty ? null : pCtrls,
+                            (nuint)ctrls.Length,
+                            &report,
+                            &ab,
+                            pOut2,
+                            (nuint)total);
+                        if (total < 0)
+                            throw new InvalidOperationException($"chipforge_diag_analyze_ab failed with error code {total}.");
+                    }
+                }
+                return (report, ab, buf.Take(total).ToArray());
+            }
+        }
+    }
+
+    private static unsafe void InvokeRenderAbWavs(
+        ParsedSngSong sng,
+        DiagnosticCaptureOptions opts,
+        string? sidWavPath,
+        string? refWavPath,
+        string? sf2Path,
+        ReadOnlySpan<NativeMidiPreviewNote> notes,
+        ReadOnlySpan<NativeMidiPreviewCtrl> ctrls)
+    {
+        int nSids = Math.Clamp(sng.NumSids, 1, 3);
+        int nCh = nSids * 3;
+        int totalRows = sng.TotalRows;
+        int ms = opts.MultispeedOverride ?? sng.DetectedMultispeed;
+        double frameHz = sng.IsNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
+
+        var chip6581 = new byte[nSids];
+        if (opts.ChipModels is { Length: > 0 })
+        {
+            for (int c = 0; c < nSids; c++)
+            {
+                var model = c < opts.ChipModels.Length ? opts.ChipModels[c] : opts.ChipModels[^1];
+                chip6581[c] = (byte)(model == SidChipModel.Mos6581 ? 1 : 0);
+            }
+        }
+
+        var rowTimes = SngReader.ComputeRowTimestamps(sng.ExpandedRows, sng.Tables, totalRows, tickHz, sng.InitialTempoTicks);
+        var rows = new NativeTrackerPreviewRow[nCh * totalRows];
+        for (int ch = 0; ch < nCh; ch++)
+        {
+            var col = ch < sng.ExpandedRows.Length ? sng.ExpandedRows[ch] : [];
+            int dstBase = ch * totalRows;
+            for (int r = 0; r < totalRows; r++)
+            {
+                var cell = r < col.Length ? col[r] : TrackerRow.Empty;
+                rows[dstBase + r] = new NativeTrackerPreviewRow
+                {
+                    Note = cell.Note,
+                    Inst = cell.Inst,
+                    Cmd = cell.Cmd,
+                    Data = cell.Data,
+                };
+            }
+        }
+
+        var insts = new NativeTrackerPreviewInst[sng.Instruments.Count];
+        for (int i = 0; i < sng.Instruments.Count; i++)
+        {
+            var ins = sng.Instruments[i];
+            insts[i] = new NativeTrackerPreviewInst
+            {
+                Ad = ins.Ad,
+                Sr = ins.Sr,
+                GateTimer = ins.GateTimer,
+                FirstWave = ins.FirstWave,
+                VibDelay = ins.VibDelay,
+                IsPerNoteFilter = (byte)(ins.IsPerNoteFilter ? 1 : 0),
+                Pad = 0,
+                WtPtr = (ushort)Math.Clamp(ins.WtPtr, 0, ushort.MaxValue),
+                PtPtr = (ushort)Math.Clamp(ins.PtPtr, 0, ushort.MaxValue),
+                FtPtr = (ushort)Math.Clamp(ins.FtPtr, 0, ushort.MaxValue),
+                StPtr = (ushort)Math.Clamp(ins.StPtr, 0, ushort.MaxValue),
+            };
+        }
+
+        byte[] wtL = sng.Tables.WtL.ToArray();
+        byte[] wtR = sng.Tables.WtR.ToArray();
+        byte[] ptL = sng.Tables.PtL.ToArray();
+        byte[] ptR = sng.Tables.PtR.ToArray();
+        byte[] ftL = sng.Tables.FtL.ToArray();
+        byte[] ftR = sng.Tables.FtR.ToArray();
+        byte[] stL = sng.Tables.StL.ToArray();
+        byte[] stR = sng.Tables.StR.ToArray();
+        nuint wtLen = (nuint)Math.Min(wtL.Length, wtR.Length);
+        nuint ptLen = (nuint)Math.Min(ptL.Length, ptR.Length);
+        nuint ftLen = (nuint)Math.Min(ftL.Length, ftR.Length);
+        nuint stLen = (nuint)Math.Min(stL.Length, stR.Length);
+
+        var cfg = NativeDiagCaptureConfig.CreateDefault(
+            opts.SampleRate,
+            opts.StereoMode,
+            opts.NormalizeLufs,
+            opts.TargetLufs,
+            opts.PrerollMs,
+            opts.LfsrSeed,
+            loopRow: -1,
+            loopWrapMs: 0);
+
+        fixed (byte* pChip6581 = chip6581)
+        fixed (double* pRowTimes = rowTimes)
+        fixed (NativeTrackerPreviewRow* pRows = rows)
+        fixed (NativeTrackerPreviewInst* pInsts = insts)
+        fixed (byte* pWtL = wtL)
+        fixed (byte* pWtR = wtR)
+        fixed (byte* pPtL = ptL)
+        fixed (byte* pPtR = ptR)
+        fixed (byte* pFtL = ftL)
+        fixed (byte* pFtR = ftR)
+        fixed (byte* pStL = stL)
+        fixed (byte* pStR = stR)
+        fixed (NativeMidiPreviewNote* pNotes = notes)
+        fixed (NativeMidiPreviewCtrl* pCtrls = ctrls)
+        {
+            var song = new NativeTrackerPreviewSong
+            {
+                NumSids = (uint)nSids,
+                Multispeed = ms,
+                SampleRate = cfg.SampleRate,
+                MutedVoiceMask = opts.MutedVoiceMask,
+                IsNtsc = (byte)(sng.IsNtsc ? 1 : 0),
+                Pad0 = 0,
+                ChipIs6581 = pChip6581,
+                TotalRows = (nuint)totalRows,
+                RowTimes = pRowTimes,
+                Rows = pRows,
+                Insts = pInsts,
+                NumInsts = (nuint)insts.Length,
+                WtL = wtLen > 0 ? pWtL : null,
+                WtR = wtLen > 0 ? pWtR : null,
+                WtLen = wtLen,
+                PtL = ptLen > 0 ? pPtL : null,
+                PtR = ptLen > 0 ? pPtR : null,
+                PtLen = ptLen,
+                FtL = ftLen > 0 ? pFtL : null,
+                FtR = ftLen > 0 ? pFtR : null,
+                FtLen = ftLen,
+                StL = stLen > 0 ? pStL : null,
+                StR = stLen > 0 ? pStR : null,
+                StLen = stLen,
+            };
+
+            if (!string.IsNullOrWhiteSpace(sidWavPath))
+            {
+                string? dir = Path.GetDirectoryName(Path.GetFullPath(sidWavPath));
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            }
+            if (!string.IsNullOrWhiteSpace(refWavPath))
+            {
+                string? dir = Path.GetDirectoryName(Path.GetFullPath(refWavPath));
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            }
+
+            int rc = NativeDsp.chipforge_diag_render_ab_wavs(
+                &song,
+                &cfg,
+                sidWavPath,
+                refWavPath,
+                sf2Path,
+                notes.IsEmpty ? null : pNotes,
+                (nuint)notes.Length,
+                ctrls.IsEmpty ? null : pCtrls,
+                (nuint)ctrls.Length);
+            if (rc != 0)
+                throw new InvalidOperationException($"chipforge_diag_render_ab_wavs failed with error code {rc}.");
         }
     }
 }

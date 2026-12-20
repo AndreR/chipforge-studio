@@ -17,9 +17,9 @@ const SID_ATT_MS_TBL: [f64; 16] = [
     100.0, 250.0, 500.0, 800.0, 1000.0, 3000.0, 5000.0, 8000.0,
 ];
 
-const HYSTERESIS_GAP_MS: f64 = 60.0;
+pub(crate) const HYSTERESIS_GAP_MS: f64 = 60.0;
 
-fn min_dur_ms_for(code: FactorCode) -> f64 {
+pub(crate) fn min_dur_ms_for(code: FactorCode) -> f64 {
     match code {
         FactorCode::PitchDetune => 60.0,
         FactorCode::VibratoDrift => 120.0,
@@ -35,11 +35,18 @@ fn min_dur_ms_for(code: FactorCode) -> f64 {
         FactorCode::Filter6581Imd => 100.0,
         FactorCode::Filter6581CornerRisk => 100.0,
         FactorCode::AdsrMissedAttack => 0.0,
+        FactorCode::OctaveOrArpError => 100.0,
+        FactorCode::EnvelopeMismatch => 220.0,
+        FactorCode::TimbreClash => 180.0,
+        FactorCode::MaskedInMix => 180.0,
+        FactorCode::OverpoweringInMix => 250.0,
+        FactorCode::SalienceNoteDrop => 80.0,
+        FactorCode::StereoPhaseCancel => 200.0,
         FactorCode::Unknown => 0.0,
     }
 }
 
-fn find_tick_snapshot<'a>(
+pub(crate) fn find_tick_snapshot<'a>(
     snapshots: &'a [DiagTickSnapshot],
     frame: usize,
 ) -> Option<&'a DiagTickSnapshot> {
@@ -50,7 +57,7 @@ fn find_tick_snapshot<'a>(
     snapshots.get(idx).or_else(|| snapshots.last())
 }
 
-fn voice_regs(snap: Option<&DiagTickSnapshot>, voice_idx: usize) -> ([u8; 7], [u8; 4], i32) {
+pub(crate) fn voice_regs(snap: Option<&DiagTickSnapshot>, voice_idx: usize) -> ([u8; 7], [u8; 4], i32) {
     let Some(s) = snap else {
         return ([0; 7], [0; 4], -1);
     };

@@ -24,6 +24,15 @@ public static class Ccf1Formatter
             ? $" | LoopSeam@{((report.LoopSeamFrame / (double)Math.Max(1u, report.SampleRate)).ToString("0.0", inv))}s={(report.LoopSeamMaxStep > 0.15f ? $"STEP({report.LoopSeamMaxStep.ToString("0.00", inv)})" : "CLEAN")}"
             : "";
         sb.AppendLine($"# HYGIENE: LUFS={report.LufsRaw.ToString("0.0", inv)} | Peak={report.TruePeakDbtp.ToString("0.0", inv)}dBTP | DC={report.DcOffset.ToString("0.0000", inv)} | Clip={report.ClippedSamples}{seam}");
+        if (report.AbMetrics is { } ab)
+        {
+            string bTag = ab.BrightnessOk ? "OK" : "FAIL";
+            string dTag = ab.DutyOk ? "OK" : "FAIL";
+            string cTag = ab.CrestOk ? "OK" : "FAIL";
+            sb.AppendLine($"# VITALITY: BRIGHT={ab.BrightnessRetention.ToString("0.00", inv)} [{bTag}] | DUTY={ab.VoicedDutyCycle.ToString("0.00", inv)} [{dTag}] | CREST={ab.TransientCrestRatio.ToString("0.00", inv)} [{cTag}] | Chroma={ab.WindowedChromaCosineMean.ToString("0.00", inv)} | SalienceRecall={ab.SalienceNoteRecall.ToString("0.00", inv)} | MacroDyn={ab.MacroDynamicsCorr.ToString("0.00", inv)}");
+            if (ab.CeilingConstrainedFrames > 0)
+                sb.AppendLine($"# CEILING_INFO: {ab.CeilingConstrainedFrames} frames >3V salient (top-salience retained -> HARDWARE_POLYPHONY_CEILING [DO_NOT_FIX])");
+        }
         sb.AppendLine("# ANCHORS: Sharpness(acum): 1.3=8580-Flute, 2.05=Hubbard-Lead[OK], >2.40=EarCanal-Icepick[DEFECT]");
 
         if (report.Clusters.Count == 0)
@@ -82,6 +91,13 @@ public static class Ccf1Formatter
         DiagFactorCode.Filter6581Imd => "FILTER_6581_IMD",
         DiagFactorCode.Filter6581CornerRisk => "FILTER_6581_CORNER_RISK",
         DiagFactorCode.AdsrMissedAttack => "ADSR_MISSED_ATTACK",
+        DiagFactorCode.OctaveOrArpError => "OCTAVE_OR_ARP_ERROR",
+        DiagFactorCode.EnvelopeMismatch => "ENVELOPE_MISMATCH",
+        DiagFactorCode.TimbreClash => "TIMBRE_CLASH",
+        DiagFactorCode.MaskedInMix => "MASKED_IN_MIX",
+        DiagFactorCode.OverpoweringInMix => "OVERPOWERING_IN_MIX",
+        DiagFactorCode.SalienceNoteDrop => "SALIENCE_NOTE_DROP",
+        DiagFactorCode.StereoPhaseCancel => "STEREO_PHASE_CANCEL",
         _ => "UNKNOWN",
     };
 
