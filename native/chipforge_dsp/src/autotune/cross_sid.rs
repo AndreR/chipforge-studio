@@ -751,22 +751,23 @@ fn dedup_cross_sid_gd_cands(
 /// across all active seeds into single `try_eval_cross_sid_mix_batches_cuda` calls while preserving
 /// per-seed convergence and the `best_l * 1.35 + 0.05` relative pruning cap.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn polish_cross_sid_seeds_lockstep(
-    top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)>,
-    fixed_sum_wavs: &[Vec<f32>],
-    fixed_peaks: &[f32],
-    fixed_raw_peaks: &[f32],
-    fixed_gain_sum: f32,
-    primary_g1: &SidGenome,
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn polish_cross_sid_seeds_multi_anchor_lockstep(
+    groups: &[(&[Vec<f32>], &[f32], &[f32], f32, &SidGenome, Option<(u8, u8, u8)>)],
+    seeds_by_group: Vec<Vec<(f32, SidGenome, FilterSpec, f32, u8)>>,
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
     multispeed: i32,
     brightness: f32,
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
-    subprog: Option<(u8, u8, u8)>,
-) -> (f32, SidGenome, FilterSpec, f32, u8) {
-    let run_sequential = |seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)>, init_best_l: f32| {
+) -> Vec<(f32, SidGenome, FilterSpec, f32, u8)> {
+    debug_assert_eq!(groups.len(), seeds_by_group.len());
+    let run_sequential_group = |group_idx: usize,
+                                seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)>,
+                                init_best_l: f32| {
+        let (fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum, primary_g1, subprog) =
+            groups[group_idx];
         let mut best_l = init_best_l;
         let mut best_g = SidGenome::default();
         let mut best_f = FilterSpec::default();
@@ -812,17 +813,39 @@ fn polish_cross_sid_seeds_lockstep(
         (best_l, best_g, best_f, best_det, best_vol)
     };
 
-    if top_seeds.is_empty() {
-        return (f32::INFINITY, SidGenome::default(), FilterSpec::default(), 0.0, 15);
+    let n_groups = groups.len();
+    if n_groups == 0 {
+        return Vec::new();
+    }
+    let total_seeds: usize = seeds_by_group.iter().map(|v| v.len()).sum();
+    if total_seeds == 0 {
+        return vec![(f32::INFINITY, SidGenome::default(), FilterSpec::default(), 0.0, 15); n_groups];
     }
     let coalesce_cuda = !samples.is_empty()
         && crate::cuda_backend::global_cuda_engine()
             .is_some_and(|c| c.has_cross_sid_mix_gpu() && c.has_gpu_loss_eval());
-    if top_seeds.len() == 1 || !coalesce_cuda {
-        return run_sequential(top_seeds, f32::INFINITY);
+    if total_seeds == 1 || !coalesce_cuda {
+        return seeds_by_group
+            .into_iter()
+            .enumerate()
+            .map(|(gi, seeds)| {
+                if seeds.is_empty() {
+                    (f32::INFINITY, SidGenome::default(), FilterSpec::default(), 0.0, 15)
+                } else {
+                    run_sequential_group(gi, seeds, f32::INFINITY)
+                }
+            })
+            .collect();
     }
 
+    let fixed_groups: Vec<(&[Vec<f32>], &[f32], &[f32], f32)> = groups
+        .iter()
+        .map(|&(fw, fp, frp, fg, _, _)| (fw, fp, frp, fg))
+        .collect();
+
     struct SeedState {
+        group_idx: usize,
+        is_group_leader: bool,
         active: bool,
         pruned: bool,
         best_l: f32,
@@ -840,11 +863,13 @@ fn polish_cross_sid_seeds_lockstep(
     let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
     let exact_sec = uniform_exact_total_sec(samples, ref_feats);
 
-    let mut states: Vec<SeedState> = top_seeds
-        .into_iter()
-        .map(|(l, mut g, f, det, vol)| {
+    let mut states: Vec<SeedState> = Vec::with_capacity(total_seeds);
+    for (gi, seeds) in seeds_by_group.into_iter().enumerate() {
+        for (seed_i, (l, mut g, f, det, vol)) in seeds.into_iter().enumerate() {
             strip_ringmod_sync_bits(&mut g);
-            SeedState {
+            states.push(SeedState {
+                group_idx: gi,
+                is_group_leader: seed_i == 0,
                 active: true,
                 pruned: false,
                 best_l: l,
@@ -854,56 +879,65 @@ fn polish_cross_sid_seeds_lockstep(
                 best_vol: vol.clamp(1, 15),
                 last_vol_pol_key: None,
                 round_start_l: l,
-            }
-        })
-        .collect();
+            });
+        }
+    }
 
-    let fallback_remaining = |st_vec: &[SeedState]| {
-        let mut best_l = f32::INFINITY;
-        let mut best_g = SidGenome::default();
-        let mut best_f = FilterSpec::default();
-        let mut best_det = 0.0f32;
-        let mut best_vol = 15u8;
-        let mut remaining: Vec<(f32, SidGenome, FilterSpec, f32, u8)> = Vec::new();
-        for s in st_vec {
-            if s.pruned {
-                continue;
+    let fallback_remaining = |st_vec: &[SeedState]| -> Vec<(f32, SidGenome, FilterSpec, f32, u8)> {
+        let mut out = Vec::with_capacity(n_groups);
+        for gi in 0..n_groups {
+            let mut best_l = f32::INFINITY;
+            let mut best_g = SidGenome::default();
+            let mut best_f = FilterSpec::default();
+            let mut best_det = 0.0f32;
+            let mut best_vol = 15u8;
+            let mut remaining: Vec<(f32, SidGenome, FilterSpec, f32, u8)> = Vec::new();
+            for s in st_vec.iter().filter(|s| s.group_idx == gi) {
+                if s.pruned {
+                    continue;
+                }
+                let needs_vol_pol = s.last_vol_pol_key != Some((s.best_g, s.best_f, s.best_det.to_bits()));
+                if s.active || needs_vol_pol {
+                    remaining.push((s.best_l, s.best_g, s.best_f, s.best_det, s.best_vol));
+                } else if s.best_l < best_l {
+                    best_l = s.best_l;
+                    best_g = s.best_g;
+                    best_f = s.best_f;
+                    best_det = s.best_det;
+                    best_vol = s.best_vol;
+                }
             }
-            let needs_vol_pol = s.last_vol_pol_key != Some((s.best_g, s.best_f, s.best_det.to_bits()));
-            if s.active || needs_vol_pol {
-                remaining.push((s.best_l, s.best_g, s.best_f, s.best_det, s.best_vol));
-            } else if s.best_l < best_l {
-                best_l = s.best_l;
-                best_g = s.best_g;
-                best_f = s.best_f;
-                best_det = s.best_det;
-                best_vol = s.best_vol;
+            if !remaining.is_empty() {
+                remaining.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let (rl, rg, rf, rdet, rvol) = run_sequential_group(gi, remaining, best_l);
+                if rl < best_l {
+                    best_l = rl;
+                    best_g = rg;
+                    best_f = rf;
+                    best_det = rdet;
+                    best_vol = rvol;
+                }
             }
+            out.push((best_l, best_g, best_f, best_det, best_vol));
         }
-        remaining.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (rl, rg, rf, rdet, rvol) = run_sequential(remaining, best_l);
-        if rl < best_l {
-            best_l = rl;
-            best_g = rg;
-            best_f = rf;
-            best_det = rdet;
-            best_vol = rvol;
-        }
-        (best_l, best_g, best_f, best_det, best_vol)
+        out
     };
 
     let prune_by_rel_cap = |st_vec: &mut [SeedState]| {
-        let global_best = st_vec
-            .iter()
-            .map(|s| s.best_l)
-            .fold(f32::INFINITY, f32::min);
-        if global_best.is_finite() {
-            let cap = global_best * 1.35 + 0.05;
-            for (si, s) in st_vec.iter_mut().enumerate() {
-                // Keep top-ranked seed_0 unpruned, matching sequential `cap_opt = None` for seed 0.
-                if si == 0 {
-                    continue;
-                }
+        let mut group_best = vec![f32::INFINITY; n_groups];
+        for s in st_vec.iter() {
+            if s.best_l < group_best[s.group_idx] {
+                group_best[s.group_idx] = s.best_l;
+            }
+        }
+        for s in st_vec.iter_mut() {
+            // Keep each anchor's top-ranked seed unpruned, matching sequential `cap_opt = None` for seed 0.
+            if s.is_group_leader {
+                continue;
+            }
+            let gb = group_best[s.group_idx];
+            if gb.is_finite() {
+                let cap = gb * 1.35 + 0.05;
                 if s.active && s.best_l > cap {
                     s.active = false;
                     s.pruned = true;
@@ -913,10 +947,16 @@ fn polish_cross_sid_seeds_lockstep(
     };
 
     let report_pct = |pct: u8, st_vec: &[SeedState]| {
-        if let Some((st, p_lo, p_hi)) = subprog {
-            let cur_best = st_vec.iter().map(|s| s.best_l).fold(f32::INFINITY, f32::min);
-            let mapped = p_lo + (((p_hi.saturating_sub(p_lo) as usize) * (pct as usize)) / 100) as u8;
-            report_subprogress(st, mapped, 1, 1, cur_best);
+        for (gi, g) in groups.iter().enumerate() {
+            if let Some((st, p_lo, p_hi)) = g.5 {
+                let cur_best = st_vec
+                    .iter()
+                    .filter(|s| s.group_idx == gi)
+                    .map(|s| s.best_l)
+                    .fold(f32::INFINITY, f32::min);
+                let mapped = p_lo + (((p_hi.saturating_sub(p_lo) as usize) * (pct as usize)) / 100) as u8;
+                report_subprogress(st, mapped, 1, 1, cur_best);
+            }
         }
     };
 
@@ -982,7 +1022,7 @@ fn polish_cross_sid_seeds_lockstep(
             let res_start = f_mix_cands.len();
             for &(_, fs) in &f_tagged {
                 push_vf_filter_jobs(&mut f_jobs, &vf_cache, &st.best_g, &fs);
-                f_mix_cands.push((f_group_base, 0usize, st.best_vol, primary_g1));
+                f_mix_cands.push((f_group_base, st.group_idx, st.best_vol, groups[st.group_idx].4));
                 f_group_base += 1;
             }
             let res_end = f_mix_cands.len();
@@ -998,7 +1038,7 @@ fn polish_cross_sid_seeds_lockstep(
             let _ts = CrossSidTraceScope::enter("eval_f_cands");
             let Some(f_losses) = try_eval_cross_sid_mix_batches_cuda(
                 &f_jobs,
-                &[(fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum)],
+                &fixed_groups,
                 &f_mix_cands,
                 samples,
                 ref_feats,
@@ -1093,7 +1133,7 @@ fn polish_cross_sid_seeds_lockstep(
                 let v_cands: Vec<u8> = (1u8..=15u8).filter(|&v| v != st.best_vol).collect();
                 let v_start = v_mix_cands.len();
                 for &v in &v_cands {
-                    v_mix_cands.push((g_base, 0usize, v, primary_g1));
+                    v_mix_cands.push((g_base, st.group_idx, v, groups[st.group_idx].4));
                 }
                 let v_mid = v_mix_cands.len();
                 let mut combo_vols: Vec<u8> = Vec::new();
@@ -1112,7 +1152,7 @@ fn polish_cross_sid_seeds_lockstep(
                         combo_vols.push(vp3);
                     }
                     for &cv in &combo_vols {
-                        v_mix_cands.push((g_cf, 0usize, cv, primary_g1));
+                        v_mix_cands.push((g_cf, st.group_idx, cv, groups[st.group_idx].4));
                     }
                 }
                 let v_end = v_mix_cands.len();
@@ -1122,7 +1162,7 @@ fn polish_cross_sid_seeds_lockstep(
                 let _ts = CrossSidTraceScope::enter("polish_phase_v");
                 let Some(v_losses) = try_eval_cross_sid_mix_batches_cuda(
                     &v_jobs,
-                    &[(fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum)],
+                    &fixed_groups,
                     &v_mix_cands,
                     samples,
                     ref_feats,
@@ -1193,7 +1233,7 @@ fn polish_cross_sid_seeds_lockstep(
                     );
                     g_jobs.push(build_gpu_note_job_with_filter(&vf, cg, f_opt, renderer, true, s.midi_pitch));
                 }
-                g_mix_cands.push((g_group_base, 0usize, st.best_vol, primary_g1));
+                g_mix_cands.push((g_group_base, st.group_idx, st.best_vol, groups[st.group_idx].4));
                 g_group_base += 1;
             }
             let res_end = g_mix_cands.len();
@@ -1213,7 +1253,7 @@ fn polish_cross_sid_seeds_lockstep(
             let _ts = CrossSidTraceScope::enter("polish_phase_d");
             let Some(g_losses) = try_eval_cross_sid_mix_batches_cuda(
                 &g_jobs,
-                &[(fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum)],
+                &fixed_groups,
                 &g_mix_cands,
                 samples,
                 ref_feats,
@@ -1273,7 +1313,7 @@ fn polish_cross_sid_seeds_lockstep(
                                 );
                                 follow_jobs.push(build_gpu_note_job_with_filter(&vf, cg, f_opt, renderer, true, s.midi_pitch));
                             }
-                            follow_mix_cands.push((follow_group_base, 0usize, st.best_vol, primary_g1));
+                            follow_mix_cands.push((follow_group_base, st.group_idx, st.best_vol, groups[st.group_idx].4));
                             follow_group_base += 1;
                         }
                         let f_end = follow_mix_cands.len();
@@ -1287,7 +1327,7 @@ fn polish_cross_sid_seeds_lockstep(
             let _ts = CrossSidTraceScope::enter("polish_phase_d");
             let Some(f_losses) = try_eval_cross_sid_mix_batches_cuda(
                 &follow_jobs,
-                &[(fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum)],
+                &fixed_groups,
                 &follow_mix_cands,
                 samples,
                 ref_feats,
@@ -1373,7 +1413,7 @@ fn polish_cross_sid_seeds_lockstep(
         }
         let v_start = fv_mix_cands.len();
         for &v in &v_cands {
-            fv_mix_cands.push((fv_group_base, 0usize, v, primary_g1));
+            fv_mix_cands.push((fv_group_base, st.group_idx, v, groups[st.group_idx].4));
         }
         let v_end = fv_mix_cands.len();
         fv_group_base += 1;
@@ -1383,7 +1423,7 @@ fn polish_cross_sid_seeds_lockstep(
         let _ts = CrossSidTraceScope::enter("polish_vol");
         if let Some(fv_losses) = try_eval_cross_sid_mix_batches_cuda(
             &fv_jobs,
-            &[(fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum)],
+            &fixed_groups,
             &fv_mix_cands,
             samples,
             ref_feats,
@@ -1407,6 +1447,7 @@ fn polish_cross_sid_seeds_lockstep(
         } else {
             for (si, v_cands, _, _) in fv_meta {
                 let st = &mut states[si];
+                let (fw, fp, frp, fg, pg1, _) = groups[st.group_idx];
                 let (layer_wavs, layer_peaks, layer_raw_peaks) = render_layer_wavs_with_peak(
                     &st.best_g,
                     &st.best_f,
@@ -1421,11 +1462,11 @@ fn polish_cross_sid_seeds_lockstep(
                     &layer_peaks,
                     &layer_raw_peaks,
                     &v_cands,
-                    fixed_sum_wavs,
-                    fixed_peaks,
-                    fixed_raw_peaks,
-                    fixed_gain_sum,
-                    primary_g1,
+                    fw,
+                    fp,
+                    frp,
+                    fg,
+                    pg1,
                     samples,
                     ref_feats,
                     &dyns,
@@ -1443,25 +1484,51 @@ fn polish_cross_sid_seeds_lockstep(
         }
     }
 
-    let mut best_l = f32::INFINITY;
-    let mut best_g = SidGenome::default();
-    let mut best_f = FilterSpec::default();
-    let mut best_det = 0.0f32;
-    let mut best_vol = 15u8;
+    let mut out = vec![(f32::INFINITY, SidGenome::default(), FilterSpec::default(), 0.0, 15); n_groups];
     for mut st in states {
-        if st.best_l < best_l {
+        let slot = &mut out[st.group_idx];
+        if st.best_l < slot.0 {
             strip_ringmod_sync_bits(&mut st.best_g);
-            best_l = st.best_l;
-            best_g = st.best_g;
-            best_f = st.best_f;
-            best_det = st.best_det;
-            best_vol = st.best_vol;
+            *slot = (st.best_l, st.best_g, st.best_f, st.best_det, st.best_vol);
         }
     }
-    if let Some((st, _, p_hi)) = subprog {
-        report_subprogress(st, p_hi, 1, 1, best_l);
+    for (gi, g) in groups.iter().enumerate() {
+        if let Some((st, _, p_hi)) = g.5 {
+            report_subprogress(st, p_hi, 1, 1, out[gi].0);
+        }
     }
-    (best_l, best_g, best_f, best_det, best_vol)
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn polish_cross_sid_seeds_lockstep(
+    top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)>,
+    fixed_sum_wavs: &[Vec<f32>],
+    fixed_peaks: &[f32],
+    fixed_raw_peaks: &[f32],
+    fixed_gain_sum: f32,
+    primary_g1: &SidGenome,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    opts: &SearchOptions,
+    subprog: Option<(u8, u8, u8)>,
+) -> (f32, SidGenome, FilterSpec, f32, u8) {
+    polish_cross_sid_seeds_multi_anchor_lockstep(
+        &[(fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum, primary_g1, subprog)],
+        vec![top_seeds],
+        samples,
+        ref_feats,
+        multispeed,
+        brightness,
+        renderer,
+        opts,
+    )
+    .into_iter()
+    .next()
+    .unwrap_or((f32::INFINITY, SidGenome::default(), FilterSpec::default(), 0.0, 15))
 }
 
 pub(super) fn polish_cross_sid_layer_capped(
@@ -3059,15 +3126,17 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
         }
     }
 
-    let mut results = Vec::with_capacity(anchors.len());
+    let mut results = vec![
+        (f32::INFINITY, SidGenome::default(), FilterSpec::default(), 0.0f32, 15u8);
+        anchors.len()
+    ];
+    let mut polish_groups: Vec<(&[Vec<f32>], &[f32], &[f32], f32, &SidGenome, Option<(u8, u8, u8)>)> =
+        Vec::new();
+    let mut polish_seeds_by_group: Vec<Vec<(f32, SidGenome, FilterSpec, f32, u8)>> = Vec::new();
+    let mut polish_anchor_indices: Vec<usize> = Vec::new();
+
     for (a_idx, &(fw, fp, frp, fixed_gain_sum, primary_g1, _, subprog)) in anchors.iter().enumerate() {
         let verified = &top6_per_anchor[a_idx];
-        let mut best_l = f32::INFINITY;
-        let mut best_g = SidGenome::default();
-        let mut best_f = FilterSpec::default();
-        let mut best_det = 0.0f32;
-        let mut best_vol = 15u8;
-
         if let Some(&(l0, gi0, f0, v0, _)) = verified.first() {
             let grp0 = &library[gi0];
             let polish_limit = if a_idx == 0 {
@@ -3078,11 +3147,7 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
                 0usize
             };
             if polish_limit == 0 {
-                best_l = l0;
-                best_g = grp0.genome;
-                best_f = f0;
-                best_det = grp0.detune_cents;
-                best_vol = v0;
+                results[a_idx] = (l0, grp0.genome, f0, grp0.detune_cents, v0);
             } else {
                 let mut top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)> =
                     Vec::with_capacity(polish_limit);
@@ -3116,31 +3181,26 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
                         }
                     }
                 }
-                let (pl, pg, pf, pdet, pvol) = polish_cross_sid_seeds_lockstep(
-                    top_seeds,
-                    fw,
-                    fp,
-                    frp,
-                    fixed_gain_sum,
-                    primary_g1,
-                    samples,
-                    ref_feats,
-                    multispeed,
-                    brightness,
-                    renderer,
-                    opts,
-                    subprog,
-                );
-                if pl < best_l {
-                    best_l = pl;
-                    best_g = pg;
-                    best_f = pf;
-                    best_det = pdet;
-                    best_vol = pvol;
-                }
+                polish_groups.push((fw, fp, frp, fixed_gain_sum, primary_g1, subprog));
+                polish_seeds_by_group.push(top_seeds);
+                polish_anchor_indices.push(a_idx);
             }
         }
-        results.push((best_l, best_g, best_f, best_det, best_vol));
+    }
+    if !polish_groups.is_empty() {
+        let polished = polish_cross_sid_seeds_multi_anchor_lockstep(
+            &polish_groups,
+            polish_seeds_by_group,
+            samples,
+            ref_feats,
+            multispeed,
+            brightness,
+            renderer,
+            opts,
+        );
+        for (a_idx, res) in polish_anchor_indices.into_iter().zip(polished.into_iter()) {
+            results[a_idx] = res;
+        }
     }
     Some(results)
 }
