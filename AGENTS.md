@@ -22,6 +22,11 @@
   ```
   OS-level FlaUI smoke tests are opt-in (`$env:RUN_FLAUI="1"`). Use pure UIA3 patterns (`Invoke`, `Toggle`, `SelectionItem.Select`, `Window.Close`) instead of `Keyboard.SendInput`/`Mouse.SendInput` (blocked by Windows UIPI). Owned Avalonia windows (`Show(owner)`) appear as UIA children of `mainWindow`, not `desktop`.
 - **Sequential `dotnet test` / `dotnet run`:** Never launch multiple `dotnet test` / `dotnet run` commands concurrently against `ChipForge.Core` / `ChipForge.Tests` (can trigger `MSBUILD : error MSB4166` child-node crashes); run them sequentially.
+- **Token & Context Hygiene (keep tool outputs compact without hiding warnings/errors):**
+  - Prefer compact CLI output that preserves every warning/error: `dotnet build ... --nologo -v minimal`, `dotnet test ... --no-build --logger "console;verbosity=minimal"` (with `-class` filter), `cargo build --message-format=short`, and `cargo test -q`.
+  - Redirect huge dumps (`ptxas`, SidFont autotune logs, audio-QA outputs, large `git diff`) to `scratch\*.log` and inspect only the summary and relevant lines via `Select-String` / `Get-Content -Tail`.
+  - Locate symbols with `Select-String` first and pass explicit `StartLine`/`EndLine` ranges to `read_file` instead of reading whole large files.
+  - Delegate broad codebase/log scans to `research` / `flash` subagents so raw outputs stay out of the main context; run `/compact` around 50–60% context usage (or start a fresh chat between distinct phases).
 
 ## Architecture & Safety Boundaries
 - **Safe GUI / Unsafe Core:** `ChipForge.Gui` does **not** allow `unsafe` code. Place all `fixed` pointer / `NativeDsp` P/Invoke wrappers in `ChipForge.Core` (`AllowUnsafeBlocks=true`) and expose safe managed APIs to the GUI.
