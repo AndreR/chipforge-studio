@@ -1,6 +1,7 @@
 pub mod audio_player;
 pub mod autotune;
 pub mod cuda_backend;
+pub mod diagnostics;
 pub mod drums;
 pub mod live_synth;
 pub mod loss;

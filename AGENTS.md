@@ -27,6 +27,7 @@
   - Redirect huge dumps (`ptxas`, SidFont autotune logs, audio-QA outputs, large `git diff`) to `scratch\*.log` and inspect only the summary and relevant lines via `Select-String` / `Get-Content -Tail`.
   - Locate symbols with `Select-String` first and pass explicit `StartLine`/`EndLine` ranges to `read_file` instead of reading whole large files.
   - Delegate broad codebase/log scans to `research` / `flash` subagents so raw outputs stay out of the main context; run `/compact` around 50–60% context usage (or start a fresh chat between distinct phases).
+- **Audio Quality Gate (`chipforge-audio-judge`):** Whenever modifying MIDI→SID conversion (`ConversionPipeline`, voice allocation, accompaniment, post-optimizers), `.sng` playback, or `.sidfont` synth/filter logic, load `.agents/skills/chipforge-audio-judge/SKILL.md` and verify before/after snapshots via `ChipForge.Tools.exe audio-judge` (`ab` / `sng` + `diff` / `corpus-diff`); never commit changes returning Exit Code `3` (`VITALITY_GUARDRAIL_BREACH`). Never call `read_file` on full-song `.wav` exports—always use the `CCF-1` Zoom 0..3 funnel (`slice --probe` for `3.2s` `24 kHz` WAV + `768×384` Set-of-Mark PNG).
 
 ## Architecture & Safety Boundaries
 - **Safe GUI / Unsafe Core:** `ChipForge.Gui` does **not** allow `unsafe` code. Place all `fixed` pointer / `NativeDsp` P/Invoke wrappers in `ChipForge.Core` (`AllowUnsafeBlocks=true`) and expose safe managed APIs to the GUI.

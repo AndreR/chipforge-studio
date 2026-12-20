@@ -36,6 +36,7 @@ public static class Program
                 "medieval-export" => HvscExtractCommand.RunMedievalExport(rest),
                 "convert" => ConvertCommand.Run(rest),
                 "verify-audio" => VerifyAudioCommand.Run(rest),
+                "audio-judge" => AudioJudgeCommand.Run(rest),
                 "eval-dir" => EvaluateCommand.Run(rest),
                 "audio2sid" => Audio2SidCommand.Run(rest),
                 _ => UnknownCommand(cmd),
@@ -106,6 +107,8 @@ public static class Program
                             Options: <input.mid> -o <out.sng> --sidfont <pack.sidfont> --audio-refs <audio_refs.json> [--sids 1|2|3] [--autotune [always]] [--mix-opt] [--fidelity] [--eval-dir <dir>]
               verify-audio  Full-song SID audio audit (clipping, DC, silence drops, section loudness, spectral drift vs MIDI+SF2)
                             Options: <input.sng> [--midi <file.mid>] [--sf2 <file.sf2>] [--sid-model 8580|6581] [--multispeed N] [--sid-wav <out.wav>] [--ref-wav <out.wav>]
+              audio-judge   Psychoacoustic defect clustering in compact CCF-1 format (wav|sng)
+                            Options: wav <in.wav> | sng <in.sng> [--model 8580|6581] [--multispeed N] [--stereo 0|1|2] [--no-loop-wrap] [--json <out.json>] [--all]
               eval-dir      Recursive MIDI directory benchmark ranked by note retention (optionally audio fidelity)
                             Options: <dir> [--sidfont <pack.sidfont>] [--sf2 <file.sf2>] [--sids 1|2|3] [--multispeed 1|2|4] [--mix-opt] [--audio] [--json <out>] [--csv <out>]
               audio2sid     Transcribe audio (MP3/OGG/FLAC/WAV) via Python prototype and convert with direct-audio autotuning
