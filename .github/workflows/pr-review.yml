@@ -91,4 +91,5 @@ jobs:
         with:
           name: adversarial-review-pr-${{ steps.pr.outputs.number }}
           path: .review-artifacts/
+          include-hidden-files: true
           retention-days: 30
