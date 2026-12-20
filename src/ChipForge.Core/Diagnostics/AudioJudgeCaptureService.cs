@@ -48,6 +48,7 @@ public sealed record DiagnosticCaptureOptions
     public SidChipModel[]? ChipModels { get; init; }
     public ushort MutedVoiceMask { get; init; }
     public int? MultispeedOverride { get; init; }
+    public bool? IsNtscOverride { get; init; }
     public int? LoopRowOverride { get; init; }
     public uint LoopWrapMs { get; init; } = 2500;
 }
@@ -94,7 +95,7 @@ public static class AudioJudgeCaptureService
             (uint)Math.Clamp(sng.NumSids, 1, 3),
             ms,
             opts.MutedVoiceMask,
-            sng.IsNtsc,
+            opts.IsNtscOverride ?? sng.IsNtsc,
             chip6581,
             sng.TotalRows,
             rowTimes,
@@ -162,7 +163,7 @@ public static class AudioJudgeCaptureService
             (uint)Math.Clamp(sng.NumSids, 1, 3),
             ms,
             opts.MutedVoiceMask,
-            sng.IsNtsc,
+            opts.IsNtscOverride ?? sng.IsNtsc,
             chip6581,
             sng.TotalRows,
             rowTimes,
@@ -314,7 +315,7 @@ public static class AudioJudgeCaptureService
         int nCh = nSids * 3;
         int totalRows = sng.TotalRows;
         int ms = opts.MultispeedOverride ?? sng.DetectedMultispeed;
-        double frameHz = sng.IsNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        double frameHz = (opts.IsNtscOverride ?? sng.IsNtsc) ? GmPrograms.NtscFps : GmPrograms.PalFps;
         double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
 
         var chip6581 = new byte[nSids];

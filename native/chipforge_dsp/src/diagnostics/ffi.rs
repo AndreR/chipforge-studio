@@ -3,6 +3,10 @@ use crate::diagnostics::ab_compare::analyze_ab_diagnostics;
 use crate::diagnostics::capture::{capture_ab_bundle, capture_sng_bundle, DiagCaptureConfig};
 use crate::diagnostics::detectors::{analyze_sng_diagnostics, analyze_wav_diagnostics};
 use crate::diagnostics::events::{NativeAbMetrics, NativeDefectSpan, NativeWavHygieneReport};
+use crate::diagnostics::probe::{
+    build_wav_slice_probe, compute_reg_frames_calibration_stats, resample_to_24k_anti_aliased,
+    run_sng_or_ab_slice_probe, NativeTimeSliceFrame,
+};
 use crate::{ffi_guard, slice_from_raw_checked, slice_from_raw_mut_checked};
 use std::ffi::CStr;
 use std::fs::File;
@@ -843,6 +847,310 @@ pub unsafe extern "C" fn chipforge_diag_render_ab_wavs(
                         return -8;
                     }
                 }
+            }
+            0
+        }),
+    )
+}
+
+/// Anti-aliased 127-tap Kaiser-Sinc FIR downsampler to `24_000 Hz` mono.
+/// Returns total samples written/needed, or `< 0` on error.
+///
+/// # Safety
+/// All non-null pointers must be valid, aligned, and readable/writable for their stated counts.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_diag_downsample_24k_kaiser127(
+    src: *const f32,
+    src_len: usize,
+    src_sr: u32,
+    dst: *mut f32,
+    dst_cap: usize,
+) -> i32 {
+    ffi_guard(
+        -99,
+        AssertUnwindSafe(|| {
+            let Some(s) = slice_from_raw_checked(src, src_len) else {
+                return -1;
+            };
+            let res = resample_to_24k_anti_aliased(s, src_sr);
+            if dst_cap > 0 && !dst.is_null() {
+                if let Some(d) = slice_from_raw_mut_checked(dst, dst_cap) {
+                    let n = res.len().min(d.len());
+                    d[..n].copy_from_slice(&res[..n]);
+                }
+            }
+            res.len() as i32
+        }),
+    )
+}
+
+/// Extracts Zoom-2 slice frames, 32-band ERB matrices, 96-bin linear harmonics, and 24 kHz
+/// Kaiser-127 FIR micro-WAV samples from a standalone WAV buffer.
+///
+/// # Safety
+/// All non-null pointers must be valid, aligned, and readable/writable for their stated counts.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn chipforge_diag_slice_probe_wav(
+    left: *const f32,
+    right: *const f32,
+    num_frames: usize,
+    sample_rate: u32,
+    start_sec: f32,
+    end_sec: f32,
+    num_cols: usize,
+    out_frames: *mut NativeTimeSliceFrame,
+    max_frames: usize,
+    out_top_erb: *mut f32,
+    out_mid_erb: *mut f32,
+    out_mid_lin: *mut f32,
+    out_wav_24k: *mut f32,
+    max_wav_24k: usize,
+    out_wav_len: *mut usize,
+) -> i32 {
+    ffi_guard(
+        -99,
+        AssertUnwindSafe(|| {
+            let Some(l) = slice_from_raw_checked(left, num_frames) else {
+                return -1;
+            };
+            let r = if right.is_null() {
+                l
+            } else if let Some(rs) = slice_from_raw_checked(right, num_frames) {
+                rs
+            } else {
+                return -2;
+            };
+            let res = build_wav_slice_probe(l, r, sample_rate, start_sec, end_sec, num_cols);
+            if max_frames > 0 && !out_frames.is_null() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_frames, max_frames) {
+                    let n = res.frames.len().min(dst.len());
+                    dst[..n].copy_from_slice(&res.frames[..n]);
+                }
+            }
+            if !out_top_erb.is_null() && !res.top_erb32.is_empty() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_top_erb, res.top_erb32.len()) {
+                    dst.copy_from_slice(&res.top_erb32);
+                }
+            }
+            if !out_mid_erb.is_null() && !res.mid_erb32.is_empty() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_mid_erb, res.mid_erb32.len()) {
+                    dst.copy_from_slice(&res.mid_erb32);
+                }
+            }
+            if !out_mid_lin.is_null() && !res.mid_lin96.is_empty() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_mid_lin, res.mid_lin96.len()) {
+                    dst.copy_from_slice(&res.mid_lin96);
+                }
+            }
+            if !out_wav_len.is_null() {
+                *out_wav_len = res.probe_wav_24k.len();
+            }
+            if max_wav_24k > 0 && !out_wav_24k.is_null() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_wav_24k, max_wav_24k) {
+                    let n = res.probe_wav_24k.len().min(dst.len());
+                    dst[..n].copy_from_slice(&res.probe_wav_24k[..n]);
+                }
+            }
+            res.frames.len() as i32
+        }),
+    )
+}
+
+/// Extracts Zoom-2 slice frames, 32-band ERB matrices, 96-bin linear harmonics, and 24 kHz
+/// Kaiser-127 FIR micro-WAV samples from an `.sng` (or A/B `.sng` + `.mid` + `.sf2`).
+///
+/// # Safety
+/// All non-null pointers must be valid, aligned, and readable/writable for their stated counts.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn chipforge_diag_slice_probe_sng(
+    song: *const NativeTrackerPreviewSong,
+    config: *const NativeDiagCaptureConfig,
+    attrs: *const NativeTickAttribution,
+    attr_len: usize,
+    sf2_path: *const c_char,
+    notes: *const MidiPreviewNote,
+    num_notes: usize,
+    ctrls: *const MidiPreviewCtrl,
+    num_ctrls: usize,
+    start_sec: f32,
+    end_sec: f32,
+    num_cols: usize,
+    target_voice: i8,
+    target_channel: i8,
+    out_frames: *mut NativeTimeSliceFrame,
+    max_frames: usize,
+    out_top_erb: *mut f32,
+    out_mid_erb: *mut f32,
+    out_mid_lin: *mut f32,
+    out_wav_24k: *mut f32,
+    max_wav_24k: usize,
+    out_wav_len: *mut usize,
+) -> i32 {
+    ffi_guard(
+        -99,
+        AssertUnwindSafe(|| {
+            if song.is_null() {
+                return -1;
+            }
+            let attr_slice = if attrs.is_null() || attr_len == 0 {
+                &[]
+            } else if let Some(s) = slice_from_raw_checked(attrs, attr_len) {
+                s
+            } else {
+                return -2;
+            };
+            let cfg = if config.is_null() {
+                DiagCaptureConfig::default()
+            } else {
+                DiagCaptureConfig::from(&*config)
+            };
+            let song_ref = &*song;
+            let Some((
+                num_sids,
+                chip_6581,
+                n_sids,
+                row_times,
+                rows,
+                insts,
+                wt_l,
+                wt_r,
+                pt_l,
+                pt_r,
+                ft_l,
+                ft_r,
+                st_l,
+                st_r,
+            )) = unpack_tracker_song(song_ref)
+            else {
+                return -3;
+            };
+            let sf2_str = if sf2_path.is_null() {
+                ""
+            } else {
+                CStr::from_ptr(sf2_path).to_str().unwrap_or("")
+            };
+            let note_slice = if num_notes == 0 {
+                &[]
+            } else if let Some(s) = slice_from_raw_checked(notes, num_notes) {
+                s
+            } else {
+                return -5;
+            };
+            let ctrl_slice = if num_ctrls == 0 {
+                &[]
+            } else if let Some(s) = slice_from_raw_checked(ctrls, num_ctrls) {
+                s
+            } else {
+                return -6;
+            };
+
+            let Ok(res) = run_sng_or_ab_slice_probe(
+                num_sids,
+                &chip_6581[..n_sids],
+                song_ref.multispeed,
+                song_ref.muted_voice_mask,
+                song_ref.total_rows,
+                row_times,
+                rows,
+                insts,
+                wt_l,
+                wt_r,
+                pt_l,
+                pt_r,
+                ft_l,
+                ft_r,
+                st_l,
+                st_r,
+                song_ref.is_ntsc != 0,
+                &cfg,
+                attr_slice,
+                sf2_str,
+                note_slice,
+                ctrl_slice,
+                start_sec,
+                end_sec,
+                num_cols,
+                target_voice,
+                target_channel,
+            ) else {
+                return -4;
+            };
+
+            if max_frames > 0 && !out_frames.is_null() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_frames, max_frames) {
+                    let n = res.frames.len().min(dst.len());
+                    dst[..n].copy_from_slice(&res.frames[..n]);
+                }
+            }
+            if !out_top_erb.is_null() && !res.top_erb32.is_empty() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_top_erb, res.top_erb32.len()) {
+                    dst.copy_from_slice(&res.top_erb32);
+                }
+            }
+            if !out_mid_erb.is_null() && !res.mid_erb32.is_empty() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_mid_erb, res.mid_erb32.len()) {
+                    dst.copy_from_slice(&res.mid_erb32);
+                }
+            }
+            if !out_mid_lin.is_null() && !res.mid_lin96.is_empty() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_mid_lin, res.mid_lin96.len()) {
+                    dst.copy_from_slice(&res.mid_lin96);
+                }
+            }
+            if !out_wav_len.is_null() {
+                *out_wav_len = res.probe_wav_24k.len();
+            }
+            if max_wav_24k > 0 && !out_wav_24k.is_null() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_wav_24k, max_wav_24k) {
+                    let n = res.probe_wav_24k.len().min(dst.len());
+                    dst[..n].copy_from_slice(&res.probe_wav_24k[..n]);
+                }
+            }
+            res.frames.len() as i32
+        }),
+    )
+}
+
+/// Renders a raw 25-byte `$D400..$D418` register trace (e.g. HVSC `.sid`) through `StatefulSidChip`
+/// @ 48 kHz and outputs `[P50, P90, P95, P98]` for Sharpness, Prominence, and Non-Arp Roughness.
+///
+/// # Safety
+/// All non-null pointers must be valid, aligned, and readable/writable for their stated counts.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_diag_render_reg_frames_stats(
+    reg_frames: *const u8,
+    num_frames: usize,
+    frame_hz: f64,
+    is_6581: u8,
+    out_sharp_pcts: *mut f32,
+    out_prom_pcts: *mut f32,
+    out_rough_pcts: *mut f32,
+) -> i32 {
+    ffi_guard(
+        -99,
+        AssertUnwindSafe(|| {
+            let total_bytes = match num_frames.checked_mul(25) {
+                Some(b) => b,
+                None => return -1,
+            };
+            let Some(s) = slice_from_raw_checked(reg_frames, total_bytes) else {
+                return -1;
+            };
+            let Ok((sharp, prom, rough)) =
+                compute_reg_frames_calibration_stats(s, num_frames, frame_hz, is_6581 != 0)
+            else {
+                return -2;
+            };
+            if let Some(d) = slice_from_raw_mut_checked(out_sharp_pcts, 4) {
+                d.copy_from_slice(&sharp);
+            }
+            if let Some(d) = slice_from_raw_mut_checked(out_prom_pcts, 4) {
+                d.copy_from_slice(&prom);
+            }
+            if let Some(d) = slice_from_raw_mut_checked(out_rough_pcts, 4) {
+                d.copy_from_slice(&rough);
             }
             0
         }),

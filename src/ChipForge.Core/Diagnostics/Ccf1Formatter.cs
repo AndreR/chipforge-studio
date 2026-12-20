@@ -11,7 +11,10 @@ public static class Ccf1Formatter
 {
     public const int DefaultMaxClusters = 10;
 
-    public static string Format(AudioJudgeReport report, bool includeAll = false)
+    public static string Format(
+        AudioJudgeReport report,
+        bool includeAll = false,
+        IReadOnlyList<string>? momentumLines = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         var inv = CultureInfo.InvariantCulture;
@@ -32,6 +35,13 @@ public static class Ccf1Formatter
             sb.AppendLine($"# VITALITY: BRIGHT={ab.BrightnessRetention.ToString("0.00", inv)} [{bTag}] | DUTY={ab.VoicedDutyCycle.ToString("0.00", inv)} [{dTag}] | CREST={ab.TransientCrestRatio.ToString("0.00", inv)} [{cTag}] | Chroma={ab.WindowedChromaCosineMean.ToString("0.00", inv)} | SalienceRecall={ab.SalienceNoteRecall.ToString("0.00", inv)} | MacroDyn={ab.MacroDynamicsCorr.ToString("0.00", inv)}");
             if (ab.CeilingConstrainedFrames > 0)
                 sb.AppendLine($"# CEILING_INFO: {ab.CeilingConstrainedFrames} frames >3V salient (top-salience retained -> HARDWARE_POLYPHONY_CEILING [DO_NOT_FIX])");
+        }
+        if (report.ApprovedStyleCount > 0)
+            sb.AppendLine($"# APPROVED_STYLE: {report.ApprovedStyleCount} span(s) marked intentional");
+        if (momentumLines is { Count: > 0 })
+        {
+            foreach (string ml in momentumLines)
+                sb.AppendLine(ml);
         }
         sb.AppendLine("# ANCHORS: Sharpness(acum): 1.3=8580-Flute, 2.05=Hubbard-Lead[OK], >2.40=EarCanal-Icepick[DEFECT]");
 
@@ -98,6 +108,7 @@ public static class Ccf1Formatter
         DiagFactorCode.OverpoweringInMix => "OVERPOWERING_IN_MIX",
         DiagFactorCode.SalienceNoteDrop => "SALIENCE_NOTE_DROP",
         DiagFactorCode.StereoPhaseCancel => "STEREO_PHASE_CANCEL",
+        DiagFactorCode.UserReportedDefect => "USER_REPORTED_DEFECT",
         _ => "UNKNOWN",
     };
 

@@ -95,6 +95,7 @@ public static class SidAudioVerifier
             StereoMode = stereoMode,
             ChipModels = models,
             MultispeedOverride = multispeedOverride,
+            IsNtscOverride = isNtscOverride,
             LoopWrapMs = 0,
         };
 

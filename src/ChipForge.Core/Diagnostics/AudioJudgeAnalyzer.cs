@@ -86,6 +86,7 @@ public sealed class AudioJudgeReport
     public long LoopSeamFrame { get; init; } = -1;
     public float LoopSeamMaxStep { get; init; }
     public AbVitalityMetrics? AbMetrics { get; init; }
+    public int ApprovedStyleCount { get; init; }
     public required IReadOnlyList<DefectCluster> Clusters { get; init; }
 
     public bool HasHighSeverity => Clusters.Any(c => c.Severity == DiagSeverity.High);
@@ -179,7 +180,8 @@ public static class AudioJudgeAnalyzer
 
         var clusters = BuildClusters(spans, rep.SampleRate, activeDur, attr);
         int ms = opts.MultispeedOverride ?? sng.DetectedMultispeed;
-        string hw = FormatHardwareLabel(sng.NumSids, opts.ChipModels, sng.IsNtsc, ms);
+        bool isNtsc = opts.IsNtscOverride ?? sng.IsNtsc;
+        string hw = FormatHardwareLabel(sng.NumSids, opts.ChipModels, isNtsc, ms);
 
         return new AudioJudgeReport
         {
@@ -254,7 +256,8 @@ public static class AudioJudgeAnalyzer
 
         var clusters = BuildClusters(spans, rep.SampleRate, activeDur, attr);
         int ms = opts.MultispeedOverride ?? sng.DetectedMultispeed;
-        string hw = FormatHardwareLabel(sng.NumSids, opts.ChipModels, sng.IsNtsc, ms);
+        bool isNtsc = opts.IsNtscOverride ?? sng.IsNtsc;
+        string hw = FormatHardwareLabel(sng.NumSids, opts.ChipModels, isNtsc, ms);
 
         return new AudioJudgeReport
         {
@@ -578,6 +581,8 @@ public static class AudioJudgeAnalyzer
             $"Preserve top-salience melody/bass voice around {fLo:0} Hz in voice allocator (idle/lower-salience voice available).",
         DiagFactorCode.StereoPhaseCancel =>
             $"Check multi-SID stereo panning/detune polarity to avoid mono cancellation ({peakVal:0.0} dB in {fLo:0}..{fHi:0} Hz).",
+        DiagFactorCode.UserReportedDefect =>
+            $"User-reported defect on {culprit}; inspect with slice --probe.",
         _ => $"Inspect {culprit} around {fLo:0}..{fHi:0} Hz.",
     };
 
@@ -712,7 +717,8 @@ public static class AudioJudgeAnalyzer
         int nCh = nSids * 3;
         int totalRows = sng.TotalRows;
         int ms = opts.MultispeedOverride ?? sng.DetectedMultispeed;
-        double frameHz = sng.IsNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        bool isNtsc = opts.IsNtscOverride ?? sng.IsNtsc;
+        double frameHz = isNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
         double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
 
         var chip6581 = new byte[nSids];
@@ -809,7 +815,7 @@ public static class AudioJudgeAnalyzer
                 Multispeed = ms,
                 SampleRate = cfg.SampleRate,
                 MutedVoiceMask = opts.MutedVoiceMask,
-                IsNtsc = (byte)(sng.IsNtsc ? 1 : 0),
+                IsNtsc = (byte)(isNtsc ? 1 : 0),
                 Pad0 = 0,
                 ChipIs6581 = pChip6581,
                 TotalRows = (nuint)totalRows,
@@ -866,7 +872,8 @@ public static class AudioJudgeAnalyzer
         int nCh = nSids * 3;
         int totalRows = sng.TotalRows;
         int ms = opts.MultispeedOverride ?? sng.DetectedMultispeed;
-        double frameHz = sng.IsNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        bool isNtsc = opts.IsNtscOverride ?? sng.IsNtsc;
+        double frameHz = isNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
         double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
 
         var chip6581 = new byte[nSids];
@@ -965,7 +972,7 @@ public static class AudioJudgeAnalyzer
                 Multispeed = ms,
                 SampleRate = cfg.SampleRate,
                 MutedVoiceMask = opts.MutedVoiceMask,
-                IsNtsc = (byte)(sng.IsNtsc ? 1 : 0),
+                IsNtsc = (byte)(isNtsc ? 1 : 0),
                 Pad0 = 0,
                 ChipIs6581 = pChip6581,
                 TotalRows = (nuint)totalRows,
@@ -1050,7 +1057,8 @@ public static class AudioJudgeAnalyzer
         int nCh = nSids * 3;
         int totalRows = sng.TotalRows;
         int ms = opts.MultispeedOverride ?? sng.DetectedMultispeed;
-        double frameHz = sng.IsNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+        bool isNtsc = opts.IsNtscOverride ?? sng.IsNtsc;
+        double frameHz = isNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
         double tickHz = frameHz * (ms == 0 ? 0.5 : Math.Max(1, ms));
 
         var chip6581 = new byte[nSids];
@@ -1146,7 +1154,7 @@ public static class AudioJudgeAnalyzer
                 Multispeed = ms,
                 SampleRate = cfg.SampleRate,
                 MutedVoiceMask = opts.MutedVoiceMask,
-                IsNtsc = (byte)(sng.IsNtsc ? 1 : 0),
+                IsNtsc = (byte)(isNtsc ? 1 : 0),
                 Pad0 = 0,
                 ChipIs6581 = pChip6581,
                 TotalRows = (nuint)totalRows,

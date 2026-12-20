@@ -126,6 +126,7 @@ public enum DiagFactorCode : ushort
     OverpoweringInMix = 19,
     SalienceNoteDrop = 20,
     StereoPhaseCancel = 21,
+    UserReportedDefect = 22,
 }
 
 public static class DiagVitalityFlags
@@ -226,6 +227,32 @@ public unsafe struct NativeDefectSpan
     public uint Pad2;
 }
 
+/// Flat blittable Zoom-2 time-slice frame matching Rust <c>NativeTimeSliceFrame</c> (256 bytes, align 4).
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Size = 256)]
+public unsafe struct NativeTimeSliceFrame
+{
+    public float TimeSec;
+    public int RowIdx;
+    public ushort TickInRow;
+    public ushort ActiveVoiceMask;
+    public float SharpnessAcum;
+    public float RoughnessAsper;
+    public float SmrSf2Db;
+    public float SmrSidDb;
+    public float ChromaCos;
+    public sbyte DominantMaskerVoice;
+    public byte HasAb;
+    public ushort Pad0;
+    public fixed float VoiceF0Hz[9];
+    public fixed float VoiceDetuneCents[9];
+    public fixed float VoicePreDb[9];
+    public fixed float VoicePostDb[9];
+    public fixed byte VoiceRegs[63];
+    public fixed byte FilterRegs[12];
+    public byte Pad1;
+}
+
 public static unsafe partial class NativeDsp
 {
     [LibraryImport(LibName)]
@@ -296,4 +323,65 @@ public static unsafe partial class NativeDsp
         nuint numNotes,
         NativeMidiPreviewCtrl* ctrls,
         nuint numCtrls);
+
+    [LibraryImport(LibName)]
+    public static partial int chipforge_diag_downsample_24k_kaiser127(
+        float* src,
+        nuint srcLen,
+        uint srcSr,
+        float* dst,
+        nuint dstCap);
+
+    [LibraryImport(LibName)]
+    public static partial int chipforge_diag_slice_probe_wav(
+        float* left,
+        float* right,
+        nuint numFrames,
+        uint sampleRate,
+        float startSec,
+        float endSec,
+        nuint numCols,
+        NativeTimeSliceFrame* outFrames,
+        nuint maxFrames,
+        float* outTopErb,
+        float* outMidErb,
+        float* outMidLin,
+        float* outWav24k,
+        nuint maxWav24k,
+        nuint* outWavLen);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int chipforge_diag_slice_probe_sng(
+        NativeTrackerPreviewSong* song,
+        NativeDiagCaptureConfig* config,
+        NativeTickAttribution* attrs,
+        nuint attrLen,
+        string? sf2Path,
+        NativeMidiPreviewNote* notes,
+        nuint numNotes,
+        NativeMidiPreviewCtrl* ctrls,
+        nuint numCtrls,
+        float startSec,
+        float endSec,
+        nuint numCols,
+        sbyte targetVoice,
+        sbyte targetChannel,
+        NativeTimeSliceFrame* outFrames,
+        nuint maxFrames,
+        float* outTopErb,
+        float* outMidErb,
+        float* outMidLin,
+        float* outWav24k,
+        nuint maxWav24k,
+        nuint* outWavLen);
+
+    [LibraryImport(LibName)]
+    public static partial int chipforge_diag_render_reg_frames_stats(
+        byte* regFrames,
+        nuint numFrames,
+        double frameHz,
+        byte is6581,
+        float* outSharpPcts,
+        float* outPromPcts,
+        float* outRoughPcts);
 }
