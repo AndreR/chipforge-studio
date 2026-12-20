@@ -1322,28 +1322,28 @@ mod win_types {
 
     #[derive(Default)]
     pub(in crate::cuda_backend) struct HostScratch {
-        pub(in crate::cuda_backend) ctrl: Vec<u8>,
-        pub(in crate::cuda_backend) freq: Vec<u16>,
-        pub(in crate::cuda_backend) pw: Vec<u16>,
-        pub(in crate::cuda_backend) ad: Vec<u8>,
-        pub(in crate::cuda_backend) sr: Vec<u8>,
-        pub(in crate::cuda_backend) cut: Vec<u8>,
-        pub(in crate::cuda_backend) res: Vec<u8>,
-        pub(in crate::cuda_backend) fmode: Vec<u8>,
-        pub(in crate::cuda_backend) flags: Vec<u8>,
-        pub(in crate::cuda_backend) rm: Vec<f32>,
-        pub(in crate::cuda_backend) n_frames: Vec<i32>,
+        pub(in crate::cuda_backend) ctrl: PinnedHostBuf<u8>,
+        pub(in crate::cuda_backend) freq: PinnedHostBuf<u16>,
+        pub(in crate::cuda_backend) pw: PinnedHostBuf<u16>,
+        pub(in crate::cuda_backend) ad: PinnedHostBuf<u8>,
+        pub(in crate::cuda_backend) sr: PinnedHostBuf<u8>,
+        pub(in crate::cuda_backend) cut: PinnedHostBuf<u8>,
+        pub(in crate::cuda_backend) res: PinnedHostBuf<u8>,
+        pub(in crate::cuda_backend) fmode: PinnedHostBuf<u8>,
+        pub(in crate::cuda_backend) flags: PinnedHostBuf<u8>,
+        pub(in crate::cuda_backend) rm: PinnedHostBuf<f32>,
+        pub(in crate::cuda_backend) n_frames: PinnedHostBuf<i32>,
         pub(in crate::cuda_backend) dry_pad: Vec<f32>,
         pub(in crate::cuda_backend) out_flat: Vec<f32>,
-        pub(in crate::cuda_backend) ep: Vec<f32>,
-        pub(in crate::cuda_backend) raw_pk: Vec<f32>,
+        pub(in crate::cuda_backend) ep: PinnedHostBuf<f32>,
+        pub(in crate::cuda_backend) raw_pk: PinnedHostBuf<f32>,
         pub(in crate::cuda_backend) mask_indices: Vec<i32>,
         pub(in crate::cuda_backend) dry_indices: Vec<i32>,
         pub(in crate::cuda_backend) gate_sec: Vec<f32>,
         pub(in crate::cuda_backend) patch_flags: Vec<u32>,
         pub(in crate::cuda_backend) loss_jobs: Vec<PatchLossJobGpu>,
-        pub(in crate::cuda_backend) out_losses: Vec<f32>,
-        pub(in crate::cuda_backend) out_weights: Vec<f32>,
+        pub(in crate::cuda_backend) out_losses: PinnedHostBuf<f32>,
+        pub(in crate::cuda_backend) out_weights: PinnedHostBuf<f32>,
         pub(in crate::cuda_backend) shared_specs: Vec<SharedFilterJobSpecGpu>,
         pub(in crate::cuda_backend) stft_specs: Vec<MixStftSpecGpu>,
         pub(in crate::cuda_backend) analytic_jobs: Vec<AnalyticFilterJobGpu>,
@@ -1352,14 +1352,49 @@ mod win_types {
     }
 
     impl HostScratch {
-        pub(in crate::cuda_backend) fn trim_oversized(&mut self) {
+        pub(in crate::cuda_backend) unsafe fn trim_oversized(&mut self, api: &CudaDriverApi) {
             const MAX_HOST_VEC_BYTES: usize = 64 * 1024 * 1024;
+            const MAX_PINNED_BYTES: usize = 16 * 1024 * 1024;
             if self.out_flat.capacity().saturating_mul(std::mem::size_of::<f32>()) > MAX_HOST_VEC_BYTES {
                 self.out_flat = Vec::new();
             }
             if self.dry_pad.capacity().saturating_mul(std::mem::size_of::<f32>()) > MAX_HOST_VEC_BYTES {
                 self.dry_pad = Vec::new();
             }
+            self.ctrl.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.freq.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.pw.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.ad.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.sr.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.cut.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.res.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.fmode.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.flags.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.rm.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.n_frames.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.ep.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.raw_pk.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.out_losses.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.out_weights.trim_if_oversized(api, MAX_PINNED_BYTES);
+        }
+
+        pub(in crate::cuda_backend) unsafe fn free_pinned(&mut self, api: &CudaDriverApi) {
+            self.ctrl.free(api);
+            self.freq.free(api);
+            self.pw.free(api);
+            self.ad.free(api);
+            self.sr.free(api);
+            self.cut.free(api);
+            self.res.free(api);
+            self.fmode.free(api);
+            self.flags.free(api);
+            self.rm.free(api);
+            self.n_frames.free(api);
+            self.ep.free(api);
+            self.raw_pk.free(api);
+            self.out_losses.free(api);
+            self.out_weights.free(api);
+            self.out_feats.free(api);
         }
     }
 

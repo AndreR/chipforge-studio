@@ -345,6 +345,138 @@ impl PinnedFeatureBuf {
     }
 }
 
+/// Reusable page-locked host buffer (`cuMemHostAlloc`) with automatic pageable `Vec<T>` fallback.
+/// Enables true async DMA on Windows WDDM instead of synchronous driver staging copies.
+pub(super) struct PinnedHostBuf<T: Copy> {
+    ptr: *mut T,
+    len: usize,
+    cap: usize,
+    use_pinned: bool,
+    fallback: Vec<T>,
+}
+
+unsafe impl<T: Copy + Send> Send for PinnedHostBuf<T> {}
+
+impl<T: Copy> Default for PinnedHostBuf<T> {
+    fn default() -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+            use_pinned: false,
+            fallback: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy> std::ops::Deref for PinnedHostBuf<T> {
+    type Target = [T];
+    #[inline]
+    fn deref(&self) -> &[T] {
+        if self.use_pinned && !self.ptr.is_null() {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        } else {
+            &self.fallback[..self.len.min(self.fallback.len())]
+        }
+    }
+}
+
+impl<T: Copy> std::ops::DerefMut for PinnedHostBuf<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [T] {
+        if self.use_pinned && !self.ptr.is_null() {
+            unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+        } else {
+            let n = self.len.min(self.fallback.len());
+            &mut self.fallback[..n]
+        }
+    }
+}
+
+impl<T: Copy> PinnedHostBuf<T> {
+    fn ensure_backing(&mut self, api: &CudaDriverApi, len: usize, fill: T, fill_all: bool) {
+        if !self.ptr.is_null() && self.cap >= len {
+            self.len = len;
+            self.use_pinned = true;
+            if fill_all && len > 0 {
+                let s = unsafe { std::slice::from_raw_parts_mut(self.ptr, len) };
+                s.fill(fill);
+            }
+            return;
+        }
+        if len > 0 {
+            if let (Some(alloc), Some(free)) = (api.cu_mem_host_alloc, api.cu_mem_free_host) {
+                let alloc_elems = len.next_power_of_two().max(64);
+                if let Some(bytes) = alloc_elems.checked_mul(std::mem::size_of::<T>()) {
+                    let mut raw: *mut c_void = std::ptr::null_mut();
+                    // Allocate new pinned buffer BEFORE freeing old one so realloc failure never drops it.
+                    if unsafe { alloc(&mut raw, bytes, 0) } == CUDA_SUCCESS && !raw.is_null() {
+                        if !self.ptr.is_null() {
+                            unsafe {
+                                let _ = free(self.ptr as *mut c_void);
+                            }
+                        }
+                        self.ptr = raw as *mut T;
+                        self.cap = alloc_elems;
+                        self.len = len;
+                        self.use_pinned = true;
+                        if fill_all {
+                            let s = unsafe { std::slice::from_raw_parts_mut(self.ptr, len) };
+                            s.fill(fill);
+                        }
+                        self.fallback = Vec::new();
+                        return;
+                    }
+                }
+            }
+        }
+        // Fallback path: keep any existing smaller pinned buffer intact for future smaller calls.
+        self.use_pinned = false;
+        self.fallback.resize(len, fill);
+        if fill_all && len > 0 {
+            self.fallback[..len].fill(fill);
+        }
+        self.len = len;
+    }
+
+    /// Ensures `len` elements without zero/fill memset over existing capacity.
+    /// Safe only when the caller overwrites the entire `0..len` range (e.g. DMA outputs, packed frames).
+    #[inline]
+    pub(super) fn resize_pinned(&mut self, api: &CudaDriverApi, len: usize, fill: T) {
+        self.ensure_backing(api, len, fill, false);
+    }
+
+    /// Ensures `len` elements and guarantees `0..len` is filled with `fill` on both pinned and fallback paths.
+    #[inline]
+    pub(super) fn resize_pinned_filled(&mut self, api: &CudaDriverApi, len: usize, fill: T) {
+        self.ensure_backing(api, len, fill, true);
+    }
+
+    pub(super) unsafe fn trim_if_oversized(&mut self, api: &CudaDriverApi, max_bytes: usize) {
+        if self.cap.saturating_mul(std::mem::size_of::<T>()) > max_bytes {
+            self.free(api);
+        } else if self.fallback.capacity().saturating_mul(std::mem::size_of::<T>()) > max_bytes {
+            self.fallback = Vec::new();
+            if !self.use_pinned {
+                self.len = 0;
+            }
+        }
+    }
+
+    pub(super) unsafe fn free(&mut self, api: &CudaDriverApi) {
+        if !self.ptr.is_null() {
+            if let Some(free) = api.cu_mem_free_host {
+                let _ = free(self.ptr as *mut c_void);
+            }
+            self.ptr = std::ptr::null_mut();
+            self.cap = 0;
+        }
+        self.use_pinned = false;
+        self.len = 0;
+        self.fallback = Vec::new();
+    }
+}
+
 fn current_module_dir() -> Option<PathBuf> {
     let mut hmod: *mut c_void = std::ptr::null_mut();
     let fn_addr = current_module_dir as *const c_void;

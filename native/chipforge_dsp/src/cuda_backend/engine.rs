@@ -85,17 +85,17 @@ impl CudaStreamSlot {
 
         {
             let hs = &mut self.host_scratch;
-            hs.ctrl.resize(total_frames, 0);
-            hs.freq.resize(total_frames, 0);
-            hs.pw.resize(total_frames, 0x0800);
-            hs.ad.resize(total_frames, 0);
-            hs.sr.resize(total_frames, 0);
-            hs.cut.resize(total_frames, 0xFF);
-            hs.res.resize(total_frames, 0);
-            hs.fmode.resize(total_frames, 0x90);
-            hs.flags.resize(batch_size, 0);
-            hs.rm.resize(batch_size, 1.0);
-            hs.n_frames.resize(batch_size, max_frames as i32);
+            hs.ctrl.resize_pinned(&engine.api, total_frames, 0);
+            hs.freq.resize_pinned(&engine.api, total_frames, 0);
+            hs.pw.resize_pinned(&engine.api, total_frames, 0x0800);
+            hs.ad.resize_pinned(&engine.api, total_frames, 0);
+            hs.sr.resize_pinned(&engine.api, total_frames, 0);
+            hs.cut.resize_pinned(&engine.api, total_frames, 0xFF);
+            hs.res.resize_pinned(&engine.api, total_frames, 0);
+            hs.fmode.resize_pinned(&engine.api, total_frames, 0x90);
+            hs.flags.resize_pinned(&engine.api, batch_size, 0);
+            hs.rm.resize_pinned(&engine.api, batch_size, 1.0);
+            hs.n_frames.resize_pinned(&engine.api, batch_size, max_frames as i32);
 
             for i in 0..batch_size {
                 let job = &jobs[order.map_or(i, |o| o[i])];
@@ -337,10 +337,10 @@ impl CudaStreamSlot {
 
         {
             let hs = &mut self.host_scratch;
-            hs.cut.resize(total_frames, 0xFF);
-            hs.res.resize(total_frames, 0);
-            hs.fmode.resize(total_frames, 0x90);
-            hs.flags.resize(batch_size, 0);
+            hs.cut.resize_pinned(&engine.api, total_frames, 0xFF);
+            hs.res.resize_pinned(&engine.api, total_frames, 0);
+            hs.fmode.resize_pinned(&engine.api, total_frames, 0x90);
+            hs.flags.resize_pinned(&engine.api, batch_size, 0);
 
             for (i, (cut, res, fmode, voice_filtered)) in filter_frames.iter().enumerate() {
                 let base = i * max_frames;
@@ -795,8 +795,8 @@ impl CudaStreamSlot {
         let d_out_losses = self.dev_scratch.out_losses.ensure(&engine.api, f32_bytes)?;
         let d_out_weights = self.dev_scratch.out_weights.ensure(&engine.api, f32_bytes)?;
 
-        self.host_scratch.out_losses.resize(n_jobs, 0.0);
-        self.host_scratch.out_weights.resize(n_jobs, 0.0);
+        self.host_scratch.out_losses.resize_pinned(&engine.api, n_jobs, 0.0);
+        self.host_scratch.out_weights.resize_pinned(&engine.api, n_jobs, 0.0);
 
         unsafe {
             let api = &engine.api;
@@ -921,10 +921,10 @@ impl CudaStreamSlot {
             let hs = &mut self.host_scratch;
             hs.shared_specs.clear();
             hs.shared_specs.reserve(batch_size);
-            hs.cut.resize(total_frames, 0xFF);
-            hs.res.resize(total_frames, 0);
-            hs.fmode.resize(total_frames, 0x90);
-            hs.ep.resize(batch_size, 0.0);
+            hs.cut.resize_pinned(&engine.api, total_frames, 0xFF);
+            hs.res.resize_pinned(&engine.api, total_frames, 0);
+            hs.fmode.resize_pinned(&engine.api, total_frames, 0x90);
+            hs.ep.resize_pinned(&engine.api, batch_size, 0.0);
 
             for (i, j) in shared_jobs.iter().enumerate() {
                 let base = i * max_frames;
@@ -1161,7 +1161,7 @@ impl CudaStreamSlot {
             (idx, ds, dr, dt)
         };
 
-        self.host_scratch.out_weights.resize(stats_floats, 0.0);
+        self.host_scratch.out_weights.resize_pinned(&engine.api, stats_floats, 0.0);
 
         unsafe {
             let api = &engine.api;
@@ -1248,7 +1248,7 @@ impl CudaStreamSlot {
         let out_bytes = n_jobs * std::mem::size_of::<f32>();
         let d_jobs = self.dev_scratch.drum_jobs.ensure(&engine.api, jobs_bytes)?;
         let d_out = self.dev_scratch.out_losses.ensure(&engine.api, out_bytes)?;
-        self.host_scratch.out_losses.resize(n_jobs, 0.0);
+        self.host_scratch.out_losses.resize_pinned(&engine.api, n_jobs, 0.0);
 
         let prof_t0 = cuda_prof_enabled().then(Instant::now);
         unsafe {
@@ -1381,8 +1381,8 @@ impl<'a> Drop for AcquiredSlot<'a> {
             self.guard
                 .dev_scratch
                 .trim_oversized(self.api, self.max_dev_scratch_bytes);
+            self.guard.host_scratch.trim_oversized(self.api);
         }
-        self.guard.host_scratch.trim_oversized();
     }
 }
 unsafe impl Sync for CudaResidEngine {}
@@ -1402,7 +1402,7 @@ impl Drop for CudaResidEngine {
                         }
                         slot.stream = std::ptr::null_mut();
                     }
-                    slot.host_scratch.out_feats.free(&self.api);
+                    slot.host_scratch.free_pinned(&self.api);
                     slot.dev_scratch.free_all(&self.api);
                 }
             }
@@ -1816,6 +1816,11 @@ impl CudaResidEngine {
     }
 
     pub(super) fn acquire_slot(&self) -> Result<AcquiredSlot<'_>, String> {
+        // Ensure CUDA context is current on calling worker thread before any `cuMemHostAlloc` / `cuMemAlloc`.
+        unsafe {
+            self.api
+                .check("cuCtxSetCurrent", (self.api.cu_ctx_set_current)(self.ctx))?;
+        }
         let n = self.slots.len();
         for idx in 0..n {
             if let Ok(guard) = self.slots[idx].try_lock() {
@@ -2010,7 +2015,7 @@ impl CudaResidEngine {
         )?;
 
         slot.host_scratch.out_flat.resize(total_out, 0.0);
-        slot.host_scratch.ep.resize(batch_size, 0.0);
+        slot.host_scratch.ep.resize_pinned(&self.api, batch_size, 0.0);
         let mut raw_peaks = vec![0.0f32; batch_size];
         unsafe {
             let stream = slot.stream;
@@ -2277,7 +2282,7 @@ impl CudaResidEngine {
         )?;
 
         slot.host_scratch.out_flat.resize(total_out, 0.0);
-        slot.host_scratch.raw_pk.resize(batch_size, 0.0);
+        slot.host_scratch.raw_pk.resize_pinned(&self.api, batch_size, 0.0);
         unsafe {
             let stream = slot.stream;
             self.dtoh_async(
@@ -3423,14 +3428,14 @@ impl CudaResidEngine {
 
         {
             let hs = &mut slot.host_scratch;
-            hs.ctrl.resize(total_frames, 0);
-            hs.freq.resize(total_frames, 0);
-            hs.pw.resize(total_frames, 0x0800);
-            hs.ad.resize(total_frames, 0);
-            hs.sr.resize(total_frames, 0);
-            hs.flags.resize(batch_size, 0);
-            hs.rm.resize(batch_size, 1.0);
-            hs.n_frames.resize(batch_size, max_frames as i32);
+            hs.ctrl.resize_pinned(&self.api, total_frames, 0);
+            hs.freq.resize_pinned(&self.api, total_frames, 0);
+            hs.pw.resize_pinned(&self.api, total_frames, 0x0800);
+            hs.ad.resize_pinned(&self.api, total_frames, 0);
+            hs.sr.resize_pinned(&self.api, total_frames, 0);
+            hs.flags.resize_pinned(&self.api, batch_size, 0);
+            hs.rm.resize_pinned(&self.api, batch_size, 1.0);
+            hs.n_frames.resize_pinned(&self.api, batch_size, max_frames as i32);
             for (i, job) in jobs.iter().enumerate() {
                 let base = i * max_frames;
                 let end = base + max_frames;
@@ -3483,7 +3488,7 @@ impl CudaResidEngine {
             (idx, dd, de)
         };
 
-        slot.host_scratch.ep.resize(batch_size, 0.0);
+        slot.host_scratch.ep.resize_pinned(&self.api, batch_size, 0.0);
         unsafe {
             let api = &self.api;
             let hs = &slot.host_scratch;
@@ -3796,14 +3801,10 @@ impl CudaResidEngine {
                 let hs = &mut slot.host_scratch;
                 hs.dry_indices.clear();
                 hs.dry_indices.extend(0..batch_size as i32);
-                hs.cut.resize(total_frames, 0xFF);
-                hs.cut[..total_frames].fill(0xFF);
-                hs.res.resize(total_frames, 0);
-                hs.res[..total_frames].fill(0);
-                hs.fmode.resize(total_frames, 0x90);
-                hs.fmode[..total_frames].fill(0x90);
-                hs.flags.resize(batch_size, 0);
-                hs.flags[..batch_size].fill(0);
+                hs.cut.resize_pinned_filled(&self.api, total_frames, 0xFF);
+                hs.res.resize_pinned_filled(&self.api, total_frames, 0);
+                hs.fmode.resize_pinned_filled(&self.api, total_frames, 0x90);
+                hs.flags.resize_pinned_filled(&self.api, batch_size, 0);
             }
             let d_dry_indices = slot
                 .dev_scratch
@@ -3954,8 +3955,8 @@ impl CudaResidEngine {
             aa_decimation,
             peak_norm,
         )?;
-        slot.host_scratch.ep.resize(batch_size, 0.0);
-        slot.host_scratch.raw_pk.resize(batch_size, 0.0);
+        slot.host_scratch.ep.resize_pinned(&self.api, batch_size, 0.0);
+        slot.host_scratch.raw_pk.resize_pinned(&self.api, batch_size, 0.0);
         unsafe {
             self.dtoh_async(
                 slot.host_scratch.ep.as_mut_ptr() as *mut c_void,
@@ -4165,8 +4166,8 @@ impl CudaResidEngine {
         let d_specs = slot.dev_scratch.stft_specs.ensure(&self.api, specs_bytes)?;
         let d_out_losses = slot.dev_scratch.out_losses.ensure(&self.api, f32_bytes)?;
         let d_out_weights = slot.dev_scratch.out_weights.ensure(&self.api, f32_bytes)?;
-        slot.host_scratch.out_losses.resize(n_mixes, 0.0);
-        slot.host_scratch.out_weights.resize(n_mixes, 0.0);
+        slot.host_scratch.out_losses.resize_pinned(&self.api, n_mixes, 0.0);
+        slot.host_scratch.out_weights.resize_pinned(&self.api, n_mixes, 0.0);
 
         let prof_t0 = cuda_prof_enabled().then(Instant::now);
         let res = unsafe {
@@ -4291,9 +4292,9 @@ impl CudaResidEngine {
 
         {
             let hs = &mut slot.host_scratch;
-            hs.cut.resize(total_filt_frames, 0xFF);
-            hs.res.resize(total_filt_frames, 0);
-            hs.fmode.resize(total_filt_frames, 0x90);
+            hs.cut.resize_pinned(&self.api, total_filt_frames, 0xFF);
+            hs.res.resize_pinned(&self.api, total_filt_frames, 0);
+            hs.fmode.resize_pinned(&self.api, total_filt_frames, 0x90);
             for (i, (cut, res, fmode, voice_filtered)) in filter_frames.iter().enumerate() {
                 let base = i * max_filt_frames;
                 let end = base + max_filt_frames;
@@ -4371,8 +4372,8 @@ impl CudaResidEngine {
         let d_jobs = slot.dev_scratch.analytic_jobs.ensure(&self.api, jobs_bytes)?;
         let d_out_losses = slot.dev_scratch.out_losses.ensure(&self.api, f32_bytes)?;
         let d_out_weights = slot.dev_scratch.out_weights.ensure(&self.api, f32_bytes)?;
-        slot.host_scratch.out_losses.resize(n_jobs, 0.0);
-        slot.host_scratch.out_weights.resize(n_jobs, 0.0);
+        slot.host_scratch.out_losses.resize_pinned(&self.api, n_jobs, 0.0);
+        slot.host_scratch.out_weights.resize_pinned(&self.api, n_jobs, 0.0);
 
         let prof_t0 = cuda_prof_enabled().then(Instant::now);
         let res = unsafe {
