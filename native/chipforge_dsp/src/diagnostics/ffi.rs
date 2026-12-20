@@ -1,6 +1,8 @@
 use crate::audio_player::{MidiPreviewCtrl, MidiPreviewNote, NativeTrackerPreviewSong};
 use crate::diagnostics::capture::{capture_ab_bundle, capture_sng_bundle, DiagCaptureConfig};
-use crate::{ffi_guard, slice_from_raw_checked};
+use crate::diagnostics::detectors::{analyze_sng_diagnostics, analyze_wav_diagnostics};
+use crate::diagnostics::events::{NativeDefectSpan, NativeWavHygieneReport};
+use crate::{ffi_guard, slice_from_raw_checked, slice_from_raw_mut_checked};
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::panic::AssertUnwindSafe;
@@ -390,6 +392,151 @@ pub unsafe extern "C" fn chipforge_diag_capture_ab(
                     }
                     *out_report = rep;
                     0
+                }
+                Err(_) => -4,
+            }
+        }),
+    )
+}
+
+/// Runs standalone WAV hygiene + orthogonal psychoacoustic defect detection.
+/// Returns total number of detected spans (writes up to `max_spans` into `out_spans`), or `< 0` on error.
+///
+/// # Safety
+/// All non-null pointers must be valid, aligned, and readable/writable for their stated counts.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_diag_analyze_wav(
+    left: *const f32,
+    right: *const f32,
+    num_frames: usize,
+    sample_rate: u32,
+    out_hygiene: *mut NativeWavHygieneReport,
+    out_spans: *mut NativeDefectSpan,
+    max_spans: usize,
+) -> i32 {
+    ffi_guard(
+        -99,
+        AssertUnwindSafe(|| {
+            if out_hygiene.is_null() {
+                return -1;
+            }
+            let Some(l_slice) = slice_from_raw_checked(left, num_frames) else {
+                *out_hygiene = NativeWavHygieneReport {
+                    sample_rate,
+                    integrated_lufs: -120.0,
+                    true_peak_dbtp: -120.0,
+                    sub_rumble_db: -120.0,
+                    ..Default::default()
+                };
+                return 0;
+            };
+            let r_slice = if right.is_null() {
+                l_slice
+            } else if let Some(rs) = slice_from_raw_checked(right, num_frames) {
+                rs
+            } else {
+                return -2;
+            };
+
+            let (hygiene, spans) = analyze_wav_diagnostics(l_slice, r_slice, sample_rate);
+            *out_hygiene = hygiene;
+            if max_spans > 0 && !out_spans.is_null() {
+                if let Some(dst) = slice_from_raw_mut_checked(out_spans, max_spans) {
+                    let copy_n = spans.len().min(dst.len());
+                    dst[..copy_n].copy_from_slice(&spans[..copy_n]);
+                }
+            }
+            spans.len() as i32
+        }),
+    )
+}
+
+/// Runs stateless multi-tap SID `.sng` capture + all orthogonal `.sng` detectors.
+/// Returns total number of detected spans (writes up to `max_spans` into `out_spans`), or `< 0` on error.
+///
+/// # Safety
+/// All non-null pointers must be valid, aligned, and readable/writable for their stated counts.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_diag_analyze_sng(
+    song: *const NativeTrackerPreviewSong,
+    config: *const NativeDiagCaptureConfig,
+    attrs: *const NativeTickAttribution,
+    attr_len: usize,
+    out_report: *mut NativeDiagCaptureReport,
+    out_spans: *mut NativeDefectSpan,
+    max_spans: usize,
+) -> i32 {
+    ffi_guard(
+        -99,
+        AssertUnwindSafe(|| {
+            if song.is_null() || out_report.is_null() {
+                return -1;
+            }
+            let attr_slice = if attrs.is_null() || attr_len == 0 {
+                &[]
+            } else if let Some(s) = slice_from_raw_checked(attrs, attr_len) {
+                s
+            } else {
+                return -2;
+            };
+            let cfg = if config.is_null() {
+                DiagCaptureConfig::default()
+            } else {
+                DiagCaptureConfig::from(&*config)
+            };
+            let song_ref = &*song;
+            let Some((
+                num_sids,
+                chip_6581,
+                n_sids,
+                row_times,
+                rows,
+                insts,
+                wt_l,
+                wt_r,
+                pt_l,
+                pt_r,
+                ft_l,
+                ft_r,
+                st_l,
+                st_r,
+            )) = unpack_tracker_song(song_ref)
+            else {
+                return -3;
+            };
+
+            match capture_sng_bundle(
+                num_sids,
+                &chip_6581[..n_sids],
+                song_ref.multispeed,
+                song_ref.muted_voice_mask,
+                song_ref.total_rows,
+                row_times,
+                rows,
+                insts,
+                wt_l,
+                wt_r,
+                pt_l,
+                pt_r,
+                ft_l,
+                ft_r,
+                st_l,
+                st_r,
+                song_ref.is_ntsc != 0,
+                &cfg,
+            ) {
+                Ok(sid) => {
+                    let mut rep = NativeDiagCaptureReport::default();
+                    fill_report_from_sid(&mut rep, &sid);
+                    *out_report = rep;
+                    let spans = analyze_sng_diagnostics(&sid, attr_slice, song_ref.total_rows);
+                    if max_spans > 0 && !out_spans.is_null() {
+                        if let Some(dst) = slice_from_raw_mut_checked(out_spans, max_spans) {
+                            let copy_n = spans.len().min(dst.len());
+                            dst[..copy_n].copy_from_slice(&spans[..copy_n]);
+                        }
+                    }
+                    spans.len() as i32
                 }
                 Err(_) => -4,
             }

@@ -1,0 +1,266 @@
+/// Orthogonal defect factor codes shared byte-for-byte with C# `DiagFactorCode`.
+#[repr(u16)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FactorCode {
+    Unknown = 0,
+    PitchDetune = 1,
+    VibratoDrift = 2,
+    RoughModulation = 3,
+    DissonantClashIntra = 4,
+    DissonantClashInter = 5,
+    HarshSharpness = 6,
+    ResonanceSpike = 7,
+    IntrusiveDominance = 8,
+    ClickGlitch = 9,
+    SustainChop = 10,
+    Filter6581Collapse = 11,
+    Filter6581Imd = 12,
+    Filter6581CornerRisk = 13,
+    AdsrMissedAttack = 14,
+}
+
+/// Severity tiers shared byte-for-byte with C# `DiagSeverity`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    Low = 1,
+    Med = 2,
+    High = 3,
+}
+
+/// Deterministic causal fault domains shared byte-for-byte with C# `DiagFaultDomain`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FaultDomain {
+    UnknownExternalWav = 0,
+    SidFontPatchDesign = 1,
+    AccompanimentVoiceLeading = 2,
+    EngineTimingOrFilter = 3,
+    VoiceAllocatorPriority = 4,
+    HardwarePolyphonyCeiling = 5,
+}
+
+/// Blittable hygiene summary for standalone WAV analysis (`56` bytes, align `8`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeWavHygieneReport {
+    pub sample_rate: u32,
+    pub clipped_samples: u32,
+    pub total_frames: u64,
+    pub first_active_frame: u64,
+    pub last_active_frame: u64,
+    pub integrated_lufs: f32,
+    pub true_peak_dbtp: f32,
+    pub raw_peak: f32,
+    pub dc_offset: f32,
+    pub sub_rumble_db: f32,
+    pub _pad0: u32,
+}
+
+/// Flat blittable defect event span (`80` bytes, align `8`).
+/// Contains zero pointers and zero strings; managed code hydrates names, Bar.Beat, and `∇_text`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeDefectSpan {
+    pub factor_code: u16,
+    pub severity: u8,
+    pub fault_domain: u8,
+    pub target_voice: i8,
+    pub antagonist_voice: i8,
+    pub chip_idx: i8,
+    pub _pad0: u8,
+    pub start_frame: u64,
+    pub end_frame: u64,
+    pub peak_frame: u64,
+    pub start_row: i32,
+    pub end_row: i32,
+    pub peak_row: i32,
+    pub peak_value: f32,
+    pub mean_value: f32,
+    pub threshold_value: f32,
+    pub freq_lo_hz: f32,
+    pub freq_hi_hz: f32,
+    pub target_regs: [u8; 7],
+    pub chip_filter_regs: [u8; 4],
+    pub _pad1: u8,
+    pub _pad2: u32,
+}
+
+/// Raw frame-level candidate prior to hysteresis merging.
+#[derive(Clone, Copy, Debug)]
+pub struct RawDefectHit {
+    pub factor_code: FactorCode,
+    pub severity: Severity,
+    pub fault_domain: FaultDomain,
+    pub target_voice: i8,
+    pub antagonist_voice: i8,
+    pub chip_idx: i8,
+    pub start_frame: u64,
+    pub end_frame: u64,
+    pub row_idx: i32,
+    pub value: f32,
+    pub threshold: f32,
+    pub freq_lo_hz: f32,
+    pub freq_hi_hz: f32,
+    pub target_regs: [u8; 7],
+    pub chip_filter_regs: [u8; 4],
+}
+
+/// Merges consecutive defect hits of identical `(factor_code, target_voice, antagonist_voice)`
+/// across gaps up to `max_gap_ms`, retaining only spans meeting `min_duration_ms`.
+pub fn merge_defect_events(
+    mut hits: Vec<RawDefectHit>,
+    sample_rate: u32,
+    max_gap_ms: f64,
+    min_dur_for: impl Fn(FactorCode) -> f64,
+) -> Vec<NativeDefectSpan> {
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    let sr = sample_rate.max(8000) as f64;
+    let max_gap_frames = ((max_gap_ms * sr) / 1000.0).round() as u64;
+
+    hits.sort_by_key(|h| {
+        (
+            h.factor_code as u16,
+            h.target_voice,
+            h.antagonist_voice,
+            h.chip_idx,
+            h.start_frame,
+        )
+    });
+
+    struct Acc {
+        span: NativeDefectSpan,
+        sum_val: f64,
+        count: usize,
+        peak_abs: f32,
+    }
+
+    let mut out = Vec::new();
+    let mut cur: Option<Acc> = None;
+
+    let flush = |acc: Acc, out: &mut Vec<NativeDefectSpan>| {
+        let dur_ms = ((acc.span.end_frame.saturating_sub(acc.span.start_frame)) as f64 * 1000.0) / sr;
+        let min_ms = min_dur_for(match acc.span.factor_code {
+            1 => FactorCode::PitchDetune,
+            2 => FactorCode::VibratoDrift,
+            3 => FactorCode::RoughModulation,
+            4 => FactorCode::DissonantClashIntra,
+            5 => FactorCode::DissonantClashInter,
+            6 => FactorCode::HarshSharpness,
+            7 => FactorCode::ResonanceSpike,
+            8 => FactorCode::IntrusiveDominance,
+            9 => FactorCode::ClickGlitch,
+            10 => FactorCode::SustainChop,
+            11 => FactorCode::Filter6581Collapse,
+            12 => FactorCode::Filter6581Imd,
+            13 => FactorCode::Filter6581CornerRisk,
+            14 => FactorCode::AdsrMissedAttack,
+            _ => FactorCode::Unknown,
+        });
+        if dur_ms >= min_ms {
+            let mut s = acc.span;
+            s.mean_value = if acc.count > 0 {
+                (acc.sum_val / (acc.count as f64)) as f32
+            } else {
+                s.peak_value
+            };
+            out.push(s);
+        }
+    };
+
+    for h in hits {
+        let val_abs = h.value.abs();
+        let can_merge = if let Some(ref a) = cur {
+            a.span.factor_code == h.factor_code as u16
+                && a.span.target_voice == h.target_voice
+                && a.span.antagonist_voice == h.antagonist_voice
+                && a.span.chip_idx == h.chip_idx
+                && h.start_frame <= a.span.end_frame.saturating_add(max_gap_frames)
+        } else {
+            false
+        };
+
+        if can_merge {
+            if let Some(ref mut a) = cur {
+                a.span.end_frame = a.span.end_frame.max(h.end_frame);
+                if h.row_idx >= 0 {
+                    if a.span.start_row < 0 {
+                        a.span.start_row = h.row_idx;
+                    }
+                    a.span.end_row = a.span.end_row.max(h.row_idx);
+                }
+                if (h.severity as u8) > a.span.severity {
+                    a.span.severity = h.severity as u8;
+                }
+                if val_abs > a.peak_abs {
+                    a.peak_abs = val_abs;
+                    a.span.peak_value = h.value;
+                    a.span.peak_frame = h.start_frame + (h.end_frame.saturating_sub(h.start_frame)) / 2;
+                    a.span.peak_row = h.row_idx;
+                    a.span.target_regs = h.target_regs;
+                    a.span.chip_filter_regs = h.chip_filter_regs;
+                }
+                if h.freq_lo_hz > 0.0 && (a.span.freq_lo_hz <= 0.0 || h.freq_lo_hz < a.span.freq_lo_hz) {
+                    a.span.freq_lo_hz = h.freq_lo_hz;
+                }
+                a.span.freq_hi_hz = a.span.freq_hi_hz.max(h.freq_hi_hz);
+                a.sum_val += h.value as f64;
+                a.count += 1;
+            }
+        } else {
+            if let Some(prev) = cur.take() {
+                flush(prev, &mut out);
+            }
+            cur = Some(Acc {
+                span: NativeDefectSpan {
+                    factor_code: h.factor_code as u16,
+                    severity: h.severity as u8,
+                    fault_domain: h.fault_domain as u8,
+                    target_voice: h.target_voice,
+                    antagonist_voice: h.antagonist_voice,
+                    chip_idx: h.chip_idx,
+                    _pad0: 0,
+                    start_frame: h.start_frame,
+                    end_frame: h.end_frame,
+                    peak_frame: h.start_frame + (h.end_frame.saturating_sub(h.start_frame)) / 2,
+                    start_row: h.row_idx,
+                    end_row: h.row_idx,
+                    peak_row: h.row_idx,
+                    peak_value: h.value,
+                    mean_value: h.value,
+                    threshold_value: h.threshold,
+                    freq_lo_hz: h.freq_lo_hz,
+                    freq_hi_hz: h.freq_hi_hz,
+                    target_regs: h.target_regs,
+                    chip_filter_regs: h.chip_filter_regs,
+                    _pad1: 0,
+                    _pad2: 0,
+                },
+                sum_val: h.value as f64,
+                count: 1,
+                peak_abs: val_abs,
+            });
+        }
+    }
+    if let Some(prev) = cur {
+        flush(prev, &mut out);
+    }
+
+    out.sort_by_key(|s| (std::cmp::Reverse(s.severity), s.start_frame, s.factor_code));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_ffi_struct_layouts_match_spec() {
+        assert_eq!(std::mem::size_of::<NativeWavHygieneReport>(), 56);
+        assert_eq!(std::mem::align_of::<NativeWavHygieneReport>(), 8);
+        assert_eq!(std::mem::size_of::<NativeDefectSpan>(), 80);
+        assert_eq!(std::mem::align_of::<NativeDefectSpan>(), 8);
+    }
+}

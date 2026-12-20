@@ -1,15 +1,23 @@
 pub mod capture;
+pub mod detectors;
+pub mod events;
 pub mod ffi;
 pub mod lufs;
+pub mod psycho;
 
 pub use capture::{
     capture_ab_bundle, capture_sng_bundle, DiagCaptureBundle, DiagCaptureConfig, DiagRefBundle,
     DiagSidBundle, DiagTickSnapshot,
 };
+pub use detectors::{analyze_sng_diagnostics, analyze_wav_diagnostics};
+pub use events::{
+    FaultDomain, FactorCode, NativeDefectSpan, NativeWavHygieneReport, Severity,
+};
 pub use ffi::{
-    chipforge_diag_capture_ab, chipforge_diag_capture_sng, NativeDiagCaptureConfig,
-    NativeDiagCaptureReport, NativeTickAttribution, DIAG_ATTR_FLAG_COMBO_DRUM,
-    DIAG_ATTR_FLAG_INLINE_ARP, DIAG_ATTR_FLAG_PER_NOTE_FILTER,
+    chipforge_diag_analyze_sng, chipforge_diag_analyze_wav, chipforge_diag_capture_ab,
+    chipforge_diag_capture_sng, NativeDiagCaptureConfig, NativeDiagCaptureReport,
+    NativeTickAttribution, DIAG_ATTR_FLAG_COMBO_DRUM, DIAG_ATTR_FLAG_INLINE_ARP,
+    DIAG_ATTR_FLAG_PER_NOTE_FILTER,
 };
 pub use lufs::{
     compute_active_span, compute_integrated_lufs_stereo, compute_signal_hygiene,

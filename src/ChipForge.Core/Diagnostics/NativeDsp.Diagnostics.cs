@@ -102,6 +102,92 @@ public unsafe struct NativeDiagCaptureReport
     public uint Pad1;
 }
 
+public enum DiagFactorCode : ushort
+{
+    Unknown = 0,
+    PitchDetune = 1,
+    VibratoDrift = 2,
+    RoughModulation = 3,
+    DissonantClashIntra = 4,
+    DissonantClashInter = 5,
+    HarshSharpness = 6,
+    ResonanceSpike = 7,
+    IntrusiveDominance = 8,
+    ClickGlitch = 9,
+    SustainChop = 10,
+    Filter6581Collapse = 11,
+    Filter6581Imd = 12,
+    Filter6581CornerRisk = 13,
+    AdsrMissedAttack = 14,
+}
+
+public enum DiagSeverity : byte
+{
+    Low = 1,
+    Med = 2,
+    High = 3,
+}
+
+public enum DiagFaultDomain : byte
+{
+    UnknownExternalWav = 0,
+    SidFontPatchDesign = 1,
+    AccompanimentVoiceLeading = 2,
+    EngineTimingOrFilter = 3,
+    VoiceAllocatorPriority = 4,
+    HardwarePolyphonyCeiling = 5,
+}
+
+/// <summary>
+/// Blittable standalone WAV hygiene report matching Rust <c>NativeWavHygieneReport</c> (56 bytes, align 8).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeWavHygieneReport
+{
+    public uint SampleRate;
+    public uint ClippedSamples;
+    public ulong TotalFrames;
+    public ulong FirstActiveFrame;
+    public ulong LastActiveFrame;
+    public float IntegratedLufs;
+    public float TruePeakDbtp;
+    public float RawPeak;
+    public float DcOffset;
+    public float SubRumbleDb;
+    public uint Pad0;
+}
+
+/// <summary>
+/// Blittable defect event span matching Rust <c>NativeDefectSpan</c> (80 bytes, align 8).
+/// Zero pointers and zero strings; managed attribution &amp; <c>∇_text</c> live in <see cref="Diagnostics.AudioJudgeAnalyzer"/>.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeDefectSpan
+{
+    public ushort FactorCode;
+    public byte Severity;
+    public byte FaultDomain;
+    public sbyte TargetVoice;
+    public sbyte AntagonistVoice;
+    public sbyte ChipIdx;
+    public byte Pad0;
+    public ulong StartFrame;
+    public ulong EndFrame;
+    public ulong PeakFrame;
+    public int StartRow;
+    public int EndRow;
+    public int PeakRow;
+    public float PeakValue;
+    public float MeanValue;
+    public float ThresholdValue;
+    public float FreqLoHz;
+    public float FreqHiHz;
+    public fixed byte TargetRegs[7];
+    public fixed byte ChipFilterRegs[4];
+    public byte Pad1;
+    public uint Pad2;
+}
+
 public static unsafe partial class NativeDsp
 {
     [LibraryImport(LibName)]
@@ -124,4 +210,24 @@ public static unsafe partial class NativeDsp
         NativeMidiPreviewCtrl* ctrls,
         nuint numCtrls,
         NativeDiagCaptureReport* outReport);
+
+    [LibraryImport(LibName)]
+    public static partial int chipforge_diag_analyze_wav(
+        float* left,
+        float* right,
+        nuint numFrames,
+        uint sampleRate,
+        NativeWavHygieneReport* outHygiene,
+        NativeDefectSpan* outSpans,
+        nuint maxSpans);
+
+    [LibraryImport(LibName)]
+    public static partial int chipforge_diag_analyze_sng(
+        NativeTrackerPreviewSong* song,
+        NativeDiagCaptureConfig* config,
+        NativeTickAttribution* attrs,
+        nuint attrLen,
+        NativeDiagCaptureReport* outReport,
+        NativeDefectSpan* outSpans,
+        nuint maxSpans);
 }
