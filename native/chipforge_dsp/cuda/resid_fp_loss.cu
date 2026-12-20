@@ -819,6 +819,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         const int warp = tid >> 5;
         const int lane = tid & 31;
         const int n_warps = bdim >> 5;
+        const float inv_win_len = 1.0f / (float)win_len;
         for (int f = warp; f < n_frames; f += n_warps) {
             const int s0 = f * hop;
             float f_sq = 0.0f;
@@ -832,9 +833,9 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             const float sum_sq = warp_reduce_sum(f_sq);
             const float sum_v = warp_reduce_sum(f_sum_v);
             if (lane == 0) {
-                const float rms_f = sqrtf(sum_sq / (float)win_len + 1e-8f);
+                const float rms_f = sqrtf(sum_sq * inv_win_len + 1e-8f);
                 s_rms_env[f] = rms_f;
-                s_dc_off_tmp[f] = fminf(1.0f, fabsf(sum_v / (float)win_len) / rms_f);
+                s_dc_off_tmp[f] = fminf(1.0f, fabsf(sum_v * inv_win_len) / rms_f);
             }
         }
         __syncthreads();
@@ -849,8 +850,9 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         float p95 = dev_percentile_active(s_rms_env, n_frames, 95, 100, 0.05f, sort_tmp);
         p95 = fmaxf(fmaxf(p95, max_rms * 0.25f), 1e-6f);
         float max_dc_offset = 0.0f;
+        const float inv_p95 = 1.0f / (p95 + 1e-6f);
         for (int f = 0; f < n_frames; ++f) {
-            const float nr = s_rms_env[f] / (p95 + 1e-6f);
+            const float nr = s_rms_env[f] * inv_p95;
             s_norm_rms[f] = nr;
             dst->rms[f] = nr;
             if (nr >= 0.05f && s_dc_off_tmp[f] > max_dc_offset) {
@@ -921,7 +923,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         const float gate_s = (gs >= 0.0f) ? gs : ((float)gate_f * (1.0f / (float)RESID_PAL_FPS));
         int spec_f1 = n_frames;
 
-        int pitch_s0_init = (int)llround(0.06 * RESID_PAL_FPS);
+        int pitch_s0_init = (int)llroundf(0.06f * (float)RESID_PAL_FPS);
         if (pitch_s0_init < 2) pitch_s0_init = 2;
         const int nf_m1_init = (n_frames > 0) ? (n_frames - 1) : 0;
         if (pitch_s0_init > nf_m1_init) pitch_s0_init = nf_m1_init;
@@ -1093,7 +1095,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                     float db = 10.0f * log10f(ratio);
                     if (db < -60.0f) db = -60.0f;
                     if (db > 0.0f) db = 0.0f;
-                    g_norm_erb[f * 24 + bi] = db / 60.0f + 1.0f;
+                    g_norm_erb[f * 24 + bi] = db * (1.0f / 60.0f) + 1.0f;
                 }
             }
 
@@ -1136,9 +1138,9 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             }
 
             if (tid == 0) {
-                const float tot8 = tot_p + 1e-8f;
-                s_sub_ratio[f] = sub_p / tot8;
-                s_inter_ratio[f] = int_p / tot8;
+                const float inv_tot8 = 1.0f / (tot_p + 1e-8f);
+                s_sub_ratio[f] = sub_p * inv_tot8;
+                s_inter_ratio[f] = int_p * inv_tot8;
                 s_dc_ratio[f] = dc_p / (tot_p + 1e-9f);
                 const float chz = wf_p / (fe_p + 1e-7f);
                 s_centroid_oct[f] = log2f(fmaxf(chz, f0_floor) / f0_f32);
@@ -1423,7 +1425,8 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             for (int f = gf0; f < gf1; ++f) {
                 acc += g_norm_erb[f * 24 + b];
             }
-            dst->erb_grid_16x24[idx] = acc / (float)(gf1 - gf0);
+            const int gspan = gf1 - gf0;
+            dst->erb_grid_16x24[idx] = (gspan < 32) ? (acc * c_inv_u32[gspan]) : (acc / (float)gspan);
         }
     }
     __syncthreads();
@@ -1490,7 +1493,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                         }
                         float top6 = 0.0f;
                         for (int b = 18; b < 24; ++b) top6 += diffs[b];
-                        const float sj = 0.4f * (l1 / 24.0f) + 0.6f * (top6 / 6.0f);
+                        const float sj = 0.4f * (l1 * (1.0f / 24.0f)) + 0.6f * (top6 * (1.0f / 6.0f));
                         if (sj > max_spec_jump) max_spec_jump = sj;
                     }
 
@@ -1515,7 +1518,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                     }
                     float top6_up = 0.0f;
                     for (int bi = 12; bi < 18; ++bi) top6_up += up_diffs[bi];
-                    const float uj = 0.4f * (up_sum / 18.0f) + 0.6f * (top6_up / 6.0f);
+                    const float uj = 0.4f * (up_sum * (1.0f / 18.0f)) + 0.6f * (top6_up * (1.0f / 6.0f));
                     if (uj > max_up_erb_jump) max_up_erb_jump = uj;
 
                     const float dc_j1 = fmaxf(s_dc_ratio[f] - s_dc_ratio[f - 1], 0.0f);
@@ -1534,8 +1537,8 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                             const float bridge = fminf(prev_b, next_b);
                             if (bridge > cur_b) notch_sum += (bridge - cur_b);
                         }
-                        const float avg_hf = hf_sp / 12.0f;
-                        const float avg_notch = notch_sum / 24.0f;
+                        const float avg_hf = hf_sp * (1.0f / 12.0f);
+                        const float avg_notch = notch_sum * (1.0f / 24.0f);
                         if (avg_hf > max_hf_erb_burst) max_hf_erb_burst = avg_hf;
                         if (full_sp > max_full_erb_burst) max_full_erb_burst = full_sp;
                         if (avg_notch > max_erb_notch) max_erb_notch = avg_notch;
@@ -3992,7 +3995,7 @@ __device__ void stft_eval_process_frame(
                 }
                 float top6 = 0.0f;
                 for (int b = 18; b < 24; ++b) top6 += diffs[b];
-                const float sj = 0.4f * (l1 / 24.0f) + 0.6f * (top6 / 6.0f);
+                const float sj = 0.4f * (l1 * (1.0f / 24.0f)) + 0.6f * (top6 * (1.0f / 6.0f));
                 if (sj > S.s_f[17]) S.s_f[17] = sj;
             }
             const bool has_f2 = (f >= spec_f0 + 2 && S.s_norm_rms[f - 2] >= 0.05f);
@@ -4013,7 +4016,7 @@ __device__ void stft_eval_process_frame(
             }
             float top6_up = 0.0f;
             for (int bi = 12; bi < 18; ++bi) top6_up += up_diffs[bi];
-            const float uj = 0.4f * (up_sum / 18.0f) + 0.6f * (top6_up / 6.0f);
+            const float uj = 0.4f * (up_sum * (1.0f / 18.0f)) + 0.6f * (top6_up * (1.0f / 6.0f));
             if (uj > S.s_f[22]) S.s_f[22] = uj;
 
             const float dc_j1 = fmaxf(S.s_dc_ratio[f] - S.s_dc_ratio[f - 1], 0.0f);
@@ -4033,8 +4036,8 @@ __device__ void stft_eval_process_frame(
                 const float bridge = fminf(prev_b, next_b);
                 if (bridge > cur_b) notch_sum += (bridge - cur_b);
             }
-            const float avg_hf = hf_sp / 12.0f;
-            const float avg_notch = notch_sum / 24.0f;
+            const float avg_hf = hf_sp * (1.0f / 12.0f);
+            const float avg_notch = notch_sum * (1.0f / 24.0f);
             if (avg_hf > S.s_f[18]) S.s_f[18] = avg_hf;
             if (full_sp > S.s_f[21]) S.s_f[21] = full_sp;
             if (avg_notch > S.s_f[24]) S.s_f[24] = avg_notch;
