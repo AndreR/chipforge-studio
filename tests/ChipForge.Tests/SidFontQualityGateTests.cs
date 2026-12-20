@@ -261,13 +261,116 @@ public sealed class SidFontQualityGateTests
 
         var dummy = MakeTier(SidFontTierKinds.Filtered1v, 1.0f, needsFilter: true, filtRes: 0x45);
         var pAtt = SidFontQualityGate.EvaluateProfile(candFast, refSlow, sr, 0.85f, dummy);
+        Assert.NotNull(pAtt);
         Assert.True(pAtt.AttackSlopeErr > 0.45f, $"Expected AttackSlopeErr > 0.45, got {pAtt.AttackSlopeErr}");
         Assert.Equal(5f, pAtt.FilterResonance);
 
         var pDrop = SidFontQualityGate.EvaluateProfile(candDrop, refSus, sr, 0.85f, dummy);
+        Assert.NotNull(pDrop);
         Assert.True(pDrop.SustainDropoutFrac > 0.35f, $"Expected SustainDropoutFrac > 0.35, got {pDrop.SustainDropoutFrac}");
 
         var pPulse = SidFontQualityGate.EvaluateProfile(pulse125, refSus, sr, 0.85f, dummy);
+        Assert.NotNull(pPulse);
         Assert.True(pPulse.DcDriftExcess < 0.05f, $"12.5% pulse must not trigger DcDriftExcess, got {pPulse.DcDriftExcess}");
+
+        // Steep audible decay staying above the old 0.02 RMS cliff (-24 dB relative sag) must still register.
+        float[] candSag = new float[len];
+        for (int i = 0; i < len; i++)
+        {
+            float t = i / (float)sr;
+            candSag[i] = 0.5f * MathF.Exp(-t / 0.22f) * MathF.Sin(2f * MathF.PI * 440f * t);
+        }
+        var pSag = SidFontQualityGate.EvaluateProfile(candSag, refSus, sr, 0.85f, dummy);
+        Assert.NotNull(pSag);
+        Assert.True(pSag.SustainDropoutFrac > 0.15f, $"Expected mid-level sag SustainDropoutFrac > 0.15, got {pSag.SustainDropoutFrac}");
+    }
+
+    [Fact]
+    public void ErbWindows_AffectCompositeScoreAndRejectLocalizedPhaseRegression()
+    {
+        var balanced = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.00f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile
+            {
+                ErbAttack = 0.20f,
+                ErbEarlySustain = 0.20f,
+                ErbLateSustain = 0.20f,
+                ErbRelease = 0.20f,
+                FilterResonance = 4f,
+            });
+
+        var brokenLateSustain = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 0.96f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile
+            {
+                ErbAttack = 0.20f,
+                ErbEarlySustain = 0.20f,
+                ErbLateSustain = 0.85f, // +0.65 (> ErbWindowRegressTol = 0.25)
+                ErbRelease = 0.20f,
+                FilterResonance = 4f,
+            });
+
+        Assert.True(
+            SidFontQualityGate.ComputeCompositeScore(brokenLateSustain) > SidFontQualityGate.ComputeCompositeScore(balanced),
+            "Localized late-sustain ERB mismatch must raise composite score above lower scalar loss.");
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(balanced, brokenLateSustain));
+    }
+
+    [Fact]
+    public void ShouldReplaceTier_RejectsNonFiniteProfileAxes_AndEvaluateProfileReturnsNullOnShortInput()
+    {
+        var validExisting = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.00f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.10f,
+                SustainDropoutFrac = 0.02f,
+                ErbAttack = 0.20f,
+                ErbEarlySustain = 0.20f,
+                ErbLateSustain = 0.20f,
+                ErbRelease = 0.20f,
+                RoughnessExcess = 0.05f,
+                DcDriftExcess = 0.02f,
+                FilterResonance = 4f,
+            });
+
+        var nanErbCandidate = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 0.50f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: validExisting.QualityProfile! with { ErbLateSustain = float.NaN });
+
+        var infRiskCandidate = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 0.50f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: validExisting.QualityProfile! with { AttackSlopeErr = float.PositiveInfinity });
+
+        var nanP90Candidate = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 0.50f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: validExisting.QualityProfile! with { CrossEvalP90 = float.NaN });
+
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(validExisting, nanErbCandidate));
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(validExisting, infRiskCandidate));
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(validExisting, nanP90Candidate));
+        Assert.True(SidFontQualityGate.ShouldReplaceTier(nanErbCandidate, validExisting));
+
+        float[] tooShort = new float[32];
+        Assert.Null(SidFontQualityGate.EvaluateProfile(tooShort, tooShort, 24_000, 0.10f, validExisting));
+        Assert.Null(SidFontQualityGate.EvaluateProfileForAnchors([tooShort], [tooShort], 24_000, 0.10f, validExisting));
     }
 }

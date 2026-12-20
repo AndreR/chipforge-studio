@@ -12,13 +12,15 @@ public static class SidFontQualityGate
     public const float SustainDropoutRegressTol = 0.08f;
     public const float RoughnessRegressTol = 0.15f;
     public const float DcDriftRegressTol = 0.10f;
+    public const float ErbWindowRegressTol = 0.25f; // +3.0 dB mean ERB regression inside any single phase window
     public const float CrossEvalP90AbsTol = 0.25f;
     public const float CrossEvalP90RelTol = 0.15f;
 
     /// <summary>
     /// Evaluates a single mono candidate/reference WAV pair via native <c>chipforge_eval_quality_profile</c>.
+    /// Returns <c>null</c> when native DSP is unavailable, input is shorter than 64 samples, or evaluation fails.
     /// </summary>
-    public static unsafe SidFontQualityProfile EvaluateProfile(
+    public static unsafe SidFontQualityProfile? EvaluateProfile(
         ReadOnlySpan<float> candWav,
         ReadOnlySpan<float> refWav,
         uint sampleRate,
@@ -29,7 +31,7 @@ public static class SidFontQualityGate
         int len = Math.Min(candWav.Length, refWav.Length);
         float maxRes = ExtractMaxFilterResonance(tier);
         if (len < 64 || !NativeDsp.IsAvailable())
-            return new SidFontQualityProfile { FilterResonance = maxRes };
+            return null;
 
         NativeQualityProfile np = default;
         fixed (float* pCand = candWav)
@@ -38,7 +40,7 @@ public static class SidFontQualityGate
             int rc = NativeDsp.chipforge_eval_quality_profile(
                 pCand, pRef, (nuint)len, Math.Max(8_000u, sampleRate), gateSec, &np);
             if (rc != 0)
-                return new SidFontQualityProfile { FilterResonance = maxRes };
+                return null;
         }
 
         return new SidFontQualityProfile
@@ -58,8 +60,9 @@ public static class SidFontQualityGate
     /// <summary>
     /// Evaluates a <see cref="SidFontQualityProfile"/> across all available anchor-pitch WAV pairs
     /// (worst-case max for temporal/perceptual risk axes; mean for ERB spectral windows).
+    /// Returns <c>null</c> when no valid anchor pair could be evaluated natively.
     /// </summary>
-    public static SidFontQualityProfile EvaluateProfileForAnchors(
+    public static SidFontQualityProfile? EvaluateProfileForAnchors(
         IReadOnlyList<float[]> candWavs,
         IReadOnlyList<float[]> refWavs,
         uint sampleRate,
@@ -73,7 +76,7 @@ public static class SidFontQualityGate
         int count = Math.Min(candWavs.Count, refWavs.Count);
         float maxRes = ExtractMaxFilterResonance(tier);
         if (count == 0)
-            return new SidFontQualityProfile { FilterResonance = maxRes };
+            return null;
 
         float maxAttack = 0f, maxDrop = 0f, maxRough = 0f, maxDc = 0f;
         double sumErbAtt = 0.0, sumErbEarly = 0.0, sumErbLate = 0.0, sumErbRel = 0.0;
@@ -86,6 +89,8 @@ public static class SidFontQualityGate
             if (cw.Length < 64 || rw.Length < 64)
                 continue;
             var p = EvaluateProfile(cw, rw, sampleRate, gateSec, tier);
+            if (p is null)
+                continue;
             maxAttack = MathF.Max(maxAttack, p.AttackSlopeErr);
             maxDrop = MathF.Max(maxDrop, p.SustainDropoutFrac);
             maxRough = MathF.Max(maxRough, p.RoughnessExcess);
@@ -98,7 +103,7 @@ public static class SidFontQualityGate
         }
 
         if (valid == 0)
-            return new SidFontQualityProfile { FilterResonance = maxRes };
+            return null;
 
         float inv = 1f / valid;
         return new SidFontQualityProfile
@@ -214,11 +219,19 @@ public static class SidFontQualityGate
 
         float envRisk = SanitizeNonNeg(p.AttackSlopeErr) + 2.0f * SanitizeNonNeg(p.SustainDropoutFrac);
         float modRisk = SanitizeNonNeg(p.RoughnessExcess) + SanitizeNonNeg(p.DcDriftExcess);
+        float erbAtt = SanitizeNonNeg(p.ErbAttack);
+        float erbEarly = SanitizeNonNeg(p.ErbEarlySustain);
+        float erbLate = SanitizeNonNeg(p.ErbLateSustain);
+        float erbRel = SanitizeNonNeg(p.ErbRelease);
+        float erbMean = 0.25f * (erbAtt + erbEarly + erbLate + erbRel);
+        float erbWorst = MathF.Max(MathF.Max(erbAtt, erbEarly), MathF.Max(erbLate, erbRel));
+        float erbSpread = MathF.Max(0f, erbWorst - erbMean);
         float genExcess = p.CrossEvalP90 is { } p90 && float.IsFinite(p90)
             ? MathF.Max(0f, p90 - specBase)
             : 0f;
 
-        return specBase + 0.45f * envRisk + 0.50f * modRisk + 0.20f * genExcess;
+        return specBase + 0.45f * envRisk + 0.50f * modRisk
+            + 0.20f * erbMean + 0.15f * erbSpread + 0.20f * genExcess;
     }
 
     /// <summary>
@@ -245,6 +258,13 @@ public static class SidFontQualityGate
         if (existing.QualityProfile is not { } exP || candidate.QualityProfile is not { } caP)
             return candidate.Loss < existing.Loss - 1e-4f;
 
+        if (!IsProfileAxesFinite(caP))
+            return false;
+        if (!IsProfileAxesFinite(exP))
+            return true;
+        if (caP.CrossEvalP90 is { } caP90Check && !float.IsFinite(caP90Check))
+            return false;
+
         if (caP.AttackSlopeErr > exP.AttackSlopeErr + AttackSlopeRegressTol)
             return false;
         if (caP.SustainDropoutFrac > exP.SustainDropoutFrac + SustainDropoutRegressTol)
@@ -252,6 +272,14 @@ public static class SidFontQualityGate
         if (caP.RoughnessExcess > exP.RoughnessExcess + RoughnessRegressTol)
             return false;
         if (caP.DcDriftExcess > exP.DcDriftExcess + DcDriftRegressTol)
+            return false;
+        if (caP.ErbAttack > exP.ErbAttack + ErbWindowRegressTol)
+            return false;
+        if (caP.ErbEarlySustain > exP.ErbEarlySustain + ErbWindowRegressTol)
+            return false;
+        if (caP.ErbLateSustain > exP.ErbLateSustain + ErbWindowRegressTol)
+            return false;
+        if (caP.ErbRelease > exP.ErbRelease + ErbWindowRegressTol)
             return false;
         if (exP.CrossEvalP90 is { } exP90 && caP.CrossEvalP90 is { } caP90
             && float.IsFinite(exP90) && float.IsFinite(caP90)
@@ -269,7 +297,11 @@ public static class SidFontQualityGate
         bool anyBetter = caP.AttackSlopeErr < exP.AttackSlopeErr - 0.02f
             || caP.SustainDropoutFrac < exP.SustainDropoutFrac - 0.02f
             || caP.RoughnessExcess < exP.RoughnessExcess - 0.03f
-            || caP.DcDriftExcess < exP.DcDriftExcess - 0.02f;
+            || caP.DcDriftExcess < exP.DcDriftExcess - 0.02f
+            || caP.ErbAttack < exP.ErbAttack - 0.04f
+            || caP.ErbEarlySustain < exP.ErbEarlySustain - 0.04f
+            || caP.ErbLateSustain < exP.ErbLateSustain - 0.04f
+            || caP.ErbRelease < exP.ErbRelease - 0.04f;
         return anyBetter && caScore <= exScore + 0.02f;
     }
 
@@ -301,6 +333,16 @@ public static class SidFontQualityGate
         float improvement = prevScore - candScore;
         return improvement + eps < requiredGain;
     }
+
+    private static bool IsProfileAxesFinite(SidFontQualityProfile p) =>
+        float.IsFinite(p.AttackSlopeErr)
+        && float.IsFinite(p.SustainDropoutFrac)
+        && float.IsFinite(p.RoughnessExcess)
+        && float.IsFinite(p.DcDriftExcess)
+        && float.IsFinite(p.ErbAttack)
+        && float.IsFinite(p.ErbEarlySustain)
+        && float.IsFinite(p.ErbLateSustain)
+        && float.IsFinite(p.ErbRelease);
 
     private static float SanitizeNonNeg(float v) => float.IsFinite(v) && v > 0f ? v : 0f;
 }

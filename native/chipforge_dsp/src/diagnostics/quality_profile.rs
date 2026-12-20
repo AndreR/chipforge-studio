@@ -7,7 +7,7 @@ use crate::diagnostics::psycho::{analyze_psycho, NUM_ERB_BANDS};
 pub struct NativeQualityProfile {
     /// Relative `t10 -> t90` rise-time error plus normalized envelope MAE over `0..min(gate_sec, max(0.08, t90_ref))`.
     pub attack_slope_err: f32,
-    /// Excess fraction of quiet (`norm_rms < 0.02`) frames inside the active gated span over the reference.
+    /// Continuous loudness-weighted dB shortfall inside the active gated span over the reference.
     pub sustain_dropout_frac: f32,
     /// Mean normalized ERB spectral distance (12 dB = 1.0) in the attack window.
     pub erb_attack: f32,
@@ -201,13 +201,31 @@ pub fn eval_quality_profile(
         / (att_end_hops as f32);
     let attack_slope_err = 0.5 * rise_err + att_mae;
 
-    // 2. Excess sustain dropout fraction inside gated span (after reference t10 onset).
+    // 2. Continuous loudness-weighted sustain dropout shortfall inside gated span (after reference t10 onset).
+    // Replaces any hard RMS cliff so steep audible collapses (e.g. -20 dB or -33 -> -50 dB) register smoothly.
     let drop_start = r_t10.min(gate_hops.saturating_sub(1));
-    let drop_len = gate_hops.saturating_sub(drop_start);
-    let sustain_dropout_frac = if drop_len > 0 {
-        let c_quiet = c_env[drop_start..gate_hops].iter().filter(|&&v| v < 0.02).count();
-        let r_quiet = r_env[drop_start..gate_hops].iter().filter(|&&v| v < 0.02).count();
-        ((c_quiet as f32 - r_quiet as f32) / (drop_len as f32)).max(0.0)
+    let sustain_dropout_frac = if gate_hops > drop_start {
+        let mut w_sum = 0.0_f64;
+        let mut deficit_sum = 0.0_f64;
+        for t in drop_start..gate_hops {
+            let r_val = r_env[t].max(0.0);
+            let w = r_val.sqrt() as f64;
+            if w <= 1e-6 {
+                continue;
+            }
+            let r_safe = r_val.max(1e-4);
+            let c_safe = c_env[t].max(1e-4);
+            let db_deficit = (20.0 * (r_safe / c_safe).log10()).max(0.0);
+            // Ignore natural +/-6 dB envelope variance; ramp linearly to 1.0 by -30 dB shortfall.
+            let frame_drop = ((db_deficit - 6.0) / 24.0).clamp(0.0, 1.0) as f64;
+            w_sum += w;
+            deficit_sum += w * frame_drop;
+        }
+        if w_sum > 1e-6 {
+            (deficit_sum / w_sum) as f32
+        } else {
+            0.0
+        }
     } else {
         0.0
     };
@@ -326,6 +344,24 @@ mod tests {
             p_drop.sustain_dropout_frac > 0.35,
             "Early-dying note must flag sustain_dropout_frac > 0.35, got {}",
             p_drop.sustain_dropout_frac
+        );
+
+        // 2b. Steep audible decay that stays above the old hard 0.02 cliff (-24 dB relative sag) MUST register.
+        let cand_mid_sag = gen_sine_env(sr, 1.0, 440.0, 0.01, 0.22);
+        let p_sag = eval_quality_profile(&cand_mid_sag, &ref_sus, sr, 0.85);
+        assert!(
+            p_sag.sustain_dropout_frac > 0.15,
+            "Steep mid-level sustain sag (> -20 dB without hitting 0.02 cliff) must flag sustain_dropout_frac > 0.15, got {}",
+            p_sag.sustain_dropout_frac
+        );
+
+        // 2c. Mild natural level difference (-3 dB) MUST NOT trigger sustain_dropout_frac.
+        let cand_mild: Vec<f32> = ref_sus.iter().map(|&v| v * 0.707).collect();
+        let p_mild = eval_quality_profile(&cand_mild, &ref_sus, sr, 0.85);
+        assert!(
+            p_mild.sustain_dropout_frac < 0.01,
+            "Mild -3 dB sustain difference must not flag sustain_dropout_frac, got {}",
+            p_mild.sustain_dropout_frac
         );
 
         // 3. AC-coupled 12.5% narrow pulse wave (extreme P90/P10 skewness!) MUST NOT be penalized on dc_drift_excess.

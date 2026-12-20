@@ -504,7 +504,7 @@ public sealed partial class SidFontBuilderService
                             t, item.Note, 0.14f, 1.0f,
                             ctx.Multispeed, ctx.SampleRate, ctx.Is6581, drumAaDecimation,
                             totalSecOverride: drumTotalSec);
-                        SidFontQualityProfile qp = SidFontQualityGate.EvaluateProfile(
+                        SidFontQualityProfile? qp = SidFontQualityGate.EvaluateProfile(
                             tWav, wav, ctx.SampleRate, 0.14f, t);
                         if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
                         {

@@ -1688,7 +1688,7 @@ public sealed partial class SidFontBuilderService
                         if (ai == centerIdx)
                             centerTWav = aWav;
                     }
-                    SidFontQualityProfile qp = SidFontQualityGate.EvaluateProfileForAnchors(
+                    SidFontQualityProfile? qp = SidFontQualityGate.EvaluateProfileForAnchors(
                         anchorWavs, anchorRefs, ctx.SampleRate, item.GateSec, t);
                     if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
                     {

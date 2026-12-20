@@ -2557,10 +2557,12 @@ pub(super) fn polish_cross_sid_layer_capped(
                 f.filt_cutoff = ((f.filt_cutoff as i32) + dc).clamp(0x10, 0xF8) as u8;
                 post_f_cands.push(f);
             }
+            let kt = best_f.filt_res & 0xF0;
             for r in 0u8..=15u8 {
-                if r != best_f.filt_res {
+                let cand_res = kt | (r & 0x0F);
+                if cand_res != best_f.filt_res {
                     let mut f = best_f;
-                    f.filt_res = r;
+                    f.filt_res = cand_res;
                     post_f_cands.push(f);
                 }
             }
@@ -2577,10 +2579,11 @@ pub(super) fn polish_cross_sid_layer_capped(
                     .collect();
                 eval_f_cands(cut_cands, &best_g, best_detune, best_vol, &mut best_f, &mut best_l);
             }
+            let kt = best_f.filt_res & 0xF0;
             let res_cands: Vec<FilterSpec> = (0u8..=15u8)
                 .map(|r| {
                     let mut f = best_f;
-                    f.filt_res = r;
+                    f.filt_res = kt | (r & 0x0F);
                     f
                 })
                 .collect();
@@ -2594,6 +2597,136 @@ pub(super) fn polish_cross_sid_layer_capped(
     }
 
     (best_l, best_g, best_f, best_detune, best_vol)
+}
+
+/// Returns `true` when a filter is inactive (`filt_enabled == 0` or zero voice mask) or has
+/// low true resonance `(filt_res & 0x0F) <= 8` (upper nibble `0xF0` holds keytracking).
+#[inline]
+fn is_low_res_or_inactive_filter(f: &FilterSpec) -> bool {
+    f.filt_enabled == 0 || (f.filt_voice_mask & 0x07) == 0 || (f.filt_res & 0x0F) <= 8
+}
+
+/// Returns the index of the lowest-loss candidate whose filter is inactive or satisfies
+/// `(filt_res & 0x0F) <= 8` (preserving the upper keytracking nibble `0xF0`).
+fn select_low_res_filter_candidate_idx(cands: &[(f32, FilterSpec)]) -> Option<usize> {
+    cands
+        .iter()
+        .enumerate()
+        .filter(|(_, (loss, f))| loss.is_finite() && is_low_res_or_inactive_filter(f))
+        .min_by(|(_, a), (_, b)| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(idx, _)| idx)
+}
+
+/// Selects diverse polishing seeds from `primary` (exact Tier-F2 verified candidates),
+/// optionally falling back to `secondary` (unverified screening candidates) only when `primary`
+/// contains no low-resonance/inactive candidate.
+/// Preserves:
+/// 1. best overall seed at index 0,
+/// 2. distinct complementary roles,
+/// 3. at least one detuned seed (`|detune_cents| > 0.5`) when `limit >= 2`,
+/// 4. at least one low-resonance/inactive filter seed when `limit >= 3` without evicting the sole detuned seed.
+/// Returns `(seeds, used_secondary_ranked_idx)`.
+fn select_diverse_cross_sid_seeds(
+    library: &[CrossSidCandGroup],
+    primary: &[(f32, usize, FilterSpec, u8, usize)],
+    secondary: &[(f32, usize, FilterSpec, u8, usize)],
+    limit: usize,
+) -> (Vec<(f32, SidGenome, FilterSpec, f32, u8)>, Option<usize>) {
+    let mut top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)> = Vec::with_capacity(limit);
+    let Some(&(l0, gi0, f0, v0, _)) = primary.first() else {
+        return (top_seeds, None);
+    };
+    if limit == 0 {
+        return (top_seeds, None);
+    }
+
+    let grp0 = &library[gi0];
+    top_seeds.push((l0, grp0.genome, f0, grp0.detune_cents, v0));
+    if limit == 1 {
+        return (top_seeds, None);
+    }
+
+    let mut seen_roles = [false; 5];
+    seen_roles[(grp0.role as usize).min(4)] = true;
+    for &(l, gi, f, v, _) in primary.iter().skip(1) {
+        if top_seeds.len() >= limit {
+            break;
+        }
+        let grp = &library[gi];
+        let r_idx = (grp.role as usize).min(4);
+        if !seen_roles[r_idx] {
+            seen_roles[r_idx] = true;
+            top_seeds.push((l, grp.genome, f, grp.detune_cents, v));
+        }
+    }
+
+    // Ensure at least one detuned candidate is included within `limit` if available in `primary`.
+    if !top_seeds.iter().any(|s| s.3.abs() > 0.5) {
+        if let Some(&(l, gi, f, v, _)) = primary
+            .iter()
+            .find(|&&(_, gi, _, _, _)| library[gi].detune_cents.abs() > 0.5)
+        {
+            let grp = &library[gi];
+            let det_seed = (l, grp.genome, f, grp.detune_cents, v);
+            if top_seeds.len() < limit {
+                top_seeds.push(det_seed);
+            } else {
+                top_seeds[limit - 1] = det_seed;
+            }
+        }
+    }
+
+    let mut used_secondary_idx: Option<usize> = None;
+    if limit >= 3 && !top_seeds.iter().any(|s| is_low_res_or_inactive_filter(&s.2)) {
+        let pick_lr = |slice: &[(f32, usize, FilterSpec, u8, usize)]| -> Option<usize> {
+            // Prefer a detuned low-res candidate so replacing a slot can never drop detune coverage.
+            let det_lr: Vec<(f32, FilterSpec)> = slice
+                .iter()
+                .map(|r| {
+                    if library[r.1].detune_cents.abs() > 0.5 {
+                        (r.0, r.2)
+                    } else {
+                        (f32::INFINITY, r.2)
+                    }
+                })
+                .collect();
+            if let Some(di) = select_low_res_filter_candidate_idx(&det_lr) {
+                return Some(di);
+            }
+            let all_lr: Vec<(f32, FilterSpec)> = slice.iter().map(|r| (r.0, r.2)).collect();
+            select_low_res_filter_candidate_idx(&all_lr)
+        };
+
+        let chosen = if let Some(pi) = pick_lr(primary) {
+            Some((primary[pi], None))
+        } else if let Some(si) = pick_lr(secondary) {
+            Some((secondary[si], Some(si)))
+        } else {
+            None
+        };
+
+        if let Some(((l, gi, f, v, _), sec_idx)) = chosen {
+            let grp = &library[gi];
+            let lr_seed = (l, grp.genome, f, grp.detune_cents, v);
+            if top_seeds.len() < limit {
+                top_seeds.push(lr_seed);
+            } else {
+                let detune_count = top_seeds.iter().filter(|s| s.3.abs() > 0.5).count();
+                let replace_idx = (1..top_seeds.len())
+                    .rev()
+                    .find(|&idx| {
+                        detune_count != 1
+                            || top_seeds[idx].3.abs() <= 0.5
+                            || lr_seed.3.abs() > 0.5
+                    })
+                    .unwrap_or(top_seeds.len() - 1);
+                top_seeds[replace_idx] = lr_seed;
+            }
+            used_secondary_idx = sec_idx;
+        }
+    }
+
+    (top_seeds, used_secondary_idx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2720,41 +2853,40 @@ pub(super) fn finalize_ranked_and_polish_cross_sid_layer(
         report_subprogress(st, mid_p, 1, 1, ranked.first().map(|r| r.0).unwrap_or(f32::INFINITY));
     }
 
-    // Diversity selection capped to Top-3 complementary roles (best overall + distinct roles/detuned)
-    let mut top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)> = Vec::with_capacity(3);
-    let mut seen_roles = [false; 5];
-    if let Some(&(l0, gi0, f0, v0, _)) = ranked.first() {
-        let grp0 = &library[gi0];
-        top_seeds.push((l0, grp0.genome, f0, grp0.detune_cents, v0));
-        seen_roles[(grp0.role as usize).min(4)] = true;
-
-        // Include best seeds from distinct complementary roles (up to Top-3 total)
-        for &(l, gi, f, v, _) in ranked.iter().skip(1) {
-            if top_seeds.len() >= 3 {
-                break;
-            }
-            let grp = &library[gi];
-            let r_idx = (grp.role as usize).min(4);
-            if !seen_roles[r_idx] {
-                seen_roles[r_idx] = true;
-                top_seeds.push((l, grp.genome, f, grp.detune_cents, v));
-            }
-        }
-
-        // Ensure at least one detuned candidate is included within the Top-3 cap if none selected yet
-        if !top_seeds.iter().any(|s| s.3.abs() > 0.5) {
-            if let Some(&(l, gi, f, v, _)) = ranked
-                .iter()
-                .find(|&&(_, gi, _, _, _)| library[gi].detune_cents.abs() > 0.5)
-            {
-                let grp = &library[gi];
-                let det_seed = (l, grp.genome, f, grp.detune_cents, v);
-                if top_seeds.len() < 3 {
-                    top_seeds.push(det_seed);
-                } else {
-                    top_seeds[2] = det_seed;
-                }
-            }
+    // Diversity selection capped to Top-3: prefer F2-verified slice (`ranked[..n_recheck]`)
+    // before falling back to unverified tail (`ranked[n_recheck..]`) for low-res preservation.
+    let (primary_slice, secondary_slice) = ranked.split_at(n_recheck);
+    let (mut top_seeds, used_sec_idx) =
+        select_diverse_cross_sid_seeds(library, primary_slice, secondary_slice, 3);
+    if let Some(sec_i) = used_sec_idx {
+        // Re-score the fallback secondary low-res seed at exact Tier-F2 so all polish seeds share one loss scale.
+        let (_, gi, fspec, v, _) = secondary_slice[sec_i];
+        let grp = &library[gi];
+        let f2_l = eval_layer_against_fixed(
+            &grp.genome,
+            &fspec,
+            grp.detune_cents,
+            v,
+            fixed_sum_wavs,
+            fixed_peaks,
+            fixed_raw_peaks,
+            fixed_gain_sum,
+            Some(primary_g1),
+            samples,
+            ref_feats,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decim,
+            false,
+        );
+        if let Some(slot) = top_seeds.iter_mut().find(|s| {
+            s.1 == grp.genome
+                && s.2 == fspec
+                && s.4 == v
+                && (s.3 - grp.detune_cents).abs() < 1e-4
+        }) {
+            slot.0 = f2_l;
         }
     }
 
@@ -3020,12 +3152,28 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut seen_cand: HashSet<(usize, Option<FilterCacheKey>)> = HashSet::with_capacity(8);
         let mut top6 = Vec::with_capacity(6);
+        let mut best_low_res_skipped: Option<(f32, usize, FilterSpec, u8, usize)> = None;
         for item in ranked {
-            if seen_cand.insert((item.1, filter_cache_key(&item.2))) {
+            if !seen_cand.insert((item.1, filter_cache_key(&item.2))) {
+                continue;
+            }
+            if top6.len() < 6 {
                 top6.push(item);
-                if top6.len() >= 6 {
-                    break;
-                }
+            } else if best_low_res_skipped.is_none()
+                && !top6.iter().any(|r: &(f32, usize, FilterSpec, u8, usize)| is_low_res_or_inactive_filter(&r.2))
+                && is_low_res_or_inactive_filter(&item.2)
+            {
+                best_low_res_skipped = Some(item);
+                break;
+            } else if top6.iter().any(|r: &(f32, usize, FilterSpec, u8, usize)| is_low_res_or_inactive_filter(&r.2)) {
+                break;
+            }
+        }
+        if let Some(lr_item) = best_low_res_skipped {
+            if top6.len() == 6 {
+                top6[5] = lr_item;
+            } else {
+                top6.push(lr_item);
             }
         }
         top6_per_anchor.push(top6);
@@ -3149,38 +3297,8 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
             if polish_limit == 0 {
                 results[a_idx] = (l0, grp0.genome, f0, grp0.detune_cents, v0);
             } else {
-                let mut top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)> =
-                    Vec::with_capacity(polish_limit);
-                top_seeds.push((l0, grp0.genome, f0, grp0.detune_cents, v0));
-                if polish_limit >= 2 {
-                    let mut seen_roles = [false; 5];
-                    seen_roles[(grp0.role as usize).min(4)] = true;
-                    for &(l, gi, f, v, _) in verified.iter().skip(1) {
-                        if top_seeds.len() >= polish_limit {
-                            break;
-                        }
-                        let grp = &library[gi];
-                        let r_idx = (grp.role as usize).min(4);
-                        if !seen_roles[r_idx] {
-                            seen_roles[r_idx] = true;
-                            top_seeds.push((l, grp.genome, f, grp.detune_cents, v));
-                        }
-                    }
-                    if !top_seeds.iter().any(|s| s.3.abs() > 0.5) {
-                        if let Some(&(l, gi, f, v, _)) = verified
-                            .iter()
-                            .find(|&&(_, gi, _, _, _)| library[gi].detune_cents.abs() > 0.5)
-                        {
-                            let grp = &library[gi];
-                            let det_seed = (l, grp.genome, f, grp.detune_cents, v);
-                            if top_seeds.len() < polish_limit {
-                                top_seeds.push(det_seed);
-                            } else {
-                                top_seeds[polish_limit - 1] = det_seed;
-                            }
-                        }
-                    }
-                }
+                let (top_seeds, _) =
+                    select_diverse_cross_sid_seeds(library, verified, &[], polish_limit);
                 polish_groups.push((fw, fp, frp, fixed_gain_sum, primary_g1, subprog));
                 polish_seeds_by_group.push(top_seeds);
                 polish_anchor_indices.push(a_idx);
@@ -8192,16 +8310,6 @@ mod mod_variant_tests {
         );
     }
 
-    /// Selects the lowest-loss candidate whose true filter resonance nibble `(filt_res & 0x0F)` is `<= 8`
-    /// (preserving the upper keytracking nibble `0xF0`).
-    fn select_low_res_filter_candidate(cands: &[(f32, FilterSpec)]) -> Option<(f32, FilterSpec)> {
-        cands
-            .iter()
-            .copied()
-            .filter(|(loss, f)| loss.is_finite() && (f.filt_enabled == 0 || (f.filt_res & 0x0F) <= 8))
-            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-    }
-
     #[test]
     fn filter_search_preserves_low_res_candidate_with_keytracking_nibble() {
         let high_res_no_kt = FilterSpec {
@@ -8209,6 +8317,7 @@ mod mod_variant_tests {
             filt_mode: 0x90,
             filt_cutoff: 0x50,
             filt_res: 0x0E, // resonance = 14 (> 8), keytracking = 0
+            filt_voice_mask: 0x01,
             ..FilterSpec::default()
         };
         let low_res_with_kt = FilterSpec {
@@ -8216,13 +8325,71 @@ mod mod_variant_tests {
             filt_mode: 0x90,
             filt_cutoff: 0x50,
             filt_res: 0x45, // keytracking = 4 (upper nibble!), true resonance = 5 (<= 8)!
+            filt_voice_mask: 0x01,
+            ..FilterSpec::default()
+        };
+        let inactive_zero_mask = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x50,
+            filt_res: 0x0F, // ignored because filt_voice_mask == 0
+            filt_voice_mask: 0x00,
             ..FilterSpec::default()
         };
         let cands = [(0.50_f32, high_res_no_kt), (0.55_f32, low_res_with_kt)];
-        let picked = select_low_res_filter_candidate(&cands)
+        let idx = select_low_res_filter_candidate_idx(&cands)
             .expect("keytracked low-resonance candidate must survive (filt_res & 0x0F) <= 8 filter");
-        assert_eq!(picked.1.filt_res, 0x45);
-        assert!((picked.0 - 0.55).abs() < 1e-6);
+        assert_eq!(idx, 1);
+        assert_eq!(cands[idx].1.filt_res, 0x45);
+        assert!((cands[idx].0 - 0.55).abs() < 1e-6);
+        assert!(is_low_res_or_inactive_filter(&inactive_zero_mask));
+    }
+
+    #[test]
+    fn select_diverse_cross_sid_seeds_keeps_sole_detuned_and_low_res() {
+        let mk = |role: u8, detune: f32| CrossSidCandGroup {
+            genome: SidGenome { ad: role + 1, ..SidGenome::default() },
+            detune_cents: detune,
+            role,
+            filters: Vec::new(),
+            cand_vols: &[15],
+        };
+        let library = vec![
+            mk(0, 0.0),   // best overall, high-res
+            mk(1, 0.0),   // distinct role 1, high-res
+            mk(2, 10.0),  // sole detuned seed, high-res
+            mk(3, 0.0),   // low-res, non-detuned
+        ];
+        let hi_f = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x50,
+            filt_res: 0x0D,
+            filt_voice_mask: 0x01,
+            ..FilterSpec::default()
+        };
+        let lo_f = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x50,
+            filt_res: 0x45, // keytrack = 4, res = 5
+            filt_voice_mask: 0x01,
+            ..FilterSpec::default()
+        };
+        let primary = vec![
+            (0.40_f32, 0, hi_f, 15, 0),
+            (0.45_f32, 1, hi_f, 15, 1),
+            (0.48_f32, 2, hi_f, 15, 2),
+            (0.55_f32, 3, lo_f, 15, 3),
+        ];
+        let (seeds, sec_idx) = select_diverse_cross_sid_seeds(&library, &primary, &[], 3);
+        assert!(sec_idx.is_none());
+        assert_eq!(seeds.len(), 3);
+        assert!(seeds.iter().any(|s| s.3.abs() > 0.5), "sole detuned seed must survive low-res insertion");
+        assert!(
+            seeds.iter().any(|s| is_low_res_or_inactive_filter(&s.2)),
+            "low-res candidate must be included in top_seeds"
+        );
     }
 }
 
