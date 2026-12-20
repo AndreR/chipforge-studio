@@ -770,4 +770,36 @@ public class SidFontBucketStoreTests
                 Directory.Delete(tmpDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void BucketDrainOnly_OverridesResumeSkip_WhilePreservingNormalResumeAndPercussiveAliases()
+    {
+        // Normal Build+Resume (without BucketDrainOnly) skips existing cells
+        Assert.True(SidFontBuilderService.ShouldSkipExistingCellForMode(
+            hasZeroTier: false, autoTrainer: false, hasInheritedTier: false,
+            oldBest: 1.5f, improveAbove: 0.5f, deviationFiltered: false, cellDeviation: 0f, deviationMin: 0f,
+            improve: false, resume: true, bucketDrainOnly: false, maxRestarts: 0, totalRestarts: 4));
+
+        // Build+Resume WITH BucketDrainOnly lets existing cells flow into the .sidseeds filter
+        Assert.False(SidFontBuilderService.ShouldSkipExistingCellForMode(
+            hasZeroTier: false, autoTrainer: false, hasInheritedTier: false,
+            oldBest: 1.5f, improveAbove: 0.5f, deviationFiltered: false, cellDeviation: 0f, deviationMin: 0f,
+            improve: false, resume: true, bucketDrainOnly: true, maxRestarts: 0, totalRestarts: 4));
+
+        // Non-percussive alias retries under Build+Resume+BucketDrainOnly, percussive_decay stays aliased
+        Assert.True(SidFontBuilderService.ShouldRetryExistingAliasForMode(
+            deviationFiltered: false, cellDeviation: 0f, deviationMin: 0f, autoTrainer: false,
+            percussive: false, isAutoFillAlias: false, improve: false, resume: true, bucketDrainOnly: true,
+            evalLoss: 1.2f, improveAbove: 0.5f, maxRestarts: 0, totalRestarts: 0));
+        Assert.False(SidFontBuilderService.ShouldRetryExistingAliasForMode(
+            deviationFiltered: false, cellDeviation: 0f, deviationMin: 0f, autoTrainer: false,
+            percussive: true, isAutoFillAlias: false, improve: false, resume: true, bucketDrainOnly: true,
+            evalLoss: 1.2f, improveAbove: 0.5f, maxRestarts: 0, totalRestarts: 0));
+
+        // AutoTrainer drum deviation filter remains preserved
+        Assert.True(SidFontBuilderService.ShouldSkipExistingCellForMode(
+            hasZeroTier: false, autoTrainer: true, hasInheritedTier: false,
+            oldBest: 2.0f, improveAbove: 0.5f, deviationFiltered: true, cellDeviation: 2.0f, deviationMin: 2.5f,
+            improve: true, resume: false, bucketDrainOnly: false, maxRestarts: 0, totalRestarts: 1));
+    }
 }

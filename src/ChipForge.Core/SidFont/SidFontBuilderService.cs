@@ -693,13 +693,10 @@ public sealed partial class SidFontBuilderService : IDisposable
                             float oldBest = existingCell.Tiers.Min(t => t.Loss);
                             bool hasZeroTier = oldBest <= 0f || !float.IsFinite(oldBest);
                             bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
-                            bool skipCell = !hasZeroTier && (options.AutoTrainer
-                                ? ((!hasInheritedTier && oldBest <= improveAbove) || (deviationFiltered && cellDeviation <= deviationMin))
-                                : (!improve
-                                    ? resume
-                                    : ((!hasInheritedTier && oldBest <= improveAbove)
-                                        || (maxRestarts > 0 && existingCell.TotalRestarts >= maxRestarts)
-                                        || (deviationFiltered && cellDeviation <= deviationMin))));
+                            bool skipCell = ShouldSkipExistingCellForMode(
+                                hasZeroTier, options.AutoTrainer, hasInheritedTier, oldBest, improveAbove,
+                                deviationFiltered, cellDeviation, deviationMin,
+                                improve, resume, options.BucketDrainOnly, maxRestarts, existingCell.TotalRestarts);
 
                             if (skipCell)
                             {
@@ -737,16 +734,10 @@ public sealed partial class SidFontBuilderService : IDisposable
                         {
                             bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
                             bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
-                            bool shouldRetryAlias = deviationFiltered
-                                ? (cellDeviation > deviationMin)
-                                : (options.AutoTrainer
-                                    ? !percussive
-                                    : (isAutoFillAlias && !improve && options.Resume
-                                        ? true
-                                        : (improve
-                                            && !percussive
-                                            && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value <= 0f || existingAlias.EvalLoss.Value > improveAbove)
-                                            && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts))));
+                            bool shouldRetryAlias = ShouldRetryExistingAliasForMode(
+                                deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
+                                isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
+                                existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
 
                             if (!shouldRetryAlias)
                             {
@@ -947,13 +938,10 @@ public sealed partial class SidFontBuilderService : IDisposable
                                 float oldBest = existingCell.Tiers.Min(t => t.Loss);
                                 bool hasZeroTier = oldBest <= 0f || !float.IsFinite(oldBest);
                                 bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
-                                bool skipCell = !hasZeroTier && (options.AutoTrainer
-                                    ? ((!hasInheritedTier && oldBest <= improveAbove) || (deviationFiltered && cellDeviation <= deviationMin))
-                                    : (!improve
-                                        ? resume
-                                        : ((!hasInheritedTier && oldBest <= improveAbove)
-                                            || (maxRestarts > 0 && existingCell.TotalRestarts >= maxRestarts)
-                                            || (deviationFiltered && cellDeviation <= deviationMin))));
+                                bool skipCell = ShouldSkipExistingCellForMode(
+                                    hasZeroTier, options.AutoTrainer, hasInheritedTier, oldBest, improveAbove,
+                                    deviationFiltered, cellDeviation, deviationMin,
+                                    improve, resume, options.BucketDrainOnly, maxRestarts, existingCell.TotalRestarts);
 
                                 if (skipCell)
                                 {
@@ -995,16 +983,10 @@ public sealed partial class SidFontBuilderService : IDisposable
                             {
                                 bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
                                 bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
-                                bool shouldRetryAlias = deviationFiltered
-                                    ? (cellDeviation > deviationMin)
-                                    : (options.AutoTrainer
-                                        ? !percussive
-                                        : (isAutoFillAlias && !improve && options.Resume
-                                            ? true
-                                            : (improve
-                                                && !percussive
-                                                && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value <= 0f || existingAlias.EvalLoss.Value > improveAbove)
-                                                && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts))));
+                                bool shouldRetryAlias = ShouldRetryExistingAliasForMode(
+                                    deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
+                                    isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
+                                    existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
 
                                 if (!shouldRetryAlias)
                                 {
@@ -1109,12 +1091,12 @@ public sealed partial class SidFontBuilderService : IDisposable
                 {
                     bool hasZeroDrumTier = existingDrumCell.Tiers.Any(t => !float.IsFinite(t.Loss) || t.Loss <= 0f);
                     bool hasInheritedDrumTier = existingDrumCell.Tiers.Any(t => t.IsInherited);
-                    bool skipDrum = !hasZeroDrumTier && (options.AutoTrainer
-                        ? ((!hasInheritedDrumTier && existingLoss!.Value <= improveAbove) || (options.DeviationMin > 0f && existingLoss!.Value <= options.DeviationMin))
-                        : (!improve
-                            ? resume
-                            : ((!hasInheritedDrumTier && existingLoss!.Value <= improveAbove)
-                                || (maxRestarts > 0 && existingDrumCell.TotalRestarts >= maxRestarts))));
+                    bool skipDrum = ShouldSkipExistingCellForMode(
+                        hasZeroDrumTier, options.AutoTrainer, hasInheritedDrumTier, existingLoss!.Value, improveAbove,
+                        deviationFiltered: options.AutoTrainer && options.DeviationMin > 0f,
+                        cellDeviation: existingLoss!.Value,
+                        deviationMin: options.DeviationMin,
+                        improve, resume, options.BucketDrainOnly, maxRestarts, existingDrumCell.TotalRestarts);
                     if (skipDrum)
                     {
                         planSlots.Add(new SidFontClusterSlot(
@@ -1820,6 +1802,59 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
         }
         return diffs;
+    }
+
+    internal static bool ShouldSkipExistingCellForMode(
+        bool hasZeroTier,
+        bool autoTrainer,
+        bool hasInheritedTier,
+        float oldBest,
+        float improveAbove,
+        bool deviationFiltered,
+        float cellDeviation,
+        float deviationMin,
+        bool improve,
+        bool resume,
+        bool bucketDrainOnly,
+        int maxRestarts,
+        int totalRestarts)
+    {
+        if (hasZeroTier)
+            return false;
+        if (autoTrainer)
+            return (!hasInheritedTier && oldBest <= improveAbove) || (deviationFiltered && cellDeviation <= deviationMin);
+        if (!improve)
+            return resume && !bucketDrainOnly;
+        return (!hasInheritedTier && oldBest <= improveAbove)
+            || (maxRestarts > 0 && totalRestarts >= maxRestarts)
+            || (deviationFiltered && cellDeviation <= deviationMin);
+    }
+
+    internal static bool ShouldRetryExistingAliasForMode(
+        bool deviationFiltered,
+        float cellDeviation,
+        float deviationMin,
+        bool autoTrainer,
+        bool percussive,
+        bool isAutoFillAlias,
+        bool improve,
+        bool resume,
+        bool bucketDrainOnly,
+        float? evalLoss,
+        float improveAbove,
+        int maxRestarts,
+        int totalRestarts)
+    {
+        if (deviationFiltered)
+            return cellDeviation > deviationMin;
+        if (autoTrainer)
+            return !percussive;
+        if (!improve && resume && (isAutoFillAlias || (bucketDrainOnly && !percussive)))
+            return true;
+        return improve
+            && !percussive
+            && (!evalLoss.HasValue || evalLoss.Value <= 0f || evalLoss.Value > improveAbove)
+            && (maxRestarts <= 0 || totalRestarts < maxRestarts);
     }
 
     internal static bool IsWavSilent(ReadOnlySpan<float> wav, float minPeak = 1e-4f)
