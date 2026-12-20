@@ -1326,6 +1326,7 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                         })
                         .collect();
 
+                    let _ts = CrossSidTraceScope::enter("eval_tier_last");
                     if let Some(losses) = try_eval_cross_sid_mix_batches_cuda(
                         &last_layer_jobs,
                         &fixed_groups,
@@ -2686,6 +2687,7 @@ pub(super) fn eval_filter_list_against_fixed(
         let mix_cands: Vec<(usize, usize, u8, &SidGenome)> = (0..filters.len())
             .map(|f_idx| (f_idx, 0usize, cand_vol, primary_g1))
             .collect();
+        let _ts = CrossSidTraceScope::enter("eval_f_cands");
         if let Some(losses) = try_eval_cross_sid_mix_batches_cuda(
             &flat_jobs,
             &[(fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum)],

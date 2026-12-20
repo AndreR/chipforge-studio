@@ -262,14 +262,53 @@ fn cuda_trace_enabled() -> bool {
     })
 }
 
+std::thread_local! {
+    static CROSS_SID_TRACE_TAG: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+pub(super) struct CrossSidTraceScope(Option<&'static str>);
+
+impl CrossSidTraceScope {
+    #[inline]
+    pub(super) fn enter(tag: &'static str) -> Self {
+        if !cuda_trace_enabled() {
+            return Self(None);
+        }
+        let prev = CROSS_SID_TRACE_TAG.with(|c| c.replace(tag));
+        Self(Some(prev))
+    }
+}
+
+impl Drop for CrossSidTraceScope {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(prev) = self.0 {
+            CROSS_SID_TRACE_TAG.with(|c| c.set(prev));
+        }
+    }
+}
+
+#[inline]
+pub(super) fn current_cross_sid_trace_tag() -> &'static str {
+    CROSS_SID_TRACE_TAG.with(|c| c.get())
+}
+
 #[inline]
 fn trace_gpu_dispatch(counter: &AtomicU64, label: &str, items: usize, min_nf: usize, max_nf: usize) {
     let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
     if cuda_trace_enabled() {
-        eprintln!(
-            "[CUDA_TRACE] {} #{} items={} nf={}..{}",
-            label, n, items, min_nf, max_nf
-        );
+        let tag = current_cross_sid_trace_tag();
+        if tag.is_empty() {
+            eprintln!(
+                "[CUDA_TRACE] {} #{} items={} nf={}..{}",
+                label, n, items, min_nf, max_nf
+            );
+        } else {
+            eprintln!(
+                "[CUDA_TRACE] {}@{} #{} items={} nf={}..{}",
+                label, tag, n, items, min_nf, max_nf
+            );
+        }
     }
 }
 
