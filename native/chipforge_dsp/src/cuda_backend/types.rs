@@ -1377,6 +1377,7 @@ mod win_types {
         }
 
         pub(in crate::cuda_backend) unsafe fn free_pinned(&mut self, api: &CudaDriverApi) {
+            self.dry_pad.free(api);
             self.ctrl.free(api);
             self.freq.free(api);
             self.pw.free(api);

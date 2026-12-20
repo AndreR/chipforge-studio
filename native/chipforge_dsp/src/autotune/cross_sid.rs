@@ -3551,11 +3551,12 @@ pub(super) fn make_clean_cross_genome_synced(
     g
 }
 
-pub(super) fn eval_joint_layers_with_cache<const K: usize>(
-    layer_wavs: &[Vec<Vec<f32>>; K],
-    layer_peaks: &[Vec<f32>; K],
-    layer_raw_peaks: &[Vec<f32>; K],
-    layers: &[CrossSidLayerSpec; K],
+#[allow(clippy::too_many_arguments)]
+pub(super) fn eval_joint_layers_slice(
+    layer_wavs: &[Vec<Vec<f32>>],
+    layer_peaks: &[Vec<f32>],
+    layer_raw_peaks: &[Vec<f32>],
+    layers: &[CrossSidLayerSpec],
     override_idx: Option<(usize, &[Vec<f32>], &[f32], &[f32])>,
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
@@ -3564,6 +3565,7 @@ pub(super) fn eval_joint_layers_with_cache<const K: usize>(
     multispeed: i32,
     brightness: f32,
 ) -> f32 {
+    let k_len = layers.len();
     let total_gain: f32 = layers
         .iter()
         .map(|l| layer_vol_to_gain(l.vol))
@@ -3575,7 +3577,7 @@ pub(super) fn eval_joint_layers_with_cache<const K: usize>(
         let mut min_len = usize::MAX;
         let mut ep_max = 0.0f32;
         let mut max_layer_scaled_peak = 0.0f32;
-        for k in 0..K {
+        for k in 0..k_len {
             let (wk, pk, rk) = match override_idx {
                 Some((ok, ow, op, orp)) if ok == k => (&ow[s_idx], op[s_idx], orp[s_idx]),
                 _ => (&layer_wavs[k][s_idx], layer_peaks[k][s_idx], layer_raw_peaks[k][s_idx]),
@@ -3593,7 +3595,7 @@ pub(super) fn eval_joint_layers_with_cache<const K: usize>(
             min_len = 0;
         }
         let mut mix = vec![0.0f32; min_len];
-        for k in 0..K {
+        for k in 0..k_len {
             let g_k = layer_vol_to_gain(layers[k].vol) * inv_gain;
             let wk: &[f32] = match override_idx {
                 Some((ok, ow, _, _)) if ok == k => &ow[s_idx],
@@ -3634,6 +3636,35 @@ pub(super) fn eval_joint_layers_with_cache<const K: usize>(
         dyns,
         brightness,
         ms_u8(multispeed),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn eval_joint_layers_with_cache<const K: usize>(
+    layer_wavs: &[Vec<Vec<f32>>; K],
+    layer_peaks: &[Vec<f32>; K],
+    layer_raw_peaks: &[Vec<f32>; K],
+    layers: &[CrossSidLayerSpec; K],
+    override_idx: Option<(usize, &[Vec<f32>], &[f32], &[f32])>,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    dyns: &[f32],
+    sr: u32,
+    multispeed: i32,
+    brightness: f32,
+) -> f32 {
+    eval_joint_layers_slice(
+        layer_wavs.as_slice(),
+        layer_peaks.as_slice(),
+        layer_raw_peaks.as_slice(),
+        layers.as_slice(),
+        override_idx,
+        samples,
+        ref_feats,
+        dyns,
+        sr,
+        multispeed,
+        brightness,
     )
 }
 
@@ -7737,6 +7768,7 @@ pub fn refine_cross_sid_mod_variants_ex(
                             n_steps: usize,
                             seed: u64|
      -> (f32, Vec<CrossSidLayerSpec>) {
+        let init_l = cur_l;
         let mut rng = SmallRng::seed_from_u64(seed);
         let mut cur = init.to_vec();
         let k_len = cur.len();
@@ -7759,38 +7791,22 @@ pub fn refine_cross_sid_mod_variants_ex(
                            lrp: &[Vec<f32>],
                            override_k: Option<(usize, &[Vec<f32>], &[f32], &[f32])>|
          -> f32 {
-            if n_s == 0 {
+            if n_s == 0 || layers.is_empty() {
                 return eval_layers(layers);
             }
-            match layers.len() {
-                2 => eval_joint_layers_with_cache(
-                    &[lw[0].clone(), lw[1].clone()],
-                    &[lp[0].clone(), lp[1].clone()],
-                    &[lrp[0].clone(), lrp[1].clone()],
-                    &[layers[0], layers[1]],
-                    override_k,
-                    samples,
-                    ref_feats,
-                    &dyns,
-                    renderer.sr,
-                    multispeed,
-                    brightness,
-                ),
-                3 => eval_joint_layers_with_cache(
-                    &[lw[0].clone(), lw[1].clone(), lw[2].clone()],
-                    &[lp[0].clone(), lp[1].clone(), lp[2].clone()],
-                    &[lrp[0].clone(), lrp[1].clone(), lrp[2].clone()],
-                    &[layers[0], layers[1], layers[2]],
-                    override_k,
-                    samples,
-                    ref_feats,
-                    &dyns,
-                    renderer.sr,
-                    multispeed,
-                    brightness,
-                ),
-                _ => eval_layers(layers),
-            }
+            eval_joint_layers_slice(
+                lw,
+                lp,
+                lrp,
+                layers,
+                override_k,
+                samples,
+                ref_feats,
+                &dyns,
+                renderer.sr,
+                multispeed,
+                brightness,
+            )
         };
         for _ in 0..n_steps {
             let mut nxt = cur.clone();
@@ -7883,10 +7899,11 @@ pub fn refine_cross_sid_mod_variants_ex(
             }
         }
         let exact_l = eval_layers(&cur);
-        if exact_l.is_finite() {
-            cur_l = exact_l;
+        if exact_l.is_finite() && exact_l <= init_l {
+            (exact_l, cur)
+        } else {
+            (init_l, init.to_vec())
         }
-        (cur_l, cur)
     };
 
     let cross_2v_cap = if cross.has_cross_2v != 0 && cross.cross_2v_loss.is_finite() {

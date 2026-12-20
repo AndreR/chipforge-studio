@@ -322,9 +322,11 @@ impl CudaStreamSlot {
                 PROF_SYNTH_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
                 PROF_SYNTH_CALLS.fetch_add(1, Ordering::Relaxed);
             } else if cfg!(windows) && engine.active_slots.load(Ordering::Relaxed) > 1 {
-                // On Windows WDDM, draining the bdim=1 fused synth kernel before queueing
+                // On Windows WDDM, draining the fused synth kernel before queueing
                 // mix/feat/loss across concurrent streams avoids severe tail-latency stalls
-                // (w=4: 58.75s -> 40.06s, w=2: 77.79s -> 61.09s; w=1 stays un-synced at 101.18s).
+                // (applies whenever active_slots > 1, regardless of block_dim;
+                // w=4: 58.75s -> 40.06s, w=2: 77.79s -> 61.09s; w=1 stays un-synced at 101.18s;
+                // note CHIPFORGE_CUDA_PROF=1 always syncs pre/post for isolated kernel timing).
                 engine.sync_stream(stream, "sync(post_synth_pace)")?;
             }
         }
