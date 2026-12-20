@@ -135,8 +135,22 @@ pub fn build_erb_bands() -> (
     (centers, barks, dz, edges)
 }
 
-/// Fast normalized YIN pitch detector (45..4200 Hz) with parabolic lag interpolation.
-fn yin_pitch_estimate(signal: &[f32], center: usize, sr: u32) -> PitchEstimate {
+/// Fast normalized two-stage YIN pitch detector (45..4200 Hz) with full-rate fine refinement.
+struct YinScratch {
+    ds: Vec<f32>,
+    d: Vec<f32>,
+}
+
+impl YinScratch {
+    fn new() -> Self {
+        Self {
+            ds: Vec::with_capacity(1024),
+            d: Vec::with_capacity(512),
+        }
+    }
+}
+
+fn yin_pitch_estimate(signal: &[f32], center: usize, sr: u32, scratch: &mut YinScratch) -> PitchEstimate {
     let sr_f = sr as f32;
     let min_lag = ((sr_f / 4200.0).floor() as usize).max(4);
     let max_lag_hi = ((sr_f / 45.0).ceil() as usize).min(2048);
@@ -144,13 +158,21 @@ fn yin_pitch_estimate(signal: &[f32], center: usize, sr: u32) -> PitchEstimate {
     // First try a short ~24 ms analysis window so 50 Hz arpeggios (20 ms dwell) stay crisp.
     let short_half = ((0.012 * sr_f).round() as usize).max(min_lag + 16);
     let short_max_lag = ((sr_f / 110.0).ceil() as usize).min(short_half);
-    let est_hi = yin_window(signal, center, short_half, min_lag, short_max_lag, sr_f);
+    let short_decim = if sr >= 32_000 { 2 } else { 1 };
+    let est_hi = yin_window(signal, center, short_half, min_lag, short_max_lag, sr_f, short_decim, scratch);
     if est_hi.confidence >= 0.72 && est_hi.f0_hz >= 115.0 {
         return est_hi;
     }
 
     // Fall back to a longer ~50 ms window for bass pitches (45..115 Hz).
     let long_half = ((0.025 * sr_f).round() as usize).max(short_half);
+    let long_decim = if sr >= 40_000 {
+        4
+    } else if sr >= 20_000 {
+        2
+    } else {
+        1
+    };
     let est_lo = yin_window(
         signal,
         center,
@@ -158,6 +180,8 @@ fn yin_pitch_estimate(signal: &[f32], center: usize, sr: u32) -> PitchEstimate {
         min_lag,
         max_lag_hi.min(long_half),
         sr_f,
+        long_decim,
+        scratch,
     );
     if est_lo.confidence >= est_hi.confidence {
         est_lo
@@ -166,6 +190,7 @@ fn yin_pitch_estimate(signal: &[f32], center: usize, sr: u32) -> PitchEstimate {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn yin_window(
     signal: &[f32],
     center: usize,
@@ -173,6 +198,8 @@ fn yin_window(
     min_lag: usize,
     max_lag: usize,
     sr_f: f32,
+    decim: usize,
+    scratch: &mut YinScratch,
 ) -> PitchEstimate {
     let start = center.saturating_sub(half_win);
     let win_len = half_win * 2;
@@ -180,26 +207,55 @@ fn yin_window(
         return PitchEstimate::default();
     }
     let x = &signal[start..start + win_len];
-    let int_len = win_len - max_lag;
-    if int_len < 16 {
+    let int_len_full = win_len - max_lag;
+    if int_len_full < 16 {
         return PitchEstimate::default();
     }
 
     // Quick energy check to skip silence.
     let mut energy = 0.0_f32;
-    for &v in x.iter().take(int_len) {
+    for &v in x.iter().take(int_len_full) {
         energy += v * v;
     }
-    if energy < 1e-7 * (int_len as f32) {
+    if energy < 1e-7 * (int_len_full as f32) {
         return PitchEstimate::default();
     }
 
-    let mut d = vec![0.0_f32; max_lag + 1];
+    let eff_decim = decim.max(1);
+    let (sig_c, sr_c, min_lag_c, max_lag_c, int_len_c) = if eff_decim > 1 {
+        let n_ds = win_len / eff_decim;
+        let max_l = (max_lag / eff_decim).min(n_ds.saturating_sub(8));
+        let min_l = (min_lag / eff_decim).max(2);
+        let int_l = n_ds.saturating_sub(max_l);
+        if int_l < 16 || max_l <= min_l + 2 {
+            (x, sr_f, min_lag, max_lag, int_len_full)
+        } else {
+            scratch.ds.clear();
+            scratch.ds.reserve(n_ds);
+            let inv_d = 1.0 / (eff_decim as f32);
+            for i in 0..n_ds {
+                let base = i * eff_decim;
+                let mut acc = 0.0_f32;
+                for k in 0..eff_decim {
+                    acc += x[base + k];
+                }
+                scratch.ds.push(acc * inv_d);
+            }
+            (scratch.ds.as_slice(), sr_f / (eff_decim as f32), min_l, max_l, int_l)
+        }
+    } else {
+        (x, sr_f, min_lag, max_lag, int_len_full)
+    };
+    let used_decim = if sig_c.len() == x.len() { 1 } else { eff_decim };
+
+    scratch.d.clear();
+    scratch.d.resize(max_lag_c + 1, 0.0_f32);
+    let d = &mut scratch.d;
     let mut running_sum = 0.0_f32;
-    for tau in 1..=max_lag {
+    for tau in 1..=max_lag_c {
         let mut diff_sq = 0.0_f32;
-        for j in 0..int_len {
-            let delta = x[j] - x[j + tau];
+        for j in 0..int_len_c {
+            let delta = sig_c[j] - sig_c[j + tau];
             diff_sq += delta * delta;
         }
         running_sum += diff_sq;
@@ -212,49 +268,92 @@ fn yin_window(
 
     // Absolute threshold search (first local minimum below 0.16).
     let thresh = 0.16_f32;
-    let mut best_tau = 0usize;
-    let mut tau = min_lag;
-    while tau < max_lag {
+    let mut best_tau_c = 0usize;
+    let mut tau = min_lag_c;
+    while tau < max_lag_c {
         if d[tau] < thresh {
-            while tau + 1 < max_lag && d[tau + 1] < d[tau] {
+            while tau + 1 < max_lag_c && d[tau + 1] < d[tau] {
                 tau += 1;
             }
-            best_tau = tau;
+            best_tau_c = tau;
             break;
         }
         tau += 1;
     }
-    if best_tau == 0 {
+    if best_tau_c == 0 {
         let mut min_v = f32::MAX;
-        for (t, &dv) in d.iter().enumerate().take(max_lag).skip(min_lag) {
+        for (t, &dv) in d.iter().enumerate().take(max_lag_c).skip(min_lag_c) {
             if dv < min_v {
                 min_v = dv;
-                best_tau = t;
+                best_tau_c = t;
             }
         }
-        if min_v > 0.35 || best_tau == 0 {
+        if min_v > 0.35 || best_tau_c == 0 {
             return PitchEstimate::default();
         }
     }
 
-    // Parabolic interpolation around best_tau.
-    let refined_tau = if best_tau > min_lag && best_tau + 1 <= max_lag {
-        let s0 = d[best_tau - 1];
-        let s1 = d[best_tau];
-        let s2 = d[best_tau + 1];
+    let conf = (1.0 - d[best_tau_c]).clamp(0.0, 1.0);
+
+    // Stage 2: exact full-rate refinement around the coarse lag when decimated.
+    if used_decim > 1 {
+        let center_tau = best_tau_c * used_decim;
+        let lo = center_tau.saturating_sub(used_decim).max(min_lag);
+        let hi = (center_tau + used_decim).min(max_lag);
+        if hi >= lo + 2 {
+            let mut best_full = 0usize;
+            let mut best_err = f32::MAX;
+            let mut errs = [0.0_f32; 16];
+            let span = (hi - lo + 1).min(errs.len());
+            for (idx, lag) in (lo..lo + span).enumerate() {
+                let mut diff_sq = 0.0_f32;
+                for j in 0..int_len_full {
+                    let delta = x[j] - x[j + lag];
+                    diff_sq += delta * delta;
+                }
+                errs[idx] = diff_sq;
+                if diff_sq < best_err {
+                    best_err = diff_sq;
+                    best_full = idx;
+                }
+            }
+            let refined_tau = if best_full > 0 && best_full + 1 < span {
+                let s0 = errs[best_full - 1];
+                let s1 = errs[best_full];
+                let s2 = errs[best_full + 1];
+                let denom = s0 - 2.0 * s1 + s2;
+                if denom.abs() > 1e-9 {
+                    ((lo + best_full) as f32) + (0.5 * (s0 - s2) / denom).clamp(-0.5, 0.5)
+                } else {
+                    (lo + best_full) as f32
+                }
+            } else {
+                (lo + best_full) as f32
+            };
+            return PitchEstimate {
+                f0_hz: sr_f / refined_tau.max(1.0),
+                confidence: conf,
+            };
+        }
+    }
+
+    // Parabolic interpolation around best_tau_c (non-decimated fallback).
+    let refined_tau = if best_tau_c > min_lag_c && best_tau_c + 1 <= max_lag_c {
+        let s0 = d[best_tau_c - 1];
+        let s1 = d[best_tau_c];
+        let s2 = d[best_tau_c + 1];
         let denom = s0 - 2.0 * s1 + s2;
         if denom.abs() > 1e-9 {
-            (best_tau as f32) + (0.5 * (s0 - s2) / denom).clamp(-0.5, 0.5)
+            (best_tau_c as f32) + (0.5 * (s0 - s2) / denom).clamp(-0.5, 0.5)
         } else {
-            best_tau as f32
+            best_tau_c as f32
         }
     } else {
-        best_tau as f32
+        best_tau_c as f32
     };
 
-    let conf = (1.0 - d[best_tau]).clamp(0.0, 1.0);
     PitchEstimate {
-        f0_hz: sr_f / refined_tau.max(1.0),
+        f0_hz: sr_c / refined_tau.max(1.0),
         confidence: conf,
     }
 }
@@ -295,7 +394,25 @@ fn detect_valid_chip_arpeggio(pitch: &[PitchEstimate], hop_ms: f64) -> Vec<bool>
     flags
 }
 
+#[inline]
+fn prefix_at(prefix: &[f64], pos: f64) -> f64 {
+    let max_idx = prefix.len().saturating_sub(1);
+    let clamped = pos.clamp(0.0, max_idx as f64);
+    let i = clamped.floor() as usize;
+    if i >= max_idx {
+        prefix[max_idx]
+    } else {
+        let frac = clamped - i as f64;
+        prefix[i] + frac * (prefix[i + 1] - prefix[i])
+    }
+}
+
 /// Computes 15..150 Hz envelope modulation depth across ERB bands, calibrated in `asper`.
+/// For pitched frames (`confidence >= 0.60`, `f0 >= 45 Hz`), evaluates a pitch-period-smoothed
+/// RMS envelope (exact fractional period `T0 = sr / f0`) using a local reusable prefix sum so
+/// steady periodic waveforms (including narrow low-frequency pulse/saw bass) cancel their
+/// carrier-locked ripple completely while genuine 15..150 Hz beating/AM/gate-strobe passes through.
+#[allow(clippy::too_many_arguments)]
 fn compute_roughness_asper(
     mono: &[f32],
     sr: u32,
@@ -304,10 +421,11 @@ fn compute_roughness_asper(
     num_frames: usize,
     hop_frames: usize,
     specific_loudness: &[[f32; NUM_ERB_BANDS]],
+    pitch: &[PitchEstimate],
 ) -> Vec<f32> {
     // At 10 ms hop (100 Hz frame rate), the frame envelope only sees <= 50 Hz;
     // to capture full 15..150 Hz roughness cleanly, compute fast 1.25 ms (~800 Hz)
-    // sub-frame RMS envelopes inside each 120 ms window and run an FFT over 15..150 Hz!
+    // sub-frame RMS envelopes inside each ~160 ms window and run an FFT over 15..150 Hz.
     let mut rough = vec![0.0_f32; num_frames];
     if mono.len() < 128 || num_frames == 0 {
         return rough;
@@ -321,7 +439,7 @@ fn compute_roughness_asper(
         return rough;
     }
 
-    // Build fast sub-frame amplitude envelope (Hilbert-approximated via rectified smooth RMS).
+    // Build fast sub-frame amplitude envelope for unpitched frames.
     let mut env = vec![0.0_f32; n_sub];
     for (s, dst) in env.iter_mut().enumerate() {
         let base = s * sub_hop;
@@ -333,18 +451,18 @@ fn compute_roughness_asper(
         *dst = (sq / ((end - base).max(1) as f32)).sqrt();
     }
 
-    // Compute FFT-based 15..150 Hz modulation depth on the wideband envelope over 96 sub-frames (~120 ms).
     let mod_n = 128usize;
     let mut planner = RealFftPlanner::<f32>::new();
     let r2c = planner.plan_fft_forward(mod_n);
+    let mut win_env = vec![0.0_f32; mod_n];
     let mut buf = vec![0.0_f32; mod_n];
     let mut spec = r2c.make_output_vec();
+    let mut local_prefix: Vec<f64> = Vec::with_capacity(mod_n * sub_hop + 2048);
     let hann = make_hann(mod_n);
     let bin_hz = env_rate / (mod_n as f64);
     let k_lo = ((15.0 / bin_hz).ceil() as usize).max(1);
     let k_hi = ((150.0 / bin_hz).floor() as usize).min(spec.len().saturating_sub(1));
 
-    // Also inspect spectral carrier concentration around active bands (pure high-rate beating).
     let _ = (band_edges, band_centers);
 
     for (t, dst) in rough.iter_mut().enumerate() {
@@ -354,16 +472,66 @@ fn compute_roughness_asper(
         if start_sub + mod_n > n_sub {
             continue;
         }
-        let mut mean = 0.0_f32;
-        for i in 0..mod_n {
-            mean += env[start_sub + i];
-        }
-        mean /= mod_n as f32;
+
+        // Select pitch-period-smoothed RMS envelope on confident pitched frames to cancel
+        // steady fundamental/harmonic ripple (e.g. 98 Hz pulse bass) and envelope aliasing.
+        let p = pitch.get(t).copied().unwrap_or_default();
+        let use_pitch_sync = p.confidence >= 0.60 && p.f0_hz >= 45.0 && p.f0_hz <= 2000.0;
+
+        let mean = if use_pitch_sync {
+            let period = (sr_f / (p.f0_hz as f64)).max(sub_hop as f64 * 0.5);
+            let half_p = 0.5 * period;
+            let first_center = start_sub * sub_hop + sub_hop / 2;
+            let last_center = (start_sub + mod_n - 1) * sub_hop + sub_hop / 2;
+            let local_start = ((first_center as f64) - half_p).floor().max(0.0) as usize;
+            let local_end = (((last_center as f64) + half_p).ceil() as usize + 2).min(mono.len());
+            if local_end > local_start + 1 {
+                local_prefix.clear();
+                local_prefix.reserve(local_end - local_start + 1);
+                local_prefix.push(0.0_f64);
+                let mut acc = 0.0_f64;
+                for &v in &mono[local_start..local_end] {
+                    let vf = v as f64;
+                    acc += vf * vf;
+                    local_prefix.push(acc);
+                }
+                let mut m_sum = 0.0_f32;
+                let ls_f = local_start as f64;
+                for (i, dst_e) in win_env.iter_mut().enumerate() {
+                    let c_pos = ((start_sub + i) * sub_hop + sub_hop / 2) as f64 - ls_f;
+                    let a0 = c_pos - half_p;
+                    let a1 = c_pos + half_p;
+                    let span = (a1.min((local_end - local_start) as f64) - a0.max(0.0)).max(1.0);
+                    let msq = ((prefix_at(&local_prefix, a1) - prefix_at(&local_prefix, a0)) / span).max(0.0);
+                    let v = msq.sqrt() as f32;
+                    *dst_e = v;
+                    m_sum += v;
+                }
+                m_sum / (mod_n as f32)
+            } else {
+                let mut m_sum = 0.0_f32;
+                for (i, dst_e) in win_env.iter_mut().enumerate() {
+                    let v = env[start_sub + i];
+                    *dst_e = v;
+                    m_sum += v;
+                }
+                m_sum / (mod_n as f32)
+            }
+        } else {
+            let mut m_sum = 0.0_f32;
+            for (i, dst_e) in win_env.iter_mut().enumerate() {
+                let v = env[start_sub + i];
+                *dst_e = v;
+                m_sum += v;
+            }
+            m_sum / (mod_n as f32)
+        };
+
         if mean < 1e-4 {
             continue;
         }
         for i in 0..mod_n {
-            buf[i] = (env[start_sub + i] - mean) * hann[i];
+            buf[i] = (win_env[i] - mean) * hann[i];
         }
         if r2c.process(&mut buf, &mut spec).is_err() {
             continue;
@@ -382,7 +550,7 @@ fn compute_roughness_asper(
         }
         let total_sone: f32 = specific_loudness[t].iter().sum();
         let loudness_scale = (total_sone / 12.0).clamp(0.2, 2.2);
-        // Calibrated so single steady sine/saw ≈ 0.02..0.15 asper, 440+468 Hz beating ≈ 0.7..1.5 asper.
+        // Calibrated so single steady sine/saw/pulse ≈ 0.00..0.10 asper, 440+468 Hz beating ≈ 0.7..1.5 asper.
         *dst = (mod_w_sum * 0.95 * loudness_scale).clamp(0.0, 4.0);
     }
 
@@ -494,6 +662,7 @@ pub fn analyze_psycho(mono: &[f32], sample_rate: u32) -> PsychoGrid {
     let mut frame_rms = vec![0.0_f32; num_frames];
     let mut pitch = vec![PitchEstimate::default(); num_frames];
     let mut peaks_20ms = Vec::with_capacity(num_frames.div_ceil(2));
+    let mut yin_scratch = YinScratch::new();
 
     let mut prev_short_mag = vec![0.0_f32; out_short.len()];
     let norm_long = 1.0 / (n_long as f32 * 0.25);
@@ -679,7 +848,7 @@ pub fn analyze_psycho(mono: &[f32], sample_rate: u32) -> PsychoGrid {
 
         // YIN pitch estimate centered on the 10 ms hop.
         if frame_rms[t] > 0.004 {
-            pitch[t] = yin_pitch_estimate(mono, center, sr);
+            pitch[t] = yin_pitch_estimate(mono, center, sr, &mut yin_scratch);
         }
 
         // Top-16 tonal spectral peaks every 20 ms hop (from high-res long FFT).
@@ -726,6 +895,7 @@ pub fn analyze_psycho(mono: &[f32], sample_rate: u32) -> PsychoGrid {
         num_frames,
         hop_frames,
         &specific_loudness,
+        &pitch,
     );
 
     PsychoGrid {

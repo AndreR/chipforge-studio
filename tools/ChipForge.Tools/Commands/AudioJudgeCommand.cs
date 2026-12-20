@@ -438,6 +438,7 @@ public static class AudioJudgeCommand
         string? probeDir = null;
         string? tag = null;
         bool linearHarmonics = false;
+        bool noSom = false;
 
         for (int i = 1; i < args.Length; i++)
         {
@@ -466,6 +467,7 @@ public static class AudioJudgeCommand
                 case "--probe" when i + 1 < args.Length: probeDir = args[++i]; break;
                 case "--tag" when i + 1 < args.Length: tag = args[++i]; break;
                 case "--linear-harmonics": linearHarmonics = true; break;
+                case "--no-som": noSom = true; break;
                 default:
                     Console.Error.WriteLine($"Error: Unknown option '{args[i]}'.");
                     return 1;
@@ -485,7 +487,7 @@ public static class AudioJudgeCommand
         if (ext == ".wav")
         {
             List<SomProbeMarker> markers = [];
-            if (!string.IsNullOrWhiteSpace(probeDir))
+            if (!noSom && !string.IsNullOrWhiteSpace(probeDir))
             {
                 var rep = AudioJudgeAnalyzer.AnalyzeWavFile(inputPath);
                 markers = CollectSomMarkers(rep, t0, t1);
@@ -508,7 +510,7 @@ public static class AudioJudgeCommand
         {
             var sng = SngReader.ReadFile(inputPath, multispeedOverride: multispeed);
             List<SomProbeMarker> markers = [];
-            if (!string.IsNullOrWhiteSpace(probeDir))
+            if (!noSom && !string.IsNullOrWhiteSpace(probeDir))
             {
                 var rep = AudioJudgeAnalyzer.AnalyzeSng(sng, capOpts, sourceName);
                 markers = CollectSomMarkers(rep, t0, t1);
@@ -569,7 +571,7 @@ public static class AudioJudgeCommand
                 }
 
                 List<SomProbeMarker> markers = [];
-                if (!string.IsNullOrWhiteSpace(probeDir))
+                if (!noSom && !string.IsNullOrWhiteSpace(probeDir))
                 {
                     var rep = AudioJudgeAnalyzer.AnalyzeAb(sng, inputPath, sf2Path, capOpts, attribution: attr, sourceName: sourceName);
                     markers = CollectSomMarkers(rep, t0, t1);
@@ -841,7 +843,7 @@ public static class AudioJudgeCommand
               ChipForge.Tools audio-judge ab <input.mid> --sf2 <ref.sf2> [--sng <in.sng>] [--sidfont <pack.sidfont>] [--sids 1|2|3] [--multispeed N] [--model 8580|6581] [--stereo 0|1|2] [--accompany auto|on|off] [--style <id>] [--annotations <file>] [--momentum <jsonl>] [--save <out.cfj>] [--json <out.json>] [--all]
               ChipForge.Tools audio-judge diff <before.cfj> <after.cfj> [--momentum <judge_momentum.jsonl>] [--note <text>]
               ChipForge.Tools audio-judge corpus-diff <midi_dir> --sf2 <ref.sf2> [--baseline <base.cfj>] [--save <out.cfj>] [--sidfont <pack.sidfont>] [--sids 1|2|3] [--multispeed N] [--model 8580|6581] [--annotations <dir>] [--limit N]
-              ChipForge.Tools audio-judge slice <input.wav|sng|mid> --at <t0>..<t1> [--sf2 <ref.sf2>] [--sng <in.sng>] [--sidfont <pack.sidfont>] [--model 8580|6581] [--multispeed N] [--stereo 0|1|2] [--voice V] [--channel K] [--momentum <jsonl>] [--probe <out_dir>] [--tag <id>] [--linear-harmonics]
+              ChipForge.Tools audio-judge slice <input.wav|sng|mid> --at <t0>..<t1> [--sf2 <ref.sf2>] [--sng <in.sng>] [--sidfont <pack.sidfont>] [--model 8580|6581] [--multispeed N] [--stereo 0|1|2] [--voice V] [--channel K] [--momentum <jsonl>] [--probe <out_dir>] [--tag <id>] [--linear-harmonics] [--no-som]
               ChipForge.Tools audio-judge calibrate-hvsc [--dir <hvsc_or_sng_dir>] [--max-files N] [--seconds S] [--model 8580|6581] [--out <calibration.json>]
             """);
     }

@@ -203,7 +203,69 @@ public static class SongMixPostOptimizer
         MixScoreBreakdown? beforeMixScore = null;
         MixScoreBreakdown? afterMixScore = null;
         bool stageBRolledBack = false;
+        string? stageBRollbackReason = null;
         var effectiveTrellis = trellis;
+
+        void RollbackStageBToBaseline(AutotuneResult baseRes, string reason)
+        {
+            stageBRolledBack = true;
+            stageBRollbackReason = reason;
+            unifiedSubVariants = 0;
+            effectiveTrellis = new ArrangementTrellisResult
+            {
+                PhraseDecisions = [],
+                BaselineMixLoss = trellis.BaselineMixLoss,
+                OptimizedMixLoss = trellis.BaselineMixLoss,
+                ResolvedFilterConflicts = 0,
+                ChipVolumeAdjustments = 0,
+                TierChanges = 0,
+            };
+            instruments = request.Instruments.Select(i => i.Clone()).ToList();
+            tables = CloneTables(request.Tables);
+            emitter = new TableEmitter(tables);
+            sections = baseRes.Sections is { Count: > 0 } bSecs ? [.. bSecs] : sections;
+            eventInstMap = baseRes.EventInstMap is not null
+                ? new Dictionary<int, int>(baseRes.EventInstMap)
+                : new Dictionary<int, int>();
+            instMap = new Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int>(baseRes.InstMap);
+            chipAffinityMap = baseRes.ChipAffinityMap is not null
+                ? new Dictionary<(int SecId, string ProgKey), int>(baseRes.ChipAffinityMap)
+                : new Dictionary<(int SecId, string ProgKey), int>();
+            sectionFtPtrs = baseRes.SectionFtPtrs is not null
+                ? new Dictionary<int, int>(baseRes.SectionFtPtrs)
+                : new Dictionary<int, int>();
+            sectionFtPtrsByChip = baseRes.SectionFtPtrsByChip is not null
+                ? baseRes.SectionFtPtrsByChip.ToDictionary(kv => kv.Key, kv => new Dictionary<int, int>(kv.Value))
+                : new Dictionary<int, Dictionary<int, int>>();
+            dryTwinMap = baseRes.DryTwinMap is not null
+                ? new Dictionary<int, Stage3Fx.DryTwinFallback>(baseRes.DryTwinMap)
+                : new Dictionary<int, Stage3Fx.DryTwinFallback>();
+            chipMasterVolTimeline = baseRes.ChipMasterVolTimeline is not null
+                ? new Dictionary<(int ChipIdx, int Row), byte>(baseRes.ChipMasterVolTimeline)
+                : new Dictionary<(int ChipIdx, int Row), byte>();
+            phraseDryTwinTracksByChip = baseRes.PhraseDryTwinTracksByChip is not null
+                ? baseRes.PhraseDryTwinTracksByChip.ToDictionary(kv => kv.Key, kv => new HashSet<int>(kv.Value))
+                : new Dictionary<(int ChipIdx, int SecId), HashSet<int>>();
+            compromised.Clear();
+            compromiseFilterByInst.Clear();
+            instToTrack.Clear();
+            instToChip.Clear();
+            foreach (var ev in request.ActiveCleanEvents)
+            {
+                if (eventInstMap.TryGetValue(ev.Id, out int iid) && iid >= 1 && iid <= instruments.Count)
+                {
+                    instToTrack.TryAdd(iid, ev.Trk);
+                    int baseSecId = ResolveBaselineSectionId(
+                        ev.R0, request.BarRows, baseRes.Sections, chipAffinityMap, sectionFtPtrsByChip, sectionFtPtrs);
+                    string disambig = BuildDisambiguatedProgKey(ev, shared: true);
+                    string bKey = BuildBaseProgKey(ev);
+                    int chipIdx = chipAffinityMap.TryGetValue((baseSecId, disambig), out int dc)
+                        ? dc
+                        : chipAffinityMap.GetValueOrDefault((baseSecId, bKey), 0);
+                    instToChip.TryAdd(iid, Math.Clamp(chipIdx, 0, Math.Max(0, chipModels.Length - 1)));
+                }
+            }
+        }
 
         if (canRunSf2 && phrases.Count > 0)
         {
@@ -250,63 +312,10 @@ public static class SongMixPostOptimizer
             var stageBWinnerScore = stageBScore;
             if (request.BaselineAutotuneResult is { } baseRes && stageBScore.Total > beforeMixScore.Total + 0.005)
             {
-                stageBRolledBack = true;
                 stageBWinnerScore = beforeMixScore;
-                unifiedSubVariants = 0;
-                effectiveTrellis = new ArrangementTrellisResult
-                {
-                    PhraseDecisions = [],
-                    BaselineMixLoss = trellis.BaselineMixLoss,
-                    OptimizedMixLoss = trellis.BaselineMixLoss,
-                    ResolvedFilterConflicts = 0,
-                    ChipVolumeAdjustments = 0,
-                    TierChanges = 0,
-                };
-                instruments = request.Instruments.Select(i => i.Clone()).ToList();
-                tables = CloneTables(request.Tables);
-                emitter = new TableEmitter(tables);
-                sections = baseRes.Sections is { Count: > 0 } bSecs ? [.. bSecs] : sections;
-                eventInstMap = baseRes.EventInstMap is not null
-                    ? new Dictionary<int, int>(baseRes.EventInstMap)
-                    : new Dictionary<int, int>();
-                instMap = new Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int>(baseRes.InstMap);
-                chipAffinityMap = baseRes.ChipAffinityMap is not null
-                    ? new Dictionary<(int SecId, string ProgKey), int>(baseRes.ChipAffinityMap)
-                    : new Dictionary<(int SecId, string ProgKey), int>();
-                sectionFtPtrs = baseRes.SectionFtPtrs is not null
-                    ? new Dictionary<int, int>(baseRes.SectionFtPtrs)
-                    : new Dictionary<int, int>();
-                sectionFtPtrsByChip = baseRes.SectionFtPtrsByChip is not null
-                    ? baseRes.SectionFtPtrsByChip.ToDictionary(kv => kv.Key, kv => new Dictionary<int, int>(kv.Value))
-                    : new Dictionary<int, Dictionary<int, int>>();
-                dryTwinMap = baseRes.DryTwinMap is not null
-                    ? new Dictionary<int, Stage3Fx.DryTwinFallback>(baseRes.DryTwinMap)
-                    : new Dictionary<int, Stage3Fx.DryTwinFallback>();
-                chipMasterVolTimeline = baseRes.ChipMasterVolTimeline is not null
-                    ? new Dictionary<(int ChipIdx, int Row), byte>(baseRes.ChipMasterVolTimeline)
-                    : new Dictionary<(int ChipIdx, int Row), byte>();
-                phraseDryTwinTracksByChip = baseRes.PhraseDryTwinTracksByChip is not null
-                    ? baseRes.PhraseDryTwinTracksByChip.ToDictionary(kv => kv.Key, kv => new HashSet<int>(kv.Value))
-                    : new Dictionary<(int ChipIdx, int SecId), HashSet<int>>();
-                compromised.Clear();
-                compromiseFilterByInst.Clear();
-                instToTrack.Clear();
-                instToChip.Clear();
-                foreach (var ev in request.ActiveCleanEvents)
-                {
-                    if (eventInstMap.TryGetValue(ev.Id, out int iid) && iid >= 1 && iid <= instruments.Count)
-                    {
-                        instToTrack.TryAdd(iid, ev.Trk);
-                        int baseSecId = ResolveBaselineSectionId(
-                            ev.R0, request.BarRows, baseRes.Sections, chipAffinityMap, sectionFtPtrsByChip, sectionFtPtrs);
-                        string disambig = BuildDisambiguatedProgKey(ev, shared: true);
-                        string bKey = BuildBaseProgKey(ev);
-                        int chipIdx = chipAffinityMap.TryGetValue((baseSecId, disambig), out int dc)
-                            ? dc
-                            : chipAffinityMap.GetValueOrDefault((baseSecId, bKey), 0);
-                        instToChip.TryAdd(iid, Math.Clamp(chipIdx, 0, Math.Max(0, chipModels.Length - 1)));
-                    }
-                }
+                RollbackStageBToBaseline(
+                    baseRes,
+                    "Stage B arrangement reverted to baseline (stage-B mix score exceeded baseline); kept unnormalized SF2 loudness calibration.");
             }
 
             // Snapshot post-Stage-B state so Stage C regressions can roll back cleanly without losing Stage B gains.
@@ -548,6 +557,14 @@ public static class SongMixPostOptimizer
                 afterMixScore = postCalibScore;
             }
         }
+        else if (request.BaselineAutotuneResult is { } baseResTrellis
+            && trellis.OptimizedMixLoss > trellis.BaselineMixLoss + 1e-6)
+        {
+            // Trellis-only monotonicity gate: never commit an arrangement whose own loss exceeds baseline.
+            RollbackStageBToBaseline(
+                baseResTrellis,
+                "Stage B arrangement reverted to baseline (trellis mix loss exceeded baseline).");
+        }
 
         // Re-measure LUFS profiles for all modified (and newly exported) instruments.
         progress?.Report(new MixOptimizationProgress(94, "Finalize", "Re-measuring LUFS loudness profiles & assembling report..."));
@@ -598,8 +615,8 @@ public static class SongMixPostOptimizer
             comboSuggestions.Count,
             beforeLoss,
             afterLoss);
-        if (stageBRolledBack)
-            summaryLines.Add("Stage B arrangement reverted to baseline (stage-B mix score exceeded baseline); kept unnormalized SF2 loudness calibration.");
+        if (stageBRolledBack && stageBRollbackReason is not null)
+            summaryLines.Add(stageBRollbackReason);
 
         var report = new MixOptimizationReport
         {

@@ -520,4 +520,34 @@ public sealed class Stage1QualityOverhaulTests
         Assert.Equal(7, emittedS);
         Assert.Equal(6, emittedR);
     }
+
+    [Fact]
+    public void EvaluateAccompanimentAndStropheGating_NullOrEmptyPlanUnderAuto_DoesNotExpandOrSynthesize()
+    {
+        var (_, _, runAccNull, expandNull) =
+            MedievalTheory.EvaluateAccompanimentAndStropheGating(null, AccompanimentMode.Auto, strophes: null);
+        Assert.False(runAccNull);
+        Assert.False(expandNull);
+
+        var (_, _, runAccEmpty, expandEmpty) =
+            MedievalTheory.EvaluateAccompanimentAndStropheGating([], AccompanimentMode.Auto, strophes: null);
+        Assert.False(runAccEmpty);
+        Assert.False(expandEmpty);
+
+        // Explicit strophes >= 2 or AccompanimentMode.On still opt in cleanly.
+        var (_, _, runAccSt2, expandSt2) =
+            MedievalTheory.EvaluateAccompanimentAndStropheGating(null, AccompanimentMode.Auto, strophes: 2);
+        Assert.False(runAccSt2);
+        Assert.True(expandSt2);
+
+        var (_, _, runAccOn, expandOn) =
+            MedievalTheory.EvaluateAccompanimentAndStropheGating(null, AccompanimentMode.On, strophes: null);
+        Assert.True(runAccOn);
+        Assert.True(expandOn);
+
+        var (_, _, runAccOnSt1, expandOnSt1) =
+            MedievalTheory.EvaluateAccompanimentAndStropheGating(null, AccompanimentMode.On, strophes: 1);
+        Assert.True(runAccOnSt1);
+        Assert.False(expandOnSt1);
+    }
 }

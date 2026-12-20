@@ -11,9 +11,10 @@ use crate::diagnostics::events::{
 use crate::diagnostics::ffi::NativeTickAttribution;
 use crate::diagnostics::masking::{compute_smr_db, masker_overlap_energy};
 use crate::diagnostics::psycho::{
-    analyze_psycho, build_erb_bands, terhardt_ear_gain_linear, ERB_F_MAX_HZ, ERB_F_MIN_HZ,
-    NUM_ERB_BANDS,
+    analyze_psycho, build_erb_bands, terhardt_ear_gain_linear, PsychoGrid, ERB_F_MAX_HZ,
+    ERB_F_MIN_HZ, NUM_ERB_BANDS,
 };
+use rayon::prelude::*;
 use realfft::RealFftPlanner;
 use std::f32::consts::TAU;
 
@@ -347,11 +348,13 @@ pub fn analyze_ab_diagnostics(
     // 1. Demultiplex logical SID stems (3 ms raised-cosine crossfade).
     let (sid_logical, primary_voice_per_hop) = demux_logical_sid_stems(sid, attrs, total_rows);
 
-    // 2. Per-voice SID ERB power grid & per-channel SF2 ERB power grid.
+    // 2. Per-voice SID ERB power grid & per-channel SF2 ERB power grid (parallelized via rayon).
     let voice_erb: Vec<Vec<[f32; NUM_ERB_BANDS]>> = (0..n_ch)
+        .into_par_iter()
         .map(|v| compute_erb_power_grid(&sid.sid_post_solo[v][..n_frames], sr, hop_frames))
         .collect();
     let ref_erb: Vec<Option<Vec<[f32; NUM_ERB_BANDS]>>> = (0..16)
+        .into_par_iter()
         .map(|ch| {
             if !reference.ref_ch[ch].is_empty() {
                 Some(compute_erb_power_grid(&reference.ref_ch[ch][..n_frames], sr, hop_frames))
@@ -397,6 +400,20 @@ pub fn analyze_ab_diagnostics(
     let mut chroma_cos_sum = 0.0_f64;
     let mut chroma_cos_cnt = 0usize;
 
+    let mut ch_psy: Vec<Option<(PsychoGrid, Option<PsychoGrid>)>> = (0..16)
+        .into_par_iter()
+        .map(|ch| {
+            ref_erb[ch].as_ref()?;
+            let ref_psy = analyze_psycho(&reference.ref_ch[ch][..n_frames], sr);
+            let sid_psy = if !sid_logical[ch].is_empty() {
+                Some(analyze_psycho(&sid_logical[ch][..n_frames], sr))
+            } else {
+                None
+            };
+            Some((ref_psy, sid_psy))
+        })
+        .collect();
+
     for ch in 0..16 {
         let Some(ref r_grid) = ref_erb[ch] else {
             continue;
@@ -404,11 +421,8 @@ pub fn analyze_ab_diagnostics(
         let ref_mono = &reference.ref_ch[ch][..n_frames];
         let sid_mono = &sid_logical[ch];
         let has_sid_stem = !sid_mono.is_empty();
-        let ref_psy = analyze_psycho(ref_mono, sr);
-        let sid_psy = if has_sid_stem {
-            Some(analyze_psycho(&sid_mono[..n_frames], sr))
-        } else {
-            None
+        let Some((ref_psy, sid_psy)) = ch_psy[ch].take() else {
+            continue;
         };
 
         let ref_peak_rms = ref_psy.frame_rms.iter().copied().fold(0.0_f32, f32::max);

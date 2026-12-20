@@ -463,6 +463,7 @@ public static partial class MedievalTheory
             int? strophes)
     {
         bool isNeutralPlan = IsNeutralUnmodifiedStrophePlan(strophePlan);
+        bool isUnconfigured = isNeutralPlan || strophePlan is null or { Count: 0 };
         bool hasActiveSynthSlotInPlan = strophePlan?.Any(sp =>
             sp.AccompanimentSlots.Any(sl =>
                 !sl.Muted &&
@@ -471,11 +472,12 @@ public static partial class MedievalTheory
 
         bool shouldRunAccompaniment = accompany == AccompanimentMode.On
             || hasActiveSynthSlotInPlan
-            || (accompany == AccompanimentMode.Auto && !isNeutralPlan);
+            || (accompany == AccompanimentMode.Auto && !isUnconfigured);
 
-        // When a neutral unmodified GUI plan is present, treat it as if no explicit StrophePlan were set:
-        // expand strophes only when explicitly requested (strophes >= 2) or when accompaniment is forced On (with strophes != 1).
-        bool shouldExpandStrophes = isNeutralPlan
+        // When no explicit StrophePlan is configured (null/empty, as in CLI/headless calls) or only a
+        // neutral unmodified GUI plan is present, expand strophes only when explicitly requested
+        // (strophes >= 2) or when accompaniment is forced On (with strophes != 1).
+        bool shouldExpandStrophes = isUnconfigured
             ? (strophes is >= 2 || (accompany == AccompanimentMode.On && strophes != 1))
             : (strophes != 1 || strophePlan is { Count: > 0 })
               && (accompany != AccompanimentMode.Off || strophes is >= 2 || strophePlan is { Count: > 0 });

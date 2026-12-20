@@ -8,6 +8,7 @@ use crate::diagnostics::ffi::{
 };
 use crate::diagnostics::lufs::compute_signal_hygiene;
 use crate::diagnostics::psycho::{analyze_psycho, plomp_levelt_pair, PsychoGrid, MAX_PEAKS_PER_FRAME};
+use rayon::prelude::*;
 use realfft::RealFftPlanner;
 use std::f32::consts::TAU;
 
@@ -839,14 +840,16 @@ pub fn analyze_sng_diagnostics(
         }
     }
 
-    // 2. Per-voice PsychoGrid for voice-local detectors + inter-voice dominance / Plomp-Levelt clashes.
-    let mut voice_grids: Vec<PsychoGrid> = Vec::with_capacity(n_ch);
+    // 2. Per-voice PsychoGrid (computed in parallel via rayon) for voice-local detectors + inter-voice checks.
+    let voice_grids: Vec<PsychoGrid> = (0..n_ch)
+        .into_par_iter()
+        .map(|v| analyze_psycho(&sid.sid_post_solo[v], sr))
+        .collect();
     let mut voice_active: Vec<Vec<bool>> = Vec::with_capacity(n_ch);
 
-    for v in 0..n_ch {
+    for (v, grid) in voice_grids.iter().enumerate() {
         let post = &sid.sid_post_solo[v];
         let pre = &sid.sid_pre[v];
-        let grid = analyze_psycho(post, sr);
         let peak_rms = grid.frame_rms.iter().copied().fold(0.0_f32, f32::max);
         let active: Vec<bool> = grid
             .frame_rms
@@ -943,23 +946,37 @@ pub fn analyze_sng_diagnostics(
             if f1 <= f0 {
                 continue;
             }
-            let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f0) else {
-                continue;
-            };
             let mut pre_sq = 0.0_f64;
             let mut post_sq = 0.0_f64;
+            let mut peak_f = f0;
+            let mut max_drop_mag = -1.0_f32;
             for f in f0..f1 {
-                let p = pre[f] as f64;
-                let q = post[f] as f64;
-                pre_sq += p * p;
-                post_sq += q * q;
+                let p = pre[f];
+                let q = post[f];
+                pre_sq += (p as f64) * (p as f64);
+                post_sq += (q as f64) * (q as f64);
+                let drop_mag = p.abs() - q.abs();
+                if drop_mag > max_drop_mag {
+                    max_drop_mag = drop_mag;
+                    peak_f = f;
+                }
             }
             let pre_rms = (pre_sq / ((f1 - f0) as f64)).sqrt() as f32;
             let post_rms = (post_sq / ((f1 - f0) as f64)).sqrt() as f32;
             if pre_rms < 1e-3 {
                 continue;
             }
+            let Some(s) = find_tick_snapshot(&sid.tick_snapshots, peak_f) else {
+                continue;
+            };
             if is_silent_modulator(s, v, pre_rms) {
+                continue;
+            }
+            // Only attribute a pre->post drop to FILTER_6581_COLLAPSE when voice `v` is actually
+            // routed through the chip filter ($D417); unfiltered voices only diverge when the chip
+            // output DC-blocker (`extfilt`, ~16 Hz HPF) removes sub-audio / DC energy from `post_v`.
+            let c_idx = (chip_idx.max(0) as usize).min(2);
+            if (s.chip_regs[c_idx][23] & (1u8 << (v % 3))) == 0 {
                 continue;
             }
             let drop_db = 20.0 * (post_rms.max(1e-7) / pre_rms).log10();
@@ -1116,7 +1133,6 @@ pub fn analyze_sng_diagnostics(
             &mut hits,
         );
 
-        voice_grids.push(grid);
         voice_active.push(active);
     }
 
@@ -1596,6 +1612,97 @@ mod tests {
         assert!(
             spans_dead.iter().any(|s| s.factor_code == FactorCode::AdsrMissedAttack as u16 && s.target_voice == 0),
             "Stalled attack (AD=0xF0, SR=0x00) must fire ADSR_MISSED_ATTACK, got: {spans_dead:?}"
+        );
+
+        // 4. Unfiltered voice (D417 bit 0 clear) must NOT fire FILTER_6581_COLLAPSE.
+        let insts_nofilt = [NativeTrackerPreviewInst {
+            ad: 0x08, sr: 0xF0, gate_timer: 0x02, first_wave: 0x09,
+            vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+            wt_ptr: 1, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+        }];
+        let sid_nofilt = capture_sng_bundle(
+            1, &[true], 1, 0, total_rows, &row_times, &rows_hp, &insts_nofilt,
+            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_nofilt = analyze_sng_diagnostics(&sid_nofilt, &[], total_rows);
+        assert!(
+            !spans_nofilt.iter().any(|s| s.factor_code == FactorCode::Filter6581Collapse as u16 && s.target_voice == 0),
+            "Unfiltered voice (D417 bit 0 = 0) must NOT fire FILTER_6581_COLLAPSE, got: {spans_nofilt:?}"
+        );
+    }
+
+    #[test]
+    fn clean_98hz_pulse_and_saw_low_roughness_while_gate_strobe_triggers() {
+        let sr = 48_000_u32;
+        let len = sr as usize * 2;
+
+        // 1. Clean steady 98 Hz 25%-duty pulse bass -> must stay well below 0.48 asper.
+        let mut pulse98 = Vec::with_capacity(len);
+        let mut p = 0.0_f64;
+        for _ in 0..len {
+            p += 98.0 / sr as f64;
+            p -= p.floor();
+            pulse98.push(if p < 0.25 { 0.42 } else { -0.14 });
+        }
+        let g_pulse = analyze_psycho(&pulse98, sr);
+        let max_r_pulse = g_pulse.roughness_asper.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            max_r_pulse < 0.20,
+            "Clean steady 98 Hz pulse must stay well below 0.48 asper, got max {max_r_pulse:.3}"
+        );
+
+        // 2. Clean steady 98 Hz sawtooth bass -> must stay well below 0.48 asper.
+        let mut saw98 = Vec::with_capacity(len);
+        let mut ps = 0.0_f64;
+        for _ in 0..len {
+            ps += 98.0 / sr as f64;
+            ps -= ps.floor();
+            saw98.push((0.40 * (2.0 * ps - 1.0)) as f32);
+        }
+        let g_saw = analyze_psycho(&saw98, sr);
+        let max_r_saw = g_saw.roughness_asper.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            max_r_saw < 0.20,
+            "Clean steady 98 Hz sawtooth must stay well below 0.48 asper, got max {max_r_saw:.3}"
+        );
+
+        // 3. ~25 Hz gate-strobed 440 Hz tone (ctrl=21<->20) -> MUST trigger > 0.48 asper.
+        let mut strobe440 = Vec::with_capacity(len);
+        let mut pg = 0.0_f64;
+        let mut pa = 0.0_f64;
+        for _ in 0..len {
+            pa += 440.0 / sr as f64;
+            pa -= pa.floor();
+            pg += 25.0 / sr as f64;
+            pg -= pg.floor();
+            let gate = if pg < 0.5 { 1.0_f32 } else { 0.0_f32 };
+            strobe440.push(gate * if pa < 0.5 { 0.40 } else { -0.40 });
+        }
+        let g_strobe = analyze_psycho(&strobe440, sr);
+        let max_r_strobe = g_strobe.roughness_asper.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            max_r_strobe > 0.48,
+            "25 Hz gate-strobed 440 Hz tone must trigger > 0.48 asper, got max {max_r_strobe:.3}"
+        );
+
+        // 4. ~25 Hz gate-strobed 98 Hz pulse -> MUST also trigger > 0.48 asper.
+        let mut strobe98 = Vec::with_capacity(len);
+        let mut pg2 = 0.0_f64;
+        let mut p98 = 0.0_f64;
+        for _ in 0..len {
+            p98 += 98.0 / sr as f64;
+            p98 -= p98.floor();
+            pg2 += 25.0 / sr as f64;
+            pg2 -= pg2.floor();
+            let gate = if pg2 < 0.5 { 1.0_f32 } else { 0.0_f32 };
+            strobe98.push(gate * if p98 < 0.25 { 0.42 } else { -0.14 });
+        }
+        let g_strobe98 = analyze_psycho(&strobe98, sr);
+        let max_r_strobe98 = g_strobe98.roughness_asper.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            max_r_strobe98 > 0.48,
+            "25 Hz gate-strobed 98 Hz pulse must trigger > 0.48 asper, got max {max_r_strobe98:.3}"
         );
     }
 }
