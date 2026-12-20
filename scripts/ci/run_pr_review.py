@@ -152,6 +152,8 @@ def invoke_agy_shard(
     ]
     if sandbox:
         cmd.append("--sandbox")
+    if os.environ.get("GEMINI_API_KEY"):
+        cmd.extend(["--settings", json.dumps({"modelProvider": "gemini"})])
     if model:
         cmd.extend(["--model", model])
     if effort:
