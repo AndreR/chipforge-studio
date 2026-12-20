@@ -711,14 +711,22 @@ mod win_mb {
             }
         }
 
+        #[inline]
+        fn coalesce_wait_cap(&self) -> usize {
+            // Only wait to coalesce tiny batches smaller than ~2 waves across this GPU's SMs;
+            // larger batches already saturate the device and sleeping adds Windows timer-tick stalls.
+            let sm_cap = (self.multiprocessor_count().max(1) as usize).saturating_mul(2);
+            gpu_target_batch().min(sm_cap)
+        }
+
         fn wait_leader_and_drain(&self) -> Option<DrainedMicroBatch> {
             let wait_ms = gpu_batch_wait_ms();
-            let target_batch = gpu_target_batch();
+            let wait_cap = self.coalesce_wait_cap();
             let idle_gap = Duration::from_millis(wait_ms.min(2));
             let mut guard = self.mb_state.lock().ok()?;
             let active_w = active_workers_hint();
             if wait_ms > 0
-                && guard.max_bucket_jobs() < target_batch
+                && guard.max_bucket_jobs() < wait_cap
                 && active_w != 1
                 && !(active_w > 0 && guard.pending_submitters >= active_w)
             {
@@ -726,7 +734,7 @@ mod win_mb {
                 let mut prev_total = guard.total_jobs;
                 loop {
                     let aw = active_workers_hint();
-                    if guard.max_bucket_jobs() >= target_batch
+                    if guard.max_bucket_jobs() >= wait_cap
                         || aw == 1
                         || (aw > 0 && guard.pending_submitters >= aw)
                     {
@@ -810,7 +818,7 @@ mod win_mb {
                 slot: Arc::clone(&slot),
             };
 
-            let target_batch = gpu_target_batch();
+            let target_batch = self.coalesce_wait_cap();
             let is_leader = {
                 let mut guard = self
                     .mb_state
@@ -897,7 +905,7 @@ mod win_mb {
                 slot: Arc::clone(&slot),
             };
 
-            let target_batch = gpu_target_batch();
+            let target_batch = self.coalesce_wait_cap();
             let is_leader = {
                 let mut guard = self
                     .mb_state
@@ -958,7 +966,7 @@ mod win_mb {
                 slot: Arc::clone(&slot),
             };
 
-            let target_batch = gpu_target_batch();
+            let target_batch = self.coalesce_wait_cap();
             let is_leader = {
                 let mut guard = self
                     .mb_state
