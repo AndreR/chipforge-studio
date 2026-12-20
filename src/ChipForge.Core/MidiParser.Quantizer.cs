@@ -1017,6 +1017,13 @@ public static partial class MidiParser
         if (byTrkEvs.Count >= 2)
         {
             var avgPitchByTrk = byTrkEvs.ToDictionary(kv => kv.Key, kv => kv.Value.Average(e => e.Pitch));
+            var avgPolyByTrk = byTrkEvs.ToDictionary(
+                kv => kv.Key,
+                kv =>
+                {
+                    int distinctOnsets = kv.Value.Select(e => e.R0).Distinct().Count();
+                    return distinctOnsets > 0 ? kv.Value.Count / (double)distinctOnsets : 1.0;
+                });
             foreach (var (tHi, evsHi) in byTrkEvs)
             {
                 double avgHi = avgPitchByTrk[tHi];
@@ -1029,7 +1036,12 @@ public static partial class MidiParser
                 {
                     if (tLo == tHi || avgPitchByTrk[tLo] < 56.0)
                         continue;
-                    if (!needCrossInstOctFold && evsHi[0].Prog != byTrkEvs[tLo][0].Prog)
+                    bool sameProg = evsHi[0].Prog == byTrkEvs[tLo][0].Prog;
+                    if (!needCrossInstOctFold && !sameProg)
+                        continue;
+                    // Do not absorb a distinct melodic line into a polyphonic chord-strum accompaniment
+                    // track (triad+ density per onset) purely because chord tones fall 1-2 octaves below.
+                    if (!sameProg && avgPolyByTrk[tLo] >= 3.0)
                         continue;
 
                     var loB = octBuckets[tLo];

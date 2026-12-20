@@ -2128,10 +2128,6 @@ public static partial class Stage3Fx
                 inPlaceHandledInsts.Add(instId);
             }
 
-            var usedInstIdsForMaskBudget = new HashSet<int>();
-            foreach (var chX in chRows)
-                foreach (var rx in chX)
-                    if (rx.Inst > 0) usedInstIdsForMaskBudget.Add(rx.Inst);
             var instMaskCloneCache = new Dictionary<(int BaseInstId, byte Mask), int>();
             var cloneCountPerBaseInst = new Dictionary<int, int>();
             var activeEmittedInstByLc = new int[3];
@@ -2171,10 +2167,12 @@ public static partial class Stage3Fx
                 {
                     cloneId = cachedClone;
                 }
-                else if (usedInstIdsForMaskBudget.Count < Gt2MaxInstruments
-                         && instruments.Count < byte.MaxValue
+                else if (instruments.Count < byte.MaxValue
                          && cloneCountPerBaseInst.GetValueOrDefault(instId, 0) < 3)
                 {
+                    // Allow mask-isolation clones beyond 63 here; TablePruner compacts >63 afterward
+                    // by merging the physically closest instruments (e.g. adjacent static keytrack cutoffs)
+                    // rather than sacrificing $D417 voice isolation on dry voices.
                     int maskedFp = FilterMaskAndCoherencePrimitives.CloneMaskedFilterProgram(
                         tables, baseFp, desiredMask, viterbiMaskCloneCache, int.MaxValue);
                     if (maskedFp != baseFp && maskedFp > 0)
@@ -2189,7 +2187,6 @@ public static partial class Stage3Fx
                         instruments.Add(clone);
                         cloneId = clone.Id;
                         instMaskCloneCache[cloneKey] = cloneId;
-                        usedInstIdsForMaskBudget.Add(cloneId);
                         cloneCountPerBaseInst[instId] = cloneCountPerBaseInst.GetValueOrDefault(instId, 0) + 1;
                     }
                 }
@@ -2283,6 +2280,7 @@ public static partial class Stage3Fx
             byte curHwRes = 0;
             bool curHwHasSweep = false;
             var simInstByLc = new int[3];
+            var simActiveByLc = new bool[3];
 
             for (int r = 0; r < totalRows; r++)
             {
@@ -2296,6 +2294,7 @@ public static partial class Stage3Fx
                 bool anyPerNoteTriggerOnRow = false;
                 int lastPerNoteLcOnRow = -1;
                 int dryTriggeredMask = 0;
+                int drySustainingMask = 0;
                 bool stoppedOnRow = false;
 
                 int secFpR = secFpByRow[r];
@@ -2313,6 +2312,12 @@ public static partial class Stage3Fx
                     int effInst = simInstByLc[lc];
                     bool isNoteOn = row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
                         && row.Cmd != Gt2Constants.CmdTonePorta;
+                    if (row.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                        simActiveByLc[lc] = effInst > 0;
+                    else if (row.Note == Gt2Constants.NoteKeyOff)
+                        simActiveByLc[lc] = false;
+                    else if (row.Note == Gt2Constants.NoteKeyOn && effInst > 0)
+                        simActiveByLc[lc] = true;
 
                     if (isNoteOn && effInst >= 1 && effInst <= instruments.Count)
                     {
@@ -2338,6 +2343,16 @@ public static partial class Stage3Fx
                             bool routedBySec = secFpR > 0 && (secMaskR & (1 << lc)) != 0;
                             if (!routedBySec)
                                 dryTriggeredMask |= 1 << lc;
+                        }
+                    }
+                    else if (simActiveByLc[lc] && effInst >= 1 && effInst <= instruments.Count)
+                    {
+                        var ins = instruments[effInst - 1];
+                        if (IsExplicitlyDryInst(effInst, ins))
+                        {
+                            bool routedBySec = secFpR > 0 && (secMaskR & (1 << lc)) != 0;
+                            if (!routedBySec)
+                                drySustainingMask |= 1 << lc;
                         }
                     }
 
@@ -2384,12 +2399,23 @@ public static partial class Stage3Fx
                     }
                 }
 
-                if (dryTriggeredMask != 0 && postRowFp > 0 && (postRowMask & dryTriggeredMask) != 0)
+                int dryProtectMask = dryTriggeredMask | (anyPerNoteTriggerOnRow ? drySustainingMask : 0);
+                if (dryProtectMask != 0 && postRowFp > 0 && (postRowMask & dryProtectMask) != 0)
                 {
-                    int safeMask = postRowMask & ~dryTriggeredMask;
+                    int safeMask = postRowMask & ~dryProtectMask;
+                    if (safeMask == 0 && dryTriggeredMask == 0)
+                    {
+                        // Only a sustaining dry voice collided with a new per-note filter trigger;
+                        // do not bypass the newly triggered filtered voice entirely.
+                        safeMask = postRowMask;
+                    }
                     int fixFp;
                     bool isMaskHold = false;
-                    if (safeMask == 0)
+                    if (safeMask == postRowMask)
+                    {
+                        fixFp = 0;
+                    }
+                    else if (safeMask == 0)
                     {
                         fixFp = GetOrCreateBypassFp();
                     }

@@ -194,6 +194,84 @@ public static class TablePruner
             return wLast;
         }
 
+        // Lossless exact-hardware deduplication: collapse used instruments with identical
+        // register/table/routing behavior even when <= 63 so GT2 slots are never wasted.
+        bool HasIdenticalHardware(InstrumentDef ia, InstrumentDef ib) =>
+            ia.Ad == ib.Ad
+            && ia.Sr == ib.Sr
+            && ia.WtPtr == ib.WtPtr
+            && ia.PtPtr == ib.PtPtr
+            && ia.FtPtr == ib.FtPtr
+            && ia.StPtr == ib.StPtr
+            && ia.VibDelay == ib.VibDelay
+            && ia.GateTimer == ib.GateTimer
+            && ia.FirstWave == ib.FirstWave
+            && ia.MaxWtRel == ib.MaxWtRel
+            && ia.IsChord == ib.IsChord
+            && ia.IsRingmodModulator == ib.IsRingmodModulator
+            && ia.IsRingmodCarrier == ib.IsRingmodCarrier
+            && ia.IsPerNoteFilter == ib.IsPerNoteFilter
+            && ia.IsAutotunedMelodic == ib.IsAutotunedMelodic
+            && ia.IsAutotunedPerc == ib.IsAutotunedPerc
+            && ia.IsWtScaled == ib.IsWtScaled
+            && ia.IsExplicitlyDryLayer == ib.IsExplicitlyDryLayer
+            && ia.IsMelodicClone == ib.IsMelodicClone
+            && ia.IsSongLocalCombo == ib.IsSongLocalCombo
+            && ia.BaseProg == ib.BaseProg
+            && ia.DrumLayerInstId == ib.DrumLayerInstId
+            && ia.DualLayerInstId == ib.DualLayerInstId
+            && ia.PrimaryLayerVol == ib.PrimaryLayerVol
+            && string.Equals(ia.SidFontTierKind, ib.SidFontTierKind, StringComparison.Ordinal)
+            && ia.AutoVariantRule == ib.AutoVariantRule
+            && ia.AutotuneRmVariant == ib.AutotuneRmVariant
+            && (ReferenceEquals(ia.LufsProfile, ib.LufsProfile)
+                || (ia.LufsProfile is not null && ib.LufsProfile is not null
+                    && ia.LufsProfile.AvgSustainLufs.Equals(ib.LufsProfile.AvgSustainLufs)))
+            && (ia.ExtraLayers?.Count ?? 0) == (ib.ExtraLayers?.Count ?? 0)
+            && (ia.ExtraLayers is null || ib.ExtraLayers is null
+                || ia.ExtraLayers.Zip(ib.ExtraLayers).All(pair => pair.First == pair.Second));
+
+        (bool Ok, byte Mode, int Cutoff, byte Res, byte Mask) TryReadStaticFilter(IReadOnlyList<byte> fl, IReadOnlyList<byte> fr, int fp)
+        {
+            if (fp < 1 || fp > fl.Count)
+                return (false, 0, -1, 0, 0);
+            byte hdr = fl[fp - 1];
+            if (hdr < 0x80 || hdr == Gt2Constants.TableEndJump)
+                return (false, 0, -1, 0, 0);
+            byte mode = (byte)(hdr & 0x70);
+            byte res = (byte)((fr[fp - 1] >> 4) & 0x0F);
+            byte mask = (byte)(fr[fp - 1] & 0x07);
+            int cutoff = -1;
+            int idx = fp;
+            int steps = 0;
+            bool foundEnd = false;
+            while (idx < fl.Count && steps++ < 16)
+            {
+                byte l = fl[idx];
+                if (l == Gt2Constants.TableEndJump)
+                {
+                    int target = tables.GetFtJumpTarget(idx + 1);
+                    if (target != 0 && (target < fp || target > idx))
+                        return (false, 0, -1, 0, 0); // jumps outside static prefix (could enter a sweep)
+                    foundEnd = true;
+                    break;
+                }
+                if (l == 0x00)
+                {
+                    if (cutoff < 0)
+                        cutoff = fr[idx];
+                    else if (fr[idx] != cutoff)
+                        return (false, 0, -1, 0, 0); // dynamic step
+                }
+                else
+                {
+                    return (false, 0, -1, 0, 0); // sweep or modulation
+                }
+                idx++;
+            }
+            return foundEnd && cutoff >= 0 ? (true, mode, cutoff, res, mask) : (false, (byte)0, -1, (byte)0, (byte)0);
+        }
+
         double InstDist(int idA, int idB)
         {
             InstrumentDef ia = instById[idA];
@@ -214,7 +292,19 @@ public static class TablePruner
             if (ia.IsPerNoteFilter != ib.IsPerNoteFilter)
                 d += 8.0;
             if (ia.FtPtr != ib.FtPtr)
-                d += 100.0;
+            {
+                var fa = TryReadStaticFilter(ftL, ftR, ia.FtPtr);
+                var fb = TryReadStaticFilter(ftL, ftR, ib.FtPtr);
+                if (fa.Ok && fb.Ok && fa.Mode == fb.Mode && fa.Mask == fb.Mask)
+                {
+                    double octDiff = Math.Abs(Math.Log2((fa.Cutoff + 1.0) / (fb.Cutoff + 1.0)));
+                    d += octDiff * 12.0 + Math.Abs(fa.Res - fb.Res) * 3.0;
+                }
+                else
+                {
+                    d += 100.0;
+                }
+            }
             if ((ia.GateTimer & 0xC0) != (ib.GateTimer & 0xC0))
                 d += 4.0;
             d += Math.Abs((ia.Ad >> 4) - (ib.Ad >> 4)) * 1.2 + Math.Abs((ia.Ad & 0xF) - (ib.Ad & 0xF)) * 0.4;
@@ -224,9 +314,78 @@ public static class TablePruner
             return d;
         }
 
+        // Pass 1 (lossless): always collapse used instruments with identical hardware
+        // register/table/routing behavior (even when <= 63) so GT2 slots are never wasted.
+        var exactDedupMap = new Dictionary<int, int>();
+        {
+            var canonicalOrder = usedInstIds
+                .OrderBy(x => (x == 1 && needsDefaultInst1) ? 0 : 1)
+                .ThenBy(x => (manualInstrumentIds is not null && manualInstrumentIds.Contains(x)) ? 0 : 1)
+                .ThenByDescending(x => instCounts.GetValueOrDefault(x))
+                .ThenBy(x => x)
+                .ToList();
+            var keptCanon = new List<int>(canonicalOrder.Count);
+            foreach (int id in canonicalOrder)
+            {
+                if (!instById.TryGetValue(id, out var curDef))
+                {
+                    keptCanon.Add(id);
+                    continue;
+                }
+                bool curIsManual = manualInstrumentIds is not null && manualInstrumentIds.Contains(id);
+                int dupTarget = 0;
+                foreach (int existingId in keptCanon)
+                {
+                    bool exIsManual = manualInstrumentIds is not null && manualInstrumentIds.Contains(existingId);
+                    if (instById.TryGetValue(existingId, out var exDef)
+                        && existingId != id
+                        && !(id == 1 && needsDefaultInst1)
+                        && curIsManual == exIsManual
+                        && HasIdenticalHardware(curDef, exDef))
+                    {
+                        dupTarget = existingId;
+                        break;
+                    }
+                }
+                if (dupTarget > 0)
+                {
+                    exactDedupMap[id] = dupTarget;
+                    instCounts[dupTarget] = instCounts.GetValueOrDefault(dupTarget) + instCounts.GetValueOrDefault(id);
+                }
+                else
+                {
+                    keptCanon.Add(id);
+                }
+            }
+            if (exactDedupMap.Count > 0)
+            {
+                int ResolveExact(int x)
+                {
+                    while (exactDedupMap.TryGetValue(x, out int nxt))
+                        x = nxt;
+                    return x;
+                }
+                var dedupPats = new List<List<TrackerRow>>(patterns.Count);
+                foreach (var pat in patterns)
+                {
+                    var mp = new List<TrackerRow>(pat.Count);
+                    foreach (TrackerRow r in pat)
+                    {
+                        TrackerRow nr = r;
+                        nr.Inst = r.Inst > 0 ? (byte)ResolveExact(r.Inst) : (byte)0;
+                        mp.Add(nr);
+                    }
+                    dedupPats.Add(mp);
+                }
+                patterns = dedupPats;
+                keptCanon.Sort();
+                usedInstIds = keptCanon;
+            }
+        }
+
+        var mergeMap = new Dictionary<int, int>();
         if (usedInstIds.Count > 63)
         {
-            var mergeMap = new Dictionary<int, int>();
             var activeIds = new List<int>(usedInstIds);
             while (activeIds.Count > 63)
             {
@@ -837,6 +996,16 @@ public static class TablePruner
                 nWtR[idxW] = (byte)mapFt.GetValueOrDefault(rw, 0);
         }
 
+        int ResolveCollapsedInst(int id)
+        {
+            int cur = id;
+            while (exactDedupMap.TryGetValue(cur, out int next))
+                cur = next;
+            while (mergeMap.TryGetValue(cur, out int next))
+                cur = next;
+            return cur;
+        }
+
         var oldToNewInst = new Dictionary<int, int>(usedInstIds.Count);
         for (int idx = 0; idx < usedInstIds.Count; idx++)
             oldToNewInst[usedInstIds[idx]] = idx + 1;
@@ -849,13 +1018,13 @@ public static class TablePruner
             InstrumentDef ins = instById[oldId].Clone();
             ins.Id = idx + 1;
             if (ins.DualLayerInstId > 0)
-                ins.DualLayerInstId = oldToNewInst.GetValueOrDefault(ins.DualLayerInstId, 0);
+                ins.DualLayerInstId = oldToNewInst.GetValueOrDefault(ResolveCollapsedInst(ins.DualLayerInstId), 0);
             if (ins.ExtraLayers is { Count: > 0 })
             {
                 var remappedExtra = new List<ExtraVoiceLayerSpec>(ins.ExtraLayers.Count);
                 foreach (var ex in ins.ExtraLayers)
                 {
-                    if (oldToNewInst.TryGetValue(ex.InstId, out int newExId))
+                    if (oldToNewInst.TryGetValue(ResolveCollapsedInst(ex.InstId), out int newExId))
                         remappedExtra.Add(ex with { InstId = newExId });
                 }
                 ins.ExtraLayers = remappedExtra.Count > 0 ? remappedExtra : null;

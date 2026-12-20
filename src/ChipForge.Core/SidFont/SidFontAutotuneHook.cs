@@ -493,13 +493,78 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         var percInstMap = new Dictionary<int, int>();
         var matchedEventIds = new HashSet<int>();
         var matchedPercNotes = new HashSet<int>();
-        var exportedTierCache = new Dictionary<(string EntryId, SidFontCell Cell, SidFontTier Tier, int KeytrackPitch), int>();
+        var exportedTierCache = new Dictionary<(string EntryId, SidFontCell Cell, SidFontTier Tier, string KeytrackKey), int>();
         var groupPrimaryByEntry = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var tierKindsUsed = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         bool canMeasureNativeLufs = NativeDsp.IsAvailable();
 
         static bool TierHasFilterKeytrack(SidFontTier tier) =>
             tier.Layers.Any(l => l.Filter is { Enabled: not 0 } f && GenomeTables.FilterKeytrackFactor(f.Res) > 0.0f);
+
+        string ResolveEffectiveKeytrackKey(SidFontTier tier, int midiPitch)
+        {
+            if (!TierHasFilterKeytrack(tier))
+                return "";
+            if (!canMeasureNativeLufs)
+                return midiPitch.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            // Key by the actual post-keytrack hardware filter bytes (matching GenomeTables.AppendFilterProgram)
+            // so distinct MIDI pitches that quantize to the same GT2 cutoff bytes share one slot.
+            var parts = new List<string>(tier.Layers.Count);
+            foreach (var layer in tier.Layers)
+            {
+                if (layer.Filter is not { Enabled: not 0 } f || GenomeTables.FilterKeytrackFactor(f.Res) <= 0.0f)
+                {
+                    parts.Add("-");
+                    continue;
+                }
+                bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+                byte cutFloor = is6581 ? (byte)0x34 : (byte)0x04;
+                if (f.FtRows is { Count: > 0 })
+                {
+                    int len = Math.Clamp(f.FtRows.Count, 1, 16);
+                    var rawParts = new List<string>(len + 1);
+                    for (int i = 0; i < len; i++)
+                    {
+                        byte l = f.FtRows[i].Wave;
+                        byte r = f.FtRows[i].Note;
+                        if (midiPitch != 60 && l == 0x00)
+                            r = GenomeTables.ApplyFilterKeytrack(Math.Clamp(r, cutFloor, (byte)0xFF), midiPitch, f.Res, is6581);
+                        rawParts.Add($"{l:X2}{r:X2}");
+                    }
+                    rawParts.Add(f.FtLoop?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "n");
+                    parts.Add("r" + string.Join(",", rawParts));
+                    continue;
+                }
+
+                byte effCut = Math.Clamp(
+                    GenomeTables.ApplyFilterKeytrack(Math.Clamp(f.Cutoff, cutFloor, (byte)0xFF), midiPitch, f.Res, is6581),
+                    cutFloor,
+                    (byte)0xFF);
+                if (f.Stage2Delay > 0)
+                {
+                    byte effS2 = Math.Clamp(
+                        GenomeTables.ApplyFilterKeytrack(Math.Clamp(f.Stage2Cutoff, cutFloor, (byte)0xFF), midiPitch, f.Res, is6581),
+                        cutFloor,
+                        (byte)0xFF);
+                    parts.Add($"s2:{effCut:X2}:{effS2:X2}");
+                }
+                else if (f.EnvTicks > 0 && f.EnvStep != 0)
+                {
+                    byte effEnv = GenomeTables.ApplyFilterKeytrack(
+                        Math.Clamp(f.EnvStart, cutFloor, (byte)0xFF),
+                        midiPitch,
+                        f.Res,
+                        is6581);
+                    parts.Add($"e:{effCut:X2}:{effEnv:X2}");
+                }
+                else
+                {
+                    parts.Add($"{effCut:X2}");
+                }
+            }
+            return string.Join("|", parts);
+        }
 
         int? ExportLayerWithPitch(
             SidFontLayer layer,
@@ -536,7 +601,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         int? ExportResolvedTier(SidFontResolvedCell resolved, SidFontTierSelection selection, string labelTag, int midiPitch)
         {
             int ktPitch = TierHasFilterKeytrack(selection.Tier) ? midiPitch : 60;
-            var cacheKey = (resolved.Entry.Id, resolved.Cell, selection.Tier, ktPitch);
+            string ktKey = ResolveEffectiveKeytrackKey(selection.Tier, ktPitch);
+            var cacheKey = (resolved.Entry.Id, resolved.Cell, selection.Tier, ktKey);
             if (exportedTierCache.TryGetValue(cacheKey, out int cachedId))
                 return cachedId;
 
@@ -906,7 +972,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     IReadOnlyList<(string CellKey, SidFontCell Cell, SidFontTier Tier)>[] solutions,
                     int keytrackMode)
                 {
-                    var slotKeys = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier, int KtPitch)>();
+                    var slotKeys = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier, string KtKey)>();
                     int totalSlots = 0;
                     bool anyMultiCell = false;
                     var cellMedians = keytrackMode == 2 ? BuildCellMedianPitches(solutions) : null;
@@ -940,7 +1006,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                                     };
                                 }
 
-                                var sk = (grp.Entry.Id, effCell, effTier, ktPitch);
+                                var sk = (grp.Entry.Id, effCell, effTier, ResolveEffectiveKeytrackKey(effTier, ktPitch));
                                 if (slotKeys.Add(sk))
                                     totalSlots += request.Layering ? Math.Max(1, effTier.Layers.Count) : 1;
                             }
@@ -1231,7 +1297,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 if (dryCandidate is not var (dryResolved, drySel))
                     continue;
 
-                var dryCacheKey = (dryResolved.Entry.Id, dryResolved.Cell, drySel.Tier, 60);
+                var dryCacheKey = (dryResolved.Entry.Id, dryResolved.Cell, drySel.Tier, ResolveEffectiveKeytrackKey(drySel.Tier, 60));
                 if (!exportedTierCache.ContainsKey(dryCacheKey)
                     && (ActiveExportedInstCount() >= SafeTwinCeiling || instruments.Count >= byte.MaxValue))
                 {

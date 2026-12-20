@@ -800,4 +800,237 @@ public sealed class Stage6QualityAndSovereigntyTests
             instToChip: instToChip, allowMasterVol: true, residualMasterVolOut: mvOut6581, barRows: 16);
         Assert.Empty(mvOut6581);
     }
+
+    [Fact]
+    public void Stage2Percussion_3Sid_MultiBarHiHat_SurvivesKickTailAndCymbalMasking()
+    {
+        const int numCh = 9;
+        const int totalRows = 32;
+        const int barRows = 8;
+        var chRows = new TrackerRow[numCh][];
+        var chActiveEv = new QuantizedEvent?[numCh][];
+        var chPitchAt = new int[numCh][];
+        var chR0At = new int[numCh][];
+        var chInstAt = new int[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            chPitchAt[c] = new int[totalRows];
+            chR0At[c] = new int[totalRows];
+            chInstAt[c] = new int[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+        }
+
+        // Fill melodic channels 0..6 so only SID3 ch7 & ch8 are available for percussion.
+        for (int c = 0; c <= 6; c++)
+        {
+            for (int r = 0; r < totalRows; r++)
+            {
+                chRows[c][r] = new TrackerRow { Note = 0x70, Inst = 1 };
+                chActiveEv[c][r] = new QuantizedEvent { Id = 1000 + c * 100 + r, R0 = r, R1 = r + 1, Pitch = 60, Vel = 90, Dyn = 0.7, Prog = 26, Progs = [26] };
+            }
+        }
+
+        var tables = new SongTables();
+        tables.FtL.Add(0xE0); tables.FtR.Add(0x14);
+        tables.FtL.Add(0x00); tables.FtR.Add(0xEE);
+        tables.FtL.Add(Gt2Constants.TableEndJump); tables.FtR.Add(0x00);
+
+        var instruments = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Mel", Ad = 0x09, Sr = 0x80, FirstWave = Gt2Constants.FirstWaveTestGate },
+            new() { Id = 2, Name = "Kick", Ad = 0x08, Sr = 0x05, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true },
+            new() { Id = 3, Name = "Snare", Ad = 0x06, Sr = 0x19, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true },
+            new() { Id = 4, Name = "Crash", Ad = 0x0A, Sr = 0x8B, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true },
+            new() { Id = 5, Name = "PdHat", Ad = 0x07, Sr = 0x01, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true, IsPerNoteFilter = true, FtPtr = 1 },
+            new() { Id = 6, Name = "ClHat", Ad = 0x08, Sr = 0x06, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true },
+        };
+
+        var percEvents = new List<QuantizedEvent>();
+        int nextId = 1;
+        for (int b = 0; b < 4; b++)
+        {
+            int r0 = b * barRows;
+            // Beat 1: Crash + Kick + ClHat; Beat 2: PdHat on Kick tail; Offbeat: Snare + ClHat; Beat 3: PdHat + Kick; Beat 4: PdHat
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0, R1 = r0 + 1, Pitch = 60, RawDrumNote = 57, Vel = 85, Dyn = 0.7, Prog = GmPrograms.PercCymbal, Progs = [GmPrograms.PercCymbal], IsDrum = true, ForcedInst = 4 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0, R1 = r0 + 1, Pitch = 36, RawDrumNote = 36, Vel = 100, Dyn = 0.85, Prog = GmPrograms.PercTimpani, Progs = [GmPrograms.PercTimpani], IsDrum = true, ForcedInst = 2 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0, R1 = r0 + 1, Pitch = 60, RawDrumNote = 42, Vel = 80, Dyn = 0.65, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 6 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 1, R1 = r0 + 2, Pitch = 60, RawDrumNote = 44, Vel = 70, Dyn = 0.55, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 5 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 2, R1 = r0 + 3, Pitch = 60, RawDrumNote = 44, Vel = 70, Dyn = 0.55, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 5 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 3, R1 = r0 + 4, Pitch = 48, RawDrumNote = 40, Vel = 85, Dyn = 0.7, Prog = GmPrograms.PercSnare, Progs = [GmPrograms.PercSnare], IsDrum = true, ForcedInst = 3 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 3, R1 = r0 + 4, Pitch = 60, RawDrumNote = 42, Vel = 80, Dyn = 0.65, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 6 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 4, R1 = r0 + 5, Pitch = 36, RawDrumNote = 36, Vel = 75, Dyn = 0.6, Prog = GmPrograms.PercTimpani, Progs = [GmPrograms.PercTimpani], IsDrum = true, ForcedInst = 2 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 4, R1 = r0 + 5, Pitch = 60, RawDrumNote = 44, Vel = 70, Dyn = 0.55, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 5 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 5, R1 = r0 + 6, Pitch = 60, RawDrumNote = 44, Vel = 70, Dyn = 0.55, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 5 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 6, R1 = r0 + 7, Pitch = 48, RawDrumNote = 40, Vel = 85, Dyn = 0.7, Prog = GmPrograms.PercSnare, Progs = [GmPrograms.PercSnare], IsDrum = true, ForcedInst = 3 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 6, R1 = r0 + 7, Pitch = 60, RawDrumNote = 42, Vel = 80, Dyn = 0.65, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 6 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 7, R1 = r0 + 8, Pitch = 60, RawDrumNote = 44, Vel = 70, Dyn = 0.55, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 5 });
+        }
+
+        var meta = new Dictionary<(int Ch, int Row), PercPlacedMeta>();
+        Stage2Percussion.MultiplexStage2Percussion(
+            percEvents, totalRows, barRows, chRows, chActiveEv, chPitchAt, chR0At, chInstAt,
+            instruments, new Dictionary<int, int> { [1] = 0, [2] = 0, [3] = 0, [4] = 0, [5] = 0, [6] = 0 },
+            new Dictionary<string, LoudnessProfileEntry>(), meta, percInstMap: null, tables: tables,
+            multispeed: 4, secFtMapByChip: null, getSecIdFn: _ => 0, allowClassicFallback: false);
+
+        int pdCount = 0;
+        int clCount = 0;
+        int kickCount = 0;
+        int snareCount = 0;
+        int crashCount = 0;
+        for (int c = 7; c <= 8; c++)
+        {
+            for (int r = 0; r < totalRows; r++)
+            {
+                if (chRows[c][r].Note >= 0x60 && chRows[c][r].Note <= 0xBC)
+                {
+                    if (chRows[c][r].Inst == 5) pdCount++;
+                    else if (chRows[c][r].Inst == 6) clCount++;
+                    else if (chRows[c][r].Inst == 2) kickCount++;
+                    else if (chRows[c][r].Inst == 3) snareCount++;
+                    else if (chRows[c][r].Inst == 4)
+                    {
+                        crashCount++;
+                        Assert.Equal(Gt2Constants.NoteRest, chRows[c][r + 1].Note);
+                    }
+                }
+            }
+        }
+        Assert.Equal(8, kickCount);
+        Assert.Equal(8, snareCount);
+        Assert.Equal(4, crashCount);
+        Assert.Equal(20, pdCount);
+        Assert.Equal(8, clCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Stage2Percussion_PerNoteFilterHat_StaysOnPrimaryPercChip_WhenSid1ChannelIsFree(bool groovePhrase)
+    {
+        const int numCh = 9;
+        const int barRows = 8;
+        int numBars = groovePhrase ? 4 : 1;
+        int totalRows = barRows * numBars;
+        var chRows = new TrackerRow[numCh][];
+        var chActiveEv = new QuantizedEvent?[numCh][];
+        var chPitchAt = new int[numCh][];
+        var chR0At = new int[numCh][];
+        var chInstAt = new int[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            chPitchAt[c] = new int[totalRows];
+            chR0At[c] = new int[totalRows];
+            chInstAt[c] = new int[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+        }
+
+        // Leave ch5 (SID1) completely free; fill ch0..4 and ch6 (SID2 ch7 & ch8 available for percussion).
+        foreach (int c in new[] { 0, 1, 2, 3, 4, 6 })
+        {
+            for (int r = 0; r < totalRows; r++)
+            {
+                chRows[c][r] = new TrackerRow { Note = 0x70, Inst = 1 };
+                chActiveEv[c][r] = new QuantizedEvent { Id = 1000 + c * 100 + r, R0 = r, R1 = r + 1, Pitch = 60, Vel = 90, Dyn = 0.7, Prog = 26, Progs = [26] };
+            }
+        }
+
+        var tables = new SongTables();
+        tables.FtL.Add(0xE0); tables.FtR.Add(0x14);
+        tables.FtL.Add(0x00); tables.FtR.Add(0xEE);
+        tables.FtL.Add(Gt2Constants.TableEndJump); tables.FtR.Add(0x00);
+
+        var instruments = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Mel", Ad = 0x09, Sr = 0x80, FirstWave = Gt2Constants.FirstWaveTestGate },
+            new() { Id = 2, Name = "Kick", Ad = 0x08, Sr = 0x05, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true },
+            new() { Id = 3, Name = "PdHat", Ad = 0x07, Sr = 0x01, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true, IsPerNoteFilter = true, FtPtr = 1 },
+        };
+
+        var percEvents = new List<QuantizedEvent>();
+        int nextId = 1;
+        for (int b = 0; b < numBars; b++)
+        {
+            int r0 = b * barRows;
+            // Fill BOTH SID2 ch7 & ch8 tails at row r0+1 with Kick (pDur=2) so PdHat faces occupied SID2 tails vs free SID1 ch5!
+            // In !groovePhrase (1 bar, 1 PdHat event), phTotalHits for the PdHat stream is 1 (< 3), exercising !isGroovePhrase.
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0, R1 = r0 + 1, Pitch = 36, RawDrumNote = 36, Vel = 100, Dyn = 0.85, Prog = GmPrograms.PercTimpani, Progs = [GmPrograms.PercTimpani], IsDrum = true, ForcedInst = 2 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0, R1 = r0 + 1, Pitch = 36, RawDrumNote = 36, Vel = 95, Dyn = 0.80, Prog = GmPrograms.PercTimpani, Progs = [GmPrograms.PercTimpani], IsDrum = true, ForcedInst = 2 });
+            percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 1, R1 = r0 + 2, Pitch = 60, RawDrumNote = 44, Vel = 70, Dyn = 0.55, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 3 });
+            if (groovePhrase)
+            {
+                percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 3, R1 = r0 + 4, Pitch = 60, RawDrumNote = 44, Vel = 70, Dyn = 0.55, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 3 });
+                percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + 5, R1 = r0 + 6, Pitch = 60, RawDrumNote = 44, Vel = 70, Dyn = 0.55, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 3 });
+            }
+        }
+
+        var meta = new Dictionary<(int Ch, int Row), PercPlacedMeta>();
+        Stage2Percussion.MultiplexStage2Percussion(
+            percEvents, totalRows, barRows, chRows, chActiveEv, chPitchAt, chR0At, chInstAt,
+            instruments, new Dictionary<int, int> { [1] = 0, [2] = 0, [3] = 0 },
+            new Dictionary<string, LoudnessProfileEntry>(), meta, percInstMap: null, tables: tables,
+            multispeed: 4, secFtMapByChip: null, getSecIdFn: _ => 0, allowClassicFallback: false);
+
+        int pdOnSid1 = 0;
+        int pdOnSid2 = 0;
+        for (int r = 0; r < totalRows; r++)
+        {
+            if (chRows[5][r].Inst == 3 && chRows[5][r].Note is >= 0x60 and <= 0xBC)
+                pdOnSid1++;
+            for (int c = 7; c <= 8; c++)
+            {
+                if (chRows[c][r].Inst == 3 && chRows[c][r].Note is >= 0x60 and <= 0xBC)
+                    pdOnSid2++;
+            }
+        }
+        Assert.Equal(0, pdOnSid1);
+        Assert.Equal(groovePhrase ? numBars * 3 : 1, pdOnSid2);
+    }
+
+    [Fact]
+    public void NormalizeAndQuantizeTracks_DoesNotFoldDistinctMelodyIntoPolyphonicChordTrack()
+    {
+        const int ppq = 480;
+        const int step = 120;
+        var guitarTrack = new List<MidiNoteRaw>();
+        int[] chordPitches = [48, 55, 60, 63, 67]; // 5-note strum covering C4, Eb4, G4
+        for (int r = 0; r < 32; r++)
+        {
+            int t0 = r * step;
+            foreach (int p in chordPitches)
+                guitarTrack.Add(new MidiNoteRaw(t0, step, p, 85, 26, Cc7: 60, Cc11: 127, Cc1: 0, PitchBend: 0));
+        }
+
+        // Fill > 9 simultaneous voices so needCrossInstOctFold is true.
+        var padTrackA = new List<MidiNoteRaw>();
+        var padTrackB = new List<MidiNoteRaw>();
+        for (int p = 52; p <= 56; p++)
+            padTrackA.Add(new MidiNoteRaw(0, 32 * step, p, 70, 48, Cc7: 50, Cc11: 127, Cc1: 0, PitchBend: 0));
+        for (int p = 57; p <= 59; p++)
+            padTrackB.Add(new MidiNoteRaw(0, 32 * step, p, 70, 50, Cc7: 50, Cc11: 127, Cc1: 0, PitchBend: 0));
+
+        // High monophonic melody (Ocarina, prog 79) 24 semitones above the guitar chord tones.
+        var ocarinaTrack = new List<MidiNoteRaw>();
+        int[] melPitches = [84, 87, 91, 89, 87, 86, 89, 87, 86, 84, 87, 86, 84];
+        for (int i = 0; i < melPitches.Length; i++)
+            ocarinaTrack.Add(new MidiNoteRaw((16 + i) * step, step, melPitches[i], 127, 79, Cc7: 80, Cc11: 127, Cc1: 0, PitchBend: 0));
+
+        var (events, _, _) = MidiParser.NormalizeAndQuantizeTracks(
+            [guitarTrack, padTrackA, padTrackB, ocarinaTrack],
+            grid: step,
+            division: ppq,
+            tempos: [(0, 566037)],
+            multispeed: 4,
+            numSids: 3);
+
+        var ocEvents = events.Where(e => e.Prog == 79).OrderBy(e => e.R0).ToList();
+        Assert.Equal(melPitches.Length, ocEvents.Count);
+        Assert.Equal(melPitches, ocEvents.Select(e => e.Pitch).ToArray());
+    }
 }

@@ -144,7 +144,7 @@ public static partial class ChannelAllocator
                 trackLocalPluckChord = distinct
                     .Where(e => e.R0 == r && e.PrefCh is not (0 or 2))
                     .GroupBy(e => e.Trk)
-                    .Where(g => g.Count() >= 4
+                    .Where(g => g.Count() >= 3
                         && SidTables.GetInstrumentFamily(g.SelectMany(x => x.Progs).ToHashSet()) == InstrumentFamily.Pluck)
                     .OrderByDescending(g => g.Count())
                     .FirstOrDefault()
@@ -167,7 +167,8 @@ public static partial class ChannelAllocator
                     midNew = middle.Where(mv => mv.R0 == r).ToList();
                 }
 
-                bool hasActive1RowRun = midNew.Any(mv =>
+                // Simultaneous 3+-note track-local pluck chord strums are NOT monophonic 16th-note runs.
+                bool hasActive1RowRun = trackLocalPluckChord is null && midNew.Any(mv =>
                     (mv.R1 - mv.R0) <= 1 &&
                     new[] { r - 1, r + 1 }.Any(rAdj =>
                         rAdj >= 0 && rAdj < totalRows &&
@@ -180,7 +181,11 @@ public static partial class ChannelAllocator
                     InstrumentFamily fam = SidTables.GetInstrumentFamily(allMidProgs);
                     bool sameMidTrk = midNew.Select(mv => mv.Trk).Distinct().Count() == 1;
                     bool allowArpBundle = fam == InstrumentFamily.Pluck;
-                    int minChordBase = (sameMidTrk || midNew.All(mv => mv.PrefCh == 1)) ? 48 : 55;
+                    // Allow standard guitar low-E2 (MIDI 40, 82 Hz) voicings for simultaneous 3+-note pluck chords
+                    // without pulling bass lines into cross-track arpeggio bundles.
+                    int minChordBase = trackLocalPluckChord is not null
+                        ? 40
+                        : ((sameMidTrk || midNew.All(mv => mv.PrefCh == 1)) ? 48 : 55);
                     if (baseP >= minChordBase && allowArpBundle)
                     {
                         var ivs = new List<int> { 0 };
@@ -723,15 +728,18 @@ public static partial class ChannelAllocator
                             }
                         }
 
-                        if (arpCh >= 0 && (cs.CR1 - r) >= 2)
+                        double rowFps = (isNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps) * msAlloc;
+                        double chordFrames = Math.Max(1, cs.CR1 - r) * secPerRow * rowFps;
+                        bool chordFitsGate = chordFrames >= Math.Max(1, cs.Ivs.Length - 1) * cs.StepF + 2;
+                        if (arpCh >= 0 && chordFitsGate)
                         {
                             int? arpInst = null;
                             if (autotune)
                             {
                                 int secIdC = GetSecId(r);
-                                var (baseTunedC, _) = ResolveInstForEv(ev, arpCh, secIdC, fluteCount, isSectionTutti);
+                                var (baseInstC, tunedInstC) = ResolveInstForEv(ev, arpCh, secIdC, fluteCount, isSectionTutti);
                                 arpInst = GetAutotunedChordInst(
-                                    baseTunedC, cs.Ivs, cs.StepF, autotune, instruments, tables,
+                                    tunedInstC ?? baseInstC, cs.Ivs, cs.StepF, autotune, instruments, tables,
                                     instMaxWtRel, autotunedChordCache, maxAutotunedChords);
                             }
                             if (arpInst is null)
@@ -1451,7 +1459,23 @@ public static partial class ChannelAllocator
                                                    string.Equals(insDef.SidFontEntryId, prevInsDef.SidFontEntryId, StringComparison.Ordinal) &&
                                                    string.Equals(insDef.SidFontCellKey, prevInsDef.SidFontCellKey, StringComparison.Ordinal)));
 
+                        bool midiPortaEnvOk = curSlurNotes[tCh] <= 1;
+                        if (!midiPortaEnvOk && ev.PortaTime > 0 && prevInsDef is not null)
+                        {
+                            int pBaseA = (prevInsDef.Ad >> 4) & 0x0F;
+                            int pBaseD = prevInsDef.Ad & 0x0F;
+                            int pEffS = ((prevEvC ?? curEvObj[tCh])?.OrigSr is { } pOrigSr && pOrigSr != 0)
+                                ? ((pOrigSr >> 4) & 0x0F)
+                                : EffectiveBaseS(prevInsDef);
+                            // Always honor the initial MIDI portamento glide; only break further un-retriggered
+                            // 303 chaining once the SID ADSR envelope would drop more than ~3 dB below peak.
+                            double chainDurS = (curSlurRows[tCh] + Math.Max(1, ev.R1 - ev.R0)) * secPerRow;
+                            double envDropDb = FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(pBaseA, pBaseD, pEffS, chainDurS);
+                            midiPortaEnvOk = envDropDb <= 3.0;
+                        }
+
                         bool isMidiPortamento = ev.PortaTime > 0 &&
+                                                midiPortaEnvOk &&
                                                 samePatchForPorta &&
                                                 prevEvC is not null &&
                                                 prevEvC.Trk == ev.Trk &&
@@ -1527,7 +1551,13 @@ public static partial class ChannelAllocator
                                             softA--;
                                         targetA = softA;
                                     }
-                                    if (baseA <= 3 && baseD >= 7 && evDurS <= 0.45 && ev.Dyn < 0.42)
+                                    bool hasPortaContinuation = ev.PortaTime > 0
+                                        && ev.R1 >= 0 && ev.R1 < totalRows
+                                        && rowActive[ev.R1].Any(nx =>
+                                            nx.Id != eid && nx.R0 == ev.R1 && nx.Trk == ev.Trk
+                                            && nx.Pitch != ev.Pitch && nx.PortaTime > 0
+                                            && Math.Abs(nx.Pitch - ev.Pitch) <= 24);
+                                    if (baseA <= 3 && baseD >= 7 && evDurS <= 0.45 && ev.Dyn < 0.42 && !hasPortaContinuation)
                                     {
                                         int dDrop = ev.Dyn < 0.16 ? 4 : (ev.Dyn < 0.26 ? 3 : (ev.Dyn < 0.34 ? 2 : 1));
                                         targetD = Math.Max(4, baseD - dDrop);
@@ -1945,6 +1975,78 @@ public static partial class ChannelAllocator
                         }
                         gSet.Add(lbToParentG.GetValueOrDefault(insG, insG));
                     }
+                }
+            }
+        }
+
+        // GT2-accurate 3xx (CmdTonePorta) continuation: GT2 only steps toneportamento on rows
+        // where 3xx is explicitly present. Repeat 3xx on subsequent free sustain (NoteRest/CmdNone)
+        // rows until target_freq is reached so large intervals never stall flat mid-glide.
+        if (tables.StL.Count > 0 && tables.StR.Count > 0 && secPerRow > 0.0)
+        {
+            double clkHz = isNtsc ? 1022727.0 : 985248.0;
+            double fpsHz = isNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
+            double effMs = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
+            // Conservative tick count per row (tick 0 prepares note state; remaining ticks step glide).
+            int ticksPerRow = Math.Max(1, (int)Math.Floor(secPerRow * fpsHz * effMs) - 1);
+
+            int Gt2NoteFreqWord(int gtNote)
+            {
+                int n = Math.Clamp(gtNote, 0, 95);
+                double hz = 440.0 * Math.Pow(2.0, (n - 57) / 12.0);
+                return Math.Clamp((int)Math.Round(hz * 16777216.0 / clkHz), 0, 0xFFFF);
+            }
+
+            for (int chP = 0; chP < numCh; chP++)
+            {
+                int prevGtNote = -1;
+                for (int rP = 0; rP < totalRows; rP++)
+                {
+                    var rowP = chRows[chP][rP];
+                    if (rowP.Note is < Gt2Constants.NoteMin or > Gt2Constants.NoteMax)
+                    {
+                        if (rowP.Note == Gt2Constants.NoteKeyOff)
+                            prevGtNote = -1;
+                        continue;
+                    }
+                    int curGtNoteP = rowP.Note - Gt2Constants.NoteMin;
+                    if (rowP.Cmd == Gt2Constants.CmdTonePorta && rowP.Data > 0 && prevGtNote >= 0 && prevGtNote != curGtNoteP)
+                    {
+                        int stIdx = rowP.Data - 1;
+                        if (stIdx < tables.StL.Count && stIdx < tables.StR.Count)
+                        {
+                            byte sL = tables.StL[stIdx];
+                            byte sR = tables.StR[stIdx];
+                            int stepPerTick;
+                            if ((sL & 0x80) != 0)
+                            {
+                                int n0 = Math.Clamp(curGtNoteP, 0, 95);
+                                int n1 = Math.Clamp(n0 + 1, 0, 95);
+                                int semitoneDiff = Math.Max(0, Gt2NoteFreqWord(n1) - Gt2NoteFreqWord(n0));
+                                stepPerTick = sR < 32 ? (semitoneDiff >> sR) : 0;
+                            }
+                            else
+                            {
+                                stepPerTick = (sL << 8) | sR;
+                            }
+
+                            if (stepPerTick > 0)
+                            {
+                                int freqDelta = Math.Abs(Gt2NoteFreqWord(curGtNoteP) - Gt2NoteFreqWord(prevGtNote));
+                                int ticksNeeded = (int)Math.Ceiling(freqDelta / (double)stepPerTick);
+                                int rowsNeeded = (int)Math.Ceiling(ticksNeeded / (double)ticksPerRow);
+                                byte portaData = rowP.Data;
+                                for (int rr = rP + 1; rr < totalRows && rr < rP + rowsNeeded; rr++)
+                                {
+                                    if (chRows[chP][rr].Note != Gt2Constants.NoteRest || chRows[chP][rr].Cmd != Gt2Constants.CmdNone)
+                                        break;
+                                    chRows[chP][rr].Cmd = Gt2Constants.CmdTonePorta;
+                                    chRows[chP][rr].Data = portaData;
+                                }
+                            }
+                        }
+                    }
+                    prevGtNote = curGtNoteP;
                 }
             }
         }

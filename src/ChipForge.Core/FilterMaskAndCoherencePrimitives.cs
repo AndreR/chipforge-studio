@@ -138,15 +138,64 @@ internal static class FilterMaskAndCoherencePrimitives
             endIdx++;
         }
 
-        int neededRows = foundEndJump
-            ? (endIdx - (baseFp - 1) + 1)
-            : (origCount - (baseFp - 1) + 1);
+        // Unterminated programs append an extra TableEndJump(0) stop row when cloned.
+        int bodyCount = foundEndJump ? (endIdx - baseFp + 1) : (origCount - baseFp + 1);
+        int end1Based = baseFp + bodyCount;
+        int neededRows = bodyCount + 1;
+
+        // Reuse an already-existing identical masked program in tables.FtL/FtR before appending,
+        // preventing duplicate FTBL bloat ahead of the 1-byte 0x0A pointer limit (<= 255).
+        int searchLimit = Math.Min(origCount, maxTableRows) - neededRows;
+        for (int candIdx = 0; candIdx <= searchLimit; candIdx++)
+        {
+            if (tables.FtL[candIdx] != headerL || tables.FtR[candIdx] != (byte)((curResMask & 0xF8) | cleanMask))
+                continue;
+            int candFp = candIdx + 1;
+            bool match = true;
+            for (int off = 1; off < neededRows; off++)
+            {
+                int srcIdx = (baseFp - 1) + off;
+                byte expL = srcIdx < origCount ? tables.FtL[srcIdx] : Gt2Constants.TableEndJump;
+                byte actL = tables.FtL[candIdx + off];
+                if (actL != expL)
+                {
+                    match = false;
+                    break;
+                }
+                if (expL == Gt2Constants.TableEndJump)
+                {
+                    int srcSym = srcIdx < origCount ? tables.GetFtJumpTarget(srcIdx + 1) : 0;
+                    int expSym = (srcSym >= baseFp && srcSym <= end1Based)
+                        ? candFp + (srcSym - baseFp)
+                        : srcSym;
+                    if (tables.GetFtJumpTarget(candIdx + off + 1) != expSym)
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                else
+                {
+                    byte srcR = tables.FtR[srcIdx];
+                    byte expR = expL >= 0x80 ? (byte)((srcR & 0xF8) | cleanMask) : srcR;
+                    if (tables.FtR[candIdx + off] != expR)
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+            }
+            if (match)
+            {
+                cache[cacheKey] = candFp;
+                return candFp;
+            }
+        }
+
         if (origCount + neededRows > maxTableRows)
             return baseFp;
 
         int newFp = origCount + 1;
-        int bodyCount = foundEndJump ? (endIdx - baseFp + 1) : (origCount - baseFp);
-        int end1Based = baseFp + bodyCount;
 
         tables.FtL.Add(headerL);
         tables.FtR.Add((byte)((curResMask & 0xF8) | cleanMask));

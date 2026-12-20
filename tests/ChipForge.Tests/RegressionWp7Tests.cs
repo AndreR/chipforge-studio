@@ -178,7 +178,7 @@ public sealed class RegressionWp7Tests : IDisposable
             {
                 Id = i,
                 Name = $"Inst_{i:D2}_FullBank",
-                Ad = 0x09,
+                Ad = (byte)(((i / 16) << 4) | (i & 0x0F)),
                 Sr = 0xF4,
                 WtPtr = 1,
                 FirstWave = 0x21,

@@ -2,7 +2,7 @@
 
 ## 0. Project Status & Change Discipline (Greenfield / Pre-Release)
 - **No Internal Backwards Compatibility:** This is an unreleased `v0.x` project with zero external callers. When changing internal interfaces, data formats, or logic, **remove** old signatures, legacy paths, shims, and fallback branches completely unless explicitly requested. Leaving compatibility code for old internal states is a defect. When upgrading internal binary store formats (e.g. `.sidseeds`), migrate existing local data files once via a lossless script rather than keeping legacy version reader fallbacks in production code.
-- **No Silent Simplifications:** Optimizations and refactors must functionally preserve all existing branches (`if`/`switch`/error paths) and edge cases. Existing test assertions in `tests/` may only be changed or relaxed with explicit user approval.
+- **No Silent Simplifications:** Optimizations and refactors must functionally preserve all existing branches (`if`/`switch`/error paths) and edge cases. Existing test assertions in `tests/` may only be changed or relaxed with explicit user approval. **When an existing test blocks a cleaner or better solution** (for example due to identical dummy fixtures or an outdated expectation), do **not** silently drop the improvement or keep a suboptimal design—actively raise it to the user with a clear recommendation.
 - **Stop on Conflict & Mandatory Proof:** If a requirement cannot be met without losing functionality, STOP and report the conflict. Never end code changes with vague success claims; state (1) removed legacy symbols/paths, (2) for any removed condition, which code now handles that case, and (3) exact output of the build/test commands run.
 
 ## Build & Test Verification

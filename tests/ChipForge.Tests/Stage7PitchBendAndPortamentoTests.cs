@@ -260,6 +260,173 @@ public sealed class Stage7PitchBendAndPortamentoTests
     }
 
     [Fact]
+    public void MidiPortamento_RetriggersBeforeDecayingEnvelopeSags_AndSkipsDecayShorteningOnChain()
+    {
+        var wt = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [1] = [(0x11, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+        };
+        var oc = new InstrumentDef
+        {
+            Id = 1,
+            Name = "SF Ocarina",
+            Ad = 0x2F, // 16ms attack, 24s decay
+            Sr = 0x85,
+            WtPtr = 1,
+            FirstWave = 0x07,
+            BaseProg = 79,
+            IsAutotunedMelodic = true,
+            IsExplicitlyDryLayer = true,
+        };
+
+        // 16 touching notes (4 rows * 0.07s = 0.28s each -> 4.48s total) at low Dyn=0.23 (simulates CC7=30 -> S=2).
+        var events = new List<QuantizedEvent>();
+        for (int i = 0; i < 16; i++)
+        {
+            events.Add(new QuantizedEvent
+            {
+                Id = i + 1,
+                R0 = i * 4,
+                R1 = (i + 1) * 4,
+                Pitch = 84 + (i % 4),
+                Vel = 127,
+                Dyn = 0.23,
+                Prog = 79,
+                Progs = [79],
+                Trk = 0,
+                Prio = 10,
+                PrefCh = 5,
+                LockCh = 5,
+                ForcedInst = 1,
+                PortaTime = 12,
+            });
+        }
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(
+            events, totalRows: 70, secPerRow: 0.07, barRows: 8, multispeed: 4,
+            numSids: 2,
+            preseededInstruments: [oc],
+            preseededWavetables: wt,
+            allowClassicFallback: false);
+
+        // No AD=2C decay-shortened clone should be created while notes participate in a portamento chain.
+        Assert.DoesNotContain(alloc.Instruments, ins => ins.Id != 1 && (ins.Ad & 0x0F) < 0x0F);
+
+        // Early touching note keeps 303 glide, while later notes must retrigger before ADSR drops > 3 dB.
+        Assert.Equal(Gt2Constants.CmdTonePorta, alloc.ChRows[5][4].Cmd);
+        int retriggersAfterStart = Enumerable.Range(1, 15)
+            .Count(i => alloc.ChRows[5][i * 4].Cmd != Gt2Constants.CmdTonePorta);
+        Assert.True(retriggersAfterStart >= 1, "Expected at least one ADSR retrigger during a 4.48s low-sustain portamento chain.");
+
+        // Sustained S=15 patch must remain continuously glided across all touching notes.
+        var sustLead = new InstrumentDef
+        {
+            Id = 1, Name = "Sust Lead", Ad = 0x0F, Sr = 0xF5, WtPtr = 1, FirstWave = 0x07, BaseProg = 79, IsAutotunedMelodic = true,
+        };
+        var sustEvents = events.Select(e => new QuantizedEvent
+        {
+            Id = e.Id, R0 = e.R0, R1 = e.R1, Pitch = e.Pitch, Vel = 127, Dyn = 1.0,
+            Prog = 79, Progs = [79], Trk = 0, Prio = 10, PrefCh = 5, LockCh = 5, ForcedInst = 1, PortaTime = 12,
+        }).ToList();
+        var sustAlloc = ChannelAllocator.AllocateThreeChannels(
+            sustEvents, totalRows: 70, secPerRow: 0.07, barRows: 8, multispeed: 4,
+            numSids: 2,
+            preseededInstruments: [sustLead],
+            preseededWavetables: wt,
+            allowClassicFallback: false);
+        Assert.All(Enumerable.Range(1, 15), i => Assert.Equal(Gt2Constants.CmdTonePorta, sustAlloc.ChRows[5][i * 4].Cmd));
+    }
+
+    [Fact]
+    public void MidiPortamento_OctaveLeap_RepeatsTonePortaAcrossRowsUntilTargetReached()
+    {
+        var wt = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [1] = [(0x11, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+        };
+        var lead = new InstrumentDef
+        {
+            Id = 1, Name = "SF Ocarina", Ad = 0x2F, Sr = 0xF5, WtPtr = 1, FirstWave = 0x07, BaseProg = 79, IsAutotunedMelodic = true,
+        };
+        // G5 (79) -> G6 (91) (+12 semitones): at 4x multispeed and secPerRow=0.07s (~13 glide ticks/row),
+        // STBL 0x80/0x01 needs ~17 ticks -> MUST repeat CmdTonePorta on row 8 as well as row 7!
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, R0 = 0, R1 = 7, Pitch = 79, Vel = 127, Dyn = 0.8, Prog = 79, Progs = [79], Trk = 0, Prio = 10, PrefCh = 5, LockCh = 5, ForcedInst = 1, PortaTime = 12 },
+            new() { Id = 2, R0 = 7, R1 = 14, Pitch = 91, Vel = 127, Dyn = 0.8, Prog = 79, Progs = [79], Trk = 0, Prio = 10, PrefCh = 5, LockCh = 5, ForcedInst = 1, PortaTime = 12 },
+        };
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(
+            events, totalRows: 16, secPerRow: 0.07, barRows: 8, multispeed: 4,
+            numSids: 2,
+            preseededInstruments: [lead],
+            preseededWavetables: wt,
+            allowClassicFallback: false);
+
+        byte portaData = alloc.ChRows[5][7].Data;
+        Assert.Equal(Gt2Constants.CmdTonePorta, alloc.ChRows[5][7].Cmd);
+        Assert.True(portaData > 0);
+        Assert.Equal(Gt2Constants.CmdTonePorta, alloc.ChRows[5][8].Cmd);
+        Assert.Equal(portaData, alloc.ChRows[5][8].Data);
+        Assert.Equal(Gt2Constants.CmdNone, alloc.ChRows[5][9].Cmd);
+    }
+
+    [Fact]
+    public void MidiPortamento_TouchingNotesUsePreviousNoteOrigSr_NotBaseSustain()
+    {
+        var wt = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [1] = [(0x11, 0x00), (Gt2Constants.TableEndJump, 0x01)],
+        };
+        // High BaseS (0xF5) with medium decay (0x29): at Dyn=0.23 OrigSr ducks sustain sharply,
+        // so touching portamento transitions MUST read prevEvC.OrigSr and retrigger rather than chaining forever.
+        var lead = new InstrumentDef
+        {
+            Id = 1,
+            Name = "Duckable Lead",
+            Ad = 0x29,
+            Sr = 0xF5,
+            WtPtr = 1,
+            FirstWave = 0x07,
+            BaseProg = 79,
+            IsAutotunedMelodic = true,
+            IsExplicitlyDryLayer = true,
+        };
+        var events = new List<QuantizedEvent>();
+        for (int i = 0; i < 16; i++)
+        {
+            events.Add(new QuantizedEvent
+            {
+                Id = i + 1,
+                R0 = i * 4,
+                R1 = (i + 1) * 4,
+                Pitch = 79 + (i % 4),
+                Vel = 127,
+                Dyn = 0.23,
+                Prog = 79,
+                Progs = [79],
+                Trk = 0,
+                Prio = 10,
+                PrefCh = 5,
+                LockCh = 5,
+                ForcedInst = 1,
+                PortaTime = 12,
+            });
+        }
+
+        var alloc = ChannelAllocator.AllocateThreeChannels(
+            events, totalRows: 70, secPerRow: 0.07, barRows: 8, multispeed: 4,
+            numSids: 2,
+            preseededInstruments: [lead],
+            preseededWavetables: wt,
+            allowClassicFallback: false);
+
+        int retriggersAfterStart = Enumerable.Range(1, 15)
+            .Count(i => alloc.ChRows[5][i * 4].Cmd != Gt2Constants.CmdTonePorta);
+        Assert.True(retriggersAfterStart >= 1, "Expected ADSR retrigger when touching notes duck sustain via OrigSr.");
+    }
+
+    [Fact]
     public void SmfReader_RpnMsbResetsCents_AndCc5ZeroDoesNotForcePortamento()
     {
         var trk = new List<byte>();

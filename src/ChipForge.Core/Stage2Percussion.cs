@@ -202,11 +202,13 @@ public static class Stage2Percussion
         var percBusy = new bool[numCh][];
         var percBusyInst = new int[numCh][];
         var percBusyVel = new int[numCh][];
+        var percBusyIsCymbal = new bool[numCh][];
         for (int c = 0; c < numCh; c++)
         {
             percBusy[c] = new bool[totalRows];
             percBusyInst[c] = new int[totalRows];
             percBusyVel[c] = new int[totalRows];
+            percBusyIsCymbal[c] = new bool[totalRows];
         }
         int lastCh2FusedR = -999;
 
@@ -331,10 +333,11 @@ public static class Stage2Percussion
                 if (pev.Prog == GmPrograms.PercCymbal && pev.R0 >= 0 && pev.R0 < totalRows)
                     cymbalRows.Add(pev.R0);
             }
+            var cymbalPlacedRows = new HashSet<int>();
 
             bool CanPlaceMulti(
-                int c, int r, int pInst, int pevVel, bool isAccent,
-                bool[][] busyMap, int[][] busyInstMap, int[][] busyVelMap,
+                int c, int r, int pInst, int pevVel, bool isAccent, bool isShortNonAccent,
+                bool[][] busyMap, int[][] busyInstMap, int[][] busyVelMap, bool[][] busyCymbalMap,
                 Dictionary<int, HashSet<int>> usedRowMap,
                 Dictionary<(int C, int R), int>? simNotes)
             {
@@ -352,7 +355,8 @@ public static class Stage2Percussion
                     bool isTailRow = row0B == 0xBD || row0B == 0xBE;
                     bool canRetrigTail = isTailRow && (
                         (busyInstMap[c][r] == pInst && pevVel >= busyVelMap[c][r]) ||
-                        (c == primaryPercCh && isAccent && pevVel >= 60));
+                        (c == primaryPercCh && isAccent && pevVel >= 60) ||
+                        (isShortNonAccent && !busyCymbalMap[c][r]));
                     if (!canRetrigTail)
                         return false;
                 }
@@ -405,11 +409,15 @@ public static class Stage2Percussion
                     chRows[c][rOff].Note = 0xBE;
 
                 int endP = Math.Min(totalRows, r + pDurEff);
+                bool isCymHit = pr == GmPrograms.PercCymbal;
+                if (isCymHit)
+                    cymbalPlacedRows.Add(r);
                 for (int kp = r; kp < endP; kp++)
                 {
                     percBusy[c][kp] = true;
                     percBusyInst[c][kp] = pInst;
                     percBusyVel[c][kp] = pevVel;
+                    percBusyIsCymbal[c][kp] = isCymHit;
                 }
                 if (percPlacedMeta is not null)
                     percPlacedMeta[(c, r)] = new PercPlacedMeta(pr, r, endP, effPPitch, pevVel);
@@ -419,6 +427,56 @@ public static class Stage2Percussion
                     usedPercByRow[r] = set;
                 }
                 set.Add(c);
+            }
+
+            (int ChosenC, bool UsedTailRetrig) PickPercussionChannel(
+                int[] effOrd,
+                int r,
+                int pInst,
+                int pevVel,
+                bool isAccent,
+                bool isPerNoteDrum,
+                bool isShortNonAccent,
+                bool[][] busy,
+                int[][] busyInst,
+                int[][] busyVel,
+                bool[][] busyCymbal,
+                Dictionary<int, HashSet<int>> usedByRow,
+                Dictionary<(int C, int R), int>? notes)
+            {
+                if (isPerNoteDrum && isShortNonAccent)
+                {
+                    // For filtered per-note hats/shakers, prefer staying on the primary percussion chip
+                    // (idle slot first, then non-cymbal tail retrigger) before spilling a shared-filter
+                    // write onto another chip hosting melodic instruments.
+                    foreach (int c in effOrd)
+                    {
+                        if (c / 3 == primaryPercChip && !busy[c][r] &&
+                            CanPlaceMulti(c, r, pInst, pevVel, isAccent, isShortNonAccent, busy, busyInst, busyVel, busyCymbal, usedByRow, notes))
+                            return (c, false);
+                    }
+                    foreach (int c in effOrd)
+                    {
+                        if (c / 3 == primaryPercChip && busy[c][r] &&
+                            CanPlaceMulti(c, r, pInst, pevVel, isAccent, isShortNonAccent, busy, busyInst, busyVel, busyCymbal, usedByRow, notes))
+                            return (c, true);
+                    }
+                }
+                // Pass 1: strictly prefer truly idle channels over shortening a preceding drum's tail.
+                foreach (int c in effOrd)
+                {
+                    if (!busy[c][r] &&
+                        CanPlaceMulti(c, r, pInst, pevVel, isAccent, isShortNonAccent, busy, busyInst, busyVel, busyCymbal, usedByRow, notes))
+                        return (c, false);
+                }
+                // Pass 2: allow short non-accent hats/shakers (or eligible tail retrigs) on non-cymbal tails.
+                foreach (int c in effOrd)
+                {
+                    if (busy[c][r] &&
+                        CanPlaceMulti(c, r, pInst, pevVel, isAccent, isShortNonAccent, busy, busyInst, busyVel, busyCymbal, usedByRow, notes))
+                        return (c, true);
+                }
+                return (-1, false);
             }
 
             (double Ratio, List<(int C, int R, int Pr, int PInst, int EffPPitch, int PNote, int PDur, int PevVel)> Plan, int? DomC) SimulateBarHits(
@@ -445,11 +503,13 @@ public static class Stage2Percussion
                     var simBusy = new bool[numCh][];
                     var simInst = new int[numCh][];
                     var simVel = new int[numCh][];
+                    var simCymbal = new bool[numCh][];
                     for (int ci = 0; ci < numCh; ci++)
                     {
                         simBusy[ci] = (bool[])percBusy[ci].Clone();
                         simInst[ci] = (int[])percBusyInst[ci].Clone();
                         simVel[ci] = (int[])percBusyVel[ci].Clone();
+                        simCymbal[ci] = (bool[])percBusyIsCymbal[ci].Clone();
                     }
                     var simUsed = new Dictionary<int, HashSet<int>>();
                     foreach (var kv in usedPercByRow)
@@ -461,6 +521,8 @@ public static class Stage2Percussion
                     var plan = new List<(int, int, int, int, int, int, int, int)>(sEvs.Count);
                     var chCounts = new Dictionary<int, int>();
                     int lpHfHits = 0;
+                    int tailRetrigHits = 0;
+                    int coveredByCymbal = 0;
 
                     foreach (var pev in sEvs)
                     {
@@ -469,6 +531,7 @@ public static class Stage2Percussion
                         if (!allowClassicFallback && (pInst < 1 || pInst > instruments.Count))
                             continue;
                         int pevVel = pev.Vel;
+                        bool isShortNonAccent = !isAccent && pDur == 1;
                         bool isHf = pr == GmPrograms.PercCymbal || pr == GmPrograms.PercSnare ||
                                     GmPrograms.HighBells.Contains(pr) || GmPrograms.Shaker.Contains(pr);
                         bool isPerNoteDrum = pInst >= 1 && pInst <= instruments.Count &&
@@ -479,47 +542,57 @@ public static class Stage2Percussion
                             : (!isPerNoteDrum && isHf
                                 ? trialOrd.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray()
                                 : trialOrd);
-                        foreach (int c in effOrd)
+                        var (chosenC, usedTailRetrig) = PickPercussionChannel(
+                            effOrd, r, pInst, pevVel, isAccent, isPerNoteDrum, isShortNonAccent,
+                            simBusy, simInst, simVel, simCymbal, simUsed, simNotes);
+                        if (chosenC >= 0)
                         {
-                            if (CanPlaceMulti(c, r, pInst, pevVel, isAccent, simBusy, simInst, simVel, simUsed, simNotes))
+                            int c = chosenC;
+                            int pDurEff = (pDur == 2 && r + 1 < totalRows &&
+                                           (chActiveEv[c][r + 1] is not null || simBusy[c][r + 1])) ? 1 : pDur;
+                            simNotes[(c, r)] = pNote;
+                            bool isCymHit = pr == GmPrograms.PercCymbal;
+                            int endP = Math.Min(totalRows, r + pDurEff);
+                            for (int kp = r; kp < endP; kp++)
                             {
-                                int pDurEff = (pDur == 2 && r + 1 < totalRows &&
-                                               (chActiveEv[c][r + 1] is not null || simBusy[c][r + 1])) ? 1 : pDur;
-                                simNotes[(c, r)] = pNote;
-                                int endP = Math.Min(totalRows, r + pDurEff);
-                                for (int kp = r; kp < endP; kp++)
-                                {
-                                    simBusy[c][kp] = true;
-                                    simInst[c][kp] = pInst;
-                                    simVel[c][kp] = pevVel;
-                                }
-                                if (!simUsed.TryGetValue(r, out var sSet))
-                                {
-                                    sSet = [];
-                                    simUsed[r] = sSet;
-                                }
-                                sSet.Add(c);
-                                chCounts[c] = chCounts.GetValueOrDefault(c) + 1;
-                                if (!isPerNoteDrum && isHf && IsChLpFiltered(c, r))
-                                    lpHfHits++;
-                                plan.Add((c, r, pr, pInst, effPPitch, pNote, pDur, pevVel));
-                                break;
+                                simBusy[c][kp] = true;
+                                simInst[c][kp] = pInst;
+                                simVel[c][kp] = pevVel;
+                                simCymbal[c][kp] = isCymHit;
                             }
+                            if (!simUsed.TryGetValue(r, out var sSet))
+                            {
+                                sSet = [];
+                                simUsed[r] = sSet;
+                            }
+                            sSet.Add(c);
+                            chCounts[c] = chCounts.GetValueOrDefault(c) + 1;
+                            if (!isPerNoteDrum && isHf && IsChLpFiltered(c, r))
+                                lpHfHits++;
+                            if (usedTailRetrig)
+                                tailRetrigHits++;
+                            plan.Add((c, r, pr, pInst, effPPitch, pNote, pDur, pevVel));
+                        }
+                        else if (pr == GmPrograms.PercShaker && cymbalPlacedRows.Contains(r))
+                        {
+                            // Physically masked by a Crash/Splash/Open-Hat cymbal actually placed on this exact row.
+                            coveredByCymbal++;
                         }
                     }
 
-                    double ratio = plan.Count / (double)sEvs.Count;
+                    double ratio = (plan.Count + coveredByCymbal) / (double)sEvs.Count;
                     int? domC = chCounts.Count > 0
                         ? chCounts.OrderByDescending(kv => kv.Value).First().Key
                         : prefCh;
                     double contBonus = (prefCh is not null && domC == prefCh && chCounts.Count == 1) ? 0.03 : 0.0;
                     double lpPen = 0.25 * (lpHfHits / (double)Math.Max(1, sEvs.Count));
-                    double scoreTrial = ratio - 0.02 * Math.Max(0, chCounts.Count - 1) + contBonus - lpPen;
+                    double tailPen = 0.01 * (tailRetrigHits / (double)Math.Max(1, sEvs.Count));
+                    double scoreTrial = ratio - 0.02 * Math.Max(0, chCounts.Count - 1) + contBonus - lpPen - tailPen;
                     if (scoreTrial > bestScore)
                     {
                         bestScore = scoreTrial;
                         bestRes = (ratio, plan, domC);
-                        if (ratio >= 1.0 && lpHfHits == 0 && chCounts.Count == 1 && (prefCh is null || domC == prefCh))
+                        if (ratio >= 1.0 && lpHfHits == 0 && tailRetrigHits == 0 && chCounts.Count == 1 && (prefCh is null || domC == prefCh))
                             break;
                     }
                 }
@@ -605,7 +678,7 @@ public static class Stage2Percussion
 
                             foreach (int c in coreOrd)
                             {
-                                if (CanPlaceMulti(c, r, pInst, pevVel, isAccent, percBusy, percBusyInst, percBusyVel, usedPercByRow, null))
+                                if (CanPlaceMulti(c, r, pInst, pevVel, isAccent, false, percBusy, percBusyInst, percBusyVel, percBusyIsCymbal, usedPercByRow, null))
                                 {
                                     CommitHitMulti(c, r, pr, pInst, effPPitch, pNote, pDur, pevVel);
                                     break;
@@ -659,14 +732,12 @@ public static class Stage2Percussion
                                     : (!isPerNoteDrum && isHf
                                         ? baseFreeOrder.OrderBy(ck => IsChLpFiltered(ck, r) ? 1 : 0).ToArray()
                                         : baseFreeOrder);
-                                foreach (int c in phraseOrd)
-                                {
-                                    if (CanPlaceMulti(c, r, pInst, pevVel, isAccent, percBusy, percBusyInst, percBusyVel, usedPercByRow, null))
-                                    {
-                                        CommitHitMulti(c, r, pr, pInst, effPPitch, pNote, pDur, pevVel);
-                                        break;
-                                    }
-                                }
+                                bool isShortNonAccent = !isAccent && pDur == 1;
+                                var (chosenC, _) = PickPercussionChannel(
+                                    phraseOrd, r, pInst, pevVel, isAccent, isPerNoteDrum, isShortNonAccent,
+                                    percBusy, percBusyInst, percBusyVel, percBusyIsCymbal, usedPercByRow, null);
+                                if (chosenC >= 0)
+                                    CommitHitMulti(chosenC, r, pr, pInst, effPPitch, pNote, pDur, pevVel);
                             }
                         }
                         continue;
@@ -683,7 +754,7 @@ public static class Stage2Percussion
                     }
 
                     int nPb = barSims.Count;
-                    var keep = barSims.Select(bs => bs.Ratio >= 0.85).ToArray();
+                    var keep = barSims.Select(bs => bs.Plan.Count > 0 && bs.Ratio >= 0.85).ToArray();
                     if (nPb >= 2)
                     {
                         for (int ki = 1; ki < nPb - 1; ki++)
