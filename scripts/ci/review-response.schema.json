@@ -1,0 +1,252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "pr_summary",
+    "verdict",
+    "coverage",
+    "invariant_checks",
+    "work_packages",
+    "re_audit_updates"
+  ],
+  "properties": {
+    "pr_summary": {
+      "type": "string",
+      "description": "Kurze Gesamtbewertung der Aenderungen in 2-4 Saetzen."
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "changes_requested",
+        "needs_human_verification"
+      ]
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "unreviewed_files"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "partial"
+          ]
+        },
+        "unreviewed_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "invariant_checks": {
+      "type": "array",
+      "description": "Explizite Rechenschaft ueber kritische Invarianten-Klassen aus AGENTS.md.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "check_id",
+          "result",
+          "note"
+        ],
+        "properties": {
+          "check_id": {
+            "type": "string",
+            "enum": [
+              "deleted_branches_or_guards",
+              "hidden_fallbacks",
+              "test_tautologies",
+              "cpu_gpu_parity_integrity",
+              "ffi_and_memory_safety",
+              "locale_and_gui_safety"
+            ]
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "clear",
+              "flagged",
+              "needs_verification",
+              "not_applicable"
+            ]
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "work_packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "fingerprint",
+          "status",
+          "priority",
+          "domain",
+          "category",
+          "title",
+          "locations",
+          "violated_invariant",
+          "risk",
+          "evidence",
+          "fix_steps",
+          "verification_question",
+          "acceptance_criteria",
+          "verification_command"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Kurze Paket-ID, z. B. WP-DSP-001."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "Stabiler Deduplizierungs-Schluessel: <domain>::<category>::<primary_file>::<symbol_or_topic>"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "needs-verification"
+            ]
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "P0-blocker",
+              "P1-high",
+              "P2-medium",
+              "P3-low"
+            ]
+          },
+          "domain": {
+            "type": "string",
+            "enum": [
+              "csharp-gui",
+              "core",
+              "rust-cuda-dsp",
+              "tests",
+              "locales",
+              "build-ci",
+              "cross-cutting"
+            ]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "invariant-violation",
+              "correctness",
+              "parity-numerics",
+              "concurrency-memory",
+              "test-tautology",
+              "i18n",
+              "architecture",
+              "workaround-slop"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "locations": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "file",
+                "start_line",
+                "end_line"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "start_line": {
+                  "type": "integer"
+                },
+                "end_line": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "violated_invariant": {
+            "type": "string",
+            "description": "Konkreter Abschnitt aus AGENTS.md / SKILL.md oder 'none'."
+          },
+          "risk": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Konkreter Befund aus Diff, Quellcode oder Gate-Report (keine Vermutungen)."
+          },
+          "fix_steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Konkrete Umsetzungsschritte; darf bei status='needs-verification' leer sein."
+          },
+          "verification_question": {
+            "type": "string",
+            "description": "Pflicht bei status='needs-verification': konkrete Prueffrage; sonst leer."
+          },
+          "acceptance_criteria": {
+            "type": "string"
+          },
+          "verification_command": {
+            "type": "string",
+            "description": "Konkreter Build-/Test-Befehl zur Verifikation des Fixes."
+          }
+        }
+      }
+    },
+    "re_audit_updates": {
+      "type": "array",
+      "description": "Nur beim Delta-Re-Audit befuellt; bei Initial-Reviews leeres Array.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "fingerprint",
+          "new_status",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "new_status": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "still_open",
+              "needs-verification"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

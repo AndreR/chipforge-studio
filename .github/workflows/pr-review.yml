@@ -1,0 +1,93 @@
+name: Adversarial PR Review
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR-Nummer fuer manuellen Review-Run"
+        required: true
+        type: number
+
+concurrency:
+  group: pr-review-${{ github.event.issue.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.issue.pull_request != null &&
+        startsWith(github.event.comment.body, '/review') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Resolve PR metadata
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PR_NUM="${{ github.event.issue.number || inputs.pr_number }}"
+          echo "number=$PR_NUM" >> "$GITHUB_OUTPUT"
+          HEAD_SHA=$(gh pr view "$PR_NUM" --json headRefOid -q .headRefOid)
+          BASE_REF=$(gh pr view "$PR_NUM" --json baseRefName -q .baseRefName)
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$BASE_REF" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout PR head (full history for delta diff)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.head_sha }}
+          fetch-depth: 0
+
+      - name: Build PR manifest & suspect hunks
+        run: |
+          git fetch origin "${{ steps.pr.outputs.base_ref }}" --depth=50
+          mkdir -p .review-artifacts/gates
+          cat <<'EOF' > .review-artifacts/gates/runner-capabilities.json
+          {
+            "ci_matrix_note": "Full Rust/.NET build & tests run in .github/workflows/ci.yml (GUI tests on windows-latest only).",
+            "cuda_parity": "not_run_on_cpu_runner"
+          }
+          EOF
+          python3 scripts/ci/build_review_context.py \
+            --base "origin/${{ steps.pr.outputs.base_ref }}" \
+            --head "${{ steps.pr.outputs.head_sha }}" \
+            --gates-dir .review-artifacts/gates \
+            --out .review-artifacts/pr-manifest.json
+
+      - name: Install Antigravity CLI (agy)
+        run: |
+          curl -fsSL https://antigravity.google/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run read-only adversarial review & update rolling PR comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 scripts/ci/run_pr_review.py \
+            --repo "${{ github.repository }}" \
+            --pr "${{ steps.pr.outputs.number }}" \
+            --manifest .review-artifacts/pr-manifest.json \
+            --agents-md AGENTS.md \
+            --skill .agents/skills/adversarial-review/SKILL.md \
+            --agent-profile .agents/agents/reviewer.md \
+            --schema scripts/ci/review-response.schema.json \
+            --sandbox \
+            --out .review-artifacts/review-result.json \
+            --comment-out .review-artifacts/review-comment.md
+
+      - name: Upload review artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: adversarial-review-pr-${{ steps.pr.outputs.number }}
+          path: .review-artifacts/
+          retention-days: 30
