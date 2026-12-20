@@ -117,7 +117,7 @@ pub const MIDI_CTRL_KIND_PITCH_BEND: i32 = 1;
 /// Variant order is the tie-break order at identical sample positions:
 /// note-offs first, then channel state (controllers / bend), then note-ons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MidiEvKind {
+pub(crate) enum MidiEvKind {
     NoteOff = 0,
     Control = 1,
     PitchBend = 2,
@@ -125,15 +125,15 @@ enum MidiEvKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ScheduledMidiEv {
-    sample_idx: usize,
-    kind: MidiEvKind,
-    channel: i32,
+pub(crate) struct ScheduledMidiEv {
+    pub(crate) sample_idx: usize,
+    pub(crate) kind: MidiEvKind,
+    pub(crate) channel: i32,
     /// Pitch for notes, controller number for `Control`.
-    pitch: i32,
+    pub(crate) pitch: i32,
     /// Velocity for notes, controller value (`Control`) or raw 14-bit bend (`PitchBend`).
-    vel: i32,
-    prog: i32,
+    pub(crate) vel: i32,
+    pub(crate) prog: i32,
 }
 
 const MAX_PREVIEW_SEC: f64 = 600.0;
@@ -148,10 +148,10 @@ fn sanitize_sec(val: f32, min_val: f64, max_val: f64) -> f64 {
 }
 
 /// SoundFont preview polyphony (rustysynth default is 64, which steals voices in dense MIDI passages).
-const MIDI_PREVIEW_MAX_POLYPHONY: usize = 256;
+pub(crate) const MIDI_PREVIEW_MAX_POLYPHONY: usize = 256;
 
 /// Builds the time-ordered synth event list for the SoundFont preview.
-fn schedule_midi_events(
+pub(crate) fn schedule_midi_events(
     notes: &[MidiPreviewNote],
     ctrls: &[MidiPreviewCtrl],
     sr: u32,
@@ -414,7 +414,7 @@ pub fn set_vice_stereo_mode(mode: u8) {
 }
 
 #[inline]
-fn vice_chip_gains(voice_idx: usize, stereo_mode: u8) -> (f32, f32) {
+pub(crate) fn vice_chip_gains(voice_idx: usize, stereo_mode: u8) -> (f32, f32) {
     match stereo_mode {
         1 => match voice_idx / 3 {
             0 => (1.0, 0.0), // SID 1 ($D400): 100% Left, 0% Right (VICE c64sound.c)
@@ -2032,10 +2032,10 @@ const GT2_CMD_NOTE_DELAY: u8 = 0x10;
 const GT2_CMD_NOTE_CUT: u8 = 0x11;
 
 #[derive(Clone, Copy)]
-struct RowSchedule {
-    start_sample: usize,
-    end_sample: usize,
-    n_ticks: usize,
+pub(crate) struct RowSchedule {
+    pub(crate) start_sample: usize,
+    pub(crate) end_sample: usize,
+    pub(crate) n_ticks: usize,
 }
 
 #[derive(Clone)]
@@ -2094,8 +2094,8 @@ impl ChannelPlayerState {
     }
 }
 
-struct ChipPlayerState {
-    sid: StatefulSidChip,
+pub(crate) struct ChipPlayerState {
+    pub(crate) sid: StatefulSidChip,
     channels: [ChannelPlayerState; 3],
     ft_ptr: usize,
     filttime: u8,
@@ -2103,14 +2103,25 @@ struct ChipPlayerState {
     filt_res: u8,
     filt_mask: u8,
     filt_mode: u8,
-    master_vol: u8,
+    pub(crate) master_vol: u8,
 }
 
 impl ChipPlayerState {
     fn new(is_6581: bool, sr: u32, default_inst: u8, muted_mask: u16, chip_idx: usize) -> Self {
+        Self::new_with_options(is_6581, sr, default_inst, muted_mask, chip_idx, false)
+    }
+
+    pub(crate) fn new_with_options(
+        is_6581: bool,
+        sr: u32,
+        default_inst: u8,
+        muted_mask: u16,
+        chip_idx: usize,
+        aa_decimation: bool,
+    ) -> Self {
         let base = chip_idx * 3;
         Self {
-            sid: StatefulSidChip::new(is_6581, sr, false),
+            sid: StatefulSidChip::new(is_6581, sr, aa_decimation),
             channels: [
                 ChannelPlayerState::new(default_inst, (muted_mask & (1 << base)) != 0),
                 ChannelPlayerState::new(default_inst, (muted_mask & (1 << (base + 1))) != 0),
@@ -2127,8 +2138,8 @@ impl ChipPlayerState {
     }
 }
 
-struct ChipChunkRenderState {
-    chips: Vec<ChipPlayerState>,
+pub(crate) struct ChipChunkRenderState {
+    pub(crate) chips: Vec<ChipPlayerState>,
     total_rows: usize,
     rows: Vec<NativeTrackerPreviewRow>,
     insts: Vec<NativeTrackerPreviewInst>,
@@ -2140,13 +2151,13 @@ struct ChipChunkRenderState {
     ft_r: Vec<u8>,
     st_l: Vec<u8>,
     st_r: Vec<u8>,
-    row_schedule: Vec<RowSchedule>,
+    pub(crate) row_schedule: Vec<RowSchedule>,
     cur_row: usize,
     cur_tick: usize,
     cur_sample: usize,
     tick_prepared: bool,
     stereo_mode: u8,
-    chip_scale: f32,
+    pub(crate) chip_scale: f32,
     out: ProgressiveOutputState,
 }
 
@@ -2446,13 +2457,12 @@ impl ChipChunkRenderState {
                 }
             }
         }
-        chip.sid.write_hw_filter(
+        chip.sid.write_hw_filter_d418(
             chip.filt_mask,
             0x00,
             chip.filt_cutoff,
             chip.filt_res,
-            chip.filt_mode,
-            chip.master_vol,
+            (chip.filt_mode & 0x70) | (chip.master_vol & 0x0F),
         );
     }
 
@@ -2574,7 +2584,50 @@ impl ChipChunkRenderState {
         }
     }
 
-    fn step_gt2_tick(&mut self, row_idx: usize, tick_in_row: usize, row_n_ticks: usize) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_offline(
+        chips: Vec<ChipPlayerState>,
+        total_rows: usize,
+        rows: Vec<NativeTrackerPreviewRow>,
+        insts: Vec<NativeTrackerPreviewInst>,
+        wt_l: Vec<u8>,
+        wt_r: Vec<u8>,
+        pt_l: Vec<u8>,
+        pt_r: Vec<u8>,
+        ft_l: Vec<u8>,
+        ft_r: Vec<u8>,
+        st_l: Vec<u8>,
+        st_r: Vec<u8>,
+        row_schedule: Vec<RowSchedule>,
+        sr: u32,
+        stereo_mode: u8,
+        chip_scale: f32,
+    ) -> Self {
+        Self {
+            chips,
+            total_rows,
+            rows,
+            insts,
+            wt_l,
+            wt_r,
+            pt_l,
+            pt_r,
+            ft_l,
+            ft_r,
+            st_l,
+            st_r,
+            row_schedule,
+            cur_row: 0,
+            cur_tick: 0,
+            cur_sample: 0,
+            tick_prepared: false,
+            stereo_mode,
+            chip_scale,
+            out: ProgressiveOutputState::new(sr, 0, [false; MAX_SCOPE_VOICES]),
+        }
+    }
+
+    pub(crate) fn step_gt2_tick(&mut self, row_idx: usize, tick_in_row: usize, row_n_ticks: usize) {
         let num_chips = self.chips.len();
         for c_idx in 0..num_chips {
             for v_idx in 0..3 {
@@ -2900,7 +2953,7 @@ impl ChipChunkRenderState {
     }
 }
 
-fn build_tracker_row_schedule(
+pub(crate) fn build_tracker_row_schedule(
     row_times: &[f64],
     total_rows: usize,
     sr: u32,
