@@ -210,6 +210,7 @@ public sealed class AudioJudgeStage1Tests
         Assert.Equal(100, cellV0R0.BeatX100);
         Assert.Equal(0, cellV0R0.PatternIndex);
         Assert.Equal(1, cellV0R0.PresetId);
+        Assert.Equal(48 + Gt2Constants.MidiNoteOffset, cellV0R0.MidiNote);
 
         var cellV0R4 = attr.GetCell(0, 4);
         Assert.Equal(200, cellV0R4.BeatX100);

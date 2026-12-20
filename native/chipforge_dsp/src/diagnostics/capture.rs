@@ -170,11 +170,7 @@ pub fn capture_sng_bundle(
         })
         .collect();
 
-    let chip_scale = if n_sids == 1 {
-        0.32
-    } else {
-        0.45 / (n_sids as f32).sqrt()
-    };
+    let chip_scale = crate::audio_player::compute_chip_scale(n_sids, cfg.stereo_mode);
 
     let mut state = ChipChunkRenderState::new_offline(
         chips,

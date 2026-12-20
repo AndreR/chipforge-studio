@@ -559,12 +559,27 @@ public static class ArrangementTrellisOptimizer
                 useLoadedInstrumentsOnly,
                 out var phraseBaselineOpts);
 
-            baselineStates.Add(EvaluateBaselinePhraseState(phrase, phraseBaselineOpts, safeNumSids, effChips, stereoStage));
+            var baselineState = EvaluateBaselinePhraseState(
+                phrase,
+                phraseBaselineOpts,
+                safeNumSids,
+                effChips,
+                audibilityMode,
+                maxRamBytes,
+                voiceAlloc,
+                preferTrackOverrides,
+                useLoadedInstrumentsOnly,
+                stereoStage);
+            baselineStates.Add(baselineState);
 
             var states = GeneratePhraseStates(phrase, trackOpts, safeNumSids, effChips, allowDynamicMasterVol, audibilityMode, maxRamBytes, voiceAlloc, stereoStage);
             if (states.Count == 0)
             {
                 states.Add(BuildFallbackPhraseState(phrase, trackOpts, safeNumSids, effChips, allowDynamicMasterVol, audibilityMode, maxRamBytes, voiceAlloc, stereoStage));
+            }
+            if (!states.Any(s => AreEquivalentPhraseStates(s, baselineState)))
+            {
+                states.Add(baselineState);
             }
             phraseCandidates.Add(states);
         }
@@ -1554,6 +1569,11 @@ public static class ArrangementTrellisOptimizer
         TrackTierOption[] baselineOpts,
         int numSids,
         string[] chipModels,
+        AudibilityMode audibilityMode = AudibilityMode.Conservative,
+        int? maxRamBytes = null,
+        VoiceAllocationMode voiceAlloc = VoiceAllocationMode.Auto,
+        bool preferTrackOverrides = true,
+        bool useLoadedInstrumentsOnly = false,
         StereoStageMode stereoStage = StereoStageMode.Orchestral)
     {
         int n = baselineOpts.Length;
@@ -1614,8 +1634,31 @@ public static class ArrangementTrellisOptimizer
 
         return EvaluatePhraseAssignment(
             phrase, baselineOpts, chosenLayerChips, chipVoices, numSids, chipModels,
-            allowDynamicMasterVol: false, allowFilterResolution: false, audibilityMode: AudibilityMode.Conservative,
+            allowDynamicMasterVol: false, allowFilterResolution: false, audibilityMode: audibilityMode,
+            maxRamBytes: maxRamBytes, voiceAlloc: voiceAlloc,
+            preferTrackOverrides: preferTrackOverrides, useLoadedInstrumentsOnly: useLoadedInstrumentsOnly,
             stereoStage: stereoStage);
+    }
+
+    private static bool AreEquivalentPhraseStates(PhraseState a, PhraseState b)
+    {
+        if (Math.Abs(a.EmissionLoss - b.EmissionLoss) > 1e-6)
+            return false;
+        if (a.TrackTiers.Count != b.TrackTiers.Count || a.ChipMasterVols.Count != b.ChipMasterVols.Count)
+            return false;
+        foreach (var (trk, tier) in a.TrackTiers)
+        {
+            if (!b.TrackTiers.TryGetValue(trk, out var otherTier) || !string.Equals(tier, otherTier, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (a.TrackPrimaryChips.GetValueOrDefault(trk, -1) != b.TrackPrimaryChips.GetValueOrDefault(trk, -1))
+                return false;
+        }
+        foreach (var (chip, mv) in a.ChipMasterVols)
+        {
+            if (!b.ChipMasterVols.TryGetValue(chip, out var otherMv) || mv != otherMv)
+                return false;
+        }
+        return true;
     }
 
     private static PhraseState EvaluatePhraseAssignment(

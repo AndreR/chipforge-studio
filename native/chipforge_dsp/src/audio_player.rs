@@ -413,6 +413,28 @@ pub fn set_vice_stereo_mode(mode: u8) {
     VICE_STEREO_MODE.store(mode, Ordering::SeqCst);
 }
 
+/// Safe 1-SID linear chip gain targeting <= -0.5 dBTP with zero clipping even on resonant 3-voice chords.
+pub(crate) const BASE_1SID_SAFE_SCALE: f32 = 0.21;
+
+/// Maximum summed stereo bus gain (L or R) across `n_sids` chips for the given `stereo_mode`.
+#[inline]
+pub(crate) fn max_bus_gain(n_sids: usize, stereo_mode: u8) -> f32 {
+    let chips = n_sids.max(1);
+    let (mut sum_l, mut sum_r) = (0.0_f32, 0.0_f32);
+    for c in 0..chips {
+        let (gl, gr) = vice_chip_gains(c * 3, stereo_mode);
+        sum_l += gl;
+        sum_r += gr;
+    }
+    sum_l.max(sum_r).max(1e-3)
+}
+
+/// Static, pumping-free per-chip scale giving identical peak headroom across 1/2/3-SID and stereo modes.
+#[inline]
+pub(crate) fn compute_chip_scale(n_sids: usize, stereo_mode: u8) -> f32 {
+    BASE_1SID_SAFE_SCALE / max_bus_gain(n_sids, stereo_mode)
+}
+
 #[inline]
 pub(crate) fn vice_chip_gains(voice_idx: usize, stereo_mode: u8) -> (f32, f32) {
     match stereo_mode {
@@ -696,11 +718,7 @@ impl AudioData {
                     return (0.0, 0.0);
                 }
                 let n_sids = (active_voices.clamp(1, MAX_SCOPE_VOICES) + 2) / 3;
-                let chip_scale = if n_sids == 1 {
-                    0.32
-                } else {
-                    0.45 / (n_sids as f32).sqrt()
-                };
+                let chip_scale = compute_chip_scale(n_sids, stereo_mode);
                 let mut yl = 0.0_f32;
                 let mut yr = 0.0_f32;
                 for v in 0..active_voices {
@@ -1755,6 +1773,14 @@ impl SidChunkRenderState {
         let mut chunk_voice = self.out.alloc_voice_chunk(len);
         let mut chunk_voice_mix = self.out.alloc_voice_chunk(len);
 
+        let active_voices = self
+            .out
+            .used_voices
+            .iter()
+            .rposition(|&u| u)
+            .map_or(0, |last| last + 1);
+        let n_sids = (active_voices.clamp(1, MAX_SCOPE_VOICES) + 2) / 3;
+        let preview_chip_scale = compute_chip_scale(n_sids, self.stereo_mode);
         for an in &self.active {
             let ov_start = an.start_frame.max(chunk_start);
             let ov_end = an.end_frame.min(chunk_end);
@@ -1766,7 +1792,7 @@ impl SidChunkRenderState {
             for f in ov_start..ov_end {
                 let s = an.wav[f - an.start_frame];
                 let local = f - chunk_start;
-                let scaled = s * 0.45;
+                let scaled = s * preview_chip_scale;
                 chunk_pcm[local * 2] += scaled * gl;
                 chunk_pcm[local * 2 + 1] += scaled * gr;
                 if has_v {
@@ -3045,11 +3071,8 @@ pub fn load_sid_preview_chips_progressive_slices(
         })
         .collect();
 
-    let chip_scale = if n_sids == 1 {
-        0.32
-    } else {
-        0.45 / (n_sids as f32).sqrt()
-    };
+    let stereo_mode = VICE_STEREO_MODE.load(Ordering::Relaxed);
+    let chip_scale = compute_chip_scale(n_sids, stereo_mode);
 
     let mut state = ChipChunkRenderState {
         chips,
@@ -3069,7 +3092,7 @@ pub fn load_sid_preview_chips_progressive_slices(
         cur_tick: 0,
         cur_sample: 0,
         tick_prepared: false,
-        stereo_mode: VICE_STEREO_MODE.load(Ordering::Relaxed),
+        stereo_mode,
         chip_scale,
         out: ProgressiveOutputState::new(sr, total_frames, used_voices),
     };
@@ -4411,7 +4434,7 @@ mod tests {
             cur_sample: 0,
             tick_prepared: false,
             stereo_mode: 0,
-            chip_scale: 0.45,
+            chip_scale: compute_chip_scale(1, 0),
             out: ProgressiveOutputState::new(22050, total_rows * 1000, [true, false, false, false, false, false, false, false, false]),
         }
     }
@@ -4880,7 +4903,8 @@ mod tests {
         assert_eq!(data.sample_lr_with_mute(total - 1, 0b110, 0), (0.0, 0.0));
 
         // 2. Soloing filtered V0 (`mute_mask = 0b110`) must preserve LP filter attenuation (>1500 Hz)
-        // compared to raw pre-filter oscilloscope tap `voice_sample_f32(0, f) * 0.32`
+        // compared to raw pre-filter oscilloscope tap `voice_sample_f32(0, f) * compute_chip_scale(1, 0)`
+        let chip_scale_1s = compute_chip_scale(1, 0);
         const FFT_N: usize = 2048;
         let start_f = 4000usize;
         let mut solo_in = vec![0.0_f32; FFT_N];
@@ -4893,7 +4917,7 @@ mod tests {
             let solo_m = 0.5 * (sl + sr_s);
             solo_sq += (solo_m * solo_m) as f64;
             solo_in[i] = solo_m * win;
-            raw_in[i] = data.voice_sample_f32(0, f) * 0.32 * win;
+            raw_in[i] = data.voice_sample_f32(0, f) * chip_scale_1s * win;
         }
         let solo_rms = (solo_sq / FFT_N as f64).sqrt() as f32;
         assert!(solo_rms > 0.01, "Soloed filtered V0 must be audible (rms={solo_rms})");
@@ -5797,5 +5821,25 @@ mod tests {
 
         assert!(peak_v0 > 1000, "Expected audible V0 stem, got peak {peak_v0}");
         assert_eq!(peak_v1, 0, "Expected silent V1 stem when muted, got peak {peak_v1}");
+    }
+
+    #[test]
+    fn compute_chip_scale_equalizes_max_bus_gain_across_sids_and_stereo_modes() {
+        for stereo_mode in 0u8..=2u8 {
+            for n_sids in 1usize..=3usize {
+                let scale = compute_chip_scale(n_sids, stereo_mode);
+                let (mut sum_l, mut sum_r) = (0.0_f32, 0.0_f32);
+                for c in 0..n_sids {
+                    let (gl, gr) = vice_chip_gains(c * 3, stereo_mode);
+                    sum_l += gl * scale;
+                    sum_r += gr * scale;
+                }
+                let max_bus = sum_l.max(sum_r);
+                assert!(
+                    (max_bus - BASE_1SID_SAFE_SCALE).abs() < 1e-5,
+                    "n_sids={n_sids} mode={stereo_mode}: max_bus={max_bus} expected {BASE_1SID_SAFE_SCALE}"
+                );
+            }
+        }
     }
 }

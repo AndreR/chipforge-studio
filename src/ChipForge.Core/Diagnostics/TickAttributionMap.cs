@@ -118,7 +118,7 @@ public sealed class TickAttributionMap
                     activeInst = tr.Inst;
 
                 if (tr.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
-                    activeNote = tr.Note - Gt2Constants.MidiNoteOffset;
+                    activeNote = (tr.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset;
                 else if (tr.Note == Gt2Constants.NoteKeyOff)
                     activeNote = -1;
 

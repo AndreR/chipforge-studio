@@ -124,6 +124,8 @@ public static class PhraseSegmenter
 
         var barTracks = new HashSet<int>[numBars];
         var barAttackCount = new int[numBars];
+        var barPitchSum = new double[numBars];
+        var barPitchCount = new int[numBars];
         var barHasPerc = new bool[numBars];
         for (int b = 0; b < numBars; b++)
             barTracks[b] = [];
@@ -133,6 +135,8 @@ public static class PhraseSegmenter
             int b0 = Math.Clamp(ev.R0 / safeBarRows, 0, numBars - 1);
             int b1 = Math.Clamp(Math.Max(ev.R0, ev.R1 - 1) / safeBarRows, b0, numBars - 1);
             barAttackCount[b0]++;
+            barPitchSum[b0] += ev.Pitch;
+            barPitchCount[b0]++;
             for (int b = b0; b <= b1; b++)
                 barTracks[b].Add(ev.Trk);
         }
@@ -196,8 +200,12 @@ public static class PhraseSegmenter
                 bool trackSetChanged = !barTracks[b].SetEquals(barTracks[b - 1]);
                 double prevDensity = Math.Max(1, barAttackCount[b - 1]);
                 double curDensity = barAttackCount[b];
-                bool densitySurge = curDensity >= prevDensity * 2.25 && curDensity - prevDensity >= 4;
-                bool hypermeterBoundary = (curLenBars >= 8) && (curLenBars % 4 == 0) && (trackSetChanged || densitySurge);
+                bool densityShift = (curDensity >= prevDensity * 1.65 || prevDensity >= curDensity * 1.65)
+                    && Math.Abs(curDensity - prevDensity) >= 3;
+                bool registerShift = barPitchCount[b] > 0 && barPitchCount[b - 1] > 0
+                    && Math.Abs((barPitchSum[b] / barPitchCount[b]) - (barPitchSum[b - 1] / barPitchCount[b - 1])) >= 4.0;
+                bool hypermeterBoundary = (curLenBars >= 8) && (curLenBars % 4 == 0)
+                    && (trackSetChanged || densityShift || registerShift || curLenBars >= 16);
 
                 if (trackSetChanged || hypermeterBoundary)
                 {
