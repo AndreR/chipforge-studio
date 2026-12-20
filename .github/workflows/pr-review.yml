@@ -36,8 +36,8 @@ jobs:
         run: |
           PR_NUM="${{ github.event.issue.number || inputs.pr_number }}"
           echo "number=$PR_NUM" >> "$GITHUB_OUTPUT"
-          HEAD_SHA=$(gh pr view "$PR_NUM" --json headRefOid -q .headRefOid)
-          BASE_REF=$(gh pr view "$PR_NUM" --json baseRefName -q .baseRefName)
+          HEAD_SHA=$(gh pr view "$PR_NUM" --repo "${{ github.repository }}" --json headRefOid -q .headRefOid)
+          BASE_REF=$(gh pr view "$PR_NUM" --repo "${{ github.repository }}" --json baseRefName -q .baseRefName)
           echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
           echo "base_ref=$BASE_REF" >> "$GITHUB_OUTPUT"
 
