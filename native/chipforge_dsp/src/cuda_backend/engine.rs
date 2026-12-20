@@ -693,6 +693,11 @@ impl CudaStreamSlot {
                 let _ = engine.sync_stream(stream, "prof_pre_feat");
                 Some(Instant::now())
             } else {
+                if cfg!(windows) && engine.active_slots.load(Ordering::Relaxed) > 1 {
+                    // On Windows WDDM, draining prior htod(fixed_wavs)/mix launches before
+                    // extract_features prevents multi-stream queue convoying (w=16: -8s).
+                    engine.sync_stream(stream, "sync(pre_feat_pace)")?;
+                }
                 None
             };
             api.check(
@@ -715,6 +720,8 @@ impl CudaStreamSlot {
                 let _ = engine.sync_stream(stream, "prof_post_feat");
                 PROF_FEAT_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
                 PROF_FEAT_CALLS.fetch_add(1, Ordering::Relaxed);
+            } else if cfg!(windows) && engine.active_slots.load(Ordering::Relaxed) > 1 {
+                engine.sync_stream(stream, "sync(post_feat_pace)")?;
             }
         }
         Ok(d_out_feats)
