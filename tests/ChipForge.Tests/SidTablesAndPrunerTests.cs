@@ -233,4 +233,54 @@ public class SidTablesAndPrunerTests
         Assert.DoesNotContain(prunedInsts, i => i.Name == "Cut14");
         Assert.Equal((byte)cut16.Id, prunedPats[0][cut14Row].Inst);
     }
+
+    [Fact]
+    public void AllocateChannels_PreseededWavetableAbove255_UsesSymbolicWtJumpTargetWithoutClamping()
+    {
+        var padWt = new List<(byte Wave, byte Note)>(241);
+        for (int i = 0; i < 240; i++)
+            padWt.Add((Gt2Constants.WavePulse | Gt2Constants.WaveGate, (byte)(i % 12)));
+        padWt.Add((Gt2Constants.TableEndJump, 0x00));
+
+        var loopWt = new List<(byte Wave, byte Note)>
+        {
+            (Gt2Constants.WaveTri | Gt2Constants.WaveGate, 0x00),
+            (Gt2Constants.WavePulse | Gt2Constants.WaveGate, 0x0C),
+            (0x01, 0x00),
+            (Gt2Constants.TableEndJump, 0x02), // local 1-based target 2 -> global startPtr + 1 (> 255)
+        };
+
+        var preseededInsts = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Pad", Ad = 0x09, Sr = 0xA8, BaseProg = 0 },
+            new() { Id = 2, Name = "Loop", Ad = 0x09, Sr = 0xA8, BaseProg = 0 },
+        };
+        var preseededWts = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
+        {
+            [1] = padWt,
+            [2] = loopWt,
+        };
+
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, Prog = 0, Pitch = 60, R0 = 0, R1 = 8, Vel = 100 },
+        };
+
+        var res = ChannelAllocator.AllocateChannels(
+            events,
+            totalRows: 16,
+            autotune: false,
+            preseededInstruments: preseededInsts,
+            preseededWavetables: preseededWts);
+
+        int loopPtr = res.Instruments[1].WtPtr;
+        Assert.True(loopPtr > Gt2Constants.MaxTableRows, $"Expected loopPtr > 255, got {loopPtr}");
+        int jumpRow1Based = loopPtr + loopWt.Count - 1;
+        int expectedTarget = loopPtr + 1;
+        Assert.Equal(Gt2Constants.TableEndJump, res.Tables.WtL[jumpRow1Based - 1]);
+        Assert.Equal((byte)0x00, res.Tables.WtR[jumpRow1Based - 1]);
+        Assert.True(res.Tables.WtJumpTargets.TryGetValue(jumpRow1Based, out int symTarget));
+        Assert.Equal(expectedTarget, symTarget);
+        Assert.True(symTarget > Gt2Constants.MaxTableRows);
+    }
 }

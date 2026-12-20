@@ -1585,7 +1585,7 @@ public static partial class Stage3Fx
                             foreach (var chX in chRows)
                                 foreach (var rx in chX)
                                     if (rx.Inst > 0) usedSet.Add(rx.Inst);
-                            if (usedSet.Count < Gt2MaxInstruments)
+                            if (usedSet.Count < byte.MaxValue && instruments.Count < byte.MaxValue)
                             {
                                 var srcIns = instruments[insR0 - 1];
                                 var cloneIns = srcIns.Clone();
@@ -2518,7 +2518,7 @@ public static partial class Stage3Fx
                     foreach (var chX in chRows)
                         foreach (var rx in chX)
                             if (rx.Inst > 0) usedSetB.Add(rx.Inst);
-                    if (usedSetB.Count < Gt2MaxInstruments)
+                    if (usedSetB.Count < byte.MaxValue && instruments.Count < byte.MaxValue)
                     {
                         byte srArg = chRows[cBake][0].Data;
                         var srcIns = instruments[chRows[cBake][0].Inst - 1];

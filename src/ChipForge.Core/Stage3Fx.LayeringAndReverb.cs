@@ -30,8 +30,6 @@ public static partial class Stage3Fx
     public static readonly HashSet<int> RingmodFusedSkipInsts = [36, 37, 38, 48, 49, 69, 71];
 
     public const int Gt2MaxPatternNoteIdx = 92;
-    public const int Gt2MaxInstruments = Gt2Constants.MaxInstruments;
-    public const int Gt2MaxWtblSafeRows = 250;
 
     public const byte RingmodSilentAd = 0x00;
     public const byte RingmodSilentSr = 0x00;
@@ -446,7 +444,7 @@ public static partial class Stage3Fx
             }
         }
 
-        if (usedInstsNow.Count + 2 > Gt2MaxInstruments || wtL.Count + 6 > Gt2MaxWtblSafeRows)
+        if (usedInstsNow.Count + 2 > byte.MaxValue || instruments.Count + 2 > byte.MaxValue)
             return 0;
 
         int AppendWt(IEnumerable<(byte W, byte R)> rows)
@@ -468,8 +466,6 @@ public static partial class Stage3Fx
                 return 0;
             var ptL = tables.PtL;
             var ptR = tables.PtR;
-            if (ptL.Count + 3 > 250)
-                return 0;
             int pPtr = ptL.Count + 1;
             ptL.Add((byte)(0x80 | ((pwVal >> 8) & 0x0F)));
             ptR.Add((byte)(pwVal & 0xFF));
@@ -481,7 +477,7 @@ public static partial class Stage3Fx
         int modSpeedPtr = 0;
         var stL = tables.StL;
         var stR = tables.StR;
-        if (stL.Count < Gt2Constants.MaxOrderBytes)
+        if (stL.Count < Gt2Constants.MaxTableRows)
         {
             int shiftAdd = msScale > 1.0 ? MusicMath.RoundToInt(Math.Log2(msScale)) : 0;
             int vibCmp = Math.Max(4, Math.Min(0x7E, MusicMath.RoundToInt(0x0A * msScale) & 0xFE));
@@ -522,7 +518,7 @@ public static partial class Stage3Fx
             var ck = (cand.SrcInst, cand.ProfileKey);
             if (!carrierInstCache.TryGetValue(ck, out int carrierId))
             {
-                if (instSlotsUsed + 1 > Gt2MaxInstruments)
+                if (instSlotsUsed + 1 > byte.MaxValue || instruments.Count >= byte.MaxValue)
                     continue;
 
                 byte effWave = cand.CWave;
@@ -542,8 +538,6 @@ public static partial class Stage3Fx
                 if (!carrierWtCache.TryGetValue(wtK, out int carrierWp))
                 {
                     var cWtRows = BuildRingmodCarrierWtRows(cand.MalletPingSec, effFps, effWave, cand.NoiseAtt);
-                    if (wtL.Count + cWtRows.Count + 1 > Gt2MaxWtblSafeRows)
-                        continue;
                     carrierWp = AppendWt(cWtRows);
                     carrierWtCache[wtK] = carrierWp;
                 }
@@ -858,7 +852,7 @@ public static partial class Stage3Fx
                         if (detStPtrOpt is not null && mutableInsts is not null)
                         {
                             var bakeKey = (spec.InstId, (byte)scaledSr);
-                            if (!srBakeCache.TryGetValue(bakeKey, out int bakedId) && mutableInsts.Count < Gt2Constants.MaxInstruments - 2)
+                            if (!srBakeCache.TryGetValue(bakeKey, out int bakedId) && mutableInsts.Count < byte.MaxValue)
                             {
                                 var clone = bDef.Clone();
                                 clone.Id = mutableInsts.Count + 1;
@@ -960,8 +954,7 @@ public static partial class Stage3Fx
             }
         }
         int usedInstCnt = usedInsts.Count;
-        int maxUsedCap = reverb is null ? 61 : Gt2MaxInstruments;
-        if (usedInstCnt >= maxUsedCap)
+        if (usedInstCnt >= byte.MaxValue || instruments.Count >= byte.MaxValue)
             return 0;
 
         barRows = Math.Max(4, barRows > 0 ? barRows : 16);
@@ -984,7 +977,7 @@ public static partial class Stage3Fx
                     return fb;
                 return echoCloneCache.Values.First();
             }
-            if (usedInstCnt + echoCloneCache.Count >= Gt2MaxInstruments)
+            if (usedInstCnt + echoCloneCache.Count >= byte.MaxValue || instruments.Count >= byte.MaxValue)
                 return echoCloneCache.Count > 0 ? echoCloneCache.Values.First() : 0;
 
             var srcDef = instruments[srcId - 1];

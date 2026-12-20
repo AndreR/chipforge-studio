@@ -58,7 +58,7 @@ public static class Expression
                     return existing;
                 }
             }
-            if (tables.StL.Count < 250)
+            if (tables.StL.Count < Gt2Constants.MaxTableRows)
             {
                 tables.StL.Add(0x00);
                 tables.StR.Add(halfR);

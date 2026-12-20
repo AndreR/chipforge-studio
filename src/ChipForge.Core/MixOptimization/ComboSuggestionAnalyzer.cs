@@ -592,7 +592,7 @@ public static class ComboSuggestionAnalyzer
         inst.SidFontCellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
         inst.SidFontTierKind = tier.Kind;
 
-        if (tier.Layers.Count > 1 && instruments.Count + tier.Layers.Count - 1 <= Gt2Constants.MaxInstruments)
+        if (tier.Layers.Count > 1 && instruments.Count + tier.Layers.Count - 1 <= byte.MaxValue)
         {
             bool isCross = tier.Kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v || tier.Chips.Count > 1;
             var extra = new List<ExtraVoiceLayerSpec>(tier.Layers.Count - 1);

@@ -131,7 +131,7 @@ public static partial class ChannelAllocator
                             activeSid3Inst[c3 - 6] = newId;
                             bakedFp = true;
                         }
-                        else if (instruments!.Count < byte.MaxValue && usedInstSet.Count < Gt2Constants.MaxInstruments)
+                        else if (instruments!.Count < byte.MaxValue && usedInstSet.Count < byte.MaxValue)
                         {
                             var cl = instruments[curIns - 1].Clone();
                             cl.Id = instruments.Count + 1;
@@ -200,7 +200,7 @@ public static partial class ChannelAllocator
                         row3.Inst = (byte)newId;
                         activeSid3Inst[c3 - 6] = newId;
                     }
-                    else if (instruments.Count < byte.MaxValue && usedInstSet.Count < Gt2Constants.MaxInstruments)
+                    else if (instruments.Count < byte.MaxValue && usedInstSet.Count < byte.MaxValue)
                     {
                         var cl = instruments[curIns - 1].Clone();
                         cl.Id = instruments.Count + 1;
@@ -257,7 +257,7 @@ public static partial class ChannelAllocator
                                         var bkSr = ("sr", nextIns, nextArg);
                                         if (!sid3BakeCache.TryGetValue(bkSr, out int newId))
                                         {
-                                            if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= Gt2Constants.MaxInstruments)
+                                            if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= byte.MaxValue)
                                                 continue;
                                             var cl = instruments[nextIns - 1].Clone();
                                             cl.Id = instruments.Count + 1;
@@ -498,7 +498,7 @@ public static partial class ChannelAllocator
                                 foreach (var rx in chX)
                                     if (rx.Inst > 0) usedT0.Add(rx.Inst);
                             if (instruments is not null && ins0T >= 1 && ins0T <= instruments.Count
-                                && usedT0.Count < Gt2Constants.MaxInstruments && instruments.Count < byte.MaxValue)
+                                && usedT0.Count < byte.MaxValue && instruments.Count < byte.MaxValue)
                             {
                                 var clT0 = instruments[ins0T - 1].Clone();
                                 clT0.Id = instruments.Count + 1;
@@ -697,7 +697,7 @@ public static partial class ChannelAllocator
                                         foreach (var chX in chRows)
                                             foreach (var rx in chX)
                                                 if (rx.Inst > 0) usedEq.Add(rx.Inst);
-                                        if (usedEq.Count < 62)
+                                        if (usedEq.Count < byte.MaxValue && instruments.Count < byte.MaxValue)
                                             return (srC, true);
                                     }
                                     return (null, false);
@@ -811,7 +811,7 @@ public static partial class ChannelAllocator
                                                 }
                                                 if (bakeOk
                                                     && (instruments.Count + uniqueKeys.Count > byte.MaxValue
-                                                        || eqUsedInstSet.Count + uniqueKeys.Count > Gt2Constants.MaxInstruments))
+                                                        || eqUsedInstSet.Count + uniqueKeys.Count > byte.MaxValue))
                                                 {
                                                     bakeOk = false;
                                                 }

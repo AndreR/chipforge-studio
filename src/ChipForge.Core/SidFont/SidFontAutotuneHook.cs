@@ -1210,11 +1210,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             }
         }
 
-        // 3b. Budgeted Dry1v twin export for filtered melodic & drum primaries so FilterSovereignty Viterbi
-        // can engage cleanly without overflowing GT2's 63-instrument ceiling (reserving 4 slots for Stage3Fx clones).
+        // 3b. Dry1v twin export for filtered melodic & drum primaries so FilterSovereignty Viterbi
+        // can engage cleanly within the byte-indexed instrument space (TablePruner compacts >63 at .sng export).
         // Count exported song instruments relative to initialInstCount (since request.Instruments starts with
         // 71 pre-pruner static classic instruments that TablePruner discards after allocation).
-        const int SafeTwinCeiling = Gt2Constants.MaxInstruments - 4;
+        const int SafeTwinCeiling = byte.MaxValue;
         int ActiveExportedInstCount() => Math.Max(0, instruments.Count - initialInstCount);
         var dryTwinMap = new Dictionary<int, Stage3Fx.DryTwinFallback>();
         if (filterAllowed && exportedMetaByInstId.Count > 0)
@@ -1228,7 +1228,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
             if (filteredPrimaries.Count > 0)
             {
-                int freeSlots = Math.Max(0, SafeTwinCeiling - ActiveExportedInstCount());
+                int freeSlots = Math.Max(0, Math.Min(SafeTwinCeiling - ActiveExportedInstCount(), byte.MaxValue - instruments.Count));
                 // Share dry twins per (EntryId, Register) when slots are tighter than filtered primaries.
                 bool shareByRegister = filteredPrimaries.Count > freeSlots;
                 var sharedDryCache = new Dictionary<(string EntryId, string Register), (int DryId, float DryLoss)>();
@@ -1280,8 +1280,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             }
         }
 
-        // 3.3 Budgeted Dry1v twin export for filtered drums so FilterSovereignty can fall back
-        // to an unfiltered drum twin without exceeding GT2's 63-instrument ceiling.
+        // 3.3 Dry1v twin export for filtered drums so FilterSovereignty can fall back
+        // to an unfiltered drum twin within the byte-indexed instrument space (TablePruner compacts >63 at .sng export).
         if (filterAllowed && exportedPercMetaByInstId.Count > 0)
         {
             var filteredPercs = exportedPercMetaByInstId

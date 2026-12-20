@@ -254,17 +254,21 @@ public static partial class ChannelAllocator
                 gapPlaceholderIds.Remove(clone.Id);
                 if (preseededWavetables is not null
                     && preseededWavetables.TryGetValue(clone.Id, out var wt)
-                    && wt.Count > 0
-                    && tables.WtL.Count + wt.Count <= Gt2Constants.MaxTableRows)
+                    && wt.Count > 0)
                 {
                     int startPtr = tables.WtL.Count + 1;
                     foreach (var (w, n) in wt)
                     {
-                        byte nr = w == Gt2Constants.TableEndJump && n > 0
-                            ? (byte)Math.Clamp(startPtr + n - 1, 1, Gt2Constants.MaxTableRows)
-                            : n;
-                        tables.WtL.Add(w);
-                        tables.WtR.Add(nr);
+                        if (w == Gt2Constants.TableEndJump)
+                        {
+                            int target = n > 0 ? startPtr + n - 1 : 0;
+                            tables.AppendWtJump(target);
+                        }
+                        else
+                        {
+                            tables.WtL.Add(w);
+                            tables.WtR.Add(n);
+                        }
                     }
                     clone.WtPtr = startPtr;
                 }
@@ -1582,7 +1586,7 @@ public static partial class ChannelAllocator
                                 if (targetA != baseA || targetD < baseD)
                                 {
                                     byte softAd = (byte)((targetA << 4) | targetD);
-                                    int maxCloneCap = maxRamBytes is not null ? 56 : 60;
+                                    int maxCloneCap = maxRamBytes is not null ? 56 : byte.MaxValue;
                                     if ((slowAttackForNote || (isSustAdInst && ev.Dyn < 0.48)) &&
                                         chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr &&
                                         usedInstSet.Count < maxCloneCap && instruments.Count < byte.MaxValue && srCloneCache.Count < 12)
@@ -2125,7 +2129,7 @@ public static partial class ChannelAllocator
                     var bakeKey = (insId, srArg);
                     if (!mvSrBakeCache.TryGetValue(bakeKey, out int bakedId))
                     {
-                        if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= Gt2Constants.MaxInstruments)
+                        if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= byte.MaxValue)
                             continue;
                         var cloneIns = instruments[insId - 1].Clone();
                         cloneIns.Id = instruments.Count + 1;
@@ -2494,7 +2498,7 @@ public static partial class ChannelAllocator
             var ck = (baseInstId, ivsKey);
             if (cacheDict.TryGetValue(ck, out int cached))
                 return cached;
-            if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= 61)
+            if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= byte.MaxValue)
                 return null;
 
             var baseDef = instruments[baseInstId - 1];
@@ -2835,7 +2839,7 @@ public static partial class ChannelAllocator
                 if (!muxPadCache.ContainsKey((insM, ivKey)) && !neededKeys.Any(k => k.InsM == insM && k.IvsKey == ivKey))
                     neededKeys.Add((insM, ivKey, finalIvs));
             }
-            if (usedInstSet.Count + neededKeys.Count > 61)
+            if (usedInstSet.Count + neededKeys.Count > byte.MaxValue)
                 continue;
             bool clonedOk = true;
             foreach (var (insM, _, finalIvs) in neededKeys)

@@ -872,14 +872,15 @@ public static class SongMixPostOptimizer
             int midiPitch)
         {
             // Count actually active post-pruner instrument slots (ignoring unused 1..71 classic slots).
-            if (CountActiveInstSlots() < Gt2Constants.MaxInstruments - 8 && instruments.Count < byte.MaxValue)
+            // Allow >63 up to byte.MaxValue here; TablePruner compacts >63 at .sng export.
+            if (CountActiveInstSlots() < byte.MaxValue && instruments.Count < byte.MaxValue)
             {
                 return GenomeTables.ExportGenomeAsInstrument(
                     instruments, tables, emitter, in genome, name, baseProg,
                     isPerc: false, perNoteFilter: perNoteFilter, is6581: is6581, midiPitch: midiPitch);
             }
 
-            if (CountActiveInstSlots() >= Gt2Constants.MaxInstruments)
+            if (CountActiveInstSlots() >= byte.MaxValue)
                 return null;
 
             // Reclaim an unreferenced baseline instrument slot when instruments.Count is near byte.MaxValue.
@@ -1004,9 +1005,9 @@ public static class SongMixPostOptimizer
                 }
             }
 
-            if (CountActiveInstSlots() >= Gt2Constants.MaxInstruments - 8 || instruments.Count >= byte.MaxValue)
+            if (CountActiveInstSlots() >= byte.MaxValue || instruments.Count >= byte.MaxValue)
             {
-                // Reserve 8 downstream slots for ChannelAllocator/Tempo/FilterSovereignty; reuse baseline instrument.
+                // Reuse baseline instrument once the byte-indexed instrument space is full.
                 if (trackEventsLookup.TryGetValue(trk, out var fallbackEvs))
                 {
                     foreach (var ev in fallbackEvs)
@@ -1115,7 +1116,7 @@ public static class SongMixPostOptimizer
                                     List<(int SubId, int LayerChip)>? subFilteredLayers = null;
                                     for (int li = 1; li < tier.Layers.Count; li++)
                                     {
-                                        if (CountActiveInstSlots() >= Gt2Constants.MaxInstruments - 8 || instruments.Count >= byte.MaxValue)
+                                        if (CountActiveInstSlots() >= byte.MaxValue || instruments.Count >= byte.MaxValue)
                                             break;
 
                                         var sl = tier.Layers[li];
@@ -2363,7 +2364,7 @@ public static class SongMixPostOptimizer
                             if (request.BaselineAutotuneResult?.PercInstMap is { } pMap)
                                 foreach (int pid in pMap.Values) activeIds.Add(pid);
                             ExpandReferencedSubLayerInstIds(activeIds, instruments);
-                            if (activeIds.Count < Gt2Constants.MaxInstruments - 8 && instruments.Count < byte.MaxValue)
+                            if (activeIds.Count < byte.MaxValue && instruments.Count < byte.MaxValue)
                             {
                                 var dryClone = inst.Clone();
                                 dryClone.Id = instruments.Count + 1;
@@ -3306,8 +3307,8 @@ public static class SongMixPostOptimizer
                 }
             }
 
-            // Reserve 8 downstream instrument slots for ChannelAllocator (srCloneCache), Tempo, and FilterSovereignty.
-            const int stageC2CloneCeiling = Gt2Constants.MaxInstruments - 8;
+            // Allow phrase clones up to byte.MaxValue; TablePruner compacts >63 at .sng export.
+            const int stageC2CloneCeiling = byte.MaxValue;
             if (directInPhrase
                 && instPhrases.Count < stageC2CloneCeiling
                 && instruments.Count < byte.MaxValue)
@@ -3399,7 +3400,7 @@ public static class SongMixPostOptimizer
                 {
                     bool parentShared = instPhrases.TryGetValue(parentId, out var parentSet) && parentSet.Count > 1;
                     int slotsNeeded = parentShared ? 2 : 1;
-                    if (instPhrases.Count + slotsNeeded <= Gt2Constants.MaxInstruments
+                    if (instPhrases.Count + slotsNeeded <= byte.MaxValue
                         && instruments.Count + slotsNeeded <= byte.MaxValue)
                     {
                         var targetParent = parentInst;

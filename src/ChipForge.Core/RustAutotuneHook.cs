@@ -975,7 +975,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     }
 
                     // Dual-Voice / Cross-SID Layer evaluation
-                    if (request.Layering && committedGenomes.Count < Gt2Constants.MaxInstruments - 10)
+                    if (request.Layering && committedGenomes.Count < byte.MaxValue && instruments.Count < byte.MaxValue)
                     {
                         bool crossHandled = false;
                         if (numSids >= 2 && _searchOptions is { } crossOpts && (entry.FromAudioRef || _iterations >= 400)

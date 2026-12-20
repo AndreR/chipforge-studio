@@ -1041,4 +1041,75 @@ public class FilterTimelineViterbiTests
         Assert.Equal(0, effMask & 0x01); // Dry sustaining V0 must NOT be routed into V1's drum filter!
         Assert.NotEqual(0, effMask & 0x02); // V1's own drum filter bit stays active.
     }
+
+    [Fact]
+    public void ApplyStage3FilterSovereignty_Row0SrBake_ClonesAbove63WithoutByteOverflow()
+    {
+        var tables = new SongTables();
+        tables.WtL.AddRange([0x41, 0xFF]);
+        tables.WtR.AddRange([0x00, 0x00]);
+        var instruments = new List<InstrumentDef>();
+        for (int i = 1; i <= 70; i++)
+            instruments.Add(new InstrumentDef { Id = i, Name = $"I{i}", Ad = 0x09, Sr = 0x88, WtPtr = 1, BaseProg = 1 });
+
+        const int totalRows = 80;
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = TrackerRow.Empty;
+        }
+        // Occupy all 3 Row-0 FX slots with CmdSetSr so Row-0 FX slot baking runs while 70 instruments are active (>63).
+        chRows[0][0] = new TrackerRow { Note = 0x90, Inst = 1, Cmd = Gt2Constants.CmdSetSr, Data = 0x55 };
+        chRows[1][0] = new TrackerRow { Note = 0x94, Inst = 2, Cmd = Gt2Constants.CmdSetSr, Data = 0x66 };
+        chRows[2][0] = new TrackerRow { Note = 0x97, Inst = 3, Cmd = Gt2Constants.CmdSetSr, Data = 0x77 };
+        for (int id = 4; id <= 70; id++)
+            chRows[1][id - 2] = new TrackerRow { Note = 0x90, Inst = (byte)id };
+
+        Stage3Fx.ApplyStage3FilterSovereignty(
+            chRows, chActiveEv, totalRows, instruments, tables, new Dictionary<int, int>(),
+            secFtMap: null, getSecIdFn: _ => 0);
+
+        Assert.True(instruments.Count > 70, $"Expected SR-bake clones beyond 70 active instruments, got {instruments.Count}");
+        Assert.True(chRows[0][0].Inst > 70);
+        Assert.Equal((byte)0x55, instruments[chRows[0][0].Inst - 1].Sr);
+        Assert.Equal(Gt2Constants.CmdNone, chRows[0][0].Cmd);
+        Assert.True(chRows[1][0].Inst > 70 || chRows[2][0].Inst > 70);
+    }
+
+    [Fact]
+    public void ApplyStage3FilterSovereignty_Row0SrBake_RespectsByteMaxValueCap()
+    {
+        var tables = new SongTables();
+        tables.WtL.AddRange([0x41, 0xFF]);
+        tables.WtR.AddRange([0x00, 0x00]);
+        var instruments = new List<InstrumentDef>();
+        for (int i = 1; i <= byte.MaxValue; i++)
+            instruments.Add(new InstrumentDef { Id = i, Name = $"I{i}", Ad = 0x09, Sr = 0x88, WtPtr = 1, BaseProg = 1 });
+
+        const int totalRows = 4;
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = TrackerRow.Empty;
+        }
+        chRows[0][0] = new TrackerRow { Note = 0x90, Inst = 1, Cmd = Gt2Constants.CmdSetSr, Data = 0x55 };
+        chRows[1][0] = new TrackerRow { Note = 0x94, Inst = 2, Cmd = Gt2Constants.CmdSetSr, Data = 0x66 };
+        chRows[2][0] = new TrackerRow { Note = 0x97, Inst = 3, Cmd = Gt2Constants.CmdSetSr, Data = 0x77 };
+
+        Stage3Fx.ApplyStage3FilterSovereignty(
+            chRows, chActiveEv, totalRows, instruments, tables, new Dictionary<int, int>(),
+            secFtMap: null, getSecIdFn: _ => 0);
+
+        Assert.Equal(byte.MaxValue, instruments.Count);
+        Assert.Equal((byte)1, chRows[0][0].Inst);
+        Assert.Equal(Gt2Constants.CmdSetSr, chRows[0][0].Cmd);
+    }
 }

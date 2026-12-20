@@ -356,7 +356,7 @@ public static partial class ChannelAllocator
             rowsC.Add((sustW, d2Val));
         }
 
-        if (tables.WtL.Count + rowsC.Count + 1 > Gt2Constants.MaxTableRows)
+        if (instruments.Count >= byte.MaxValue)
             return null;
 
         int newWp = tables.WtL.Count + 1;
