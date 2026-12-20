@@ -79,3 +79,33 @@ Auto-loaded alongside `<input>` (or pass `--annotations <path>`):
 
 ## 7. Position-Swapped Pairwise Judging
 When asking a multimodal model to compare candidate A vs B using `ab_*.wav` probes, run both `(A, B)` and `(B, A)` orders and only accept a win if both orderings agree.
+
+## 8. Canonical 5-Step Agent Remediation Loop (Copy-Paste Recipe)
+Never feed full-song `.wav` files to `read_file`. Follow this exact closed loop:
+1. **Capture Baseline Snapshot (`Zoom 1` or `Zoom 0`):**
+   ```pwsh
+   $aj = "tools\ChipForge.Tools\bin\Release\net10.0\ChipForge.Tools.exe"
+   & $aj audio-judge ab <song.mid> --sf2 <ref.sf2> --save "$scratch\before.cfj" --momentum "$scratch\judge_momentum.jsonl"
+   ```
+2. **Route Top Cluster via `DOM` & `culprit`:**
+   - Ignore `# CEILING_INFO` (`HARDWARE_POLYPHONY_CEILING` = `[DO_NOT_FIX]`).
+   - Inspect `[CLU-1]` timestamp (`ex[1]`), `Pat/Row/Ins` or `ch/preset`, `DOM` (Section 4), and `∇_text`.
+   - If temporal causality is unclear, inspect the `20 ms` delta slice (`Zoom 2`):
+     ```pwsh
+     & $aj audio-judge slice <song.mid> --sf2 <ref.sf2> --at <t0>..<t1> --voice <V> --momentum "$scratch\judge_momentum.jsonl"
+     ```
+3. **Escalate to Multimodal Probe (`Zoom 3`) ONLY for Ambiguous Timbre (`< 10%` of cases):**
+   ```pwsh
+   & $aj audio-judge slice <song.mid> --sf2 <ref.sf2> --at <t0>..<t1> --voice <V> --probe "$scratch\probes" --tag clu1
+   ```
+   Then call `read_file` on `$scratch\probes\strip_clu1.png` (`768×384` Set-of-Mark VFD strip) and `$scratch\probes\ab_clu1.wav` (`24 kHz` anti-aliased clip).
+4. **Apply Targeted Fix & Rebuild Once:**
+   Edit the subsystem indicated by `DOM` (never dampen global brightness or drop active notes to hide defects), rebuild `ChipForge.Tools` (and `chipforge_dsp` if Rust changed) once.
+5. **Verify Delta & Guardrails (`diff` / `corpus-diff`):**
+   ```pwsh
+   & $aj audio-judge ab <song.mid> --sf2 <ref.sf2> --save "$scratch\after.cfj"
+   & $aj audio-judge diff "$scratch\before.cfj" "$scratch\after.cfj" --momentum "$scratch\judge_momentum.jsonl" --note "<what changed>"
+   ```
+   - **Exit `3` (`VITALITY_GUARDRAIL_BREACH`):** Revert immediately—the fix muffled brightness, shortened duty cycle, or flattened attack transients.
+   - **Exit `2` with `REGRESSED`/`NEW` cluster or `STALLED [PIVOT_STRATEGY]` in momentum:** Revert and switch strategy instead of repeating the same parameter tweak.
+   - **Improved without regressions:** Keep `after.cfj` as the new baseline and check across songs via `audio-judge corpus-diff`.

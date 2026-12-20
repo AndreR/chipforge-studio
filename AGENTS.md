@@ -22,6 +22,7 @@
   ```
   OS-level FlaUI smoke tests are opt-in (`$env:RUN_FLAUI="1"`). Use pure UIA3 patterns (`Invoke`, `Toggle`, `SelectionItem.Select`, `Window.Close`) instead of `Keyboard.SendInput`/`Mouse.SendInput` (blocked by Windows UIPI). Owned Avalonia windows (`Show(owner)`) appear as UIA children of `mainWindow`, not `desktop`.
 - **Sequential `dotnet test` / `dotnet run`:** Never launch multiple `dotnet test` / `dotnet run` commands concurrently against `ChipForge.Core` / `ChipForge.Tests` (can trigger `MSBUILD : error MSB4166` child-node crashes); run them sequentially.
+- **Audio Quality Gate (`chipforge-audio-judge`):** Whenever modifying MIDI→SID conversion (`ConversionPipeline`, voice allocation, accompaniment, post-optimizers), `.sng` playback, or `.sidfont` synth/filter logic, load `.agents/skills/chipforge-audio-judge/SKILL.md` and verify before/after snapshots via `ChipForge.Tools.exe audio-judge` (`ab` / `sng` + `diff` / `corpus-diff`); never commit changes returning Exit Code `3` (`VITALITY_GUARDRAIL_BREACH`). Never call `read_file` on full-song `.wav` exports—always use the `CCF-1` Zoom 0..3 funnel (`slice --probe` for `3.2s` `24 kHz` WAV + `768×384` Set-of-Mark PNG).
 
 ## Architecture & Safety Boundaries
 - **Safe GUI / Unsafe Core:** `ChipForge.Gui` does **not** allow `unsafe` code. Place all `fixed` pointer / `NativeDsp` P/Invoke wrappers in `ChipForge.Core` (`AllowUnsafeBlocks=true`) and expose safe managed APIs to the GUI.
