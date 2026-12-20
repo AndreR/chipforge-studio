@@ -30,7 +30,6 @@ static PROF_STFT_BANK_CALLS: AtomicU64 = AtomicU64::new(0);
 static PROF_SLOT_WAIT_US: AtomicU64 = AtomicU64::new(0);
 static PROF_SLOT_WAIT_CALLS: AtomicU64 = AtomicU64::new(0);
 static PROF_SLOT_HELD_US: AtomicU64 = AtomicU64::new(0);
-static PROF_ACTIVE_SLOTS: AtomicU64 = AtomicU64::new(0);
 static PROF_MAX_CONC_SLOTS: AtomicU64 = AtomicU64::new(0);
 static PROF_CONC_SUM: AtomicU64 = AtomicU64::new(0);
 static PROF_CONC_SAMPLES: AtomicU64 = AtomicU64::new(0);
@@ -322,6 +321,11 @@ impl CudaStreamSlot {
                 let _ = engine.sync_stream(stream, "prof_post_synth");
                 PROF_SYNTH_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
                 PROF_SYNTH_CALLS.fetch_add(1, Ordering::Relaxed);
+            } else if cfg!(windows) && engine.active_slots.load(Ordering::Relaxed) > 1 {
+                // On Windows WDDM, draining the bdim=1 fused synth kernel before queueing
+                // mix/feat/loss across concurrent streams avoids severe tail-latency stalls
+                // (w=4: 58.75s -> 40.06s, w=2: 77.79s -> 61.09s; w=1 stays un-synced at 101.18s).
+                engine.sync_stream(stream, "sync(post_synth_pace)")?;
             }
         }
         Ok((d_out, d_ep, d_raw_pk))
@@ -1378,6 +1382,7 @@ pub struct CudaResidEngine {
     pub(super) vram_pool_budget_bytes: usize,
     pub(super) max_dev_scratch_bytes: usize,
     pub(super) slots: Vec<Mutex<CudaStreamSlot>>,
+    pub(super) active_slots: AtomicUsize,
     pub(super) slot_cursor: AtomicUsize,
     pub(super) recycled_dry_slots: Arc<Mutex<Vec<usize>>>,
     pub(super) recycled_stft_slots: Arc<Mutex<Vec<usize>>>,
@@ -1394,6 +1399,7 @@ unsafe impl Send for CudaResidEngine {}
 pub(super) struct AcquiredSlot<'a> {
     guard: std::sync::MutexGuard<'a, CudaStreamSlot>,
     api: &'a CudaDriverApi,
+    active_slots: &'a AtomicUsize,
     max_dev_scratch_bytes: usize,
     acquired_at: Option<Instant>,
 }
@@ -1413,9 +1419,9 @@ impl<'a> std::ops::DerefMut for AcquiredSlot<'a> {
 
 impl<'a> Drop for AcquiredSlot<'a> {
     fn drop(&mut self) {
+        self.active_slots.fetch_sub(1, Ordering::Relaxed);
         if let Some(t0) = self.acquired_at {
             PROF_SLOT_HELD_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
-            PROF_ACTIVE_SLOTS.fetch_sub(1, Ordering::Relaxed);
         }
         unsafe {
             self.guard
@@ -1842,6 +1848,7 @@ impl CudaResidEngine {
                 vram_pool_budget_bytes,
                 max_dev_scratch_bytes,
                 slots,
+                active_slots: AtomicUsize::new(0),
                 slot_cursor: AtomicUsize::new(0),
                 recycled_dry_slots: Arc::new(Mutex::new(Vec::new())),
                 recycled_stft_slots: Arc::new(Mutex::new(Vec::new())),
@@ -1863,15 +1870,16 @@ impl CudaResidEngine {
         }
         let prof_on = cuda_prof_enabled();
         let make_slot = |guard| {
+            let c = self.active_slots.fetch_add(1, Ordering::Relaxed) + 1;
             let acquired_at = if prof_on {
-                let c = PROF_ACTIVE_SLOTS.fetch_add(1, Ordering::Relaxed) + 1;
-                PROF_CONC_SUM.fetch_add(c, Ordering::Relaxed);
+                let c_u64 = c as u64;
+                PROF_CONC_SUM.fetch_add(c_u64, Ordering::Relaxed);
                 PROF_CONC_SAMPLES.fetch_add(1, Ordering::Relaxed);
                 let mut mx = PROF_MAX_CONC_SLOTS.load(Ordering::Relaxed);
-                while c > mx {
+                while c_u64 > mx {
                     match PROF_MAX_CONC_SLOTS.compare_exchange_weak(
                         mx,
-                        c,
+                        c_u64,
                         Ordering::Relaxed,
                         Ordering::Relaxed,
                     ) {
@@ -1886,6 +1894,7 @@ impl CudaResidEngine {
             AcquiredSlot {
                 guard,
                 api: &self.api,
+                active_slots: &self.active_slots,
                 max_dev_scratch_bytes: self.max_dev_scratch_bytes,
                 acquired_at,
             }
