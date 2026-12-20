@@ -5201,7 +5201,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_analytic_filter_lo
 // Uses N/2 half-size real-FFT packing (fft_len <= 8192 inside 32.7 KB SMEM!)
 // ============================================================================
 
-__device__ void drum_hann_fft_pow(
+__device__ __noinline__ void drum_hann_fft_pow(
     const float* __restrict__ wav,
     int n_samples,
     int i0,
@@ -5238,7 +5238,6 @@ __device__ void drum_hann_fft_pow(
     const float two_pi_n = -2.0f * 3.14159265358979323846f / (float)fft_len;
     float p_lo[9];
     float p_hi[9];
-    #pragma unroll
     for (int it = 0; it < 9; ++it) {
         const int k = tid + it * bdim;
         if (k <= half_m) {
@@ -5273,7 +5272,6 @@ __device__ void drum_hann_fft_pow(
     __syncthreads();
 
     float* s_pow = (float*)s_fft;
-    #pragma unroll
     for (int it = 0; it < 9; ++it) {
         const int k = tid + it * bdim;
         if (k <= half_m) {
@@ -5291,7 +5289,7 @@ __device__ void drum_hann_fft_pow(
     __syncthreads();
 }
 
-__device__ void drum_eval_window_stats(
+__device__ __noinline__ void drum_eval_window_stats(
     const float* __restrict__ wav,
     int n_samples,
     float inv_peak,
@@ -5534,7 +5532,222 @@ __device__ __noinline__ float drum_eval_fine_mod_ring(
     return fine_mod_ring;
 }
 
-extern "C" __global__ __launch_bounds__(256) void resid_fp_eval_drum_loss_batch(
+struct DrumSmem {
+    float2 s_fft[4097]; // 32,776 B; chatter arrays overlay s_fft[1024..] safely (chatter fft <= 1024)
+    float  s_red[256];
+    float  erb_trans[24];
+    float  erb_body[24];
+    float  erb_tail[24];
+    float  fine_spec_db[48];
+    float  fine_pow_sum[48];
+    float  env_curve[20];
+    float  far_tail_curve[6];
+    float  band_ratios[3];
+    float  f0_curve[8];
+    float  centroid_curve[8];
+    float  traj_rms[8];
+    int32_t traj_s0[8];
+    int32_t traj_s1[8];
+    float  f[16];
+};
+
+__device__ __noinline__ void drum_loss_corr_tid0(
+    const DrumRefFeaturesGpu* __restrict__ rf,
+    DrumSmem* D_ptr
+) {
+    const DrumSmem& D = *D_ptr;
+    auto pearson_3 = [](const float* a0, const float* b0, int n0,
+                        const float* a1, const float* b1, int n1,
+                        const float* a2, const float* b2, int n2) -> float {
+        float sa = 0.0f, sb = 0.0f;
+        const int n = n0 + n1 + n2;
+        #pragma unroll 1
+        for (int i = 0; i < n0; ++i) { sa += __ldg(&a0[i]); sb += b0[i]; }
+        #pragma unroll 1
+        for (int i = 0; i < n1; ++i) { sa += __ldg(&a1[i]); sb += b1[i]; }
+        #pragma unroll 1
+        for (int i = 0; i < n2; ++i) { sa += __ldg(&a2[i]); sb += b2[i]; }
+        const float inv_n = 1.0f / (float)n;
+        const float ma = sa * inv_n, mb = sb * inv_n;
+        float cov = 0.0f, va = 0.0f, vb = 0.0f;
+        #pragma unroll 1
+        for (int i = 0; i < n0; ++i) { const float da = __ldg(&a0[i]) - ma, db = b0[i] - mb; cov += da*db; va += da*da; vb += db*db; }
+        #pragma unroll 1
+        for (int i = 0; i < n1; ++i) { const float da = __ldg(&a1[i]) - ma, db = b1[i] - mb; cov += da*db; va += da*da; vb += db*db; }
+        #pragma unroll 1
+        for (int i = 0; i < n2; ++i) { const float da = __ldg(&a2[i]) - ma, db = b2[i] - mb; cov += da*db; va += da*da; vb += db*db; }
+        const float den = sqrtf(va * vb);
+        return (den > 1e-6f) ? fminf(fmaxf(cov / den, -1.0f), 1.0f) : 0.0f;
+    };
+    const float r_erb = pearson_3(rf->erb_trans, D.erb_trans, 24, rf->erb_body, D.erb_body, 24, rf->erb_tail, D.erb_tail, 24);
+    const float r_fine = pearson_3(rf->fine_spec_db, D.fine_spec_db, 48, nullptr, nullptr, 0, nullptr, nullptr, 0);
+    D_ptr->f[13] += 1.35f * (1.0f - fmaxf(r_erb, 0.0f))
+                  + 0.75f * (1.0f - fmaxf(r_fine, 0.0f));
+}
+
+__device__ __noinline__ void drum_loss_part1_tid0(
+    const DrumRefFeaturesGpu* __restrict__ rf,
+    const DrumMasksGpu* __restrict__ dm,
+    DrumSmem* D_ptr
+) {
+    const DrumSmem& D = *D_ptr;
+    float total = 0.0f;
+
+    {
+        float s_trans = 0.0f, s_body = 0.0f, s_tail = 0.0f, s_fine = 0.0f;
+        #pragma unroll 1
+        for (int b = 0; b < 24; ++b) {
+            s_trans += fabsf(__ldg(&rf->erb_trans[b]) - D.erb_trans[b]);
+            s_body  += fabsf(__ldg(&rf->erb_body[b])  - D.erb_body[b]);
+            s_tail  += fabsf(__ldg(&rf->erb_tail[b])  - D.erb_tail[b]);
+        }
+        #pragma unroll 1
+        for (int b = 0; b < 48; ++b) s_fine += fabsf(__ldg(&rf->fine_spec_db[b]) - D.fine_spec_db[b]);
+        total += 1.25f * (s_trans / (24.0f * 16.0f))
+               + 1.35f * (s_body  / (24.0f * 16.0f))
+               + 0.55f * (s_tail  / (24.0f * 16.0f))
+               + 0.55f * (s_fine  / (48.0f * 16.0f));
+    }
+
+    {
+        float s_ep = 0.0f, s_et = 0.0f, s_ef = 0.0f;
+        #pragma unroll 1
+        for (int i = 0; i < 5; ++i)  s_ep += fabsf(__ldg(&rf->env_curve[i]) - D.env_curve[i]);
+        #pragma unroll 1
+        for (int i = 5; i < 20; ++i) s_et += fabsf(__ldg(&rf->env_curve[i]) - D.env_curve[i]);
+        if (rf->has_far_tail != 0 && dm->has_far_tail != 0) {
+            #pragma unroll 1
+            for (int i = 0; i < 6; ++i) s_ef += fabsf(__ldg(&rf->far_tail_curve[i]) - D.far_tail_curve[i]);
+            s_ef *= (1.0f / 6.0f);
+        }
+        total += 2.60f * (s_ep * 0.20f)
+               + 1.00f * (s_et / 15.0f)
+               + 2.20f * s_ef
+               + 0.45f * fabsf(rf->decay_ratio - D.f[6]);
+    }
+
+    {
+        total += 0.70f * (fabsf(log2f(fmaxf(D.f[0], 40.0f) / fmaxf(rf->centroid_trans, 40.0f))) / 2.5f);
+        total += 1.40f * (fabsf(log2f(fmaxf(D.f[1], 40.0f) / fmaxf(rf->centroid_body,  40.0f))) / 2.5f);
+        total += 1.60f * fabsf(rf->flatness_trans - D.f[2]);
+        total += 1.40f * fabsf(rf->flatness_body  - D.f[3]);
+        total += 1.10f * fabsf(rf->crest_trans - D.f[4]);
+        total += 1.00f * fabsf(rf->crest_body  - D.f[5]);
+        total += 1.80f * ((fabsf(rf->band_ratios[0] - D.band_ratios[0])
+            + fabsf(rf->band_ratios[1] - D.band_ratios[1])
+            + fabsf(rf->band_ratios[2] - D.band_ratios[2])) / 3.0f);
+    }
+
+    {
+        const float am_r = rf->am_chatter;
+        const float am_c = D.f[8];
+        total += 2.50f * fmaxf(am_c - am_r - 0.03f, 0.0f);
+        if (am_r > 0.12f) total += 1.80f * fmaxf(am_r * 0.70f - am_c, 0.0f);
+        total += 2.50f * fmaxf(D.f[9] - rf->hf_band_chatter - 0.05f, 0.0f);
+    }
+
+    D_ptr->f[13] = total;
+}
+
+__device__ __noinline__ void drum_loss_part2_tid0(
+    const DrumRefFeaturesGpu* __restrict__ rf,
+    DrumSmem* D_ptr
+) {
+    const DrumSmem& D = *D_ptr;
+    float total = D_ptr->f[13];
+
+    {
+        const float tonal_f0_w = fminf(fmaxf((0.22f - rf->flatness_body) / 0.07f, 0.0f), 1.0f);
+        float cl_sum = 0.0f, f0_sum = 0.0f;
+        int cl_cnt = 0, f0_cnt = 0;
+        #pragma unroll 1
+        for (int k = 0; k < 8; ++k) {
+            const float rc = __ldg(&rf->centroid_curve[k]);
+            if (rc > 0.0f) {
+                const float cc = D.centroid_curve[k];
+                cl_sum += (cc > 0.0f) ? (fabsf(cc - rc) / 2.5f) : 1.0f;
+                cl_cnt++;
+            }
+            const float rfk = __ldg(&rf->f0_curve[k]);
+            if (rfk > 0.0f) {
+                const float cfk = D.f0_curve[k];
+                f0_sum += (cfk > 0.0f) ? (fabsf(cfk - rfk) / 2.0f) : 1.0f;
+                f0_cnt++;
+            }
+        }
+        if (cl_cnt > 0) total += 0.65f * (cl_sum / (float)cl_cnt);
+        if (f0_cnt > 0) total += tonal_f0_w * (0.90f * (f0_sum / (float)f0_cnt));
+
+        float cs_sum = 0.0f, fs_sum = 0.0f;
+        int cs_cnt = 0, fs_cnt = 0;
+        #pragma unroll 1
+        for (int k = 0; k < 7; ++k) {
+            const float rc0 = __ldg(&rf->centroid_curve[k]), rc1 = __ldg(&rf->centroid_curve[k + 1]);
+            if (rc0 > 0.0f && rc1 > 0.0f) {
+                const float cc0 = D.centroid_curve[k], cc1 = D.centroid_curve[k + 1];
+                const float cd = (cc0 > 0.0f && cc1 > 0.0f) ? (cc1 - cc0) : 0.0f;
+                cs_sum += fabsf(cd - (rc1 - rc0)) / 1.5f;
+                cs_cnt++;
+            }
+            const float rf0 = __ldg(&rf->f0_curve[k]), rf1 = __ldg(&rf->f0_curve[k + 1]);
+            if (rf0 > 0.0f && rf1 > 0.0f) {
+                const float cf0 = D.f0_curve[k], cf1 = D.f0_curve[k + 1];
+                const float cd = (cf0 > 0.0f && cf1 > 0.0f) ? (cf1 - cf0) : 0.0f;
+                fs_sum += fabsf(cd - (rf1 - rf0));
+                fs_cnt++;
+            }
+        }
+        if (cs_cnt > 0) total += 0.85f * (cs_sum / (float)cs_cnt);
+        if (fs_cnt > 0) total += tonal_f0_w * (1.25f * (fs_sum / (float)fs_cnt));
+    }
+
+    {
+        float ref_bp = 0.0f, ref_tp = 0.0f;
+        #pragma unroll 1
+        for (int b = 0; b < 24; ++b) {
+            const float vb = __ldg(&rf->erb_body[b]); if (vb > ref_bp) ref_bp = vb;
+            const float vt = __ldg(&rf->erb_trans[b]); if (vt > ref_tp) ref_tp = vt;
+        }
+        float max_inv_b = 0.0f, max_miss_b = 0.0f, max_dev_b = 0.0f;
+        #pragma unroll 1
+        for (int b = 0; b < 24; ++b) {
+            const float rl = __ldg(&rf->erb_body[b]), cl = D.erb_body[b];
+            if (cl > rl) {
+                const float qw = fminf(fmaxf((ref_bp - rl) / 6.0f, 0.0f), 1.0f);
+                const float ex = ((cl - rl) / 16.0f) * qw;
+                if (ex > max_inv_b) max_inv_b = ex;
+            } else if (rl > cl && ref_bp > 1e-3f) {
+                const float pw = fminf(fmaxf(1.0f - (ref_bp - rl) / 14.0f, 0.0f), 1.0f);
+                const float ms = ((rl - cl) / 16.0f) * pw;
+                if (ms > max_miss_b) max_miss_b = ms;
+            }
+            const float bd = fabsf(rl - cl) / 16.0f;
+            if (bd > max_dev_b) max_dev_b = bd;
+            const float rlt = __ldg(&rf->erb_trans[b]), clt = D.erb_trans[b];
+            if (rlt > clt && ref_tp > 1e-3f) {
+                const float pwt = fminf(fmaxf(1.0f - (ref_tp - rlt) / 14.0f, 0.0f), 1.0f);
+                const float mt = ((rlt - clt) / 16.0f) * pwt;
+                if (mt > max_miss_b) max_miss_b = mt;
+            }
+            const float td = fabsf(rlt - clt) / 16.0f;
+            if (td > max_dev_b) max_dev_b = td;
+        }
+        total += 1.80f * max_inv_b + 1.40f * max_miss_b + 0.45f * max_dev_b * max_dev_b;
+    }
+
+    {
+        const float broadband_w = fminf(fmaxf((rf->flatness_body - 0.10f) / 0.15f, 0.0f), 1.0f);
+        const float flat_def = fmaxf(rf->flatness_body - D.f[3] - 0.04f, 0.0f);
+        const float crest_ex = fmaxf(D.f[5] - rf->crest_body - 0.08f, 0.0f);
+        total += broadband_w * (2.20f * flat_def * flat_def + 2.50f * crest_ex * crest_ex);
+        const float fmr_ex = fmaxf(D.f[12] - rf->fine_mod_ring - 0.04f, 0.0f);
+        total += 1.40f * fmr_ex * fmr_ex + 0.35f * fmr_ex;
+    }
+
+    D_ptr->f[13] = total;
+}
+
+extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_eval_drum_loss_batch(
     const float* __restrict__ samples_in,      // [batch_size * sample_note_stride]
     const DrumRefFeaturesGpu* __restrict__ ref_feats,
     const DrumMasksGpu* __restrict__ masks_arr,
@@ -5554,24 +5767,6 @@ extern "C" __global__ __launch_bounds__(256) void resid_fp_eval_drum_loss_batch(
     const int n_samples = dm->n_samples;
     const float* __restrict__ wav = samples_in + (size_t)job.wav_idx * (size_t)sample_note_stride;
 
-    struct DrumSmem {
-        float2 s_fft[4097]; // 32,776 B; chatter arrays overlay s_fft[1024..] safely (chatter fft <= 1024)
-        float  s_red[256];
-        float  erb_trans[24];
-        float  erb_body[24];
-        float  erb_tail[24];
-        float  fine_spec_db[48];
-        float  fine_pow_sum[48];
-        float  env_curve[20];
-        float  far_tail_curve[6];
-        float  band_ratios[3];
-        float  f0_curve[8];
-        float  centroid_curve[8];
-        float  traj_rms[8];
-        int32_t traj_s0[8];
-        int32_t traj_s1[8];
-        float  f[16];
-    };
     __shared__ DrumSmem D;
 
     // 0. Peak amplitude check
@@ -5956,167 +6151,8 @@ extern "C" __global__ __launch_bounds__(256) void resid_fp_eval_drum_loss_batch(
 
     // 7. Compute scalar compute_drum_patch_loss on thread 0
     if (tid != 0) return;
-
-    float s_trans = 0.0f, s_body = 0.0f, s_tail = 0.0f, s_fine = 0.0f;
-    for (int b = 0; b < 24; ++b) {
-        s_trans += fabsf(__ldg(&rf->erb_trans[b]) - D.erb_trans[b]);
-        s_body  += fabsf(__ldg(&rf->erb_body[b])  - D.erb_body[b]);
-        s_tail  += fabsf(__ldg(&rf->erb_tail[b])  - D.erb_tail[b]);
-    }
-    for (int b = 0; b < 48; ++b) s_fine += fabsf(__ldg(&rf->fine_spec_db[b]) - D.fine_spec_db[b]);
-    const float d_trans = s_trans / (24.0f * 16.0f);
-    const float d_body  = s_body  / (24.0f * 16.0f);
-    const float d_tail  = s_tail  / (24.0f * 16.0f);
-    const float d_fine  = s_fine  / (48.0f * 16.0f);
-
-    float s_ep = 0.0f, s_et = 0.0f, s_ef = 0.0f;
-    for (int i = 0; i < 5; ++i)  s_ep += fabsf(__ldg(&rf->env_curve[i]) - D.env_curve[i]);
-    for (int i = 5; i < 20; ++i) s_et += fabsf(__ldg(&rf->env_curve[i]) - D.env_curve[i]);
-    if (rf->has_far_tail != 0 && dm->has_far_tail != 0) {
-        for (int i = 0; i < 6; ++i) s_ef += fabsf(__ldg(&rf->far_tail_curve[i]) - D.far_tail_curve[i]);
-        s_ef *= (1.0f / 6.0f);
-    }
-    const float d_env_punch = s_ep * 0.20f;
-    const float d_env_tail  = s_et / 15.0f;
-    const float d_dec = fabsf(rf->decay_ratio - D.f[6]);
-
-    const float d_cent_t = fabsf(log2f(fmaxf(D.f[0], 40.0f) / fmaxf(rf->centroid_trans, 40.0f))) / 2.5f;
-    const float d_cent_b = fabsf(log2f(fmaxf(D.f[1], 40.0f) / fmaxf(rf->centroid_body,  40.0f))) / 2.5f;
-    const float d_flat_t = fabsf(rf->flatness_trans - D.f[2]);
-    const float d_flat_b = fabsf(rf->flatness_body  - D.f[3]);
-    const float d_crest_t = fabsf(rf->crest_trans - D.f[4]);
-    const float d_crest_b = fabsf(rf->crest_body  - D.f[5]);
-    const float d_bands = (fabsf(rf->band_ratios[0] - D.band_ratios[0])
-        + fabsf(rf->band_ratios[1] - D.band_ratios[1])
-        + fabsf(rf->band_ratios[2] - D.band_ratios[2])) / 3.0f;
-
-    const float d_am_chatter = fmaxf(D.f[8] - rf->am_chatter - 0.03f, 0.0f);
-    const float d_am_missing = (rf->am_chatter > 0.12f) ? fmaxf(rf->am_chatter * 0.70f - D.f[8], 0.0f) : 0.0f;
-    const float d_hf_chatter = fmaxf(D.f[9] - rf->hf_band_chatter - 0.05f, 0.0f);
-
-    float cl_sum = 0.0f, f0_sum = 0.0f; int cl_cnt = 0, f0_cnt = 0;
-    for (int k = 0; k < 8; ++k) {
-        const float rc = __ldg(&rf->centroid_curve[k]);
-        if (rc > 0.0f) {
-            const float cc = D.centroid_curve[k];
-            cl_sum += (cc > 0.0f) ? (fabsf(cc - rc) / 2.5f) : 1.0f;
-            cl_cnt++;
-        }
-        const float rfk = __ldg(&rf->f0_curve[k]);
-        if (rfk > 0.0f) {
-            const float cfk = D.f0_curve[k];
-            f0_sum += (cfk > 0.0f) ? (fabsf(cfk - rfk) / 2.0f) : 1.0f;
-            f0_cnt++;
-        }
-    }
-    const float d_cent_traj = (cl_cnt > 0) ? (cl_sum / (float)cl_cnt) : 0.0f;
-    const float d_f0_traj   = (f0_cnt > 0) ? (f0_sum / (float)f0_cnt) : 0.0f;
-
-    float cs_sum = 0.0f, fs_sum = 0.0f; int cs_cnt = 0, fs_cnt = 0;
-    for (int k = 0; k < 7; ++k) {
-        const float rc0 = __ldg(&rf->centroid_curve[k]), rc1 = __ldg(&rf->centroid_curve[k + 1]);
-        if (rc0 > 0.0f && rc1 > 0.0f) {
-            const float cc0 = D.centroid_curve[k], cc1 = D.centroid_curve[k + 1];
-            const float cd = (cc0 > 0.0f && cc1 > 0.0f) ? (cc1 - cc0) : 0.0f;
-            cs_sum += fabsf(cd - (rc1 - rc0)) / 1.5f;
-            cs_cnt++;
-        }
-        const float rf0 = __ldg(&rf->f0_curve[k]), rf1 = __ldg(&rf->f0_curve[k + 1]);
-        if (rf0 > 0.0f && rf1 > 0.0f) {
-            const float cf0 = D.f0_curve[k], cf1 = D.f0_curve[k + 1];
-            const float cd = (cf0 > 0.0f && cf1 > 0.0f) ? (cf1 - cf0) : 0.0f;
-            fs_sum += fabsf(cd - (rf1 - rf0));
-            fs_cnt++;
-        }
-    }
-    const float d_cent_slope = (cs_cnt > 0) ? (cs_sum / (float)cs_cnt) : 0.0f;
-    const float d_f0_slope   = (fs_cnt > 0) ? (fs_sum / (float)fs_cnt) : 0.0f;
-
-    float ref_bp = 0.0f, ref_tp = 0.0f;
-    for (int b = 0; b < 24; ++b) {
-        const float vb = __ldg(&rf->erb_body[b]); if (vb > ref_bp) ref_bp = vb;
-        const float vt = __ldg(&rf->erb_trans[b]); if (vt > ref_tp) ref_tp = vt;
-    }
-    float max_inv_b = 0.0f, max_miss_b = 0.0f, max_dev_b = 0.0f;
-    for (int b = 0; b < 24; ++b) {
-        const float rl = __ldg(&rf->erb_body[b]), cl = D.erb_body[b];
-        if (cl > rl) {
-            const float qw = fminf(fmaxf((ref_bp - rl) / 6.0f, 0.0f), 1.0f);
-            const float ex = ((cl - rl) / 16.0f) * qw;
-            if (ex > max_inv_b) max_inv_b = ex;
-        } else if (rl > cl && ref_bp > 1e-3f) {
-            const float pw = fminf(fmaxf(1.0f - (ref_bp - rl) / 14.0f, 0.0f), 1.0f);
-            const float ms = ((rl - cl) / 16.0f) * pw;
-            if (ms > max_miss_b) max_miss_b = ms;
-        }
-        const float bd = fabsf(rl - cl) / 16.0f;
-        if (bd > max_dev_b) max_dev_b = bd;
-        const float rlt = __ldg(&rf->erb_trans[b]), clt = D.erb_trans[b];
-        if (rlt > clt && ref_tp > 1e-3f) {
-            const float pwt = fminf(fmaxf(1.0f - (ref_tp - rlt) / 14.0f, 0.0f), 1.0f);
-            const float mt = ((rlt - clt) / 16.0f) * pwt;
-            if (mt > max_miss_b) max_miss_b = mt;
-        }
-        const float td = fabsf(rlt - clt) / 16.0f;
-        if (td > max_dev_b) max_dev_b = td;
-    }
-    const float tonal_f0_w = fminf(fmaxf((0.22f - rf->flatness_body) / 0.07f, 0.0f), 1.0f);
-    const float broadband_w = fminf(fmaxf((rf->flatness_body - 0.10f) / 0.15f, 0.0f), 1.0f);
-    const float flat_def = fmaxf(rf->flatness_body - D.f[3] - 0.04f, 0.0f);
-    const float crest_ex = fmaxf(D.f[5] - rf->crest_body - 0.08f, 0.0f);
-    const float narrowband_tone_pen = broadband_w * (2.20f * flat_def * flat_def + 2.50f * crest_ex * crest_ex);
-    const float fmr_ex = fmaxf(D.f[12] - rf->fine_mod_ring - 0.04f, 0.0f);
-    const float fmr_pen = 1.40f * fmr_ex * fmr_ex + 0.35f * fmr_ex;
-
-    // Pearson correlation over 72 ERB bands (trans+body+tail) and 48 fine bins
-    auto pearson_arr = [](const float* a0, const float* b0, int n0,
-                          const float* a1, const float* b1, int n1,
-                          const float* a2, const float* b2, int n2) -> float {
-        float sa = 0.0f, sb = 0.0f; int n = n0 + n1 + n2;
-        for (int i = 0; i < n0; ++i) { sa += __ldg(&a0[i]); sb += b0[i]; }
-        for (int i = 0; i < n1; ++i) { sa += __ldg(&a1[i]); sb += b1[i]; }
-        for (int i = 0; i < n2; ++i) { sa += __ldg(&a2[i]); sb += b2[i]; }
-        const float inv_n = 1.0f / (float)n;
-        const float ma = sa * inv_n, mb = sb * inv_n;
-        float cov = 0.0f, va = 0.0f, vb = 0.0f;
-        for (int i = 0; i < n0; ++i) { const float da = __ldg(&a0[i]) - ma, db = b0[i] - mb; cov += da*db; va += da*da; vb += db*db; }
-        for (int i = 0; i < n1; ++i) { const float da = __ldg(&a1[i]) - ma, db = b1[i] - mb; cov += da*db; va += da*da; vb += db*db; }
-        for (int i = 0; i < n2; ++i) { const float da = __ldg(&a2[i]) - ma, db = b2[i] - mb; cov += da*db; va += da*da; vb += db*db; }
-        const float den = sqrtf(va * vb);
-        return (den > 1e-6f) ? fminf(fmaxf(cov / den, -1.0f), 1.0f) : 0.0f;
-    };
-    const float r_erb = pearson_arr(rf->erb_trans, D.erb_trans, 24, rf->erb_body, D.erb_body, 24, rf->erb_tail, D.erb_tail, 24);
-    const float r_fine = pearson_arr(rf->fine_spec_db, D.fine_spec_db, 48, nullptr, nullptr, 0, nullptr, nullptr, 0);
-    const float d_corr_erb = 1.0f - fmaxf(r_erb, 0.0f);
-    const float d_corr_fine = 1.0f - fmaxf(r_fine, 0.0f);
-
-    out_losses[j] = 1.25f * d_trans
-        + 1.35f * d_body
-        + 0.55f * d_tail
-        + 0.55f * d_fine
-        + 2.60f * d_env_punch
-        + 1.00f * d_env_tail
-        + 2.20f * s_ef
-        + 0.45f * d_dec
-        + 0.70f * d_cent_t
-        + 1.40f * d_cent_b
-        + 1.60f * d_flat_t
-        + 1.40f * d_flat_b
-        + 1.10f * d_crest_t
-        + 1.00f * d_crest_b
-        + 1.80f * d_bands
-        + 2.50f * d_am_chatter
-        + 1.80f * d_am_missing
-        + 2.50f * d_hf_chatter
-        + 0.65f * d_cent_traj
-        + 0.85f * d_cent_slope
-        + tonal_f0_w * (0.90f * d_f0_traj + 1.25f * d_f0_slope)
-        + 1.80f * max_inv_b
-        + 1.40f * max_miss_b
-        + 0.45f * max_dev_b * max_dev_b
-        + 1.35f * d_corr_erb
-        + 0.75f * d_corr_fine
-        + narrowband_tone_pen
-        + job.tonal_noise_pen
-        + fmr_pen;
+    drum_loss_part1_tid0(rf, dm, &D);
+    drum_loss_part2_tid0(rf, &D);
+    drum_loss_corr_tid0(rf, &D);
+    out_losses[j] = D.f[13] + __ldg(&jobs[j].tonal_noise_pen);
 }
