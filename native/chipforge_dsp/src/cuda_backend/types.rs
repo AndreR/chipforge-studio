@@ -1333,7 +1333,7 @@ mod win_types {
         pub(in crate::cuda_backend) flags: PinnedHostBuf<u8>,
         pub(in crate::cuda_backend) rm: PinnedHostBuf<f32>,
         pub(in crate::cuda_backend) n_frames: PinnedHostBuf<i32>,
-        pub(in crate::cuda_backend) dry_pad: Vec<f32>,
+        pub(in crate::cuda_backend) dry_pad: PinnedHostBuf<f32>,
         pub(in crate::cuda_backend) out_flat: Vec<f32>,
         pub(in crate::cuda_backend) ep: PinnedHostBuf<f32>,
         pub(in crate::cuda_backend) raw_pk: PinnedHostBuf<f32>,
@@ -1358,9 +1358,7 @@ mod win_types {
             if self.out_flat.capacity().saturating_mul(std::mem::size_of::<f32>()) > MAX_HOST_VEC_BYTES {
                 self.out_flat = Vec::new();
             }
-            if self.dry_pad.capacity().saturating_mul(std::mem::size_of::<f32>()) > MAX_HOST_VEC_BYTES {
-                self.dry_pad = Vec::new();
-            }
+            self.dry_pad.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.ctrl.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.freq.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.pw.trim_if_oversized(api, MAX_PINNED_BYTES);

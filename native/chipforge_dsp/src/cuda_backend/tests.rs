@@ -3411,4 +3411,109 @@ fn test_spread_pen_multi_sample_gpu_parity() {
         gpu_losses[0]
     );
 }
+
+#[test]
+fn test_tri_rm_ring_mod_ratio_gpu_cpu_parity() {
+    use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
+    let Some(eng) = require_cuda_engine_or_skip("test_tri_rm_ring_mod_ratio_gpu_cpu_parity") else {
+        return;
+    };
+    let sr = 22050u32;
+    let renderer = crate::sid_model::FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let pitch = 60i32;
+    let gate_sec = 0.45f64;
+    let ratios = [1.414f32, 1.5, 2.0, 2.756];
+
+    let mut genomes = Vec::with_capacity(ratios.len());
+    let mut jobs = Vec::with_capacity(ratios.len());
+    let mut cpu_feats = Vec::with_capacity(ratios.len());
+    let mut max_nf = 0usize;
+    for &ratio in &ratios {
+        let mut g = SidGenome::default();
+        g.ad = 0x05;
+        g.sr = 0xA6;
+        g.gatetimer = 2;
+        g.firstwave = 0xFF;
+        g.pt_init = 0x0400;
+        g.wt_len = 1;
+        g.wt_wave[0] = 0x15;
+        g.wt_note[0] = 0x00;
+        g.ring_mod_ratio = ratio;
+        let vf = renderer.build_voice_frames_ex(&g, pitch, gate_sec, 1.0, 1, true, None, None, 0.0);
+        let (wav, ep, rp) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &g, pitch, gate_sec, 1.0, 1, None, true, false, None, None,
+        );
+        let nf = vf.n_frames.max(1);
+        max_nf = max_nf.max(nf);
+        cpu_feats.push(compute_audio_features_with_peak(&wav, sr, pitch, Some(gate_sec), ep, Some(rp), 0));
+        jobs.push(GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: vec![0xFF; nf],
+            frame_res: vec![0; nf],
+            frame_fmode: vec![0x90; nf],
+            voice_is_filtered: false,
+            trim_test_f0: vf.has_test_f0,
+            ring_mod_ratio: ratio,
+        });
+        genomes.push(g);
+    }
+
+    let n_out = max_nf * spf;
+    let (gpu_wavs, gpu_eps, gpu_rps) = eng
+        .render_fused_batch_with_peaks_ex(&jobs, max_nf, spf, n_out, sr, false, false, true)
+        .expect("render_fused_batch_with_peaks_ex (tri_rm) failed");
+
+    let ref_h = eng.upload_ref_features(&cpu_feats[..1]).expect("upload_ref_features failed");
+    let gpu_losses = eng
+        .render_fused_losses_batch_ex(
+            &jobs,
+            &ref_h,
+            &genomes,
+            &[pitch; 4],
+            &[Some(gate_sec); 4],
+            &[1.0f32],
+            None,
+            max_nf,
+            spf,
+            n_out,
+            sr,
+            false,
+            false,
+            true,
+            0.0,
+            1,
+            false,
+            false,
+        )
+        .expect("render_fused_losses_batch_ex (tri_rm) failed");
+
+    for (i, &ratio) in ratios.iter().enumerate() {
+        let g_feat = compute_audio_features_with_peak(
+            &gpu_wavs[i], sr, pitch, Some(gate_sec), gpu_eps[i], Some(gpu_rps[i]), 0,
+        );
+        let cpu_l = compute_patch_loss(&cpu_feats[..1], &[cpu_feats[i].clone()], &genomes[i], &[1.0], 0.0);
+        let g_cpu_l = compute_patch_loss(&cpu_feats[..1], &[g_feat], &genomes[i], &[1.0], 0.0);
+        let diff_wav_feat = (g_cpu_l - cpu_l).abs();
+        let diff_gpu_loss = (gpu_losses[i] - cpu_l).abs();
+        println!(
+            "tri_rm ratio={ratio:.3}: cpu={cpu_l:.5} gpu_wav={g_cpu_l:.5} gpu_loss={:.5} diff_w={diff_wav_feat:.2e} diff_l={diff_gpu_loss:.2e}",
+            gpu_losses[i]
+        );
+        assert!(
+            diff_wav_feat < 1e-3 && diff_gpu_loss < 1e-3,
+            "tri_rm ratio={ratio:.3} parity mismatch: cpu={cpu_l:.5} gpu_wav={g_cpu_l:.5} gpu_loss={:.5}",
+            gpu_losses[i]
+        );
+    }
+    // Distinct non-default ring_mod_ratio values must yield non-trivial distinct waveforms/losses vs 1.414.
+    assert!(
+        gpu_losses[1..].iter().any(|&l| (l - gpu_losses[0]).abs() > 1e-2),
+        "Expected ring_mod_ratio to audibly change 0x15 Triangle-RingMod loss: {gpu_losses:?}"
+    );
+}
 }

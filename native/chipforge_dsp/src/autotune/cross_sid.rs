@@ -7732,15 +7732,66 @@ pub fn refine_cross_sid_mod_variants_ex(
         }
     }
 
-    let polish_cross_mod = |init: Vec<CrossSidLayerSpec>,
+    let polish_cross_mod = |init: &[CrossSidLayerSpec],
                             mut cur_l: f32,
                             n_steps: usize,
                             seed: u64|
      -> (f32, Vec<CrossSidLayerSpec>) {
         let mut rng = SmallRng::seed_from_u64(seed);
-        let mut cur = init;
+        let mut cur = init.to_vec();
         let k_len = cur.len();
         let modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
+        let n_s = samples.len();
+        let mut layer_wavs: Vec<Vec<Vec<f32>>> = Vec::with_capacity(k_len);
+        let mut layer_peaks: Vec<Vec<f32>> = Vec::with_capacity(k_len);
+        let mut layer_raw_peaks: Vec<Vec<f32>> = Vec::with_capacity(k_len);
+        for l in &cur {
+            let (w, p, rp) = render_layer_wavs_with_peak(
+                &l.genome, &l.filter, l.detune_cents, samples, ref_feats, renderer, final_aa,
+            );
+            layer_wavs.push(w);
+            layer_peaks.push(p);
+            layer_raw_peaks.push(rp);
+        }
+        let eval_cached = |layers: &[CrossSidLayerSpec],
+                           lw: &[Vec<Vec<f32>>],
+                           lp: &[Vec<f32>],
+                           lrp: &[Vec<f32>],
+                           override_k: Option<(usize, &[Vec<f32>], &[f32], &[f32])>|
+         -> f32 {
+            if n_s == 0 {
+                return eval_layers(layers);
+            }
+            match layers.len() {
+                2 => eval_joint_layers_with_cache(
+                    &[lw[0].clone(), lw[1].clone()],
+                    &[lp[0].clone(), lp[1].clone()],
+                    &[lrp[0].clone(), lrp[1].clone()],
+                    &[layers[0], layers[1]],
+                    override_k,
+                    samples,
+                    ref_feats,
+                    &dyns,
+                    renderer.sr,
+                    multispeed,
+                    brightness,
+                ),
+                3 => eval_joint_layers_with_cache(
+                    &[lw[0].clone(), lw[1].clone(), lw[2].clone()],
+                    &[lp[0].clone(), lp[1].clone(), lp[2].clone()],
+                    &[lrp[0].clone(), lrp[1].clone(), lrp[2].clone()],
+                    &[layers[0], layers[1], layers[2]],
+                    override_k,
+                    samples,
+                    ref_feats,
+                    &dyns,
+                    renderer.sr,
+                    multispeed,
+                    brightness,
+                ),
+                _ => eval_layers(layers),
+            }
+        };
         for _ in 0..n_steps {
             let mut nxt = cur.clone();
             let pick = rng.random_range(0..k_len);
@@ -7748,11 +7799,13 @@ pub fn refine_cross_sid_mod_variants_ex(
             if pick == 0 && act >= 60 {
                 continue;
             }
+            let mut synth_changed = false;
             if act < 25 {
                 nxt[pick].vol = (nxt[pick].vol as i32 + rng.random_range(-4..=4)).clamp(2, 15) as u8;
             } else if pick == 0 && act < 40 {
                 let delta = rng.random_range(-0.20f32..=0.20f32);
                 nxt[0].genome.ring_mod_ratio = (nxt[0].genome.ring_mod_ratio + delta).clamp(0.35, 6.0);
+                synth_changed = true;
             } else if act < 60 {
                 let f = &mut nxt[pick].filter;
                 if f.filt_enabled == 0 {
@@ -7775,6 +7828,7 @@ pub fn refine_cross_sid_mod_variants_ex(
                     }
                     crate::shared_opt::sanitize_filter_spec(f);
                 }
+                synth_changed = true;
             } else if pick > 0 && act < 80 {
                 let g = &mut nxt[pick].genome;
                 let a = ((g.ad >> 4) as i32 + rng.random_range(-2..=2)).clamp(0, 15) as u8;
@@ -7786,16 +7840,51 @@ pub fn refine_cross_sid_mod_variants_ex(
                 enforce_nohr_noise_invariant(g, ms);
                 clamp_cmd_setsr_invariant(g);
                 strip_ringmod_sync_bits(g);
+                synth_changed = true;
             } else if pick > 0 {
                 let base_semi = (nxt[pick].detune_cents / 100.0).round() * 100.0;
                 let micro = nxt[pick].detune_cents - base_semi;
                 nxt[pick].detune_cents = base_semi + (micro + rng.random_range(-5.0f32..=5.0)).clamp(-12.0, 12.0);
+                synth_changed = true;
             }
-            let lv = eval_layers(&nxt);
-            if lv.is_finite() && lv < cur_l {
-                cur_l = lv;
-                cur = nxt;
+            if !synth_changed {
+                if nxt[pick].vol == cur[pick].vol {
+                    continue;
+                }
+                let lv = eval_cached(&nxt, &layer_wavs, &layer_peaks, &layer_raw_peaks, None);
+                if lv.is_finite() && lv < cur_l {
+                    cur_l = lv;
+                    cur = nxt;
+                }
+            } else {
+                let (nw, np, nrp) = render_layer_wavs_with_peak(
+                    &nxt[pick].genome,
+                    &nxt[pick].filter,
+                    nxt[pick].detune_cents,
+                    samples,
+                    ref_feats,
+                    renderer,
+                    final_aa,
+                );
+                let lv = eval_cached(
+                    &nxt,
+                    &layer_wavs,
+                    &layer_peaks,
+                    &layer_raw_peaks,
+                    Some((pick, &nw, &np, &nrp)),
+                );
+                if lv.is_finite() && lv < cur_l {
+                    cur_l = lv;
+                    cur = nxt;
+                    layer_wavs[pick] = nw;
+                    layer_peaks[pick] = np;
+                    layer_raw_peaks[pick] = nrp;
+                }
             }
+        }
+        let exact_l = eval_layers(&cur);
+        if exact_l.is_finite() {
+            cur_l = exact_l;
         }
         (cur_l, cur)
     };
@@ -7814,7 +7903,7 @@ pub fn refine_cross_sid_mod_variants_ex(
     let mut best_4v_seed: Option<(f32, [CrossSidLayerSpec; 2])> = None;
     if let Some((init_4v_l, init_4v_layers)) = best_4v {
         let (fin_4v_l, fin_4v_vec) = polish_cross_mod(
-            init_4v_layers.to_vec(),
+            &init_4v_layers,
             init_4v_l,
             36,
             0x4C56_0001 ^ (rm_2v_g.ad as u64),
@@ -7908,7 +7997,7 @@ pub fn refine_cross_sid_mod_variants_ex(
         }
         if let Some((init_6v_l, init_6v_layers)) = best_6v {
             let (fin_6v_l, fin_6v_vec) = polish_cross_mod(
-                init_6v_layers.to_vec(),
+                &init_6v_layers,
                 init_6v_l,
                 36,
                 0x6C56_0002 ^ (rm_2v_g.ad as u64),

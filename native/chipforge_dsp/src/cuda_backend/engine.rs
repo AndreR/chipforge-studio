@@ -436,8 +436,7 @@ impl CudaStreamSlot {
             dry_wavs[0].as_ptr()
         } else {
             let dp = &mut self.host_scratch.dry_pad;
-            dp.clear();
-            dp.resize(total_dry, 0.0);
+            dp.resize_pinned_filled(&engine.api, total_dry, 0.0);
             for (bi, dw) in dry_wavs.iter().enumerate() {
                 let off = bi * expected_dry;
                 let copy_n = dw.len().min(expected_dry);
@@ -2698,7 +2697,7 @@ impl CudaResidEngine {
             .ensure(&self.api, total_fixed * std::mem::size_of::<f32>())?;
         if fixed_len > 0 {
             let dp = &mut slot.host_scratch.dry_pad;
-            dp.resize(total_fixed, 0.0);
+            dp.resize_pinned(&self.api, total_fixed, 0.0);
             for (fi, fw) in fixed_wavs.iter().enumerate() {
                 let off = fi * fixed_len;
                 dp[off..off + fixed_len].copy_from_slice(&fw[..fixed_len]);
@@ -3294,7 +3293,7 @@ impl CudaResidEngine {
         let mix_t0 = cuda_prof_enabled().then(Instant::now);
         if fixed_len > 0 {
             let dp = &mut slot.host_scratch.dry_pad;
-            dp.resize(total_fixed, 0.0);
+            dp.resize_pinned(&self.api, total_fixed, 0.0);
             for (fi, fw) in fixed_wavs.iter().enumerate() {
                 let off = fi * fixed_len;
                 dp[off..off + fixed_len].copy_from_slice(&fw[..fixed_len]);
@@ -4104,8 +4103,7 @@ impl CudaResidEngine {
         let total = batch_size * n_out_samples;
         {
             let dp = &mut slot.host_scratch.dry_pad;
-            dp.clear();
-            dp.resize(total, 0.0);
+            dp.resize_pinned_filled(&self.api, total, 0.0);
             for (i, fw) in fixed_wavs.iter().enumerate() {
                 let off = i * n_out_samples;
                 let cn = fw.len().min(n_out_samples);
