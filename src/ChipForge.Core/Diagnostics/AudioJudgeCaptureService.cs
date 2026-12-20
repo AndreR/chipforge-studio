@@ -226,6 +226,23 @@ public static class AudioJudgeCaptureService
             return sec;
         }
 
+        // Align SF2 reference origin with the MIDI quantizer (which trims leading silence before the first note)
+        // while keeping lead-in program/CC/pitch-bend events pinned to t = 0.0.
+        int firstNoteTick = int.MaxValue;
+        for (int ti = 0; ti < parsed.Tracks.Count; ti++)
+        {
+            if (byTrack is not null && byTrack.TryGetValue(ti, out var ovChk) && !ovChk.Enabled)
+                continue;
+            var trkChk = parsed.Tracks[ti];
+            for (int ni = 0; ni < trkChk.Count; ni++)
+            {
+                if (trkChk[ni].StartTick < firstNoteTick)
+                    firstNoteTick = trkChk[ni].StartTick;
+            }
+        }
+        double originSec = (firstNoteTick > 0 && firstNoteTick < int.MaxValue) ? TickToSec(firstNoteTick) : 0.0;
+        double AlignedTickToSec(int tick) => Math.Max(0.0, TickToSec(tick) - originSec);
+
         var notes = new List<NativeMidiPreviewNote>(1024);
         var ctrls = new List<NativeMidiPreviewCtrl>(1024);
         var emittedSynthChCtrls = new HashSet<int>();
@@ -267,18 +284,18 @@ public static class AudioJudgeCaptureService
                 if (isPerc)
                 {
                     if (isSourcePerc && sourceCh == 9 && emittedPercSourceCtrls.Add(sourceCh))
-                        ctrls.AddRange(PreviewAudioService.BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, TickToSec));
+                        ctrls.AddRange(PreviewAudioService.BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, AlignedTickToSec));
                 }
                 else if (!melodicOverflow && emittedSynthChCtrls.Add(ch))
                 {
-                    ctrls.AddRange(PreviewAudioService.BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, TickToSec));
+                    ctrls.AddRange(PreviewAudioService.BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, AlignedTickToSec));
                 }
             }
 
             foreach (var n in trk)
             {
-                double startSec = TickToSec(n.StartTick);
-                double endSec = TickToSec(n.StartTick + Math.Max(1, n.DurTick));
+                double startSec = AlignedTickToSec(n.StartTick);
+                double endSec = AlignedTickToSec(n.StartTick + Math.Max(1, n.DurTick));
                 double durSec = Math.Max(0.03, endSec - startSec);
                 int prog = ov?.ProgramOverride ?? n.Program;
                 notes.Add(new NativeMidiPreviewNote

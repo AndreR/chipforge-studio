@@ -433,4 +433,54 @@ public sealed class AudioJudgeStage1Tests
         full.AddRange(bassTrack);
         return full.ToArray();
     }
+
+    [Fact]
+    public void ExtractDryMidiEvents_TrimsLeadingSilenceToZero_WhilePinningLeadInControls()
+    {
+        static byte[] MakeChunk(string id, byte[] data)
+        {
+            var buf = new byte[8 + data.Length];
+            System.Text.Encoding.ASCII.GetBytes(id, buf.AsSpan(0, 4));
+            BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(4, 4), data.Length);
+            data.CopyTo(buf, 8);
+            return buf;
+        }
+
+        // Format 0, 480 ppq, 120 BPM (500_000 us/quarter): ProgramChange at tick 0, CC7 at tick 240, first note at tick 960 (1.0s).
+        var header = new byte[6];
+        BinaryPrimitives.WriteInt16BigEndian(header.AsSpan(0, 2), 0);
+        BinaryPrimitives.WriteInt16BigEndian(header.AsSpan(2, 2), 1);
+        BinaryPrimitives.WriteInt16BigEndian(header.AsSpan(4, 2), 480);
+
+        byte[] trackData =
+        [
+            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, // tick 0: 120 BPM
+            0x00, 0xC0, 73,                            // tick 0: Flute
+            0x81, 0x70, 0xB0, 0x07, 100,               // tick 240: CC7=100
+            0x85, 0x50, 0x90, 72, 100,                 // tick 960: NoteOn C5 (1.0s lead-in silence!)
+            0x83, 0x60, 0x80, 72, 0,                   // tick 1440: NoteOff C5 (0.5s dur)
+            0x00, 0xFF, 0x2F, 0x00,
+        ];
+
+        string tmpMid = Path.Combine(Path.GetTempPath(), $"cf_leadin_{Guid.NewGuid():N}.mid");
+        try
+        {
+            var full = new List<byte>();
+            full.AddRange(MakeChunk("MThd", header));
+            full.AddRange(MakeChunk("MTrk", trackData));
+            File.WriteAllBytes(tmpMid, [.. full]);
+
+            var (notes, ctrls) = AudioJudgeCaptureService.ExtractDryMidiEvents(tmpMid);
+            Assert.Single(notes);
+            Assert.InRange(notes[0].StartSec, 0f, 1e-4f);
+            Assert.InRange(notes[0].DurSec, 0.49f, 0.51f);
+            Assert.NotEmpty(ctrls);
+            Assert.All(ctrls, c => Assert.InRange(c.TimeSec, 0f, 1e-4f));
+        }
+        finally
+        {
+            if (File.Exists(tmpMid))
+                File.Delete(tmpMid);
+        }
+    }
 }
