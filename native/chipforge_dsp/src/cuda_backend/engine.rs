@@ -3544,7 +3544,7 @@ impl CudaResidEngine {
                 (&mut arg_d_sstride) as *mut i32 as *mut c_void,
             ];
 
-            let block_dim = optimal_fused_block_dim(batch_size).max(32);
+            let block_dim = optimal_fused_block_dim(batch_size);
             let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
             api.check(
                 "cuLaunchKernel(resid_fp_render_dry_batch)",
