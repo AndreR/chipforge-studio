@@ -68,12 +68,6 @@ jobs:
           curl -fsSL https://antigravity.google/cli/install.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: List available models for GEMINI_API_KEY
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          agy --settings '{"modelProvider":"gemini"}' models || true
-
       - name: Run read-only adversarial review & update rolling PR comment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -87,7 +81,7 @@ jobs:
             --skill .agents/skills/adversarial-review/SKILL.md \
             --agent-profile .agents/agents/reviewer.md \
             --schema scripts/ci/review-response.schema.json \
-            --model "${{ vars.AGY_REVIEW_MODEL }}" \
+            --model "${{ vars.AGY_REVIEW_MODEL || 'gemini-4-hydrogen-medium' }}" \
             --sandbox \
             --out .review-artifacts/review-result.json \
             --comment-out .review-artifacts/review-comment.md
