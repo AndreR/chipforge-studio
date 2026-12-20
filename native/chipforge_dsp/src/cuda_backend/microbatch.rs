@@ -38,17 +38,20 @@ pub fn gpu_batch_wait_ms() -> u64 {
     *WAIT_MS
 }
 
-/// Target accumulated job count that immediately triggers a micro-batch GPU launch
-/// (`CHIPFORGE_GPU_TARGET_BATCH`, default `4096`).
-pub fn gpu_target_batch() -> usize {
-    static TARGET: Lazy<usize> = Lazy::new(|| {
+fn gpu_target_batch_override() -> Option<usize> {
+    static OVERRIDE: Lazy<Option<usize>> = Lazy::new(|| {
         std::env::var("CHIPFORGE_GPU_TARGET_BATCH")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&v| v >= 1)
-            .unwrap_or(4096)
     });
-    *TARGET
+    *OVERRIDE
+}
+
+/// Target accumulated job count that immediately triggers a micro-batch GPU launch
+/// (`CHIPFORGE_GPU_TARGET_BATCH`, default `4096`).
+pub fn gpu_target_batch() -> usize {
+    gpu_target_batch_override().unwrap_or(4096)
 }
 
 /// Minimum deterministic batch size to route through the cross-worker micro-batcher
@@ -713,10 +716,20 @@ mod win_mb {
 
         #[inline]
         fn coalesce_wait_cap(&self) -> usize {
-            // Only wait to coalesce tiny batches smaller than ~2 waves across this GPU's SMs;
-            // larger batches already saturate the device and sleeping adds Windows timer-tick stalls.
+            // Respect explicit CHIPFORGE_GPU_TARGET_BATCH overrides verbatim.
+            if let Some(explicit) = gpu_target_batch_override() {
+                return explicit;
+            }
+            // By default, only sleep in wait_timeout(<=2 ms) for tiny sub-256 batches (e.g. 32-note
+            // callers): on Windows the default timer tick stretches brief Condvar waits to ~15 ms,
+            // and staggered ~100 ms worker launches rarely meet inside the 2 ms idle gap.
+            // Measured on 16c 1V (programs 0-15, RTX 4090, 128 SMs):
+            //   w=4:  45.46s (cap=4096) -> 40.96s (cap=256)
+            //   w=8:  31.99s (cap=4096) -> 27.34s (cap=256)
+            //   w=16: 24.56s (cap=4096) -> 22.45s (cap=256)
+            // This does NOT saturate the GPU at bdim=1; it avoids wasted leader sleep overhead.
             let sm_cap = (self.multiprocessor_count().max(1) as usize).saturating_mul(2);
-            gpu_target_batch().min(sm_cap)
+            4096usize.min(sm_cap)
         }
 
         fn wait_leader_and_drain(&self) -> Option<DrainedMicroBatch> {
