@@ -136,14 +136,36 @@ public static partial class ChannelAllocator
                 .ToList();
             rowActive[r] = distinct;
 
-            int chordBundleMinV = numCh <= 3 ? 3 : (numCh - ((numCh >= 9 && percEvents.Count >= 8) ? 1 : 0) + 1);
-            if (distinct.Count >= chordBundleMinV && rowChordSpec[r] is null)
+            int melodicCap = numCh - ((numCh >= 9 && percEvents.Count >= 8) ? 1 : 0);
+            int chordBundleMinV = numCh <= 3 ? 3 : (melodicCap + 1);
+            List<QuantizedEvent>? trackLocalPluckChord = null;
+            if (numCh > 3 && distinct.Count > melodicCap && rowChordSpec[r] is null)
             {
-                var innerPool = distinct[^1].PrefCh == 1 ? distinct.Skip(1).ToList() : distinct.Skip(1).SkipLast(1).ToList();
-                var middle = innerPool.Where(e => e.PrefCh is not (0 or 2)).OrderBy(x => x.Pitch).ToList();
-                if (middle.Count < 2 && distinct.Count >= 4)
-                    middle = distinct.Skip(1).SkipLast(1).Where(e => e.PrefCh != 0).OrderBy(x => x.Pitch).ToList();
-                var midNew = middle.Where(mv => mv.R0 == r).ToList();
+                trackLocalPluckChord = distinct
+                    .Where(e => e.R0 == r && e.PrefCh is not (0 or 2))
+                    .GroupBy(e => e.Trk)
+                    .Where(g => g.Count() >= 4
+                        && SidTables.GetInstrumentFamily(g.SelectMany(x => x.Progs).ToHashSet()) == InstrumentFamily.Pluck)
+                    .OrderByDescending(g => g.Count())
+                    .FirstOrDefault()
+                    ?.OrderBy(x => x.Pitch)
+                    .ToList();
+            }
+            if ((distinct.Count >= chordBundleMinV || trackLocalPluckChord is not null) && rowChordSpec[r] is null)
+            {
+                List<QuantizedEvent> midNew;
+                if (trackLocalPluckChord is not null)
+                {
+                    midNew = trackLocalPluckChord;
+                }
+                else
+                {
+                    var innerPool = distinct[^1].PrefCh == 1 ? distinct.Skip(1).ToList() : distinct.Skip(1).SkipLast(1).ToList();
+                    var middle = innerPool.Where(e => e.PrefCh is not (0 or 2)).OrderBy(x => x.Pitch).ToList();
+                    if (middle.Count < 2 && distinct.Count >= 4)
+                        middle = distinct.Skip(1).SkipLast(1).Where(e => e.PrefCh != 0).OrderBy(x => x.Pitch).ToList();
+                    midNew = middle.Where(mv => mv.R0 == r).ToList();
+                }
 
                 bool hasActive1RowRun = midNew.Any(mv =>
                     (mv.R1 - mv.R0) <= 1 &&
@@ -648,65 +670,120 @@ public static partial class ChannelAllocator
 
                     if (cSpec is { } cs && !chordAssigned && !canPlayTruePoly && cs.AbsIds.Contains(eid))
                     {
-                        int? arpInst = null;
-                        if (autotune)
+                        int arpCh = -1;
+                        if (numSids == 1)
                         {
-                            int secIdC = GetSecId(r);
-                            var (baseTunedC, _) = ResolveInstForEv(ev, 1, secIdC, fluteCount, isSectionTutti);
-                            arpInst = GetAutotunedChordInst(
-                                baseTunedC, cs.Ivs, cs.StepF, autotune, instruments, tables,
-                                instMaxWtRel, autotunedChordCache, maxAutotunedChords);
+                            if (!chBusy[1] || (curEvId[1] is not null && curR0[1] < r))
+                                arpCh = 1;
                         }
-                        if (arpInst is null)
+                        else
                         {
-                            string k1 = SidTables.MakeChordKey(cs.Ivs, cs.Fam, cs.StepF);
-                            string k2 = SidTables.MakeChordKey(cs.Ivs, cs.Fam);
-                            string k3 = cs.Ivs.Length >= 2 ? SidTables.MakeChordKey(cs.Ivs[..2], cs.Fam, cs.StepF) : k1;
-                            string k4 = cs.Ivs.Length >= 2 ? SidTables.MakeChordKey(cs.Ivs[..2], cs.Fam) : k2;
-                            string k5 = SidTables.MakeChordKey(cs.Ivs);
-                            if (chordInstMap.TryGetValue(k1, out int ci) ||
-                                chordInstMap.TryGetValue(k2, out ci) ||
-                                chordInstMap.TryGetValue(k3, out ci) ||
-                                chordInstMap.TryGetValue(k4, out ci) ||
-                                chordInstMap.TryGetValue(k5, out ci))
+                            int? affChipC = null;
+                            if (chipAffinityMap is not null &&
+                                chipAffinityMap.TryGetValue((GetSecId(r), SidFont.SidFontPostOptimizer.BuildProgKey(ev)), out int acValC))
                             {
-                                arpInst = ci;
+                                affChipC = acValC;
+                            }
+                            else if (ev.PrefCh is { } pCh && pCh >= 0 && pCh < numCh)
+                            {
+                                affChipC = pCh / 3;
+                            }
+
+                            int[] candChs = Enumerable.Range(0, numCh)
+                                .Where(c => c != percReservedCh)
+                                .OrderBy(c => (affChipC is { } ac && c / 3 == ac) ? 0 : 1)
+                                .ThenBy(c => (c % 3) switch { 1 => 0, 0 => 1, _ => 2 })
+                                .ToArray();
+
+                            foreach (int c in candChs)
+                            {
+                                if (!chBusy[c]) { arpCh = c; break; }
+                            }
+                            if (arpCh < 0)
+                            {
+                                foreach (int c in candChs)
+                                {
+                                    if (curEvId[c] is not null && curR0[c] < r && (c % 3) != 0)
+                                    {
+                                        arpCh = c;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (arpCh < 0)
+                            {
+                                foreach (int c in candChs)
+                                {
+                                    if (curEvId[c] is not null && curR0[c] < r)
+                                    {
+                                        arpCh = c;
+                                        break;
+                                    }
+                                }
                             }
                         }
-                        bool canUseCh1 = !chBusy[1] || (curEvId[1] is not null && curR0[1] < r);
-                        if (arpInst is { } aInst && (cs.CR1 - r) >= 2 && canUseCh1)
+
+                        if (arpCh >= 0 && (cs.CR1 - r) >= 2)
                         {
-                            int gtN = MidiParser.MidiPitchToGt(cs.BaseP, instMaxWtRel.GetValueOrDefault(aInst, 0));
-                            chRows[1][r].Note = (byte)gtN;
-                            chRows[1][r].Inst = (byte)aInst;
-                            var insDefC = instruments[aInst - 1];
-                            int minSC = Math.Min(4, insDefC.BaseS);
-                            int scaledSc = Math.Max(minSC, Math.Min(insDefC.BaseS, (int)(insDefC.BaseS * cs.CDyn + 0.5)));
-                            if (scaledSc < insDefC.BaseS)
+                            int? arpInst = null;
+                            if (autotune)
                             {
-                                chRows[1][r].Cmd = Gt2Constants.CmdSetSr;
-                                chRows[1][r].Data = (byte)((scaledSc << 4) | insDefC.BaseR);
+                                int secIdC = GetSecId(r);
+                                var (baseTunedC, _) = ResolveInstForEv(ev, arpCh, secIdC, fluteCount, isSectionTutti);
+                                arpInst = GetAutotunedChordInst(
+                                    baseTunedC, cs.Ivs, cs.StepF, autotune, instruments, tables,
+                                    instMaxWtRel, autotunedChordCache, maxAutotunedChords);
                             }
-                            ev.OrigInst = aInst;
-                            ev.OrigSr = scaledSc < insDefC.BaseS ? (byte)((scaledSc << 4) | insDefC.BaseR) : (byte)0;
-                            curEvId[1] = eid;
-                            curEvObj[1] = ev;
-                            curEnd[1] = cs.CR1;
-                            curR0[1] = r;
-                            curGtNote[1] = gtN;
-                            curSoundingInst[1] = aInst;
-                            curSlurRows[1] = 0;
-                            curSlurNotes[1] = 0;
-                            echoStepCnt[1] = 0;
-                            lastPlayedEv[1] = ev;
-                            chBusy[1] = true;
-                            silentRows[1] = 0;
-                            if (cs.Ivs.Length > 1)
-                                bundledChordNoteCounts[ev] = cs.Ivs.Length;
-                            foreach (int midId in cs.AbsIds)
-                                evAssignedCh[midId] = 1;
-                            chordAssigned = true;
-                            continue;
+                            if (arpInst is null)
+                            {
+                                string k1 = SidTables.MakeChordKey(cs.Ivs, cs.Fam, cs.StepF);
+                                string k2 = SidTables.MakeChordKey(cs.Ivs, cs.Fam);
+                                string k3 = cs.Ivs.Length >= 2 ? SidTables.MakeChordKey(cs.Ivs[..2], cs.Fam, cs.StepF) : k1;
+                                string k4 = cs.Ivs.Length >= 2 ? SidTables.MakeChordKey(cs.Ivs[..2], cs.Fam) : k2;
+                                string k5 = SidTables.MakeChordKey(cs.Ivs);
+                                if (chordInstMap.TryGetValue(k1, out int ci) ||
+                                    chordInstMap.TryGetValue(k2, out ci) ||
+                                    chordInstMap.TryGetValue(k3, out ci) ||
+                                    chordInstMap.TryGetValue(k4, out ci) ||
+                                    chordInstMap.TryGetValue(k5, out ci))
+                                {
+                                    arpInst = ci;
+                                }
+                            }
+                            if (arpInst is { } aInst)
+                            {
+                                int gtN = MidiParser.MidiPitchToGt(cs.BaseP, instMaxWtRel.GetValueOrDefault(aInst, 0));
+                                chRows[arpCh][r].Note = (byte)gtN;
+                                chRows[arpCh][r].Inst = (byte)aInst;
+                                var insDefC = instruments[aInst - 1];
+                                int minSC = Math.Min(4, insDefC.BaseS);
+                                int scaledSc = Math.Max(minSC, Math.Min(insDefC.BaseS, (int)(insDefC.BaseS * cs.CDyn + 0.5)));
+                                if (scaledSc < insDefC.BaseS)
+                                {
+                                    chRows[arpCh][r].Cmd = Gt2Constants.CmdSetSr;
+                                    chRows[arpCh][r].Data = (byte)((scaledSc << 4) | insDefC.BaseR);
+                                }
+                                ev.OrigInst = aInst;
+                                ev.OrigSr = scaledSc < insDefC.BaseS ? (byte)((scaledSc << 4) | insDefC.BaseR) : (byte)0;
+                                curEvId[arpCh] = eid;
+                                curEvObj[arpCh] = ev;
+                                curEnd[arpCh] = cs.CR1;
+                                curR0[arpCh] = r;
+                                curGtNote[arpCh] = gtN;
+                                curSoundingInst[arpCh] = aInst;
+                                curSlurRows[arpCh] = 0;
+                                curSlurNotes[arpCh] = 0;
+                                echoStepCnt[arpCh] = 0;
+                                lastPlayedEv[arpCh] = ev;
+                                chBusy[arpCh] = true;
+                                silentRows[arpCh] = 0;
+                                if (cs.Ivs.Length > 1)
+                                    bundledChordNoteCounts[ev] = cs.Ivs.Length;
+                                foreach (int midId in cs.AbsIds)
+                                    evAssignedCh[midId] = arpCh;
+                                chordAssigned = true;
+                                continue;
+                            }
                         }
                     }
 

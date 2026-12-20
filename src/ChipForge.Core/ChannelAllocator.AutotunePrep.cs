@@ -337,6 +337,8 @@ public static partial class ChannelAllocator
                 ? (byte)(Gt2Constants.WavePulse | Gt2Constants.WaveGate)
                 : (byte)(Gt2Constants.WaveSaw | Gt2Constants.WaveGate);
         }
+        // Ensure a gate-off loop byte (e.g. 0x40) in the source wavetable never produces a silent arpeggio.
+        sustW |= Gt2Constants.WaveGate;
 
         byte d0 = (byte)ivsT[0];
         byte d1 = (byte)ivsT[1];
@@ -353,6 +355,9 @@ public static partial class ChannelAllocator
                 rowsC.Add(((byte)(sf - 1), d1));
             rowsC.Add((sustW, d2Val));
         }
+
+        if (tables.WtL.Count + rowsC.Count + 1 > Gt2Constants.MaxTableRows)
+            return null;
 
         int newWp = tables.WtL.Count + 1;
         foreach (var (lwC, rwC) in rowsC)
@@ -381,6 +386,7 @@ public static partial class ChannelAllocator
             GateTimer = baseIns.GateTimer,
             FirstWave = baseIns.FirstWave,
             IsChord = true,
+            PrimaryLayerVol = baseIns.PrimaryLayerVol,
         });
         instMaxWtRel[newId] = ivsT.Max();
         autotunedChordCache[key] = newId;
