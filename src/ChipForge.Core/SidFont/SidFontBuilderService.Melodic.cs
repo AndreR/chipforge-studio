@@ -1639,6 +1639,7 @@ public sealed partial class SidFontBuilderService
                             SpecDeltaDb = null,
                             SpecCorr2D = null,
                             CrossEvalMatrix = null,
+                            QualityProfile = null,
                         };
                     }
                     if (cand.Origin is null)
@@ -1663,6 +1664,53 @@ public sealed partial class SidFontBuilderService
                 float[] centerRef = refs[centerIdx];
                 bool aaDecimation = ctx.Preset.Options.EnableAaDecimation != 0;
                 SidFontVisualRecord? centerRefVis = visualRec ?? existingCenterVis;
+
+                // Evaluate QualityProfile across ALL anchor pitches BEFORE ParetoPruneTiers so both
+                // Stage 1 (per-kind pick) and Stage 2 (cost dominance) operate on time-resolved metrics.
+                for (int ci = 0; ci < candidates.Count; ci++)
+                {
+                    var t = candidates[ci];
+                    if (!float.IsFinite(t.Loss) || t.Layers.Count == 0)
+                        continue;
+                    if (t.QualityProfile is not null && t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
+                        continue;
+
+                    var anchorWavs = new List<float[]>(item.Pitches.Length);
+                    var anchorRefs = new List<float[]>(item.Pitches.Length);
+                    float[]? centerTWav = null;
+                    for (int ai = 0; ai < item.Pitches.Length && ai < refs.Length; ai++)
+                    {
+                        float[] aWav = RenderTierMonoForLoudness(
+                            t, item.Pitches[ai], item.GateSec, velDyn,
+                            ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecimation);
+                        anchorWavs.Add(aWav);
+                        anchorRefs.Add(refs[ai]);
+                        if (ai == centerIdx)
+                            centerTWav = aWav;
+                    }
+                    SidFontQualityProfile qp = SidFontQualityGate.EvaluateProfileForAnchors(
+                        anchorWavs, anchorRefs, ctx.SampleRate, item.GateSec, t);
+                    if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
+                    {
+                        candidates[ci] = t with { QualityProfile = qp };
+                    }
+                    else
+                    {
+                        float[] tWav = centerTWav ?? RenderTierMonoForLoudness(
+                            t, centerPitch, item.GateSec, velDyn,
+                            ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecimation);
+                        centerRefVis ??= SidFontVisuals.ComputeVisualRecord(centerRef, (int)ctx.SampleRate);
+                        var sidVis = SidFontVisuals.ComputeVisualRecord(tWav, (int)ctx.SampleRate);
+                        var metrics = SidFontVisuals.ComputeSpectrogramMetrics(centerRefVis, sidVis);
+                        candidates[ci] = t with
+                        {
+                            LoudnessDb = t.LoudnessDb ?? SidFontVisuals.ComputeGainDb(centerRef, tWav),
+                            SpecDeltaDb = t.SpecDeltaDb ?? (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
+                            SpecCorr2D = t.SpecCorr2D ?? (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
+                            QualityProfile = qp,
+                        };
+                    }
+                }
 
                 List<SidFontTier> pruned = SidFontArchive.ParetoPruneTiers(candidates)
                     .Select((t, idx) =>

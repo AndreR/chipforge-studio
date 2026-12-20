@@ -1401,10 +1401,13 @@ public sealed partial class SidFontBuilderService
 
                 if (rowLookup.TryGetValue((ci, ti), out var tierRow) && tierRow.Count > 0)
                 {
-                    updatedTiers.Add(tier with { CrossEvalMatrix = tierRow });
-                    if (tier.Loss < bestTierLoss)
+                    var withMatrix = SidFontQualityGate.AttachCompatibleCrossEvalStats(
+                        tier with { CrossEvalMatrix = tierRow },
+                        cell);
+                    updatedTiers.Add(withMatrix);
+                    if (withMatrix.Loss < bestTierLoss)
                     {
-                        bestTierLoss = tier.Loss;
+                        bestTierLoss = withMatrix.Loss;
                         bestRow = tierRow;
                     }
                 }
@@ -1958,6 +1961,7 @@ public sealed partial class SidFontBuilderService
                                 SpecDeltaDb = mDelta,
                                 SpecCorr2D = mCorr,
                                 CrossEvalMatrix = null,
+                                QualityProfile = null,
                             });
                             anyTierImproved = true;
                         }
@@ -2261,6 +2265,7 @@ public sealed partial class SidFontBuilderService
                                     SpecDeltaDb = mDelta,
                                     SpecCorr2D = mCorr,
                                     CrossEvalMatrix = null,
+                                    QualityProfile = null,
                                 };
                             }
                         }

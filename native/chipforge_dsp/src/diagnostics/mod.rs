@@ -7,6 +7,7 @@ pub mod lufs;
 pub mod masking;
 pub mod probe;
 pub mod psycho;
+pub mod quality_profile;
 
 pub use ab_compare::analyze_ab_diagnostics;
 pub use capture::{
@@ -31,6 +32,7 @@ pub use probe::{
     downsample_48k_to_24k_kaiser127, resample_to_24k_anti_aliased, NativeTimeSliceFrame,
     LINEAR_HARMONIC_BINS,
 };
+pub use quality_profile::{chipforge_eval_quality_profile, eval_quality_profile, NativeQualityProfile};
 pub use lufs::{
     compute_active_span, compute_integrated_lufs_stereo, compute_signal_hygiene,
     compute_true_peak_dbtp_stereo, normalize_bundle_to_lufs, SignalHygiene,

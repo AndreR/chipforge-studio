@@ -8191,5 +8191,38 @@ mod mod_variant_tests {
             rm_only_loss
         );
     }
+
+    /// Selects the lowest-loss candidate whose true filter resonance nibble `(filt_res & 0x0F)` is `<= 8`
+    /// (preserving the upper keytracking nibble `0xF0`).
+    fn select_low_res_filter_candidate(cands: &[(f32, FilterSpec)]) -> Option<(f32, FilterSpec)> {
+        cands
+            .iter()
+            .copied()
+            .filter(|(loss, f)| loss.is_finite() && (f.filt_enabled == 0 || (f.filt_res & 0x0F) <= 8))
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+    }
+
+    #[test]
+    fn filter_search_preserves_low_res_candidate_with_keytracking_nibble() {
+        let high_res_no_kt = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x50,
+            filt_res: 0x0E, // resonance = 14 (> 8), keytracking = 0
+            ..FilterSpec::default()
+        };
+        let low_res_with_kt = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x50,
+            filt_res: 0x45, // keytracking = 4 (upper nibble!), true resonance = 5 (<= 8)!
+            ..FilterSpec::default()
+        };
+        let cands = [(0.50_f32, high_res_no_kt), (0.55_f32, low_res_with_kt)];
+        let picked = select_low_res_filter_candidate(&cands)
+            .expect("keytracked low-resonance candidate must survive (filt_res & 0x0F) <= 8 filter");
+        assert_eq!(picked.1.filt_res, 0x45);
+        assert!((picked.0 - 0.55).abs() < 1e-6);
+    }
 }
 

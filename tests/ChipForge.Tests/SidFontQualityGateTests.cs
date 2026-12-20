@@ -1,0 +1,273 @@
+using ChipForge.Core;
+using ChipForge.Core.SidFont;
+
+namespace ChipForge.Tests;
+
+public sealed class SidFontQualityGateTests
+{
+    private static SidFontTier MakeTier(
+        string kind,
+        float loss,
+        bool needsFilter = false,
+        int voices = 1,
+        byte filtRes = 0,
+        SidFontQualityProfile? profile = null,
+        Dictionary<string, float>? crossEval = null)
+    {
+        var g = new NativeSidGenome
+        {
+            Ad = 0x09,
+            Sr = 0xA6,
+            FirstWave = 0x41,
+            WtLen = 1,
+        };
+        var f = needsFilter
+            ? new NativeFilterSpec { FiltEnabled = 1, FiltMode = 0x90, FiltCutoff = 0x50, FiltRes = filtRes, FiltVoiceMask = 1 }
+            : default;
+        var layer = new SidFontLayer
+        {
+            Chip = "8580",
+            Genome = new SidFontGenomeData
+            {
+                Ad = g.Ad,
+                Sr = g.Sr,
+                FirstWave = g.FirstWave,
+                WtRows = [new SidFontWtRow(0x41, 0x00)],
+            },
+            Filter = needsFilter ? SidFontFilterData.FromNative(in f) : null,
+        };
+        return new SidFontTier
+        {
+            Kind = kind,
+            Voices = voices,
+            Chips = ["8580"],
+            NeedsFilter = needsFilter,
+            Loss = loss,
+            Layers = [layer],
+            QualityProfile = profile,
+            CrossEvalMatrix = crossEval,
+        };
+    }
+
+    [Fact]
+    public void ShouldReplaceTier_RejectsLowerScalarLoss_WhenAttackOrDropoutOrCrossEvalRegresses()
+    {
+        var cleanExisting = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.80f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.08f,
+                SustainDropoutFrac = 0.02f,
+                RoughnessExcess = 0.05f,
+                DcDriftExcess = 0.02f,
+                FilterResonance = 4f,
+                CrossEvalMedian = 2.0f,
+                CrossEvalP90 = 2.4f,
+            });
+
+        var fastAttackOverfit = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.50f,
+            needsFilter: true,
+            filtRes: 0x0D,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.72f,
+                SustainDropoutFrac = 0.02f,
+                RoughnessExcess = 0.05f,
+                DcDriftExcess = 0.02f,
+                FilterResonance = 13f,
+                CrossEvalMedian = 2.1f,
+                CrossEvalP90 = 19.5f,
+            });
+
+        var earlyDropout = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 0.35f,
+            needsFilter: true,
+            filtRes: 0x03,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.08f,
+                SustainDropoutFrac = 0.45f,
+                RoughnessExcess = 0.04f,
+                DcDriftExcess = 0.01f,
+                FilterResonance = 3f,
+            });
+
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(cleanExisting, fastAttackOverfit));
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(cleanExisting, earlyDropout));
+    }
+
+    [Fact]
+    public void ParetoPruneTiers_Stage1AndStage2_KeepCleanerHigherCostTier()
+    {
+        var badDry = MakeTier(
+            SidFontTierKinds.Dry1v,
+            loss: 1.20f,
+            needsFilter: false,
+            voices: 1,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.65f,
+                SustainDropoutFrac = 0.40f,
+                RoughnessExcess = 0.10f,
+                DcDriftExcess = 0.05f,
+            });
+
+        var goodDry = MakeTier(
+            SidFontTierKinds.Dry1v,
+            loss: 1.40f,
+            needsFilter: false,
+            voices: 1,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.05f,
+                SustainDropoutFrac = 0.01f,
+                RoughnessExcess = 0.04f,
+                DcDriftExcess = 0.02f,
+            });
+
+        // Stage 1: goodDry beats badDry despite higher scalar loss (1.40 vs 1.20).
+        var stage1 = SidFontArchive.ParetoPruneTiers([badDry, goodDry]);
+        Assert.Single(stage1);
+        Assert.Equal(1.40f, stage1[0].Loss);
+
+        // Stage 2: clean filtered_1v (slightly higher scalar loss) survives against defective dry_1v!
+        var cleanFilt = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.25f,
+            needsFilter: true,
+            voices: 1,
+            filtRes: 0x45,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.05f,
+                SustainDropoutFrac = 0.01f,
+                RoughnessExcess = 0.04f,
+                DcDriftExcess = 0.02f,
+                FilterResonance = 5f,
+            });
+        var stage2 = SidFontArchive.ParetoPruneTiers([badDry, cleanFilt]);
+        Assert.Contains(stage2, t => t.Kind == SidFontTierKinds.Filtered1v);
+    }
+
+    [Fact]
+    public void ExtractMaxFilterResonance_MasksOutUpperKeytrackingNibble()
+    {
+        var tier = MakeTier(SidFontTierKinds.Filtered1v, loss: 1.0f, needsFilter: true, filtRes: 0x45);
+        Assert.Equal(5f, SidFontQualityGate.ExtractMaxFilterResonance(tier));
+    }
+
+    [Fact]
+    public void ComputeCompatibleCrossEvalStats_IgnoresIncompatibleDurationsAndArticulations()
+    {
+        var srcCell = new SidFontCell
+        {
+            Register = "low",
+            Duration = "short",
+            VelocityBand = "soft",
+            Articulation = "retrigger",
+        };
+        var tier = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.5f,
+            needsFilter: true,
+            crossEval: new Dictionary<string, float>
+            {
+                ["low/short/soft/retrigger"] = 1.5f,
+                ["mid/short/hard/retrigger"] = 2.0f,
+                ["high/short/mid/retrigger"] = 2.5f,
+                // Incompatible sustained/legato cells MUST be excluded!
+                ["mid/long/soft/legato"] = 18.0f,
+                ["high/long/hard/retrigger"] = 22.0f,
+            });
+
+        var (med, p90) = SidFontQualityGate.ComputeCompatibleCrossEvalStats(tier, srcCell);
+        Assert.NotNull(med);
+        Assert.NotNull(p90);
+        Assert.Equal(2.0f, med!.Value);
+        Assert.Equal(2.5f, p90!.Value);
+    }
+
+    [Fact]
+    public void SelectBestTier_UsesUnifiedCompositeScore()
+    {
+        var badLowScalar = MakeTier(
+            SidFontTierKinds.Dry1v,
+            loss: 0.90f,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.70f,
+                SustainDropoutFrac = 0.45f,
+                RoughnessExcess = 0.30f,
+                DcDriftExcess = 0.10f,
+            });
+        var cleanHigherScalar = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.10f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.04f,
+                SustainDropoutFrac = 0.01f,
+                RoughnessExcess = 0.02f,
+                DcDriftExcess = 0.01f,
+                FilterResonance = 4f,
+            });
+        var cell = new SidFontCell
+        {
+            Register = "mid",
+            Duration = "long",
+            VelocityBand = "hard",
+            Articulation = "retrigger",
+            Tiers = [badLowScalar, cleanHigherScalar],
+        };
+
+        var sel = SidFontStack.SelectBestTier(cell, availableVoices: 3, availableChips: ["8580"], filterAllowed: true, maxWtRows: 255);
+        Assert.NotNull(sel);
+        Assert.Equal(SidFontTierKinds.Filtered1v, sel!.Tier.Kind);
+    }
+
+    [Fact]
+    public void EvaluateProfile_NativeRoundTrip_FlagsSlowAttackDropoutAndIgnoresNarrowPulse()
+    {
+        if (!NativeDsp.IsAvailable())
+            return;
+
+        const uint sr = 24_000;
+        const int len = 24_000;
+        float[] refSlow = new float[len];
+        float[] candFast = new float[len];
+        float[] refSus = new float[len];
+        float[] candDrop = new float[len];
+        float[] pulse125 = new float[len];
+        for (int i = 0; i < len; i++)
+        {
+            float t = i / (float)sr;
+            float s = MathF.Sin(2f * MathF.PI * 220f * t);
+            refSlow[i] = 0.5f * (t < 0.5f ? t / 0.5f : 1f) * s;
+            candFast[i] = 0.5f * (t < 0.05f ? t / 0.05f : 1f) * s;
+            float s2 = MathF.Sin(2f * MathF.PI * 440f * t);
+            refSus[i] = 0.5f * s2;
+            candDrop[i] = 0.5f * MathF.Exp(-t / 0.06f) * s2;
+            float phase = (t * 110f) % 1f;
+            pulse125[i] = phase < 0.125f ? 0.875f : -0.125f;
+        }
+
+        var dummy = MakeTier(SidFontTierKinds.Filtered1v, 1.0f, needsFilter: true, filtRes: 0x45);
+        var pAtt = SidFontQualityGate.EvaluateProfile(candFast, refSlow, sr, 0.85f, dummy);
+        Assert.True(pAtt.AttackSlopeErr > 0.45f, $"Expected AttackSlopeErr > 0.45, got {pAtt.AttackSlopeErr}");
+        Assert.Equal(5f, pAtt.FilterResonance);
+
+        var pDrop = SidFontQualityGate.EvaluateProfile(candDrop, refSus, sr, 0.85f, dummy);
+        Assert.True(pDrop.SustainDropoutFrac > 0.35f, $"Expected SustainDropoutFrac > 0.35, got {pDrop.SustainDropoutFrac}");
+
+        var pPulse = SidFontQualityGate.EvaluateProfile(pulse125, refSus, sr, 0.85f, dummy);
+        Assert.True(pPulse.DcDriftExcess < 0.05f, $"12.5% pulse must not trigger DcDriftExcess, got {pPulse.DcDriftExcess}");
+    }
+}

@@ -584,19 +584,21 @@ public sealed class SidFontStack
         if (feasible.Count == 0)
             return null;
 
-        // Baseline: cheapest feasible tier (fewest chips, fewest voices, no filter, fewest WT rows, lowest loss).
+        // Baseline: cheapest feasible tier (fewest chips, fewest voices, no filter, fewest WT rows, lowest composite score).
         SidFontTier baseline = feasible
             .OrderBy(t => Math.Max(1, t.Chips.Count))
             .ThenBy(t => Math.Max(1, t.Voices))
             .ThenBy(t => t.NeedsFilter ? 1 : 0)
             .ThenBy(t => t.TableCost?.WtRows ?? EstimateWtRows(t))
             .ThenBy(t => SidFontTierKinds.GetOrderRank(t.Kind))
+            .ThenBy(SidFontQualityGate.ComputeCompositeScore)
             .ThenBy(t => t.Loss)
             .First();
 
-        // Best quality: lowest loss among feasible tiers (tie-break by lower cost).
+        // Best quality: lowest unified composite quality score among feasible tiers (tie-break by lower cost).
         SidFontTier best = feasible
-            .OrderBy(t => t.Loss)
+            .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+            .ThenBy(t => t.Loss)
             .ThenBy(t => Math.Max(1, t.Voices))
             .ThenBy(t => Math.Max(1, t.Chips.Count))
             .ThenBy(t => t.NeedsFilter ? 1 : 0)

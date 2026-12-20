@@ -635,6 +635,50 @@ public sealed record SidFontLossBreakdown
     public float Click { get; init; }
 }
 
+/// <summary>
+/// Time-resolved perceptual and physical quality profile attached to a <see cref="SidFontTier"/>.
+/// Aggregated across all anchor pitches in the cell (max for risk axes, mean for ERB windows).
+/// Smaller values are better on every axis (&gt;= 0).
+/// </summary>
+public sealed record SidFontQualityProfile
+{
+    [JsonPropertyName("attack_slope_err")]
+    public float AttackSlopeErr { get; init; }
+
+    [JsonPropertyName("sustain_dropout_frac")]
+    public float SustainDropoutFrac { get; init; }
+
+    [JsonPropertyName("erb_attack")]
+    public float ErbAttack { get; init; }
+
+    [JsonPropertyName("erb_early_sustain")]
+    public float ErbEarlySustain { get; init; }
+
+    [JsonPropertyName("erb_late_sustain")]
+    public float ErbLateSustain { get; init; }
+
+    [JsonPropertyName("erb_release")]
+    public float ErbRelease { get; init; }
+
+    [JsonPropertyName("roughness_excess")]
+    public float RoughnessExcess { get; init; }
+
+    [JsonPropertyName("dc_drift_excess")]
+    public float DcDriftExcess { get; init; }
+
+    /// <summary>True hardware resonance nibble (<c>filt_res &amp; 0x0F</c>, 0..15; 0 when dry).</summary>
+    [JsonPropertyName("filter_resonance")]
+    public float FilterResonance { get; init; }
+
+    [JsonPropertyName("cross_eval_median")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? CrossEvalMedian { get; init; }
+
+    [JsonPropertyName("cross_eval_p90")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? CrossEvalP90 { get; init; }
+}
+
 public sealed record SidFontTableCost
 {
     public int WtRows { get; init; }
@@ -685,6 +729,11 @@ public sealed record SidFontTier
     public Dictionary<string, float>? CrossEvalMatrix { get; init; }
 
     public SidFontLossBreakdown? LossBreakdown { get; init; }
+
+    [JsonPropertyName("quality_profile")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SidFontQualityProfile? QualityProfile { get; init; }
+
     public SidFontTableCost? TableCost { get; init; }
     public List<SidFontLayer> Layers { get; init; } = [];
 

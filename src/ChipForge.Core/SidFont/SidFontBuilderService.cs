@@ -2014,14 +2014,23 @@ public sealed partial class SidFontBuilderService : IDisposable
 
     private static bool AnyTierImproved(IReadOnlyList<SidFontTier> prevTiers, IReadOnlyList<SidFontTier> nextTiers)
     {
-        var prevByKind = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        var prevByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in prevTiers)
-            prevByKind[t.Kind] = prevByKind.TryGetValue(t.Kind, out float cur) ? Math.Min(cur, t.Loss) : t.Loss;
+        {
+            if (!prevByKind.TryGetValue(t.Kind, out var cur)
+                || SidFontQualityGate.ComputeCompositeScore(t) < SidFontQualityGate.ComputeCompositeScore(cur))
+            {
+                prevByKind[t.Kind] = t;
+            }
+        }
 
         foreach (var t in nextTiers)
         {
-            if (!prevByKind.TryGetValue(t.Kind, out float oldLoss) || t.Loss < oldLoss - 1e-4f)
+            if (!prevByKind.TryGetValue(t.Kind, out var prevTier)
+                || SidFontQualityGate.ShouldReplaceTier(prevTier, t))
+            {
                 return true;
+            }
         }
         return false;
     }

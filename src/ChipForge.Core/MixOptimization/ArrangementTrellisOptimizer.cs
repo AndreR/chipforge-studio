@@ -967,9 +967,9 @@ public static class ArrangementTrellisOptimizer
                     if (!IsTierCompatibleWithChipModels(t, chipModels))
                         continue;
                     if (string.Equals(t.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase))
-                        dryLoss = Math.Min(dryLoss, t.Loss);
+                        dryLoss = Math.Min(dryLoss, SidFontQualityGate.ComputeCompositeScore(t));
                     else if (string.Equals(t.Kind, SidFontTierKinds.Filtered1v, StringComparison.OrdinalIgnoreCase))
-                        filtLoss = Math.Min(filtLoss, t.Loss);
+                        filtLoss = Math.Min(filtLoss, SidFontQualityGate.ComputeCompositeScore(t));
                 }
 
                 double fallbackDeprivation = (float.IsFinite(dryLoss) && float.IsFinite(filtLoss))
@@ -1005,7 +1005,8 @@ public static class ArrangementTrellisOptimizer
                             && (!t.NeedsFilter || filterAllowed)
                             && !SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(t)
                             && IsTierCompatibleWithChipModels(t, chipModels))
-                        .OrderBy(t => t.Loss)
+                        .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                        .ThenBy(t => t.Loss)
                         .FirstOrDefault();
                     if (tier is null || tier.Layers.Count == 0)
                         continue;
@@ -1017,13 +1018,14 @@ public static class ArrangementTrellisOptimizer
                     if (spread == 1 && voices > 3)
                         continue;
 
+                    float tierScore = SidFontQualityGate.ComputeCompositeScore(tier);
                     bool anyNeedsFilt = tier.NeedsFilter && filterAllowed && tier.Layers.Any(l => l.ResolveFilter().FiltEnabled != 0);
                     double depCost = anyNeedsFilt
-                        ? (float.IsFinite(dryLoss) ? Math.Max(0.02, dryLoss - tier.Loss) : fallbackDeprivation)
+                        ? (float.IsFinite(dryLoss) ? Math.Max(0.02, dryLoss - tierScore) : fallbackDeprivation)
                         : 0.0;
 
                     options.Add(BuildTrackTierOptionFromSidFontTier(
-                        trk, prom, tier, resolvedCellKey, numSids, filterAllowed, tier.Loss, depCost));
+                        trk, prom, tier, resolvedCellKey, numSids, filterAllowed, tierScore, depCost));
                 }
 
                 // Always guarantee a dry_1v fallback option on the local cell even if it lacked an explicit dry_1v tier.
@@ -1072,14 +1074,16 @@ public static class ArrangementTrellisOptimizer
 
                     var localBestCompat = localCell.Tiers
                         .Where(t => t.Layers.Count > 0 && (!t.NeedsFilter || filterAllowed) && IsTierCompatibleWithChipModels(t, chipModels))
-                        .OrderBy(t => t.Loss)
+                        .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                        .ThenBy(t => t.Loss)
                         .FirstOrDefault();
 
                     var localDryTier = localCell.Tiers
                         .Where(t => string.Equals(t.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
                             && t.Layers.Count > 0
                             && IsTierCompatibleWithChipModels(t, chipModels))
-                        .OrderBy(t => t.Loss)
+                        .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                        .ThenBy(t => t.Loss)
                         .FirstOrDefault();
 
                     var unifiedCandidates = new List<(SidFontTier Tier, double StayLoss)>();
@@ -1103,7 +1107,8 @@ public static class ArrangementTrellisOptimizer
                             .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
                                 && (!t.NeedsFilter || filterAllowed)
                                 && IsTierCompatibleWithChipModels(t, chipModels))
-                            .OrderBy(t => t.Loss)
+                            .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                            .ThenBy(t => t.Loss)
                             .FirstOrDefault();
                         if (uTier is null || uTier.Layers.Count == 0)
                             continue;

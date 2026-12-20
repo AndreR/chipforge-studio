@@ -260,12 +260,13 @@ public static class SidFontArchive
             ? finiteCandidates.Where(t => !TierHasNoWaveform(t))
             : finiteCandidates;
 
-        // 1. Keep at most one tier per Kind: lowest loss first, tie-breaking by lower WtRows/Voices.
+        // 1. Keep at most one tier per Kind: lowest composite quality score first, tie-breaking by lower WtRows/Voices.
         var bestByKind = validCandidates
             .Select(c => new TierCandidate(c, GetCost(c), BuildLayerSignature(c)))
             .GroupBy(c => c.Tier.Kind ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .Select(g => g
-                .OrderBy(c => c.Tier.Loss)
+                .OrderBy(c => SidFontQualityGate.ComputeCompositeScore(c.Tier))
+                .ThenBy(c => c.Tier.Loss)
                 .ThenBy(c => c.Cost.WtRows)
                 .ThenBy(c => c.Cost.Voices)
                 .First());
@@ -277,7 +278,7 @@ public static class SidFontArchive
             .ThenBy(c => c.Cost.NeedsFilter)
             .ThenBy(c => c.Cost.WtRows)
             .ThenBy(c => c.Cost.KindRank)
-            .ThenBy(c => c.Tier.Loss)
+            .ThenBy(c => SidFontQualityGate.ComputeCompositeScore(c.Tier))
             .ToList();
 
         // 2. Deduplicate identical (genome, filter, detune, vol, chip) signatures across distinct kinds, keeping cheapest.
@@ -289,8 +290,7 @@ public static class SidFontArchive
                 unique.Add(item);
         }
 
-        // 2. Keep only Pareto non-dominated tiers achieving at least minGain improvement over cheaper-or-equal tiers.
-        const float eps = 1e-5f;
+        // 3. Keep only Pareto non-dominated tiers achieving meaningful composite quality gain over cheaper-or-equal tiers.
         var kept = new List<TierCandidate>(unique.Count);
         foreach (var cand in unique)
         {
@@ -300,23 +300,10 @@ public static class SidFontArchive
                 if (!IsCostLessOrEqual(prev.Cost, cand.Cost))
                     continue;
 
-                if (minGain <= 0f)
+                if (SidFontQualityGate.DoesCheaperTierDominate(prev.Tier, cand.Tier, minGain))
                 {
-                    if (cand.Tier.Loss >= prev.Tier.Loss - eps)
-                    {
-                        dominated = true;
-                        break;
-                    }
-                }
-                else
-                {
-                    float requiredGain = MathF.Min(minGain, MathF.Max(0.002f, prev.Tier.Loss * 0.025f));
-                    float improvement = prev.Tier.Loss - cand.Tier.Loss;
-                    if (improvement + eps < requiredGain)
-                    {
-                        dominated = true;
-                        break;
-                    }
+                    dominated = true;
+                    break;
                 }
             }
 

@@ -384,4 +384,29 @@ public static unsafe partial class NativeDsp
         float* outSharpPcts,
         float* outPromPcts,
         float* outRoughPcts);
+
+    [LibraryImport(LibName)]
+    public static partial int chipforge_eval_quality_profile(
+        float* candPtr,
+        float* refPtr,
+        nuint len,
+        uint sampleRate,
+        float gateSec,
+        NativeQualityProfile* outProfile);
+}
+
+/// <summary>
+/// Blittable time-resolved note quality profile matching Rust <c>NativeQualityProfile</c> (32 bytes).
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Size = 32)]
+public struct NativeQualityProfile
+{
+    public float AttackSlopeErr;
+    public float SustainDropoutFrac;
+    public float ErbAttack;
+    public float ErbEarlySustain;
+    public float ErbLateSustain;
+    public float ErbRelease;
+    public float RoughnessExcess;
+    public float DcDriftExcess;
 }
