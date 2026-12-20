@@ -21,11 +21,30 @@ static PROF_ANALYTIC_US: AtomicU64 = AtomicU64::new(0);
 static PROF_ANALYTIC_CALLS: AtomicU64 = AtomicU64::new(0);
 static PROF_DRUM_US: AtomicU64 = AtomicU64::new(0);
 static PROF_DRUM_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_HOST_PACK_US: AtomicU64 = AtomicU64::new(0);
+static PROF_HOST_PACK_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_MIX_US: AtomicU64 = AtomicU64::new(0);
+static PROF_MIX_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_STFT_BANK_US: AtomicU64 = AtomicU64::new(0);
+static PROF_STFT_BANK_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_SLOT_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static PROF_SLOT_WAIT_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_SLOT_HELD_US: AtomicU64 = AtomicU64::new(0);
+static PROF_ACTIVE_SLOTS: AtomicU64 = AtomicU64::new(0);
+static PROF_MAX_CONC_SLOTS: AtomicU64 = AtomicU64::new(0);
+static PROF_CONC_SUM: AtomicU64 = AtomicU64::new(0);
+static PROF_CONC_SAMPLES: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
 fn print_cuda_prof_line() {
+    let cs = PROF_CONC_SAMPLES.load(Ordering::Relaxed);
+    let avg_conc = if cs > 0 {
+        PROF_CONC_SUM.load(Ordering::Relaxed) as f64 / cs as f64
+    } else {
+        0.0
+    };
     eprintln!(
-        "[CUDA_PROF] synth({}):{:.1}ms feat({}):{:.1}ms loss({}):{:.1}ms stft_mix({}):{:.1}ms analytic({}):{:.1}ms drum({}):{:.1}ms",
+        "[CUDA_PROF] synth({}):{:.1}ms feat({}):{:.1}ms loss({}):{:.1}ms stft_mix({}):{:.1}ms analytic({}):{:.1}ms drum({}):{:.1}ms | pack({}):{:.1}ms mix({}):{:.1}ms stft_bank({}):{:.1}ms slot_wait({}):{:.1}ms slot_held:{:.1}ms conc(avg={:.2},max={})",
         PROF_SYNTH_CALLS.load(Ordering::Relaxed),
         PROF_SYNTH_US.load(Ordering::Relaxed) as f64 / 1e3,
         PROF_FEAT_CALLS.load(Ordering::Relaxed),
@@ -38,6 +57,17 @@ fn print_cuda_prof_line() {
         PROF_ANALYTIC_US.load(Ordering::Relaxed) as f64 / 1e3,
         PROF_DRUM_CALLS.load(Ordering::Relaxed),
         PROF_DRUM_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_HOST_PACK_CALLS.load(Ordering::Relaxed),
+        PROF_HOST_PACK_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_MIX_CALLS.load(Ordering::Relaxed),
+        PROF_MIX_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_STFT_BANK_CALLS.load(Ordering::Relaxed),
+        PROF_STFT_BANK_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_SLOT_WAIT_CALLS.load(Ordering::Relaxed),
+        PROF_SLOT_WAIT_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_SLOT_HELD_US.load(Ordering::Relaxed) as f64 / 1e3,
+        avg_conc,
+        PROF_MAX_CONC_SLOTS.load(Ordering::Relaxed),
     );
 }
 
@@ -83,6 +113,7 @@ impl CudaStreamSlot {
             .checked_mul(n_out_samples)
             .ok_or_else(|| "CUDA batch output sample count overflow".to_string())?;
 
+        let pack_t0 = cuda_prof_enabled().then(Instant::now);
         {
             let hs = &mut self.host_scratch;
             hs.ctrl.resize_pinned(&engine.api, total_frames, 0);
@@ -136,6 +167,10 @@ impl CudaStreamSlot {
                     .clamp(1, max_frames);
                 hs.n_frames[i] = job_nf as i32;
             }
+        }
+        if let Some(t0) = pack_t0 {
+            PROF_HOST_PACK_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_HOST_PACK_CALLS.fetch_add(1, Ordering::Relaxed);
         }
 
         let d_ctrl = self.dev_scratch.ctrl.ensure(&engine.api, total_frames)?;
@@ -1360,6 +1395,7 @@ pub(super) struct AcquiredSlot<'a> {
     guard: std::sync::MutexGuard<'a, CudaStreamSlot>,
     api: &'a CudaDriverApi,
     max_dev_scratch_bytes: usize,
+    acquired_at: Option<Instant>,
 }
 
 impl<'a> std::ops::Deref for AcquiredSlot<'a> {
@@ -1377,6 +1413,10 @@ impl<'a> std::ops::DerefMut for AcquiredSlot<'a> {
 
 impl<'a> Drop for AcquiredSlot<'a> {
     fn drop(&mut self) {
+        if let Some(t0) = self.acquired_at {
+            PROF_SLOT_HELD_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_ACTIVE_SLOTS.fetch_sub(1, Ordering::Relaxed);
+        }
         unsafe {
             self.guard
                 .dev_scratch
@@ -1821,25 +1861,51 @@ impl CudaResidEngine {
             self.api
                 .check("cuCtxSetCurrent", (self.api.cu_ctx_set_current)(self.ctx))?;
         }
+        let prof_on = cuda_prof_enabled();
+        let make_slot = |guard| {
+            let acquired_at = if prof_on {
+                let c = PROF_ACTIVE_SLOTS.fetch_add(1, Ordering::Relaxed) + 1;
+                PROF_CONC_SUM.fetch_add(c, Ordering::Relaxed);
+                PROF_CONC_SAMPLES.fetch_add(1, Ordering::Relaxed);
+                let mut mx = PROF_MAX_CONC_SLOTS.load(Ordering::Relaxed);
+                while c > mx {
+                    match PROF_MAX_CONC_SLOTS.compare_exchange_weak(
+                        mx,
+                        c,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => break,
+                        Err(cur) => mx = cur,
+                    }
+                }
+                Some(Instant::now())
+            } else {
+                None
+            };
+            AcquiredSlot {
+                guard,
+                api: &self.api,
+                max_dev_scratch_bytes: self.max_dev_scratch_bytes,
+                acquired_at,
+            }
+        };
         let n = self.slots.len();
         for idx in 0..n {
             if let Ok(guard) = self.slots[idx].try_lock() {
-                return Ok(AcquiredSlot {
-                    guard,
-                    api: &self.api,
-                    max_dev_scratch_bytes: self.max_dev_scratch_bytes,
-                });
+                return Ok(make_slot(guard));
             }
         }
+        let wait_t0 = prof_on.then(Instant::now);
         let fallback = self.slot_cursor.fetch_add(1, Ordering::Relaxed) % n;
         let guard = self.slots[fallback]
             .lock()
             .map_err(|_| "CUDA stream slot mutex poisoned".to_string())?;
-        Ok(AcquiredSlot {
-            guard,
-            api: &self.api,
-            max_dev_scratch_bytes: self.max_dev_scratch_bytes,
-        })
+        if let Some(t0) = wait_t0 {
+            PROF_SLOT_WAIT_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_SLOT_WAIT_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(make_slot(guard))
     }
 
     #[inline]
@@ -3216,6 +3282,7 @@ impl CudaResidEngine {
             .dev_scratch
             .dry
             .ensure(&self.api, total_fixed * std::mem::size_of::<f32>())?;
+        let mix_t0 = cuda_prof_enabled().then(Instant::now);
         if fixed_len > 0 {
             let dp = &mut slot.host_scratch.dry_pad;
             dp.resize(total_fixed, 0.0);
@@ -3348,6 +3415,10 @@ impl CudaResidEngine {
                         std::ptr::null_mut(),
                     ),
                 )?;
+            }
+            if let Some(t0) = mix_t0 {
+                PROF_MIX_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                PROF_MIX_CALLS.fetch_add(1, Ordering::Relaxed);
             }
 
             let d_cand_feats = slot.extract_features_to_device(
@@ -3974,8 +4045,13 @@ impl CudaResidEngine {
             )?;
         }
 
+        let stft_b_t0 = cuda_prof_enabled().then(Instant::now);
         let (slot_idx, d_stft, d_rms_env, d_raw_stats, stft_frames, n_bins, m_main) =
             slot.extract_stft_to_slot(self, d_out, batch_size, n_out_samples, sr, recycled_idx)?;
+        if let Some(t0) = stft_b_t0 {
+            PROF_STFT_BANK_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_STFT_BANK_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
         let env_peaks = slot.host_scratch.ep[..batch_size].to_vec();
         let raw_peaks = slot.host_scratch.raw_pk[..batch_size].to_vec();
         let raw_stats = slot.host_scratch.out_weights[..batch_size * 2].to_vec();
@@ -4042,8 +4118,13 @@ impl CudaResidEngine {
                 "htod(fixed_stft_src)",
             )?;
         }
+        let stft_b_t0 = cuda_prof_enabled().then(Instant::now);
         let (slot_idx, d_stft, d_rms_env, d_raw_stats, stft_frames, n_bins, m_main) =
             slot.extract_stft_to_slot(self, d_wavs, batch_size, n_out_samples, sr, recycled_idx)?;
+        if let Some(t0) = stft_b_t0 {
+            PROF_STFT_BANK_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_STFT_BANK_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
         let raw_stats = slot.host_scratch.out_weights[..batch_size * 2].to_vec();
         let raw_peaks: Vec<f32> = (0..batch_size)
             .map(|i| fixed_raw_peaks.get(i).copied().unwrap_or(0.0))

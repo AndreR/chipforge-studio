@@ -7529,24 +7529,128 @@ pub fn refine_cross_sid_mod_variants_ex(
         vol: 15,
     };
 
+    let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+    let exact_sec = uniform_exact_total_sec(samples, ref_feats);
+    let use_par = should_use_rayon(opts.max_inner_threads);
+    let has_cs_cuda = crate::cuda_backend::global_cuda_engine()
+        .is_some_and(|c| c.has_cross_sid_mix_gpu() && c.has_gpu_loss_eval());
+
+    let scale_fixed_single = |wavs: &[Vec<f32>],
+                              peaks: &[f32],
+                              raw_peaks: &[f32],
+                              vol: u8|
+     -> (Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32) {
+        let g = layer_vol_to_gain(vol);
+        let sw: Vec<Vec<f32>> = wavs
+            .iter()
+            .map(|w| w.iter().map(|&x| x * g).collect())
+            .collect();
+        let srp: Vec<f32> = raw_peaks
+            .iter()
+            .map(|&rp| if rp > 1.0 { rp * g } else { 0.0 })
+            .collect();
+        (sw, peaks.to_vec(), srp, g)
+    };
+
+    let build_layer_jobs = |layer_list: &[CrossSidLayerSpec]| -> Vec<crate::cuda_backend::GpuNoteJob> {
+        let mut jobs = Vec::with_capacity(layer_list.len() * samples.len());
+        for l in layer_list {
+            let f_opt = active_filter_opt(&l.filter);
+            for s in samples {
+                let vf = renderer.build_voice_frames_ex(
+                    &l.genome,
+                    s.midi_pitch,
+                    s.gate_sec as f64,
+                    s.velocity_dyn as f64,
+                    1,
+                    true,
+                    None,
+                    exact_sec,
+                    l.detune_cents,
+                );
+                jobs.push(build_gpu_note_job_with_filter(&vf, &l.genome, f_opt, renderer, true, s.midi_pitch));
+            }
+        }
+        jobs
+    };
+
+    // Keep exact CPU parity on the top-3 GPU candidates (immune to 1-ULP ties or ringmod drift).
+    let verify_top3_4v = |losses: &[f32], pairs: &[[CrossSidLayerSpec; 2]]| -> Option<(f32, [CrossSidLayerSpec; 2])> {
+        let mut idxs: Vec<usize> = (0..losses.len()).filter(|&i| losses[i].is_finite()).collect();
+        idxs.sort_by(|&a, &b| losses[a].total_cmp(&losses[b]));
+        let mut best: Option<(f32, [CrossSidLayerSpec; 2])> = None;
+        for idx in idxs.into_iter().take(3) {
+            let pair = pairs[idx];
+            let lv = eval_layers(&pair);
+            if lv.is_finite() && best.as_ref().map_or(true, |b| lv < b.0) {
+                best = Some((lv, pair));
+            }
+        }
+        best
+    };
+
     // --- 1. CrossSid4v (2 SIDs: RingMod/Sync 2V + 1V with independent filter & $D418 volume) ---
     let mut best_4v: Option<(f32, [CrossSidLayerSpec; 2])> = None;
-    for c1 in &cand_pool {
-        for &(v0, v1) in &[(15u8, 15u8), (10, 15), (6, 15), (15, 10), (15, 6)] {
-            let mut l0 = rm_l0;
-            let mut l1 = *c1;
-            l0.vol = v0;
-            l1.vol = v1;
-            let lv = eval_layers(&[l0, l1]);
-            if lv.is_finite() && best_4v.as_ref().map_or(true, |b| lv < b.0) {
-                best_4v = Some((lv, [l0, l1]));
+    let v_pairs_4v = [(15u8, 15u8), (10, 15), (6, 15), (15, 10), (15, 6)];
+    let mut ran_4v_gpu = false;
+    if has_cs_cuda && !cand_pool.is_empty() {
+        let (rm_wavs, rm_peaks, rm_raws) = render_layer_wavs_with_peak(
+            &rm_l0.genome, &rm_l0.filter, rm_l0.detune_cents, samples, ref_feats, renderer, final_aa,
+        );
+        let v0_levels = [15u8, 10u8, 6u8];
+        let fg_owned: Vec<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32)> = v0_levels
+            .iter()
+            .map(|&v0| scale_fixed_single(&rm_wavs, &rm_peaks, &rm_raws, v0))
+            .collect();
+        let fg_refs: Vec<(&[Vec<f32>], &[f32], &[f32], f32)> = fg_owned
+            .iter()
+            .map(|t| (t.0.as_slice(), t.1.as_slice(), t.2.as_slice(), t.3))
+            .collect();
+        let layer_jobs = build_layer_jobs(&cand_pool);
+        let mut mix_cands: Vec<(usize, usize, u8, &SidGenome)> =
+            Vec::with_capacity(cand_pool.len() * v_pairs_4v.len());
+        let mut pairs_4v: Vec<[CrossSidLayerSpec; 2]> =
+            Vec::with_capacity(cand_pool.len() * v_pairs_4v.len());
+        for (ci, c1) in cand_pool.iter().enumerate() {
+            for &(v0, v1) in &v_pairs_4v {
+                let fg_idx = match v0 { 15 => 0, 10 => 1, _ => 2 };
+                let mut l0 = rm_l0;
+                let mut l1 = *c1;
+                l0.vol = v0;
+                l1.vol = v1;
+                mix_cands.push((ci, fg_idx, v1, &rm_l0.genome));
+                pairs_4v.push([l0, l1]);
+            }
+        }
+        let _ts = CrossSidTraceScope::enter("cs46_4v_sweep");
+        if let Some(losses) = try_eval_cross_sid_mix_batches_cuda(
+            &layer_jobs, &fg_refs, &mix_cands, samples, ref_feats, &dyns,
+            multispeed, brightness, renderer, final_aa, use_par, false,
+        ) {
+            ran_4v_gpu = true;
+            best_4v = verify_top3_4v(&losses, &pairs_4v);
+        }
+    }
+    if !ran_4v_gpu {
+        for c1 in &cand_pool {
+            for &(v0, v1) in &v_pairs_4v {
+                let mut l0 = rm_l0;
+                let mut l1 = *c1;
+                l0.vol = v0;
+                l1.vol = v1;
+                let lv = eval_layers(&[l0, l1]);
+                if lv.is_finite() && best_4v.as_ref().map_or(true, |b| lv < b.0) {
+                    best_4v = Some((lv, [l0, l1]));
+                }
             }
         }
     }
+
     // Also test clean narrowband Triangle-RingMod (0x15) on Layer 0 against top cand_pool anchors,
     // so broadband Hard-Sync seeds never block narrowband bell partial pairs.
     let hp_rm = make_cross_filter(0xC0, 0x58, 8);
     let top_c1_count = cand_pool.len().min(6);
+    let mut tri_l0_list: Vec<CrossSidLayerSpec> = Vec::with_capacity(24);
     for &wt_n in &[0x00u8, 0x0Cu8, 0x18u8] {
         for &ratio in &[1.414f32, 1.5, 2.0, 2.756] {
             let mut tri_rm = SidGenome::default();
@@ -7560,15 +7664,68 @@ pub fn refine_cross_sid_mod_variants_ex(
             enforce_nohr_noise_invariant(&mut tri_rm, ms);
             clamp_cmd_setsr_invariant(&mut tri_rm);
             for &f0_rm in &[dry_f, hp_rm] {
-                for c1 in cand_pool.iter().take(top_c1_count) {
-                    for &(v0, v1) in &[(10u8, 15u8), (6, 15), (15, 10)] {
-                        let l0 = CrossSidLayerSpec { genome: tri_rm, filter: f0_rm, detune_cents: 0.0, vol: v0 };
-                        let mut l1 = *c1;
-                        l1.vol = v1;
-                        let lv = eval_layers(&[l0, l1]);
-                        if lv.is_finite() && best_4v.as_ref().map_or(true, |b| lv < b.0) {
-                            best_4v = Some((lv, [l0, l1]));
-                        }
+                tri_l0_list.push(CrossSidLayerSpec { genome: tri_rm, filter: f0_rm, detune_cents: 0.0, vol: 15 });
+            }
+        }
+    }
+    let v_pairs_tri = [(10u8, 15u8), (6, 15), (15, 10)];
+    let mut ran_tri_gpu = false;
+    if has_cs_cuda && top_c1_count > 0 && !tri_l0_list.is_empty() {
+        let mut fg_owned: Vec<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32)> =
+            Vec::with_capacity(top_c1_count * 2);
+        for c1 in cand_pool.iter().take(top_c1_count) {
+            let (cw, cp, crp) = render_layer_wavs_with_peak(
+                &c1.genome, &c1.filter, c1.detune_cents, samples, ref_feats, renderer, final_aa,
+            );
+            fg_owned.push(scale_fixed_single(&cw, &cp, &crp, 15));
+            fg_owned.push(scale_fixed_single(&cw, &cp, &crp, 10));
+        }
+        let fg_refs: Vec<(&[Vec<f32>], &[f32], &[f32], f32)> = fg_owned
+            .iter()
+            .map(|t| (t.0.as_slice(), t.1.as_slice(), t.2.as_slice(), t.3))
+            .collect();
+        let layer_jobs = build_layer_jobs(&tri_l0_list);
+        let n_tri = tri_l0_list.len() * top_c1_count * v_pairs_tri.len();
+        let mut mix_cands: Vec<(usize, usize, u8, &SidGenome)> = Vec::with_capacity(n_tri);
+        let mut pairs_tri: Vec<[CrossSidLayerSpec; 2]> = Vec::with_capacity(n_tri);
+        for (ti, tri_l0) in tri_l0_list.iter().enumerate() {
+            for (ci, c1) in cand_pool.iter().take(top_c1_count).enumerate() {
+                for &(v0, v1) in &v_pairs_tri {
+                    let fg_idx = ci * 2 + if v1 == 15 { 0 } else { 1 };
+                    let mut l0 = *tri_l0;
+                    let mut l1 = *c1;
+                    l0.vol = v0;
+                    l1.vol = v1;
+                    // `primary_g1` must be `&tri_l0.genome` (matches `layers[0].0` in `eval_cross_sid_layers_ms_ex`).
+                    mix_cands.push((ti, fg_idx, v0, &tri_l0.genome));
+                    pairs_tri.push([l0, l1]);
+                }
+            }
+        }
+        let _ts = CrossSidTraceScope::enter("cs46_tri_rm_sweep");
+        if let Some(losses) = try_eval_cross_sid_mix_batches_cuda(
+            &layer_jobs, &fg_refs, &mix_cands, samples, ref_feats, &dyns,
+            multispeed, brightness, renderer, final_aa, use_par, false,
+        ) {
+            ran_tri_gpu = true;
+            if let Some(tri_best) = verify_top3_4v(&losses, &pairs_tri) {
+                if best_4v.as_ref().map_or(true, |b| tri_best.0 < b.0) {
+                    best_4v = Some(tri_best);
+                }
+            }
+        }
+    }
+    if !ran_tri_gpu {
+        for tri_l0 in &tri_l0_list {
+            for c1 in cand_pool.iter().take(top_c1_count) {
+                for &(v0, v1) in &v_pairs_tri {
+                    let mut l0 = *tri_l0;
+                    let mut l1 = *c1;
+                    l0.vol = v0;
+                    l1.vol = v1;
+                    let lv = eval_layers(&[l0, l1]);
+                    if lv.is_finite() && best_4v.as_ref().map_or(true, |b| lv < b.0) {
+                        best_4v = Some((lv, [l0, l1]));
                     }
                 }
             }
@@ -7677,13 +7834,75 @@ pub fn refine_cross_sid_mod_variants_ex(
     // --- 2. CrossSid6v (3 SIDs: best CrossSid4v base + Layer 2 on SID 3) ---
     if let Some((base4_l, base4)) = best_4v_seed {
         let mut best_6v: Option<(f32, [CrossSidLayerSpec; 3])> = None;
-        for c2 in &cand_pool {
-            for &v2 in &[15u8, 10, 6] {
-                let mut l2 = *c2;
-                l2.vol = v2;
-                let lv = eval_layers(&[base4[0], base4[1], l2]);
-                if lv.is_finite() && best_6v.as_ref().map_or(true, |b| lv < b.0) {
-                    best_6v = Some((lv, [base4[0], base4[1], l2]));
+        let v2_levels = [15u8, 10u8, 6u8];
+        let mut ran_6v_gpu = false;
+        if has_cs_cuda && !cand_pool.is_empty() {
+            let (w0, p0, rp0) = render_layer_wavs_with_peak(
+                &base4[0].genome, &base4[0].filter, base4[0].detune_cents, samples, ref_feats, renderer, final_aa,
+            );
+            let (w1, p1, rp1) = render_layer_wavs_with_peak(
+                &base4[1].genome, &base4[1].filter, base4[1].detune_cents, samples, ref_feats, renderer, final_aa,
+            );
+            let g0 = layer_vol_to_gain(base4[0].vol);
+            let g1 = layer_vol_to_gain(base4[1].vol);
+            let fixed_gain_sum = g0 + g1;
+            let n_s = samples.len();
+            let mut sum_wavs: Vec<Vec<f32>> = Vec::with_capacity(n_s);
+            let mut sum_peaks: Vec<f32> = Vec::with_capacity(n_s);
+            let mut sum_raws: Vec<f32> = Vec::with_capacity(n_s);
+            for si in 0..n_s {
+                let n = w0[si].len().min(w1[si].len());
+                let mut sw = Vec::with_capacity(n);
+                for k in 0..n {
+                    sw.push(w0[si][k] * g0 + w1[si][k] * g1);
+                }
+                sum_wavs.push(sw);
+                sum_peaks.push(p0[si].max(p1[si]));
+                let r0 = if rp0[si] > 1.0 { rp0[si] * g0 } else { 0.0 };
+                let r1 = if rp1[si] > 1.0 { rp1[si] * g1 } else { 0.0 };
+                sum_raws.push(r0.max(r1));
+            }
+            let layer_jobs = build_layer_jobs(&cand_pool);
+            let mut mix_cands: Vec<(usize, usize, u8, &SidGenome)> =
+                Vec::with_capacity(cand_pool.len() * v2_levels.len());
+            let mut triples_6v: Vec<[CrossSidLayerSpec; 3]> =
+                Vec::with_capacity(cand_pool.len() * v2_levels.len());
+            for (ci, c2) in cand_pool.iter().enumerate() {
+                for &v2 in &v2_levels {
+                    let mut l2 = *c2;
+                    l2.vol = v2;
+                    mix_cands.push((ci, 0usize, v2, &base4[0].genome));
+                    triples_6v.push([base4[0], base4[1], l2]);
+                }
+            }
+            let _ts = CrossSidTraceScope::enter("cs46_6v_sweep");
+            if let Some(losses) = try_eval_cross_sid_mix_batches_cuda(
+                &layer_jobs,
+                &[(sum_wavs.as_slice(), sum_peaks.as_slice(), sum_raws.as_slice(), fixed_gain_sum)],
+                &mix_cands, samples, ref_feats, &dyns,
+                multispeed, brightness, renderer, final_aa, use_par, false,
+            ) {
+                ran_6v_gpu = true;
+                let mut idxs: Vec<usize> = (0..losses.len()).filter(|&i| losses[i].is_finite()).collect();
+                idxs.sort_by(|&a, &b| losses[a].total_cmp(&losses[b]));
+                for idx in idxs.into_iter().take(3) {
+                    let triple = triples_6v[idx];
+                    let lv = eval_layers(&triple);
+                    if lv.is_finite() && best_6v.as_ref().map_or(true, |b| lv < b.0) {
+                        best_6v = Some((lv, triple));
+                    }
+                }
+            }
+        }
+        if !ran_6v_gpu {
+            for c2 in &cand_pool {
+                for &v2 in &v2_levels {
+                    let mut l2 = *c2;
+                    l2.vol = v2;
+                    let lv = eval_layers(&[base4[0], base4[1], l2]);
+                    if lv.is_finite() && best_6v.as_ref().map_or(true, |b| lv < b.0) {
+                        best_6v = Some((lv, [base4[0], base4[1], l2]));
+                    }
                 }
             }
         }

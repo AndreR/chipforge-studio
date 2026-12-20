@@ -12,6 +12,8 @@ namespace ChipForge.Core.SidFont;
 
 public sealed partial class SidFontBuilderService
 {
+    private static readonly bool s_stageProf = Environment.GetEnvironmentVariable("CHIPFORGE_STAGE_PROF") == "1";
+
     private void ProcessMelodicItem(
         BuildRunContext ctx,
         MelodicWorkItem item,
@@ -46,6 +48,9 @@ public sealed partial class SidFontBuilderService
             try
             {
                 NativeDsp.chipforge_set_worker_slot(workerId);
+                var spTotal = s_stageProf ? System.Diagnostics.Stopwatch.StartNew() : null;
+                long spProbeMs = 0, sp1vMs = 0, spCs23Ms = 0, spCs46Ms = 0, spCeTargetsMs = 0, spCeEvalMs = 0, spSaveMs = 0;
+                long spMark = 0;
                 OnCellStarted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey);
                 ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
                 int[] progsArr = [item.Program];
@@ -725,6 +730,7 @@ public sealed partial class SidFontBuilderService
                 if (warmFilteredTier is not null)
                     candidates.Add(warmFilteredTier);
 
+                spProbeMs = spTotal?.ElapsedMilliseconds ?? 0;
                 NativeSidGenome winner1vG = bestGenome;
                 NativeFilterSpec winner1vF = ctx.SectionFilter;
                 float winner1vLoss = bestLoss;
@@ -1341,6 +1347,7 @@ public sealed partial class SidFontBuilderService
                         nbBucket.Add((item.EntryId, specSig, winner1vG, winner1vF, currentBest));
                 }
 
+                sp1vMs = (spTotal?.ElapsedMilliseconds ?? 0) - spProbeMs;
                 if (ctx.Options.CrossSid && !(ctx.TargetLoss > 0f && currentBest <= ctx.TargetLoss))
                 {
                     if (float.IsInfinity(winner1vLoss) && item.ExistingCell is { Tiers.Count: > 0 } exCell)
@@ -1376,6 +1383,7 @@ public sealed partial class SidFontBuilderService
                     var crossOpts = searchOpts;
                     if (ctx.Options.BucketDrainOnly || (extraMultiHits is { Count: > 0 }))
                         crossOpts.EnableGreenfield = 0;
+                    spMark = spTotal?.ElapsedMilliseconds ?? 0;
                     var crossRes = RefineCrossSidVariantsEx(
                         refs, samples, winner1vG, winner1vF, ctx.SampleRate, ctx.Is6581, in crossOpts,
                         multispeed: ctx.Multispeed, brightness: 0f,
@@ -1420,6 +1428,7 @@ public sealed partial class SidFontBuilderService
                         });
                     }
 
+                    spCs23Ms = (spTotal?.ElapsedMilliseconds ?? 0) - spMark;
                     var bestRm2vTier = candidates
                         .Concat(item.ExistingCell?.Tiers ?? [])
                         .Where(t => t.Kind == SidFontTierKinds.SameChip2v && t.Layers.Count == 1 && t.Layers[0].HasModBits())
@@ -1433,6 +1442,7 @@ public sealed partial class SidFontBuilderService
 
                     if (hasRm2v)
                     {
+                        spMark = spTotal?.ElapsedMilliseconds ?? 0;
                         NativeCrossSidVariantsResult modCrossRes;
                         unsafe
                         {
@@ -1501,6 +1511,7 @@ public sealed partial class SidFontBuilderService
                                 Layers = [cl0, cl1, cl2],
                             });
                         }
+                        spCs46Ms = (spTotal?.ElapsedMilliseconds ?? 0) - spMark;
                     }
 
                     // Real independent Single-SID SameChip2v / SameChip3v with per-Voice $D417 routing (#16),
@@ -1943,6 +1954,7 @@ public sealed partial class SidFontBuilderService
 
                 if (pruned.Any(t => t.CrossEvalMatrix is null) || (legatoTier is not null && legatoTier.CrossEvalMatrix is null))
                 {
+                    spMark = spTotal?.ElapsedMilliseconds ?? 0;
                     string ceTargetKey = item.ComboLayers is { Count: >= 2 }
                         ? BuildComboTargetCacheKey(item.ComboLayers)
                         : $"gm:{item.Program}";
@@ -1951,6 +1963,7 @@ public sealed partial class SidFontBuilderService
                         _ => new Lazy<List<CrossEvalTarget>>(
                             () => BuildCrossEvalTargets(item.Program, item.ComboLayers, ctx.Sf2Path, ctx.SampleRate, sharedProbeCache: null, registerAnchors: item.RegisterAnchors, keyRange: item.KeyRange),
                             LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                    spCeTargetsMs = (spTotal?.ElapsedMilliseconds ?? 0) - spMark;
                     if (ceTargets.Count > 0)
                     {
                         string srcRetrigKey = item.CellKey;
@@ -1975,7 +1988,9 @@ public sealed partial class SidFontBuilderService
                         {
                             s_managedSubProgress[workerId] = new SidFontWorkerSubProgress(
                                 "CrossEval", 50, batchItems.Count, batchItems.Count, prunedBestLoss);
+                            spMark = spTotal?.ElapsedMilliseconds ?? 0;
                             var rows = ComputeTiersCrossEvalMatrixBatched(batchItems, ceTargets, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
+                            spCeEvalMs = (spTotal?.ElapsedMilliseconds ?? 0) - spMark;
                             for (int bi = 0; bi < dirtyTierIndices.Count; bi++)
                             {
                                 int ti = dirtyTierIndices[bi];
@@ -1993,6 +2008,11 @@ public sealed partial class SidFontBuilderService
                     }
                 }
 
+                if (spTotal is not null)
+                {
+                    spSaveMs = spTotal.ElapsedMilliseconds - (spProbeMs + sp1vMs + spCs23Ms + spCs46Ms + spCeTargetsMs + spCeEvalMs);
+                    Console.Error.WriteLine($"[STAGE_PROF] {label} W{workerId} total={spTotal.ElapsedMilliseconds}ms | probe={spProbeMs}ms 1v={sp1vMs}ms cs23={spCs23Ms}ms cs46={spCs46Ms}ms ceTargets={spCeTargetsMs}ms ceEval={spCeEvalMs}ms other={spSaveMs}ms");
+                }
                 SidFontEntry entrySnap;
                 IReadOnlyList<SidFontVisualRecord>? visualsSnap;
                 lock (ctx.Sync)
