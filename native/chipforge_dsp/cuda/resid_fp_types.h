@@ -267,6 +267,7 @@ struct AnalyticFilterJobGpu {
 };
 
 #define RESID_DRUM_MAX_CHAT_FRAMES 128
+#define RESID_DRUM_MAX_HF5_FRAMES 320
 
 struct DrumFftConfigGpu {
     int32_t i0;
@@ -300,12 +301,15 @@ struct DrumFftConfigGpu {
 
 // Precomputed per-(sr, n_samples) drum bin/window layout:
 // cfg[0]=trans(0..42ms), cfg[1]=body(35..165ms), cfg[2]=tail(155..380ms),
-// cfg[3]=band_ratios(0..165ms), cfg[4]=chatter(10ms), cfg[5]=trajectories(8 frames), cfg[6]=fine_4096
+// cfg[3]=band_ratios(0..165ms), cfg[4]=chatter(10ms), cfg[5]=trajectories(8 frames),
+// cfg[6]=fine_4096, cfg[7]=hf5_chatter(5ms >=400Hz)
 struct DrumMasksGpu {
     uint32_t sr;
     int32_t  n_samples;
     int32_t  hop10;
     int32_t  chat_n_frames;
+    int32_t  hop5;
+    int32_t  hf5_n_frames;
     int32_t  hop20;
     int32_t  hop_far;
     int32_t  start_far;
@@ -314,7 +318,7 @@ struct DrumMasksGpu {
     int32_t  fine_step;
     int32_t  traj_max_n;
     int32_t  traj_fft_len;
-    DrumFftConfigGpu cfg[7];
+    DrumFftConfigGpu cfg[8];
 };
 
 struct DrumRefFeaturesGpu {
@@ -341,7 +345,9 @@ struct DrumRefFeaturesGpu {
     float centroid_curve[8];
     uint32_t sr;
     int32_t  n_samples;
-    float    _pad_fmr;
+    float    hf5_chatter;
+    float    short_flat_p20;
+    float    _pad_hf5[3];
 };
 
 // 16 bytes POD

@@ -56,6 +56,8 @@ use multi_layer::render_drum_wav_for_gate;
 const CHATTER_BAND_EDGES: [f64; 9] = [
     30.0, 150.0, 350.0, 750.0, 1500.0, 3000.0, 6000.0, 12000.0, 22000.0,
 ];
+pub(crate) const HF5_BAND_EDGES: [f64; 6] = [400.0, 750.0, 1500.0, 3000.0, 6000.0, 12000.0];
+pub(crate) const DRUM_MAX_HF5_FRAMES: usize = 320;
 const DRUM_GATE_LONG_W: f32 = 0.88;
 const DRUM_GATE_SHORT_W: f32 = 0.12;
 const FINE_SPEC_BINS: usize = 48;
@@ -81,6 +83,8 @@ pub struct DrumAudioFeatures {
     pub decay_ratio: f32,
     pub am_chatter: f32,
     pub hf_band_chatter: f32,
+    pub hf5_chatter: f32,
+    pub short_flat_p20: f32,
     pub fine_mod_ring: f32,
     pub f0_curve: [f32; 8],
     pub centroid_curve: [f32; 8],

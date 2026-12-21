@@ -1000,3 +1000,308 @@ fn test_drum_gpu_peak_deficit_quiet_and_silent_ref_parity() {
         }
     }
 }
+
+#[test]
+fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
+    fn build_gpu_job(
+        renderer: &FastGt2SidRenderer,
+        g: &SidGenome,
+        filt: Option<&FilterSpec>,
+        pitch: i32,
+        gate: f64,
+        n_target: usize,
+    ) -> (crate::cuda_backend::GpuNoteJob, usize) {
+        let mut g_tmp = *g;
+        g_tmp.role_ch = 2;
+        let vf = renderer.build_voice_frames_ex(
+            &g_tmp,
+            pitch,
+            gate,
+            1.0,
+            1,
+            true,
+            Some(n_target as f64 / renderer.sr as f64 + 0.025),
+            None,
+            0.0,
+        );
+        let nf = vf.n_frames;
+        let voice_bit = 1u8 << (g_tmp.role_ch & 0x07);
+        let voice_is_filtered = filt.is_some_and(|sf| {
+            crate::sid_model::filter_is_active_for_voice_bit(sf, voice_bit)
+        });
+        let (frame_cut, frame_res, mut frame_fmode) = if voice_is_filtered {
+            renderer.compute_filter_frames_raw(filt, nf, pitch)
+        } else {
+            (vec![0xFF; nf], vec![0; nf], vec![0x90; nf])
+        };
+        if voice_is_filtered {
+            crate::sid_model::normalize_fmode_for_single_voice(&mut frame_fmode, voice_bit);
+        }
+        let job = crate::cuda_backend::GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut,
+            frame_res,
+            frame_fmode,
+            voice_is_filtered,
+            trim_test_f0: vf.has_test_f0,
+            ring_mod_ratio: g_tmp.ring_mod_ratio,
+        };
+        (job, nf)
+    }
+
+    fn assert_gpu_batch_parity(
+        cuda: &crate::cuda_backend::CudaResidEngine,
+        renderer: &FastGt2SidRenderer,
+        cands: &[SidGenome],
+        filt: Option<&FilterSpec>,
+        pitch: i32,
+        gate: f64,
+        n_target: usize,
+        ref_feat: &DrumAudioFeatures,
+        label: &str,
+    ) {
+        let built: Vec<(crate::cuda_backend::GpuNoteJob, usize)> = cands
+            .iter()
+            .map(|g| build_gpu_job(renderer, g, filt, pitch, gate, n_target))
+            .collect();
+        let nf_max = built.iter().map(|(_, nf)| *nf).max().unwrap_or(1);
+        let jobs: Vec<crate::cuda_backend::GpuNoteJob> =
+            built.into_iter().map(|(j, _)| j).collect();
+        let n_out = nf_max * renderer.samples_per_frame;
+        assert!(n_out >= n_target, "{label}: n_out={n_out} < n_target={n_target}");
+        let n_eval = (n_target + renderer.samples_per_frame).min(n_out);
+        let aa_decim = renderer.sr >= 44100;
+        let ref_h = cuda
+            .upload_drum_ref_features(std::slice::from_ref(ref_feat), renderer.sr, n_target)
+            .expect("upload_drum_ref_features must succeed on GPU (no silent fallback)");
+        let gpu_losses = cuda
+            .render_fused_drum_losses_batch_ex(
+                &jobs,
+                &ref_h,
+                cands,
+                nf_max,
+                renderer.samples_per_frame,
+                n_eval,
+                renderer.sr,
+                renderer.is_6581,
+                aa_decim,
+                true,
+            )
+            .expect("render_fused_drum_losses_batch_ex must succeed on GPU (no silent fallback)");
+
+        let mut max_diff = 0.0f32;
+        for (ci, g) in cands.iter().enumerate() {
+            let cpu_l = crate::drums::features::eval_drum_at_gate(g, filt, pitch, gate, n_target, ref_feat, renderer);
+            let diff = (gpu_losses[ci] - cpu_l).abs();
+            if diff > max_diff {
+                max_diff = diff;
+            }
+            assert!(
+                diff < 1e-2,
+                "{label} cand {ci}: GPU={} vs CPU={} diff={diff}",
+                gpu_losses[ci],
+                cpu_l
+            );
+        }
+        assert!(max_diff < 1e-2, "{label}: max CPU/GPU diff too high: {max_diff}");
+    }
+
+    let sr = 22050u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 4);
+    let (gt_hr, _) = compute_physical_gatetimers(4);
+    let eff_pitch = 51;
+    let gate_long = 0.14;
+    // 1.25 s => 250 5ms frames (> previous 128-frame / 640 ms cap)
+    let n_target = (1.25 * sr as f64) as usize;
+    let target_sec = n_target as f64 / sr as f64;
+
+    let mut bphp_filt = FilterSpec::default();
+    bphp_filt.filt_enabled = 1;
+    bphp_filt.filt_mode = 0xE0;
+    bphp_filt.filt_cutoff = 0x96;
+    bphp_filt.filt_res = 4;
+    bphp_filt.filt_voice_mask = 0x07;
+
+    let mut perc51_filt = bphp_filt;
+    perc51_filt.filt_res = 6;
+    perc51_filt.filt_env_start = 54;
+    perc51_filt.filt_env_ticks = 8;
+    perc51_filt.filt_env_step = 12;
+
+    // 1. Clean broadband noise ride reference (non-looping attack ping + noise)
+    let g_clean = make_drum_genome(
+        &[(0x51, 0xDF), (0x81, 0xDF)],
+        0x0400,
+        -1,
+        0x0B,
+        0x0B,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let (mut w_clean, _) = renderer.synthesize_genome_with_len_ex(
+        &g_clean, eff_pitch, gate_long, 1.0, 1, Some(&bphp_filt), true, false, Some(target_sec + 0.025),
+    );
+    w_clean.truncate(n_target);
+    let f_clean = compute_drum_audio_features(&w_clean, sr);
+
+    // 2. Exact 4x-multispeed 2-step tonal<->noise loop (10 ms period = 100 Hz, invisible to 10 ms hop!)
+    let g_loop100 = make_drum_genome(
+        &[(0x51, 0xDF), (0x51, 0xD8), (0x81, 0xDE)],
+        0x047A,
+        1,
+        0x0C,
+        0x0A,
+        gt_hr,
+        1.681,
+        eff_pitch,
+        4,
+    );
+    let (mut w_loop100, _) = renderer.synthesize_genome_with_len_ex(
+        &g_loop100, eff_pitch, gate_long, 1.0, 1, Some(&perc51_filt), true, false, Some(target_sec + 0.025),
+    );
+    w_loop100.truncate(n_target);
+    let f_loop100 = compute_drum_audio_features(&w_loop100, sr);
+
+    // 3. Low-frequency kick must produce zero hf5_chatter (no 5 ms phase-aliasing false positive)
+    let g_kick = make_drum_genome(
+        &[(0x11, 0x94), (0xF2, 0x18)],
+        0x0400,
+        -1,
+        0x06,
+        0x04,
+        gt_hr,
+        1.498,
+        36,
+        4,
+    );
+    let (mut w_kick, _) = renderer.synthesize_genome_with_len_ex(
+        &g_kick, 36, gate_long, 1.0, 1, None, true, false, Some(target_sec + 0.025),
+    );
+    w_kick.truncate(n_target);
+    let f_kick = compute_drum_audio_features(&w_kick, sr);
+
+    assert!(
+        f_kick.hf5_chatter == 0.0,
+        "Low-frequency kick must have zero hf5_chatter, got {}",
+        f_kick.hf5_chatter
+    );
+    assert!(
+        f_loop100.hf5_chatter > f_clean.hf5_chatter + 0.30,
+        "100 Hz 2-step WT loop must trigger hf5_chatter (loop100={}, clean={})",
+        f_loop100.hf5_chatter,
+        f_clean.hf5_chatter
+    );
+    assert!(
+        f_loop100.short_flat_p20 + 0.15 < f_clean.short_flat_p20,
+        "100 Hz 2-step WT loop must drop short_flat_p20 (loop100={}, clean={})",
+        f_loop100.short_flat_p20,
+        f_clean.short_flat_p20
+    );
+
+    // Verify self-loss is zero and hf5/short_flat penalties are active even with fmr isolated
+    let self_loss = compute_drum_patch_loss(&f_clean, &f_clean, None);
+    assert!(self_loss < 1e-5, "Self-loss must remain zero, got {self_loss}");
+    let mut f_loop_no_fmr = f_loop100.clone();
+    f_loop_no_fmr.fine_mod_ring = f_clean.fine_mod_ring;
+    let mut f_loop_clean_hf5 = f_loop_no_fmr.clone();
+    f_loop_clean_hf5.hf5_chatter = f_clean.hf5_chatter;
+    f_loop_clean_hf5.short_flat_p20 = f_clean.short_flat_p20;
+    let isolated_hf5_sf_delta = compute_drum_patch_loss(&f_clean, &f_loop_no_fmr, Some(&g_loop100))
+        - compute_drum_patch_loss(&f_clean, &f_loop_clean_hf5, Some(&g_loop100));
+    assert!(
+        isolated_hf5_sf_delta > 1.5,
+        "hf5_chatter + short_flat_p20 alone must add strong penalty, got {isolated_hf5_sf_delta}"
+    );
+
+    // Verify continuous ramp around short_flat_p20 = 0.14 (no discontinuity)
+    let mut r_lo = f_clean.clone();
+    r_lo.flatness_body = 0.30;
+    r_lo.short_flat_p20 = 0.1399;
+    let mut r_hi = r_lo.clone();
+    r_hi.short_flat_p20 = 0.1401;
+    let mut c_zero = r_lo.clone();
+    c_zero.short_flat_p20 = 0.0;
+    let jump = (compute_drum_patch_loss(&r_hi, &c_zero, None)
+        - compute_drum_patch_loss(&r_lo, &c_zero, None))
+    .abs();
+    assert!(jump < 0.02, "short_flat_p20 ramp must be continuous at 0.14, got jump={jump}");
+
+    // 4. Direct GPU parity (no silent CPU fallback) across 1.25 s, perc51_filt, kick, short edge, and 48 kHz
+    if let Some(cuda) = crate::cuda_backend::require_cuda_engine_or_skip(
+        "test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity",
+    ) {
+        assert!(cuda.has_drum_loss_gpu(), "PTX must expose drum loss GPU kernel");
+        let mut cands = vec![g_clean, g_loop100, g_kick];
+        for k in 0..13u8 {
+            let g_pad = match k % 3 {
+                0 => make_drum_genome(&[(0x81, 0xD2 + (k & 7))], 0x0400, -1, 0x09, 0x09, gt_hr, 1.498, eff_pitch, 4),
+                1 => make_drum_genome(&[(0x41, 0xDC), (0x21, 0xDA), (0x81, 0xD8)], 0x0400, 1, 0x09, 0xAA, gt_hr, 1.498, eff_pitch, 4),
+                _ => make_drum_genome(&[(0x51, 0xD8), (0x81, 0xDC)], 0x0400, -1, 0x0A, 0x08, gt_hr, 1.498, eff_pitch, 4),
+            };
+            cands.push(g_pad);
+        }
+
+        // a) perc51_filt over 1.25 s (250 5ms frames)
+        assert_gpu_batch_parity(
+            cuda, &renderer, &cands, Some(&perc51_filt), eff_pitch, gate_long, n_target, &f_clean,
+            "sr22050_perc51_filt_1.25s",
+        );
+        // b) unfiltered kick (hf5_chatter == 0.0)
+        assert_gpu_batch_parity(
+            cuda, &renderer, &[g_kick], None, 36, gate_long, (1.0 * sr as f64) as usize, &f_kick,
+            "sr22050_kick_unfilt",
+        );
+        // c) short edge case (n_frames <= 7)
+        let n_short = (0.030 * sr as f64) as usize;
+        let f_short = compute_drum_audio_features(&w_clean[..n_short], sr);
+        assert_eq!(f_short.hf5_chatter, 0.0);
+        assert_eq!(f_short.short_flat_p20, 0.0);
+        assert_gpu_batch_parity(
+            cuda, &renderer, &[g_clean, g_loop100], Some(&bphp_filt), eff_pitch, gate_long, n_short, &f_short,
+            "sr22050_short_edge",
+        );
+        // d) second sample rate (48 kHz, hop5 = 240)
+        let sr48 = 48000u32;
+        let renderer48 = FastGt2SidRenderer::new(sr48, false, 4);
+        let n_48 = (0.90 * sr48 as f64) as usize;
+        let (mut w_clean48, _) = renderer48.synthesize_genome_with_len_ex(
+            &g_clean, eff_pitch, gate_long, 1.0, 1, Some(&bphp_filt), true, true, Some(0.925),
+        );
+        w_clean48.truncate(n_48);
+        let f_clean48 = compute_drum_audio_features(&w_clean48, sr48);
+        assert_gpu_batch_parity(
+            cuda, &renderer48, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, gate_long, n_48, &f_clean48,
+            "sr48000_perc51_filt",
+        );
+        // e) long tail exceeding DRUM_MAX_HF5_FRAMES (1.80 s = 360 raw 5ms frames, capped at 320)
+        let n_cap = (1.80 * sr as f64) as usize;
+        let (mut w_clean_cap, _) = renderer.synthesize_genome_with_len_ex(
+            &g_clean, eff_pitch, 1.70, 1.0, 1, Some(&bphp_filt), true, true, Some(1.80),
+        );
+        w_clean_cap.truncate(n_cap);
+        let f_clean_cap = compute_drum_audio_features(&w_clean_cap, sr);
+        assert_gpu_batch_parity(
+            cuda, &renderer, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 1.70, n_cap, &f_clean_cap,
+            "sr22050_hf5_cap_320",
+        );
+        // f) 96 kHz sample rate (hop5 = 480, hf5_win = 512)
+        let sr96 = 96000u32;
+        let renderer96 = FastGt2SidRenderer::new(sr96, false, 4);
+        let n_96 = (0.20 * sr96 as f64) as usize;
+        let (mut w_clean96, _) = renderer96.synthesize_genome_with_len_ex(
+            &g_clean, eff_pitch, 0.16, 1.0, 1, Some(&bphp_filt), true, true, Some(0.22),
+        );
+        w_clean96.truncate(n_96);
+        let f_clean96 = compute_drum_audio_features(&w_clean96, sr96);
+        assert_gpu_batch_parity(
+            cuda, &renderer96, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 0.16, n_96, &f_clean96,
+            "sr96000_perc51_filt",
+        );
+    }
+}

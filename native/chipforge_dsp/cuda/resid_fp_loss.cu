@@ -5535,6 +5535,179 @@ __device__ __noinline__ float drum_eval_fine_mod_ring(
     return fine_mod_ring;
 }
 
+__device__ __noinline__ void drum_eval_hf5_chatter(
+    const float* __restrict__ wav,
+    int n_samples,
+    const DrumMasksGpu* __restrict__ dm,
+    float inv_peak,
+    float2* s_fft,
+    float* s_red,
+    float* out_hf5,
+    float* out_fp20,
+    int tid,
+    int bdim
+) {
+    float* hf5_base   = (float*)&s_fft[1024]; // 24,584 B free; cfg[7] fft_len <= 1024 uses s_fft[0..512]
+    float* hf5_rms    = hf5_base;                                    // [320]
+    float* hf5_act    = hf5_base + RESID_DRUM_MAX_HF5_FRAMES;        // [320]
+    float* hf5_fracs  = hf5_base + RESID_DRUM_MAX_HF5_FRAMES * 2;    // [320 * 5 = 1600]
+    float* hf5_hfs    = hf5_base + RESID_DRUM_MAX_HF5_FRAMES * 7;    // [320]
+    float* hf5_flat     = hf5_base + RESID_DRUM_MAX_HF5_FRAMES * 8;    // [320]
+    float* hf5_sorted   = hf5_base + RESID_DRUM_MAX_HF5_FRAMES * 9;    // [320]
+    float* hf5_sorted_w = hf5_base + RESID_DRUM_MAX_HF5_FRAMES * 10;   // [320]
+    const int n_cf = dm->hf5_n_frames;
+    const int hop5 = dm->hop5;
+
+    float hf5_chatter = 0.0f;
+    float short_flat_p20 = 0.0f;
+    if (n_cf > 7) {
+        const int warp = tid >> 5;
+        const int lane = tid & 31;
+        const int n_warps = bdim >> 5;
+        float l_maxr = 0.0f;
+        for (int fi = warp; fi < n_cf; fi += n_warps) {
+            const int s0 = fi * hop5;
+            float sq = 0.0f;
+            for (int i = lane; i < hop5; i += 32) {
+                const float v = __ldg(&wav[s0 + i]) * inv_peak;
+                sq += v * v;
+            }
+            const float sum_sq = warp_reduce_sum(sq);
+            if (lane == 0) {
+                const float r = sqrtf(sum_sq / (float)hop5 + 1e-12f);
+                hf5_rms[fi] = r;
+                hf5_act[fi] = 0.0f;
+                if (r > l_maxr) l_maxr = r;
+            }
+        }
+        const float max_rms = block_reduce_max(l_maxr, s_red, tid, bdim);
+        if (max_rms > 1e-6f) {
+            const float act_thresh = 0.08f * max_rms;
+            const DrumFftConfigGpu* __restrict__ c7 = &dm->cfg[7];
+            float* max_hfs_slot = hf5_base + RESID_DRUM_MAX_HF5_FRAMES * 11;
+            if (tid == 0) *max_hfs_slot = 0.0f;
+            __syncthreads();
+            for (int fi = 6; fi < n_cf; ++fi) {
+                if (hf5_rms[fi] <= act_thresh) continue;
+                drum_hann_fft_pow(wav, n_samples, fi * hop5, c7->copy_len, c7->fft_len, inv_peak, s_fft, tid, bdim);
+                const float* s_pow = (const float*)s_fft;
+
+                float l_all = 0.0f;
+                for (int b = 1 + tid; b < c7->n_bins; b += bdim) l_all += s_pow[b];
+                const float tot_all = block_reduce_sum(l_all, s_red, tid, bdim);
+
+                float l_hf = 0.0f;
+                for (int b = c7->b_chat_hf_0 + tid; b < c7->b_chat_hf_1; b += bdim) l_hf += s_pow[b];
+                const float hf_e = block_reduce_sum(l_hf, s_red, tid, bdim);
+
+                const int cf0 = c7->b_chat_flat_0, cf1 = c7->b_chat_flat_1;
+                const int flat_cnt = (cf1 > cf0) ? (cf1 - cf0) : 0;
+                float l_raw = 0.0f;
+                for (int b = cf0 + tid; b < cf1; b += bdim) l_raw += s_pow[b];
+                const float raw_sum = block_reduce_sum(l_raw, s_red, tid, bdim);
+                float s_lg = 0.0f, s_ln = 0.0f;
+                if (flat_cnt >= 4) {
+                    const float eps = fmaxf((raw_sum / (float)flat_cnt) * 1e-3f, 1e-12f);
+                    float l_lg = 0.0f, l_ln = 0.0f;
+                    for (int b = cf0 + tid; b < cf1; b += bdim) {
+                        const float pv = s_pow[b] + eps;
+                        l_lg += logf(pv);
+                        l_ln += pv;
+                    }
+                    float dum_mx;
+                    block_reduce_sum2_max1(l_lg, l_ln, 0.0f, s_red, tid, bdim, &s_lg, &s_ln, &dum_mx);
+                }
+
+                if (tid == 0) {
+                    float te = 0.0f;
+                    for (int bi = 0; bi < 5; ++bi) {
+                        const int b0 = c7->chat_b0[bi], b1 = c7->chat_b1[bi];
+                        float sb = 0.0f;
+                        for (int b = b0; b < b1; ++b) sb += s_pow[b];
+                        hf5_fracs[fi * 5 + bi] = sb;
+                        te += sb;
+                    }
+                    const float hf_w = (isfinite(te) && isfinite(tot_all))
+                        ? fminf(fmaxf(((te / (tot_all + 1e-12f)) - 0.03f) / 0.05f, 0.0f), 1.0f)
+                        : 0.0f;
+                    if (hf_w > 0.0f) {
+                        hf5_act[fi] = hf_w;
+                        const float inv_t = 1.0f / fmaxf(te, 1e-12f);
+                        for (int bi = 0; bi < 5; ++bi) hf5_fracs[fi * 5 + bi] *= inv_t;
+                        const float hs = sqrtf(hf_e);
+                        hf5_hfs[fi] = hs;
+                        if (hs > *max_hfs_slot) *max_hfs_slot = hs;
+                        if (flat_cnt >= 4) {
+                            const float fc = (float)flat_cnt;
+                            const float raw_f = expf(s_lg / fc) / fmaxf(s_ln / fc, 1e-12f);
+                            hf5_flat[fi] = isfinite(raw_f) ? fminf(fmaxf(raw_f, 0.0f), 1.0f) : 0.0f;
+                        } else {
+                            hf5_flat[fi] = 0.0f;
+                        }
+                    }
+                }
+                __syncthreads();
+            }
+            if (tid == 0) {
+                const float max_hfs = *max_hfs_slot;
+                float hf_sum = 0.0f, hf_max = 0.0f, pair_w_sum = 0.0f, total_w = 0.0f;
+                int act_cnt = 0;
+                for (int fi = 6; fi < n_cf; ++fi) {
+                    const float w1 = hf5_act[fi];
+                    if (w1 > 0.0f) {
+                        const float v = hf5_flat[fi];
+                        int j = act_cnt;
+                        while (j > 0 && hf5_sorted[j - 1] > v) {
+                            hf5_sorted[j] = hf5_sorted[j - 1];
+                            hf5_sorted_w[j] = hf5_sorted_w[j - 1];
+                            j--;
+                        }
+                        hf5_sorted[j] = v;
+                        hf5_sorted_w[j] = w1;
+                        act_cnt++;
+                        total_w += w1;
+                    }
+                    if (fi >= 7 && w1 > 0.0f && hf5_act[fi - 1] > 0.0f) {
+                        const float pair_w = fminf(w1, hf5_act[fi - 1]);
+                        float flux = 0.0f;
+                        for (int bi = 0; bi < 5; ++bi) {
+                            flux += fabsf(hf5_fracs[fi * 5 + bi] - hf5_fracs[(fi - 1) * 5 + bi]);
+                        }
+                        flux *= 0.5f;
+                        const float hfj = (max_hfs > 1e-6f) ? (fabsf(hf5_hfs[fi] - hf5_hfs[fi - 1]) / max_hfs) : 0.0f;
+                        const float flj = fabsf(hf5_flat[fi] - hf5_flat[fi - 1]);
+                        const float hs = 0.50f * flux + 0.35f * hfj + 0.35f * flj;
+                        hf_sum += pair_w * hs;
+                        const float w_step = pair_w * hs;
+                        if (w_step > hf_max) hf_max = w_step;
+                        pair_w_sum += pair_w;
+                    }
+                }
+                hf5_chatter = (pair_w_sum > 0.0f) ? (hf_sum / pair_w_sum + hf_max) : 0.0f;
+                if (act_cnt >= 4 && total_w > 0.0f) {
+                    const float target = 0.20f * total_w;
+                    float cum = 0.0f;
+                    float out = hf5_sorted[act_cnt - 1];
+                    for (int k = 0; k < act_cnt; ++k) {
+                        cum += hf5_sorted_w[k];
+                        if (cum >= target) {
+                            out = hf5_sorted[k];
+                            break;
+                        }
+                    }
+                    short_flat_p20 = out;
+                } else {
+                    short_flat_p20 = 0.0f;
+                }
+            }
+        }
+    }
+    if (tid == 0) {
+        *out_hf5 = hf5_chatter;
+        *out_fp20 = short_flat_p20;
+    }
+}
+
 struct DrumSmem {
     float2 s_fft[4097]; // 32,776 B; chatter arrays overlay s_fft[1024..] safely (chatter fft <= 1024)
     float  s_red[256];
@@ -5742,9 +5915,13 @@ __device__ __noinline__ void drum_loss_part2_tid0(
         const float broadband_w = fminf(fmaxf((rf->flatness_body - 0.10f) / 0.15f, 0.0f), 1.0f);
         const float flat_def = fmaxf(rf->flatness_body - D.f[3] - 0.04f, 0.0f);
         const float crest_ex = fmaxf(D.f[5] - rf->crest_body - 0.08f, 0.0f);
-        total += broadband_w * (2.20f * flat_def * flat_def + 2.50f * crest_ex * crest_ex);
+        const float sf_w = fminf(fmaxf((rf->short_flat_p20 - 0.10f) / 0.10f, 0.0f), 1.0f);
+        const float sf_def = fmaxf(rf->short_flat_p20 - D.f[11] - 0.04f, 0.0f);
+        total += broadband_w * (2.20f * flat_def * flat_def + 2.50f * crest_ex * crest_ex
+                              + sf_w * (18.0f * sf_def * sf_def + 4.0f * sf_def));
         const float fmr_ex = fmaxf(D.f[12] - rf->fine_mod_ring - 0.04f, 0.0f);
         total += 1.40f * fmr_ex * fmr_ex + 0.35f * fmr_ex;
+        total += 2.50f * fmaxf(D.f[10] - rf->hf5_chatter - 0.06f, 0.0f);
     }
 
     D_ptr->f[13] = total;
@@ -6149,6 +6326,13 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_eval_drum_loss_bat
         const float fine_mod_ring = drum_eval_fine_mod_ring(
             wav, n_samples, dm->sr, inv_peak, &D.s_fft[1024], D.s_red, tid, bdim);
         if (tid == 0) D.f[12] = fine_mod_ring;
+        __syncthreads();
+    }
+
+    // 6c. 5 ms sub-frame HF (>=400 Hz) chatter & short-frame flatness p20 (D.f[10], D.f[11])
+    {
+        drum_eval_hf5_chatter(
+            wav, n_samples, dm, inv_peak, D.s_fft, D.s_red, &D.f[10], &D.f[11], tid, bdim);
         __syncthreads();
     }
 

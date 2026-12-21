@@ -531,6 +531,8 @@ pub struct DrumMasksGpu {
     pub n_samples: i32,
     pub hop10: i32,
     pub chat_n_frames: i32,
+    pub hop5: i32,
+    pub hf5_n_frames: i32,
     pub hop20: i32,
     pub hop_far: i32,
     pub start_far: i32,
@@ -539,8 +541,10 @@ pub struct DrumMasksGpu {
     pub fine_step: i32,
     pub traj_max_n: i32,
     pub traj_fft_len: i32,
-    pub cfg: [DrumFftConfigGpu; 7],
+    pub cfg: [DrumFftConfigGpu; 8],
 }
+
+const _: () = assert!(std::mem::size_of::<DrumMasksGpu>() == 7704);
 
 impl Default for DrumMasksGpu {
     fn default() -> Self {
@@ -574,10 +578,12 @@ pub struct DrumRefFeaturesGpu {
     pub centroid_curve: [f32; 8],
     pub sr: u32,
     pub n_samples: i32,
-    pub _pad_fmr: f32,
+    pub hf5_chatter: f32,
+    pub short_flat_p20: f32,
+    pub _pad_hf5: [f32; 3],
 }
 
-const _: () = assert!(std::mem::size_of::<DrumRefFeaturesGpu>() == 720);
+const _: () = assert!(std::mem::size_of::<DrumRefFeaturesGpu>() == 736);
 
 impl Default for DrumRefFeaturesGpu {
     fn default() -> Self {
@@ -615,7 +621,9 @@ impl DrumRefFeaturesGpu {
             centroid_curve: af.centroid_curve,
             sr,
             n_samples: n_samples as i32,
-            _pad_fmr: 0.0,
+            hf5_chatter: af.hf5_chatter,
+            short_flat_p20: af.short_flat_p20,
+            _pad_hf5: [0.0; 3],
         }
     }
 }
@@ -686,6 +694,21 @@ impl RefDrumHandle {
     }
 }
 
+fn scan_drum_bin_range<F: Fn(f64) -> bool>(n_bins: usize, df: f64, pred: F) -> (i32, i32) {
+    let mut first = usize::MAX;
+    let mut last_excl = 0usize;
+    for b in 0..n_bins {
+        let f = (b as f64) * df;
+        if pred(f) {
+            if first == usize::MAX {
+                first = b;
+            }
+            last_excl = b + 1;
+        }
+    }
+    if first == usize::MAX { (0, 0) } else { (first as i32, last_excl as i32) }
+}
+
 #[cfg(windows)]
 pub(super) fn build_drum_fft_config_gpu(sr: u32, n: usize, i0: usize, copy_len: usize, fft_len: usize) -> DrumFftConfigGpu {
     const CHATTER_BAND_EDGES: [f64; 9] = [30.0, 150.0, 350.0, 750.0, 1500.0, 3000.0, 6000.0, 12000.0, 22000.0];
@@ -693,38 +716,23 @@ pub(super) fn build_drum_fft_config_gpu(sr: u32, n: usize, i0: usize, copy_len: 
     const FINE_F_MIN: f64 = 40.0;
     const FINE_F_MAX: f64 = 12000.0;
 
-    fn scan_range<F: Fn(f64) -> bool>(n_bins: usize, df: f64, pred: F) -> (i32, i32) {
-        let mut first = usize::MAX;
-        let mut last_excl = 0usize;
-        for b in 0..n_bins {
-            let f = (b as f64) * df;
-            if pred(f) {
-                if first == usize::MAX {
-                    first = b;
-                }
-                last_excl = b + 1;
-            }
-        }
-        if first == usize::MAX { (0, 0) } else { (first as i32, last_excl as i32) }
-    }
-
     let n_bins = fft_len / 2 + 1;
     let df = sr as f64 / fft_len as f64;
     let max_freq = sr as f64 * 0.46;
     let mh_max_freq = max_freq.min(8000.0);
 
-    let (b_30_0, b_30_1) = scan_range(n_bins, df, |f| f >= 30.0 && f <= max_freq);
-    let (b_mh_0, b_mh_1) = scan_range(n_bins, df, |f| f >= 400.0 && f <= mh_max_freq);
-    let (b_lo_0, b_lo_1) = scan_range(n_bins, df, |f| f >= 25.0 && f < 250.0);
-    let (b_mid_0, b_mid_1) = scan_range(n_bins, df, |f| f >= 250.0 && f < 2000.0);
-    let (b_hi_0, b_hi_1) = scan_range(n_bins, df, |f| f >= 2000.0 && f <= max_freq);
-    let (b_chat_hf_0, b_chat_hf_1) = scan_range(n_bins, df, |f| f >= 1500.0 && f <= max_freq);
-    let (b_chat_flat_0, b_chat_flat_1) = scan_range(n_bins, df, |f| f >= 400.0 && f <= max_freq);
+    let (b_30_0, b_30_1) = scan_drum_bin_range(n_bins, df, |f| f >= 30.0 && f <= max_freq);
+    let (b_mh_0, b_mh_1) = scan_drum_bin_range(n_bins, df, |f| f >= 400.0 && f <= mh_max_freq);
+    let (b_lo_0, b_lo_1) = scan_drum_bin_range(n_bins, df, |f| f >= 25.0 && f < 250.0);
+    let (b_mid_0, b_mid_1) = scan_drum_bin_range(n_bins, df, |f| f >= 250.0 && f < 2000.0);
+    let (b_hi_0, b_hi_1) = scan_drum_bin_range(n_bins, df, |f| f >= 2000.0 && f <= max_freq);
+    let (b_chat_hf_0, b_chat_hf_1) = scan_drum_bin_range(n_bins, df, |f| f >= 1500.0 && f <= max_freq);
+    let (b_chat_flat_0, b_chat_flat_1) = scan_drum_bin_range(n_bins, df, |f| f >= 400.0 && f <= max_freq);
 
     let mut erb_b0 = [0i32; 24];
     let mut erb_b1 = [0i32; 24];
     for bi in 0..24 {
-        let (a, b) = scan_range(n_bins, df, |f| f >= ERB_BAND_EDGES[bi] && f < ERB_BAND_EDGES[bi + 1]);
+        let (a, b) = scan_drum_bin_range(n_bins, df, |f| f >= ERB_BAND_EDGES[bi] && f < ERB_BAND_EDGES[bi + 1]);
         erb_b0[bi] = a;
         erb_b1[bi] = b;
     }
@@ -732,7 +740,7 @@ pub(super) fn build_drum_fft_config_gpu(sr: u32, n: usize, i0: usize, copy_len: 
     let mut chat_b0 = [0i32; 8];
     let mut chat_b1 = [0i32; 8];
     for bi in 0..8 {
-        let (a, b) = scan_range(n_bins, df, |f| f <= max_freq && f >= CHATTER_BAND_EDGES[bi] && f < CHATTER_BAND_EDGES[bi + 1]);
+        let (a, b) = scan_drum_bin_range(n_bins, df, |f| f <= max_freq && f >= CHATTER_BAND_EDGES[bi] && f < CHATTER_BAND_EDGES[bi + 1]);
         chat_b0[bi] = a;
         chat_b1[bi] = b;
     }
@@ -836,6 +844,27 @@ pub(super) fn build_drum_masks_gpu(sr: u32, n: usize) -> Box<DrumMasksGpu> {
     let chat_win = hop10.next_power_of_two().clamp(256, 1024);
     let cfg4 = build_drum_fft_config_gpu(sr, n, 0, hop10.min(chat_win), chat_win);
 
+    let hop5 = ((0.005 * sr as f64).round() as usize).max(1);
+    let hf5_n_frames = (n / hop5).min(RESID_DRUM_MAX_HF5_FRAMES);
+    let hf5_win = hop5.next_power_of_two().clamp(256, 1024);
+    let mut cfg7 = build_drum_fft_config_gpu(sr, n, 0, hop5.min(hf5_win), hf5_win);
+    {
+        let n_bins7 = hf5_win / 2 + 1;
+        let df7 = sr as f64 / hf5_win as f64;
+        let max_freq7 = sr as f64 * 0.46;
+        for bi in 0..5 {
+            let lo = crate::drums::HF5_BAND_EDGES[bi];
+            let hi = crate::drums::HF5_BAND_EDGES[bi + 1];
+            let (a, b) = scan_drum_bin_range(n_bins7, df7, |f| f <= max_freq7 && f >= lo && f < hi);
+            cfg7.chat_b0[bi] = a;
+            cfg7.chat_b1[bi] = b;
+        }
+        for bi in 5..8 {
+            cfg7.chat_b0[bi] = 0;
+            cfg7.chat_b1[bi] = 0;
+        }
+    }
+
     let traj_max_n = ((0.70 * sr as f64).round() as usize).min(n);
     let traj_fft_len = (traj_max_n / 5).clamp(512, 2048).next_power_of_two().clamp(512, 2048);
     let cfg5 = build_drum_fft_config_gpu(sr, n, 0, traj_fft_len, traj_fft_len);
@@ -854,6 +883,8 @@ pub(super) fn build_drum_masks_gpu(sr: u32, n: usize) -> Box<DrumMasksGpu> {
         n_samples: n as i32,
         hop10: hop10 as i32,
         chat_n_frames: chat_n_frames as i32,
+        hop5: hop5 as i32,
+        hf5_n_frames: hf5_n_frames as i32,
         hop20: hop20 as i32,
         hop_far: hop_far as i32,
         start_far: start_far as i32,
@@ -862,7 +893,7 @@ pub(super) fn build_drum_masks_gpu(sr: u32, n: usize) -> Box<DrumMasksGpu> {
         fine_step: fine_step as i32,
         traj_max_n: traj_max_n as i32,
         traj_fft_len: traj_fft_len as i32,
-        cfg: [cfg0, cfg1, cfg2, cfg3, cfg4, cfg5, cfg6],
+        cfg: [cfg0, cfg1, cfg2, cfg3, cfg4, cfg5, cfg6, cfg7],
     })
 }
 

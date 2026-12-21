@@ -25,6 +25,7 @@ struct DrumBinTables {
     b_chat_flat_1: usize,
     erb_ranges: [(usize, usize); 24],
     chatter_band_ranges: [(usize, usize); 8],
+    hf5_band_ranges: [(usize, usize); 5],
     log48_maps: [Log48Map; FINE_SPEC_BINS],
 }
 
@@ -80,6 +81,14 @@ impl DrumBinTables {
                 scan_bin_range(n_bins, df, |f| f <= max_freq && f >= lo && f < hi);
         }
 
+        let mut hf5_band_ranges = [(0usize, 0usize); 5];
+        for bi in 0..5 {
+            let lo = HF5_BAND_EDGES[bi];
+            let hi = HF5_BAND_EDGES[bi + 1];
+            hf5_band_ranges[bi] =
+                scan_bin_range(n_bins, df, |f| f <= max_freq && f >= lo && f < hi);
+        }
+
         let mut log48_maps = [Log48Map::Empty; FINE_SPEC_BINS];
         for bi in 0..FINE_SPEC_BINS {
             let (f_lo, f_mid, f_hi) = log48_bin_bounds(bi);
@@ -127,6 +136,7 @@ impl DrumBinTables {
             b_chat_flat_1,
             erb_ranges,
             chatter_band_ranges,
+            hf5_band_ranges,
             log48_maps,
         }
     }
@@ -923,6 +933,199 @@ fn compute_chatter_metrics_tls(plans: &mut DrumFftPlans, w_norm: &[f32], sr: u32
     (am_chatter, hf_chatter)
 }
 
+/// 5 ms sub-frame HF (>= 400 Hz) spectral chatter and 20th-percentile short-frame flatness.
+/// Eliminates the 10 ms Nyquist-aliasing blind spot for 4x-multispeed (200 Hz) 2-step WT loops
+/// and catches tonal bursts averaged out by the 130 ms body window, while gating on >= 5% HF
+/// energy keeps low-frequency kicks unaffected.
+fn compute_hf5_metrics_tls(plans: &mut DrumFftPlans, w_norm: &[f32], sr: u32) -> (f32, f32) {
+    let n = w_norm.len();
+    let hop5 = ((0.005 * sr as f64).round() as usize).max(1);
+    let n_frames = (n / hop5).min(DRUM_MAX_HF5_FRAMES);
+    if n_frames <= 7 {
+        return (0.0, 0.0);
+    }
+
+    let mut rms = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut max_rms = 0.0f32;
+    for fi in 0..n_frames {
+        let s0 = fi * hop5;
+        let s1 = s0 + hop5;
+        let mut sum_sq = 0.0f32;
+        for &v in &w_norm[s0..s1] {
+            sum_sq += v * v;
+        }
+        let r = (sum_sq / (hop5 as f32) + 1e-12).sqrt();
+        rms[fi] = r;
+        if r > max_rms {
+            max_rms = r;
+        }
+    }
+    if max_rms <= 1e-6 {
+        return (0.0, 0.0);
+    }
+
+    let active_thresh = 0.08 * max_rms;
+    let win_len = hop5.next_power_of_two().clamp(256, 1024);
+    let tables = plans.get_tables(sr, win_len);
+
+    let mut active_w = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut bfracs = [[0.0f32; 5]; DRUM_MAX_HF5_FRAMES];
+    let mut hf_sqrt = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut flat_vals = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut max_hf_sqrt = 0.0f32;
+
+    for fi in 6..n_frames {
+        if rms[fi] <= active_thresh {
+            continue;
+        }
+        let s0 = fi * hop5;
+        let n_bins = plans.run_hann_fft_pow(&w_norm[s0..s0 + hop5], win_len);
+        let spec_pow = &plans.spec_pow[..n_bins];
+
+        let mut tot_all = 0.0f32;
+        for &p in &spec_pow[1..n_bins] {
+            tot_all += p;
+        }
+
+        let mut band_e = [0.0f32; 5];
+        let mut tot_hf = 0.0f32;
+        for bi in 0..5 {
+            let (b0, b1) = tables.hf5_band_ranges[bi];
+            if b1 > b0 {
+                let mut sum_b = 0.0f32;
+                for &p in &spec_pow[b0..b1] {
+                    sum_b += p;
+                }
+                band_e[bi] = sum_b;
+                tot_hf += sum_b;
+            }
+        }
+        let hf_w = if tot_hf.is_finite() && tot_all.is_finite() {
+            ((tot_hf / (tot_all + 1e-12) - 0.03) / 0.05).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if hf_w <= 0.0 {
+            continue;
+        }
+
+        active_w[fi] = hf_w;
+        let inv_tot = 1.0 / tot_hf.max(1e-12);
+        for bi in 0..5 {
+            bfracs[fi][bi] = band_e[bi] * inv_tot;
+        }
+
+        let mut hf_e = 0.0f32;
+        if tables.b_chat_hf_1 > tables.b_chat_hf_0 {
+            for &p in &spec_pow[tables.b_chat_hf_0..tables.b_chat_hf_1] {
+                hf_e += p;
+            }
+        }
+        let hs = hf_e.sqrt();
+        hf_sqrt[fi] = hs;
+        if hs > max_hf_sqrt {
+            max_hf_sqrt = hs;
+        }
+
+        let mut raw_lin_sum = 0.0f64;
+        let mut flat_cnt = 0usize;
+        if tables.b_chat_flat_1 > tables.b_chat_flat_0 {
+            for &p_raw in &spec_pow[tables.b_chat_flat_0..tables.b_chat_flat_1] {
+                raw_lin_sum += p_raw as f64;
+                flat_cnt += 1;
+            }
+        }
+        flat_vals[fi] = if flat_cnt >= 4 {
+            let eps = ((raw_lin_sum / flat_cnt as f64) * 1e-3).max(1e-12);
+            let mut log_sum = 0.0f64;
+            let mut lin_sum = 0.0f64;
+            for &p_raw in &spec_pow[tables.b_chat_flat_0..tables.b_chat_flat_1] {
+                let p = p_raw as f64 + eps;
+                log_sum += p.ln();
+                lin_sum += p;
+            }
+            let gmean = (log_sum / flat_cnt as f64).exp();
+            let amean = (lin_sum / flat_cnt as f64).max(1e-12);
+            let raw_f = gmean / amean;
+            if raw_f.is_finite() {
+                raw_f.clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+    }
+
+    let mut hf_sum = 0.0f32;
+    let mut hf_max = 0.0f32;
+    let mut pair_w_sum = 0.0f32;
+    let mut sorted_flats = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut sorted_w = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut act_cnt = 0usize;
+    let mut total_w = 0.0f32;
+
+    for fi in 6..n_frames {
+        let w1 = active_w[fi];
+        if w1 > 0.0 {
+            let v = flat_vals[fi];
+            let mut j = act_cnt;
+            while j > 0 && sorted_flats[j - 1] > v {
+                sorted_flats[j] = sorted_flats[j - 1];
+                sorted_w[j] = sorted_w[j - 1];
+                j -= 1;
+            }
+            sorted_flats[j] = v;
+            sorted_w[j] = w1;
+            act_cnt += 1;
+            total_w += w1;
+        }
+        if fi >= 7 && w1 > 0.0 && active_w[fi - 1] > 0.0 {
+            let pair_w = w1.min(active_w[fi - 1]);
+            let mut flux = 0.0f32;
+            for bi in 0..5 {
+                flux += (bfracs[fi][bi] - bfracs[fi - 1][bi]).abs();
+            }
+            flux *= 0.5;
+            let hf_jump = if max_hf_sqrt > 1e-6 {
+                (hf_sqrt[fi] - hf_sqrt[fi - 1]).abs() / max_hf_sqrt
+            } else {
+                0.0
+            };
+            let flat_jump = (flat_vals[fi] - flat_vals[fi - 1]).abs();
+            let hf_step = 0.50 * flux + 0.35 * hf_jump + 0.35 * flat_jump;
+            hf_sum += pair_w * hf_step;
+            let w_step = pair_w * hf_step;
+            if w_step > hf_max {
+                hf_max = w_step;
+            }
+            pair_w_sum += pair_w;
+        }
+    }
+
+    let hf5_chatter = if pair_w_sum <= 0.0 {
+        0.0
+    } else {
+        hf_sum / pair_w_sum + hf_max
+    };
+    let short_flat_p20 = if act_cnt >= 4 && total_w > 0.0 {
+        let target = 0.20 * total_w;
+        let mut cum = 0.0f32;
+        let mut out = sorted_flats[act_cnt - 1];
+        for k in 0..act_cnt {
+            cum += sorted_w[k];
+            if cum >= target {
+                out = sorted_flats[k];
+                break;
+            }
+        }
+        out
+    } else {
+        0.0
+    };
+    (hf5_chatter, short_flat_p20)
+}
+
 fn periodic_peak_ratio_tls(
     plans: &mut DrumFftPlans,
     vals: &[f32],
@@ -1060,6 +1263,8 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
             decay_ratio: 0.0,
             am_chatter: 0.0,
             hf_band_chatter: 0.0,
+            hf5_chatter: 0.0,
+            short_flat_p20: 0.0,
             fine_mod_ring: 0.0,
             f0_curve: [0.0; 8],
             centroid_curve: [0.0; 8],
@@ -1168,6 +1373,7 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
         };
 
         let (am_chatter, hf_band_chatter) = compute_chatter_metrics_tls(plans, w, sr);
+        let (hf5_chatter, short_flat_p20) = compute_hf5_metrics_tls(plans, w, sr);
         let fine_mod_ring = compute_fine_mod_ring_tls(plans, w, sr);
         let (f0_curve, centroid_curve) = compute_trajectory_curves_tls(plans, w, sr);
 
@@ -1223,6 +1429,8 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
             decay_ratio,
             am_chatter,
             hf_band_chatter,
+            hf5_chatter,
+            short_flat_p20,
             fine_mod_ring,
             f0_curve,
             centroid_curve,
@@ -1566,6 +1774,7 @@ pub fn compute_drum_patch_loss(
     let tonal_noise_pen = cand_genome.map_or(0.0, |g| compute_drum_tonal_noise_pen(ref_flat_b, g));
     let fmr_ex = (cand_feat.fine_mod_ring - ref_feat.fine_mod_ring - 0.04).max(0.0);
     let fmr_pen = 1.40 * fmr_ex * fmr_ex + 0.35 * fmr_ex;
+    let d_hf5_chatter = (cand_feat.hf5_chatter - ref_feat.hf5_chatter - 0.06).max(0.0);
 
     let ref_body_peak = ref_feat
         .erb_body
@@ -1622,7 +1831,12 @@ pub fn compute_drum_patch_loss(
     let broadband_w = ((ref_flat_b - 0.10) / 0.15).clamp(0.0, 1.0);
     let flat_def = (ref_flat_b - cand_feat.flatness_body - 0.04).max(0.0);
     let crest_ex = (cand_feat.crest_body - ref_feat.crest_body - 0.08).max(0.0);
-    let narrowband_tone_pen = broadband_w * (2.20 * flat_def * flat_def + 2.50 * crest_ex * crest_ex);
+    let sf_w = ((ref_feat.short_flat_p20 - 0.10) / 0.10).clamp(0.0, 1.0);
+    let short_flat_def = (ref_feat.short_flat_p20 - cand_feat.short_flat_p20 - 0.04).max(0.0);
+    let narrowband_tone_pen = broadband_w
+        * (2.20 * flat_def * flat_def
+            + 2.50 * crest_ex * crest_ex
+            + sf_w * (18.0 * short_flat_def * short_flat_def + 4.0 * short_flat_def));
 
     #[inline]
     fn pearson_corr_slices(a_slices: &[&[f32]], b_slices: &[&[f32]]) -> f32 {
@@ -1695,6 +1909,7 @@ pub fn compute_drum_patch_loss(
         + 2.50 * d_am_chatter
         + 1.80 * d_am_missing
         + 2.50 * d_hf_chatter
+        + 2.50 * d_hf5_chatter
         + 0.65 * d_cent_traj
         + 0.85 * d_cent_slope
         + tonal_f0_w * (0.90 * d_f0_traj + 1.25 * d_f0_slope)
@@ -1710,7 +1925,7 @@ pub fn compute_drum_patch_loss(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eval_drum_at_gate(
+pub(super) fn eval_drum_at_gate(
     g: &SidGenome,
     filter: Option<&FilterSpec>,
     eff_pitch: i32,
