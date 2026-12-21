@@ -2233,18 +2233,30 @@ public sealed partial class SidFontBuilderService
                             spMark = spTotal?.ElapsedMilliseconds ?? 0;
                             var rows = ComputeTiersCrossEvalMatrixBatched(batchItems, ceTargets, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
                             spCeEvalMs = (spTotal?.ElapsedMilliseconds ?? 0) - spMark;
+                            var retrigMetaCell = new SidFontCell
+                            {
+                                Register = item.Reg,
+                                Duration = item.Dur,
+                                VelocityBand = item.Vel,
+                                Articulation = "retrigger",
+                            };
                             for (int bi = 0; bi < dirtyTierIndices.Count; bi++)
                             {
                                 int ti = dirtyTierIndices[bi];
                                 if (rows[bi].Count > 0)
-                                    pruned[ti] = pruned[ti] with { CrossEvalMatrix = rows[bi] };
+                                    pruned[ti] = SidFontQualityGate.AttachCompatibleCrossEvalStats(
+                                        pruned[ti] with { CrossEvalMatrix = rows[bi] }, retrigMetaCell);
                             }
                             bestTier = pruned.OrderBy(t => t.Loss).First();
                             if (dirtyLegato)
                             {
                                 var legRow = rows[^1];
                                 if (legRow.Count > 0)
-                                    legatoTier = legatoTier! with { CrossEvalMatrix = legRow };
+                                {
+                                    var legMetaCell = retrigMetaCell with { Articulation = "legato" };
+                                    legatoTier = SidFontQualityGate.AttachCompatibleCrossEvalStats(
+                                        legatoTier! with { CrossEvalMatrix = legRow }, legMetaCell);
+                                }
                             }
                         }
                     }
@@ -2638,14 +2650,23 @@ public sealed partial class SidFontBuilderService
             winSpecCorr = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero);
         }
 
-        var placedTier = candidateTier with
+        var placedMetaCell = new SidFontCell
         {
-            Loss = winLoss,
-            LoudnessDb = winLoudness,
-            SpecDeltaDb = winSpecDelta,
-            SpecCorr2D = winSpecCorr,
-            CrossEvalMatrix = placedMatrix.Count > 0 ? placedMatrix : null,
+            Register = wReg,
+            Duration = wDur,
+            VelocityBand = wVel,
+            Articulation = wArt,
         };
+        var placedTier = SidFontQualityGate.AttachCompatibleCrossEvalStats(
+            candidateTier with
+            {
+                Loss = winLoss,
+                LoudnessDb = winLoudness,
+                SpecDeltaDb = winSpecDelta,
+                SpecCorr2D = winSpecCorr,
+                CrossEvalMatrix = placedMatrix.Count > 0 ? placedMatrix : null,
+            },
+            placedMetaCell);
         SidFontEntry? snapEntry = null;
         IReadOnlyList<SidFontVisualRecord>? visualsSnap = null;
         lock (ctx.Sync)

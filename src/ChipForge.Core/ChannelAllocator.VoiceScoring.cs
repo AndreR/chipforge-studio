@@ -1334,159 +1334,60 @@ public static partial class ChannelAllocator
             ? Math.Max(1, Math.Min(insDef.BaseS, (int)(insDef.BaseS * (insDef.PrimaryLayerVol / 15.0) + 0.5)))
             : insDef.BaseS;
 
-    private static int ComputeDuckedSustainForNewNote(
-        QuantizedEvent ev,
-        int eid,
-        int inst,
-        InstrumentDef insDef,
+    /// <summary>
+    /// Computes a relative, continuous, feedback-free SID Sustain adjustment between competing pitched voices.
+    /// Uses pure linear Sustain-to-dB amplitude ratios (20*log10(S/S_base)) against un-ducked competing voice
+    /// levels (never self-attenuated levels, never previously ducked Sustain values, and zero absolute dB cliffs).
+    /// </summary>
+    internal static int ComputeBalancedSustain(
+        int effBaseS,
         int scaledS,
-        double curLufs,
+        double curNomLufs,
         bool isLeadVoice,
         bool isBassVoice,
-        bool isSectionTutti,
-        List<QuantizedEvent> distinct,
-        List<double> activeVoicesLufs,
-        double? ch0Lufs,
-        bool allowClassicFallback = true)
+        bool isPercussion,
+        IReadOnlyList<double> otherMelodicLufs,
+        double? leadRefLufs)
     {
-        int effBaseS = EffectiveBaseS(insDef);
-        double curActLufs = curLufs;
-        if (effBaseS > 0 && scaledS > 0 && scaledS < effBaseS)
-            curActLufs += 20.0 * Math.Log10(scaledS / (double)effBaseS);
-        double minVoiceLufs = activeVoicesLufs.Count > 0 ? activeVoicesLufs.Min() : curActLufs;
-        double softThresh = isBassVoice ? -26.0 : -28.0;
+        if (effBaseS <= 0 || scaledS <= 0)
+            return 0;
+        int minSFloor = 1;
+        int clampedS = Math.Clamp(scaledS, minSFloor, effBaseS);
+        if (isPercussion || isBassVoice || !double.IsFinite(curNomLufs))
+            return clampedS;
 
-        if (curLufs <= softThresh && ev.Dyn >= 0.45 && !insDef.IsUnpitchedPerc)
+        // Current note's velocity-scaled level using exact linear SID Sustain amplitude scaling.
+        double curActLufs = curNomLufs + 20.0 * Math.Log10(clampedS / (double)effBaseS);
+        double excessDb = 0.0;
+
+        if (isLeadVoice)
         {
-            scaledS = Math.Max(effBaseS - 1, scaledS);
+            // Keep a solo lead untouched; if competing melodic voices are active and the lead sits far
+            // above the loudest companion (+3 dB natural prominence), apply gentle 2:1 pocket attenuation.
+            double maxOtherLufs = double.NegativeInfinity;
+            for (int i = 0; i < otherMelodicLufs.Count; i++)
+            {
+                double v = otherMelodicLufs[i];
+                if (double.IsFinite(v) && v > maxOtherLufs)
+                    maxOtherLufs = v;
+            }
+            if (!double.IsFinite(maxOtherLufs))
+                return clampedS;
+            const double leadHeadroomDb = 3.0;
+            excessDb = curActLufs - (maxOtherLufs + leadHeadroomDb);
         }
-        else if (isLeadVoice)
+        else if (leadRefLufs is { } leadL && double.IsFinite(leadL))
         {
-            double maxAccDyn = ev.Vel >= 60
-                ? distinct.Where(e => e.Id != eid).Select(e => e.Dyn).DefaultIfEmpty(0.0).Max()
-                : ev.Dyn;
-            var accLufsList = activeVoicesLufs.Skip(1).ToList();
-            double maxAccLufs = accLufsList.Count > 0 ? accLufsList.Max() : curActLufs;
-            bool isPadOverDelicateSolo = minVoiceLufs < -30.0 &&
-                                         curActLufs > minVoiceLufs + 3.5 &&
-                                         ((ev.R1 - ev.R0) >= 8 || ev.PrefCh != 0);
-            bool isLoudLeadOverSoftAcc = accLufsList.Count > 0 &&
-                                         effBaseS >= 11 &&
-                                         curActLufs > maxAccLufs + 4.5;
-            if (isPadOverDelicateSolo)
-            {
-                int duckAmount = (int)(Math.Min(3.0, Math.Max(0.0, (curActLufs - minVoiceLufs) / 3.0) * ev.Dyn) + 0.5);
-                scaledS = Math.Max(Math.Min(8, scaledS), scaledS - duckAmount);
-            }
-            else if (isLoudLeadOverSoftAcc)
-            {
-                double excessDb = curActLufs - (maxAccLufs + 3.5);
-                int targetS = MusicMath.RoundToInt(scaledS * Math.Pow(10.0, -excessDb / 20.0));
-                scaledS = Math.Max(Math.Min(8, scaledS), Math.Min(scaledS - 1, targetS));
-            }
-            else if (!insDef.IsAutotunedMelodic)
-            {
-                if (ev.Dyn >= 0.65 || maxAccDyn >= 0.70)
-                    scaledS = Math.Max(effBaseS - 1, scaledS);
-                else
-                {
-                    double leadDyn = Math.Min(1.0, Math.Max(ev.Dyn, maxAccDyn) * 1.15);
-                    scaledS = Math.Max(scaledS, (int)(effBaseS * leadDyn + 0.5));
-                }
-            }
-        }
-        else
-        {
-            bool isTuttiBass = allowClassicFallback
-                && isBassVoice
-                && inst is (35 or 38 or 71)
-                && !insDef.IsAutotunedMelodic
-                && !insDef.IsAutotunedPerc
-                && string.IsNullOrEmpty(insDef.SidFontEntryId)
-                && isSectionTutti;
-            if (!isBassVoice && minVoiceLufs < -30.0 && curActLufs > minVoiceLufs + 2.5)
-            {
-                int duckAmount = (int)(Math.Min(4.0, Math.Max(0.0, (curActLufs - minVoiceLufs) / 2.5) * ev.Dyn) + 0.5);
-                scaledS = Math.Max(Math.Min(6, scaledS), scaledS - duckAmount);
-            }
-            else if (!isTuttiBass && ch0Lufs is { } c0L && curActLufs > c0L + 1.2)
-            {
-                int duckAmount = (int)(Math.Min(3.0, Math.Max(0.0, (curActLufs - c0L) / 2.5) * ev.Dyn) + 0.5);
-                scaledS = Math.Max(Math.Min(6, scaledS), scaledS - duckAmount);
-            }
-            if (isTuttiBass && minVoiceLufs >= -29.0)
-                scaledS = Math.Max(effBaseS - 1, scaledS);
+            // Gently pocket non-bass accompaniment only when it exceeds the active/adjacent lead's level.
+            excessDb = curActLufs - leadL;
         }
 
-        int minSFloor = effBaseS >= 2 ? 1 : 0;
-        return Math.Max(minSFloor, Math.Min(effBaseS, scaledS));
-    }
+        if (!double.IsFinite(excessDb) || excessDb <= 0.0)
+            return clampedS;
 
-    private static int ComputeDuckedSustainForResume(
-        QuantizedEvent sEv,
-        int instS,
-        InstrumentDef insDefS,
-        int scaledSCont,
-        double curLufsS,
-        bool isLeadS,
-        bool isBassS,
-        bool isTuttiS,
-        List<double> otherLufsS,
-        double? ch0LufsS,
-        Dictionary<string, LoudnessProfileEntry> songLufsProfile,
-        bool allowClassicFallback = true)
-    {
-        int effBaseSS = EffectiveBaseS(insDefS);
-        double curActLufsS = curLufsS;
-        if (effBaseSS > 0 && scaledSCont > 0 && scaledSCont < effBaseSS)
-            curActLufsS += 20.0 * Math.Log10(scaledSCont / (double)effBaseSS);
-        double selfDuckLufs = MidiParser.GetInstLufs(instS, sEv.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: insDefS.IsPercussion);
-        if (effBaseSS > 0 && scaledSCont > 0 && scaledSCont < effBaseSS)
-            selfDuckLufs += 20.0 * Math.Log10(scaledSCont / (double)effBaseSS);
-        double minLufsS = otherLufsS.Count > 0 ? Math.Min(selfDuckLufs, otherLufsS.Min()) : selfDuckLufs;
-        double softThreshS = isBassS ? -26.0 : -28.0;
-
-        if (curLufsS <= softThreshS && sEv.Dyn >= 0.45 && !insDefS.IsUnpitchedPerc)
-        {
-            scaledSCont = Math.Max(effBaseSS - 1, scaledSCont);
-        }
-        else if (isLeadS)
-        {
-            double maxAccLufsS = otherLufsS.Count > 0 ? otherLufsS.Max() : curActLufsS;
-            if (minLufsS < -30.0 && curActLufsS > minLufsS + 3.5 && ((sEv.R1 - sEv.R0) >= 8 || sEv.PrefCh != 0))
-            {
-                int duckS = (int)(Math.Min(3.0, Math.Max(0.0, (curActLufsS - minLufsS) / 3.0) * sEv.Dyn) + 0.5);
-                scaledSCont = Math.Max(Math.Min(8, scaledSCont), scaledSCont - duckS);
-            }
-            else if (otherLufsS.Count > 0 && effBaseSS >= 11 && curActLufsS > maxAccLufsS + 4.5)
-            {
-                double excessS = curActLufsS - (maxAccLufsS + 3.5);
-                int duckS = (int)(Math.Min(5.0, Math.Max(1.0, excessS / 2.0)) + 0.5);
-                scaledSCont = Math.Max(Math.Min(8, scaledSCont), scaledSCont - duckS);
-            }
-        }
-        else
-        {
-            bool isTbS = allowClassicFallback
-                && isBassS
-                && instS is (35 or 38 or 71)
-                && !insDefS.IsAutotunedMelodic
-                && !insDefS.IsAutotunedPerc
-                && string.IsNullOrEmpty(insDefS.SidFontEntryId)
-                && isTuttiS;
-            if (!isBassS && minLufsS < -30.0 && curActLufsS > minLufsS + 2.5)
-            {
-                int duckS = (int)(Math.Min(4.0, Math.Max(0.0, (curActLufsS - minLufsS) / 2.5) * sEv.Dyn) + 0.5);
-                scaledSCont = Math.Max(Math.Min(6, scaledSCont), scaledSCont - duckS);
-            }
-            else if (!isTbS && ch0LufsS is { } c0Ls && curActLufsS > c0Ls + 1.2)
-            {
-                int duckS = (int)(Math.Min(3.0, Math.Max(0.0, (curActLufsS - c0Ls) / 2.5) * sEv.Dyn) + 0.5);
-                scaledSCont = Math.Max(Math.Min(6, scaledSCont), scaledSCont - duckS);
-            }
-        }
-
-        int minSSr = effBaseSS >= 2 ? 1 : 0;
-        return Math.Max(minSSr, Math.Min(effBaseSS, scaledSCont));
+        // Continuous 2:1 dynamic ratio (every +6 dB excess -> -3 dB reduction), no step cliffs.
+        double gain = Math.Pow(10.0, -(0.5 * excessDb) / 20.0);
+        int balancedS = MusicMath.RoundToInt(clampedS * gain);
+        return Math.Clamp(balancedS, minSFloor, clampedS);
     }
 }

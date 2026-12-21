@@ -574,6 +574,7 @@ public static partial class ChannelAllocator
         var echoStepCnt = new int[numCh];
         int lastLeadInstCh0 = 0;
         int? lastLeadPitchCh0 = null;
+        double lastLeadDynCh0 = 1.0;
         int lastLeadRCh0 = -999;
         var evAssignedCh = new Dictionary<int, int?>();
 
@@ -1269,8 +1270,12 @@ public static partial class ChannelAllocator
                         if (polySpilledThisEv)
                             polySpillCount++;
                         ClearReleaseTail(tCh, r);
-                        bool isLeadVoice = numSids == 1 ? tCh == 0 : ev.PrefCh == 0;
-                        bool isBassVoice = numSids == 1 ? tCh == 2 : ev.PrefCh == 2;
+                        static bool IsLeadRole(int chIdx, int? prefCh) =>
+                            prefCh is { } pc ? pc is 0 or 3 : chIdx == 0;
+                        static bool IsBassRole(int chIdx, int? prefCh) =>
+                            prefCh is { } pc ? pc is 2 or 5 : chIdx == 2;
+                        bool isLeadVoice = IsLeadRole(tCh, ev.PrefCh);
+                        bool isBassVoice = IsBassRole(tCh, ev.PrefCh);
 
                         if (isBassVoice && !(inst >= 1 && inst <= instruments.Count && instruments[inst - 1].IsPercussion))
                         {
@@ -1337,23 +1342,17 @@ public static partial class ChannelAllocator
                         {
                             lastLeadInstCh0 = inst;
                             lastLeadPitchCh0 = ev.Pitch;
+                            lastLeadDynCh0 = ev.Dyn;
                             lastLeadRCh0 = Math.Max(lastLeadRCh0, ev.R1);
                         }
 
                         var insDef = (inst >= 1 && inst <= instruments.Count) ? instruments[inst - 1] : null;
-                        int effBaseS = (insDef is not null && insDef.BaseS > 0 && insDef.PrimaryLayerVol is >= 1 and < 15)
-                            ? Math.Max(1, Math.Min(insDef.BaseS, (int)(insDef.BaseS * (insDef.PrimaryLayerVol / 15.0) + 0.5)))
-                            : (insDef?.BaseS ?? 10);
+                        int effBaseS = insDef is not null ? EffectiveBaseS(insDef) : 10;
                         int scaledS = (int)(effBaseS * ev.Dyn + 0.5);
                         double curLufs = MidiParser.GetInstLufs(inst, ev.Pitch, profileDict: songLufsProfile);
-                        int targetChip = DualSid.SidChipOf(tCh);
 
-                        double selfDuckLufs = MidiParser.GetInstLufs(inst, ev.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: insDef?.IsPercussion ?? false);
-                        if (effBaseS > 0 && scaledS > 0 && scaledS < effBaseS)
-                            selfDuckLufs += 20.0 * Math.Log10(scaledS / (double)effBaseS);
-                        var activeVoicesLufs = new List<double> { selfDuckLufs };
-                        int chipActiveCnt = 1;
-                        double? ch0Lufs = isLeadVoice ? activeVoicesLufs[0] : null;
+                        var otherMelodicLufs = new List<double>();
+                        double? leadRefLufs = null;
 
                         foreach (int c in allChTuple)
                         {
@@ -1361,30 +1360,26 @@ public static partial class ChannelAllocator
                                 continue;
                             if (curEvObj[c] is { } curC && curEnd[c] > r)
                             {
-                                if (DualSid.SidChipOf(c) == targetChip)
-                                    chipActiveCnt++;
                                 int cInst = curSoundingInst[c];
                                 if (cInst == 0 && curR0[c] >= 0 && curR0[c] < chRows[c].Length)
                                     cInst = chRows[c][curR0[c]].Inst;
                                 if (cInst > 0 && cInst <= instruments.Count && !instruments[cInst - 1].IsChord)
                                 {
-                                    double vLufs = MidiParser.GetInstLufs(cInst, curC.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: instruments[cInst - 1].IsPercussion);
-                                    int cEffBaseS = EffectiveBaseS(instruments[cInst - 1]);
-                                    byte cOrigSr = curC.OrigSr ?? 0;
-                                    if (cEffBaseS > 0 && cOrigSr != 0)
+                                    var cIns = instruments[cInst - 1];
+                                    if (!cIns.IsPercussion)
                                     {
-                                        int cActS = (cOrigSr >> 4) & 0x0F;
-                                        if (cActS > 0 && cActS < cEffBaseS)
-                                            vLufs += 20.0 * Math.Log10(cActS / (double)cEffBaseS);
-                                    }
-                                    activeVoicesLufs.Add(vLufs);
-                                    bool cIsLead = numSids == 1 ? c == 0 : curC.PrefCh == 0;
-                                    if (cIsLead)
-                                    {
-                                        ch0Lufs = vLufs;
-                                        lastLeadInstCh0 = cInst;
-                                        lastLeadPitchCh0 = curC.Pitch;
-                                        lastLeadRCh0 = Math.Max(lastLeadRCh0, curEnd[c]);
+                                        // Use immutable MIDI velocity (Dyn), never previously ducked OrigSr, to prevent feedback cascades.
+                                        double vLufs = MidiParser.GetInstLufs(cInst, curC.Pitch, profileDict: songLufsProfile)
+                                            + 20.0 * Math.Log10(Math.Clamp(curC.Dyn, 1.0 / 15.0, 1.0));
+                                        otherMelodicLufs.Add(vLufs);
+                                        if (IsLeadRole(c, curC.PrefCh))
+                                        {
+                                            leadRefLufs = leadRefLufs is { } prevL ? Math.Max(prevL, vLufs) : vLufs;
+                                            lastLeadInstCh0 = cInst;
+                                            lastLeadPitchCh0 = curC.Pitch;
+                                            lastLeadDynCh0 = curC.Dyn;
+                                            lastLeadRCh0 = Math.Max(lastLeadRCh0, curEnd[c]);
+                                        }
                                     }
                                 }
                             }
@@ -1396,23 +1391,18 @@ public static partial class ChannelAllocator
                                         continue;
                                     if (!evAssignedCh.ContainsKey(dEv.Id) && dEv.PrefCh == c)
                                     {
-                                        if (DualSid.SidChipOf(c) == targetChip)
-                                            chipActiveCnt++;
                                         var (pInst, _) = ResolveInstForEv(dEv, c, secIdR, fluteCount, isSectionTutti);
                                         if (pInst > 0 && pInst <= instruments.Count && !instruments[pInst - 1].IsChord)
                                         {
-                                            double vLufs = MidiParser.GetInstLufs(pInst, dEv.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: instruments[pInst - 1].IsPercussion);
-                                            int pEffBaseS = EffectiveBaseS(instruments[pInst - 1]);
-                                            if (pEffBaseS > 0 && dEv.Dyn < 0.99)
+                                            var pIns = instruments[pInst - 1];
+                                            if (!pIns.IsPercussion)
                                             {
-                                                int pActS = Math.Max(1, (int)(pEffBaseS * dEv.Dyn + 0.5));
-                                                if (pActS < pEffBaseS)
-                                                    vLufs += 20.0 * Math.Log10(pActS / (double)pEffBaseS);
+                                                double vLufs = MidiParser.GetInstLufs(pInst, dEv.Pitch, profileDict: songLufsProfile)
+                                                    + 20.0 * Math.Log10(Math.Clamp(dEv.Dyn, 1.0 / 15.0, 1.0));
+                                                otherMelodicLufs.Add(vLufs);
+                                                if (IsLeadRole(c, dEv.PrefCh))
+                                                    leadRefLufs = leadRefLufs is { } prevL ? Math.Max(prevL, vLufs) : vLufs;
                                             }
-                                            activeVoicesLufs.Add(vLufs);
-                                            bool dIsLead = numSids == 1 ? c == 0 : dEv.PrefCh == 0;
-                                            if (dIsLead)
-                                                ch0Lufs = vLufs;
                                         }
                                         break;
                                     }
@@ -1420,11 +1410,14 @@ public static partial class ChannelAllocator
                             }
                         }
 
-                        if (ch0Lufs is null)
+                        if (!isLeadVoice && leadRefLufs is null)
                         {
                             if (lastLeadInstCh0 > 0 && (r - lastLeadRCh0) <= 24)
                             {
-                                ch0Lufs = MidiParser.GetInstLufs(lastLeadInstCh0, lastLeadPitchCh0, forDucking: true, profileDict: songLufsProfile, isPercussion: lastLeadInstCh0 <= instruments.Count && instruments[lastLeadInstCh0 - 1].IsPercussion);
+                                bool lastIsPerc = lastLeadInstCh0 <= instruments.Count && instruments[lastLeadInstCh0 - 1].IsPercussion;
+                                if (!lastIsPerc)
+                                    leadRefLufs = MidiParser.GetInstLufs(lastLeadInstCh0, lastLeadPitchCh0, profileDict: songLufsProfile)
+                                        + 20.0 * Math.Log10(Math.Clamp(lastLeadDynCh0, 1.0 / 15.0, 1.0));
                             }
                             else
                             {
@@ -1432,13 +1425,15 @@ public static partial class ChannelAllocator
                                 for (int kla = r + 1; kla < laEnd2; kla++)
                                 {
                                     var laActs = rowActive[kla];
-                                    if (laActs.Count > 0)
+                                    var laLead = laActs.FirstOrDefault(e => e.PrefCh is 0 or 3);
+                                    if (laLead is null)
+                                        continue;
+                                    int laFl = laActs.Count(e => e.Progs.Overlaps(GmPrograms.Flutes));
+                                    var (laInst, _) = ResolveInstForEv(laLead, 0, GetSecId(kla), laFl, barTuttiMap.GetValueOrDefault(MusicMath.FloorDiv(kla, barRows), false));
+                                    if (laInst > 0 && laInst <= instruments.Count && !instruments[laInst - 1].IsChord && !instruments[laInst - 1].IsPercussion)
                                     {
-                                        var laLead = laActs.FirstOrDefault(e => e.PrefCh == 0) ?? laActs[0];
-                                        int laFl = laActs.Count(e => e.Progs.Overlaps(GmPrograms.Flutes));
-                                        var (laInst, _) = ResolveInstForEv(laLead, 0, GetSecId(kla), laFl, barTuttiMap.GetValueOrDefault(MusicMath.FloorDiv(kla, barRows), false));
-                                        if (laInst > 0 && laInst <= instruments.Count && !instruments[laInst - 1].IsChord)
-                                            ch0Lufs = MidiParser.GetInstLufs(laInst, laLead.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: instruments[laInst - 1].IsPercussion);
+                                        leadRefLufs = MidiParser.GetInstLufs(laInst, laLead.Pitch, profileDict: songLufsProfile)
+                                            + 20.0 * Math.Log10(Math.Clamp(laLead.Dyn, 1.0 / 15.0, 1.0));
                                         break;
                                     }
                                 }
@@ -1447,11 +1442,10 @@ public static partial class ChannelAllocator
 
                         if (insDef is not null)
                         {
-                            scaledS = ComputeDuckedSustainForNewNote(
-                                ev, eid, inst, insDef, scaledS, curLufs,
-                                isLeadVoice, isBassVoice, isSectionTutti,
-                                distinct, activeVoicesLufs, ch0Lufs,
-                                effectiveClassicFallback);
+                            scaledS = ComputeBalancedSustain(
+                                effBaseS, scaledS, curLufs,
+                                isLeadVoice, isBassVoice, insDef.IsPercussion,
+                                otherMelodicLufs, leadRefLufs);
                         }
 
                         // Cantabile Legato Transition
@@ -1885,13 +1879,18 @@ public static partial class ChannelAllocator
                         {
                             chRows[ch][r].Note = (byte)gtN;
                             chRows[ch][r].Inst = (byte)instS;
-                            int effBaseSCont = (insDefS.BaseS > 0 && insDefS.PrimaryLayerVol is >= 1 and < 15)
-                                ? Math.Max(1, Math.Min(insDefS.BaseS, (int)(insDefS.BaseS * (insDefS.PrimaryLayerVol / 15.0) + 0.5)))
-                                : insDefS.BaseS;
+                            int effBaseSCont = EffectiveBaseS(insDefS);
                             int scaledSCont = (int)(effBaseSCont * sEv.Dyn + 0.5);
                             double curLufsS = MidiParser.GetInstLufs(instS, sEv.Pitch, profileDict: songLufsProfile);
-                            bool isLeadS = numSids == 1 ? ch == 0 : sEv.PrefCh == 0;
-                            bool isBassS = numSids == 1 ? ch == 2 : sEv.PrefCh == 2;
+                            bool isLeadS = sEv.PrefCh is { } pCs ? pCs is 0 or 3 : ch == 0;
+                            bool isBassS = sEv.PrefCh is { } pCb ? pCb is 2 or 5 : ch == 2;
+                            if (isLeadS && instS > 0 && instS <= instruments.Count && !insDefS.IsChord && !insDefS.IsPercussion)
+                            {
+                                lastLeadInstCh0 = instS;
+                                lastLeadPitchCh0 = sEv.Pitch;
+                                lastLeadDynCh0 = sEv.Dyn;
+                                lastLeadRCh0 = Math.Max(lastLeadRCh0, sEv.R1);
+                            }
                             var otherLufsS = new List<double>();
                             double? ch0LufsS = null;
                             foreach (int oc in allChTuple)
@@ -1901,25 +1900,29 @@ public static partial class ChannelAllocator
                                 int ocInst = curSoundingInst[oc] > 0 ? curSoundingInst[oc] : chRows[oc][curR0[oc]].Inst;
                                 if (ocInst <= 0 || ocInst > instruments.Count || instruments[ocInst - 1].IsChord)
                                     continue;
-                                double vLs = MidiParser.GetInstLufs(ocInst, curEvObj[oc]!.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: instruments[ocInst - 1].IsPercussion);
-                                int ocEffBaseS = EffectiveBaseS(instruments[ocInst - 1]);
-                                byte ocOrigSr = curEvObj[oc]!.OrigSr ?? 0;
-                                if (ocEffBaseS > 0 && ocOrigSr != 0)
-                                {
-                                    int ocActS = (ocOrigSr >> 4) & 0x0F;
-                                    if (ocActS > 0 && ocActS < ocEffBaseS)
-                                        vLs += 20.0 * Math.Log10(ocActS / (double)ocEffBaseS);
-                                }
+                                var ocIns = instruments[ocInst - 1];
+                                if (ocIns.IsPercussion)
+                                    continue;
+                                double vLs = MidiParser.GetInstLufs(ocInst, curEvObj[oc]!.Pitch, profileDict: songLufsProfile)
+                                    + 20.0 * Math.Log10(Math.Clamp(curEvObj[oc]!.Dyn, 1.0 / 15.0, 1.0));
                                 otherLufsS.Add(vLs);
-                                bool ocIsLead = numSids == 1 ? oc == 0 : curEvObj[oc]!.PrefCh == 0;
+                                bool ocIsLead = curEvObj[oc]!.PrefCh is { } oPc ? oPc is 0 or 3 : oc == 0;
                                 if (ocIsLead)
-                                    ch0LufsS = vLs;
+                                    ch0LufsS = ch0LufsS is { } prevLs ? Math.Max(prevLs, vLs) : vLs;
                             }
 
-                            scaledSCont = ComputeDuckedSustainForResume(
-                                sEv, instS, insDefS, scaledSCont, curLufsS,
-                                isLeadS, isBassS, isTuttiS, otherLufsS, ch0LufsS, songLufsProfile,
-                                effectiveClassicFallback);
+                            if (!isLeadS && ch0LufsS is null && lastLeadInstCh0 > 0 && (r - lastLeadRCh0) <= 24)
+                            {
+                                bool lastIsPerc = lastLeadInstCh0 <= instruments.Count && instruments[lastLeadInstCh0 - 1].IsPercussion;
+                                if (!lastIsPerc)
+                                    ch0LufsS = MidiParser.GetInstLufs(lastLeadInstCh0, lastLeadPitchCh0, profileDict: songLufsProfile)
+                                        + 20.0 * Math.Log10(Math.Clamp(lastLeadDynCh0, 1.0 / 15.0, 1.0));
+                            }
+
+                            scaledSCont = ComputeBalancedSustain(
+                                effBaseSCont, scaledSCont, curLufsS,
+                                isLeadS, isBassS, insDefS.IsPercussion,
+                                otherLufsS, ch0LufsS);
 
                             if (scaledSCont < insDefS.BaseS)
                             {

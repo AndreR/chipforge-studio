@@ -163,7 +163,7 @@ public sealed class SidFontQualityGateTests
     }
 
     [Fact]
-    public void ComputeCompatibleCrossEvalStats_IgnoresIncompatibleDurationsAndArticulations()
+    public void ComputeCompatibleCrossEvalStats_IgnoresIncompatibleRegistersDurationsAndArticulations()
     {
         var srcCell = new SidFontCell
         {
@@ -179,10 +179,12 @@ public sealed class SidFontQualityGateTests
             crossEval: new Dictionary<string, float>
             {
                 ["low/short/soft/retrigger"] = 1.5f,
-                ["mid/short/hard/retrigger"] = 2.0f,
-                ["high/short/mid/retrigger"] = 2.5f,
-                // Incompatible sustained/legato cells MUST be excluded!
-                ["mid/long/soft/legato"] = 18.0f,
+                ["low/short/mid/retrigger"] = 2.0f,
+                ["low/short/hard/retrigger"] = 2.5f,
+                // Incompatible registers, durations, and articulations MUST be excluded!
+                ["mid/short/hard/retrigger"] = 14.0f,
+                ["high/short/mid/retrigger"] = 16.0f,
+                ["low/long/soft/legato"] = 18.0f,
                 ["high/long/hard/retrigger"] = 22.0f,
             });
 
@@ -191,6 +193,36 @@ public sealed class SidFontQualityGateTests
         Assert.NotNull(p90);
         Assert.Equal(2.0f, med!.Value);
         Assert.Equal(2.5f, p90!.Value);
+
+        // Drum / unspecified register ("any") matches across all registers for the same duration/articulation.
+        var anyRegCell = srcCell with { Register = "any" };
+        var (anyMed, anyP90) = SidFontQualityGate.ComputeCompatibleCrossEvalStats(tier, anyRegCell);
+        Assert.NotNull(anyMed);
+        Assert.NotNull(anyP90);
+        Assert.Equal(2.5f, anyMed!.Value);
+        Assert.Equal(16.0f, anyP90!.Value);
+
+        // Register mismatch alone (same duration/articulation) returns (null, null).
+        var missRegCell = srcCell with { Register = "extra" };
+        var (missMed, missP90) = SidFontQualityGate.ComputeCompatibleCrossEvalStats(tier, missRegCell);
+        Assert.Null(missMed);
+        Assert.Null(missP90);
+
+        // Case-insensitive & whitespace-trimmed matching + malformed key skip + AttachCompatibleCrossEvalStats.
+        var wsCell = srcCell with { Register = " LOW ", Duration = "SHORT", Articulation = "Retrigger" };
+        var malformedTier = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.5f,
+            needsFilter: true,
+            crossEval: new Dictionary<string, float>
+            {
+                ["low/short/soft/retrigger"] = 1.5f,
+                ["bad/key"] = 99.0f,
+            },
+            profile: new SidFontQualityProfile());
+        var attached = SidFontQualityGate.AttachCompatibleCrossEvalStats(malformedTier, wsCell);
+        Assert.Equal(1.5f, attached.QualityProfile!.CrossEvalMedian);
+        Assert.Equal(1.5f, attached.QualityProfile!.CrossEvalP90);
     }
 
     [Fact]

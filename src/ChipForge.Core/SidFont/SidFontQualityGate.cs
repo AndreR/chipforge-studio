@@ -154,8 +154,11 @@ public static class SidFontQualityGate
         if (matrix is null || matrix.Count == 0)
             return (null, null);
 
-        string srcDur = sourceCell.Duration ?? string.Empty;
-        string srcArt = sourceCell.Articulation ?? string.Empty;
+        string srcReg = (sourceCell.Register ?? string.Empty).Trim();
+        string srcDur = (sourceCell.Duration ?? string.Empty).Trim();
+        string srcArt = (sourceCell.Articulation ?? string.Empty).Trim();
+        bool matchAnyReg = srcReg.Length == 0
+            || string.Equals(srcReg, "any", StringComparison.OrdinalIgnoreCase);
 
         var vals = new List<float>(matrix.Count);
         foreach (var (key, loss) in matrix)
@@ -165,11 +168,15 @@ public static class SidFontQualityGate
             var parts = key.Split('/');
             if (parts.Length < 4)
                 continue;
-            string tDur = parts[1];
-            string tArt = parts[3];
-            bool durMatch = string.IsNullOrEmpty(srcDur) || string.Equals(tDur, srcDur, StringComparison.OrdinalIgnoreCase);
-            bool artMatch = string.IsNullOrEmpty(srcArt) || string.Equals(tArt, srcArt, StringComparison.OrdinalIgnoreCase);
-            if (durMatch && artMatch)
+            string tReg = parts[0].Trim();
+            string tDur = parts[1].Trim();
+            string tArt = parts[3].Trim();
+            bool regMatch = matchAnyReg
+                || string.Equals(tReg, "any", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(tReg, srcReg, StringComparison.OrdinalIgnoreCase);
+            bool durMatch = srcDur.Length == 0 || string.Equals(tDur, srcDur, StringComparison.OrdinalIgnoreCase);
+            bool artMatch = srcArt.Length == 0 || string.Equals(tArt, srcArt, StringComparison.OrdinalIgnoreCase);
+            if (regMatch && durMatch && artMatch)
                 vals.Add(loss);
         }
 
