@@ -511,8 +511,15 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             if (!canMeasureNativeLufs)
                 return midiPitch.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-            // Key by the actual post-keytrack hardware filter bytes (matching GenomeTables.AppendFilterProgram)
-            // so distinct MIDI pitches that quantize to the same GT2 cutoff bytes share one slot.
+            // Key by physical 0.35-octave reSID-fp cutoff equivalence bins (matching
+            // FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible) so adjacent
+            // keytracked MIDI pitches within the same perceptual filter band share one slot.
+            static int CutoffOctaveBin(byte cutoffByte, bool is6581)
+            {
+                double hz = Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(cutoffByte, is6581));
+                return (int)Math.Floor(Math.Log2(hz) / 0.35);
+            }
+
             var parts = new List<string>(tier.Layers.Count);
             foreach (var layer in tier.Layers)
             {
@@ -531,9 +538,16 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     {
                         byte l = f.FtRows[i].Wave;
                         byte r = f.FtRows[i].Note;
-                        if (midiPitch != 60 && l == 0x00)
-                            r = GenomeTables.ApplyFilterKeytrack(Math.Clamp(r, cutFloor, (byte)0xFF), midiPitch, f.Res, is6581);
-                        rawParts.Add($"{l:X2}{r:X2}");
+                        if (l == 0x00)
+                        {
+                            if (midiPitch != 60)
+                                r = GenomeTables.ApplyFilterKeytrack(Math.Clamp(r, cutFloor, (byte)0xFF), midiPitch, f.Res, is6581);
+                            rawParts.Add($"00:b{CutoffOctaveBin(r, is6581)}");
+                        }
+                        else
+                        {
+                            rawParts.Add($"{l:X2}{r:X2}");
+                        }
                     }
                     rawParts.Add(f.FtLoop?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "n");
                     parts.Add("r" + string.Join(",", rawParts));
@@ -544,13 +558,14 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     GenomeTables.ApplyFilterKeytrack(Math.Clamp(f.Cutoff, cutFloor, (byte)0xFF), midiPitch, f.Res, is6581),
                     cutFloor,
                     (byte)0xFF);
+                int cutBin = CutoffOctaveBin(effCut, is6581);
                 if (f.Stage2Delay > 0)
                 {
                     byte effS2 = Math.Clamp(
                         GenomeTables.ApplyFilterKeytrack(Math.Clamp(f.Stage2Cutoff, cutFloor, (byte)0xFF), midiPitch, f.Res, is6581),
                         cutFloor,
                         (byte)0xFF);
-                    parts.Add($"s2:{effCut:X2}:{effS2:X2}");
+                    parts.Add($"s2:b{cutBin}:b{CutoffOctaveBin(effS2, is6581)}");
                 }
                 else if (f.EnvTicks > 0 && f.EnvStep != 0)
                 {
@@ -559,11 +574,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         midiPitch,
                         f.Res,
                         is6581);
-                    parts.Add($"e:{effCut:X2}:{effEnv:X2}");
+                    parts.Add($"e:b{cutBin}:b{CutoffOctaveBin(effEnv, is6581)}");
                 }
                 else
                 {
-                    parts.Add($"{effCut:X2}");
+                    parts.Add($"b{cutBin}");
                 }
             }
             return string.Join("|", parts);
@@ -1065,6 +1080,43 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 var finalCellMedians = keytrackMode == 2 ? BuildCellMedianPitches(bestSolutions) : null;
 
+                // Precompute order-independent median pitch per 0.35-octave keytrack bin so the
+                // representative hardware cutoff never depends on which note appeared first.
+                var ktBinMedianPitch = new Dictionary<(string EntryId, SidFontCell Cell, SidFontTier Tier, string KtKey), int>();
+                if (keytrackMode == 0)
+                {
+                    var ktBinSamples = new Dictionary<(string EntryId, SidFontCell Cell, SidFontTier Tier, string KtKey), List<int>>();
+                    for (int gi = 0; gi < trackGroups.Count; gi++)
+                    {
+                        var grp = trackGroups[gi];
+                        var sol = bestSolutions[gi];
+                        for (int bi = 0; bi < grp.PhraseItems.Count; bi++)
+                        {
+                            var (_, chosenCell, chosenTier) = sol[bi];
+                            var pItems = grp.PhraseItems[bi];
+                            for (int ii = 0; ii < pItems.Count; ii++)
+                            {
+                                var item = pItems[ii];
+                                var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
+                                if (!TierHasFilterKeytrack(effTier))
+                                    continue;
+                                var bk = (grp.Entry.Id, effCell, effTier, ResolveEffectiveKeytrackKey(effTier, item.Ev.Pitch));
+                                if (!ktBinSamples.TryGetValue(bk, out var samples))
+                                {
+                                    samples = [];
+                                    ktBinSamples[bk] = samples;
+                                }
+                                samples.Add(item.Ev.Pitch);
+                            }
+                        }
+                    }
+                    foreach (var (bk, samples) in ktBinSamples)
+                    {
+                        samples.Sort();
+                        ktBinMedianPitch[bk] = samples[samples.Count / 2];
+                    }
+                }
+
                 for (int gi = 0; gi < trackGroups.Count; gi++)
                 {
                     var grp = trackGroups[gi];
@@ -1085,6 +1137,9 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                             {
                                 1 when TierHasFilterKeytrack(effTier) => phraseMedianPitch,
                                 2 when TierHasFilterKeytrack(effTier) => finalCellMedians!.TryGetValue((gi, effCellKey), out int fcm) ? fcm : finalCellMedians[(gi, cellKey)],
+                                _ when TierHasFilterKeytrack(effTier) => ktBinMedianPitch.GetValueOrDefault(
+                                    (grp.Entry.Id, effCell, effTier, ResolveEffectiveKeytrackKey(effTier, item.Ev.Pitch)),
+                                    item.Ev.Pitch),
                                 _ => item.Ev.Pitch,
                             };
 

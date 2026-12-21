@@ -104,7 +104,7 @@ public static class Program
               hvsc-extract  Extract classic C64 SID instruments from HVSC (.sid) & GoatTracker2 (.sng/.ins) into a .sidfont pack
                             Options: [--out <file.sidfont>] [--hvsc-dir <dir>] [--gt2-dir <dir>] [--model 8580|6581] [--max-sids N] [--max-instruments N]
               convert       Convert MIDI to .sng/.sid using stacked .sidfont packs (and optional Rust fallback)
-                            Options: <input.mid> -o <out.sng> --sidfont <pack.sidfont> --audio-refs <audio_refs.json> [--sids 1|2|3] [--autotune [always]] [--mix-opt] [--fidelity] [--eval-dir <dir>]
+                            Options: <input.mid> [-o <out.sng>] [--sidfont <pack.sidfont>] [--audio-refs <audio_refs.json>] [--sf2 <file.sf2>] [--model 8580|6581] [--sid-models <csv>] [--sids 1|2|3] [--multispeed 1|2|4] [--autotune [always]] [--mix-opt] [--fidelity] [--eval-dir <dir>] (use `convert --help` for all flags)
               verify-audio  Full-song SID audio audit (clipping, DC, silence drops, section loudness, spectral drift vs MIDI+SF2)
                             Options: <input.sng> [--midi <file.mid>] [--sf2 <file.sf2>] [--sid-model 8580|6581] [--multispeed N] [--sid-wav <out.wav>] [--ref-wav <out.wav>]
               audio-judge   Psychoacoustic defect clustering in compact CCF-1 format (wav|sng)
