@@ -6157,5 +6157,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_eval_drum_loss_bat
     drum_loss_part1_tid0(rf, dm, &D);
     drum_loss_part2_tid0(rf, &D);
     drum_loss_corr_tid0(rf, &D);
-    out_losses[j] = D.f[13] + __ldg(&jobs[j].tonal_noise_pen);
+    const float peak_floor = fminf(rf->peak, 0.25f);
+    const float peak_def = fmaxf(logf(peak_floor / fmaxf(peak, 1e-4f)), 0.0f);
+    out_losses[j] = D.f[13] + 0.5f * peak_def * peak_def + __ldg(&jobs[j].tonal_noise_pen);
 }

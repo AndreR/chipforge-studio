@@ -1670,6 +1670,12 @@ pub fn compute_drum_patch_loss(
     let d_corr_erb = 1.0 - r_erb.max(0.0);
     let d_corr_fine = 1.0 - r_fine.max(0.0);
 
+    // Continuous reference-relative peak deficit (mirrors patch_loss.rs:257) so heavily
+    // attenuated HP/BP-filtered or thin drum hits are penalized while self_loss(x, x) == 0.
+    let peak_floor = ref_feat.peak.min(0.25);
+    let peak_deficit = (peak_floor / cand_feat.peak.max(1e-4)).ln().max(0.0);
+    let peak_def_pen = 0.5 * peak_deficit * peak_deficit;
+
     1.25 * d_trans
         + 1.35 * d_body
         + 0.55 * d_tail
@@ -1699,6 +1705,7 @@ pub fn compute_drum_patch_loss(
         + narrowband_tone_pen
         + tonal_noise_pen
         + fmr_pen
+        + peak_def_pen
 }
 
 #[allow(clippy::too_many_arguments)]

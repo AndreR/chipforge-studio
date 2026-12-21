@@ -861,3 +861,33 @@ fn test_stage6_drum_fine_mod_ring_and_wt_loop_tonal_noise_parity() {
             );
     }
 }
+
+#[test]
+fn test_drum_peak_deficit_preserves_self_loss_and_penalizes_attenuation() {
+    let sr = 48000u32;
+    let n = (0.18 * sr as f32) as usize;
+    let make_wav = |amp: f32| -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                amp * (-t * 24.0).exp() * (2.0 * std::f32::consts::PI * 140.0 * t).sin()
+            })
+            .collect()
+    };
+
+    let f_quiet = compute_drum_audio_features(&make_wav(0.08), sr);
+    let self_quiet = compute_drum_patch_loss(&f_quiet, &f_quiet, None);
+    assert!(self_quiet < 1e-5, "quiet drum self_loss must stay 0, got {self_quiet}");
+
+    let f_loud = compute_drum_audio_features(&make_wav(0.80), sr);
+    let self_loud = compute_drum_patch_loss(&f_loud, &f_loud, None);
+    assert!(self_loud < 1e-5, "loud drum self_loss must stay 0, got {self_loud}");
+
+    let loss_att = compute_drum_patch_loss(&f_loud, &f_quiet, None);
+    let expected = 0.5 * (0.25f32 / f_quiet.peak).ln().powi(2);
+    assert!(
+        (loss_att - expected).abs() < 1e-3,
+        "attenuated drum peak_deficit mismatch: loss={loss_att:.6}, expected={expected:.6}, q_peak={:.6}",
+        f_quiet.peak
+    );
+}
