@@ -1481,7 +1481,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
         int durRows,
         int multispeed = 1)
     {
-        if (baseInstId < 1 || baseInstId > instruments.Count)
+        var ins = baseInstId >= 1 && baseInstId <= instruments.Count ? instruments[baseInstId - 1] : null;
+        if (ins is null || ins.IsAutotunedMelodic || ins.IsAutotunedPerc || !string.IsNullOrEmpty(ins.SidFontEntryId))
         {
             var def = new NativeSidGenome
             {
@@ -1505,7 +1506,6 @@ public sealed class RustAutotuneHook : IAutotuneHook
             return def;
         }
 
-        var ins = instruments[baseInstId - 1];
         var (g, _, _) = GenomeTables.ReadGenome(ins, tables, multispeed);
         if (g.WtLen == 0)
         {

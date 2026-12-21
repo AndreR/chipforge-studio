@@ -1346,7 +1346,8 @@ public static partial class ChannelAllocator
         bool isSectionTutti,
         List<QuantizedEvent> distinct,
         List<double> activeVoicesLufs,
-        double? ch0Lufs)
+        double? ch0Lufs,
+        bool allowClassicFallback = true)
     {
         int effBaseS = EffectiveBaseS(insDef);
         double minVoiceLufs = activeVoicesLufs.Count > 0 ? activeVoicesLufs.Min() : curLufs;
@@ -1396,7 +1397,13 @@ public static partial class ChannelAllocator
         }
         else
         {
-            bool isTuttiBass = isBassVoice && inst is (35 or 38 or 71) && isSectionTutti;
+            bool isTuttiBass = allowClassicFallback
+                && isBassVoice
+                && inst is (35 or 38 or 71)
+                && !insDef.IsAutotunedMelodic
+                && !insDef.IsAutotunedPerc
+                && string.IsNullOrEmpty(insDef.SidFontEntryId)
+                && isSectionTutti;
             if (!isBassVoice && minVoiceLufs < -30.0 && curLufs > minVoiceLufs + 2.5)
             {
                 int duckAmount = (int)(Math.Min(4.0, Math.Max(0.0, (curLufs - minVoiceLufs) / 2.5) * ev.Dyn) + 0.5);
@@ -1426,7 +1433,8 @@ public static partial class ChannelAllocator
         bool isTuttiS,
         List<double> otherLufsS,
         double? ch0LufsS,
-        Dictionary<string, LoudnessProfileEntry> songLufsProfile)
+        Dictionary<string, LoudnessProfileEntry> songLufsProfile,
+        bool allowClassicFallback = true)
     {
         int effBaseSS = EffectiveBaseS(insDefS);
         double selfDuckLufs = MidiParser.GetInstLufs(instS, sEv.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: insDefS.IsPercussion);
@@ -1454,7 +1462,13 @@ public static partial class ChannelAllocator
         }
         else
         {
-            bool isTbS = isBassS && instS is (35 or 38 or 71) && isTuttiS;
+            bool isTbS = allowClassicFallback
+                && isBassS
+                && instS is (35 or 38 or 71)
+                && !insDefS.IsAutotunedMelodic
+                && !insDefS.IsAutotunedPerc
+                && string.IsNullOrEmpty(insDefS.SidFontEntryId)
+                && isTuttiS;
             if (!isBassS && minLufsS < -30.0 && curLufsS > minLufsS + 2.5)
             {
                 int duckS = (int)(Math.Min(4.0, Math.Max(0.0, (curLufsS - minLufsS) / 2.5) * sEv.Dyn) + 0.5);

@@ -836,7 +836,6 @@ public static class GenomeTables
             FirstWave = g.FirstWave,
             IsAutotunedMelodic = !isPerc,
             IsAutotunedPerc = isPerc,
-            IsPercussionTransient = isPerc,
             IsUnpitchedPerc = isPerc,
             IsNonTransposable = isPerc,
             IsPerNoteFilter = isPerNoteFilter,

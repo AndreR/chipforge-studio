@@ -225,20 +225,13 @@ public static partial class ChannelAllocator
             .Select(x => x.Spec)
             .ToList();
 
-        var buildRes = SidTables.BuildTablesAndInstruments(topChords, sidModel, multispeed);
+        var buildRes = allowClassicFallback
+            ? SidTables.BuildTablesAndInstruments(topChords, sidModel, multispeed)
+            : SidTables.BuildMinimalFxTables(multispeed);
         var instruments = buildRes.Instruments;
         var chordInstMap = buildRes.ChordInstMap;
         var tables = buildRes.Tables;
         var fxPtrs = buildRes.FxPtrs;
-        if (!allowClassicFallback)
-        {
-            instruments.Clear();
-            chordInstMap.Clear();
-            tables.WtL.Clear();
-            tables.WtR.Clear();
-            tables.FtL.Clear();
-            tables.FtR.Clear();
-        }
         var gapPlaceholderIds = new HashSet<int>();
         if (preseededInstruments is { Count: > 0 })
         {
@@ -297,7 +290,8 @@ public static partial class ChannelAllocator
             activeCleanEvents, instruments, tables, fxPtrs, songLufsProfile,
             secPerRow, sidModel, barRows, multispeed, brightness, filterRouting,
             percEvents, numSids, chipModels, stereoStage, layering, maxRamBytes,
-            autotune, autotuneMaxClusters, autotuneHook, autotuneCache, noMasterVol);
+            autotune, autotuneMaxClusters, autotuneHook, autotuneCache, noMasterVol,
+            allowClassicFallback);
 
         // If an autotune hook (e.g. MixOverlayAutotuneHook) replaced/cleared the classic 1..72 bank,
         // hardcoded classic IDs no longer exist at those slots and must not collide with overlay slots.
@@ -308,6 +302,8 @@ public static partial class ChannelAllocator
         if (classicBankReplaced)
         {
             chordInstMap.Clear();
+            prep.CantabileSlurInsts.RemoveWhere(id =>
+                id < 1 || id > instruments.Count || !instruments[id - 1].IsAutotunedMelodic);
             for (int gi = 0; gi < instruments.Count; gi++)
             {
                 if (instruments[gi].WtPtr == 0 && instruments[gi].Name.StartsWith("Slot #", StringComparison.Ordinal))
@@ -343,6 +339,39 @@ public static partial class ChannelAllocator
             if (res.InstId < 1 || res.InstId > instruments.Count)
                 return (Math.Clamp(res.InstId, 1, instruments.Count), res.TunedInst is { } ti ? Math.Clamp(ti, 1, instruments.Count) : null);
             return res;
+        }
+
+        // In .sidfont/autotune mode without classic fallback, strip events that cannot resolve to any
+        // instrument BEFORE voice-count/tutti/chord/spillover analysis so missing entries (already
+        // warned by SidFontAutotuneHook) never reserve channels or distort polyphony regardless of priority.
+        if (!effectiveClassicFallback && autotuneHook is not null)
+        {
+            var unresolvedIds = new HashSet<int>();
+            foreach (var ev in activeCleanEvents)
+            {
+                int secId0 = GetSecId(ev.R0);
+                bool anyResolved = false;
+                for (int cCheck = 0; cCheck < numCh; cCheck++)
+                {
+                    if (ResolveInstForEv(ev, cCheck, secId0, 0, false).InstId > 0)
+                    {
+                        anyResolved = true;
+                        break;
+                    }
+                }
+                if (!anyResolved)
+                    unresolvedIds.Add(ev.Id);
+            }
+            if (unresolvedIds.Count > 0)
+            {
+                for (int rIdx = 0; rIdx < totalRows; rIdx++)
+                {
+                    if (rowActive[rIdx].Count > 0)
+                        rowActive[rIdx].RemoveAll(e => unresolvedIds.Contains(e.Id));
+                    if (rowChordSpec[rIdx] is { } csR && csR.AbsIds.Overlaps(unresolvedIds))
+                        rowChordSpec[rIdx] = null;
+                }
+            }
         }
 
         var phraseMaxVoices = new int[totalRows];
@@ -1134,6 +1163,7 @@ public static partial class ChannelAllocator
 
                     // Step 4: Dynamic Polyphonic Release-Tail Spillover
                     int? spilledFromCh = null;
+                    bool polySpilledThisEv = false;
                     if (effVoiceAlloc == "poly" &&
                         targetCh is { } tCh4 &&
                         (numSids >= 2 ? (tCh4 is 0 or 1 or 3 or 4) : (tCh4 is 0 or 1)) &&
@@ -1176,7 +1206,7 @@ public static partial class ChannelAllocator
                                 {
                                     spilledFromCh = tCh4;
                                     targetCh = altC;
-                                    polySpillCount++;
+                                    polySpilledThisEv = true;
                                     break;
                                 }
                             }
@@ -1215,12 +1245,23 @@ public static partial class ChannelAllocator
 
                     if (targetCh is { } tCh)
                     {
-                        ClearReleaseTail(tCh, r);
                         int secIdR = GetSecId(r);
                         int roleChInst = spilledFromCh is { } sfCh
                             ? (prefCh is { } pcV && pcV >= 0 && pcV < numCh ? pcV : sfCh)
                             : tCh;
                         var (inst, tunedInst) = ResolveInstForEv(ev, roleChInst, secIdR, fluteCount, isSectionTutti);
+                        // In .sidfont/autotune mode without classic fallback, cleanly skip unresolved
+                        // events (warned by SidFontAutotuneHook) instead of occupying a voice or writing
+                        // ghost notes. In manual GUI preview mode (autotuneHook == null), keep the row
+                        // marker so PreviewAudioService.ValidateSidPreviewInstruments can flag missing channels.
+                        if (!effectiveClassicFallback && inst <= 0 && autotuneHook is not null)
+                        {
+                            evAssignedCh[eid] = null;
+                            continue;
+                        }
+                        if (polySpilledThisEv)
+                            polySpillCount++;
+                        ClearReleaseTail(tCh, r);
                         bool isLeadVoice = numSids == 1 ? tCh == 0 : ev.PrefCh == 0;
                         bool isBassVoice = numSids == 1 ? tCh == 2 : ev.PrefCh == 2;
 
@@ -1402,7 +1443,8 @@ public static partial class ChannelAllocator
                             scaledS = ComputeDuckedSustainForNewNote(
                                 ev, eid, inst, insDef, scaledS, curLufs,
                                 isLeadVoice, isBassVoice, isSectionTutti,
-                                distinct, activeVoicesLufs, ch0Lufs);
+                                distinct, activeVoicesLufs, ch0Lufs,
+                                effectiveClassicFallback);
                         }
 
                         // Cantabile Legato Transition
@@ -1442,7 +1484,12 @@ public static partial class ChannelAllocator
                                                    r > 0 &&
                                                    chRows[tCh][r - 1].Note != Gt2Constants.NoteKeyOff;
 
-                        bool canPortamento = PortaCapableBaseInsts.Contains(inst) ||
+                        bool canPortamento = (effectiveClassicFallback &&
+                                              insDef is not null &&
+                                              !insDef.IsAutotunedMelodic &&
+                                              !insDef.IsAutotunedPerc &&
+                                              string.IsNullOrEmpty(insDef.SidFontEntryId) &&
+                                              PortaCapableBaseInsts.Contains(inst)) ||
                                              (insDef is not null &&
                                               (insDef.IsAutotunedMelodic || insDef.IsMelodicClone) &&
                                               !NonPortaKeywords.Any(k => insLow.Contains(k, StringComparison.Ordinal)) &&
@@ -1707,18 +1754,29 @@ public static partial class ChannelAllocator
                             return kb.CompareTo(ka);
                         });
 
-                        var sEv = sustainCands[0];
                         int fluteCountS = distinct.Count(evX => evX.Progs.Overlaps(GmPrograms.Flutes));
                         bool isTuttiS = barTuttiMap.GetValueOrDefault(MusicMath.FloorDiv(r, barRows), false);
-                        int instS = sEv.OrigInst ?? 0;
-                        if (instS == 0)
+                        QuantizedEvent? chosenS = null;
+                        int instS = 0;
+                        foreach (var candS in sustainCands)
                         {
-                            (instS, _) = ResolveInstForEv(sEv, ch, GetSecId(r), fluteCountS, isTuttiS);
-                            if (instS >= 1 && instS <= instruments.Count)
-                                sEv.OrigInst = instS;
+                            int candInst = candS.OrigInst ?? 0;
+                            if (candInst == 0)
+                            {
+                                (candInst, _) = ResolveInstForEv(candS, ch, GetSecId(r), fluteCountS, isTuttiS);
+                                if (candInst >= 1 && candInst <= instruments.Count)
+                                    candS.OrigInst = candInst;
+                            }
+                            if (candInst >= 1 && candInst <= instruments.Count)
+                            {
+                                chosenS = candS;
+                                instS = candInst;
+                                break;
+                            }
                         }
-                        if (instS < 1 || instS > instruments.Count)
+                        if (chosenS is null)
                             continue;
+                        var sEv = chosenS;
                         int gtN = MidiParser.MidiPitchToGt(sEv.Pitch, instMaxWtRel.GetValueOrDefault(instS, 0));
 
                         int prevInsOnCh = curSoundingInst[ch] > 0 ? curSoundingInst[ch]
@@ -1730,6 +1788,8 @@ public static partial class ChannelAllocator
                         bool isLegatoResume = ch != 2 &&
                                               prevInsOnCh > 0 &&
                                               instS == prevInsOnCh &&
+                                              !insDefS.IsPercussion &&
+                                              !prevInsDefS.IsPercussion &&
                                               insDefS.BaseS >= 8 &&
                                               prevInsDefS.BaseS >= 8 &&
                                               (BowedOrWindKeywords.Any(k => sNameLow.Contains(k, StringComparison.Ordinal)) || cantabileSlurInsts.Contains(instS)) &&
@@ -1784,7 +1844,8 @@ public static partial class ChannelAllocator
 
                             scaledSCont = ComputeDuckedSustainForResume(
                                 sEv, instS, insDefS, scaledSCont, curLufsS,
-                                isLeadS, isBassS, isTuttiS, otherLufsS, ch0LufsS, songLufsProfile);
+                                isLeadS, isBassS, isTuttiS, otherLufsS, ch0LufsS, songLufsProfile,
+                                effectiveClassicFallback);
 
                             if (scaledSCont < insDefS.BaseS)
                             {

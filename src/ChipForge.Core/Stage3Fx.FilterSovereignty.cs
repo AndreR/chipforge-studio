@@ -1425,7 +1425,7 @@ public static partial class Stage3Fx
                 }
                 int ins0 = chRows[c0][r].Inst;
                 if (ins0 > 0 &&
-                    !(instruments[ins0 - 1].IsPercussionTransient && !instruments[ins0 - 1].IsAutotunedPerc) &&
+                    !instruments[ins0 - 1].IsPercussionTransient &&
                     !instruments[ins0 - 1].IsChord &&
                     !(instruments[ins0 - 1].IsPerNoteFilter && instruments[ins0 - 1].FtPtr > 0) &&
                     (!instruments[ins0 - 1].IsAutotunedPerc || origInstFp.GetValueOrDefault(ins0, 0) > 0))

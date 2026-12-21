@@ -129,6 +129,9 @@ public sealed record ProjectInstrumentSnapshot
             || Def.IsRingmodModulator != other.Def.IsRingmodModulator
             || Def.IsAutotunedMelodic != other.Def.IsAutotunedMelodic
             || Def.IsAutotunedPerc != other.Def.IsAutotunedPerc
+            || Def.IsPercussionTransient != other.Def.IsPercussionTransient
+            || Def.IsUnpitchedPerc != other.Def.IsUnpitchedPerc
+            || Def.IsNonTransposable != other.Def.IsNonTransposable
             || Def.IsMelodicClone != other.Def.IsMelodicClone
             || Def.IsPerNoteFilter != other.Def.IsPerNoteFilter
             || Def.IsWtScaled != other.Def.IsWtScaled

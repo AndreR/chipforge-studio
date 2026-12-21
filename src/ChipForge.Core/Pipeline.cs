@@ -241,6 +241,7 @@ public sealed class ConversionPipeline
                 layering: opts.Layering,
                 returnSounding: false,
                 autotuneHook: effectiveAutotuneHook,
+                allowClassicFallback: sidFontStack is null,
                 isNtsc: isNtsc,
                 noMasterVol: opts.NoMasterVol);
 

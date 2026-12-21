@@ -186,14 +186,18 @@ public static class Stage2Percussion
                 if (insDef.BaseS >= 8)
                     sustainedMelInsts.Add(iIdx);
             }
-            else if (BaseSustainedMelInsts.Contains(iIdx))
+            else if (!insDef.IsPercussion && string.IsNullOrEmpty(insDef.SidFontEntryId) && BaseSustainedMelInsts.Contains(iIdx))
             {
                 sustainedMelInsts.Add(iIdx);
             }
         }
 
         bool IsCh1Pluck(int instId, int rowIdx) =>
-            PluckFuseInsts.Contains(instId) ||
+            (instId >= 1 && instId <= instruments.Count
+                && !instruments[instId - 1].IsAutotunedMelodic
+                && !instruments[instId - 1].IsAutotunedPerc
+                && string.IsNullOrEmpty(instruments[instId - 1].SidFontEntryId)
+                && PluckFuseInsts.Contains(instId)) ||
             (!sustainedMelInsts.Contains(instId) &&
              chActiveEv[1][rowIdx] is { } active1 &&
              SidTables.GetInstrumentFamily(active1.Progs) == InstrumentFamily.Pluck);

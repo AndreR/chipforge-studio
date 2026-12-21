@@ -220,6 +220,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 exported.Id = slotId;
                 exported.IsAutotunedMelodic = false;
                 exported.IsAutotunedPerc = false;
+                exported.IsNonTransposable = true;
                 exported.IsExplicitlyDryLayer = pnf is null || pnf.Value.FiltEnabled == 0;
                 exported.PrimaryLayerVol = layer0.LayerVol;
                 exported.SidFontEntryId = resolved.Entry.Id;
@@ -1355,6 +1356,35 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         {
             string tiersTag = tierKindsUsed.Count > 0 ? string.Join(",", tierKindsUsed) : "none";
             _log?.Invoke($"  [SidFont] Resolved {matchedEventIds.Count}/{request.ActiveCleanEvents.Count} melodic events ({exportedTierCache.Count} instruments, {dryTwinMap.Count} dry twins), {matchedPercNotes.Count} drum notes [tiers={tiersTag}]");
+        }
+
+        if (unmatchedMelodic.Count > 0 || unmatchedPerc.Count > 0)
+        {
+            var resolvedProgKeys = instMap.Keys.Select(k => k.ProgKey).ToHashSet(StringComparer.Ordinal);
+            var stillUnmatchedProgs = unmatchedMelodic
+                .Where(e => !eventInstMap.ContainsKey(e.Id) && !resolvedProgKeys.Contains(SidFontPostOptimizer.BuildProgKey(e)))
+                .Select(e => e.Prog)
+                .Distinct()
+                .OrderBy(p => p)
+                .ToList();
+            var stillUnmatchedDrums = unmatchedPerc
+                .Where(e => e.RawDrumNote is int dn && !percInstMap.ContainsKey(dn))
+                .Select(e => e.RawDrumNote!.Value)
+                .Distinct()
+                .OrderBy(d => d)
+                .ToList();
+            int unkeyedPercCount = unmatchedPerc.Count(e => !e.RawDrumNote.HasValue);
+            if (stillUnmatchedProgs.Count > 0 || stillUnmatchedDrums.Count > 0 || unkeyedPercCount > 0)
+            {
+                var missingParts = new List<string>(3);
+                if (stillUnmatchedProgs.Count > 0)
+                    missingParts.Add($"GM programs [{string.Join(", ", stillUnmatchedProgs)}]");
+                if (stillUnmatchedDrums.Count > 0)
+                    missingParts.Add($"drums [{string.Join(", ", stillUnmatchedDrums)}]");
+                if (unkeyedPercCount > 0)
+                    missingParts.Add($"unkeyed percussion ({unkeyedPercCount} events)");
+                _log?.Invoke($"  -> WARN [SidFont]: Missing in loaded pack(s) (skipped, no classic fallback): {string.Join("; ", missingParts)}");
+            }
         }
 
         if (fbDryTwinMap is { Count: > 0 })

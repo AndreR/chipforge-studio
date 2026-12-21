@@ -286,9 +286,10 @@ public static partial class Stage3Fx
                 if (noteR1 <= r)
                     continue;
 
+                bool isClassicSlot = !srcDef.IsAutotunedMelodic && !srcDef.IsAutotunedPerc && string.IsNullOrEmpty(srcDef.SidFontEntryId);
                 if (srcDef.IsChord || srcDef.IsRingmodCarrier || srcDef.IsRingmodModulator
-                    || RingmodFusedSkipInsts.Contains(srcInst)
-                    || (atRmVar is null && (!string.IsNullOrEmpty(srcDef.SidFontEntryId) || srcDef.IsAutotunedPerc || srcDef.IsAutotunedMelodic)))
+                    || (isClassicSlot && RingmodFusedSkipInsts.Contains(srcInst))
+                    || (atRmVar is null && !isClassicSlot))
                     continue;
 
                 bool isPresetHarm = bellProg is { } bp && RingmodPresetHarmonicProfiles.ContainsKey(bp);

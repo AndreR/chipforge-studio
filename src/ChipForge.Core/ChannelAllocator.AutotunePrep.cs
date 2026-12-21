@@ -35,10 +35,11 @@ public static partial class ChannelAllocator
         int? autotuneMaxClusters,
         IAutotuneHook? autotuneHook,
         AutotuneResult? autotuneCache,
-        bool noMasterVol = false)
+        bool noMasterVol = false,
+        bool allowClassicFallback = true)
     {
         AutotuneResult? autotuneRes = null;
-        if (autotuneHook is ChipForge.Core.SidFont.SidFontAutotuneHook sfHook)
+        if (allowClassicFallback && autotuneHook is ChipForge.Core.SidFont.SidFontAutotuneHook sfHook)
         {
             bool allowFilt = !string.Equals(filterRouting, "off", StringComparison.OrdinalIgnoreCase);
             sfHook.ApplyComboOverrides(instruments, tables, chipModels, allowFilt, multispeed);
@@ -88,8 +89,10 @@ public static partial class ChannelAllocator
             }
         }
 
-        var cantabileSlurInsts = new HashSet<int> { 1, 2, 3, 4, 5, 10, 11, 12, 13, 18, 19, 20, 29, 30, 31, 32, 40, 41, 43, 44, 50, 51 };
-        if (autotune)
+        var cantabileSlurInsts = allowClassicFallback
+            ? new HashSet<int> { 1, 2, 3, 4, 5, 10, 11, 12, 13, 18, 19, 20, 29, 30, 31, 32, 40, 41, 43, 44, 50, 51 }
+            : new HashSet<int>();
+        if (autotune || !allowClassicFallback)
         {
             for (int iIdx = 1; iIdx <= instruments.Count; iIdx++)
             {
