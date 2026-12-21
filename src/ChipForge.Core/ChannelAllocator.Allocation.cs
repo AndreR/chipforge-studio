@@ -560,6 +560,9 @@ public static partial class ChannelAllocator
         var curR0 = new int[numCh];
         var curGtNote = new int[numCh];
         var curSoundingInst = new int[numCh];
+        var curSoundingAd = new byte[numCh];
+        var curSoundingSr = new byte[numCh];
+        var curSoundingHasAdSr = new bool[numCh];
         var chHasWrittenInst = new bool[numCh];
         var curSlurRows = new int[numCh];
         var curSlurNotes = new int[numCh];
@@ -633,6 +636,7 @@ public static partial class ChannelAllocator
                     curR0[ch] = 0;
                     curGtNote[ch] = 0;
                     curSoundingInst[ch] = 0;
+                    curSoundingHasAdSr[ch] = false;
                     curSlurRows[ch] = 0;
                     curSlurNotes[ch] = 0;
                     if (silentRows[ch] == 0)
@@ -820,6 +824,9 @@ public static partial class ChannelAllocator
                                 curR0[arpCh] = r;
                                 curGtNote[arpCh] = gtN;
                                 curSoundingInst[arpCh] = aInst;
+                                curSoundingAd[arpCh] = insDefC.Ad;
+                                curSoundingSr[arpCh] = chRows[arpCh][r].Cmd == Gt2Constants.CmdSetSr ? chRows[arpCh][r].Data : insDefC.Sr;
+                                curSoundingHasAdSr[arpCh] = true;
                                 curSlurRows[arpCh] = 0;
                                 curSlurNotes[arpCh] = 0;
                                 echoStepCnt[arpCh] = 0;
@@ -1519,18 +1526,39 @@ public static partial class ChannelAllocator
                                                    string.Equals(insDef.SidFontCellKey, prevInsDef.SidFontCellKey, StringComparison.Ordinal)));
 
                         bool midiPortaEnvOk = curSlurNotes[tCh] <= 1;
-                        if (!midiPortaEnvOk && ev.PortaTime > 0 && prevInsDef is not null)
+                        if (!midiPortaEnvOk && ev.PortaTime > 0 && prevEvC is not null)
                         {
-                            int pBaseA = (prevInsDef.Ad >> 4) & 0x0F;
-                            int pBaseD = prevInsDef.Ad & 0x0F;
-                            int pEffS = ((prevEvC ?? curEvObj[tCh])?.OrigSr is { } pOrigSr && pOrigSr != 0)
-                                ? ((pOrigSr >> 4) & 0x0F)
-                                : EffectiveBaseS(prevInsDef);
-                            // Always honor the initial MIDI portamento glide; only break further un-retriggered
-                            // 303 chaining once the SID ADSR envelope would drop more than ~3 dB below peak.
-                            double chainDurS = (curSlurRows[tCh] + Math.Max(1, ev.R1 - ev.R0)) * secPerRow;
-                            double envDropDb = FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(pBaseA, pBaseD, pEffS, chainDurS);
-                            midiPortaEnvOk = envDropDb <= 3.0;
+                            // Measure decay against the exact AD/SR actually emitted onto hardware for the
+                            // currently sounding voice (covering sr/ad clones, 5xy, and 6xy across slur chains).
+                            int pBaseA, pBaseD, pEffS;
+                            bool hasHwState = false;
+                            if (curSoundingHasAdSr[tCh])
+                            {
+                                pBaseA = (curSoundingAd[tCh] >> 4) & 0x0F;
+                                pBaseD = curSoundingAd[tCh] & 0x0F;
+                                pEffS = (curSoundingSr[tCh] >> 4) & 0x0F;
+                                hasHwState = true;
+                            }
+                            else if (prevR0Ins >= 1 && prevR0Ins <= instruments.Count)
+                            {
+                                var fbHw = instruments[prevR0Ins - 1];
+                                pBaseA = (fbHw.Ad >> 4) & 0x0F;
+                                pBaseD = fbHw.Ad & 0x0F;
+                                pEffS = EffectiveBaseS(fbHw);
+                                hasHwState = true;
+                            }
+                            else
+                            {
+                                pBaseA = pBaseD = pEffS = 0;
+                            }
+                            if (hasHwState)
+                            {
+                                // Always honor the initial MIDI portamento glide; only break further un-retriggered
+                                // 3xx chaining once the SID ADSR envelope would drop more than ~3 dB below peak.
+                                double chainDurS = (curSlurRows[tCh] + Math.Max(1, ev.R1 - ev.R0)) * secPerRow;
+                                double envDropDb = FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(pBaseA, pBaseD, pEffS, chainDurS);
+                                midiPortaEnvOk = envDropDb <= 3.0;
+                            }
                         }
 
                         bool isMidiPortamento = ev.PortaTime > 0 &&
@@ -1559,7 +1587,16 @@ public static partial class ChannelAllocator
                             chRows[tCh][r].Inst = 0;
                             chRows[tCh][r].Cmd = Gt2Constants.CmdTonePorta;
                             chRows[tCh][r].Data = (byte)portaData;
-                            if (curSoundingInst[tCh] == 0) curSoundingInst[tCh] = inst;
+                            if (curSoundingInst[tCh] == 0)
+                            {
+                                curSoundingInst[tCh] = inst;
+                                if (insDef is not null)
+                                {
+                                    curSoundingAd[tCh] = insDef.Ad;
+                                    curSoundingSr[tCh] = insDef.Sr;
+                                    curSoundingHasAdSr[tCh] = true;
+                                }
+                            }
                         }
                         else
                         {
@@ -1610,13 +1647,22 @@ public static partial class ChannelAllocator
                                             softA--;
                                         targetA = softA;
                                     }
-                                    bool hasPortaContinuation = ev.PortaTime > 0
-                                        && ev.R1 >= 0 && ev.R1 < totalRows
+                                    // Do not shorten Decay right before a contiguous MIDI portamento glide or a
+                                    // feasible bowed/wind legato slur continuation on the same track.
+                                    bool canNextSlurHere = tCh is (0 or 1)
+                                        && isBowedOrWind
+                                        && insDef.BaseS >= 8
+                                        && MusicMath.Mod(ev.R1, barRows) != 0
+                                        && (ev.R1 - ev.R0) < 6;
+                                    bool hasPortaOrSlurContinuation = ev.R1 >= 0 && ev.R1 < totalRows
                                         && rowActive[ev.R1].Any(nx =>
                                             nx.Id != eid && nx.R0 == ev.R1 && nx.Trk == ev.Trk
-                                            && nx.Pitch != ev.Pitch && nx.PortaTime > 0
-                                            && Math.Abs(nx.Pitch - ev.Pitch) <= 24);
-                                    if (baseA <= 3 && baseD >= 7 && evDurS <= 0.45 && ev.Dyn < 0.42 && !hasPortaContinuation)
+                                            && nx.Pitch != ev.Pitch
+                                            && ((nx.PortaTime > 0 && Math.Abs(nx.Pitch - ev.Pitch) <= 24)
+                                                || (canNextSlurHere
+                                                    && Math.Abs(nx.Pitch - ev.Pitch) <= 16
+                                                    && Math.Abs(nx.Dyn - ev.Dyn) < 0.20)));
+                                    if (baseA <= 3 && baseD >= 7 && evDurS <= 0.45 && ev.Dyn < 0.42 && !hasPortaOrSlurContinuation)
                                     {
                                         int dDrop = ev.Dyn < 0.16 ? 4 : (ev.Dyn < 0.26 ? 3 : (ev.Dyn < 0.34 ? 2 : 1));
                                         targetD = Math.Max(4, baseD - dDrop);
@@ -1687,6 +1733,13 @@ public static partial class ChannelAllocator
                                     }
                                 }
                             }
+                        }
+
+                        if (slurPortaData is null && insDef is not null)
+                        {
+                            curSoundingAd[tCh] = chRows[tCh][r].Cmd == Gt2Constants.CmdSetAd ? chRows[tCh][r].Data : insDef.Ad;
+                            curSoundingSr[tCh] = chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr ? chRows[tCh][r].Data : insDef.Sr;
+                            curSoundingHasAdSr[tCh] = true;
                         }
 
                         int prevHoldEnd = (curEvObj[tCh] is { } co && co.Pitch == ev.Pitch) ? curEnd[tCh] : 0;
@@ -1858,6 +1911,9 @@ public static partial class ChannelAllocator
                                 sEv.OrigSr = 0;
                             }
                             curSoundingInst[ch] = instS;
+                            curSoundingAd[ch] = insDefS.Ad;
+                            curSoundingSr[ch] = chRows[ch][r].Cmd == Gt2Constants.CmdSetSr ? chRows[ch][r].Data : insDefS.Sr;
+                            curSoundingHasAdSr[ch] = true;
                         }
 
                         curEvId[ch] = sEv.Id;
@@ -1883,6 +1939,7 @@ public static partial class ChannelAllocator
                     curR0[ch] = 0;
                     curGtNote[ch] = 0;
                     curSoundingInst[ch] = 0;
+                    curSoundingHasAdSr[ch] = false;
                     curSlurRows[ch] = 0;
                     curSlurNotes[ch] = 0;
                     if (silentRows[ch] == 0)
