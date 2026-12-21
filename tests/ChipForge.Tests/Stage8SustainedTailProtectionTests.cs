@@ -225,7 +225,8 @@ public sealed class Stage8SustainedTailProtectionTests
             return fp;
         }
 
-        int fpCh0 = AppendStaticLp(res: 0, cut: 16);
+        // 8580 exact reSID-fp cutoffs: cut=14 (636 Hz) vs cut=11 (504 Hz) = 0.336 oct (<= 0.35 oct).
+        int fpCh0 = AppendStaticLp(res: 0, cut: 14);
         int fpCh1 = AppendStaticLp(res: 3, cut: 11);
 
         var instruments = new List<InstrumentDef>
@@ -266,7 +267,7 @@ public sealed class Stage8SustainedTailProtectionTests
             chRows, chActiveEv, totalRows, instruments, tables, origInstFp,
             secFtMap: null, getSecIdFn: _ => 0, dryTwinFallbacks: dryFallbacks);
 
-        // Neither voice should be flipped to DryTwin when LP filters differ only by cut=16/res=0 vs cut=11/res=3.
+        // Neither voice should be flipped to DryTwin when LP filters differ only by cut=14/res=0 vs cut=11/res=3 (0.336 oct <= 0.35 oct on 8580).
         Assert.Equal((byte)1, chRows[0][0].Inst);
         Assert.Equal((byte)3, chRows[1][4].Inst);
         // Active filter at row 4 must keep bit 0 (ch0 release tail) enabled alongside bit 1 (ch1).
