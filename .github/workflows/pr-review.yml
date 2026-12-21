@@ -81,7 +81,7 @@ jobs:
             --skill .agents/skills/adversarial-review/SKILL.md \
             --agent-profile .agents/agents/reviewer.md \
             --schema scripts/ci/review-response.schema.json \
-            --model "${{ vars.AGY_REVIEW_MODEL || 'gemini-3.8-flash-medium' }}" \
+            --model "${{ vars.AGY_REVIEW_MODEL || 'gemini-4-hydrogen-medium' }}" \
             --sandbox \
             --out .review-artifacts/review-result.json \
             --comment-out .review-artifacts/review-comment.md
