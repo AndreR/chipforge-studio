@@ -743,10 +743,13 @@ public static class SidFontPostOptimizer
                 if (baseA == 0 && baseS >= 4)
                     targetS = Math.Max(targetS, Math.Max(2, (int)Math.Ceiling(baseS * 0.35)));
                 int targetD = baseD;
-                if (targetS < baseS && baseD >= 6)
+                // Keep a 240 ms decay floor (D>=7) when attenuating already-low-sustain plucks (baseS<=3)
+                // so Pass 2 does not amputate note bodies into ~72 ms blips (e.g. 1C/22 -> 13/12).
+                int minTargetD = baseS <= 3 ? Math.Min(baseD, 7) : 3;
+                if (targetS < baseS && baseD >= 6 && baseD > minTargetD)
                 {
-                    int dDrop = Math.Clamp((int)Math.Round(attenDb / 1.8), 1, Math.Max(1, baseD - 3));
-                    targetD = Math.Max(3, baseD - dDrop);
+                    int dDrop = Math.Clamp((int)Math.Round(attenDb / 1.8), 1, baseD - minTargetD);
+                    targetD = Math.Max(minTargetD, baseD - dDrop);
                 }
 
                 if (hasClosedLoop && (targetS < baseS || targetD < baseD))

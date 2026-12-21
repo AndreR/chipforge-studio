@@ -83,10 +83,13 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         return "high";
     }
 
+    public const double ShortBucketMaxGateSec = 0.45;
+    public const double LongBucketMaxGateSec = 1.65;
+
     public static string ClassifyDuration(double gateSec) => gateSec switch
     {
-        < 0.45 => "short",
-        < 1.65 => "long",
+        < ShortBucketMaxGateSec => "short",
+        < LongBucketMaxGateSec => "long",
         _ => "sustained",
     };
 

@@ -1084,6 +1084,22 @@ public sealed record SidFontLayer
         var f = ResolveFilter();
         return FromNative(in g, in f, Chip, DetuneCents, LayerVol);
     }
+
+    /// <summary>
+    /// Returns a copy of this layer with the 4-bit Sustain nibble (<c>SR &gt;&gt; 4</c>) replaced,
+    /// keeping <see cref="GenomeHex"/>, <see cref="Genome"/>, and <see cref="Filter"/> synchronized.
+    /// </summary>
+    public SidFontLayer WithSustain(int newSustain)
+    {
+        var g = ResolveGenome();
+        byte clampedS = (byte)Math.Clamp(newSustain, 0, 15);
+        byte newSr = (byte)((clampedS << 4) | (g.Sr & 0x0F));
+        if (newSr == g.Sr)
+            return this;
+        g.Sr = newSr;
+        var f = ResolveFilter();
+        return FromNative(in g, in f, Chip, DetuneCents, LayerVol);
+    }
 }
 
 /// <summary>

@@ -14,6 +14,168 @@ public sealed partial class SidFontBuilderService
 {
     private static readonly bool s_stageProf = Environment.GetEnvironmentVariable("CHIPFORGE_STAGE_PROF") == "1";
 
+    private static readonly float[] s_mosDecaySec =
+    [
+        0.006f, 0.024f, 0.048f, 0.072f,
+        0.114f, 0.168f, 0.204f, 0.240f,
+        0.300f, 0.750f, 1.500f, 2.400f,
+        3.000f, 9.000f, 15.000f, 24.000f,
+    ];
+
+    /// <summary>
+    /// Resolves Sustain (<c>S</c>) under-identifiability on <c>short</c> (<c>0.18s</c>) cells whenever
+    /// a layer's physical MOS decay time <c>T_decay(D)</c> exceeds the training gate and <c>S &gt; 0</c>.
+    /// Probes the upper edge of the <c>short</c> bucket (<c>ShortBucketMaxGateSec - 0.01s</c>) against
+    /// the real SF2 so genuinely sustaining instruments stay untouched while decaying ones stop
+    /// drifting to artificially flat high-<c>S</c> plateaus.
+    /// </summary>
+    private static void RefineShortSustainIdentifiability(
+        BuildRunContext ctx,
+        MelodicWorkItem item,
+        int[] progsArr,
+        byte midiVel,
+        float velDyn,
+        float[][] refs,
+        NativeNoteSample[] samples,
+        List<SidFontTier> candidates)
+    {
+        static bool HasUnderIdentifiedSustain(SidFontTier tier, float shortGateSec)
+        {
+            if (!float.IsFinite(tier.Loss) || tier.Loss <= 0f || tier.Layers.Count == 0)
+                return false;
+            foreach (var layer in tier.Layers)
+            {
+                var g = layer.ResolveGenome();
+                int d = g.Ad & 0x0F;
+                int s = (g.Sr >> 4) & 0x0F;
+                if (s > 0 && s_mosDecaySec[d] > shortGateSec)
+                    return true;
+            }
+            return false;
+        }
+
+        bool anyQualifies = false;
+        for (int ci = 0; ci < candidates.Count; ci++)
+        {
+            if (HasUnderIdentifiedSustain(candidates[ci], item.GateSec))
+            {
+                anyQualifies = true;
+                break;
+            }
+        }
+        if (!anyQualifies)
+            return;
+
+        float upperGateSec = (float)(SidFontAutotuneHook.ShortBucketMaxGateSec - 0.01);
+        if (upperGateSec <= item.GateSec + 0.02f)
+            return;
+
+        float totalUpperSec = upperGateSec + 0.25f;
+        var samplesUpper = new NativeNoteSample[item.Pitches.Length];
+        var refsUpper = new float[item.Pitches.Length][];
+        bool anyUpperAudible = false;
+        for (int k = 0; k < item.Pitches.Length; k++)
+        {
+            samplesUpper[k] = new NativeNoteSample
+            {
+                MidiPitch = item.Pitches[k],
+                GateSec = upperGateSec,
+                VelocityDyn = velDyn,
+            };
+            refsUpper[k] = RenderMelodicItemProbe(ctx, item, progsArr, item.Pitches[k], upperGateSec, totalUpperSec, midiVel);
+            if (!IsWavSilent(refsUpper[k]))
+                anyUpperAudible = true;
+        }
+        if (!anyUpperAudible)
+            return;
+
+        for (int ci = 0; ci < candidates.Count; ci++)
+        {
+            var cand = candidates[ci];
+            if (!HasUnderIdentifiedSustain(cand, item.GateSec))
+                continue;
+
+            int voicesMode = ResolveTierVoicesMode(cand.Kind);
+            float baseUpper = EvalMelodicTierLossEx(
+                refsUpper, samplesUpper, cand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+                voicesMode, enableAaDecimation: 1, enableOnsetAlign: 1);
+            if (!float.IsFinite(baseUpper) || baseUpper <= 0f)
+                continue;
+
+            var curLayers = cand.Layers.ToArray();
+            float bestShort = cand.Loss;
+            float bestUpper = baseUpper;
+            float bestObj = 0.5f * bestShort + 0.5f * bestUpper;
+            bool changed = false;
+
+            for (int li = 0; li < curLayers.Length; li++)
+            {
+                var g = curLayers[li].ResolveGenome();
+                int d = g.Ad & 0x0F;
+                int curS = (g.Sr >> 4) & 0x0F;
+                if (curS <= 0 || s_mosDecaySec[d] <= item.GateSec)
+                    continue;
+
+                SidFontLayer origLayer = curLayers[li];
+                int chosenS = curS;
+                float chosenShort = bestShort;
+                float chosenUpper = bestUpper;
+                float chosenObj = bestObj;
+
+                for (int candS = curS - 1; candS >= 0; candS--)
+                {
+                    curLayers[li] = origLayer.WithSustain(candS);
+                    var probeTier = cand with { Layers = [.. curLayers] };
+                    float cShort = EvalMelodicTierLossEx(
+                        refs, samples, probeTier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+                        voicesMode, enableAaDecimation: 1, enableOnsetAlign: 1);
+                    if (!float.IsFinite(cShort) || cShort <= 0f)
+                        continue;
+                    float cUpper = EvalMelodicTierLossEx(
+                        refsUpper, samplesUpper, probeTier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+                        voicesMode, enableAaDecimation: 1, enableOnsetAlign: 1);
+                    if (!float.IsFinite(cUpper) || cUpper <= 0f)
+                        continue;
+                    float cObj = 0.5f * cShort + 0.5f * cUpper;
+                    if (cObj < chosenObj - 1e-3f)
+                    {
+                        chosenObj = cObj;
+                        chosenS = candS;
+                        chosenShort = cShort;
+                        chosenUpper = cUpper;
+                    }
+                }
+
+                if (chosenS != curS)
+                {
+                    curLayers[li] = origLayer.WithSustain(chosenS);
+                    bestShort = chosenShort;
+                    bestUpper = chosenUpper;
+                    bestObj = chosenObj;
+                    changed = true;
+                }
+                else
+                {
+                    curLayers[li] = origLayer;
+                }
+            }
+
+            if (changed)
+            {
+                candidates[ci] = cand with
+                {
+                    Layers = [.. curLayers],
+                    Loss = bestShort,
+                    LoudnessDb = null,
+                    SpecDeltaDb = null,
+                    SpecCorr2D = null,
+                    CrossEvalMatrix = null,
+                    QualityProfile = null,
+                };
+            }
+        }
+    }
+
     private void ProcessMelodicItem(
         BuildRunContext ctx,
         MelodicWorkItem item,
@@ -1660,6 +1822,9 @@ public sealed partial class SidFontBuilderService
 
                 if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
                     candidates.AddRange(item.ExistingCell.Tiers);
+
+                if (string.Equals(item.Dur, "short", StringComparison.OrdinalIgnoreCase) && !item.LegatoRepairOnly)
+                    RefineShortSustainIdentifiability(ctx, item, progsArr, midiVel, velDyn, refs, samples, candidates);
 
                 float[] centerRef = refs[centerIdx];
                 bool aaDecimation = ctx.Preset.Options.EnableAaDecimation != 0;

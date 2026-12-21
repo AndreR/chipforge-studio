@@ -1078,4 +1078,37 @@ public sealed class Stage5AQualityAndCalibrationTests
             Assert.True(loudTailEnergy > 1e-6, $"RenderTierMonoForLoudness({tier.Kind}) tail energy after 0.70s was {loudTailEnergy}");
         }
     }
+
+    [Fact]
+    public void SidFontLayer_WithSustain_And_ShortBucketMaxGateSec_AreConsistent()
+    {
+        var g = new NativeSidGenome
+        {
+            Ad = 0x0A, Sr = 0xE4, FirstWave = 0x41, GateTimer = 2, PtInit = 0x0800, WtLen = 1, WtLoop = -1,
+        };
+        unsafe { g.WtWave[0] = 0x41; g.WtNote[0] = 0x00; }
+        var f = default(NativeFilterSpec);
+        var layer = SidFontLayer.FromNative(in g, in f, "8580", detuneCents: 3.5f, layerVol: 12);
+
+        // No-op returns same instance.
+        Assert.Same(layer, layer.WithSustain(0x0E));
+
+        // Updates Sustain nibble while preserving Release, Ad, DetuneCents, LayerVol, and GenomeHex sync.
+        var updated = layer.WithSustain(0x03);
+        Assert.Equal((byte)0x34, updated.ResolveGenome().Sr);
+        Assert.Equal((byte)0x0A, updated.ResolveGenome().Ad);
+        Assert.Equal((byte)0x34, updated.Genome!.Sr);
+        Assert.Equal(3.5f, updated.DetuneCents);
+        Assert.Equal((byte)12, updated.LayerVol);
+
+        // Clamps out-of-range Sustain values cleanly.
+        Assert.Equal((byte)0x04, layer.WithSustain(-5).ResolveGenome().Sr);
+        Assert.Equal((byte)0xF4, layer.WithSustain(99).ResolveGenome().Sr);
+
+        // Shared duration boundary constants stay aligned with ClassifyDuration.
+        Assert.Equal("short", SidFontAutotuneHook.ClassifyDuration(SidFontAutotuneHook.ShortBucketMaxGateSec - 0.01));
+        Assert.Equal("long", SidFontAutotuneHook.ClassifyDuration(SidFontAutotuneHook.ShortBucketMaxGateSec));
+        Assert.Equal("long", SidFontAutotuneHook.ClassifyDuration(SidFontAutotuneHook.LongBucketMaxGateSec - 0.01));
+        Assert.Equal("sustained", SidFontAutotuneHook.ClassifyDuration(SidFontAutotuneHook.LongBucketMaxGateSec));
+    }
 }
