@@ -1053,9 +1053,8 @@ public static partial class Stage3Fx
             int srcId = chRows[lCh][r].Inst;
             if (srcId < 1 || srcId > instruments.Count)
                 continue;
-            if (GmPrograms.PercussionTransientInsts.Contains(srcId) ||
-                instruments[srcId - 1].IsChord ||
-                instruments[srcId - 1].IsAutotunedPerc)
+            if (instruments[srcId - 1].IsChord ||
+                instruments[srcId - 1].IsPercussion)
                 continue;
 
             var ev0 = chActiveEv[lCh][r];

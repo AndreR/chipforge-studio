@@ -219,6 +219,10 @@ public sealed class InstrumentDef
     public string? SidFontTierKind { get; set; }
     public bool IsExplicitlyDryLayer { get; set; }
     public bool IsSongLocalCombo { get; set; }
+    public bool IsPercussionTransient { get; set; }
+    public bool IsUnpitchedPerc { get; set; }
+    public bool IsNonTransposable { get; set; }
+    public bool IsPercussion => IsPercussionTransient || IsAutotunedPerc;
     public int BaseS => (Sr >> 4) & 0x0F;
     public int BaseR => Sr & 0x0F;
 
@@ -257,6 +261,9 @@ public sealed class InstrumentDef
         SidFontTierKind = SidFontTierKind,
         IsExplicitlyDryLayer = IsExplicitlyDryLayer,
         IsSongLocalCombo = IsSongLocalCombo,
+        IsPercussionTransient = IsPercussionTransient,
+        IsUnpitchedPerc = IsUnpitchedPerc,
+        IsNonTransposable = IsNonTransposable,
         AutoVariantRule = AutoVariantRule is null ? null : AutoVariantRule with { },
     };
 }

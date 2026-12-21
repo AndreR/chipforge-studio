@@ -181,8 +181,7 @@ public static partial class Stage3Fx
         {
             if (noiseInstCache.TryGetValue(insId, out bool cached))
                 return cached;
-            bool resN = GmPrograms.PercussionTransientInsts.Contains(insId) ||
-                        (insId >= 1 && insId <= instruments.Count && instruments[insId - 1].IsAutotunedPerc);
+            bool resN = insId >= 1 && insId <= instruments.Count && instruments[insId - 1].IsPercussion;
             if (!resN && wtL is not null && insId >= 1 && insId <= instruments.Count)
             {
                 int wp = instruments[insId - 1].WtPtr;

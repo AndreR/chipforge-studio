@@ -94,7 +94,7 @@ public static class TablePruner
             IReadOnlySet<int>? manualInstrumentIds = null,
             bool isNtsc = false,
             bool scaleClassicWt = true,
-            bool preserveUnusedSubLayers = true)
+            IReadOnlyList<byte[]>? orderLists = null)
     {
         var instById = new Dictionary<int, InstrumentDef>(instruments.Count);
         foreach (var i in instruments)
@@ -111,20 +111,55 @@ public static class TablePruner
         }
 
         bool needsDefaultInst1 = false;
-        foreach (var pat in patterns)
+        if (orderLists is { Count: > 0 })
         {
-            foreach (TrackerRow r in pat)
+            foreach (byte[] ord in orderLists)
             {
-                if (r.Inst > 0)
-                    break;
-                if (r.Note is >= 0x60 and <= 0xBC && r.Inst == 0)
+                int curInst = 0;
+                for (int oi = 0; oi < ord.Length; oi++)
                 {
-                    needsDefaultInst1 = true;
-                    break;
+                    byte b = ord[oi];
+                    if (b == 0xFF)
+                        break;
+                    if (b >= 0xD0 || b >= patterns.Count)
+                        continue; // skip repeat (0xD0..0xDF) and transpose (0xE0..0xFE)
+                    foreach (TrackerRow r in patterns[b])
+                    {
+                        if (r.Inst > 0)
+                        {
+                            curInst = r.Inst;
+                            break;
+                        }
+                        if (r.Note is >= 0x60 and <= 0xBC && curInst == 0)
+                        {
+                            needsDefaultInst1 = true;
+                            break;
+                        }
+                    }
+                    if (needsDefaultInst1 || curInst > 0)
+                        break;
                 }
+                if (needsDefaultInst1)
+                    break;
             }
-            if (needsDefaultInst1)
-                break;
+        }
+        else
+        {
+            foreach (var pat in patterns)
+            {
+                foreach (TrackerRow r in pat)
+                {
+                    if (r.Inst > 0)
+                        break;
+                    if (r.Note is >= 0x60 and <= 0xBC && r.Inst == 0)
+                    {
+                        needsDefaultInst1 = true;
+                        break;
+                    }
+                }
+                if (needsDefaultInst1)
+                    break;
+            }
         }
 
         if ((usedInstSet.Count == 0 || needsDefaultInst1) && instById.Count > 0)
@@ -133,32 +168,6 @@ public static class TablePruner
                 usedInstSet.Add(1);
             else if (usedInstSet.Count == 0)
                 usedInstSet.Add(instById.Keys.Min());
-        }
-
-        if (preserveUnusedSubLayers)
-        {
-            bool addedLayer = true;
-            while (addedLayer)
-            {
-                addedLayer = false;
-                foreach (int id in usedInstSet.ToList())
-                {
-                    if (!instById.TryGetValue(id, out var layerParent))
-                        continue;
-                    if (layerParent.DrumLayerInstId > 0 && instById.ContainsKey(layerParent.DrumLayerInstId))
-                        addedLayer |= usedInstSet.Add(layerParent.DrumLayerInstId);
-                    if (layerParent.DualLayerInstId > 0 && instById.ContainsKey(layerParent.DualLayerInstId))
-                        addedLayer |= usedInstSet.Add(layerParent.DualLayerInstId);
-                    if (layerParent.ExtraLayers is { Count: > 0 })
-                    {
-                        foreach (var ex in layerParent.ExtraLayers)
-                        {
-                            if (ex.InstId > 0 && instById.ContainsKey(ex.InstId))
-                                addedLayer |= usedInstSet.Add(ex.InstId);
-                        }
-                    }
-                }
-            }
         }
 
         List<int> usedInstIds = [.. usedInstSet];
@@ -219,6 +228,9 @@ public static class TablePruner
             && ia.IsPerNoteFilter == ib.IsPerNoteFilter
             && ia.IsAutotunedMelodic == ib.IsAutotunedMelodic
             && ia.IsAutotunedPerc == ib.IsAutotunedPerc
+            && ia.IsPercussionTransient == ib.IsPercussionTransient
+            && ia.IsUnpitchedPerc == ib.IsUnpitchedPerc
+            && ia.IsNonTransposable == ib.IsNonTransposable
             && ia.IsWtScaled == ib.IsWtScaled
             && ia.IsExplicitlyDryLayer == ib.IsExplicitlyDryLayer
             && ia.IsMelodicClone == ib.IsMelodicClone
@@ -287,8 +299,8 @@ public static class TablePruner
             double d = wa == wb ? 0.0 : 12.0;
             if (ia.IsChord != ib.IsChord)
                 d += 25.0;
-            bool iaPerc = GmPrograms.PercussionTransientInsts.Contains(idA) || ia.IsAutotunedPerc;
-            bool ibPerc = GmPrograms.PercussionTransientInsts.Contains(idB) || ib.IsAutotunedPerc;
+            bool iaPerc = ia.IsPercussion;
+            bool ibPerc = ib.IsPercussion;
             if (iaPerc != ibPerc)
                 d += 35.0;
             if (ia.IsRingmodModulator != ib.IsRingmodModulator)
@@ -463,11 +475,9 @@ public static class TablePruner
             // Collapse redundant clones (filter-mask / SR / phrase clones of either drums or melodic
             // instruments) with at least one surviving sibling in the same family BEFORE ever
             // sacrificing unique melodic leads (e.g. Ocarina/Strings) or primary drum bases.
-            // Keep IsAutotunedPerc protected even on surviving/non-redundant clones (famCounts == 1),
-            // while ignoring the hardcoded classic PercussionTransientInsts ID table on clone IDs.
             int candSrc = candidates
                 .OrderBy(x => (x == 1 && needsDefaultInst1) ? 2 : (IsCloneInst(x) && !subLayerIds.Contains(x) && famCounts.GetValueOrDefault(GetFamilyId(x)) >= 2 ? 0 : 1))
-                .ThenBy(x => ((!IsCloneInst(x) && GmPrograms.PercussionTransientInsts.Contains(x)) || (instById.TryGetValue(x, out var candIns) && candIns.IsAutotunedPerc)) ? 1 : 0)
+                .ThenBy(x => (instById.TryGetValue(x, out var candIns) && candIns.IsPercussion) ? 1 : 0)
                 .ThenBy(x => IsProtectedSpecialInst(x, subLayerIds) ? 1 : 0)
                 .ThenBy(x => instCounts.GetValueOrDefault(x))
                 .First();
@@ -1436,8 +1446,7 @@ public static class TablePruner
             multispeed: multispeed,
             manualInstrumentIds: preserveAllInsts,
             isNtsc: isNtsc,
-            scaleClassicWt: false,
-            preserveUnusedSubLayers: false);
+            scaleClassicWt: false);
 
         var snapRows = new TrackerRow[nCh][];
         for (int ch = 0; ch < nCh; ch++)

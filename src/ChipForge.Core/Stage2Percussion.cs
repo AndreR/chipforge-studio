@@ -1390,8 +1390,7 @@ public static class Stage2Percussion
                     !evAt.IsReverbEcho &&
                     insId <= instruments.Count &&
                     !instruments[insId - 1].IsChord &&
-                    !instruments[insId - 1].IsAutotunedPerc &&
-                    !GmPrograms.PercussionTransientInsts.Contains(insId))
+                    !instruments[insId - 1].IsPercussion)
                 {
                     progToUsedInst.TryAdd(evAt.Prog, insId);
                 }

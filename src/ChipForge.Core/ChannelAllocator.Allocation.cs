@@ -550,7 +550,7 @@ public static partial class ChannelAllocator
             if (effVoiceAlloc != "poly" || chTailRing is null)
                 return;
             int insC = curSoundingInst[chIdx];
-            if (insC < 1 || insC > instruments.Count || GmPrograms.UnpitchedPercInsts.Contains(insC))
+            if (insC < 1 || insC > instruments.Count || instruments[insC - 1].IsUnpitchedPerc)
                 return;
             int bR = instruments[insC - 1].BaseR;
             if (bR < 7)
@@ -1224,7 +1224,7 @@ public static partial class ChannelAllocator
                         bool isLeadVoice = numSids == 1 ? tCh == 0 : ev.PrefCh == 0;
                         bool isBassVoice = numSids == 1 ? tCh == 2 : ev.PrefCh == 2;
 
-                        if (isBassVoice && !GmPrograms.PercussionTransientInsts.Contains(inst))
+                        if (isBassVoice && !(inst >= 1 && inst <= instruments.Count && instruments[inst - 1].IsPercussion))
                         {
                             if (effectiveClassicFallback && ev.Pitch >= 53 && inst is (35 or 38 or 71) && inst <= instruments.Count && !instruments[inst - 1].IsAutotunedMelodic)
                             {
@@ -1285,7 +1285,7 @@ public static partial class ChannelAllocator
                         {
                             chRows[tCh][r].Inst = 0;
                         }
-                        if (isLeadVoice && inst > 0 && inst <= instruments.Count && !instruments[inst - 1].IsChord && !GmPrograms.PercussionTransientInsts.Contains(inst))
+                        if (isLeadVoice && inst > 0 && inst <= instruments.Count && !instruments[inst - 1].IsChord && !instruments[inst - 1].IsPercussion)
                         {
                             lastLeadInstCh0 = inst;
                             lastLeadPitchCh0 = ev.Pitch;
@@ -1302,7 +1302,7 @@ public static partial class ChannelAllocator
 
                         var activeVoicesLufs = new List<double>
                         {
-                            MidiParser.GetInstLufs(inst, ev.Pitch, forDucking: true, profileDict: songLufsProfile)
+                            MidiParser.GetInstLufs(inst, ev.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: insDef?.IsPercussion ?? false)
                         };
                         int chipActiveCnt = 1;
                         double? ch0Lufs = isLeadVoice ? activeVoicesLufs[0] : null;
@@ -1320,7 +1320,7 @@ public static partial class ChannelAllocator
                                     cInst = chRows[c][curR0[c]].Inst;
                                 if (cInst > 0 && cInst <= instruments.Count && !instruments[cInst - 1].IsChord)
                                 {
-                                    double vLufs = MidiParser.GetInstLufs(cInst, curC.Pitch, forDucking: true, profileDict: songLufsProfile);
+                                    double vLufs = MidiParser.GetInstLufs(cInst, curC.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: instruments[cInst - 1].IsPercussion);
                                     int cEffBaseS = EffectiveBaseS(instruments[cInst - 1]);
                                     byte cOrigSr = curC.OrigSr ?? 0;
                                     if (cEffBaseS > 0 && cOrigSr != 0)
@@ -1353,7 +1353,7 @@ public static partial class ChannelAllocator
                                         var (pInst, _) = ResolveInstForEv(dEv, c, secIdR, fluteCount, isSectionTutti);
                                         if (pInst > 0 && pInst <= instruments.Count && !instruments[pInst - 1].IsChord)
                                         {
-                                            double vLufs = MidiParser.GetInstLufs(pInst, dEv.Pitch, forDucking: true, profileDict: songLufsProfile);
+                                            double vLufs = MidiParser.GetInstLufs(pInst, dEv.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: instruments[pInst - 1].IsPercussion);
                                             int pEffBaseS = EffectiveBaseS(instruments[pInst - 1]);
                                             if (pEffBaseS > 0 && dEv.Dyn < 0.99)
                                             {
@@ -1376,7 +1376,7 @@ public static partial class ChannelAllocator
                         {
                             if (lastLeadInstCh0 > 0 && (r - lastLeadRCh0) <= 24)
                             {
-                                ch0Lufs = MidiParser.GetInstLufs(lastLeadInstCh0, lastLeadPitchCh0, forDucking: true, profileDict: songLufsProfile);
+                                ch0Lufs = MidiParser.GetInstLufs(lastLeadInstCh0, lastLeadPitchCh0, forDucking: true, profileDict: songLufsProfile, isPercussion: lastLeadInstCh0 <= instruments.Count && instruments[lastLeadInstCh0 - 1].IsPercussion);
                             }
                             else
                             {
@@ -1390,7 +1390,7 @@ public static partial class ChannelAllocator
                                         int laFl = laActs.Count(e => e.Progs.Overlaps(GmPrograms.Flutes));
                                         var (laInst, _) = ResolveInstForEv(laLead, 0, GetSecId(kla), laFl, barTuttiMap.GetValueOrDefault(MusicMath.FloorDiv(kla, barRows), false));
                                         if (laInst > 0 && laInst <= instruments.Count && !instruments[laInst - 1].IsChord)
-                                            ch0Lufs = MidiParser.GetInstLufs(laInst, laLead.Pitch, forDucking: true, profileDict: songLufsProfile);
+                                            ch0Lufs = MidiParser.GetInstLufs(laInst, laLead.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: instruments[laInst - 1].IsPercussion);
                                         break;
                                     }
                                 }
@@ -1419,7 +1419,7 @@ public static partial class ChannelAllocator
                         bool prevIsBowedOrWind = BowedOrWindKeywords.Any(k => prevInsLow.Contains(k, StringComparison.Ordinal)) || cantabileSlurInsts.Contains(prevR0Ins);
                         bool isSlurCapable = insDef is not null && prevInsDef is not null &&
                                              isBowedOrWind && prevIsBowedOrWind &&
-                                             !GmPrograms.PercussionTransientInsts.Contains(inst) &&
+                                             !insDef.IsPercussion &&
                                              !isHarpEcho &&
                                              insDef.BaseS >= 8 &&
                                              prevInsDef.BaseS >= 8;
@@ -1553,7 +1553,7 @@ public static partial class ChannelAllocator
                                 }
 
                                 bool isSustAdInst = insDef.BaseS >= 4 &&
-                                                    !GmPrograms.PercussionTransientInsts.Contains(inst);
+                                                    !insDef.IsPercussion;
                                 if (isSustAdInst && ev.Dyn < 0.48)
                                 {
                                     if (!slowAttackForNote && baseA >= 3 && insDef.BaseS >= 8)
@@ -1775,7 +1775,7 @@ public static partial class ChannelAllocator
                                 int ocInst = curSoundingInst[oc] > 0 ? curSoundingInst[oc] : chRows[oc][curR0[oc]].Inst;
                                 if (ocInst <= 0 || ocInst > instruments.Count || instruments[ocInst - 1].IsChord)
                                     continue;
-                                double vLs = MidiParser.GetInstLufs(ocInst, curEvObj[oc]!.Pitch, forDucking: true, profileDict: songLufsProfile);
+                                double vLs = MidiParser.GetInstLufs(ocInst, curEvObj[oc]!.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: instruments[ocInst - 1].IsPercussion);
                                 otherLufsS.Add(vLs);
                                 bool ocIsLead = numSids == 1 ? oc == 0 : curEvObj[oc]!.PrefCh == 0;
                                 if (ocIsLead)
@@ -1978,7 +1978,7 @@ public static partial class ChannelAllocator
                         if (nbG < Gt2Constants.NoteMin || nbG > Gt2Constants.NoteMax || insG <= 0 || insG > instruments.Count)
                             continue;
                         var insDg = instruments[insG - 1];
-                        if (GmPrograms.PercussionTransientInsts.Contains(insG) || insDg.IsAutotunedPerc || insDg.IsRingmodModulator)
+                        if (insDg.IsPercussion || insDg.IsRingmodModulator)
                             continue;
                         if (!globalFiltInstsBySec.TryGetValue(sIdG, out var gSet))
                         {
@@ -2417,8 +2417,8 @@ public static partial class ChannelAllocator
                 if (ev1.IsDrum || ev0.IsDrum || ev1.IsChord || ev1.IsLayerSecondary)
                     continue;
                 int ins1 = chInstAt[cB][r] != 0 ? chInstAt[cB][r] : chRows[cB][r].Inst;
-                if (GmPrograms.PercussionTransientInsts.Contains(ins1) ||
-                    (ins1 >= 1 && ins1 <= instruments.Count && (instruments[ins1 - 1].IsChord || instruments[ins1 - 1].IsAutotunedPerc)))
+                if (ins1 >= 1 && ins1 <= instruments.Count
+                    && (instruments[ins1 - 1].IsChord || instruments[ins1 - 1].IsPercussion))
                     continue;
                 if ((ev1.R1 - r) < 6 || (ev0.R1 - r) < 6)
                     continue;
@@ -2631,7 +2631,7 @@ public static partial class ChannelAllocator
                 if (insB < 1 || insB > instruments.Count)
                     continue;
                 var insBD = instruments[insB - 1];
-                if (insBD.IsChord || GmPrograms.PercussionTransientInsts.Contains(insB) || insBD.BaseS < 7 || !string.IsNullOrEmpty(insBD.SidFontEntryId))
+                if (insBD.IsChord || insBD.IsPercussion || insBD.BaseS < 7 || !string.IsNullOrEmpty(insBD.SidFontEntryId))
                     continue;
                 bool nextLegatoDepB = false;
                 int endLeg = Math.Min(totalRows, evB.R1 + 2);
@@ -2726,7 +2726,7 @@ public static partial class ChannelAllocator
                 if (insM < 1 || insM > instruments.Count)
                     continue;
                 var insMD = instruments[insM - 1];
-                if (insMD.IsChord || GmPrograms.PercussionTransientInsts.Contains(insM) || insMD.BaseS < 8 || !string.IsNullOrEmpty(insMD.SidFontEntryId))
+                if (insMD.IsChord || insMD.IsPercussion || insMD.BaseS < 8 || !string.IsNullOrEmpty(insMD.SidFontEntryId))
                     continue;
                 bool nextLegatoDep = false;
                 int endLegM = Math.Min(totalRows, evM.R1 + 2);

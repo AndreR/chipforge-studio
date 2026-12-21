@@ -16,6 +16,10 @@ public static class GmPrograms
 
     public static readonly HashSet<int> PercussionTransientInsts = [21, 23, 28, 42, 46, 47, 54, 55, 64, 67, 69];
     public static readonly HashSet<int> UnpitchedPercInsts = [23, 28, 46, 47, 55, 64, 67];
+    public static readonly HashSet<int> NonTransposableClassicInsts =
+    [
+        21, 22, 23, 28, 35, 36, 37, 38, 42, 46, 47, 48, 49, 54, 55, 58, 64, 67, 69, 70, 71
+    ];
     public static readonly int[] StandardDurBins = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
 
     public static readonly HashSet<int> Pianos = [0, 1, 2];

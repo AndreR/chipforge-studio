@@ -156,6 +156,8 @@ public class SidTablesAndPrunerTests
         };
         var pat = new List<TrackerRow>
         {
+            new() { Note = 0x7E, Inst = 1 },
+            new() { Note = 0x7F, Inst = 2 },
             new() { Note = 0x80, Inst = 3 },
             new() { Note = 0x82, Inst = 4 },
             new() { Note = 0x84, Inst = 5 },
@@ -577,7 +579,7 @@ public class SidTablesAndPrunerTests
         insts.Add(new InstrumentDef { Id = 65, Name = "DeadSubLayer", Ad = 0x09, Sr = 0x15, WtPtr = wtDrum, FtPtr = fpWide, IsPerNoteFilter = true, IsAutotunedPerc = true });
 
         var (prunedInsts, _, prunedTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            insts, [pat], tables, multispeed: 4, preserveUnusedSubLayers: false);
+            insts, [pat], tables, multispeed: 4);
 
         Assert.Equal(Gt2Constants.MaxInstruments, prunedInsts.Count);
         Assert.DoesNotContain(prunedInsts, i => i.Name == "DeadSubLayer");
@@ -631,7 +633,7 @@ public class SidTablesAndPrunerTests
         pat.Add(new TrackerRow { Note = 0x90, Inst = 64 });
 
         var (prunedInsts, _, _) = TablePruner.PruneUnusedInstrumentsAndTables(
-            insts, [pat], tables, multispeed: 4, preserveUnusedSubLayers: false);
+            insts, [pat], tables, multispeed: 4);
 
         Assert.Equal(Gt2Constants.MaxInstruments, prunedInsts.Count);
         Assert.DoesNotContain(prunedInsts, i => i.Name == "Hat Static");
@@ -679,11 +681,44 @@ public class SidTablesAndPrunerTests
         for (int r = 0; r < 2; r++) pat.Add(new TrackerRow { Note = 0x90, Inst = 65 });
 
         var (prunedInsts, _, prunedTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            insts, [pat], tables, multispeed: 4, preserveUnusedSubLayers: false);
+            insts, [pat], tables, multispeed: 4);
 
         Assert.Equal(Gt2Constants.MaxInstruments, prunedInsts.Count);
         var kept = Assert.Single(prunedInsts, i => i.Name == "Drum Narrow");
         Assert.Equal((byte)0x04, (byte)(prunedTables.FtR[kept.FtPtr - 1] & 0x07));
         Assert.DoesNotContain(prunedInsts, i => i.Name == "Mel1");
+    }
+
+    [Fact]
+    public void TablePruner_OrderLists_DropsUnusedInst1ForContinuationPattern_AndKeepsWhenTrulyUnset()
+    {
+        var tables = new SongTables();
+        tables.WtL.AddRange([0x11, 0xFF]);
+        tables.WtR.AddRange([0x00, 0x00]);
+
+        var insts = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Holzfloete", Ad = 0x1A, Sr = 0xE6, WtPtr = 1, FirstWave = 0x09 },
+            new() { Id = 2, Name = "SF Ocarina", Ad = 0x2F, Sr = 0x85, WtPtr = 1, FirstWave = 0xFF, IsAutotunedMelodic = true },
+        };
+
+        // Pattern 0 sets Inst=2; Pattern 1 continues with Note=0xA8, Inst=0 (valid continuation!).
+        var pat0 = new List<TrackerRow> { new() { Note = 0xA0, Inst = 2 } };
+        var pat1 = new List<TrackerRow> { new() { Note = 0xA8, Inst = 0 } };
+        byte[][] orderSafe = [[0x00, 0x01, 0xFF, 0x00]];
+
+        var (prunedSafe, _, _) = TablePruner.PruneUnusedInstrumentsAndTables(
+            insts, [pat0, pat1], tables, multispeed: 4, orderLists: orderSafe);
+
+        Assert.Single(prunedSafe);
+        Assert.Equal("SF Ocarina", prunedSafe[0].Name);
+
+        // If a channel starts directly with pat1 (Inst=0 before any Inst>0), Inst 1 MUST be preserved.
+        byte[][] orderUnset = [[0x01, 0x00, 0xFF, 0x00]];
+        var (prunedUnset, _, _) = TablePruner.PruneUnusedInstrumentsAndTables(
+            insts, [pat0, pat1], tables, multispeed: 4, orderLists: orderUnset);
+
+        Assert.Equal(2, prunedUnset.Count);
+        Assert.Contains(prunedUnset, i => i.Name == "Holzfloete");
     }
 }

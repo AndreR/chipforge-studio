@@ -85,9 +85,10 @@ public static partial class MidiParser
         int instId,
         double? pitch = null,
         bool forDucking = false,
-        IReadOnlyDictionary<string, LoudnessProfileEntry>? profileDict = null)
+        IReadOnlyDictionary<string, LoudnessProfileEntry>? profileDict = null,
+        bool isPercussion = false)
     {
-        if (forDucking && GmPrograms.PercussionTransientInsts.Contains(instId))
+        if (forDucking && isPercussion)
             return -25.0;
 
         var prof = profileDict ?? LoudnessProfile;

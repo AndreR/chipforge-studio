@@ -2232,7 +2232,7 @@ public static unsafe class PreviewAudioService
                 if (ins is null)
                     continue;
 
-                bool isPercInst = ins.IsAutotunedPerc || GmPrograms.PercussionTransientInsts.Contains(ins.Id) || ins.BaseS == 0;
+                bool isPercInst = ins.IsPercussion || ins.BaseS == 0;
                 int maxSpan = isPercInst ? 4 : 16;
                 int endR = r + 1;
                 while (endR < rows.Length && endR - r < maxSpan)

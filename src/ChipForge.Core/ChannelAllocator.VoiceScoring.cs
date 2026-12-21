@@ -1352,7 +1352,7 @@ public static partial class ChannelAllocator
         double minVoiceLufs = activeVoicesLufs.Count > 0 ? activeVoicesLufs.Min() : curLufs;
         double softThresh = isBassVoice ? -26.0 : -28.0;
 
-        if (curLufs <= softThresh && ev.Dyn >= 0.45 && !GmPrograms.UnpitchedPercInsts.Contains(inst))
+        if (curLufs <= softThresh && ev.Dyn >= 0.45 && !insDef.IsUnpitchedPerc)
         {
             scaledS = Math.Max(effBaseS - 1, scaledS);
         }
@@ -1429,11 +1429,11 @@ public static partial class ChannelAllocator
         Dictionary<string, LoudnessProfileEntry> songLufsProfile)
     {
         int effBaseSS = EffectiveBaseS(insDefS);
-        double selfDuckLufs = MidiParser.GetInstLufs(instS, sEv.Pitch, forDucking: true, profileDict: songLufsProfile);
+        double selfDuckLufs = MidiParser.GetInstLufs(instS, sEv.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: insDefS.IsPercussion);
         double minLufsS = otherLufsS.Count > 0 ? Math.Min(selfDuckLufs, otherLufsS.Min()) : selfDuckLufs;
         double softThreshS = isBassS ? -26.0 : -28.0;
 
-        if (curLufsS <= softThreshS && sEv.Dyn >= 0.45 && !GmPrograms.UnpitchedPercInsts.Contains(instS))
+        if (curLufsS <= softThreshS && sEv.Dyn >= 0.45 && !insDefS.IsUnpitchedPerc)
         {
             scaledSCont = Math.Max(effBaseSS - 1, scaledSCont);
         }

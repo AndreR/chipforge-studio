@@ -887,8 +887,7 @@ public static class ArrangementTrellisOptimizer
 
                 foreach (var bi in baselineInstruments)
                 {
-                    if (bi.Id < 1 || subLayerIds.Contains(bi.Id) || bi.IsChord || bi.IsAutotunedPerc
-                        || GmPrograms.PercussionTransientInsts.Contains(bi.Id)
+                    if (bi.Id < 1 || subLayerIds.Contains(bi.Id) || bi.IsChord || bi.IsPercussion
                         || (bi.Name?.StartsWith("Slot #", StringComparison.Ordinal) ?? false))
                     {
                         continue;

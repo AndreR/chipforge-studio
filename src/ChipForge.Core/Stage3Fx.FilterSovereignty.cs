@@ -412,7 +412,7 @@ public static partial class Stage3Fx
                 var ins = instruments[idxIns - 1];
                 if (subLayerIds.Contains(idxIns) ||
                     ins.IsRingmodModulator ||
-                    GmPrograms.PercussionTransientInsts.Contains(idxIns))
+                    ins.IsPercussionTransient)
                     continue;
                 if (ins.AutoVariantRule is { GroupId: > 0 } rule)
                 {
@@ -573,7 +573,7 @@ public static partial class Stage3Fx
                         if (nb < Gt2Constants.NoteMin || nb > Gt2Constants.NoteMax || insId <= 0 || insId > instruments.Count)
                             continue;
                         var insD = instruments[insId - 1];
-                        if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc)
+                        if (insD.IsPercussion)
                         {
                             if (FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(insId, insD, origInstFp))
                             {
@@ -1045,7 +1045,7 @@ public static partial class Stage3Fx
                     int fp = (ins.IsPerNoteFilter && ins.FtPtr > 0)
                         ? ins.FtPtr
                         : origInstFp.GetValueOrDefault(instId, 0);
-                    bool isPercDry = (GmPrograms.PercussionTransientInsts.Contains(instId) || ins.IsAutotunedPerc) && fp == 0;
+                    bool isPercDry = ins.IsPercussion && fp == 0;
                     bool excluded = !isDryCand && (isPercDry || ins.IsRingmodModulator || ins.IsChord);
                     bool isExplicitlyDry = !isDryCand && fp == 0 && IsExplicitlyDryInst(instId, ins);
                     if (fp == 0 && !excluded && !isExplicitlyDry && secFp > 0 && (secMask & (1 << lc)) != 0)
@@ -1425,7 +1425,7 @@ public static partial class Stage3Fx
                 }
                 int ins0 = chRows[c0][r].Inst;
                 if (ins0 > 0 &&
-                    !GmPrograms.PercussionTransientInsts.Contains(ins0) &&
+                    !(instruments[ins0 - 1].IsPercussionTransient && !instruments[ins0 - 1].IsAutotunedPerc) &&
                     !instruments[ins0 - 1].IsChord &&
                     !(instruments[ins0 - 1].IsPerNoteFilter && instruments[ins0 - 1].FtPtr > 0) &&
                     (!instruments[ins0 - 1].IsAutotunedPerc || origInstFp.GetValueOrDefault(ins0, 0) > 0))
@@ -1534,7 +1534,7 @@ public static partial class Stage3Fx
                                 var insD = instruments[insId - 1];
                                 if (insD.IsRingmodModulator)
                                     continue;
-                                if (GmPrograms.PercussionTransientInsts.Contains(insId) || insD.IsAutotunedPerc)
+                                if (insD.IsPercussion)
                                 {
                                     if (FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(insId, insD, origInstFp))
                                         drySeen[lc] = true;
@@ -1640,9 +1640,8 @@ public static partial class Stage3Fx
                         {
                             int ins0R = chRows[c0][r].Inst;
                             onsetOk = ins0R > 0 &&
-                                      !GmPrograms.PercussionTransientInsts.Contains(ins0R) &&
+                                      !instruments[ins0R - 1].IsPercussion &&
                                       !instruments[ins0R - 1].IsChord &&
-                                      !instruments[ins0R - 1].IsAutotunedPerc &&
                                       origInstFp.GetValueOrDefault(ins0R, 0) == 0;
                         }
                         else
@@ -2345,8 +2344,7 @@ public static partial class Stage3Fx
                             }
                         }
                         else if (IsExplicitlyDryInst(effInst, ins)
-                            || ins.IsAutotunedPerc
-                            || GmPrograms.PercussionTransientInsts.Contains(effInst))
+                            || ins.IsPercussion)
                         {
                             bool routedBySec = secFpR > 0 && (secMaskR & (1 << lc)) != 0;
                             if (!routedBySec)
@@ -2720,7 +2718,7 @@ public static partial class Stage3Fx
                 // Never match BaseProg == null with null (preventing SidFont/autotuned drums from falling back to
                 // Id=1 'Holzfloete' or arbitrary BaseProg==null instruments in either allowClassicFallback mode),
                 // and never match melodic <-> percussion or sub-layers/chords/ringmod modulators.
-                bool origIsPerc = origDef.IsAutotunedPerc || GmPrograms.PercussionTransientInsts.Contains(origDef.Id);
+                bool origIsPerc = origDef.IsPercussion;
                 int matchDryId = 0;
                 if (origIsPerc && !string.IsNullOrEmpty(origDef.SidFontEntryId))
                 {
@@ -2753,8 +2751,7 @@ public static partial class Stage3Fx
                             || cand.IsPerNoteFilter
                             || !cand.BaseProg.HasValue
                             || cand.BaseProg.Value != origDef.BaseProg.Value
-                            || cand.IsAutotunedPerc
-                            || GmPrograms.PercussionTransientInsts.Contains(cand.Id)
+                            || cand.IsPercussion
                             || cand.IsChord
                             || cand.IsRingmodModulator
                             || subLayerIds.Contains(cand.Id))

@@ -448,6 +448,13 @@ public static class SidTables
             new() { Id = 71, Name = "Symphonie-Bass",   Ad = 0x0A, Sr = 0xFA, WtPtr = wtSymphBass,  PtPtr = ptTuttiBass,  FtPtr = 0, StPtr = 0,          VibDelay = 0x00, GateTimer = 0x02, FirstWave = 0x09 },
         };
 
+        foreach (var ins in instruments)
+        {
+            ins.IsPercussionTransient = GmPrograms.PercussionTransientInsts.Contains(ins.Id);
+            ins.IsUnpitchedPerc = GmPrograms.UnpitchedPercInsts.Contains(ins.Id);
+            ins.IsNonTransposable = GmPrograms.NonTransposableClassicInsts.Contains(ins.Id);
+        }
+
         // Phase 4 PTBL & CPU Optimization
         foreach (var ins in instruments)
         {
