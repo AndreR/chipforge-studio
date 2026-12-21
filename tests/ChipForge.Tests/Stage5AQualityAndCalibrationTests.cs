@@ -703,6 +703,50 @@ public sealed class Stage5AQualityAndCalibrationTests
     }
 
     [Fact]
+    public void SidFontPostOptimizer_CalibrateTrackLoudnessAgainstSf2_IgnoresDrumOffsetsAndPreservesFastAttackSustainFloor()
+    {
+        Assert.True(NativeDsp.IsAvailable(), "NativeDsp must be available for SF2 loudness calibration tests");
+        string sf2 = WriteMinimalTestSf2(26, 50, 87);
+        try
+        {
+            var tables = new SongTables();
+            tables.WtL.Add(0x21); tables.WtR.Add(0x00); tables.AppendWtJump(0);
+
+            // Track 0: Foreground Lead (AD=0F, SR=64)
+            // Track 1: Quiet background fast-attack melodic voice (AD=0F, SR=84) -> must never collapse to S=1
+            // Perc: Loud SF2 drum (CC7=110) must NOT pull melodic fgOffsets downward.
+            var instLead = new InstrumentDef { Id = 1, Name = "Lead", BaseProg = 87, Ad = 0x0F, Sr = 0x64, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+            var instMel = new InstrumentDef { Id = 2, Name = "Ocarina", BaseProg = 50, Ad = 0x0F, Sr = 0x84, WtPtr = 1, GateTimer = 2, FirstWave = 0x09 };
+            var instruments = new List<InstrumentDef> { instLead, instMel };
+
+            var evs = new List<QuantizedEvent>
+            {
+                new() { Id = 1, R0 = 0, R1 = 4, Pitch = 74, Vel = 96, Cc7 = 65, Cc11 = 127, Dyn = 0.43, Prog = 87, Trk = 0 },
+                new() { Id = 2, R0 = 0, R1 = 16, Pitch = 60, Vel = 127, Cc7 = 30, Cc11 = 127, Dyn = 0.25, Prog = 50, Trk = 1 },
+            };
+            var perc = new List<QuantizedEvent>
+            {
+                new() { Id = 10, R0 = 0, R1 = 2, Pitch = 36, RawDrumNote = 36, Vel = 127, Cc7 = 110, Cc11 = 127, Dyn = 1.0, Prog = 0, Trk = 9 },
+            };
+            var eventInstMap = new Dictionary<int, int> { [1] = 1, [2] = 2 };
+
+            SidFontPostOptimizer.CalibrateTrackLoudnessAgainstSf2(
+                sf2, evs, perc, secPerRow: 0.05, multispeed: 4,
+                chipModels: ["8580"], eventInstMap, instruments, tables);
+
+            // Foreground lead must stay untouched even with a loud SF2 drum present.
+            Assert.Equal((byte)0x0F, instLead.Ad);
+            Assert.Equal((byte)0x64, instLead.Sr);
+            // Fast-attack melodic voice (A==0, BaseS>=4) must never be crushed to S<=1.
+            Assert.True(instMel.BaseS >= 2, $"Fast-attack melodic sustain must stay >= 2, got {instMel.BaseS}");
+        }
+        finally
+        {
+            try { File.Delete(sf2); } catch { }
+        }
+    }
+
+    [Fact]
     public void LoudnessProfiler_MeasureGenomeEffectiveLufs_UsesUnnormalizedResonantGainAndVelocityDyn()
     {
         Assert.True(NativeDsp.IsAvailable(), "NativeDsp must be available");

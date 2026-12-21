@@ -280,8 +280,7 @@ public static class SidFontPostOptimizer
                 BuildProgKey,
                 allowMasterVol: !request.NoMasterVol,
                 residualMasterVolOut: residualMvTimeline,
-                barRows: request.BarRows,
-                percInstMap: percInstMap);
+                barRows: request.BarRows);
         }
 
         // 3. Song-calibrated LUFS profiling on actually played notes
@@ -401,8 +400,7 @@ public static class SidFontPostOptimizer
         IReadOnlyDictionary<(int ChipIdx, int Row), byte>? chipMasterVolTimeline = null,
         bool allowMasterVol = true,
         Dictionary<(int ChipIdx, int Row), byte>? residualMasterVolOut = null,
-        int barRows = 16,
-        IReadOnlyDictionary<int, int>? percInstMap = null)
+        int barRows = 16)
     {
         if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path) || melodicEvents.Count == 0)
             return;
@@ -555,14 +553,12 @@ public static class SidFontPostOptimizer
             return;
 
         double maxSf2 = trackSf2Lufs.Values.Max();
-        var drumLevels = new List<(double Sf2Db, double SidDb)>();
-        // Also sample foreground percussion SF2 (and SID when percInstMap is provided) so quiet melodic
-        // tracks calibrate against foreground drums rather than only updating maxSf2.
+        // Sample foreground percussion SF2 so maxSf2 reflects loud drums when evaluating which melodic
+        // tracks sit in the foreground. Do NOT feed uncalibratable drum (sidDb - sf2Db) offsets into
+        // the melodic anchor (drums are excluded from Pass 2 attenuation at line 717), or a single
+        // quiet SID drum patch drags every melodic track down to S=0..1 and collapses VoicedDutyCycle.
         if (percEvents is { Count: > 0 })
         {
-            int percChip = chipModels.Length <= 1 ? 0 : chipModels.Length - 1;
-            bool percIs6581 = chipModels.Length > percChip
-                && chipModels[percChip].Contains("6581", StringComparison.OrdinalIgnoreCase);
             var topDrums = percEvents
                 .Where(e => (e.RawDrumNote ?? e.Pitch) is >= 35 and <= 81)
                 .GroupBy(e => e.RawDrumNote ?? e.Pitch)
@@ -579,47 +575,21 @@ public static class SidFontPostOptimizer
                 if (rawDrum.Length > 0)
                 {
                     double drumDb = LoudnessProfiler.MeasureNoteEffectiveLufs(rawDrum, ProbeSr);
-                    if (double.IsFinite(drumDb))
-                    {
-                        if (drumDb > maxSf2)
-                            maxSf2 = drumDb;
-                        if (percInstMap is not null && percInstMap.TryGetValue(dg.Key, out int dInstId)
-                            && dInstId >= 1 && dInstId <= instruments.Count)
-                        {
-                            var dIns = instruments[dInstId - 1];
-                            var (dg0, df0, _, _) = GenomeTables.ReadGenomeDetailed(dIns, tables, multispeed);
-                            float dDyn = (float)Math.Clamp(dEvs.Select(e => e.Dyn).OrderBy(d => d).ElementAt(dEvs.Count / 2), 0.08, 1.0);
-                            int dPitch = dEvs.Select(e => e.Pitch).OrderBy(p => p).ElementAt(dEvs.Count / 2);
-                            double drumSidDb = LoudnessProfiler.MeasureGenomeEffectiveLufs(
-                                in dg0, in df0, dPitch, 0.22f, percIs6581, multispeed, ProbeSr, velocityDyn: dDyn);
-                            if (dIns.PrimaryLayerVol is >= 1 and < 15)
-                                drumSidDb += 20.0 * Math.Log10(dIns.PrimaryLayerVol / 15.0);
-                            int dMedRow = dEvs.Select(e => e.R0).OrderBy(r => r).ElementAt(dEvs.Count / 2);
-                            byte dMv = ResolveMasterVolAtRow(percChip, dMedRow);
-                            if (dMv < 15)
-                                drumSidDb += 20.0 * Math.Log10(dMv / 15.0);
-                            if (double.IsFinite(drumSidDb))
-                                drumLevels.Add((drumDb, drumSidDb));
-                        }
-                    }
+                    if (double.IsFinite(drumDb) && drumDb > maxSf2)
+                        maxSf2 = drumDb;
                 }
             }
         }
 
-        // Compute foreground reference (sidDb - sf2Db) across active foreground melodic tracks and
-        // foreground drums (within 8 dB of loudest element in SF2). Because SID cannot boost above BaseS=15,
-        // anchor to the quietest foreground offset (bounded to 10 dB below the hottest foreground offset
-        // so one ultra-quiet outlier cannot over-attenuate the entire mix).
+        // Compute foreground reference (sidDb - sf2Db) across active foreground melodic tracks
+        // (within 8 dB of loudest element in SF2). Because SID cannot boost above BaseS=15,
+        // anchor to the quietest foreground melodic offset (bounded to 10 dB below the hottest
+        // foreground offset so one ultra-quiet outlier cannot over-attenuate the entire mix).
         var fgOffsets = new List<double>();
         foreach (var (trk, sf2Db) in trackSf2Lufs)
         {
             if (sf2Db >= maxSf2 - 8.0 && trackSidLufs.TryGetValue(trk, out double sidDb))
                 fgOffsets.Add(sidDb - sf2Db);
-        }
-        foreach (var (drumSf2Db, drumSidDb) in drumLevels)
-        {
-            if (drumSf2Db >= maxSf2 - 8.0)
-                fgOffsets.Add(drumSidDb - drumSf2Db);
         }
         if (fgOffsets.Count == 0)
         {
@@ -799,12 +769,15 @@ public static class SidFontPostOptimizer
                             break;
                         }
                     }
-                    // If fast-attack floor left significant uncalibrated excess (> 3 dB), step S down gently.
-                    while (dropDb < attenDb - 3.0 && targetS > 1)
+                    // If fast-attack floor left significant uncalibrated excess (> 3 dB), step S down gently
+                    // ONLY while each step actually delivers meaningful loudness reduction (>= 0.5 dB)
+                    // and without bypassing the sustain floor into a 0xFF-peak click for negligible gain.
+                    int minStepS = (baseA == 0 && baseS >= 4) ? 2 : 1;
+                    while (dropDb < attenDb - 3.0 && targetS > minStepS)
                     {
                         int nextS = targetS - 1;
                         double nextDrop = MeasureCandidateDropDb(targetD, nextS);
-                        if (nextDrop <= attenDb + 1.5)
+                        if (nextDrop <= attenDb + 1.5 && nextDrop - dropDb >= 0.5)
                         {
                             targetS = nextS;
                             dropDb = nextDrop;
@@ -821,10 +794,20 @@ public static class SidFontPostOptimizer
                     achievedDropDb = Math.Max(0.0, 20.0 * Math.Log10(baseS / Math.Max(1.0, targetS)));
                 }
 
-                if (targetS < baseS)
-                    ins.Sr = (byte)((targetS << 4) | baseR);
-                if (targetD < baseD)
-                    ins.Ad = (byte)((baseA << 4) | targetD);
+                // Never destroy a patch's ADSR envelope when closed-loop measurement proves the
+                // candidate delivers negligible actual attenuation (< 0.75 dB).
+                bool commitShape = !hasClosedLoop || achievedDropDb >= 0.75;
+                if (commitShape)
+                {
+                    if (targetS < baseS)
+                        ins.Sr = (byte)((targetS << 4) | baseR);
+                    if (targetD < baseD)
+                        ins.Ad = (byte)((baseA << 4) | targetD);
+                }
+                else
+                {
+                    achievedDropDb = 0.0;
+                }
             }
             else if (baseD >= 5)
             {

@@ -435,8 +435,7 @@ public static class SongMixPostOptimizer
                     chipMasterVolTimeline: chipMasterVolTimeline,
                     allowMasterVol: !request.NoMasterVol,
                     residualMasterVolOut: chipMasterVolTimeline,
-                    barRows: request.BarRows,
-                    percInstMap: request.BaselineAutotuneResult?.PercInstMap);
+                    barRows: request.BarRows);
 
                 foreach (var ins in instruments)
                 {
