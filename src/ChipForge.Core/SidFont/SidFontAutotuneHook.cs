@@ -668,7 +668,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     SidFontLayer subLayer = selection.Tier.Layers[li];
                     string subName = $"SL{li} {shortTitle}";
                     int? subIdOpt = ExportLayerWithPitch(
-                        subLayer, subName, baseProg: baseProg, isPerc: false, midiPitch: ktPitch);
+                        subLayer, subName, baseProg: baseProg, isPerc: isPerc, midiPitch: ktPitch);
                     if (subIdOpt is not { } subId)
                         continue;
 
@@ -692,7 +692,10 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 if (extraSpecs.Count > 0)
                 {
                     primaryInst.ExtraLayers = extraSpecs;
-                    primaryInst.DualLayerInstId = extraSpecs[0].InstId;
+                    if (isPerc)
+                        primaryInst.DrumLayerInstId = extraSpecs[0].InstId;
+                    else
+                        primaryInst.DualLayerInstId = extraSpecs[0].InstId;
                 }
             }
 
@@ -1127,9 +1130,14 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 double medDyn = pList.Select(e => e.Dyn).OrderBy(d => d).ElementAt(pList.Count / 2);
                 string velBand = ClassifyVelocity(medVel, medDyn);
 
+                // Allow 2V drum tiers on multi-SID when layering is enabled: Stage2Percussion places
+                // extra drum layers strictly opportunistically onto free, non-lead channels without
+                // ever displacing melodic voices, so dense sections fall back cleanly to layer 0.
                 int percMaxVoices = pList
                     .Select(e => secMaxVoices[Math.Clamp(ResolveSectionId(e.R0), 0, secMaxVoices.Length - 1)])
                     .Min();
+                if (request.Layering && numSids >= 2)
+                    percMaxVoices = Math.Max(percMaxVoices, 2);
                 SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger", request.Multispeed);
                 SidFontTierSelection? sel = resolved is not null
                     ? SelectExportableBestTier(resolved.Cell, percMaxVoices, chipModels, filterAllowed, maxWtRows, maxVoicesPerChip: Math.Min(3, percMaxVoices))

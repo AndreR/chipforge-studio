@@ -142,6 +142,8 @@ public static class TablePruner
             {
                 if (!instById.TryGetValue(id, out var layerParent))
                     continue;
+                if (layerParent.DrumLayerInstId > 0 && instById.ContainsKey(layerParent.DrumLayerInstId))
+                    addedLayer |= usedInstSet.Add(layerParent.DrumLayerInstId);
                 if (layerParent.DualLayerInstId > 0 && instById.ContainsKey(layerParent.DualLayerInstId))
                     addedLayer |= usedInstSet.Add(layerParent.DualLayerInstId);
                 if (layerParent.ExtraLayers is { Count: > 0 })
@@ -390,6 +392,8 @@ public static class TablePruner
             {
                 if (!instById.TryGetValue(id, out var d))
                     continue;
+                if (d.DrumLayerInstId > 0)
+                    refs.Add(d.DrumLayerInstId);
                 if (d.DualLayerInstId > 0)
                     refs.Add(d.DualLayerInstId);
                 if (d.ExtraLayers is { Count: > 0 } extras)
@@ -1048,6 +1052,8 @@ public static class TablePruner
 
             InstrumentDef ins = instById[oldId].Clone();
             ins.Id = idx + 1;
+            if (ins.DrumLayerInstId > 0)
+                ins.DrumLayerInstId = oldToNewInst.GetValueOrDefault(ResolveCollapsedInst(ins.DrumLayerInstId), 0);
             if (ins.DualLayerInstId > 0)
                 ins.DualLayerInstId = oldToNewInst.GetValueOrDefault(ResolveCollapsedInst(ins.DualLayerInstId), 0);
             if (ins.ExtraLayers is { Count: > 0 })

@@ -207,6 +207,7 @@ public static partial class ChannelAllocator
         {
             if (ins.Id == primaryOrAnyInstId)
                 baseRule = ins.AutoVariantRule;
+            if (ins.DrumLayerInstId > 0) subLayerIds.Add(ins.DrumLayerInstId);
             if (ins.DualLayerInstId > 0) subLayerIds.Add(ins.DualLayerInstId);
             if (ins.ExtraLayers is { Count: > 0 })
             {

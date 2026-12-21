@@ -790,7 +790,7 @@ public static class Stage2Percussion
                 }
             }
 
-            // Multi-SID Opportunistic 2-Voice Drum Layering
+            // Multi-SID Opportunistic Multi-Voice Drum Layering (supports 2V DrumLayerInstId and 2V/3V ExtraLayers)
             if (percPlacedMeta is not null)
             {
                 foreach (var kv in percPlacedMeta.OrderBy(x => x.Key.Row).ThenBy(x => x.Key.Ch))
@@ -800,54 +800,69 @@ public static class Stage2Percussion
                     int pInstSrc = chRows[cSrc][rSrc].Inst;
                     if (pInstSrc < 1 || pInstSrc > instruments.Count)
                         continue;
-                    int layerId = instruments[pInstSrc - 1].DrumLayerInstId;
-                    if (layerId < 1 || layerId > instruments.Count)
+                    var pDef = instruments[pInstSrc - 1];
+                    IReadOnlyList<ExtraVoiceLayerSpec>? drumLayers = pDef.ExtraLayers is { Count: > 0 } el
+                        ? el
+                        : (pDef.DrumLayerInstId >= 1 && pDef.DrumLayerInstId <= instruments.Count
+                            ? [new ExtraVoiceLayerSpec(pDef.DrumLayerInstId, CrossChip: false)]
+                            : null);
+                    if (drumLayers is null)
                         continue;
                     if (pmeta.Vel < 65)
                         continue;
 
                     var (sc0, sc1, sc2) = DualSid.ChipChannels(MusicMath.FloorDiv(cSrc, 3));
                     var sameChip = new[] { sc0, sc1, sc2 }.Where(cc => cc != cSrc && cc < numCh).ToList();
-                    var candLayerChs = sameChip.Concat(baseFreeOrder.Where(cc => cc != cSrc && !sameChip.Contains(cc)));
+                    var otherChip = baseFreeOrder.Where(cc => cc != cSrc && !sameChip.Contains(cc)).ToList();
 
-                    foreach (int cLay in candLayerChs)
+                    foreach (var layerSpec in drumLayers)
                     {
-                        if (leadGuardChs.Contains(cLay))
+                        int layerId = layerSpec.InstId;
+                        if (layerId < 1 || layerId > instruments.Count)
                             continue;
-                        if (usedPercByRow.TryGetValue(rSrc, out var uSet) && uSet.Contains(cLay))
-                            continue;
-                        if (percBusy[cLay][rSrc])
-                            continue;
-                        if (chActiveEv[cLay][rSrc] is null && (chRows[cLay][rSrc].Note == 0xBD || chRows[cLay][rSrc].Note == 0xBE))
+                        var candLayerChs = layerSpec.CrossChip
+                            ? otherChip.Concat(sameChip)
+                            : sameChip.Concat(otherChip);
+
+                        foreach (int cLay in candLayerChs)
                         {
-                            int lNote = MidiParser.MidiPitchToGt(pmeta.Pitch, instMaxWtRel.GetValueOrDefault(layerId, 0));
-                            int pDurL = Math.Max(1, Math.Min(2, pmeta.R1 - rSrc));
-                            if (pDurL == 2 && rSrc + 1 < totalRows && (chActiveEv[cLay][rSrc + 1] is not null || percBusy[cLay][rSrc + 1]))
-                                pDurL = 1;
-                            var (lFxC, lFxD) = PercVelFx(layerId, pmeta.Vel);
-                            chRows[cLay][rSrc].Note = (byte)lNote;
-                            chRows[cLay][rSrc].Inst = (byte)layerId;
-                            chRows[cLay][rSrc].Cmd = lFxC;
-                            chRows[cLay][rSrc].Data = lFxD;
-                            if (pDurL == 2 && rSrc + 1 < totalRows && chRows[cLay][rSrc + 1].Note == 0xBE)
-                                chRows[cLay][rSrc + 1].Note = 0xBD;
-                            int rOffL = rSrc + pDurL;
-                            if (rOffL < totalRows && chActiveEv[cLay][rOffL] is null && chRows[cLay][rOffL].Note == 0xBD)
-                                chRows[cLay][rOffL].Note = 0xBE;
-                            int endL = Math.Min(totalRows, rSrc + pDurL);
-                            for (int kl = rSrc; kl < endL; kl++)
+                            if (leadGuardChs.Contains(cLay))
+                                continue;
+                            if (usedPercByRow.TryGetValue(rSrc, out var uSet) && uSet.Contains(cLay))
+                                continue;
+                            if (percBusy[cLay][rSrc])
+                                continue;
+                            if (chActiveEv[cLay][rSrc] is null && (chRows[cLay][rSrc].Note == 0xBD || chRows[cLay][rSrc].Note == 0xBE))
                             {
-                                percBusy[cLay][kl] = true;
-                                percBusyInst[cLay][kl] = layerId;
-                                percBusyVel[cLay][kl] = pmeta.Vel;
+                                int lNote = MidiParser.MidiPitchToGt(pmeta.Pitch, instMaxWtRel.GetValueOrDefault(layerId, 0));
+                                int pDurL = Math.Max(1, Math.Min(2, pmeta.R1 - rSrc));
+                                if (pDurL == 2 && rSrc + 1 < totalRows && (chActiveEv[cLay][rSrc + 1] is not null || percBusy[cLay][rSrc + 1]))
+                                    pDurL = 1;
+                                var (lFxC, lFxD) = PercVelFx(layerId, pmeta.Vel);
+                                chRows[cLay][rSrc].Note = (byte)lNote;
+                                chRows[cLay][rSrc].Inst = (byte)layerId;
+                                chRows[cLay][rSrc].Cmd = lFxC;
+                                chRows[cLay][rSrc].Data = lFxD;
+                                if (pDurL == 2 && rSrc + 1 < totalRows && chRows[cLay][rSrc + 1].Note == 0xBE)
+                                    chRows[cLay][rSrc + 1].Note = 0xBD;
+                                int rOffL = rSrc + pDurL;
+                                if (rOffL < totalRows && chActiveEv[cLay][rOffL] is null && chRows[cLay][rOffL].Note == 0xBD)
+                                    chRows[cLay][rOffL].Note = 0xBE;
+                                int endL = Math.Min(totalRows, rSrc + pDurL);
+                                for (int kl = rSrc; kl < endL; kl++)
+                                {
+                                    percBusy[cLay][kl] = true;
+                                    percBusyInst[cLay][kl] = layerId;
+                                    percBusyVel[cLay][kl] = pmeta.Vel;
+                                }
+                                if (!usedPercByRow.TryGetValue(rSrc, out var setL))
+                                {
+                                    setL = [];
+                                    usedPercByRow[rSrc] = setL;
+                                }
+                                setL.Add(cLay);
+                                break;
                             }
-                            if (!usedPercByRow.TryGetValue(rSrc, out var setL))
-                            {
-                                setL = [];
-                                usedPercByRow[rSrc] = setL;
-                            }
-                            setL.Add(cLay);
-                            break;
                         }
                     }
                 }
