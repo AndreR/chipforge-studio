@@ -509,6 +509,12 @@ public sealed partial class PreviewController : ObservableObject
         }
     }
 
+    private void SyncLiveSidMuteMaskForPlayback()
+    {
+        if (IsSidPreview && PlayingTrackIndex is null && AuditioningSlot is null && !_auditioningLead)
+            PreviewAudioService.SetLiveVoiceMuteMask(GetSidVoiceMuteMask());
+    }
+
     public async Task PlayAsync()
     {
         var st = PreviewAudioService.GetStatus();
@@ -517,6 +523,7 @@ public sealed partial class PreviewController : ObservableObject
         {
             if (st.CurrentFrame >= st.TotalFrames)
                 PreviewAudioService.Seek(0);
+            SyncLiveSidMuteMaskForPlayback();
             if (PreviewAudioService.Play())
                 IsPlaying = true;
             return;
@@ -537,6 +544,7 @@ public sealed partial class PreviewController : ObservableObject
             Seek(0.0);
             if (!st.IsPlaying)
             {
+                SyncLiveSidMuteMaskForPlayback();
                 PreviewAudioService.Play();
                 IsPlaying = true;
             }
@@ -636,6 +644,7 @@ public sealed partial class PreviewController : ObservableObject
         }
 
         Seek(startSec);
+        SyncLiveSidMuteMaskForPlayback();
         PreviewAudioService.Play();
     }
 
