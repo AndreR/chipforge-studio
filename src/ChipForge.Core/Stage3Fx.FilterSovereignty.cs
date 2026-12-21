@@ -8,6 +8,97 @@ public static partial class Stage3Fx
 
     private sealed record FtProgInfo(int Mode, int ResMask, int Cutoff, int SteadyCutoff, int ContPtr);
 
+    private static bool IsSubLayerInstName(string? name) =>
+        name is { Length: >= 4 } && name[0] == 'S' && name[1] == 'L' && name[2] is >= '1' and <= '9' && name[3] == ' ';
+
+    private static (HashSet<int> SubLayerIds, HashSet<int> DrumSubLayerIds) CollectSubLayerSets(IReadOnlyList<InstrumentDef> instruments)
+    {
+        var subLayerIds = new HashSet<int>();
+        var drumSubLayerIds = new HashSet<int>();
+        var primaryDrumIds = new HashSet<int>();
+        foreach (var ins in instruments)
+        {
+            if (ins.DualLayerInstId > 0)
+                subLayerIds.Add(ins.DualLayerInstId);
+            if (ins.DrumLayerInstId > 0)
+            {
+                subLayerIds.Add(ins.DrumLayerInstId);
+                if (ins.IsPercussion)
+                    drumSubLayerIds.Add(ins.DrumLayerInstId);
+            }
+            if (ins.ExtraLayers is { Count: > 0 })
+            {
+                foreach (var ex in ins.ExtraLayers)
+                {
+                    if (ex.InstId <= 0)
+                        continue;
+                    subLayerIds.Add(ex.InstId);
+                    if (ins.IsPercussion)
+                        drumSubLayerIds.Add(ex.InstId);
+                }
+            }
+            if (ins.IsPercussion && (ins.DrumLayerInstId > 0 || ins.ExtraLayers is { Count: > 0 } || !IsSubLayerInstName(ins.Name)))
+                primaryDrumIds.Add(ins.Id);
+        }
+        // Never misclassify a legitimate primary drum as a companion if an InstId is shared.
+        drumSubLayerIds.ExceptWith(primaryDrumIds);
+        return (subLayerIds, drumSubLayerIds);
+    }
+
+    internal static bool TryGetFilterHardwareProps(
+        SongTables tables,
+        int fpPtr,
+        out byte mode,
+        out int cutoff,
+        out byte res,
+        out bool hasSweep)
+    {
+        mode = 0;
+        cutoff = -1;
+        res = 0;
+        hasSweep = false;
+        var ftLRef = tables.FtL;
+        var ftRRef = tables.FtR;
+        if (fpPtr < 1 || fpPtr > ftLRef.Count || fpPtr > ftRRef.Count)
+            return false;
+        int idx = fpPtr - 1;
+        if (ftLRef[idx] < 0x80 || ftLRef[idx] == Gt2Constants.TableEndJump)
+            return false;
+
+        mode = (byte)(ftLRef[idx] & 0xF0);
+        res = (byte)((ftRRef[idx] >> 4) & 0x0F);
+        int cur = idx + 1;
+        int steps = 0;
+        var seen = new HashSet<int>();
+        while (cur >= 0 && cur < ftLRef.Count && cur < ftRRef.Count && steps < 16 && seen.Add(cur))
+        {
+            byte fl = ftLRef[cur];
+            byte fr = ftRRef[cur];
+            if (fl == Gt2Constants.TableEndJump)
+            {
+                int jmpTarget = tables.GetFtJumpTarget(cur + 1);
+                if (jmpTarget == 0 || jmpTarget > ftLRef.Count)
+                    break;
+                cur = jmpTarget - 1;
+                continue;
+            }
+            if (fl == 0x00)
+            {
+                if (cutoff < 0)
+                    cutoff = fr & 0xFF;
+            }
+            else if (fl < 0x80 && fr != 0)
+            {
+                hasSweep = true;
+            }
+            cur++;
+            steps++;
+        }
+        if (cutoff < 0)
+            cutoff = 0x7C;
+        return true;
+    }
+
     private static FtProgInfo? ParseFtProgFromTables(
         IReadOnlyList<byte> ftLRef,
         IReadOnlyList<byte> ftRRef,
@@ -330,51 +421,8 @@ public static partial class Stage3Fx
             FilterMaskAndCoherencePrimitives.CloneMaskedFilterProgram(
                 tables, baseFp, targetMask, viterbiMaskCloneCache, Gt2Constants.MaxTableRows);
 
-        bool TryGetFilterHardwareProps(int fpPtr, out byte mode, out int cutoff, out byte res, out bool hasSweep)
-        {
-            mode = 0;
-            cutoff = -1;
-            res = 0;
-            hasSweep = false;
-            if (fpPtr < 1 || fpPtr > ftLRef.Count)
-                return false;
-            int idx = fpPtr - 1;
-            if (ftLRef[idx] < 0x80 || ftLRef[idx] == Gt2Constants.TableEndJump)
-                return false;
-
-            mode = (byte)(ftLRef[idx] & 0xF0);
-            res = (byte)((ftRRef[idx] >> 4) & 0x0F);
-            int cur = idx + 1;
-            int steps = 0;
-            var seen = new HashSet<int>();
-            while (cur >= 0 && cur < ftLRef.Count && steps < 16 && seen.Add(cur))
-            {
-                byte fl = ftLRef[cur];
-                byte fr = ftRRef[cur];
-                if (fl == Gt2Constants.TableEndJump)
-                {
-                    int jmpTarget = tables.GetFtJumpTarget(cur + 1);
-                    if (jmpTarget == 0 || jmpTarget > ftLRef.Count)
-                        break;
-                    cur = jmpTarget - 1;
-                    continue;
-                }
-                if (fl == 0x00)
-                {
-                    if (cutoff < 0)
-                        cutoff = fr & 0xFF;
-                }
-                else if (fl < 0x80 && fr != 0)
-                {
-                    hasSweep = true;
-                }
-                cur++;
-                steps++;
-            }
-            if (cutoff < 0)
-                cutoff = 0x7C;
-            return true;
-        }
+        bool TryGetFilterHardwareProps(int fpPtr, out byte mode, out int cutoff, out byte res, out bool hasSweep) =>
+            Stage3Fx.TryGetFilterHardwareProps(tables, fpPtr, out mode, out cutoff, out res, out hasSweep);
 
         // Build DryTwin fallback map from explicit caller map + same-GroupId dry sibling instruments.
         var dryMap = new Dictionary<int, DryTwinFallback>();
@@ -390,22 +438,10 @@ public static partial class Stage3Fx
                 }
             }
         }
+        var (subLayerIds, drumSubLayerIds) = CollectSubLayerSets(instruments);
+
         if (instruments.Count > 1)
         {
-            var subLayerIds = new HashSet<int>();
-            foreach (var ins in instruments)
-            {
-                if (ins.DualLayerInstId > 0)
-                    subLayerIds.Add(ins.DualLayerInstId);
-                if (ins.DrumLayerInstId > 0)
-                    subLayerIds.Add(ins.DrumLayerInstId);
-                if (ins.ExtraLayers is { Count: > 0 })
-                {
-                    foreach (var ex in ins.ExtraLayers)
-                        subLayerIds.Add(ex.InstId);
-                }
-            }
-
             var byGroup = new Dictionary<int, List<InstrumentDef>>();
             for (int idxIns = 1; idxIns <= instruments.Count; idxIns++)
             {
@@ -581,7 +617,15 @@ public static partial class Stage3Fx
                                 drySeenByLc[lc] = true;
                                 continue;
                             }
-                            // Filtered SidFont/autotuned percussion participates on equal footing with melodic filtered voices.
+                            if (drumSubLayerIds.Contains(insId))
+                            {
+                                // Secondary SL1/SL2 drum companions must not claim equal-footing chip filter ownership
+                                // or inherit an uninvited foreign section filter mask.
+                                percByLc[lc] = true;
+                                drySeenByLc[lc] = true;
+                                continue;
+                            }
+                            // Primary filtered SidFont/autotuned percussion participates on equal footing with melodic filtered voices.
                             nonDryMelodicByLc[lc] = true;
                             if ((curMask & (1 << lc)) != 0)
                                 filtInsts.Add(insId);
@@ -1045,8 +1089,9 @@ public static partial class Stage3Fx
                     int fp = (ins.IsPerNoteFilter && ins.FtPtr > 0)
                         ? ins.FtPtr
                         : origInstFp.GetValueOrDefault(instId, 0);
+                    bool isDrumSubCompanion = ins.IsPercussion && drumSubLayerIds.Contains(instId);
                     bool isPercDry = ins.IsPercussion && fp == 0;
-                    bool excluded = !isDryCand && (isPercDry || ins.IsRingmodModulator || ins.IsChord);
+                    bool excluded = !isDryCand && (isPercDry || isDrumSubCompanion || ins.IsRingmodModulator || ins.IsChord);
                     bool isExplicitlyDry = !isDryCand && fp == 0 && IsExplicitlyDryInst(instId, ins);
                     if (fp == 0 && !excluded && !isExplicitlyDry && secFp > 0 && (secMask & (1 << lc)) != 0)
                         fp = secFp;
@@ -1439,6 +1484,7 @@ public static partial class Stage3Fx
                     {
                         int insF = chRows[cF][r].Inst;
                         if (insF > 0
+                            && !(instruments[insF - 1].IsPercussion && drumSubLayerIds.Contains(insF))
                             && !(instruments[insF - 1].IsPerNoteFilter && instruments[insF - 1].FtPtr > 0)
                             && origInstFp.GetValueOrDefault(insF, 0) > 0)
                         {
@@ -1536,7 +1582,8 @@ public static partial class Stage3Fx
                                     continue;
                                 if (insD.IsPercussion)
                                 {
-                                    if (FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(insId, insD, origInstFp))
+                                    if (FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(insId, insD, origInstFp)
+                                        || drumSubLayerIds.Contains(insId))
                                         drySeen[lc] = true;
                                     else
                                         nonDrySeen[lc] = true;
@@ -2030,6 +2077,8 @@ public static partial class Stage3Fx
                     if (instId < 1 || instId > instruments.Count)
                         continue;
                     var ins = instruments[instId - 1];
+                    if (ins.IsPercussion && drumSubLayerIds.Contains(instId))
+                        continue;
                     if (ins.FtPtr <= 0 || ins.FtPtr > ftLRef.Count)
                         continue;
                     byte hdrL = ftLRef[ins.FtPtr - 1];
@@ -2666,17 +2715,9 @@ public static partial class Stage3Fx
             return true;
         }
 
-        var subLayerIds = new HashSet<int>();
-        foreach (var insSub in instruments)
-        {
-            if (insSub.DualLayerInstId > 0) subLayerIds.Add(insSub.DualLayerInstId);
-            if (insSub.DrumLayerInstId > 0) subLayerIds.Add(insSub.DrumLayerInstId);
-            if (insSub.ExtraLayers is { Count: > 0 })
-            {
-                foreach (var ex in insSub.ExtraLayers)
-                    if (ex.InstId > 0) subLayerIds.Add(ex.InstId);
-            }
-        }
+        var (subLayerIds, drumSubLayerIds) = CollectSubLayerSets(instruments);
+        bool IsDrumSubCompanion(int instId) =>
+            drumSubLayerIds.Contains(instId) && FindInst(instId) is { IsPercussion: true };
 
         // Count ACTUALLY USED instrument IDs across tracker rows (ignoring unused 1..71 classic slots
         // that TablePruner removes), so the 63-slot ceiling reflects real post-pruner instrument count.
@@ -2803,6 +2844,7 @@ public static partial class Stage3Fx
         }
 
         var activeInst = new int[3];
+        var activeSustaining = new bool[3];
         var noteOnPtrs = new List<(int Lc, int Channel, int Ptr, int EffInst)>(3);
         var cmdPtrs = new List<(int Lc, int Channel, int Ptr)>(3);
 
@@ -2814,8 +2856,17 @@ public static partial class Stage3Fx
             {
                 int ch = chipChArr[lc];
                 var cell = chRows[ch][r];
-                if (updateActiveInst && cell.Inst > 0)
-                    activeInst[lc] = cell.Inst;
+                if (updateActiveInst)
+                {
+                    if (cell.Inst > 0)
+                        activeInst[lc] = cell.Inst;
+                    if (cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                        activeSustaining[lc] = activeInst[lc] > 0;
+                    else if (cell.Note == Gt2Constants.NoteKeyOff)
+                        activeSustaining[lc] = false;
+                    else if (cell.Note == Gt2Constants.NoteKeyOn && activeInst[lc] > 0)
+                        activeSustaining[lc] = true;
+                }
                 int effInst = activeInst[lc];
 
                 if (cell.Cmd == Gt2Constants.CmdSetFilterPtr && cell.Data > 0)
@@ -2827,6 +2878,8 @@ public static partial class Stage3Fx
                          && cell.Cmd != Gt2Constants.CmdTonePorta
                          && FindInst(effInst) is { FtPtr: > 0 } ins)
                 {
+                    // Keep drum sub-layers in hardware tick-0 trigger scan so their real FtPtr
+                    // cannot silently hijack $D415-$D418 from a primary or sustaining voice.
                     noteOnPtrs.Add((lc, ch, ins.FtPtr, effInst));
                 }
             }
@@ -2877,15 +2930,47 @@ public static partial class Stage3Fx
             }
 
             bool noteOverwritesCmd = cmdWinFp > 0 && noteOnPtrs.Any(n => n.Lc > cmdMaxLc && n.Ptr != cmdWinFp);
-            if (!multiNoteConflict && !noteOverwritesCmd)
+            int sustainingMelFp = 0;
+            if (cmdWinFp == 0 && noteOnPtrs.Count == 1 && IsDrumSubCompanion(noteOnPtrs[0].EffInst))
+            {
+                int subLc = noteOnPtrs[0].Lc;
+                int subFp = noteOnPtrs[0].Ptr;
+                for (int ol = 0; ol < 3; ol++)
+                {
+                    if (ol == subLc || !activeSustaining[ol])
+                        continue;
+                    int oInst = activeInst[ol];
+                    if (oInst > 0 && !IsDrumSubCompanion(oInst) && FindInst(oInst) is { FtPtr: > 0 } oIns && oIns.FtPtr != subFp)
+                    {
+                        sustainingMelFp = oIns.FtPtr;
+                        break;
+                    }
+                }
+            }
+            if (!multiNoteConflict && !noteOverwritesCmd && sustainingMelFp == 0)
                 continue;
 
-            int winFp = cmdWinFp > 0 ? cmdWinFp : noteOnPtrs[0].Ptr;
+            int winFp;
+            if (cmdWinFp > 0)
+            {
+                winFp = cmdWinFp;
+            }
+            else if (sustainingMelFp > 0)
+            {
+                winFp = sustainingMelFp;
+            }
+            else
+            {
+                // Prefer a primary/melodic note-on over a secondary drum companion when choosing chip filter owner.
+                int prefIdx = noteOnPtrs.FindIndex(n => !IsDrumSubCompanion(n.EffInst));
+                winFp = prefIdx >= 0 ? noteOnPtrs[prefIdx].Ptr : noteOnPtrs[0].Ptr;
+            }
             var winInfo = ParseFtProgFromTables(tables.FtL, tables.FtR, winFp, tables.FtJumpTargets);
             int winMask = winInfo is not null ? (winInfo.ResMask & 0x07) : 0x07;
 
-            // Keep the first matching note-on voice (or none if 0x0A owns it) and neutralize conflicting note-on FtPtrs.
-            bool keptOwner = cmdWinFp > 0;
+            // Keep the first matching note-on voice (or none if 0x0A or a sustaining melodic voice owns it)
+            // and neutralize conflicting note-on FtPtrs so tick-0 hardware cannot hijack $D415-$D418.
+            bool keptOwner = cmdWinFp > 0 || sustainingMelFp > 0;
             foreach (var (lc, ch, insFp, effInst) in noteOnPtrs)
             {
                 if (!keptOwner && insFp == winFp)

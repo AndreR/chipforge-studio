@@ -479,12 +479,12 @@ public sealed class Stage8SustainedTailProtectionTests
     }
 
     [Fact]
-    public void SyncSid3TempoRows_Respects63UsedInstrumentLimit()
+    public void SyncSid3TempoRows_RespectsByteMaxUsedInstrumentLimit()
     {
-        const int totalRows = 16;
+        const int totalRows = 64;
         var tables = new SongTables();
         var instruments = new List<InstrumentDef>();
-        for (int i = 1; i <= 65; i++)
+        for (int i = 1; i <= 255; i++)
             instruments.Add(new InstrumentDef { Id = i, Name = $"I{i}", Ad = 0x0A, Sr = 0xC8 });
 
         var chRows = new TrackerRow[9][];
@@ -495,9 +495,9 @@ public sealed class Stage8SustainedTailProtectionTests
                 chRows[c][r] = new TrackerRow { Note = Gt2Constants.NoteRest };
         }
 
-        // Mark 63 distinct instruments (1..63) as actively used across rows so no 64th may be baked.
-        // Note: instruments.Count (65) < byte.MaxValue (255), isolating the GT2 63-slot active limit.
-        for (int i = 0; i < 63; i++)
+        // Core allows up to byte.MaxValue (255) instruments; the GT2 63-slot limit is enforced only at .sng export.
+        // Mark all 255 distinct instruments (1..255) as actively used so no 256th may be baked.
+        for (int i = 0; i < 255; i++)
         {
             int c = i % 6;
             int r = i / 6;

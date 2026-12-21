@@ -1145,8 +1145,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 int percMaxVoices = (request.Layering && numSids >= 2) ? Math.Max(minSecVoices, 2) : minSecVoices;
                 int percMaxVoicesPerChip = Math.Min(3, minSecVoices);
                 SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger", request.Multispeed);
-                SidFontTierSelection? sel = resolved is not null
-                    ? SelectExportableBestTier(resolved.Cell, percMaxVoices, chipModels, filterAllowed, maxWtRows, maxVoicesPerChip: percMaxVoicesPerChip)
+                SidFontCell? repricedDrumCell = (resolved is not null && request.Layering && percMaxVoices >= 2)
+                    ? RepriceLowVolDrumCell(resolved.Cell, drumNote, chipModels, request.Multispeed, _sf2Path, resolved.SourcePack.Manifest.Engine?.SampleRate ?? 48000)
+                    : resolved?.Cell;
+                SidFontTierSelection? sel = repricedDrumCell is not null
+                    ? SelectExportableBestTier(repricedDrumCell, percMaxVoices, chipModels, filterAllowed, maxWtRows, maxVoicesPerChip: percMaxVoicesPerChip)
                     : null;
 
                 if (resolved is null || sel is null)
@@ -1515,6 +1518,115 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         return bestCell is not null && bestSel is not null
             ? (resolved with { Cell = bestCell }, bestSel)
             : null;
+    }
+
+    private static unsafe SidFontCell RepriceLowVolDrumCell(
+        SidFontCell cell,
+        int drumNote,
+        string[] chipModels,
+        int multispeed,
+        string? sf2Path,
+        uint packSampleRate)
+    {
+        if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path))
+            return cell;
+
+        bool hasLowVolMulti = false;
+        foreach (var t in cell.Tiers)
+        {
+            if (t.Layers.Count > 1 && t.Layers.Any(l => l.LayerVol is >= 1 and < 15))
+            {
+                hasLowVolMulti = true;
+                break;
+            }
+        }
+        if (!hasLowVolMulti)
+            return cell;
+
+        // Match the pack's own evaluation sample rate and AA rule (render_drum_wav_for_gate_detuned
+        // enables AA decimation only at sr >= 44100) so repriced losses compare apples-to-apples.
+        uint sampleRate = packSampleRate >= 22050 ? packSampleRate : 48000;
+        byte enableAa = sampleRate >= 44100 ? (byte)1 : (byte)0;
+        const float GateSec = 0.14f;
+        float[] refWav;
+        try
+        {
+            refWav = SidFontBuilderService.RenderDynamicDrumProbe(sf2Path, drumNote, sampleRate, GateSec);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            System.Diagnostics.Debug.WriteLine($"[SidFontAutotuneHook] Drum probe render failed for perc:{drumNote}: {ex.Message}");
+            return cell;
+        }
+        if (refWav.Length == 0)
+            return cell;
+
+        string fallbackDrumChip = chipModels.Length > 0 ? chipModels[^1] : "8580";
+        int effMultispeed = Math.Clamp(multispeed, 0, 16);
+        var sample = new NativeNoteSample
+        {
+            MidiPitch = drumNote,
+            GateSec = GateSec,
+            VelocityDyn = 1.0f,
+        };
+
+        var genomes = stackalloc NativeSidGenome[3];
+        var filters = stackalloc NativeFilterSpec[3];
+        var detunes = stackalloc float[3];
+        var effVols = stackalloc byte[3];
+
+        var updatedTiers = new List<SidFontTier>(cell.Tiers.Count);
+        bool anyChanged = false;
+        fixed (float* pWav = refWav)
+        {
+            foreach (var tier in cell.Tiers)
+            {
+                if (tier.Layers.Count <= 1 || !tier.Layers.Any(l => l.LayerVol is >= 1 and < 15))
+                {
+                    updatedTiers.Add(tier);
+                    continue;
+                }
+
+                string tierChip = !string.IsNullOrWhiteSpace(tier.Layers[0].Chip)
+                    ? tier.Layers[0].Chip
+                    : fallbackDrumChip;
+                bool is6581 = tierChip.Contains("6581", StringComparison.OrdinalIgnoreCase);
+
+                int layerCount = Math.Clamp(tier.Layers.Count, 1, 3);
+                for (int i = 0; i < layerCount; i++)
+                {
+                    var layer = tier.Layers[i];
+                    genomes[i] = layer.ResolveGenome();
+                    filters[i] = layer.ResolveFilter();
+                    detunes[i] = layer.DetuneCents;
+                    // Real shared-chip playback runs at $D418 = 15 (attack peak is unattenuated);
+                    // evaluate the honest [15, 15, ...] hardware loss without hard-banning the tier.
+                    effVols[i] = 15;
+                }
+
+                try
+                {
+                    float realLoss = NativeDsp.chipforge_eval_drum_loss_ex(
+                        pWav, (nuint)refWav.Length, in sample,
+                        genomes, filters, detunes, effVols, (nuint)layerCount,
+                        sampleRate, is6581 ? (byte)1 : (byte)0, effMultispeed,
+                        enableAaDecimation: enableAa);
+                    // Native evaluator returns -1.0f on invalid input or panic; accept only valid positive losses.
+                    if (float.IsFinite(realLoss) && realLoss > 0f)
+                    {
+                        updatedTiers.Add(tier with { Loss = realLoss });
+                        anyChanged = true;
+                        continue;
+                    }
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[SidFontAutotuneHook] Drum loss eval unavailable for perc:{drumNote}: {ex.Message}");
+                }
+                updatedTiers.Add(tier);
+            }
+        }
+        return anyChanged ? cell with { Tiers = updatedTiers } : cell;
     }
 
     private static LoudnessProfileEntry ComputeLayerLufsProfile(
