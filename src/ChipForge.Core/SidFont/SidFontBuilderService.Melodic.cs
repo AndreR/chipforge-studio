@@ -1801,6 +1801,10 @@ public sealed partial class SidFontBuilderService
                         consumeStore.MarkConsumed(bk, bh, compactConsumed: true);
                 }
 
+                int newlyComputedCount = candidates.Count;
+                if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
+                    candidates.AddRange(item.ExistingCell.Tiers);
+
                 for (int ci = 0; ci < candidates.Count; ci++)
                 {
                     var cand = candidates[ci];
@@ -1823,6 +1827,7 @@ public sealed partial class SidFontBuilderService
                         cand = cand with
                         {
                             Loss = float.IsFinite(strippedLoss) && strippedLoss > 0f ? strippedLoss : float.PositiveInfinity,
+                            LossBreakdown = null,
                             LoudnessDb = null,
                             SpecDeltaDb = null,
                             SpecCorr2D = null,
@@ -1842,12 +1847,10 @@ public sealed partial class SidFontBuilderService
                 }
 
                 SidFontTier? newlyComputedBestTier = candidates
+                    .Take(newlyComputedCount)
                     .Where(t => t.Layers.Count > 0 && float.IsFinite(t.Loss) && t.Loss > 0f)
                     .OrderBy(t => t.Loss)
                     .FirstOrDefault();
-
-                if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
-                    candidates.AddRange(item.ExistingCell.Tiers);
 
                 if (string.Equals(item.Dur, "short", StringComparison.OrdinalIgnoreCase) && !item.LegatoRepairOnly)
                     RefineShortSustainIdentifiability(ctx, item, progsArr, midiVel, velDyn, refs, samples, candidates);

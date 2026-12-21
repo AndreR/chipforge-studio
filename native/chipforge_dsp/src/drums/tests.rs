@@ -374,8 +374,23 @@ fn test_drum_gpu_vs_cpu_snare_parity() {
         "Snare GPU vs CPU loss mismatch exceeded 2e-2: max_diff={max_diff:.6}"
     );
 
-    // Also check FULL Stage-1 probe genome set (~720 diverse drums, 0xF1/0xF2/0xF5/0xF6/RM/Sync/Noise)
-    let (stage1_probe, probe_start) = build_drum_candidate_genomes_with_probe(eff_pitch, 1);
+    // Also check FULL Stage-1 probe genome set (0xF1/0xF2/0xF5/0xF6/Noise + explicit RM/Sync parity cases)
+    let mut stage1_probe = build_drum_candidate_genomes_no_mod(eff_pitch, 1);
+    let probe_start = stage1_probe.len();
+    let (gt_hr_test, _) = compute_physical_gatetimers(1);
+    const RM_WAVES: [u8; 9] = [0x15, 0x55, 0x13, 0x53, 0x17, 0x57, 0x35, 0x65, 0x75];
+    const RM_PROBE_NOTES: [u8; 4] = [0xB4, 0xC0, 0xCE, 0xDC];
+    const RM_PROBE_RATIOS: [f32; 8] = [0.55, 0.707, 1.26, 1.414, 1.85, 2.24, 3.45, 5.12];
+    for &w in &RM_WAVES {
+        for &note_b in &RM_PROBE_NOTES {
+            for &ratio in &RM_PROBE_RATIOS {
+                stage1_probe.push(make_drum_genome(
+                    &[(w, note_b)],
+                    0x0500, -1, 0x08, 0x08, gt_hr_test, ratio, eff_pitch, 1,
+                ));
+            }
+        }
+    }
     let probe_gpu = eval_drum_cands(
         &stage1_probe,
         None,

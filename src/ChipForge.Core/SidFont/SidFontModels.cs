@@ -1043,19 +1043,29 @@ public sealed record SidFontLayer
     }
 
     /// <summary>
-    /// Returns true if this layer's wavetable uses Ring-Mod (<c>0x04</c>) or Hard-Sync (<c>0x02</c>).
+    /// Returns true if this layer uses Ring-Mod (<c>0x04</c>) or Hard-Sync (<c>0x02</c>)
+    /// in <see cref="NativeSidGenome.FirstWave"/>, wavetable waveform rows (<c>0x10..0xEF</c>),
+    /// or GT2 <c>0xF7</c> (<c>SETWAVE</c>) operands. GT2 delay rows (<c>0x00..0x0F</c>) are never mod bits.
     /// </summary>
     public bool HasModBits()
     {
         var g = ResolveGenome();
+        if (g.FirstWave >= 0x10 && g.FirstWave < 0xF0 && (g.FirstWave & 0x06) != 0)
+            return true;
         int n = Math.Clamp((int)g.WtLen, 0, 16);
         unsafe
         {
             for (int i = 0; i < n; i++)
             {
                 byte w = g.WtWave[i];
-                if (w < 0xF0 && (w & 0x06) != 0)
+                if (w >= 0x10 && w < 0xF0 && (w & 0x06) != 0)
                     return true;
+                if (w == 0xF7)
+                {
+                    byte op = g.WtNote[i];
+                    if (op >= 0x10 && op < 0xF0 && (op & 0x06) != 0)
+                        return true;
+                }
             }
         }
         return false;
@@ -1063,24 +1073,35 @@ public sealed record SidFontLayer
 
     /// <summary>
     /// Returns a copy of this layer with Ring-Mod (<c>0x04</c>) and Hard-Sync (<c>0x02</c>) bits masked out
-    /// for single-voice-per-chip tiers where no modulator voice is allocated on the same SID.
+    /// for single-voice-per-chip tiers where no modulator voice is allocated on the same SID,
+    /// preserving GT2 delay rows (<c>0x00..0x0F</c>) and also sanitizing <c>0xF7</c> (<c>SETWAVE</c>) operands.
     /// </summary>
     public SidFontLayer WithoutModBits()
     {
         if (!HasModBits())
             return this;
         var g = ResolveGenome();
-        if (g.FirstWave < 0xF0)
+        if (g.FirstWave >= 0x10 && g.FirstWave < 0xF0)
             g.FirstWave = (byte)(g.FirstWave & 0xF9);
         int n = Math.Clamp((int)g.WtLen, 0, 16);
         unsafe
         {
             for (int i = 0; i < n; i++)
             {
-                if (g.WtWave[i] < 0xF0)
-                    g.WtWave[i] = (byte)(g.WtWave[i] & 0xF9);
+                byte w = g.WtWave[i];
+                if (w >= 0x10 && w < 0xF0)
+                {
+                    g.WtWave[i] = (byte)(w & 0xF9);
+                }
+                else if (w == 0xF7)
+                {
+                    byte op = g.WtNote[i];
+                    if (op >= 0x10 && op < 0xF0)
+                        g.WtNote[i] = (byte)(op & 0xF9);
+                }
             }
         }
+        g.RingModRatio = 1.498f;
         var f = ResolveFilter();
         return FromNative(in g, in f, Chip, DetuneCents, LayerVol);
     }

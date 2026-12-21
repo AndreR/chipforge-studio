@@ -2554,8 +2554,140 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal(1, stripped);
         var drumTier = migrated.Bank.Entries[0].Cells[0].Tiers[0];
         Assert.False(drumTier.Layers[0].HasModBits());
+        Assert.Null(drumTier.LossBreakdown);
+        Assert.Null(drumTier.QualityProfile);
         var pianoTier = migrated.Bank.Entries[1].Cells[0].Tiers[0];
         Assert.True(pianoTier.Layers[0].HasModBits());
+    }
+
+    [Fact]
+    public void HasModBitsAndWithoutModBits_PreserveDelayRows_AndSanitizeSetWaveAndFirstWave()
+    {
+        var delayGenome = new NativeSidGenome
+        {
+            Ad = 0x05,
+            Sr = 0x05,
+            GateTimer = 7,
+            FirstWave = 0x09,
+            RoleCh = 2,
+            WtLoop = -1,
+            WtLen = 6,
+            RingModRatio = 2.24f,
+        };
+        unsafe
+        {
+            delayGenome.WtWave[0] = 0x81; delayGenome.WtNote[0] = 0xD2;
+            delayGenome.WtWave[1] = 0x02; delayGenome.WtNote[1] = 0x80; // delay 2 frames
+            delayGenome.WtWave[2] = 0x04; delayGenome.WtNote[2] = 0x80; // delay 4 frames
+            delayGenome.WtWave[3] = 0x06; delayGenome.WtNote[3] = 0x80; // delay 6 frames
+            delayGenome.WtWave[4] = 0x03; delayGenome.WtNote[4] = 0x80; // delay 3 frames
+            delayGenome.WtWave[5] = 0x11; delayGenome.WtNote[5] = 0xB8;
+        }
+        var delayLayer = SidFontLayer.FromNative(in delayGenome, default, "8580");
+        Assert.False(delayLayer.HasModBits());
+        var unchanged = delayLayer.WithoutModBits();
+        var unchangedG = unchanged.ResolveGenome();
+        unsafe
+        {
+            Assert.Equal((byte)0x02, unchangedG.WtWave[1]);
+            Assert.Equal((byte)0x04, unchangedG.WtWave[2]);
+            Assert.Equal((byte)0x06, unchangedG.WtWave[3]);
+            Assert.Equal((byte)0x03, unchangedG.WtWave[4]);
+        }
+
+        var setWaveGenome = delayGenome;
+        setWaveGenome.FirstWave = 0x15; // RingMod bit in FirstWave
+        setWaveGenome.WtLen = 2;
+        unsafe
+        {
+            setWaveGenome.WtWave[0] = 0xF7; setWaveGenome.WtNote[0] = 0x57; // SETWAVE with HardSync+RingMod
+            setWaveGenome.WtWave[1] = 0x05; setWaveGenome.WtNote[1] = 0x80; // delay 5 frames (must survive!)
+        }
+        var setWaveLayer = SidFontLayer.FromNative(in setWaveGenome, default, "8580");
+        Assert.True(setWaveLayer.HasModBits());
+        var strippedLayer = setWaveLayer.WithoutModBits();
+        Assert.False(strippedLayer.HasModBits());
+        var strippedG = strippedLayer.ResolveGenome();
+        Assert.Equal((byte)0x11, strippedG.FirstWave);
+        Assert.Equal(1.498f, strippedG.RingModRatio);
+        unsafe
+        {
+            Assert.Equal((byte)0xF7, strippedG.WtWave[0]);
+            Assert.Equal((byte)0x51, strippedG.WtNote[0]);
+            Assert.Equal((byte)0x05, strippedG.WtWave[1]);
+        }
+    }
+
+    [Fact]
+    public void MigrateIllegalRingModTiers_SkipsParetoPruningWhenStripped_PreservingCleanSibling()
+    {
+        var rmG = new NativeSidGenome { Ad = 0x08, Sr = 0x08, GateTimer = 7, FirstWave = 0x09, WtLoop = -1, WtLen = 1, RingModRatio = 2.24f };
+        var cleanG = new NativeSidGenome { Ad = 0x08, Sr = 0x08, GateTimer = 7, FirstWave = 0x09, WtLoop = -1, WtLen = 1, RingModRatio = 1.498f };
+        unsafe
+        {
+            rmG.WtWave[0] = 0x55; rmG.WtNote[0] = 0xC4;
+            cleanG.WtWave[0] = 0x81; cleanG.WtNote[0] = 0xDF;
+        }
+        var rmLayer = SidFontLayer.FromNative(in rmG, default, "8580");
+        var cleanLayer = SidFontLayer.FromNative(in cleanG, default, "8580");
+        var font = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Name = "Test" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "perc:49",
+                        Name = "Crash",
+                        Category = "Drums",
+                        GmPercNote = 49,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "any",
+                                Duration = "short",
+                                VelocityBand = "mid",
+                                Articulation = "retrigger",
+                                LoudnessDb = -12.0f,
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        Loss = 0.2f, // stale RM loss lower than clean 4V sibling
+                                        Layers = [rmLayer],
+                                        QualityProfile = new SidFontQualityProfile { SustainDropoutFrac = 0.0f },
+                                    },
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.CrossSid4v,
+                                        Voices = 4,
+                                        Chips = ["8580", "8580"],
+                                        Loss = 0.35f,
+                                        Layers = [cleanLayer, rmLayer],
+                                        QualityProfile = new SidFontQualityProfile { SustainDropoutFrac = 0.0f },
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var (migrated, _, _, stripped) = SidFontArchive.MigrateIllegalRingModTiers(font);
+        Assert.Equal(1, stripped);
+        var cell = migrated.Bank.Entries[0].Cells[0];
+        Assert.Equal(2, cell.Tiers.Count);
+        Assert.False(cell.Tiers[0].Layers[0].HasModBits());
+        Assert.Null(cell.Tiers[0].QualityProfile);
+        Assert.Null(cell.Tiers[0].LoudnessDb);
+        Assert.True(cell.Tiers[1].Layers[1].HasModBits());
     }
 
     [Fact]

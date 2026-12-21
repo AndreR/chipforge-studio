@@ -60,8 +60,13 @@ pub(super) fn optimize_drum_patch_core(
     let gate_long = gate_sec.min(dur_sec).max(0.04);
     let gate_short = gate_sec.min(0.08);
 
+    let mut sanitized_seed = *seed_genome;
+    sanitized_seed.ad &= 0x0F;
+    sanitize_drum_genome(&mut sanitized_seed, eff_pitch, ms);
+    strip_drum_mod_bits(&mut sanitized_seed);
+
     let init_loss = eval_drum_dual_gate(
-        seed_genome,
+        &sanitized_seed,
         None,
         eff_pitch,
         gate_long,
@@ -74,16 +79,16 @@ pub(super) fn optimize_drum_patch_core(
     let (gt_hr_init, _) = compute_physical_gatetimers(ms);
     let (analytical_seeds, analytical_filters) =
         analyze_drum_reference_seeds(ref_wav, sr, eff_pitch, is_6581, ms, gt_hr_init);
-    let (mut coarse_cands, rm_probe_start) = build_drum_candidate_genomes_with_probe(eff_pitch, ms);
-    let rm_probe_end = coarse_cands.len();
+    // Single-voice drums cannot drive a hardware RingMod/HardSync modulator voice on a real C64.
+    let mut coarse_cands = build_drum_candidate_genomes_no_mod(eff_pitch, ms);
     coarse_cands.extend(analytical_seeds.iter().copied());
-    let mut sanitized_seed = *seed_genome;
-    sanitized_seed.ad &= 0x0F;
-    sanitize_drum_genome(&mut sanitized_seed, eff_pitch, ms);
     coarse_cands.push(sanitized_seed);
+    for c in &mut coarse_cands {
+        strip_drum_mod_bits(c);
+    }
 
     report_subprogress(SUBSTAGE_COARSE_SWEEP, 10, 1, 1, init_loss);
-    let mut coarse_losses = eval_drum_cands(
+    let coarse_losses = eval_drum_cands(
         &coarse_cands,
         None,
         eff_pitch,
@@ -94,43 +99,6 @@ pub(super) fn optimize_drum_patch_core(
         &renderer,
         use_par,
     );
-
-    let mut best_arch_loss = f32::INFINITY;
-    let mut best_rm_probe_loss = f32::INFINITY;
-    for (idx, &lv) in coarse_losses.iter().enumerate() {
-        if idx >= rm_probe_start && idx < rm_probe_end {
-            if lv < best_rm_probe_loss {
-                best_rm_probe_loss = lv;
-            }
-        } else if lv < best_arch_loss {
-            best_arch_loss = lv;
-        }
-    }
-    let has_metallic_peaks =
-        ref_feat.crest_body >= 0.85 || ref_feat.crest_trans >= 0.90 || ref_feat.centroid_body >= 1500.0;
-    if has_metallic_peaks || best_rm_probe_loss <= best_arch_loss * 1.15 + 0.25 {
-        report_subprogress(
-            SUBSTAGE_COARSE_SWEEP,
-            55,
-            1,
-            1,
-            best_arch_loss.min(best_rm_probe_loss),
-        );
-        let rm_full = build_drum_rm_sync_full_grid(eff_pitch, ms);
-        let rm_losses = eval_drum_cands(
-            &rm_full,
-            None,
-            eff_pitch,
-            gate_long,
-            gate_short,
-            n_target,
-            &ref_feat,
-            &renderer,
-            use_par,
-        );
-        coarse_cands.extend(rm_full);
-        coarse_losses.extend(rm_losses);
-    }
 
     let mut scored: Vec<(f32, usize, SidGenome)> = coarse_losses
         .into_iter()
@@ -145,7 +113,6 @@ pub(super) fn optimize_drum_patch_core(
             .then_with(|| a.1.cmp(&b.1))
     });
 
-    let best_rm_stage1 = scored.iter().find(|(_, _, g)| genome_uses_mod_flag(g)).map(|x| x.2);
     let mut best_loss = scored[0].0;
     let mut best_g = scored[0].2;
     let is_broadband_noise_ref = ref_feat.flatness_body >= 0.20;
@@ -299,9 +266,6 @@ pub(super) fn optimize_drum_patch_core(
             let mut w_cands = Vec::new();
             for &w_try in &[
                 0x11u8, 0x21, 0x41, 0x31, 0x51, 0x61, 0x71, 0x81,
-                0x15, 0x35, 0x55, 0x65, 0x75,
-                0x13, 0x33, 0x53, 0x63, 0x73,
-                0x17, 0x37, 0x57, 0x77,
             ] {
                 if w_try == w_b {
                     continue;
@@ -478,31 +442,6 @@ pub(super) fn optimize_drum_patch_core(
             }
         }
 
-        // 2g. RingMod / Hard-Sync ratio coordinate refinement
-        if genome_uses_mod_flag(&cur_g) {
-            let rm_cands: Vec<SidGenome> = [-8i32, -5, -3, -2, -1, 1, 2, 3, 5, 8]
-                .iter()
-                .map(|&cstep| {
-                    let mut tg = cur_g;
-                    tg.ring_mod_ratio =
-                        (tg.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 14.0);
-                    sanitize_drum_genome(&mut tg, eff_pitch, ms);
-                    tg
-                })
-                .collect();
-            for (lv, tg) in eval_drum_cands(
-                &rm_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
-            )
-            .into_iter()
-            .zip(rm_cands.into_iter())
-            {
-                if lv < cur_loss {
-                    cur_loss = lv;
-                    cur_g = tg;
-                }
-            }
-        }
-
         // 2g. 16-bit microtuning per 1-tick portamento nudge + 0xF5/0xF6 mid-note ADSR polish
         let cur_n = (cur_g.wt_len as usize).min(16);
         if cur_n == 1 && (0x10..0xF0).contains(&cur_g.wt_wave[0]) && (cur_g.wt_wave[0] & 0xF0) != 0x80 {
@@ -590,13 +529,12 @@ pub(super) fn optimize_drum_patch_core(
         let mut rng = SmallRng::seed_from_u64(task_seed);
         let mut no_improve = 0usize;
         let max_steps = iterations as usize;
-        let has_mod = genome_uses_mod_flag(&best_g);
         let mut cur_sa_g = best_g;
         let mut cur_sa_l = best_loss;
         report_subprogress(SUBSTAGE_LOCAL_POLISH, 60, 1, 1, best_loss);
         for step in 0..max_steps {
             let mut tg = cur_sa_g;
-            let op = rng.random_range(0..if has_mod { 5 } else { 4 });
+            let op = rng.random_range(0..4);
             if op == 0 {
                 let a = tg.ad & 0xF0;
                 let d = ((tg.ad & 0x0F) as i32 + rng.random_range(-2..=2)).clamp(0, 15) as u8;
@@ -631,12 +569,8 @@ pub(super) fn optimize_drum_patch_core(
                     let pw_delta = rng.random_range(-128..=128);
                     tg.pt_init = (tg.pt_init as i32 + pw_delta).clamp(0x0018, 0x0FC0) as u16;
                 }
-            } else if op == 3 {
+            } else {
                 mutate_drum_wt_structural(&mut tg, &mut rng, eff_pitch, ms);
-            } else if genome_uses_mod_flag(&tg) {
-                let step = rng.random_range(-5i32..=5);
-                tg.ring_mod_ratio =
-                    (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 14.0);
             }
             sanitize_drum_genome(&mut tg, eff_pitch, ms);
             if tg == cur_sa_g {
@@ -690,22 +624,20 @@ pub(super) fn optimize_drum_patch_core(
         );
     }
 
-    // Stage 4: Filter-aware Top-K diverse Stage-1 screening + Clean/RingMod/Analytical bases
+    // Stage 4: Filter-aware Top-K diverse Stage-1 screening + Clean/Analytical bases (strictly 1V, no RM/Sync)
     let (gt_hr, _) = compute_physical_gatetimers(ms);
     let mut filter_bases: Vec<SidGenome> = Vec::with_capacity(28);
     let mut seen_bases: HashSet<DrumBaseKey> = HashSet::new();
     let mut push_base = |mut cand: SidGenome| {
         sanitize_drum_genome(&mut cand, eff_pitch, ms);
+        strip_drum_mod_bits(&mut cand);
         if seen_bases.insert(drum_base_key(&cand)) {
             filter_bases.push(cand);
         }
     };
 
     push_base(best_g);
-    if let Some(rm_g) = best_rm_stage1 {
-        push_base(rm_g);
-    }
-    // Diverse Stage-1 winners across structural families (multi-row snares, pitch-drops, combo, RM)
+    // Diverse Stage-1 winners across structural families (multi-row snares, pitch-drops, combo)
     let mut seen_families: HashSet<(u8, u8)> = HashSet::new();
     let mut diverse_added = 0usize;
     for &(_, _, cand) in &scored {
@@ -761,29 +693,7 @@ pub(super) fn optimize_drum_patch_core(
         push_base(cg);
     }
 
-    // Clean RingMod / Sync bases (0x15 / 0x55 / 0x57) seeded from best_rm_stage1 or tonal pitch
-    let rm_ref_g = best_rm_stage1.unwrap_or(best_g);
-    let rm_pitch = (0..(rm_ref_g.wt_len as usize).min(8))
-        .find(|&i| (0x10..0xF0).contains(&rm_ref_g.wt_wave[i]) && rm_ref_g.wt_note[i] != 0x80)
-        .map_or(0xBCu8, |i| rm_ref_g.wt_note[i]);
-    let rm_ratio = if genome_uses_mod_flag(&rm_ref_g) {
-        rm_ref_g.ring_mod_ratio
-    } else {
-        1.587
-    };
-    for &w in &[0x15u8, 0x55u8, 0x57u8] {
-        push_base(make_drum_genome(
-            &[(w, rm_pitch)],
-            0x0500,
-            -1,
-            rm_ref_g.ad,
-            rm_ref_g.sr,
-            gt_hr,
-            rm_ratio,
-            eff_pitch,
-            ms,
-        ));
-    }
+    // Hardware-real 1V filter screening: no RingMod/HardSync bases without a modulator voice.
 
     let mut filter_grid = build_drum_filter_grid();
     filter_grid.extend(analytical_filters);
@@ -1019,7 +929,7 @@ pub(super) fn optimize_drum_patch_core(
         let d_arc1 = ((3.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
         let d_arc2 = ((6.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
         let mut swell_cands: Vec<SidGenome> = Vec::with_capacity(560);
-        for &w in &[0x11u8, 0x51, 0x15] {
+        for &w in &[0x11u8, 0x51] {
             for &note_b in &[0x9Eu8, 0xA8, 0xB2, 0xBC, 0xC6] {
                 for &spd in &[p_up(0x18), p_up(0x40), p_up(0x88)] {
                     for &(ad_v, sr_v) in &[
@@ -1454,7 +1364,7 @@ pub(super) fn optimize_drum_patch_core(
                     }
                     let mut tg = st.rg;
                     let mut tf = st.rf;
-                    let op = st.rng.random_range(0..7);
+                    let op = st.rng.random_range(0..6);
                     if op == 0 {
                         let a = ((tg.ad >> 4) as i32 + st.rng.random_range(-2..=2)).clamp(0, 8) as u8;
                         let d = ((tg.ad & 0x0F) as i32 + st.rng.random_range(-2..=2)).clamp(0, 15) as u8;
@@ -1565,10 +1475,6 @@ pub(super) fn optimize_drum_patch_core(
                             tg.pt_init = (tg.pt_init as i32 + st.rng.random_range(-128..=128))
                                 .clamp(0x0018, 0x0FC0) as u16;
                         }
-                    } else if op == 5 && genome_uses_mod_flag(&tg) {
-                        let step = st.rng.random_range(-6i32..=6);
-                        tg.ring_mod_ratio =
-                            (tg.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 14.0);
                     } else {
                         mutate_drum_wt_structural(&mut tg, &mut st.rng, eff_pitch, ms);
                     }
@@ -1765,17 +1671,6 @@ fn compass_guided_polish_drum(
                         let mut sf = *cur_f;
                         sf.filt_cutoff = ((sf.filt_cutoff as i32) + d * 3).clamp(cut_floor, 0xFF) as u8;
                         push_pair(tg, sf);
-                    }
-                }
-            }
-            if genome_uses_mod_flag(cur_g) {
-                for &extra in &[-1.0f32, 0.0, 1.0] {
-                    let st = compass.pitch_shift_st + extra;
-                    if st.abs() >= 0.3 {
-                        let mut tg = *cur_g;
-                        tg.ring_mod_ratio =
-                            (tg.ring_mod_ratio * 2.0f32.powf(st / 12.0)).clamp(0.35, 14.0);
-                        push_pair(tg, *cur_f);
                     }
                 }
             }
@@ -2461,7 +2356,7 @@ fn polish_drum_filtered_pair(
                     }
                 }
             }
-            let wave_cands: Vec<SidGenome> = [0x11u8, 0x21, 0x41, 0x31, 0x51, 0x61, 0x71, 0x81, 0x15, 0x55, 0x35, 0x17, 0x57]
+            let wave_cands: Vec<SidGenome> = [0x11u8, 0x21, 0x41, 0x31, 0x51, 0x61, 0x71, 0x81]
                 .iter()
                 .filter(|&&w| w != wb)
                 .map(|&w| {
@@ -2577,30 +2472,6 @@ fn polish_drum_filtered_pair(
                     *best_fl = lv;
                     *best_ff = f;
                 }
-            }
-        }
-    }
-
-    if genome_uses_mod_flag(best_fg) {
-        let rm_cands: Vec<SidGenome> = [-8i32, -5, -3, -2, -1, 1, 2, 3, 5, 8]
-            .iter()
-            .map(|&cstep| {
-                let mut tg = *best_fg;
-                tg.ring_mod_ratio =
-                    (tg.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 14.0);
-                sanitize_drum_genome(&mut tg, eff_pitch, ms);
-                tg
-            })
-            .collect();
-        for (lv, tg) in eval_drum_cands(
-            &rm_cands, f_opt.as_ref(), eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer, use_par,
-        )
-        .into_iter()
-        .zip(rm_cands.into_iter())
-        {
-            if lv < *best_fl {
-                *best_fl = lv;
-                *best_fg = tg;
             }
         }
     }

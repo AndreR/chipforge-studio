@@ -466,6 +466,7 @@ public static class SidFontArchive
             foreach (var cell in entry.Cells)
             {
                 bool cellChanged = false;
+                bool cellStripped = false;
                 var updatedTiers = new List<SidFontTier>(cell.Tiers.Count);
                 foreach (var tier in cell.Tiers)
                 {
@@ -507,15 +508,45 @@ public static class SidFontArchive
                         reclassified6v++;
                         cellChanged = true;
                     }
-                    else if ((tier.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
-                            or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
-                        || (tier.Kind == SidFontTierKinds.SameChip2v && tier.Layers.Count >= 2)
-                        || (tier.Kind == SidFontTierKinds.SameChip3v && tier.Layers.Count >= 3))
-                        && tier.Layers.Any(l => l.HasModBits()))
+                    else if (string.Equals(tier.Kind, SidFontTierKinds.SameChip3v, StringComparison.OrdinalIgnoreCase)
+                        && tier.Layers.Count == 2
+                        && tier.Layers[1].HasModBits())
                     {
-                        updatedTiers.Add(tier with { Layers = [.. tier.Layers.Select(l => l.WithoutModBits())] });
+                        updatedTiers.Add(tier with
+                        {
+                            Layers = [tier.Layers[0], tier.Layers[1].WithoutModBits()],
+                            LossBreakdown = null,
+                            LoudnessDb = null,
+                            SpecDeltaDb = null,
+                            SpecCorr2D = null,
+                            CrossEvalMatrix = null,
+                            QualityProfile = null,
+                        });
                         stripped1v++;
                         cellChanged = true;
+                        cellStripped = true;
+                    }
+                    else if ((string.Equals(tier.Kind, SidFontTierKinds.Minimal, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(tier.Kind, SidFontTierKinds.Compact, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(tier.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(tier.Kind, SidFontTierKinds.Filtered1v, StringComparison.OrdinalIgnoreCase)
+                        || (string.Equals(tier.Kind, SidFontTierKinds.SameChip2v, StringComparison.OrdinalIgnoreCase) && tier.Layers.Count >= 2)
+                        || (string.Equals(tier.Kind, SidFontTierKinds.SameChip3v, StringComparison.OrdinalIgnoreCase) && tier.Layers.Count >= 3))
+                        && tier.Layers.Any(l => l.HasModBits()))
+                    {
+                        updatedTiers.Add(tier with
+                        {
+                            Layers = [.. tier.Layers.Select(l => l.WithoutModBits())],
+                            LossBreakdown = null,
+                            LoudnessDb = null,
+                            SpecDeltaDb = null,
+                            SpecCorr2D = null,
+                            CrossEvalMatrix = null,
+                            QualityProfile = null,
+                        });
+                        stripped1v++;
+                        cellChanged = true;
+                        cellStripped = true;
                     }
                     else
                     {
@@ -525,7 +556,11 @@ public static class SidFontArchive
 
                 if (cellChanged)
                 {
-                    updatedCells.Add(cell with { Tiers = ParetoPruneTiers(updatedTiers) });
+                    // Skip Pareto pruning on cells whose tiers were stripped so stale pre-strip Loss values
+                    // (with cleared QualityProfile) cannot dominate or evict honestly evaluated sibling tiers.
+                    updatedCells.Add(cellStripped
+                        ? cell with { Tiers = updatedTiers }
+                        : cell with { Tiers = ParetoPruneTiers(updatedTiers) });
                     entryChanged = true;
                 }
                 else

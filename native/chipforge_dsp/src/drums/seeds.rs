@@ -1,5 +1,21 @@
 use super::*;
 
+pub(super) fn strip_drum_mod_bits(g: &mut SidGenome) {
+    if (0x10..0xF0).contains(&g.firstwave) {
+        g.firstwave &= !0x06;
+    }
+    let n = (g.wt_len as usize).min(16);
+    for i in 0..n {
+        let wb = g.wt_wave[i];
+        if (0x10..0xF0).contains(&wb) {
+            g.wt_wave[i] = wb & !0x06;
+        } else if wb == 0xF7 && (0x10..0xF0).contains(&g.wt_note[i]) {
+            g.wt_note[i] &= !0x06;
+        }
+    }
+    g.ring_mod_ratio = 1.498;
+}
+
 pub fn sanitize_drum_genome(g: &mut SidGenome, eff_pitch: i32, multispeed: i32) {
     let ms = multispeed.max(0);
     let (gt_hr, _) = compute_physical_gatetimers(ms);
@@ -46,7 +62,7 @@ pub fn sanitize_drum_genome(g: &mut SidGenome, eff_pitch: i32, multispeed: i32) 
                     nb &= 0x0F;
                 }
             } else {
-                // Waveform byte (0x10..0xEF): preserve RingMod (0x04) & Hard-Sync (0x02) bits
+                // Waveform byte (0x10..0xEF): preserve non-mod waveform flags; RM/Sync stripped by strip_drum_mod_bits for 1V drums
                 if nb == 0x80 {
                     // keep unchanged
                 } else if nb < 0x80 {
@@ -233,17 +249,7 @@ pub fn build_drum_candidate_genomes(eff_pitch: i32, multispeed: i32) -> Vec<SidG
         (0x0A, 0x0A),
     ];
 
-    let rm_waves: [u8; 9] = [0x15, 0x55, 0x13, 0x53, 0x17, 0x57, 0x35, 0x65, 0x75];
-    let rm_notes: [u8; 8] = [0xB4, 0xBA, 0xC0, 0xC6, 0xCE, 0xD6, 0xDC, 0xE2];
-    let rm_ratios: [f32; 13] = [0.55, 0.667, 0.707, 0.85, 1.26, 1.414, 1.587, 1.85, 2.24, 2.756, 3.45, 4.30, 5.12];
-    let rm_envs: [(u8, u8); 3] = [(0x06, 0x06), (0x08, 0x08), (0x0A, 0x2A)];
-
-    let mut cands = Vec::with_capacity(
-        archetypes.len() * env_triplets.len()
-            + rm_waves.len() * rm_notes.len() * rm_ratios.len() * rm_envs.len()
-            + 4 * 3 * rm_ratios.len() * 2
-            + 64,
-    );
+    let mut cands = Vec::with_capacity(archetypes.len() * env_triplets.len() + 64);
     for (wt_seq, pw_val, wt_lp) in &archetypes {
         for &(ad_v, sr_v) in &env_triplets {
             cands.push(make_drum_genome(
@@ -253,20 +259,6 @@ pub fn build_drum_candidate_genomes(eff_pitch: i32, multispeed: i32) -> Vec<SidG
     }
 
     // 5c. Mid-WT Gate-Off (Bit 0 = 0) & Re-Gating (1 -> 0 -> 1) archetypes for transient shaping & Guiro/Vibraslap/Clap
-    // 5d. High-Metallic 0x81-Strike + RingMod Sustain (Open Triangle / Ride Bell / Ride Cymbal)
-    for &w_rm in &[0x15u8, 0x55u8, 0x35u8] {
-        for &n_rm in &[0xCEu8, 0xD6u8, 0xDCu8, 0xE2u8] {
-            for &ratio in &[1.414f32, 2.24f32, 2.756f32, 3.45f32] {
-                for &(ad_v, sr_v) in &[(0x07u8, 0x07u8), (0x0Au8, 0x0Au8)] {
-                    cands.push(make_drum_genome(
-                        &[(0x81, 0xDF), (d1, 0x80), (w_rm, n_rm)],
-                        0x0400, -1, ad_v, sr_v, gt_hr, ratio, eff_pitch, ms,
-                    ));
-                }
-            }
-        }
-    }
-
     for &(w_on, w_off, n_g) in &[
         (0x81u8, 0x80u8, 0xD2u8),
         (0x41, 0x40, 0xBC),
@@ -314,50 +306,10 @@ pub fn build_drum_candidate_genomes(eff_pitch: i32, multispeed: i32) -> Vec<SidG
         }
     }
 
-    // 6. Clean metallic RingMod / Hard-Sync sweep (dual inharmonic partials for Cowbell/Bell/Metal)
-    for &w in &rm_waves {
-        for &note_b in &rm_notes {
-            for &ratio in &rm_ratios {
-                for &(ad_v, sr_v) in &rm_envs {
-                    cands.push(make_drum_genome(
-                        &[(w, note_b)],
-                        0x0500,
-                        -1,
-                        ad_v,
-                        sr_v,
-                        gt_hr,
-                        ratio,
-                        eff_pitch,
-                        ms,
-                    ));
-                }
-            }
-        }
-    }
-    for &w in &[0x15u8, 0x55, 0x13, 0x53] {
-        for &note_b in &[0xB8u8, 0xC0, 0xC8] {
-            for &ratio in &rm_ratios {
-                for &(ad_v, sr_v) in &[(0x07u8, 0x07u8), (0x09u8, 0x19u8)] {
-                    cands.push(make_drum_genome(
-                        &[(0x81, 0xCE), (w, note_b)],
-                        0x0500,
-                        -1,
-                        ad_v,
-                        sr_v,
-                        gt_hr,
-                        ratio,
-                        eff_pitch,
-                        ms,
-                    ));
-                }
-            }
-        }
-    }
-
     cands
 }
 
-pub(super) fn build_drum_candidate_genomes_with_probe(eff_pitch: i32, multispeed: i32) -> (Vec<SidGenome>, usize) {
+pub(super) fn build_drum_candidate_genomes_no_mod(eff_pitch: i32, multispeed: i32) -> Vec<SidGenome> {
     let ms = multispeed.max(0);
     let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
     let (gt_hr, _) = compute_physical_gatetimers(ms);
@@ -468,20 +420,6 @@ pub(super) fn build_drum_candidate_genomes_with_probe(eff_pitch: i32, multispeed
         }
     }
 
-    // 5d. High-Metallic 0x81-Strike + RingMod Sustain (Open Triangle / Ride Bell / Ride Cymbal)
-    for &w_rm in &[0x15u8, 0x55u8, 0x35u8] {
-        for &n_rm in &[0xCEu8, 0xD6u8, 0xDCu8, 0xE2u8] {
-            for &ratio in &[1.414f32, 2.24f32, 2.756f32, 3.45f32] {
-                for &(ad_v, sr_v) in &[(0x07u8, 0x07u8), (0x0Au8, 0x0Au8)] {
-                    cands.push(make_drum_genome(
-                        &[(0x81, 0xDF), (d1, 0x80), (w_rm, n_rm)],
-                        0x0400, -1, ad_v, sr_v, gt_hr, ratio, eff_pitch, ms,
-                    ));
-                }
-            }
-        }
-    }
-
     // 5c. Mid-WT Gate-Off & Re-Gating
     for &(w_on, w_off, n_g) in &[
         (0x81u8, 0x80u8, 0xD2u8),
@@ -516,66 +454,6 @@ pub(super) fn build_drum_candidate_genomes_with_probe(eff_pitch: i32, multispeed
         }
     }
 
-    // Compact 288-candidate RingMod / Hard-Sync probe (9 waves * 4 notes * 8 ratios)
-    let probe_start = cands.len();
-    const RM_WAVES: [u8; 9] = [0x15, 0x55, 0x13, 0x53, 0x17, 0x57, 0x35, 0x65, 0x75];
-    const RM_PROBE_NOTES: [u8; 4] = [0xB4, 0xC0, 0xCE, 0xDC];
-    const RM_PROBE_RATIOS: [f32; 8] = [0.55, 0.707, 1.26, 1.414, 1.85, 2.24, 3.45, 5.12];
-    for &w in &RM_WAVES {
-        for &note_b in &RM_PROBE_NOTES {
-            for &ratio in &RM_PROBE_RATIOS {
-                cands.push(make_drum_genome(
-                    &[(w, note_b)],
-                    0x0500, -1, 0x08, 0x08, gt_hr, ratio, eff_pitch, ms,
-                ));
-            }
-        }
-    }
-
-    (cands, probe_start)
-}
-
-pub(super) fn build_drum_rm_sync_full_grid(eff_pitch: i32, multispeed: i32) -> Vec<SidGenome> {
-    let ms = multispeed.max(0);
-    let (gt_hr, _) = compute_physical_gatetimers(ms);
-    let rm_waves: [u8; 9] = [0x15, 0x55, 0x13, 0x53, 0x17, 0x57, 0x35, 0x65, 0x75];
-    let rm_notes: [u8; 8] = [0xB4, 0xBA, 0xC0, 0xC6, 0xCE, 0xD6, 0xDC, 0xE2];
-    let rm_ratios: [f32; 13] = [0.55, 0.667, 0.707, 0.85, 1.26, 1.414, 1.587, 1.85, 2.24, 2.756, 3.45, 4.30, 5.12];
-    let rm_envs: [(u8, u8); 3] = [(0x06, 0x06), (0x08, 0x08), (0x0A, 0x2A)];
-    let rm_probe_notes: [u8; 4] = [0xB4, 0xC0, 0xCE, 0xDC];
-    let rm_probe_ratios: [f32; 8] = [0.55, 0.707, 1.26, 1.414, 1.85, 2.24, 3.45, 5.12];
-
-    let mut cands = Vec::with_capacity(9 * 8 * 13 * 3 + 4 * 3 * 13 * 2 - 288);
-    for &w in &rm_waves {
-        for &note_b in &rm_notes {
-            for &ratio in &rm_ratios {
-                for &(ad_v, sr_v) in &rm_envs {
-                    if (ad_v, sr_v) == (0x08, 0x08)
-                        && rm_probe_notes.contains(&note_b)
-                        && rm_probe_ratios.contains(&ratio)
-                    {
-                        continue;
-                    }
-                    cands.push(make_drum_genome(
-                        &[(w, note_b)],
-                        0x0500, -1, ad_v, sr_v, gt_hr, ratio, eff_pitch, ms,
-                    ));
-                }
-            }
-        }
-    }
-    for &w in &[0x15u8, 0x55, 0x13, 0x53] {
-        for &note_b in &[0xB8u8, 0xC0, 0xC8] {
-            for &ratio in &rm_ratios {
-                for &(ad_v, sr_v) in &[(0x07u8, 0x07u8), (0x09u8, 0x19u8)] {
-                    cands.push(make_drum_genome(
-                        &[(0x81, 0xCE), (w, note_b)],
-                        0x0500, -1, ad_v, sr_v, gt_hr, ratio, eff_pitch, ms,
-                    ));
-                }
-            }
-        }
-    }
     cands
 }
 
@@ -798,14 +676,13 @@ pub(super) fn drum_base_key(g: &SidGenome) -> DrumBaseKey {
     }
 }
 
-/// Structural WT mutation operator for Joint SA: mutates `wt_wave` (incl. 8580 combo & RM/Sync),
+/// Structural WT mutation operator for Joint SA: mutates `wt_wave` (non-mod 8580 waves only —
+/// 1V and multi-layer drum tiers have no dedicated RingMod/HardSync modulator voice),
 /// inserts/deletes/duplicates rows, inserts/edits `0xF1`/`0xF2` portamento, `0xF5`/`0xF6` ADSR knees,
 /// `0x01..0x0F` delays, and `wt_loop`.
 pub(super) fn mutate_drum_wt_structural(g: &mut SidGenome, rng: &mut SmallRng, eff_pitch: i32, ms: i32) {
-    const WAVE_POOL: [u8; 22] = [
+    const WAVE_POOL: [u8; 8] = [
         0x11, 0x21, 0x41, 0x31, 0x51, 0x61, 0x71, 0x81,
-        0x15, 0x35, 0x55, 0x75, 0x13, 0x53, 0x17, 0x57,
-        0x43, 0x83, 0x23, 0x45, 0x47, 0x65,
     ];
     let n = (g.wt_len as usize).clamp(1, 16);
     let choice = rng.random_range(0..8);
@@ -923,7 +800,7 @@ pub(super) fn mutate_drum_wt_structural(g: &mut SidGenome, rng: &mut SmallRng, e
 }
 
 /// Computes analytical drum seeds (`SidGenome` + `FilterSpec`) directly from `ref_wav`:
-/// - Multi-peak modal analysis (transient 0..45ms & body 35..165ms) -> tonal + RingMod/Sync + 1-tick portamento microtuning
+/// - Multi-peak modal analysis (transient 0..45ms & body 35..165ms) -> tonal + 1-tick portamento microtuning
 /// - Early->late pitch trajectory -> `0xF2`/`0xF1` portamento speed + stop
 /// - Envelope knee `(t_peak, t_half, t_10pct)` -> Attack nibble `A=0..6` + `0xF5`/`0xF6` 2-stage decay knees
 /// - Spectral band edges `(f_lo, f_hi)` -> analytical `LP`/`HP`/`BP`/`Notch` filter candidates
@@ -1139,29 +1016,6 @@ pub(super) fn analyze_drum_reference_seeds(
                 ));
             }
         }
-
-        // Exact modal RingMod/Sync ratios from (f2/f1, f3/f1)
-        let f_body_ref = peaks_b.first().map_or(f1, |p| p.0);
-        for &(f_sec, _) in peaks_t.iter().skip(1).chain(peaks_b.iter().skip(1)).take(3) {
-            let ratio = (f_sec / f_body_ref.max(40.0)) as f32;
-            if (0.35..=6.0).contains(&ratio) {
-                let (nb, _) = hz_to_gt2_note_and_cents(f_body_ref as f32);
-                let note_b = 0x80 | (nb.clamp(6, 95) as u8);
-                for &w_rm in &[0x15u8, 0x55, 0x35, 0x17, 0x57] {
-                    seeds.push(make_drum_genome(
-                        &[(w_rm, note_b)],
-                        0x0480,
-                        -1,
-                        ad_est,
-                        sr_est,
-                        gt_hr,
-                        ratio,
-                        eff_pitch,
-                        ms,
-                    ));
-                }
-            }
-        }
     }
 
     // 4. Early -> Late Pitch Trajectory (0xF2 / 0xF1 sweep + stop)
@@ -1232,22 +1086,8 @@ pub(super) fn analyze_drum_reference_seeds(
         ));
     }
 
-    // 5b. High-ratio Hard-Sync (rm_ratio 7.5..12.8) & ultra-narrow Needle-Pulse (PW 0x0024..0x0048)
-    // for bright metallic Cymbals / Hi-Hats / Triangles / Tambourines (4-14 kHz energy on MOS 8580)
+    // 5b. Ultra-narrow Needle-Pulse (PW 0x0024..0x0048) for bright metallic Cymbals / Hi-Hats / Triangles / Tambourines
     if f_hi_t > 2400.0 {
-        for &(base_n, rm_hi) in &[(0x9Eu8, 7.6f32), (0x98, 10.4), (0x92, 12.8)] {
-            seeds.push(make_drum_genome(
-                &[(0x57, base_n)],
-                0x0048,
-                -1,
-                (a_nib << 4) | d_nib,
-                r_nib,
-                gt_hr,
-                rm_hi,
-                eff_pitch,
-                ms,
-            ));
-        }
         let hi_pn = peaks_t
             .first()
             .map_or(0xD2u8, |&(hz, _)| 0x80 | (hz_to_gt2_note_and_cents(hz as f32).0.clamp(36, 95) as u8));

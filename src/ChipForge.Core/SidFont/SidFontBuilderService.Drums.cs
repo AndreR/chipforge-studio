@@ -135,7 +135,8 @@ public sealed partial class SidFontBuilderService
                         var dSample1v = new NativeNoteSample { MidiPitch = item.Note, GateSec = 0.14f, VelocityDyn = 1.0f };
                         foreach (var (dG, dF, dHash, _, _) in dSeeds)
                         {
-                            var dLayer = SidFontLayer.FromNative(in dG, in dF, ctx.ModelNorm);
+                            var dLayer = SidFontLayer.FromNative(in dG, in dF, ctx.ModelNorm).WithoutModBits();
+                            var cleanDG = dLayer.ResolveGenome();
                             var dTierCand = new SidFontTier
                             {
                                 Kind = dF.FiltEnabled != 0 ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v,
@@ -150,11 +151,11 @@ public sealed partial class SidFontBuilderService
                                 wav, in dSample1v, dTierCand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
                             if (float.IsFinite(dLoss))
                             {
-                                drumTopSeeds.Add((dLoss, dG, dF));
+                                drumTopSeeds.Add((dLoss, cleanDG, dF));
                                 if (dLoss < bestSeedLoss)
                                 {
                                     bestSeedLoss = dLoss;
-                                    defaultDrumSeed = dG;
+                                    defaultDrumSeed = cleanDG;
                                 }
                             }
                             drumBucketStore.MarkConsumed(dBucketKey, dHash, compactConsumed: true);
@@ -384,8 +385,8 @@ public sealed partial class SidFontBuilderService
                         {
                             if (mh.Voices == 2)
                             {
-                                var ml0 = SidFontLayer.FromNative(in mh.G1, in mh.F1, ctx.ModelNorm, 0f, 15);
-                                var ml1 = SidFontLayer.FromNative(in mh.G2, in mh.F2, ctx.ModelNorm, 0f, Math.Clamp(mh.Vol2, (byte)1, (byte)15));
+                                var ml0 = SidFontLayer.FromNative(in mh.G1, in mh.F1, ctx.ModelNorm, 0f, 15).WithoutModBits();
+                                var ml1 = SidFontLayer.FromNative(in mh.G2, in mh.F2, ctx.ModelNorm, 0f, Math.Clamp(mh.Vol2, (byte)1, (byte)15)).WithoutModBits();
                                 var cand2 = new SidFontTier
                                 {
                                     Kind = SidFontTierKinds.CrossSid2v,
@@ -405,9 +406,9 @@ public sealed partial class SidFontBuilderService
                             }
                             else if (mh.Voices == 3)
                             {
-                                var ml0 = SidFontLayer.FromNative(in mh.G1, in mh.F1, ctx.ModelNorm, 0f, 15);
-                                var ml1 = SidFontLayer.FromNative(in mh.G2, in mh.F2, ctx.ModelNorm, 0f, Math.Clamp(mh.Vol2, (byte)1, (byte)15));
-                                var ml2 = SidFontLayer.FromNative(in mh.G3, in mh.F3, ctx.ModelNorm, 0f, Math.Clamp(mh.Vol3, (byte)1, (byte)15));
+                                var ml0 = SidFontLayer.FromNative(in mh.G1, in mh.F1, ctx.ModelNorm, 0f, 15).WithoutModBits();
+                                var ml1 = SidFontLayer.FromNative(in mh.G2, in mh.F2, ctx.ModelNorm, 0f, Math.Clamp(mh.Vol2, (byte)1, (byte)15)).WithoutModBits();
+                                var ml2 = SidFontLayer.FromNative(in mh.G3, in mh.F3, ctx.ModelNorm, 0f, Math.Clamp(mh.Vol3, (byte)1, (byte)15)).WithoutModBits();
                                 var cand3 = new SidFontTier
                                 {
                                     Kind = SidFontTierKinds.CrossSid3v,
@@ -465,15 +466,45 @@ public sealed partial class SidFontBuilderService
                         drumCandidates.Add(bestCross2vTier);
                     if (bestCross3vTier is not null)
                         drumCandidates.Add(bestCross3vTier);
+                    if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
+                        drumCandidates.AddRange(item.ExistingCell.Tiers);
+                    bool drumAaDecimation = ctx.Preset.Options.EnableAaDecimation != 0;
+                    var drumEvalSample = new NativeNoteSample
+                    {
+                        MidiPitch = item.Note,
+                        GateSec = 0.14f,
+                        VelocityDyn = 1.0f,
+                    };
                     for (int ci = 0; ci < drumCandidates.Count; ci++)
                     {
                         var cand = drumCandidates[ci];
-                        if (cand.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
-                            or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
-                            or SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v
-                            && cand.Layers.Any(l => l.HasModBits()))
+                        bool illegalMod = (cand.Kind is SidFontTierKinds.Minimal or SidFontTierKinds.Compact
+                                or SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v
+                                or SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v
+                            || (cand.Kind == SidFontTierKinds.SameChip2v && cand.Layers.Count >= 2)
+                            || (cand.Kind == SidFontTierKinds.SameChip3v && cand.Layers.Count >= 3))
+                            && cand.Layers.Any(l => l.HasModBits());
+                        bool illegalSecondaryRm = cand.Kind == SidFontTierKinds.SameChip3v
+                            && cand.Layers.Count == 2
+                            && cand.Layers[1].HasModBits();
+                        if (illegalMod || illegalSecondaryRm)
                         {
-                            cand = cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
+                            cand = illegalSecondaryRm
+                                ? cand with { Layers = [cand.Layers[0], cand.Layers[1].WithoutModBits()] }
+                                : cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
+                            float strippedLoss = EvalDrumTierLossEx(
+                                wav, in drumEvalSample, cand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+                                enableAaDecimation: drumAaDecimation ? (byte)1 : (byte)0);
+                            cand = cand with
+                            {
+                                Loss = float.IsFinite(strippedLoss) && strippedLoss > 0f ? strippedLoss : float.PositiveInfinity,
+                                LossBreakdown = null,
+                                LoudnessDb = null,
+                                SpecDeltaDb = null,
+                                SpecCorr2D = null,
+                                CrossEvalMatrix = null,
+                                QualityProfile = null,
+                            };
                         }
                         if (cand.Origin is null)
                         {
@@ -485,9 +516,6 @@ public sealed partial class SidFontBuilderService
                         }
                         drumCandidates[ci] = cand;
                     }
-                    bool drumAaDecimation = ctx.Preset.Options.EnableAaDecimation != 0;
-                    if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
-                        drumCandidates.AddRange(item.ExistingCell.Tiers);
 
                     SidFontVisualRecord? drumRefVis = visualRec;
                     float drumTotalSec = wav.Length / (float)ctx.SampleRate;

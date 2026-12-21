@@ -7,7 +7,7 @@ use crate::shared_opt::{
     mix_fixed_and_layer_vol, sanitize_filter_spec as sanitize_drum_filter,
 };
 use crate::sid_model::{
-    compute_physical_gatetimers, genome_uses_mod_flag, genome_uses_pulse, sanitize_pulsetable,
+    compute_physical_gatetimers, genome_uses_pulse, sanitize_pulsetable,
     FastGt2SidRenderer, FilterSpec, SidGenome, ERB_BAND_EDGES,
 };
 use rand::rngs::SmallRng;
@@ -39,9 +39,9 @@ use features::{
 
 pub use seeds::{build_drum_candidate_genomes, sanitize_drum_genome};
 use seeds::{
-    analyze_drum_reference_seeds, build_drum_candidate_genomes_with_probe, build_drum_filter_grid,
-    build_drum_rm_sync_full_grid, drum_base_key, make_drum_genome, mutate_drum_wt_structural,
-    screen_filter_grid_for_bases, DrumBaseKey,
+    analyze_drum_reference_seeds, build_drum_candidate_genomes_no_mod, build_drum_filter_grid,
+    drum_base_key, make_drum_genome, mutate_drum_wt_structural, screen_filter_grid_for_bases,
+    strip_drum_mod_bits, DrumBaseKey,
 };
 
 pub use optimize_1v::optimize_drum_patch_ex;
