@@ -270,20 +270,12 @@ public sealed class ConversionPipeline
             if (srQuantizeStep > 0)
                 CompactMinorSrChanges(chRowsList, alloc.Instruments, srQuantizeStep);
 
-            if (!opts.TrackerTempo.HasValue)
-            {
-                var (compRows, compTot, nHalved) = Expression.CompactEvenBarsMultirate(
-                    chRowsList, totRows, detectedBarRows, alloc.Tables, multispeed, alloc.Instruments);
-                chRowsList = compRows;
-                totRows = compTot;
-                if (nHalved > 0)
-                    log($"  [Multi-Rate Grid] {nHalved} Takte verlustfrei halbiert (-> {totRows} Rows).");
-            }
-
             List<List<TrackerRow>> patterns;
             List<byte[]> chOrders;
             int optPatternLen;
             double bestReuse;
+            List<InstrumentDef> runInsts = alloc.Instruments;
+            SongTables runTables = alloc.Tables;
             int placedMelodicCount = alloc.PlacedSourceMelodicCount;
             int placedDrumCount = alloc.PlacedSourceDrumCount;
             if (opts.MutableArrangement is { Patterns.Count: > 0 } mutArr)
@@ -291,21 +283,93 @@ public sealed class ConversionPipeline
                 (patterns, chOrders, var mutChRows, totRows, optPatternLen, bestReuse) = BuildAndPruneMutableArrangement(
                     mutArr, numCh, trueSecPerRow, opts.VideoStandard, multispeed, opts.TrackerOverrides, injectInitialTempo: false);
                 chRowsList = mutChRows.Select(c => c.ToList()).ToList();
-                (placedMelodicCount, placedDrumCount) = CountMutableArrangementNoteOns(chRowsList, alloc.Instruments);
+                (placedMelodicCount, placedDrumCount) = CountMutableArrangementNoteOns(chRowsList, runInsts);
             }
             else
             {
-                (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
-                    chRowsList, totRows, opts.PatternLen, alloc.Instruments, alloc.Tables, opts.ChannelPatternLens);
+                static int ComputePackedBytesCost(List<List<TrackerRow>> pats, List<byte[]> ords, SongTables tbls)
+                {
+                    var usedInsts = new HashSet<byte>();
+                    int patBytes = 0;
+                    foreach (var p in pats)
+                    {
+                        patBytes += PatternOptimizer.EstimateGt2PackedBytes(p);
+                        foreach (var r in p)
+                        {
+                            if (r.Inst > 0)
+                                usedInsts.Add(r.Inst);
+                        }
+                    }
+                    return patBytes
+                        + 2 * pats.Count
+                        + ords.Sum(o => o.Length)
+                        + 2 * tbls.StL.Count
+                        + 25 * Math.Min(usedInsts.Count, Gt2Constants.MaxInstruments);
+                }
+
+                (List<List<TrackerRow>> Patterns, List<byte[]> ChOrders, int OptPatternLen, double ReusePct)? baseOpt = null;
+                InvalidOperationException? baseErr = null;
+                try
+                {
+                    baseOpt = PatternOptimizer.OptimizePatternsAndOrderlists(
+                        chRowsList, totRows, opts.PatternLen, runInsts, runTables, opts.ChannelPatternLens);
+                }
+                catch (InvalidOperationException ex) when (!opts.TrackerTempo.HasValue
+                    && ex.Message.Contains("Could not find a valid pattern configuration"))
+                {
+                    baseErr = ex;
+                }
+
+                var chosenOpt = baseOpt;
+                if (!opts.TrackerTempo.HasValue)
+                {
+                    var compRowsIn = chRowsList.Select(c => c.ToList()).ToList();
+                    var compInsts = runInsts.Select(i => i.Clone()).ToList();
+                    var compTables = runTables.Clone();
+                    var (compRows, compTot, nHalved) = Expression.CompactEvenBarsMultirate(
+                        compRowsIn, totRows, detectedBarRows, compTables, multispeed, compInsts);
+                    if (nHalved > 0)
+                    {
+                        try
+                        {
+                            var compOpt = PatternOptimizer.OptimizePatternsAndOrderlists(
+                                compRows, compTot, opts.PatternLen, compInsts, compTables, opts.ChannelPatternLens);
+                            int compCost = ComputePackedBytesCost(compOpt.Patterns, compOpt.ChOrders, compTables);
+                            int? baseCost = baseOpt is { } bo ? ComputePackedBytesCost(bo.Patterns, bo.ChOrders, runTables) : null;
+                            if (baseCost is null || compCost < baseCost.Value)
+                            {
+                                chRowsList = compRows;
+                                totRows = compTot;
+                                runInsts = compInsts;
+                                runTables = compTables;
+                                chosenOpt = compOpt;
+                                log($"  [Multi-Rate Grid] {nHalved} Takte verlustfrei halbiert (-> {totRows} Rows).");
+                            }
+                            else
+                            {
+                                log($"  [Multi-Rate Grid] {nHalved} Takte verworfen (GTS5-Bytes {compCost} >= {baseCost.Value}).");
+                            }
+                        }
+                        catch (InvalidOperationException ex) when (baseOpt is not null
+                            && ex.Message.Contains("Could not find a valid pattern configuration"))
+                        {
+                            log($"  [Multi-Rate Grid] {nHalved} Takte verworfen ({ex.Message}).");
+                        }
+                    }
+                }
+
+                if (chosenOpt is null)
+                    throw baseErr!;
+                (patterns, chOrders, optPatternLen, bestReuse) = chosenOpt.Value;
             }
 
             var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-                alloc.Instruments, patterns, alloc.Tables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc, orderLists: chOrders);
+                runInsts, patterns, runTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc, orderLists: chOrders);
             var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
                 pInsts, pPats, pTables, [chOrders], log, reserveEmptyForTripleSid: numSids == 3);
 
             return new PipelineRunOutput(
-                qEvs, totRows, chRowsList, alloc.Instruments, lowInsts, lowPats, chOrders, lowTables,
+                qEvs, totRows, chRowsList, runInsts, lowInsts, lowPats, chOrders, lowTables,
                 estSec, tempoLog, optPatternLen, bestReuse,
                 placedMelodicCount, placedDrumCount);
         }

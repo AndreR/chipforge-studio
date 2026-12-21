@@ -325,8 +325,20 @@ public static class TablePruner
             }
             if ((ia.GateTimer & 0xC0) != (ib.GateTimer & 0xC0))
                 d += 4.0;
-            d += Math.Abs((ia.Ad >> 4) - (ib.Ad >> 4)) * 1.2 + Math.Abs((ia.Ad & 0xF) - (ib.Ad & 0xF)) * 0.4;
-            d += Math.Abs((ia.Sr >> 4) - (ib.Sr >> 4)) * 0.8 + Math.Abs((ia.Sr & 0xF) - (ib.Sr & 0xF)) * 0.4;
+            int aA = (ia.Ad >> 4) & 0xF;
+            int aB = (ib.Ad >> 4) & 0xF;
+            int dA = ia.Ad & 0xF;
+            int dB = ib.Ad & 0xF;
+            int sA = (ia.Sr >> 4) & 0xF;
+            int sB = (ib.Sr >> 4) & 0xF;
+            int rA = ia.Sr & 0xF;
+            int rB = ib.Sr & 0xF;
+            double decayWeight = (15 - Math.Min(sA, sB)) / 15.0;
+            d += Math.Abs(Math.Log2(FilterMaskAndCoherencePrimitives.SidAttackSecTable[aA]
+                / FilterMaskAndCoherencePrimitives.SidAttackSecTable[aB])) * 0.8;
+            d += Math.Abs(Math.Log2(Stage3Fx.SidRelSecTable[dA] / Stage3Fx.SidRelSecTable[dB])) * 1.0 * decayWeight;
+            d += Math.Abs(sA - sB) * 0.8;
+            d += Math.Abs(Math.Log2(Stage3Fx.SidRelSecTable[rA] / Stage3Fx.SidRelSecTable[rB])) * 0.5;
             if (ia.PtPtr != ib.PtPtr)
                 d += 1.5;
             return d;
@@ -537,27 +549,54 @@ public static class TablePruner
                 .OrderBy(y => SiblingDist(candSrc, y))
                 .First();
 
-            // Never widen a narrower static $D417 filter mask (e.g. 0x04 -> 0x07) within the same
-            // family when merging the wider sibling into the narrower one is safe: keeping the
-            // strict-subset mask prevents a filtered drum from hijacking adjacent melodic voices.
-            // Sub-layer references are remapped afterward by ResolveCollapsedInst; guard against
-            // flipping into a non-candidate (e.g. GetPtr==0 during >255 table overflow) or creating
-            // a direct parent->parent self-reference.
+            // Preserve (1) a narrower static $D417 filter mask (e.g. 0x04 over 0x07) so a filtered
+            // drum never hijacks adjacent melodic voices, and (2) for hardware-identical clones of
+            // the same family (e.g. tempo-baked siblings), whichever decay lies closer in
+            // logarithmic SID time to the un-trimmed family base instrument (when its decay is active).
             if (famSiblings.Count > 0
                 && instById.TryGetValue(candSrc, out var srcIns)
                 && instById.TryGetValue(bestDst, out var dstIns)
-                && srcIns.FtPtr != dstIns.FtPtr
                 && (candidateSet is null || candidateSet.Contains(bestDst))
                 && !HasDirectSubLayerRef(candSrc, bestDst)
                 && !(bestDst == 1 && needsDefaultInst1)
-                && !IsProtectedRoleInst(bestDst))
+                && !IsProtectedSpecialInst(bestDst, subLayerIds)
+                && !(manualInstrumentIds is not null
+                    && manualInstrumentIds.Contains(bestDst)
+                    && !manualInstrumentIds.Contains(candSrc)))
             {
-                var fa = TryReadStaticFilter(ftL, ftR, srcIns.FtPtr);
-                var fb = TryReadStaticFilter(ftL, ftR, dstIns.FtPtr);
-                if (fa.Ok && fb.Ok && fa.Mode == fb.Mode && fa.Mask != 0 && fa.Mask != fb.Mask
-                    && (fa.Mask & fb.Mask) == fa.Mask)
+                if (srcIns.FtPtr != dstIns.FtPtr)
                 {
-                    return (bestDst, candSrc);
+                    var fa = TryReadStaticFilter(ftL, ftR, srcIns.FtPtr);
+                    var fb = TryReadStaticFilter(ftL, ftR, dstIns.FtPtr);
+                    if (fa.Ok && fb.Ok && fa.Mode == fb.Mode && fa.Mask != 0 && fa.Mask != fb.Mask
+                        && (fa.Mask & fb.Mask) == fa.Mask)
+                    {
+                        return (bestDst, candSrc);
+                    }
+                }
+                else if (srcIns.BakedFromInstId > 0
+                    && srcIns.WtPtr == dstIns.WtPtr
+                    && srcIns.PtPtr == dstIns.PtPtr
+                    && srcIns.StPtr == dstIns.StPtr
+                    && srcIns.FirstWave == dstIns.FirstWave
+                    && srcIns.GateTimer == dstIns.GateTimer
+                    && srcIns.VibDelay == dstIns.VibDelay
+                    && srcIns.IsPerNoteFilter == dstIns.IsPerNoteFilter
+                    && (srcIns.Ad >> 4) == (dstIns.Ad >> 4)
+                    && srcIns.Sr == dstIns.Sr
+                    && (srcIns.Sr >> 4) < 15
+                    && (srcIns.Ad & 0xF) != (dstIns.Ad & 0xF)
+                    && instById.TryGetValue(srcFam, out var baseIns)
+                    && (baseIns.Sr >> 4) < 15
+                    && (baseIns.Ad >> 4) == (srcIns.Ad >> 4))
+                {
+                    int baseD = baseIns.Ad & 0xF;
+                    double srcBaseDiff = Math.Abs(Math.Log2(Stage3Fx.SidRelSecTable[srcIns.Ad & 0xF] / Stage3Fx.SidRelSecTable[baseD]));
+                    double dstBaseDiff = Math.Abs(Math.Log2(Stage3Fx.SidRelSecTable[dstIns.Ad & 0xF] / Stage3Fx.SidRelSecTable[baseD]));
+                    if (srcBaseDiff < dstBaseDiff)
+                    {
+                        return (bestDst, candSrc);
+                    }
                 }
             }
             return (candSrc, bestDst);

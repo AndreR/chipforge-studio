@@ -721,4 +721,113 @@ public class SidTablesAndPrunerTests
         Assert.Equal(2, prunedUnset.Count);
         Assert.Contains(prunedUnset, i => i.Name == "Holzfloete");
     }
+
+    private static (List<InstrumentDef> Insts, List<List<TrackerRow>> Pats, SongTables Tables) BuildOver63DecayFlipFixture(
+        byte baseSr,
+        byte trimGateTimer = 7,
+        byte trimPtPtr = 0)
+    {
+        var tables = new SongTables();
+        tables.WtL.AddRange([0x11, 0xFF]);
+        tables.WtR.AddRange([0x00, 0x00]);
+        tables.PtL.AddRange([0x01, 0xFF]);
+        tables.PtR.AddRange([0x00, 0x00]);
+
+        // 1..61: unique dummy instruments so total used == 64 (forces 1 merge to 63).
+        var insts = new List<InstrumentDef>();
+        var pat = new List<TrackerRow>();
+        for (int i = 1; i <= 61; i++)
+        {
+            insts.Add(new InstrumentDef
+            {
+                Id = i,
+                Name = $"D{i:00}",
+                Ad = (byte)(((i % 16) << 4) | (i % 16)),
+                Sr = (byte)(((i / 4) << 4) | ((i * 3) % 16)),
+                WtPtr = 1,
+                FirstWave = (byte)(0x10 + ((i % 4) << 4)),
+                GateTimer = 7,
+            });
+            for (int k = 0; k < 20; k++)
+                pat.Add(new TrackerRow { Note = 0x70, Inst = (byte)i });
+        }
+
+        // 62: Family root (Ocarina base), 63: trimmed clone (higher count), 64: tempo-baked base-decay clone (lower count).
+        insts.Add(new InstrumentDef
+        {
+            Id = 62,
+            Name = "BaseOc",
+            Ad = 0x2F,
+            Sr = baseSr,
+            WtPtr = 1,
+            PtPtr = 0,
+            GateTimer = 7,
+            FirstWave = 0x11,
+        });
+        insts.Add(new InstrumentDef
+        {
+            Id = 63,
+            Name = "TrimOc",
+            Ad = 0x2C,
+            Sr = 0x25,
+            WtPtr = 1,
+            PtPtr = trimPtPtr,
+            GateTimer = trimGateTimer,
+            FirstWave = 0x11,
+            BakedFromInstId = 62,
+        });
+        insts.Add(new InstrumentDef
+        {
+            Id = 64,
+            Name = "TempOc",
+            Ad = 0x2F,
+            Sr = 0x25,
+            WtPtr = 1,
+            PtPtr = 0,
+            GateTimer = 7,
+            FirstWave = 0x11,
+            BakedFromInstId = 62,
+        });
+
+        for (int k = 0; k < 10; k++)
+            pat.Add(new TrackerRow { Note = 0x80, Inst = 62 });
+        for (int k = 0; k < 5; k++)
+            pat.Add(new TrackerRow { Note = 0x82, Inst = 63 });
+        pat.Add(new TrackerRow { Note = 0x84, Inst = 64 });
+
+        return (insts, [pat], tables);
+    }
+
+    [Fact]
+    public void DecayFlip_PreservesBaseDecayOverTrimmedSibling()
+    {
+        var (insts, pats, tables) = BuildOver63DecayFlipFixture(baseSr: 0x85);
+        var (pruned, _, _) = TablePruner.PruneUnusedInstrumentsAndTables(insts, pats, tables, multispeed: 4);
+
+        Assert.Equal(63, pruned.Count);
+        Assert.Contains(pruned, i => i.Name == "TempOc" && i.Ad == 0x2F && i.Sr == 0x25);
+        Assert.DoesNotContain(pruned, i => i.Name == "TrimOc");
+    }
+
+    [Fact]
+    public void DecayFlip_DoesNotFlipWhenBaseSustainIsMax()
+    {
+        var (insts, pats, tables) = BuildOver63DecayFlipFixture(baseSr: 0xF5);
+        var (pruned, _, _) = TablePruner.PruneUnusedInstrumentsAndTables(insts, pats, tables, multispeed: 4);
+
+        Assert.Equal(63, pruned.Count);
+        Assert.Contains(pruned, i => i.Name == "TrimOc" && i.Ad == 0x2C && i.Sr == 0x25);
+        Assert.DoesNotContain(pruned, i => i.Name == "TempOc");
+    }
+
+    [Fact]
+    public void DecayFlip_DoesNotFlipWhenHardwareFieldsDiffer()
+    {
+        var (insts, pats, tables) = BuildOver63DecayFlipFixture(baseSr: 0x85, trimGateTimer: 6, trimPtPtr: 1);
+        var (pruned, _, _) = TablePruner.PruneUnusedInstrumentsAndTables(insts, pats, tables, multispeed: 4);
+
+        Assert.Equal(63, pruned.Count);
+        Assert.Contains(pruned, i => i.Name == "TrimOc" && i.Ad == 0x2C && i.Sr == 0x25);
+        Assert.DoesNotContain(pruned, i => i.Name == "TempOc");
+    }
 }
