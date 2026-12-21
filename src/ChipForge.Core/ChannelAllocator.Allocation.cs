@@ -264,6 +264,14 @@ public static partial class ChannelAllocator
                             int target = n > 0 ? startPtr + n - 1 : 0;
                             tables.AppendWtJump(target);
                         }
+                        else if (w == 0xF8)
+                        {
+                            int target = n > 0 ? startPtr + n - 1 : 0;
+                            tables.WtL.Add(0xF8);
+                            tables.WtR.Add(target is > 0 and <= Gt2Constants.MaxTableRows ? (byte)target : (byte)0x00);
+                            if (target > 0)
+                                tables.WtJumpTargets[tables.WtL.Count] = target;
+                        }
                         else
                         {
                             tables.WtL.Add(w);
@@ -2111,7 +2119,7 @@ public static partial class ChannelAllocator
                     continue;
                 }
 
-                // All 3 channels at `row` already have a non-zero Cmd: try baking CmdSetSr into an instrument clone (< 63 instruments).
+                // All 3 channels at `row` already have a non-zero Cmd: try baking CmdSetSr into an instrument clone (up to byte.MaxValue instruments).
                 bool placedByBake = false;
                 foreach (int c in chipChs)
                 {

@@ -914,10 +914,19 @@ public sealed class Stage3QualityOverhaulTests
         var denseInstPhrases = SongMixPostOptimizer.BuildInstrumentPhraseMap(
             [densePhrase], melEvMap, fullInstruments, new Dictionary<int, Stage3Fx.DryTwinFallback>(), percMap);
         Assert.Equal(63, denseInstPhrases.Count);
+        // Explicit maxInstruments: Gt2Constants.MaxInstruments still enforces the cap when requested:
         int blockedClone = SongMixPostOptimizer.CloneInstrumentForPhrase(
             origId: 72, trackIndex: 0, chipIdx: 0, densePhrase,
             fullInstruments, new Dictionary<int, Stage3Fx.DryTwinFallback>(),
-            new Dictionary<int, int>(), new Dictionary<int, int>(), melEvMap, denseInstPhrases);
+            new Dictionary<int, int>(), new Dictionary<int, int>(), melEvMap, denseInstPhrases,
+            maxInstruments: Gt2Constants.MaxInstruments);
         Assert.Equal(0, blockedClone);
+
+        // Default maxInstruments is now byte.MaxValue (TablePruner compacts >63 at .sng export):
+        int allowedAbove63 = SongMixPostOptimizer.CloneInstrumentForPhrase(
+            origId: 72, trackIndex: 0, chipIdx: 0, densePhrase,
+            fullInstruments, new Dictionary<int, Stage3Fx.DryTwinFallback>(),
+            new Dictionary<int, int>(), new Dictionary<int, int>(), melEvMap, denseInstPhrases);
+        Assert.Equal(141, allowedAbove63);
     }
 }

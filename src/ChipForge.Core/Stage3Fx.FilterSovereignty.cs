@@ -2693,7 +2693,7 @@ public static partial class Stage3Fx
             if (origDef is null)
                 return origInstId;
 
-            if (activeUsedInstIds.Count >= Gt2Constants.MaxInstruments || maxInstId >= byte.MaxValue)
+            if (activeUsedInstIds.Count >= byte.MaxValue || maxInstId >= byte.MaxValue)
             {
                 if (dryMap is not null
                     && dryMap.TryGetValue(origInstId, out var fbDry)

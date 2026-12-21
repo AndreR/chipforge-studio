@@ -1006,6 +1006,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
                                 for (int li = 0; li < extraArr.Length; li++)
                                 {
+                                    if (instruments.Count >= byte.MaxValue)
+                                        break;
                                     var (lg, lf, lDet, lVol) = extraArr[li];
                                     int layerChipIdx = (entryChipIdx + li + 1) % chipModels.Length;
                                     bool layerIs6581Chip = chipModels[layerChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);

@@ -1,4 +1,5 @@
 using ChipForge.Core;
+using ChipForge.Core.Autotune;
 
 namespace ChipForge.Tests;
 
@@ -250,15 +251,23 @@ public class SidTablesAndPrunerTests
             (Gt2Constants.TableEndJump, 0x02), // local 1-based target 2 -> global startPtr + 1 (> 255)
         };
 
+        var f8Wt = new List<(byte Wave, byte Note)>
+        {
+            (Gt2Constants.WaveSaw | Gt2Constants.WaveGate, 0x00),
+            (0xF8, 0x01), // local 1-based 0xF8 jump target 1 -> global startPtr (> 255)
+        };
+
         var preseededInsts = new List<InstrumentDef>
         {
             new() { Id = 1, Name = "Pad", Ad = 0x09, Sr = 0xA8, BaseProg = 0 },
             new() { Id = 2, Name = "Loop", Ad = 0x09, Sr = 0xA8, BaseProg = 0 },
+            new() { Id = 3, Name = "F8Jump", Ad = 0x09, Sr = 0xA8, BaseProg = 0 },
         };
         var preseededWts = new Dictionary<int, IReadOnlyList<(byte Wave, byte Note)>>
         {
             [1] = padWt,
             [2] = loopWt,
+            [3] = f8Wt,
         };
 
         var events = new List<QuantizedEvent>
@@ -282,5 +291,127 @@ public class SidTablesAndPrunerTests
         Assert.True(res.Tables.WtJumpTargets.TryGetValue(jumpRow1Based, out int symTarget));
         Assert.Equal(expectedTarget, symTarget);
         Assert.True(symTarget > Gt2Constants.MaxTableRows);
+
+        int f8Ptr = res.Instruments[2].WtPtr;
+        int f8JumpRow1Based = f8Ptr + 1;
+        Assert.Equal((byte)0xF8, res.Tables.WtL[f8JumpRow1Based - 1]);
+        Assert.Equal((byte)0x00, res.Tables.WtR[f8JumpRow1Based - 1]);
+        Assert.True(res.Tables.WtJumpTargets.TryGetValue(f8JumpRow1Based, out int f8SymTarget));
+        Assert.Equal(f8Ptr, f8SymTarget);
+        Assert.True(f8SymTarget > Gt2Constants.MaxTableRows);
+
+        // Compacting a snapshot referencing the >255 preseeded instruments must produce valid 6502 tables <= 255.
+        var snapRows = new TrackerRow[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            snapRows[c] = new TrackerRow[8];
+            for (int r = 0; r < 8; r++)
+                snapRows[c][r] = TrackerRow.Empty;
+        }
+        snapRows[0][0] = new TrackerRow { Note = 0x90, Inst = 2 };
+        snapRows[1][0] = new TrackerRow { Note = 0x94, Inst = 3 };
+        var (snapInsts, _, snapTables) = TablePruner.CompactForPlaybackSnapshot(
+            res.Instruments, snapRows, 8, res.Tables, multispeed: 1);
+        Assert.True(snapTables.WtL.Count <= Gt2Constants.MaxTableRows);
+        TablePruner.Validate6502Tables(snapTables, snapInsts, throwOnNoWaveform: true);
+    }
+
+    [Fact]
+    public void PruneUnusedInstrumentsAndTables_Above63AndTableOverflow_ProtectsSpecialInstsAndRemapsSubLayers()
+    {
+        var tables = new SongTables();
+        var insts = new List<InstrumentDef>();
+        var pat = new List<TrackerRow>();
+
+        // 60 regular melodic instruments with distinct 5-row wavetables -> 300 WT rows (> 255 table overflow!)
+        // UsageCount = 1 so they are valid merge candidates before special instruments.
+        for (int i = 1; i <= 60; i++)
+        {
+            int wp = tables.WtL.Count + 1;
+            tables.WtL.AddRange([0x41, (byte)(0x01 + (i % 7)), 0x41, (byte)(0x02 + ((i * 3) % 11)), 0xFF]);
+            tables.WtR.AddRange([(byte)(i % 12), (byte)((i * 2) % 12), (byte)((i * 5) % 12), (byte)((i * 7) % 12), 0x00]);
+            insts.Add(new InstrumentDef { Id = i, Name = $"Mel{i}", Ad = (byte)(0x08 + (i % 5)), Sr = (byte)(0x40 + (i % 10) * 16), WtPtr = wp, FirstWave = 0x07, BaseProg = i % 8 });
+            pat.Add(new TrackerRow { Note = 0x90, Inst = (byte)i });
+        }
+
+        int AddSmallWt(byte wave, byte note)
+        {
+            int wp = tables.WtL.Count + 1;
+            tables.WtL.AddRange([wave, 0xFF]);
+            tables.WtR.AddRange([note, 0x00]);
+            return wp;
+        }
+
+        // Protected special instruments (ids 61..65) + sub-layer target (66) -> total 66 > 63 AND WTBL > 255!
+        insts.Add(new InstrumentDef { Id = 61, Name = "RmMod", Ad = 0x00, Sr = 0x00, WtPtr = AddSmallWt(0x10, 0x00), FirstWave = 0x08, IsRingmodModulator = true });
+        insts.Add(new InstrumentDef { Id = 62, Name = "RmCar", Ad = 0x09, Sr = 0xA8, WtPtr = AddSmallWt(0x15, 0x00), FirstWave = 0x07, IsRingmodCarrier = true });
+        insts.Add(new InstrumentDef { Id = 63, Name = "Chord", Ad = 0x09, Sr = 0xA8, WtPtr = AddSmallWt(0x41, 0x04), FirstWave = 0x07, IsChord = true });
+        insts.Add(new InstrumentDef { Id = 64, Name = "Combo", Ad = 0x09, Sr = 0xA8, WtPtr = AddSmallWt(0x21, 0x07), FirstWave = 0x07, IsSongLocalCombo = true });
+        insts.Add(new InstrumentDef { Id = 66, Name = "SubLayer", Ad = 0x0A, Sr = 0xB8, WtPtr = AddSmallWt(0x41, 0x0C), FirstWave = 0x07, BaseProg = 50 });
+        insts.Add(new InstrumentDef
+        {
+            Id = 65,
+            Name = "LayeredLead",
+            Ad = 0x09,
+            Sr = 0xC8,
+            WtPtr = AddSmallWt(0x41, 0x00),
+            FirstWave = 0x07,
+            BaseProg = 80,
+            DualLayerInstId = 66,
+            ExtraLayers = [new ExtraVoiceLayerSpec(InstId: 66, CrossChip: true, TargetChipOffset: 1, DetuneCents: 6f, LayerVol: 12)],
+        });
+        foreach (int id in new[] { 61, 62, 63, 64, 65, 66 })
+            pat.Add(new TrackerRow { Note = 0x90, Inst = (byte)id });
+
+        var (prunedInsts, _, prunedTables) = TablePruner.PruneUnusedInstrumentsAndTables(insts, [pat], tables, multispeed: 1);
+
+        Assert.InRange(prunedInsts.Count, 1, Gt2Constants.MaxInstruments);
+        Assert.InRange(prunedTables.WtL.Count, 1, Gt2Constants.MaxTableRows);
+        Assert.Contains(prunedInsts, i => i.IsRingmodModulator);
+        Assert.Contains(prunedInsts, i => i.IsRingmodCarrier);
+        Assert.Contains(prunedInsts, i => i.IsChord);
+        Assert.Contains(prunedInsts, i => i.IsSongLocalCombo);
+
+        var lead = Assert.Single(prunedInsts, i => i.Name == "LayeredLead");
+        Assert.True(lead.DualLayerInstId >= 1 && lead.DualLayerInstId <= prunedInsts.Count);
+        Assert.NotNull(lead.ExtraLayers);
+        Assert.Single(lead.ExtraLayers!);
+        Assert.True(lead.ExtraLayers[0].InstId >= 1 && lead.ExtraLayers[0].InstId <= prunedInsts.Count);
+        TablePruner.Validate6502Tables(prunedTables, prunedInsts, throwOnNoWaveform: true);
+    }
+
+    [Fact]
+    public void ExportGenomeAsInstrument_At254WithMultipleExtraLayers_CapsAt255WithoutTableLeak()
+    {
+        var instruments = new List<InstrumentDef>(byte.MaxValue);
+        for (int i = 1; i <= 254; i++)
+            instruments.Add(new InstrumentDef { Id = i, Name = $"I{i}", Ad = 0x09, Sr = 0x88, WtPtr = 1 });
+
+        var tables = new SongTables();
+        var emitter = new TableEmitter();
+        var genome = new NativeSidGenome
+        {
+            Ad = 0x09,
+            Sr = 0xA8,
+            GateTimer = 0x02,
+            FirstWave = 0x07,
+            WtLen = 1,
+        };
+
+        int? first = GenomeTables.ExportGenomeAsInstrument(instruments, tables, emitter, in genome, "Layer1", baseProg: 0);
+        int wtCountAt255 = tables.WtL.Count;
+        int ptCountAt255 = tables.PtL.Count;
+        int ftCountAt255 = tables.FtL.Count;
+        int stCountAt255 = tables.StL.Count;
+        int? second = GenomeTables.ExportGenomeAsInstrument(instruments, tables, emitter, in genome, "Layer2", baseProg: 0);
+
+        Assert.Equal(byte.MaxValue, first);
+        Assert.Null(second);
+        Assert.Equal(byte.MaxValue, instruments.Count);
+        Assert.All(instruments, i => Assert.InRange(i.Id, 1, byte.MaxValue));
+        Assert.Equal(wtCountAt255, tables.WtL.Count);
+        Assert.Equal(ptCountAt255, tables.PtL.Count);
+        Assert.Equal(ftCountAt255, tables.FtL.Count);
+        Assert.Equal(stCountAt255, tables.StL.Count);
     }
 }

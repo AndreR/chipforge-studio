@@ -383,15 +383,43 @@ public static class TablePruner
             }
         }
 
+        HashSet<int> CollectReferencedSubLayerIds(IEnumerable<int> ids)
+        {
+            var refs = new HashSet<int>();
+            foreach (int id in ids)
+            {
+                if (!instById.TryGetValue(id, out var d))
+                    continue;
+                if (d.DualLayerInstId > 0)
+                    refs.Add(d.DualLayerInstId);
+                if (d.ExtraLayers is { Count: > 0 } extras)
+                {
+                    foreach (var ex in extras)
+                    {
+                        if (ex.InstId > 0)
+                            refs.Add(ex.InstId);
+                    }
+                }
+            }
+            return refs;
+        }
+
+        bool IsProtectedSpecialInst(int id, HashSet<int> subLayerIds) =>
+            subLayerIds.Contains(id)
+            || (instById.TryGetValue(id, out var d)
+                && (d.IsRingmodModulator || d.IsRingmodCarrier || d.IsChord || d.IsSongLocalCombo));
+
         var mergeMap = new Dictionary<int, int>();
         if (usedInstIds.Count > 63)
         {
             var activeIds = new List<int>(usedInstIds);
             while (activeIds.Count > 63)
             {
+                var subLayerIds = CollectReferencedSubLayerIds(activeIds);
                 int candSrc = activeIds
                     .OrderBy(x => (x == 1 && needsDefaultInst1) ? 1 : 0)
                     .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (instById.TryGetValue(x, out var candIns) && candIns.IsAutotunedPerc)) ? 1 : 0)
+                    .ThenBy(x => IsProtectedSpecialInst(x, subLayerIds) ? 1 : 0)
                     .ThenBy(x => instCounts.GetValueOrDefault(x))
                     .First();
 
@@ -924,9 +952,11 @@ public static class TablePruner
                 if (cands.Count < 2)
                     break;
 
+                var subLayerIds = CollectReferencedSubLayerIds(activeIds);
                 int candSrc = cands
                     .OrderBy(x => (x == 1 && needsDefaultInst1) ? 1 : 0)
                     .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (instById.TryGetValue(x, out var d) && d.IsAutotunedPerc)) ? 1 : 0)
+                    .ThenBy(x => IsProtectedSpecialInst(x, subLayerIds) ? 1 : 0)
                     .ThenBy(x => instCounts.GetValueOrDefault(x))
                     .First();
 
@@ -935,6 +965,7 @@ public static class TablePruner
                     .OrderBy(y => InstDist(candSrc, y))
                     .First();
 
+                mergeMap[candSrc] = bestDst;
                 instCounts[bestDst] = instCounts.GetValueOrDefault(bestDst) + instCounts.GetValueOrDefault(candSrc);
                 activeIds.Remove(candSrc);
 

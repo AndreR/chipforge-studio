@@ -802,6 +802,9 @@ public static class GenomeTables
         bool forcePulseTable = false,
         int midiPitch = 60)
     {
+        if (instruments.Count >= byte.MaxValue)
+            return null;
+
         int wtPtr = emitter.AppendWavetable(tables, in g);
         int ptPtr = (forcePulseTable || GenomeUsesPulse(in g) || g.PtLen > 0) ? emitter.AppendPulseTable(tables, in g) : 0;
 

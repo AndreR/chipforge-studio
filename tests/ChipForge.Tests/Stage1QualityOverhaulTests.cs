@@ -143,7 +143,7 @@ public sealed class Stage1QualityOverhaulTests
     }
 
     [Fact]
-    public void GetOrCreateSectionManagedClone_NeverMapsAutotunedPercToHolzfloeteWhenAt63Capacity()
+    public void GetOrCreateSectionManagedClone_NeverMapsAutotunedPercToHolzfloeteWhenAt255Capacity()
     {
         var tables = new SongTables();
         tables.WtL.Add(0x41); tables.WtR.Add(0x00); tables.AppendWtJump(0);
@@ -156,15 +156,68 @@ public sealed class Stage1QualityOverhaulTests
         tables.FtL.Add(0x00); tables.FtR.Add(0xC0);
         tables.AppendFtJump(0);
 
-        // Fill instruments to MaxInstruments (63) with Id=1 'Holzfloete' (BaseProg=null, FtPtr=0).
+        // Fill instruments to byte.MaxValue (255) with Id=1 'Holzfloete' (BaseProg=null, FtPtr=0).
+        var instruments = new List<InstrumentDef>(byte.MaxValue)
+        {
+            new() { Id = 1, Name = "Holzfloete", Ad = 0x1A, Sr = 0xE6, WtPtr = 1, FtPtr = 0, BaseProg = null },
+        };
+        for (int id = 2; id <= 253; id++)
+            instruments.Add(new InstrumentDef { Id = id, Name = $"Filler{id}", Ad = 0x09, Sr = 0xA8, WtPtr = 1, FtPtr = 0, BaseProg = 10 });
+
+        // Id=254 melodic filtered owner, Id=255 autotuned filtered drum (BaseProg == null!)
+        instruments.Add(new InstrumentDef { Id = 254, Name = "SF Lead", Ad = 0x09, Sr = 0xA8, WtPtr = 1, FtPtr = fp1, IsPerNoteFilter = true, IsAutotunedMelodic = true, BaseProg = 87 });
+        instruments.Add(new InstrumentDef { Id = 255, Name = "SF Dr Pedal Hi-", Ad = 0x06, Sr = 0x47, WtPtr = 1, FtPtr = fp2, IsPerNoteFilter = true, IsAutotunedPerc = true, BaseProg = null });
+
+        const int totalRows = 260;
+        var chRows = new TrackerRow[3][];
+        var chActiveEv = new QuantizedEvent?[3][];
+        for (int c = 0; c < 3; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = TrackerRow.Empty;
+        }
+        // Row 0 conflict: Lead (fp1) on Ch0 + Drum (fp2) on Ch2; Row 4 second drum hit so IsSafeToClearFtPtr returns false.
+        chRows[0][0] = new TrackerRow { Note = 0x70, Inst = 254 };
+        chRows[2][0] = new TrackerRow { Note = 0x60, Inst = 255 };
+        chRows[2][4] = new TrackerRow { Note = 0x60, Inst = 255 };
+        // Reference all remaining 253 filler instruments (Id=1..253) on later rows so all 255 slots are genuinely active.
+        for (int id = 1; id <= 253; id++)
+            chRows[1][5 + id] = new TrackerRow { Note = 0x60, Inst = (byte)id };
+
+        var origInstFp = new Dictionary<int, int> { [254] = fp1, [255] = fp2 };
+        Stage3Fx.ApplyStage3FilterSovereignty(
+            chRows, chActiveEv, totalRows: totalRows, instruments, tables, origInstFp,
+            secFtMap: null, getSecIdFn: _ => 0);
+
+        Assert.NotEqual((byte)1, chRows[2][0].Inst);
+        Assert.Equal((byte)255, chRows[2][0].Inst);
+        // Verify Stage3 actually neutralized the conflicting drum filter instead of being a no-op:
+        Assert.Equal(0, instruments[254].FtPtr);
+        Assert.False(instruments[254].IsPerNoteFilter);
+    }
+
+    [Fact]
+    public void GetOrCreateSectionManagedClone_ClonesAbove63WithoutClearingOrigFtPtr()
+    {
+        var tables = new SongTables();
+        tables.WtL.Add(0x41); tables.WtR.Add(0x00); tables.AppendWtJump(0);
+        int fp1 = tables.FtL.Count + 1;
+        tables.FtL.Add(Gt2Constants.FilterLp); tables.FtR.Add(0x57);
+        tables.FtL.Add(0x00); tables.FtR.Add(0x30);
+        tables.AppendFtJump(0);
+        int fp2 = tables.FtL.Count + 1;
+        tables.FtL.Add(Gt2Constants.FilterHp); tables.FtR.Add(0x47);
+        tables.FtL.Add(0x00); tables.FtR.Add(0xC0);
+        tables.AppendFtJump(0);
+
         var instruments = new List<InstrumentDef>(Gt2Constants.MaxInstruments)
         {
             new() { Id = 1, Name = "Holzfloete", Ad = 0x1A, Sr = 0xE6, WtPtr = 1, FtPtr = 0, BaseProg = null },
         };
         for (int id = 2; id <= 61; id++)
             instruments.Add(new InstrumentDef { Id = id, Name = $"Filler{id}", Ad = 0x09, Sr = 0xA8, WtPtr = 1, FtPtr = 0, BaseProg = 10 });
-
-        // Id=62 melodic filtered owner, Id=63 autotuned filtered drum (BaseProg == null!)
         instruments.Add(new InstrumentDef { Id = 62, Name = "SF Lead", Ad = 0x09, Sr = 0xA8, WtPtr = 1, FtPtr = fp1, IsPerNoteFilter = true, IsAutotunedMelodic = true, BaseProg = 87 });
         instruments.Add(new InstrumentDef { Id = 63, Name = "SF Dr Pedal Hi-", Ad = 0x06, Sr = 0x47, WtPtr = 1, FtPtr = fp2, IsPerNoteFilter = true, IsAutotunedPerc = true, BaseProg = null });
 
@@ -178,11 +231,9 @@ public sealed class Stage1QualityOverhaulTests
             for (int r = 0; r < totalRows; r++)
                 chRows[c][r] = TrackerRow.Empty;
         }
-        // Row 0 conflict: Lead (fp1) on Ch0 + Drum (fp2) on Ch2; Row 4 second drum hit so IsSafeToClearFtPtr returns false.
         chRows[0][0] = new TrackerRow { Note = 0x70, Inst = 62 };
         chRows[2][0] = new TrackerRow { Note = 0x60, Inst = 63 };
         chRows[2][4] = new TrackerRow { Note = 0x60, Inst = 63 };
-        // Reference all remaining 61 filler instruments (Id=1..61) on later rows so all 63 slots are genuinely active.
         for (int id = 1; id <= 61; id++)
             chRows[1][5 + id] = new TrackerRow { Note = 0x60, Inst = (byte)id };
 
@@ -191,11 +242,12 @@ public sealed class Stage1QualityOverhaulTests
             chRows, chActiveEv, totalRows: totalRows, instruments, tables, origInstFp,
             secFtMap: null, getSecIdFn: _ => 0);
 
-        Assert.NotEqual((byte)1, chRows[2][0].Inst);
-        Assert.Equal((byte)63, chRows[2][0].Inst);
-        // Verify Stage3 actually neutralized the conflicting drum filter instead of being a no-op:
-        Assert.Equal(0, instruments[62].FtPtr);
-        Assert.False(instruments[62].IsPerNoteFilter);
+        Assert.True(instruments.Count > Gt2Constants.MaxInstruments, $"Expected clone above 63, got {instruments.Count}");
+        Assert.True(instruments[62].FtPtr > 0, "Expected original drum FtPtr to remain active (not cleared to 0)");
+        Assert.Equal(Gt2Constants.FilterHp, tables.FtL[instruments[62].FtPtr - 1]);
+        Assert.True(instruments[62].IsPerNoteFilter);
+        Assert.True(chRows[2][0].Inst > Gt2Constants.MaxInstruments, $"Expected row 0 drum to use clone > 63, got {chRows[2][0].Inst}");
+        Assert.Equal(0, instruments[chRows[2][0].Inst - 1].FtPtr);
     }
 
     [Fact]

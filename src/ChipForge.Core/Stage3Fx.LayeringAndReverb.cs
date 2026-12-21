@@ -530,8 +530,6 @@ public static partial class Stage3Fx
                         effPwPtr = AllocPw(cand.Pw12);
                         carrierPwCache[cand.Pw12] = effPwPtr;
                     }
-                    if (effPwPtr == 0)
-                        effWave = RingmodCarrierWave;
                 }
 
                 var wtK = (cand.ProfileKey, effWave, cand.NoiseAtt);
@@ -953,6 +951,7 @@ public static partial class Stage3Fx
                     usedInsts.Add(chRows[c][r].Inst);
             }
         }
+        // No 61-slot reserve needed now that FilterSovereignty clones up to byte.MaxValue (TablePruner compacts >63 at .sng export).
         int usedInstCnt = usedInsts.Count;
         if (usedInstCnt >= byte.MaxValue || instruments.Count >= byte.MaxValue)
             return 0;

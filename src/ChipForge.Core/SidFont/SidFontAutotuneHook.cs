@@ -484,7 +484,6 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         }
 
         var instruments = request.Instruments;
-        int initialInstCount = instruments.Count;
         var tables = request.Tables;
         var emitter = new TableEmitter(tables);
         var lufsProfiles = new Dictionary<string, LoudnessProfileEntry>(StringComparer.Ordinal);
@@ -1212,10 +1211,6 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
         // 3b. Dry1v twin export for filtered melodic & drum primaries so FilterSovereignty Viterbi
         // can engage cleanly within the byte-indexed instrument space (TablePruner compacts >63 at .sng export).
-        // Count exported song instruments relative to initialInstCount (since request.Instruments starts with
-        // 71 pre-pruner static classic instruments that TablePruner discards after allocation).
-        const int SafeTwinCeiling = byte.MaxValue;
-        int ActiveExportedInstCount() => Math.Max(0, instruments.Count - initialInstCount);
         var dryTwinMap = new Dictionary<int, Stage3Fx.DryTwinFallback>();
         if (filterAllowed && exportedMetaByInstId.Count > 0)
         {
@@ -1228,7 +1223,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
             if (filteredPrimaries.Count > 0)
             {
-                int freeSlots = Math.Max(0, Math.Min(SafeTwinCeiling - ActiveExportedInstCount(), byte.MaxValue - instruments.Count));
+                int freeSlots = Math.Max(0, byte.MaxValue - instruments.Count);
                 // Share dry twins per (EntryId, Register) when slots are tighter than filtered primaries.
                 bool shareByRegister = filteredPrimaries.Count > freeSlots;
                 var sharedDryCache = new Dictionary<(string EntryId, string Register), (int DryId, float DryLoss)>();
@@ -1249,7 +1244,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     }
                     else
                     {
-                        if (ActiveExportedInstCount() >= SafeTwinCeiling || instruments.Count >= byte.MaxValue)
+                        if (instruments.Count >= byte.MaxValue)
                         {
                             if (sharedDryCache.TryGetValue(shareKey, out var fallbackCached))
                             {
@@ -1299,7 +1294,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 var dryCacheKey = (dryResolved.Entry.Id, dryResolved.Cell, drySel.Tier, ResolveEffectiveKeytrackKey(drySel.Tier, 60));
                 if (!exportedTierCache.ContainsKey(dryCacheKey)
-                    && (ActiveExportedInstCount() >= SafeTwinCeiling || instruments.Count >= byte.MaxValue))
+                    && instruments.Count >= byte.MaxValue)
                 {
                     continue;
                 }

@@ -3219,7 +3219,7 @@ public static class SongMixPostOptimizer
         Dictionary<int, int> instToChip,
         Dictionary<int, int> eventInstMap,
         Dictionary<int, HashSet<int>> instPhrases,
-        int maxInstruments = Gt2Constants.MaxInstruments)
+        int maxInstruments = byte.MaxValue)
     {
         if (origId < 1 || origId > instruments.Count
             || instPhrases.Count >= maxInstruments
@@ -3285,7 +3285,7 @@ public static class SongMixPostOptimizer
         if (!instPhrases.TryGetValue(v.InstId, out var usedSet) || usedSet.Count <= 1)
             return true;
 
-        // Case A: Within 63-instrument GT2 budget -> clone instrument for this phrase so sibling phrases stay untouched.
+        // Case A: Within byte-indexed instrument budget (TablePruner compacts >63 at .sng export) -> clone instrument for this phrase so sibling phrases stay untouched.
         if (v.LayerIndex == 0)
         {
             int origId = v.InstId;
