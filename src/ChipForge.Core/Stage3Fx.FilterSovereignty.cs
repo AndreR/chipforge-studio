@@ -490,6 +490,39 @@ public static partial class Stage3Fx
             }
         }
 
+        // Propagate DryTwin fallbacks to AD/SR, tempo, and mask clones via BakedFromInstId so cloned
+        // instruments inherit their base instrument's unfiltered fallback for Viterbi sovereignty.
+        if (dryMap.Count > 0)
+        {
+            for (int idxIns = 1; idxIns <= instruments.Count; idxIns++)
+            {
+                if (dryMap.ContainsKey(idxIns))
+                    continue;
+                var ins = instruments[idxIns - 1];
+                if (subLayerIds.Contains(idxIns) ||
+                    ins.IsRingmodModulator ||
+                    ins.IsPercussionTransient ||
+                    ins.BakedFromInstId <= 0 ||
+                    FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(idxIns, ins, origInstFp))
+                    continue;
+
+                var visited = new HashSet<int> { idxIns };
+                int curBase = ins.BakedFromInstId;
+                while (curBase >= 1 && curBase <= instruments.Count && visited.Add(curBase))
+                {
+                    if (dryMap.TryGetValue(curBase, out var inheritedFb) && inheritedFb.DryInstId != idxIns)
+                    {
+                        dryMap[idxIns] = inheritedFb;
+                        break;
+                    }
+                    int nextBase = instruments[curBase - 1].BakedFromInstId;
+                    if (nextBase <= 0)
+                        break;
+                    curBase = nextBase;
+                }
+            }
+        }
+
         var dryTwinIds = new HashSet<int>();
         foreach (var fbVal in dryMap.Values)
             dryTwinIds.Add(fbVal.DryInstId);
@@ -2008,10 +2041,15 @@ public static partial class Stage3Fx
         // compatible filtered voices (preventing $D417 bit cancellation).
         if (totalRows > 0)
         {
-            // 1. Track active instrument on every local channel (lc = 0..2) of this chip across all rows.
+            // 1. Track active instrument and audible release-tail window on every local channel (lc = 0..2) of this chip.
             var chipActiveInst = new int[totalRows, 3];
+            var chipAudibleInst = new int[totalRows, 3];
             var chipCurInst = new int[3];
             var chipCurAct = new bool[3];
+            var chipNoteStartRow = new int[3];
+            var chipRelUntilRow = new int[3];
+            double effSecPerRowMask = secPerRow > 1e-4 ? secPerRow : 0.08;
+            ReadOnlySpan<double> relSecMaskTable = SidRelSecTable;
             for (int r = 0; r < totalRows; r++)
             {
                 for (int lc = 0; lc < 3; lc++)
@@ -2022,16 +2060,38 @@ public static partial class Stage3Fx
                         if (row.Inst > 0)
                             chipCurInst[lc] = row.Inst;
                         chipCurAct[lc] = chipCurInst[lc] > 0;
+                        chipNoteStartRow[lc] = r;
+                        chipRelUntilRow[lc] = 0;
                     }
                     else if (row.Note == Gt2Constants.NoteKeyOff)
                     {
+                        if (chipCurAct[lc] && chipCurInst[lc] >= 1 && chipCurInst[lc] <= instruments.Count)
+                        {
+                            var (effAd, effSr) = FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(instruments[chipCurInst[lc] - 1], tables);
+                            int effS = (effSr >> 4) & 0x0F;
+                            int effR = Math.Clamp(effSr & 0x0F, 0, 15);
+                            double heldSec = Math.Max(0, r - chipNoteStartRow[lc]) * effSecPerRowMask;
+                            double attackSec = FilterMaskAndCoherencePrimitives.SidAttackSecTable[Math.Clamp((effAd >> 4) & 0x0F, 0, 15)];
+                            double decaySec = relSecMaskTable[Math.Clamp(effAd & 0x0F, 0, 15)];
+                            bool alreadyDecayed = effS == 0 && heldSec >= attackSec + decaySec;
+                            if (!alreadyDecayed)
+                            {
+                                int relRows = Math.Clamp((int)Math.Ceiling(relSecMaskTable[effR] / effSecPerRowMask), 1, Math.Max(1, totalRows));
+                                chipRelUntilRow[lc] = Math.Max(chipRelUntilRow[lc], r + relRows);
+                            }
+                        }
                         chipCurAct[lc] = false;
                     }
                     else if (row.Note == Gt2Constants.NoteKeyOn && chipCurInst[lc] > 0)
                     {
                         chipCurAct[lc] = true;
+                        chipNoteStartRow[lc] = r;
+                        chipRelUntilRow[lc] = 0;
                     }
                     chipActiveInst[r, lc] = chipCurAct[lc] ? chipCurInst[lc] : 0;
+                    chipAudibleInst[r, lc] = chipCurAct[lc]
+                        ? chipCurInst[lc]
+                        : (r < chipRelUntilRow[lc] ? chipCurInst[lc] : 0);
                 }
             }
 
@@ -2113,7 +2173,7 @@ public static partial class Stage3Fx
                         bool otherSawDryOrIncompat = false;
                         for (int rr = r; rr < spanEnd; rr++)
                         {
-                            int oInstId = chipActiveInst[rr, otherLc];
+                            int oInstId = chipAudibleInst[rr, otherLc];
                             if (oInstId < 1 || oInstId > instruments.Count)
                                 continue;
                             var oIns = instruments[oInstId - 1];
@@ -2392,7 +2452,9 @@ public static partial class Stage3Fx
                                 postRowHasSweep = nSweep;
                             }
                         }
-                        else if (IsExplicitlyDryInst(effInst, ins)
+                        else if ((!ins.IsRingmodModulator
+                                && (IsExplicitlyDryInst(effInst, ins)
+                                    || FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(effInst, ins, origInstFp)))
                             || ins.IsPercussion)
                         {
                             bool routedBySec = secFpR > 0 && (secMaskR & (1 << lc)) != 0;
@@ -2403,7 +2465,9 @@ public static partial class Stage3Fx
                     else if (simActiveByLc[lc] && effInst >= 1 && effInst <= instruments.Count)
                     {
                         var ins = instruments[effInst - 1];
-                        if (IsExplicitlyDryInst(effInst, ins))
+                        if (!ins.IsRingmodModulator
+                            && (IsExplicitlyDryInst(effInst, ins)
+                                || FilterMaskAndCoherencePrimitives.IsEffectivelyDryInstrument(effInst, ins, origInstFp)))
                         {
                             bool routedBySec = secFpR > 0 && (secMaskR & (1 << lc)) != 0;
                             if (!routedBySec)

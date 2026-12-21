@@ -1350,7 +1350,10 @@ public static partial class ChannelAllocator
         bool allowClassicFallback = true)
     {
         int effBaseS = EffectiveBaseS(insDef);
-        double minVoiceLufs = activeVoicesLufs.Count > 0 ? activeVoicesLufs.Min() : curLufs;
+        double curActLufs = curLufs;
+        if (effBaseS > 0 && scaledS > 0 && scaledS < effBaseS)
+            curActLufs += 20.0 * Math.Log10(scaledS / (double)effBaseS);
+        double minVoiceLufs = activeVoicesLufs.Count > 0 ? activeVoicesLufs.Min() : curActLufs;
         double softThresh = isBassVoice ? -26.0 : -28.0;
 
         if (curLufs <= softThresh && ev.Dyn >= 0.45 && !insDef.IsUnpitchedPerc)
@@ -1363,19 +1366,16 @@ public static partial class ChannelAllocator
                 ? distinct.Where(e => e.Id != eid).Select(e => e.Dyn).DefaultIfEmpty(0.0).Max()
                 : ev.Dyn;
             var accLufsList = activeVoicesLufs.Skip(1).ToList();
-            double maxAccLufs = accLufsList.Count > 0 ? accLufsList.Max() : curLufs;
+            double maxAccLufs = accLufsList.Count > 0 ? accLufsList.Max() : curActLufs;
             bool isPadOverDelicateSolo = minVoiceLufs < -30.0 &&
-                                         curLufs > minVoiceLufs + 3.5 &&
+                                         curActLufs > minVoiceLufs + 3.5 &&
                                          ((ev.R1 - ev.R0) >= 8 || ev.PrefCh != 0);
-            double curActLufs = curLufs;
-            if (effBaseS > 0 && scaledS > 0 && scaledS < effBaseS)
-                curActLufs += 20.0 * Math.Log10(scaledS / (double)effBaseS);
             bool isLoudLeadOverSoftAcc = accLufsList.Count > 0 &&
                                          effBaseS >= 11 &&
                                          curActLufs > maxAccLufs + 4.5;
             if (isPadOverDelicateSolo)
             {
-                int duckAmount = (int)(Math.Min(3.0, Math.Max(0.0, (curLufs - minVoiceLufs) / 3.0) * ev.Dyn) + 0.5);
+                int duckAmount = (int)(Math.Min(3.0, Math.Max(0.0, (curActLufs - minVoiceLufs) / 3.0) * ev.Dyn) + 0.5);
                 scaledS = Math.Max(Math.Min(8, scaledS), scaledS - duckAmount);
             }
             else if (isLoudLeadOverSoftAcc)
@@ -1404,14 +1404,14 @@ public static partial class ChannelAllocator
                 && !insDef.IsAutotunedPerc
                 && string.IsNullOrEmpty(insDef.SidFontEntryId)
                 && isSectionTutti;
-            if (!isBassVoice && minVoiceLufs < -30.0 && curLufs > minVoiceLufs + 2.5)
+            if (!isBassVoice && minVoiceLufs < -30.0 && curActLufs > minVoiceLufs + 2.5)
             {
-                int duckAmount = (int)(Math.Min(4.0, Math.Max(0.0, (curLufs - minVoiceLufs) / 2.5) * ev.Dyn) + 0.5);
+                int duckAmount = (int)(Math.Min(4.0, Math.Max(0.0, (curActLufs - minVoiceLufs) / 2.5) * ev.Dyn) + 0.5);
                 scaledS = Math.Max(Math.Min(6, scaledS), scaledS - duckAmount);
             }
-            else if (!isTuttiBass && ch0Lufs is { } c0L && curLufs > c0L + 1.2)
+            else if (!isTuttiBass && ch0Lufs is { } c0L && curActLufs > c0L + 1.2)
             {
-                int duckAmount = (int)(Math.Min(3.0, Math.Max(0.0, (curLufs - c0L) / 2.5) * ev.Dyn) + 0.5);
+                int duckAmount = (int)(Math.Min(3.0, Math.Max(0.0, (curActLufs - c0L) / 2.5) * ev.Dyn) + 0.5);
                 scaledS = Math.Max(Math.Min(6, scaledS), scaledS - duckAmount);
             }
             if (isTuttiBass && minVoiceLufs >= -29.0)
@@ -1437,7 +1437,12 @@ public static partial class ChannelAllocator
         bool allowClassicFallback = true)
     {
         int effBaseSS = EffectiveBaseS(insDefS);
+        double curActLufsS = curLufsS;
+        if (effBaseSS > 0 && scaledSCont > 0 && scaledSCont < effBaseSS)
+            curActLufsS += 20.0 * Math.Log10(scaledSCont / (double)effBaseSS);
         double selfDuckLufs = MidiParser.GetInstLufs(instS, sEv.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: insDefS.IsPercussion);
+        if (effBaseSS > 0 && scaledSCont > 0 && scaledSCont < effBaseSS)
+            selfDuckLufs += 20.0 * Math.Log10(scaledSCont / (double)effBaseSS);
         double minLufsS = otherLufsS.Count > 0 ? Math.Min(selfDuckLufs, otherLufsS.Min()) : selfDuckLufs;
         double softThreshS = isBassS ? -26.0 : -28.0;
 
@@ -1447,15 +1452,15 @@ public static partial class ChannelAllocator
         }
         else if (isLeadS)
         {
-            double maxAccLufsS = otherLufsS.Count > 0 ? otherLufsS.Max() : curLufsS;
-            if (minLufsS < -30.0 && curLufsS > minLufsS + 3.5 && ((sEv.R1 - sEv.R0) >= 8 || sEv.PrefCh != 0))
+            double maxAccLufsS = otherLufsS.Count > 0 ? otherLufsS.Max() : curActLufsS;
+            if (minLufsS < -30.0 && curActLufsS > minLufsS + 3.5 && ((sEv.R1 - sEv.R0) >= 8 || sEv.PrefCh != 0))
             {
-                int duckS = (int)(Math.Min(3.0, Math.Max(0.0, (curLufsS - minLufsS) / 3.0) * sEv.Dyn) + 0.5);
+                int duckS = (int)(Math.Min(3.0, Math.Max(0.0, (curActLufsS - minLufsS) / 3.0) * sEv.Dyn) + 0.5);
                 scaledSCont = Math.Max(Math.Min(8, scaledSCont), scaledSCont - duckS);
             }
-            else if (otherLufsS.Count > 0 && effBaseSS >= 11 && curLufsS > maxAccLufsS + 4.5)
+            else if (otherLufsS.Count > 0 && effBaseSS >= 11 && curActLufsS > maxAccLufsS + 4.5)
             {
-                double excessS = curLufsS - (maxAccLufsS + 3.5);
+                double excessS = curActLufsS - (maxAccLufsS + 3.5);
                 int duckS = (int)(Math.Min(5.0, Math.Max(1.0, excessS / 2.0)) + 0.5);
                 scaledSCont = Math.Max(Math.Min(8, scaledSCont), scaledSCont - duckS);
             }
@@ -1469,14 +1474,14 @@ public static partial class ChannelAllocator
                 && !insDefS.IsAutotunedPerc
                 && string.IsNullOrEmpty(insDefS.SidFontEntryId)
                 && isTuttiS;
-            if (!isBassS && minLufsS < -30.0 && curLufsS > minLufsS + 2.5)
+            if (!isBassS && minLufsS < -30.0 && curActLufsS > minLufsS + 2.5)
             {
-                int duckS = (int)(Math.Min(4.0, Math.Max(0.0, (curLufsS - minLufsS) / 2.5) * sEv.Dyn) + 0.5);
+                int duckS = (int)(Math.Min(4.0, Math.Max(0.0, (curActLufsS - minLufsS) / 2.5) * sEv.Dyn) + 0.5);
                 scaledSCont = Math.Max(Math.Min(6, scaledSCont), scaledSCont - duckS);
             }
-            else if (!isTbS && ch0LufsS is { } c0Ls && curLufsS > c0Ls + 1.2)
+            else if (!isTbS && ch0LufsS is { } c0Ls && curActLufsS > c0Ls + 1.2)
             {
-                int duckS = (int)(Math.Min(3.0, Math.Max(0.0, (curLufsS - c0Ls) / 2.5) * sEv.Dyn) + 0.5);
+                int duckS = (int)(Math.Min(3.0, Math.Max(0.0, (curActLufsS - c0Ls) / 2.5) * sEv.Dyn) + 0.5);
                 scaledSCont = Math.Max(Math.Min(6, scaledSCont), scaledSCont - duckS);
             }
         }

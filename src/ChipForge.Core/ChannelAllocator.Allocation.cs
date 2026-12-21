@@ -1348,10 +1348,10 @@ public static partial class ChannelAllocator
                         double curLufs = MidiParser.GetInstLufs(inst, ev.Pitch, profileDict: songLufsProfile);
                         int targetChip = DualSid.SidChipOf(tCh);
 
-                        var activeVoicesLufs = new List<double>
-                        {
-                            MidiParser.GetInstLufs(inst, ev.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: insDef?.IsPercussion ?? false)
-                        };
+                        double selfDuckLufs = MidiParser.GetInstLufs(inst, ev.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: insDef?.IsPercussion ?? false);
+                        if (effBaseS > 0 && scaledS > 0 && scaledS < effBaseS)
+                            selfDuckLufs += 20.0 * Math.Log10(scaledS / (double)effBaseS);
+                        var activeVoicesLufs = new List<double> { selfDuckLufs };
                         int chipActiveCnt = 1;
                         double? ch0Lufs = isLeadVoice ? activeVoicesLufs[0] : null;
 
@@ -1665,7 +1665,20 @@ public static partial class ChannelAllocator
                                     if (baseA <= 3 && baseD >= 7 && evDurS <= 0.45 && ev.Dyn < 0.42 && !hasPortaOrSlurContinuation)
                                     {
                                         int dDrop = ev.Dyn < 0.16 ? 4 : (ev.Dyn < 0.26 ? 3 : (ev.Dyn < 0.34 ? 2 : 1));
-                                        targetD = Math.Max(4, baseD - dDrop);
+                                        int minTargetD = Math.Max(4, baseD - dDrop);
+                                        // Guard against double envelope collapse on short notes when Sustain was already lowered:
+                                        // only step Decay down while the extra drop over this note's own duration stays modest.
+                                        double baseDropDb = FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(targetA, baseD, scaledS, evDurS);
+                                        int chosenD = baseD;
+                                        for (int candD = baseD - 1; candD >= minTargetD; candD--)
+                                        {
+                                            double candDropDb = FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(targetA, candD, scaledS, evDurS);
+                                            if (candDropDb - baseDropDb <= 4.5)
+                                                chosenD = candD;
+                                            else
+                                                break;
+                                        }
+                                        targetD = chosenD;
                                     }
                                 }
                                 else if (insDef.BaseS == 0 && ev.Dyn < 0.72 && chRows[tCh][r].Cmd == Gt2Constants.CmdNone)
@@ -1889,6 +1902,14 @@ public static partial class ChannelAllocator
                                 if (ocInst <= 0 || ocInst > instruments.Count || instruments[ocInst - 1].IsChord)
                                     continue;
                                 double vLs = MidiParser.GetInstLufs(ocInst, curEvObj[oc]!.Pitch, forDucking: true, profileDict: songLufsProfile, isPercussion: instruments[ocInst - 1].IsPercussion);
+                                int ocEffBaseS = EffectiveBaseS(instruments[ocInst - 1]);
+                                byte ocOrigSr = curEvObj[oc]!.OrigSr ?? 0;
+                                if (ocEffBaseS > 0 && ocOrigSr != 0)
+                                {
+                                    int ocActS = (ocOrigSr >> 4) & 0x0F;
+                                    if (ocActS > 0 && ocActS < ocEffBaseS)
+                                        vLs += 20.0 * Math.Log10(ocActS / (double)ocEffBaseS);
+                                }
                                 otherLufsS.Add(vLs);
                                 bool ocIsLead = numSids == 1 ? oc == 0 : curEvObj[oc]!.PrefCh == 0;
                                 if (ocIsLead)
