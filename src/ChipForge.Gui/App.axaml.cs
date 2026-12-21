@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
@@ -11,6 +12,8 @@ namespace ChipForge.Gui;
 
 public partial class App : Application
 {
+    internal static SingleInstanceCoordinator? SingleInstance { get; set; }
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
@@ -56,6 +59,13 @@ public partial class App : Application
                 main.Show();
                 splash.Close();
 
+                if (SingleInstance is { } coordinator)
+                {
+                    MainWindow primaryWindow = main;
+                    coordinator.StartListening(filePath =>
+                        Dispatcher.UIThread.Post(async () => await HandleForwardedLaunchAsync(primaryWindow, filePath)));
+                }
+
                 bool openedSong = await OpenStartupArgAsync(main, desktop.Args);
                 if (!openedSong && !main.ViewModel.Session.HasActiveSong && !main.ViewModel.Session.HasAutoSaveRecovery)
                     await main.ViewModel.InitializeDefaultPlayableLaunchAsync();
@@ -66,21 +76,63 @@ public partial class App : Application
         base.OnFrameworkInitializationCompleted();
     }
 
+    private static async Task HandleForwardedLaunchAsync(MainWindow main, string? filePath)
+    {
+        if (main.WindowState == WindowState.Minimized)
+            main.WindowState = WindowState.Normal;
+        if (!main.IsVisible)
+            main.Show();
+        main.Activate();
+
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return;
+
+        string fullPath = Path.GetFullPath(filePath);
+        try
+        {
+            if (main.ViewModel.Session.HasActiveSong)
+            {
+                var dlg = new StudioConfirmDialog(
+                        title: Loc.Instance["OpenExternalTitle"],
+                        primaryText: Loc.Instance["OpenExternalHere"],
+                        cancelText: Loc.Instance["CancelBtn"],
+                        secondaryText: Loc.Instance["OpenExternalNewWindow"],
+                        tone: StudioDialogTone.Info,
+                        iconResourceKey: "IconFolderOpen",
+                        isPrimaryDefault: true)
+                    .WithHighlightedMessage(Loc.Instance["OpenExternalPromptNamed"], Path.GetFileName(fullPath));
+
+                var choice = await dlg.ShowDialogAsync(main);
+                if (choice == StudioDialogResult.Secondary)
+                {
+                    if (!SingleInstanceCoordinator.LaunchNewWindow(fullPath))
+                        main.ViewModel.Log.Append($"ERROR launching new window for '{fullPath}'.");
+                    return;
+                }
+                if (choice != StudioDialogResult.Primary)
+                    return;
+            }
+
+            await main.ViewModel.Actions.OpenRecentFileAsync(fullPath);
+        }
+        catch (Exception ex)
+        {
+            main.ViewModel.Log.Append($"ERROR opening forwarded file '{filePath}': {ex.Message}");
+        }
+    }
+
     private static bool HasValidStartupArg(string[]? args) =>
-        args is { Length: > 0 } && !string.IsNullOrWhiteSpace(args[0]) && File.Exists(args[0].Trim());
+        SingleInstanceCoordinator.ExtractStartupFilePath(args) is not null;
 
     private static async Task<bool> OpenStartupArgAsync(MainWindow main, string[]? args)
     {
-        if (args is not { Length: > 0 } || string.IsNullOrWhiteSpace(args[0]))
-            return false;
-
-        string rawArg = args[0].Trim();
-        if (!File.Exists(rawArg))
+        string? rawArg = SingleInstanceCoordinator.ExtractStartupFilePath(args);
+        if (rawArg is null)
             return false;
 
         try
         {
-            await main.ViewModel.Actions.OpenRecentFileAsync(Path.GetFullPath(rawArg));
+            await main.ViewModel.Actions.OpenRecentFileAsync(rawArg);
             return main.ViewModel.Session.HasActiveSong;
         }
         catch (Exception ex)
