@@ -374,11 +374,19 @@ public static class Stage2Percussion
                 return chActiveEv[c][r] is null && (row0 == 0xBD || row0 == 0xBE);
             }
 
+            static int ScaleVelByLayerVol(int vel, byte? layerVol) =>
+                layerVol is >= 1 and < 15
+                    ? Math.Clamp((int)Math.Round(vel * (layerVol.Value / 15.0)), 1, 127)
+                    : vel;
+
             void CommitHitMulti(int c, int r, int pr, int pInst, int effPPitch, int pNote, int pDur, int pevVel)
             {
                 int pDurEff = (pDur == 2 && r + 1 < totalRows &&
                                (chActiveEv[c][r + 1] is not null || percBusy[c][r + 1])) ? 1 : pDur;
-                var (pFxC, pFxD) = PercVelFx(pInst, pevVel);
+                byte? primaryVol = (pInst >= 1 && pInst <= instruments.Count)
+                    ? instruments[pInst - 1].PrimaryLayerVol
+                    : null;
+                var (pFxC, pFxD) = PercVelFx(pInst, ScaleVelByLayerVol(pevVel, primaryVol));
                 chRows[c][r].Note = (byte)pNote;
                 chRows[c][r].Inst = (byte)pInst;
                 chRows[c][r].Cmd = pFxC;
@@ -793,6 +801,7 @@ public static class Stage2Percussion
             // Multi-SID Opportunistic Multi-Voice Drum Layering (supports 2V DrumLayerInstId and 2V/3V ExtraLayers)
             if (percPlacedMeta is not null)
             {
+                int numSidsPerc = Math.Max(1, numCh / 3);
                 foreach (var kv in percPlacedMeta.OrderBy(x => x.Key.Row).ThenBy(x => x.Key.Ch))
                 {
                     var (cSrc, rSrc) = kv.Key;
@@ -801,29 +810,82 @@ public static class Stage2Percussion
                     if (pInstSrc < 1 || pInstSrc > instruments.Count)
                         continue;
                     var pDef = instruments[pInstSrc - 1];
-                    IReadOnlyList<ExtraVoiceLayerSpec>? drumLayers = pDef.ExtraLayers is { Count: > 0 } el
-                        ? el
+                    bool hasExplicitExtraLayers = pDef.ExtraLayers is { Count: > 0 };
+                    IReadOnlyList<ExtraVoiceLayerSpec>? drumLayers = hasExplicitExtraLayers
+                        ? pDef.ExtraLayers
                         : (pDef.DrumLayerInstId >= 1 && pDef.DrumLayerInstId <= instruments.Count
                             ? [new ExtraVoiceLayerSpec(pDef.DrumLayerInstId, CrossChip: false)]
                             : null);
                     if (drumLayers is null)
                         continue;
-                    if (pmeta.Vel < 65)
+                    // Skip legacy optional DrumLayerInstId on very quiet ghost hits; keep all layers
+                    // active for jointly-optimized ExtraLayers tiers from .sidfont.
+                    if (!hasExplicitExtraLayers && pmeta.Vel < 65)
                         continue;
 
-                    var (sc0, sc1, sc2) = DualSid.ChipChannels(MusicMath.FloorDiv(cSrc, 3));
-                    var sameChip = new[] { sc0, sc1, sc2 }.Where(cc => cc != cSrc && cc < numCh).ToList();
-                    var otherChip = baseFreeOrder.Where(cc => cc != cSrc && !sameChip.Contains(cc)).ToList();
+                    int ownChip = MusicMath.FloorDiv(cSrc, 3);
+                    var sameChipSet = new HashSet<int>();
+                    {
+                        var (sc0, sc1, sc2) = DualSid.ChipChannels(ownChip);
+                        if (sc0 != cSrc && sc0 < numCh) sameChipSet.Add(sc0);
+                        if (sc1 != cSrc && sc1 < numCh) sameChipSet.Add(sc1);
+                        if (sc2 != cSrc && sc2 < numCh) sameChipSet.Add(sc2);
+                    }
+                    var sameChipOrdered = baseFreeOrder.Where(cc => sameChipSet.Contains(cc)).ToList();
+                    foreach (int sc in sameChipSet)
+                    {
+                        if (!sameChipOrdered.Contains(sc))
+                            sameChipOrdered.Add(sc);
+                    }
+
+                    bool isCymHit = pmeta.Prog == GmPrograms.PercCymbal;
+                    bool isHfLayer = isCymHit || pmeta.Prog == GmPrograms.PercSnare
+                        || GmPrograms.HighBells.Contains(pmeta.Prog) || GmPrograms.Shaker.Contains(pmeta.Prog);
+                    var usedChips = new HashSet<int> { ownChip };
 
                     foreach (var layerSpec in drumLayers)
                     {
                         int layerId = layerSpec.InstId;
                         if (layerId < 1 || layerId > instruments.Count)
                             continue;
-                        var candLayerChs = layerSpec.CrossChip
-                            ? otherChip.Concat(sameChip)
-                            : sameChip.Concat(otherChip);
+                        var subDef = instruments[layerId - 1];
+                        bool isPerNoteSub = subDef.IsPerNoteFilter && subDef.FtPtr > 0;
 
+                        var candLayerChs = new List<int>(numCh);
+                        if (layerSpec.CrossChip && numSidsPerc >= 2)
+                        {
+                            int prefChip = (ownChip + Math.Max(1, layerSpec.TargetChipOffset)) % numSidsPerc;
+                            var chipOrder = new List<int>(numSidsPerc) { prefChip };
+                            for (int ci = 0; ci < numSidsPerc; ci++)
+                            {
+                                if (ci != prefChip && ci != ownChip)
+                                    chipOrder.Add(ci);
+                            }
+                            foreach (int ci in chipOrder)
+                            {
+                                if (usedChips.Contains(ci))
+                                    continue;
+                                var (cc0, cc1, cc2) = DualSid.ChipChannels(ci);
+                                var chipChs = baseFreeOrder.Where(c => c == cc0 || c == cc1 || c == cc2).ToList();
+                                foreach (int c in new[] { cc0, cc1, cc2 })
+                                {
+                                    if (c < numCh && !chipChs.Contains(c))
+                                        chipChs.Add(c);
+                                }
+                                if (!isPerNoteSub && isHfLayer)
+                                    chipChs = chipChs.OrderBy(c => IsChLpFiltered(c, rSrc) ? 1 : 0).ToList();
+                                candLayerChs.AddRange(chipChs);
+                            }
+                        }
+                        else
+                        {
+                            var sameList = (!isPerNoteSub && isHfLayer)
+                                ? sameChipOrdered.OrderBy(c => IsChLpFiltered(c, rSrc) ? 1 : 0).ToList()
+                                : sameChipOrdered;
+                            candLayerChs.AddRange(sameList);
+                        }
+
+                        int effLayerVel = ScaleVelByLayerVol(pmeta.Vel, layerSpec.LayerVol);
                         foreach (int cLay in candLayerChs)
                         {
                             if (leadGuardChs.Contains(cLay))
@@ -838,7 +900,7 @@ public static class Stage2Percussion
                                 int pDurL = Math.Max(1, Math.Min(2, pmeta.R1 - rSrc));
                                 if (pDurL == 2 && rSrc + 1 < totalRows && (chActiveEv[cLay][rSrc + 1] is not null || percBusy[cLay][rSrc + 1]))
                                     pDurL = 1;
-                                var (lFxC, lFxD) = PercVelFx(layerId, pmeta.Vel);
+                                var (lFxC, lFxD) = PercVelFx(layerId, effLayerVel);
                                 chRows[cLay][rSrc].Note = (byte)lNote;
                                 chRows[cLay][rSrc].Inst = (byte)layerId;
                                 chRows[cLay][rSrc].Cmd = lFxC;
@@ -853,7 +915,8 @@ public static class Stage2Percussion
                                 {
                                     percBusy[cLay][kl] = true;
                                     percBusyInst[cLay][kl] = layerId;
-                                    percBusyVel[cLay][kl] = pmeta.Vel;
+                                    percBusyVel[cLay][kl] = effLayerVel;
+                                    percBusyIsCymbal[cLay][kl] = isCymHit;
                                 }
                                 if (!usedPercByRow.TryGetValue(rSrc, out var setL))
                                 {
@@ -861,6 +924,8 @@ public static class Stage2Percussion
                                     usedPercByRow[rSrc] = setL;
                                 }
                                 setL.Add(cLay);
+                                if (layerSpec.CrossChip)
+                                    usedChips.Add(MusicMath.FloorDiv(cLay, 3));
                                 break;
                             }
                         }

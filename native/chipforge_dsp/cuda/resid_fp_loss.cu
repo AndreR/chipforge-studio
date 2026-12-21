@@ -5780,7 +5780,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_eval_drum_loss_bat
     }
     const float peak = block_reduce_max(l_pk, D.s_red, tid, bdim);
     if (peak < 1e-4f || n_samples < 64) {
-        if (tid == 0) out_losses[j] = 10.0f;
+        if (tid == 0) out_losses[j] = (rf->peak < 1e-4f) ? 0.0f : 100.0f;
         return;
     }
     const float inv_peak = 1.0f / peak;

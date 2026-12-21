@@ -94,8 +94,16 @@ public static partial class Stage3Fx
         InstrumentDef origInsDef)
     {
         HashSet<int>? orphanSubIds = null;
+        if (origInsDef.DrumLayerInstId > 0)
+        {
+            orphanSubIds ??= [];
+            orphanSubIds.Add(origInsDef.DrumLayerInstId);
+        }
         if (origInsDef.DualLayerInstId > 0)
-            orphanSubIds = [origInsDef.DualLayerInstId];
+        {
+            orphanSubIds ??= [];
+            orphanSubIds.Add(origInsDef.DualLayerInstId);
+        }
         if (origInsDef.ExtraLayers is { Count: > 0 })
         {
             orphanSubIds ??= [];

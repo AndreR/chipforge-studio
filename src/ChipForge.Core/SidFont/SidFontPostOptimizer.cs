@@ -382,6 +382,25 @@ public static class SidFontPostOptimizer
     /// scales 4-bit Sustain (<c>S</c>), shortens slow Decay (<c>D &gt;= 6</c>) so pads actually leave the
     /// <c>0xFF</c> Attack peak, and shortens <c>D</c> on <c>BaseS == 0</c> plucks without smearing Attack.
     /// </summary>
+    /// <summary>
+    /// Computes a continuous, physically grounded MOS Decay floor (<c>D</c> nibble) for Pass 2
+    /// loudness attenuation so low-sustain plucks retain audible note body proportional to
+    /// <c>(1 - baseS / 15)</c> and note gate without arbitrary jumps between Sustain levels.
+    /// </summary>
+    internal static int ComputePass2MinTargetDecay(int baseD, int baseS, double gateSec)
+    {
+        double pluckWeight = 1.0 - Math.Clamp(baseS / 15.0, 0.0, 1.0);
+        // Floor gate reference at the 0.18s short-bucket anchor so multi-duration short patches
+        // (e.g. 0.08..0.44s guitars) are not collapsed to ~72ms clicks by Pass 2 attenuation.
+        double maxFloorSec = Math.Clamp(Math.Max(gateSec, 0.18), 0.18, 0.30);
+        double minDecaySec = 0.072 + pluckWeight * (maxFloorSec - 0.072);
+        var decayTable = SidFontBuilderService.MosDecaySec;
+        int minD = 3;
+        while (minD < 15 && decayTable[minD] < minDecaySec - 1e-6)
+            minD++;
+        return Math.Min(baseD, minD);
+    }
+
     internal static void CalibrateTrackLoudnessAgainstSf2(
         string sf2Path,
         IReadOnlyList<QuantizedEvent> melodicEvents,
@@ -743,10 +762,9 @@ public static class SidFontPostOptimizer
                 if (baseA == 0 && baseS >= 4)
                     targetS = Math.Max(targetS, Math.Max(2, (int)Math.Ceiling(baseS * 0.35)));
                 int targetD = baseD;
-                // Keep a 240 ms decay floor (D>=7) when attenuating already-low-sustain plucks (baseS<=3)
-                // so Pass 2 does not amputate note bodies into ~72 ms blips (e.g. 1C/22 -> 13/12).
-                int minTargetD = baseS <= 3 ? Math.Min(baseD, 7) : 3;
-                if (targetS < baseS && baseD >= 6 && baseD > minTargetD)
+                double gateRefSec = hasClosedLoop ? ctx.Gate : 0.18;
+                int minTargetD = ComputePass2MinTargetDecay(baseD, baseS, gateRefSec);
+                if (targetS < baseS && baseD > minTargetD)
                 {
                     int dDrop = Math.Clamp((int)Math.Round(attenDb / 1.8), 1, baseD - minTargetD);
                     targetD = Math.Max(minTargetD, baseD - dDrop);

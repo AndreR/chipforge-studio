@@ -14,7 +14,7 @@ public sealed partial class SidFontBuilderService
 {
     private static readonly bool s_stageProf = Environment.GetEnvironmentVariable("CHIPFORGE_STAGE_PROF") == "1";
 
-    private static readonly float[] s_mosDecaySec =
+    internal static readonly float[] MosDecaySec =
     [
         0.006f, 0.024f, 0.048f, 0.072f,
         0.114f, 0.168f, 0.204f, 0.240f,
@@ -48,7 +48,7 @@ public sealed partial class SidFontBuilderService
                 var g = layer.ResolveGenome();
                 int d = g.Ad & 0x0F;
                 int s = (g.Sr >> 4) & 0x0F;
-                if (s > 0 && s_mosDecaySec[d] > shortGateSec)
+                if (s > 0 && MosDecaySec[d] > shortGateSec)
                     return true;
             }
             return false;
@@ -89,6 +89,7 @@ public sealed partial class SidFontBuilderService
         if (!anyUpperAudible)
             return;
 
+        byte enableAa = ctx.Preset.Options.EnableAaDecimation != 0 ? (byte)1 : (byte)0;
         for (int ci = 0; ci < candidates.Count; ci++)
         {
             var cand = candidates[ci];
@@ -96,14 +97,21 @@ public sealed partial class SidFontBuilderService
                 continue;
 
             int voicesMode = ResolveTierVoicesMode(cand.Kind);
+            // Re-evaluate both short (0.18s) and upper-bucket (0.44s) baselines freshly so
+            // potentially stale Loss values on ExistingCell.Tiers can never skew the comparison.
+            float baseShort = EvalMelodicTierLossEx(
+                refs, samples, cand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+                voicesMode, enableAaDecimation: enableAa, enableOnsetAlign: 1);
+            if (!float.IsFinite(baseShort) || baseShort <= 0f)
+                continue;
             float baseUpper = EvalMelodicTierLossEx(
                 refsUpper, samplesUpper, cand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-                voicesMode, enableAaDecimation: 1, enableOnsetAlign: 1);
+                voicesMode, enableAaDecimation: enableAa, enableOnsetAlign: 1);
             if (!float.IsFinite(baseUpper) || baseUpper <= 0f)
                 continue;
 
             var curLayers = cand.Layers.ToArray();
-            float bestShort = cand.Loss;
+            float bestShort = baseShort;
             float bestUpper = baseUpper;
             float bestObj = 0.5f * bestShort + 0.5f * bestUpper;
             bool changed = false;
@@ -113,7 +121,7 @@ public sealed partial class SidFontBuilderService
                 var g = curLayers[li].ResolveGenome();
                 int d = g.Ad & 0x0F;
                 int curS = (g.Sr >> 4) & 0x0F;
-                if (curS <= 0 || s_mosDecaySec[d] <= item.GateSec)
+                if (curS <= 0 || MosDecaySec[d] <= item.GateSec)
                     continue;
 
                 SidFontLayer origLayer = curLayers[li];
@@ -121,6 +129,8 @@ public sealed partial class SidFontBuilderService
                 float chosenShort = bestShort;
                 float chosenUpper = bestUpper;
                 float chosenObj = bestObj;
+                float prevObj = bestObj;
+                int worsenStreak = 0;
 
                 for (int candS = curS - 1; candS >= 0; candS--)
                 {
@@ -128,12 +138,12 @@ public sealed partial class SidFontBuilderService
                     var probeTier = cand with { Layers = [.. curLayers] };
                     float cShort = EvalMelodicTierLossEx(
                         refs, samples, probeTier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-                        voicesMode, enableAaDecimation: 1, enableOnsetAlign: 1);
+                        voicesMode, enableAaDecimation: enableAa, enableOnsetAlign: 1);
                     if (!float.IsFinite(cShort) || cShort <= 0f)
                         continue;
                     float cUpper = EvalMelodicTierLossEx(
                         refsUpper, samplesUpper, probeTier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-                        voicesMode, enableAaDecimation: 1, enableOnsetAlign: 1);
+                        voicesMode, enableAaDecimation: enableAa, enableOnsetAlign: 1);
                     if (!float.IsFinite(cUpper) || cUpper <= 0f)
                         continue;
                     float cObj = 0.5f * cShort + 0.5f * cUpper;
@@ -143,7 +153,19 @@ public sealed partial class SidFontBuilderService
                         chosenS = candS;
                         chosenShort = cShort;
                         chosenUpper = cUpper;
+                        worsenStreak = 0;
                     }
+                    else if (cObj > prevObj + 1e-3f)
+                    {
+                        worsenStreak++;
+                        if (worsenStreak >= 3 && cUpper > chosenUpper + 0.05f)
+                            break;
+                    }
+                    else
+                    {
+                        worsenStreak = 0;
+                    }
+                    prevObj = cObj;
                 }
 
                 if (chosenS != curS)

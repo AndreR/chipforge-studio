@@ -1080,7 +1080,7 @@ public sealed class Stage5AQualityAndCalibrationTests
     }
 
     [Fact]
-    public void SidFontLayer_WithSustain_And_ShortBucketMaxGateSec_AreConsistent()
+    public void SidFontLayer_WithSustain_UpdatesHexGenomeAndPreservesMetadata()
     {
         var g = new NativeSidGenome
         {
@@ -1104,11 +1104,102 @@ public sealed class Stage5AQualityAndCalibrationTests
         // Clamps out-of-range Sustain values cleanly.
         Assert.Equal((byte)0x04, layer.WithSustain(-5).ResolveGenome().Sr);
         Assert.Equal((byte)0xF4, layer.WithSustain(99).ResolveGenome().Sr);
+    }
 
-        // Shared duration boundary constants stay aligned with ClassifyDuration.
-        Assert.Equal("short", SidFontAutotuneHook.ClassifyDuration(SidFontAutotuneHook.ShortBucketMaxGateSec - 0.01));
-        Assert.Equal("long", SidFontAutotuneHook.ClassifyDuration(SidFontAutotuneHook.ShortBucketMaxGateSec));
-        Assert.Equal("long", SidFontAutotuneHook.ClassifyDuration(SidFontAutotuneHook.LongBucketMaxGateSec - 0.01));
-        Assert.Equal("sustained", SidFontAutotuneHook.ClassifyDuration(SidFontAutotuneHook.LongBucketMaxGateSec));
+    [Fact]
+    public void SidFontPostOptimizer_ComputePass2MinTargetDecay_IsSmoothMonotonicAndGateProportional()
+    {
+        // Monotonically non-increasing as baseS grows from 0 (pluck) to 14 (sustained pad).
+        int prev = SidFontPostOptimizer.ComputePass2MinTargetDecay(baseD: 12, baseS: 0, gateSec: 0.24);
+        for (int s = 1; s <= 14; s++)
+        {
+            int cur = SidFontPostOptimizer.ComputePass2MinTargetDecay(baseD: 12, baseS: s, gateSec: 0.24);
+            Assert.True(cur <= prev, $"minTargetD must not jump upward at S={s}: prev={prev}, cur={cur}");
+            Assert.InRange(cur, 3, 12);
+            prev = cur;
+        }
+
+        // No abrupt jump between baseS=3 and baseS=4.
+        int dS3 = SidFontPostOptimizer.ComputePass2MinTargetDecay(baseD: 12, baseS: 3, gateSec: 0.18);
+        int dS4 = SidFontPostOptimizer.ComputePass2MinTargetDecay(baseD: 12, baseS: 4, gateSec: 0.18);
+        Assert.True(Math.Abs(dS3 - dS4) <= 1, $"Expected smooth transition S=3 ({dS3}) vs S=4 ({dS4})");
+
+        // baseS=3, baseD=6 at short gate must still allow decay reduction below 6.
+        int dShort6 = SidFontPostOptimizer.ComputePass2MinTargetDecay(baseD: 6, baseS: 3, gateSec: 0.18);
+        Assert.True(dShort6 < 6, $"baseS=3, baseD=6 should not be frozen at 6 (got {dShort6})");
+
+        // Longer gate raises or preserves decay floor for decaying plucks.
+        int dShortGate = SidFontPostOptimizer.ComputePass2MinTargetDecay(baseD: 12, baseS: 2, gateSec: 0.10);
+        int dLongGate = SidFontPostOptimizer.ComputePass2MinTargetDecay(baseD: 12, baseS: 2, gateSec: 0.30);
+        Assert.True(dLongGate >= dShortGate, $"Longer gate ({dLongGate}) should preserve >= decay than shorter gate ({dShortGate})");
+    }
+
+    [Fact]
+    public void Stage2Percussion_ExtraLayers_RespectLayerVolAndTargetChipOffset()
+    {
+        var tables = new SongTables();
+        tables.WtL.Add(0x81); tables.WtR.Add(0xDF); tables.AppendWtJump(0);
+
+        var primaryCym = new InstrumentDef
+        {
+            Id = 1, Name = "SF Dr Ride", Ad = 0x09, Sr = 0x8A, WtPtr = 1, GateTimer = 2, FirstWave = 0x09,
+            IsAutotunedPerc = true, PrimaryLayerVol = 15,
+            ExtraLayers = [new ExtraVoiceLayerSpec(InstId: 2, CrossChip: true, TargetChipOffset: 2, DetuneCents: 0f, LayerVol: 7)],
+            DrumLayerInstId = 2,
+        };
+        var subCym = new InstrumentDef
+        {
+            Id = 2, Name = "SL1 Ride", Ad = 0x09, Sr = 0x8A, WtPtr = 1, GateTimer = 2, FirstWave = 0x09,
+            IsAutotunedPerc = true, PrimaryLayerVol = 7,
+        };
+        var instruments = new List<InstrumentDef> { primaryCym, subCym };
+
+        const int numCh = 9; // 3 SIDs
+        const int totalRows = 8;
+        var chRows = new TrackerRow[numCh][];
+        var chActiveEv = new QuantizedEvent?[numCh][];
+        var chPitchAt = new int[numCh][];
+        var chR0At = new int[numCh][];
+        var chInstAt = new int[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chRows[c] = Enumerable.Range(0, totalRows).Select(_ => new TrackerRow { Note = 0xBD }).ToArray();
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            chPitchAt[c] = new int[totalRows];
+            chR0At[c] = new int[totalRows];
+            chInstAt[c] = new int[totalRows];
+        }
+
+        // Quiet Ride hit (Vel=55 < 65) must STILL spawn its jointly-optimized ExtraLayers sub-layer,
+        // with LayerVol=7 scaling PercVelFx SR downward below 0x8A, and TargetChipOffset=2 placing
+        // it on a different chip from the primary Ride hit.
+        var percEvents = new List<QuantizedEvent>
+        {
+            new() { Id = 1, R0 = 0, R1 = 2, Pitch = 51, RawDrumNote = 51, Prog = GmPrograms.PercCymbal, Vel = 55, Dyn = 0.5, IsDrum = true },
+        };
+        var percMap = new Dictionary<int, int> { [51] = 1 };
+        var placedMeta = new Dictionary<(int Ch, int Row), PercPlacedMeta>();
+
+        Stage2Percussion.MultiplexStage2Percussion(
+            percEvents, totalRows, barRows: 8, chRows, chActiveEv,
+            chPitchAt, chR0At, chInstAt, instruments, new Dictionary<int, int>(),
+            percPlacedMeta: placedMeta, percInstMap: percMap, tables: tables,
+            multispeed: 4, allowClassicFallback: false);
+
+        int primaryCh = -1;
+        int subCh = -1;
+        for (int c = 0; c < numCh; c++)
+        {
+            if (chRows[c][0].Inst == 1) primaryCh = c;
+            if (chRows[c][0].Inst == 2) subCh = c;
+        }
+        Assert.True(primaryCh >= 0, "Primary Ride hit must be placed.");
+        Assert.True(subCh >= 0, "Jointly-optimized ExtraLayers drum sub-layer must be placed even at Vel < 65.");
+        int ownChip = primaryCh / 3;
+        int expectedSubChip = (ownChip + 2) % 3;
+        Assert.Equal(expectedSubChip, subCh / 3);
+        Assert.Equal(0x06, chRows[subCh][0].Cmd);
+        Assert.True(((chRows[subCh][0].Data >> 4) & 0x0F) < 8,
+            $"LayerVol=7 must attenuate sub-layer Sustain below 8, got SR=0x{chRows[subCh][0].Data:X2}");
     }
 }

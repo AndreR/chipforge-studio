@@ -890,4 +890,113 @@ fn test_drum_peak_deficit_preserves_self_loss_and_penalizes_attenuation() {
         "attenuated drum peak_deficit mismatch: loss={loss_att:.6}, expected={expected:.6}, q_peak={:.6}",
         f_quiet.peak
     );
+
+    // Sub-0.25 reference clamps peak_floor to ref_feat.peak (not 0.25).
+    let f_mid_q = compute_drum_audio_features(&make_wav(0.15), sr);
+    let f_tiny = compute_drum_audio_features(&make_wav(0.05), sr);
+    let loss_sub = compute_drum_patch_loss(&f_mid_q, &f_tiny, None);
+    let expected_sub = 0.5 * (f_mid_q.peak / f_tiny.peak).ln().powi(2);
+    assert!(
+        (loss_sub - expected_sub).abs() < 1e-3,
+        "sub-0.25 ref peak_deficit mismatch: loss={loss_sub:.6}, expected={expected_sub:.6}"
+    );
+
+    // Silence must stay strictly worse than a 1e-4 attenuated hit (no inverted sentinel).
+    let f_near_sil = compute_drum_audio_features(&make_wav(1.5e-4), sr);
+    let f_sil = compute_drum_audio_features(&vec![0.0f32; n], sr);
+    let loss_near_sil = compute_drum_patch_loss(&f_loud, &f_near_sil, None);
+    let loss_sil = compute_drum_patch_loss(&f_loud, &f_sil, None);
+    assert!(
+        loss_sil > loss_near_sil,
+        "silence ({loss_sil:.3}) must be worse than near-silent hit ({loss_near_sil:.3})"
+    );
+    assert_eq!(compute_drum_patch_loss(&f_sil, &f_sil, None), 0.0);
+}
+
+#[test]
+fn test_drum_gpu_peak_deficit_quiet_and_silent_ref_parity() {
+    let Some(cuda) = crate::cuda_backend::require_cuda_engine_or_skip("test_drum_gpu_peak_deficit_quiet_and_silent_ref_parity") else {
+        return;
+    };
+    assert!(cuda.has_drum_loss_gpu(), "PTX must expose the drum loss GPU kernel");
+    let sr = 48000u32;
+    let n_target = 15360usize;
+    let eff_pitch = 60i32;
+    let gate_long = 0.14f64;
+    let gate_short = 0.08f64;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    // Quiet reference (peak < 0.25) and completely silent reference (peak == 0.0).
+    let quiet_wav: Vec<f32> = (0..n_target)
+        .map(|i| {
+            let t = i as f32 / sr as f32;
+            0.09 * (-t * 20.0).exp() * (2.0 * PI * 180.0 * t).sin()
+        })
+        .collect();
+    let silent_wav = vec![0.0f32; n_target];
+    let mut cands = Vec::with_capacity(16);
+    // Diverse 16 candidates so eval_drum_cands ALWAYS hits CUDA (>= 16), including:
+    // - [0] silent candidate (control=0x08 test-bit reset, peak == 0.0 -> tests GPU 0.0 / 100.0 sentinel)
+    // - [1] slow-attack attenuated candidate (bypass sanitize_drum_genome's A<=8 clamp so A=0xE=5s
+    //       keeps peak strictly inside [1e-4, rf.peak) over the 0.14s gate -> tests peak_def > 0)
+    // - [2..15] normal loud drum variants
+    cands.push(make_drum_genome(&[(0x08, 0xA0)], 0x0300, -1, 0x00, 0x00, 0, 1.498, eff_pitch, 1));
+    let mut slow_att = make_drum_genome(&[(0x11, 0xA4)], 0x0400, -1, 0x84, 0x00, 0, 1.498, eff_pitch, 1);
+    slow_att.ad = 0xE4;
+    cands.push(slow_att);
+    cands.push(make_drum_genome(&[(0x81, 0xD2)], 0x0500, -1, 0x06, 0x06, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x41, 0xA6), (0x81, 0xCF)], 0x0200, -1, 0x07, 0x07, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x11, 0x90)], 0x0300, -1, 0x0F, 0x00, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD0), (0x41, 0xA6), (0x81, 0xCA)], 0x0580, -1, 0x07, 0x26, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x41, 0xAC), (0x81, 0xCE)], 0x0540, -1, 0x04, 0x04, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD2), (0x11, 0xA8), (0x81, 0xD0)], 0x0500, -1, 0x08, 0x27, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x21, 0xA6), (0x81, 0xD0)], 0x0500, -1, 0x09, 0x19, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD8), (0x41, 0xAE), (0x81, 0xD4)], 0x0380, -1, 0x06, 0x05, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xDF), (0x81, 0xDC)], 0x0400, -1, 0x07, 0x07, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x11, 0xA4)], 0x0400, -1, 0x06, 0x06, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xCF), (0x11, 0xAA), (0x81, 0xD5)], 0x0400, -1, 0x06, 0x08, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD6)], 0x0400, -1, 0x05, 0x05, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xC8), (0x81, 0xCE), (0x81, 0xD3)], 0x0400, -1, 0x07, 0x46, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xCE), (0x51, 0xAA), (0x81, 0xD6)], 0x0500, -1, 0x0A, 0x0A, 0, 1.498, eff_pitch, 1));
+    assert!(cands.len() >= 16);
+
+    for (tag, wav) in [("quiet", &quiet_wav), ("silent", &silent_wav)] {
+        let rf = compute_drum_audio_features(wav, sr);
+        let gpu_losses = eval_drum_cands(&cands, None, eff_pitch, gate_long, gate_short, n_target, &rf, &renderer, true);
+        let mut saw_sentinel = false;
+        let mut saw_attenuated = false;
+        let mut c1_peak = 0.0f32;
+        for (ci, g) in cands.iter().enumerate() {
+            let cpu_l = eval_drum_dual_gate(g, None, eff_pitch, gate_long, gate_short, n_target, &rf, &renderer);
+            if tag == "quiet" && (cpu_l - 100.0).abs() < 1e-4 {
+                saw_sentinel = true;
+            }
+            if tag == "silent" && cpu_l.abs() < 1e-4 {
+                saw_sentinel = true;
+            }
+            if tag == "quiet" && ci == 1 {
+                let target_sec = n_target as f64 / (sr as f64);
+                let (dry, n_fr, has_t0, _) = renderer.synthesize_prefilter_dry_with_len_ex(
+                    g, eff_pitch, gate_long, 1.0, 1, true, true, Some(target_sec + 0.025));
+                let mut cw = renderer.apply_filter_to_dry_ex(&dry, n_fr, has_t0, None, g.role_ch, true, true, eff_pitch);
+                cw.truncate(n_target);
+                c1_peak = cw.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
+                if c1_peak >= 1e-4 && c1_peak < rf.peak {
+                    saw_attenuated = true;
+                }
+            }
+            assert!(gpu_losses[ci].is_finite(), "{tag} c={ci}: GPU loss not finite");
+            assert!(
+                (gpu_losses[ci] - cpu_l).abs() < 2e-2,
+                "{tag} c={ci}: GPU={} vs CPU={} diff={}",
+                gpu_losses[ci],
+                cpu_l,
+                (gpu_losses[ci] - cpu_l).abs()
+            );
+        }
+        assert!(saw_sentinel, "{tag}: expected silent candidate sentinel to trigger");
+        if tag == "quiet" {
+            assert!(saw_attenuated, "quiet: expected slow-attack candidate 1e-4 <= peak={c1_peak:.5} < rf.peak={:.4}", rf.peak);
+        }
+    }
 }

@@ -677,6 +677,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                     LoudnessProfileEntry subLufs = ComputeLayerLufsProfile(subLayer, request.Multispeed, loudnessDb, canMeasureNativeLufs);
                     InstrumentDef subInst = instruments[subId - 1];
+                    subInst.PrimaryLayerVol = subLayer.LayerVol;
                     subInst.LufsProfile = subLufs;
                     subInst.AutoVariantRule = cellRule;
                     subInst.SidFontEntryId = resolved.Entry.Id;
@@ -1133,17 +1134,18 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 double medDyn = pList.Select(e => e.Dyn).OrderBy(d => d).ElementAt(pList.Count / 2);
                 string velBand = ClassifyVelocity(medVel, medDyn);
 
-                // Allow 2V drum tiers on multi-SID when layering is enabled: Stage2Percussion places
-                // extra drum layers strictly opportunistically onto free, non-lead channels without
-                // ever displacing melodic voices, so dense sections fall back cleanly to layer 0.
-                int percMaxVoices = pList
+                // Allow cross-chip 2V drum tiers on multi-SID when layering is enabled: Stage2Percussion
+                // places extra cross-chip drum layers strictly opportunistically onto free, non-lead
+                // channels without displacing melodic voices. Keep maxVoicesPerChip capped at the
+                // section minimum so dense sections never force SameChip2v onto a single chip.
+                int minSecVoices = pList
                     .Select(e => secMaxVoices[Math.Clamp(ResolveSectionId(e.R0), 0, secMaxVoices.Length - 1)])
                     .Min();
-                if (request.Layering && numSids >= 2)
-                    percMaxVoices = Math.Max(percMaxVoices, 2);
+                int percMaxVoices = (request.Layering && numSids >= 2) ? Math.Max(minSecVoices, 2) : minSecVoices;
+                int percMaxVoicesPerChip = Math.Min(3, minSecVoices);
                 SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger", request.Multispeed);
                 SidFontTierSelection? sel = resolved is not null
-                    ? SelectExportableBestTier(resolved.Cell, percMaxVoices, chipModels, filterAllowed, maxWtRows, maxVoicesPerChip: Math.Min(3, percMaxVoices))
+                    ? SelectExportableBestTier(resolved.Cell, percMaxVoices, chipModels, filterAllowed, maxWtRows, maxVoicesPerChip: percMaxVoicesPerChip)
                     : null;
 
                 if (resolved is null || sel is null)
