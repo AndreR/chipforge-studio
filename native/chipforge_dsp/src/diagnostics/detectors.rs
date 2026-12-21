@@ -43,6 +43,9 @@ pub(crate) fn min_dur_ms_for(code: FactorCode) -> f64 {
         FactorCode::OverpoweringInMix => 250.0,
         FactorCode::SalienceNoteDrop => 80.0,
         FactorCode::StereoPhaseCancel => 200.0,
+        FactorCode::FilterLeakOrJump => 0.0,
+        FactorCode::IllegalModulation => 50.0,
+        FactorCode::HardCutRelease => 0.0,
         FactorCode::Unknown => 0.0,
     }
 }
@@ -90,7 +93,7 @@ fn is_silent_modulator(snap: &DiagTickSnapshot, voice_idx: usize, raw_pre_rms: f
     // RingMod / HardSync silent modulator feeding neighbor (v + 1) % 3.
     let next_v = (v + 1) % 3;
     let next_ctrl = regs[next_v * 7 + 4];
-    let next_needs_mod = (next_ctrl & 0x02) != 0 || (next_ctrl & 0x14) == 0x14;
+    let next_needs_mod = (next_ctrl & 0x02) != 0 || (next_ctrl & 0xB4) == 0x14;
     if next_needs_mod && ((ctrl & 0x01) == 0 || (ad == 0 && sr_reg == 0) || raw_pre_rms < 1e-4) {
         return true;
     }
@@ -1004,19 +1007,201 @@ pub fn analyze_sng_diagnostics(
 
         // Domain 2: ADSR_MISSED_ATTACK (detect gate rising edge where post/pre envelope stays silent
         // beyond SID_ATT_MS_TBL[ad >> 4] + 35 ms, respecting 3 OFF / silent modulator rule).
-        // Undo whole-song LUFS gain so a dead/stalled note can never normalize itself above threshold.
+        // Undo whole-song LUFS gain and static chip bus scaling so raw SID levels are invariant across 1/2/3-SID & stereo modes.
+        const HARD_CUT_FLOOR_DB: f32 = -26.0;
+        let hard_cut_floor_rms = 10.0_f32.powf(HARD_CUT_FLOOR_DB / 20.0);
         let inv_norm = if sid.norm_gain > 1e-6 { 1.0 / sid.norm_gain } else { 1.0 };
+        let inv_raw_voice = if sid.norm_gain * sid.chip_scale > 1e-6 {
+            1.0 / (sid.norm_gain * sid.chip_scale)
+        } else {
+            1.0
+        };
+        let mut prev_snap: Option<&DiagTickSnapshot> = None;
         let mut prev_audible_gate = false;
+        let mut prev_ctrl = 0u8;
         let mut prev_snap_row: Option<usize> = None;
+        let mut prev_sr_reg = 0u8;
+        let mut prev_end_frame = 0usize;
+        let mut prev_filt_routed = false;
+        let mut prev_filt_mode = 0u8;
+        let mut prev_filt_cut = 0u8;
+        let mut prev_preset_id = 0u16;
+        let has_attrs = !attrs.is_empty();
         for s in &sid.tick_snapshots {
             let c = (v / 3).min(2);
             let lv = v % 3;
             let ctrl = s.chip_regs[c][lv * 7 + 4];
             let ad = s.chip_regs[c][lv * 7 + 5];
+            let sr_reg = s.chip_regs[c][lv * 7 + 6];
+            let d416 = s.chip_regs[c][22];
+            let d417 = s.chip_regs[c][23];
+            let d418 = s.chip_regs[c][24];
+            let filt_mode = d418 & 0x70;
+            let filt_routed = (d417 & (1u8 << lv)) != 0 && filt_mode != 0;
+            let filt_silenced = (d417 & (1u8 << lv)) != 0 && filt_mode == 0;
+            let cur_attr = lookup_attr(v, s.row_idx as i32);
+            let cur_preset_id = cur_attr.map_or(0, |a| a.preset_id);
+            let is_drum_voice = cur_attr.is_some_and(|a| (a.flags & DIAG_ATTR_FLAG_COMBO_DRUM) != 0)
+                || ((ctrl & 0x80) != 0 && (ctrl & 0x70) == 0);
             let audible_gate = (ctrl & 0x01) != 0 && (ctrl & 0xF0) != 0;
             let new_row = prev_snap_row != Some(s.row_idx);
+            let is_retrigger = audible_gate && (!prev_audible_gate || (new_row && (ctrl & 0x08) != 0));
             prev_snap_row = Some(s.row_idx);
-            if audible_gate && (!prev_audible_gate || (new_row && (ctrl & 0x08) != 0)) {
+
+            // Domain 1: ILLEGAL_MODULATION — RingMod/HardSync with dead/frozen modulator or audible neighbor voice.
+            // Exact reSID-fp RingMod mask: `(waveform & 3) == 1` (`0x1x` Tri, `0x5x` Tri+Pulse) with bit 2 (`0x04`).
+            let uses_sync = (ctrl & 0x02) != 0 && (ctrl & 0xF0) != 0;
+            let uses_rm = (ctrl & 0xB4) == 0x14;
+            if audible_gate && (uses_sync || uses_rm) && !is_silent_modulator(s, v, 1.0) {
+                let mod_lv = (lv + 2) % 3;
+                let mod_v = c * 3 + mod_lv;
+                let mod_freq = (s.chip_regs[c][mod_lv * 7] as u16)
+                    | ((s.chip_regs[c][mod_lv * 7 + 1] as u16) << 8);
+                let mod_ctrl = s.chip_regs[c][mod_lv * 7 + 4];
+                let mod_ad = s.chip_regs[c][mod_lv * 7 + 5];
+                let mod_sr = s.chip_regs[c][mod_lv * 7 + 6];
+                let mod_3off = mod_lv == 2 && (d418 & 0x80) != 0 && (d417 & 0x04) == 0;
+                let mod_dead = mod_freq == 0 || (mod_ctrl & 0x08) != 0;
+                let mod_pre_rms = if !mod_3off && (mod_ad != 0 || mod_sr != 0) && mod_v < sid.sid_pre.len() {
+                    let f0 = s.start_frame.min(n_frames);
+                    let f1 = s.end_frame.min(n_frames);
+                    if f1 > f0 {
+                        let sq: f64 = sid.sid_pre[mod_v][f0..f1]
+                            .iter()
+                            .map(|&x| {
+                                let y = (x * inv_raw_voice) as f64;
+                                y * y
+                            })
+                            .sum();
+                        (sq / ((f1 - f0) as f64)).sqrt() as f32
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                // Any non-3OFF neighbor with active envelope (gated or audibly releasing) conflicts with RM/Sync.
+                let mod_neighbor_audible = !mod_3off
+                    && (mod_ad != 0 || mod_sr != 0)
+                    && (((mod_ctrl & 0x01) != 0 && (mod_ctrl & 0xF0) != 0) || mod_pre_rms > hard_cut_floor_rms);
+                if mod_dead || mod_neighbor_audible {
+                    let (vr, fr, row) = voice_regs(Some(s), v);
+                    hits.push(RawDefectHit {
+                        factor_code: FactorCode::IllegalModulation,
+                        severity: Severity::High,
+                        fault_domain: FaultDomain::SidFontPatchDesign,
+                        target_voice: v as i8,
+                        antagonist_voice: if mod_neighbor_audible { mod_v as i8 } else { -1 },
+                        chip_idx,
+                        start_frame: s.start_frame as u64,
+                        end_frame: s.end_frame.max(s.start_frame + 1) as u64,
+                        row_idx: row,
+                        value: if mod_dead { 1.0 } else { 2.0 },
+                        threshold: 1.0,
+                        freq_lo_hz: 0.0,
+                        freq_hi_hz: 0.0,
+                        target_regs: vr,
+                        chip_filter_regs: fr,
+                    });
+                }
+            }
+
+            // Domain 1: HARD_CUT_RELEASE — actual gate-off on sustained voice using current `sr_reg` (excluding HR wipe AD=0/SR=0).
+            let gate_just_cleared = (prev_ctrl & 0x01) != 0 && (prev_ctrl & 0xF0) != 0 && (ctrl & 0x01) == 0;
+            let is_hr_wipe = ad == 0 && sr_reg == 0;
+            if gate_just_cleared && !is_hr_wipe && (sr_reg & 0x0F) == 0 && ((prev_sr_reg >> 4) & 0x0F) >= 2 {
+                let win_start = prev_end_frame.saturating_sub(((0.010 * sr as f64).round() as usize).max(32));
+                let win_end = prev_end_frame.min(n_frames);
+                if win_end > win_start + 8 {
+                    let mut pre_sq = 0.0_f64;
+                    let mut post_sq = 0.0_f64;
+                    for f in win_start..win_end {
+                        let yp = (pre[f] * inv_raw_voice) as f64;
+                        let yq = (post[f] * inv_raw_voice) as f64;
+                        pre_sq += yp * yp;
+                        post_sq += yq * yq;
+                    }
+                    let inv_len = 1.0 / ((win_end - win_start) as f64);
+                    let pre_rms = (pre_sq * inv_len).sqrt() as f32;
+                    let post_rms = (post_sq * inv_len).sqrt() as f32;
+                    let prev_silent = prev_snap.is_some_and(|ps| is_silent_modulator(ps, v, pre_rms));
+                    let pre_db = 20.0 * pre_rms.max(1e-7).log10();
+                    if !prev_silent && pre_rms > hard_cut_floor_rms && post_rms > hard_cut_floor_rms {
+                        let excess_db = pre_db - HARD_CUT_FLOOR_DB;
+                        let (vr, fr, row) = voice_regs(Some(s), v);
+                        hits.push(RawDefectHit {
+                            factor_code: FactorCode::HardCutRelease,
+                            severity: Severity::Med,
+                            fault_domain: FaultDomain::SidFontPatchDesign,
+                            target_voice: v as i8,
+                            antagonist_voice: -1,
+                            chip_idx,
+                            start_frame: s.start_frame as u64,
+                            end_frame: s.end_frame.max(s.start_frame + 1) as u64,
+                            row_idx: row,
+                            // Store positive excess dB above floor so `merge_defect_events`/`BuildClusters` `abs()` picks loudest cut.
+                            value: excess_db,
+                            threshold: 0.0,
+                            freq_lo_hz: 0.0,
+                            freq_hi_hz: 0.0,
+                            target_regs: vr,
+                            chip_filter_regs: fr,
+                        });
+                    }
+                }
+            }
+
+            // Domain 3: FILTER_LEAK_OR_JUMP — abrupt mid-note filter mode/mute flip or >0.35-octave physical Hz cutoff jump.
+            if prev_audible_gate && audible_gate && !is_retrigger && !is_drum_voice && prev_filt_routed && !is_silent_modulator(s, v, 1.0) {
+                let same_inst = if has_attrs {
+                    prev_preset_id > 0 && prev_preset_id == cur_preset_id
+                } else {
+                    true
+                };
+                if same_inst && (filt_silenced || filt_routed) {
+                    let is_6581 = sid.chip_is_6581[c];
+                    let f_cur = crate::sid_model::gt2_cutoff_byte_to_hz(d416 as f64, is_6581);
+                    let f_prev = crate::sid_model::gt2_cutoff_byte_to_hz(prev_filt_cut as f64, is_6581);
+                    let f_lo = f_cur.min(f_prev);
+                    let f_hi = f_cur.max(f_prev);
+                    let cut_oct = (f_hi / f_lo.max(1.0)).log2() as f32;
+                    let mode_changed = filt_routed && filt_mode != prev_filt_mode;
+                    if filt_silenced || mode_changed || cut_oct > 0.35 {
+                        let (vr, fr, row) = voice_regs(Some(s), v);
+                        let is_routing_or_mode = filt_silenced || mode_changed;
+                        hits.push(RawDefectHit {
+                            factor_code: FactorCode::FilterLeakOrJump,
+                            severity: if is_routing_or_mode || cut_oct >= 0.75 {
+                                Severity::High
+                            } else {
+                                Severity::Med
+                            },
+                            fault_domain: FaultDomain::EngineTimingOrFilter,
+                            target_voice: v as i8,
+                            antagonist_voice: -1,
+                            chip_idx,
+                            start_frame: s.start_frame as u64,
+                            end_frame: s.end_frame.max(s.start_frame + 1) as u64,
+                            row_idx: row,
+                            // Encode mode/mute flips with threshold=0.0 (1.0=mode flip, 2.0=filter muted) to avoid colliding with real `cut_oct`.
+                            value: if filt_silenced {
+                                2.0
+                            } else if mode_changed {
+                                1.0
+                            } else {
+                                cut_oct
+                            },
+                            threshold: if is_routing_or_mode { 0.0 } else { 0.35 },
+                            freq_lo_hz: f_lo as f32,
+                            freq_hi_hz: f_hi as f32,
+                            target_regs: vr,
+                            chip_filter_regs: fr,
+                        });
+                    }
+                }
+            }
+
+            if is_retrigger {
                 let att_ms = SID_ATT_MS_TBL[((ad >> 4) & 0x0F) as usize];
                 let wait_ms = (att_ms + 35.0).min(300.0);
                 let check_end = (s.start_frame + ((wait_ms * sr as f64) / 1000.0).round() as usize)
@@ -1065,7 +1250,15 @@ pub fn analyze_sng_diagnostics(
                     }
                 }
             }
+            prev_snap = Some(s);
             prev_audible_gate = audible_gate;
+            prev_ctrl = ctrl;
+            prev_sr_reg = sr_reg;
+            prev_end_frame = s.end_frame;
+            prev_filt_routed = filt_routed;
+            prev_filt_mode = filt_mode;
+            prev_filt_cut = d416;
+            prev_preset_id = cur_preset_id;
         }
 
         // Domain 1: SUSTAIN_CHOP (> 24 dB sudden drop in < 8 ms while gate stays active).
@@ -1703,6 +1896,208 @@ mod tests {
         assert!(
             max_r_strobe98 > 0.48,
             "25 Hz gate-strobed 98 Hz pulse must trigger > 0.48 asper, got max {max_r_strobe98:.3}"
+        );
+    }
+
+    #[test]
+    fn filter_jump_illegal_mod_and_hard_cut_release_fire_precisely() {
+        let total_rows = 12usize;
+        let row_times: Vec<f64> = (0..=total_rows).map(|i| i as f64 * 0.08).collect();
+        let wt_l = [0x41_u8, 0xFF];
+        let wt_r = [0x00_u8, 0x00];
+
+        // 1a. FILTER_LEAK_OR_JUMP (8580): mid-note $D416 jump 0x0A -> 0x04 (> 1 octave) fires with real cut_oct & thr=0.35.
+        let ft_l = [0x90_u8, 0x00, 0xFF, 0x90, 0x00, 0xFF];
+        let ft_r = [0x31_u8, 0x0A, 0x00, 0x31, 0x04, 0x00];
+        let insts_fj = [NativeTrackerPreviewInst {
+            ad: 0x08, sr: 0xF5, gate_timer: 0x02, first_wave: 0x09,
+            vib_delay: 0, is_per_note_filter: 1, _pad: 0,
+            wt_ptr: 1, pt_ptr: 0, ft_ptr: 1, st_ptr: 0,
+        }];
+        let mut rows_fj = vec![
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 };
+            3 * total_rows
+        ];
+        rows_fj[0] = NativeTrackerPreviewRow { note: 0x60 + 36, inst: 1, cmd: 0, data: 0 };
+        rows_fj[3] = NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0x0A, data: 4 };
+        let sid_fj = capture_sng_bundle(
+            1, &[false], 1, 0, total_rows, &row_times, &rows_fj, &insts_fj,
+            &wt_l, &wt_r, &[], &[], &ft_l, &ft_r, &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_fj = analyze_sng_diagnostics(&sid_fj, &[], total_rows);
+        let fj_hit = spans_fj.iter().find(|s| s.factor_code == FactorCode::FilterLeakOrJump as u16 && s.target_voice == 0)
+            .expect("Mid-note $D416 jump 0x0A -> 0x04 must fire FILTER_LEAK_OR_JUMP");
+        assert!((fj_hit.threshold_value - 0.35).abs() < 1e-4, "cutoff jump must keep threshold 0.35, got {}", fj_hit.threshold_value);
+        assert!(fj_hit.peak_value > 0.75, "0x0A->0x04 8580 cutoff jump must exceed 0.75 oct, got {}", fj_hit.peak_value);
+        assert_eq!(fj_hit.severity, Severity::High as u8);
+        assert_eq!(fj_hit.start_row, 3);
+
+        // 1b. FILTER_LEAK_OR_JUMP (6581 physics): 0x00 -> 0x01 (~220->221 Hz) does NOT fire, 0x60 -> 0x70 (510->826 Hz, ~0.70 oct) DOES fire.
+        let ft_6581_small_r = [0x31_u8, 0x00, 0x00, 0x31, 0x01, 0x00];
+        let sid_6581_small = capture_sng_bundle(
+            1, &[true], 1, 0, total_rows, &row_times, &rows_fj, &insts_fj,
+            &wt_l, &wt_r, &[], &[], &ft_l, &ft_6581_small_r, &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_6581_small = analyze_sng_diagnostics(&sid_6581_small, &[], total_rows);
+        assert!(
+            !spans_6581_small.iter().any(|s| s.factor_code == FactorCode::FilterLeakOrJump as u16),
+            "6581 0x00 -> 0x01 (~1 Hz) must NOT fire FILTER_LEAK_OR_JUMP, got: {spans_6581_small:?}"
+        );
+
+        let ft_6581_big_r = [0x31_u8, 0x60, 0x00, 0x31, 0x70, 0x00];
+        let sid_6581_big = capture_sng_bundle(
+            1, &[true], 1, 0, total_rows, &row_times, &rows_fj, &insts_fj,
+            &wt_l, &wt_r, &[], &[], &ft_l, &ft_6581_big_r, &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_6581_big = analyze_sng_diagnostics(&sid_6581_big, &[], total_rows);
+        let b6581_hit = spans_6581_big.iter().find(|s| s.factor_code == FactorCode::FilterLeakOrJump as u16)
+            .expect("6581 0x60 -> 0x70 (510->826 Hz, ~0.70 oct) must fire FILTER_LEAK_OR_JUMP");
+        assert!(
+            b6581_hit.peak_value > 0.65 && b6581_hit.peak_value < 0.75,
+            "6581 0x60 -> 0x70 must measure ~0.70 oct (got {})", b6581_hit.peak_value
+        );
+        assert_eq!(b6581_hit.severity, Severity::Med as u8);
+
+        // 2a. ILLEGAL_MODULATION: RingMod on V0 next to unrelated audible V2 fires with antagonist_voice=2.
+        let insts_im = [
+            NativeTrackerPreviewInst {
+                ad: 0x08, sr: 0xF5, gate_timer: 0x02, first_wave: 0x09,
+                vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+                wt_ptr: 1, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+            },
+            NativeTrackerPreviewInst {
+                ad: 0x08, sr: 0xF5, gate_timer: 0x02, first_wave: 0x09,
+                vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+                wt_ptr: 3, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+            },
+        ];
+        let wt_im_l = [0x15_u8, 0xFF, 0x41, 0xFF];
+        let wt_im_r = [0x00_u8, 0x00, 0x00, 0x00];
+        let mut rows_im = vec![
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 };
+            3 * total_rows
+        ];
+        rows_im[0] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 };
+        rows_im[2 * total_rows] = NativeTrackerPreviewRow { note: 0x60 + 36, inst: 2, cmd: 0, data: 0 };
+        let mut attrs_im = vec![NativeTickAttribution::default(); 3 * total_rows];
+        for r in 0..total_rows {
+            attrs_im[r].preset_id = 1;
+            attrs_im[2 * total_rows + r].preset_id = 2;
+        }
+        let sid_im = capture_sng_bundle(
+            1, &[false], 1, 0, total_rows, &row_times, &rows_im, &insts_im,
+            &wt_im_l, &wt_im_r, &[], &[], &[], &[], &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_im = analyze_sng_diagnostics(&sid_im, &attrs_im, total_rows);
+        let im_hit = spans_im.iter().find(|s| s.factor_code == FactorCode::IllegalModulation as u16 && s.target_voice == 0)
+            .expect("RingMod on V0 next to unrelated audible V2 must fire ILLEGAL_MODULATION");
+        assert_eq!(im_hit.antagonist_voice, 2);
+        assert_eq!(im_hit.severity, Severity::High as u8);
+        assert!((im_hit.peak_value - 2.0).abs() < 1e-4);
+
+        // 2b. Silent dedicated modulator (ad=0, sr=0) WITH attrs_im must NOT fire ILLEGAL_MODULATION (1-tick 0x19 reset -> 0x11 WT).
+        let wt_sil_l = [0x15_u8, 0xFF, 0x11, 0xFF];
+        let wt_sil_r = [0x00_u8, 0x00, 0x00, 0x00];
+        let insts_sil = [
+            insts_im[0],
+            NativeTrackerPreviewInst {
+                ad: 0x00, sr: 0x00, gate_timer: 0x02, first_wave: 0x19,
+                vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+                wt_ptr: 3, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+            },
+        ];
+        let sid_sil = capture_sng_bundle(
+            1, &[false], 1, 0, total_rows, &row_times, &rows_im, &insts_sil,
+            &wt_sil_l, &wt_sil_r, &[], &[], &[], &[], &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_sil = analyze_sng_diagnostics(&sid_sil, &attrs_im, total_rows);
+        assert!(
+            !spans_sil.iter().any(|s| s.factor_code == FactorCode::IllegalModulation as u16),
+            "Silent dedicated modulator (even with 1-tick 0x19 reset) must NOT fire ILLEGAL_MODULATION, got: {spans_sil:?}"
+        );
+
+        // 2c. 3-OFF muted V2 (`$D418 |= 0x80`, `$D417 & 0x04 == 0`) must NOT fire mod_neighbor_audible.
+        let mut sid_3off = sid_im;
+        for snap in &mut sid_3off.tick_snapshots {
+            snap.chip_regs[0][23] &= !0x04;
+            snap.chip_regs[0][24] |= 0x80;
+        }
+        let spans_3off = analyze_sng_diagnostics(&sid_3off, &attrs_im, total_rows);
+        assert!(
+            !spans_3off.iter().any(|s| s.factor_code == FactorCode::IllegalModulation as u16),
+            "3-OFF muted V2 modulator must NOT fire ILLEGAL_MODULATION, got: {spans_3off:?}"
+        );
+
+        // 1c. FILTER_LEAK_OR_JUMP: large cutoff jump >= 2.0 oct (0x04 -> 0x14) keeps threshold == 0.35 (not mode flip!).
+        let ft_big_cut_r = [0x31_u8, 0x04, 0x00, 0x31, 0x14, 0x00];
+        let sid_big_cut = capture_sng_bundle(
+            1, &[false], 1, 0, total_rows, &row_times, &rows_fj, &insts_fj,
+            &wt_l, &wt_r, &[], &[], &ft_l, &ft_big_cut_r, &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_big_cut = analyze_sng_diagnostics(&sid_big_cut, &[], total_rows);
+        let bc_hit = spans_big_cut.iter().find(|s| s.factor_code == FactorCode::FilterLeakOrJump as u16)
+            .expect("8580 0x04 -> 0x14 jump must fire FILTER_LEAK_OR_JUMP");
+        assert!((bc_hit.threshold_value - 0.35).abs() < 1e-4, "big cutoff jump must keep threshold 0.35, got {}", bc_hit.threshold_value);
+        assert!(bc_hit.peak_value >= 2.0, "8580 0x04 -> 0x14 must be >= 2.0 oct, got {}", bc_hit.peak_value);
+
+        // 3a. HARD_CUT_RELEASE: sustained note (S=8) gated off with R=0 fires positive excess dB; R=5 does not.
+        let insts_hc = [NativeTrackerPreviewInst {
+            ad: 0x08, sr: 0x80, gate_timer: 0x02, first_wave: 0x09,
+            vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+            wt_ptr: 1, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+        }];
+        let mut rows_hc = vec![
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 };
+            3 * total_rows
+        ];
+        rows_hc[0] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 };
+        rows_hc[4] = NativeTrackerPreviewRow { note: 0xBE, inst: 0, cmd: 0, data: 0 };
+        let sid_hc = capture_sng_bundle(
+            1, &[false], 1, 0, total_rows, &row_times, &rows_hc, &insts_hc,
+            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_hc = analyze_sng_diagnostics(&sid_hc, &[], total_rows);
+        let hc_hit = spans_hc.iter().find(|s| s.factor_code == FactorCode::HardCutRelease as u16 && s.target_voice == 0)
+            .expect("Sustained voice gated off with R=0 must fire HARD_CUT_RELEASE");
+        assert!(hc_hit.peak_value > 0.0, "HARD_CUT_RELEASE must store positive excess dB, got {}", hc_hit.peak_value);
+        assert_eq!(hc_hit.severity, Severity::Med as u8);
+        assert_eq!(hc_hit.start_row, 4);
+
+        let insts_ok = [NativeTrackerPreviewInst {
+            ad: 0x08, sr: 0x85, gate_timer: 0x02, first_wave: 0x09,
+            vib_delay: 0, is_per_note_filter: 0, _pad: 0,
+            wt_ptr: 1, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
+        }];
+        let sid_ok = capture_sng_bundle(
+            1, &[false], 1, 0, total_rows, &row_times, &rows_hc, &insts_ok,
+            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_ok = analyze_sng_diagnostics(&sid_ok, &[], total_rows);
+        assert!(
+            !spans_ok.iter().any(|s| s.factor_code == FactorCode::HardCutRelease as u16),
+            "Voice released with R=5 must NOT fire HARD_CUT_RELEASE, got: {spans_ok:?}"
+        );
+
+        // 3b. Softened SR via 0x06 FX cmd on keyoff row (prev_sr=0x80 -> sr=0x85) must NOT fire HARD_CUT_RELEASE.
+        let mut rows_hc_fx = rows_hc.clone();
+        rows_hc_fx[4] = NativeTrackerPreviewRow { note: 0xBE, inst: 0, cmd: 0x06, data: 0x85 };
+        let sid_hc_fx = capture_sng_bundle(
+            1, &[false], 1, 0, total_rows, &row_times, &rows_hc_fx, &insts_hc,
+            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &DiagCaptureConfig::default(),
+        ).unwrap();
+        let spans_hc_fx = analyze_sng_diagnostics(&sid_hc_fx, &[], total_rows);
+        assert!(
+            !spans_hc_fx.iter().any(|s| s.factor_code == FactorCode::HardCutRelease as u16),
+            "Keyoff row with FX 0685 (R=5) must NOT fire HARD_CUT_RELEASE, got: {spans_hc_fx:?}"
         );
     }
 }

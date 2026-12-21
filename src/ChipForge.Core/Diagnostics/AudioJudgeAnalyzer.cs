@@ -469,7 +469,7 @@ public static class AudioJudgeAnalyzer
                 FreqLoHz = fLo,
                 FreqHiHz = fHi,
                 TopExemplars = exemplars,
-                TextGradHint = BuildTextGradHint(first.Code, culprit, target, fLo, fHi, first.PeakValue, first.FilterRegs),
+                TextGradHint = BuildTextGradHint(first.Code, culprit, target, fLo, fHi, first.PeakValue, first.ThresholdValue, first.FilterRegs),
             });
         }
 
@@ -535,6 +535,7 @@ public static class AudioJudgeAnalyzer
         float fLo,
         float fHi,
         float peakVal,
+        float thrVal,
         byte[] filterRegs) => code switch
     {
         DiagFactorCode.PitchDetune =>
@@ -583,6 +584,18 @@ public static class AudioJudgeAnalyzer
             $"Check multi-SID stereo panning/detune polarity to avoid mono cancellation ({peakVal:0.0} dB in {fLo:0}..{fHi:0} Hz).",
         DiagFactorCode.UserReportedDefect =>
             $"User-reported defect on {culprit}; inspect with slice --probe.",
+        DiagFactorCode.FilterLeakOrJump =>
+            thrVal == 0.0f
+                ? (peakVal >= 1.5f
+                    ? $"Mid-note filter muted on {culprit} ($D416=0x{filterRegs[1]:X2} D417=0x{filterRegs[2]:X2} D418=0x{filterRegs[3]:X2}); keep filter mode nonzero while voice is routed through $D417."
+                    : $"Abrupt filter mode flip on {culprit} ($D416=0x{filterRegs[1]:X2} D417=0x{filterRegs[2]:X2} D418=0x{filterRegs[3]:X2}); isolate $D417 voice mask or avoid mid-note mode change.")
+                : $"Abrupt filter cutoff jump ({peakVal.ToString("0.00", CultureInfo.InvariantCulture)} oct) on {culprit} ($D416=0x{filterRegs[1]:X2} D417=0x{filterRegs[2]:X2} D418=0x{filterRegs[3]:X2}); isolate $D417 voice mask or smooth sweep.",
+        DiagFactorCode.IllegalModulation =>
+            peakVal < 1.5f
+                ? $"RingMod/HardSync active on {culprit} with dead or frozen modulator (freq=0 or testbit stuck); strip 0x02/0x04 in 1V/cross-SID tiers or clock a dedicated modulator."
+                : $"RingMod/HardSync active on {culprit} while neighbor {target ?? "modulator voice"} is audibly playing; strip 0x02/0x04 in 1V/cross-SID tiers or mute the modulator (AD=0/SR=0 or 3-OFF).",
+        DiagFactorCode.HardCutRelease =>
+            $"Sustained note on {culprit} released with R=0 (6 ms hard cut, +{peakVal.ToString("0.0", CultureInfo.InvariantCulture)} dB above cut floor); raise release nibble to >=1.",
         _ => $"Inspect {culprit} around {fLo:0}..{fHi:0} Hz.",
     };
 

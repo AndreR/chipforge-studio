@@ -109,6 +109,9 @@ public static class Ccf1Formatter
         DiagFactorCode.SalienceNoteDrop => "SALIENCE_NOTE_DROP",
         DiagFactorCode.StereoPhaseCancel => "STEREO_PHASE_CANCEL",
         DiagFactorCode.UserReportedDefect => "USER_REPORTED_DEFECT",
+        DiagFactorCode.FilterLeakOrJump => "FILTER_LEAK_OR_JUMP",
+        DiagFactorCode.IllegalModulation => "ILLEGAL_MODULATION",
+        DiagFactorCode.HardCutRelease => "HARD_CUT_RELEASE",
         _ => "UNKNOWN",
     };
 

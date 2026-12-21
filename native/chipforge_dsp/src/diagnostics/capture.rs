@@ -58,6 +58,8 @@ pub struct DiagSidBundle {
     pub num_sids: usize,
     pub total_frames: usize,
     pub stereo_mode: u8,
+    pub chip_is_6581: [bool; 3],
+    pub chip_scale: f32,
     pub loop_seam_frame: Option<usize>,
     pub loop_seam_max_step: f32,
     pub chip_pan: [(f32, f32); 3],
@@ -148,9 +150,13 @@ pub fn capture_sng_bundle(
     let preroll_samples = ((cfg.preroll_ms as f64 * sr as f64) / 1000.0).round() as usize;
 
     let default_inst = if insts.is_empty() { 0 } else { 1 };
+    let mut chip_is_6581_arr = [false; 3];
+    for c in 0..n_sids {
+        chip_is_6581_arr[c] = chip_is_6581.get(c).copied().unwrap_or(false);
+    }
     let chips: Vec<ChipPlayerState> = (0..n_sids)
         .map(|c| {
-            let is_6581 = chip_is_6581.get(c).copied().unwrap_or(false);
+            let is_6581 = chip_is_6581_arr[c];
             let mut cp = ChipPlayerState::new_with_options(
                 is_6581,
                 sr,
@@ -385,6 +391,8 @@ pub fn capture_sng_bundle(
         num_sids: n_sids,
         total_frames,
         stereo_mode: cfg.stereo_mode,
+        chip_is_6581: chip_is_6581_arr,
+        chip_scale,
         loop_seam_frame,
         loop_seam_max_step,
         chip_pan,

@@ -1121,6 +1121,8 @@ mod tests {
             num_sids: n_sids,
             total_frames: n_frames,
             stereo_mode,
+            chip_is_6581: [false; 3],
+            chip_scale: crate::audio_player::compute_chip_scale(n_sids, stereo_mode),
             loop_seam_frame: None,
             loop_seam_max_step: 0.0,
             chip_pan,

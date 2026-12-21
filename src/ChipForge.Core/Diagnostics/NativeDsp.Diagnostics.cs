@@ -127,6 +127,9 @@ public enum DiagFactorCode : ushort
     SalienceNoteDrop = 20,
     StereoPhaseCancel = 21,
     UserReportedDefect = 22,
+    FilterLeakOrJump = 23,
+    IllegalModulation = 24,
+    HardCutRelease = 25,
 }
 
 public static class DiagVitalityFlags

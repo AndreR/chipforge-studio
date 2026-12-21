@@ -1,4 +1,4 @@
-/// Orthogonal defect factor codes shared byte-for-byte with C# `DiagFactorCode`.
+/// Orthogonal defect factor codes shared byte-for-byte with C# `DiagFactorCode` (`22` = `UserReportedDefect` is managed-only).
 #[repr(u16)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FactorCode {
@@ -24,6 +24,9 @@ pub enum FactorCode {
     OverpoweringInMix = 19,
     SalienceNoteDrop = 20,
     StereoPhaseCancel = 21,
+    FilterLeakOrJump = 23,
+    IllegalModulation = 24,
+    HardCutRelease = 25,
 }
 
 impl FactorCode {
@@ -50,6 +53,9 @@ impl FactorCode {
             19 => Self::OverpoweringInMix,
             20 => Self::SalienceNoteDrop,
             21 => Self::StereoPhaseCancel,
+            23 => Self::FilterLeakOrJump,
+            24 => Self::IllegalModulation,
+            25 => Self::HardCutRelease,
             _ => Self::Unknown,
         }
     }
@@ -243,6 +249,7 @@ pub fn merge_defect_events(
                 if val_abs > a.peak_abs {
                     a.peak_abs = val_abs;
                     a.span.peak_value = h.value;
+                    a.span.threshold_value = h.threshold;
                     a.span.peak_frame = h.start_frame + (h.end_frame.saturating_sub(h.start_frame)) / 2;
                     a.span.peak_row = h.row_idx;
                     a.span.target_regs = h.target_regs;
@@ -310,5 +317,52 @@ mod tests {
         assert_eq!(std::mem::align_of::<NativeAbMetrics>(), 8);
         assert_eq!(std::mem::size_of::<NativeDefectSpan>(), 80);
         assert_eq!(std::mem::align_of::<NativeDefectSpan>(), 8);
+    }
+
+    #[test]
+    fn merge_defect_events_updates_threshold_with_peak_hit() {
+        let base = RawDefectHit {
+            factor_code: FactorCode::FilterLeakOrJump,
+            severity: Severity::Med,
+            fault_domain: FaultDomain::EngineTimingOrFilter,
+            target_voice: 0,
+            antagonist_voice: -1,
+            chip_idx: 0,
+            start_frame: 0,
+            end_frame: 480,
+            row_idx: 1,
+            value: 0.50,
+            threshold: 0.35,
+            freq_lo_hz: 200.0,
+            freq_hi_hz: 300.0,
+            target_regs: [0; 7],
+            chip_filter_regs: [0; 4],
+        };
+        let mode_flip = RawDefectHit {
+            severity: Severity::High,
+            start_frame: 480,
+            end_frame: 960,
+            row_idx: 2,
+            value: 1.0,
+            threshold: 0.0,
+            ..base
+        };
+        let merged = merge_defect_events(vec![base, mode_flip], 48_000, 60.0, |_| 0.0);
+        assert_eq!(merged.len(), 1);
+        assert!((merged[0].peak_value - 1.0).abs() < 1e-6);
+        assert!((merged[0].threshold_value - 0.0).abs() < 1e-6);
+
+        let bigger_cut = RawDefectHit {
+            start_frame: 960,
+            end_frame: 1440,
+            row_idx: 3,
+            value: 1.60,
+            threshold: 0.35,
+            ..mode_flip
+        };
+        let merged2 = merge_defect_events(vec![mode_flip, bigger_cut], 48_000, 60.0, |_| 0.0);
+        assert_eq!(merged2.len(), 1);
+        assert!((merged2[0].peak_value - 1.60).abs() < 1e-6);
+        assert!((merged2[0].threshold_value - 0.35).abs() < 1e-6);
     }
 }
