@@ -56,19 +56,20 @@ public static partial class Stage3Fx
         _ => seg.V2
     };
 
-    private static bool AreFiltersCompatible(in FilterVoiceSegment owner, in FilterVoiceSegment other)
+    private static bool AreFiltersCompatible(in FilterVoiceSegment owner, in FilterVoiceSegment other, bool is6581)
     {
         if (!owner.IsActive || !owner.NeedsFilter || !other.IsActive || !other.NeedsFilter)
             return false;
         return FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
             owner.FilterMode, owner.FilterCutoff, owner.FilterRes, owner.HasActiveSweep,
             other.FilterMode, other.FilterCutoff, other.FilterRes, other.HasActiveSweep,
-            maxCutoffDelta: 12, maxResDelta: 3);
+            maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: is6581);
     }
 
     private static byte ComputeRoutingMask(
         in (FilterVoiceSegment V0, FilterVoiceSegment V1, FilterVoiceSegment V2) seg,
-        int state)
+        int state,
+        bool is6581)
     {
         if (state == 0)
             return 0;
@@ -79,11 +80,11 @@ public static partial class Stage3Fx
             return 0xFF; // Invalid: dry or inactive voice cannot own the hardware filter.
 
         int mask = 1 << owner;
-        if (owner != 0 && AreFiltersCompatible(in ownerSeg, in seg.V0))
+        if (owner != 0 && AreFiltersCompatible(in ownerSeg, in seg.V0, is6581))
             mask |= 1 << 0;
-        if (owner != 1 && AreFiltersCompatible(in ownerSeg, in seg.V1))
+        if (owner != 1 && AreFiltersCompatible(in ownerSeg, in seg.V1, is6581))
             mask |= 1 << 1;
-        if (owner != 2 && AreFiltersCompatible(in ownerSeg, in seg.V2))
+        if (owner != 2 && AreFiltersCompatible(in ownerSeg, in seg.V2, is6581))
             mask |= 1 << 2;
         return (byte)mask;
     }
@@ -254,7 +255,8 @@ public static partial class Stage3Fx
         double modeJumpPenalty = 0.40,
         double cutoffJumpPenalty = 0.50,
         double shortGapHoldBonus = 0.0,
-        double dryFlipPenalty = 0.0)
+        double dryFlipPenalty = 0.0,
+        bool is6581 = false)
     {
         ArgumentNullException.ThrowIfNull(segments);
         int n = segments.Count;
@@ -310,7 +312,7 @@ public static partial class Stage3Fx
         var seg0 = segments[0];
         for (int s = 0; s < S; s++)
         {
-            byte m = ComputeRoutingMask(in seg0, s);
+            byte m = ComputeRoutingMask(in seg0, s, is6581);
             prevMasks[s] = m;
             prevCost[s] = ComputeEmissionCost(in seg0, m, invRefDur);
             back[s] = 0;
@@ -341,7 +343,7 @@ public static partial class Stage3Fx
             double segDur = Math.Max(1.0, Math.Max(curSeg.V0.DurationTicks, Math.Max(curSeg.V1.DurationTicks, curSeg.V2.DurationTicks)));
             for (int s = 0; s < S; s++)
             {
-                byte curMask = ComputeRoutingMask(in curSeg, s);
+                byte curMask = ComputeRoutingMask(in curSeg, s, is6581);
                 currMasks[s] = curMask;
                 if (curMask == 0xFF)
                 {
@@ -472,7 +474,7 @@ public static partial class Stage3Fx
         {
             int owner = cur - 1; // -1, 0, 1, 2
             var seg = segments[t];
-            byte mask = ComputeRoutingMask(in seg, cur);
+            byte mask = ComputeRoutingMask(in seg, cur, is6581);
             if (mask == 0xFF)
             {
                 owner = -1;

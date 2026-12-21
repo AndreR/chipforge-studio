@@ -1977,10 +1977,11 @@ public static class ArrangementTrellisOptimizer
                     trackFilteredCounts[fv.Opt.TrackIndex] = trackFilteredCounts.GetValueOrDefault(fv.Opt.TrackIndex) + 1;
 
                 // Stage 2: Evaluate shared compromise filter (when filter resolution is enabled)
+                bool chipIs6581 = c < chipModels.Length && string.Equals(chipModels[c], "6581", StringComparison.Ordinal);
                 NativeFilterSpec sharedSpec = default;
                 double sharedPenalty = 0.0;
                 bool canShare = allowFilterResolution
-                    && TryBuildSharedCompromiseFilter(filteredVoices, out sharedSpec, out sharedPenalty);
+                    && TryBuildSharedCompromiseFilter(filteredVoices, chipIs6581, out sharedSpec, out sharedPenalty);
                 double sharedCost = canShare ? sharedPenalty : double.PositiveInfinity;
 
                 // Stage 3: Exclusive owner (highest prominence * FilterDeprivationCost) + dry_1v twins
@@ -2041,6 +2042,7 @@ public static class ArrangementTrellisOptimizer
 
     private static bool TryBuildSharedCompromiseFilter(
         IReadOnlyList<PlacedChipVoice> filteredVoices,
+        bool is6581,
         out NativeFilterSpec compromiseSpec,
         out double compromisePenalty)
     {
@@ -2054,7 +2056,7 @@ public static class ArrangementTrellisOptimizer
         if (firstSpec.FiltEnabled == 0)
             return false;
         byte mode = (byte)(firstSpec.FiltMode & 0x70);
-        double weightedCut = 0.0;
+        double weightedLogHz = 0.0;
         double weightedRes = 0.0;
         double weightSum = 0.0;
 
@@ -2076,20 +2078,31 @@ public static class ArrangementTrellisOptimizer
                 if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                         fi.FiltMode, fi.FiltCutoff, fi.FiltRes, vi.HasActiveSweep,
                         fj.FiltMode, fj.FiltCutoff, fj.FiltRes, vj.HasActiveSweep,
-                        maxCutoffDelta: 24, maxResDelta: 3))
+                        maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: is6581))
                 {
                     return false;
                 }
             }
 
-            int cut = fi.FiltCutoff;
+            double hz = Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(fi.FiltCutoff, is6581));
             int res = fi.FiltRes & 0x0F;
-            weightedCut += vi.LayerWeight * cut;
+            weightedLogHz += vi.LayerWeight * Math.Log2(hz);
             weightedRes += vi.LayerWeight * res;
             weightSum += vi.LayerWeight;
         }
 
-        byte compCut = (byte)Math.Clamp((int)Math.Round(weightedCut / Math.Max(1e-6, weightSum)), 4, 255);
+        double targetLogHz = weightedLogHz / Math.Max(1e-6, weightSum);
+        byte compCut = 4;
+        double bestOctDist = double.PositiveInfinity;
+        for (int c = 4; c <= 255; c++)
+        {
+            double dist = Math.Abs(Math.Log2(Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(c, is6581))) - targetLogHz);
+            if (dist < bestOctDist)
+            {
+                bestOctDist = dist;
+                compCut = (byte)c;
+            }
+        }
         byte compRes = (byte)Math.Clamp((int)Math.Round(weightedRes / Math.Max(1e-6, weightSum)), 0, 15);
 
         compromiseSpec = new NativeFilterSpec
@@ -2102,10 +2115,12 @@ public static class ArrangementTrellisOptimizer
             FiltVoiceMask = 0x07,
         };
 
+        double compLogHz = Math.Log2(Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(compCut, is6581)));
         double penalty = 0.0;
         foreach (var v in filteredVoices)
         {
-            double cutShift = Math.Abs(v.FilterSpec.FiltCutoff - compCut) / 24.0;
+            double vLogHz = Math.Log2(Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(v.FilterSpec.FiltCutoff, is6581)));
+            double cutShift = Math.Abs(vLogHz - compLogHz) / 0.35;
             double resShift = Math.Abs((v.FilterSpec.FiltRes & 0x0F) - compRes) / 15.0;
             penalty += v.LayerWeight * (0.045 * cutShift + 0.02 * resShift);
         }

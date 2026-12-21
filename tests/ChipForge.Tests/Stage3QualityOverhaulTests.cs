@@ -211,6 +211,69 @@ public sealed class Stage3QualityOverhaulTests
     }
 
     [Fact]
+    public void AreFilterHardwarePropsCompatible_UsesPhysicalCutoffOctaveBound()
+    {
+        const byte lp = Gt2Constants.FilterLp;
+        const byte bp = Gt2Constants.FilterBp;
+
+        // MOS 8580 exact reSID-fp Hz (5.5 * fc11 + 20):
+        // 0x05 (196 Hz) vs 0x10 (584 Hz) = 1.57 oct -> incompatible (even though byte delta 11 <= 12).
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x05, 4, false, lp, 0x10, 4, false, is6581: false));
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x10, 4, false, lp, 0x05, 4, false, is6581: false)); // symmetry
+
+        // 0x0A (460 Hz) vs 0x0D (592 Hz) = 0.364 oct > 0.35 -> incompatible (matches Audio Judge FilterLeakOrJump).
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x0A, 4, false, lp, 0x0D, 4, false, is6581: false));
+
+        // 0x0A (460 Hz) vs 0x0C (548 Hz) = 0.253 oct <= 0.35 -> compatible.
+        Assert.True(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x0A, 4, false, lp, 0x0C, 4, false, is6581: false));
+
+        // High-cutoff 0xB9 (8160 Hz) vs 0xC9 (8864 Hz) = 0.119 oct -> compatible (even though byte delta 16 > 12).
+        Assert.True(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0xB9, 4, false, lp, 0xC9, 4, false, is6581: false));
+        Assert.True(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0xC9, 4, false, lp, 0xB9, 4, false, is6581: false)); // symmetry
+
+        // MOS 6581 exact reSID-fp Type-3 FET Hz (matches native detectors.rs tests):
+        // Flat low end: 0x00 (~220 Hz) vs 0x01 (~221 Hz) and 0x05 vs 0x10 -> compatible.
+        Assert.True(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x00, 4, false, lp, 0x01, 4, false, is6581: true));
+        Assert.True(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x05, 4, false, lp, 0x10, 4, false, is6581: true));
+
+        // Steep mid region: 0x60 (~510 Hz) vs 0x70 (~826 Hz) = ~0.70 oct -> incompatible.
+        double f60 = FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(0x60, is6581: true);
+        double f70 = FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(0x70, is6581: true);
+        double oct60_70 = Math.Log2(f70 / f60);
+        Assert.InRange(oct60_70, 0.65, 0.75);
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x60, 4, false, lp, 0x70, 4, false, is6581: true));
+
+        // Edge cases: identical zero, clamping >255, negative cutoff, sweep, mode mismatch, res delta, <=0 / NaN bounds.
+        Assert.True(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0, 4, false, lp, 0, 4, false));
+        Assert.True(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 255, 4, false, lp, 300, 4, false));
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, -1, 4, false, lp, 0, 4, false));
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x50, 4, true, lp, 0x50, 4, false));
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x50, 4, false, bp, 0x50, 4, false));
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x50, 4, false, lp, 0x50, 8, false)); // res delta 4 > 3
+        Assert.True(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x50, 4, false, lp, 0x50, 4, false, maxCutoffOctaves: 0.0));
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x50, 4, false, lp, 0x51, 4, false, maxCutoffOctaves: 0.0));
+        Assert.False(FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            lp, 0x50, 4, false, lp, 0x50, 4, false, maxCutoffOctaves: double.NaN));
+    }
+
+    [Fact]
     public void PhraseViterbi_AlleMeineEntchen_SuppressesTimbreJumpForBriefPassingHighNotes()
     {
         const string midKey = "mid/short/mid/retrigger";

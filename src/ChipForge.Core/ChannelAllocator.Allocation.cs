@@ -2012,7 +2012,7 @@ public static partial class ChannelAllocator
             percEvents, totalRows, barRows, chRows, chActiveEv,
             chPitchAt, chR0At, chInstAt, instruments, instMaxWtRel,
             songLufsProfile, percPlacedMeta, percInstMap, tables,
-            multispeed, secFtMapPerc, GetSecId, effectiveClassicFallback);
+            multispeed, secFtMapPerc, GetSecId, effectiveClassicFallback, chipModels);
 
         var droppedMelEvents = new List<QuantizedEvent>();
         foreach (var rEvs in droppedAtRow)

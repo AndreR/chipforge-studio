@@ -140,7 +140,8 @@ public static class Stage2Percussion
         int multispeed = 1,
         IReadOnlyDictionary<int, Dictionary<int, int>>? secFtMapByChip = null,
         Func<int, int>? getSecIdFn = null,
-        bool allowClassicFallback = true)
+        bool allowClassicFallback = true,
+        IReadOnlyList<string>? chipModels = null)
     {
         if (percEvents.Count == 0 || totalRows <= 0)
             return 0;
@@ -806,7 +807,7 @@ public static class Stage2Percussion
             // Enforces two invariants:
             //   1. Filter compatibility: filtered SL1/SL2 drum companions never spill onto a chip hosting an
             //      incompatible active filter (section filter across [rStart, rEnd) or held per-note filter note,
-            //      including filtered drums, reusing Stage3Fx.TryGetFilterHardwareProps + maxCutoffDelta: 12).
+            //      including filtered drums, reusing Stage3Fx.TryGetFilterHardwareProps + maxCutoffOctaves: 0.35).
             //   2. Atomic section-level commitment: all companion layers of a (drum, section) tier are committed
             //      together only if the full tier meets the Beat-Preserver consistency threshold (0.85), preventing
             //      both per-hit timbre roulette and asymmetric [L0, L1] half-tiers on 3V drums.
@@ -829,10 +830,12 @@ public static class Stage2Percussion
                             if (cMap.TryGetValue(sId, out int secFp) && secFp > 0
                                 && Stage3Fx.TryGetFilterHardwareProps(tables, secFp, out byte cMode, out int cCut, out byte cRes, out bool cSweep))
                             {
+                                bool chipIs6581 = chipModels is not null && chipI < chipModels.Count
+                                    && string.Equals(chipModels[chipI], "6581", StringComparison.Ordinal);
                                 if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                                         cMode, cCut, cRes, cSweep,
                                         subMode, subCutoff, subRes, subSweep,
-                                        maxCutoffDelta: 12, maxResDelta: 3))
+                                        maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: chipIs6581))
                                     return false;
                             }
                         }
@@ -869,10 +872,12 @@ public static class Stage2Percussion
                                     continue;
                                 if (Stage3Fx.TryGetFilterHardwareProps(tables, mDef.FtPtr, out byte mMode, out int mCut, out byte mRes, out bool mSweep))
                                 {
+                                    bool chipIs6581 = chipModels is not null && chipI < chipModels.Count
+                                        && string.Equals(chipModels[chipI], "6581", StringComparison.Ordinal);
                                     if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                                             mMode, mCut, mRes, mSweep,
                                             subMode, subCutoff, subRes, subSweep,
-                                            maxCutoffDelta: 12, maxResDelta: 3))
+                                            maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: chipIs6581))
                                         return false;
                                 }
                             }

@@ -1187,7 +1187,8 @@ public static partial class Stage3Fx
                             if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                                     vs[a].FilterMode, vs[a].FilterCutoff, vs[a].FilterRes, vs[a].HasActiveSweep,
                                     vs[b].FilterMode, vs[b].FilterCutoff, vs[b].FilterRes, vs[b].HasActiveSweep,
-                                    maxCutoffDelta: 12, maxResDelta: 3))
+                                    maxCutoffOctaves: 0.35, maxResDelta: 3,
+                                    is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal)))
                             {
                                 hasContention = true;
                                 break;
@@ -1206,7 +1207,8 @@ public static partial class Stage3Fx
                 var decisions = SolveFilterTimelineViterbi(
                     viterbiSegs,
                     shortGapHoldBonus: 0.14,
-                    dryFlipPenalty: 0.35);
+                    dryFlipPenalty: 0.35,
+                    is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal));
                 viterbiApplied = true;
                 int prevPlacedFp = 0;
                 var activeDrySub = new int[3];
@@ -1306,7 +1308,8 @@ public static partial class Stage3Fx
                                 && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                                     prevMode, prevCut, prevRes, prevSweep,
                                     newMode, newCut, newRes, newSweep,
-                                    maxCutoffDelta: 12, maxResDelta: 3))
+                                    maxCutoffOctaves: 0.35, maxResDelta: 3,
+                                    is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal)))
                             {
                                 var prevInfoRel = ParseFtProg(prevPlacedFp);
                                 int prevMaskRel = prevInfoRel is not null ? (prevInfoRel.ResMask & 0x07) : 0;
@@ -2189,7 +2192,8 @@ public static partial class Stage3Fx
                                 && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                                     ownMode, ownCut, ownRes, ownSweep,
                                     oMode, oCut, oRes, oSweep,
-                                    maxCutoffDelta: 12, maxResDelta: 3))
+                                    maxCutoffOctaves: 0.35, maxResDelta: 3,
+                                    is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal)))
                             {
                                 otherSawCompat = true;
                             }
@@ -2372,7 +2376,8 @@ public static partial class Stage3Fx
                             && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
                                 effMode, effCut, effRes, effSweep,
                                 cMode, cCut, cRes, cSweep,
-                                maxCutoffDelta: 12, maxResDelta: 3))
+                                maxCutoffOctaves: 0.35, maxResDelta: 3,
+                                is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal)))
                         {
                             // Narrowed per-note FtPtr already sets the exact hardware-legal mask on this row.
                             chRows[otherCh][r].Cmd = Gt2Constants.CmdNone;
