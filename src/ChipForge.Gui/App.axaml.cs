@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -12,6 +13,8 @@ namespace ChipForge.Gui;
 
 public partial class App : Application
 {
+    private static readonly SemaphoreSlim ForwardedLaunchGate = new(1, 1);
+
     internal static SingleInstanceCoordinator? SingleInstance { get; set; }
 
     public override void Initialize()
@@ -55,21 +58,31 @@ public partial class App : Application
                     main.ViewModel.Log.Append($"WARNING during startup initialization: {ex.Message}");
                 }
 
-                desktop.MainWindow = main;
-                main.Show();
-                splash.Close();
-
-                if (SingleInstance is { } coordinator)
+                try
                 {
-                    MainWindow primaryWindow = main;
-                    coordinator.StartListening(filePath =>
-                        Dispatcher.UIThread.Post(async () => await HandleForwardedLaunchAsync(primaryWindow, filePath)));
-                }
+                    desktop.MainWindow = main;
+                    main.Show();
+                    splash.Close();
 
-                bool openedSong = await OpenStartupArgAsync(main, desktop.Args);
-                if (!openedSong && !main.ViewModel.Session.HasActiveSong && !main.ViewModel.Session.HasAutoSaveRecovery)
-                    await main.ViewModel.InitializeDefaultPlayableLaunchAsync();
-                _ = main.ViewModel.CheckForUpdatesIfDueAsync();
+                    bool openedSong = await OpenStartupArgAsync(main, desktop.Args);
+                    if (!openedSong && !main.ViewModel.Session.HasActiveSong && !main.ViewModel.Session.HasAutoSaveRecovery)
+                        await main.ViewModel.InitializeDefaultPlayableLaunchAsync();
+
+                    // Attach IPC handler AFTER initial startup loading completes so buffered
+                    // launches during splash/load see the settled HasActiveSong state.
+                    if (SingleInstance is { } coordinator)
+                    {
+                        MainWindow primaryWindow = main;
+                        coordinator.AttachHandler(filePath =>
+                            Dispatcher.UIThread.Post(async () => await HandleForwardedLaunchAsync(primaryWindow, filePath)));
+                    }
+
+                    _ = main.ViewModel.CheckForUpdatesIfDueAsync();
+                }
+                catch (Exception ex)
+                {
+                    main.ViewModel.Log.Append($"ERROR completing startup sequence: {ex.Message}");
+                }
             }, DispatcherPriority.Background);
         }
 
@@ -78,19 +91,20 @@ public partial class App : Application
 
     private static async Task HandleForwardedLaunchAsync(MainWindow main, string? filePath)
     {
-        if (main.WindowState == WindowState.Minimized)
-            main.WindowState = WindowState.Normal;
-        if (!main.IsVisible)
-            main.Show();
-        main.Activate();
-
-        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
-            return;
-
-        string fullPath = Path.GetFullPath(filePath);
+        await ForwardedLaunchGate.WaitAsync();
         try
         {
-            if (main.ViewModel.Session.HasActiveSong)
+            if (main.WindowState == WindowState.Minimized)
+                main.WindowState = WindowState.Normal;
+            if (!main.IsVisible)
+                main.Show();
+            main.Activate();
+
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                return;
+
+            string fullPath = Path.GetFullPath(filePath);
+            if (main.ViewModel.Session.HasActiveSong && SingleInstanceCoordinator.ReplacesActiveProjectOnOpen(fullPath))
             {
                 var dlg = new StudioConfirmDialog(
                         title: Loc.Instance["OpenExternalTitle"],
@@ -106,7 +120,11 @@ public partial class App : Application
                 if (choice == StudioDialogResult.Secondary)
                 {
                     if (!SingleInstanceCoordinator.LaunchNewWindow(fullPath))
-                        main.ViewModel.Log.Append($"ERROR launching new window for '{fullPath}'.");
+                    {
+                        string msg = $"Failed to launch new window for '{Path.GetFileName(fullPath)}'.";
+                        main.ViewModel.Log.Append($"ERROR: {msg}");
+                        main.ViewModel.ShowToast(Loc.Format("ToastError", msg), 4000);
+                    }
                     return;
                 }
                 if (choice != StudioDialogResult.Primary)
@@ -117,7 +135,18 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            main.ViewModel.Log.Append($"ERROR opening forwarded file '{filePath}': {ex.Message}");
+            try
+            {
+                main.ViewModel.Log.Append($"ERROR opening forwarded file '{filePath}': {ex.Message}");
+            }
+            catch
+            {
+                // Window may already be shutting down.
+            }
+        }
+        finally
+        {
+            ForwardedLaunchGate.Release();
         }
     }
 
