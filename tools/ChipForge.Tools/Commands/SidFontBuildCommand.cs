@@ -19,7 +19,7 @@ public static class SidFontBuildCommand
         var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "resume", "cross-sid", "same-chip-mv", "mv-only", "compact", "improve", "legato", "reevaluate",
-            "auto-trainer", "detect-ghost-hits", "dynamic-workers", "bucket-drain"
+            "auto-trainer", "detect-ghost-hits", "dynamic-workers", "bucket-drain", "no-crosseval"
         });
 
         string? outPath = ap.GetString("out");
@@ -179,6 +179,7 @@ public static class SidFontBuildCommand
             LimitMinutes = ap.GetDouble("limit-minutes", 0.0),
             BucketDrainOnly = ap.HasFlag("bucket-drain"),
             UseNeuralSeeds = useNeuralSeeds,
+            NoCrossEval = ap.HasFlag("no-crosseval"),
         };
 
         var service = new SidFontBuilderService();

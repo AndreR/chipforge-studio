@@ -1202,4 +1202,55 @@ public sealed class Stage5AQualityAndCalibrationTests
         Assert.True(((chRows[subCh][0].Data >> 4) & 0x0F) < 8,
             $"LayerVol=7 must attenuate sub-layer Sustain below 8, got SR=0x{chRows[subCh][0].Data:X2}");
     }
+
+    [Fact]
+    public void RefineShortSustainIdentifiabilityCore_IgnoresStaleLossAndStopsAfterWorsenStreak()
+    {
+        var baseGenome = new NativeSidGenome { Ad = 0x18, Sr = 0xC2, FirstWave = 0x09 }; // D=8 (300ms > 180ms), S=12
+        var baseFilter = default(NativeFilterSpec);
+        var staleTier = new SidFontTier
+        {
+            Kind = SidFontTierKinds.Dry1v,
+            Voices = 1,
+            Loss = 0.25f, // artificially stale/low Loss compared to fresh eval 2.0f
+            LoudnessDb = -12.0f,
+            SpecDeltaDb = 4.0f,
+            SpecCorr2D = 0.9f,
+            Layers = [SidFontLayer.FromNative(in baseGenome, in baseFilter, "8580")],
+        };
+
+        var probedSustains = new List<int>();
+        var list = new List<SidFontTier> { staleTier };
+        SidFontBuilderService.RefineShortSustainIdentifiabilityCore(
+            list,
+            shortGateSec: 0.18f,
+            (tier, isUpper) =>
+            {
+                int s = (tier.Layers[0].ResolveGenome().Sr >> 4) & 0x0F;
+                if (!isUpper)
+                    probedSustains.Add(s);
+                // Minimum is at S=9 (short=1.80, upper=1.40 -> obj=1.60), then monotonically worsens
+                // by >0.05 on upper at S=8,7,6 so worsenStreak=3 stops before probing S<=5.
+                return s switch
+                {
+                    12 => isUpper ? 2.20f : 2.00f,
+                    11 => isUpper ? 2.00f : 1.95f,
+                    10 => isUpper ? 1.70f : 1.88f,
+                    9 => isUpper ? 1.40f : 1.80f,
+                    8 => isUpper ? 1.50f : 1.85f,
+                    7 => isUpper ? 1.65f : 1.92f,
+                    6 => isUpper ? 1.80f : 2.00f,
+                    _ => isUpper ? 0.50f : 0.50f, // must never be reached due to early-stop
+                };
+            });
+
+        int finalS = (list[0].Layers[0].ResolveGenome().Sr >> 4) & 0x0F;
+        Assert.Equal(9, finalS);
+        Assert.Equal(1.80f, list[0].Loss, 3);
+        Assert.Null(list[0].LoudnessDb);
+        Assert.Null(list[0].SpecDeltaDb);
+        Assert.Null(list[0].SpecCorr2D);
+        Assert.DoesNotContain(5, probedSustains);
+        Assert.Equal([12, 11, 10, 9, 8, 7, 6], probedSustains);
+    }
 }

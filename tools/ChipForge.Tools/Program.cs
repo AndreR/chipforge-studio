@@ -91,7 +91,7 @@ public static class Program
                                      --programs all|none|0,24,... --drums all|none|35..81 --regs low,mid,high --durs short,long,sustained --velocities soft,mid,hard
                                      --legato --reevaluate --improve --improve-above <loss> --auto-trainer --target-loss <loss>
                                      --deviation-min <delta> --deviation-metric max|alias|outlier --cross-sid --same-chip-mv --mv-only --compact
-                                     --detect-ghost-hits --bucket-drain --use-neural-seeds[=true|false] --seed-mode mapped|best|both --coverage <csv>
+                                     --detect-ghost-hits --bucket-drain --no-crosseval --use-neural-seeds[=true|false] --seed-mode mapped|best|both --coverage <csv>
                                      --progress-json <path> --id <str> --name <str> --author <str> --description <str> --license <str> --resume --limit-minutes <N>
               sidfont-discover Reverse-discover SID patches into a .sidseeds bucket store for sidfont-build
                             Options: --out <file.sidfont> (required) --sf2 <path> --model 8580|6581 --multispeed 1|2|4 --rate <Hz>

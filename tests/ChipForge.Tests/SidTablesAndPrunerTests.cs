@@ -414,4 +414,276 @@ public class SidTablesAndPrunerTests
         Assert.Equal(ftCountAt255, tables.FtL.Count);
         Assert.Equal(stCountAt255, tables.StL.Count);
     }
+
+    [Fact]
+    public void TablePruner_Over63_CollapsesDrumFilterClonesBeforeMelodicBases()
+    {
+        var tables = new SongTables();
+        int wtLead = tables.WtL.Count + 1;
+        tables.WtL.Add(0x11); tables.WtR.Add(0x00); tables.AppendWtJump(0);
+        int wtDrum = tables.WtL.Count + 1;
+        tables.WtL.Add(0x81); tables.WtR.Add(0xC0); tables.AppendWtJump(0);
+
+        int AddStaticFilter(byte mask, byte cutoff)
+        {
+            int fp = tables.FtL.Count + 1;
+            tables.FtL.Add(0x90); tables.FtR.Add((byte)(0x20 | mask));
+            tables.FtL.Add(0x00); tables.FtR.Add(cutoff);
+            tables.AppendFtJump(0);
+            return fp;
+        }
+
+        var insts = new List<InstrumentDef>();
+        var pat = new List<TrackerRow>();
+
+        // 1 unique low-count melodic lead (must SURVIVE)
+        insts.Add(new InstrumentDef { Id = 1, Name = "SF Ocarina", Ad = 0x2F, Sr = 0x85, WtPtr = wtLead, FirstWave = 0xFF, BaseProg = 79 });
+        pat.Add(new TrackerRow { Note = 0xA0, Inst = 1 });
+
+        // 10 drum bases + 60 redundant filter-mask clones (total 71 > 63).
+        // Even though the clones have IsAutotunedPerc = true and higher usage than the lead,
+        // redundant clones must collapse into their own surviving family sibling first!
+        int nextId = 2;
+        for (int d = 0; d < 10; d++)
+        {
+            int baseId = nextId++;
+            int baseFp = AddStaticFilter(0x01, (byte)(0x30 + d * 4));
+            insts.Add(new InstrumentDef
+            {
+                Id = baseId, Name = $"SL1 Drum {d}", Ad = 0x05, Sr = (byte)(0x10 + d),
+                WtPtr = wtDrum, FtPtr = baseFp, IsPerNoteFilter = true, IsAutotunedPerc = true,
+            });
+            for (int r = 0; r < 10; r++)
+                pat.Add(new TrackerRow { Note = 0x90, Inst = (byte)baseId });
+
+            for (int c = 0; c < 6; c++)
+            {
+                int cloneId = nextId++;
+                int cloneFp = AddStaticFilter((byte)(0x02 + (c % 5)), (byte)(0x30 + d * 4 + c));
+                insts.Add(new InstrumentDef
+                {
+                    Id = cloneId, Name = $"SL1 Drum {d}", Ad = 0x05, Sr = (byte)(0x10 + d),
+                    WtPtr = wtDrum, FtPtr = cloneFp, IsPerNoteFilter = true, IsAutotunedPerc = true,
+                    BakedFromInstId = baseId,
+                });
+                for (int r = 0; r < 2; r++)
+                    pat.Add(new TrackerRow { Note = 0x90, Inst = (byte)cloneId });
+            }
+        }
+
+        var (prunedInsts, _, _) = TablePruner.PruneUnusedInstrumentsAndTables(insts, [pat], tables, multispeed: 4);
+
+        Assert.Equal(Gt2Constants.MaxInstruments, prunedInsts.Count);
+        Assert.Contains(prunedInsts, i => i.Name == "SF Ocarina");
+        for (int d = 0; d < 10; d++)
+            Assert.Contains(prunedInsts, i => i.Name == $"SL1 Drum {d}");
+    }
+
+    [Fact]
+    public void TablePruner_Over63_PrefersNarrowerFilterMaskOverWidening0x07()
+    {
+        var tables = new SongTables();
+        int wtDrum = tables.WtL.Count + 1;
+        tables.WtL.Add(0x81); tables.WtR.Add(0xC0); tables.AppendWtJump(0);
+        int AddBpFilter(byte mask, byte cutoff)
+        {
+            int fp = tables.FtL.Count + 1;
+            tables.FtL.Add(0xA0); tables.FtR.Add(mask);
+            tables.FtL.Add(0x00); tables.FtR.Add(cutoff);
+            tables.AppendFtJump(0);
+            return fp;
+        }
+
+        int fpWide = AddBpFilter(0x07, 0x68);   // hijacks all 3 voices
+        int fpNarrow = AddBpFilter(0x04, 0x68); // isolates V3 only
+        var insts = new List<InstrumentDef>();
+        var pat = new List<TrackerRow>();
+
+        // 62 distinct unrelated melodic instruments (fill 62 slots, avoid exact Pass 1 dedup)
+        for (int i = 1; i <= 62; i++)
+        {
+            insts.Add(new InstrumentDef
+            {
+                Id = i, Name = $"Mel{i}",
+                Ad = (byte)(((i / 16) << 4) | (i & 0x0F)),
+                Sr = (byte)(((i % 15) << 4) | ((i * 3) & 0x0F)),
+                WtPtr = wtDrum,
+            });
+            for (int r = 0; r < 5; r++)
+                pat.Add(new TrackerRow { Note = 0x90, Inst = (byte)i });
+        }
+
+        // Drum base (more usages, wide 0x07 mask) + clone (fewer usages, narrow 0x04 mask) -> 64 > 63.
+        insts.Add(new InstrumentDef { Id = 63, Name = "SL1 Hat", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = fpWide, IsPerNoteFilter = true, IsAutotunedPerc = true });
+        for (int r = 0; r < 20; r++)
+            pat.Add(new TrackerRow { Note = 0x90, Inst = 63 });
+
+        insts.Add(new InstrumentDef { Id = 64, Name = "SL1 Hat", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = fpNarrow, IsPerNoteFilter = true, IsAutotunedPerc = true, BakedFromInstId = 63 });
+        pat.Add(new TrackerRow { Note = 0x90, Inst = 64 });
+
+        var (prunedInsts, _, prunedTables) = TablePruner.PruneUnusedInstrumentsAndTables(insts, [pat], tables, multispeed: 4);
+
+        Assert.Equal(Gt2Constants.MaxInstruments, prunedInsts.Count);
+        var hat = Assert.Single(prunedInsts, i => i.Name == "SL1 Hat");
+        Assert.True(hat.FtPtr > 0);
+        Assert.Equal((byte)0x04, (byte)(prunedTables.FtR[hat.FtPtr - 1] & 0x07));
+    }
+
+    [Fact]
+    public void TablePruner_Over63_KeepsFilterInsteadOfDryClone_AndPrunesUnreferencedSubLayers()
+    {
+        var tables = new SongTables();
+        int wtDrum = tables.WtL.Count + 1;
+        tables.WtL.Add(0x81); tables.WtR.Add(0xC0); tables.AppendWtJump(0);
+        int AddBpFilter(byte mask, byte cutoff)
+        {
+            int fp = tables.FtL.Count + 1;
+            tables.FtL.Add(0xA0); tables.FtR.Add(mask);
+            tables.FtL.Add(0x00); tables.FtR.Add(cutoff);
+            tables.AppendFtJump(0);
+            return fp;
+        }
+
+        int fpWide = AddBpFilter(0x07, 0x68);
+        int fpNarrow = AddBpFilter(0x04, 0x68);
+        var insts = new List<InstrumentDef>();
+        var pat = new List<TrackerRow>();
+
+        for (int i = 1; i <= 61; i++)
+        {
+            insts.Add(new InstrumentDef
+            {
+                Id = i, Name = $"Mel{i}",
+                Ad = (byte)(((i / 16) << 4) | (i & 0x0F)),
+                Sr = (byte)(((i % 15) << 4) | ((i * 3) & 0x0F)),
+                WtPtr = wtDrum,
+            });
+            for (int r = 0; r < 5; r++)
+                pat.Add(new TrackerRow { Note = 0x90, Inst = (byte)i });
+        }
+
+        // Unreferenced sub-layer (Id=65) referenced ONLY by DrumLayerInstId on Id=62.
+        insts.Add(new InstrumentDef { Id = 62, Name = "SL1 Hat Wide", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = fpWide, IsPerNoteFilter = true, IsAutotunedPerc = true, DrumLayerInstId = 65 });
+        for (int r = 0; r < 20; r++)
+            pat.Add(new TrackerRow { Note = 0x90, Inst = 62 });
+
+        insts.Add(new InstrumentDef { Id = 63, Name = "SL1 Hat Dry", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = 0, IsPerNoteFilter = false, IsAutotunedPerc = true, BakedFromInstId = 62 });
+        for (int r = 0; r < 10; r++)
+            pat.Add(new TrackerRow { Note = 0x90, Inst = 63 });
+
+        insts.Add(new InstrumentDef { Id = 64, Name = "SL1 Hat Narrow", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = fpNarrow, IsPerNoteFilter = true, IsAutotunedPerc = true, BakedFromInstId = 62 });
+        pat.Add(new TrackerRow { Note = 0x90, Inst = 64 });
+
+        insts.Add(new InstrumentDef { Id = 65, Name = "DeadSubLayer", Ad = 0x09, Sr = 0x15, WtPtr = wtDrum, FtPtr = fpWide, IsPerNoteFilter = true, IsAutotunedPerc = true });
+
+        var (prunedInsts, _, prunedTables) = TablePruner.PruneUnusedInstrumentsAndTables(
+            insts, [pat], tables, multispeed: 4, preserveUnusedSubLayers: false);
+
+        Assert.Equal(Gt2Constants.MaxInstruments, prunedInsts.Count);
+        Assert.DoesNotContain(prunedInsts, i => i.Name == "DeadSubLayer");
+        // Narrow filtered clone (0x04) must merge with its wide same-mode sibling (0x07 -> flipped to 0x04),
+        // NOT collapse into the unfiltered ft=00 clone.
+        var keptNarrow = Assert.Single(prunedInsts, i => i.Name == "SL1 Hat Narrow");
+        Assert.True(keptNarrow.FtPtr > 0);
+        Assert.Equal((byte)0x04, (byte)(prunedTables.FtR[keptNarrow.FtPtr - 1] & 0x07));
+        Assert.Contains(prunedInsts, i => i.Name == "SL1 Hat Dry" && i.FtPtr == 0);
+    }
+
+    [Fact]
+    public void TablePruner_Over63_StaticPrefersDynamicSiblingOverDryClone()
+    {
+        var tables = new SongTables();
+        int wtDrum = tables.WtL.Count + 1;
+        tables.WtL.Add(0x81); tables.WtR.Add(0xC0); tables.AppendWtJump(0);
+
+        int fpStatic = tables.FtL.Count + 1;
+        tables.FtL.AddRange([0xA0, 0x00]); tables.FtR.AddRange([0x04, 0x68]); tables.AppendFtJump(0);
+
+        // Dynamic/swept active filter program (!fa.Ok in TryReadStaticFilter, IsActiveFilterPtr == true).
+        int fpDynamic = tables.FtL.Count + 1;
+        tables.FtL.AddRange([0xA0, 0x00, 0x04, 0x00]);
+        tables.FtR.AddRange([0x04, 0x30, 0x08, 0x70]);
+        tables.AppendFtJump(0);
+
+        var insts = new List<InstrumentDef>();
+        var pat = new List<TrackerRow>();
+        for (int i = 1; i <= 61; i++)
+        {
+            insts.Add(new InstrumentDef
+            {
+                Id = i, Name = $"Mel{i}",
+                Ad = (byte)(((i / 16) << 4) | (i & 0x0F)),
+                Sr = (byte)(((i % 15) << 4) | ((i * 3) & 0x0F)),
+                WtPtr = wtDrum,
+            });
+            for (int r = 0; r < 5; r++)
+                pat.Add(new TrackerRow { Note = 0x90, Inst = (byte)i });
+        }
+
+        // Dynamic sibling (20 uses), Dry ft=00 sibling (10 uses), Static sibling (1 use) -> 64 > 63.
+        insts.Add(new InstrumentDef { Id = 62, Name = "Hat Dyn", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = fpDynamic, IsPerNoteFilter = true, IsAutotunedPerc = true });
+        for (int r = 0; r < 20; r++) pat.Add(new TrackerRow { Note = 0x90, Inst = 62 });
+
+        insts.Add(new InstrumentDef { Id = 63, Name = "Hat Dry", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = 0, IsPerNoteFilter = false, IsAutotunedPerc = true, BakedFromInstId = 62 });
+        for (int r = 0; r < 10; r++) pat.Add(new TrackerRow { Note = 0x90, Inst = 63 });
+
+        insts.Add(new InstrumentDef { Id = 64, Name = "Hat Static", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = fpStatic, IsPerNoteFilter = true, IsAutotunedPerc = true, BakedFromInstId = 62 });
+        pat.Add(new TrackerRow { Note = 0x90, Inst = 64 });
+
+        var (prunedInsts, _, _) = TablePruner.PruneUnusedInstrumentsAndTables(
+            insts, [pat], tables, multispeed: 4, preserveUnusedSubLayers: false);
+
+        Assert.Equal(Gt2Constants.MaxInstruments, prunedInsts.Count);
+        Assert.DoesNotContain(prunedInsts, i => i.Name == "Hat Static");
+        Assert.Contains(prunedInsts, i => i.Name == "Hat Dyn" && i.FtPtr > 0);
+        Assert.Contains(prunedInsts, i => i.Name == "Hat Dry" && i.FtPtr == 0);
+    }
+
+    [Fact]
+    public void TablePruner_Over63_FlippedSurvivingDrumCloneKeepsPercProtection()
+    {
+        var tables = new SongTables();
+        int wtDrum = tables.WtL.Count + 1;
+        tables.WtL.Add(0x81); tables.WtR.Add(0xC0); tables.AppendWtJump(0);
+
+        int fpWide = tables.FtL.Count + 1;
+        tables.FtL.AddRange([0xA0, 0x00]); tables.FtR.AddRange([0x07, 0x68]); tables.AppendFtJump(0);
+        int fpNarrow = tables.FtL.Count + 1;
+        tables.FtL.AddRange([0xA0, 0x00]); tables.FtR.AddRange([0x04, 0x68]); tables.AppendFtJump(0);
+
+        var insts = new List<InstrumentDef>();
+        var pat = new List<TrackerRow>();
+        // 63 melodic instruments (Id 1..63, Mel1 has only 1 usage so it should be dropped AFTER the drum clone flip).
+        for (int i = 1; i <= 63; i++)
+        {
+            insts.Add(new InstrumentDef
+            {
+                Id = i, Name = $"Mel{i}",
+                Ad = (byte)(((i / 16) << 4) | (i & 0x0F)),
+                Sr = (byte)(((i % 15) << 4) | ((i * 3) & 0x0F)),
+                WtPtr = wtDrum,
+            });
+            // Drum Narrow ends up with 2 + 20 = 22 usages after Merge 1; Mel1 has 25 (> 22) and Mel2..63 have 30
+            // so ONLY IsAutotunedPerc (key2=1) saves Drum Narrow from being dropped in Merge 2.
+            int reps = i == 1 ? 25 : 30;
+            for (int r = 0; r < reps; r++)
+                pat.Add(new TrackerRow { Note = 0x90, Inst = (byte)i });
+        }
+        // Drum base (64, wide 0x07, 20 uses) + narrow clone (65, narrow 0x04, 2 uses) -> 65 > 63 (2 merges).
+        // Merge 1 flips 64 -> 65 (65 is now sole survivor of family 64, famCounts==1).
+        // Merge 2 must preserve 65 (IsAutotunedPerc) and drop Mel1 (25 uses > 22), NOT drop 65 as a melody.
+        insts.Add(new InstrumentDef { Id = 64, Name = "Drum Base", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = fpWide, IsPerNoteFilter = true, IsAutotunedPerc = true });
+        for (int r = 0; r < 20; r++) pat.Add(new TrackerRow { Note = 0x90, Inst = 64 });
+
+        insts.Add(new InstrumentDef { Id = 65, Name = "Drum Narrow", Ad = 0x06, Sr = 0x07, WtPtr = wtDrum, FtPtr = fpNarrow, IsPerNoteFilter = true, IsAutotunedPerc = true, BakedFromInstId = 64 });
+        for (int r = 0; r < 2; r++) pat.Add(new TrackerRow { Note = 0x90, Inst = 65 });
+
+        var (prunedInsts, _, prunedTables) = TablePruner.PruneUnusedInstrumentsAndTables(
+            insts, [pat], tables, multispeed: 4, preserveUnusedSubLayers: false);
+
+        Assert.Equal(Gt2Constants.MaxInstruments, prunedInsts.Count);
+        var kept = Assert.Single(prunedInsts, i => i.Name == "Drum Narrow");
+        Assert.Equal((byte)0x04, (byte)(prunedTables.FtR[kept.FtPtr - 1] & 0x07));
+        Assert.DoesNotContain(prunedInsts, i => i.Name == "Mel1");
+    }
 }

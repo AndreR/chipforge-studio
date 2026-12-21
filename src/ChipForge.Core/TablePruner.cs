@@ -93,7 +93,8 @@ public static class TablePruner
             int multispeed = 1,
             IReadOnlySet<int>? manualInstrumentIds = null,
             bool isNtsc = false,
-            bool scaleClassicWt = true)
+            bool scaleClassicWt = true,
+            bool preserveUnusedSubLayers = true)
     {
         var instById = new Dictionary<int, InstrumentDef>(instruments.Count);
         foreach (var i in instruments)
@@ -134,24 +135,27 @@ public static class TablePruner
                 usedInstSet.Add(instById.Keys.Min());
         }
 
-        bool addedLayer = true;
-        while (addedLayer)
+        if (preserveUnusedSubLayers)
         {
-            addedLayer = false;
-            foreach (int id in usedInstSet.ToList())
+            bool addedLayer = true;
+            while (addedLayer)
             {
-                if (!instById.TryGetValue(id, out var layerParent))
-                    continue;
-                if (layerParent.DrumLayerInstId > 0 && instById.ContainsKey(layerParent.DrumLayerInstId))
-                    addedLayer |= usedInstSet.Add(layerParent.DrumLayerInstId);
-                if (layerParent.DualLayerInstId > 0 && instById.ContainsKey(layerParent.DualLayerInstId))
-                    addedLayer |= usedInstSet.Add(layerParent.DualLayerInstId);
-                if (layerParent.ExtraLayers is { Count: > 0 })
+                addedLayer = false;
+                foreach (int id in usedInstSet.ToList())
                 {
-                    foreach (var ex in layerParent.ExtraLayers)
+                    if (!instById.TryGetValue(id, out var layerParent))
+                        continue;
+                    if (layerParent.DrumLayerInstId > 0 && instById.ContainsKey(layerParent.DrumLayerInstId))
+                        addedLayer |= usedInstSet.Add(layerParent.DrumLayerInstId);
+                    if (layerParent.DualLayerInstId > 0 && instById.ContainsKey(layerParent.DualLayerInstId))
+                        addedLayer |= usedInstSet.Add(layerParent.DualLayerInstId);
+                    if (layerParent.ExtraLayers is { Count: > 0 })
                     {
-                        if (ex.InstId > 0 && instById.ContainsKey(ex.InstId))
-                            addedLayer |= usedInstSet.Add(ex.InstId);
+                        foreach (var ex in layerParent.ExtraLayers)
+                        {
+                            if (ex.InstId > 0 && instById.ContainsKey(ex.InstId))
+                                addedLayer |= usedInstSet.Add(ex.InstId);
+                        }
                     }
                 }
             }
@@ -408,10 +412,146 @@ public static class TablePruner
             return refs;
         }
 
+        bool IsProtectedRoleInst(int id) =>
+            instById.TryGetValue(id, out var d)
+            && (d.IsRingmodModulator || d.IsRingmodCarrier || d.IsChord || d.IsSongLocalCombo);
+
         bool IsProtectedSpecialInst(int id, HashSet<int> subLayerIds) =>
-            subLayerIds.Contains(id)
-            || (instById.TryGetValue(id, out var d)
-                && (d.IsRingmodModulator || d.IsRingmodCarrier || d.IsChord || d.IsSongLocalCombo));
+            subLayerIds.Contains(id) || IsProtectedRoleInst(id);
+
+        int GetFamilyId(int id) =>
+            instById.TryGetValue(id, out var d) && d.BakedFromInstId > 0 ? d.BakedFromInstId : id;
+
+        bool IsCloneInst(int id) =>
+            instById.TryGetValue(id, out var d) && (d.BakedFromInstId > 0 || d.IsMelodicClone);
+
+        Dictionary<int, int> BuildFamilyCounts(IEnumerable<int> activeIds)
+        {
+            var counts = new Dictionary<int, int>();
+            foreach (int id in activeIds)
+            {
+                int fam = GetFamilyId(id);
+                counts[fam] = counts.GetValueOrDefault(fam) + 1;
+            }
+            return counts;
+        }
+
+        bool HasDirectSubLayerRef(int parentId, int targetId)
+        {
+            if (!instById.TryGetValue(parentId, out var d))
+                return false;
+            if (d.DrumLayerInstId == targetId || d.DualLayerInstId == targetId)
+                return true;
+            if (d.ExtraLayers is { Count: > 0 } extras)
+            {
+                foreach (var ex in extras)
+                {
+                    if (ex.InstId == targetId)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        (int Src, int Dst) PickMergePair(
+            IReadOnlyList<int> candidates,
+            IReadOnlyList<int> activeIds,
+            HashSet<int> subLayerIds)
+        {
+            var candidateSet = candidates.Count == activeIds.Count ? null : candidates.ToHashSet();
+            var famCounts = BuildFamilyCounts(activeIds);
+            // Collapse redundant clones (filter-mask / SR / phrase clones of either drums or melodic
+            // instruments) with at least one surviving sibling in the same family BEFORE ever
+            // sacrificing unique melodic leads (e.g. Ocarina/Strings) or primary drum bases.
+            // Keep IsAutotunedPerc protected even on surviving/non-redundant clones (famCounts == 1),
+            // while ignoring the hardcoded classic PercussionTransientInsts ID table on clone IDs.
+            int candSrc = candidates
+                .OrderBy(x => (x == 1 && needsDefaultInst1) ? 2 : (IsCloneInst(x) && !subLayerIds.Contains(x) && famCounts.GetValueOrDefault(GetFamilyId(x)) >= 2 ? 0 : 1))
+                .ThenBy(x => ((!IsCloneInst(x) && GmPrograms.PercussionTransientInsts.Contains(x)) || (instById.TryGetValue(x, out var candIns) && candIns.IsAutotunedPerc)) ? 1 : 0)
+                .ThenBy(x => IsProtectedSpecialInst(x, subLayerIds) ? 1 : 0)
+                .ThenBy(x => instCounts.GetValueOrDefault(x))
+                .First();
+
+            int srcFam = GetFamilyId(candSrc);
+            bool srcIsClone = IsCloneInst(candSrc);
+            var famSiblings = srcIsClone
+                ? activeIds.Where(y => y != candSrc && GetFamilyId(y) == srcFam).ToList()
+                : [];
+            var dstPool = famSiblings.Count > 0 ? famSiblings : activeIds.Where(y => y != candSrc).ToList();
+
+            double SiblingDist(int idA, int idB)
+            {
+                if (famSiblings.Count == 0)
+                    return InstDist(idA, idB);
+                // Strictly disjoint, monotonic filter-preservation hierarchy (on top of InstDist):
+                //   both static, same mode, same mask          (InstDist: 0..~35 typical)
+                //   < both static, same mode, subset mask      ( 80..115; flipped below to keep narrow mask)
+                //   < both static, same mode, disjoint/overlap (140..175)
+                //   < both active, diff mode or dynamic        (200)
+                //   < active <-> inactive (ft=00 / bypass)     (260)
+                InstrumentDef ia = instById[idA];
+                InstrumentDef ib = instById[idB];
+                double d = InstDist(idA, idB);
+                if (ia.FtPtr != ib.FtPtr)
+                {
+                    var fa = TryReadStaticFilter(ftL, ftR, ia.FtPtr);
+                    var fb = TryReadStaticFilter(ftL, ftR, ib.FtPtr);
+                    bool actA = FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, ia.FtPtr);
+                    bool actB = FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, ib.FtPtr);
+                    bool staticSameModeDiffMask = actA && actB && fa.Ok && fb.Ok && fa.Mode == fb.Mode && fa.Mask != fb.Mask;
+                    bool staticSameModeSameMask = actA && actB && fa.Ok && fb.Ok && fa.Mode == fb.Mode && fa.Mask == fb.Mask;
+                    if (staticSameModeDiffMask)
+                    {
+                        double octDiff = Math.Abs(Math.Log2((fa.Cutoff + 1.0) / (fb.Cutoff + 1.0)));
+                        double cutResDist = Math.Min(35.0, octDiff * 12.0 + Math.Abs(fa.Res - fb.Res) * 3.0);
+                        bool isSubsetPair = fa.Mask != 0 && fb.Mask != 0
+                            && ((fa.Mask & fb.Mask) == fa.Mask || (fa.Mask & fb.Mask) == fb.Mask);
+                        d -= 100.0;
+                        d += cutResDist + (isSubsetPair ? 80.0 : 140.0);
+                    }
+                    else if (!staticSameModeSameMask)
+                    {
+                        // InstDist already added +100.0 for all non-matching filters.
+                        if (actA && actB)
+                            d += 100.0; // total +200.0: diff mode or dynamic filter
+                        else if (actA != actB)
+                            d += 160.0; // total +260.0: active <-> unfiltered/bypass
+                        else
+                            d -= 100.0; // both inactive (ft=00 vs bypass header)
+                    }
+                }
+                return d;
+            }
+
+            int bestDst = dstPool
+                .OrderBy(y => SiblingDist(candSrc, y))
+                .First();
+
+            // Never widen a narrower static $D417 filter mask (e.g. 0x04 -> 0x07) within the same
+            // family when merging the wider sibling into the narrower one is safe: keeping the
+            // strict-subset mask prevents a filtered drum from hijacking adjacent melodic voices.
+            // Sub-layer references are remapped afterward by ResolveCollapsedInst; guard against
+            // flipping into a non-candidate (e.g. GetPtr==0 during >255 table overflow) or creating
+            // a direct parent->parent self-reference.
+            if (famSiblings.Count > 0
+                && instById.TryGetValue(candSrc, out var srcIns)
+                && instById.TryGetValue(bestDst, out var dstIns)
+                && srcIns.FtPtr != dstIns.FtPtr
+                && (candidateSet is null || candidateSet.Contains(bestDst))
+                && !HasDirectSubLayerRef(candSrc, bestDst)
+                && !(bestDst == 1 && needsDefaultInst1)
+                && !IsProtectedRoleInst(bestDst))
+            {
+                var fa = TryReadStaticFilter(ftL, ftR, srcIns.FtPtr);
+                var fb = TryReadStaticFilter(ftL, ftR, dstIns.FtPtr);
+                if (fa.Ok && fb.Ok && fa.Mode == fb.Mode && fa.Mask != 0 && fa.Mask != fb.Mask
+                    && (fa.Mask & fb.Mask) == fa.Mask)
+                {
+                    return (bestDst, candSrc);
+                }
+            }
+            return (candSrc, bestDst);
+        }
 
         var mergeMap = new Dictionary<int, int>();
         if (usedInstIds.Count > 63)
@@ -420,17 +560,7 @@ public static class TablePruner
             while (activeIds.Count > 63)
             {
                 var subLayerIds = CollectReferencedSubLayerIds(activeIds);
-                int candSrc = activeIds
-                    .OrderBy(x => (x == 1 && needsDefaultInst1) ? 1 : 0)
-                    .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (instById.TryGetValue(x, out var candIns) && candIns.IsAutotunedPerc)) ? 1 : 0)
-                    .ThenBy(x => IsProtectedSpecialInst(x, subLayerIds) ? 1 : 0)
-                    .ThenBy(x => instCounts.GetValueOrDefault(x))
-                    .First();
-
-                int bestDst = activeIds
-                    .Where(y => y != candSrc)
-                    .OrderBy(y => InstDist(candSrc, y))
-                    .First();
+                var (candSrc, bestDst) = PickMergePair(activeIds, activeIds, subLayerIds);
 
                 mergeMap[candSrc] = bestDst;
                 instCounts[bestDst] = instCounts.GetValueOrDefault(bestDst) + instCounts.GetValueOrDefault(candSrc);
@@ -957,17 +1087,7 @@ public static class TablePruner
                     break;
 
                 var subLayerIds = CollectReferencedSubLayerIds(activeIds);
-                int candSrc = cands
-                    .OrderBy(x => (x == 1 && needsDefaultInst1) ? 1 : 0)
-                    .ThenBy(x => (GmPrograms.PercussionTransientInsts.Contains(x) || (instById.TryGetValue(x, out var d) && d.IsAutotunedPerc)) ? 1 : 0)
-                    .ThenBy(x => IsProtectedSpecialInst(x, subLayerIds) ? 1 : 0)
-                    .ThenBy(x => instCounts.GetValueOrDefault(x))
-                    .First();
-
-                int bestDst = activeIds
-                    .Where(y => y != candSrc)
-                    .OrderBy(y => InstDist(candSrc, y))
-                    .First();
+                var (candSrc, bestDst) = PickMergePair(cands, activeIds, subLayerIds);
 
                 mergeMap[candSrc] = bestDst;
                 instCounts[bestDst] = instCounts.GetValueOrDefault(bestDst) + instCounts.GetValueOrDefault(candSrc);
@@ -1316,7 +1436,8 @@ public static class TablePruner
             multispeed: multispeed,
             manualInstrumentIds: preserveAllInsts,
             isNtsc: isNtsc,
-            scaleClassicWt: false);
+            scaleClassicWt: false,
+            preserveUnusedSubLayers: false);
 
         var snapRows = new TrackerRow[nCh][];
         for (int ch = 0; ch < nCh; ch++)

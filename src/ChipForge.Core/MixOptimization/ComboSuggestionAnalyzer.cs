@@ -458,8 +458,8 @@ public static class ComboSuggestionAnalyzer
             }
         }
 
-        if (seedF.FiltEnabled != 0 && (seedF.FiltVoiceMask & 0x07) is 0 or 0x01)
-            seedF = seedF with { FiltVoiceMask = 0x07 };
+        if (seedF.FiltEnabled != 0 && (seedF.FiltVoiceMask & 0x07) == 0)
+            seedF = seedF with { FiltVoiceMask = 0x01 };
 
         seedG.MaxGateSec = medGate;
         var sample = new NativeNoteSample
@@ -567,8 +567,8 @@ public static class ComboSuggestionAnalyzer
         var layer0 = tier.Layers[0];
         var g0 = layer0.ResolveGenome();
         var f0 = tier.NeedsFilter ? layer0.ResolveFilter() : default;
-        if (f0.FiltEnabled != 0 && (f0.FiltVoiceMask & 0x07) is 0 or 0x01)
-            f0 = f0 with { FiltVoiceMask = 0x07 };
+        if (f0.FiltEnabled != 0 && (f0.FiltVoiceMask & 0x07) == 0)
+            f0 = f0 with { FiltVoiceMask = 0x01 };
 
         int? instIdOpt = GenomeTables.ExportGenomeAsInstrument(
             instruments,
@@ -601,8 +601,8 @@ public static class ComboSuggestionAnalyzer
                 var sl = tier.Layers[li];
                 var sg = sl.ResolveGenome();
                 var sf = tier.NeedsFilter ? sl.ResolveFilter() : default;
-                if (sf.FiltEnabled != 0 && (sf.FiltVoiceMask & 0x07) is 0 or 0x01)
-                    sf = sf with { FiltVoiceMask = 0x07 };
+                if (sf.FiltEnabled != 0 && (sf.FiltVoiceMask & 0x07) == 0)
+                    sf = sf with { FiltVoiceMask = 0x01 };
                 bool s6581 = sl.Chip.Contains("6581", StringComparison.OrdinalIgnoreCase);
 
                 int? subIdOpt = GenomeTables.ExportGenomeAsInstrument(

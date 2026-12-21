@@ -299,7 +299,7 @@ public sealed class ConversionPipeline
             }
 
             var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-                alloc.Instruments, patterns, alloc.Tables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
+                alloc.Instruments, patterns, alloc.Tables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc, preserveUnusedSubLayers: false);
             var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
                 pInsts, pPats, pTables, [chOrders], log, reserveEmptyForTripleSid: numSids == 3);
 
@@ -533,7 +533,7 @@ public sealed class ConversionPipeline
         bool isNtsc = opts.VideoStandard == VideoStandard.Ntsc;
         var chRowsList = chRows.Select(c => c.ToList()).ToList();
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            baseInstruments, patterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
+            baseInstruments, patterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc, preserveUnusedSubLayers: false);
         var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
             pInsts, pPats, pTables, [chOrders], log, reserveEmptyForTripleSid: numSids == 3);
 
@@ -913,7 +913,7 @@ public sealed class ConversionPipeline
         }
 
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            baseInstruments, pooledPatterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
+            baseInstruments, pooledPatterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc, preserveUnusedSubLayers: false);
         var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
             pInsts, pPats, pTables, subtuneOrders, log, reserveEmptyForTripleSid: numSids == 3);
         var pPatsRo = lowPats.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();

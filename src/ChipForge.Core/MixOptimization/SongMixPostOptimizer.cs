@@ -1075,8 +1075,8 @@ public static class SongMixPostOptimizer
                         var f0 = (!forceDry && !layer0SharedCompromise && filterAllowed && tier.NeedsFilter)
                             ? layer0.ResolveFilter()
                             : default;
-                        if (f0.FiltEnabled != 0 && (f0.FiltVoiceMask & 0x07) is 0 or 0x01)
-                            f0 = f0 with { FiltVoiceMask = 0x07 };
+                        if (f0.FiltEnabled != 0 && (f0.FiltVoiceMask & 0x07) == 0)
+                            f0 = f0 with { FiltVoiceMask = 0x01 };
                         bool is6581 = layer0.Chip.Contains("6581", StringComparison.OrdinalIgnoreCase);
 
                         if (CanFitGenomeAndFilter(tables, in g0, in f0))
@@ -1132,8 +1132,8 @@ public static class SongMixPostOptimizer
                                         var sf = (filterAllowed && tier.NeedsFilter && !subSharedCompromise && !subDryTwin)
                                             ? sl.ResolveFilter()
                                             : default;
-                                        if (sf.FiltEnabled != 0 && (sf.FiltVoiceMask & 0x07) is 0 or 0x01)
-                                            sf = sf with { FiltVoiceMask = 0x07 };
+                                        if (sf.FiltEnabled != 0 && (sf.FiltVoiceMask & 0x07) == 0)
+                                            sf = sf with { FiltVoiceMask = 0x01 };
                                         bool s6581 = sl.Chip.Contains("6581", StringComparison.OrdinalIgnoreCase);
 
                                         if (!CanFitGenomeAndFilter(tables, in sg, in sf))
@@ -1239,8 +1239,8 @@ public static class SongMixPostOptimizer
 
                         var (bg, bf, _, _) = GenomeTables.ReadGenomeDetailed(baseDef, tables, multispeed);
                         var cloneFilter = (forceDry || layer0SharedCompromise) ? default : bf;
-                        if (cloneFilter.FiltEnabled != 0 && (cloneFilter.FiltVoiceMask & 0x07) is 0 or 0x01)
-                            cloneFilter = cloneFilter with { FiltVoiceMask = 0x07 };
+                        if (cloneFilter.FiltEnabled != 0 && (cloneFilter.FiltVoiceMask & 0x07) == 0)
+                            cloneFilter = cloneFilter with { FiltVoiceMask = 0x01 };
                         bool c6581 = chipModels[Math.Clamp(layerChips[0], 0, numSids - 1)].Contains("6581", StringComparison.OrdinalIgnoreCase);
 
                         if (CanFitGenomeAndFilter(tables, in bg, in cloneFilter))

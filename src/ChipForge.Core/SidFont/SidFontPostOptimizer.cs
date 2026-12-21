@@ -385,7 +385,7 @@ public static class SidFontPostOptimizer
     /// <summary>
     /// Computes a continuous, physically grounded MOS Decay floor (<c>D</c> nibble) for Pass 2
     /// loudness attenuation so low-sustain plucks retain audible note body proportional to
-    /// <c>(1 - baseS / 15)</c> and note gate without arbitrary jumps between Sustain levels.
+    /// <c>(1 - targetS / 15)</c> and note gate without arbitrary jumps between Sustain levels.
     /// </summary>
     internal static int ComputePass2MinTargetDecay(int baseD, int baseS, double gateSec)
     {
@@ -763,7 +763,9 @@ public static class SidFontPostOptimizer
                     targetS = Math.Max(targetS, Math.Max(2, (int)Math.Ceiling(baseS * 0.35)));
                 int targetD = baseD;
                 double gateRefSec = hasClosedLoop ? ctx.Gate : 0.18;
-                int minTargetD = ComputePass2MinTargetDecay(baseD, baseS, gateRefSec);
+                // Compute the physical decay floor from the *resulting* targetS (not baseS),
+                // because lowering S increases how strongly Decay governs the audible note body.
+                int minTargetD = ComputePass2MinTargetDecay(baseD, targetS, gateRefSec);
                 if (targetS < baseS && baseD > minTargetD)
                 {
                     int dDrop = Math.Clamp((int)Math.Round(attenDb / 1.8), 1, baseD - minTargetD);
@@ -797,10 +799,12 @@ public static class SidFontPostOptimizer
                     while (dropDb < attenDb - 3.0 && targetS > minStepS)
                     {
                         int nextS = targetS - 1;
-                        double nextDrop = MeasureCandidateDropDb(targetD, nextS);
+                        int nextD = Math.Max(targetD, ComputePass2MinTargetDecay(baseD, nextS, gateRefSec));
+                        double nextDrop = MeasureCandidateDropDb(nextD, nextS);
                         if (nextDrop <= attenDb + 1.5 && nextDrop - dropDb >= 0.5)
                         {
                             targetS = nextS;
+                            targetD = nextD;
                             dropDb = nextDrop;
                         }
                         else

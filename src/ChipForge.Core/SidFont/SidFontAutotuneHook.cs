@@ -166,8 +166,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         SidFontLayer layer0 = sel.Tier.Layers[0];
         NativeSidGenome g = layer0.ResolveGenome();
         NativeFilterSpec f = layer0.ResolveFilter();
-        if (f.FiltEnabled != 0 && (f.FiltVoiceMask & 0x07) is 0 or 0x01)
-            f = f with { FiltVoiceMask = 0x07 };
+        if (f.FiltEnabled != 0 && (f.FiltVoiceMask & 0x07) == 0)
+            f = f with { FiltVoiceMask = 0x01 };
         return (g, f);
     }
 
@@ -579,8 +579,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             if (filter.FiltEnabled != 0 && GenomeTables.FilterKeytrackFactor(filter.FiltRes) > 0.0f && midiPitch != 60)
             {
                 NativeSidGenome genome = layer.ResolveGenome();
-                if ((filter.FiltVoiceMask & 0x07) is 0 or 0x01)
-                    filter = filter with { FiltVoiceMask = 0x07 };
+                if ((filter.FiltVoiceMask & 0x07) == 0)
+                    filter = filter with { FiltVoiceMask = 0x01 };
                 bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
                 string safeName = string.IsNullOrWhiteSpace(instrumentName) ? "SidFont Inst" : instrumentName.Trim();
                 return GenomeTables.ExportGenomeAsInstrument(

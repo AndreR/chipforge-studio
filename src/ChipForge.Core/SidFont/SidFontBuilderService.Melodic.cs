@@ -29,6 +29,19 @@ public sealed partial class SidFontBuilderService
     /// the real SF2 so genuinely sustaining instruments stay untouched while decaying ones stop
     /// drifting to artificially flat high-<c>S</c> plateaus.
     /// </summary>
+    private static bool HasUnderIdentifiedSustain(SidFontTier tier, float shortGateSec)
+    {
+        if (!float.IsFinite(tier.Loss) || tier.Loss <= 0f || tier.Layers.Count == 0)
+            return false;
+        for (int li = 0; li < tier.Layers.Count; li++)
+        {
+            var g = tier.Layers[li].ResolveGenome();
+            if (((g.Sr >> 4) & 0x0F) > 0 && MosDecaySec[g.Ad & 0x0F] > shortGateSec)
+                return true;
+        }
+        return false;
+    }
+
     private static void RefineShortSustainIdentifiability(
         BuildRunContext ctx,
         MelodicWorkItem item,
@@ -39,21 +52,6 @@ public sealed partial class SidFontBuilderService
         NativeNoteSample[] samples,
         List<SidFontTier> candidates)
     {
-        static bool HasUnderIdentifiedSustain(SidFontTier tier, float shortGateSec)
-        {
-            if (!float.IsFinite(tier.Loss) || tier.Loss <= 0f || tier.Layers.Count == 0)
-                return false;
-            foreach (var layer in tier.Layers)
-            {
-                var g = layer.ResolveGenome();
-                int d = g.Ad & 0x0F;
-                int s = (g.Sr >> 4) & 0x0F;
-                if (s > 0 && MosDecaySec[d] > shortGateSec)
-                    return true;
-            }
-            return false;
-        }
-
         bool anyQualifies = false;
         for (int ci = 0; ci < candidates.Count; ci++)
         {
@@ -90,23 +88,33 @@ public sealed partial class SidFontBuilderService
             return;
 
         byte enableAa = ctx.Preset.Options.EnableAaDecimation != 0 ? (byte)1 : (byte)0;
+        RefineShortSustainIdentifiabilityCore(
+            candidates,
+            item.GateSec,
+            (tier, isUpper) => EvalMelodicTierLossEx(
+                isUpper ? refsUpper : refs,
+                isUpper ? samplesUpper : samples,
+                tier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+                ResolveTierVoicesMode(tier.Kind), enableAaDecimation: enableAa, enableOnsetAlign: 1));
+    }
+
+    internal static void RefineShortSustainIdentifiabilityCore(
+        List<SidFontTier> candidates,
+        float shortGateSec,
+        Func<SidFontTier, bool, float> evalLoss)
+    {
         for (int ci = 0; ci < candidates.Count; ci++)
         {
             var cand = candidates[ci];
-            if (!HasUnderIdentifiedSustain(cand, item.GateSec))
+            if (!HasUnderIdentifiedSustain(cand, shortGateSec))
                 continue;
 
-            int voicesMode = ResolveTierVoicesMode(cand.Kind);
             // Re-evaluate both short (0.18s) and upper-bucket (0.44s) baselines freshly so
             // potentially stale Loss values on ExistingCell.Tiers can never skew the comparison.
-            float baseShort = EvalMelodicTierLossEx(
-                refs, samples, cand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-                voicesMode, enableAaDecimation: enableAa, enableOnsetAlign: 1);
+            float baseShort = evalLoss(cand, false);
             if (!float.IsFinite(baseShort) || baseShort <= 0f)
                 continue;
-            float baseUpper = EvalMelodicTierLossEx(
-                refsUpper, samplesUpper, cand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-                voicesMode, enableAaDecimation: enableAa, enableOnsetAlign: 1);
+            float baseUpper = evalLoss(cand, true);
             if (!float.IsFinite(baseUpper) || baseUpper <= 0f)
                 continue;
 
@@ -121,7 +129,7 @@ public sealed partial class SidFontBuilderService
                 var g = curLayers[li].ResolveGenome();
                 int d = g.Ad & 0x0F;
                 int curS = (g.Sr >> 4) & 0x0F;
-                if (curS <= 0 || MosDecaySec[d] <= item.GateSec)
+                if (curS <= 0 || MosDecaySec[d] <= shortGateSec)
                     continue;
 
                 SidFontLayer origLayer = curLayers[li];
@@ -136,14 +144,10 @@ public sealed partial class SidFontBuilderService
                 {
                     curLayers[li] = origLayer.WithSustain(candS);
                     var probeTier = cand with { Layers = [.. curLayers] };
-                    float cShort = EvalMelodicTierLossEx(
-                        refs, samples, probeTier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-                        voicesMode, enableAaDecimation: enableAa, enableOnsetAlign: 1);
+                    float cShort = evalLoss(probeTier, false);
                     if (!float.IsFinite(cShort) || cShort <= 0f)
                         continue;
-                    float cUpper = EvalMelodicTierLossEx(
-                        refsUpper, samplesUpper, probeTier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-                        voicesMode, enableAaDecimation: enableAa, enableOnsetAlign: 1);
+                    float cUpper = evalLoss(probeTier, true);
                     if (!float.IsFinite(cUpper) || cUpper <= 0f)
                         continue;
                     float cObj = 0.5f * cShort + 0.5f * cUpper;

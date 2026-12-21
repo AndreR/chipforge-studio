@@ -88,6 +88,8 @@ public sealed record SidFontBuildOptions
     public bool DiscoverEvaluateOnly { get; init; } = false;
     public bool BucketDrainOnly { get; init; } = false;
     public bool UseNeuralSeeds { get; init; } = true;
+    /// <summary>Skip post-build alias/matrix Cross-Eval and cross-entry tier inheritance (ideal for isolated partial rebuilds).</summary>
+    public bool NoCrossEval { get; init; } = false;
 }
 
 public sealed record SidFontDiscoverProgress(
@@ -1354,28 +1356,31 @@ public sealed partial class SidFontBuilderService : IDisposable
         if (!cancelled)
         {
             int anyPostFixedInt = 0;
-            var (initialChangedIds, finalizeIds) = ComputePostBuildDirtyEntries(initialEntryRefs, entryMap);
-            var changedEntryIds = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
-            foreach (string cid in initialChangedIds)
-                changedEntryIds[cid] = 1;
-
-            if (finalizeIds.Count > 0)
+            if (!ctx.Options.NoCrossEval)
             {
-                Parallel.ForEach(
-                    finalizeIds,
-                    new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
-                    eid =>
-                    {
-                        if (FinalizeEntryAliases(ctx, eid))
-                        {
-                            changedEntryIds[eid] = 1;
-                            Interlocked.Exchange(ref anyPostFixedInt, 1);
-                        }
-                    });
-            }
+                var (initialChangedIds, finalizeIds) = ComputePostBuildDirtyEntries(initialEntryRefs, entryMap);
+                var changedEntryIds = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+                foreach (string cid in initialChangedIds)
+                    changedEntryIds[cid] = 1;
 
-            if (changedEntryIds.Count > 0 && ApplyCrossEntryTierInheritance(ctx, new HashSet<string>(changedEntryIds.Keys, StringComparer.Ordinal)) > 0)
-                anyPostFixedInt = 1;
+                if (finalizeIds.Count > 0)
+                {
+                    Parallel.ForEach(
+                        finalizeIds,
+                        new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
+                        eid =>
+                        {
+                            if (FinalizeEntryAliases(ctx, eid))
+                            {
+                                changedEntryIds[eid] = 1;
+                                Interlocked.Exchange(ref anyPostFixedInt, 1);
+                            }
+                        });
+                }
+
+                if (changedEntryIds.Count > 0 && ApplyCrossEntryTierInheritance(ctx, new HashSet<string>(changedEntryIds.Keys, StringComparer.Ordinal)) > 0)
+                    anyPostFixedInt = 1;
+            }
             if (anyPostFixedInt != 0 || !File.Exists(outPath))
                 SidFontArchive.Save(outPath, BuildSnapshot());
         }
@@ -1440,6 +1445,8 @@ public sealed partial class SidFontBuilderService : IDisposable
 
     private bool FinalizeEntryAliases(BuildRunContext ctx, string entryId, int workerId = -1)
     {
+        if (ctx.Options.NoCrossEval)
+            return false;
         bool stageNotified = false;
         try
         {
