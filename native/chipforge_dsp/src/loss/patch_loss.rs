@@ -1,6 +1,14 @@
 use super::*;
 
 pub fn compute_genome_pitch_penalty(ref_f: &AudioFeatures, genome: &SidGenome) -> f64 {
+    compute_genome_pitch_penalty_ex(ref_f, genome, false)
+}
+
+fn compute_genome_pitch_penalty_ex(
+    ref_f: &AudioFeatures,
+    genome: &SidGenome,
+    allow_octave_shift: bool,
+) -> f64 {
     let wt_len = (genome.wt_len as usize).min(16);
     let mut pitch_loss = 0.0f64;
     if wt_len > 0 {
@@ -71,7 +79,13 @@ pub fn compute_genome_pitch_penalty(ref_f: &AudioFeatures, genome: &SidGenome) -
             }
         }
         if (0x10..0x80).contains(&sust_w) {
-            pitch_loss = if is_abs { 12.0 } else { eff_rel };
+            pitch_loss = if is_abs {
+                12.0
+            } else if allow_octave_shift && (eff_rel % 12.0).abs() < 1e-6 {
+                0.0
+            } else {
+                eff_rel
+            };
         }
     }
 
@@ -937,6 +951,8 @@ pub fn compute_patch_loss_ms(
 
 /// Stage-2 Coarse-to-Fine Top-K rescore penalty:
 /// fine-temporal AM ringing (12..42 Hz on 1.45 ms RMS).
+/// Deficit only applies when the reference itself rings; excess always applies
+/// so smooth tonal references still reject 25..42 Hz waveform/FM rattle.
 pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_list: &[AudioFeatures]) -> f32 {
     let mut sum = 0.0f64;
     let mut total_weight = 0.0f64;
@@ -948,11 +964,39 @@ pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_li
         let mut s_pen = 0.0f64;
         if rf.fine_am_ring > 0.06 {
             let def = ((rf.fine_am_ring as f64) * 0.78 - (cf.fine_am_ring as f64)).max(0.0);
-            let ex = ((cf.fine_am_ring as f64) - (rf.fine_am_ring as f64) * 1.30 - 0.03).max(0.0);
-            s_pen += 1.4 * def + 8.0 * def * def + 0.8 * ex + 4.0 * ex * ex;
+            s_pen += 1.4 * def + 8.0 * def * def;
         }
+        let ex = ((cf.fine_am_ring as f64) - (rf.fine_am_ring as f64) * 1.30 - 0.03).max(0.0);
+        s_pen += 0.8 * ex + 4.0 * ex * ex;
 
         sum += s_pen * dur_weight;
+        total_weight += dur_weight;
+    }
+    if total_weight > 1e-6 { (sum / total_weight) as f32 } else { 0.0 }
+}
+
+/// Weighted average of `compute_genome_pitch_penalty` for secondary layers (`layers[1..]`)
+/// so multi-layer tiers cannot hide non-octave pitch offsets or mid-note TEST-bit resets
+/// inside auxiliary voices.
+pub fn compute_extra_layers_pitch_penalty(
+    ref_feats_list: &[AudioFeatures],
+    extra_genomes: &[&SidGenome],
+) -> f32 {
+    if extra_genomes.is_empty() || ref_feats_list.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    let mut total_weight = 0.0f64;
+    for rf in ref_feats_list {
+        if rf.n_frames < 2 {
+            continue;
+        }
+        let dur_weight = ((rf.gate_frames as f64 / 25.0).clamp(0.4, 3.0)).sqrt();
+        let mut g_pen = 0.0f64;
+        for &g in extra_genomes {
+            g_pen += compute_genome_pitch_penalty_ex(rf, g, true);
+        }
+        sum += g_pen * dur_weight;
         total_weight += dur_weight;
     }
     if total_weight > 1e-6 { (sum / total_weight) as f32 } else { 0.0 }

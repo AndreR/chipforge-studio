@@ -24,7 +24,7 @@ pub use live_synth::SidSynthPatch;
 use autotune::{
     coordinate_descent_polish_ex, eval_cross_matrix_buckets_ms_ex,
     eval_cross_sid_tiers_batch_ms_ex, eval_filter_grid_parallel, eval_genome_filter_pairs_ms_ex,
-    eval_single_genome_ex, eval_single_genome_ms_ex, focused_48k_coord_polish,
+    eval_single_genome_ex, eval_single_genome_ms_ex, eval_single_genome_ms_ex_with_fine_am, focused_48k_coord_polish,
     ms_u8, optimize_instrument_multi_seed_pairs_ex, optimize_instrument_sa, optimize_instrument_sa_ex,
     optimize_instrument_sa_multi_seed_ex, optimize_instrument_sa_top_k,
     optimize_melodic_same_chip_ex, refine_cross_sid_mod_variants_ex,
@@ -41,8 +41,8 @@ use drums::{
     Drum3SidResult,
 };
 use loss::{
-    compute_audio_features, compute_audio_features_with_peak, compute_patch_loss_ms,
-    AudioFeatures, RESID_PATCH_FLAG_IS_REF,
+    compute_audio_features, compute_audio_features_with_peak, compute_extra_layers_pitch_penalty,
+    compute_patch_loss_ms, eval_fine_am_ring_penalty, AudioFeatures, RESID_PATCH_FLAG_IS_REF,
 };
 use once_cell::sync::Lazy;
 use rayon::prelude::*;
@@ -1244,7 +1244,7 @@ pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
             let aa_decim = enable_aa_decimation != 0;
 
             if num_layers == 1 {
-                return eval_single_genome_ms_ex(
+                return eval_single_genome_ms_ex_with_fine_am(
                     layers[0].0,
                     samp_slice,
                     &ref_feats,
@@ -1260,21 +1260,93 @@ pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
 
             let mut cand_feats = Vec::with_capacity(num_samples);
             let mut dyns = Vec::with_capacity(num_samples);
-            for s in samp_slice {
-                let (mix, ep_max, raw_peak) =
-                    render_cross_sid_mix_with_peak(&layers, s, &renderer, aa_decim);
-                cand_feats.push(compute_audio_features_with_peak(
-                    &mix,
-                    renderer.sr,
-                    s.midi_pitch,
-                    Some(s.gate_sec as f64),
-                    ep_max,
-                    Some(raw_peak),
-                    RESID_PATCH_FLAG_IS_REF,
-                ));
-                dyns.push(s.velocity_dyn);
+            if voices_mode == 2 || voices_mode == 3 {
+                // Single-SID shared-$D417 evaluation (SameChip2v / SameChip3v):
+                // sum filtered voices through one nonlinear chip filter instead of linear Cross-SID mix.
+                // Only layers matching the active shared FilterSpec enter vmask (mirrors same_chip.rs:656).
+                let mut sf_opt: Option<&FilterSpec> = None;
+                for layer in &layers {
+                    if let Some(f) = layer.1 {
+                        if f.filt_enabled != 0 && (f.filt_voice_mask & 0x07) != 0 {
+                            sf_opt = Some(f);
+                            break;
+                        }
+                    }
+                }
+                let mut vmask = 0u8;
+                if let Some(sf) = sf_opt {
+                    for (li, layer) in layers.iter().enumerate() {
+                        if layer.1 == Some(sf) {
+                            vmask |= 1u8 << li;
+                        }
+                    }
+                }
+                let exact_sec = autotune::uniform_exact_total_sec(samp_slice, &ref_feats);
+                for s in samp_slice {
+                    let mut dry_bufs: Vec<Vec<f32>> = Vec::with_capacity(layers.len());
+                    let mut max_nf = 1usize;
+                    let mut peak = 0.0f32;
+                    for &(g, _f_opt, det, _vol) in &layers {
+                        // Each layer renders with voices_mode=1 (RingMod/Sync already engages mod_wave internally).
+                        let (dry, nf, _t0, ep) = renderer.synthesize_prefilter_dry_with_len_detuned_exact_ex(
+                            g,
+                            s.midi_pitch,
+                            s.gate_sec as f64,
+                            s.velocity_dyn as f64,
+                            1,
+                            false,
+                            det,
+                            aa_decim,
+                            None,
+                            exact_sec,
+                        );
+                        if nf > max_nf {
+                            max_nf = nf;
+                        }
+                        if ep > peak {
+                            peak = ep;
+                        }
+                        dry_bufs.push(dry);
+                    }
+                    let voice_refs: Vec<(&[f32], f32)> =
+                        dry_bufs.iter().map(|b| (b.as_slice(), 1.0f32)).collect();
+                    let mixed = renderer.apply_shared_single_sid_filter_ex(
+                        &voice_refs,
+                        max_nf,
+                        sf_opt,
+                        vmask,
+                        aa_decim,
+                        s.midi_pitch,
+                    );
+                    cand_feats.push(compute_audio_features(
+                        &mixed,
+                        renderer.sr,
+                        s.midi_pitch,
+                        Some(s.gate_sec as f64),
+                        peak,
+                    ));
+                    dyns.push(s.velocity_dyn);
+                }
+            } else {
+                for s in samp_slice {
+                    let (mix, ep_max, raw_peak) =
+                        render_cross_sid_mix_with_peak(&layers, s, &renderer, aa_decim);
+                    cand_feats.push(compute_audio_features_with_peak(
+                        &mix,
+                        renderer.sr,
+                        s.midi_pitch,
+                        Some(s.gate_sec as f64),
+                        ep_max,
+                        Some(raw_peak),
+                        RESID_PATCH_FLAG_IS_REF,
+                    ));
+                    dyns.push(s.velocity_dyn);
+                }
             }
+            let extra_gs: Vec<&SidGenome> = layers[1..].iter().map(|l| l.0).collect();
             compute_patch_loss_ms(&ref_feats, &cand_feats, layers[0].0, &dyns, brightness, ms_u8(multispeed))
+                + eval_fine_am_ring_penalty(&ref_feats, &cand_feats)
+                + compute_extra_layers_pitch_penalty(&ref_feats, &extra_gs)
         }),
     )
 }
@@ -1960,7 +2032,7 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_with_buckets_ex(
                 let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
                 let aa_full = search_opts.enable_aa_decimation != 0;
                 let use_par_full = should_use_rayon(search_opts.max_inner_threads);
-                let base_1v_full = eval_single_genome_ms_ex(
+                let base_1v_full = eval_single_genome_ms_ex_with_fine_am(
                     &*base_g1,
                     samp_slice,
                     &ref_feats_full,

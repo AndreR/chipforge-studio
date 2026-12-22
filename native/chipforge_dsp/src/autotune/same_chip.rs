@@ -152,11 +152,13 @@ pub fn optimize_melodic_same_chip_ex(
                 true,
                 brightness,
                 ms_val,
-                false,
+                true,
                 false,
             )
             .ok()?;
-        losses.first().copied()
+        let base_l = losses.first().copied()?;
+        let extra_gs: Vec<&SidGenome> = layers[1..k_len].iter().map(|l| &l.genome).collect();
+        Some(base_l + crate::loss::compute_extra_layers_pitch_penalty(ref_feats, &extra_gs))
     };
 
     // Pre-filter dry buffer per voice (per sample): `(dry_buf, n_frames, env_peak)`
@@ -239,6 +241,7 @@ pub fn optimize_melodic_same_chip_ex(
                 peak,
             ));
         }
+        let extra_gs: Vec<&SidGenome> = layers[1..k_len].iter().map(|l| &l.genome).collect();
         compute_patch_loss_ms(
             ref_feats,
             &cand_feats,
@@ -246,7 +249,8 @@ pub fn optimize_melodic_same_chip_ex(
             &dyns,
             brightness,
             ms_u8(multispeed),
-        )
+        ) + crate::loss::eval_fine_am_ring_penalty(ref_feats, &cand_feats)
+          + crate::loss::compute_extra_layers_pitch_penalty(ref_feats, &extra_gs)
     };
 
     // Generic Single-SID Joint-SA preserving the $D417 shared-filter invariant (at most 1 shared filter)

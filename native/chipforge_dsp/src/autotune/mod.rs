@@ -313,7 +313,7 @@ fn trace_gpu_dispatch(counter: &AtomicU64, label: &str, items: usize, min_nf: us
 }
 
 #[inline]
-fn uniform_exact_total_sec(samples: &[NoteSample], ref_feats: &[AudioFeatures]) -> Option<f64> {
+pub(crate) fn uniform_exact_total_sec(samples: &[NoteSample], ref_feats: &[AudioFeatures]) -> Option<f64> {
     let mut max_gate = 0.0f64;
     let mut max_ref_dur = 0.0f64;
     let mut any_valid = false;
@@ -677,7 +677,7 @@ pub use eval::{
     render_cross_sid_mix_stereo, render_cross_sid_mix_with_peak,
 };
 #[allow(unused_imports)]
-pub(crate) use eval::{eval_single_genome_ms_ex, eval_genome_filter_pairs_ms_ex, eval_cross_sid_layers_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_cross_matrix_buckets_ms_ex};
+pub(crate) use eval::{eval_single_genome_ms_ex, eval_single_genome_ms_ex_with_fine_am, eval_genome_filter_pairs_ms_ex, eval_cross_sid_layers_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_cross_matrix_buckets_ms_ex};
 #[allow(unused_imports)]
 pub use seeds::{generate_coarse_sweep_candidates_ex, trim_preroll_silence, generate_analytical_seeds, mutate_genome, generate_random_genome, mutate_genome_ex};
 #[allow(unused_imports)]

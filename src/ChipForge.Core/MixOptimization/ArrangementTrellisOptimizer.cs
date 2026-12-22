@@ -1001,6 +1001,7 @@ public static class ArrangementTrellisOptimizer
 
                     var tier = localCell.Tiers
                         .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
+                            && t.Layers.Count > 0
                             && (!t.NeedsFilter || filterAllowed)
                             && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                             && IsTierCompatibleWithChipModels(t, chipModels))
@@ -1109,6 +1110,7 @@ public static class ArrangementTrellisOptimizer
 
                         var uTier = unifiedCell.Tiers
                             .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
+                                && t.Layers.Count > 0
                                 && (!t.NeedsFilter || filterAllowed)
                                 && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                                 && IsTierCompatibleWithChipModels(t, chipModels))

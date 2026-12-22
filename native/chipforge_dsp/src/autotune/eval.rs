@@ -59,6 +59,62 @@ pub(crate) fn eval_single_genome_ms_ex(
     aa_decimation: bool,
     fast_f1: bool,
 ) -> f32 {
+    eval_single_genome_ms_inner(
+        genome,
+        samples,
+        ref_feats,
+        section_filter,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        aa_decimation,
+        fast_f1,
+        false,
+    )
+}
+
+pub(crate) fn eval_single_genome_ms_ex_with_fine_am(
+    genome: &SidGenome,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    aa_decimation: bool,
+    fast_f1: bool,
+) -> f32 {
+    eval_single_genome_ms_inner(
+        genome,
+        samples,
+        ref_feats,
+        section_filter,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        aa_decimation,
+        fast_f1,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_single_genome_ms_inner(
+    genome: &SidGenome,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    aa_decimation: bool,
+    fast_f1: bool,
+    include_fine_am: bool,
+) -> f32 {
     let mut cand_feats = Vec::with_capacity(samples.len());
     let mut dyns = Vec::with_capacity(samples.len());
     let exact_sec = uniform_exact_total_sec(samples, ref_feats);
@@ -91,14 +147,18 @@ pub(crate) fn eval_single_genome_ms_ex(
         ));
         dyns.push(s.velocity_dyn);
     }
-    compute_patch_loss_ms(
+    let mut loss = compute_patch_loss_ms(
         ref_feats,
         &cand_feats,
         genome,
         &dyns,
         brightness,
         ms_u8(multispeed),
-    )
+    );
+    if include_fine_am {
+        loss += crate::loss::eval_fine_am_ring_penalty(ref_feats, &cand_feats);
+    }
+    loss
 }
 
 pub(super) fn build_gpu_note_job_with_filter(
@@ -1109,6 +1169,7 @@ pub(crate) fn eval_cross_sid_layers_ms_ex(
         ));
         dyns.push(s.velocity_dyn);
     }
+    let extra_gs: Vec<&SidGenome> = layers[1..].iter().map(|l| l.0).collect();
     compute_patch_loss_ms(
         ref_feats,
         &cand_feats,
@@ -1116,7 +1177,8 @@ pub(crate) fn eval_cross_sid_layers_ms_ex(
         &dyns,
         brightness,
         ms_u8(multispeed),
-    )
+    ) + crate::loss::eval_fine_am_ring_penalty(ref_feats, &cand_feats)
+      + crate::loss::compute_extra_layers_pitch_penalty(ref_feats, &extra_gs)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1220,7 +1282,7 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                         aa_decim,
                         brightness,
                         ms_u8(multispeed),
-                        false,
+                        true,
                         false,
                     )
                 }) {
@@ -1342,7 +1404,8 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                         false,
                     ) {
                         for (t_i, l) in multi_tier_idx.into_iter().zip(losses) {
-                            out[t_i] = l;
+                            let extra_gs: Vec<&SidGenome> = tiers[t_i].0[1..].iter().map(|x| x.0).collect();
+                            out[t_i] = l + crate::loss::compute_extra_layers_pitch_penalty(ref_feats, &extra_gs);
                             resolved[t_i] = true;
                         }
                     }
@@ -1356,7 +1419,7 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
         let eval_rem = |&t_i: &usize| -> (usize, f32) {
             let (ref layers, vm) = tiers[t_i];
             let l_val = if layers.len() == 1 && layers[0].2.abs() <= 1e-4 {
-                eval_single_genome_ms_ex(
+                eval_single_genome_ms_ex_with_fine_am(
                     layers[0].0,
                     samples,
                     ref_feats,
@@ -2483,7 +2546,7 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
                     true,
                     brightness,
                     ms_val,
-                    false,
+                    true,
                     batch_fast_f1,
                 ) {
                     trace_gpu_dispatch(&GPU_LOSS_DISPATCH_COUNT, "try_eval_cross_sid_mix_batches_cuda", b_mixes.len(), min_nf, max_nf);
@@ -2611,7 +2674,7 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
             dyns,
             brightness,
             ms_val,
-        ))
+        ) + crate::loss::eval_fine_am_ring_penalty(ref_feats, &cand_feats))
     };
     if use_par {
         (0..n_cands).into_par_iter().map(score_cand).collect()

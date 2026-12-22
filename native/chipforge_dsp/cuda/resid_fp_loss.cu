@@ -3389,9 +3389,10 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         float s_pen = 0.0f;
         if (rf->fine_am_ring > 0.06f) {
             const float def = fmaxf(rf->fine_am_ring * 0.78f - cf->fine_am_ring, 0.0f);
-            const float ex = fmaxf(cf->fine_am_ring - rf->fine_am_ring * 1.30f - 0.03f, 0.0f);
-            s_pen += 1.4f * def + 8.0f * def * def + 0.8f * ex + 4.0f * ex * ex;
+            s_pen += 1.4f * def + 8.0f * def * def;
         }
+        const float ex = fmaxf(cf->fine_am_ring - rf->fine_am_ring * 1.30f - 0.03f, 0.0f);
+        s_pen += 0.8f * ex + 4.0f * ex * ex;
         sample_loss += s_pen;
     }
 

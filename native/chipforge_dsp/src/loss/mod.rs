@@ -118,6 +118,6 @@ pub use features::{
 pub use masks::{ErbConsts, FeatureMasks, ERB_CONSTS};
 use masks::{get_feature_masks, get_tls_hanning, get_tls_real_fft, next_5_smooth_even, percentile_active};
 pub use patch_loss::{
-    compute_genome_pitch_penalty, compute_patch_loss, compute_patch_loss_ms,
-    eval_fine_am_ring_penalty,
+    compute_extra_layers_pitch_penalty, compute_genome_pitch_penalty, compute_patch_loss,
+    compute_patch_loss_ms, eval_fine_am_ring_penalty,
 };
