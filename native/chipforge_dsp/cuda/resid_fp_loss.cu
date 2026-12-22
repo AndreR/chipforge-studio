@@ -3189,14 +3189,20 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     if (!fast_f1_loss) {
         const float early_acf_ex = fmaxf(fabsf(cf->early_acf - rf->early_acf) - 0.12f, 0.0f);
         const float sust_acf_ex  = fmaxf(fabsf(cf->sust_acf - rf->sust_acf) - 0.12f, 0.0f);
+        const float tonal_w = fminf(fmaxf((rf->tonal_strength - 0.25f) / 0.45f, 0.0f), 1.0f);
+        float tonal_early_acf_pen = 0.0f;
+        if (rf->early_acf > 0.0f || cf->early_acf > 0.0f) {
+            const float early_acf_def = fmaxf((rf->early_acf - cf->early_acf) - 0.14f, 0.0f);
+            tonal_early_acf_pen = tonal_w * (1.2f * early_acf_def + 4.5f * early_acf_def * early_acf_def);
+        }
         float tonal_sust_acf_pen = 0.0f;
         if (rf->sust_acf > 0.0f || cf->sust_acf > 0.0f) {
-            const float tonal_w = fminf(fmaxf((rf->tonal_strength - 0.25f) / 0.45f, 0.0f), 1.0f);
             const float sust_acf_def = fmaxf((rf->sust_acf - cf->sust_acf) - 0.14f, 0.0f);
             tonal_sust_acf_pen = tonal_w * (1.2f * sust_acf_def + 4.5f * sust_acf_def * sust_acf_def);
         }
         acf_term = 2.5f * (early_acf_ex * early_acf_ex + sust_acf_ex * sust_acf_ex)
             + 0.45f * (early_acf_ex + sust_acf_ex)
+            + tonal_early_acf_pen
             + tonal_sust_acf_pen;
     }
     const float flatness_crest_loss = 2.8f * (early_flat_ex * early_flat_ex + sust_flat_ex * sust_flat_ex)
@@ -3349,7 +3355,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + 0.14f * att_timing_loss
         + env_ramp_loss
         + 0.11f * onset_mr_loss
-        + 0.06f * att_seq_loss
+        + 0.14f * att_seq_loss
         + 0.10f * onset_click_loss
         + job.static_pitch_loss
         + early_pitch_loss
@@ -3371,7 +3377,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + 0.65f * sust_invented_max * sust_invented_max
         + 0.22f * presence_erb_loss
         + 0.40f * hf_harsh_loss
-        + 0.16f * hf_missing_loss
+        + 0.30f * hf_missing_loss
         + roughness_loss
         + am_fast_loss
         + am_slow_loss
@@ -3379,8 +3385,8 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + impurity_loss
         + flatness_crest_loss
         + 0.22f * vib_loss
-        + 0.03f * sust_c_loss
-        + 0.02f * att_c_loss
+        + 0.08f * sust_c_loss
+        + 0.06f * att_c_loss
         + 0.04f * c_drop_loss
         + smoothness_guard_loss
         + erb_2d_loss;
@@ -4741,7 +4747,7 @@ __device__ float stft_eval_finalize_loss(
         + 0.16f * env_loss + 0.24f * env_db_loss + tail_collapse_loss + 0.18f * early_decay_loss
         + 0.07f * decay_drop_loss + rel_def_loss + 0.22f * rel_env_loss + hang_loss
         + env_ramp_loss
-        + 0.06f * att_seq_loss + static_pitch_loss + early_pitch_loss
+        + 0.14f * att_seq_loss + static_pitch_loss + early_pitch_loss
         + 0.05f * (early_h_sum * (1.0f / 16.0f)) + 0.15f * (sust_h_sum * (1.0f / 16.0f))
         + 0.45f * sust_h_inv_max * sust_h_inv_max + 0.18f * sust_h_def_max * sust_h_def_max
         + 0.75f * sust_fine_excess_max * sust_fine_excess_max + 0.60f * sust_fine_excess_mean_sq
@@ -4749,7 +4755,7 @@ __device__ float stft_eval_finalize_loss(
         + 0.12f * (low_h14_sum * 0.25f) + 0.10f * low_h_slope_loss + 0.03f * (rel_h_sum * (1.0f / 16.0f))
         + 0.22f * sust_erb_loss + 0.05f * re_loss + 0.05f * ae_loss
         + 0.06f * max_w_abs * max_w_abs + 0.65f * sust_inv_max * sust_inv_max
-        + 0.22f * (pres_sum * (1.0f / 6.0f)) + 0.40f * hf_harsh_loss + 0.16f * hf_missing_loss
+        + 0.22f * (pres_sum * (1.0f / 6.0f)) + 0.40f * hf_harsh_loss + 0.30f * hf_missing_loss
         + S.s_f[28];
 
     const float spec_rough = (S.s_i[13] > 0) ? (S.s_f[15] / (float)S.s_i[13] + 0.65f * S.s_f[16]) : 0.0f;
@@ -4833,14 +4839,20 @@ __device__ float stft_eval_finalize_loss(
         const float wk_sust_acf = (S.s_i[10] > 0) ? S.s_sust_acf_wk : 0.0f;
         const float early_acf_ex = fmaxf(fabsf(wk_early_acf - rf->early_acf) - 0.12f, 0.0f);
         const float sust_acf_ex  = fmaxf(fabsf(wk_sust_acf - rf->sust_acf) - 0.12f, 0.0f);
+        const float tonal_w = fminf(fmaxf((rf->tonal_strength - 0.25f) / 0.45f, 0.0f), 1.0f);
+        float tonal_early_acf_pen = 0.0f;
+        if (rf->early_acf > 0.0f || wk_early_acf > 0.0f) {
+            const float early_acf_def = fmaxf((rf->early_acf - wk_early_acf) - 0.14f, 0.0f);
+            tonal_early_acf_pen = tonal_w * (1.2f * early_acf_def + 4.5f * early_acf_def * early_acf_def);
+        }
         float tonal_sust_acf_pen = 0.0f;
         if (rf->sust_acf > 0.0f || wk_sust_acf > 0.0f) {
-            const float tonal_w = fminf(fmaxf((rf->tonal_strength - 0.25f) / 0.45f, 0.0f), 1.0f);
             const float sust_acf_def = fmaxf((rf->sust_acf - wk_sust_acf) - 0.14f, 0.0f);
             tonal_sust_acf_pen = tonal_w * (1.2f * sust_acf_def + 4.5f * sust_acf_def * sust_acf_def);
         }
         acf_term = 2.5f * (early_acf_ex * early_acf_ex + sust_acf_ex * sust_acf_ex)
             + 0.45f * (early_acf_ex + sust_acf_ex)
+            + tonal_early_acf_pen
             + tonal_sust_acf_pen;
     }
     sample_loss += 2.8f * (ef_ex * ef_ex + sf_ex * sf_ex)
@@ -4886,7 +4898,7 @@ __device__ float stft_eval_finalize_loss(
     const float sc_d = (rf->sust_centroid - sust_c) / 1.8f;
     const float ac_d = (rf->att_centroid - att_c) / 1.8f;
     const float cd_d = (rf->centroid_drop - (att_c - sust_c)) / 1.5f;
-    sample_loss += 0.03f * sc_d * sc_d + 0.02f * ac_d * ac_d + 0.04f * cd_d * cd_d;
+    sample_loss += 0.08f * sc_d * sc_d + 0.06f * ac_d * ac_d + 0.04f * cd_d * cd_d;
 
     // Spectral smoothness guard
     const float sj_ex = fmaxf(S.s_f[17] - rf->max_interior_spec_jump - 0.05f, 0.0f);

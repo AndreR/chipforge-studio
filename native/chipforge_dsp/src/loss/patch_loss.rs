@@ -720,10 +720,17 @@ pub fn compute_patch_loss_ms(
         let sust_crest_ex = ((cand_f.sust_crest - ref_f.sust_crest).abs() as f64 - 0.10).max(0.0);
         let early_acf_ex = ((cand_f.early_acf - ref_f.early_acf).abs() as f64 - 0.12).max(0.0);
         let sust_acf_ex = ((cand_f.sust_acf - ref_f.sust_acf).abs() as f64 - 0.12).max(0.0);
-        // Continuous ref-tonality-scaled sustain periodicity deficit (preserves brief 1-2 frame attack chiff,
-        // penalizes tonal sustain replaced by unpitched 0x81 noise).
+        // Continuous ref-tonality-scaled early- and sustain-periodicity deficits (preserves
+        // naturally noisy/chiffy attacks with low ref early_acf, penalizes pitched tonal attacks
+        // or sustain replaced by unpitched 0x81 noise).
+        let tonal_w = ((ref_f.tonal_strength as f64 - 0.25) / 0.45).clamp(0.0, 1.0);
+        let tonal_early_acf_pen = if ref_f.early_acf > 0.0 || cand_f.early_acf > 0.0 {
+            let early_acf_def = ((ref_f.early_acf - cand_f.early_acf) as f64 - 0.14).max(0.0);
+            tonal_w * (1.2 * early_acf_def + 4.5 * early_acf_def * early_acf_def)
+        } else {
+            0.0
+        };
         let tonal_sust_acf_pen = if ref_f.sust_acf > 0.0 || cand_f.sust_acf > 0.0 {
-            let tonal_w = ((ref_f.tonal_strength as f64 - 0.25) / 0.45).clamp(0.0, 1.0);
             let sust_acf_def = ((ref_f.sust_acf - cand_f.sust_acf) as f64 - 0.14).max(0.0);
             tonal_w * (1.2 * sust_acf_def + 4.5 * sust_acf_def * sust_acf_def)
         } else {
@@ -736,6 +743,7 @@ pub fn compute_patch_loss_ms(
             + 1.2 * (early_crest_ex * early_crest_ex + sust_crest_ex * sust_crest_ex)
             + 2.5 * (early_acf_ex * early_acf_ex + sust_acf_ex * sust_acf_ex)
             + 0.45 * (early_acf_ex + sust_acf_ex)
+            + tonal_early_acf_pen
             + tonal_sust_acf_pen;
 
         // 16x24 2D-ERB Structural Match (SpecDelta + Pearson 2D-Correlation + Sustain Band Excess)
@@ -891,7 +899,7 @@ pub fn compute_patch_loss_ms(
             + 0.14 * att_timing_loss
             + env_ramp_loss
             + 0.11 * onset_mr_loss
-            + 0.06 * att_seq_loss
+            + 0.14 * att_seq_loss
             + 0.10 * onset_click_loss
             + static_pitch_loss
             + early_pitch_loss
@@ -913,7 +921,7 @@ pub fn compute_patch_loss_ms(
             + 0.65 * sust_invented_max * sust_invented_max
             + 0.22 * presence_erb_loss
             + 0.40 * hf_harsh_loss
-            + 0.16 * hf_missing_loss
+            + 0.30 * hf_missing_loss
             + roughness_loss
             + am_fast_loss
             + am_slow_loss
@@ -921,8 +929,8 @@ pub fn compute_patch_loss_ms(
             + impurity_loss
             + flatness_crest_loss
             + 0.22 * vib_loss
-            + 0.03 * sust_c_loss
-            + 0.02 * att_c_loss
+            + 0.08 * sust_c_loss
+            + 0.06 * att_c_loss
             + 0.04 * c_drop_loss
             + smoothness_guard_loss
             + erb_2d_loss;
