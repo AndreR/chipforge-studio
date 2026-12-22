@@ -3614,4 +3614,113 @@ fn test_vram_ref_lru_eviction_and_idle_release() {
         );
     }
 }
+
+#[test]
+fn test_sustained_decay_extrapolation_and_gpu_parity() {
+    use crate::loss::{
+        compute_audio_features_with_peak, compute_patch_loss,
+        compute_sustained_decay_extrapolation_penalty,
+    };
+
+    let sr = 24_000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let pitch = 52i32; // E3 (Monkey Island cello range)
+    let gate_sec = 2.50f64;
+
+    // Steady bowed-like reference (sustained sawtooth S=15).
+    let mut g_ref = SidGenome::default();
+    g_ref.ad = 0x9F;
+    g_ref.sr = 0xF8;
+    g_ref.wt_len = 1;
+    g_ref.wt_wave[0] = 0x21;
+    let (wr, epr, rpr) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+        &g_ref, pitch, gate_sec, 1.0, 1, None, true, true, Some(gate_sec + 0.30), None,
+    );
+    let ref_steady = compute_audio_features_with_peak(
+        &wr, sr, pitch, Some(gate_sec), epr, Some(rpr), RESID_PATCH_FLAG_IS_REF,
+    );
+
+    // 1. Real S=15 => zero extrapolation penalty.
+    let p_s15 = compute_sustained_decay_extrapolation_penalty(&ref_steady, &g_ref);
+    assert_eq!(p_s15, 0.0, "S=15 must have zero extrapolation penalty, got {p_s15}");
+
+    // 2. Fake-sustained S=0, D=14 (15s decay) => strong penalty.
+    let mut g_s0_d14 = g_ref;
+    g_s0_d14.ad = 0x9E;
+    g_s0_d14.sr = 0x08;
+    let p_s0 = compute_sustained_decay_extrapolation_penalty(&ref_steady, &g_s0_d14);
+    assert!(p_s0 > 0.40, "S=0 D=14 on steady 2.5s ref must be strongly penalized, got {p_s0}");
+
+    // 3. Header S=15 overridden by WT 0xF6:08 (like Monkey Island #0B) => strong penalty.
+    let mut g_f6_s0 = g_ref;
+    g_f6_s0.wt_len = 2;
+    g_f6_s0.wt_wave[1] = 0xF6;
+    g_f6_s0.wt_note[1] = 0x08;
+    let p_f6_s0 = compute_sustained_decay_extrapolation_penalty(&ref_steady, &g_f6_s0);
+    assert!(p_f6_s0 > 0.40, "WT 0xF6:08 S=0 override must be penalized, got {p_f6_s0}");
+
+    // 4. Header S=0 restored by WT 0xF6:F8 => zero penalty.
+    let mut g_f6_s15 = g_s0_d14;
+    g_f6_s15.wt_len = 2;
+    g_f6_s15.wt_wave[1] = 0xF6;
+    g_f6_s15.wt_note[1] = 0xF8;
+    let p_f6_s15 = compute_sustained_decay_extrapolation_penalty(&ref_steady, &g_f6_s15);
+    assert_eq!(p_f6_s15, 0.0, "WT 0xF6:F8 restore must have zero penalty, got {p_f6_s15}");
+
+    // 5. Short note (0.25s) => zero penalty even with S=0 D=14.
+    let mut ref_short = ref_steady.clone();
+    ref_short.gate_frames = (0.25 * crate::sid_model::PAL_FPS).round() as usize;
+    assert_eq!(compute_sustained_decay_extrapolation_penalty(&ref_short, &g_s0_d14), 0.0);
+
+    // 6. Naturally decaying piano/pluck reference => zero penalty even with S=0 D=14.
+    let mut ref_decay = ref_steady.clone();
+    ref_decay.sust_early_rms = 0.70;
+    ref_decay.sust_late_rms = 0.12;
+    assert_eq!(compute_sustained_decay_extrapolation_penalty(&ref_decay, &g_s0_d14), 0.0);
+
+    // 7. Live CPU/GPU parity check on RTX 4090.
+    let Some(eng) = require_cuda_engine_or_skip("test_sustained_decay_extrapolation_and_gpu_parity") else {
+        return;
+    };
+    let ref_h = eng.upload_ref_features(&[ref_steady.clone()]).expect("upload ref failed");
+    let genomes = [g_ref, g_s0_d14, g_f6_s0];
+    let mut jobs = Vec::with_capacity(genomes.len());
+    let mut max_nf = 0usize;
+    let mut cpu_losses = Vec::with_capacity(genomes.len());
+    for g in &genomes {
+        let (wc, epc, rpc) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            g, pitch, gate_sec, 1.0, 1, None, true, true, Some(gate_sec + 0.30), None,
+        );
+        let fc = compute_audio_features_with_peak(&wc, sr, pitch, Some(gate_sec), epc, Some(rpc), 0);
+        cpu_losses.push(compute_patch_loss(std::slice::from_ref(&ref_steady), &[fc], g, &[1.0], 0.0));
+        let vf = renderer.build_voice_frames(g, pitch, gate_sec, 1.0, 1, true, Some(gate_sec + 0.30), 0.0);
+        max_nf = max_nf.max(vf.n_frames);
+        let nf = vf.n_frames;
+        jobs.push(GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: vec![0xFF; nf],
+            frame_res: vec![0; nf],
+            frame_fmode: vec![0x90; nf],
+            voice_is_filtered: false,
+            trim_test_f0: vf.has_test_f0,
+            ring_mod_ratio: g.ring_mod_ratio,
+        });
+    }
+    let gpu_losses = eng
+        .render_fused_losses_batch_ex(
+            &jobs, &ref_h, &genomes, &[pitch; 3], &[Some(gate_sec); 3], &[1.0], None,
+            max_nf, spf, max_nf * spf, sr, false, true, true, 0.0, 1, false, false,
+        )
+        .expect("GPU loss eval failed");
+    for (i, label) in ["S15", "S0_D14", "F6_S0"].iter().enumerate() {
+        let diff = (gpu_losses[i] - cpu_losses[i]).abs();
+        eprintln!("extrap parity [{label}]: cpu={:.6} gpu={:.6} diff={diff:.2e}", cpu_losses[i], gpu_losses[i]);
+        assert!(diff < 1e-3, "CPU/GPU mismatch [{label}]: cpu={} gpu={} diff={diff}", cpu_losses[i], gpu_losses[i]);
+    }
+}
 }

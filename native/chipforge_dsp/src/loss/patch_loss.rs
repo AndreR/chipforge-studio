@@ -481,7 +481,8 @@ pub fn compute_patch_loss_ms(
             + 12.0 * post_flux_peak_ex * post_flux_peak_ex;
 
         // Sustain Fundamental Pitch Accuracy & Time-resolved attack/early-sustain pitch-jump penalty
-        let static_pitch_loss = compute_genome_pitch_penalty(ref_f, genome);
+        let static_pitch_loss = compute_genome_pitch_penalty(ref_f, genome)
+            + compute_sustained_decay_extrapolation_penalty(ref_f, genome);
 
         let early_pitch_loss = if ref_f.tonal_strength >= 0.35 && ref_f.p95_pitch_dev_cents < 40.0 {
             let ex = (cand_f.early_pitch_dev_st as f64 - ref_f.early_pitch_dev_st as f64 - 0.65).max(0.0);
@@ -973,6 +974,102 @@ pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_li
         total_weight += dur_weight;
     }
     if total_weight > 1e-6 { (sum / total_weight) as f32 } else { 0.0 }
+}
+
+/// Exact MOS 6581/8580 datasheet Decay durations (seconds, full 255 -> 0 envelope sweep)
+/// for nibbles `0..=15`.
+const MOS_DECAY_SEC: [f64; 16] = [
+    0.006, 0.024, 0.048, 0.072,
+    0.114, 0.168, 0.204, 0.240,
+    0.300, 0.750, 1.500, 2.400,
+    3.000, 9.000, 15.000, 24.000,
+];
+
+/// Resolves the effective sustained `(AD, SR)` registers after executing wavetable
+/// `0xF5` (`SETAD`) and `0xF6` (`SETSR`) commands (stopping once `max_ticks` frames of
+/// `0x00..=0x0F` waits have elapsed, or on a `0xFE` stop marker).
+pub(crate) fn resolve_effective_sustained_adsr(genome: &SidGenome, max_ticks: Option<usize>) -> (u8, u8) {
+    let mut eff_ad = genome.ad;
+    let mut eff_sr = genome.sr;
+    let wt_len = (genome.wt_len as usize).min(16);
+    let mut ticks = 0usize;
+    for i in 0..wt_len {
+        let w = genome.wt_wave[i];
+        if max_ticks.is_some_and(|lim| ticks >= lim) {
+            break;
+        }
+        match w {
+            0x00..=0x0F => ticks = ticks.saturating_add(w as usize + 1),
+            0xF5 => eff_ad = genome.wt_note[i],
+            0xF6 => eff_sr = genome.wt_note[i],
+            0xFE => break,
+            _ => {}
+        }
+    }
+    (eff_ad, eff_sr)
+}
+
+/// Analytical, zero-extra-sample sustain-horizon extrapolation penalty for genuine steady /
+/// bowed / held notes (e.g. `15–21 s` cello/organ notes trained on `1.10–2.50 s` buckets).
+///
+/// Prevents `S=0 + D=14/15` (`15–24 s` decay) patches from masquerading as flat sustained notes
+/// inside short training windows while contributing `0.0` for short (`<= 0.45 s`) or naturally
+/// decaying (piano/marimba/pluck) references.
+pub fn compute_sustained_decay_extrapolation_penalty(
+    ref_f: &AudioFeatures,
+    genome: &SidGenome,
+) -> f64 {
+    let gate_f = ref_f.gate_frames;
+    if gate_f < 2 {
+        return 0.0;
+    }
+    let gate_sec = (gate_f as f64) / crate::sid_model::PAL_FPS;
+    let dur_scale = ((gate_sec - 0.45) / 0.65).clamp(0.0, 1.0);
+    if dur_scale <= 0.0 {
+        return 0.0;
+    }
+    let r_early = (ref_f.sust_early_rms as f64).max(1e-4);
+    let r_late = ref_f.sust_late_rms as f64;
+    let loud_scale = ((r_late - 0.15) / 0.40).clamp(0.0, 1.0);
+    if loud_scale <= 0.0 {
+        return 0.0;
+    }
+    let hold_ratio = (r_late / r_early).clamp(0.0, 1.0);
+    let steadiness = hold_ratio * hold_ratio * hold_ratio * loud_scale * dur_scale;
+    if steadiness <= 1e-6 {
+        return 0.0;
+    }
+
+    let (eff_ad, eff_sr) = resolve_effective_sustained_adsr(genome, Some(gate_f));
+    let d_nibble = (eff_ad & 0x0F) as usize;
+    let s_nibble = ((eff_sr >> 4) & 0x0F) as usize;
+    if s_nibble == 15 {
+        return 0.0;
+    }
+
+    // Reconstruct the exact sustain window midpoint separation used in `features.rs`
+    // so slow-attack patches never underestimate `ref_decay_rate`.
+    let att_end = (ref_f.rise_frame + 1).max(3).min(gate_f).max(1);
+    let early_end = (att_end + 6).min(gate_f).max(att_end);
+    let sust_start = early_end.max(2).min(gate_f - 1);
+    let dt_sustain = (((gate_f.saturating_sub(sust_start)) as f64) * 0.5
+        / crate::sid_model::PAL_FPS)
+        .max(0.10);
+
+    let t_ext = (gate_sec * 4.0).clamp(4.0, 10.0);
+    let ref_decay_rate = -hold_ratio.max(0.01).ln() / dt_sustain;
+    let ref_ext = r_late * (-ref_decay_rate * (t_ext - gate_sec).max(0.0)).exp();
+
+    let s_level = (s_nibble as f64) / 15.0;
+    let t_dec = MOS_DECAY_SEC[d_nibble];
+    // 4.605 = ln(100) (~40 dB) conservative exponential fit over the full 255->0 MOS decay sweep.
+    let cand_ext = s_level + (1.0 - s_level) * (-t_ext * 4.605 / t_dec).exp();
+
+    let drop = (ref_ext - cand_ext).max(0.0);
+    if drop <= 0.0 {
+        return 0.0;
+    }
+    steadiness * (0.25 * drop + 1.2 * drop * drop)
 }
 
 /// Weighted average of `compute_genome_pitch_penalty` for secondary layers (`layers[1..]`)

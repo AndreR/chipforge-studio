@@ -117,7 +117,9 @@ pub use features::{
 };
 pub use masks::{ErbConsts, FeatureMasks, ERB_CONSTS};
 use masks::{get_feature_masks, get_tls_hanning, get_tls_real_fft, next_5_smooth_even, percentile_active};
+pub(crate) use patch_loss::resolve_effective_sustained_adsr;
 pub use patch_loss::{
     compute_extra_layers_pitch_penalty, compute_genome_pitch_penalty, compute_patch_loss,
-    compute_patch_loss_ms, eval_fine_am_ring_penalty,
+    compute_patch_loss_ms, compute_sustained_decay_extrapolation_penalty,
+    eval_fine_am_ring_penalty,
 };

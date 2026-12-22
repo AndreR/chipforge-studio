@@ -5,7 +5,9 @@
 //! non-Windows targets, systems without an NVIDIA driver, or GPUs older than SM 7.0.
 
 use crate::drums::DrumAudioFeatures;
-use crate::loss::{compute_genome_pitch_penalty, AudioFeatures};
+use crate::loss::{
+    compute_genome_pitch_penalty, compute_sustained_decay_extrapolation_penalty, AudioFeatures,
+};
 pub use crate::loss::{
     RESID_PATCH_FLAG_FAST_F1, RESID_PATCH_FLAG_IS_REF, RESID_PATCH_FLAG_PITCH_STATIC,
     RESID_PATCH_FLAG_SKIP_TICK_FLUX,

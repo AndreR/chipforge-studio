@@ -295,7 +295,8 @@ mod win_mb {
             for s in 0..n_samples {
                 let orig_idx = c * n_samples + s;
                 let feat_idx = inv_perm.map_or(orig_idx, |ip| ip[orig_idx]) as u32;
-                let static_pitch_loss = compute_genome_pitch_penalty(&ref_feats[s], g) as f32;
+                let static_pitch_loss = (compute_genome_pitch_penalty(&ref_feats[s], g)
+                    + compute_sustained_decay_extrapolation_penalty(&ref_feats[s], g)) as f32;
                 let vel_dyn = sample_dyns.get(s).copied().unwrap_or(1.0);
                 dst.push(PatchLossJobGpu {
                     feat_idx,
@@ -551,7 +552,8 @@ mod win_mb {
                             let g = &r.genomes[c];
                             for s in 0..r_n_samples {
                                 let feat_idx = (job_offset + c * r_n_samples + s) as u32;
-                                let spl = compute_genome_pitch_penalty(&r.ref_handle.ref_feats[s], g) as f32;
+                                let spl = (compute_genome_pitch_penalty(&r.ref_handle.ref_feats[s], g)
+                                    + compute_sustained_decay_extrapolation_penalty(&r.ref_handle.ref_feats[s], g)) as f32;
                                 let vel_dyn = r.sample_dyns.get(s).copied().unwrap_or(1.0);
                                 all_loss_jobs.push(PatchLossJobGpu {
                                     feat_idx,

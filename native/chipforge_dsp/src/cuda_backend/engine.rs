@@ -4319,8 +4319,9 @@ impl CudaResidEngine {
                     } else {
                         analytic_mix_vib_penalty(&ref_handle.ref_feats[s], g, ms, sp.gate_sec)
                     };
-                    let static_pitch_loss =
-                        compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g) as f32 + vib_penalty;
+                    let static_pitch_loss = (compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g)
+                        + compute_sustained_decay_extrapolation_penalty(&ref_handle.ref_feats[s], g)) as f32
+                        + vib_penalty;
                     let vel_dyn = sample_dyns.get(s).copied().unwrap_or(1.0);
                     let fix_raw = fixed_bank.raw_peaks.get(sp.fixed_idx).copied().unwrap_or(0.0) * inv_gain;
                     let lib_raw_val = lib_bank.raw_peaks.get(sp.layer_job_idx).copied().unwrap_or(0.0);
@@ -4530,8 +4531,9 @@ impl CudaResidEngine {
                     } else {
                         analytic_mix_vib_penalty(&ref_handle.ref_feats[s], g, ms, gate_s)
                     };
-                    let static_pitch_loss =
-                        compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g) as f32 + vib_penalty;
+                    let static_pitch_loss = (compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g)
+                        + compute_sustained_decay_extrapolation_penalty(&ref_handle.ref_feats[s], g)) as f32
+                        + vib_penalty;
                     let vel_dyn = sample_dyns.get(s).copied().unwrap_or(1.0);
                     let nf_j = filter_frames[ji].0.len().clamp(1, max_filt_frames) as i32;
                     jobs.push(AnalyticFilterJobGpu {
