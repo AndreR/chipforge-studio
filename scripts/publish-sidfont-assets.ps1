@@ -44,9 +44,17 @@ try {
     }
 
     Write-Host "==> Publishing release asset '$ReleaseTag' -> '$BundleFile'..." -ForegroundColor Cyan
-    gh release view $ReleaseTag --repo $Repo *> $null
-    if ($LASTEXITCODE -ne 0) {
-        gh release create $ReleaseTag $bundlePath --repo $Repo --latest=false --title "SidFont Visual Assets ($ReleaseTag)" --notes "Content-addressed .sdfvb (SDFB v1) visual records for ChipForge Studio .sidfont v2 source packs (data asset release, not an app release)."
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        gh release view $ReleaseTag --repo $Repo 2>&1 | Out-Null
+        $releaseExists = ($LASTEXITCODE -eq 0)
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if (-not $releaseExists) {
+        gh release create $ReleaseTag $bundlePath --repo $Repo --prerelease --latest=false --title "SidFont Visual Assets ($ReleaseTag)" --notes "Content-addressed .sdfvb (SDFB v1) visual records for ChipForge Studio .sidfont v2 source packs (data asset release, not an app release)."
     }
     else {
         gh release upload $ReleaseTag $bundlePath --repo $Repo --clobber
