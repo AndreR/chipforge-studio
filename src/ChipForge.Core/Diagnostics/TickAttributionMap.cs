@@ -58,6 +58,7 @@ public sealed class TickAttributionMap
         var presetNames = new List<string>(sng.Instruments.Count + 1) { "(none)" };
         var comboTicksByInst = new byte[sng.Instruments.Count + 1];
         var perNoteFilterByInst = new bool[sng.Instruments.Count + 1];
+        var wtArpByInst = new bool[sng.Instruments.Count + 1];
 
         for (int i = 0; i < sng.Instruments.Count; i++)
         {
@@ -66,6 +67,7 @@ public sealed class TickAttributionMap
             presetNames.Add(string.IsNullOrWhiteSpace(ins.Name) ? $"Inst {slot:D2}" : ins.Name);
             perNoteFilterByInst[slot] = ins.IsPerNoteFilter;
             comboTicksByInst[slot] = DetectComboDrumPrefixTicks(ins, sng.Tables);
+            wtArpByInst[slot] = DetectWavetableArp(ins, sng.Tables);
         }
 
         var patListRo = sng.Patterns.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
@@ -135,6 +137,8 @@ public sealed class TickAttributionMap
                         flags |= DiagAttrFlags.ComboDrum;
                     if (perNoteFilterByInst[activeInst])
                         flags |= DiagAttrFlags.PerNoteFilter;
+                    if (activeNote >= 0 && wtArpByInst[activeInst])
+                        flags |= DiagAttrFlags.InlineArp;
                 }
                 if (tr.Cmd == Gt2Constants.CmdArpeggio && tr.Data != 0)
                     flags |= DiagAttrFlags.InlineArp;
@@ -408,6 +412,66 @@ public sealed class TickAttributionMap
         }
 
         return sawNoise && !sawTonal;
+    }
+
+    /// <summary>
+    /// Detects genuine looping wavetable-arpeggiated chord/octave instruments (explicit
+    /// <see cref="InstrumentDef.IsChord"/> or a looping wavetable whose loop slice contains
+    /// &gt;= 2 distinct tonal semitone offsets, including 0x00 root steps).
+    /// Non-looping one-shot attack-chiff transients are intentionally excluded so pitch/modulation
+    /// detectors remain active on the steady body.
+    /// </summary>
+    private static bool DetectWavetableArp(InstrumentDef ins, SongTables tables)
+    {
+        if (ins.IsChord)
+            return true;
+        int len = Math.Min(tables.WtL.Count, tables.WtR.Count);
+        if (ins.WtPtr <= 0 || ins.WtPtr > len)
+            return false;
+        int start = ins.WtPtr - 1;
+        int idx = start;
+        int endJumpIdx = -1;
+        int loopTargetIdx = -1;
+        int guard = 0;
+        while (idx < len && guard < 32)
+        {
+            byte w = tables.WtL[idx];
+            if (w == Gt2Constants.TableEndJump)
+            {
+                byte target = tables.WtR[idx];
+                if (target > 0)
+                {
+                    int tIdx = target - 1;
+                    if (tIdx >= start && tIdx < idx)
+                    {
+                        endJumpIdx = idx;
+                        loopTargetIdx = tIdx;
+                    }
+                }
+                break;
+            }
+            idx++;
+            guard++;
+        }
+        if (loopTargetIdx < 0 || endJumpIdx <= loopTargetIdx)
+            return false;
+        int firstRel = -1;
+        for (int i = loopTargetIdx; i < endJumpIdx; i++)
+        {
+            byte w = tables.WtL[i];
+            if (w is >= 0x10 and < 0xF0 && (w & Gt2Constants.WaveNoise) == 0)
+            {
+                byte r = tables.WtR[i];
+                if (r <= 0x5F)
+                {
+                    if (firstRel < 0)
+                        firstRel = r;
+                    else if (r != firstRel)
+                        return true;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>

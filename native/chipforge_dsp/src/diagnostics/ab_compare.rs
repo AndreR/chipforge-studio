@@ -760,12 +760,39 @@ pub fn analyze_ab_diagnostics(
     let mut salience_total = 0.0_f64;
     let mut salience_recalled = 0.0_f64;
     let max_voices = n_ch;
+    let hann_75: Vec<f32> = (0..win75_len)
+        .map(|i| {
+            let phase = (i as f32) / ((win75_len - 1).max(1) as f32);
+            0.5 * (1.0 - (2.0 * std::f32::consts::PI * phase).cos())
+        })
+        .collect();
+
+    // Checks local-peak fundamental energy at exactly f0_hz (no harmonic multipliers) using a Hann window
+    // so saw/pulse overtones, octave-above voices, and broadband drum noise cannot mask dropped notes.
+    let spec_has_fundamental_peak = |spec: &[realfft::num_complex::Complex<f32>], f0_hz: f32, max_bin_pow: f32| -> bool {
+        if f0_hz < 55.0 || f0_hz > 4200.0 || max_bin_pow <= 1e-8 {
+            return false;
+        }
+        let bin_hz = (sr as f32) / (chroma_fft_n as f32);
+        let thr = max_bin_pow * 0.01; // -20 dB amplitude relative to strongest peak in window
+        let lo_hz = f0_hz * 2.0_f32.powf(-0.45 / 12.0);
+        let hi_hz = f0_hz * 2.0_f32.powf(0.45 / 12.0);
+        let lo_k = ((lo_hz / bin_hz).floor() as usize).max(1);
+        let hi_k = ((hi_hz / bin_hz).ceil() as usize).min(spec.len().saturating_sub(2));
+        for k in lo_k..=hi_k {
+            let p = spec[k].norm_sqr();
+            if p >= thr && p > spec[k - 1].norm_sqr() && p >= spec[k + 1].norm_sqr() {
+                return true;
+            }
+        }
+        false
+    };
 
     for t in (0..num_hops).step_by(2) {
         let t_sec = ((t * hop_frames + hop_frames / 2) as f64) / (sr as f64);
         let active_notes: Vec<(i32, i32, f32)> = midi_notes
             .iter()
-            .filter(|n| n.channel != 9 && t_sec >= n.start_sec as f64 && t_sec <= (n.start_sec + n.dur_sec) as f64)
+            .filter(|n| n.channel != 9 && n.vel > 5 && t_sec >= n.start_sec as f64 && t_sec <= (n.start_sec + n.dur_sec) as f64)
             .map(|n| (n.pitch, n.channel, (n.vel as f32 / 127.0).max(0.1)))
             .collect();
         if active_notes.is_empty() {
@@ -775,39 +802,71 @@ pub fn analyze_ab_diagnostics(
 
         let min_p = active_notes.iter().map(|n| n.0).min().unwrap_or(60);
         let max_p = active_notes.iter().map(|n| n.0).max().unwrap_or(60);
-        let mut scored: Vec<(i32, i32, f32)> = active_notes
-            .iter()
-            .map(|&(p, ch, v)| {
-                let role_w = if p == max_p {
-                    1.60
-                } else if p == min_p {
-                    1.45
-                } else {
-                    1.00
-                };
-                (p, ch, role_w * v)
-            })
-            .collect();
+        // Deduplicate concurrent unison pitches so track doubling does not inflate polyphony ceiling or duplicate hits.
+        let mut by_pitch: std::collections::BTreeMap<i32, (i32, f32)> = std::collections::BTreeMap::new();
+        for &(p, ch, v) in &active_notes {
+            let role_w = if p == max_p {
+                1.60
+            } else if p == min_p {
+                1.45
+            } else {
+                1.00
+            };
+            let sal = role_w * v;
+            by_pitch
+                .entry(p)
+                .and_modify(|e| {
+                    if sal > e.1 {
+                        *e = (ch, sal);
+                    }
+                })
+                .or_insert((ch, sal));
+        }
+        let mut scored: Vec<(i32, i32, f32)> = by_pitch.into_iter().map(|(p, (ch, sal))| (p, ch, sal)).collect();
         scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
         let center = (t * hop_frames + hop_frames / 2).min(n_frames.saturating_sub(1));
         let sid_chroma = compute_chroma_75ms_at(
             &sid.sid_master_mono[..n_frames], center, sr, chroma_fft_n, c_r2c.as_ref(), &tukey_75, &mut c_in, &mut c_spec,
         );
-        let max_c = sid_chroma.iter().copied().fold(0.0_f32, f32::max).max(1e-9);
+        let max_c = sid_chroma.iter().copied().fold(0.0_f32, f32::max);
+        let chroma_audible = max_c > 0.05; // requires non-silent 75 ms energy (~ -26 dBFS peak bin)
+        let _ = compute_chroma_75ms_at(
+            &sid.sid_master_mono[..n_frames], center, sr, chroma_fft_n, c_r2c.as_ref(), &hann_75, &mut c_in, &mut c_spec,
+        );
+        let bin_hz = (sr as f32) / (chroma_fft_n as f32);
+        let min_spec_k = ((65.0 / bin_hz).ceil() as usize).max(1);
+        let max_spec_k = ((4200.0 / bin_hz).floor() as usize).min(c_spec.len().saturating_sub(1));
+        let max_bin_pow = if max_spec_k >= min_spec_k {
+            c_spec[min_spec_k..=max_spec_k]
+                .iter()
+                .fold(0.0_f32, |m, c| m.max(c.norm_sqr()))
+        } else {
+            0.0
+        };
 
         let row = row_per_hop[t];
         let mut active_sid_voices = 0usize;
-        let mut attr_pitches = Vec::with_capacity(n_ch);
+        let mut attr_pitches_cur = Vec::with_capacity(n_ch);
+        let mut attr_pitches_near = Vec::with_capacity(n_ch * 3);
         let mut has_inline_arp = false;
         if row >= 0 && (row as usize) < total_rows {
+            let r_lo = row.saturating_sub(1) as usize;
+            let r_hi = ((row as usize) + 1).min(total_rows - 1);
             for v in 0..n_ch {
                 if let Some(a) = attrs.get(v * total_rows + (row as usize)) {
                     if a.midi_note >= 0 {
                         active_sid_voices += 1;
-                        attr_pitches.push(a.midi_note as i32);
+                        attr_pitches_cur.push(a.midi_note as i32);
                         if (a.flags & crate::diagnostics::ffi::DIAG_ATTR_FLAG_INLINE_ARP) != 0 {
                             has_inline_arp = true;
+                        }
+                    }
+                }
+                for rn in r_lo..=r_hi {
+                    if let Some(an) = attrs.get(v * total_rows + rn) {
+                        if an.midi_note >= 0 && !attr_pitches_near.contains(&(an.midi_note as i32)) {
+                            attr_pitches_near.push(an.midi_note as i32);
                         }
                     }
                 }
@@ -817,11 +876,21 @@ pub fn analyze_ab_diagnostics(
             ceiling_frames += 1;
         }
 
-        for &(rank, &(pitch, _ch, sal)) in scored.iter().enumerate().collect::<Vec<_>>().iter() {
+        for (rank, &(pitch, _ch, sal)) in scored.iter().enumerate() {
             let pc = (pitch.rem_euclid(12)) as usize;
-            let exact_present = attr_pitches.contains(&pitch);
-            let chroma_present = sid_chroma[pc] >= max_c * 0.08;
-            let present = exact_present || ((attr_pitches.is_empty() || has_inline_arp) && chroma_present);
+            let f0_hz = 440.0 * 2.0_f32.powf((pitch as f32 - 69.0) / 12.0);
+            let exact_present = attr_pitches_near.contains(&pitch)
+                || (has_inline_arp && spec_has_fundamental_peak(&c_spec, f0_hz, max_bin_pow));
+            // MidiParser.Quantizer intentionally transposes melodic sub-C2 notes (< 36 / 65.4 Hz) up +12.
+            let sub_c2_present = pitch < 36
+                && (attr_pitches_near.contains(&(pitch + 12))
+                    || (has_inline_arp && spec_has_fundamental_peak(&c_spec, f0_hz * 2.0, max_bin_pow)));
+            // Restrict chroma fallback to frames with no active note attribution (ringing release) or
+            // explicit wavetable/inline arps matching the pitch class inside the arp window.
+            let chroma_present = chroma_audible && sid_chroma[pc] >= max_c * 0.08;
+            let present = exact_present
+                || sub_c2_present
+                || ((attr_pitches_cur.is_empty() || has_inline_arp) && chroma_present);
             if rank < max_voices {
                 salience_total += sal as f64;
                 if present {
@@ -844,8 +913,8 @@ pub fn analyze_ab_diagnostics(
                             row_idx: row,
                             value: sal,
                             threshold: 0.5,
-                            freq_lo_hz: 440.0 * 2.0_f32.powf((pitch as f32 - 69.0) / 12.0),
-                            freq_hi_hz: 440.0 * 2.0_f32.powf((pitch as f32 - 69.0) / 12.0),
+                            freq_lo_hz: f0_hz,
+                            freq_hi_hz: f0_hz,
                             target_regs: [0; 7],
                             chip_filter_regs: [0; 4],
                         });
@@ -935,36 +1004,100 @@ pub fn analyze_ab_diagnostics(
         1.0
     };
 
-    // Active voice-seconds across SID voices vs polyphony-capped SF2 active voice-seconds.
+    // Symmetric active voice-seconds on the shared -16 LUFS ERB power grid (-40 dBFS floor, matching psycho.rs).
+    // Deduplicates Dual-Voice-Layering duplicates on SID and compares against polyphony-aware active SF2 voices.
+    const DUTY_ERB_FLOOR: f32 = 1e-4;
     let mut sid_active_hops = 0usize;
-    for v in 0..n_ch {
-        let peak_v = sid.sid_post_solo[v][..n_frames]
-            .iter()
-            .fold(0.0_f32, |m, &x| m.max(x.abs()));
-        if peak_v < 1e-4 {
-            continue;
-        }
-        let thr = peak_v * 0.04;
-        for t in 0..num_hops {
-            let f0 = t * hop_frames;
-            let f1 = (f0 + hop_frames).min(n_frames);
-            let rms = (sid.sid_post_solo[v][f0..f1].iter().map(|&x| x * x).sum::<f32>()
-                / ((f1 - f0).max(1) as f32))
-                .sqrt();
-            if rms >= thr {
-                sid_active_hops += 1;
+    let mut seen_sid_pitches = Vec::with_capacity(n_ch);
+    for t in 0..num_hops {
+        let row = row_per_hop[t];
+        seen_sid_pitches.clear();
+        let mut cnt = 0usize;
+        for v in 0..n_ch {
+            let p_sum: f32 = voice_erb[v][t].iter().sum();
+            if p_sum <= DUTY_ERB_FLOOR {
+                continue;
             }
+            if row >= 0 && (row as usize) < total_rows {
+                if let Some(a) = attrs.get(v * total_rows + (row as usize)) {
+                    if a.midi_note >= 0 {
+                        let p = a.midi_note as i32;
+                        if seen_sid_pitches.contains(&p) {
+                            continue;
+                        }
+                        seen_sid_pitches.push(p);
+                    }
+                }
+            }
+            cnt += 1;
         }
+        sid_active_hops += cnt.min(max_voices);
     }
     let sid_active_voice_sec = (sid_active_hops as f32) * 0.010;
 
     let mut ref_active_hops = 0usize;
+    let mut seen_ref_pitches: Vec<i32> = Vec::with_capacity(16);
+    let mut seen_ref_chs: Vec<i32> = Vec::with_capacity(16);
     for t in 0..num_hops {
         let mut cnt = 0usize;
-        for ch in 0..16 {
-            if let Some(ref g) = ref_erb[ch] {
-                if g[t].iter().sum::<f32>() > 1e-6 {
+        if midi_notes.is_empty() {
+            for ch in 0..16 {
+                if let Some(ref g) = ref_erb[ch] {
+                    if g[t].iter().sum::<f32>() > DUTY_ERB_FLOOR {
+                        cnt += 1;
+                    }
+                }
+            }
+        } else {
+            let t_sec = ((t * hop_frames + hop_frames / 2) as f64) / (sr as f64);
+            seen_ref_pitches.clear();
+            seen_ref_chs.clear();
+            let mut has_drum_hit = false;
+            for n in midi_notes {
+                if n.vel <= 5 || t_sec < n.start_sec as f64 || t_sec > (n.start_sec + n.dur_sec) as f64 {
+                    continue;
+                }
+                let ch = n.channel.clamp(0, 15) as usize;
+                let ref_ch_active = ref_erb[ch]
+                    .as_ref()
+                    .is_some_and(|g| g[t].iter().sum::<f32>() > DUTY_ERB_FLOOR);
+                if !ref_ch_active {
+                    continue;
+                }
+                if !seen_ref_chs.contains(&n.channel) {
+                    seen_ref_chs.push(n.channel);
+                }
+                if n.channel == 9 {
+                    if !has_drum_hit {
+                        has_drum_hit = true;
+                        cnt += 1;
+                    }
+                    continue;
+                }
+                if !seen_ref_pitches.contains(&n.pitch) {
+                    seen_ref_pitches.push(n.pitch);
                     cnt += 1;
+                    if cnt >= max_voices {
+                        break;
+                    }
+                }
+            }
+            // Account for sounding SF2 release tails on channels that still clear the shared ERB floor
+            // even after note-off (matching SID release-tail counting above).
+            if cnt < max_voices {
+                for ch in 0..16 {
+                    if cnt >= max_voices {
+                        break;
+                    }
+                    let ch_i = ch as i32;
+                    if seen_ref_chs.contains(&ch_i) {
+                        continue;
+                    }
+                    if let Some(ref g) = ref_erb[ch] {
+                        if g[t].iter().sum::<f32>() > DUTY_ERB_FLOOR {
+                            cnt += 1;
+                        }
+                    }
                 }
             }
         }

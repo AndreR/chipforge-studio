@@ -1122,7 +1122,7 @@ public static partial class ChannelAllocator
                                 if (!ReferenceEquals(uLa, ev) && uLa.R0 == kla)
                                 {
                                     int? uPc = uLa.PrefCh;
-                                    if (uPc == candC || (uLa.LockCh is not null && uPc == candC) || (candC == 2 && uLa.Pitch < 52))
+                                    if (uPc == candC || (uLa.LockCh is not null && uPc == candC) || ((candC % 3) == 2 && uLa.Pitch < 52))
                                         return false;
                                 }
                             }
@@ -1145,8 +1145,33 @@ public static partial class ChannelAllocator
                             chipAffinityMap.TryGetValue((GetSecId(r), SidFont.SidFontPostOptimizer.BuildProgKey(ev)), out int affSh) &&
                             affSh >= 0 && affSh < numSids)
                         {
-                            var (sc0, sc1, sc2) = DualSid.ChipChannels(affSh);
-                            candShare = [sc0, sc1, sc2];
+                            bool preferLeadSlot = prefCh is 0 or 3 or 6;
+                            var shareList = new List<int>(numCh);
+                            void AddChipOrdered(int chipIdx)
+                            {
+                                var (c0, c1, c2) = DualSid.ChipChannels(chipIdx);
+                                if (preferLeadSlot)
+                                {
+                                    shareList.Add(c0);
+                                    shareList.Add(c1);
+                                    shareList.Add(c2);
+                                }
+                                else
+                                {
+                                    shareList.Add(c1);
+                                    shareList.Add(c2);
+                                    shareList.Add(c0);
+                                }
+                            }
+                            AddChipOrdered(affSh);
+                            // Fall back to idle voices on other chips once the affinity chip is full
+                            // so dense multi-track arrangements do not starve under-loaded SIDs.
+                            for (int oc = 0; oc < numSids; oc++)
+                            {
+                                if (oc != affSh)
+                                    AddChipOrdered(oc);
+                            }
+                            candShare = [.. shareList];
                         }
                         else if (numSids >= 3)
                             candShare = [6, 7, 8, 4, 3, 5, 1, 2, 0];
