@@ -2282,17 +2282,19 @@ public static partial class Stage3Fx
                 }
 
                 var cloneKey = (instId, desiredMask);
+                int baseInstId = ins.BakedFromInstId > 0 ? ins.BakedFromInstId : instId;
                 int cloneId = 0;
                 if (instMaskCloneCache.TryGetValue(cloneKey, out int cachedClone))
                 {
                     cloneId = cachedClone;
                 }
                 else if (instruments.Count < byte.MaxValue
-                         && cloneCountPerBaseInst.GetValueOrDefault(instId, 0) < 3)
+                         && cloneCountPerBaseInst.GetValueOrDefault(baseInstId, 0) < 3)
                 {
                     // Allow mask-isolation clones beyond 63 here; TablePruner compacts >63 afterward
                     // by merging the physically closest instruments (e.g. adjacent static keytrack cutoffs)
                     // rather than sacrificing $D417 voice isolation on dry voices.
+                    // Track the per-base budget via BakedFromInstId so AD/SR clones do not multiply mask clones.
                     int maskedFp = FilterMaskAndCoherencePrimitives.CloneMaskedFilterProgram(
                         tables, baseFp, desiredMask, viterbiMaskCloneCache, int.MaxValue);
                     if (maskedFp != baseFp && maskedFp > 0)
@@ -2303,11 +2305,11 @@ public static partial class Stage3Fx
                         clone.AutoVariantRule = null;
                         clone.DualLayerInstId = 0;
                         clone.ExtraLayers = null;
-                        clone.BakedFromInstId = ins.BakedFromInstId > 0 ? ins.BakedFromInstId : ins.Id;
+                        clone.BakedFromInstId = baseInstId;
                         instruments.Add(clone);
                         cloneId = clone.Id;
                         instMaskCloneCache[cloneKey] = cloneId;
-                        cloneCountPerBaseInst[instId] = cloneCountPerBaseInst.GetValueOrDefault(instId, 0) + 1;
+                        cloneCountPerBaseInst[baseInstId] = cloneCountPerBaseInst.GetValueOrDefault(baseInstId, 0) + 1;
                     }
                 }
 
