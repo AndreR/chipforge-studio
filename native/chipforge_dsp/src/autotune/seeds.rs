@@ -902,7 +902,7 @@ pub fn generate_random_genome(
             }
             if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() + 1 <= max_wt_cap && rng.random_bool(0.45) {
                 let safe_max_s = safe_setsr_max_s(s);
-                let s_low = rng.random_range(0..=safe_max_s);
+                let s_low = rng.random_range(1u8..=safe_max_s.max(1u8));
                 let r_cmd = rng.random_range(0u8..=15u8);
                 wt.push((0xF6, (s_low << 4) | r_cmd));
             } else if wt.len() + 1 <= max_wt_cap {
@@ -1364,8 +1364,9 @@ pub fn mutate_genome_ex(
             let d_cur = g.ad & 0x0F;
             let sr_cmd_idx = wt.iter().position(|&(w, _)| w == 0xF6);
             let safe_max_s = safe_setsr_max_s(s_cur);
+            let min_cmd_s = if s_cur >= 2 { 1u8 } else { 0u8 };
             if let Some(ci) = sr_cmd_idx {
-                let new_s = rng.random_range(0..=safe_max_s);
+                let new_s = rng.random_range(min_cmd_s..=safe_max_s.max(min_cmd_s));
                 let new_r = if rng.random_bool(0.5) { r_cur } else { rng.random_range(0u8..=15u8) };
                 wt[ci] = (0xF6, (new_s << 4) | new_r);
                 if ci > 0 && (0x01..=0x0F).contains(&wt[ci - 1].0) && rng.random_bool(0.5) {
@@ -1380,7 +1381,7 @@ pub fn mutate_genome_ex(
                     sust_w
                 };
                 let d_mid = ((rng.random_range(2..=12) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
-                let s_low = rng.random_range(0..=safe_max_s);
+                let s_low = rng.random_range(min_cmd_s..=safe_max_s.max(min_cmd_s));
                 let new_sr = (s_low << 4) | r_cur;
                 let include_setad = max_wt_cap >= 4 && rng.random_bool(0.45);
                 let new_d = rng.random_range(3u8..=13u8).max(d_cur.min(13));

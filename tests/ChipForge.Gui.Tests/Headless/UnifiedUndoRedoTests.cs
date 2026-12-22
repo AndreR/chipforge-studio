@@ -960,6 +960,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
             Dispatcher.UIThread.RunJobs();
 
             var vm = win.ViewModel;
+            vm.Session.ReverbIndex = 2; // Keep ch=1 row=1 free of auto reverb echo for trailing KeyOff delete check.
             vm.Session.SetMidiInput(midiPath);
             await vm.Session.RegenerateDefaultPlanAsync(markEdited: false);
             vm.ActiveWorkspace = Workspace.Timeline;

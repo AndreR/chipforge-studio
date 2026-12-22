@@ -6,7 +6,8 @@ public sealed record SidFontPostOptimizeOutput(
     Dictionary<(int SecId, string ProgKey), int>? ChipAffinityMap,
     Dictionary<int, int>? SectionFtPtrs,
     Dictionary<int, Dictionary<int, int>>? SectionFtPtrsByChip,
-    Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline = null
+    Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline = null,
+    HashSet<int>? ResidualAttenInstIds = null
 );
 
 /// <summary>
@@ -260,10 +261,12 @@ public static class SidFontPostOptimizer
         // including slow-decay pads like AD=9E and BaseS==0 plucks — never smearing pluck Attack, plus
         // solo-chip 8580 $D418 fallback when ADSR hits BaseS<=1 / BaseD<=3 floor).
         Dictionary<(int ChipIdx, int Row), byte>? residualMvTimeline = null;
+        HashSet<int>? residualAttenInstIds = null;
         if (canMeasureNativeLufs && eventInstMap.Count > 0 && request.ActiveCleanEvents.Count > 0
             && !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
         {
             residualMvTimeline = request.NoMasterVol ? null : new Dictionary<(int ChipIdx, int Row), byte>();
+            residualAttenInstIds = request.NoMasterVol ? null : new HashSet<int>();
             CalibrateTrackLoudnessAgainstSf2(
                 sf2Path,
                 request.ActiveCleanEvents,
@@ -280,7 +283,8 @@ public static class SidFontPostOptimizer
                 BuildProgKey,
                 allowMasterVol: !request.NoMasterVol,
                 residualMasterVolOut: residualMvTimeline,
-                barRows: request.BarRows);
+                barRows: request.BarRows,
+                residualAttenInstIdsOut: residualAttenInstIds);
         }
 
         // 3. Song-calibrated LUFS profiling on actually played notes
@@ -372,7 +376,8 @@ public static class SidFontPostOptimizer
             ChipAffinityMap: chipAffinity is { Count: > 0 } ? chipAffinity : null,
             SectionFtPtrs: sectionFtPtrs is { Count: > 0 } ? sectionFtPtrs : null,
             SectionFtPtrsByChip: hasAnyFt ? sectionFtPtrsByChip : null,
-            ChipMasterVolTimeline: residualMvTimeline is { Count: > 0 } ? residualMvTimeline : null);
+            ChipMasterVolTimeline: residualMvTimeline is { Count: > 0 } ? residualMvTimeline : null,
+            ResidualAttenInstIds: residualAttenInstIds is { Count: > 0 } ? residualAttenInstIds : null);
     }
 
     /// <summary>
@@ -420,7 +425,8 @@ public static class SidFontPostOptimizer
         IReadOnlyDictionary<(int ChipIdx, int Row), byte>? chipMasterVolTimeline = null,
         bool allowMasterVol = true,
         Dictionary<(int ChipIdx, int Row), byte>? residualMasterVolOut = null,
-        int barRows = 16)
+        int barRows = 16,
+        HashSet<int>? residualAttenInstIdsOut = null)
     {
         if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path) || melodicEvents.Count == 0)
             return;
@@ -953,7 +959,8 @@ public static class SidFontPostOptimizer
                 achievedDropByInstId,
                 ResolveMasterVolAtRow,
                 Math.Max(4, barRows),
-                residualMasterVolOut);
+                residualMasterVolOut,
+                residualAttenInstIdsOut);
         }
     }
 
@@ -980,7 +987,8 @@ public static class SidFontPostOptimizer
         IReadOnlyDictionary<int, double> achievedDropByInstId,
         Func<int, int, byte> resolveBaseMasterVolAtRow,
         int barRows,
-        Dictionary<(int ChipIdx, int Row), byte> residualMasterVolOut)
+        Dictionary<(int ChipIdx, int Row), byte> residualMasterVolOut,
+        HashSet<int>? residualAttenInstIdsOut = null)
     {
         var instResidualDb = new Dictionary<int, double>();
         foreach (var (instId, instMinExcess) in minExcessByInstId)
@@ -994,6 +1002,11 @@ public static class SidFontPostOptimizer
         }
         if (instResidualDb.Count == 0)
             return;
+        if (residualAttenInstIdsOut is not null)
+        {
+            foreach (int id in instResidualDb.Keys)
+                residualAttenInstIdsOut.Add(id);
+        }
 
         int numSids = chipModels.Length;
         int maxSongRow = 0;
@@ -1066,8 +1079,11 @@ public static class SidFontPostOptimizer
             if (bounds.Count < 2)
                 continue;
 
-            // Compute atomic segments (start, end, targetMv) where EVERY active instrument has residualDb > 2.5.
-            var mergedDrops = new List<(int R0, int R1, byte TargetMv)>();
+            // Compute atomic segments (start, end, isSilence, targetMv):
+            // targetMv > 0 means EVERY active instrument has residualDb > 2.5;
+            // isSilence means no active event on this chip (never spike $D418 back to 15 across
+            // brief breaths/rests between two quiet spans of the same phrase).
+            var atomicSegs = new List<(int S0, int S1, bool IsSilence, byte TargetMv)>(bounds.Count - 1);
             for (int bi = 0; bi < bounds.Count - 1; bi++)
             {
                 int s0 = bounds[bi];
@@ -1092,18 +1108,63 @@ public static class SidFontPostOptimizer
                         minResidual = iRes;
                 }
 
-                if (!hasActive || !double.IsFinite(minResidual) || minResidual <= 2.5)
+                if (!hasActive)
+                {
+                    atomicSegs.Add((s0, s1, true, 0));
                     continue;
+                }
+                if (!double.IsFinite(minResidual) || minResidual <= 2.5)
+                {
+                    atomicSegs.Add((s0, s1, false, 0));
+                    continue;
+                }
 
                 byte baseMv = resolveBaseMasterVolAtRow(chipIdx, s0);
                 byte targetMv = (byte)Math.Clamp((int)Math.Round(baseMv * Math.Pow(10.0, -minResidual / 20.0)), 1, baseMv);
-                if (targetMv >= baseMv)
-                    continue;
+                atomicSegs.Add((s0, s1, false, targetMv >= baseMv ? (byte)0 : targetMv));
+            }
 
-                if (mergedDrops.Count > 0 && mergedDrops[^1].R1 == s0 && mergedDrops[^1].TargetMv == targetMv)
+            // Bridge pure-silence gaps between adjacent quiet spans so rests never snap $D418 back to 15
+            // (and never split a continuous quiet phrase into sub-bar stubs).
+            var mergedDrops = new List<(int R0, int R1, byte TargetMv)>();
+            int pendingSilenceStart = -1;
+            int pendingSilenceEnd = -1;
+            for (int si = 0; si < atomicSegs.Count; si++)
+            {
+                var (s0, s1, isSilence, targetMv) = atomicSegs[si];
+                if (isSilence)
+                {
+                    if (mergedDrops.Count > 0)
+                    {
+                        if (pendingSilenceStart < 0)
+                            pendingSilenceStart = s0;
+                        pendingSilenceEnd = s1;
+                    }
+                    continue;
+                }
+                if (targetMv == 0)
+                {
+                    pendingSilenceStart = -1;
+                    pendingSilenceEnd = -1;
+                    continue;
+                }
+
+                bool bridged = pendingSilenceStart >= 0 && mergedDrops.Count > 0 && pendingSilenceEnd == s0;
+                if (mergedDrops.Count > 0 && mergedDrops[^1].TargetMv == targetMv && (mergedDrops[^1].R1 == s0 || bridged))
                     mergedDrops[^1] = (mergedDrops[^1].R0, s1, targetMv);
-                else
+                else if (bridged && mergedDrops.Count > 0)
+                {
+                    // Adjacent different-level drop separated only by silence: extend prior span to s0
+                    // so $D418 transitions smoothly without spiking back to 15 across the rest.
+                    mergedDrops[^1] = (mergedDrops[^1].R0, s0, mergedDrops[^1].TargetMv);
                     mergedDrops.Add((s0, s1, targetMv));
+                }
+                else
+                {
+                    mergedDrops.Add((s0, s1, targetMv));
+                }
+                pendingSilenceStart = -1;
+                pendingSilenceEnd = -1;
             }
 
             var placedDrops = new List<(int SpanR0, int DropRow, int SpanR1, byte TargetMv)>();

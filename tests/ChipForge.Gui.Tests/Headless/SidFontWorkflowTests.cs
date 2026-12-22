@@ -868,7 +868,8 @@ public sealed class SidFontWorkflowTests : IDisposable
 
             var sf = SidFontArchive.Load(sfPath);
             var violin = sf.Bank.Entries.First(e => e.Id == "gm:040").Cells.SelectMany(c => c.Tiers).First(t => t.Layers.Count == 1);
-            var oboe2v = sf.Bank.Entries.First(e => e.Id == "gm:068").Cells.SelectMany(c => c.Tiers).First(t => t.Layers.Count == 2);
+            var oboe2v = sf.Bank.Entries.First(e => e.Id == "gm:068").Cells.SelectMany(c => c.Tiers)
+                .First(t => t.Layers.Count == 2 && t.Layers.All(l => l.LayerVol >= 8));
             var violinDef = PreviewAudioService.ImportOrReplaceFromSidFontTier(violin, "Violin")!;
             var oboeDef = PreviewAudioService.ImportOrReplaceFromSidFontTier(oboe2v, "Oboe")!;
             vm.Synth.RefreshInstruments();

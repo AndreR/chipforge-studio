@@ -376,7 +376,48 @@ public sealed class PianoRollControl : WidgetBase
                     int vci = VoiceColorIdx(n.VoiceIdx);
                     bool isSoundingNow = _positionSec >= n.StartSec && _positionSec <= n.EndSec;
 
-                    if (!isFocused)
+                    if (n.PitchCurve is { Length: >= 2 } curve)
+                    {
+                        var baseBrush = !isFocused ? ghostBrushes[vci] : (isSoundingNow ? soundingBrushes[vci] : normalBrushes[vci]);
+                        double ribbonThick = Math.Clamp(nh * 0.65, 2.4, 9.0);
+                        // Ghost anchor bar at nominal MIDI note-on pitch so the musical grid remains readable.
+                        if (isFocused)
+                        {
+                            var anchorBrush = new ImmutableSolidColorBrush(Color.FromArgb(56,
+                                ((ISolidColorBrush)baseBrush).Color.R,
+                                ((ISolidColorBrush)baseBrush).Color.G,
+                                ((ISolidColorBrush)baseBrush).Color.B));
+                            ctx.FillRectangle(anchorBrush, rect, 2);
+                        }
+
+                        var geo = new StreamGeometry();
+                        using (var gc = geo.Open())
+                        {
+                            for (int pi = 0; pi < curve.Length; pi++)
+                            {
+                                double pxPt = LeftGutterWidth + ((n.StartSec + curve[pi].OffsetSec) / _totalSec) * gridW;
+                                double pyPt = RulerHeight + (MaxPitch - curve[pi].PitchFloat + 0.5) * _noteHeight;
+                                if (pi == 0)
+                                    gc.BeginFigure(new Point(pxPt, pyPt), isFilled: false);
+                                else
+                                    gc.LineTo(new Point(pxPt, pyPt));
+                            }
+                            gc.EndFigure(isClosed: false);
+                        }
+
+                        if (isFocused && isSoundingNow)
+                            ctx.DrawGeometry(null, new ImmutablePen(textFg, ribbonThick + 1.8, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), geo);
+                        ctx.DrawGeometry(null, new ImmutablePen(baseBrush, ribbonThick, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), geo);
+
+                        if (isFocused && nw >= 26 && _noteHeight >= 10)
+                        {
+                            string nName = MidiNoteLabels[Math.Clamp(n.Pitch, 0, 127)];
+                            var nft = GetText(nName, noteTextBrush, Math.Min(9, _noteHeight - 2), mono: true, bold: true);
+                            if (nft.Width + 4 <= nw)
+                                ctx.DrawText(nft, new Point(rect.X + 3, rect.Y + (rect.Height - nft.Height) * 0.5));
+                        }
+                    }
+                    else if (!isFocused)
                     {
                         ctx.FillRectangle(ghostBrushes[vci], rect, 2);
                     }

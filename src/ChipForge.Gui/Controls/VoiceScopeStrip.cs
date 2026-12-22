@@ -1777,7 +1777,19 @@ public partial class VoiceScopeStrip : WidgetBase
         byte colorIdx = _voices <= 3
             ? (byte)(ev.VoiceIdx % 3)
             : (byte)Math.Clamp(ev.VoiceIdx / 3, 0, 2);
-        list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted, colorIdx));
+        RollPitchPoint[]? pitchPts = null;
+        if (ev.PitchCurve is { Length: >= 2 } curve)
+        {
+            pitchPts = new RollPitchPoint[curve.Length];
+            for (int pi = 0; pi < curve.Length; pi++)
+            {
+                double ptSec = ev.StartSec + curve[pi].OffsetSec;
+                double px = r.X + (ptSec - tMin) / RollWindowSec * r.Width;
+                double py = bottom - Math.Clamp((curve[pi].PitchFloat - _pitchLo) / span, 0, 1) * (bottom - top);
+                pitchPts[pi] = new RollPitchPoint((float)px, (float)py);
+            }
+        }
+        list.Add(new RollNote((float)x0, (float)x1, (float)y, col, ev.StartSec <= _t && _t <= ev.EndSec && !muted, colorIdx, pitchPts));
     }
 
     private static string FormatSidInstTag(PreviewNoteEvent ev)

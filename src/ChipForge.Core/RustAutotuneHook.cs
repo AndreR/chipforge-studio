@@ -79,6 +79,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         List<(int R0, int R1)>? sfTrackSections = null;
         Dictionary<int, Stage3Fx.DryTwinFallback>? sfTrackDryTwinMap = null;
         Dictionary<(int ChipIdx, int Row), byte>? sfTrackMasterVolTimeline = null;
+        IReadOnlySet<int>? sfTrackResidualAttenInstIds = null;
         Dictionary<(int ChipIdx, int SecId), HashSet<int>>? sfTrackPhraseDryTwinTracksByChip = null;
 
         // Always honor explicit per-track SidFont overrides from TracksView even when AutotuneAlways is active.
@@ -118,6 +119,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     sfTrackSections = sfTrackRes.Sections;
                     sfTrackDryTwinMap = sfTrackRes.DryTwinMap;
                     sfTrackMasterVolTimeline = sfTrackRes.ChipMasterVolTimeline;
+                    sfTrackResidualAttenInstIds = sfTrackRes.ResidualAttenInstIds;
                     sfTrackPhraseDryTwinTracksByChip = sfTrackRes.PhraseDryTwinTracksByChip;
 
                     melodicEvents = melodicEvents.Where(e => !eventInstMap.ContainsKey(e.Id)).ToList();
@@ -136,6 +138,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
                             DryTwinMap = sfTrackRes.DryTwinMap,
                             ChipMasterVolTimeline = sfTrackRes.ChipMasterVolTimeline,
+                            ResidualAttenInstIds = sfTrackRes.ResidualAttenInstIds,
                             PhraseDryTwinTracksByChip = sfTrackRes.PhraseDryTwinTracksByChip,
                         };
                     }
@@ -218,6 +221,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
                         DryTwinMap = sfRes.DryTwinMap,
                         ChipMasterVolTimeline = sfRes.ChipMasterVolTimeline,
+                        ResidualAttenInstIds = sfRes.ResidualAttenInstIds,
                         PhraseDryTwinTracksByChip = sfRes.PhraseDryTwinTracksByChip,
                     };
                 }
@@ -240,6 +244,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
                 DryTwinMap = sfTrackDryTwinMap,
                 ChipMasterVolTimeline = sfTrackMasterVolTimeline,
+                ResidualAttenInstIds = sfTrackResidualAttenInstIds,
                 PhraseDryTwinTracksByChip = sfTrackPhraseDryTwinTracksByChip,
             };
 

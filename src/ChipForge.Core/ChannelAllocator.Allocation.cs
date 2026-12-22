@@ -964,12 +964,16 @@ public static partial class ChannelAllocator
                                 continue;
                             if (evAssignedCh.TryGetValue(e.Id, out int? ocN) && ocN is { } oc && oc != candCh && curEvId[oc] == e.Id)
                             {
-                                if (candCh == prefCh)
+                                bool isPrimaryHome = (numSids >= 2 && primaryPref.Count > 0)
+                                    ? primaryPref.Contains(candCh)
+                                    : candCh == prefCh;
+                                if (isPrimaryHome)
                                 {
                                     if (curR0[oc] < r)
                                         continue;
                                     bool hasOtherHarmony = unassigned.Any(u => u.R0 == r && u.PrefCh == prefCh && u.Pitch != ev.Pitch);
-                                    if (!hasOtherHarmony && e.PrefCh != prefCh && !e.Progs.SetEquals(ev.Progs))
+                                    if (!hasOtherHarmony && !e.Progs.SetEquals(ev.Progs)
+                                        && (e.PrefCh != prefCh || (numSids >= 2 && DualSid.SidChipOf(oc) != DualSid.SidChipOf(candCh))))
                                         continue;
                                 }
                                 return true;
@@ -2244,8 +2248,104 @@ public static partial class ChannelAllocator
         }
 
         var chipMasterVolTimeline = autotune ? autotuneRes?.ChipMasterVolTimeline : null;
+        var residualAttenInstIds = autotune ? autotuneRes?.ResidualAttenInstIds : null;
         if (chipMasterVolTimeline is { Count: > 0 } && totalRows > 0)
         {
+            // Validate speculative pre-allocation $D418 drops against the FINAL post-spillover,
+            // post-layering, post-reverb channel placement so a melody, drum (incl. Stage-2 drums),
+            // or any non-residual instrument that landed on this chip never suffers sudden ±9.5 dB
+            // master-volume jumps mid-phrase.
+            var validatedMv = new Dictionary<(int ChipIdx, int Row), byte>();
+            for (int cIdx = 0; cIdx < numSids; cIdx++)
+            {
+                var entries = chipMasterVolTimeline
+                    .Where(kv => kv.Key.ChipIdx == cIdx && kv.Key.Row >= 0 && kv.Key.Row < totalRows)
+                    .OrderBy(kv => kv.Key.Row)
+                    .ToList();
+                if (entries.Count == 0)
+                    continue;
+                var (vc0, vc1, vc2) = DualSid.ChipChannels(cIdx);
+                byte prevEffective = 15;
+                for (int ei = 0; ei < entries.Count; ei++)
+                {
+                    int rStart = entries[ei].Key.Row;
+                    int rEnd = ei + 1 < entries.Count ? entries[ei + 1].Key.Row : totalRows;
+                    byte targetVol = Math.Clamp(entries[ei].Value, (byte)1, (byte)15);
+                    if (targetVol < 15)
+                    {
+                        bool blockedByPlacedForeground = false;
+                        for (int vi = 0; vi < 3 && !blockedByPlacedForeground; vi++)
+                        {
+                            int vc = vi == 0 ? vc0 : (vi == 1 ? vc1 : vc2);
+                            if (vc < 0 || vc >= numCh) continue;
+                            var colRows = chRows[vc];
+                            var colActive = chActiveEv[vc];
+
+                            int curInst = 0;
+                            bool gateOpen = false;
+                            bool foundNoteState = false;
+                            for (int back = rStart - 1; back >= 0 && (curInst == 0 || !foundNoteState); back--)
+                            {
+                                var br = colRows[back];
+                                if (curInst == 0 && br.Inst > 0)
+                                    curInst = br.Inst;
+                                if (!foundNoteState)
+                                {
+                                    if (br.Note is (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) or Gt2Constants.NoteKeyOn)
+                                    {
+                                        gateOpen = true;
+                                        foundNoteState = true;
+                                    }
+                                    else if (br.Note == Gt2Constants.NoteKeyOff)
+                                    {
+                                        gateOpen = false;
+                                        foundNoteState = true;
+                                    }
+                                }
+                            }
+
+                            for (int rr = rStart; rr < rEnd; rr++)
+                            {
+                                var row = colRows[rr];
+                                if (row.Inst > 0)
+                                    curInst = row.Inst;
+                                bool isNoteOn = row.Note is (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) or Gt2Constants.NoteKeyOn;
+                                if (isNoteOn)
+                                    gateOpen = true;
+                                else if (row.Note == Gt2Constants.NoteKeyOff)
+                                    gateOpen = false;
+
+                                var aEv = colActive[rr];
+                                if (aEv is not null && (aEv.IsMelodyRole || aEv.IsDrum))
+                                {
+                                    blockedByPlacedForeground = true;
+                                    break;
+                                }
+
+                                bool voiceSounding = aEv is not null || isNoteOn || gateOpen;
+                                if (voiceSounding && curInst >= 1 && curInst <= instruments.Count)
+                                {
+                                    if (instruments[curInst - 1].IsPercussion
+                                        || (residualAttenInstIds is not null && !residualAttenInstIds.Contains(curInst)))
+                                    {
+                                        blockedByPlacedForeground = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (blockedByPlacedForeground)
+                            targetVol = 15;
+                    }
+                    if (targetVol != prevEffective)
+                    {
+                        validatedMv[(cIdx, rStart)] = targetVol;
+                        prevEffective = targetVol;
+                    }
+                }
+            }
+            chipMasterVolTimeline = validatedMv;
+
             var mvSrBakeCache = new Dictionary<(int OrigInst, byte Sr), int>();
             foreach (var ((chipIdx, row), vol) in chipMasterVolTimeline.OrderBy(kv => kv.Key.ChipIdx).ThenBy(kv => kv.Key.Row))
             {

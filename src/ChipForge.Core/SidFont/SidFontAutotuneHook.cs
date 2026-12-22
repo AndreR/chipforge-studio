@@ -1236,6 +1236,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
         Dictionary<int, Stage3Fx.DryTwinFallback>? fbDryTwinMap = null;
         Dictionary<(int ChipIdx, int Row), byte>? fbChipMasterVolTimeline = null;
+        IReadOnlySet<int>? fbResidualAttenInstIds = null;
         Dictionary<(int ChipIdx, int SecId), HashSet<int>>? fbPhraseDryTwinTracksByChip = null;
 
         var unmatchedMelodic = request.ActiveCleanEvents.Where(e => !matchedEventIds.Contains(e.Id)).ToList();
@@ -1273,6 +1274,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 chipAffinityMap = fbRes.ChipAffinityMap;
                 fbDryTwinMap = fbRes.DryTwinMap;
                 fbChipMasterVolTimeline = fbRes.ChipMasterVolTimeline;
+                fbResidualAttenInstIds = fbRes.ResidualAttenInstIds;
                 fbPhraseDryTwinTracksByChip = fbRes.PhraseDryTwinTracksByChip;
             }
             else if (fbRes.DryTwinMap is { Count: > 0 })
@@ -1463,6 +1465,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
             DryTwinMap = dryTwinMap.Count > 0 ? dryTwinMap : null,
             ChipMasterVolTimeline = postOpt.ChipMasterVolTimeline ?? fbChipMasterVolTimeline,
+            ResidualAttenInstIds = postOpt.ResidualAttenInstIds ?? fbResidualAttenInstIds,
             PhraseDryTwinTracksByChip = fbPhraseDryTwinTracksByChip,
         };
     }

@@ -53,6 +53,42 @@ public static class WindowsTaskbarProgress
     }
 
     [SupportedOSPlatform("windows")]
+    internal static bool TryAddThumbBarButtons(IntPtr hwnd, MediaTransport.WindowsMediaTransportService.ThumbButton[] buttons)
+    {
+        if (hwnd == IntPtr.Zero || buttons.Length == 0)
+            return false;
+        var taskbar = GetTaskbar();
+        if (taskbar is null)
+            return false;
+        try
+        {
+            return taskbar.ThumbBarAddButtons(hwnd, (uint)buttons.Length, buttons) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void TryUpdateThumbBarButtons(IntPtr hwnd, MediaTransport.WindowsMediaTransportService.ThumbButton[] buttons)
+    {
+        if (hwnd == IntPtr.Zero || buttons.Length == 0)
+            return;
+        var taskbar = GetTaskbar();
+        if (taskbar is null)
+            return;
+        try
+        {
+            taskbar.ThumbBarUpdateButtons(hwnd, (uint)buttons.Length, buttons);
+        }
+        catch
+        {
+            // Ignore transient explorer/COM errors
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
     private static ITaskbarList3? GetTaskbar()
     {
         if (_initFailed) return null;
@@ -100,5 +136,12 @@ public static class WindowsTaskbarProgress
         // ITaskbarList3
         [PreserveSig] int SetProgressValue(IntPtr hwnd, ulong ullCompleted, ulong ullTotal);
         [PreserveSig] int SetProgressState(IntPtr hwnd, int tbpFlags);
+        [PreserveSig] int RegisterTab(IntPtr hwndTab, IntPtr hwndMDI);
+        [PreserveSig] int UnregisterTab(IntPtr hwndTab);
+        [PreserveSig] int SetTabOrder(IntPtr hwndTab, IntPtr hwndInsertBefore);
+        [PreserveSig] int SetTabActive(IntPtr hwndTab, IntPtr hwndMDI, uint dwReserved);
+        [PreserveSig] int ThumbBarAddButtons(IntPtr hwnd, uint cButtons, [In, MarshalAs(UnmanagedType.LPArray)] MediaTransport.WindowsMediaTransportService.ThumbButton[] pButton);
+        [PreserveSig] int ThumbBarUpdateButtons(IntPtr hwnd, uint cButtons, [In, MarshalAs(UnmanagedType.LPArray)] MediaTransport.WindowsMediaTransportService.ThumbButton[] pButton);
+        [PreserveSig] int ThumbBarSetImageList(IntPtr hwnd, IntPtr himl);
     }
 }

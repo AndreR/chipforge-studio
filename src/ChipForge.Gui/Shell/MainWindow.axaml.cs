@@ -11,6 +11,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using ChipForge.Gui.Services;
+using ChipForge.Gui.Services.MediaTransport;
 using ChipForge.Gui.State;
 using ChipForge.Gui.ViewModels;
 
@@ -23,6 +24,7 @@ namespace ChipForge.Gui;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
+    private readonly IMediaTransportService _mediaTransport = MediaTransportServiceFactory.CreateDefault();
     private Shell.ForgeWindow? _forgeWindow;
     private bool _allowCloseWithoutPrompt;
     private bool _showingClosePrompt;
@@ -44,6 +46,11 @@ public partial class MainWindow : Window
         _vm.Forge.OpenWindowRequested += OpenOrFocusForgeWindow;
         _vm.Forge.PropertyChanged += OnForgePropertyChanged;
         _vm.Progress.PropertyChanged += OnGlobalProgressPropertyChanged;
+        _vm.Preview.PropertyChanged += OnPreviewPropertyChanged;
+        Loc.Instance.PropertyChanged += OnLocalePropertyChanged;
+        _mediaTransport.PlayPauseRequested += OnMediaPlayPauseRequested;
+        _mediaTransport.StopRequested += OnMediaStopRequested;
+        _mediaTransport.PreviousRequested += OnMediaPreviousRequested;
         DataContext = _vm;
         InitializeComponent();
 
@@ -55,6 +62,9 @@ public partial class MainWindow : Window
         Opened += async (_, _) =>
         {
             _vm.Preview.Start();
+            _mediaTransport.Initialize(this);
+            SyncMediaTransportLabels();
+            SyncMediaTransportState();
             await PromptAutoSaveRecoveryAsync();
         };
         Closing += OnWindowClosing;
@@ -127,7 +137,52 @@ public partial class MainWindow : Window
             return;
         }
         CaptureWindowBounds();
+        _mediaTransport.PlayPauseRequested -= OnMediaPlayPauseRequested;
+        _mediaTransport.StopRequested -= OnMediaStopRequested;
+        _mediaTransport.PreviousRequested -= OnMediaPreviousRequested;
+        _vm.Preview.PropertyChanged -= OnPreviewPropertyChanged;
+        Loc.Instance.PropertyChanged -= OnLocalePropertyChanged;
+        _mediaTransport.Dispose();
         _vm.Shutdown();
+    }
+
+    private void OnMediaPlayPauseRequested() =>
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = _vm.Preview.TogglePlayAsync());
+
+    private void OnMediaStopRequested() =>
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => _vm.Preview.Stop());
+
+    private void OnMediaPreviousRequested() =>
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => _vm.Preview.Seek(0.0));
+
+    private void OnPreviewPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(PreviewController.IsPlaying)
+            or nameof(PreviewController.DurationSec))
+        {
+            SyncMediaTransportState();
+        }
+    }
+
+    private void OnLocalePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) =>
+        SyncMediaTransportLabels();
+
+    private void SyncMediaTransportLabels() =>
+        _mediaTransport.UpdateLabels(
+            Loc.Instance["ActionPlay"],
+            Loc.Instance["PausePreview"],
+            Loc.Instance["StopPreview"],
+            Loc.Instance["RewindTip"]);
+
+    private void SyncMediaTransportState()
+    {
+        bool hasMedia = _vm.Preview.DurationSec > 0.0 || _vm.Session.HasActiveSong;
+        _mediaTransport.UpdateState(
+            _vm.Preview.IsPlaying,
+            hasMedia,
+            GetCurrentProjectDisplayName(),
+            _vm.Preview.PositionSec,
+            _vm.Preview.DurationSec);
     }
 
     private string? GetCurrentProjectDisplayName()

@@ -19,6 +19,9 @@ public sealed record MidiTrackSummary(
     double EndFrac = 1.0,
     double AvgPitch = 60.0);
 
+/// <summary>Continuous pitch trajectory sample (offset from note start in seconds, MIDI pitch in semitones).</summary>
+public readonly record struct PitchCurveSample(float OffsetSec, float PitchFloat);
+
 public sealed record PreviewNoteEvent(
     double StartSec,
     double EndSec,
@@ -28,7 +31,8 @@ public sealed record PreviewNoteEvent(
     int Prog,
     int SidInstId = 0,
     string? SidInstName = null,
-    bool IsInaudibleModulator = false);
+    bool IsInaudibleModulator = false,
+    PitchCurveSample[]? PitchCurve = null);
 
 public sealed record AudioPlayerStatus(
     ulong CurrentFrame,
@@ -674,7 +678,10 @@ public static unsafe class PreviewAudioService
                     Vel = Math.Clamp(n.Velocity, 1, 127),
                     Prog = clampedProg,
                 });
-                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ti % 9, clampedPitch, isPerc ? (byte)0x81 : (byte)0x21, clampedProg));
+                PitchCurveSample[]? midiPitchCurve = null;
+                if (!isPerc && n.PitchBendCurve is { Count: > 0 } pbCurve)
+                    midiPitchCurve = BuildMidiNotePitchCurve(n.StartTick, n.StartTick + Math.Max(1, n.DurTick), startSec, endSec, clampedPitch, pbCurve, TickToSec);
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ti % 9, clampedPitch, isPerc ? (byte)0x81 : (byte)0x21, clampedProg, PitchCurve: midiPitchCurve));
             }
         }
 
@@ -2165,6 +2172,7 @@ public static unsafe class PreviewAudioService
                     overriddenCells.Add((ov.Channel, ov.Row));
         }
 
+        var pendingEntries = new List<(int Ch, int R0, int DurRows, int ClampedPitch, int Prog, InstrumentDef Ins, byte WaveMask, bool InaudibleMod)>(sounding.Count);
         foreach (var ev in sounding)
         {
             if (ev.Ch < 0 || ev.Ch >= totalVoices)
@@ -2196,9 +2204,6 @@ public static unsafe class PreviewAudioService
                 }
             }
             int durRows = Math.Max(1, endRowEff - ev.R0);
-            double startSec = RowTimeAt(prep.RowTimesSec, ev.R0, secPerRow);
-            double endSec = RowTimeAt(prep.RowTimesSec, ev.R0 + durRows, secPerRow);
-            double durSec = Math.Max(0.03, endSec - startSec);
             int effectivePitch = ev.Pitch;
             if (ev.Ch < alloc.ChRows.Length && ev.R0 < alloc.ChRows[ev.Ch].Length)
             {
@@ -2210,7 +2215,7 @@ public static unsafe class PreviewAudioService
             byte waveMask = ResolveInstrumentWaveMask(ins, alloc.Tables, customWavetablesSnap);
             bool inaudibleMod = IsPhysicallyInaudibleModulator(ins, waveMask);
             emittedStarts.Add((ev.Ch, ev.R0));
-            timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ev.Ch, clampedPitch, waveMask, ev.Prog, ins.Id, ins.Name, inaudibleMod));
+            pendingEntries.Add((ev.Ch, ev.R0, durRows, clampedPitch, ev.Prog, ins, waveMask, inaudibleMod));
         }
 
         int chLimit = Math.Min(totalVoices, alloc.ChRows.Length);
@@ -2243,14 +2248,35 @@ public static unsafe class PreviewAudioService
                 }
 
                 int durRows = Math.Max(1, endR - r);
-                double startSec = RowTimeAt(prep.RowTimesSec, r, secPerRow);
-                double endSec = RowTimeAt(prep.RowTimesSec, r + durRows, secPerRow);
-                double durSec = Math.Max(0.03, endSec - startSec);
                 int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
                 byte waveMask = ResolveInstrumentWaveMask(ins, alloc.Tables, customWavetablesSnap);
                 bool inaudibleMod = IsPhysicallyInaudibleModulator(ins, waveMask);
-                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, isPercInst ? 47 : 0, ins.Id, ins.Name, inaudibleMod));
+                pendingEntries.Add((ch, r, durRows, clampedPitch, isPercInst ? 47 : 0, ins, waveMask, inaudibleMod));
             }
+        }
+
+        pendingEntries.Sort(static (a, b) =>
+        {
+            int c = a.Ch.CompareTo(b.Ch);
+            return c != 0 ? c : a.R0.CompareTo(b.R0);
+        });
+
+        var prevFreqByCh = new Dictionary<int, double>();
+        foreach (var entry in pendingEntries)
+        {
+            double startSec = RowTimeAt(prep.RowTimesSec, entry.R0, secPerRow);
+            double endSec = RowTimeAt(prep.RowTimesSec, entry.R0 + entry.DurRows, secPerRow);
+            double durSec = Math.Max(0.03, endSec - startSec);
+            PitchCurveSample[]? sidCurve = null;
+            if (entry.Ch < alloc.ChRows.Length)
+            {
+                double prevFw = prevFreqByCh.GetValueOrDefault(entry.Ch, 0.0);
+                sidCurve = SampleTrackerPitchCurve(
+                    alloc.ChRows[entry.Ch], entry.R0, entry.R0 + entry.DurRows, entry.ClampedPitch, alloc.Tables,
+                    prep.RowTimesSec, secPerRow, prevFw, out double endFw);
+                prevFreqByCh[entry.Ch] = endFw;
+            }
+            timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, entry.Ch, entry.ClampedPitch, entry.WaveMask, entry.Prog, entry.Ins.Id, entry.Ins.Name, entry.InaudibleMod, sidCurve));
         }
 
         timeline.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
@@ -2277,6 +2303,7 @@ public static unsafe class PreviewAudioService
                 continue;
             var col = chRows[ch];
             int activeInst = 1;
+            double prevFwS = 0.0;
             for (int r = 0; r < totalRows && r < col.Length; r++)
             {
                 var row = col[r];
@@ -2296,12 +2323,175 @@ public static unsafe class PreviewAudioService
                 int clampedPitch = Math.Clamp((row.Note - Gt2Constants.NoteMin) + Gt2Constants.MidiNoteOffset, 12, 108);
                 byte waveMask = ResolveInstrumentWaveMask(ins, tables, customWavetablesSnap);
                 bool inaudibleMod = IsPhysicallyInaudibleModulator(ins, waveMask);
-                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, 0, ins.Id, ins.Name, inaudibleMod));
+                var sidCurveS = SampleTrackerPitchCurve(
+                    col, r, endR, clampedPitch, tables,
+                    rowTimes, Math.Max(0.02, durSec / Math.Max(1, endR - r)), prevFwS, out double endFwS);
+                prevFwS = endFwS;
+                timeline.Add(new PreviewNoteEvent(startSec, startSec + durSec, ch, clampedPitch, waveMask, 0, ins.Id, ins.Name, inaudibleMod, sidCurveS));
             }
         }
 
         timeline.Sort((a, b) => a.StartSec.CompareTo(b.StartSec));
         return timeline;
+    }
+
+    private const double PalFreqWordHz = 0.058725357;
+
+    private static double MidiToPalFreqWord(double midiPitch) =>
+        Math.Clamp(440.0 * Math.Pow(2.0, (midiPitch - 69.0) / 12.0) / PalFreqWordHz, 1.0, 65535.0);
+
+    private static double PalFreqWordToMidi(double freqWord) =>
+        69.0 + 12.0 * Math.Log2(Math.Max(1.0, freqWord) * PalFreqWordHz / 440.0);
+
+    private static PitchCurveSample[]? BuildMidiNotePitchCurve(
+        int startTick,
+        int endTick,
+        double startSec,
+        double endSec,
+        int basePitch,
+        IReadOnlyList<PitchBendPoint> curve,
+        Func<int, double> tickToSec)
+    {
+        if (curve.Count == 0)
+            return null;
+        double maxAbs = 0.0;
+        for (int i = 0; i < curve.Count; i++)
+        {
+            double a = Math.Abs(curve[i].Semitones);
+            if (a > maxAbs) maxAbs = a;
+        }
+        if (maxAbs < 0.08)
+            return null;
+
+        float durSec = (float)Math.Max(0.03, endSec - startSec);
+        var pts = new List<PitchCurveSample>(curve.Count + 2);
+        double firstOff = Math.Clamp(tickToSec(startTick + curve[0].DeltaTick) - startSec, 0.0, durSec);
+        if (firstOff > 0.004)
+            pts.Add(new PitchCurveSample(0f, basePitch));
+        for (int i = 0; i < curve.Count; i++)
+        {
+            int tick = Math.Clamp(startTick + curve[i].DeltaTick, startTick, endTick);
+            float off = (float)Math.Clamp(tickToSec(tick) - startSec, 0.0, durSec);
+            float p = (float)Math.Clamp(basePitch + curve[i].Semitones, 0.0, 127.0);
+            if (pts.Count > 0 && Math.Abs(pts[^1].OffsetSec - off) < 0.001f && Math.Abs(pts[^1].PitchFloat - p) < 0.02f)
+                continue;
+            pts.Add(new PitchCurveSample(off, p));
+        }
+        if (pts.Count > 0 && pts[^1].OffsetSec < durSec - 0.004f)
+            pts.Add(new PitchCurveSample(durSec, pts[^1].PitchFloat));
+        return pts.Count >= 2 ? [.. pts] : null;
+    }
+
+    private static PitchCurveSample[]? SampleTrackerPitchCurve(
+        TrackerRow[] col,
+        int rStart,
+        int rEnd,
+        int targetMidiPitch,
+        SongTables tables,
+        double[]? rowTimes,
+        double fallbackSecPerRow,
+        double prevFreqWord,
+        out double endFreqWord)
+    {
+        double targetFw = MidiToPalFreqWord(targetMidiPitch);
+        double curFw = targetFw;
+        double startSec = RowTimeAt(rowTimes, rStart, fallbackSecPerRow);
+        bool hasAnySlide = false;
+        int lim = Math.Min(rEnd, col.Length);
+
+        for (int r = rStart; r < lim; r++)
+        {
+            if (col[r].Cmd is Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown or Gt2Constants.CmdTonePorta)
+            {
+                hasAnySlide = true;
+                break;
+            }
+        }
+        if (!hasAnySlide)
+        {
+            endFreqWord = targetFw;
+            return null;
+        }
+
+        double maxDevSt = 0.0;
+        var pts = new List<PitchCurveSample>(Math.Min(64, (lim - rStart) * 2 + 2));
+        byte activeCmd = Gt2Constants.CmdNone;
+        byte activePtr = 0;
+
+        for (int r = rStart; r < lim; r++)
+        {
+            var row = col[r];
+            double rt0 = RowTimeAt(rowTimes, r, fallbackSecPerRow);
+            double rt1 = RowTimeAt(rowTimes, r + 1, fallbackSecPerRow);
+            double rDur = Math.Max(0.01, rt1 - rt0);
+            int ticks = Math.Clamp((int)Math.Round(rDur * 50.0), 1, 24);
+
+            if (row.Cmd is Gt2Constants.CmdPortaUp or Gt2Constants.CmdPortaDown or Gt2Constants.CmdTonePorta)
+            {
+                activeCmd = row.Cmd;
+                activePtr = row.Data;
+                if (activeCmd == Gt2Constants.CmdTonePorta && r == rStart && prevFreqWord > 1.0 && Math.Abs(prevFreqWord - targetFw) > 1.0)
+                    curFw = prevFreqWord;
+            }
+            else if (row.Cmd != Gt2Constants.CmdNone || row.Data != 0)
+            {
+                activeCmd = Gt2Constants.CmdNone;
+                activePtr = 0;
+            }
+
+            double pStart = PalFreqWordToMidi(curFw);
+            double dSt0 = Math.Abs(pStart - targetMidiPitch);
+            if (dSt0 > maxDevSt) maxDevSt = dSt0;
+            float off0 = (float)Math.Max(0.0, rt0 - startSec);
+            if (pts.Count == 0 || Math.Abs(pts[^1].OffsetSec - off0) > 0.001f || Math.Abs(pts[^1].PitchFloat - pStart) > 0.02)
+                pts.Add(new PitchCurveSample(off0, (float)Math.Clamp(pStart, 0.0, 127.0)));
+
+            if (activeCmd != Gt2Constants.CmdNone && activePtr > 0 && activePtr <= Math.Min(tables.StL.Count, tables.StR.Count))
+            {
+                byte stL = tables.StL[activePtr - 1];
+                byte stR = tables.StR[activePtr - 1];
+                double deltaFwPerTick;
+                if ((stL & 0x80) != 0)
+                {
+                    double nextSemiFw = MidiToPalFreqWord(Math.Min(127.0, targetMidiPitch + 1.0));
+                    double semitoneDiff = Math.Max(0.0, nextSemiFw - targetFw);
+                    deltaFwPerTick = stR < 32 ? Math.Floor(semitoneDiff / (1L << stR)) : 0.0;
+                }
+                else
+                {
+                    deltaFwPerTick = (stL << 8) | stR;
+                }
+                if (deltaFwPerTick > 0.0)
+                {
+                    double step = deltaFwPerTick * ticks;
+                    if (activeCmd == Gt2Constants.CmdPortaUp)
+                        curFw = Math.Min(65535.0, curFw + step);
+                    else if (activeCmd == Gt2Constants.CmdPortaDown)
+                        curFw = Math.Max(1.0, curFw - step);
+                    else if (activeCmd == Gt2Constants.CmdTonePorta)
+                    {
+                        if (curFw < targetFw)
+                            curFw = Math.Min(targetFw, curFw + step);
+                        else if (curFw > targetFw)
+                            curFw = Math.Max(targetFw, curFw - step);
+                    }
+                }
+            }
+            else if (activeCmd == Gt2Constants.CmdTonePorta && activePtr == 0 && r == rStart && prevFreqWord > 1.0)
+            {
+                curFw = targetFw;
+            }
+
+            double pEnd = PalFreqWordToMidi(curFw);
+            double dSt1 = Math.Abs(pEnd - targetMidiPitch);
+            if (dSt1 > maxDevSt) maxDevSt = dSt1;
+            float off1 = (float)Math.Max(0.0, rt1 - startSec);
+            if (Math.Abs(pEnd - pStart) > 0.02 || r == lim - 1)
+                pts.Add(new PitchCurveSample(off1, (float)Math.Clamp(pEnd, 0.0, 127.0)));
+        }
+
+        endFreqWord = curFw;
+        return maxDevSt >= 0.08 && pts.Count >= 2 ? [.. pts] : null;
     }
 
     private static ulong LoadTrackerChipsProgressive(
@@ -6385,6 +6575,9 @@ public static unsafe class PreviewAudioService
         ChipMasterVolTimeline = src.ChipMasterVolTimeline is not null
             ? new Dictionary<(int ChipIdx, int Row), byte>(src.ChipMasterVolTimeline)
             : null,
+        ResidualAttenInstIds = src.ResidualAttenInstIds is not null
+            ? new HashSet<int>(src.ResidualAttenInstIds)
+            : null,
         State = src.State,
     };
 
@@ -6409,6 +6602,9 @@ public static unsafe class PreviewAudioService
             : null,
         ChipMasterVolTimeline = src.ChipMasterVolTimeline is not null
             ? new Dictionary<(int ChipIdx, int Row), byte>(src.ChipMasterVolTimeline)
+            : null,
+        ResidualAttenInstIds = src.ResidualAttenInstIds is not null
+            ? new HashSet<int>(src.ResidualAttenInstIds)
             : null,
         State = src.State,
     };

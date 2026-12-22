@@ -12,6 +12,7 @@ public sealed class AutotuneResult
     public Dictionary<string, LoudnessProfileEntry>? LufsProfiles { get; init; }
     public Dictionary<int, Stage3Fx.DryTwinFallback>? DryTwinMap { get; init; }
     public Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline { get; init; }
+    public IReadOnlySet<int>? ResidualAttenInstIds { get; init; }
     public Dictionary<(int ChipIdx, int SecId), HashSet<int>>? PhraseDryTwinTracksByChip { get; init; }
     public object? State { get; set; }
 }
