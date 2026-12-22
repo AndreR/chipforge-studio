@@ -51,7 +51,7 @@ public sealed partial class ProjectSession : ObservableObject
         _autoSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
         _autoSaveTimer.Tick += (_, _) =>
         {
-            if (_autoSaveDirty && HasActiveSong && (HasUnsavedChanges || TrackerOverrides.Count > 0))
+            if (!IsSecondaryInstance && _autoSaveDirty && HasActiveSong && (HasUnsavedChanges || TrackerOverrides.Count > 0))
                 SaveAutoSaveSnapshot();
         };
         _autoSaveTimer.Start();
@@ -74,11 +74,14 @@ public sealed partial class ProjectSession : ObservableObject
             MidiInfo = ms.ToString();
     }
 
+    public bool IsSecondaryInstance { get; set; }
+
     public void ClearDirty()
     {
         HasUnsavedChanges = false;
         _autoSaveDirty = false;
-        DeleteAutoSaveFile();
+        if (!IsSecondaryInstance)
+            DeleteAutoSaveFile();
     }
 
     public void MarkDirty()
@@ -113,6 +116,8 @@ public sealed partial class ProjectSession : ObservableObject
     {
         _autoSaveTimer.Stop();
         Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
+        if (IsSecondaryInstance)
+            return;
         if (_autoSaveDirty && HasActiveSong && (HasUnsavedChanges || TrackerOverrides.Count > 0))
             SaveAutoSaveSnapshot();
         else if (!HasUnsavedChanges)
@@ -1730,10 +1735,12 @@ public sealed partial class ProjectSession : ObservableObject
     public static string ProjectSourceCacheDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChipForge", "project_cache");
 
-    public bool HasAutoSaveRecovery => File.Exists(AutoSavePath);
+    public bool HasAutoSaveRecovery => !IsSecondaryInstance && File.Exists(AutoSavePath);
 
     public void SaveAutoSaveSnapshot()
     {
+        if (IsSecondaryInstance)
+            return;
         try
         {
             SaveCurrentToActiveSubtune();

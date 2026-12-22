@@ -33,6 +33,7 @@ public partial class App : Application
             Dispatcher.UIThread.Post(async () =>
             {
                 bool hasArg = HasValidStartupArg(desktop.Args);
+                bool isSecondary = SingleInstanceCoordinator.HasNewWindowFlag(desktop.Args);
                 MainWindow? main = null;
                 try
                 {
@@ -41,8 +42,9 @@ public partial class App : Application
 
                     main = new MainWindow
                     {
-                        SkipAutoSaveRecoveryPrompt = hasArg,
+                        SkipAutoSaveRecoveryPrompt = hasArg || isSecondary,
                     };
+                    main.ViewModel.Session.IsSecondaryInstance = isSecondary;
 
                     splash.SetStatus(Loc.Instance["SplashLoadSidFontDsp"], 75);
                     await main.ViewModel.SidFont.AutoLoadKnownSidFontsAsync();
@@ -53,8 +55,9 @@ public partial class App : Application
                 {
                     main ??= new MainWindow
                     {
-                        SkipAutoSaveRecoveryPrompt = hasArg,
+                        SkipAutoSaveRecoveryPrompt = hasArg || isSecondary,
                     };
+                    main.ViewModel.Session.IsSecondaryInstance = isSecondary;
                     main.ViewModel.Log.Append($"WARNING during startup initialization: {ex.Message}");
                 }
 
