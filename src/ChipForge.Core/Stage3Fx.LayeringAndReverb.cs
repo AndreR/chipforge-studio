@@ -626,7 +626,8 @@ public static partial class Stage3Fx
         bool[][]? chTailRing = null,
         SongTables? tables = null,
         int multispeed = 1,
-        double? secPerRow = null)
+        double? secPerRow = null,
+        IReadOnlyList<string>? chipModels = null)
     {
         int numCh = chRows.Length;
         var mutableInsts = instruments as List<InstrumentDef>;
@@ -801,20 +802,80 @@ public static partial class Stage3Fx
                         }
                     }
 
+                    var bDef = instruments[spec.InstId - 1];
+                    byte curMode = 0;
+                    int curCut = -1;
+                    byte curRes = 0;
+                    bool curSweep = false;
+                    bool layerHasFilter = tables is not null
+                        && bDef.IsPerNoteFilter
+                        && bDef.FtPtr > 0
+                        && TryGetFilterHardwareProps(tables, bDef.FtPtr, out curMode, out curCut, out curRes, out curSweep)
+                        && (curMode & 0x70) != 0;
+                    bool LayerConflictsWithChip(int cbCand)
+                    {
+                        if (!layerHasFilter || tables is null)
+                            return false;
+                        int candChip = DualSid.SidChipOf(cbCand);
+                        bool candIs6581 = chipModels is not null && candChip < chipModels.Count
+                            && string.Equals(chipModels[candChip], "6581", StringComparison.OrdinalIgnoreCase);
+                        var (cc0, cc1, cc2) = DualSid.ChipChannels(candChip);
+                        for (int vi = 0; vi < 3; vi++)
+                        {
+                            int oc = vi == 0 ? cc0 : (vi == 1 ? cc1 : cc2);
+                            if (oc == cbCand || oc < 0 || oc >= numCh)
+                                continue;
+                            for (int k = r; k < r1; k++)
+                            {
+                                int oInstId = chRows[oc][k].Inst > 0 ? chRows[oc][k].Inst : chInstAt[oc][k];
+                                if (oInstId < 1 || oInstId > instruments.Count || oInstId == spec.InstId)
+                                    continue;
+                                var oDef = instruments[oInstId - 1];
+                                if (!oDef.IsPerNoteFilter || oDef.FtPtr <= 0)
+                                    continue;
+                                if (!TryGetFilterHardwareProps(tables, oDef.FtPtr, out byte oMode, out int oCut, out byte oRes, out bool oSweep))
+                                    continue;
+                                if ((oMode & 0x70) == 0)
+                                    continue;
+                                if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                        curMode, curCut, curRes, curSweep,
+                                        oMode, oCut, oRes, oSweep,
+                                        maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: candIs6581))
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    }
+
                     int? chosenB = null;
+                    int? fallbackConflictB = null;
                     foreach (int cb in candChs)
                     {
-                        if (IsChannelFreeForLayer(cb))
+                        if (!IsChannelFreeForLayer(cb))
+                            continue;
+                        if (!layerHasFilter || !LayerConflictsWithChip(cb))
                         {
                             chosenB = cb;
                             break;
                         }
+                        fallbackConflictB ??= cb;
+                    }
+
+                    if (chosenB is null)
+                    {
+                        if (fallbackConflictB is null)
+                            continue;
+                        // Last-resort protection: never emit a secondary filtered broadband noise layer (e.g. SL1 0x81)
+                        // onto a chip whose conflicting $D417 filter would strip it into harsh unfiltered static hiss.
+                        if (tables is not null && FilterMaskAndCoherencePrimitives.HasNoiseWaveform(tables, bDef.WtPtr))
+                            continue;
+                        chosenB = fallbackConflictB;
                     }
 
                     if (chosenB is not { } cbChosen)
                         continue;
-
-                    var bDef = instruments[spec.InstId - 1];
                     int transposeSemis = (int)Math.Round(spec.DetuneCents / 100.0f);
                     float microDetuneCents = spec.DetuneCents - transposeSemis * 100.0f;
                     int rawLayerPitch = cPitch + transposeSemis;
@@ -958,9 +1019,7 @@ public static partial class Stage3Fx
         bool? reverb = null,
         int? maxRamBytes = null,
         int barRows = 16,
-        bool[][]? chTailRing = null,
-        SongTables? tables = null,
-        int multispeed = 1)
+        bool[][]? chTailRing = null)
     {
         if (reverb is false || totalRows < 8)
             return 0;
@@ -985,63 +1044,43 @@ public static partial class Stage3Fx
         int delay = Math.Max(1, Math.Min(3, MusicMath.RoundToInt(0.14 / Math.Max(0.03, secPerRow > 0.0 ? secPerRow : 0.10))));
         int minEchoGap = Math.Max(8, barRows / 2);
 
-        var echoCloneCache = new Dictionary<(int SrcId, bool UseHrCh2), int>();
-        var fallbackClone = new Dictionary<bool, int>();
+        var echoCloneCache = new Dictionary<int, int>();
 
-        int GetOrCreateEchoInst(int srcId, int chTarget)
+        int GetOrCreateEchoInst(int srcId)
         {
-            bool useHrCh2 = MusicMath.Mod(chTarget, 3) == 2;
-            var ck = (srcId, useHrCh2);
-            if (echoCloneCache.TryGetValue(ck, out int cached))
+            if (echoCloneCache.TryGetValue(srcId, out int cached))
                 return cached;
-            if (echoCloneCache.Count >= 2)
-            {
-                if (fallbackClone.TryGetValue(useHrCh2, out int fb))
-                    return fb;
-                return echoCloneCache.Values.First();
-            }
             if (usedInstCnt + echoCloneCache.Count >= byte.MaxValue || instruments.Count >= byte.MaxValue)
-                return echoCloneCache.Count > 0 ? echoCloneCache.Values.First() : 0;
+                return 0;
 
             var srcDef = instruments[srcId - 1];
-            const byte echoR = 0x07;
-            int echoWp = srcDef.WtPtr;
-            const byte wSust = Gt2Constants.WaveTri | Gt2Constants.WaveGate;
-            double msE = multispeed == 0 ? 0.5 : multispeed;
-            double effFpsE = 50.125 * msE;
-            if (tables is not null)
-            {
-                int gateTicks = Math.Max(1, Math.Min(0x0F, MusicMath.RoundToInt(0.018 * effFpsE)));
-                byte wRel = wSust & 0xFE;
-                echoWp = tables.WtL.Count + 1;
-                tables.WtL.Add(wSust); tables.WtR.Add(0x00);
-                tables.WtL.Add((byte)gateTicks); tables.WtR.Add(0x00);
-                tables.WtL.Add(wRel); tables.WtR.Add(0x00);
-                tables.WtL.Add(Gt2Constants.TableEndJump); tables.WtR.Add(0x00);
-            }
+            int baseA = (srcDef.Ad >> 4) & 0x0F;
+            int baseD = srcDef.Ad & 0x0F;
+            int baseS = srcDef.BaseS;
+            int baseR = srcDef.BaseR;
+            // Faithfully clone the source timbre and attenuate sustain/decay/release without collapsing short plucks to 6 ms clicks.
+            int echoD = (baseS < 4 && baseD >= 3) ? baseD - 1 : baseD;
+            int echoS = baseS > 0 ? Math.Clamp(MusicMath.RoundToInt(baseS * 0.45), 1, baseS) : 0;
+            int echoR = Math.Min(baseR, 7);
 
-            byte echoGt = (byte)Math.Max(2, Math.Min(0x0F, MusicMath.RoundToInt(2.0 * msE)));
             var echoIns = srcDef.Clone();
             int echoId = instruments.Count + 1;
             echoIns.Id = echoId;
             string baseNm = string.IsNullOrEmpty(srcDef.Name) ? "Echo" : srcDef.Name;
             echoIns.Name = baseNm + " Hal";
-            echoIns.Ad = 0x80;
-            echoIns.Sr = echoR;
-            echoIns.WtPtr = echoWp;
-            echoIns.PtPtr = 0;
-            echoIns.FtPtr = 0;
+            echoIns.Ad = (byte)((baseA << 4) | echoD);
+            echoIns.Sr = (byte)((echoS << 4) | echoR);
             echoIns.StPtr = 0;
             echoIns.VibDelay = 0;
-            echoIns.GateTimer = echoGt;
-            echoIns.FirstWave = Gt2Constants.TableEndJump;
+            echoIns.DualLayerInstId = 0;
+            echoIns.ExtraLayers = null;
+            echoIns.AutoVariantRule = null;
+            echoIns.BakedFromInstId = srcDef.BakedFromInstId > 0 ? srcDef.BakedFromInstId : srcId;
             echoIns.IsMelodicClone = true;
-            echoIns.IsWtScaled = true;
 
             instruments.Add(echoIns);
             instMaxWtRel[echoId] = instMaxWtRel.GetValueOrDefault(srcId, 0);
-            echoCloneCache[ck] = echoId;
-            fallbackClone.TryAdd(useHrCh2, echoId);
+            echoCloneCache[srcId] = echoId;
             return echoId;
         }
 
@@ -1155,7 +1194,7 @@ public static partial class Stage3Fx
                 int maxEchoLen = (echoR0 + avail == totalRows) ? avail : (avail - 1);
                 if (maxEchoLen >= 3)
                 {
-                    int echoInstId = GetOrCreateEchoInst(srcId, ec);
+                    int echoInstId = GetOrCreateEchoInst(srcId);
                     if (echoInstId <= 0)
                         break;
                     int echoLen = Math.Min(4, maxEchoLen);

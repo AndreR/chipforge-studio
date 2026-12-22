@@ -732,6 +732,8 @@ public static class ArrangementTrellisOptimizer
         int[] LayerVoiceCosts,
         string[] RequiredLayerChips,
         string CellKey,
+        bool[] LayerHasNoise,
+        bool IsMeasuredDepCost = false,
         SidFontTier? ResolvedTier = null)
     {
         public bool AnyLayerNeedsFilter => LayerNeedsFilter.Any(f => f);
@@ -756,7 +758,8 @@ public static class ArrangementTrellisOptimizer
         int BaseS,
         bool NeedsFilter,
         NativeFilterSpec FilterSpec,
-        bool HasActiveSweep);
+        bool HasActiveSweep,
+        bool HasNoise);
 
     private readonly record struct BeamNode(
         PhraseState State,
@@ -918,6 +921,7 @@ public static class ArrangementTrellisOptimizer
                     var needsF = new bool[totalVoices];
                     var fSpecs = new NativeFilterSpec[totalVoices];
                     var hasSweep = new bool[totalVoices];
+                    var hasNoise = new bool[totalVoices];
                     for (int li = 0; li < totalVoices; li++)
                     {
                         var (ld, _, lv) = layerDefs[li];
@@ -927,6 +931,7 @@ public static class ArrangementTrellisOptimizer
                         needsF[li] = lf.FiltEnabled != 0 && filterAllowed;
                         fSpecs[li] = lf;
                         hasSweep[li] = lf.FiltEnvTicks > 0;
+                        hasNoise[li] = FilterMaskAndCoherencePrimitives.HasNoiseWaveform(in lg);
                     }
 
                     bool directMatch = (baseInst is not null && baseInst.Id == bi.Id)
@@ -954,7 +959,9 @@ public static class ArrangementTrellisOptimizer
                         LayerBaseS: baseS,
                         LayerVoiceCosts: [.. Enumerable.Repeat(1, totalVoices)],
                         RequiredLayerChips: new string[totalVoices],
-                        CellKey: $"loaded:{bi.Id}"));
+                        CellKey: $"loaded:{bi.Id}",
+                        LayerHasNoise: hasNoise,
+                        IsMeasuredDepCost: false));
                 }
             }
             else if (entry is not null && localCell is not null && localCell.Tiers.Count > 0)
@@ -1058,6 +1065,8 @@ public static class ArrangementTrellisOptimizer
                         LayerVoiceCosts: [1],
                         RequiredLayerChips: [fbChip],
                         CellKey: resolvedCellKey,
+                        LayerHasNoise: [false],
+                        IsMeasuredDepCost: false,
                         ResolvedTier: null));
                 }
 
@@ -1217,7 +1226,9 @@ public static class ArrangementTrellisOptimizer
                     LayerBaseS: [baseS],
                     LayerVoiceCosts: [1],
                     RequiredLayerChips: [string.Empty],
-                    CellKey: resolvedCellKey));
+                    CellKey: resolvedCellKey,
+                    LayerHasNoise: [baseInst is not null && FilterMaskAndCoherencePrimitives.HasNoiseWaveform(baselineTables, baseInst.WtPtr)],
+                    IsMeasuredDepCost: false));
 
                 if (needsFilt)
                 {
@@ -1237,7 +1248,9 @@ public static class ArrangementTrellisOptimizer
                         LayerBaseS: [baseS],
                         LayerVoiceCosts: [1],
                         RequiredLayerChips: [string.Empty],
-                        CellKey: resolvedCellKey));
+                        CellKey: resolvedCellKey,
+                        LayerHasNoise: [false],
+                        IsMeasuredDepCost: false));
                 }
             }
 
@@ -1285,6 +1298,7 @@ public static class ArrangementTrellisOptimizer
         var layerNeedsFilt = new bool[layerCount];
         var layerFilters = new NativeFilterSpec[layerCount];
         var layerSweeps = new bool[layerCount];
+        var layerHasNoise = new bool[layerCount];
         var vols = new byte[layerCount];
         var baseSs = new int[layerCount];
         var layerVoiceCosts = new int[layerCount];
@@ -1299,6 +1313,7 @@ public static class ArrangementTrellisOptimizer
             layerNeedsFilt[li] = lNeedsFilt;
             layerFilters[li] = lNeedsFilt ? lf : default;
             layerSweeps[li] = lNeedsFilt && (lf.FiltEnvTicks > 0 || lf.FiltLfoTicks > 0 || lf.FiltStage2Delay > 0 || lf.FtLen > 2);
+            layerHasNoise[li] = FilterMaskAndCoherencePrimitives.HasNoiseWaveform(in g);
             vols[li] = Math.Clamp(layer.LayerVol, (byte)1, (byte)15);
             baseSs[li] = (g.Sr >> 4) & 0x0F;
             layerVoiceCosts[li] = (spread > 1 && layer.HasModBits()) ? 2 : 1;
@@ -1324,6 +1339,8 @@ public static class ArrangementTrellisOptimizer
             LayerVoiceCosts: layerVoiceCosts,
             RequiredLayerChips: reqChips,
             CellKey: cellKey,
+            LayerHasNoise: layerHasNoise,
+            IsMeasuredDepCost: true,
             ResolvedTier: tier);
     }
 
@@ -1785,9 +1802,10 @@ public static class ArrangementTrellisOptimizer
                 bool needsFilt = li < opt.LayerNeedsFilter.Length && opt.LayerNeedsFilter[li];
                 var fSpec = li < opt.LayerFilters.Length ? opt.LayerFilters[li] : default;
                 bool hasSweep = li < opt.LayerHasActiveSweep.Length && opt.LayerHasActiveSweep[li];
+                bool hasNoise = li < opt.LayerHasNoise.Length && opt.LayerHasNoise[li];
 
                 voicesByChip[targetChip].Add(new PlacedChipVoice(
-                    opt, li, layerWeight, vol, baseS, needsFilt, fSpec, hasSweep));
+                    opt, li, layerWeight, vol, baseS, needsFilt, fSpec, hasSweep, hasNoise));
             }
         }
 
@@ -1986,14 +2004,15 @@ public static class ArrangementTrellisOptimizer
                     trackFilteredCounts[fv.Opt.TrackIndex] = trackFilteredCounts.GetValueOrDefault(fv.Opt.TrackIndex) + 1;
 
                 // Stage 2: Evaluate shared compromise filter (when filter resolution is enabled)
-                bool chipIs6581 = c < chipModels.Length && string.Equals(chipModels[c], "6581", StringComparison.Ordinal);
+                bool chipIs6581 = c < chipModels.Length && string.Equals(chipModels[c], "6581", StringComparison.OrdinalIgnoreCase);
                 NativeFilterSpec sharedSpec = default;
                 double sharedPenalty = 0.0;
                 bool canShare = allowFilterResolution
                     && TryBuildSharedCompromiseFilter(filteredVoices, chipIs6581, out sharedSpec, out sharedPenalty);
                 double sharedCost = canShare ? sharedPenalty : double.PositiveInfinity;
 
-                // Stage 3: Exclusive owner (highest prominence * FilterDeprivationCost) + dry_1v twins
+                // Stage 3: Exclusive owner — use measured SidFont deprivation cost directly (no double-counting);
+                // apply physical per-layer filter sensitivity only to unmeasured synthetic/loaded fallback estimates.
                 PlacedChipVoice bestOwner = filteredVoices[0];
                 double bestExclCost = double.PositiveInfinity;
                 foreach (var candOwner in filteredVoices)
@@ -2001,14 +2020,18 @@ public static class ArrangementTrellisOptimizer
                     double depCost = 0.0;
                     foreach (var other in filteredVoices)
                     {
+                        double effDep = other.Opt.IsMeasuredDepCost
+                            ? other.Opt.FilterDeprivationCost
+                            : other.Opt.FilterDeprivationCost * FilterMaskAndCoherencePrimitives.ComputeLayerFilterSensitivity(
+                                other.HasNoise, other.FilterSpec.FiltMode, other.FilterSpec.FiltCutoff, other.FilterSpec.FiltRes, chipIs6581);
                         if (other.Opt.TrackIndex != candOwner.Opt.TrackIndex)
                         {
                             double w = other.Opt.Prominence / trackFilteredCounts[other.Opt.TrackIndex];
-                            depCost += w * other.Opt.FilterDeprivationCost;
+                            depCost += w * effDep;
                         }
                         else if (!AreFilterSpecsEquivalent(other.FilterSpec, candOwner.FilterSpec))
                         {
-                            depCost += other.LayerWeight * other.Opt.FilterDeprivationCost;
+                            depCost += other.LayerWeight * effDep;
                         }
                     }
                     if (depCost < bestExclCost)
@@ -2131,7 +2154,9 @@ public static class ArrangementTrellisOptimizer
             double vLogHz = Math.Log2(Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(v.FilterSpec.FiltCutoff, is6581)));
             double cutShift = Math.Abs(vLogHz - compLogHz) / 0.35;
             double resShift = Math.Abs((v.FilterSpec.FiltRes & 0x0F) - compRes) / 15.0;
-            penalty += v.LayerWeight * (0.045 * cutShift + 0.02 * resShift);
+            double sens = FilterMaskAndCoherencePrimitives.ComputeLayerFilterSensitivity(
+                v.HasNoise, v.FilterSpec.FiltMode, v.FilterSpec.FiltCutoff, v.FilterSpec.FiltRes, is6581);
+            penalty += v.LayerWeight * sens * (0.045 * cutShift + 0.02 * resShift);
         }
         compromisePenalty = penalty;
         return true;

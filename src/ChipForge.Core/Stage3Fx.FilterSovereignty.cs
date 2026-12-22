@@ -1216,11 +1216,20 @@ public static partial class Stage3Fx
                     double prioScale = activeEv is not null
                         ? 0.55 + 0.08 * Math.Clamp(activeEv.Prio, 0, 14)
                         : 1.0;
-                    double baseDep = isDryCand
-                        ? fb.FilterDeprivationCost
-                        : (ins.IsAutotunedPerc
-                            ? 0.45 + 0.06 * res + (hasSweep ? 0.20 : 0.0)
-                            : 0.50 + 0.05 * res + (hasSweep ? 0.20 : 0.0));
+                    double baseDep;
+                    if (isDryCand)
+                    {
+                        // Measured SidFont deprivation cost (dryLoss - filtLoss) — do not double-scale.
+                        baseDep = fb.FilterDeprivationCost;
+                    }
+                    else
+                    {
+                        bool hasNoise = FilterMaskAndCoherencePrimitives.HasNoiseWaveform(tables, ins.WtPtr);
+                        bool chipIs6581 = string.Equals(sidModel, "6581", StringComparison.OrdinalIgnoreCase);
+                        double filtSens = FilterMaskAndCoherencePrimitives.ComputeLayerFilterSensitivity(
+                            hasNoise, mode, cutoff, res, chipIs6581);
+                        baseDep = 0.45 * filtSens + (hasSweep ? 0.20 : 0.0);
+                    }
                     double dep = baseDep * prioScale;
                     bool prevActive = t > 0 && rowActive[boundaries[t - 1], lc];
                     bool gateHeld = prevActive && (!noteOn || legato);

@@ -776,6 +776,106 @@ internal static class FilterMaskAndCoherencePrimitives
         return g.FirstWave;
     }
 
+    /// <summary>
+    /// Returns <c>true</c> if the wavetable referenced by <paramref name="wtPtr"/> emits any
+    /// broadband SID noise waveform (<c>0x80..0xDF</c> in GT2 wavetables, excluding escaped control bytes <c>0xE0..0xEF</c>).
+    /// Cycle-safe across <c>0xF8</c> jumps and stops at <c>0xFF</c>.
+    /// </summary>
+    internal static bool HasNoiseWaveform(SongTables tables, int wtPtr)
+    {
+        if (wtPtr < 1 || wtPtr > tables.WtL.Count)
+            return false;
+        var visited = new HashSet<int>();
+        int idx = wtPtr - 1;
+        int steps = 0;
+        while (idx >= 0 && idx < tables.WtL.Count && steps < 32 && visited.Add(idx))
+        {
+            steps++;
+            byte w = tables.WtL[idx];
+            if (w == Gt2Constants.TableEndJump)
+                break;
+            if (w == 0xF8)
+            {
+                int target = tables.GetWtJumpTarget(idx + 1);
+                if (target <= 0 || target > tables.WtL.Count)
+                    break;
+                idx = target - 1;
+                continue;
+            }
+            if (w >= Gt2Constants.WaveNoise && w < 0xE0)
+                return true;
+            if (w == 0xF7 && idx < tables.WtR.Count)
+            {
+                byte nw = tables.WtR[idx];
+                if (nw != Gt2Constants.TableEndJump && (nw & Gt2Constants.WaveNoise) != 0)
+                    return true;
+            }
+            idx++;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> if <paramref name="g"/> emits any broadband SID noise waveform
+    /// (<c>0x80..0x8F</c>) in its initial wave or wavetable sequence.
+    /// </summary>
+    internal static unsafe bool HasNoiseWaveform(in NativeSidGenome g)
+    {
+        if (g.FirstWave != Gt2Constants.TableEndJump && (g.FirstWave & Gt2Constants.WaveNoise) != 0)
+            return true;
+        int len = Math.Clamp((int)g.WtLen, 0, 16);
+        for (int i = 0; i < len; i++)
+        {
+            byte w = g.WtWave[i];
+            if (w >= Gt2Constants.WaveNoise && w < 0xE0)
+                return true;
+            if (w == 0xF7 && g.WtNote[i] != Gt2Constants.TableEndJump && (g.WtNote[i] & Gt2Constants.WaveNoise) != 0)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Continuous, physically grounded sensitivity multiplier reflecting how severely a voice/layer
+    /// degrades if deprived of its SID hardware filter (bypassed to raw spectrum or shifted in cutoff/mode).
+    /// Broadband noise (<c>0x80</c>), band-pass/high-pass topologies, low-cutoff LP, and high resonance Q
+    /// naturally carry higher deprivation cost than a mild open low-pass tonal voice.
+    /// </summary>
+    internal static double ComputeLayerFilterSensitivity(
+        bool hasNoiseWaveform,
+        byte filtMode,
+        int filtCutoff,
+        byte filtRes,
+        bool is6581)
+    {
+        byte modeBits = (byte)(filtMode & 0x70);
+        if (modeBits == 0 || filtCutoff < 0)
+            return 0.0;
+        byte mode = (byte)(modeBits | 0x80);
+
+        double sens = 1.0;
+        if (mode is Gt2Constants.FilterBp or Gt2Constants.FilterHp or (Gt2Constants.FilterBp | Gt2Constants.FilterHp))
+        {
+            sens += 0.45;
+        }
+        else if (mode is Gt2Constants.FilterLpBp or Gt2Constants.FilterLpHp or (Gt2Constants.FilterLp | Gt2Constants.FilterBp | Gt2Constants.FilterHp))
+        {
+            sens += 0.25;
+        }
+        else if (mode == Gt2Constants.FilterLp)
+        {
+            double fcHz = CutoffByteToHzExact(filtCutoff, is6581);
+            double octBelowTop = Math.Clamp(Math.Log2(10000.0 / Math.Max(40.0, fcHz)), 0.0, 6.0);
+            sens += 0.08 * octBelowTop;
+        }
+
+        sens += 0.04 * (filtRes & 0x0F);
+        if (hasNoiseWaveform)
+            sens *= 1.75;
+
+        return sens;
+    }
+
     private static double SanitizeLoss(float loss) =>
         float.IsFinite(loss) && loss >= 0f ? loss : 10.0;
 }

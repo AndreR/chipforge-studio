@@ -712,12 +712,12 @@ public static partial class ChannelAllocator
                     int rk = rankOf[eid];
 
                     int[] freeChPool = (numSids >= 2 || allowCh2) ? allChTuple : [0, 1];
-                    int freeChCnt = freeChPool.Count(cf => !chBusy[cf]);
+                    int freeChCnt = freeChPool.Count(cf => cf != percReservedCh && !chBusy[cf]);
                     int remUnassigned = unassigned.Count(uE => !evAssignedCh.ContainsKey(uE.Id));
+                    bool preserveSingleSidRoll = numSids == 1 && ev.RollStepFrames is not null;
                     bool canPlayTruePoly = (numSids >= 2 || allowCh2) &&
-                                           distinct.Count <= numCh &&
                                            remUnassigned <= freeChCnt &&
-                                           ev.RollStepFrames is null;
+                                           !preserveSingleSidRoll;
 
                     if (cSpec is { } cs && !chordAssigned && !canPlayTruePoly && cs.AbsIds.Contains(eid))
                     {
@@ -982,16 +982,120 @@ public static partial class ChannelAllocator
                         return false;
                     }
 
+                    bool ChipHasFilterConflict(int candChip, int evInstId, byte evMode, int evCut, byte evRes, bool evSweep)
+                    {
+                        bool chipIs6581 = candChip >= 0 && candChip < chipModels.Length
+                            && string.Equals(chipModels[candChip], "6581", StringComparison.OrdinalIgnoreCase);
+                        var (fc0, fc1, fc2) = DualSid.ChipChannels(candChip);
+                        for (int vi = 0; vi < 3; vi++)
+                        {
+                            int oc = vi == 0 ? fc0 : (vi == 1 ? fc1 : fc2);
+                            if (oc < 0 || oc >= numCh)
+                                continue;
+                            bool activeOrReleasing = chBusy[oc] || (effVoiceAlloc == "poly" && chReleaseEnd[oc] > r);
+                            if (!activeOrReleasing)
+                                continue;
+                            int oInstId = curSoundingInst[oc];
+                            if (oInstId < 1 || oInstId > instruments.Count || oInstId == evInstId)
+                                continue;
+                            var oDef = instruments[oInstId - 1];
+                            if (!oDef.IsPerNoteFilter || oDef.FtPtr <= 0)
+                                continue;
+                            if (!Stage3Fx.TryGetFilterHardwareProps(tables, oDef.FtPtr, out byte oMode, out int oCut, out byte oRes, out bool oSweep))
+                                continue;
+                            if ((oMode & 0x70) == 0)
+                                continue;
+                            if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                    evMode, evCut, evRes, evSweep,
+                                    oMode, oCut, oRes, oSweep,
+                                    maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: chipIs6581))
+                            {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+
                     int? targetCh = null;
 
-                    // Step 1: Primary preferred channel(s)
+                    // Step 1: Primary preferred channel(s) (filter-conflict-aware on multi-SID)
+                    int? conflictFallbackCh = null;
+                    int secIdStep1 = GetSecId(r);
                     foreach (int c in primaryPref)
                     {
-                        if (!chBusy[c] && !IsPitchDoubledOnOther(c))
+                        if (chBusy[c] || IsPitchDoubledOnOther(c))
+                            continue;
+                        if (numSids >= 2 && ev.LockCh is null && ev.R0 == r)
                         {
-                            targetCh = c;
-                            break;
+                            var (bInstF, tInstF) = ResolveInstForEv(ev, c, secIdStep1, fluteCount, isSectionTutti);
+                            int evInstId = tInstF ?? bInstF;
+                            if (evInstId >= 1 && evInstId <= instruments.Count)
+                            {
+                                var evDefF = instruments[evInstId - 1];
+                                if (evDefF.IsPerNoteFilter && evDefF.FtPtr > 0
+                                    && Stage3Fx.TryGetFilterHardwareProps(tables, evDefF.FtPtr, out byte eMode, out int eCut, out byte eRes, out bool eSweep)
+                                    && (eMode & 0x70) != 0
+                                    && ChipHasFilterConflict(DualSid.SidChipOf(c), evInstId, eMode, eCut, eRes, eSweep))
+                                {
+                                    conflictFallbackCh ??= c;
+                                    continue;
+                                }
+                            }
                         }
+                        targetCh = c;
+                        break;
+                    }
+
+                    // Redirect away from an incompatible active filter chip when another chip is idle or compatible.
+                    if (targetCh is null && conflictFallbackCh is { } fbCh && numSids >= 2)
+                    {
+                        int fbChip = DualSid.SidChipOf(fbCh);
+                        int prefLocal = DualSid.LocalVoiceOf(fbCh);
+                        int? bestAltCh = null;
+                        int bestAltRank = int.MaxValue;
+                        for (int altChip = 0; altChip < numSids; altChip++)
+                        {
+                            if (altChip == fbChip)
+                                continue;
+                            var (ac0, ac1, ac2) = DualSid.ChipChannels(altChip);
+                            int busyOnAlt = (chBusy[ac0] || ac0 == percReservedCh ? 1 : 0)
+                                          + (chBusy[ac1] || ac1 == percReservedCh ? 1 : 0)
+                                          + (chBusy[ac2] || ac2 == percReservedCh ? 1 : 0);
+                            int chipRank = busyOnAlt == 0 ? 0 : 1; // Prefer completely empty (bypass) chips first
+                            int[] localOrder = prefLocal switch
+                            {
+                                0 => [ac0, ac1, ac2],
+                                2 => [ac2, ac1, ac0],
+                                _ => [ac1, ac0, ac2],
+                            };
+                            foreach (int altC in localOrder)
+                            {
+                                if (altC == percReservedCh || chBusy[altC] || IsPitchDoubledOnOther(altC))
+                                    continue;
+                                // Re-resolve for altC in case chip model (6581 vs 8580) selects a different instrument/filter.
+                                var (altBase, altTuned) = ResolveInstForEv(ev, altC, secIdStep1, fluteCount, isSectionTutti);
+                                int altInstId = altTuned ?? altBase;
+                                if (altInstId >= 1 && altInstId <= instruments.Count)
+                                {
+                                    var altDef = instruments[altInstId - 1];
+                                    if (altDef.IsPerNoteFilter && altDef.FtPtr > 0
+                                        && Stage3Fx.TryGetFilterHardwareProps(tables, altDef.FtPtr, out byte aMode, out int aCut, out byte aRes, out bool aSweep)
+                                        && (aMode & 0x70) != 0
+                                        && ChipHasFilterConflict(altChip, altInstId, aMode, aCut, aRes, aSweep))
+                                    {
+                                        break;
+                                    }
+                                }
+                                int rank = chipRank * 10 + busyOnAlt;
+                                if (rank < bestAltRank)
+                                {
+                                    bestAltRank = rank;
+                                    bestAltCh = altC;
+                                }
+                                break;
+                            }
+                        }
+                        targetCh = bestAltCh ?? fbCh;
                     }
 
                     // Step 2: Self-Channel Pre-Emption
@@ -2089,14 +2193,14 @@ public static partial class ChannelAllocator
         {
             Stage3Fx.ApplyDualVoiceLayering(
                 chRows, chActiveEv, chInstAt, totalRows, instruments, instMaxWtRel,
-                audibilityMap, chTailRing, tables, multispeed, secPerRow);
+                audibilityMap, chTailRing, tables, multispeed, secPerRow, chipModels);
         }
 
-        if (!(effVoiceAlloc == "poly" && reverb is null && polySpillCount > 0))
+        if (!(reverb is null && (autotune || (effVoiceAlloc == "poly" && polySpillCount > 0))))
         {
             Stage3Fx.InjectHardwareReverbEcho(
                 chRows, chActiveEv, totalRows, instruments, instMaxWtRel,
-                secPerRow, reverb, maxRamBytes, barRows, chTailRing, tables, multispeed);
+                secPerRow, reverb, maxRamBytes, barRows, chTailRing);
         }
 
         var origInstFp = new Dictionary<int, int>(instruments.Count);
