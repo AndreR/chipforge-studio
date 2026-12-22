@@ -1418,15 +1418,16 @@ pub fn mutate_genome_ex(
                 wt = vec![(base_w, 0x00), (cmd, spd), (0xF1, 0x00)];
             }
         } else if sub_op == 14 && max_wt_cap >= 3 {
-            // Mid-WT Gate-Off (Bit 0 = 0 or silent 0x00) or Re-Gating (1 -> 0 -> 1)
+            // Mid-WT Gate-Off (Bit 0 = 0; never 0x00 which GT2 treats as a 0-tick delay leaving the wave on)
+            // or Re-Gating (1 -> 0 -> 1). Keep note_b = 0x80 in loops so ch.freq/vibtime do not reset every cycle.
             let base_w = if !wave_rows.is_empty() { wave_rows[0].0 } else { sust_w };
-            let gate_off_w = if rng.random_bool(0.30) { 0x00 } else { base_w & 0xFE };
+            let gate_off_w = base_w & 0xFE;
             let d_row = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
             if can_long_fx && max_wt_cap >= 5 && rng.random_bool(0.45) {
-                wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x00), (d_row, 0x80), (base_w, 0x00)];
+                wt = vec![(base_w, 0x80), (d_row, 0x80), (gate_off_w, 0x80), (d_row, 0x80), (base_w, 0x80)];
                 new_wt_loop = 0;
             } else {
-                wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x00)];
+                wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x80)];
             }
         } else if sub_op == 15 && !wt.is_empty() {
             // Toggle Test-Bit (0x08) phase-reset on row 0 or an active waveform row
