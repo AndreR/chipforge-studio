@@ -1047,7 +1047,7 @@ public static class SongMixPostOptimizer
                     bool IsCompatibleHealthyTier(SidFontTier t) =>
                         t.Layers.Count > 0
                         && !SidFontArchive.TierHasNoWaveform(t)
-                        && !SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(t)
+                        && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                         && ArrangementTrellisOptimizer.IsTierCompatibleWithChipModels(t, targetChipModels);
 
                     bool IsEligibleFallback(SidFontTier t)

@@ -708,7 +708,8 @@ public static class SidFontPostOptimizer
             ConstrainInstExcess(instId, minExcess, ownerCtx, ownGate);
 
             // Propagate constraint deterministically to DryTwin and sub-layers so shared targets
-            // take the minimum across all referencing primaries regardless of dictionary iteration order.
+            // take the minimum across all referencing primaries regardless of dictionary order.
+            // Pass 2 handles PrimaryLayerVol < 15 continuously via EffectiveS(candS) canonicalization.
             if (dryTwinMap is not null && dryTwinMap.TryGetValue(instId, out var dryFb))
                 ConstrainInstExcess(dryFb.DryInstId, minExcess, ownerCtx, ownGate);
 
@@ -745,17 +746,33 @@ public static class SidFontPostOptimizer
             NativeFilterSpec baseFilter = default;
             (int Pitch, float Gate, float Dyn, bool Is6581) ctx = default;
 
-            double MeasureCandidateDb(int candD, int candS)
+            int EffectiveS(int candS) =>
+                (ins.PrimaryLayerVol is >= 1 and < 15 && candS > 0)
+                    ? Math.Max(1, Math.Min(candS, (int)(candS * (ins.PrimaryLayerVol / 15.0) + 0.5)))
+                    : candS;
+
+            int CanonicalRawSForEffS(int targetEffS)
+            {
+                if (targetEffS <= 0)
+                    return 0;
+                for (int s = baseS; s >= 1; s--)
+                {
+                    if (EffectiveS(s) == targetEffS)
+                        return s;
+                }
+                return Math.Clamp(targetEffS, 1, baseS);
+            }
+
+            double MeasureCandidateDb(int candD, int candEffS)
             {
                 var cg = baseGenome;
                 cg.Ad = (byte)((baseA << 4) | candD);
-                int effS = (ins.PrimaryLayerVol is >= 1 and < 15 && candS > 0)
-                    ? Math.Max(1, Math.Min(candS, (int)(candS * (ins.PrimaryLayerVol / 15.0) + 0.5)))
-                    : candS;
-                cg.Sr = (byte)((effS << 4) | baseR);
+                cg.Sr = (byte)((candEffS << 4) | baseR);
                 return LoudnessProfiler.MeasureGenomeEffectiveLufs(
                     in cg, in baseFilter, ctx.Pitch, ctx.Gate, ctx.Is6581, multispeed, ProbeSr, velocityDyn: ctx.Dyn);
             }
+
+            int baseEffS = EffectiveS(baseS);
 
             if (probeCtxByInstId.TryGetValue(instId, out ctx))
             {
@@ -764,7 +781,7 @@ public static class SidFontPostOptimizer
                     var (g0, f0, _, _) = GenomeTables.ReadGenomeDetailed(ins, tables, multispeed);
                     baseGenome = g0;
                     baseFilter = f0;
-                    baseInstDb = MeasureCandidateDb(baseD, baseS);
+                    baseInstDb = MeasureCandidateDb(baseD, baseEffS);
                     hasClosedLoop = double.IsFinite(baseInstDb) && baseInstDb > -59.0;
                 }
                 catch
@@ -773,21 +790,21 @@ public static class SidFontPostOptimizer
                 }
             }
 
-            double MeasureCandidateDropDb(int candD, int candS)
+            double MeasureCandidateDropDb(int candD, int candEffS)
             {
-                double cDb = MeasureCandidateDb(candD, candS);
+                double cDb = MeasureCandidateDb(candD, candEffS);
                 return double.IsFinite(cDb) ? baseInstDb - cDb : 0.0;
             }
 
             double achievedDropDb = 0.0;
-            if (baseS >= 2)
+            if (baseEffS >= 2)
             {
                 double gain = Math.Pow(10.0, -attenDb / 20.0);
-                int targetS = Math.Clamp((int)Math.Round(baseS * gain), 1, baseS);
-                // Protect fast-attack sustained melodies (A==0, BaseS>=4) against turning into 0xFF-peak clicks
-                // unless closed-loop measurement confirms the full drop is still required.
-                if (baseA == 0 && baseS >= 4)
-                    targetS = Math.Max(targetS, Math.Max(2, (int)Math.Ceiling(baseS * 0.35)));
+                // Continuous physical click-protection floor scaled by attack duration (2 ms -> ~0.34, >= 50 ms -> 0).
+                double attSec = FilterMaskAndCoherencePrimitives.SidAttackSecTable[Math.Clamp(baseA, 0, 15)];
+                double fastClickWeight = Math.Clamp(1.0 - attSec / 0.050, 0.0, 1.0);
+                int minEffS = Math.Max(1, Math.Min(baseEffS, (int)Math.Ceiling(Math.Max(1.0, baseEffS * (0.35 * fastClickWeight)))));
+                int targetEffS = Math.Clamp((int)Math.Round(baseEffS * gain), minEffS, baseEffS);
                 int targetD = baseD;
                 // Use the longest applicable median gate between direct event usage and propagated
                 // primary gate so a shared DryTwin or `long` cell on a mostly-`short` track is never
@@ -799,30 +816,29 @@ public static class SidFontPostOptimizer
                     (false, true) => propGate,
                     _ => hasClosedLoop ? ctx.Gate : 0.18,
                 };
-                // Compute the physical decay floor from the *resulting* targetS (not baseS),
-                // because lowering S increases how strongly Decay governs the audible note body.
-                int minTargetD = ComputePass2MinTargetDecay(baseD, targetS, gateRefSec);
-                if (targetS < baseS && baseD > minTargetD)
+                // Compute the physical decay floor from the *resulting* hardware sustain targetEffS.
+                int minTargetD = ComputePass2MinTargetDecay(baseD, targetEffS, gateRefSec);
+                if (targetEffS < baseEffS && baseD > minTargetD)
                 {
                     int dDrop = Math.Clamp((int)Math.Round(attenDb / 1.8), 1, baseD - minTargetD);
                     targetD = Math.Max(minTargetD, baseD - dDrop);
                 }
 
-                if (hasClosedLoop && (targetS < baseS || targetD < baseD))
+                if (hasClosedLoop && (targetEffS < baseEffS || targetD < baseD))
                 {
-                    double dropDb = MeasureCandidateDropDb(targetD, targetS);
+                    double dropDb = MeasureCandidateDropDb(targetD, targetEffS);
                     // Relax if open-loop S+D drop overshot target attenDb by > 1.5 dB.
                     // Prefer restoring Decay (D) BEFORE raising Sustain (S) to preserve the natural
                     // decay contour; if a coarse MOS decay step overshoots past attenDb, still try
-                    // relaxing Sustain (S) so the instrument does not remain over-attenuated.
-                    while (dropDb > attenDb + 1.5 && (targetS < baseS || targetD < baseD))
+                    // relaxing Sustain (S) directly in hardware effective-sustain space.
+                    while (dropDb > attenDb + 1.5 && (targetEffS < baseEffS || targetD < baseD))
                     {
                         double curErr = Math.Abs(dropDb - attenDb);
                         bool improved = false;
                         if (targetD < baseD)
                         {
                             int nextD = targetD + 1;
-                            double nextDrop = MeasureCandidateDropDb(nextD, targetS);
+                            double nextDrop = MeasureCandidateDropDb(nextD, targetEffS);
                             if (Math.Abs(nextDrop - attenDb) <= curErr)
                             {
                                 targetD = nextD;
@@ -830,13 +846,13 @@ public static class SidFontPostOptimizer
                                 improved = true;
                             }
                         }
-                        if (!improved && targetS < baseS)
+                        if (!improved && targetEffS < baseEffS)
                         {
-                            int nextS = targetS + 1;
-                            double nextDrop = MeasureCandidateDropDb(targetD, nextS);
+                            int nextEffS = targetEffS + 1;
+                            double nextDrop = MeasureCandidateDropDb(targetD, nextEffS);
                             if (Math.Abs(nextDrop - attenDb) <= curErr)
                             {
-                                targetS = nextS;
+                                targetEffS = nextEffS;
                                 dropDb = nextDrop;
                                 improved = true;
                             }
@@ -844,18 +860,15 @@ public static class SidFontPostOptimizer
                         if (!improved)
                             break;
                     }
-                    // If fast-attack floor left significant uncalibrated excess (> 3 dB), step S down gently
-                    // ONLY while each step actually delivers meaningful loudness reduction (>= 0.5 dB)
-                    // and without bypassing the sustain floor into a 0xFF-peak click for negligible gain.
-                    int minStepS = (baseA == 0 && baseS >= 4) ? 2 : 1;
-                    while (dropDb < attenDb - 3.0 && targetS > minStepS)
+                    // Step effective hardware sustain down without stalling on raw-S quantization plateaus.
+                    while (dropDb < attenDb - 3.0 && targetEffS > minEffS)
                     {
-                        int nextS = targetS - 1;
-                        int nextD = Math.Max(targetD, ComputePass2MinTargetDecay(baseD, nextS, gateRefSec));
-                        double nextDrop = MeasureCandidateDropDb(nextD, nextS);
+                        int nextEffS = targetEffS - 1;
+                        int nextD = Math.Max(targetD, ComputePass2MinTargetDecay(baseD, nextEffS, gateRefSec));
+                        double nextDrop = MeasureCandidateDropDb(nextD, nextEffS);
                         if (nextDrop <= attenDb + 1.5 && nextDrop - dropDb >= 0.5)
                         {
-                            targetS = nextS;
+                            targetEffS = nextEffS;
                             targetD = nextD;
                             dropDb = nextDrop;
                         }
@@ -866,18 +879,19 @@ public static class SidFontPostOptimizer
                     }
                     achievedDropDb = Math.Max(0.0, dropDb);
                 }
-                else if (targetS < baseS)
+                else if (targetEffS < baseEffS)
                 {
-                    achievedDropDb = Math.Max(0.0, 20.0 * Math.Log10(baseS / Math.Max(1.0, targetS)));
+                    achievedDropDb = Math.Max(0.0, 20.0 * Math.Log10(baseEffS / Math.Max(1.0, targetEffS)));
                 }
 
-                // Never destroy a patch's ADSR envelope when closed-loop measurement proves the
-                // candidate delivers negligible actual attenuation (< 0.75 dB).
+                // Map chosen hardware effective sustain back to the highest raw S producing it so
+                // PrimaryLayerVol scaling never writes no-op SR reductions.
+                int targetRawS = targetEffS < baseEffS ? CanonicalRawSForEffS(targetEffS) : baseS;
                 bool commitShape = !hasClosedLoop || achievedDropDb >= 0.75;
                 if (commitShape)
                 {
-                    if (targetS < baseS)
-                        ins.Sr = (byte)((targetS << 4) | baseR);
+                    if (targetRawS < baseS)
+                        ins.Sr = (byte)((targetRawS << 4) | baseR);
                     if (targetD < baseD)
                         ins.Ad = (byte)((baseA << 4) | targetD);
                 }
@@ -888,17 +902,17 @@ public static class SidFontPostOptimizer
             }
             else if (baseD >= 5)
             {
-                // BaseS == 0 (AD pluck) or BaseS == 1 (already minimum non-zero sustain):
+                // EffectiveS(BaseS) <= 1 (AD pluck or already minimum non-zero hardware sustain):
                 // shorten Decay proportionally while NEVER raising Attack (preserves transient).
                 int dDrop = Math.Clamp((int)Math.Round(attenDb / 3.5), 1, Math.Max(1, baseD - 3));
                 int targetD = Math.Max(3, baseD - dDrop);
                 if (hasClosedLoop && targetD < baseD)
                 {
-                    double dropDb = MeasureCandidateDropDb(targetD, baseS);
+                    double dropDb = MeasureCandidateDropDb(targetD, baseEffS);
                     while (dropDb > attenDb + 1.5 && targetD < baseD)
                     {
                         int nextD = targetD + 1;
-                        double nextDrop = MeasureCandidateDropDb(nextD, baseS);
+                        double nextDrop = MeasureCandidateDropDb(nextD, baseEffS);
                         if (Math.Abs(nextDrop - attenDb) <= Math.Abs(dropDb - attenDb))
                         {
                             targetD = nextD;

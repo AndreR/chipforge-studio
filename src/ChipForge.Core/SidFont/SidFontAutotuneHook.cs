@@ -1468,21 +1468,17 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
     }
 
     /// <summary>
-    /// Returns true for 1-layer <c>same_chip_2v</c>/<c>same_chip_3v</c> tiers whose single layer carries
-    /// hardware RingMod/HardSync bits (<c>0x02</c>/<c>0x04</c>) without an exported modulator partner voice.
-    /// Exporting such a tier verbatim causes the carrier voice to modulate against whatever unrelated
-    /// voice happens to occupy <c>(ch + 2) % 3</c>.
+    /// Returns true for any tier carrying hardware RingMod/HardSync bits (<c>0x02</c>/<c>0x04</c>) because
+    /// the current GT2/SNG export pipeline (<c>ExportResolvedTier</c> + <c>ApplyDualVoiceLayering</c>)
+    /// does not yet reserve or drive the required <c>(ch + 2) % 3</c> modulator partner voice.
     /// </summary>
-    internal static bool IsUnexportableSingleLayerRingSync(SidFontTier tier) =>
-        tier.Layers.Count == 1
-        && (string.Equals(tier.Kind, SidFontTierKinds.SameChip2v, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(tier.Kind, SidFontTierKinds.SameChip3v, StringComparison.OrdinalIgnoreCase))
-        && tier.Layers[0].HasModBits();
+    internal static bool IsUnexportableRingSyncTier(SidFontTier tier) =>
+        tier.Layers.Any(l => l.HasModBits());
 
     /// <summary>
     /// Wraps <see cref="SidFontStack.SelectBestTier"/> for real GT2/SNG export, filtering out
-    /// unexportable 1-layer RingMod/HardSync <c>same_chip_2v/3v</c> tiers while keeping
-    /// <see cref="SidFontStack.SelectBestTier"/> untouched for pure library queries and tests.
+    /// unexportable RingMod/HardSync tiers while keeping <see cref="SidFontStack.SelectBestTier"/>
+    /// untouched for pure library queries and tests.
     /// </summary>
     internal static SidFontTierSelection? SelectExportableBestTier(
         SidFontCell cell,
@@ -1495,10 +1491,10 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
     {
         var sel = SidFontStack.SelectBestTier(
             cell, availableVoices, availableChips, filterAllowed, maxWtRows, preferredTierKind, maxVoicesPerChip);
-        if (sel is null || !IsUnexportableSingleLayerRingSync(sel.Tier))
+        if (sel is null || !IsUnexportableRingSyncTier(sel.Tier))
             return sel;
 
-        var exportableTiers = cell.Tiers.Where(t => !IsUnexportableSingleLayerRingSync(t)).ToList();
+        var exportableTiers = cell.Tiers.Where(t => !IsUnexportableRingSyncTier(t)).ToList();
         if (exportableTiers.Count == 0)
             return null;
         var filteredCell = cell with { Tiers = exportableTiers };
@@ -1517,6 +1513,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             && !sel.Tier.NeedsFilter
             && sel.Tier.Layers.Count > 0
             && !SidFontArchive.TierHasNoWaveform(sel.Tier)
+            && !IsUnexportableRingSyncTier(sel.Tier)
             && sel.Tier.Layers[0].ResolveFilter().FiltEnabled == 0;
 
         static SidFontTierSelection? SelectHealthyDry1v(SidFontCell cell, string[] chips, int maxWt)
@@ -1531,7 +1528,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             if (IsHealthyDry1v(direct))
                 return direct;
 
-            var healthyTiers = cell.Tiers.Where(t => !SidFontArchive.TierHasNoWaveform(t)).ToList();
+            var healthyTiers = cell.Tiers.Where(t => !SidFontArchive.TierHasNoWaveform(t) && !IsUnexportableRingSyncTier(t)).ToList();
             if (healthyTiers.Count == 0 || healthyTiers.Count == cell.Tiers.Count)
                 return null;
             var filtered = cell with { Tiers = healthyTiers };

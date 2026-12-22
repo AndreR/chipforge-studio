@@ -429,6 +429,7 @@ fn scan_spectral_and_roughness(
     domain: FaultDomain,
     is_arp_frame: impl Fn(usize) -> bool,
     is_perc_frame: impl Fn(usize) -> bool,
+    is_boundary_frame: impl Fn(usize) -> bool,
     regs_at: impl Fn(usize) -> ([u8; 7], [u8; 4], i32),
     hits: &mut Vec<RawDefectHit>,
 ) {
@@ -444,8 +445,9 @@ fn scan_spectral_and_roughness(
         let sf = (t as u64) * hop_f;
         let ef = sf + hop_f;
 
-        // Roughness (suppressed on VALID_CHIP_ARPEGGIO and unpitched drums)
-        if !is_arp && grid.roughness_asper[t] > 0.48 {
+        // Roughness (suppressed on VALID_CHIP_ARPEGGIO, unpitched drums, and physical gate-transition
+        // onset/release transients so rapid pure-wave staccato retriggers are not mistaken for beating).
+        if !is_arp && grid.roughness_asper[t] > 0.48 && !is_boundary_frame(t) {
             let sev = if grid.roughness_asper[t] > 0.85 {
                 Severity::High
             } else {
@@ -692,6 +694,7 @@ pub fn analyze_wav_diagnostics(
         domain,
         |_| false,
         |_| false,
+        |_| false,
         |_| ([0; 7], [0; 4], -1),
         &mut hits,
     );
@@ -912,6 +915,52 @@ pub fn analyze_sng_diagnostics(
             &mut hits,
         );
 
+        // Precompute physical gate-transition onset/release transient mask (<= min(20 ms, 25% note_dur))
+        // once per voice in O(num_frames + num_snapshots) so short notes (< 210 ms) remain covered
+        // and consecutive same-pitch retriggers are detected cleanly.
+        let mut is_gate_transient = vec![false; grid.num_frames];
+        if !sid.tick_snapshots.is_empty() && grid.hop_frames > 0 {
+            let max_transient_f = ((0.020 * sr as f64).round() as usize).max(1);
+            let mut prev_gate = false;
+            let mut cur_start_f = 0usize;
+            let mark_interval = |mask: &mut [bool], f_start: usize, f_end: usize| {
+                let dur_f = f_end.saturating_sub(f_start);
+                if dur_f == 0 || mask.is_empty() {
+                    return;
+                }
+                let tr_f = max_transient_f.min((dur_f / 4).max(grid.hop_frames));
+                let on_lo = f_start / grid.hop_frames;
+                let on_hi = ((f_start + tr_f) / grid.hop_frames).min(mask.len() - 1);
+                if on_lo <= on_hi {
+                    for m in &mut mask[on_lo..=on_hi] {
+                        *m = true;
+                    }
+                }
+                let off_lo = f_end.saturating_sub(tr_f) / grid.hop_frames;
+                let off_hi = (f_end / grid.hop_frames).min(mask.len() - 1);
+                if off_lo <= off_hi {
+                    for m in &mut mask[off_lo..=off_hi] {
+                        *m = true;
+                    }
+                }
+            };
+            let mut prev_end_f = 0usize;
+            for snap in &sid.tick_snapshots {
+                let (vr, _, _) = voice_regs(Some(snap), v);
+                let gate = (vr[4] & 0x01) != 0;
+                if gate && !prev_gate {
+                    cur_start_f = prev_end_f;
+                } else if !gate && prev_gate {
+                    mark_interval(&mut is_gate_transient, cur_start_f, snap.end_frame);
+                }
+                prev_gate = gate;
+                prev_end_f = snap.end_frame;
+            }
+            if prev_gate {
+                mark_interval(&mut is_gate_transient, cur_start_f, prev_end_f);
+            }
+        }
+
         scan_spectral_and_roughness(
             &grid,
             &active,
@@ -935,6 +984,7 @@ pub fn analyze_sng_diagnostics(
                 let (vr, _, _) = voice_regs(Some(s), v);
                 (vr[4] & 0x80) != 0 && (vr[4] & 0x70) == 0
             },
+            |t| is_gate_transient.get(t).copied().unwrap_or(false),
             |t| {
                 let f = t * grid.hop_frames + grid.hop_frames / 2;
                 voice_regs(find_tick_snapshot(&sid.tick_snapshots, f), v)

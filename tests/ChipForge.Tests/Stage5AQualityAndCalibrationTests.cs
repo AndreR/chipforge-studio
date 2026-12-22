@@ -230,8 +230,8 @@ public sealed class Stage5AQualityAndCalibrationTests
             Tiers = [rmTier, cleanTier],
         };
 
-        Assert.True(SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(rmTier));
-        Assert.False(SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(cleanTier));
+        Assert.True(SidFontAutotuneHook.IsUnexportableRingSyncTier(rmTier));
+        Assert.False(SidFontAutotuneHook.IsUnexportableRingSyncTier(cleanTier));
 
         var sel = SidFontAutotuneHook.SelectExportableBestTier(cell, availableVoices: 3, availableChips: ["8580"], filterAllowed: true);
         Assert.NotNull(sel);

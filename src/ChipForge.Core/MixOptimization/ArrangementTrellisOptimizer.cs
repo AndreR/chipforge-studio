@@ -963,7 +963,7 @@ public static class ArrangementTrellisOptimizer
                 float filtLoss = float.PositiveInfinity;
                 foreach (var t in localCell.Tiers)
                 {
-                    if (!IsTierCompatibleWithChipModels(t, chipModels))
+                    if (!IsTierCompatibleWithChipModels(t, chipModels) || SidFontAutotuneHook.IsUnexportableRingSyncTier(t))
                         continue;
                     if (string.Equals(t.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase))
                         dryLoss = Math.Min(dryLoss, SidFontQualityGate.ComputeCompositeScore(t));
@@ -982,7 +982,7 @@ public static class ArrangementTrellisOptimizer
                     string.Equals(t.Kind, preferredKind, StringComparison.OrdinalIgnoreCase)
                     && t.Layers.Count > 0
                     && (!t.NeedsFilter || filterAllowed)
-                    && !SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(t)
+                    && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                     && IsTierCompatibleWithChipModels(t, chipModels));
 
                 foreach (string kind in CandidateTierOrder)
@@ -1002,7 +1002,7 @@ public static class ArrangementTrellisOptimizer
                     var tier = localCell.Tiers
                         .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
                             && (!t.NeedsFilter || filterAllowed)
-                            && !SidFontAutotuneHook.IsUnexportableSingleLayerRingSync(t)
+                            && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                             && IsTierCompatibleWithChipModels(t, chipModels))
                         .OrderBy(SidFontQualityGate.ComputeCompositeScore)
                         .ThenBy(t => t.Loss)
@@ -1069,10 +1069,14 @@ public static class ArrangementTrellisOptimizer
                         string.Equals(t.Kind, preferredKind, StringComparison.OrdinalIgnoreCase)
                         && t.Layers.Count > 0
                         && (!t.NeedsFilter || filterAllowed)
+                        && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                         && IsTierCompatibleWithChipModels(t, chipModels));
 
                     var localBestCompat = localCell.Tiers
-                        .Where(t => t.Layers.Count > 0 && (!t.NeedsFilter || filterAllowed) && IsTierCompatibleWithChipModels(t, chipModels))
+                        .Where(t => t.Layers.Count > 0
+                            && (!t.NeedsFilter || filterAllowed)
+                            && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
+                            && IsTierCompatibleWithChipModels(t, chipModels))
                         .OrderBy(SidFontQualityGate.ComputeCompositeScore)
                         .ThenBy(t => t.Loss)
                         .FirstOrDefault();
@@ -1080,6 +1084,7 @@ public static class ArrangementTrellisOptimizer
                     var localDryTier = localCell.Tiers
                         .Where(t => string.Equals(t.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
                             && t.Layers.Count > 0
+                            && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                             && IsTierCompatibleWithChipModels(t, chipModels))
                         .OrderBy(SidFontQualityGate.ComputeCompositeScore)
                         .ThenBy(t => t.Loss)
@@ -1105,6 +1110,7 @@ public static class ArrangementTrellisOptimizer
                         var uTier = unifiedCell.Tiers
                             .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
                                 && (!t.NeedsFilter || filterAllowed)
+                                && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                                 && IsTierCompatibleWithChipModels(t, chipModels))
                             .OrderBy(SidFontQualityGate.ComputeCompositeScore)
                             .ThenBy(t => t.Loss)
@@ -1123,6 +1129,7 @@ public static class ArrangementTrellisOptimizer
                             .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
                                 && t.Layers.Count > 0
                                 && (!t.NeedsFilter || filterAllowed)
+                                && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                                 && IsTierCompatibleWithChipModels(t, chipModels))
                             .OrderBy(t => t.Loss)
                             .FirstOrDefault() ?? localBestCompat;

@@ -625,7 +625,8 @@ public static partial class Stage3Fx
         ChannelAudibilityMap? audibilityMap = null,
         bool[][]? chTailRing = null,
         SongTables? tables = null,
-        int multispeed = 1)
+        int multispeed = 1,
+        double? secPerRow = null)
     {
         int numCh = chRows.Length;
         var mutableInsts = instruments as List<InstrumentDef>;
@@ -824,15 +825,35 @@ public static partial class Stage3Fx
                     int layerPitch = rawLayerPitch;
                     int bNote = MidiParser.MidiPitchToGt(layerPitch, instMaxWtRel.GetValueOrDefault(spec.InstId, 0));
 
+                    int bBaseS = bDef.BaseS;
+                    int bBaseR = bDef.BaseR;
+                    double layerGain = Math.Clamp(spec.LayerVol, (byte)1, (byte)15) / 15.0;
+                    // On shared-$D418 (VOL=15) hardware, Sustain scaling only attenuates the post-Decay plateau;
+                    // Attack and Decay always sweep through 0xFF (full chip master volume). Simulate the continuous
+                    // MOS ADSR envelope through a 100 ms Zwicker loudness-integration window and skip the layer if
+                    // shared-$D418 hardware overshoots the tuned layer_vol target by > 6 dB (4x integrated energy).
+                    if (spec.LayerVol < 15)
+                    {
+                        double effSecPerRow = secPerRow is > 0.0
+                            ? secPerRow.Value
+                            : ticksPerRow / (50.0 * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed)));
+                        double evDurSec = Math.Max(0.02, (r1 - r) * effSecPerRow);
+                        int bA = (bDef.Ad >> 4) & 0x0F;
+                        int bD = bDef.Ad & 0x0F;
+                        int scSHw = bBaseS > 0 ? Math.Max(1, Math.Min(bBaseS, (int)Math.Round(bBaseS * layerGain))) : 0;
+                        double attSec = FilterMaskAndCoherencePrimitives.SidAttackSecTable[bA];
+                        double decTotalSec = SidRelSecTable[bD];
+                        double maxExcessRatio = ComputeSharedVolOvershootRatio(attSec, decTotalSec, bBaseS, scSHw, layerGain, evDurSec);
+                        if (maxExcessRatio > 4.0)
+                            continue;
+                    }
+
                     if (spec.CrossChip)
                         usedChips.Add(DualSid.SidChipOf(cbChosen));
 
                     chRows[cbChosen][r].Note = (byte)bNote;
                     chRows[cbChosen][r].Inst = (byte)spec.InstId;
 
-                    int bBaseS = bDef.BaseS;
-                    int bBaseR = bDef.BaseR;
-                    double layerGain = Math.Clamp(spec.LayerVol, (byte)1, (byte)15) / 15.0;
                     double effDyn = cDyn * layerGain;
                     int scaledSr = -1;
                     if (bBaseS >= 2 && effDyn < 0.92)
@@ -909,6 +930,8 @@ public static partial class Stage3Fx
                         PortaTime = ev.PortaTime,
                         PortaSourceNote = ev.PortaSourceNote,
                         IsLayerSecondary = true,
+                        PrimaryChannel = ch,
+                        ParentEvent = ev,
                     };
                     for (int k = r; k < r1; k++)
                     {
@@ -1159,5 +1182,56 @@ public static partial class Stage3Fx
         }
 
         return injected;
+    }
+
+    /// <summary>
+    /// Computes the peak ratio of hardware shared-$D418 (VOL=15) integrated energy to desired
+    /// <paramref name="layerGain"/>-scaled energy through a 100 ms Zwicker loudness-integration window.
+    /// Uses continuous MOS Attack and Decay ramps without step cutoffs on attack, decay, or note duration.
+    /// </summary>
+    private static double ComputeSharedVolOvershootRatio(
+        double attSec,
+        double decTotalSec,
+        int baseS,
+        int hwS,
+        double layerGain,
+        double evDurSec)
+    {
+        static double SampleMosEnv(double t, double att, double decTotal, int sustainNibble)
+        {
+            double sLvl = sustainNibble / 15.0;
+            if (att > 1e-6 && t < att)
+                return t / att;
+            if (sLvl >= 1.0 || decTotal <= 1e-6)
+                return 1.0;
+            double td = Math.Max(0.0, t - att);
+            // Continuous exponential decay scaled to match MOS 6581/8580 full-range 255->0 duration.
+            double rate = 4.605170185988091 / decTotal; // ln(100) / T_full
+            return sLvl + (1.0 - sLvl) * Math.Exp(-rate * td);
+        }
+
+        double horizon = Math.Min(evDurSec, Math.Max(0.10, attSec + decTotalSec));
+        int steps = Math.Clamp((int)Math.Ceiling(horizon / 0.005), 16, 200);
+        double dt = horizon / steps;
+        double alpha = 1.0 - Math.Exp(-dt / 0.10); // 100 ms Zwicker temporal integration constant
+        double eHw = 0.0;
+        double eWant = 0.0;
+        double maxRatio = 1.0;
+        double gainSq = layerGain * layerGain;
+        for (int i = 0; i < steps; i++)
+        {
+            double t = (i + 0.5) * dt;
+            double envHw = SampleMosEnv(t, attSec, decTotalSec, hwS);
+            double envWant = SampleMosEnv(t, attSec, decTotalSec, baseS);
+            eHw += alpha * (envHw * envHw - eHw);
+            eWant += alpha * (gainSq * envWant * envWant - eWant);
+            if (eWant > 1e-9)
+            {
+                double r = eHw / eWant;
+                if (r > maxRatio)
+                    maxRatio = r;
+            }
+        }
+        return maxRatio;
     }
 }

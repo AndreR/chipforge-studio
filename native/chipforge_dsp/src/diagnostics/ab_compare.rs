@@ -395,6 +395,21 @@ pub fn analyze_ab_diagnostics(
     let mut c_in = vec![0.0_f32; chroma_fft_n];
     let mut c_spec = c_r2c.make_output_vec();
 
+    // Pre-bucket audible MIDI notes per channel once (sorted by start_sec) to avoid O(16 * num_hops * N) scans.
+    let mut notes_by_ch: [Vec<(f64, f64, i32, i32)>; 16] = std::array::from_fn(|_| Vec::new());
+    for n in midi_notes {
+        if n.vel <= 5 {
+            continue;
+        }
+        let ch = n.channel.clamp(0, 15) as usize;
+        let s0 = n.start_sec as f64;
+        let s1 = s0 + n.dur_sec as f64;
+        notes_by_ch[ch].push((s0, s1, n.pitch, n.vel));
+    }
+    for bucket in &mut notes_by_ch {
+        bucket.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
     // 3. Stereo-aware Simultaneous Masking (`MASKED_IN_MIX`, `OVERPOWERING_IN_MIX`) +
     //    Channel-wise `OCTAVE_OR_ARP_ERROR`, `ENVELOPE_MISMATCH`, `TIMBRE_CLASH`.
     let mut chroma_cos_sum = 0.0_f64;
@@ -641,13 +656,43 @@ pub fn analyze_ab_diagnostics(
                     }
                 }
 
-                // Monophonic octave/semitone error (explicitly catches ±12 octave errors where chroma = 1.0!).
+                // Octave/semitone pitch error (explicitly catches ±12 octave errors where chroma = 1.0!).
+                // On monophonic frames compare YIN f0 directly against SF2 YIN f0.
+                // On polyphonic frames compare confident SID YIN f0 against ALL active reference MIDI note
+                // pitches on this channel so octave-transposed chords/lines are still caught without
+                // penalizing valid inner chord voices.
+                let t_sec_ch = (center as f64) / (sr as f64);
                 let rp = ref_psy.pitch.get(t).copied().unwrap_or_default();
                 let sp = s_psy.pitch.get(t).copied().unwrap_or_default();
-                if rp.confidence > 0.70 && sp.confidence > 0.70 && rp.f0_hz > 50.0 && sp.f0_hz > 50.0 {
-                    let is_arp = s_psy.is_valid_arpeggio.get(t).copied().unwrap_or(false);
-                    if !is_arp {
-                        let delta_st = 12.0 * (sp.f0_hz / rp.f0_hz).log2();
+                let is_arp = s_psy.is_valid_arpeggio.get(t).copied().unwrap_or(false);
+                if !is_arp && sp.confidence > 0.70 && sp.f0_hz > 50.0 {
+                    let mut active_cnt = 0usize;
+                    let mut min_note_delta_st = f32::INFINITY;
+                    let sp_midi = 69.0 + 12.0 * (sp.f0_hz / 440.0).log2();
+                    for &(s0, s1, pitch, _vel) in &notes_by_ch[ch] {
+                        if s0 > t_sec_ch {
+                            break;
+                        }
+                        if t_sec_ch <= s1 {
+                            active_cnt += 1;
+                            let d = (sp_midi - pitch as f32).abs();
+                            if d < min_note_delta_st {
+                                min_note_delta_st = d;
+                            }
+                        }
+                    }
+                    let pitch_err_st = if active_cnt <= 1 {
+                        if rp.confidence > 0.70 && rp.f0_hz > 50.0 {
+                            Some(12.0 * (sp.f0_hz / rp.f0_hz).log2())
+                        } else {
+                            None
+                        }
+                    } else if min_note_delta_st.is_finite() {
+                        Some(min_note_delta_st)
+                    } else {
+                        None
+                    };
+                    if let Some(delta_st) = pitch_err_st {
                         if delta_st.abs() >= 0.8 {
                             let snap = find_tick_snapshot(&sid.tick_snapshots, f0 as usize);
                             let (vr, fr, r_idx) = if target_v >= 0 {
@@ -671,8 +716,8 @@ pub fn analyze_ab_diagnostics(
                                 row_idx: r_idx,
                                 value: delta_st,
                                 threshold: 0.8,
-                                freq_lo_hz: rp.f0_hz.min(sp.f0_hz),
-                                freq_hi_hz: rp.f0_hz.max(sp.f0_hz),
+                                freq_lo_hz: if active_cnt <= 1 { rp.f0_hz.min(sp.f0_hz) } else { sp.f0_hz },
+                                freq_hi_hz: if active_cnt <= 1 { rp.f0_hz.max(sp.f0_hz) } else { sp.f0_hz },
                                 target_regs: vr,
                                 chip_filter_regs: fr,
                             });
@@ -1004,9 +1049,10 @@ pub fn analyze_ab_diagnostics(
         1.0
     };
 
-    // Symmetric active voice-seconds on the shared -16 LUFS ERB power grid (-40 dBFS floor, matching psycho.rs).
-    // Deduplicates Dual-Voice-Layering duplicates on SID and compares against polyphony-aware active SF2 voices.
-    const DUTY_ERB_FLOOR: f32 = 1e-4;
+    // Symmetric active voice-seconds on the shared -16 LUFS ERB power grid (-60 dBFS floor,
+    // 10 dB above psycho.rs's -70 dBFS quiet floor). Apportions per-channel SF2 ERB energy across
+    // concurrent notes by quadratic MIDI velocity share (vel^2 / sum_vel^2) instead of hard cutoffs.
+    const DUTY_ERB_FLOOR: f32 = 1e-6;
     let mut sid_active_hops = 0usize;
     let mut seen_sid_pitches = Vec::with_capacity(n_ch);
     for t in 0..num_hops {
@@ -1037,7 +1083,7 @@ pub fn analyze_ab_diagnostics(
 
     let mut ref_active_hops = 0usize;
     let mut seen_ref_pitches: Vec<i32> = Vec::with_capacity(16);
-    let mut seen_ref_chs: Vec<i32> = Vec::with_capacity(16);
+    let mut active_notes_tmp: Vec<(i32, f32)> = Vec::with_capacity(16);
     for t in 0..num_hops {
         let mut cnt = 0usize;
         if midi_notes.is_empty() {
@@ -1051,51 +1097,53 @@ pub fn analyze_ab_diagnostics(
         } else {
             let t_sec = ((t * hop_frames + hop_frames / 2) as f64) / (sr as f64);
             seen_ref_pitches.clear();
-            seen_ref_chs.clear();
-            let mut has_drum_hit = false;
-            for n in midi_notes {
-                if n.vel <= 5 || t_sec < n.start_sec as f64 || t_sec > (n.start_sec + n.dur_sec) as f64 {
+            for ch in 0..16 {
+                if cnt >= max_voices {
+                    break;
+                }
+                let Some(ref g) = ref_erb[ch] else {
+                    continue;
+                };
+                let ch_erb_sum: f32 = g[t].iter().sum();
+                if ch_erb_sum <= DUTY_ERB_FLOOR {
                     continue;
                 }
-                let ch = n.channel.clamp(0, 15) as usize;
-                let ref_ch_active = ref_erb[ch]
-                    .as_ref()
-                    .is_some_and(|g| g[t].iter().sum::<f32>() > DUTY_ERB_FLOOR);
-                if !ref_ch_active {
-                    continue;
-                }
-                if !seen_ref_chs.contains(&n.channel) {
-                    seen_ref_chs.push(n.channel);
-                }
-                if n.channel == 9 {
-                    if !has_drum_hit {
-                        has_drum_hit = true;
-                        cnt += 1;
+                active_notes_tmp.clear();
+                let mut sum_vel_sq = 0.0_f32;
+                for &(s0, s1, pitch, vel) in &notes_by_ch[ch] {
+                    if s0 > t_sec {
+                        break;
                     }
-                    continue;
+                    if t_sec <= s1 {
+                        let v_sq = (vel as f32) * (vel as f32);
+                        sum_vel_sq += v_sq;
+                        // Combine overlapping unison note-ons on the same pitch before floor comparison.
+                        if let Some(entry) = active_notes_tmp.iter_mut().find(|(p, _)| *p == pitch) {
+                            entry.1 += v_sq;
+                        } else {
+                            active_notes_tmp.push((pitch, v_sq));
+                        }
+                    }
                 }
-                if !seen_ref_pitches.contains(&n.pitch) {
-                    seen_ref_pitches.push(n.pitch);
+                if active_notes_tmp.is_empty() {
+                    // Sounding SF2 release tail on a channel that still clears the shared ERB floor.
                     cnt += 1;
-                    if cnt >= max_voices {
-                        break;
-                    }
+                    continue;
                 }
-            }
-            // Account for sounding SF2 release tails on channels that still clear the shared ERB floor
-            // even after note-off (matching SID release-tail counting above).
-            if cnt < max_voices {
-                for ch in 0..16 {
-                    if cnt >= max_voices {
-                        break;
-                    }
-                    let ch_i = ch as i32;
-                    if seen_ref_chs.contains(&ch_i) {
+                if ch == 9 {
+                    cnt += 1;
+                    continue;
+                }
+                for &(pitch, v_sq) in &active_notes_tmp {
+                    let note_erb = ch_erb_sum * (v_sq / sum_vel_sq.max(1.0));
+                    if note_erb <= DUTY_ERB_FLOOR {
                         continue;
                     }
-                    if let Some(ref g) = ref_erb[ch] {
-                        if g[t].iter().sum::<f32>() > DUTY_ERB_FLOOR {
-                            cnt += 1;
+                    if !seen_ref_pitches.contains(&pitch) {
+                        seen_ref_pitches.push(pitch);
+                        cnt += 1;
+                        if cnt >= max_voices {
+                            break;
                         }
                     }
                 }

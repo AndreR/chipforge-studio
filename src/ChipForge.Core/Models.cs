@@ -101,6 +101,8 @@ public sealed class QuantizedEvent
     public bool IsCodaSynth { get; set; }
     public bool IsDrum { get; set; }
     public bool IsLayerSecondary { get; set; }
+    public int? PrimaryChannel { get; set; }
+    public QuantizedEvent? ParentEvent { get; set; }
     public bool IsOuvert { get; set; }
     public bool IsReverbEcho { get; set; }
     public bool IsRingmodMod { get; set; }
@@ -156,6 +158,8 @@ public sealed class QuantizedEvent
         IsCodaSynth = IsCodaSynth,
         IsDrum = IsDrum,
         IsLayerSecondary = IsLayerSecondary,
+        PrimaryChannel = PrimaryChannel,
+        ParentEvent = ParentEvent,
         IsOuvert = IsOuvert,
         IsReverbEcho = IsReverbEcho,
         IsRingmodMod = IsRingmodMod,

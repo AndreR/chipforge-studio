@@ -2085,7 +2085,7 @@ public static partial class ChannelAllocator
         {
             Stage3Fx.ApplyDualVoiceLayering(
                 chRows, chActiveEv, chInstAt, totalRows, instruments, instMaxWtRel,
-                audibilityMap, chTailRing, tables, multispeed);
+                audibilityMap, chTailRing, tables, multispeed, secPerRow);
         }
 
         if (!(effVoiceAlloc == "poly" && reverb is null && polySpillCount > 0))

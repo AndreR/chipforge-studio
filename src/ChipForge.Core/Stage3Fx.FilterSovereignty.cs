@@ -176,13 +176,33 @@ public static partial class Stage3Fx
         }
     }
 
+    private static void RescaleCmdSetSrForDryTwin(ref TrackerRow row, InstrumentDef oldDef, InstrumentDef dryDef)
+    {
+        if (row.Cmd != Gt2Constants.CmdSetSr)
+            return;
+        if (oldDef.BaseS > 0 && dryDef.BaseS > 0)
+        {
+            int oldScaledS = (row.Data >> 4) & 0x0F;
+            double ratio = Math.Clamp(oldScaledS / (double)oldDef.BaseS, 0.0, 1.0);
+            int newS = Math.Clamp((int)Math.Round(dryDef.BaseS * ratio), 1, dryDef.BaseS);
+            if (newS < dryDef.BaseS)
+            {
+                row.Data = (byte)((newS << 4) | dryDef.BaseR);
+                return;
+            }
+        }
+        row.Cmd = Gt2Constants.CmdNone;
+        row.Data = 0;
+    }
+
     private static void ClearOrphanSubLayerNotes(
         TrackerRow[][] chRows,
-        QuantizedEvent?[][] chActiveEv,
+        QuantizedEvent?[][]? chActiveEv,
         int totalRows,
         int primaryCh,
         int rStart,
-        InstrumentDef origInsDef)
+        InstrumentDef origInsDef,
+        IReadOnlyList<InstrumentDef> instruments)
     {
         HashSet<int>? orphanSubIds = null;
         if (origInsDef.DrumLayerInstId > 0)
@@ -207,21 +227,60 @@ public static partial class Stage3Fx
         if (orphanSubIds is not { Count: > 0 })
             return;
 
+        QuantizedEvent? primaryEv = chActiveEv is not null && primaryCh < chActiveEv.Length && rStart < chActiveEv[primaryCh].Length
+            ? chActiveEv[primaryCh][rStart]
+            : null;
+        int primaryChip = DualSid.SidChipOf(primaryCh);
+
         for (int oc = 0; oc < chRows.Length; oc++)
         {
             if (oc == primaryCh)
                 continue;
-            if (!orphanSubIds.Contains(chRows[oc][rStart].Inst))
+            int candInstId = chRows[oc][rStart].Inst;
+            if (candInstId <= 0)
                 continue;
-            var secEv = chActiveEv[oc][rStart];
-            if (secEv is not null && !secEv.IsLayerSecondary)
+            var candDef = candInstId <= instruments.Count ? instruments[candInstId - 1] : null;
+            bool idMatches = orphanSubIds.Contains(candInstId)
+                || (candDef is { BakedFromInstId: > 0 } && orphanSubIds.Contains(candDef.BakedFromInstId));
+            if (!idMatches)
                 continue;
 
+            var secEv = chActiveEv is not null && oc < chActiveEv.Length ? chActiveEv[oc][rStart] : null;
+            if (secEv is not null)
+            {
+                if (!secEv.IsLayerSecondary)
+                    continue;
+                bool ownedByPrimary = secEv.ParentEvent is not null
+                    ? (primaryEv is not null && ReferenceEquals(secEv.ParentEvent, primaryEv))
+                    : secEv.PrimaryChannel is int pc
+                        ? pc == primaryCh
+                        : (primaryEv is null || (secEv.Trk == primaryEv.Trk && secEv.R0 == primaryEv.R0));
+                if (!ownedByPrimary)
+                    continue;
+            }
+            else if (chActiveEv is not null)
+            {
+                // Stage2Percussion writes SL1/SL2 drum companions without populating chActiveEv;
+                // allow cleanup only for explicit percussion sub-layer instruments belonging to origInsDef.
+                bool isDrumCompanion = origInsDef.IsPercussion
+                    && candDef is { IsPercussion: true }
+                    && IsSubLayerInstName(candDef.Name);
+                if (!isDrumCompanion)
+                    continue;
+            }
+            else
+            {
+                // Without event ownership metadata, only clear explicit SLx sub-layers on the same chip.
+                if (DualSid.SidChipOf(oc) != primaryChip || candDef is null || !IsSubLayerInstName(candDef.Name))
+                    continue;
+            }
+
             ClearOrphanSubLayerRow(chRows[oc], rStart);
-            chActiveEv[oc][rStart] = null;
+            if (chActiveEv is not null && oc < chActiveEv.Length)
+                chActiveEv[oc][rStart] = null;
             for (int rr = rStart + 1; rr < totalRows; rr++)
             {
-                if (secEv is not null && ReferenceEquals(chActiveEv[oc][rr], secEv))
+                if (secEv is not null && chActiveEv is not null && oc < chActiveEv.Length && ReferenceEquals(chActiveEv[oc][rr], secEv))
                 {
                     ClearOrphanSubLayerRow(chRows[oc], rr);
                     chActiveEv[oc][rr] = null;
@@ -561,7 +620,12 @@ public static partial class Stage3Fx
                             chRows[ch][r].Inst = (byte)dryFb.DryInstId;
                             emittedCurInst[lc] = dryFb.DryInstId;
                             if (origId >= 1 && origId <= instruments.Count)
-                                ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, r, instruments[origId - 1]);
+                            {
+                                var oldDef = instruments[origId - 1];
+                                if (dryFb.DryInstId >= 1 && dryFb.DryInstId <= instruments.Count)
+                                    RescaleCmdSetSrForDryTwin(ref chRows[ch][r], oldDef, instruments[dryFb.DryInstId - 1]);
+                                ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, r, oldDef, instruments);
+                            }
                         }
                     }
                     else if (row.Inst == 0 && origCurInst[lc] > 0 && emittedCurInst[lc] != origCurInst[lc])
@@ -1262,10 +1326,15 @@ public static partial class Stage3Fx
                             chRows[ch][rStart].Inst = (byte)fb.DryInstId;
                             activeDrySub[lc] = fb.DryInstId;
 
-                            // Clean up orphaned SL1/SL2 secondary-layer notes already placed by Stage3Fx.ApplyDualVoiceLayering
-                            // whenever Viterbi replaces a multi-voice filtered primary with its 1V DryTwin.
                             if (origId >= 1 && origId <= instruments.Count)
-                                ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, rStart, instruments[origId - 1]);
+                            {
+                                var oldDef = instruments[origId - 1];
+                                if (fb.DryInstId >= 1 && fb.DryInstId <= instruments.Count)
+                                    RescaleCmdSetSrForDryTwin(ref chRows[ch][rStart], oldDef, instruments[fb.DryInstId - 1]);
+                                // Clean up orphaned SL1/SL2 secondary-layer notes already placed by Stage3Fx.ApplyDualVoiceLayering
+                                // whenever Viterbi replaces a multi-voice filtered primary with its 1V DryTwin.
+                                ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, rStart, oldDef, instruments);
+                            }
                         }
                     }
 
@@ -2629,7 +2698,7 @@ public static partial class Stage3Fx
         // Hardware Zero-Conflict Enforcement: guarantee that no single row on this SID chip
         // simultaneously triggers 2+ distinct FtPtrs (via 0x0A CmdSetFilterPtr and/or note-on FtPtr).
         if (totalRows > 0)
-            EnforceChipZeroFilterConflictsInternal(chRows, totalRows, instruments, tables, chipChTuple, dryMap);
+            EnforceChipZeroFilterConflictsInternal(chRows, totalRows, instruments, tables, chipChTuple, dryMap, chActiveEv);
 
         // Ensure Row 0 has up to TWO free FX slots so 0x0A, 0x0F, and 0x0D can all fire on Row 0:
         if (totalRows > 0)
@@ -2717,7 +2786,8 @@ public static partial class Stage3Fx
         List<InstrumentDef> instruments,
         SongTables tables,
         (int C0, int C1, int C2)? chipChTuple,
-        IReadOnlyDictionary<int, DryTwinFallback>? dryMap)
+        IReadOnlyDictionary<int, DryTwinFallback>? dryMap,
+        QuantizedEvent?[][]? chActiveEv = null)
     {
         var (c0, c1, c2) = chipChTuple ?? (0, 1, 2);
         int[] chipChArr = [c0, c1, c2];
@@ -3065,6 +3135,12 @@ public static partial class Stage3Fx
                 if (hasDryTwin)
                 {
                     newInstId = fb.DryInstId;
+                    var oldDef = FindInst(effInst);
+                    var dryDef = FindInst(fb.DryInstId);
+                    if (oldDef is not null && dryDef is not null)
+                        RescaleCmdSetSrForDryTwin(ref chRows[ch][r], oldDef, dryDef);
+                    if (oldDef is not null)
+                        ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, r, oldDef, instruments);
                 }
                 else
                 {
