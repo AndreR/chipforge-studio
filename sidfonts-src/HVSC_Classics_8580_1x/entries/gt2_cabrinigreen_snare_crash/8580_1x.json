@@ -1,0 +1,99 @@
+{
+  "cells": [
+    {
+      "register": "mid",
+      "duration": "any",
+      "velocity_band": "mid",
+      "articulation": "retrigger",
+      "loudness_db": -17.539783,
+      "visual_id": 24,
+      "total_restarts": 0,
+      "effort": "extracted",
+      "tiers": [
+        {
+          "kind": "filtered_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": true,
+          "loss": 0.25,
+          "loudness_db": -17.539783,
+          "table_cost": {
+            "wt_rows": 6,
+            "pt_rows": 3,
+            "ft_rows": 3
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "05e90219000000000005ff0081410080800000000000000000000000dfadabdfdf000000000000000000000000087ffa0000000077bebf3f000080bfffffffff",
+              "genome": {
+                "ad": 5,
+                "sr": 233,
+                "gate_timer": 2,
+                "first_wave": 25,
+                "role_ch": 0,
+                "has_vib": 0,
+                "vib_delay": 0,
+                "vib_cmp": 0,
+                "vib_shift": 0,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 129,
+                    "note": 223
+                  },
+                  {
+                    "wave": 65,
+                    "note": 173
+                  },
+                  {
+                    "wave": 0,
+                    "note": 171
+                  },
+                  {
+                    "wave": 128,
+                    "note": 223
+                  },
+                  {
+                    "wave": 128,
+                    "note": 223
+                  }
+                ],
+                "pt_init": 2048,
+                "pt_att_ticks": 127,
+                "pt_att_delta": -6,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "filter": {
+                "enabled": 1,
+                "mode": 192,
+                "cutoff": 128,
+                "res": 15,
+                "voice_mask": 1,
+                "env_start": 0,
+                "env_ticks": 0,
+                "env_step": 0,
+                "env_delta": 0,
+                "lfo_ticks": 0,
+                "lfo_speed": 0,
+                "stage2_delay": 0,
+                "stage2_mode": 0,
+                "stage2_cutoff": 0,
+                "stage2_res_mask": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "updated_utc": "2026-12-05T11:56:12.0666173Z"
+}

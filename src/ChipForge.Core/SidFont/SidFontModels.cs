@@ -6,7 +6,7 @@ using ChipForge.Core.Autotune;
 namespace ChipForge.Core.SidFont;
 
 /// <summary>
-/// Shared JSON serialization options for <c>.sidfont</c> v1 archives (<c>manifest.json</c> and <c>bank.json</c>).
+/// Shared JSON serialization options for <c>.sidfont</c> v2 archives (<c>manifest.json</c> and split <c>entries/*/*.json</c>).
 /// </summary>
 public static class SidFontJson
 {
@@ -470,7 +470,7 @@ public sealed record SidFontCoverageInfo
 
 public sealed record SidFontManifest
 {
-    public int FormatVersion { get; init; } = 1;
+    public int FormatVersion { get; init; } = 2;
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
     public string Author { get; init; } = "ChipForge";
@@ -481,10 +481,183 @@ public sealed record SidFontManifest
     public string UpdatedUtc { get; init; } = "";
     public int Multispeed { get; init; } = 1;
     public string PrimaryChip { get; init; } = "8580";
+    public string? DefaultProfile { get; init; }
+    public List<string> Profiles { get; init; } = [];
     public List<List<string>> SupportedChipProfiles { get; init; } = [];
     public SidFontEngineInfo? Engine { get; init; }
+    public Dictionary<string, SidFontEngineInfo>? ProfileEngines { get; init; }
     public SidFontSourceSf2Info? SourceSf2 { get; init; }
     public SidFontCoverageInfo? Coverage { get; init; }
+    public Dictionary<string, SidFontCoverageInfo>? ProfileCoverages { get; init; }
+
+    public static string BuildProfileKey(string chip, int multispeed)
+    {
+        string normChip = string.IsNullOrWhiteSpace(chip) ? "8580" : chip.Trim().ToLowerInvariant();
+        return $"{normChip}_{Math.Max(1, multispeed)}x";
+    }
+
+    public static (string Chip, int Multispeed) ParseProfileKey(string profile)
+    {
+        if (string.IsNullOrWhiteSpace(profile))
+            return ("8580", 1);
+
+        string trimmed = profile.Trim().ToLowerInvariant();
+        int sep = trimmed.LastIndexOf('_');
+        if (sep > 0 && sep < trimmed.Length - 1)
+        {
+            string chip = trimmed[..sep];
+            string speedPart = trimmed[(sep + 1)..].TrimEnd('x');
+            if (int.TryParse(speedPart, out int ms) && ms >= 1)
+                return (chip, ms);
+        }
+
+        return (trimmed, 1);
+    }
+
+    public static bool IsValidProfileKey(string? profile)
+    {
+        if (string.IsNullOrWhiteSpace(profile) || profile.Length > 64)
+            return false;
+        if (!char.IsAsciiLetterOrDigit(profile[0]))
+            return false;
+        for (int i = 0; i < profile.Length; i++)
+        {
+            char c = profile[i];
+            if (!(char.IsAsciiLetterOrDigit(c) || c == '_' || c == '-'))
+                return false;
+        }
+        return true;
+    }
+
+    public static bool IsValidSha256Hex(string? hash)
+    {
+        if (hash is null || hash.Length != 64)
+            return false;
+        for (int i = 0; i < hash.Length; i++)
+        {
+            if (!char.IsAsciiHexDigit(hash[i]))
+                return false;
+        }
+        return true;
+    }
+
+    public string ResolveDefaultProfile()
+    {
+        if (!string.IsNullOrWhiteSpace(DefaultProfile)
+            && (Profiles.Count == 0 || Profiles.Contains(DefaultProfile, StringComparer.OrdinalIgnoreCase)))
+            return DefaultProfile;
+        if (Profiles.Count > 0)
+            return Profiles[0];
+        return BuildProfileKey(PrimaryChip, Multispeed);
+    }
+}
+
+public sealed record SidFontEntryMeta
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Category { get; init; } = "";
+    public List<string>? Tags { get; init; }
+    public int? GmProgram { get; init; }
+    public int? GmPercNote { get; init; }
+    public IReadOnlyList<SidFontComboLayer>? ComboLayers { get; init; }
+    public bool UserLocked { get; init; }
+    public string VelocityMode { get; init; } = "cutoff_and_sustain";
+    public string? PreviewPattern { get; init; }
+    public List<string>? SimilarIds { get; init; }
+
+    [JsonPropertyName("register_anchors")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int[]? RegisterAnchors { get; init; }
+
+    [JsonPropertyName("key_range")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int[]? KeyRange { get; init; }
+
+    [JsonPropertyName("updated_utc")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UpdatedUtc { get; init; }
+
+    public static SidFontEntryMeta FromEntry(SidFontEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return new SidFontEntryMeta
+        {
+            Id = entry.Id,
+            Name = entry.Name,
+            Category = entry.Category,
+            Tags = entry.Tags,
+            GmProgram = entry.GmProgram,
+            GmPercNote = entry.GmPercNote,
+            ComboLayers = entry.ComboLayers,
+            UserLocked = entry.UserLocked,
+            VelocityMode = entry.VelocityMode,
+            PreviewPattern = entry.PreviewPattern,
+            SimilarIds = entry.SimilarIds,
+            RegisterAnchors = entry.RegisterAnchors,
+            KeyRange = entry.KeyRange,
+            UpdatedUtc = entry.UpdatedUtc,
+        };
+    }
+
+    public SidFontEntry ToEntry(SidFontEntryProfileData? profileData) => new()
+    {
+        Id = Id,
+        Name = Name,
+        Category = Category,
+        Tags = Tags is null ? null : [.. Tags],
+        GmProgram = GmProgram,
+        GmPercNote = GmPercNote,
+        ComboLayers = ComboLayers is null ? null : [.. ComboLayers],
+        UserLocked = UserLocked,
+        VelocityMode = VelocityMode,
+        PreviewPattern = PreviewPattern,
+        SimilarIds = SimilarIds is null ? null : [.. SimilarIds],
+        RegisterAnchors = RegisterAnchors is null ? null : (int[])RegisterAnchors.Clone(),
+        KeyRange = KeyRange is null ? null : (int[])KeyRange.Clone(),
+        Cells = profileData?.Cells ?? [],
+        Aliases = profileData?.Aliases,
+        CrossEvalMatrix = profileData?.CrossEvalMatrix,
+        UpdatedUtc = profileData?.UpdatedUtc ?? UpdatedUtc,
+    };
+}
+
+public sealed record SidFontEntryProfileData
+{
+    public IReadOnlyList<SidFontCell> Cells { get; init; } = [];
+
+    [JsonPropertyName("aliases")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, SidFontCellAlias>? Aliases { get; init; }
+
+    [JsonPropertyName("cross_eval_matrix")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, Dictionary<string, float>>? CrossEvalMatrix { get; init; }
+
+    [JsonPropertyName("updated_utc")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UpdatedUtc { get; init; }
+
+    public static SidFontEntryProfileData FromEntry(SidFontEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return new SidFontEntryProfileData
+        {
+            Cells = entry.Cells,
+            Aliases = entry.Aliases,
+            CrossEvalMatrix = entry.CrossEvalMatrix,
+            UpdatedUtc = entry.UpdatedUtc,
+        };
+    }
+}
+
+public sealed record SidFontVisualLock
+{
+    public int FormatVersion { get; init; } = 1;
+    public string? ReleaseTag { get; init; }
+    public string? BundleFile { get; init; }
+    public string? BundleSha256 { get; init; }
+    public List<string> VisualHashes { get; init; } = [];
 }
 
 public sealed record SidFontBank
@@ -739,7 +912,7 @@ public sealed record SidFontTier
 
     /// <summary>
     /// Optional provenance tag (<c>native</c>, <c>inherited</c>, or <c>inherited_polished</c>).
-    /// Null on legacy v1 packs is treated as <c>native</c>.
+    /// Null is treated as <c>native</c>.
     /// </summary>
     [JsonPropertyName("origin")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1124,11 +1297,71 @@ public sealed record SidFontLayer
 }
 
 /// <summary>
-/// Complete in-memory representation of a <c>.sidfont</c> v1 archive.
+/// Complete in-memory representation of a <c>.sidfont</c> v2 multi-profile archive.
 /// </summary>
 public sealed class SidFontFile
 {
     public SidFontManifest Manifest { get; set; } = new();
     public SidFontBank Bank { get; set; } = new();
     public List<SidFontVisualRecord> Visuals { get; set; } = [];
+    public string ActiveProfile { get; set; } = "";
+    public Dictionary<string, SidFontBank> ProfileBanks { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool IsPartialLoad { get; set; }
+    public string? SourcePath { get; set; }
+
+    public string ResolveActiveProfile() =>
+        !string.IsNullOrWhiteSpace(ActiveProfile) ? ActiveProfile : Manifest.ResolveDefaultProfile();
+
+    public int GetActiveMultispeed() =>
+        ProfileBanks.Count > 1 || Manifest.Profiles.Count > 1
+            ? SidFontManifest.ParseProfileKey(ResolveActiveProfile()).Multispeed
+            : Math.Max(1, Manifest.Multispeed);
+
+    public Dictionary<string, SidFontBank> GetAllProfileBanksSnapshot()
+    {
+        var map = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in ProfileBanks)
+            map[k] = v;
+        string active = ResolveActiveProfile();
+        map[active] = Bank;
+        return map;
+    }
+
+    public bool SwitchProfile(string profile)
+    {
+        if (string.IsNullOrWhiteSpace(profile))
+            return false;
+
+        string? canonicalKey = null;
+        foreach (string key in ProfileBanks.Keys)
+        {
+            if (string.Equals(key, profile, StringComparison.OrdinalIgnoreCase))
+            {
+                canonicalKey = key;
+                break;
+            }
+        }
+        if (canonicalKey is null)
+            return false;
+
+        string prev = ResolveActiveProfile();
+        if (!string.IsNullOrWhiteSpace(prev))
+            ProfileBanks[prev] = Bank;
+        ActiveProfile = canonicalKey;
+        Bank = ProfileBanks[canonicalKey];
+
+        var (chip, ms) = SidFontManifest.ParseProfileKey(canonicalKey);
+        SidFontEngineInfo? engine = Manifest.ProfileEngines is not null
+            && Manifest.ProfileEngines.TryGetValue(canonicalKey, out var pe) ? pe : null;
+        SidFontCoverageInfo? cov = Manifest.ProfileCoverages is not null
+            && Manifest.ProfileCoverages.TryGetValue(canonicalKey, out var pc) ? pc : null;
+        Manifest = Manifest with
+        {
+            PrimaryChip = chip,
+            Multispeed = ms,
+            Engine = engine,
+            Coverage = cov,
+        };
+        return true;
+    }
 }

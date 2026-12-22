@@ -354,12 +354,13 @@ public static class Program
         Console.WriteLine("         --filter-routing auto|separate|all, --audibility-mode <mode>, --sf2 <path>, --audio-refs <audio_refs.json>,");
         Console.WriteLine("         --sidfont <pack.sidfont>, --strophes auto|1..8, --video-standard pal|ntsc, --arrangement <file.chipforge>,");
         Console.WriteLine("         --gt2reloc <path>, --zx02 <path>, --copyright <text>, --fidelity");
-        Console.WriteLine("         sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--out <out.sidfont>] [--force]");
+        Console.WriteLine("         sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--source-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--force]");
     }
 
     private static int RunSidFontBackport(string[] args)
     {
         string? sourcePath = null, targetPath = null, sf2Path = null, outPath = null;
+        string? sourceProfile = null, targetProfile = null;
         bool force = false;
         for (int i = 0; i < args.Length; i++)
         {
@@ -367,6 +368,8 @@ public static class Program
             {
                 case "--source" when i + 1 < args.Length: sourcePath = args[++i]; break;
                 case "--target" when i + 1 < args.Length: targetPath = args[++i]; break;
+                case "--source-profile" when i + 1 < args.Length: sourceProfile = args[++i]; break;
+                case "--target-profile" when i + 1 < args.Length: targetProfile = args[++i]; break;
                 case "--sf2" when i + 1 < args.Length: sf2Path = args[++i]; break;
                 case "--out" when i + 1 < args.Length: outPath = args[++i]; break;
                 case "--force": force = true; break;
@@ -378,16 +381,16 @@ public static class Program
 
         if (string.IsNullOrWhiteSpace(sourcePath) || string.IsNullOrWhiteSpace(targetPath) || string.IsNullOrWhiteSpace(sf2Path))
         {
-            Console.Error.WriteLine("Usage: ChipForge.Cli sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--out <out.sidfont>] [--force]");
+            Console.Error.WriteLine("Usage: ChipForge.Cli sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--source-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--force]");
             return 1;
         }
 
         outPath ??= targetPath;
-        var sourceFont = SidFontArchive.Load(sourcePath);
-        var targetFont = SidFontArchive.Load(targetPath);
+        var sourceFont = SidFontArchive.Load(sourcePath, profile: sourceProfile, loadAllProfiles: false);
+        var targetFont = SidFontArchive.Load(targetPath, profile: targetProfile, loadAllProfiles: true);
 
-        Console.WriteLine($"[backport] Source: {Path.GetFileName(sourcePath)} ({sourceFont.Manifest.PrimaryChip} {sourceFont.Manifest.Multispeed}x, {sourceFont.Bank.Entries.Count} entries)");
-        Console.WriteLine($"[backport] Target: {Path.GetFileName(targetPath)} ({targetFont.Manifest.PrimaryChip} {targetFont.Manifest.Multispeed}x, {targetFont.Bank.Entries.Count} entries)");
+        Console.WriteLine($"[backport] Source: {Path.GetFileName(sourcePath)} [{sourceFont.ResolveActiveProfile()}] ({sourceFont.Manifest.PrimaryChip} {sourceFont.Manifest.Multispeed}x, {sourceFont.Bank.Entries.Count} entries)");
+        Console.WriteLine($"[backport] Target: {Path.GetFileName(targetPath)} [{targetFont.ResolveActiveProfile()}] ({targetFont.Manifest.PrimaryChip} {targetFont.Manifest.Multispeed}x, {targetFont.Bank.Entries.Count} entries)");
         Console.WriteLine($"[backport] SF2:    {sf2Path} (force={force})");
 
         var reevaluator = SidFontBuilderService.CreateCascadeReevaluator(

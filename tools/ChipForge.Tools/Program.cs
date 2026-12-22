@@ -28,6 +28,11 @@ public static class Program
                 "sidfont-build" => SidFontBuildCommand.Run(rest),
                 "sidfont-discover" => SidFontBuildCommand.RunDiscover(rest),
                 "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
+                "sidfont-unpack" => SidFontPackCommands.RunUnpack(rest),
+                "sidfont-pack" => SidFontPackCommands.RunPack(rest),
+                "sidfont-sync-assets" => SidFontPackCommands.RunSyncAssets(rest),
+                "sidfont-bundle-assets" => SidFontPackCommands.RunBundleAssets(rest),
+                "sidfont-merge-profiles" => SidFontPackCommands.RunMergeProfiles(rest),
                 "sidfont-refresh-visuals" => SidFontBuildCommand.RunRefreshVisuals(rest),
                 "sidfont-sync" => SidFontSyncCommand.Run(rest),
                 "sidfont-migrate-rm" => SidFontSyncCommand.RunMigrateRm(rest),
@@ -84,7 +89,7 @@ public static class Program
                                      --seed-mode best|mapped|both --coverage <csv> --resume --limit-minutes <N>
               roundtrip     Export gm-bank genomes through Core emitter/reader and verify render parity
                             Options: --bank <path> (required) --out <report.json> --rate 22050 --model 8580|6581
-              sidfont-build Build resumable .sidfont v1 archive (manifest, Pareto-pruned bank, visuals.bin)
+              sidfont-build Build resumable .sidfont v2 multi-profile archive (manifest, split entries, SDFV v3 visuals)
                             Options: --out <file.sidfont> (required) --sf2 <path> --model 8580|6581 --multispeed 1|2|4
                                      --effort draft|studio|master|fast|normal|thorough|exhaustive --rate <Hz> --iters <N>
                                      --restarts <N> --max-restarts <N> --workers <N> --dynamic-workers --max-dynamic-workers <N> --intra-threads auto|0|1
@@ -98,7 +103,17 @@ public static class Program
                                      --programs all|none|0,24,... --drums all|none|35..81 --regs low,mid,high --durs short,long,sustained --velocities soft,mid,hard
                                      --patches <N|0> --bucket-target <1..256> --bucket-cap <4..256> --threshold <score> --limit-minutes <N>
               sidfont-info  Print manifest metadata, coverage stats, category counts, and median losses
-                            Usage: sidfont-info <file.sidfont>
+                            Usage: sidfont-info <file.sidfont> [--profile <key>] [--json] [--min-corr <f>] [--max-db <f>]
+              sidfont-unpack Unpack .sidfont v2 into git-friendly sidfonts-src/<pack>/ + visual CAS cache
+                            Options: --in <file.sidfont> --out <dir> [--visual-store <dir>] [--release-tag <tag>] [--bundle-file <name>] [--bundle-sha256 <hex>]
+              sidfont-pack  Pack sidfonts-src/<pack>/ back into .sidfont v2 (auto-syncs missing visuals from GitHub Release)
+                            Options: --src <dir> --out <file.sidfont> [--visual-store <dir>] [--bundle <local.sdfvb>] [--no-sync]
+              sidfont-sync-assets Download missing visual records referenced by sidfonts-src/*/visuals.lock.json
+                            Options: [--src-root sidfonts-src] [--visual-store .cache/sidfont-visuals] [--bundle <local.sdfvb>]
+              sidfont-bundle-assets Build a single Paeth+Deflate SDFB visual bundle and optionally update visuals.lock.json
+                            Options: --out <bundle.sdfvb> [--src-root sidfonts-src] [--visual-store .cache/sidfont-visuals] [--release-tag <tag>] [--update-locks]
+              sidfont-merge-profiles Combine single-profile .sidfont v2 packs into one multi-profile pack with shared visuals (enforces matching source_sf2)
+                            Options: --in <a.sidfont> --in <b.sidfont> ... --out <merged.sidfont> [--id <id>] [--name <name>] [--default-profile <key>] [--allow-override]
               sidfont-sync  Incrementally import & tick-rescale tiers from a lower-speed .sidfont into a higher-speed pack
                             Options: --base <1x.sidfont> --target <2x.sidfont> [--out <out.sidfont>] [--sf2 <path>] [--force] [--no-eval]
               hvsc-extract  Extract classic C64 SID instruments from HVSC (.sid) & GoatTracker2 (.sng/.ins) into a .sidfont pack

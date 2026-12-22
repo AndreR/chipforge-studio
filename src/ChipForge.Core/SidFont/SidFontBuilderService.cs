@@ -521,20 +521,61 @@ public sealed partial class SidFontBuilderService : IDisposable
         var visuals = new List<SidFontVisualRecord>();
         string createdUtc = nowUtc;
 
+        string targetProfileKey = SidFontManifest.BuildProfileKey(modelNorm, multispeed);
+        var preservedProfileBanks = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase);
+        var preservedProfileEngines = new Dictionary<string, SidFontEngineInfo>(StringComparer.OrdinalIgnoreCase);
+        var preservedProfileCoverages = new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
+        string? existingDefaultProfile = null;
+
         if (resume && File.Exists(outPath))
         {
-            var existing = SidFontArchive.Load(outPath);
-            if (!string.Equals(existing.Manifest.PrimaryChip, modelNorm, StringComparison.OrdinalIgnoreCase)
-                || existing.Manifest.Multispeed != multispeed)
+            var existing = SidFontArchive.Load(outPath, profile: targetProfileKey, loadAllProfiles: true);
+            if (!existing.ProfileBanks.ContainsKey(targetProfileKey)
+                && (!string.Equals(existing.Manifest.PrimaryChip, modelNorm, StringComparison.OrdinalIgnoreCase)
+                    || existing.Manifest.Multispeed != multispeed))
             {
                 throw new InvalidOperationException(
-                    $"Existing archive '{outPath}' mismatch (chip={existing.Manifest.PrimaryChip}, multispeed={existing.Manifest.Multispeed}).");
+                    $"Existing archive '{outPath}' mismatch (profiles=[{string.Join(", ", existing.Manifest.Profiles)}], requested={targetProfileKey}).");
             }
+
+            if (existing.Manifest.SourceSf2 is { } exSf2)
+            {
+                string sf2FileName = Path.GetFileName(sf2Path);
+                if (!string.Equals(exSf2.FileName, sf2FileName, StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrWhiteSpace(exSf2.Sha2561mb)
+                    || string.IsNullOrWhiteSpace(sf2Sha1Mb)
+                    || !string.Equals(exSf2.Sha2561mb, sf2Sha1Mb, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot resume '{outPath}' with incompatible or unverified source_sf2: existing={exSf2.FileName}/{exSf2.Sha2561mb}, requested={sf2FileName}/{sf2Sha1Mb}.");
+                }
+            }
+
             createdUtc = string.IsNullOrWhiteSpace(existing.Manifest.CreatedUtc) ? nowUtc : existing.Manifest.CreatedUtc;
+            existingDefaultProfile = existing.Manifest.DefaultProfile;
+            if (existing.Manifest.ProfileEngines is not null)
+            {
+                foreach (var (k, v) in existing.Manifest.ProfileEngines)
+                    preservedProfileEngines[k] = v;
+            }
+            if (existing.Manifest.ProfileCoverages is not null)
+            {
+                foreach (var (k, v) in existing.Manifest.ProfileCoverages)
+                    preservedProfileCoverages[k] = v;
+            }
+            foreach (var (k, v) in existing.ProfileBanks)
+            {
+                if (!string.Equals(k, targetProfileKey, StringComparison.OrdinalIgnoreCase))
+                    preservedProfileBanks[k] = v;
+            }
+
             visuals.AddRange(existing.Visuals);
-            foreach (var entry in existing.Bank.Entries)
+            var targetEntries = existing.ProfileBanks.TryGetValue(targetProfileKey, out var tb)
+                ? tb.Entries
+                : existing.Bank.Entries;
+            foreach (var entry in targetEntries)
                 entryMap[entry.Id] = entry;
-            OnLog?.Invoke($"[sidfont-build] Resuming '{outPath}': {entryMap.Count} entries, {visuals.Count} visuals.");
+            OnLog?.Invoke($"[sidfont-build] Resuming '{outPath}' [{targetProfileKey}]: {entryMap.Count} entries, {visuals.Count} visuals (sibling profiles preserved: {preservedProfileBanks.Count}).");
         }
 
         var supportedProfiles = new List<List<string>>
@@ -544,9 +585,29 @@ public sealed partial class SidFontBuilderService : IDisposable
             new() { modelNorm, modelNorm, modelNorm },
         };
 
+        var currentEngine = new SidFontEngineInfo
+        {
+            DspVersion = (int)dspVersion,
+            LossVersion = CurrentLossVersion,
+            Effort = effortLabel,
+            SampleRate = sampleRate,
+            AaDecimation = preset.Options.EnableAaDecimation != 0,
+        };
+        preservedProfileEngines[targetProfileKey] = currentEngine;
+
+        var allProfileKeys = preservedProfileBanks.Keys
+            .Append(targetProfileKey)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        string resolvedDefaultProfile = !string.IsNullOrWhiteSpace(existingDefaultProfile)
+            && allProfileKeys.Contains(existingDefaultProfile, StringComparer.OrdinalIgnoreCase)
+                ? existingDefaultProfile
+                : targetProfileKey;
+
         var baseManifest = new SidFontManifest
         {
-            FormatVersion = 1,
+            FormatVersion = SidFontArchive.FormatVersion,
             Id = packId,
             Name = packName,
             Author = author,
@@ -557,15 +618,11 @@ public sealed partial class SidFontBuilderService : IDisposable
             UpdatedUtc = nowUtc,
             Multispeed = multispeed,
             PrimaryChip = modelNorm,
+            DefaultProfile = resolvedDefaultProfile,
+            Profiles = allProfileKeys,
             SupportedChipProfiles = supportedProfiles,
-            Engine = new SidFontEngineInfo
-            {
-                DspVersion = (int)dspVersion,
-                LossVersion = CurrentLossVersion,
-                Effort = effortLabel,
-                SampleRate = sampleRate,
-                AaDecimation = preset.Options.EnableAaDecimation != 0,
-            },
+            Engine = currentEngine,
+            ProfileEngines = preservedProfileEngines,
             SourceSf2 = new SidFontSourceSf2Info
             {
                 FileName = Path.GetFileName(sf2Path),
@@ -581,16 +638,30 @@ public sealed partial class SidFontBuilderService : IDisposable
                 .ThenBy(e => e.Id, StringComparer.Ordinal)
                 .ToList();
 
+            var activeBank = new SidFontBank { Entries = sortedEntries };
+            var allBanks = new Dictionary<string, SidFontBank>(preservedProfileBanks, StringComparer.OrdinalIgnoreCase)
+            {
+                [targetProfileKey] = activeBank,
+            };
+            var activeCov = SidFontArchive.ComputeCoverage(sortedEntries);
+            var covs = new Dictionary<string, SidFontCoverageInfo>(preservedProfileCoverages, StringComparer.OrdinalIgnoreCase)
+            {
+                [targetProfileKey] = activeCov,
+            };
+
             var manifest = baseManifest with
             {
                 UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                Coverage = SidFontArchive.ComputeCoverage(sortedEntries),
+                Coverage = activeCov,
+                ProfileCoverages = covs,
             };
             return new SidFontFile
             {
                 Manifest = manifest,
-                Bank = new SidFontBank { Entries = sortedEntries },
+                Bank = activeBank,
                 Visuals = visuals.Select(v => v.Clone()).ToList(),
+                ActiveProfile = targetProfileKey,
+                ProfileBanks = allBanks,
             };
         }
 

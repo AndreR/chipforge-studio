@@ -31,13 +31,21 @@
     </Content>
   </ItemGroup>
 
-  <ItemGroup Condition="Exists('..\..\sidfonts')">
-    <None Include="..\..\sidfonts\Default_GM_8580_*.sidfont">
-      <Link>sidfonts\%(Filename)%(Extension)</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Visible>false</Visible>
-    </None>
-  </ItemGroup>
+  <Target Name="PackSidFontsIfStale" BeforeTargets="BeforeBuild" Condition="Exists('..\..\sidfonts-src') And '$(SkipSidFontPack)' != 'true' And '$(DesignTimeBuild)' != 'true'">
+    <Exec Condition="'$(OS)' == 'Windows_NT'" Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;..\..\scripts\pack-sidfonts.ps1&quot;" />
+    <Exec Condition="'$(OS)' != 'Windows_NT'" Command="pwsh -NoProfile -File &quot;../../scripts/pack-sidfonts.ps1&quot;" />
+  </Target>
+
+  <Target Name="IncludePackedSidFonts" AfterTargets="PackSidFontsIfStale" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <None Remove="..\..\sidfonts\*.sidfont" />
+      <None Include="..\..\sidfonts\*.sidfont" Condition="Exists('..\..\sidfonts')">
+        <Link>sidfonts\%(Filename)%(Extension)</Link>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <Visible>false</Visible>
+      </None>
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.2.1" />

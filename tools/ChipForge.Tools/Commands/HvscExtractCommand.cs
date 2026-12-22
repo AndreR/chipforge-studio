@@ -28,7 +28,7 @@ public static class HvscExtractCommand
     public static int Run(string[] args)
     {
         var ap = ArgParser.Parse(args);
-        string outPath = ap.GetString("out") ?? @"sidfonts\HVSC_Classics_8580_1x.sidfont";
+        string outPath = ap.GetString("out") ?? @"sidfonts\HVSC_Classics_8580_1x.sidfont"; // local output; unpack to sidfonts-src/ to version
         string hvscDir = ap.GetString("hvsc-dir") ?? @"C:\C64\C64Music\MUSICIANS";
         string gt2Dir = ap.GetString("gt2-dir") ?? @"C:\C64\goattracker2";
         int maxSidsPerComposer = Math.Clamp(ap.GetInt("max-sids", 32), 1, 100);
@@ -205,7 +205,7 @@ public static class HvscExtractCommand
 
         var manifest = new SidFontManifest
         {
-            FormatVersion = 1,
+            FormatVersion = SidFontArchive.FormatVersion,
             Id = $"hvsc_classics_{model}_1x",
             Name = $"HVSC Classics & GT2 Collection (MOS {model}, 1x)",
             Author = "ChipForge HVSC Extractor",
@@ -309,7 +309,7 @@ public static class HvscExtractCommand
         {
             Manifest = new SidFontManifest
             {
-                FormatVersion = 1,
+                FormatVersion = SidFontArchive.FormatVersion,
                 Id = "medieval_classics_8580_1x",
                 Name = "Medieval Classics Preset Collection (MOS 8580, 1x)",
                 Author = "ChipForge Studio",

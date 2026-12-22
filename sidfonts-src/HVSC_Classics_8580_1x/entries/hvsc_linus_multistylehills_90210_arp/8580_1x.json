@@ -1,0 +1,86 @@
+{
+  "cells": [
+    {
+      "register": "mid",
+      "duration": "any",
+      "velocity_band": "mid",
+      "articulation": "retrigger",
+      "loudness_db": -10.123224,
+      "visual_id": 131,
+      "total_restarts": 0,
+      "effort": "extracted",
+      "tiers": [
+        {
+          "kind": "dry_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 0.25,
+          "loudness_db": -10.123224,
+          "table_cost": {
+            "wt_rows": 7,
+            "pt_rows": 3,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "099242ff000000000006ff004111412141010000000000000000000000141414158000000000000000000000c004061400000000000000000000000000000000",
+              "genome": {
+                "ad": 9,
+                "sr": 146,
+                "gate_timer": 66,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 0,
+                "vib_delay": 0,
+                "vib_cmp": 0,
+                "vib_shift": 0,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 65,
+                    "note": 0
+                  },
+                  {
+                    "wave": 17,
+                    "note": 20
+                  },
+                  {
+                    "wave": 65,
+                    "note": 20
+                  },
+                  {
+                    "wave": 33,
+                    "note": 20
+                  },
+                  {
+                    "wave": 65,
+                    "note": 21
+                  },
+                  {
+                    "wave": 1,
+                    "note": 128
+                  }
+                ],
+                "pt_init": 1216,
+                "pt_att_ticks": 6,
+                "pt_att_delta": 20,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
+                "ring_mod_ratio": 0,
+                "max_gate_sec": 0,
+                "dur_rows": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "updated_utc": "2026-12-05T11:56:18.9067565Z"
+}

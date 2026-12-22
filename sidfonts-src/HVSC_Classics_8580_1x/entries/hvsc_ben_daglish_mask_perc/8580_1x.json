@@ -1,0 +1,102 @@
+{
+  "cells": [
+    {
+      "register": "mid",
+      "duration": "any",
+      "velocity_band": "mid",
+      "articulation": "retrigger",
+      "loudness_db": -39.463036,
+      "visual_id": 44,
+      "total_restarts": 0,
+      "effort": "extracted",
+      "tiers": [
+        {
+          "kind": "dry_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 0.25,
+          "loudness_db": -39.463036,
+          "table_cost": {
+            "wt_rows": 11,
+            "pt_rows": 0,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "ed0a42ff00000000000aff008181811313818181170100000000000000030507090b0c0e0f800000000000000008000000000000000000000000000000000000",
+              "genome": {
+                "ad": 237,
+                "sr": 10,
+                "gate_timer": 66,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 0,
+                "vib_delay": 0,
+                "vib_cmp": 0,
+                "vib_shift": 0,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 129,
+                    "note": 0
+                  },
+                  {
+                    "wave": 129,
+                    "note": 3
+                  },
+                  {
+                    "wave": 129,
+                    "note": 5
+                  },
+                  {
+                    "wave": 19,
+                    "note": 7
+                  },
+                  {
+                    "wave": 19,
+                    "note": 9
+                  },
+                  {
+                    "wave": 129,
+                    "note": 11
+                  },
+                  {
+                    "wave": 129,
+                    "note": 12
+                  },
+                  {
+                    "wave": 129,
+                    "note": 14
+                  },
+                  {
+                    "wave": 23,
+                    "note": 15
+                  },
+                  {
+                    "wave": 1,
+                    "note": 128
+                  }
+                ],
+                "pt_init": 2048,
+                "pt_att_ticks": 0,
+                "pt_att_delta": 0,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
+                "ring_mod_ratio": 0,
+                "max_gate_sec": 0,
+                "dur_rows": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "updated_utc": "2026-12-05T11:56:17.8746759Z"
+}

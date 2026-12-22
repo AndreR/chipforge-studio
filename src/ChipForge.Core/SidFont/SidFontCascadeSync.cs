@@ -381,21 +381,31 @@ public static class SidFontCascadeSync
 
         var finalEntries = new List<SidFontEntry>(entryOrder.Count);
         var finalVisuals = new List<SidFontVisualRecord>();
+        var hashToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (string id in entryOrder)
         {
             var (entry, visualSource) = workingEntries[id];
-            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals));
+            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals, hashToIndex));
         }
+
+        string activeProfile = targetFont.ResolveActiveProfile();
+        var syncedBank = new SidFontBank { Entries = finalEntries };
+        var syncedProfileBanks = PreserveSiblingProfileBanks(targetFont, activeProfile, syncedBank, finalVisuals, hashToIndex);
 
         var syncedFile = new SidFontFile
         {
             Manifest = targetFont.Manifest with
             {
+                FormatVersion = SidFontArchive.FormatVersion,
                 UpdatedUtc = nowUtc,
                 Coverage = SidFontArchive.ComputeCoverage(finalEntries),
             },
-            Bank = new SidFontBank { Entries = finalEntries },
+            Bank = syncedBank,
             Visuals = finalVisuals,
+            ActiveProfile = activeProfile,
+            ProfileBanks = syncedProfileBanks,
+            IsPartialLoad = targetFont.IsPartialLoad,
+            SourcePath = targetFont.SourcePath,
         };
 
         return new SidFontCascadeSyncResult(
@@ -793,21 +803,31 @@ public static class SidFontCascadeSync
 
         var finalEntries = new List<SidFontEntry>(entryOrder.Count);
         var finalVisuals = new List<SidFontVisualRecord>();
+        var hashToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (string id in entryOrder)
         {
             var (entry, visualSource) = workingEntries[id];
-            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals));
+            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals, hashToIndex));
         }
+
+        string activeProfile = targetFont.ResolveActiveProfile();
+        var syncedBank = new SidFontBank { Entries = finalEntries };
+        var syncedProfileBanks = PreserveSiblingProfileBanks(targetFont, activeProfile, syncedBank, finalVisuals, hashToIndex);
 
         var syncedFile = new SidFontFile
         {
             Manifest = targetFont.Manifest with
             {
+                FormatVersion = SidFontArchive.FormatVersion,
                 UpdatedUtc = nowUtc,
                 Coverage = SidFontArchive.ComputeCoverage(finalEntries),
             },
-            Bank = new SidFontBank { Entries = finalEntries },
+            Bank = syncedBank,
             Visuals = finalVisuals,
+            ActiveProfile = activeProfile,
+            ProfileBanks = syncedProfileBanks,
+            IsPartialLoad = targetFont.IsPartialLoad,
+            SourcePath = targetFont.SourcePath,
         };
 
         return new SidFontCascadeSyncResult(
@@ -1132,5 +1152,26 @@ public static class SidFontCascadeSync
         }
 
         return string.Equals(srcUpdatedUtc, recordedSourceUtc, StringComparison.Ordinal);
+    }
+
+    private static Dictionary<string, SidFontBank> PreserveSiblingProfileBanks(
+        SidFontFile targetFont,
+        string activeProfile,
+        SidFontBank activeBank,
+        List<SidFontVisualRecord> finalVisuals,
+        Dictionary<string, int> hashToIndex)
+    {
+        var result = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (pk, pBank) in targetFont.ProfileBanks)
+        {
+            if (string.Equals(pk, activeProfile, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var remapped = pBank.Entries
+                .Select(e => SidFontArchive.CloneEntryWithRemappedVisuals(e, targetFont.Visuals, finalVisuals, hashToIndex))
+                .ToList();
+            result[pk] = new SidFontBank { Entries = remapped };
+        }
+        result[activeProfile] = activeBank;
+        return result;
     }
 }

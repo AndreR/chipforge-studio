@@ -12,7 +12,7 @@ C64 Multi-SID / GoatTracker 2 (`.sng`, `.sid`, `.prg`, `.zx02`) workstation and 
 
 ### Included `.sidfont` Packs (`sidfonts/`)
 
-- `Default_GM_8580_1x.sidfont` / `2x` / `4x` — General MIDI + Drum banks optimized for MOS 8580 across `1×`, `2×`, and `4×` multispeeds.
+- `Default_GM_8580.sidfont` — Multi-profile General MIDI + Drum bank optimized for MOS 8580 across `1×`, `2×`, and `4×` multispeeds (shared deduplicated `SDFV` v3 visuals).
 - `Medieval_Classics_8580_1x.sidfont` — Classic & medieval presets including Bass+Drum `combo:` instruments.
 - `HVSC_Classics_8580_1x.sidfont` — Curated C64 instruments extracted from HVSC SID register traces and GoatTracker 2 presets.
 
@@ -22,7 +22,7 @@ You can stack multiple `.sidfont` packs in the SidFont workspace (`+ Stack Pack`
 
 - **MIDI & `.sng` Conversion:** Parses Standard MIDI Files (Format 0/1), detects grid/tempo changes, and maps tracks onto 1–3 SID chips (3–9 voices, PSID v2/v3/v4, PAL 50 Hz / NTSC 60 Hz, multispeed `1×`–`4×`).
 - **Native SID Engine (`chipforge_dsp`):** Cycle-accurate MOS 6581 / 8580 emulation, `realfft` ERB/MR-STFT perceptual loss, `rayon` Simulated Annealing autotuner (plus optional CUDA acceleration), and direct in-memory `.sf2` playback via `rustysynth` (no external `fluidsynth` required).
-- **Interactive Tracker, Timeline & Scope Stage:** 3/6/9-channel GoatTracker 2 pattern editor and bar-level Timeline + Piano Roll (`GT2-Patterns` view), live USB MIDI input in Tracker & Synth, 8-tier `.sidfont` inspector with `128×96` ERB spectrograms, fullscreen oscilloscope stage (`F11` with VFD telemetry toggle), offline `F1` manual / `Shift+F1` shortcut overlay, live 10-language & theme switching, and Ultimate 64 LAN streaming.
+- **Interactive Tracker, Timeline & Scope Stage:** 3/6/9-channel GoatTracker 2 pattern editor and bar-level Timeline + Piano Roll (`GT2-Patterns` view), live USB MIDI input in Tracker & Synth, 8-tier `.sidfont` inspector with `256×144` ERB spectrograms, fullscreen oscilloscope stage (`F11` with VFD telemetry toggle), offline `F1` manual / `Shift+F1` shortcut overlay, live 10-language & theme switching, and Ultimate 64 LAN streaming.
 - **Modular Accompaniment (`IAccompanimentStyle`):** `none`, `bordun`, `discantus`, `estampie`, `organum`, and `arpeggio`.
 - **C64 Export & Compaction:** Exports `.sng` (GTS5), `.sid`, `.prg` (via `gt2reloc`), stereo WAV, per-voice WAV stems, and oscilloscope MP4 videos; optional RAM budget compaction (`--max-ram-bytes`).
 
@@ -69,8 +69,8 @@ dotnet run --project src/ChipForge.Cli -c Release -- song.mid --num-sids 2 --sid
 # Fit within a 5120-byte C64 RAM budget
 dotnet run --project src/ChipForge.Cli -c Release -- song.mid --max-ram-bytes 5120 --no-master-vol
 
-# Backport higher-speed .sidfont tiers (4x/2x -> 2x/1x) with SF2 re-evaluation
-dotnet run --project src/ChipForge.Cli -c Release -- sidfont-backport --source sidfonts/Default_GM_8580_2x.sidfont --target sidfonts/Default_GM_8580_1x.sidfont --sf2 MuseScore_General.sf2
+# Pack / unpack .sidfont v2 source packs (visual assets sync automatically from GitHub Releases)
+dotnet tools/ChipForge.Tools/bin/Release/net10.0/ChipForge.Tools.dll sidfont-pack --src sidfonts-src/Default_GM_8580 --out sidfonts/Default_GM_8580.sidfont
 ```
 
 Common flags:

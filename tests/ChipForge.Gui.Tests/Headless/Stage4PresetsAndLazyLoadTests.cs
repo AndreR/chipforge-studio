@@ -135,17 +135,14 @@ public sealed class Stage4PresetsAndLazyLoadTests
     }
 
     [Fact]
-    public void DefaultPackResolver_Recognizes1x2x4xAndResolvesMatchingSpeed()
+    public void DefaultPackResolver_RecognizesUnifiedMultiProfileDefaultPack()
     {
-        Assert.True(SidFontViewModel.IsDefaultManagedPackFileName("Default_GM_8580_1x.sidfont"));
-        Assert.True(SidFontViewModel.IsDefaultManagedPackFileName("Default_GM_8580_2x.sidfont"));
-        Assert.True(SidFontViewModel.IsDefaultManagedPackFileName("Default_GM_8580_4x.sidfont"));
+        Assert.True(SidFontViewModel.IsDefaultManagedPackFileName("Default_GM_8580.sidfont"));
+        Assert.False(SidFontViewModel.IsDefaultManagedPackFileName("Default_GM_8580_1x.sidfont"));
         Assert.False(SidFontViewModel.IsDefaultManagedPackFileName("CustomPack.sidfont"));
         Assert.False(SidFontViewModel.IsDefaultManagedPackFileName(null));
 
-        Assert.Equal("Default_GM_8580_1x.sidfont", SidFontViewModel.GetPreferredDefaultPackFileName(1));
-        Assert.Equal("Default_GM_8580_2x.sidfont", SidFontViewModel.GetPreferredDefaultPackFileName(2));
-        Assert.Equal("Default_GM_8580_4x.sidfont", SidFontViewModel.GetPreferredDefaultPackFileName(4));
+        Assert.Equal("Default_GM_8580.sidfont", SidFontViewModel.GetPreferredDefaultPackFileName());
 
         string tempDir = CreateTempDir();
         string? prevEnv = Environment.GetEnvironmentVariable(DefaultPackEnvVar);
@@ -154,16 +151,12 @@ public sealed class Stage4PresetsAndLazyLoadTests
             if (prevEnv is not null)
                 Environment.SetEnvironmentVariable(DefaultPackEnvVar, null);
 
-            string dummy1x = Path.Combine(tempDir, "Default_GM_8580_1x.sidfont");
-            string dummy2x = Path.Combine(tempDir, "Default_GM_8580_2x.sidfont");
-            string dummy4x = Path.Combine(tempDir, "Default_GM_8580_4x.sidfont");
-            File.WriteAllBytes(dummy1x, []);
-            File.WriteAllBytes(dummy2x, []);
-            File.WriteAllBytes(dummy4x, []);
+            string dummyUnified = Path.Combine(tempDir, "Default_GM_8580.sidfont");
+            File.WriteAllBytes(dummyUnified, []);
 
-            Assert.Equal(Path.GetFullPath(dummy4x), Path.GetFullPath(SidFontViewModel.ResolveDefaultPackPathForMultispeed(4, dummy1x)!));
-            Assert.Equal(Path.GetFullPath(dummy2x), Path.GetFullPath(SidFontViewModel.ResolveDefaultPackPathForMultispeed(2, dummy4x)!));
-            Assert.Equal(Path.GetFullPath(dummy1x), Path.GetFullPath(SidFontViewModel.ResolveDefaultPackPathForMultispeed(1, dummy4x)!));
+            Assert.Equal(Path.GetFullPath(dummyUnified), Path.GetFullPath(SidFontViewModel.ResolveDefaultPackPathForMultispeed(4, dummyUnified)!));
+            Assert.Equal(Path.GetFullPath(dummyUnified), Path.GetFullPath(SidFontViewModel.ResolveDefaultPackPathForMultispeed(2, dummyUnified)!));
+            Assert.Equal(Path.GetFullPath(dummyUnified), Path.GetFullPath(SidFontViewModel.ResolveDefaultPackPathForMultispeed(1, dummyUnified)!));
         }
         finally
         {
@@ -174,50 +167,66 @@ public sealed class Stage4PresetsAndLazyLoadTests
     }
 
     [AvaloniaFact]
-    public void SyncDefaultPackForMultispeed_Swaps1x2x4xOnSingleDefaultPack_AndPreservesMultiPackStack()
+    public void SyncDefaultPackForMultispeed_SwitchesProfileInMemoryOnMultiProfilePack_AndPreservesMultiPackStack()
     {
         string tempDir = CreateTempDir();
         string? prevEnv = Environment.GetEnvironmentVariable(DefaultPackEnvVar);
-        var session = new ProjectSession();
+        var session = new ProjectSession { Multispeed = 1 };
         var vm = new SidFontViewModel(session);
         try
         {
             if (prevEnv is not null)
                 Environment.SetEnvironmentVariable(DefaultPackEnvVar, null);
 
-            string path1x = Path.Combine(tempDir, "Default_GM_8580_1x.sidfont");
-            string path2x = Path.Combine(tempDir, "Default_GM_8580_2x.sidfont");
-            string path4x = Path.Combine(tempDir, "Default_GM_8580_4x.sidfont");
+            string unifiedPath = Path.Combine(tempDir, "Default_GM_8580.sidfont");
             string overlayPath = Path.Combine(tempDir, "CustomOverlay.sidfont");
 
-            SidFontArchive.Save(path1x, BuildMinimalPack("default_1x", "Default 1x", 1));
-            SidFontArchive.Save(path2x, BuildMinimalPack("default_2x", "Default 2x", 2));
-            SidFontArchive.Save(path4x, BuildMinimalPack("default_4x", "Default 4x", 4));
+            var p1x = BuildMinimalPack("default_gm", "Default GM", 1);
+            var p2x = BuildMinimalPack("default_gm", "Default GM", 2);
+            var p4x = BuildMinimalPack("default_gm", "Default GM", 4);
+            var multiPack = new SidFontFile
+            {
+                Manifest = p1x.Manifest with
+                {
+                    DefaultProfile = "8580_1x",
+                    Profiles = ["8580_1x", "8580_2x", "8580_4x"],
+                },
+                Bank = p1x.Bank,
+                ActiveProfile = "8580_1x",
+                ProfileBanks = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["8580_1x"] = p1x.Bank,
+                    ["8580_2x"] = p2x.Bank,
+                    ["8580_4x"] = p4x.Bank,
+                },
+            };
+            SidFontArchive.Save(unifiedPath, multiPack);
             SidFontArchive.Save(overlayPath, BuildMinimalPack("custom_overlay", "Custom Overlay", 1));
 
-            vm.LoadPackFile(path1x, append: false);
+            vm.LoadPackFile(unifiedPath, append: false);
             Assert.Single(vm.LoadedPacks);
-            Assert.EndsWith("Default_GM_8580_1x.sidfont", vm.LoadedPacks[0].Path, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("8580_1x", vm.ActiveStack.Packs[0].ResolveActiveProfile());
 
             vm.SyncDefaultPackForMultispeed(4);
             Assert.Single(vm.LoadedPacks);
-            Assert.EndsWith("Default_GM_8580_4x.sidfont", vm.LoadedPacks[0].Path, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("8580_4x", vm.ActiveStack.Packs[0].ResolveActiveProfile());
 
             vm.SyncDefaultPackForMultispeed(2);
             Assert.Single(vm.LoadedPacks);
-            Assert.EndsWith("Default_GM_8580_2x.sidfont", vm.LoadedPacks[0].Path, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("8580_2x", vm.ActiveStack.Packs[0].ResolveActiveProfile());
 
             vm.SyncDefaultPackForMultispeed(1);
             Assert.Single(vm.LoadedPacks);
-            Assert.EndsWith("Default_GM_8580_1x.sidfont", vm.LoadedPacks[0].Path, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("8580_1x", vm.ActiveStack.Packs[0].ResolveActiveProfile());
 
             vm.LoadPackFile(overlayPath, append: true);
             Assert.Equal(2, vm.LoadedPacks.Count);
 
             vm.SyncDefaultPackForMultispeed(4);
             Assert.Equal(2, vm.LoadedPacks.Count);
-            Assert.EndsWith("Default_GM_8580_1x.sidfont", vm.LoadedPacks[0].Path, StringComparison.OrdinalIgnoreCase);
+            Assert.EndsWith("Default_GM_8580.sidfont", vm.LoadedPacks[0].Path, StringComparison.OrdinalIgnoreCase);
             Assert.EndsWith("CustomOverlay.sidfont", vm.LoadedPacks[1].Path, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("8580_4x", vm.ActiveStack.Packs[0].ResolveActiveProfile());
         }
         finally
         {
@@ -237,28 +246,20 @@ public sealed class Stage4PresetsAndLazyLoadTests
         try
         {
             string customPack = Path.Combine(tempDir, "CustomOverride.sidfont");
-            string pinned1x = Path.Combine(tempDir, "Default_GM_8580_1x.sidfont");
-            string sibling4x = Path.Combine(tempDir, "Default_GM_8580_4x.sidfont");
+            string unifiedPack = Path.Combine(tempDir, "Default_GM_8580.sidfont");
             File.WriteAllBytes(customPack, []);
-            File.WriteAllBytes(pinned1x, []);
-            File.WriteAllBytes(sibling4x, []);
+            File.WriteAllBytes(unifiedPack, []);
 
-            // Custom pack via CHIPFORGE_DEFAULT_SIDFONT must win even though bundled Default_GM_8580_4x.sidfont exists.
+            // Custom pack via CHIPFORGE_DEFAULT_SIDFONT must win even though bundled Default_GM_8580.sidfont exists.
             Environment.SetEnvironmentVariable(DefaultPackEnvVar, customPack);
-            string? resolvedCustom = SidFontViewModel.ResolveDefaultPackPathForMultispeed(4, sibling4x, honorEnvOverride: true);
+            string? resolvedCustom = SidFontViewModel.ResolveDefaultPackPathForMultispeed(4, unifiedPack, honorEnvOverride: true);
             Assert.NotNull(resolvedCustom);
             Assert.Equal(Path.GetFullPath(customPack), Path.GetFullPath(resolvedCustom));
 
-            // Explicitly pinned 1x pack via CHIPFORGE_DEFAULT_SIDFONT must win at Multispeed=4 when honorEnvOverride=true.
-            Environment.SetEnvironmentVariable(DefaultPackEnvVar, pinned1x);
-            string? resolvedPinned1x = SidFontViewModel.ResolveDefaultPackPathForMultispeed(4, sibling4x, honorEnvOverride: true);
-            Assert.NotNull(resolvedPinned1x);
-            Assert.Equal(Path.GetFullPath(pinned1x), Path.GetFullPath(resolvedPinned1x));
-
-            // Explicit UI speed switches (honorEnvOverride=false) must ignore the env override and resolve the target speed.
-            string? resolved4xOnSwitch = SidFontViewModel.ResolveDefaultPackPathForMultispeed(4, pinned1x, honorEnvOverride: false);
-            Assert.NotNull(resolved4xOnSwitch);
-            Assert.Equal(Path.GetFullPath(sibling4x), Path.GetFullPath(resolved4xOnSwitch));
+            // Explicit UI speed switches (honorEnvOverride=false) must ignore the env override and resolve the unified default pack.
+            string? resolvedOnSwitch = SidFontViewModel.ResolveDefaultPackPathForMultispeed(4, unifiedPack, honorEnvOverride: false);
+            Assert.NotNull(resolvedOnSwitch);
+            Assert.Equal(Path.GetFullPath(unifiedPack), Path.GetFullPath(resolvedOnSwitch));
         }
         finally
         {
@@ -278,7 +279,7 @@ public sealed class Stage4PresetsAndLazyLoadTests
         using var releaseLoader = new ManualResetEventSlim(false);
         try
         {
-            string bgPackPath = Path.Combine(tempDir, "Default_GM_8580_4x.sidfont");
+            string bgPackPath = Path.Combine(tempDir, "Default_GM_8580.sidfont");
             string overlayPath = Path.Combine(tempDir, "CustomOverlay.sidfont");
             var bgPack = BuildMinimalPack("bg_default_4x", "BG Default 4x", 4);
             SidFontArchive.Save(bgPackPath, bgPack);
@@ -321,7 +322,7 @@ public sealed class Stage4PresetsAndLazyLoadTests
     }
 
     [AvaloniaFact]
-    public async Task AutoLoadKnownSidFontsCoreAsync_ReloadsUpdatedPackWhenMultispeedChangesMidFlight()
+    public async Task AutoLoadKnownSidFontsCoreAsync_SwitchesProfileInMemoryWhenMultispeedChangesMidFlight()
     {
         string? prevEnv = Environment.GetEnvironmentVariable(DefaultPackEnvVar);
         var session = new ProjectSession { Multispeed = 1 };
@@ -336,39 +337,79 @@ public sealed class Stage4PresetsAndLazyLoadTests
             var loadedPaths = new List<string>();
             Task autoLoadTask = vm.AutoLoadKnownSidFontsCoreAsync(path =>
             {
-                int callNum;
                 lock (loadedPaths)
-                {
                     loadedPaths.Add(path);
-                    callNum = loadedPaths.Count;
-                }
 
-                if (callNum == 1)
+                firstLoadStarted.Set();
+                releaseFirstLoad.Wait(TimeSpan.FromSeconds(10));
+                var p1x = BuildMinimalPack("default_gm", "Default GM", 1);
+                var p4x = BuildMinimalPack("default_gm", "Default GM", 4);
+                return new SidFontFile
                 {
-                    firstLoadStarted.Set();
-                    releaseFirstLoad.Wait(TimeSpan.FromSeconds(10));
-                    return BuildMinimalPack("default_1x", "Default 1x", 1);
-                }
-
-                return BuildMinimalPack("default_4x", "Default 4x", 4);
+                    Manifest = p1x.Manifest with { DefaultProfile = "8580_1x", Profiles = ["8580_1x", "8580_4x"] },
+                    Bank = p1x.Bank,
+                    ActiveProfile = "8580_1x",
+                    ProfileBanks = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["8580_1x"] = p1x.Bank,
+                        ["8580_4x"] = p4x.Bank,
+                    },
+                };
             });
 
             Assert.True(firstLoadStarted.Wait(TimeSpan.FromSeconds(10)), "First background load did not start.");
 
-            // Multispeed changes from 1x to 4x while the 1x background load is still running.
+            // Multispeed changes from 1x to 4x while the background load is still running.
             session.Multispeed = 4;
             releaseFirstLoad.Set();
             await autoLoadTask;
 
-            Assert.Equal(2, loadedPaths.Count);
-            Assert.EndsWith("Default_GM_8580_1x.sidfont", loadedPaths[0], StringComparison.OrdinalIgnoreCase);
-            Assert.EndsWith("Default_GM_8580_4x.sidfont", loadedPaths[1], StringComparison.OrdinalIgnoreCase);
+            Assert.Single(loadedPaths); // no redundant second disk load!
+            Assert.EndsWith("Default_GM_8580.sidfont", loadedPaths[0], StringComparison.OrdinalIgnoreCase);
             Assert.Single(vm.LoadedPacks);
-            Assert.EndsWith("Default_GM_8580_4x.sidfont", vm.LoadedPacks[0].Path, StringComparison.OrdinalIgnoreCase);
+            Assert.EndsWith("Default_GM_8580.sidfont", vm.LoadedPacks[0].Path, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("8580_4x", vm.ActiveStack.Packs[0].ResolveActiveProfile());
         }
         finally
         {
             releaseFirstLoad.Set();
+            vm.Dispose();
+            session.Shutdown();
+            Environment.SetEnvironmentVariable(DefaultPackEnvVar, prevEnv);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task AutoLoadKnownSidFontsCoreAsync_SwitchesInitialProfileWithoutMidFlightChange()
+    {
+        string? prevEnv = Environment.GetEnvironmentVariable(DefaultPackEnvVar);
+        var session = new ProjectSession { Multispeed = 1 };
+        var vm = new SidFontViewModel(session);
+        try
+        {
+            Environment.SetEnvironmentVariable(DefaultPackEnvVar, null);
+            await vm.AutoLoadKnownSidFontsCoreAsync(_ =>
+            {
+                var p1x = BuildMinimalPack("default_gm", "Default GM", 1);
+                var p4x = BuildMinimalPack("default_gm", "Default GM", 4);
+                return new SidFontFile
+                {
+                    Manifest = p4x.Manifest with { DefaultProfile = "8580_4x", Profiles = ["8580_1x", "8580_4x"] },
+                    Bank = p4x.Bank,
+                    ActiveProfile = "8580_4x",
+                    ProfileBanks = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["8580_1x"] = p1x.Bank,
+                        ["8580_4x"] = p4x.Bank,
+                    },
+                };
+            });
+
+            Assert.Single(vm.LoadedPacks);
+            Assert.Equal("8580_1x", vm.ActiveStack.Packs[0].ResolveActiveProfile());
+        }
+        finally
+        {
             vm.Dispose();
             session.Shutdown();
             Environment.SetEnvironmentVariable(DefaultPackEnvVar, prevEnv);
@@ -399,7 +440,7 @@ public sealed class Stage4PresetsAndLazyLoadTests
     {
         Manifest = new SidFontManifest
         {
-            FormatVersion = 1,
+            FormatVersion = SidFontArchive.FormatVersion,
             Id = id,
             Name = name,
             Version = "1.0.0",

@@ -1,0 +1,38 @@
+{
+  "format_version": 2,
+  "id": "medieval_classics_8580_1x",
+  "name": "Medieval Classics Preset Collection (MOS 8580, 1x)",
+  "author": "ChipForge Studio",
+  "version": "1.0.0",
+  "description": "The 38 classic medieval SID instruments preserved as an optional .sidfont preset pack.",
+  "license": "MIT",
+  "created_utc": "2026-12-05T04:41:56.8847390Z",
+  "updated_utc": "2026-12-05T13:32:12.1726895Z",
+  "multispeed": 1,
+  "primary_chip": "8580",
+  "default_profile": "8580_1x",
+  "profiles": [
+    "8580_1x"
+  ],
+  "supported_chip_profiles": [
+    [
+      "8580"
+    ]
+  ],
+  "coverage": {
+    "melodic_entries": 0,
+    "percussion_entries": 0,
+    "custom_entries": 71,
+    "median_loss_1v": 0.25,
+    "median_loss_best": 0.25
+  },
+  "profile_coverages": {
+    "8580_1x": {
+      "melodic_entries": 0,
+      "percussion_entries": 0,
+      "custom_entries": 71,
+      "median_loss_1v": 0.25,
+      "median_loss_best": 0.25
+    }
+  }
+}

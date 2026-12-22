@@ -788,8 +788,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     }
 
     private string? _sf2OverridePath;
-    private string? _lastLoadedPackPath;
-    private DateTime _lastLoadedWriteUtc;
+    private bool _speedOverrideExplicit;
 
     public string? ActiveSf2Path => ResolveSf2Path();
 
@@ -853,26 +852,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         _packMutationSeq++;
         try
         {
-            var pack = SidFontArchive.Load(path);
-            if (!append)
-            {
-                _loadedPaths.Clear();
-                LoadedPacks.Clear();
-                _stack = new SidFontStack();
-            }
-
-            _loadedPaths.Add(path);
-            _stack.AddPack(pack);
-            LoadedPacks.Add(BuildPackItem(path, pack));
-            RefreshPackOrderMetadata();
-
-            HasPacks = LoadedPacks.Count > 0;
-            OnPropertyChanged(nameof(ActiveStackBadgeText));
-            OnPropertyChanged(nameof(PackStackSummaryText));
-            ErrorMessage = "";
-            UpdateStatusForLoadedPack(path, pack);
-            RebuildCategoryBrowser();
-            StackChanged?.Invoke();
+            var pack = SidFontArchive.Load(path, profile: ResolveAutoLoadProfileForPath(path, _session.Multispeed), loadAllProfiles: false);
+            EnsureProfileMatchesMultispeed(pack, _session.Multispeed);
+            ApplyLoadedPack(path, pack, append);
         }
         catch (Exception ex)
         {
@@ -964,7 +946,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             if (!File.Exists(p)) continue;
             var pack = p.EndsWith(".ins", StringComparison.OrdinalIgnoreCase)
                 ? BuildInsOverlayPack(p).Pack
-                : SidFontArchive.Load(p);
+                : SidFontArchive.Load(p, profile: ResolveAutoLoadProfileForPath(p, _session.Multispeed), loadAllProfiles: false);
             newStack.AddPack(pack);
             newItems.Add(BuildPackItem(p, pack));
         }
@@ -1046,7 +1028,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         int pitch = ResolveAuditPitch();
         float gate = ResolveAuditGateSec();
         float vel = ResolveAuditVelocity();
-        int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
+        int ms = SelectedEntry?.Pack.GetActiveMultispeed() ?? 1;
         SidFontRenderer.RenderAndPlayMultiTierStereoSequence(
             [tier],
             [new SidSequenceNoteInput(0f, gate, pitch, vel, Channel: 0)],
@@ -1097,7 +1079,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         float vel = ResolveAuditVelocity();
         int midiVel = ResolveAuditMidiVelocity();
         bool isLegato = ResolveAuditIsLegato();
-        int ms = item.Pack.Manifest.Multispeed;
+        int ms = item.Pack.GetActiveMultispeed();
 
         var sidStereo = SidFontAuditionService.RenderStereoNote(tier, pitch, gate, vel, ms);
         if (string.IsNullOrWhiteSpace(sf2))
@@ -1131,8 +1113,6 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public async void AuditionSpeedCompare()
     {
         if (SelectedEntry is not { } item) return;
-        var variants = _stack.GetSpeedVariantsById(item.Id);
-        if (variants.Count < 2) return;
 
         bool isPerc = IsPercussionEntry(item);
         string reg = isPerc ? "any" : RegisterOptions[Math.Clamp(SelectedRegisterIndex, 0, RegisterOptions.Length - 1)];
@@ -1153,12 +1133,17 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         try
         {
+            if (EnsureAllDeclaredProfilesLoaded())
+                RefreshAvailableSpeedVariants();
+
+            var variants = _stack.GetSpeedVariantsById(item.Id);
+            if (variants.Count < 2) return;
             foreach (var (ms, entry, pack) in variants)
             {
                 if (ct.IsCancellationRequested) break;
                 var res = SidFontStack.ResolveCell(entry, reg, dur, vel, art);
                 if (res is null) continue;
-                string primaryChip = string.IsNullOrWhiteSpace(pack.Manifest.PrimaryChip) ? "8580" : pack.Manifest.PrimaryChip;
+                string primaryChip = ResolveChipForMultispeed(pack, ms);
                 var tier = ResolveEffectiveTierForCell(res.Value.Cell, primaryChip, SelectedTierKind);
                 if (tier is null) continue;
 
@@ -1204,7 +1189,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (ActiveTier is not { } tier) return;
         int root = ResolveAuditPitch();
         float vel = SelectedVelocityIndex switch { 0 => 0.48f, 2 => 0.98f, _ => 0.78f };
-        int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
+        int ms = SelectedEntry?.Pack.GetActiveMultispeed() ?? 1;
         bool isPerc = SelectedEntry?.Entry.GmPercNote is not null;
 
         bool monoOnly = tier.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v
@@ -1255,7 +1240,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         float vel = ResolveAuditVelocity();
         bool isLegato = ResolveAuditIsLegato();
         string durBand = ActiveCell?.Duration ?? DurationOptions[Math.Clamp(SelectedDurationIndex, 0, DurationOptions.Length - 1)];
-        int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
+        int ms = SelectedEntry?.Pack.GetActiveMultispeed() ?? 1;
         bool isPerc = SelectedEntry?.Entry.GmPercNote is not null;
 
         // Keep bass (root - 12) and high melody (root + 12) in a clean SID pitch range while respecting low/mid/high
@@ -1388,7 +1373,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         ClearShowcaseHighlight();
 
         string preferredKind = SelectedTierKind;
-        int ms = item.Pack.Manifest.Multispeed;
+        int ms = item.Pack.GetActiveMultispeed();
         bool isPerc = item.Entry.GmPercNote is not null;
         int percNote = item.Entry.GmPercNote ?? 36;
 
@@ -1667,7 +1652,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (ActiveTier is not { } tier || tier.Layers.Count == 0) return;
         int idx = Math.Clamp(layerIndex, 0, tier.Layers.Count - 1);
         string name = SelectedEntry?.Name ?? "SidFont Inst";
-        int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
+        int ms = SelectedEntry?.Pack.GetActiveMultispeed() ?? 1;
         SidFontInsCodec.ExportToInsFile(path, tier.Layers[idx], name, ms);
         StatusMessage = Loc.Format("SidFontInsExported", Path.GetFileName(path), idx + 1);
     }
@@ -1724,7 +1709,54 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         if (multispeed <= 0 || EffectiveMultispeed == multispeed)
             return;
         _speedOverride = multispeed;
+        _speedOverrideExplicit = true;
+        bool switched = SwitchStackPacksToMultispeed(multispeed);
+        if (switched)
+            RefreshPackStackUi();
+        else
+            RebuildCategoryBrowser();
+    }
+
+    private bool EnsureProfileMatchesMultispeed(SidFontFile pack, int targetMultispeed)
+    {
+        string targetProfile = SidFontManifest.BuildProfileKey(pack.Manifest.PrimaryChip, targetMultispeed);
+        if (string.Equals(pack.ResolveActiveProfile(), targetProfile, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (pack.Manifest.Profiles.Count > 0
+            && !pack.Manifest.Profiles.Any(p => string.Equals(p, targetProfile, StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        if (!pack.ProfileBanks.ContainsKey(targetProfile))
+        {
+            if (string.IsNullOrWhiteSpace(pack.SourcePath) || !File.Exists(pack.SourcePath))
+                return false;
+            var loadedBank = SidFontArchive.LoadProfile(pack.SourcePath, targetProfile);
+            pack.ProfileBanks[targetProfile] = loadedBank;
+        }
+        return pack.SwitchProfile(targetProfile);
+    }
+
+    private bool SwitchStackPacksToMultispeed(int multispeed)
+    {
+        bool anySwitched = false;
+        foreach (var pack in _stack.Packs)
+        {
+            if (pack.Manifest.Profiles.Count > 1 && EnsureProfileMatchesMultispeed(pack, multispeed))
+                anySwitched = true;
+        }
+        if (anySwitched)
+            _stack.RebuildIndexes();
+        return anySwitched;
+    }
+
+    private void RefreshPackStackUi()
+    {
+        for (int i = 0; i < LoadedPacks.Count && i < _stack.Packs.Count; i++)
+            LoadedPacks[i] = BuildPackItem(_loadedPaths[i], _stack.Packs[i]);
+        RefreshPackOrderMetadata();
+        RefreshAvailableSpeedVariants();
         RebuildCategoryBrowser();
+        RefreshActiveCellAndTiers();
     }
 
     private static SidFontTier? ResolveEffectiveTierForCell(SidFontCell cell, string primaryChip, string tierKind)
@@ -1751,25 +1783,74 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         return cell.Tiers.FirstOrDefault();
     }
 
+    private bool EnsureAllDeclaredProfilesLoaded()
+    {
+        bool loadedAny = false;
+        foreach (var pack in _stack.Packs)
+        {
+            if (pack.Manifest.Profiles.Count <= 1 || string.IsNullOrWhiteSpace(pack.SourcePath) || !File.Exists(pack.SourcePath))
+                continue;
+
+            foreach (string pk in pack.Manifest.Profiles)
+            {
+                if (pack.ProfileBanks.ContainsKey(pk))
+                    continue;
+                pack.ProfileBanks[pk] = SidFontArchive.LoadProfile(pack.SourcePath, pk);
+                loadedAny = true;
+            }
+        }
+        if (loadedAny)
+            _stack.RebuildIndexes();
+        return loadedAny;
+    }
+
+    private static string ResolveChipForMultispeed(SidFontFile pack, int multispeed)
+    {
+        foreach (string pk in pack.Manifest.Profiles)
+        {
+            var (chip, ms) = SidFontManifest.ParseProfileKey(pk);
+            if (ms == multispeed && !string.IsNullOrWhiteSpace(chip))
+                return chip;
+        }
+        return string.IsNullOrWhiteSpace(pack.Manifest.PrimaryChip) ? "8580" : pack.Manifest.PrimaryChip;
+    }
+
     private void RefreshAvailableSpeedVariants()
     {
         AvailableSpeedVariants.Clear();
         if (SelectedEntry is { } entryItem)
         {
-            int activeMs = Math.Max(1, entryItem.Pack.Manifest.Multispeed);
+            int activeMs = Math.Max(1, entryItem.Pack.GetActiveMultispeed());
             bool isPerc = IsPercussionEntry(entryItem);
             string reg = isPerc ? "any" : RegisterOptions[Math.Clamp(SelectedRegisterIndex, 0, RegisterOptions.Length - 1)];
             string dur = isPerc ? "short" : DurationOptions[Math.Clamp(SelectedDurationIndex, 0, DurationOptions.Length - 1)];
             string vel = VelocityOptions[Math.Clamp(SelectedVelocityIndex, 0, VelocityOptions.Length - 1)];
             string art = ArticulationOptions[Math.Clamp(SelectedArticulationIndex, 0, ArticulationOptions.Length - 1)];
 
+            var speedMap = new SortedDictionary<int, (SidFontEntry? Entry, SidFontFile Pack, string Chip)>();
             foreach (var (ms, entry, pack) in _stack.GetSpeedVariantsById(entryItem.Id))
+                speedMap[ms] = (entry, pack, ResolveChipForMultispeed(pack, ms));
+
+            // Include sibling profiles declared in Manifest.Profiles even if not yet lazy-loaded from disk.
+            foreach (var pack in _stack.Packs)
+            {
+                foreach (string pk in pack.Manifest.Profiles)
+                {
+                    if (pack.ProfileBanks.ContainsKey(pk))
+                        continue; // Already loaded: only show if entryItem.Id actually exists in that profile.
+                    var (chip, rawMs) = SidFontManifest.ParseProfileKey(pk);
+                    int ms = Math.Max(1, rawMs);
+                    if (!speedMap.ContainsKey(ms))
+                        speedMap[ms] = (null, pack, string.IsNullOrWhiteSpace(chip) ? "8580" : chip);
+                }
+            }
+
+            foreach (var (ms, (entry, pack, chip)) in speedMap)
             {
                 string lossPart = "";
-                if (SidFontStack.ResolveCell(entry, reg, dur, vel, art) is { } res)
+                if (entry is not null && SidFontStack.ResolveCell(entry, reg, dur, vel, art) is { } res)
                 {
-                    string primaryChip = string.IsNullOrWhiteSpace(pack.Manifest.PrimaryChip) ? "8580" : pack.Manifest.PrimaryChip;
-                    var tier = ResolveEffectiveTierForCell(res.Cell, primaryChip, SelectedTierKind);
+                    var tier = ResolveEffectiveTierForCell(res.Cell, chip, SelectedTierKind);
                     if (tier is not null)
                         lossPart = string.Format(Loc.Instance.CurrentCulture, " · Loss {0:F3}", tier.Loss);
                 }
@@ -1777,7 +1858,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                     ms,
                     $"{ms}×",
                     ms == activeMs,
-                    $"{pack.Manifest.Name} ({pack.Manifest.PrimaryChip} · {ms}×{lossPart})"));
+                    $"{pack.Manifest.Name} ({chip} · {ms}×{lossPart})"));
             }
         }
         OnPropertyChanged(nameof(HasMultipleSpeedVariants));
@@ -2274,7 +2355,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         SidFontTier? chosenEffective = null;
         bool isPerc = IsPercussionEntry(entryItem);
-        int targetMs = Math.Max(1, entryItem.Pack.Manifest.Multispeed);
+        int targetMs = Math.Max(1, entryItem.Pack.GetActiveMultispeed());
 
         var culture = Loc.Instance.CurrentCulture;
         for (int idx = 0; idx < AllTierSpecs.Length; idx++)
@@ -2497,7 +2578,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             int pitch = ResolveAuditPitch();
             float gate = ResolveAuditGateSec();
             float vel = ResolveAuditVelocity();
-            int ms = SelectedEntry?.Pack.Manifest.Multispeed ?? 1;
+            int ms = SelectedEntry?.Pack.GetActiveMultispeed() ?? 1;
 
             var (_, vis) = await Task.Run(() => SidFontAuditionService.RenderMonoAndVisual(tier, pitch, gate, vel, ms), ct);
             if (!ct.IsCancellationRequested && ReferenceEquals(ActiveTier, tier))
@@ -2668,26 +2749,17 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             .First();
     }
 
-    private const string DefaultPack1xFileName = "Default_GM_8580_1x.sidfont";
-    private const string DefaultPack2xFileName = "Default_GM_8580_2x.sidfont";
-    private const string DefaultPack4xFileName = "Default_GM_8580_4x.sidfont";
+    private const string DefaultPackFileName = "Default_GM_8580.sidfont";
 
     internal static bool IsDefaultManagedPackFileName(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
             return false;
         string fileName = Path.GetFileName(path);
-        return string.Equals(fileName, DefaultPack1xFileName, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(fileName, DefaultPack2xFileName, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(fileName, DefaultPack4xFileName, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(fileName, DefaultPackFileName, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static string GetPreferredDefaultPackFileName(int multispeed) =>
-        multispeed >= 4
-            ? DefaultPack4xFileName
-            : multispeed >= 2
-                ? DefaultPack2xFileName
-                : DefaultPack1xFileName;
+    internal static string GetPreferredDefaultPackFileName() => DefaultPackFileName;
 
     internal static string? ResolveDefaultPackPathForMultispeed(
         int multispeed,
@@ -2701,14 +2773,6 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 return envSidFont;
         }
 
-        string preferred = GetPreferredDefaultPackFileName(multispeed);
-        string[] candidateFileNames = preferred switch
-        {
-            DefaultPack4xFileName => [DefaultPack4xFileName, DefaultPack2xFileName, DefaultPack1xFileName],
-            DefaultPack2xFileName => [DefaultPack2xFileName, DefaultPack1xFileName, DefaultPack4xFileName],
-            _ => [DefaultPack1xFileName, DefaultPack2xFileName, DefaultPack4xFileName],
-        };
-
         string? currentDir = string.IsNullOrWhiteSpace(currentPackPath)
             ? null
             : Path.GetDirectoryName(currentPackPath);
@@ -2718,30 +2782,27 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             "ChipForge",
             "sidfonts");
 
-        foreach (string fileName in candidateFileNames)
+        if (!string.IsNullOrEmpty(currentDir))
         {
-            if (!string.IsNullOrEmpty(currentDir))
-            {
-                string currentCandidate = Path.Combine(currentDir, fileName);
-                if (File.Exists(currentCandidate))
-                    return currentCandidate;
-            }
+            string currentCandidate = Path.Combine(currentDir, DefaultPackFileName);
+            if (File.Exists(currentCandidate))
+                return currentCandidate;
+        }
 
-            string appCandidate = Path.Combine(appSidFontsDir, fileName);
-            if (File.Exists(appCandidate))
-                return appCandidate;
+        string appCandidate = Path.Combine(appSidFontsDir, DefaultPackFileName);
+        if (File.Exists(appCandidate))
+            return appCandidate;
 
-            string localCandidate = Path.Combine(localAppDataSidFontsDir, fileName);
-            if (File.Exists(localCandidate))
-                return localCandidate;
+        string localCandidate = Path.Combine(localAppDataSidFontsDir, DefaultPackFileName);
+        if (File.Exists(localCandidate))
+            return localCandidate;
 
-            var parent = new DirectoryInfo(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)).Parent;
-            for (int i = 0; i < 6 && parent is not null; i++, parent = parent.Parent)
-            {
-                string repoCandidate = Path.Combine(parent.FullName, "sidfonts", fileName);
-                if (File.Exists(repoCandidate))
-                    return repoCandidate;
-            }
+        var parent = new DirectoryInfo(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)).Parent;
+        for (int i = 0; i < 6 && parent is not null; i++, parent = parent.Parent)
+        {
+            string repoCandidate = Path.Combine(parent.FullName, "sidfonts", DefaultPackFileName);
+            if (File.Exists(repoCandidate))
+                return repoCandidate;
         }
 
         return null;
@@ -2762,17 +2823,11 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     public void SyncDefaultPackForMultispeed(int multispeed)
     {
         _speedOverride = null;
-        if (_loadedPaths.Count == 1 && IsDefaultManagedPackFileName(_loadedPaths[0]))
+        _speedOverrideExplicit = false;
+        if (SwitchStackPacksToMultispeed(multispeed))
         {
-            string currentPath = _loadedPaths[0];
-            string? targetPath = ResolveDefaultPackPathForMultispeed(multispeed, currentPath, honorEnvOverride: false);
-            if (!string.IsNullOrWhiteSpace(targetPath)
-                && File.Exists(targetPath)
-                && !AreSameFullPath(currentPath, targetPath))
-            {
-                LoadPackFile(targetPath, append: false);
-                return;
-            }
+            RefreshPackStackUi();
+            return;
         }
 
         if (HasPacks)
@@ -2780,7 +2835,26 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     }
 
     public Task AutoLoadKnownSidFontsAsync() =>
-        AutoLoadKnownSidFontsCoreAsync(SidFontArchive.Load);
+        AutoLoadKnownSidFontsCoreAsync(path => SidFontArchive.Load(
+            path,
+            profile: ResolveAutoLoadProfileForPath(path, _session.Multispeed),
+            loadAllProfiles: false));
+
+    private static string? ResolveAutoLoadProfileForPath(string path, int multispeed)
+    {
+        try
+        {
+            var manifest = SidFontArchive.ReadManifestOnly(path);
+            string candidate = SidFontManifest.BuildProfileKey(manifest.PrimaryChip, multispeed);
+            if (manifest.Profiles.Count == 0 || manifest.Profiles.Contains(candidate, StringComparer.OrdinalIgnoreCase))
+                return candidate;
+            return manifest.ResolveDefaultProfile();
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     internal async Task AutoLoadKnownSidFontsCoreAsync(Func<string, SidFontFile> archiveLoader)
     {
@@ -2803,12 +2877,19 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
                 if (string.IsNullOrWhiteSpace(updatedFound))
                     return;
                 if (AreSameFullPath(updatedFound, found))
+                {
+                    EnsureProfileMatchesMultispeed(pack, targetMs);
                     break;
+                }
                 found = updatedFound;
                 pack = await Task.Run(() => archiveLoader(found));
                 if (_packMutationSeq != seqBefore || HasPacks)
                     return;
             }
+
+            // Ensure initial profile also matches session.Multispeed even when no mid-flight change occurred.
+            if (!_speedOverrideExplicit)
+                EnsureProfileMatchesMultispeed(pack, _session.Multispeed);
 
             ApplyLoadedPack(found, pack, append: false);
         }
@@ -2833,8 +2914,6 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         _stack.AddPack(pack);
         _loadedPaths.Add(path);
-        _lastLoadedPackPath = Path.GetFullPath(path);
-        _lastLoadedWriteUtc = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
         LoadedPacks.Add(BuildPackItem(path, pack));
         RefreshPackOrderMetadata();
         HasPacks = true;
@@ -3050,7 +3129,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         long seqBefore = ++_packMutationSeq;
         try
         {
-            var pack = await Task.Run(() => SidFontArchive.Load(path));
+            var pack = await Task.Run(() => SidFontArchive.Load(path, profile: ResolveAutoLoadProfileForPath(path, _session.Multispeed), loadAllProfiles: false));
             if (_packMutationSeq != seqBefore)
                 return;
             string fullPath = Path.GetFullPath(path);
@@ -3147,5 +3226,15 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         Loc.Instance.PropertyChanged -= OnLocaleChanged;
         ClearShowcaseHighlight();
         _audition.Dispose();
+        _stack = new SidFontStack();
+        LoadedPacks.Clear();
+        _loadedPaths.Clear();
+        CategoryGroups.Clear();
+        AvailableSpeedVariants.Clear();
+        SelectedEntry = null;
+        ActiveTier = null;
+        ReferenceVisual = null;
+        LiveSidVisual = null;
+        HasPacks = false;
     }
 }

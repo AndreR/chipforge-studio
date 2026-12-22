@@ -141,11 +141,19 @@ public sealed class SidFontStack
             if (!replaced)
                 entries.Add(updatedEntry);
 
+            string activeProfile = pack.ResolveActiveProfile();
+            var updatedBank = new SidFontBank { Entries = entries };
+            var updatedProfileBanks = new Dictionary<string, SidFontBank>(pack.ProfileBanks, StringComparer.OrdinalIgnoreCase)
+            {
+                [activeProfile] = updatedBank,
+            };
             _packs[packIndex] = new SidFontFile
             {
                 Manifest = pack.Manifest,
-                Bank = new SidFontBank { Entries = entries },
+                Bank = updatedBank,
                 Visuals = updatedVisuals is not null ? [.. updatedVisuals] : pack.Visuals,
+                ActiveProfile = activeProfile,
+                ProfileBanks = updatedProfileBanks,
             };
             RebuildIndexesLocked();
             return true;
@@ -208,7 +216,7 @@ public sealed class SidFontStack
     }
 
     private (SidFontEntry Entry, SidFontFile Pack)? SelectWinnerWithMultispeed(
-        IEnumerable<(SidFontEntry Entry, SidFontFile Pack)> candidates,
+        IEnumerable<(SidFontEntry Entry, SidFontFile Pack, int Multispeed)> candidates,
         int? targetMultispeed)
     {
         if (targetMultispeed is not { } target || target <= 0)
@@ -218,19 +226,19 @@ public sealed class SidFontStack
             {
                 if (winner is { } w && _respectUserLock && w.Entry.UserLocked && !c.Entry.UserLocked)
                     continue;
-                winner = c;
+                winner = (c.Entry, c.Pack);
             }
             return winner;
         }
 
-        // Group candidates by pack Multispeed, preserving stack order + UserLocked within each speed.
+        // Group candidates by profile Multispeed, preserving stack order + UserLocked within each speed.
         var bySpeed = new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>();
         foreach (var c in candidates)
         {
-            int ms = Math.Max(1, c.Pack.Manifest.Multispeed);
+            int ms = Math.Max(1, c.Multispeed);
             if (bySpeed.TryGetValue(ms, out var existing) && _respectUserLock && existing.Entry.UserLocked && !c.Entry.UserLocked)
                 continue;
-            bySpeed[ms] = c;
+            bySpeed[ms] = (c.Entry, c.Pack);
         }
 
         if (bySpeed.Count == 0)
@@ -247,6 +255,36 @@ public sealed class SidFontStack
         return bySpeed[lowestHigher];
     }
 
+    private static IEnumerable<(SidFontEntry Entry, SidFontFile Pack, int Multispeed)> EnumerateAllProfileEntries(
+        SidFontFile[] packs,
+        Func<SidFontEntry, bool> predicate)
+    {
+        foreach (var pack in packs)
+        {
+            if (pack.ProfileBanks.Count > 1)
+            {
+                foreach (var (profileKey, bank) in pack.ProfileBanks)
+                {
+                    int ms = SidFontManifest.ParseProfileKey(profileKey).Multispeed;
+                    foreach (var entry in bank.Entries)
+                    {
+                        if (predicate(entry))
+                            yield return (entry, pack, ms);
+                    }
+                }
+            }
+            else
+            {
+                int ms = pack.GetActiveMultispeed();
+                foreach (var entry in pack.Bank.Entries)
+                {
+                    if (predicate(entry))
+                        yield return (entry, pack, ms);
+                }
+            }
+        }
+    }
+
     public (SidFontEntry Entry, SidFontFile Pack)? ResolveById(string id, int? targetMultispeed = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
@@ -255,9 +293,7 @@ public sealed class SidFontStack
             return snap.ById.TryGetValue(id, out var hit) ? hit : null;
 
         return SelectWinnerWithMultispeed(
-            snap.Packs.SelectMany(p => p.Bank.Entries
-                .Where(e => string.Equals(e.Id, id, StringComparison.Ordinal))
-                .Select(e => (e, p))),
+            EnumerateAllProfileEntries(snap.Packs, e => string.Equals(e.Id, id, StringComparison.Ordinal)),
             targetMultispeed);
     }
 
@@ -272,17 +308,11 @@ public sealed class SidFontStack
 
         var snap = _snapshot;
         var bySpeed = new SortedDictionary<int, (SidFontEntry Entry, SidFontFile Pack)>();
-        foreach (var pack in snap.Packs)
+        foreach (var (entry, pack, ms) in EnumerateAllProfileEntries(snap.Packs, e => string.Equals(e.Id, id, StringComparison.Ordinal)))
         {
-            int ms = Math.Max(1, pack.Manifest.Multispeed);
-            foreach (var entry in pack.Bank.Entries)
-            {
-                if (!string.Equals(entry.Id, id, StringComparison.Ordinal))
-                    continue;
-                if (bySpeed.TryGetValue(ms, out var existing) && _respectUserLock && existing.Entry.UserLocked && !entry.UserLocked)
-                    continue;
-                bySpeed[ms] = (entry, pack);
-            }
+            if (bySpeed.TryGetValue(ms, out var existing) && _respectUserLock && existing.Entry.UserLocked && !entry.UserLocked)
+                continue;
+            bySpeed[ms] = (entry, pack);
         }
 
         return bySpeed.Select(kv => (kv.Key, kv.Value.Entry, kv.Value.Pack)).ToList();
@@ -296,7 +326,14 @@ public sealed class SidFontStack
         if (string.IsNullOrEmpty(key) || !snap.ByComboKey.TryGetValue(key, out var indexed) || indexed.Count == 0)
             return null;
 
-        return SelectWinnerWithMultispeed(indexed, targetMultispeed)?.Entry;
+        if (targetMultispeed is null)
+            return SelectWinnerWithMultispeed(indexed.Select(c => (c.Entry, c.Pack, c.Pack.GetActiveMultispeed())), null)?.Entry;
+
+        return SelectWinnerWithMultispeed(
+            EnumerateAllProfileEntries(snap.Packs, e =>
+                e.ComboLayers is { Count: >= 2 } cl
+                && string.Equals(SidFontEntry.BuildComboProgramKey(cl.Select(l => l.Program)), key, StringComparison.Ordinal)),
+            targetMultispeed)?.Entry;
     }
 
     /// <summary>
@@ -307,20 +344,11 @@ public sealed class SidFontStack
     {
         string comboPrefix = $"combo:{slotId}_";
         string comboExact = $"combo:{slotId}";
-        var matches = new List<(SidFontEntry Entry, SidFontFile Pack)>();
         var snap = _snapshot;
-
-        foreach (var pack in snap.Packs)
-        {
-            foreach (var entry in pack.Bank.Entries)
-            {
-                if (entry.Id.StartsWith(comboPrefix, StringComparison.OrdinalIgnoreCase)
-                    || entry.Id.Equals(comboExact, StringComparison.OrdinalIgnoreCase))
-                {
-                    matches.Add((entry, pack));
-                }
-            }
-        }
+        var matches = EnumerateAllProfileEntries(
+            snap.Packs,
+            entry => entry.Id.StartsWith(comboPrefix, StringComparison.OrdinalIgnoreCase)
+                || entry.Id.Equals(comboExact, StringComparison.OrdinalIgnoreCase));
 
         if (SelectWinnerWithMultispeed(matches, targetMultispeed) is not var (winEntry, winPack))
             return null;
@@ -366,9 +394,7 @@ public sealed class SidFontStack
         else
         {
             hit = SelectWinnerWithMultispeed(
-                snap.Packs.SelectMany(p => p.Bank.Entries
-                    .Where(e => e.GmProgram == prog)
-                    .Select(e => (e, p))),
+                EnumerateAllProfileEntries(snap.Packs, e => e.GmProgram == prog),
                 targetMultispeed);
         }
 
@@ -396,9 +422,7 @@ public sealed class SidFontStack
         else
         {
             hit = SelectWinnerWithMultispeed(
-                snap.Packs.SelectMany(p => p.Bank.Entries
-                    .Where(e => e.GmPercNote == note)
-                    .Select(e => (e, p))),
+                EnumerateAllProfileEntries(snap.Packs, e => e.GmPercNote == note),
                 targetMultispeed);
         }
 
@@ -656,17 +680,23 @@ public sealed class SidFontStack
         }
 
         string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        string profileKey = SidFontManifest.BuildProfileKey(manifest.PrimaryChip, manifest.Multispeed);
+        var bank = new SidFontBank { Entries = entries };
         return new SidFontFile
         {
             Manifest = manifest with
             {
-                FormatVersion = 1,
+                FormatVersion = SidFontArchive.FormatVersion,
                 CreatedUtc = string.IsNullOrWhiteSpace(manifest.CreatedUtc) ? nowUtc : manifest.CreatedUtc,
                 UpdatedUtc = nowUtc,
+                DefaultProfile = profileKey,
+                Profiles = [profileKey],
                 Coverage = SidFontArchive.ComputeCoverage(entries),
             },
-            Bank = new SidFontBank { Entries = entries },
+            Bank = bank,
             Visuals = visuals,
+            ActiveProfile = profileKey,
+            ProfileBanks = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase) { [profileKey] = bank },
         };
     }
 

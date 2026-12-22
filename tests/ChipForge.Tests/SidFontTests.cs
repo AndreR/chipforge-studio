@@ -134,19 +134,24 @@ public sealed class SidFontTests : IDisposable
         Assert.True(File.Exists(path));
         Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp.*"));
 
-        // Verify ZIP contains the 3 canonical entries
+        // Verify ZIP contains v2 manifest, split entry meta/profile JSONs, and visuals.bin (no monolithic bank.json)
         using (var zip = ZipFile.OpenRead(path))
         {
             Assert.NotNull(zip.GetEntry("manifest.json"));
-            Assert.NotNull(zip.GetEntry("bank.json"));
+            Assert.NotNull(zip.GetEntry("entries/gm_000/meta.json"));
+            Assert.NotNull(zip.GetEntry("entries/gm_000/8580_2x.json"));
+            Assert.NotNull(zip.GetEntry("entries/perc_38/meta.json"));
+            Assert.NotNull(zip.GetEntry("entries/perc_38/8580_2x.json"));
             Assert.NotNull(zip.GetEntry("visuals.bin"));
+            Assert.Null(zip.GetEntry("bank.json"));
         }
 
         // Verify ReadManifestOnly matches
         SidFontManifest manifestOnly = SidFontArchive.ReadManifestOnly(path);
         Assert.Equal("test_pack_8580", manifestOnly.Id);
-        Assert.Equal(1, manifestOnly.FormatVersion);
+        Assert.Equal(2, manifestOnly.FormatVersion);
         Assert.Equal(2, manifestOnly.Multispeed);
+        Assert.Contains("8580_2x", manifestOnly.Profiles);
         Assert.Equal("deadbeef", manifestOnly.SourceSf2?.Sha2561mb);
         Assert.NotNull(manifestOnly.Coverage);
         Assert.Equal(1, manifestOnly.Coverage!.MelodicEntries);
@@ -174,8 +179,8 @@ public sealed class SidFontTests : IDisposable
     [Fact]
     public void Visuals_BinaryCodecAndComputeVisualRecord_Roundtrips36992Bytes()
     {
-        Assert.Equal(128, SidFontVisualRecord.RmsCount);
-        Assert.Equal(256, SidFontVisualRecord.ErbFrames);
+        Assert.Equal(128, SidFontVisualRecord.RmsLength);
+        Assert.Equal(256, SidFontVisualRecord.ErbTimeFrames);
         Assert.Equal(144, SidFontVisualRecord.ErbBands);
         Assert.Equal(36_992, SidFontVisualRecord.RecordSize);
 
@@ -228,20 +233,17 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal(recSilent.RefRmsCurve, decoded[1].RefRmsCurve);
         Assert.Equal(recSilent.RefErbThumb, decoded[1].RefErbThumb);
 
-        // Legacy SDFV v1 (12,352 bytes) must decode & upsample cleanly
-        var v1 = new byte[SidFontVisuals.HeaderSize + SidFontVisualRecord.LegacyV1RecordSize];
+        // Legacy SDFV v1 (version 1) must be rejected cleanly under v3-only reader
+        var v1 = new byte[SidFontVisuals.HeaderSize + 12352];
         v1[0] = (byte)'S'; v1[1] = (byte)'D'; v1[2] = (byte)'F'; v1[3] = (byte)'V';
-        v1[4] = 1; v1[5] = 0; // version 1
-        v1[6] = unchecked((byte)(SidFontVisualRecord.LegacyV1RecordSize & 0xFF));
-        v1[7] = unchecked((byte)((SidFontVisualRecord.LegacyV1RecordSize >> 8) & 0xFF));
+        v1[4] = 1; v1[5] = 0; // legacy version 1
+        v1[6] = unchecked((byte)(12352 & 0xFF));
+        v1[7] = unchecked((byte)((12352 >> 8) & 0xFF));
         v1[8] = 1; // count = 1
-        Array.Fill(v1, (byte)200, SidFontVisuals.HeaderSize, SidFontVisualRecord.LegacyV1RecordSize);
-        List<SidFontVisualRecord> decodedV1 = SidFontVisuals.FromBytes(v1);
-        Assert.Single(decodedV1);
-        Assert.Equal(SidFontVisualRecord.RmsLength, decodedV1[0].RefRmsCurve.Length);
-        Assert.Equal(SidFontVisualRecord.ErbLength, decodedV1[0].RefErbThumb.Length);
-        Assert.Equal((byte)200, decodedV1[0].RefRmsCurve[0]);
-        Assert.Equal((byte)200, decodedV1[0].RefErbThumb[0]);
+        Assert.Throws<InvalidDataException>(() => SidFontVisuals.FromBytes(v1));
+
+        // Content-addressed hash must be deterministic and equal after Paeth round-trip
+        Assert.Equal(SidFontVisuals.ComputeRecordSha256(rec1), SidFontVisuals.ComputeRecordSha256(decoded[0]));
 
         // Corrupt magic must throw
         byte[] bad = (byte[])bin.Clone();
@@ -1677,7 +1679,7 @@ public sealed class SidFontTests : IDisposable
         {
             Manifest = new SidFontManifest
             {
-                FormatVersion = 1,
+                FormatVersion = 2,
                 Id = "test_multi",
                 Name = "Test Multi",
                 Multispeed = 1,
@@ -1782,7 +1784,7 @@ public sealed class SidFontTests : IDisposable
             {
                 Manifest = new SidFontManifest
                 {
-                    FormatVersion = 1,
+                    FormatVersion = 2,
                     Id = "conv_smoke",
                     Name = "Conv Smoke",
                     Multispeed = 1,
@@ -2479,7 +2481,7 @@ public sealed class SidFontTests : IDisposable
         {
             Manifest = new SidFontManifest
             {
-                FormatVersion = 1,
+                FormatVersion = 2,
                 Id = "rm_test",
                 Name = "RM Test",
                 PrimaryChip = "8580",

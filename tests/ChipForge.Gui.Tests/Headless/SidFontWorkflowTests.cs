@@ -163,7 +163,10 @@ public sealed class SidFontWorkflowTests : IDisposable
             sf.AuditionTestMelody();
             Dispatcher.UIThread.RunJobs();
 
-            Assert.NotNull(win.CaptureRenderedFrame());
+            Assert.False(sf.HasPacks);
+            Assert.Empty(sf.LoadedPacks);
+            Assert.Null(sf.SelectedEntry);
+            Assert.Null(sf.ActiveTier);
         }
         finally
         {
@@ -850,7 +853,7 @@ public sealed class SidFontWorkflowTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "c166_slot_audition.mid");
-        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580_4x.sidfont");
+        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580.sidfont");
         Assert.True(File.Exists(sfPath), $"Missing SidFont pack: {sfPath}");
 
         PreviewAudioService.ClearSidInstruments();
@@ -917,7 +920,7 @@ public sealed class SidFontWorkflowTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "c166_delete_import.mid");
-        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580_4x.sidfont");
+        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580.sidfont");
         Assert.True(File.Exists(sfPath), $"Missing SidFont pack: {sfPath}");
 
         PreviewAudioService.ClearSidInstruments();
@@ -1039,7 +1042,7 @@ public sealed class SidFontWorkflowTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "archive_roundtrip.mid");
-        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580_4x.sidfont");
+        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580.sidfont");
         string projPath = Path.Combine(_tempDir, "my_song.chipforge");
         Assert.True(File.Exists(sfPath), $"Missing SidFont pack: {sfPath}");
 
