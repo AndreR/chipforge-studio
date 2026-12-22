@@ -47,10 +47,30 @@ public sealed class TableEmitter
         }
         else
         {
+            bool hasPitchLogic = false;
+            if (loopOffset is not null)
+            {
+                for (int i = 0; i < wtLen; i++)
+                {
+                    byte w = genome.WtWave[i];
+                    byte n = genome.WtNote[i];
+                    if (w is 0xF1 or 0xF2 or 0xF3 || (w < 0xF0 && n != 0x00 && n != 0x80))
+                    {
+                        hasPitchLogic = true;
+                        break;
+                    }
+                }
+            }
             for (int i = 0; i < wtLen; i++)
             {
                 byte w = genome.WtWave[i];
                 byte n = genome.WtNote[i];
+                if (loopOffset is { } ls && !hasPitchLogic && i >= ls && w < 0xF0 && n == 0x00)
+                {
+                    // Pure waveform/shimmer/re-gate loop: use 0x80 ("unchanged") so GT2 never
+                    // resets ch.freq / ch.vibtime on every loop cycle (eliminates 66.7 Hz FM rattle).
+                    n = 0x80;
+                }
                 if (w is 0xF1 or 0xF2 && n > 0)
                 {
                     // GT2 WTBL 0xF1/0xF2 takes a 1-based STBL pointer (0x00 = stop);

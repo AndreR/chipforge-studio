@@ -105,7 +105,27 @@ pub(super) fn merge_consecutive_delays(g: &mut SidGenome) {
 
 pub(super) fn simplify_wavetable(g: &mut SidGenome) {
     merge_consecutive_delays(g);
+    let len = (g.wt_len as usize).min(16);
+    if g.wt_loop >= 0 && (g.wt_loop as usize) >= len {
+        g.wt_loop = -1;
+    }
     if g.wt_loop >= 0 {
+        // Pure waveform/shimmer/re-gate loops (no non-zero pitch offset, no portamento,
+        // no absolute noise freq anywhere in the WT) must use 0x80 ("unchanged") instead
+        // of 0x00 so GT2 does not reset ch.freq / ch.vibtime on every loop cycle.
+        let ls = g.wt_loop as usize;
+        let has_pitch_logic = (0..len).any(|i| {
+            let w = g.wt_wave[i];
+            let n = g.wt_note[i];
+            matches!(w, 0xF1..=0xF3) || (w < 0xF0 && n != 0x00 && n != 0x80)
+        });
+        if !has_pitch_logic {
+            for i in ls..len {
+                if g.wt_wave[i] < 0xF0 && g.wt_note[i] == 0x00 {
+                    g.wt_note[i] = 0x80;
+                }
+            }
+        }
         return;
     }
     while g.wt_len > 1 {
