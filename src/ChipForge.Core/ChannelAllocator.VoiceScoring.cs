@@ -316,7 +316,8 @@ public static partial class ChannelAllocator
         List<QuantizedEvent> cleanEvents,
         int totalRows,
         int barRows,
-        double secPerRow)
+        double secPerRow,
+        int numSids)
     {
         if (cleanEvents.Count == 0 || cleanEvents.Count(ev => ev.PrefCh is not null) >= cleanEvents.Count / 2)
             return cleanEvents;
@@ -428,7 +429,7 @@ public static partial class ChannelAllocator
 
             var nonDrone = byT.Keys.Where(t => !droneTrks.Contains(t)).ToList();
             var padTrks = new HashSet<int>();
-            if (byT.Count <= 6)
+            if (numSids == 1 && byT.Count <= 6)
             {
                 foreach (int t in nonDrone)
                 {

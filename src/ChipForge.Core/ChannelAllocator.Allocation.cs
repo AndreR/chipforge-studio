@@ -76,7 +76,7 @@ public static partial class ChannelAllocator
         var allProgs = cleanEvents.Select(ev => ev.Prog).ToHashSet();
         bool homogeneousEnsemble = allProgs.Count == 1;
 
-        cleanEvents = ClassifyTrackRolesAndPinChannels(cleanEvents, totalRows, barRows, secPerRow);
+        cleanEvents = ClassifyTrackRolesAndPinChannels(cleanEvents, totalRows, barRows, secPerRow, numSids);
 
         var rowActive = new List<QuantizedEvent>[totalRows];
         for (int r = 0; r < totalRows; r++)
@@ -785,7 +785,7 @@ public static partial class ChannelAllocator
                                 int secIdC = GetSecId(r);
                                 var (baseInstC, tunedInstC) = ResolveInstForEv(ev, arpCh, secIdC, fluteCount, isSectionTutti);
                                 arpInst = GetAutotunedChordInst(
-                                    tunedInstC ?? baseInstC, cs.Ivs, cs.StepF, autotune, instruments, tables,
+                                    tunedInstC ?? baseInstC, cs.Ivs, cs.StepF, msAlloc, autotune, instruments, tables,
                                     instMaxWtRel, autotunedChordCache, maxAutotunedChords);
                             }
                             if (arpInst is null)

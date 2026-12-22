@@ -303,6 +303,7 @@ public static partial class ChannelAllocator
         int baseInstId,
         int[] ivsT,
         int stepF,
+        double msAlloc,
         bool autotune,
         List<InstrumentDef> instruments,
         SongTables tables,
@@ -315,8 +316,10 @@ public static partial class ChannelAllocator
         var baseIns = instruments[baseInstId - 1];
         if (!baseIns.IsAutotunedMelodic)
             return null;
+        int maxArpStepF = Math.Max(1, MusicMath.RoundToInt(msAlloc));
+        int sf = Math.Clamp(stepF, 1, Math.Min(15, maxArpStepF));
         string ivsKey = string.Join(",", ivsT);
-        var key = (baseInstId, ivsKey, stepF);
+        var key = (baseInstId, ivsKey, sf);
         if (autotunedChordCache.TryGetValue(key, out int cached))
             return cached;
         if (autotunedChordCache.Count >= maxAutotunedChords)
@@ -348,19 +351,22 @@ public static partial class ChannelAllocator
         byte d1 = (byte)ivsT[1];
         byte? d2 = ivsT.Length >= 3 ? (byte)ivsT[2] : null;
         var rowsC = new List<(byte W, byte R)>();
-        int sf = Math.Max(1, Math.Min(15, stepF));
-        rowsC.Add((sustW, d0));
-        if (sf >= 2)
-            rowsC.Add(((byte)(sf - 1), d0));
-        rowsC.Add((sustW, d1));
-        if (d2 is { } d2Val)
+        void AppendChordTone(byte noteOff)
         {
-            if (sf >= 2)
-                rowsC.Add(((byte)(sf - 1), d1));
-            rowsC.Add((sustW, d2Val));
+            rowsC.Add((sustW, noteOff));
+            // GT2 wavetable delay byte D (0x00..0x0F) consumes D + 1 frames, so sf - 2 yields sf total frames.
+            if (sf >= 3)
+                rowsC.Add(((byte)(sf - 2), 0x80));
+            else if (sf == 2)
+                rowsC.Add((sustW, 0x80));
         }
 
-        if (instruments.Count >= byte.MaxValue)
+        AppendChordTone(d0);
+        AppendChordTone(d1);
+        if (d2 is { } d2Val)
+            AppendChordTone(d2Val);
+
+        if (instruments.Count >= byte.MaxValue || tables.WtL.Count + rowsC.Count + 1 > 245)
             return null;
 
         int newWp = tables.WtL.Count + 1;
@@ -369,8 +375,9 @@ public static partial class ChannelAllocator
             tables.WtL.Add(lwC);
             tables.WtR.Add(rwC);
         }
+        // Loop cleanly over all chord tones (classic C64 50 Hz arpeggio) instead of hanging on the top note.
         tables.WtL.Add(Gt2Constants.TableEndJump);
-        tables.WtR.Add(0x00);
+        tables.WtR.Add((byte)newWp);
 
         string baseNm = string.IsNullOrEmpty(baseIns.Name) ? "Chord" : baseIns.Name.TrimEnd();
         string ivTag = $"+{d1}" + (d2 is { } d2v ? $"+{d2v}" : "");
@@ -385,8 +392,8 @@ public static partial class ChannelAllocator
             WtPtr = newWp,
             PtPtr = baseIns.PtPtr,
             FtPtr = baseIns.FtPtr,
-            StPtr = baseIns.StPtr,
-            VibDelay = baseIns.VibDelay,
+            StPtr = 0,
+            VibDelay = 0,
             GateTimer = baseIns.GateTimer,
             FirstWave = baseIns.FirstWave,
             IsChord = true,
