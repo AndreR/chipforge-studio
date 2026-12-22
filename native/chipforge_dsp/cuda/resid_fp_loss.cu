@@ -1894,8 +1894,14 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         }
         __syncthreads();
 
-        // Fine sub-frame AM ringing energy (12..42 Hz) on 1.45 ms RMS
+        // Fine sub-frame AM ringing energy on 1.45 ms RMS (global 12..42 Hz + local sub-bands & peaks)
         float fine_am_ring = 0.0f;
+        float fine_am_rms_lo = 0.0f;
+        float fine_am_rms_mid = 0.0f;
+        float fine_am_rms_hi = 0.0f;
+        float fine_am_pk_lo = 0.0f;
+        float fine_am_pk_mid = 0.0f;
+        float fine_am_pk_hi = 0.0f;
         if (n_rframes >= 32) {
             const float e_fps = (float)sr / (float)e_hop;
             int skip_att = n_rframes / 8;
@@ -1932,29 +1938,61 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
 
                 const int n_fbins = n_sl / 2 + 1;
                 const float f_df = e_fps / (float)n_sl;
-                float l_r2 = 0.0f;
+                float l_g2 = 0.0f, l_lo2 = 0.0f, l_mid2 = 0.0f, l_hi2 = 0.0f;
+                float l_pk_lo2 = 0.0f, l_pk_mid2 = 0.0f, l_pk_hi2 = 0.0f;
                 for (int b = tid; b < n_fbins; b += bdim) {
                     const float rf = (float)b * f_df;
-                    if (rf >= 12.0f && rf <= 42.0f) {
+                    if (rf >= 12.0f && rf <= 150.0f) {
                         const float ang_base = -2.0f * 3.14159265358979323846f * (float)b / (float)n_sl;
                         float re = 0.0f, im = 0.0f;
                         for (int i = 0; i < n_sl; ++i) {
                             float s, c;
-                            __sincosf(ang_base * (float)i, &s, &c);
+                            sincosf(ang_base * (float)i, &s, &c);
                             const float x = s_fwork[i];
                             re += x * c;
                             im += x * s;
                         }
-                        l_r2 += re * re + im * im;
+                        const float p2 = re * re + im * im;
+                        if (rf <= 42.0f) l_g2 += p2;
+                        if (rf < 30.0f) {
+                            l_lo2 += p2;
+                            if (p2 > l_pk_lo2) l_pk_lo2 = p2;
+                        } else if (rf < 65.0f) {
+                            l_mid2 += p2;
+                            if (p2 > l_pk_mid2) l_pk_mid2 = p2;
+                        } else {
+                            l_hi2 += p2;
+                            if (p2 > l_pk_hi2) l_pk_hi2 = p2;
+                        }
                     }
                 }
-                const float sum_r2 = block_reduce_sum(l_r2, s_red, tid, bdim);
+                float sum_g2 = 0.0f, sum_lo2 = 0.0f, sum_mid2 = 0.0f, sum_hi2 = 0.0f, d_u4 = 0.0f, d_u5 = 0.0f;
+                block_reduce_sum6(l_g2, l_lo2, l_mid2, l_hi2, 0.0f, 0.0f, s_red, tid, bdim, &sum_g2, &sum_lo2, &sum_mid2, &sum_hi2, &d_u4, &d_u5);
+                float pk_lo2 = 0.0f, pk_mid2 = 0.0f;
+                block_reduce_max2(l_pk_lo2, l_pk_mid2, s_red, tid, bdim, &pk_lo2, &pk_mid2);
+                const float pk_hi2 = block_reduce_max(l_pk_hi2, s_red, tid, bdim);
                 if (tid == 0) {
-                    fine_am_ring = fminf(sqrtf(sum_r2 * 2.0f) / fmaxf((float)n_sl * 0.612f, 1.0f), 1.0f);
+                    const float g_norm = fmaxf((float)n_sl * 0.612f, 1.0f);
+                    const float l_norm = g_norm * fmaxf(mean_y, 0.08f);
+                    fine_am_ring = fminf(sqrtf(sum_g2 * 2.0f) / g_norm, 1.0f);
+                    fine_am_rms_lo = fminf(sqrtf(sum_lo2 * 2.0f) / l_norm, 1.0f);
+                    fine_am_rms_mid = fminf(sqrtf(sum_mid2 * 2.0f) / l_norm, 1.0f);
+                    fine_am_rms_hi = fminf(sqrtf(sum_hi2 * 2.0f) / l_norm, 1.0f);
+                    fine_am_pk_lo = fminf(sqrtf(pk_lo2 * 2.0f) / l_norm, 1.0f);
+                    fine_am_pk_mid = fminf(sqrtf(pk_mid2 * 2.0f) / l_norm, 1.0f);
+                    fine_am_pk_hi = fminf(sqrtf(pk_hi2 * 2.0f) / l_norm, 1.0f);
                 }
             }
         }
-        if (tid == 0) dst->fine_am_ring = fine_am_ring;
+        if (tid == 0) {
+            dst->fine_am_ring = fine_am_ring;
+            dst->fine_am_rms_lo = fine_am_rms_lo;
+            dst->fine_am_rms_mid = fine_am_rms_mid;
+            dst->fine_am_rms_hi = fine_am_rms_hi;
+            dst->fine_am_pk_lo = fine_am_pk_lo;
+            dst->fine_am_pk_mid = fine_am_pk_mid;
+            dst->fine_am_pk_hi = fine_am_pk_hi;
+        }
         __syncthreads();
     }
 
@@ -2747,6 +2785,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     const PatchLossJobGpu* __restrict__ jobs,
     float* __restrict__ out_note_losses,
     float* __restrict__ out_note_weights,
+    float* __restrict__ out_note_fine_am,
     int32_t n_jobs
 ) {
     const int32_t j = (int32_t)(blockIdx.x * blockDim.x + threadIdx.x);
@@ -2766,6 +2805,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     if (nf < 2) {
         out_note_losses[j] = 0.0f;
         out_note_weights[j] = 0.0f;
+        out_note_fine_am[j] = 0.0f;
         return;
     }
 
@@ -3391,19 +3431,29 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + smoothness_guard_loss
         + erb_2d_loss;
 
+    float fine_am_pen = 0.0f;
     if (inc_fine_am) {
-        float s_pen = 0.0f;
         if (rf->fine_am_ring > 0.06f) {
             const float def = fmaxf(rf->fine_am_ring * 0.78f - cf->fine_am_ring, 0.0f);
-            s_pen += 1.4f * def + 8.0f * def * def;
+            fine_am_pen += 1.4f * def + 8.0f * def * def;
         }
-        const float ex = fmaxf(cf->fine_am_ring - rf->fine_am_ring * 1.30f - 0.03f, 0.0f);
-        s_pen += 0.8f * ex + 4.0f * ex * ex;
-        sample_loss += s_pen;
+        const float ex_lo  = fmaxf(cf->fine_am_rms_lo  - rf->fine_am_rms_lo  * 1.30f - 0.03f, 0.0f);
+        const float ex_mid = fmaxf(cf->fine_am_rms_mid - rf->fine_am_rms_mid * 1.30f - 0.03f, 0.0f);
+        const float ex_hi  = fmaxf(cf->fine_am_rms_hi  - rf->fine_am_rms_hi  * 1.30f - 0.03f, 0.0f);
+        fine_am_pen += 0.8f * ex_lo + 5.0f * ex_lo * ex_lo;
+        fine_am_pen += 0.8f * ex_mid + 5.0f * ex_mid * ex_mid;
+        fine_am_pen += 0.8f * ex_hi + 5.0f * ex_hi * ex_hi;
+        const float epk_lo  = fmaxf(cf->fine_am_pk_lo  - rf->fine_am_pk_lo  * 1.25f - 0.03f, 0.0f);
+        const float epk_mid = fmaxf(cf->fine_am_pk_mid - rf->fine_am_pk_mid * 1.25f - 0.03f, 0.0f);
+        const float epk_hi  = fmaxf(cf->fine_am_pk_hi  - rf->fine_am_pk_hi  * 1.25f - 0.03f, 0.0f);
+        fine_am_pen += 2.0f * epk_lo + 12.0f * epk_lo * epk_lo;
+        fine_am_pen += 2.0f * epk_mid + 12.0f * epk_mid * epk_mid;
+        fine_am_pen += 2.0f * epk_hi + 12.0f * epk_hi * epk_hi;
     }
 
     out_note_losses[j] = sample_loss * dur_weight;
     out_note_weights[j] = dur_weight;
+    out_note_fine_am[j] = fine_am_pen * dur_weight;
 }
 
 // ============================================================================

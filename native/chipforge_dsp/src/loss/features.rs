@@ -362,8 +362,18 @@ pub fn compute_audio_features_with_peak(
     let glob_rms_peak = max_rms.max(e_rms_max).max(1e-6);
     let onset_rms_fine: Vec<f32> = e_rms_full[..n_eframes].iter().map(|&r| r / glob_rms_peak).collect();
 
-    // Fine sub-frame AM ringing energy (12..42 Hz) on 1.45 ms RMS (avoids 40 ms window smearing)
+    // Fine sub-frame AM ringing energy on 1.45 ms RMS (avoids 40 ms window smearing):
+    // - `fine_am_ring`: global-peak-normalized 12..42 Hz RMS (for deficit when the ref genuinely rings)
+    // - `fine_am_rms_{lo,mid,hi}` & `fine_am_pk_{lo,mid,hi}`: local-mean-normalized sub-bands
+    //   [12, 30), [30, 65), [65, 150] Hz (for excess so coherent 25..150 Hz strobes cannot hide
+    //   behind attack peaks or broadband piano decay shimmer).
     let mut fine_am_ring = 0.0f32;
+    let mut fine_am_rms_lo = 0.0f32;
+    let mut fine_am_rms_mid = 0.0f32;
+    let mut fine_am_rms_hi = 0.0f32;
+    let mut fine_am_pk_lo = 0.0f32;
+    let mut fine_am_pk_mid = 0.0f32;
+    let mut fine_am_pk_hi = 0.0f32;
     if e_rms_full.len() >= 32 {
         let e_fps = sr as f32 / e_hop as f32;
         let skip_att = (e_rms_full.len() / 8).min((0.04 * e_fps) as usize);
@@ -392,14 +402,39 @@ pub fn compute_audio_features_with_peak(
             }
             let _ = fft_f.process_with_scratch(&mut f_in, &mut f_out, &mut f_scr);
             let f_df = e_fps / n_sl as f32;
-            let mut sum_r2 = 0.0f32;
+            let mut sum_g2 = 0.0f32;
+            let mut sum_lo2 = 0.0f32;
+            let mut sum_mid2 = 0.0f32;
+            let mut sum_hi2 = 0.0f32;
+            let mut pk_lo2 = 0.0f32;
+            let mut pk_mid2 = 0.0f32;
+            let mut pk_hi2 = 0.0f32;
             for (b, c) in f_out.iter().enumerate() {
                 let rf = b as f32 * f_df;
+                let p2 = c.re * c.re + c.im * c.im;
                 if (12.0..=42.0).contains(&rf) {
-                    sum_r2 += c.re * c.re + c.im * c.im;
+                    sum_g2 += p2;
+                }
+                if (12.0..30.0).contains(&rf) {
+                    sum_lo2 += p2;
+                    if p2 > pk_lo2 { pk_lo2 = p2; }
+                } else if (30.0..65.0).contains(&rf) {
+                    sum_mid2 += p2;
+                    if p2 > pk_mid2 { pk_mid2 = p2; }
+                } else if (65.0..=150.0).contains(&rf) {
+                    sum_hi2 += p2;
+                    if p2 > pk_hi2 { pk_hi2 = p2; }
                 }
             }
-            fine_am_ring = ((sum_r2 * 2.0).sqrt() / ((n_sl as f32) * 0.612).max(1.0)).min(1.0);
+            let g_norm = ((n_sl as f32) * 0.612).max(1.0);
+            let l_norm = g_norm * (mean_y as f32).max(0.08);
+            fine_am_ring = ((sum_g2 * 2.0).sqrt() / g_norm).min(1.0);
+            fine_am_rms_lo = ((sum_lo2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_rms_mid = ((sum_mid2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_rms_hi = ((sum_hi2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_pk_lo = ((pk_lo2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_pk_mid = ((pk_mid2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_pk_hi = ((pk_hi2 * 2.0).sqrt() / l_norm).min(1.0);
         }
     }
 
@@ -1785,6 +1820,12 @@ pub fn compute_audio_features_with_peak(
         am_mod_fast,
         am_mod_slow,
         fine_am_ring,
+        fine_am_rms_lo,
+        fine_am_rms_mid,
+        fine_am_rms_hi,
+        fine_am_pk_lo,
+        fine_am_pk_mid,
+        fine_am_pk_hi,
         tick_spec_flux,
         sust_vib_cents,
         max_win_vib_cents,

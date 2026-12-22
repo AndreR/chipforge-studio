@@ -959,9 +959,12 @@ pub fn compute_patch_loss_ms(
 }
 
 /// Stage-2 Coarse-to-Fine Top-K rescore penalty:
-/// fine-temporal AM ringing (12..42 Hz on 1.45 ms RMS).
-/// Deficit only applies when the reference itself rings; excess always applies
-/// so smooth tonal references still reject 25..42 Hz waveform/FM rattle.
+/// fine-temporal AM ringing & roughness on 1.45 ms RMS.
+/// - Deficit uses global-peak-normalized 12..42 Hz RMS so it only fires when the reference
+///   genuinely rings loudly relative to its own attack peak (never on smooth decaying pianos).
+/// - Excess compares local-mean-normalized sub-band RMS and coherent single-bin peaks across
+///   [12, 30), [30, 65), [65, 150] Hz so coherent waveform/test-bit strobes cannot hide
+///   behind attack peaks or broadband decay shimmer.
 pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_list: &[AudioFeatures]) -> f32 {
     let mut sum = 0.0f64;
     let mut total_weight = 0.0f64;
@@ -975,8 +978,22 @@ pub fn eval_fine_am_ring_penalty(ref_feats_list: &[AudioFeatures], cand_feats_li
             let def = ((rf.fine_am_ring as f64) * 0.78 - (cf.fine_am_ring as f64)).max(0.0);
             s_pen += 1.4 * def + 8.0 * def * def;
         }
-        let ex = ((cf.fine_am_ring as f64) - (rf.fine_am_ring as f64) * 1.30 - 0.03).max(0.0);
-        s_pen += 0.8 * ex + 4.0 * ex * ex;
+        for (r_rms, c_rms) in [
+            (rf.fine_am_rms_lo, cf.fine_am_rms_lo),
+            (rf.fine_am_rms_mid, cf.fine_am_rms_mid),
+            (rf.fine_am_rms_hi, cf.fine_am_rms_hi),
+        ] {
+            let ex = ((c_rms as f64) - (r_rms as f64) * 1.30 - 0.03).max(0.0);
+            s_pen += 0.8 * ex + 5.0 * ex * ex;
+        }
+        for (r_pk, c_pk) in [
+            (rf.fine_am_pk_lo, cf.fine_am_pk_lo),
+            (rf.fine_am_pk_mid, cf.fine_am_pk_mid),
+            (rf.fine_am_pk_hi, cf.fine_am_pk_hi),
+        ] {
+            let ex_pk = ((c_pk as f64) - (r_pk as f64) * 1.25 - 0.03).max(0.0);
+            s_pen += 2.0 * ex_pk + 12.0 * ex_pk * ex_pk;
+        }
 
         sum += s_pen * dur_weight;
         total_weight += dur_weight;

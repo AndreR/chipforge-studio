@@ -1969,7 +1969,10 @@ public sealed partial class SidFontBuilderService
                     return;
                 }
 
-                SidFontTier bestTier = pruned.OrderBy(t => t.Loss).First();
+                SidFontTier bestTier = pruned
+                    .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                    .ThenBy(t => t.Loss)
+                    .First();
                 float prunedBestLoss = bestTier.Loss;
                 string tierKinds = string.Join(",", pruned.Select(t => t.Kind));
                 int cumulativeRestarts = (item.ExistingCell?.TotalRestarts ?? 0) + effectiveRestarts;
@@ -2076,7 +2079,20 @@ public sealed partial class SidFontBuilderService
                                 rawLegTier, centerPitch, item.GateSec, velDyn,
                                 ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecimation);
                             legatoLoudnessDb = SidFontVisuals.ComputeGainDb(centerRef, legSidWav);
-                            legatoTier = rawLegTier with { LoudnessDb = legatoLoudnessDb };
+                            var legAnchorWavs = new List<float[]>(item.Pitches.Length);
+                            var legAnchorRefs = new List<float[]>(item.Pitches.Length);
+                            for (int ai = 0; ai < item.Pitches.Length && ai < refs.Length; ai++)
+                            {
+                                legAnchorWavs.Add(ai == centerIdx
+                                    ? legSidWav
+                                    : RenderTierMonoForLoudness(
+                                        rawLegTier, item.Pitches[ai], item.GateSec, velDyn,
+                                        ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecimation));
+                                legAnchorRefs.Add(refs[ai]);
+                            }
+                            SidFontQualityProfile? legQp = SidFontQualityGate.EvaluateProfileForAnchors(
+                                legAnchorWavs, legAnchorRefs, ctx.SampleRate, item.GateSec, rawLegTier);
+                            legatoTier = rawLegTier with { LoudnessDb = legatoLoudnessDb, QualityProfile = legQp };
                         }
                         else
                         {
@@ -2100,14 +2116,33 @@ public sealed partial class SidFontBuilderService
                         {
                             if (rt.Layers.Count == 0 || !float.IsFinite(rt.Loss) || rt.Loss <= 0f)
                                 continue;
-                            if (rt.Voices >= 2 || (legatoTier is not null && rt.Loss < legatoTier.Loss) || existingLegatoCell is not null)
-                                legCandidates.Add(rt with { LoudnessDb = rt.LoudnessDb, SpecDeltaDb = rt.SpecDeltaDb, SpecCorr2D = rt.SpecCorr2D, CrossEvalMatrix = null, QualityProfile = null });
+                            var rtForLeg = rt with
+                            {
+                                LoudnessDb = rt.LoudnessDb,
+                                SpecDeltaDb = rt.SpecDeltaDb,
+                                SpecCorr2D = rt.SpecCorr2D,
+                                CrossEvalMatrix = null,
+                                QualityProfile = rt.QualityProfile is { } rqp
+                                    ? rqp with { CrossEvalMedian = null, CrossEvalP90 = null }
+                                    : null,
+                            };
+                            if (rtForLeg.Voices >= 2
+                                || existingLegatoCell is not null
+                                || legatoTier is null
+                                || SidFontQualityGate.ComputeCompositeScore(rtForLeg) < SidFontQualityGate.ComputeCompositeScore(legatoTier)
+                                || SidFontQualityGate.ShouldReplaceTier(legatoTier, rtForLeg))
+                            {
+                                legCandidates.Add(rtForLeg);
+                            }
                         }
                         var legPruned = SidFontArchive.ParetoPruneTiers(legCandidates);
                         if (legPruned.Count > 0)
                         {
                             legatoMergedTiers = legPruned;
-                            legatoTier = legPruned.OrderBy(t => t.Loss).First();
+                            legatoTier = legPruned
+                                .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                                .ThenBy(t => t.Loss)
+                                .First();
                             legatoLoudnessDb = legatoTier.LoudnessDb ?? legatoLoudnessDb;
                             legatoIdentical = false;
                         }
@@ -2194,7 +2229,10 @@ public sealed partial class SidFontBuilderService
                 int entryCellsCountSnap;
                 bool entryDone;
 
-                if (pruned.Any(t => t.CrossEvalMatrix is null) || (legatoTier is not null && legatoTier.CrossEvalMatrix is null))
+                if (pruned.Any(t => t.CrossEvalMatrix is null)
+                    || (legatoMergedTiers is { Count: > 0 }
+                        ? legatoMergedTiers.Any(t => t.CrossEvalMatrix is null)
+                        : (legatoTier is not null && legatoTier.CrossEvalMatrix is null)))
                 {
                     spMark = spTotal?.ElapsedMilliseconds ?? 0;
                     string ceTargetKey = item.ComboLayers is { Count: >= 2 }
@@ -2219,11 +2257,24 @@ public sealed partial class SidFontBuilderService
                                 batchItems.Add((pruned[ti], srcRetrigKey));
                             }
                         }
-                        bool dirtyLegato = legatoTier is not null && legatoTier.CrossEvalMatrix is null && legatoTier.Layers.Count > 0;
-                        if (dirtyLegato)
+                        string srcLegKey = SidFontCellKey.Format(item.Reg, item.Dur, item.Vel, "legato");
+                        var dirtyLegatoIndices = new List<int>();
+                        bool dirtySingleLegato = false;
+                        if (legatoMergedTiers is { Count: > 0 })
                         {
-                            string srcLegKey = SidFontCellKey.Format(item.Reg, item.Dur, item.Vel, "legato");
-                            batchItems.Add((legatoTier!, srcLegKey));
+                            for (int li = 0; li < legatoMergedTiers.Count; li++)
+                            {
+                                if (legatoMergedTiers[li].CrossEvalMatrix is null && legatoMergedTiers[li].Layers.Count > 0)
+                                {
+                                    dirtyLegatoIndices.Add(li);
+                                    batchItems.Add((legatoMergedTiers[li], srcLegKey));
+                                }
+                            }
+                        }
+                        else if (legatoTier is not null && legatoTier.CrossEvalMatrix is null && legatoTier.Layers.Count > 0)
+                        {
+                            dirtySingleLegato = true;
+                            batchItems.Add((legatoTier, srcLegKey));
                         }
 
                         if (batchItems.Count > 0)
@@ -2247,13 +2298,31 @@ public sealed partial class SidFontBuilderService
                                     pruned[ti] = SidFontQualityGate.AttachCompatibleCrossEvalStats(
                                         pruned[ti] with { CrossEvalMatrix = rows[bi] }, retrigMetaCell);
                             }
-                            bestTier = pruned.OrderBy(t => t.Loss).First();
-                            if (dirtyLegato)
+                            bestTier = pruned
+                                .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                                .ThenBy(t => t.Loss)
+                                .First();
+                            var legMetaCell = retrigMetaCell with { Articulation = "legato" };
+                            if (legatoMergedTiers is { Count: > 0 } && dirtyLegatoIndices.Count > 0)
+                            {
+                                int legOffset = dirtyTierIndices.Count;
+                                for (int bi = 0; bi < dirtyLegatoIndices.Count; bi++)
+                                {
+                                    int li = dirtyLegatoIndices[bi];
+                                    if (rows[legOffset + bi].Count > 0)
+                                        legatoMergedTiers[li] = SidFontQualityGate.AttachCompatibleCrossEvalStats(
+                                            legatoMergedTiers[li] with { CrossEvalMatrix = rows[legOffset + bi] }, legMetaCell);
+                                }
+                                legatoTier = legatoMergedTiers
+                                    .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                                    .ThenBy(t => t.Loss)
+                                    .First();
+                            }
+                            else if (dirtySingleLegato)
                             {
                                 var legRow = rows[^1];
                                 if (legRow.Count > 0)
                                 {
-                                    var legMetaCell = retrigMetaCell with { Articulation = "legato" };
                                     legatoTier = SidFontQualityGate.AttachCompatibleCrossEvalStats(
                                         legatoTier! with { CrossEvalMatrix = legRow }, legMetaCell);
                                 }

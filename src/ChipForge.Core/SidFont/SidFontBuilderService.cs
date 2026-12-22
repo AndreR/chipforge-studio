@@ -1449,8 +1449,18 @@ public sealed partial class SidFontBuilderService : IDisposable
                         });
                 }
 
-                if (changedEntryIds.Count > 0 && ApplyCrossEntryTierInheritance(ctx, new HashSet<string>(changedEntryIds.Keys, StringComparer.Ordinal)) > 0)
-                    anyPostFixedInt = 1;
+                if (changedEntryIds.Count > 0)
+                {
+                    var crossUpdatedIds = ApplyCrossEntryTierInheritance(ctx, new HashSet<string>(changedEntryIds.Keys, StringComparer.Ordinal));
+                    if (crossUpdatedIds.Count > 0)
+                    {
+                        anyPostFixedInt = 1;
+                        Parallel.ForEach(
+                            crossUpdatedIds,
+                            new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
+                            eid => FinalizeEntryAliases(ctx, eid));
+                    }
+                }
             }
             if (anyPostFixedInt != 0 || !File.Exists(outPath))
                 SidFontArchive.Save(outPath, BuildSnapshot());

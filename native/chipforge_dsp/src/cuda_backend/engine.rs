@@ -843,9 +843,11 @@ impl CudaStreamSlot {
         };
         let d_out_losses = self.dev_scratch.out_losses.ensure(&engine.api, f32_bytes)?;
         let d_out_weights = self.dev_scratch.out_weights.ensure(&engine.api, f32_bytes)?;
+        let d_out_fine_am = self.dev_scratch.out_fine_am.ensure(&engine.api, f32_bytes)?;
 
         self.host_scratch.out_losses.resize_pinned(&engine.api, n_jobs, 0.0);
         self.host_scratch.out_weights.resize_pinned(&engine.api, n_jobs, 0.0);
+        self.host_scratch.out_fine_am.resize_pinned(&engine.api, n_jobs, 0.0);
 
         unsafe {
             let api = &engine.api;
@@ -864,15 +866,17 @@ impl CudaStreamSlot {
             let mut arg_jobs = d_loss_jobs;
             let mut arg_out_l = d_out_losses;
             let mut arg_out_w = d_out_weights;
+            let mut arg_out_fam = d_out_fine_am;
             let mut arg_n = n_jobs as i32;
 
-            let mut params: [*mut c_void; 7] = [
+            let mut params: [*mut c_void; 8] = [
                 (&mut arg_cand) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ref) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ref_ptrs) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_jobs) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out_l) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out_w) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_out_fam) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_n) as *mut i32 as *mut c_void,
             ];
 
@@ -914,6 +918,13 @@ impl CudaStreamSlot {
                 f32_bytes,
                 stream,
                 "dtoh(out_weights)",
+            )?;
+            engine.dtoh_async(
+                self.host_scratch.out_fine_am.as_mut_ptr() as *mut c_void,
+                d_out_fine_am,
+                f32_bytes,
+                stream,
+                "dtoh(out_fine_am)",
             )?;
             engine.sync_stream(stream, "sync(eval_loss)")?;
             if let Some(t0) = prof_t0 {
@@ -3186,6 +3197,7 @@ impl CudaResidEngine {
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            Some(&slot.host_scratch.out_fine_am),
             n_cands,
             n_samples,
         ))
@@ -3299,6 +3311,7 @@ impl CudaResidEngine {
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            Some(&slot.host_scratch.out_fine_am),
             n_cands,
             n_samples,
         ))
@@ -3581,6 +3594,7 @@ impl CudaResidEngine {
             out_cand_losses.extend(reduce_note_losses_to_candidates(
                 &slot.host_scratch.out_losses,
                 &slot.host_scratch.out_weights,
+                Some(&slot.host_scratch.out_fine_am),
                 chunk_cands,
                 n_samples,
             ));
@@ -3935,6 +3949,7 @@ impl CudaResidEngine {
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            Some(&slot.host_scratch.out_fine_am),
             n_cands,
             n_samples,
         ))
@@ -4433,6 +4448,7 @@ impl CudaResidEngine {
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            None,
             n_cands,
             n_samples,
         ))
@@ -4634,6 +4650,7 @@ impl CudaResidEngine {
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            None,
             n_cands,
             n_samples,
         ))

@@ -195,6 +195,12 @@ struct GpuAudioFeatures {
     int32_t n_eframes;
     float max_interior_rms_dropout;
     float max_dc_offset;
+    float fine_am_rms_lo;
+    float fine_am_rms_mid;
+    float fine_am_rms_hi;
+    float fine_am_pk_lo;
+    float fine_am_pk_mid;
+    float fine_am_pk_hi;
 };
 
 // Per-note scalar loss evaluation descriptor for resid_fp_eval_loss_batch (24 bytes POD)

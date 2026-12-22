@@ -132,9 +132,15 @@ pub struct GpuAudioFeatures {
     pub n_eframes: i32,
     pub max_interior_rms_dropout: f32,
     pub max_dc_offset: f32,
+    pub fine_am_rms_lo: f32,
+    pub fine_am_rms_mid: f32,
+    pub fine_am_rms_hi: f32,
+    pub fine_am_pk_lo: f32,
+    pub fine_am_pk_mid: f32,
+    pub fine_am_pk_hi: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 14_716);
+const _: () = assert!(std::mem::size_of::<GpuAudioFeatures>() == 14_740);
 
 impl Default for GpuAudioFeatures {
     fn default() -> Self {
@@ -194,6 +200,12 @@ impl GpuAudioFeatures {
             am_mod_fast: self.am_mod_fast,
             am_mod_slow: self.am_mod_slow,
             fine_am_ring: self.fine_am_ring,
+            fine_am_rms_lo: self.fine_am_rms_lo,
+            fine_am_rms_mid: self.fine_am_rms_mid,
+            fine_am_rms_hi: self.fine_am_rms_hi,
+            fine_am_pk_lo: self.fine_am_pk_lo,
+            fine_am_pk_mid: self.fine_am_pk_mid,
+            fine_am_pk_hi: self.fine_am_pk_hi,
             tick_spec_flux: self.tick_spec_flux,
             sust_vib_cents: self.sust_vib_cents,
             max_win_vib_cents: self.max_win_vib_cents,
@@ -288,6 +300,12 @@ impl GpuAudioFeatures {
         dst.am_mod_fast = af.am_mod_fast;
         dst.am_mod_slow = af.am_mod_slow;
         dst.fine_am_ring = af.fine_am_ring;
+        dst.fine_am_rms_lo = af.fine_am_rms_lo;
+        dst.fine_am_rms_mid = af.fine_am_rms_mid;
+        dst.fine_am_rms_hi = af.fine_am_rms_hi;
+        dst.fine_am_pk_lo = af.fine_am_pk_lo;
+        dst.fine_am_pk_mid = af.fine_am_pk_mid;
+        dst.fine_am_pk_hi = af.fine_am_pk_hi;
         dst.tick_spec_flux = af.tick_spec_flux;
         dst.sust_vib_cents = af.sust_vib_cents;
         dst.max_win_vib_cents = af.max_win_vib_cents;
@@ -1365,6 +1383,7 @@ mod win_types {
         pub(in crate::cuda_backend) loss_jobs: Vec<PatchLossJobGpu>,
         pub(in crate::cuda_backend) out_losses: PinnedHostBuf<f32>,
         pub(in crate::cuda_backend) out_weights: PinnedHostBuf<f32>,
+        pub(in crate::cuda_backend) out_fine_am: PinnedHostBuf<f32>,
         pub(in crate::cuda_backend) shared_specs: Vec<SharedFilterJobSpecGpu>,
         pub(in crate::cuda_backend) stft_specs: Vec<MixStftSpecGpu>,
         pub(in crate::cuda_backend) analytic_jobs: Vec<AnalyticFilterJobGpu>,
@@ -1395,6 +1414,7 @@ mod win_types {
             self.raw_pk.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.out_losses.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.out_weights.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.out_fine_am.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.out_feats.trim_if_oversized(api, MAX_PINNED_BYTES);
         }
 
@@ -1415,6 +1435,7 @@ mod win_types {
             self.raw_pk.free(api);
             self.out_losses.free(api);
             self.out_weights.free(api);
+            self.out_fine_am.free(api);
             self.out_feats.free(api);
         }
     }
@@ -1449,6 +1470,7 @@ mod win_types {
         pub(in crate::cuda_backend) ref_ptrs: GpuBuffer,
         pub(in crate::cuda_backend) out_losses: GpuBuffer,
         pub(in crate::cuda_backend) out_weights: GpuBuffer,
+        pub(in crate::cuda_backend) out_fine_am: GpuBuffer,
         pub(in crate::cuda_backend) shared_specs: GpuBuffer,
         pub(in crate::cuda_backend) stft_specs: GpuBuffer,
         pub(in crate::cuda_backend) analytic_jobs: GpuBuffer,
@@ -1491,6 +1513,7 @@ mod win_types {
                 ref_ptrs: mk(),
                 out_losses: mk(),
                 out_weights: mk(),
+                out_fine_am: mk(),
                 shared_specs: mk(),
                 stft_specs: mk(),
                 analytic_jobs: mk(),
@@ -1529,6 +1552,7 @@ mod win_types {
             freed += self.ref_ptrs.free_sync(api);
             freed += self.out_losses.free_sync(api);
             freed += self.out_weights.free_sync(api);
+            freed += self.out_fine_am.free_sync(api);
             freed += self.shared_specs.free_sync(api);
             freed += self.stft_specs.free_sync(api);
             freed += self.analytic_jobs.free_sync(api);

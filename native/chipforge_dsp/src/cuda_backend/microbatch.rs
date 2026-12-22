@@ -316,6 +316,7 @@ mod win_mb {
     pub(in crate::cuda_backend) fn reduce_note_losses_to_candidates(
         note_losses: &[f32],
         note_weights: &[f32],
+        note_fine_am: Option<&[f32]>,
         n_cands: usize,
         n_samples: usize,
     ) -> Vec<f32> {
@@ -324,6 +325,7 @@ mod win_mb {
             let base = c * n_samples;
             let mut sum_l = 0.0f64;
             let mut sum_w = 0.0f64;
+            let mut sum_fam = 0.0f64;
             let mut max_s_loss = 0.0f64;
             let mut valid_cnt = 0usize;
             for s in 0..n_samples {
@@ -331,6 +333,9 @@ mod win_mb {
                 let w = note_weights[base + s] as f64;
                 sum_l += lw;
                 sum_w += w;
+                if let Some(fam) = note_fine_am {
+                    sum_fam += fam[base + s] as f64;
+                }
                 if w > 1e-6 {
                     let sl = lw / w;
                     if sl > max_s_loss {
@@ -349,7 +354,8 @@ mod win_mb {
                 } else {
                     0.0
                 };
-                out.push((mean_loss + spread_pen) as f32);
+                let fine_am_pen = if note_fine_am.is_some() { sum_fam / sum_w } else { 0.0 };
+                out.push((mean_loss + spread_pen + fine_am_pen) as f32);
             }
         }
         out
@@ -692,6 +698,7 @@ mod win_mb {
                             out_parts.push(reduce_note_losses_to_candidates(
                                 &slot.host_scratch.out_losses[off..off + len],
                                 &slot.host_scratch.out_weights[off..off + len],
+                                Some(&slot.host_scratch.out_fine_am[off..off + len]),
                                 n_cands,
                                 r_n_samples,
                             ));

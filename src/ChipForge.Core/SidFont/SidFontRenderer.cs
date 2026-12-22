@@ -24,7 +24,7 @@ public static class SidFontRenderer
     internal static int ComputeProbeSampleCount(float totalSec, uint sampleRate) =>
         Math.Max(2048, (int)Math.Ceiling((double)totalSec * sampleRate));
 
-    public static unsafe (float[] MonoPcm, SidFontVisualRecord Visual) RenderTierMonoAndVisual(
+    public static unsafe float[] RenderTierMono(
         SidFontTier tier,
         int midiPitch,
         float gateSec,
@@ -32,14 +32,17 @@ public static class SidFontRenderer
         int multispeed,
         uint sampleRate = DefaultSampleRate,
         bool aaDecimation = true,
-        float? totalSecOverride = null)
+        float? totalSecOverride = null,
+        bool? is6581Override = null)
     {
         if (tier.Layers.Count == 0 || !NativeDsp.IsAvailable())
-            return ([], new SidFontVisualRecord());
+            return [];
 
         int layerCount = ExtractLayerSpecs(tier, out var genomes, out var filters, out var detunes, out var vols);
 
-        byte is6581 = string.Equals(tier.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+        byte is6581 = is6581Override is { } ov
+            ? (ov ? (byte)1 : (byte)0)
+            : (string.Equals(tier.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0);
         // Match SidFontBuildCommand's SF2 probe window (gateSec + 0.25s tail, or dynamic drum duration) for exact 1:1 spectrogram/RMS alignment
         float totalSec = totalSecOverride is > 0f ? totalSecOverride.Value : (gateSec + 0.25f);
         int totalSamples = ComputeProbeSampleCount(totalSec, sampleRate);
@@ -62,9 +65,24 @@ public static class SidFontRenderer
 
         int len = Math.Min(outBuf.Length, (int)written);
         if (len <= 0)
-            return ([], new SidFontVisualRecord());
+            return [];
 
-        var mono = len == outBuf.Length ? outBuf : outBuf[..len];
+        return len == outBuf.Length ? outBuf : outBuf[..len];
+    }
+
+    public static (float[] MonoPcm, SidFontVisualRecord Visual) RenderTierMonoAndVisual(
+        SidFontTier tier,
+        int midiPitch,
+        float gateSec,
+        float velocityDyn,
+        int multispeed,
+        uint sampleRate = DefaultSampleRate,
+        bool aaDecimation = true,
+        float? totalSecOverride = null)
+    {
+        var mono = RenderTierMono(tier, midiPitch, gateSec, velocityDyn, multispeed, sampleRate, aaDecimation, totalSecOverride);
+        if (mono.Length == 0)
+            return ([], new SidFontVisualRecord());
         var vis = SidFontVisuals.ComputeVisualRecord(mono, (int)sampleRate);
         return (mono, vis);
     }
@@ -539,7 +557,7 @@ public static class SidFontRenderer
             genomes[i] = layer.ResolveGenome();
             filters[i] = layer.ResolveFilter();
             detunes[i] = layer.DetuneCents;
-            vols[i] = Math.Clamp(layer.LayerVol, (byte)1, (byte)15);
+            vols[i] = Math.Clamp(layer.LayerVol, (byte)0, (byte)15);
         }
         return layerCount;
     }

@@ -672,8 +672,8 @@ public sealed partial class SidFontBuilderService
 
         if (tier.Layers.Count > 1)
         {
-            return SidFontRenderer.RenderTierMonoAndVisual(
-                tier, midiPitch, gateSec, velocityDyn, multispeed, sampleRate, aaDecimation, totalSecOverride).MonoPcm;
+            return SidFontRenderer.RenderTierMono(
+                tier, midiPitch, gateSec, velocityDyn, multispeed, sampleRate, aaDecimation, totalSecOverride, is6581Override: is6581);
         }
 
         var layer = tier.Layers[0];
