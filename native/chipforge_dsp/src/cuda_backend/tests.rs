@@ -3516,4 +3516,102 @@ fn test_tri_rm_ring_mod_ratio_gpu_cpu_parity() {
         "Expected ring_mod_ratio to audibly change 0x15 Triangle-RingMod loss: {gpu_losses:?}"
     );
 }
+
+#[test]
+fn test_vram_ref_lru_eviction_and_idle_release() {
+    use crate::loss::compute_audio_features_with_peak;
+    let Some(eng) = require_cuda_engine_or_skip("test_vram_ref_lru_eviction_and_idle_release") else {
+        return;
+    };
+
+    let sr = 24_000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let pitch = 60i32;
+    let gate_sec = 0.20f64;
+
+    let mut g = SidGenome::default();
+    g.ad = 0x19;
+    g.sr = 0xA8;
+    g.wt_len = 1;
+    g.wt_wave[0] = 0x21;
+    let vf = renderer.build_voice_frames(&g, pitch, gate_sec, 1.0, 1, true, Some(gate_sec + 0.30), 0.0);
+    let nf = vf.n_frames;
+    let (wav, ep, rpr) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+        &g, pitch, gate_sec, 1.0, 1, None, true, true, Some(gate_sec + 0.30), None,
+    );
+    let base_feat = compute_audio_features_with_peak(&wav, sr, pitch, Some(gate_sec), ep, Some(rpr), RESID_PATCH_FLAG_IS_REF);
+
+    eng.release_idle_vram();
+    let mem_before = eng.alloc.query_mem_info();
+
+    // Hold ref #0 alive while inserting 85 distinct refs (well beyond the 64-entry soft LRU set).
+    let mut f0 = base_feat.clone();
+    f0.rms[0] = 0.01;
+    let h0 = eng.upload_ref_features(&[f0]).expect("upload h0 failed");
+    let h0_ptr = h0.d_ptr;
+
+    for i in 1..=85u32 {
+        let mut fi = base_feat.clone();
+        fi.rms[0] = 0.01 + i as f32 * 0.001;
+        let _hi = eng.upload_ref_features(&[fi]).expect("upload hi failed");
+    }
+
+    // Cache must bound unreferenced entries instead of accumulating retired buffers.
+    let mid_cached = eng.refs.lock().unwrap().ref_slots.len();
+    assert!(
+        mid_cached <= 65,
+        "Expected LRU eviction to bound melodic ref cache <= 65, got {mid_cached}"
+    );
+
+    // Handle #0 must remain alive and produce a valid finite GPU loss despite 85 subsequent uploads.
+    let job = GpuNoteJob {
+        frame_ctrl: vf.frame_ctrl,
+        frame_freq: vf.frame_freq,
+        frame_pw: vf.frame_pw,
+        frame_ad: vf.frame_ad,
+        frame_sr: vf.frame_sr,
+        frame_cut: vec![0xFF; nf],
+        frame_res: vec![0; nf],
+        frame_fmode: vec![0x90; nf],
+        voice_is_filtered: false,
+        trim_test_f0: vf.has_test_f0,
+        ring_mod_ratio: g.ring_mod_ratio,
+    };
+    let loss_h0 = eng
+        .render_fused_losses_batch_ex(
+            &[job.clone()], &h0, &[g.clone()], &[pitch], &[Some(gate_sec)], &[1.0], None,
+            nf, spf, nf * spf, sr, false, true, true, 0.0, 1, false, false,
+        )
+        .expect("loss using surviving h0 failed");
+    assert!(loss_h0[0].is_finite(), "Surviving h0 loss must be finite: {loss_h0:?}");
+    assert_eq!(h0.d_ptr, h0_ptr);
+
+    // Exercise pooled VramDryBuffer + VramStftBank allocate & immediate RAII Drop.
+    let dry = eng
+        .render_dry_batch_to_vram(&[job], nf, spf, nf * spf, sr, false, true)
+        .expect("render_dry_batch_to_vram failed");
+    let stft = eng
+        .extract_stft_bank_from_vram(&dry, nf, spf, nf * spf)
+        .expect("extract_stft_bank_from_vram failed");
+    drop(stft);
+    drop(dry);
+    drop(h0);
+
+    eng.release_idle_vram();
+    let after_cached = eng.refs.lock().unwrap().ref_slots.len();
+    assert_eq!(after_cached, 0, "Expected release_idle_vram to evict all unreferenced refs, got {after_cached}");
+
+    if let (Some((free_before, _)), Some((free_after, _))) = (mem_before, eng.alloc.query_mem_info()) {
+        let delta_mb = (free_before as i64 - free_after as i64) as f64 / (1024.0 * 1024.0);
+        eprintln!(
+            "VRAM lifecycle test PASS: mid_cached={mid_cached}, after_cached={after_cached}, net_vram_delta={delta_mb:+.2} MiB (pool_supported={})",
+            eng.alloc.supports_stream_pool()
+        );
+        assert!(
+            delta_mb < 64.0,
+            "Expected VRAM to return near baseline after release_idle_vram, delta={delta_mb:+.2} MiB"
+        );
+    }
+}
 }

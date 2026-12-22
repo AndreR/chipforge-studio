@@ -23,12 +23,16 @@ pub(super) fn cuda_trace_enabled() -> bool {
 }
 
 pub type CUstream = *mut c_void;
+pub type CUmemoryPool = *mut c_void;
 pub type CUdeviceptr = u64;
 
 pub(super) const CUDA_SUCCESS: CUresult = 0;
+pub(super) const CUDA_ERROR_OUT_OF_MEMORY: CUresult = 2;
 pub(super) const CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT: i32 = 16;
 pub(super) const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: i32 = 75;
 pub(super) const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: i32 = 76;
+pub(super) const CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED: i32 = 115;
+pub(super) const CU_MEMPOOL_ATTR_RELEASE_THRESHOLD: i32 = 4;
 pub(super) const CU_STREAM_NON_BLOCKING: u32 = 1;
 pub(super) const NUM_CUDA_STREAMS: usize = 8;
 
@@ -123,6 +127,16 @@ type FnCuMemcpyDtoHAsyncV2 = unsafe extern "system" fn(
     byte_count: usize,
     h_stream: CUstream,
 ) -> CUresult;
+type FnCuDeviceGetDefaultMemPool =
+    unsafe extern "system" fn(pool_out: *mut CUmemoryPool, dev: CUdevice) -> CUresult;
+type FnCuMemPoolSetAttribute =
+    unsafe extern "system" fn(pool: CUmemoryPool, attr: i32, value: *mut c_void) -> CUresult;
+type FnCuMemPoolTrimTo =
+    unsafe extern "system" fn(pool: CUmemoryPool, min_bytes_to_keep: usize) -> CUresult;
+type FnCuMemAllocAsync =
+    unsafe extern "system" fn(dptr: *mut CUdeviceptr, bytesize: usize, h_stream: CUstream) -> CUresult;
+type FnCuMemFreeAsync =
+    unsafe extern "system" fn(dptr: CUdeviceptr, h_stream: CUstream) -> CUresult;
 
 pub(super) const CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: i32 = 9;
 
@@ -155,6 +169,11 @@ pub(super) struct CudaDriverApi {
     pub(super) cu_stream_synchronize: Option<FnCuStreamSynchronize>,
     pub(super) cu_memcpy_htod_async: Option<FnCuMemcpyHtoDAsyncV2>,
     pub(super) cu_memcpy_dtoh_async: Option<FnCuMemcpyDtoHAsyncV2>,
+    pub(super) cu_device_get_default_mem_pool: Option<FnCuDeviceGetDefaultMemPool>,
+    pub(super) cu_mem_pool_set_attribute: Option<FnCuMemPoolSetAttribute>,
+    pub(super) cu_mem_pool_trim_to: Option<FnCuMemPoolTrimTo>,
+    pub(super) cu_mem_alloc_async: Option<FnCuMemAllocAsync>,
+    pub(super) cu_mem_free_async: Option<FnCuMemFreeAsync>,
 }
 
 impl CudaDriverApi {
@@ -215,6 +234,11 @@ impl CudaDriverApi {
             cu_stream_synchronize: load_opt!("cuStreamSynchronize", FnCuStreamSynchronize),
             cu_memcpy_htod_async: load_opt!("cuMemcpyHtoDAsync_v2", FnCuMemcpyHtoDAsyncV2),
             cu_memcpy_dtoh_async: load_opt!("cuMemcpyDtoHAsync_v2", FnCuMemcpyDtoHAsyncV2),
+            cu_device_get_default_mem_pool: load_opt!("cuDeviceGetDefaultMemPool", FnCuDeviceGetDefaultMemPool),
+            cu_mem_pool_set_attribute: load_opt!("cuMemPoolSetAttribute", FnCuMemPoolSetAttribute),
+            cu_mem_pool_trim_to: load_opt!("cuMemPoolTrimTo", FnCuMemPoolTrimTo),
+            cu_mem_alloc_async: load_opt!("cuMemAllocAsync", FnCuMemAllocAsync),
+            cu_mem_free_async: load_opt!("cuMemFreeAsync", FnCuMemFreeAsync),
         })
     }
 
@@ -242,34 +266,309 @@ impl CudaDriverApi {
     }
 }
 
+/// Shared RAII allocator state so `OwnedGpuBuf` can safely reclaim VRAM from `Drop`
+/// on any thread without leaking `retired_*_bufs` or touching a destroyed CUDA context.
+pub(super) struct GpuAllocator {
+    pub(super) ctx: CUcontext,
+    pub(super) pool: Option<CUmemoryPool>,
+    /// Guards CUDA context + `nvcuda.dll` lifetime against concurrent `OwnedGpuBuf::drop`.
+    pub(super) lifecycle: std::sync::RwLock<bool>,
+    pub(super) cu_ctx_set_current: FnCuCtxSetCurrent,
+    pub(super) cu_mem_alloc: FnCuMemAllocV2,
+    pub(super) cu_mem_free: FnCuMemFreeV2,
+    pub(super) cu_mem_get_info: Option<FnCuMemGetInfoV2>,
+    pub(super) cu_mem_pool_trim_to: Option<FnCuMemPoolTrimTo>,
+    pub(super) cu_mem_alloc_async: Option<FnCuMemAllocAsync>,
+    pub(super) cu_mem_free_async: Option<FnCuMemFreeAsync>,
+    pub(super) cu_get_error_name: Option<FnCuGetErrorName>,
+}
+
+unsafe impl Send for GpuAllocator {}
+unsafe impl Sync for GpuAllocator {}
+
+impl GpuAllocator {
+    pub(super) fn new(api: &CudaDriverApi, ctx: CUcontext, pool: Option<CUmemoryPool>) -> Self {
+        Self {
+            ctx,
+            pool,
+            lifecycle: std::sync::RwLock::new(true),
+            cu_ctx_set_current: api.cu_ctx_set_current,
+            cu_mem_alloc: api.cu_mem_alloc,
+            cu_mem_free: api.cu_mem_free,
+            cu_mem_get_info: api.cu_mem_get_info,
+            cu_mem_pool_trim_to: api.cu_mem_pool_trim_to,
+            cu_mem_alloc_async: api.cu_mem_alloc_async,
+            cu_mem_free_async: api.cu_mem_free_async,
+            cu_get_error_name: api.cu_get_error_name,
+        }
+    }
+
+    #[inline]
+    pub(super) fn supports_stream_pool(&self) -> bool {
+        self.pool.is_some()
+            && self.cu_mem_alloc_async.is_some()
+            && self.cu_mem_free_async.is_some()
+    }
+
+    pub(super) fn query_mem_info(&self) -> Option<(usize, usize)> {
+        let alive = self.lifecycle.read().ok()?;
+        if !*alive {
+            return None;
+        }
+        let get_info = self.cu_mem_get_info?;
+        let mut free_b: usize = 0;
+        let mut total_b: usize = 0;
+        unsafe {
+            let _ = (self.cu_ctx_set_current)(self.ctx);
+            if get_info(&mut free_b, &mut total_b) == CUDA_SUCCESS && total_b > 0 {
+                Some((free_b, total_b))
+            } else {
+                None
+            }
+        }
+    }
+
+    /// True when real free physical VRAM falls below OS/driver headroom relative to total GPU memory.
+    /// Avoids arbitrary fixed GB caps while preventing Windows WDDM PCIe thrashing.
+    pub(super) fn is_under_pressure(&self, extra_bytes: usize) -> bool {
+        let Some((free_b, total_b)) = self.query_mem_info() else {
+            return false;
+        };
+        let headroom = (total_b / 10).max(256 * 1024 * 1024);
+        free_b < headroom.saturating_add(extra_bytes)
+    }
+
+    pub(super) fn trim_pool_to_zero(&self) {
+        let Ok(alive) = self.lifecycle.read() else {
+            return;
+        };
+        if !*alive {
+            return;
+        }
+        if let (Some(pool), Some(trim)) = (self.pool, self.cu_mem_pool_trim_to) {
+            unsafe {
+                let _ = (self.cu_ctx_set_current)(self.ctx);
+                let _ = trim(pool, 0);
+            }
+        }
+    }
+
+    fn format_err(&self, op: &str, code: CUresult) -> String {
+        if let Some(get_name) = self.cu_get_error_name {
+            let mut ptr: *const i8 = std::ptr::null();
+            unsafe {
+                if get_name(code, &mut ptr) == CUDA_SUCCESS && !ptr.is_null() {
+                    if let Ok(name) = CStr::from_ptr(ptr).to_str() {
+                        return format!("{op} failed: {name} ({code})");
+                    }
+                }
+            }
+        }
+        format!("{op} failed with CUDA error {code}")
+    }
+
+    /// Allocates a persistent/cross-stream RAII VRAM buffer (`cuMemAlloc_v2`),
+    /// optionally invoking `on_oom` once to reclaim idle memory before retrying.
+    pub(super) fn alloc_owned(
+        self: &std::sync::Arc<Self>,
+        min_bytes: usize,
+        on_oom: Option<&dyn Fn()>,
+    ) -> Result<OwnedGpuBuf, String> {
+        let need = min_bytes.max(1);
+        let mut ptr: CUdeviceptr = 0;
+        let mut res = unsafe {
+            let _ = (self.cu_ctx_set_current)(self.ctx);
+            (self.cu_mem_alloc)(&mut ptr, need)
+        };
+        if res == CUDA_ERROR_OUT_OF_MEMORY {
+            if let Some(reclaim) = on_oom {
+                reclaim();
+            }
+            self.trim_pool_to_zero();
+            res = unsafe {
+                let _ = (self.cu_ctx_set_current)(self.ctx);
+                (self.cu_mem_alloc)(&mut ptr, need)
+            };
+        }
+        if res != CUDA_SUCCESS {
+            return Err(self.format_err("cuMemAlloc_v2", res));
+        }
+        Ok(OwnedGpuBuf {
+            ptr,
+            cap_bytes: need,
+            alloc: std::sync::Arc::clone(self),
+        })
+    }
+
+    /// Allocates a transient VRAM buffer from the CUDA stream-ordered pool when supported
+    /// (falling back to `cuMemAlloc_v2`). Safe for cross-stream handoff after stream sync
+    /// because `OwnedGpuBuf::drop` frees via `cuMemFree_v2`, which synchronizes with the pool.
+    pub(super) fn alloc_pooled_owned(
+        self: &std::sync::Arc<Self>,
+        stream: CUstream,
+        min_bytes: usize,
+        on_oom: Option<&dyn Fn()>,
+    ) -> Result<OwnedGpuBuf, String> {
+        if let Some(alloc_async) = self.cu_mem_alloc_async {
+            if self.pool.is_some() {
+                let need = min_bytes.max(1);
+                let mut ptr: CUdeviceptr = 0;
+                let mut res = unsafe {
+                    let _ = (self.cu_ctx_set_current)(self.ctx);
+                    alloc_async(&mut ptr, need, stream)
+                };
+                if res == CUDA_ERROR_OUT_OF_MEMORY {
+                    if let Some(reclaim) = on_oom {
+                        reclaim();
+                    }
+                    self.trim_pool_to_zero();
+                    res = unsafe {
+                        let _ = (self.cu_ctx_set_current)(self.ctx);
+                        alloc_async(&mut ptr, need, stream)
+                    };
+                }
+                if res == CUDA_SUCCESS {
+                    return Ok(OwnedGpuBuf {
+                        ptr,
+                        cap_bytes: need,
+                        alloc: std::sync::Arc::clone(self),
+                    });
+                }
+                return Err(self.format_err("cuMemAllocAsync", res));
+            }
+        }
+        self.alloc_owned(min_bytes, on_oom)
+    }
+}
+
+/// RAII device allocation freed immediately when the last owner (`Arc`) drops.
+pub(crate) struct OwnedGpuBuf {
+    pub(super) ptr: CUdeviceptr,
+    pub(super) cap_bytes: usize,
+    alloc: std::sync::Arc<GpuAllocator>,
+}
+
+unsafe impl Send for OwnedGpuBuf {}
+unsafe impl Sync for OwnedGpuBuf {}
+
+impl std::fmt::Debug for OwnedGpuBuf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnedGpuBuf")
+            .field("ptr", &self.ptr)
+            .field("cap_bytes", &self.cap_bytes)
+            .finish()
+    }
+}
+
+impl Drop for OwnedGpuBuf {
+    fn drop(&mut self) {
+        if self.ptr != 0 {
+            if let Ok(alive) = self.alloc.lifecycle.read() {
+                if *alive {
+                    unsafe {
+                        let _ = (self.alloc.cu_ctx_set_current)(self.alloc.ctx);
+                        let _ = (self.alloc.cu_mem_free)(self.ptr);
+                    }
+                }
+            }
+            self.ptr = 0;
+            self.cap_bytes = 0;
+        }
+    }
+}
+
+/// Single-stream reusable device scratch buffer backed by CUDA stream-ordered memory pools
+/// when available (`cuMemAllocAsync` / `cuMemFreeAsync`), with adaptive high-water shrinking
+/// and zero arbitrary global GB ceilings.
 pub(super) struct GpuBuffer {
     pub(super) ptr: CUdeviceptr,
     pub(super) cap_bytes: usize,
+    shrink_streak: u8,
+    pool_stream: CUstream,
+    alloc: Option<std::sync::Arc<GpuAllocator>>,
 }
 
+unsafe impl Send for GpuBuffer {}
+
 impl GpuBuffer {
-    pub(super) fn empty() -> Self {
+    pub(super) fn new_stream_scoped(
+        stream: CUstream,
+        alloc: std::sync::Arc<GpuAllocator>,
+    ) -> Self {
         Self {
             ptr: 0,
             cap_bytes: 0,
+            shrink_streak: 0,
+            pool_stream: stream,
+            alloc: Some(alloc),
         }
     }
 
     pub(super) fn ensure(&mut self, api: &CudaDriverApi, min_bytes: usize) -> Result<CUdeviceptr, String> {
         let need = min_bytes.max(1);
+
+        // Adaptive shrinking: if capacity stayed > 4x larger than demand across 8 consecutive uses
+        // (and above 16 MiB), release the oversized block back to the pool and right-size.
+        const SHRINK_MIN_BYTES: usize = 16 * 1024 * 1024;
         if self.ptr != 0 && self.cap_bytes >= need {
-            return Ok(self.ptr);
+            if self.cap_bytes > SHRINK_MIN_BYTES && need.saturating_mul(4) < self.cap_bytes {
+                self.shrink_streak = self.shrink_streak.saturating_add(1);
+                if self.shrink_streak < 8 {
+                    return Ok(self.ptr);
+                }
+                self.shrink_streak = 0;
+                unsafe {
+                    self.free(api);
+                }
+            } else {
+                self.shrink_streak = 0;
+                return Ok(self.ptr);
+            }
         }
+
+        self.shrink_streak = 0;
         if self.ptr != 0 {
             unsafe {
-                let _ = (api.cu_mem_free)(self.ptr);
+                self.free(api);
             }
-            self.ptr = 0;
-            self.cap_bytes = 0;
         }
+
+        let use_pool = self
+            .alloc
+            .as_ref()
+            .is_some_and(|a| a.supports_stream_pool());
         let mut new_ptr: CUdeviceptr = 0;
-        let res = unsafe { (api.cu_mem_alloc)(&mut new_ptr, need) };
-        api.check("cuMemAlloc_v2", res)?;
+        let mut res = unsafe {
+            if use_pool {
+                if let Some(alloc_async) = api.cu_mem_alloc_async {
+                    alloc_async(&mut new_ptr, need, self.pool_stream)
+                } else {
+                    (api.cu_mem_alloc)(&mut new_ptr, need)
+                }
+            } else {
+                (api.cu_mem_alloc)(&mut new_ptr, need)
+            }
+        };
+        if res == CUDA_ERROR_OUT_OF_MEMORY {
+            if let Some(ref alloc) = self.alloc {
+                alloc.trim_pool_to_zero();
+            }
+            res = unsafe {
+                if use_pool {
+                    if let Some(alloc_async) = api.cu_mem_alloc_async {
+                        alloc_async(&mut new_ptr, need, self.pool_stream)
+                    } else {
+                        (api.cu_mem_alloc)(&mut new_ptr, need)
+                    }
+                } else {
+                    (api.cu_mem_alloc)(&mut new_ptr, need)
+                }
+            };
+        }
+        api.check(
+            if use_pool { "cuMemAllocAsync" } else { "cuMemAlloc_v2" },
+            res,
+        )?;
         self.ptr = new_ptr;
         self.cap_bytes = need;
         Ok(new_ptr)
@@ -277,9 +576,37 @@ impl GpuBuffer {
 
     pub(super) unsafe fn free(&mut self, api: &CudaDriverApi) {
         if self.ptr != 0 {
+            let use_pool = self
+                .alloc
+                .as_ref()
+                .is_some_and(|a| a.supports_stream_pool());
+            if use_pool {
+                if let Some(free_async) = api.cu_mem_free_async {
+                    let _ = free_async(self.ptr, self.pool_stream);
+                } else {
+                    let _ = (api.cu_mem_free)(self.ptr);
+                }
+            } else {
+                let _ = (api.cu_mem_free)(self.ptr);
+            }
+            self.ptr = 0;
+            self.cap_bytes = 0;
+            self.shrink_streak = 0;
+        }
+    }
+
+    /// Synchronous free used when releasing idle slots before `cuMemPoolTrimTo(pool, 0)`.
+    /// Returns the number of bytes actually freed (`0` if already empty).
+    pub(super) unsafe fn free_sync(&mut self, api: &CudaDriverApi) -> usize {
+        if self.ptr != 0 {
+            let freed = self.cap_bytes;
             let _ = (api.cu_mem_free)(self.ptr);
             self.ptr = 0;
             self.cap_bytes = 0;
+            self.shrink_streak = 0;
+            freed
+        } else {
+            0
         }
     }
 }
@@ -333,6 +660,24 @@ impl PinnedFeatureBuf {
         &mut self.fallback[..elems]
     }
 
+    pub(super) unsafe fn trim_if_oversized(&mut self, api: &CudaDriverApi, max_bytes: usize) {
+        if self.is_pinned
+            && self
+                .cap_elems
+                .saturating_mul(std::mem::size_of::<GpuAudioFeatures>())
+                > max_bytes
+        {
+            self.free(api);
+        } else if self
+            .fallback
+            .capacity()
+            .saturating_mul(std::mem::size_of::<GpuAudioFeatures>())
+            > max_bytes
+        {
+            self.fallback = Vec::new();
+        }
+    }
+
     pub(super) unsafe fn free(&mut self, api: &CudaDriverApi) {
         if self.is_pinned && !self.ptr.is_null() {
             if let Some(free) = api.cu_mem_free_host {
@@ -342,6 +687,7 @@ impl PinnedFeatureBuf {
             self.cap_elems = 0;
             self.is_pinned = false;
         }
+        self.fallback = Vec::new();
     }
 }
 

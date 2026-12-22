@@ -370,13 +370,14 @@ pub struct SharedFilterJobSpecGpu {
 const _: () = assert!(std::mem::size_of::<SharedFilterJobSpecGpu>() == 32);
 
 /// Persistent handle to reference `GpuAudioFeatures` cached in GPU VRAM (`upload_ref_features`).
+/// Keeps its backing GPU buffer alive via `Arc<OwnedGpuBuf>` until all holders drop.
 #[derive(Clone, Debug)]
 pub struct RefFeaturesHandle {
-    #[allow(dead_code)]
-    pub(crate) slot_idx: usize,
     pub(crate) d_ptr: u64,
     pub(crate) len: usize,
     pub(crate) ref_feats: std::sync::Arc<Vec<AudioFeatures>>,
+    #[cfg(windows)]
+    pub(crate) _buf: std::sync::Arc<OwnedGpuBuf>,
 }
 
 impl RefFeaturesHandle {
@@ -392,10 +393,9 @@ impl RefFeaturesHandle {
 }
 
 /// Persistent GPU VRAM buffer holding pre-filter dry voice waveforms (`render_dry_batch_to_vram`).
-/// Automatically recycles its VRAM slot on Drop.
+/// Frees its VRAM allocation back to the CUDA pool / driver immediately on Drop.
 #[derive(Debug)]
 pub struct VramDryBuffer {
-    pub(crate) slot_idx: usize,
     pub(crate) d_dry: u64,
     #[allow(dead_code)]
     pub(crate) d_ep: u64,
@@ -404,17 +404,10 @@ pub struct VramDryBuffer {
     pub sample_rate: u32,
     pub aa_decimation: bool,
     pub env_peaks: Vec<f32>,
-    pub(crate) recycled_slots: Option<std::sync::Arc<std::sync::Mutex<Vec<usize>>>>,
-}
-
-impl Drop for VramDryBuffer {
-    fn drop(&mut self) {
-        if let Some(ref pool) = self.recycled_slots {
-            if let Ok(mut g) = pool.lock() {
-                g.push(self.slot_idx);
-            }
-        }
-    }
+    #[cfg(windows)]
+    pub(crate) _dry_buf: OwnedGpuBuf,
+    #[cfg(windows)]
+    pub(crate) _ep_buf: OwnedGpuBuf,
 }
 
 /// Descriptor for one rendered note in `resid_fp_shared_filter_batch` (2V or 3V on 1 SID chip).
@@ -640,11 +633,10 @@ pub struct DrumLossJobGpu {
 const _: () = assert!(std::mem::size_of::<DrumLossJobGpu>() == 16);
 
 /// Persistent GPU VRAM bank of complex main-STFT spectra (`float2[count * n_frames * n_bins]`),
-/// per-frame RMS (`float[count * n_frames]`), and `(raw_rms, raw_peak)`. Recycles its VRAM slot on Drop.
+/// per-frame RMS (`float[count * n_frames]`), and `(raw_rms, raw_peak)`.
+/// Frees its VRAM allocation back to the CUDA pool / driver immediately on Drop.
 #[derive(Debug)]
 pub struct VramStftBank {
-    #[allow(dead_code)]
-    pub(crate) slot_idx: usize,
     pub(crate) d_stft: u64,
     #[allow(dead_code)]
     pub(crate) d_rms_env: u64,
@@ -659,30 +651,28 @@ pub struct VramStftBank {
     pub env_peaks: Vec<f32>,
     pub raw_stats: Vec<f32>,
     pub raw_peaks: Vec<f32>,
-    pub(crate) recycled_slots: Option<std::sync::Arc<std::sync::Mutex<Vec<usize>>>>,
-}
-
-impl Drop for VramStftBank {
-    fn drop(&mut self) {
-        if let Some(ref pool) = self.recycled_slots {
-            if let Ok(mut g) = pool.lock() {
-                g.push(self.slot_idx);
-            }
-        }
-    }
+    #[cfg(windows)]
+    pub(crate) _stft_buf: OwnedGpuBuf,
+    #[cfg(windows)]
+    pub(crate) _rms_buf: OwnedGpuBuf,
+    #[cfg(windows)]
+    pub(crate) _stats_buf: OwnedGpuBuf,
 }
 
 /// Persistent handle to drum reference `DrumRefFeaturesGpu` + `DrumMasksGpu` cached in GPU VRAM.
+/// Keeps its backing GPU buffers alive via `Arc<OwnedGpuBuf>` until all holders drop.
 #[derive(Clone, Debug)]
 pub struct RefDrumHandle {
-    #[allow(dead_code)]
-    pub(crate) slot_idx: usize,
     pub(crate) d_refs: u64,
     pub(crate) d_masks: u64,
     pub(crate) len: usize,
     pub sample_rate: u32,
     pub n_samples: usize,
     pub(crate) ref_flat_b: Vec<f32>,
+    #[cfg(windows)]
+    pub(crate) _refs_buf: std::sync::Arc<OwnedGpuBuf>,
+    #[cfg(windows)]
+    pub(crate) _masks_buf: std::sync::Arc<OwnedGpuBuf>,
 }
 
 impl RefDrumHandle {
@@ -1405,6 +1395,7 @@ mod win_types {
             self.raw_pk.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.out_losses.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.out_weights.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.out_feats.trim_if_oversized(api, MAX_PINNED_BYTES);
         }
 
         pub(in crate::cuda_backend) unsafe fn free_pinned(&mut self, api: &CudaDriverApi) {
@@ -1465,114 +1456,103 @@ mod win_types {
     }
 
     impl DeviceScratch {
-        pub(in crate::cuda_backend) fn new() -> Self {
+        pub(in crate::cuda_backend) fn new_stream_scoped(
+            stream: CUstream,
+            alloc: Arc<GpuAllocator>,
+        ) -> Self {
+            let mk = || GpuBuffer::new_stream_scoped(stream, Arc::clone(&alloc));
             Self {
-                ctrl: GpuBuffer::empty(),
-                freq: GpuBuffer::empty(),
-                pw: GpuBuffer::empty(),
-                ad: GpuBuffer::empty(),
-                sr: GpuBuffer::empty(),
-                cut: GpuBuffer::empty(),
-                res: GpuBuffer::empty(),
-                fmode: GpuBuffer::empty(),
-                flags: GpuBuffer::empty(),
-                rm: GpuBuffer::empty(),
-                n_frames: GpuBuffer::empty(),
-                dry: GpuBuffer::empty(),
-                out: GpuBuffer::empty(),
-                ep: GpuBuffer::empty(),
-                raw_pk: GpuBuffer::empty(),
-                mask_indices: GpuBuffer::empty(),
-                dry_indices: GpuBuffer::empty(),
-                gate_sec: GpuBuffer::empty(),
-                patch_flags: GpuBuffer::empty(),
-                feat_scratch: GpuBuffer::empty(),
-                out_feats: GpuBuffer::empty(),
-                mix_out: GpuBuffer::empty(),
-                mix_ep: GpuBuffer::empty(),
-                mix_raw_pk: GpuBuffer::empty(),
-                mix_specs: GpuBuffer::empty(),
-                loss_jobs: GpuBuffer::empty(),
-                ref_ptrs: GpuBuffer::empty(),
-                out_losses: GpuBuffer::empty(),
-                out_weights: GpuBuffer::empty(),
-                shared_specs: GpuBuffer::empty(),
-                stft_specs: GpuBuffer::empty(),
-                analytic_jobs: GpuBuffer::empty(),
-                drum_jobs: GpuBuffer::empty(),
+                ctrl: mk(),
+                freq: mk(),
+                pw: mk(),
+                ad: mk(),
+                sr: mk(),
+                cut: mk(),
+                res: mk(),
+                fmode: mk(),
+                flags: mk(),
+                rm: mk(),
+                n_frames: mk(),
+                dry: mk(),
+                out: mk(),
+                ep: mk(),
+                raw_pk: mk(),
+                mask_indices: mk(),
+                dry_indices: mk(),
+                gate_sec: mk(),
+                patch_flags: mk(),
+                feat_scratch: mk(),
+                out_feats: mk(),
+                mix_out: mk(),
+                mix_ep: mk(),
+                mix_raw_pk: mk(),
+                mix_specs: mk(),
+                loss_jobs: mk(),
+                ref_ptrs: mk(),
+                out_losses: mk(),
+                out_weights: mk(),
+                shared_specs: mk(),
+                stft_specs: mk(),
+                analytic_jobs: mk(),
+                drum_jobs: mk(),
             }
         }
 
-        pub(in crate::cuda_backend) unsafe fn trim_oversized(
-            &mut self,
-            api: &CudaDriverApi,
-            max_dev_scratch_bytes: usize,
-        ) {
-            if self.dry.cap_bytes > max_dev_scratch_bytes {
-                self.dry.free(api);
-            }
-            if self.out.cap_bytes > max_dev_scratch_bytes {
-                self.out.free(api);
-            }
-            if self.mix_out.cap_bytes > max_dev_scratch_bytes {
-                self.mix_out.free(api);
-            }
-            if self.feat_scratch.cap_bytes > max_dev_scratch_bytes {
-                self.feat_scratch.free(api);
-            }
-        }
-
-        pub(in crate::cuda_backend) unsafe fn free_all(&mut self, api: &CudaDriverApi) {
-            self.ctrl.free(api);
-            self.freq.free(api);
-            self.pw.free(api);
-            self.ad.free(api);
-            self.sr.free(api);
-            self.cut.free(api);
-            self.res.free(api);
-            self.fmode.free(api);
-            self.flags.free(api);
-            self.rm.free(api);
-            self.n_frames.free(api);
-            self.dry.free(api);
-            self.out.free(api);
-            self.ep.free(api);
-            self.raw_pk.free(api);
-            self.mask_indices.free(api);
-            self.dry_indices.free(api);
-            self.gate_sec.free(api);
-            self.patch_flags.free(api);
-            self.feat_scratch.free(api);
-            self.out_feats.free(api);
-            self.mix_out.free(api);
-            self.mix_ep.free(api);
-            self.mix_raw_pk.free(api);
-            self.mix_specs.free(api);
-            self.loss_jobs.free(api);
-            self.ref_ptrs.free(api);
-            self.out_losses.free(api);
-            self.out_weights.free(api);
-            self.shared_specs.free(api);
-            self.stft_specs.free(api);
-            self.analytic_jobs.free(api);
-            self.drum_jobs.free(api);
+        pub(in crate::cuda_backend) unsafe fn free_sync_all(&mut self, api: &CudaDriverApi) -> usize {
+            let mut freed = 0usize;
+            freed += self.ctrl.free_sync(api);
+            freed += self.freq.free_sync(api);
+            freed += self.pw.free_sync(api);
+            freed += self.ad.free_sync(api);
+            freed += self.sr.free_sync(api);
+            freed += self.cut.free_sync(api);
+            freed += self.res.free_sync(api);
+            freed += self.fmode.free_sync(api);
+            freed += self.flags.free_sync(api);
+            freed += self.rm.free_sync(api);
+            freed += self.n_frames.free_sync(api);
+            freed += self.dry.free_sync(api);
+            freed += self.out.free_sync(api);
+            freed += self.ep.free_sync(api);
+            freed += self.raw_pk.free_sync(api);
+            freed += self.mask_indices.free_sync(api);
+            freed += self.dry_indices.free_sync(api);
+            freed += self.gate_sec.free_sync(api);
+            freed += self.patch_flags.free_sync(api);
+            freed += self.feat_scratch.free_sync(api);
+            freed += self.out_feats.free_sync(api);
+            freed += self.mix_out.free_sync(api);
+            freed += self.mix_ep.free_sync(api);
+            freed += self.mix_raw_pk.free_sync(api);
+            freed += self.mix_specs.free_sync(api);
+            freed += self.loss_jobs.free_sync(api);
+            freed += self.ref_ptrs.free_sync(api);
+            freed += self.out_losses.free_sync(api);
+            freed += self.out_weights.free_sync(api);
+            freed += self.shared_specs.free_sync(api);
+            freed += self.stft_specs.free_sync(api);
+            freed += self.analytic_jobs.free_sync(api);
+            freed += self.drum_jobs.free_sync(api);
+            freed
         }
     }
 
     pub(in crate::cuda_backend) struct RefSlotEntry {
         pub(in crate::cuda_backend) hash: u64,
-        pub(in crate::cuda_backend) buf: GpuBuffer,
+        pub(in crate::cuda_backend) buf: Arc<OwnedGpuBuf>,
         pub(in crate::cuda_backend) len: usize,
+        pub(in crate::cuda_backend) last_used_seq: u64,
         pub(in crate::cuda_backend) feats: Arc<Vec<AudioFeatures>>,
     }
 
     pub(in crate::cuda_backend) struct DrumRefSlotEntry {
         pub(in crate::cuda_backend) hash: u64,
-        pub(in crate::cuda_backend) refs_buf: GpuBuffer,
-        pub(in crate::cuda_backend) masks_buf: GpuBuffer,
+        pub(in crate::cuda_backend) refs_buf: Arc<OwnedGpuBuf>,
+        pub(in crate::cuda_backend) masks_buf: Arc<OwnedGpuBuf>,
         pub(in crate::cuda_backend) len: usize,
         pub(in crate::cuda_backend) sr: u32,
         pub(in crate::cuda_backend) n_samples: usize,
+        pub(in crate::cuda_backend) last_used_seq: u64,
         pub(in crate::cuda_backend) flat_b: Vec<f32>,
     }
 
@@ -1580,6 +1560,7 @@ mod win_types {
         pub(in crate::cuda_backend) stream: CUstream,
         pub(in crate::cuda_backend) dev_scratch: DeviceScratch,
         pub(in crate::cuda_backend) host_scratch: HostScratch,
+        pub(in crate::cuda_backend) last_used: std::time::Instant,
     }
 
     unsafe impl Send for CudaStreamSlot {}
@@ -1587,9 +1568,8 @@ mod win_types {
     pub(in crate::cuda_backend) struct MaskCache {
         pub(in crate::cuda_backend) mask_map: std::collections::HashMap<(u32, i32), usize>,
         pub(in crate::cuda_backend) h_masks: Vec<FeatureMasksGpu>,
-        pub(in crate::cuda_backend) d_masks: GpuBuffer,
+        pub(in crate::cuda_backend) d_masks: Option<Arc<OwnedGpuBuf>>,
         pub(in crate::cuda_backend) d_masks_uploaded_len: usize,
-        pub(in crate::cuda_backend) retired_bufs: Vec<GpuBuffer>,
     }
 
     impl MaskCache {
@@ -1597,9 +1577,8 @@ mod win_types {
             Self {
                 mask_map: std::collections::HashMap::new(),
                 h_masks: Vec::new(),
-                d_masks: GpuBuffer::empty(),
+                d_masks: None,
                 d_masks_uploaded_len: 0,
-                retired_bufs: Vec::new(),
             }
         }
 
@@ -1615,27 +1594,41 @@ mod win_types {
             Ok(idx)
         }
 
-        pub(in crate::cuda_backend) fn upload_if_needed(&mut self, api: &CudaDriverApi, ctx: CUcontext) -> Result<CUdeviceptr, String> {
+        /// Returns an `Arc<OwnedGpuBuf>` that callers hold alive across kernel launch + stream sync.
+        /// Replaced mask buffers are freed automatically once all in-flight streams finish reading them.
+        pub(in crate::cuda_backend) fn upload_if_needed(
+            &mut self,
+            alloc: &Arc<GpuAllocator>,
+            api: &CudaDriverApi,
+            ctx: CUcontext,
+            on_oom: Option<&dyn Fn()>,
+        ) -> Result<Arc<OwnedGpuBuf>, String> {
             let elem_size = std::mem::size_of::<FeatureMasksGpu>();
             let len = self.h_masks.len();
             if len == 0 {
-                return self.d_masks.ensure(api, elem_size);
+                if let Some(ref existing) = self.d_masks {
+                    return Ok(Arc::clone(existing));
+                }
+                let buf = Arc::new(alloc.alloc_owned(elem_size, on_oom)?);
+                self.d_masks = Some(Arc::clone(&buf));
+                return Ok(buf);
             }
             let needed_bytes = len * elem_size;
-            if self.d_masks.ptr == 0 || self.d_masks.cap_bytes < needed_bytes {
-                if self.d_masks.ptr != 0 {
-                    // Retire old buffer instead of freeing immediately so concurrent streams stay safe.
-                    let old = std::mem::replace(&mut self.d_masks, GpuBuffer::empty());
-                    self.retired_bufs.push(old);
-                }
+            let need_realloc = match self.d_masks {
+                None => true,
+                Some(ref b) => b.cap_bytes < needed_bytes,
+            };
+            if need_realloc {
+                let cap_elems = len.next_power_of_two().max(128);
+                let new_buf = Arc::new(alloc.alloc_owned(cap_elems * elem_size, on_oom)?);
+                self.d_masks = Some(Arc::clone(&new_buf));
                 self.d_masks_uploaded_len = 0;
             }
-            let cap_elems = len.next_power_of_two().max(128);
-            let d_masks = self.d_masks.ensure(api, cap_elems * elem_size)?;
+            let buf = Arc::clone(self.d_masks.as_ref().unwrap());
             if self.d_masks_uploaded_len < len {
                 let start = self.d_masks_uploaded_len;
                 let delta_bytes = (len - start) * elem_size;
-                let dev_dst = d_masks + (start * elem_size) as u64;
+                let dev_dst = buf.ptr + (start * elem_size) as u64;
                 unsafe {
                     api.check("cuCtxSetCurrent(masks)", (api.cu_ctx_set_current)(ctx))?;
                     api.check(
@@ -1646,7 +1639,7 @@ mod win_types {
                             delta_bytes,
                         ),
                     )?;
-                    // Non-blocking worker streams do not sync with default stream 0; ensure <=64 KB pushbuffer DMA
+                    // Non-blocking worker streams do not sync with default stream 0; ensure DMA
                     // has landed in VRAM before any worker stream launches a kernel reading d_masks.
                     if let Some(sync_fn) = api.cu_stream_synchronize {
                         api.check("cuStreamSynchronize(masks)", sync_fn(std::ptr::null_mut()))?;
@@ -1656,144 +1649,92 @@ mod win_types {
                 }
                 self.d_masks_uploaded_len = len;
             }
-            Ok(d_masks)
+            Ok(buf)
         }
 
-        pub(in crate::cuda_backend) unsafe fn free_all(&mut self, api: &CudaDriverApi) {
-            self.d_masks.free(api);
-            for b in &mut self.retired_bufs {
-                b.free(api);
-            }
-            self.retired_bufs.clear();
+        pub(in crate::cuda_backend) fn clear(&mut self) {
+            self.d_masks = None;
+            self.d_masks_uploaded_len = 0;
         }
     }
 
     pub(in crate::cuda_backend) struct RefCaches {
         pub(in crate::cuda_backend) ref_slots: Vec<RefSlotEntry>,
-        pub(in crate::cuda_backend) retired_ref_bufs: Vec<GpuBuffer>,
         pub(in crate::cuda_backend) drum_ref_slots: Vec<DrumRefSlotEntry>,
-        pub(in crate::cuda_backend) drum_ref_cursor: usize,
+        pub(in crate::cuda_backend) access_seq: u64,
     }
 
     impl RefCaches {
         pub(in crate::cuda_backend) fn new() -> Self {
             Self {
                 ref_slots: Vec::new(),
-                retired_ref_bufs: Vec::new(),
                 drum_ref_slots: Vec::new(),
-                drum_ref_cursor: 0,
+                access_seq: 0,
             }
         }
 
-        pub(in crate::cuda_backend) unsafe fn free_all(&mut self, api: &CudaDriverApi) {
-            for r in &mut self.ref_slots {
-                r.buf.free(api);
-            }
-            for b in &mut self.retired_ref_bufs {
-                b.free(api);
-            }
-            self.retired_ref_bufs.clear();
-            for dr in &mut self.drum_ref_slots {
-                dr.refs_buf.free(api);
-                dr.masks_buf.free(api);
-            }
-        }
-    }
-
-    pub(in crate::cuda_backend) struct VramSlotPools {
-        pub(in crate::cuda_backend) vram_dry_slots: Vec<(GpuBuffer, GpuBuffer)>,
-        pub(in crate::cuda_backend) vram_stft_slots: Vec<(GpuBuffer, GpuBuffer, GpuBuffer)>,
-    }
-
-    impl VramSlotPools {
-        pub(in crate::cuda_backend) fn new() -> Self {
-            Self {
-                vram_dry_slots: Vec::new(),
-                vram_stft_slots: Vec::new(),
-            }
+        #[inline]
+        pub(in crate::cuda_backend) fn next_seq(&mut self) -> u64 {
+            self.access_seq = self.access_seq.wrapping_add(1);
+            self.access_seq
         }
 
-        pub(in crate::cuda_backend) unsafe fn trim_to_budget(
+        /// Evicts unreferenced (`Arc::strong_count == 1`) LRU entries down to `keep_melodic` / `keep_drum`.
+        /// Never evicts a live handle, and immediately frees evicted VRAM via `OwnedGpuBuf::drop`.
+        pub(in crate::cuda_backend) fn evict_unreferenced_lru(
             &mut self,
-            api: &CudaDriverApi,
-            recycled_stft: &std::sync::Mutex<Vec<usize>>,
-            recycled_dry: &std::sync::Mutex<Vec<usize>>,
-            budget_bytes: usize,
-            keep_stft_idx: Option<usize>,
-            keep_dry_idx: Option<usize>,
+            keep_melodic: usize,
+            keep_drum: usize,
         ) {
-            let mut total: usize = self
-                .vram_stft_slots
-                .iter()
-                .map(|(a, b, c)| a.cap_bytes + b.cap_bytes + c.cap_bytes)
-                .sum();
-            total += self
-                .vram_dry_slots
-                .iter()
-                .map(|(a, b)| a.cap_bytes + b.cap_bytes)
-                .sum::<usize>();
-            if total <= budget_bytes {
-                return;
-            }
-            if let Ok(g) = recycled_stft.lock() {
-                // Free largest idle STFT slots first while keeping indices in `recycled_stft` for reuse.
-                let mut candidates: Vec<(usize, usize)> = g
+            if self.ref_slots.len() > keep_melodic {
+                let mut excess = self.ref_slots.len() - keep_melodic;
+                let mut cands: Vec<(usize, u64)> = self
+                    .ref_slots
                     .iter()
-                    .copied()
-                    .filter(|&i| Some(i) != keep_stft_idx && i < self.vram_stft_slots.len())
-                    .map(|i| {
-                        let (ref a, ref b, ref c) = self.vram_stft_slots[i];
-                        (i, a.cap_bytes + b.cap_bytes + c.cap_bytes)
-                    })
-                    .filter(|&(_, sz)| sz > 0)
+                    .enumerate()
+                    .filter(|(_, s)| Arc::strong_count(&s.buf) == 1)
+                    .map(|(i, s)| (i, s.last_used_seq))
                     .collect();
-                candidates.sort_unstable_by(|x, y| y.1.cmp(&x.1));
-                for (i, sz) in candidates {
-                    if total <= budget_bytes {
-                        break;
-                    }
-                    self.vram_stft_slots[i].0.free(api);
-                    self.vram_stft_slots[i].1.free(api);
-                    self.vram_stft_slots[i].2.free(api);
-                    total = total.saturating_sub(sz);
+                cands.sort_unstable_by_key(|&(_, seq)| seq);
+                let mut remove_idx: Vec<usize> = cands
+                    .into_iter()
+                    .take(excess)
+                    .map(|(i, _)| i)
+                    .collect();
+                remove_idx.sort_unstable_by(|a, b| b.cmp(a));
+                for idx in remove_idx {
+                    self.ref_slots.swap_remove(idx);
+                    excess = excess.saturating_sub(1);
                 }
+                let _ = excess;
             }
-            if total <= budget_bytes {
-                return;
-            }
-            if let Ok(g) = recycled_dry.lock() {
-                let mut candidates: Vec<(usize, usize)> = g
+            if self.drum_ref_slots.len() > keep_drum {
+                let excess = self.drum_ref_slots.len() - keep_drum;
+                let mut cands: Vec<(usize, u64)> = self
+                    .drum_ref_slots
                     .iter()
-                    .copied()
-                    .filter(|&i| Some(i) != keep_dry_idx && i < self.vram_dry_slots.len())
-                    .map(|i| {
-                        let (ref a, ref b) = self.vram_dry_slots[i];
-                        (i, a.cap_bytes + b.cap_bytes)
+                    .enumerate()
+                    .filter(|(_, s)| {
+                        Arc::strong_count(&s.refs_buf) == 1 && Arc::strong_count(&s.masks_buf) == 1
                     })
-                    .filter(|&(_, sz)| sz > 0)
+                    .map(|(i, s)| (i, s.last_used_seq))
                     .collect();
-                candidates.sort_unstable_by(|x, y| y.1.cmp(&x.1));
-                for (i, sz) in candidates {
-                    if total <= budget_bytes {
-                        break;
-                    }
-                    self.vram_dry_slots[i].0.free(api);
-                    self.vram_dry_slots[i].1.free(api);
-                    total = total.saturating_sub(sz);
+                cands.sort_unstable_by_key(|&(_, seq)| seq);
+                let mut remove_idx: Vec<usize> = cands
+                    .into_iter()
+                    .take(excess)
+                    .map(|(i, _)| i)
+                    .collect();
+                remove_idx.sort_unstable_by(|a, b| b.cmp(a));
+                for idx in remove_idx {
+                    self.drum_ref_slots.swap_remove(idx);
                 }
             }
         }
 
-        pub(in crate::cuda_backend) unsafe fn free_all(&mut self, api: &CudaDriverApi) {
-            for (b_dry, b_ep) in &mut self.vram_dry_slots {
-                b_dry.free(api);
-                b_ep.free(api);
-            }
-            for (b_stft, b_rms, b_stat) in &mut self.vram_stft_slots {
-                b_stft.free(api);
-                b_rms.free(api);
-                b_stat.free(api);
-            }
+        pub(in crate::cuda_backend) fn clear(&mut self) {
+            self.ref_slots.clear();
+            self.drum_ref_slots.clear();
         }
     }
 }

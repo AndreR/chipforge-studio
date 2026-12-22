@@ -373,7 +373,7 @@ mod win_mb {
 
         fn flush_drained_microbatch(&self, mut drained: DrainedMicroBatch) {
             for (meta, mut reqs) in drained.feat_buckets.drain(..) {
-                let max_chunk = dynamic_microbatch_chunk(self.max_dev_scratch_bytes, meta.n_out_samples, true);
+                let max_chunk = dynamic_microbatch_chunk(self.dynamic_scratch_budget_bytes(), meta.n_out_samples, true);
                 while !reqs.is_empty() {
                     let mut take_count = 0usize;
                     let mut chunk_jobs_len = 0usize;
@@ -445,7 +445,7 @@ mod win_mb {
             }
 
             for (meta, mut reqs) in drained.wav_buckets.drain(..) {
-                let max_chunk = dynamic_microbatch_chunk(self.max_dev_scratch_bytes, meta.n_out_samples, false);
+                let max_chunk = dynamic_microbatch_chunk(self.dynamic_scratch_budget_bytes(), meta.n_out_samples, false);
                 while !reqs.is_empty() {
                     let mut take_count = 0usize;
                     let mut chunk_jobs_len = 0usize;
@@ -501,7 +501,7 @@ mod win_mb {
             }
 
             for (meta, mut reqs) in drained.loss_buckets.drain(..) {
-                let max_chunk = dynamic_microbatch_chunk(self.max_dev_scratch_bytes, meta.n_out_samples, true);
+                let max_chunk = dynamic_microbatch_chunk(self.dynamic_scratch_budget_bytes(), meta.n_out_samples, true);
                 while !reqs.is_empty() {
                     let mut take_count = 0usize;
                     let mut chunk_jobs_len = 0usize;
@@ -662,7 +662,7 @@ mod win_mb {
                             meta.aa_decimation,
                             meta.peak_norm,
                         )?;
-                        let d_cand_feats = slot.extract_features_to_device(
+                        let (d_cand_feats, _masks_buf) = slot.extract_features_to_device(
                             self,
                             d_out,
                             d_ep,

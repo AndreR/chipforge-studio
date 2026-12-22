@@ -286,6 +286,8 @@ impl CudaResidEngine {
         false
     }
 
+    pub fn release_idle_vram(&self) {}
+
     pub fn upload_ref_features(&self, _ref_feats: &[AudioFeatures]) -> Result<RefFeaturesHandle, String> {
         Err("CUDA backend is only available on Windows".to_string())
     }
