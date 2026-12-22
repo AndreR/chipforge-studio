@@ -459,7 +459,33 @@
   </Style>
   <Style Selector="ComboBox.dense, TextBox.dense">
     <Setter Property="MinHeight" Value="24" />
+    <Setter Property="MinWidth" Value="0" />
     <Setter Property="FontSize" Value="11" />
+  </Style>
+  <Style Selector="TextBox.dense">
+    <Setter Property="Padding" Value="5,2" />
+  </Style>
+  <Style Selector="NumericUpDown">
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="Padding" Value="6,1" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="NumericUpDown /template/ TextBox#PART_TextBox">
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="MinHeight" Value="22" />
+    <Setter Property="Padding" Value="5,1" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="NumericUpDown /template/ ButtonSpinner#PART_Spinner">
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="MinHeight" Value="24" />
+  </Style>
+  <Style Selector="NumericUpDown /template/ ButtonSpinner#PART_Spinner /template/ RepeatButton">
+    <Setter Property="MinWidth" Value="18" />
+    <Setter Property="Width" Value="18" />
+    <Setter Property="Padding" Value="0" />
   </Style>
   <Style Selector="ComboBoxItem">
     <Setter Property="FontSize" Value="11.5" />
