@@ -1190,8 +1190,9 @@ public static partial class ChannelAllocator
                     {
                         if (chBusy[sc] || IsPitchDoubledOnOther(sc) || !FilterRoutingOk(prefCh, sc))
                             return false;
-                        if (prefCh is { } srcPc && srcPc >= 0 && srcPc < numCh
-                            && IsCrossBusForbidden(DualSid.SidChipOf(srcPc), DualSid.SidChipOf(sc), r, ev.R1))
+                        int srcChip = primaryPref.Count > 0 ? DualSid.SidChipOf(primaryPref[0])
+                            : (prefCh is { } srcPc && srcPc >= 0 && srcPc < numCh ? DualSid.SidChipOf(srcPc) : -1);
+                        if (srcChip >= 0 && IsCrossBusForbidden(srcChip, DualSid.SidChipOf(sc), r, ev.R1))
                             return false;
                         if (prefCh != sc && unassigned.Any(u => u.R0 == r && u.PrefCh == sc && !evAssignedCh.ContainsKey(u.Id)))
                             return false;
