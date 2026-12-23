@@ -772,6 +772,9 @@ public sealed partial class SidFontBuilderService
                 Manifest = manifest,
                 Bank = new SidFontBank { Entries = sortedEntries },
                 Visuals = visuals.Select(v => v.Clone()).ToList(),
+                ActiveProfile = existing.ActiveProfile,
+                ProfileBanks = existing.ProfileBanks,
+                IsPartialLoad = existing.IsPartialLoad,
             };
         }
 
@@ -919,7 +922,11 @@ public sealed partial class SidFontBuilderService
                                 EmitProgress(tracker.GetSnapshot());
                                 float evalLoss = EvalDrumTierLossEx(
                                     wav, in sample, tier, sampleRate, is6581, multispeed, enableAaDecimation: 1);
-                                float finalLoss = float.IsFinite(evalLoss) && evalLoss > 0f ? evalLoss : tier.Loss;
+                                if (!float.IsFinite(evalLoss) || evalLoss <= 0f)
+                                {
+                                    updatedTiers.Add(tier);
+                                    continue;
+                                }
                                 float[] tierMonoWav = RenderTierMonoForLoudness(
                                     tier, item.ProgramOrNote, 0.14f, 1.0f, multispeed, sampleRate, is6581, aaDecimation: true,
                                     totalSecOverride: wav.Length / (float)sampleRate);
@@ -929,7 +936,7 @@ public sealed partial class SidFontBuilderService
                                 var qp = SidFontQualityGate.EvaluateProfile(tierMonoWav, wav, sampleRate, 0.14f, tier);
                                 var upd = tier with
                                 {
-                                    Loss = finalLoss,
+                                    Loss = evalLoss,
                                     LoudnessDb = gainDb,
                                     SpecDeltaDb = (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
                                     SpecCorr2D = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
@@ -989,7 +996,11 @@ public sealed partial class SidFontBuilderService
                                 float evalLoss = EvalMelodicTierLossEx(
                                     refs, samples, tier, sampleRate, is6581, multispeed, voicesMode,
                                     enableAaDecimation: 1, enableOnsetAlign: 1);
-                                float finalLoss = float.IsFinite(evalLoss) && evalLoss > 0f ? evalLoss : tier.Loss;
+                                if (!float.IsFinite(evalLoss) || evalLoss <= 0f)
+                                {
+                                    updatedTiers.Add(tier);
+                                    continue;
+                                }
                                 var anchorWavs = new List<float[]>(pitches.Length);
                                 for (int ai = 0; ai < pitches.Length; ai++)
                                 {
@@ -1003,7 +1014,7 @@ public sealed partial class SidFontBuilderService
                                 var qp = SidFontQualityGate.EvaluateProfileForAnchors(anchorWavs, refs, sampleRate, gateSec, tier);
                                 var upd = tier with
                                 {
-                                    Loss = finalLoss,
+                                    Loss = evalLoss,
                                     LoudnessDb = gainDb,
                                     SpecDeltaDb = (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
                                     SpecCorr2D = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
@@ -1015,6 +1026,10 @@ public sealed partial class SidFontBuilderService
 
                         s_managedSubProgress.TryRemove(workerId, out _);
                         List<SidFontTier> prunedTiers = SidFontArchive.ParetoPruneTiers(updatedTiers);
+                        if (prunedTiers.Count == 0)
+                            prunedTiers = item.Cell.Tiers.ToList();
+                        if (prunedTiers.Count == 0)
+                            continue;
                         SidFontTier bestTier = prunedTiers
                             .OrderBy(SidFontQualityGate.ComputeCompositeScore)
                             .ThenBy(t => t.Loss)
@@ -1087,7 +1102,7 @@ public sealed partial class SidFontBuilderService
 
                         if (entryDone)
                         {
-                            if (!item.IsDrum)
+                            if (!item.IsDrum && !options.NoCrossEval)
                             {
                                 SidFontEntry? snapEntry;
                                 lock (sync)

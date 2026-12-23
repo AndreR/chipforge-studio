@@ -2244,6 +2244,9 @@ public sealed partial class SidFontBuilderService
                                 continue;
                             var rtForLeg = rt with
                             {
+                                Origin = SidFontTierOrigins.Inherited,
+                                SourceMultispeed = rt.SourceMultispeed ?? ctx.Multispeed,
+                                LossBreakdown = null,
                                 LoudnessDb = rt.LoudnessDb,
                                 SpecDeltaDb = rt.SpecDeltaDb,
                                 SpecCorr2D = rt.SpecCorr2D,
@@ -2252,11 +2255,12 @@ public sealed partial class SidFontBuilderService
                                     ? rqp with { CrossEvalMedian = null, CrossEvalP90 = null }
                                     : null,
                             };
-                            if (rtForLeg.Voices >= 2
-                                || existingLegatoCell is not null
-                                || legatoTier is null
-                                || SidFontQualityGate.ComputeCompositeScore(rtForLeg) < SidFontQualityGate.ComputeCompositeScore(legatoTier)
-                                || SidFontQualityGate.ShouldReplaceTier(legatoTier, rtForLeg))
+                            bool rtHasDefect = rtForLeg.QualityProfile is { } rtQp && SidFontQualityGate.HasCriticalDefect(rtQp);
+                            if (rtHasDefect)
+                                continue;
+                            if (legatoTier is null
+                                || (SidFontQualityGate.ComputeCompositeScore(rtForLeg) < SidFontQualityGate.ComputeCompositeScore(legatoTier)
+                                    && SidFontQualityGate.ShouldReplaceTier(legatoTier, rtForLeg)))
                             {
                                 legCandidates.Add(rtForLeg);
                             }
@@ -2761,6 +2765,7 @@ public sealed partial class SidFontBuilderService
             return false;
 
         Dictionary<string, float> curLosses = new(StringComparer.OrdinalIgnoreCase);
+        var silentAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         lock (ctx.Sync)
         {
             if (!ctx.EntryMap.TryGetValue(item.EntryId, out var curEntry))
@@ -2775,6 +2780,11 @@ public sealed partial class SidFontBuilderService
             {
                 foreach (var (ak, al) in curEntry.Aliases)
                 {
+                    if (al.IsSilentProbe)
+                    {
+                        silentAliases.Add(ak);
+                        continue;
+                    }
                     if (!curLosses.ContainsKey(ak) && al.EvalLoss is { } el && float.IsFinite(el))
                         curLosses[ak] = el;
                 }
@@ -2793,7 +2803,7 @@ public sealed partial class SidFontBuilderService
                 || !string.Equals(art, "retrigger", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(mk, item.CellKey, StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (!float.IsFinite(ml) || ml <= 0f || !ceByRetrig.ContainsKey(mk))
+            if (silentAliases.Contains(mk) || !float.IsFinite(ml) || ml <= 0f || !ceByRetrig.ContainsKey(mk))
                 continue;
             float curL = curLosses.GetValueOrDefault(mk, float.PositiveInfinity);
             if (float.IsInfinity(curL) || ml < curL + 0.015f)
@@ -2816,6 +2826,8 @@ public sealed partial class SidFontBuilderService
                 enableAaDecimation: 1, enableOnsetAlign: 1);
             if (float.IsFinite(exactLoss) && exactLoss > 0f && exactLoss < curL - 1e-4f && exactLoss < winLoss)
             {
+                if (!SidFontCascadeSync.IsPlausibleNewBackport(candidateTier, candidateTier with { Loss = exactLoss }))
+                    continue;
                 winKey = tk;
                 winLoss = exactLoss;
             }
@@ -2856,10 +2868,14 @@ public sealed partial class SidFontBuilderService
             candidateTier with
             {
                 Loss = winLoss,
+                Origin = SidFontTierOrigins.Inherited,
+                SourceMultispeed = candidateTier.SourceMultispeed ?? ctx.Multispeed,
+                LossBreakdown = null,
                 LoudnessDb = winLoudness,
                 SpecDeltaDb = winSpecDelta,
                 SpecCorr2D = winSpecCorr,
                 CrossEvalMatrix = placedMatrix.Count > 0 ? placedMatrix : null,
+                QualityProfile = null,
             },
             placedMetaCell);
         SidFontEntry? snapEntry = null;
@@ -2878,7 +2894,7 @@ public sealed partial class SidFontBuilderService
                 mergedTiers.AddRange(existingTargetCell.Tiers);
             mergedTiers.Add(placedTier);
             var prunedPlaced = SidFontArchive.ParetoPruneTiers(mergedTiers);
-            if (prunedPlaced.Count == 0)
+            if (prunedPlaced.Count == 0 || !prunedPlaced.Any(t => ReferenceEquals(t, placedTier)))
                 return false;
 
             var nextCell = existingTargetCell is not null
@@ -2901,12 +2917,15 @@ public sealed partial class SidFontBuilderService
             Dictionary<string, SidFontCellAlias>? aliasMap = entry.Aliases is not null
                 ? new Dictionary<string, SidFontCellAlias>(entry.Aliases, StringComparer.OrdinalIgnoreCase)
                 : null;
+            if (aliasMap is not null && aliasMap.TryGetValue(winKey, out var winAlias) && winAlias.IsSilentProbe)
+                return false;
             aliasMap?.Remove(winKey);
             if (aliasMap is not null && item.ExistingAlias is not null
+                && aliasMap.TryGetValue(item.CellKey, out var curSelfAlias) && !curSelfAlias.IsSilentProbe
                 && placedMatrix.TryGetValue(item.CellKey, out float selfMat) && float.IsFinite(selfMat) && selfMat > 0f
-                && (!item.ExistingAlias.EvalLoss.HasValue || selfMat < item.ExistingAlias.EvalLoss.Value - 1e-4f))
+                && (!curSelfAlias.EvalLoss.HasValue || selfMat < curSelfAlias.EvalLoss.Value - 1e-4f))
             {
-                aliasMap[item.CellKey] = item.ExistingAlias with
+                aliasMap[item.CellKey] = curSelfAlias with
                 {
                     Target = winKey,
                     Reason = "cross_eval_upgrade",
@@ -3006,17 +3025,19 @@ public sealed partial class SidFontBuilderService
             float rtLoss = EvalMelodicTierLossEx(
                 refs, samples, rt, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
                 ResolveTierVoicesMode(rt.Kind), enableAaDecimation: 1, enableOnsetAlign: 1);
-            if (float.IsFinite(rtLoss) && rtLoss > 0f)
+            if (float.IsFinite(rtLoss) && rtLoss > 0f && SidFontCascadeSync.IsPlausibleNewBackport(rt, rt with { Loss = rtLoss }))
             {
                 candidateTiers.Add(rt with
                 {
                     Loss = rtLoss,
-                    Origin = SidFontTierOrigins.Native,
-                    SourceMultispeed = ctx.Multispeed,
+                    Origin = SidFontTierOrigins.Inherited,
+                    SourceMultispeed = rt.SourceMultispeed ?? ctx.Multispeed,
+                    LossBreakdown = null,
                     LoudnessDb = null,
                     SpecDeltaDb = null,
                     SpecCorr2D = null,
                     CrossEvalMatrix = null,
+                    QualityProfile = null,
                 });
             }
         }

@@ -960,9 +960,13 @@ public static class SidFontArchive
     {
         ArgumentNullException.ThrowIfNull(candidates);
 
-        var finiteCandidates = candidates.Where(t => float.IsFinite(t.Loss)).ToList();
+        var finiteCandidates = candidates.Where(t => float.IsFinite(t.Loss) && t.Loss >= 0f).ToList();
         if (finiteCandidates.Count == 0)
             return [];
+
+        bool hasPositiveLoss = finiteCandidates.Any(t => t.Loss > 0f);
+        if (hasPositiveLoss)
+            finiteCandidates = finiteCandidates.Where(t => t.Loss > 0f).ToList();
 
         bool hasHealthyWaveformTier = finiteCandidates.Any(t => !TierHasNoWaveform(t));
         IEnumerable<SidFontTier> validCandidates = hasHealthyWaveformTier
@@ -1564,20 +1568,32 @@ public static class SidFontArchive
         for (int i = 0; i < wtCount; i++)
             sb.Append($"{copy.WtWave[i]:X2}{copy.WtNote[i]:X2}");
         sb.Append($"{copy.PtInit:X4}{copy.PtAttTicks:X2}{(byte)copy.PtAttDelta:X2}{copy.PtLfoTicks:X2}{copy.PtLfoSpeed:X2}");
+        sb.Append($"{copy.PtLen:X2}{(byte)copy.PtLoop:X2}");
+        int ptCount = Math.Clamp((int)copy.PtLen, 0, 16);
+        for (int i = 0; i < ptCount; i++)
+            sb.Append($"{copy.PtL[i]:X2}{copy.PtR[i]:X2}");
         sb.Append(copy.RingModRatio.ToString("R", CultureInfo.InvariantCulture));
+        sb.Append(':');
+        sb.Append(copy.ModRatioEnd.ToString("R", CultureInfo.InvariantCulture));
+        sb.Append($":{copy.ModSweepTicks:X2}:{copy.MaxGateSec.ToString("R", CultureInfo.InvariantCulture)}:{copy.DurRows}");
     }
 
-    private static void AppendFilterKey(StringBuilder sb, in NativeFilterSpec f)
+    private static unsafe void AppendFilterKey(StringBuilder sb, in NativeFilterSpec f)
     {
         if (f.FiltEnabled == 0)
         {
             sb.Append("NOFLT");
             return;
         }
-        sb.Append($"{f.FiltEnabled:X2}{f.FiltMode:X2}{f.FiltCutoff:X2}{f.FiltRes:X2}{f.FiltVoiceMask:X2}");
-        sb.Append($"{f.FiltEnvStart:X2}{f.FiltEnvTicks:X2}{(byte)f.FiltEnvStep:X2}{(byte)f.FiltEnvDelta:X2}");
-        sb.Append($"{f.FiltLfoTicks:X2}{f.FiltLfoSpeed:X2}");
-        if (f.FiltStage2Delay > 0)
-            sb.Append($"{f.FiltStage2Delay:X2}{f.FiltStage2Mode:X2}{f.FiltStage2Cutoff:X2}{f.FiltStage2ResMask:X2}");
+        NativeFilterSpec copy = f;
+        sb.Append($"{copy.FiltEnabled:X2}{copy.FiltMode:X2}{copy.FiltCutoff:X2}{copy.FiltRes:X2}{copy.FiltVoiceMask:X2}");
+        sb.Append($"{copy.FiltEnvStart:X2}{copy.FiltEnvTicks:X2}{(byte)copy.FiltEnvStep:X2}{(byte)copy.FiltEnvDelta:X2}");
+        sb.Append($"{copy.FiltLfoTicks:X2}{copy.FiltLfoSpeed:X2}");
+        if (copy.FiltStage2Delay > 0)
+            sb.Append($"{copy.FiltStage2Delay:X2}{copy.FiltStage2Mode:X2}{copy.FiltStage2Cutoff:X2}{copy.FiltStage2ResMask:X2}");
+        sb.Append($"{copy.FtLen:X2}{(byte)copy.FtLoop:X2}");
+        int ftCount = Math.Clamp((int)copy.FtLen, 0, 16);
+        for (int i = 0; i < ftCount; i++)
+            sb.Append($"{copy.FtL[i]:X2}{copy.FtR[i]:X2}");
     }
 }

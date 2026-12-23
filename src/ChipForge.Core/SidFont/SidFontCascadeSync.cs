@@ -221,9 +221,18 @@ public static class SidFontCascadeSync
 
                 if (newCells.Count > 0)
                 {
+                    var validKeys = new HashSet<string>(
+                        newCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
+                        StringComparer.OrdinalIgnoreCase);
+                    Dictionary<string, SidFontCellAlias>? keptAliases = srcEntry.Aliases is { Count: > 0 }
+                        ? srcEntry.Aliases
+                            .Where(kv => kv.Value.IsSilentProbe || validKeys.Contains(kv.Value.Target))
+                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+                        : null;
                     var newEntry = srcEntry with
                     {
                         Cells = newCells,
+                        Aliases = keptAliases is { Count: > 0 } ? keptAliases : null,
                         UpdatedUtc = nowUtc,
                     };
                     entryOrder.Add(newEntry.Id);
@@ -289,7 +298,7 @@ public static class SidFontCascadeSync
                     bool existingBroken = existingTier is not null
                         && (SidFontArchive.TierHasNoWaveform(existingTier)
                             || !float.IsFinite(existingTier.Loss)
-                            || existingTier.Loss < 0f);
+                            || existingTier.Loss <= 0f);
 
                     if (!forceReimport
                         && existingTier is not null
@@ -321,16 +330,19 @@ public static class SidFontCascadeSync
                     }
                     else if (existingBroken)
                     {
-                        tierByKind[candidate.Kind] = candidate;
-                        if (existingTier.IsInherited)
-                            updatedInherited++;
-                        else
-                            replacedNative++;
-                        cellChanged = true;
+                        if (IsPlausibleNewBackport(srcTier, candidate))
+                        {
+                            tierByKind[candidate.Kind] = candidate;
+                            if (existingTier.IsInherited)
+                                updatedInherited++;
+                            else
+                                replacedNative++;
+                            cellChanged = true;
+                        }
                     }
                     else if (existingTier.IsInherited)
                     {
-                        if (candidate.Loss <= existingTier.Loss + 1e-4f || reevaluator is null)
+                        if (IsPlausibleNewBackport(srcTier, candidate) && candidate.Loss <= existingTier.Loss + 1e-4f)
                         {
                             tierByKind[candidate.Kind] = candidate;
                             updatedInherited++;
@@ -344,7 +356,7 @@ public static class SidFontCascadeSync
                     else
                     {
                         // Native or inherited_polished: strict Better-Wins protection.
-                        if (candidate.Loss < existingTier.Loss - 1e-4f)
+                        if (IsPlausibleNewBackport(srcTier, candidate) && SidFontQualityGate.ShouldReplaceTier(existingTier, candidate))
                         {
                             tierByKind[candidate.Kind] = candidate;
                             replacedNative++;
@@ -369,10 +381,25 @@ public static class SidFontCascadeSync
 
             if (entryChanged)
             {
+                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = dstEntry.Aliases;
+                if (cleanedAliases is { Count: > 0 })
+                {
+                    var dstRealKeys = new HashSet<string>(
+                        dstCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
+                        StringComparer.OrdinalIgnoreCase);
+                    if (cleanedAliases.Keys.Any(k => dstRealKeys.Contains(k)))
+                    {
+                        var filtered = cleanedAliases
+                            .Where(kv => !dstRealKeys.Contains(kv.Key))
+                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                        cleanedAliases = filtered.Count > 0 ? filtered : null;
+                    }
+                }
                 workingEntries[dstEntry.Id] = (
                     dstEntry with
                     {
                         Cells = dstCells,
+                        Aliases = cleanedAliases,
                         UpdatedUtc = nowUtc,
                     },
                     targetPair.VisualSource);
@@ -446,6 +473,11 @@ public static class SidFontCascadeSync
             Origin = SidFontTierOrigins.Inherited,
             SourceMultispeed = sourceMs,
             SourceUpdatedUtc = srcUpdatedUtc,
+            LoudnessDb = null,
+            SpecDeltaDb = null,
+            SpecCorr2D = null,
+            CrossEvalMatrix = null,
+            QualityProfile = null,
         };
 
         if (reevaluator is not null)
@@ -458,7 +490,7 @@ public static class SidFontCascadeSync
                 candidate = candidate with
                 {
                     Loss = eval.Loss,
-                    LossBreakdown = eval.Breakdown ?? candidate.LossBreakdown,
+                    LossBreakdown = eval.Breakdown,
                 };
             }
             else if (srcEntry.GmProgram.HasValue || srcEntry.GmPercNote.HasValue || srcEntry.ComboLayers is { Count: >= 2 })
@@ -734,7 +766,7 @@ public static class SidFontCascadeSync
                     bool existingBroken = existingTier is not null
                         && (SidFontArchive.TierHasNoWaveform(existingTier)
                             || !float.IsFinite(existingTier.Loss)
-                            || existingTier.Loss < 0f);
+                            || existingTier.Loss <= 0f);
 
                     if (!forceReimport
                         && existingTier is not null
@@ -764,7 +796,7 @@ public static class SidFontCascadeSync
                             cellChanged = true;
                         }
                     }
-                    else if (existingBroken || candidate.Loss < existingTier.Loss - 1e-4f)
+                    else if (IsPlausibleNewBackport(srcTier, candidate) && (existingBroken || SidFontQualityGate.ShouldReplaceTier(existingTier, candidate)))
                     {
                         tierByKind[candidate.Kind] = candidate;
                         if (existingTier.IsInherited)
@@ -791,10 +823,25 @@ public static class SidFontCascadeSync
 
             if (entryChanged)
             {
+                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = dstEntry.Aliases;
+                if (cleanedAliases is { Count: > 0 })
+                {
+                    var dstRealKeys = new HashSet<string>(
+                        dstCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
+                        StringComparer.OrdinalIgnoreCase);
+                    if (cleanedAliases.Keys.Any(k => dstRealKeys.Contains(k)))
+                    {
+                        var filtered = cleanedAliases
+                            .Where(kv => !dstRealKeys.Contains(kv.Key))
+                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                        cleanedAliases = filtered.Count > 0 ? filtered : null;
+                    }
+                }
                 workingEntries[dstEntry.Id] = (
                     dstEntry with
                     {
                         Cells = dstCells,
+                        Aliases = cleanedAliases,
                         UpdatedUtc = nowUtc,
                     },
                     targetPair.VisualSource);
@@ -868,6 +915,11 @@ public static class SidFontCascadeSync
             Origin = SidFontTierOrigins.Inherited,
             SourceMultispeed = sourceMs,
             SourceUpdatedUtc = srcUpdatedUtc,
+            LoudnessDb = null,
+            SpecDeltaDb = null,
+            SpecCorr2D = null,
+            CrossEvalMatrix = null,
+            QualityProfile = null,
         };
 
         if (reevaluator(srcEntry, srcCell, candidate) is not { } eval)
@@ -879,11 +931,11 @@ public static class SidFontCascadeSync
         return candidate with
         {
             Loss = eval.Loss,
-            LossBreakdown = eval.Breakdown ?? candidate.LossBreakdown,
+            LossBreakdown = eval.Breakdown,
         };
     }
 
-    private static bool IsPlausibleNewBackport(SidFontTier srcTier, SidFontTier candidate)
+    internal static bool IsPlausibleNewBackport(SidFontTier srcTier, SidFontTier candidate)
     {
         if (!float.IsFinite(candidate.Loss) || candidate.Loss < 0f)
             return false;
@@ -891,12 +943,12 @@ public static class SidFontCascadeSync
         if (SidFontArchive.TierHasNoWaveform(candidate))
             return false;
 
-        if (float.IsFinite(srcTier.Loss) && srcTier.Loss >= 0f)
-        {
-            float maxAllowed = srcTier.Loss * 2.5f + 1.0f;
-            if (candidate.Loss > maxAllowed)
-                return false;
-        }
+        if (!float.IsFinite(srcTier.Loss) || srcTier.Loss < 0f)
+            return false;
+
+        float maxAllowed = srcTier.Loss * 2.5f + 1.0f;
+        if (candidate.Loss > maxAllowed)
+            return false;
 
         return true;
     }

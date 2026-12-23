@@ -768,7 +768,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                             var (oldBest, skipCell) = EvaluateExistingCellSkip(
                                 existingCell, options.AutoTrainer, improveAbove,
                                 deviationFiltered, cellDeviation, deviationMin,
-                                improve, resume, options.BucketDrainOnly, maxRestarts);
+                                improve, resume, options.BucketDrainOnly, maxRestarts, multispeed);
 
                             if (skipCell)
                             {
@@ -1010,7 +1010,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                                 var (oldBest, skipCell) = EvaluateExistingCellSkip(
                                     existingCell, options.AutoTrainer, improveAbove,
                                     deviationFiltered, cellDeviation, deviationMin,
-                                    improve, resume, options.BucketDrainOnly, maxRestarts);
+                                    improve, resume, options.BucketDrainOnly, maxRestarts, multispeed);
 
                                 if (skipCell)
                                 {
@@ -1198,7 +1198,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                         deviationFiltered: options.AutoTrainer && options.DeviationMin > 0f,
                         cellDeviation: existingLoss!.Value,
                         deviationMin: options.DeviationMin,
-                        improve, resume, options.BucketDrainOnly, maxRestarts);
+                        improve, resume, options.BucketDrainOnly, maxRestarts, multispeed);
                     if (skipDrum)
                     {
                         planSlots.Add(new SidFontClusterSlot(
@@ -1877,7 +1877,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         {
             foreach (var t in beforeTiers)
             {
-                if (!beforeMap.TryGetValue(t.Kind, out float cur) || t.Loss < cur)
+                if (!beforeMap.TryGetValue(t.Kind, out float cur) || !float.IsFinite(cur) || cur <= 0f || (float.IsFinite(t.Loss) && t.Loss > 0f && t.Loss < cur))
                     beforeMap[t.Kind] = t.Loss;
             }
         }
@@ -1886,7 +1886,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         {
             foreach (var t in afterTiers)
             {
-                if (!afterMap.TryGetValue(t.Kind, out var cur) || t.Loss < cur.Loss)
+                if (!afterMap.TryGetValue(t.Kind, out var cur) || !float.IsFinite(cur.Loss) || cur.Loss <= 0f || (float.IsFinite(t.Loss) && t.Loss > 0f && t.Loss < cur.Loss))
                     afterMap[t.Kind] = t;
             }
         }
@@ -1933,7 +1933,8 @@ public sealed partial class SidFontBuilderService : IDisposable
         bool improve,
         bool resume,
         bool bucketDrainOnly,
-        int maxRestarts)
+        int maxRestarts,
+        int targetMultispeed)
     {
         float oldBest = float.PositiveInfinity;
         float oldWorst = float.NegativeInfinity;
@@ -1948,7 +1949,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                 if (t.Loss < oldBest) oldBest = t.Loss;
                 if (t.Loss > oldWorst) oldWorst = t.Loss;
             }
-            if (t.IsInherited)
+            if (t.IsInherited && t.SourceMultispeed != targetMultispeed)
                 hasInheritedTier = true;
         }
         if (!float.IsFinite(oldBest)) oldBest = 0f;
@@ -2143,7 +2144,9 @@ public sealed partial class SidFontBuilderService : IDisposable
             && c.Tiers.Count > 0);
         if (found is null)
             return false;
-        float legBest = found.Tiers.Min(t => t.Loss);
+        float legBest = found.Tiers.Any(t => !float.IsFinite(t.Loss))
+            ? float.NaN
+            : found.Tiers.Min(t => t.Loss);
         if (!float.IsFinite(legBest) || legBest <= 0f)
         {
             legatoCell = found;

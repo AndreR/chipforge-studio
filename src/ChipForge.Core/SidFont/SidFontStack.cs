@@ -467,10 +467,13 @@ public sealed class SidFontStack
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentKey };
             SidFontCellAlias? firstAlias = null;
 
-            for (int hop = 0; hop < 4; hop++)
+            for (int hop = 0; hop < 5; hop++)
             {
                 if (!TryGetAliasIgnoreCase(entry.Aliases, currentKey, out var alias) || alias is null)
                     break;
+
+                if (alias.IsSilentProbe)
+                    return null;
 
                 firstAlias ??= alias;
                 if (!SidFontCellKey.TryParse(alias.Target, out string tReg, out string tDur, out string tVel, out string tArt))
@@ -503,6 +506,8 @@ public sealed class SidFontStack
         for (int i = 0; i < cells.Count; i++)
         {
             var c = cells[i];
+            if (c.Tiers.Count == 0)
+                continue;
             if (string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase)
@@ -587,6 +592,7 @@ public sealed class SidFontStack
             return null;
 
         var feasible = new List<SidFontTier>();
+        var allFeasible = new List<SidFontTier>();
         foreach (var tier in cell.Tiers)
         {
             int voices = Math.Max(1, tier.Voices);
@@ -606,9 +612,13 @@ public sealed class SidFontStack
             if (!AreChipsAvailable(tier.Chips, availableChips))
                 continue;
 
-            feasible.Add(tier);
+            allFeasible.Add(tier);
+            if (!SidFontArchive.TierHasNoWaveform(tier) && float.IsFinite(tier.Loss) && tier.Loss > 0f)
+                feasible.Add(tier);
         }
 
+        if (feasible.Count == 0)
+            feasible = allFeasible;
         if (feasible.Count == 0)
             return null;
 
@@ -725,6 +735,8 @@ public sealed class SidFontStack
         for (int i = 0; i < cells.Count; i++)
         {
             var c = cells[i];
+            if (c.Tiers.Count == 0)
+                continue;
             int score = 0;
 
             string cReg = c.Register.ToLowerInvariant();
