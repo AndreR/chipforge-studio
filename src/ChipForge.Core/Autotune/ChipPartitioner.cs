@@ -12,6 +12,12 @@ public sealed class ChipPartitionTask
     public double CentroidHz { get; init; } = 440.0;
     public double MeanPan { get; init; } = 64.0;
     public bool HasExplicitPan { get; init; }
+    /// <summary>
+    /// Dominant SID hardware filter mode (<c>0x10</c>=LP, <c>0x20</c>=BP, <c>0x40</c>=HP, or bitwise
+    /// combinations; <c>0</c>=unfiltered/unspecified). When a section has multiple distinct nonzero modes
+    /// on multi-SID targets, <see cref="ChipPartitioner"/> isolates incompatible modes on separate chips.
+    /// </summary>
+    public byte PrimaryFilterMode { get; init; }
     public int ChipIdx { get; set; }
     public int LocalRoleCh { get; set; }
     public object? Tag { get; init; }
@@ -180,7 +186,7 @@ public static class ChipPartitioner
         Dictionary<string, int>? songWideProgsChip = null;
         if (numSids >= 2 && stageMode == "orchestral")
         {
-            var progStats = new Dictionary<string, (double W, double LogCSum, double[] RoleW, double PanSum, bool HasPan)>(StringComparer.Ordinal);
+            var progStats = new Dictionary<string, (double W, double LogCSum, double[] RoleW, double PanSum, bool HasPan, Dictionary<byte, double> ModeW, double FiltW)>(StringComparer.Ordinal);
             foreach (var secTasks in tasksBySec.Values)
             {
                 foreach (var t in secTasks)
@@ -193,13 +199,19 @@ public static class ChipPartitioner
                     int rch = Math.Abs(t.RoleCh) % 3;
                     if (!progStats.TryGetValue(pt, out var st))
                     {
-                        st = (0.0, 0.0, new double[3], 0.0, false);
+                        st = (0.0, 0.0, new double[3], 0.0, false, new Dictionary<byte, double>(), 0.0);
                     }
                     st.W += wt;
                     st.LogCSum += wt * lc;
                     st.RoleW[rch] += wt;
                     st.PanSum += wt * panVal;
                     st.HasPan |= t.HasExplicitPan;
+                    byte fm = (byte)(t.PrimaryFilterMode & 0x70);
+                    if (fm != 0)
+                    {
+                        st.FiltW += wt;
+                        st.ModeW[fm] = st.ModeW.GetValueOrDefault(fm) + wt;
+                    }
                     progStats[pt] = st;
                 }
             }
@@ -207,7 +219,7 @@ public static class ChipPartitioner
             songWideProgsChip = new Dictionary<string, int>(StringComparer.Ordinal);
             if (progStats.Count > 0)
             {
-                var globalGroups = new List<(double LogC, double W, int DomRole, string Pt, double PanG, bool HasPan)>(progStats.Count);
+                var globalGroups = new List<(double LogC, double W, int DomRole, string Pt, double PanG, bool HasPan, byte FilterMode)>(progStats.Count);
                 foreach (var (pt, st) in progStats)
                 {
                     double wg = st.W;
@@ -219,7 +231,10 @@ public static class ChipPartitioner
                             domRole = r;
                     }
                     double panG = st.PanSum / Math.Max(1e-9, wg);
-                    globalGroups.Add((logC, wg, domRole, pt, panG, st.HasPan));
+                    byte domMode = 0;
+                    if (st.ModeW.Count > 0 && st.FiltW >= (wg - st.FiltW))
+                        domMode = st.ModeW.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key;
+                    globalGroups.Add((logC, wg, domRole, pt, panG, st.HasPan, domMode));
                 }
                 globalGroups.Sort((a, b) =>
                 {
@@ -293,7 +308,20 @@ public static class ChipPartitioner
 
                 if (!panAssigned)
                 {
-                    if (numSids == 3 && globalGroups.Count >= 3)
+                    int distinctGlobalModes = globalGroups
+                        .Where(g => g.FilterMode != 0)
+                        .Select(g => g.FilterMode)
+                        .Distinct()
+                        .Count();
+                    if (distinctGlobalModes >= 2)
+                    {
+                        var assigned = AssignGroupsByFilterMode(
+                            globalGroups.Select(g => (g.LogC, g.W, g.Pt, g.FilterMode)).ToList(),
+                            numSids);
+                        foreach (var kv in assigned)
+                            songWideProgsChip[kv.Key] = kv.Value;
+                    }
+                    else if (numSids == 3 && globalGroups.Count >= 3)
                     {
                         var leadCands = globalGroups.Where(g => g.DomRole == 0).ToList();
                         var bassCands = globalGroups.Where(g => g.DomRole == 2).ToList();
@@ -408,13 +436,29 @@ public static class ChipPartitioner
                 list.Add(t);
             }
 
-            var atomicGroups = new List<(double LogC, double CentHz, double W, string ProgKey, List<ChipPartitionTask> Tasks)>(byProgs.Count);
+            var atomicGroups = new List<(double LogC, double CentHz, double W, string ProgKey, byte FilterMode, List<ChipPartitionTask> Tasks)>(byProgs.Count);
             foreach (var (pk, gTasks) in byProgs)
             {
                 double wg = gTasks.Sum(t => Math.Max(1.0, t.TotalActiveRows));
                 double centHz = gTasks.Sum(t => t.CentroidHz * Math.Max(1.0, t.TotalActiveRows)) / Math.Max(1e-6, wg);
                 double logC = Math.Log2(Math.Max(40.0, centHz));
-                atomicGroups.Add((logC, centHz, wg, pk, gTasks));
+
+                var modeW = new Dictionary<byte, double>();
+                double filtW = 0.0;
+                foreach (var gt in gTasks)
+                {
+                    byte m = (byte)(gt.PrimaryFilterMode & 0x70);
+                    if (m == 0)
+                        continue;
+                    double tw = Math.Max(1.0, gt.TotalActiveRows);
+                    filtW += tw;
+                    modeW[m] = modeW.GetValueOrDefault(m) + tw;
+                }
+                byte domMode = 0;
+                if (modeW.Count > 0 && filtW >= (wg - filtW))
+                    domMode = modeW.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key;
+
+                atomicGroups.Add((logC, centHz, wg, pk, domMode, gTasks));
             }
             atomicGroups.Sort((a, b) =>
             {
@@ -426,10 +470,16 @@ public static class ChipPartitioner
             for (int c = 0; c < numSids; c++)
                 specByChip[c] = [];
 
+            int distinctFilterModes = atomicGroups
+                .Where(g => g.FilterMode != 0)
+                .Select(g => g.FilterMode)
+                .Distinct()
+                .Count();
+
             if (atomicGroups.Count == 1)
             {
                 int soloChip = numSids == 3 ? 2 : 0;
-                var (_, _, _, pk, gTasks) = atomicGroups[0];
+                var (_, _, _, pk, _, gTasks) = atomicGroups[0];
                 foreach (var t in gTasks)
                 {
                     t.ChipIdx = soloChip;
@@ -437,6 +487,23 @@ public static class ChipPartitioner
                     specByChip[soloChip].Add(t);
                 }
                 chipAffinity[(secId, pk)] = soloChip;
+            }
+            else if (numSids >= 2 && distinctFilterModes >= 2)
+            {
+                var assigned = AssignGroupsByFilterMode(
+                    atomicGroups.Select(g => (g.LogC, g.W, g.ProgKey, g.FilterMode)).ToList(),
+                    numSids);
+                foreach (var (_, _, _, pk, _, gTasks) in atomicGroups)
+                {
+                    int cIdx = assigned[pk];
+                    chipAffinity[(secId, pk)] = cIdx;
+                    foreach (var t in gTasks)
+                    {
+                        t.ChipIdx = cIdx;
+                        t.LocalRoleCh = DualSid.LocalVoiceOf(t.RoleCh);
+                        specByChip[cIdx].Add(t);
+                    }
+                }
             }
             else if (numSids == 3 && atomicGroups.Count >= 3)
             {
@@ -447,7 +514,7 @@ public static class ChipPartitioner
                 for (int idxG = 0; idxG < atomicGroups.Count; idxG++)
                 {
                     int cIdx = idxG < k1Best ? 0 : (idxG < k2Best ? 1 : 2);
-                    var (_, _, _, pk, gTasks) = atomicGroups[idxG];
+                    var (_, _, _, pk, _, gTasks) = atomicGroups[idxG];
                     chipAffinity[(secId, pk)] = cIdx;
                     foreach (var t in gTasks)
                     {
@@ -466,7 +533,7 @@ public static class ChipPartitioner
                 for (int idxG = 0; idxG < atomicGroups.Count; idxG++)
                 {
                     int cIdx = idxG < bestK ? 0 : 1;
-                    var (_, _, _, pk, gTasks) = atomicGroups[idxG];
+                    var (_, _, _, pk, _, gTasks) = atomicGroups[idxG];
                     chipAffinity[(secId, pk)] = cIdx;
                     foreach (var t in gTasks)
                     {
@@ -494,6 +561,216 @@ public static class ChipPartitioner
             ChipCentroids = chipCentroids,
             ChipAffinity = chipAffinity,
         };
+    }
+
+    private static Dictionary<string, int> AssignGroupsByFilterMode(
+        List<(double LogC, double W, string Key, byte FilterMode)> groupsInput,
+        int numSids)
+    {
+        var result = new Dictionary<string, int>(groupsInput.Count, StringComparer.Ordinal);
+        var dryGroups = new List<(double LogC, double W, string Key, byte FilterMode)>();
+        var byMode = new Dictionary<byte, List<(double LogC, double W, string Key, byte FilterMode)>>();
+        foreach (var g in groupsInput)
+        {
+            if (g.FilterMode == 0)
+            {
+                dryGroups.Add(g);
+                continue;
+            }
+            if (!byMode.TryGetValue(g.FilterMode, out var list))
+            {
+                list = [];
+                byMode[g.FilterMode] = list;
+            }
+            list.Add(g);
+        }
+
+        var modeClusters = byMode
+            .Select(kv =>
+            {
+                double mw = kv.Value.Sum(g => g.W);
+                double mLogC = kv.Value.Sum(g => g.W * g.LogC) / Math.Max(1e-9, mw);
+                kv.Value.Sort((a, b) =>
+                {
+                    int cmp = a.LogC.CompareTo(b.LogC);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.Key, b.Key);
+                });
+                return (Mode: kv.Key, W: mw, LogC: mLogC, Groups: kv.Value);
+            })
+            .OrderBy(m => m.LogC)
+            .ThenBy(m => m.Mode)
+            .ToList();
+
+        var chipW = new double[numSids];
+        var chipLogCSum = new double[numSids];
+
+        void PlaceGroup((double LogC, double W, string Key, byte FilterMode) g, int cIdx)
+        {
+            result[g.Key] = cIdx;
+            chipW[cIdx] += g.W;
+            chipLogCSum[cIdx] += g.W * g.LogC;
+        }
+
+        if (modeClusters.Count <= numSids)
+        {
+            // Every distinct hardware filter mode gets at least one dedicated SID chip.
+            var chipAlloc = Enumerable.Repeat(1, modeClusters.Count).ToArray();
+            int spare = numSids - modeClusters.Count;
+            while (spare > 0)
+            {
+                int bestIdx = -1;
+                double bestScore = -1.0;
+                for (int i = 0; i < modeClusters.Count; i++)
+                {
+                    if (modeClusters[i].Groups.Count <= chipAlloc[i])
+                        continue;
+                    double score = (modeClusters[i].Groups.Count / (double)chipAlloc[i]) * 1e6 + modeClusters[i].W / chipAlloc[i];
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestIdx = i;
+                    }
+                }
+                if (bestIdx < 0)
+                    break;
+                chipAlloc[bestIdx]++;
+                spare--;
+            }
+
+            int nextChip = 0;
+            for (int i = 0; i < modeClusters.Count; i++)
+            {
+                var groups = modeClusters[i].Groups;
+                int span = chipAlloc[i];
+                if (span == 1 || groups.Count <= 1)
+                {
+                    foreach (var g in groups)
+                        PlaceGroup(g, nextChip);
+                }
+                else if (span == 2)
+                {
+                    int k = Best2MeansSplit(groups.Select(g => (g.LogC, g.W)).ToList(), groups.Count >= 3 ? 0.18 : 0.0);
+                    for (int gi = 0; gi < groups.Count; gi++)
+                        PlaceGroup(groups[gi], gi < k ? nextChip : nextChip + 1);
+                }
+                else
+                {
+                    var (k1, k2) = Best3MeansSplit(groups.Select(g => (g.LogC, g.W)).ToList(), groups.Count >= 5 ? 0.12 : 0.0);
+                    for (int gi = 0; gi < groups.Count; gi++)
+                        PlaceGroup(groups[gi], gi < k1 ? nextChip : (gi < k2 ? nextChip + 1 : nextChip + 2));
+                }
+                nextChip += span;
+            }
+        }
+        else
+        {
+            // More distinct modes than physical SID chips (at most 7 nonzero 3-bit mode masks):
+            // exact search minimizing pairwise mode-bitmask Jaccard mismatch weighted by active rows,
+            // breaking ties by spectral centroid variance.
+            int m = modeClusters.Count;
+            var bestAssign = new int[m];
+            var curAssign = new int[m];
+            double bestCost = double.PositiveInfinity;
+            double totalW = Math.Max(1e-9, modeClusters.Sum(mc => mc.W));
+
+            static double ModeMismatch(byte a, byte b)
+            {
+                if (a == b)
+                    return 0.0;
+                int inter = BitOperations.PopCount((uint)(a & b));
+                int union = BitOperations.PopCount((uint)(a | b));
+                return union > 0 ? 1.0 - (inter / (double)union) : 1.0;
+            }
+
+            void Search(int idx, int maxUsedChip)
+            {
+                if (idx == m)
+                {
+                    if (maxUsedChip + 1 < numSids)
+                        return;
+                    double mismatchCost = 0.0;
+                    double specCost = 0.0;
+                    for (int c = 0; c < numSids; c++)
+                    {
+                        double cw = 0.0, cLogSum = 0.0;
+                        for (int i = 0; i < m; i++)
+                        {
+                            if (curAssign[i] != c)
+                                continue;
+                            cw += modeClusters[i].W;
+                            cLogSum += modeClusters[i].W * modeClusters[i].LogC;
+                            for (int j = i + 1; j < m; j++)
+                            {
+                                if (curAssign[j] == c)
+                                    mismatchCost += modeClusters[i].W * modeClusters[j].W * ModeMismatch(modeClusters[i].Mode, modeClusters[j].Mode);
+                            }
+                        }
+                        if (cw > 0.0)
+                        {
+                            double mu = cLogSum / cw;
+                            for (int i = 0; i < m; i++)
+                            {
+                                if (curAssign[i] == c)
+                                {
+                                    double d = modeClusters[i].LogC - mu;
+                                    specCost += modeClusters[i].W * d * d;
+                                }
+                            }
+                        }
+                    }
+                    double totalCost = mismatchCost / (totalW * totalW) * 100.0 + specCost / totalW;
+                    if (totalCost < bestCost)
+                    {
+                        bestCost = totalCost;
+                        Array.Copy(curAssign, bestAssign, m);
+                    }
+                    return;
+                }
+
+                // Canonical symmetry-breaking assignment ordered by ascending mode centroid.
+                int limit = Math.Min(numSids - 1, maxUsedChip + 1);
+                for (int c = 0; c <= limit; c++)
+                {
+                    curAssign[idx] = c;
+                    Search(idx + 1, Math.Max(maxUsedChip, c));
+                }
+            }
+
+            Search(0, -1);
+
+            for (int i = 0; i < m; i++)
+            {
+                int cIdx = bestAssign[i];
+                foreach (var g in modeClusters[i].Groups)
+                    PlaceGroup(g, cIdx);
+            }
+        }
+
+        // Unfiltered (mode == 0) groups bypass $D417 without mode conflicts: assign to any empty chip
+        // first, otherwise to the chip with the closest spectral centroid (lowest load breaks ties).
+        foreach (var g in dryGroups)
+        {
+            int bestChip = -1;
+            double bestDist = double.PositiveInfinity;
+            for (int c = 0; c < numSids; c++)
+            {
+                if (chipW[c] == 0.0)
+                {
+                    bestChip = c;
+                    break;
+                }
+                double cMu = chipLogCSum[c] / chipW[c];
+                double dist = Math.Abs(g.LogC - cMu);
+                if (dist < bestDist - 1e-9 || (Math.Abs(dist - bestDist) <= 1e-9 && chipW[c] < chipW[bestChip]))
+                {
+                    bestDist = dist;
+                    bestChip = c;
+                }
+            }
+            PlaceGroup(g, bestChip < 0 ? 0 : bestChip);
+        }
+
+        return result;
     }
 
     private static (double Var, double Share) SegmentVariance(

@@ -84,6 +84,25 @@ public static class SidFontPostOptimizer
                     int medPitch = orderedPitches[orderedPitches.Count / 2];
                     double centHz = 440.0 * Math.Pow(2.0, (medPitch - 69.0) / 12.0);
                     int? domProg = evs[0].Prog;
+                    var modeWeights = new Dictionary<byte, double>();
+                    double filtRows = 0.0;
+                    foreach (var ev in evs)
+                    {
+                        if (!eventInstMap.TryGetValue(ev.Id, out int iid) || iid < 1 || iid > instruments.Count)
+                            continue;
+                        var ins = instruments[iid - 1];
+                        if (!ins.IsPerNoteFilter || !FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, ins.FtPtr))
+                            continue;
+                        byte fm = (byte)(tables.FtL[ins.FtPtr - 1] & 0x70);
+                        if (fm == 0)
+                            continue;
+                        double ew = Math.Max(1, ev.R1 - ev.R0);
+                        filtRows += ew;
+                        modeWeights[fm] = modeWeights.GetValueOrDefault(fm) + ew;
+                    }
+                    byte primaryFilterMode = 0;
+                    if (modeWeights.Count > 0 && filtRows >= (totalRows - filtRows))
+                        primaryFilterMode = modeWeights.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key;
                     list.Add(new ChipPartitionTask
                     {
                         SecId = secGrp.Key,
@@ -94,6 +113,7 @@ public static class SidFontPostOptimizer
                         CentroidHz = centHz,
                         MeanPan = evs.Average(e => (double)e.Pan),
                         HasExplicitPan = evs.Any(e => e.HasExplicitPan),
+                        PrimaryFilterMode = primaryFilterMode,
                     });
                 }
                 tasksBySec[secGrp.Key] = list;
