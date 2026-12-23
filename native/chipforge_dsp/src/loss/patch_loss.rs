@@ -540,6 +540,8 @@ pub fn compute_patch_loss_ms(
         let mut sust_fine_excess_max = 0.0f64;
         let mut sust_fine_excess_sq_sum = 0.0f64;
         let mut sust_fine_deficit_sq_sum = 0.0f64;
+        let mut sust_fine_prom_max = 0.0f64;
+        let mut sust_fine_prom_sq_sum = 0.0f64;
         for b in 0..48 {
             let rf_s = ref_f.sust_fine_spec[b] as f64;
             let cf_s = cand_f.sust_fine_spec[b] as f64;
@@ -552,9 +554,25 @@ pub fn compute_patch_loss_ms(
                 let def_f = (rf_s - cf_s - 0.12).max(0.0);
                 sust_fine_deficit_sq_sum += def_f * def_f;
             }
+            if b >= 1 && b < 47 {
+                // Local narrowband prominence excess (~1/6-oct fine48 bands): penalizes unmatched
+                // high-Q filter resonance peaks (e.g. RES=0xF) while sparing real resonant references
+                // and matching harmonics already present in the reference.
+                let r_base = 0.5 * (ref_f.sust_fine_spec[b - 1] as f64 + ref_f.sust_fine_spec[b + 1] as f64);
+                let c_base = 0.5 * (cand_f.sust_fine_spec[b - 1] as f64 + cand_f.sust_fine_spec[b + 1] as f64);
+                let r_prom = (rf_s - r_base).max(0.0);
+                let c_prom = (cf_s - c_base).max(0.0);
+                let aud_w = ((cf_s - 0.25) / 0.35).clamp(0.0, 1.0);
+                let prom_ex = (c_prom - r_prom - 0.06).max(0.0) * aud_w;
+                if prom_ex > sust_fine_prom_max {
+                    sust_fine_prom_max = prom_ex;
+                }
+                sust_fine_prom_sq_sum += prom_ex * prom_ex;
+            }
         }
         let sust_fine_excess_mean_sq = sust_fine_excess_sq_sum / 48.0;
         let sust_fine_deficit_mean_sq = sust_fine_deficit_sq_sum / 48.0;
+        let sust_fine_prom_mean_sq = sust_fine_prom_sq_sum / 46.0;
         let early_h_loss = early_h_sum / 16.0;
         let sust_h_loss = sust_h_sum / 16.0;
         let rel_h_loss = rel_h_sum / 16.0;
@@ -933,6 +951,8 @@ pub fn compute_patch_loss_ms(
             + 0.75 * sust_fine_excess_max * sust_fine_excess_max
             + 0.60 * sust_fine_excess_mean_sq
             + 0.25 * sust_fine_deficit_mean_sq
+            + 1.50 * sust_fine_prom_max * sust_fine_prom_max
+            + 1.20 * sust_fine_prom_mean_sq
             + 0.12 * low_h14_loss
             + 0.10 * low_h_slope_loss
             + 0.03 * rel_h_loss

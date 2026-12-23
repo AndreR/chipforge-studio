@@ -3088,6 +3088,8 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     float sust_fine_excess_max = 0.0f;
     float sust_fine_excess_sq_sum = 0.0f;
     float sust_fine_deficit_sq_sum = 0.0f;
+    float sust_fine_prom_max = 0.0f;
+    float sust_fine_prom_sq_sum = 0.0f;
     for (int32_t b = 0; b < 48; ++b) {
         const float rf_s = __ldg(&rf->sust_fine_spec[b]);
         const float cf_s = __ldg(&cf->sust_fine_spec[b]);
@@ -3098,9 +3100,20 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
             const float def_f = fmaxf(rf_s - cf_s - 0.12f, 0.0f);
             sust_fine_deficit_sq_sum += def_f * def_f;
         }
+        if (b >= 1 && b < 47) {
+            const float r_base = 0.5f * (__ldg(&rf->sust_fine_spec[b - 1]) + __ldg(&rf->sust_fine_spec[b + 1]));
+            const float c_base = 0.5f * (__ldg(&cf->sust_fine_spec[b - 1]) + __ldg(&cf->sust_fine_spec[b + 1]));
+            const float r_prom = fmaxf(rf_s - r_base, 0.0f);
+            const float c_prom = fmaxf(cf_s - c_base, 0.0f);
+            const float aud_w = fminf(fmaxf((cf_s - 0.25f) * (1.0f / 0.35f), 0.0f), 1.0f);
+            const float prom_ex = fmaxf(c_prom - r_prom - 0.06f, 0.0f) * aud_w;
+            if (prom_ex > sust_fine_prom_max) sust_fine_prom_max = prom_ex;
+            sust_fine_prom_sq_sum += prom_ex * prom_ex;
+        }
     }
     const float sust_fine_excess_mean_sq = sust_fine_excess_sq_sum * (1.0f / 48.0f);
     const float sust_fine_deficit_mean_sq = sust_fine_deficit_sq_sum * (1.0f / 48.0f);
+    const float sust_fine_prom_mean_sq = sust_fine_prom_sq_sum * (1.0f / 46.0f);
 
     // 4. Time-Evolving 24-Band ERB Spectrum
     const float brightness = job.brightness;
@@ -3421,6 +3434,8 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + 0.75f * sust_fine_excess_max * sust_fine_excess_max
         + 0.60f * sust_fine_excess_mean_sq
         + 0.25f * sust_fine_deficit_mean_sq
+        + 1.50f * sust_fine_prom_max * sust_fine_prom_max
+        + 1.20f * sust_fine_prom_mean_sq
         + 0.12f * low_h14_loss
         + 0.10f * low_h_slope_loss
         + 0.03f * rel_h_loss
@@ -4739,6 +4754,8 @@ __device__ float stft_eval_finalize_loss(
     float sust_fine_excess_max = 0.0f;
     float sust_fine_excess_sq_sum = 0.0f;
     float sust_fine_deficit_sq_sum = 0.0f;
+    float sust_fine_prom_max = 0.0f;
+    float sust_fine_prom_sq_sum = 0.0f;
     for (int b = 0; b < 48; ++b) {
         const float rf_s = __ldg(&rf->sust_fine_spec[b]);
         const float cf_s = S.s_fine[b];
@@ -4749,9 +4766,20 @@ __device__ float stft_eval_finalize_loss(
             const float def_f = fmaxf(rf_s - cf_s - 0.12f, 0.0f);
             sust_fine_deficit_sq_sum += def_f * def_f;
         }
+        if (b >= 1 && b < 47) {
+            const float r_base = 0.5f * (__ldg(&rf->sust_fine_spec[b - 1]) + __ldg(&rf->sust_fine_spec[b + 1]));
+            const float c_base = 0.5f * (S.s_fine[b - 1] + S.s_fine[b + 1]);
+            const float r_prom = fmaxf(rf_s - r_base, 0.0f);
+            const float c_prom = fmaxf(cf_s - c_base, 0.0f);
+            const float aud_w = fminf(fmaxf((cf_s - 0.25f) * (1.0f / 0.35f), 0.0f), 1.0f);
+            const float prom_ex = fmaxf(c_prom - r_prom - 0.06f, 0.0f) * aud_w;
+            if (prom_ex > sust_fine_prom_max) sust_fine_prom_max = prom_ex;
+            sust_fine_prom_sq_sum += prom_ex * prom_ex;
+        }
     }
     const float sust_fine_excess_mean_sq = sust_fine_excess_sq_sum * (1.0f / 48.0f);
     const float sust_fine_deficit_mean_sq = sust_fine_deficit_sq_sum * (1.0f / 48.0f);
+    const float sust_fine_prom_mean_sq = sust_fine_prom_sq_sum * (1.0f / 46.0f);
 
     // 24-Band ERB losses
     const float b_clamp = fminf(fmaxf(brightness, -1.0f), 1.0f) * 0.10f;
@@ -4827,6 +4855,8 @@ __device__ float stft_eval_finalize_loss(
         + 0.45f * sust_h_inv_max * sust_h_inv_max + 0.18f * sust_h_def_max * sust_h_def_max
         + 0.75f * sust_fine_excess_max * sust_fine_excess_max + 0.60f * sust_fine_excess_mean_sq
         + 0.25f * sust_fine_deficit_mean_sq
+        + 1.50f * sust_fine_prom_max * sust_fine_prom_max
+        + 1.20f * sust_fine_prom_mean_sq
         + 0.12f * (low_h14_sum * 0.25f) + 0.10f * low_h_slope_loss + 0.03f * (rel_h_sum * (1.0f / 16.0f))
         + 0.22f * sust_erb_loss + 0.05f * re_loss + 0.05f * ae_loss
         + 0.06f * max_w_abs * max_w_abs + 0.65f * sust_inv_max * sust_inv_max
