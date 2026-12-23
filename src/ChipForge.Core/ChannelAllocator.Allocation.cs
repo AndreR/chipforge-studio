@@ -319,6 +319,61 @@ public static partial class ChannelAllocator
         int percReservedCh = prep.PercReservedCh;
         var secMaskById = prep.SecMaskById;
         var secMaskByChipId = prep.SecMaskByChipId;
+        var quietDropSpansByChip = new List<(int R0, int R1)>[numSids];
+        bool hasAnyQuietDropSpans = false;
+        if (autotune && numSids >= 2 && autotuneRes?.ChipMasterVolTimeline is { Count: > 0 } mvInit)
+        {
+            for (int ci = 0; ci < numSids; ci++)
+            {
+                var cEntries = mvInit
+                    .Where(kv => kv.Key.ChipIdx == ci && kv.Key.Row >= 0 && kv.Key.Row < totalRows)
+                    .OrderBy(kv => kv.Key.Row)
+                    .ToList();
+                if (cEntries.Count == 0)
+                    continue;
+                int dropStart = -1;
+                foreach (var ((_, row), vol) in cEntries)
+                {
+                    if (vol < 15)
+                    {
+                        if (dropStart < 0)
+                            dropStart = row;
+                    }
+                    else if (dropStart >= 0)
+                    {
+                        (quietDropSpansByChip[ci] ??= []).Add((dropStart, Math.Max(dropStart + 1, row)));
+                        hasAnyQuietDropSpans = true;
+                        dropStart = -1;
+                    }
+                }
+                if (dropStart >= 0)
+                {
+                    (quietDropSpansByChip[ci] ??= []).Add((dropStart, Math.Max(dropStart + 1, totalRows)));
+                    hasAnyQuietDropSpans = true;
+                }
+            }
+        }
+        bool HasActiveMasterVolDrop(int chipIdx, int r0, int r1)
+        {
+            if (!hasAnyQuietDropSpans || chipIdx < 0 || chipIdx >= numSids)
+                return false;
+            var spans = quietDropSpansByChip[chipIdx];
+            if (spans is null || spans.Count == 0)
+                return false;
+            int endR = Math.Max(r0 + 1, r1);
+            for (int i = 0; i < spans.Count; i++)
+            {
+                if (spans[i].R1 <= r0)
+                    continue;
+                if (spans[i].R0 >= endR)
+                    break;
+                return true;
+            }
+            return false;
+        }
+        bool IsCrossBusForbidden(int srcChip, int dstChip, int r0, int r1) =>
+            hasAnyQuietDropSpans && srcChip != dstChip
+            && (HasActiveMasterVolDrop(srcChip, r0, r1) || HasActiveMasterVolDrop(dstChip, r0, r1));
 
         int stPortaMed = fxPtrs["porta_med"];
         int stPortaFast = fxPtrs["porta_fast"];
@@ -1055,7 +1110,7 @@ public static partial class ChannelAllocator
                         int bestAltRank = int.MaxValue;
                         for (int altChip = 0; altChip < numSids; altChip++)
                         {
-                            if (altChip == fbChip)
+                            if (altChip == fbChip || IsCrossBusForbidden(fbChip, altChip, r, ev.R1))
                                 continue;
                             var (ac0, ac1, ac2) = DualSid.ChipChannels(altChip);
                             int busyOnAlt = (chBusy[ac0] || ac0 == percReservedCh ? 1 : 0)
@@ -1313,7 +1368,7 @@ public static partial class ChannelAllocator
                             // so dense multi-track arrangements do not starve under-loaded SIDs.
                             for (int oc = 0; oc < numSids; oc++)
                             {
-                                if (oc != affSh)
+                                if (oc != affSh && !IsCrossBusForbidden(affSh, oc, r, ev.R1))
                                     AddChipOrdered(oc);
                             }
                             candShare = [.. shareList];
@@ -2249,7 +2304,8 @@ public static partial class ChannelAllocator
             percEvents, totalRows, barRows, chRows, chActiveEv,
             chPitchAt, chR0At, chInstAt, instruments, instMaxWtRel,
             songLufsProfile, percPlacedMeta, percInstMap, tables,
-            multispeed, secFtMapPerc, GetSecId, effectiveClassicFallback, chipModels);
+            multispeed, secFtMapPerc, GetSecId, effectiveClassicFallback, chipModels,
+            hasAnyQuietDropSpans ? HasActiveMasterVolDrop : null);
 
         var droppedMelEvents = new List<QuantizedEvent>();
         foreach (var rEvs in droppedAtRow)
@@ -2534,8 +2590,11 @@ public static partial class ChannelAllocator
                                 bool voiceSounding = aEv is not null || isNoteOn || gateOpen;
                                 if (voiceSounding && curInst >= 1 && curInst <= instruments.Count)
                                 {
-                                    if (instruments[curInst - 1].IsPercussion
-                                        || (residualAttenInstIds is not null && !residualAttenInstIds.Contains(curInst)))
+                                    var curDef = instruments[curInst - 1];
+                                    bool isResidualInst = residualAttenInstIds is null
+                                        || residualAttenInstIds.Contains(curInst)
+                                        || (curDef.BakedFromInstId > 0 && residualAttenInstIds.Contains(curDef.BakedFromInstId));
+                                    if (curDef.IsPercussion || !isResidualInst)
                                     {
                                         blockedByPlacedForeground = true;
                                         break;

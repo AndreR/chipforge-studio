@@ -141,7 +141,8 @@ public static class Stage2Percussion
         IReadOnlyDictionary<int, Dictionary<int, int>>? secFtMapByChip = null,
         Func<int, int>? getSecIdFn = null,
         bool allowClassicFallback = true,
-        IReadOnlyList<string>? chipModels = null)
+        IReadOnlyList<string>? chipModels = null,
+        Func<int, int, int, bool>? isChipQuietAtSpanFn = null)
     {
         if (percEvents.Count == 0 || totalRows <= 0)
             return 0;
@@ -352,6 +353,8 @@ public static class Stage2Percussion
                 Dictionary<(int C, int R), int>? simNotes)
             {
                 if (usedRowMap.TryGetValue(r, out var usedSet) && usedSet.Contains(c))
+                    return false;
+                if (isChipQuietAtSpanFn is not null && isChipQuietAtSpanFn(c / 3, r, r + 1))
                     return false;
 
                 byte GetRow0(int chIdx, int rowIdx) =>
@@ -966,13 +969,14 @@ public static class Stage2Percussion
                             if (layerSpec.CrossChip && numSidsPerc >= 2)
                             {
                                 int prefChip = (ownChip + Math.Max(1, layerSpec.TargetChipOffset)) % numSidsPerc;
-                                chipCandidates.Add(prefChip);
+                                if (isChipQuietAtSpanFn is null || !isChipQuietAtSpanFn(prefChip, rSrc, rSrc + pDurMax))
+                                    chipCandidates.Add(prefChip);
                                 for (int ci = 0; ci < numSidsPerc; ci++)
                                 {
-                                    if (ci != prefChip && ci != ownChip)
+                                    if (ci != prefChip && ci != ownChip && (isChipQuietAtSpanFn is null || !isChipQuietAtSpanFn(ci, rSrc, rSrc + pDurMax)))
                                         chipCandidates.Add(ci);
                                 }
-                                // Allow falling back to ownChip if compatible (never onto an incompatible melodic chip).
+                                // Allow falling back to ownChip if compatible (never onto an incompatible melodic or quiet-bus chip).
                                 chipCandidates.Add(ownChip);
                             }
                             else
