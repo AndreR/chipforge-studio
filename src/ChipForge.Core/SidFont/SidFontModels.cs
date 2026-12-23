@@ -271,7 +271,7 @@ public static class SidFontRegisterSpecs
 }
 
 /// <summary>
-/// Standard General MIDI Level 1 categories, melodic names (0..127), and percussion names (35..81).
+/// Standard General MIDI categories, melodic names (0..127), and GM2/GS percussion names (27..87).
 /// </summary>
 public static class SidFontCategories
 {
@@ -318,12 +318,12 @@ public static class SidFontCategories
 }
 
 /// <summary>
-/// General MIDI Level 1 melodic program names (0..127) and standard GM percussion note names (35..81).
+/// General MIDI melodic program names (0..127) and standard GM2/GS percussion note names (27..87).
 /// </summary>
 public static class SidFontGmCatalog
 {
-    public const int MinPercNote = 35;
-    public const int MaxPercNote = 81;
+    public const int MinPercNote = 27;
+    public const int MaxPercNote = 87;
 
     public static readonly string[] MelodicNames =
     [
@@ -363,6 +363,14 @@ public static class SidFontGmCatalog
 
     public static readonly string[] PercussionNames =
     [
+        "High Q",             // 27 (GM2/GS)
+        "Slap",               // 28 (GM2/GS)
+        "Scratch Push",       // 29 (GM2/GS)
+        "Scratch Pull",       // 30 (GM2/GS)
+        "Sticks",             // 31 (GM2/GS)
+        "Square Click",       // 32 (GM2/GS)
+        "Metronome Click",    // 33 (GM2/GS)
+        "Metronome Bell",     // 34 (GM2/GS)
         "Acoustic Bass Drum", // 35
         "Bass Drum 1",        // 36
         "Side Stick",         // 37
@@ -410,6 +418,12 @@ public static class SidFontGmCatalog
         "Open Cuica",         // 79
         "Mute Triangle",      // 80
         "Open Triangle",      // 81
+        "Shaker",             // 82 (GM2/GS)
+        "Jingle Bell",        // 83 (GM2/GS)
+        "Bell Tree",          // 84 (GM2/GS)
+        "Castanet",           // 85 (GM2/GS)
+        "Mute Surdo",         // 86 (GM2/GS)
+        "Open Surdo",         // 87 (GM2/GS)
     ];
 
     public static string GetMelodicName(int program) =>

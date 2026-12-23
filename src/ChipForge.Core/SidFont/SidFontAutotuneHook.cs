@@ -1270,7 +1270,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             }
         }
 
-        // 2. Percussion resolution (GM drum notes 35..81)
+        // 2. Percussion resolution (GM2/GS drum notes 27..87)
         var unmatchedPerc = new List<QuantizedEvent>();
         if (request.PercEvents.Count > 0)
         {

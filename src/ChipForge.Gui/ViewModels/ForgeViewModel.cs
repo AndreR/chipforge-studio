@@ -1697,7 +1697,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         int[]? progs = IncludeMelodic ? parsedProgs : [];
         string[]? comboIds = IncludeCombos ? parsedCombos : [];
         int[]? drums = IncludeDrums
-            ? ((!IncludeMelodic && !IncludeCombos) ? ParseRangeFilter(ProgramFilterText, 35, 81) : (hasRangeFilter ? [] : null))
+            ? ((!IncludeMelodic && !IncludeCombos) ? ParseRangeFilter(ProgramFilterText, SidFontGmCatalog.MinPercNote, SidFontGmCatalog.MaxPercNote) : (hasRangeFilter ? [] : null))
             : [];
         float improveAbove = float.TryParse(ImproveAboveText?.Replace(',', '.'),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ia)
@@ -1794,7 +1794,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             int targetProgs = (IncludeMelodic ? (progs?.Length ?? 128) : 0)
                 + (IncludeCombos ? (comboIds?.Length ?? distinctCombosInBank) : 0);
-            int targetDrums = IncludeDrums ? (drums?.Length ?? 47) : 0;
+            int targetDrums = IncludeDrums ? (drums?.Length ?? SidFontGmCatalog.PercussionNames.Length) : 0;
             int velsPerCombo = vels.Count + (IncludeLegato ? 1 : 0);
             int targetCells = targetProgs * regs.Count * durs.Count * velsPerCombo + targetDrums;
             FilterMatchSummary = _tiles.Count > 0

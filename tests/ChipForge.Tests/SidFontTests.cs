@@ -882,7 +882,7 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
-    public void SidFontCategories_CoversAll128GmProgramsAnd47PercussionNotes()
+    public void SidFontCategories_CoversAll128GmProgramsAnd61PercussionNotes()
     {
         var seenCats = new HashSet<string>();
         for (int p = 0; p < 128; p++)
@@ -900,7 +900,8 @@ public sealed class SidFontTests : IDisposable
             Assert.False(string.IsNullOrWhiteSpace(name));
             Assert.DoesNotContain("Perc ", name);
         }
-        Assert.Equal(47, SidFontGmCatalog.MaxPercNote - SidFontGmCatalog.MinPercNote + 1);
+        Assert.Equal(61, SidFontGmCatalog.MaxPercNote - SidFontGmCatalog.MinPercNote + 1);
+        Assert.Equal(61, SidFontGmCatalog.PercussionNames.Length);
     }
 
     [Fact]

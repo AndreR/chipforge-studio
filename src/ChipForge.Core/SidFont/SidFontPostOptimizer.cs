@@ -618,7 +618,7 @@ public static class SidFontPostOptimizer
         if (percEvents is { Count: > 0 })
         {
             var topDrums = percEvents
-                .Where(e => (e.RawDrumNote ?? e.Pitch) is >= 35 and <= 81)
+                .Where(e => (e.RawDrumNote ?? e.Pitch) is >= SidFontGmCatalog.MinPercNote and <= SidFontGmCatalog.MaxPercNote)
                 .GroupBy(e => e.RawDrumNote ?? e.Pitch)
                 .OrderByDescending(g => g.Count())
                 .Take(3);

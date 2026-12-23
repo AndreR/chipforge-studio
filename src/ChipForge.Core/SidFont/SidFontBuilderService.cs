@@ -31,7 +31,7 @@ public sealed record SidFontBuildOptions
     public bool IncludeCombos { get; init; } = true;
     public IReadOnlyList<string>? ComboIds { get; init; }
 
-    /// <summary>When <c>null</c>, expands to <c>35..81</c> if <see cref="IncludeDrums"/> is true, else empty.</summary>
+    /// <summary>When <c>null</c>, expands to <c>27..87</c> (GM2/GS) if <see cref="IncludeDrums"/> is true, else empty.</summary>
     public IReadOnlyList<int>? Drums { get; init; }
     public bool IncludeDrums { get; init; } = false;
 
