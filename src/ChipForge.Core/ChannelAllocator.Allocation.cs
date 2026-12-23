@@ -1216,6 +1216,31 @@ public static partial class ChannelAllocator
                             targetCh = bestSpillSteal;
                     }
 
+                    bool RowEventBlocksCand(QuantizedEvent uLa, int candC, int startRow)
+                    {
+                        if (uLa.LockCh is null && numSids >= 2 && chipAffinityMap is not null &&
+                            chipAffinityMap.TryGetValue((GetSecId(startRow), SidFont.SidFontPostOptimizer.BuildProgKey(uLa)), out int uAff) &&
+                            uAff >= 0 && uAff < numSids)
+                        {
+                            int ownBase = uAff * 3;
+                            if (uLa.PrefCh is { } uPcAff && uPcAff >= 0 && uPcAff < numCh &&
+                                ownBase + DualSid.LocalVoiceOf(uPcAff) == candC)
+                                return true;
+                            return uLa.Pitch < 52 && (candC % 3) == 2 && DualSid.SidChipOf(candC) == uAff;
+                        }
+                        if (uLa.PrefCh == candC)
+                            return true;
+                        if (uLa.Pitch >= 52 || (candC % 3) != 2)
+                            return false;
+                        // Single-SID has only one bass voice (ch 2). On multi-SID, keep the bass voice
+                        // reservation local to the event's preferred chip (or ch 2 if unassigned/out-of-range)
+                        // instead of blocking V2/V5/V8 across all chips.
+                        return numSids < 2
+                            || (uLa.PrefCh is { } uPc && uPc >= 0 && uPc < numCh
+                                ? DualSid.SidChipOf(uPc) == DualSid.SidChipOf(candC)
+                                : candC == 2);
+                    }
+
                     bool ChIsFreeAcross(int candC, int spanEnd)
                     {
                         if (chBusy[candC] || IsPitchDoubledOnOther(candC))
@@ -1227,12 +1252,8 @@ public static partial class ChannelAllocator
                         {
                             foreach (var uLa in rowActive[kla])
                             {
-                                if (!ReferenceEquals(uLa, ev) && uLa.R0 == kla)
-                                {
-                                    int? uPc = uLa.PrefCh;
-                                    if (uPc == candC || (uLa.LockCh is not null && uPc == candC) || ((candC % 3) == 2 && uLa.Pitch < 52))
-                                        return false;
-                                }
+                                if (!ReferenceEquals(uLa, ev) && uLa.R0 == kla && RowEventBlocksCand(uLa, candC, kla))
+                                    return false;
                             }
                         }
                         return true;
@@ -1327,8 +1348,7 @@ public static partial class ChannelAllocator
                                 bool blocked = false;
                                 foreach (var uLa in rowActive[kla])
                                 {
-                                    if (!ReferenceEquals(uLa, ev) && uLa.R0 == kla &&
-                                        (uLa.PrefCh == altC || ((altC % 3) == 2 && uLa.Pitch < 52)))
+                                    if (!ReferenceEquals(uLa, ev) && uLa.R0 == kla && RowEventBlocksCand(uLa, altC, kla))
                                     {
                                         blocked = true;
                                         break;
