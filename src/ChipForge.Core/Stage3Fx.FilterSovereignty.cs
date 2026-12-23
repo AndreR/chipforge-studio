@@ -176,25 +176,133 @@ public static partial class Stage3Fx
         }
     }
 
-    private static void RescaleCmdSetSrForDryTwin(ref TrackerRow row, InstrumentDef oldDef, InstrumentDef dryDef, double? evDyn = null)
+    private static void RescaleCmdSetSrForDryTwin(
+        ref TrackerRow row,
+        InstrumentDef oldDef,
+        InstrumentDef dryDef,
+        List<InstrumentDef> instruments,
+        Dictionary<(int DryInstId, byte Sr), int> drySrBakeCache,
+        Func<int, InstrumentDef?>? findInst = null,
+        Func<InstrumentDef, int>? allocateCloneId = null,
+        Action<InstrumentDef>? onCloneCreated = null,
+        double? evDyn = null)
     {
-        if (row.Cmd != Gt2Constants.CmdSetSr)
-            return;
-        if (oldDef.BaseS > 0 && dryDef.BaseS > 0)
+        if (dryDef.BaseS <= 0)
         {
-            int oldScaledS = (row.Data >> 4) & 0x0F;
-            double ratio = Math.Clamp(oldScaledS / (double)oldDef.BaseS, 0.0, 1.0);
+            if (row.Cmd == Gt2Constants.CmdSetSr)
+            {
+                row.Cmd = Gt2Constants.CmdNone;
+                row.Data = 0;
+            }
+            return;
+        }
+
+        InstrumentDef? LookupInst(int id)
+        {
+            if (id <= 0)
+                return null;
+            if (findInst is not null)
+                return findInst(id);
+            if (id <= instruments.Count && instruments[id - 1].Id == id)
+                return instruments[id - 1];
+            for (int i = 0; i < instruments.Count; i++)
+            {
+                if (instruments[i].Id == id)
+                    return instruments[i];
+            }
+            return null;
+        }
+
+        int oldScaledS;
+        int oldBaseS;
+        if (row.Cmd == Gt2Constants.CmdSetSr)
+        {
+            oldScaledS = (row.Data >> 4) & 0x0F;
+            oldBaseS = oldDef.BaseS;
+        }
+        else if (oldDef.BakedFromInstId > 0)
+        {
+            // `srCloneCache` / `mvSrBakeCache` already baked CmdSetSr into `oldDef.Sr` and cleared `row.Cmd`.
+            // Walk the BakedFromInstId chain to the unscaled root so multi-hop bakes compute the true ratio.
+            InstrumentDef? rootDef = oldDef;
+            int curBaseId = oldDef.BakedFromInstId;
+            Span<int> visited = stackalloc int[17];
+            visited[0] = oldDef.Id;
+            int visitedCount = 1;
+            for (int hop = 0; hop < 16 && curBaseId > 0; hop++)
+            {
+                var nextDef = LookupInst(curBaseId);
+                if (nextDef is null)
+                    break;
+                for (int vi = 0; vi < visitedCount; vi++)
+                {
+                    if (visited[vi] == nextDef.Id)
+                        return;
+                }
+                if (visitedCount < visited.Length)
+                    visited[visitedCount++] = nextDef.Id;
+                rootDef = nextDef;
+                curBaseId = nextDef.BakedFromInstId;
+            }
+            if (rootDef.Id == oldDef.Id)
+                return;
+            oldScaledS = oldDef.BaseS;
+            oldBaseS = rootDef.BaseS;
+            if (oldBaseS <= 0 || oldScaledS >= oldBaseS)
+                return;
+        }
+        else
+        {
+            return;
+        }
+
+        if (oldBaseS > 0)
+        {
+            double ratio = Math.Clamp(oldScaledS / (double)oldBaseS, 0.0, 1.0);
             if (evDyn is { } d && d > 0.0 && double.IsFinite(d))
                 ratio = Math.Min(ratio, Math.Clamp(d, 0.0, 1.0));
             int newS = Math.Clamp((int)Math.Round(dryDef.BaseS * ratio), 1, dryDef.BaseS);
             if (newS < dryDef.BaseS)
             {
-                row.Data = (byte)((newS << 4) | dryDef.BaseR);
+                byte newSr = (byte)((newS << 4) | dryDef.BaseR);
+                if (row.Cmd == Gt2Constants.CmdSetSr || (row.Cmd == Gt2Constants.CmdNone && row.Data == 0))
+                {
+                    row.Cmd = Gt2Constants.CmdSetSr;
+                    row.Data = newSr;
+                    return;
+                }
+                // `row.Cmd` holds another effect (e.g. 0x0A filter ptr): bake `newSr` into a cached DryTwin clone
+                // so the dry twin never jumps back up to full-blast `dryDef.BaseS`.
+                var key = (dryDef.Id, newSr);
+                if (!drySrBakeCache.TryGetValue(key, out int bakedId))
+                {
+                    var clone = dryDef.Clone();
+                    int nextId = allocateCloneId is not null ? allocateCloneId(clone) : instruments.Count + 1;
+                    if (nextId <= 0 || nextId > byte.MaxValue)
+                        return;
+                    clone.Id = nextId;
+                    clone.Sr = newSr;
+                    clone.PrimaryLayerVol = 15;
+                    clone.BakedFromInstId = dryDef.BakedFromInstId > 0 ? dryDef.BakedFromInstId : dryDef.Id;
+                    clone.DualLayerInstId = 0;
+                    clone.ExtraLayers = null;
+                    clone.AutoVariantRule = null;
+                    clone.DrumLayerInstId = 0;
+                    clone.IsMelodicClone = !dryDef.IsPercussion;
+                    instruments.Add(clone);
+                    onCloneCreated?.Invoke(clone);
+                    bakedId = clone.Id;
+                    drySrBakeCache[key] = bakedId;
+                }
+                row.Inst = (byte)bakedId;
                 return;
             }
         }
-        row.Cmd = Gt2Constants.CmdNone;
-        row.Data = 0;
+        if (row.Cmd == Gt2Constants.CmdSetSr)
+        {
+            row.Cmd = Gt2Constants.CmdNone;
+            row.Data = 0;
+        }
     }
 
     private static void ClearOrphanSubLayerNotes(
@@ -322,6 +430,7 @@ public static partial class Stage3Fx
         var ftLRef = tables.FtL;
         var ftRRef = tables.FtR;
         int? ftBypassFp = null;
+        var drySrBakeCache = new Dictionary<(int DryInstId, byte Sr), int>();
         double msScale = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
 
         int GetOrCreateBypassFp()
@@ -614,8 +723,11 @@ public static partial class Stage3Fx
 
                     var ev = chActiveEv[ch][r];
                     bool swapToDry = dryTrkSet is not null && ev is not null && dryTrkSet.Contains(ev.Trk);
+                    bool isPortaSlur = row.Inst == 0 && row.Cmd == Gt2Constants.CmdTonePorta;
                     if (swapToDry)
                     {
+                        if (isPortaSlur && emittedCurInst[lc] > 0 && dryTwinIds.Contains(emittedCurInst[lc]))
+                            continue;
                         int origId = row.Inst > 0 ? row.Inst : origCurInst[lc];
                         if (origId > 0 && dryMap.TryGetValue(origId, out var dryFb))
                         {
@@ -625,7 +737,17 @@ public static partial class Stage3Fx
                             {
                                 var oldDef = instruments[origId - 1];
                                 if (dryFb.DryInstId >= 1 && dryFb.DryInstId <= instruments.Count)
-                                    RescaleCmdSetSrForDryTwin(ref chRows[ch][r], oldDef, instruments[dryFb.DryInstId - 1], chActiveEv[ch][r]?.Dyn);
+                                {
+                                    RescaleCmdSetSrForDryTwin(
+                                        ref chRows[ch][r],
+                                        oldDef,
+                                        instruments[dryFb.DryInstId - 1],
+                                        instruments,
+                                        drySrBakeCache,
+                                        onCloneCreated: c => dryTwinIds.Add(c.Id),
+                                        evDyn: chActiveEv[ch][r]?.Dyn);
+                                    emittedCurInst[lc] = chRows[ch][r].Inst;
+                                }
                                 ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, r, oldDef, instruments);
                             }
                         }
@@ -1358,22 +1480,45 @@ public static partial class Stage3Fx
                         if (rowInstAtStart > 0)
                             activeDrySub[lc] = 0;
 
-                        if (!segIsNoteOn[t, lc] || !dec.ShouldUseDryTwin(lc))
+                        if (!segIsNoteOn[t, lc])
                             continue;
 
-                        int origId = rowInstAtStart > 0
-                            ? rowInstAtStart
-                            : (activeDrySub[lc] == 0 ? segOrigInst[t, lc] : 0);
+                        bool isPortaSlur = rowInstAtStart == 0 && chRows[ch][rStart].Cmd == Gt2Constants.CmdTonePorta;
+                        if (!dec.ShouldUseDryTwin(lc))
+                        {
+                            if (rowInstAtStart == 0 && activeDrySub[lc] > 0 && segOrigInst[t, lc] > 0 && !isPortaSlur)
+                            {
+                                chRows[ch][rStart].Inst = (byte)segOrigInst[t, lc];
+                                activeDrySub[lc] = 0;
+                            }
+                            continue;
+                        }
+                        if (isPortaSlur && activeDrySub[lc] > 0)
+                            continue;
+
+                        int origId = rowInstAtStart > 0 ? rowInstAtStart : segOrigInst[t, lc];
                         if (origId > 0 && dryMap.TryGetValue(origId, out var fb))
                         {
-                            chRows[ch][rStart].Inst = (byte)fb.DryInstId;
+                            if (rowInstAtStart > 0 || activeDrySub[lc] != fb.DryInstId)
+                                chRows[ch][rStart].Inst = (byte)fb.DryInstId;
                             activeDrySub[lc] = fb.DryInstId;
 
                             if (origId >= 1 && origId <= instruments.Count)
                             {
                                 var oldDef = instruments[origId - 1];
                                 if (fb.DryInstId >= 1 && fb.DryInstId <= instruments.Count)
-                                    RescaleCmdSetSrForDryTwin(ref chRows[ch][rStart], oldDef, instruments[fb.DryInstId - 1], chActiveEv[ch][rStart]?.Dyn);
+                                {
+                                    RescaleCmdSetSrForDryTwin(
+                                        ref chRows[ch][rStart],
+                                        oldDef,
+                                        instruments[fb.DryInstId - 1],
+                                        instruments,
+                                        drySrBakeCache,
+                                        onCloneCreated: c => dryTwinIds.Add(c.Id),
+                                        evDyn: chActiveEv[ch][rStart]?.Dyn);
+                                    if (chRows[ch][rStart].Inst > 0)
+                                        activeDrySub[lc] = chRows[ch][rStart].Inst;
+                                }
                                 // Clean up orphaned SL1/SL2 secondary-layer notes already placed by Stage3Fx.ApplyDualVoiceLayering
                                 // whenever Viterbi replaces a multi-voice filtered primary with its 1V DryTwin.
                                 ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, rStart, oldDef, instruments);
@@ -2804,7 +2949,7 @@ public static partial class Stage3Fx
         // Hardware Zero-Conflict Enforcement: guarantee that no single row on this SID chip
         // simultaneously triggers 2+ distinct FtPtrs (via 0x0A CmdSetFilterPtr and/or note-on FtPtr).
         if (totalRows > 0)
-            EnforceChipZeroFilterConflictsInternal(chRows, totalRows, instruments, tables, chipChTuple, dryMap, chActiveEv);
+            EnforceChipZeroFilterConflictsInternal(chRows, totalRows, instruments, tables, chipChTuple, dryMap, chActiveEv, drySrBakeCache);
 
         // Ensure Row 0 has up to TWO free FX slots so 0x0A, 0x0F, and 0x0D can all fire on Row 0:
         if (totalRows > 0)
@@ -2893,7 +3038,8 @@ public static partial class Stage3Fx
         SongTables tables,
         (int C0, int C1, int C2)? chipChTuple,
         IReadOnlyDictionary<int, DryTwinFallback>? dryMap,
-        QuantizedEvent?[][]? chActiveEv = null)
+        QuantizedEvent?[][]? chActiveEv = null,
+        Dictionary<(int DryInstId, byte Sr), int>? sharedDrySrBakeCache = null)
     {
         var (c0, c1, c2) = chipChTuple ?? (0, 1, 2);
         int[] chipChArr = [c0, c1, c2];
@@ -2920,6 +3066,7 @@ public static partial class Stage3Fx
             id > 0 && instById.TryGetValue(id, out var found) ? found : null;
 
         var sectionManagedCloneCache = new Dictionary<int, int>();
+        var drySrBakeCache = sharedDrySrBakeCache ?? new Dictionary<(int DryInstId, byte Sr), int>();
 
         bool IsSafeToClearFtPtr(int instId, int excludeRow, int excludeCh)
         {
@@ -3240,11 +3387,26 @@ public static partial class Stage3Fx
                     && FindInst(fb.DryInstId) is { FtPtr: 0 };
                 if (hasDryTwin)
                 {
-                    newInstId = fb.DryInstId;
+                    chRows[ch][r].Inst = (byte)fb.DryInstId;
                     var oldDef = FindInst(effInst);
                     var dryDef = FindInst(fb.DryInstId);
                     if (oldDef is not null && dryDef is not null)
-                        RescaleCmdSetSrForDryTwin(ref chRows[ch][r], oldDef, dryDef);
+                    {
+                        double? evDyn = chActiveEv is not null && ch < chActiveEv.Length && r < chActiveEv[ch].Length
+                            ? chActiveEv[ch][r]?.Dyn
+                            : null;
+                        RescaleCmdSetSrForDryTwin(
+                            ref chRows[ch][r],
+                            oldDef,
+                            dryDef,
+                            instruments,
+                            drySrBakeCache,
+                            findInst: FindInst,
+                            allocateCloneId: _ => (activeUsedInstIds.Count >= byte.MaxValue || maxInstId >= byte.MaxValue) ? byte.MaxValue + 1 : maxInstId + 1,
+                            onCloneCreated: c => { maxInstId = Math.Max(maxInstId, c.Id); instById[c.Id] = c; },
+                            evDyn: evDyn);
+                    }
+                    newInstId = chRows[ch][r].Inst;
                     if (oldDef is not null)
                         ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, r, oldDef, instruments);
                 }
