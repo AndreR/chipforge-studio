@@ -290,7 +290,7 @@ pub fn compute_patch_loss_ms(
         let mut db_l1_sum = 0.0f64;
         let mut db_l2_sum = 0.0f64;
         let mut tail_cut_sum = 0.0f64;
-        let mut tail_cut_cnt = 0usize;
+        let mut tail_cut_w = 0.0f64;
         let tail_start = (ref_f.gate_frames / 4).max(2);
         for i in 0..nf {
             let d = (ref_f.rms[i] - cand_f.rms[i]) as f64;
@@ -298,15 +298,17 @@ pub fn compute_patch_loss_ms(
             let dd = (ref_f.rms_db[i] - cand_f.rms_db[i]) as f64;
             db_l1_sum += dd.abs();
             db_l2_sum += dd * dd;
-            if i >= tail_start && ref_f.rms_db[i] >= 0.25 {
+            if i >= tail_start && ref_f.rms_db[i] > 0.0 {
+                let rdb = ref_f.rms_db[i] as f64;
+                let w = rdb * rdb;
                 let def = (ref_f.rms_db[i] - cand_f.rms_db[i]).max(0.0) as f64;
-                tail_cut_sum += def * def;
-                tail_cut_cnt += 1;
+                tail_cut_sum += w * def * def;
+                tail_cut_w += w;
             }
         }
         let env_loss = env_sum / nf as f64;
-        let tail_cut_loss = if tail_cut_cnt > 0 {
-            tail_cut_sum / tail_cut_cnt as f64
+        let tail_cut_loss = if tail_cut_w > 1e-6 {
+            tail_cut_sum / tail_cut_w
         } else {
             0.0
         };
@@ -574,6 +576,9 @@ pub fn compute_patch_loss_ms(
         let mut max_w_abs = 0.0f64;
         let mut sust_invented_max = 0.0f64;
         let mut pres_sum = 0.0f64;
+        let mut pres_miss_sum = 0.0f64;
+        let mut pres_miss_max = 0.0f64;
+        let mut att_pres_sum = 0.0f64;
         let mut pres_cnt = 0usize;
         let mut sust_hf_sum = 0.0f64;
         let mut sust_hf_max = 0.0f64;
@@ -621,6 +626,14 @@ pub fn compute_patch_loss_ms(
             }
             if ERB_CONSTS.presence_mask[b] {
                 pres_sum += 0.45 * sd_e * sd_e + 0.55 * sd_l * sd_l;
+                att_pres_sum += ad * ad;
+                let miss_e = (-sd_e).max(0.0);
+                let miss_l = (-sd_l).max(0.0);
+                let s_miss = miss_l.max(miss_e * 0.85);
+                pres_miss_sum += 0.45 * miss_e * miss_e + 0.55 * miss_l * miss_l;
+                if s_miss > pres_miss_max {
+                    pres_miss_max = s_miss;
+                }
                 pres_cnt += 1;
             }
             if ERB_CONSTS.hf_mask[b] {
@@ -646,7 +659,16 @@ pub fn compute_patch_loss_ms(
         }
         let sust_erb_loss = 0.45 * sust_erb_early_loss + 0.55 * sust_erb_late_loss;
         let erb_max_dev_loss = max_w_abs * max_w_abs;
-        let presence_erb_loss = if pres_cnt > 0 { pres_sum / pres_cnt as f64 } else { 0.0 };
+        let presence_erb_loss = if pres_cnt > 0 {
+            (pres_sum + 0.55 * att_pres_sum) / pres_cnt as f64
+        } else {
+            0.0
+        };
+        let presence_missing_loss = if pres_cnt > 0 {
+            (pres_miss_sum / pres_cnt as f64) + 0.40 * pres_miss_max * pres_miss_max
+        } else {
+            0.0
+        };
         let hf_harsh_loss = if hf_cnt > 0 {
             (sust_hf_sum / hf_cnt as f64) + 0.50 * sust_hf_max * sust_hf_max + 0.65 * (att_hf_sum / hf_cnt as f64)
         } else {
@@ -920,8 +942,9 @@ pub fn compute_patch_loss_ms(
             + 0.06 * erb_max_dev_loss
             + 0.65 * sust_invented_max * sust_invented_max
             + 0.22 * presence_erb_loss
+            + 0.35 * presence_missing_loss
             + 0.40 * hf_harsh_loss
-            + 0.30 * hf_missing_loss
+            + 0.40 * hf_missing_loss
             + roughness_loss
             + am_fast_loss
             + am_slow_loss
@@ -929,9 +952,9 @@ pub fn compute_patch_loss_ms(
             + impurity_loss
             + flatness_crest_loss
             + 0.22 * vib_loss
-            + 0.08 * sust_c_loss
-            + 0.06 * att_c_loss
-            + 0.04 * c_drop_loss
+            + 0.14 * sust_c_loss
+            + 0.10 * att_c_loss
+            + 0.06 * c_drop_loss
             + smoothness_guard_loss
             + erb_2d_loss;
 

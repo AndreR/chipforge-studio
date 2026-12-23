@@ -627,9 +627,12 @@ mod tests {
         let l22 = losses[0].1;
         let l32 = losses[1].1;
         let l48 = losses[2].1;
+        let max_d32 = (l32 - l22).abs();
+        let max_d48 = (l48 - l22).abs();
+        let rel_tol = 0.06f32 * l22.max(l48).max(1.0);
         assert!(
-            (l32 - l22).abs() < 0.12 && (l48 - l22).abs() < 0.12,
-            "loss should stay consistent across sample rates (22k={l22}, 32k={l32}, 48k={l48})"
+            max_d32 <= rel_tol && max_d48 <= rel_tol,
+            "loss should stay consistent across sample rates (22k={l22}, 32k={l32}, 48k={l48}, tol={rel_tol:.4})"
         );
     }
 
@@ -3138,7 +3141,10 @@ mod tests {
                 cand_feats.push(compute_audio_features(&mix, sr, s.midi_pitch, Some(s.gate_sec as f64), ep));
                 dyns.push(s.velocity_dyn);
             }
-            let expected = compute_patch_loss(&ref_feats, &cand_feats, &g1, &dyns, 0.0);
+            let extra_gs: Vec<&SidGenome> = genomes[1..n_layers].iter().collect();
+            let expected = compute_patch_loss(&ref_feats, &cand_feats, &g1, &dyns, 0.0)
+                + crate::loss::eval_fine_am_ring_penalty(&ref_feats, &cand_feats)
+                + crate::loss::compute_extra_layers_pitch_penalty(&ref_feats, &extra_gs);
             let got = unsafe {
                 chipforge_eval_cross_sid_loss_ex(
                     wav_ptrs.as_ptr(),

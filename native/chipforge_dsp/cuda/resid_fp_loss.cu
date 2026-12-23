@@ -2773,6 +2773,11 @@ __constant__ float c_loss_short_w[9] = {
     0.1442307692f, 0.1298076923f, 0.1057692308f
 };
 
+static constexpr int LOSS_ERB_PRES_B0 = 12; // matches masks.rs: 1500..4500 Hz (6 bands)
+static constexpr int LOSS_ERB_PRES_B1 = 18;
+static constexpr int LOSS_ERB_HF_B0   = 18; // matches masks.rs: >= 4800 Hz (6 bands)
+static constexpr float LOSS_ERB_SUBBAND_INV = 1.0f / 6.0f;
+
 __device__ __forceinline__ float loss_rms_to_db_norm(float r) {
     float db = 20.0f * log10f(fmaxf(r, 1e-4f));
     db = fminf(fmaxf(db, -42.0f), 3.0f);
@@ -2842,8 +2847,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
 
     // 1. Multi-Resolution ADSR Envelope Trajectory + Post-Gate Release Envelope
     float env_sum = 0.0f, db_l1_sum = 0.0f, db_l2_sum = 0.0f;
-    float tail_cut_sum = 0.0f;
-    int32_t tail_cut_cnt = 0;
+    float tail_cut_sum = 0.0f, tail_cut_w = 0.0f;
     const int32_t tail_start = ((r_gf / 4) > 2) ? (r_gf / 4) : 2;
     const int32_t rel_s = (r_gf < nf) ? r_gf : nf;
 
@@ -2861,10 +2865,11 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         const float dd = rdb - cdb;
         db_l1_sum += fabsf(dd);
         db_l2_sum += dd * dd;
-        if (i >= tail_start && rdb >= 0.25f) {
+        if (i >= tail_start && rdb > 0.0f) {
+            const float w = rdb * rdb;
             const float def = fmaxf(rdb - cdb, 0.0f);
-            tail_cut_sum += def * def;
-            tail_cut_cnt++;
+            tail_cut_sum += w * def * def;
+            tail_cut_w += w;
         }
         if (i >= rel_s) {
             rel_rms_sum += d * d;
@@ -2889,7 +2894,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     }
     const float inv_nf = 1.0f / (float)nf;
     const float env_loss = env_sum * inv_nf;
-    const float tail_cut_loss = (tail_cut_cnt > 0) ? (tail_cut_sum / (float)tail_cut_cnt) : 0.0f;
+    const float tail_cut_loss = (tail_cut_w > 1e-6f) ? (tail_cut_sum / tail_cut_w) : 0.0f;
     const float env_db_loss = 0.5f * (db_l1_sum * inv_nf) + (db_l2_sum * inv_nf) + 0.8f * tail_cut_loss;
     const float sust_late_def = fmaxf(rf->sust_late_rms - cf->sust_late_rms, 0.0f);
     const float tail_collapse_loss = 4.0f * tail_cut_loss
@@ -3104,7 +3109,7 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     float sust_erb_early_loss = 0.0f, sust_erb_late_loss = 0.0f;
     float rel_erb_loss = 0.0f, att_erb_loss = 0.0f;
     float max_w_abs = 0.0f, sust_invented_max = 0.0f;
-    float pres_sum = 0.0f;
+    float pres_sum = 0.0f, pres_miss_sum = 0.0f, pres_miss_max = 0.0f, att_pres_sum = 0.0f;
     float sust_hf_sum = 0.0f, sust_hf_max = 0.0f, att_hf_sum = 0.0f;
     float sust_hf_miss_sum = 0.0f, sust_hf_miss_max = 0.0f, att_hf_miss_sum = 0.0f;
 
@@ -3137,10 +3142,16 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         const float inv_ex = fmaxf(sd - 0.04f, 0.0f);
         if (inv_ex > sust_invented_max) sust_invented_max = inv_ex;
 
-        if (b >= 12 && b < 18) { // presence_mask (1500..4500 Hz, 6 bands)
+        if (b >= LOSS_ERB_PRES_B0 && b < LOSS_ERB_PRES_B1) { // presence_mask (1500..4500 Hz, 6 bands)
             pres_sum += 0.45f * sd_e * sd_e + 0.55f * sd_l * sd_l;
+            att_pres_sum += ad * ad;
+            const float miss_e = fmaxf(-sd_e, 0.0f);
+            const float miss_l = fmaxf(-sd_l, 0.0f);
+            const float s_miss = fmaxf(miss_l, miss_e * 0.85f);
+            pres_miss_sum += 0.45f * miss_e * miss_e + 0.55f * miss_l * miss_l;
+            if (s_miss > pres_miss_max) pres_miss_max = s_miss;
         }
-        if (b >= 18) { // hf_mask (>= 4800 Hz, 6 bands)
+        if (b >= LOSS_ERB_HF_B0) { // hf_mask (>= 4800 Hz, 6 bands)
             const float sde_pos = fmaxf(sd_e, 0.0f);
             const float sdl_pos = fmaxf(sd_l, 0.0f);
             const float s_ex = fmaxf(sdl_pos, sde_pos * 0.85f);
@@ -3160,13 +3171,15 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
     }
     const float sust_erb_loss = 0.45f * sust_erb_early_loss + 0.55f * sust_erb_late_loss;
     const float erb_max_dev_loss = max_w_abs * max_w_abs;
-    const float presence_erb_loss = pres_sum * (1.0f / 6.0f);
-    const float hf_harsh_loss = (sust_hf_sum * (1.0f / 6.0f))
+    const float presence_erb_loss = (pres_sum + 0.55f * att_pres_sum) * LOSS_ERB_SUBBAND_INV;
+    const float presence_missing_loss = (pres_miss_sum * LOSS_ERB_SUBBAND_INV)
+        + 0.40f * pres_miss_max * pres_miss_max;
+    const float hf_harsh_loss = (sust_hf_sum * LOSS_ERB_SUBBAND_INV)
         + 0.50f * sust_hf_max * sust_hf_max
-        + 0.65f * (att_hf_sum * (1.0f / 6.0f));
-    const float hf_missing_loss = (sust_hf_miss_sum * (1.0f / 6.0f))
+        + 0.65f * (att_hf_sum * LOSS_ERB_SUBBAND_INV);
+    const float hf_missing_loss = (sust_hf_miss_sum * LOSS_ERB_SUBBAND_INV)
         + 0.50f * sust_hf_miss_max * sust_hf_miss_max
-        + 0.40f * (att_hf_miss_sum * (1.0f / 6.0f));
+        + 0.40f * (att_hf_miss_sum * LOSS_ERB_SUBBAND_INV);
 
     const float rel_hang_ex = fmaxf(cf->rel_late_rms - rf->rel_late_rms - 0.05f, 0.0f);
     const float sust_hang_ex = fmaxf(cf->sust_late_rms - rf->sust_late_rms - 0.08f, 0.0f);
@@ -3417,8 +3430,9 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + 0.06f * erb_max_dev_loss
         + 0.65f * sust_invented_max * sust_invented_max
         + 0.22f * presence_erb_loss
+        + 0.35f * presence_missing_loss
         + 0.40f * hf_harsh_loss
-        + 0.30f * hf_missing_loss
+        + 0.40f * hf_missing_loss
         + roughness_loss
         + am_fast_loss
         + am_slow_loss
@@ -3426,9 +3440,9 @@ extern "C" __global__ void resid_fp_eval_loss_batch(
         + impurity_loss
         + flatness_crest_loss
         + 0.22f * vib_loss
-        + 0.08f * sust_c_loss
-        + 0.06f * att_c_loss
-        + 0.04f * c_drop_loss
+        + 0.14f * sust_c_loss
+        + 0.10f * att_c_loss
+        + 0.06f * c_drop_loss
         + smoothness_guard_loss
         + erb_2d_loss;
 
@@ -4535,8 +4549,7 @@ __device__ float stft_eval_finalize_loss(
         + 3.0f * peak_excess * peak_excess
         + (1.2f * sust_rms_scale) * rms_deficit * rms_deficit;
 
-    float env_sum = 0.0f, db_l1_sum = 0.0f, db_l2_sum = 0.0f, tail_cut_sum = 0.0f;
-    int32_t tail_cut_cnt = 0;
+    float env_sum = 0.0f, db_l1_sum = 0.0f, db_l2_sum = 0.0f, tail_cut_sum = 0.0f, tail_cut_w = 0.0f;
     const int32_t tail_start = ((r_gf / 4) > 2) ? (r_gf / 4) : 2;
     const int32_t rel_s = (r_gf < nf) ? r_gf : nf;
     float rel_rms_sum = 0.0f, rel_db_sum = 0.0f, rel_drop_def_sum = 0.0f, rel_slope_err_sum = 0.0f;
@@ -4552,10 +4565,11 @@ __device__ float stft_eval_finalize_loss(
         const float dd = rdb - cdb;
         db_l1_sum += fabsf(dd);
         db_l2_sum += dd * dd;
-        if (i >= tail_start && rdb >= 0.25f) {
+        if (i >= tail_start && rdb > 0.0f) {
+            const float w = rdb * rdb;
             const float def = fmaxf(rdb - cdb, 0.0f);
-            tail_cut_sum += def * def;
-            tail_cut_cnt++;
+            tail_cut_sum += w * def * def;
+            tail_cut_w += w;
         }
         if (i >= rel_s) {
             rel_rms_sum += d * d;
@@ -4574,7 +4588,7 @@ __device__ float stft_eval_finalize_loss(
     }
     const float inv_nf = 1.0f / (float)nf;
     const float env_loss = env_sum * inv_nf;
-    const float tail_cut_loss = (tail_cut_cnt > 0) ? (tail_cut_sum / (float)tail_cut_cnt) : 0.0f;
+    const float tail_cut_loss = (tail_cut_w > 1e-6f) ? (tail_cut_sum / tail_cut_w) : 0.0f;
     const float env_db_loss = 0.5f * (db_l1_sum * inv_nf) + (db_l2_sum * inv_nf) + 0.8f * tail_cut_loss;
     float rel_env_loss = 0.0f;
     if (nf > rel_s + 1) {
@@ -4744,6 +4758,7 @@ __device__ float stft_eval_finalize_loss(
     const bool use_tilt = (brightness != 0.0f);
     float se_e_loss = 0.0f, se_l_loss = 0.0f, re_loss = 0.0f, ae_loss = 0.0f;
     float max_w_abs = 0.0f, sust_inv_max = 0.0f, pres_sum = 0.0f;
+    float pres_m_sum = 0.0f, pres_m_max = 0.0f, ap_sum = 0.0f;
     float shf_sum = 0.0f, shf_max = 0.0f, ahf_sum = 0.0f;
     float shf_m_sum = 0.0f, shf_m_max = 0.0f, ahf_m_sum = 0.0f;
     for (int b = 0; b < 24; ++b) {
@@ -4772,8 +4787,15 @@ __device__ float stft_eval_finalize_loss(
         if (w_abs > max_w_abs) max_w_abs = w_abs;
         const float inv_ex = fmaxf(sd - 0.04f, 0.0f);
         if (inv_ex > sust_inv_max) sust_inv_max = inv_ex;
-        if (b >= 12 && b < 18) pres_sum += 0.45f * sd_e * sd_e + 0.55f * sd_l * sd_l;
-        if (b >= 18) {
+        if (b >= LOSS_ERB_PRES_B0 && b < LOSS_ERB_PRES_B1) {
+            pres_sum += 0.45f * sd_e * sd_e + 0.55f * sd_l * sd_l;
+            ap_sum += ad * ad;
+            const float me = fmaxf(-sd_e, 0.0f), ml = fmaxf(-sd_l, 0.0f);
+            pres_m_sum += 0.45f * me * me + 0.55f * ml * ml;
+            const float sm = fmaxf(ml, me * 0.85f);
+            if (sm > pres_m_max) pres_m_max = sm;
+        }
+        if (b >= LOSS_ERB_HF_B0) {
             const float sep = fmaxf(sd_e, 0.0f), slp = fmaxf(sd_l, 0.0f), ap = fmaxf(ad, 0.0f);
             shf_sum += 0.45f * sep * sep + 0.55f * slp * slp;
             const float sex = fmaxf(slp, sep * 0.85f);
@@ -4787,8 +4809,10 @@ __device__ float stft_eval_finalize_loss(
         }
     }
     const float sust_erb_loss = 0.45f * se_e_loss + 0.55f * se_l_loss;
-    const float hf_harsh_loss = (shf_sum / 6.0f) + 0.50f * shf_max * shf_max + 0.65f * (ahf_sum / 6.0f);
-    const float hf_missing_loss = (shf_m_sum / 6.0f) + 0.50f * shf_m_max * shf_m_max + 0.40f * (ahf_m_sum / 6.0f);
+    const float presence_erb_loss = (pres_sum + 0.55f * ap_sum) * LOSS_ERB_SUBBAND_INV;
+    const float presence_missing_loss = (pres_m_sum * LOSS_ERB_SUBBAND_INV) + 0.40f * pres_m_max * pres_m_max;
+    const float hf_harsh_loss = (shf_sum * LOSS_ERB_SUBBAND_INV) + 0.50f * shf_max * shf_max + 0.65f * (ahf_sum * LOSS_ERB_SUBBAND_INV);
+    const float hf_missing_loss = (shf_m_sum * LOSS_ERB_SUBBAND_INV) + 0.50f * shf_m_max * shf_m_max + 0.40f * (ahf_m_sum * LOSS_ERB_SUBBAND_INV);
     const float rel_hang_ex = fmaxf(cand_rll_r - rf->rel_late_rms - 0.05f, 0.0f);
     const float sust_hang_ex = fmaxf(cand_sl_r - rf->sust_late_rms - 0.08f, 0.0f);
     const float hang_loss = 0.65f * rel_hang_ex * rel_hang_ex + 0.45f * sust_hang_ex * sust_hang_ex;
@@ -4806,7 +4830,7 @@ __device__ float stft_eval_finalize_loss(
         + 0.12f * (low_h14_sum * 0.25f) + 0.10f * low_h_slope_loss + 0.03f * (rel_h_sum * (1.0f / 16.0f))
         + 0.22f * sust_erb_loss + 0.05f * re_loss + 0.05f * ae_loss
         + 0.06f * max_w_abs * max_w_abs + 0.65f * sust_inv_max * sust_inv_max
-        + 0.22f * (pres_sum * (1.0f / 6.0f)) + 0.40f * hf_harsh_loss + 0.30f * hf_missing_loss
+        + 0.22f * presence_erb_loss + 0.35f * presence_missing_loss + 0.40f * hf_harsh_loss + 0.40f * hf_missing_loss
         + S.s_f[28];
 
     const float spec_rough = (S.s_i[13] > 0) ? (S.s_f[15] / (float)S.s_i[13] + 0.65f * S.s_f[16]) : 0.0f;
@@ -4949,7 +4973,7 @@ __device__ float stft_eval_finalize_loss(
     const float sc_d = (rf->sust_centroid - sust_c) / 1.8f;
     const float ac_d = (rf->att_centroid - att_c) / 1.8f;
     const float cd_d = (rf->centroid_drop - (att_c - sust_c)) / 1.5f;
-    sample_loss += 0.08f * sc_d * sc_d + 0.06f * ac_d * ac_d + 0.04f * cd_d * cd_d;
+    sample_loss += 0.14f * sc_d * sc_d + 0.10f * ac_d * ac_d + 0.06f * cd_d * cd_d;
 
     // Spectral smoothness guard
     const float sj_ex = fmaxf(S.s_f[17] - rf->max_interior_spec_jump - 0.05f, 0.0f);
