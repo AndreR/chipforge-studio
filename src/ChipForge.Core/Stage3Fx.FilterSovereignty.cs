@@ -970,6 +970,7 @@ public static partial class Stage3Fx
             var row = chRows[chIdx][rowIdx];
             int insId = row.Inst;
             return row.Note >= Gt2Constants.NoteMin && row.Note <= Gt2Constants.NoteMax &&
+                   row.Cmd != Gt2Constants.CmdTonePorta &&
                    insId >= 1 && insId <= instruments.Count &&
                    instruments[insId - 1].IsPerNoteFilter;
         }
@@ -1353,14 +1354,22 @@ public static partial class Stage3Fx
                     }
 
                     var ins = instruments[instId - 1];
-                    bool isDryCand = dryMap.TryGetValue(instId, out var fb);
+                    var activeEv = chActiveEv[chipChArr[lc]][rStart];
+                    bool phraseLockedFiltered = false;
+                    if (phraseDryTwinTracksByChip is { Count: > 0 } && activeEv is not null &&
+                        phraseDryTwinTracksByChip.TryGetValue((chipIdx, getSecIdFn(rStart)), out var phrDrySet))
+                    {
+                        phraseLockedFiltered = !phrDrySet.Contains(activeEv.Trk);
+                    }
+                    bool hasDryTwin = dryMap.TryGetValue(instId, out var fb);
+                    bool isDryCand = !phraseLockedFiltered && hasDryTwin;
                     int fp = (ins.IsPerNoteFilter && ins.FtPtr > 0)
                         ? ins.FtPtr
                         : origInstFp.GetValueOrDefault(instId, 0);
                     bool isDrumSubCompanion = ins.IsPercussion && drumSubLayerIds.Contains(instId);
                     bool isPercDry = ins.IsPercussion && fp == 0;
-                    bool excluded = !isDryCand && (isPercDry || isDrumSubCompanion || ins.IsRingmodModulator || ins.IsChord);
-                    bool isExplicitlyDry = !isDryCand && fp == 0 && IsExplicitlyDryInst(instId, ins);
+                    bool excluded = !hasDryTwin && (isPercDry || isDrumSubCompanion || ins.IsRingmodModulator || ins.IsChord);
+                    bool isExplicitlyDry = !hasDryTwin && fp == 0 && IsExplicitlyDryInst(instId, ins);
                     if (fp == 0 && !excluded && !isExplicitlyDry && secFp > 0 && (secMask & (1 << lc)) != 0)
                         fp = secFp;
 
@@ -1383,12 +1392,11 @@ public static partial class Stage3Fx
 
                     segOrigFp[t, lc] = fp;
                     TryGetFilterHardwareProps(fp, out byte mode, out int cutoff, out byte res, out bool hasSweep);
-                    var activeEv = chActiveEv[chipChArr[lc]][rStart];
                     double prioScale = activeEv is not null
                         ? 0.55 + 0.08 * Math.Clamp(activeEv.Prio, 0, 14)
                         : 1.0;
                     double baseDep;
-                    if (isDryCand)
+                    if (hasDryTwin)
                     {
                         // Measured SidFont deprivation cost (dryLoss - filtLoss) — do not double-scale.
                         baseDep = fb.FilterDeprivationCost;
@@ -1486,8 +1494,85 @@ public static partial class Stage3Fx
                     dryFlipPenalty: 0.35,
                     is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal));
                 viterbiApplied = true;
+
+                // Enforce section-level "Filtered OR Dry" consistency per (secId, track, instFamily) when no
+                // caller-supplied phraseDryTwinTracksByChip lock already decided that section:
+                // prevent Viterbi from flipping isolated notes (e.g. 1 note on a sibling voice)
+                // to a DryTwin inside a predominantly filtered phrase or vice versa, while never
+                // conflating distinct instruments that share the same track (e.g. lead vs. bass).
+                int ResolveLockFamilyId(int instId)
+                {
+                    int curId = instId;
+                    Span<int> visited = stackalloc int[17];
+                    int visCount = 0;
+                    for (int hop = 0; hop < 16 && curId >= 1 && curId <= instruments.Count; hop++)
+                    {
+                        bool seen = false;
+                        for (int vi = 0; vi < visCount; vi++)
+                        {
+                            if (visited[vi] == curId) { seen = true; break; }
+                        }
+                        if (seen) break;
+                        if (visCount < visited.Length) visited[visCount++] = curId;
+                        int parent = instruments[curId - 1].BakedFromInstId;
+                        if (parent <= 0 || parent == curId) break;
+                        curId = parent;
+                    }
+                    return curId;
+                }
+                var autoSecDryLocks = new Dictionary<(int SecId, int Trk, int FamId), bool>();
+                {
+                    var filtDurBySecTrk = new Dictionary<(int SecId, int Trk, int FamId), double>();
+                    var dryDurBySecTrk = new Dictionary<(int SecId, int Trk, int FamId), double>();
+                    for (int t = 0; t < segCount; t++)
+                    {
+                        int rStartVote = boundaries[t];
+                        int secVote = getSecIdFn(rStartVote);
+                        if (phraseDryTwinTracksByChip is { Count: > 0 } &&
+                            phraseDryTwinTracksByChip.ContainsKey((chipIdx, secVote)))
+                        {
+                            continue;
+                        }
+                        double segDurVote = Math.Max(1, boundaries[t + 1] - rStartVote);
+                        var decVote = decisions[t];
+                        for (int lc = 0; lc < 3; lc++)
+                        {
+                            if (!rowActive[rStartVote, lc] || !segIsNoteOn[t, lc])
+                                continue;
+                            int origIdVote = chRows[chipChArr[lc]][rStartVote].Inst > 0
+                                ? chRows[chipChArr[lc]][rStartVote].Inst
+                                : segOrigInst[t, lc];
+                            if (origIdVote <= 0 || !dryMap.ContainsKey(origIdVote))
+                                continue;
+                            var evVote = chActiveEv[chipChArr[lc]][rStartVote];
+                            if (evVote is null)
+                                continue;
+                            // Measure actual sounding duration on this chip voice (stopping at key-off/retrigger).
+                            double noteDurVote = segDurVote;
+                            int endBound = Math.Min(totalRows, evVote.R1);
+                            for (int tk = t + 1; tk < segCount && boundaries[tk] < endBound; tk++)
+                            {
+                                if (!rowActive[boundaries[tk], lc] || segIsNoteOn[tk, lc])
+                                    break;
+                                noteDurVote += Math.Max(1, Math.Min(boundaries[tk + 1], endBound) - boundaries[tk]);
+                            }
+                            var keyVote = (secVote, evVote.Trk, ResolveLockFamilyId(origIdVote));
+                            if (decVote.ShouldUseDryTwin(lc))
+                                dryDurBySecTrk[keyVote] = dryDurBySecTrk.GetValueOrDefault(keyVote) + noteDurVote;
+                            else
+                                filtDurBySecTrk[keyVote] = filtDurBySecTrk.GetValueOrDefault(keyVote) + noteDurVote;
+                        }
+                    }
+                    foreach (var kv in dryDurBySecTrk)
+                    {
+                        double fDur = filtDurBySecTrk.GetValueOrDefault(kv.Key);
+                        if (fDur > 0.0)
+                            autoSecDryLocks[kv.Key] = kv.Value > fDur;
+                    }
+                }
                 int prevPlacedFp = 0;
                 var activeDrySub = new int[3];
+                var voiceLockedFiltered = new bool[3];
                 ReadOnlySpan<double> sidReleaseSec = SidRelSecTable;
                 double effSecPerRow = secPerRow > 1e-4 ? secPerRow : 0.08;
                 var filteredReleaseUntilRow = new int[3];
@@ -1520,6 +1605,7 @@ public static partial class Stage3Fx
                         if (!rowActive[rStart, lc])
                         {
                             activeDrySub[lc] = 0;
+                            voiceLockedFiltered[lc] = false;
                             continue;
                         }
 
@@ -1531,16 +1617,47 @@ public static partial class Stage3Fx
                             continue;
 
                         bool isPortaSlur = rowInstAtStart == 0 && chRows[ch][rStart].Cmd == Gt2Constants.CmdTonePorta;
-                        if (!dec.ShouldUseDryTwin(lc))
+                        var evAtStart = chActiveEv[ch][rStart];
+                        int origIdForLock = rowInstAtStart > 0 ? rowInstAtStart : segOrigInst[t, lc];
+                        bool isPhraseLockedFiltered = false;
+                        bool hasAutoSecLock = false;
+                        bool viterbiWantsDry = dec.ShouldUseDryTwin(lc);
+                        if (evAtStart is not null)
                         {
-                            if (rowInstAtStart == 0 && activeDrySub[lc] > 0 && segOrigInst[t, lc] > 0 && !isPortaSlur)
+                            int secAtStart = getSecIdFn(rStart);
+                            if (phraseDryTwinTracksByChip is { Count: > 0 } &&
+                                phraseDryTwinTracksByChip.TryGetValue((chipIdx, secAtStart), out var phrDrySetSub))
+                            {
+                                if (!phrDrySetSub.Contains(evAtStart.Trk))
+                                {
+                                    isPhraseLockedFiltered = true;
+                                    viterbiWantsDry = false;
+                                }
+                            }
+                            else if (origIdForLock > 0 && dryMap.ContainsKey(origIdForLock) &&
+                                autoSecDryLocks.TryGetValue((secAtStart, evAtStart.Trk, ResolveLockFamilyId(origIdForLock)), out bool secLockDry))
+                            {
+                                hasAutoSecLock = true;
+                                viterbiWantsDry = secLockDry;
+                            }
+                        }
+                        if (!viterbiWantsDry)
+                        {
+                            if (isPortaSlur && activeDrySub[lc] > 0)
+                            {
+                                voiceLockedFiltered[lc] = false;
+                                continue;
+                            }
+                            voiceLockedFiltered[lc] = isPhraseLockedFiltered || hasAutoSecLock;
+                            if (rowInstAtStart == 0 && activeDrySub[lc] > 0 && segOrigInst[t, lc] > 0)
                             {
                                 chRows[ch][rStart].Inst = (byte)segOrigInst[t, lc];
                                 activeDrySub[lc] = 0;
                             }
                             continue;
                         }
-                        if (isPortaSlur && activeDrySub[lc] > 0)
+                        voiceLockedFiltered[lc] = false;
+                        if (isPortaSlur)
                             continue;
 
                         int origId = rowInstAtStart > 0 ? rowInstAtStart : segOrigInst[t, lc];
@@ -1596,6 +1713,31 @@ public static partial class Stage3Fx
                                 effOwner = lc;
                                 break;
                             }
+                        }
+                    }
+                    bool lockIs6581 = string.Equals(sidModel, "6581", StringComparison.Ordinal);
+                    for (int lc = 0; lc < 3; lc++)
+                    {
+                        if (activeDrySub[lc] > 0 || !rowActive[rStart, lc] || !voiceLockedFiltered[lc] || segOrigFp[t, lc] <= 0)
+                            continue;
+                        int bit = 1 << lc;
+                        if ((effMask & bit) != 0)
+                            continue;
+                        if (effOwner < 0)
+                        {
+                            effOwner = lc;
+                            effMask |= (byte)bit;
+                        }
+                        else if (segOrigFp[t, effOwner] > 0
+                            && TryGetFilterHardwareProps(segOrigFp[t, effOwner], out byte owMode, out int owCut, out byte owRes, out bool owSweep)
+                            && TryGetFilterHardwareProps(segOrigFp[t, lc], out byte lcMode, out int lcCut, out byte lcRes, out bool lcSweep)
+                            && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                owMode, owCut, owRes, owSweep,
+                                lcMode, lcCut, lcRes, lcSweep,
+                                maxCutoffOctaves: 0.35, maxResDelta: 3,
+                                is6581: lockIs6581))
+                        {
+                            effMask |= (byte)bit;
                         }
                     }
 
@@ -1655,6 +1797,30 @@ public static partial class Stage3Fx
 
                         int ownerIdx = effOwner >= 0 ? effOwner : 0;
                         bool ownerPerNote = effOwner >= 0 && StartsPerNoteFilter(chipChArr[ownerIdx], rStart);
+                        bool nonOwnerPerNoteConflict = false;
+                        int maxTriggerLc = ownerPerNote ? ownerIdx : -1;
+                        int maxTriggerFp = 0;
+                        for (int lcChk = 0; lcChk < 3; lcChk++)
+                        {
+                            if (lcChk == effOwner)
+                                continue;
+                            var rowChk = chRows[chipChArr[lcChk]][rStart];
+                            if (rowChk.Note < Gt2Constants.NoteMin || rowChk.Note > Gt2Constants.NoteMax || rowChk.Cmd == Gt2Constants.CmdTonePorta)
+                                continue;
+                            int insChk = rowChk.Inst > 0
+                                ? rowChk.Inst
+                                : (activeDrySub[lcChk] > 0 ? activeDrySub[lcChk] : rowInst[rStart, lcChk]);
+                            int fpChk = (insChk >= 1 && insChk <= instruments.Count) ? instruments[insChk - 1].FtPtr : 0;
+                            if (fpChk > 0 && fpChk != targetFp)
+                            {
+                                nonOwnerPerNoteConflict = true;
+                                if (lcChk >= maxTriggerLc)
+                                {
+                                    maxTriggerLc = lcChk;
+                                    maxTriggerFp = fpChk;
+                                }
+                            }
+                        }
 
                         bool placed = false;
                         int ownerLoadedFp = 0;
@@ -1670,7 +1836,8 @@ public static partial class Stage3Fx
                             }
                         }
 
-                        if (!ownerStartsSameExactFp && (targetFp != prevPlacedFp || t == 0 || ownerPerNote))
+                        bool needsConflictOverride = nonOwnerPerNoteConflict && !(ownerStartsSameExactFp && maxTriggerLc <= ownerIdx);
+                        if ((!ownerStartsSameExactFp && (targetFp != prevPlacedFp || t == 0 || ownerPerNote)) || needsConflictOverride)
                         {
                             int placedFp = targetFp;
                             if (!ownerPerNote && prevPlacedFp > 0 && targetFp != prevPlacedFp)
@@ -1690,14 +1857,16 @@ public static partial class Stage3Fx
                                 }
                             }
 
-                            // Prefer channels executing at or after owner in GT2 c0->c1->c2 tick order when owner triggers IsPerNoteFilter.
+                            // Prefer channels executing at or after every conflicting FtPtr note-on
+                            // in GT2 c0->c1->c2 tick order (a 0x0A on the conflicting channel overrides
+                            // its own tick-0 FtPtr) so a non-owner voice cannot silently overwrite $D415-$D418.
                             foreach (int cFp in chipRevTuple)
                             {
                                 int lcFp = Array.IndexOf(chipChArr, cFp);
-                                if (ownerPerNote && lcFp < ownerIdx)
+                                if ((ownerPerNote || needsConflictOverride) && lcFp < maxTriggerLc)
                                     continue;
                                 if (chRows[cFp][rStart].Cmd == Gt2Constants.CmdNone &&
-                                    (cFp == chipChArr[ownerIdx] || !StartsPerNoteFilter(cFp, rStart)))
+                                    (cFp == chipChArr[ownerIdx] || lcFp == maxTriggerLc || !StartsPerNoteFilter(cFp, rStart)))
                                 {
                                     chRows[cFp][rStart].Cmd = Gt2Constants.CmdSetFilterPtr;
                                     chRows[cFp][rStart].Data = (byte)placedFp;
@@ -1706,10 +1875,16 @@ public static partial class Stage3Fx
                                 }
                             }
                         }
-                        if (placed || ownerStartsSameExactFp)
+                        if (placed || (ownerStartsSameExactFp && !needsConflictOverride))
                         {
                             prevPlacedFp = targetFp;
                             secTransRows.Add(rStart);
+                        }
+                        else if (needsConflictOverride && maxTriggerFp > 0)
+                        {
+                            // Hardware GT2 executed the highest-channel conflicting note-on FtPtr on tick 0;
+                            // synchronize prevPlacedFp so later segments never assume targetFp stayed loaded.
+                            prevPlacedFp = maxTriggerFp;
                         }
                         else if (ownerLoadedFp > 0)
                         {
