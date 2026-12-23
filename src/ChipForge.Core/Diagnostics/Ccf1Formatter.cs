@@ -31,7 +31,7 @@ public static class Ccf1Formatter
         {
             string bTag = ab.BrightnessOk ? "OK" : "FAIL";
             string dTag = ab.DutyOk ? "OK" : "FAIL";
-            string cTag = ab.CrestOk ? "OK" : "FAIL";
+            string cTag = ab.CrestOk ? "OK" : (ab.CrestChopped ? "FAIL:CHOP" : "FAIL");
             sb.AppendLine($"# VITALITY: BRIGHT={ab.BrightnessRetention.ToString("0.00", inv)} [{bTag}] | DUTY={ab.VoicedDutyCycle.ToString("0.00", inv)} [{dTag}] | CREST={ab.TransientCrestRatio.ToString("0.00", inv)} [{cTag}] | Chroma={ab.WindowedChromaCosineMean.ToString("0.00", inv)} | SalienceRecall={ab.SalienceNoteRecall.ToString("0.00", inv)} | MacroDyn={ab.MacroDynamicsCorr.ToString("0.00", inv)}");
             if (ab.CeilingConstrainedFrames > 0)
                 sb.AppendLine($"# CEILING_INFO: {ab.CeilingConstrainedFrames} frames >3V salient (top-salience retained -> HARDWARE_POLYPHONY_CEILING [DO_NOT_FIX])");

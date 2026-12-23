@@ -137,6 +137,7 @@ public static class DiagVitalityFlags
     public const uint BrightnessCollapsed = 1u << 0;
     public const uint DutyThinned = 1u << 1;
     public const uint TransientCrestLost = 1u << 2;
+    public const uint TransientCrestChopped = 1u << 3;
 }
 
 /// <summary>

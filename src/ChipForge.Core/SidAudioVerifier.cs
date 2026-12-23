@@ -119,7 +119,8 @@ public static class SidAudioVerifier
         {
             if (!ab.BrightnessOk) issues.Add($"[VITALITY] BrightnessRetention below threshold ({ab.BrightnessRetention:F2} < 0.78).");
             if (!ab.DutyOk) issues.Add($"[VITALITY] VoicedDutyCycle below threshold ({ab.VoicedDutyCycle:F2} < 0.90).");
-            if (!ab.CrestOk) issues.Add($"[VITALITY] TransientCrestRatio below threshold ({ab.TransientCrestRatio:F2} < 0.85).");
+            if (ab.CrestLost) issues.Add($"[VITALITY] TransientCrestRatio below threshold ({ab.TransientCrestRatio:F2} < 0.85).");
+            if (ab.CrestChopped) issues.Add($"[VITALITY] TransientCrestRatio over-spiky/chopped ({ab.TransientCrestRatio:F3} > {1.0 / 0.85:F3}).");
         }
 
         double? spectralDrift = judgeReport.AbMetrics is { } m

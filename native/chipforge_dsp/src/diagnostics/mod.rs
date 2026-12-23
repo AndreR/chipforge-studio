@@ -18,7 +18,7 @@ pub use detectors::{analyze_sng_diagnostics, analyze_wav_diagnostics};
 pub use events::{
     FaultDomain, FactorCode, NativeAbMetrics, NativeDefectSpan, NativeWavHygieneReport, Severity,
     VITALITY_FLAG_BRIGHTNESS_COLLAPSED, VITALITY_FLAG_DUTY_THINNED,
-    VITALITY_FLAG_TRANSIENT_CREST_LOST,
+    VITALITY_FLAG_TRANSIENT_CREST_CHOPPED, VITALITY_FLAG_TRANSIENT_CREST_LOST,
 };
 pub use ffi::{
     chipforge_diag_analyze_ab, chipforge_diag_analyze_sng, chipforge_diag_analyze_wav,

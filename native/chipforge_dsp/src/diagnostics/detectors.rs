@@ -37,7 +37,7 @@ pub(crate) fn min_dur_ms_for(code: FactorCode) -> f64 {
         FactorCode::Filter6581CornerRisk => 100.0,
         FactorCode::AdsrMissedAttack => 0.0,
         FactorCode::OctaveOrArpError => 100.0,
-        FactorCode::EnvelopeMismatch => 220.0,
+        FactorCode::EnvelopeMismatch => 100.0,
         FactorCode::TimbreClash => 180.0,
         FactorCode::MaskedInMix => 180.0,
         FactorCode::OverpoweringInMix => 250.0,

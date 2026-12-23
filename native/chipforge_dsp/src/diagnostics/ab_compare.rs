@@ -6,7 +6,7 @@ use crate::diagnostics::detectors::{
 use crate::diagnostics::events::{
     merge_defect_events, FactorCode, FaultDomain, NativeAbMetrics, NativeDefectSpan, RawDefectHit,
     Severity, VITALITY_FLAG_BRIGHTNESS_COLLAPSED, VITALITY_FLAG_DUTY_THINNED,
-    VITALITY_FLAG_TRANSIENT_CREST_LOST,
+    VITALITY_FLAG_TRANSIENT_CREST_CHOPPED, VITALITY_FLAG_TRANSIENT_CREST_LOST,
 };
 use crate::diagnostics::ffi::NativeTickAttribution;
 use crate::diagnostics::masking::{compute_smr_db, masker_overlap_energy};
@@ -444,12 +444,14 @@ pub fn analyze_ab_diagnostics(
         let ref_active_thresh = (ref_peak_rms * 0.08).max(1e-4);
 
         let mut env_mismatch_streak = 0usize;
+        let mut ref_sustain_streak = 0usize;
         for t in 0..num_hops {
             let ref_pow = r_grid[t];
             let ref_tot: f32 = ref_pow.iter().sum();
             let ref_rms = ref_psy.frame_rms.get(t).copied().unwrap_or(0.0);
             if ref_tot < 1e-7 || ref_rms < ref_active_thresh {
                 env_mismatch_streak = 0;
+                ref_sustain_streak = 0;
                 continue;
             }
 
@@ -725,14 +727,26 @@ pub fn analyze_ab_diagnostics(
                     }
                 }
 
-                // Normalized sone envelope mismatch (premature decay / over-sustained).
+                // Normalized sone envelope mismatch (premature decay / over-choked sustaining notes).
                 let ref_max_s = ref_psy.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4);
                 let sid_max_s = s_psy.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4);
                 let rn = ref_psy.total_loudness.get(t).copied().unwrap_or(0.0) / ref_max_s;
                 let sn = s_psy.total_loudness.get(t).copied().unwrap_or(0.0) / sid_max_s;
-                if rn > 0.35 && (rn - sn) > 0.50 {
+                if rn > 0.35 {
+                    ref_sustain_streak += 1;
+                } else {
+                    ref_sustain_streak = 0;
+                }
+                let is_med_drop = rn > 0.35 && (rn - sn) > 0.50;
+                let is_severe_drop = rn > 0.35 && sn < rn * 0.25;
+                if is_med_drop || is_severe_drop {
                     env_mismatch_streak += 1;
-                    if env_mismatch_streak >= 22 {
+                    let severe_choke = is_severe_drop
+                        && env_mismatch_streak >= 10
+                        && ref_sustain_streak >= 12;
+                    let med_mismatch = is_med_drop && env_mismatch_streak >= 22;
+                    if severe_choke || med_mismatch {
+                        let streak_start_f0 = f0.saturating_sub(((env_mismatch_streak - 1) * hop_frames) as u64);
                         let snap = find_tick_snapshot(&sid.tick_snapshots, f0 as usize);
                         let (vr, fr, r_idx) = if target_v >= 0 {
                             voice_regs(snap, target_v as usize)
@@ -741,12 +755,12 @@ pub fn analyze_ab_diagnostics(
                         };
                         ab_hits.push(RawDefectHit {
                             factor_code: FactorCode::EnvelopeMismatch,
-                            severity: Severity::Med,
+                            severity: if severe_choke { Severity::High } else { Severity::Med },
                             fault_domain: FaultDomain::SidFontPatchDesign,
                             target_voice: target_v,
                             antagonist_voice: -1,
                             chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
-                            start_frame: f0,
+                            start_frame: streak_start_f0,
                             end_frame: f1,
                             row_idx: r_idx,
                             value: rn - sn,
@@ -1200,6 +1214,8 @@ pub fn analyze_ab_diagnostics(
     }
     if transient_crest_ratio < 0.85 {
         vitality_flags |= VITALITY_FLAG_TRANSIENT_CREST_LOST;
+    } else if transient_crest_ratio > (1.0 / 0.85) {
+        vitality_flags |= VITALITY_FLAG_TRANSIENT_CREST_CHOPPED;
     }
 
     let metrics = NativeAbMetrics {

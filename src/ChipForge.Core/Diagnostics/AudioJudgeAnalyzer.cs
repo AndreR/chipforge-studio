@@ -65,7 +65,9 @@ public sealed class AbVitalityMetrics
 
     public bool BrightnessOk => (VitalityFlags & DiagVitalityFlags.BrightnessCollapsed) == 0;
     public bool DutyOk => (VitalityFlags & DiagVitalityFlags.DutyThinned) == 0;
-    public bool CrestOk => (VitalityFlags & DiagVitalityFlags.TransientCrestLost) == 0;
+    public bool CrestLost => (VitalityFlags & DiagVitalityFlags.TransientCrestLost) != 0;
+    public bool CrestChopped => (VitalityFlags & DiagVitalityFlags.TransientCrestChopped) != 0;
+    public bool CrestOk => !CrestLost && !CrestChopped;
 }
 
 public sealed class AudioJudgeReport

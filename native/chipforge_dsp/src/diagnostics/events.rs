@@ -85,6 +85,7 @@ pub enum FaultDomain {
 pub const VITALITY_FLAG_BRIGHTNESS_COLLAPSED: u32 = 1 << 0;
 pub const VITALITY_FLAG_DUTY_THINNED: u32 = 1 << 1;
 pub const VITALITY_FLAG_TRANSIENT_CREST_LOST: u32 = 1 << 2;
+pub const VITALITY_FLAG_TRANSIENT_CREST_CHOPPED: u32 = 1 << 3;
 
 /// Blittable hygiene summary for standalone WAV analysis (`56` bytes, align `8`).
 #[repr(C)]
