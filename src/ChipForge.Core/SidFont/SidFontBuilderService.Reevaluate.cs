@@ -1236,7 +1236,7 @@ public sealed partial class SidFontBuilderService
     /// Creates a cached target-multispeed loss evaluator for <see cref="SidFontCascadeSync.SyncFromLowerMultispeed"/>
     /// using an SF2 reference bank so imported/rescaled tiers are scored accurately at <paramref name="targetMultispeed"/>.
     /// </summary>
-    public static Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?> CreateCascadeReevaluator(
+    public static Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> CreateCascadeReevaluator(
         string sf2Path,
         string chip,
         int targetMultispeed,
@@ -1270,7 +1270,15 @@ public sealed partial class SidFontBuilderService
 
                 float loss = EvalDrumTierLossEx(
                     cached.Wav, in cached.Sample, tier, sampleRate, is6581, targetMultispeed, enableAaDecimation: 1);
-                return float.IsFinite(loss) && loss >= 0f ? (loss, null) : null;
+                if (!float.IsFinite(loss) || loss <= 0f)
+                    return null;
+                float[] tierMonoWav = RenderTierMonoForLoudness(
+                    tier, percNote, 0.14f, 1.0f, targetMultispeed, sampleRate, is6581, aaDecimation: true,
+                    totalSecOverride: cached.Wav.Length / (float)sampleRate);
+                var qp = SidFontQualityGate.EvaluateProfile(tierMonoWav, cached.Wav, sampleRate, 0.14f, tier);
+                if (qp is null || SidFontQualityGate.HasCriticalDefect(qp))
+                    return null;
+                return new SidFontCascadeEvalResult(loss, null, qp);
             }
 
             if (entry.GmProgram is int || entry.ComboLayers is { Count: >= 2 })
@@ -1309,7 +1317,20 @@ public sealed partial class SidFontBuilderService
                 float loss = EvalMelodicTierLossEx(
                     cached.Refs, cached.Samples, tier, sampleRate, is6581, targetMultispeed, voicesMode,
                     enableAaDecimation: 1, enableOnsetAlign: 1);
-                return float.IsFinite(loss) && loss >= 0f ? (loss, null) : null;
+                if (!float.IsFinite(loss) || loss <= 0f)
+                    return null;
+                var anchorWavs = new List<float[]>(cached.Refs.Length);
+                for (int k = 0; k < cached.Refs.Length; k++)
+                {
+                    var s = cached.Samples[k];
+                    anchorWavs.Add(RenderTierMonoForLoudness(
+                        tier, s.MidiPitch, s.GateSec, s.VelocityDyn, targetMultispeed, sampleRate, is6581, aaDecimation: true));
+                }
+                var qp = SidFontQualityGate.EvaluateProfileForAnchors(
+                    anchorWavs, cached.Refs, sampleRate, durSpec.GateSec, tier);
+                if (qp is null || SidFontQualityGate.HasCriticalDefect(qp))
+                    return null;
+                return new SidFontCascadeEvalResult(loss, null, qp);
             }
 
             return null;

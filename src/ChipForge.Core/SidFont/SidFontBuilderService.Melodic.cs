@@ -2901,7 +2901,13 @@ public sealed partial class SidFontBuilderService
                 && string.Equals(c.Articulation, wArt, StringComparison.OrdinalIgnoreCase));
             var mergedTiers = new List<SidFontTier>();
             if (existingTargetCell is not null)
+            {
+                var existingSameKind = existingTargetCell.Tiers.FirstOrDefault(t =>
+                    string.Equals(t.Kind, placedTier.Kind, StringComparison.OrdinalIgnoreCase));
+                if (existingSameKind is not null && !SidFontQualityGate.ShouldReplaceTier(existingSameKind, placedTier))
+                    return false;
                 mergedTiers.AddRange(existingTargetCell.Tiers);
+            }
             mergedTiers.Add(placedTier);
             var prunedPlaced = SidFontArchive.ParetoPruneTiers(mergedTiers);
             if (prunedPlaced.Count == 0 || !prunedPlaced.Any(t => ReferenceEquals(t, placedTier)))
@@ -3099,7 +3105,7 @@ public sealed partial class SidFontBuilderService
 
         bool aaDecimation = ctx.Preset.Options.EnableAaDecimation != 0;
         SidFontVisualRecord? centerRefVis = visualRec ?? existingCenterVis;
-        var prunedLeg = SidFontArchive.ParetoPruneTiers(candidateTiers)
+        var profiledLegCandidates = candidateTiers
             .Select(t =>
             {
                 if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue && t.QualityProfile is not null)
@@ -3127,6 +3133,7 @@ public sealed partial class SidFontBuilderService
             })
             .Where(t => t.QualityProfile is not null && !SidFontQualityGate.HasCriticalDefect(t.QualityProfile))
             .ToList();
+        var prunedLeg = SidFontArchive.ParetoPruneTiers(profiledLegCandidates);
 
         if (prunedLeg.Count == 0)
         {

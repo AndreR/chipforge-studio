@@ -750,9 +750,13 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 SidFontResolvedCell? resolved = null;
                 if (!string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId))
                 {
-                    resolved = _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed);
-                    if (resolved is null && _stack.IsSilentProbeEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed))
+                    var lu = _stack.LookupEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed);
+                    if (lu.IsSilentProbe)
+                    {
                         isSilentProbe = true;
+                        return null;
+                    }
+                    resolved = lu.Resolved;
                 }
                 else
                 {
@@ -766,17 +770,25 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         }
                         if (!string.IsNullOrEmpty(comboId))
                         {
-                            resolved = _stack.ResolveEntryCell(comboId, reg, dur, vel, art, request.Multispeed);
-                            if (resolved is null && _stack.IsSilentProbeEntryCell(comboId, reg, dur, vel, art, request.Multispeed))
+                            var comboLu = _stack.LookupEntryCell(comboId, reg, dur, vel, art, request.Multispeed);
+                            if (comboLu.IsSilentProbe)
                             {
                                 isSilentProbe = true;
                                 return null;
                             }
+                            resolved = comboLu.Resolved;
                         }
                     }
-                    resolved ??= _stack.ResolveGmProgram(prog, reg, dur, vel, art, request.Multispeed);
-                    if (resolved is null && _stack.IsSilentProbeGmProgram(prog, reg, dur, vel, art, request.Multispeed))
-                        isSilentProbe = true;
+                    if (resolved is null)
+                    {
+                        var gmLu = _stack.LookupGmProgram(prog, reg, dur, vel, art, request.Multispeed);
+                        if (gmLu.IsSilentProbe)
+                        {
+                            isSilentProbe = true;
+                            return null;
+                        }
+                        resolved = gmLu.Resolved;
+                    }
                 }
 
                 if (resolved?.Entry.RegisterAnchors is { Length: 3 } anchors)
@@ -785,13 +797,14 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     if (!string.Equals(anchoredReg, reg, StringComparison.Ordinal))
                     {
                         reg = anchoredReg;
-                        var reResolved = _stack.ResolveEntryCell(resolved.Entry.Id, anchoredReg, dur, vel, art, request.Multispeed);
-                        if (reResolved is null && SidFontStack.IsSilentProbeAlias(resolved.Entry, anchoredReg, dur, vel, art))
+                        var anchorLu = SidFontStack.LookupCellStatic(resolved.Entry, anchoredReg, dur, vel, art);
+                        if (anchorLu.IsSilentProbe)
                         {
                             isSilentProbe = true;
                             return null;
                         }
-                        resolved = reResolved ?? resolved;
+                        if (anchorLu.Cell is not null)
+                            resolved = resolved with { Cell = anchorLu.Cell, IsExactMatch = anchorLu.IsExactMatch, ResolvedAlias = anchorLu.ResolvedAlias };
                     }
                 }
                 return resolved;
@@ -1321,7 +1334,10 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     .Min();
                 int percMaxVoices = (request.Layering && numSids >= 2) ? Math.Max(minSecVoices, 2) : minSecVoices;
                 int percMaxVoicesPerChip = Math.Min(3, minSecVoices);
-                SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger", request.Multispeed, drumKit);
+                var percLu = _stack.LookupGmPercussion(drumNote, velBand, "retrigger", request.Multispeed, drumKit);
+                if (percLu.IsSilentProbe)
+                    continue;
+                SidFontResolvedCell? resolved = percLu.Resolved;
                 int effectiveKit = resolved?.Entry.GmDrumKit ?? 0;
                 SidFontCell? repricedDrumCell = (resolved is not null && request.Layering && percMaxVoices >= 2)
                     ? RepriceLowVolDrumCell(resolved.Cell, drumNote, chipModels, request.Multispeed, _sf2Path, resolved.SourcePack.Manifest.Engine?.SampleRate ?? 48000, effectiveKit)
@@ -1332,8 +1348,6 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 if (resolved is null || sel is null)
                 {
-                    if (resolved is null && _stack.IsSilentProbeGmPercussion(drumNote, velBand, "retrigger", request.Multispeed, drumKit))
-                        continue;
                     unmatchedPerc.AddRange(pList);
                     continue;
                 }

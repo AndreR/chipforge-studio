@@ -310,17 +310,18 @@ public sealed class Stage2CascadeSyncTests
             Bank = new SidFontBank { Entries = [] },
         };
 
+        var cleanQp = new SidFontQualityProfile { FilterResonance = 0f };
         var result = SidFontCascadeSync.SyncFromHigherMultispeed(
             source4x,
             target1x,
             (entry, _, _) => entry.Id switch
             {
                 // Max allowed for melodic with srcLoss=0.40 is max(0.40*2.5+0.50, 3.5) = 3.5 -> 5.0 is rejected!
-                "gm:000" => (5.0f, null),
+                "gm:000" => new SidFontCascadeEvalResult(5.0f, null, cleanQp),
                 // Healthy backport -> accepted!
-                "gm:001" => (0.65f, null),
+                "gm:001" => new SidFontCascadeEvalResult(0.65f, null, cleanQp),
                 // Should never even be accepted because layer is NO_WF.
-                "gm:002" => (0.10f, null),
+                "gm:002" => new SidFontCascadeEvalResult(0.10f, null, cleanQp),
                 _ => null,
             });
 
@@ -549,16 +550,17 @@ public sealed class Stage2CascadeSyncTests
             },
         };
 
+        var cleanQp = new SidFontQualityProfile { FilterResonance = 0f };
         var result = SidFontCascadeSync.SyncFromHigherMultispeed(
             source4x,
             target1x,
             (entry, _, tier) => (entry.Id, tier.Kind) switch
             {
-                ("gm:000", SidFontTierKinds.Dry1v) => (0.55f, null),
-                ("gm:000", SidFontTierKinds.Filtered1v) => (0.50f, null),
+                ("gm:000", SidFontTierKinds.Dry1v) => new SidFontCascadeEvalResult(0.55f, null, cleanQp),
+                ("gm:000", SidFontTierKinds.Filtered1v) => new SidFontCascadeEvalResult(0.50f, null, cleanQp),
                 // srcTier.Loss == 0f -> maxAllowed = 1.0f -> 1.50f must be rejected!
-                ("gm:001", SidFontTierKinds.Dry1v) => (1.50f, null),
-                ("gm:001", SidFontTierKinds.Filtered1v) => (0.10f, null),
+                ("gm:001", SidFontTierKinds.Dry1v) => new SidFontCascadeEvalResult(1.50f, null, cleanQp),
+                ("gm:001", SidFontTierKinds.Filtered1v) => new SidFontCascadeEvalResult(0.10f, null, cleanQp),
                 _ => null,
             });
 
@@ -741,20 +743,21 @@ public sealed class Stage2CascadeSyncTests
             },
         };
 
+        var cleanQp = new SidFontQualityProfile { FilterResonance = 0f };
         var result = SidFontCascadeSync.SyncFromLowerMultispeed(
             source1x,
             target4x,
             (entry, cell, tier) => (entry.Id, cell.Register, tier.Kind) switch
             {
-                ("gm:010", "mid", SidFontTierKinds.Dry1v) => (1.50f, null),
-                ("gm:011", "mid", SidFontTierKinds.Dry1v) => (0.10f, null),
-                ("gm:012", "mid", SidFontTierKinds.Dry1v) => (float.NaN, null),
-                ("gm:013", "low", SidFontTierKinds.Dry1v) => (0.55f, null),
-                ("gm:013", "low", SidFontTierKinds.Filtered1v) => (0.50f, null),
-                ("gm:013", "low", SidFontTierKinds.Minimal) => (0.10f, null),
-                ("gm:013", "mid", SidFontTierKinds.Dry1v) => (1.80f, null),
-                ("gm:013", "mid", SidFontTierKinds.Filtered1v) => (0.45f, null),
-                ("gm:013", "high", SidFontTierKinds.Dry1v) => (0.10f, null),
+                ("gm:010", "mid", SidFontTierKinds.Dry1v) => new SidFontCascadeEvalResult(1.50f, null, cleanQp),
+                ("gm:011", "mid", SidFontTierKinds.Dry1v) => new SidFontCascadeEvalResult(0.10f, null, cleanQp),
+                ("gm:012", "mid", SidFontTierKinds.Dry1v) => new SidFontCascadeEvalResult(float.NaN, null, cleanQp),
+                ("gm:013", "low", SidFontTierKinds.Dry1v) => new SidFontCascadeEvalResult(0.55f, null, cleanQp),
+                ("gm:013", "low", SidFontTierKinds.Filtered1v) => new SidFontCascadeEvalResult(0.50f, null, cleanQp),
+                ("gm:013", "low", SidFontTierKinds.Minimal) => new SidFontCascadeEvalResult(0.10f, null, cleanQp),
+                ("gm:013", "mid", SidFontTierKinds.Dry1v) => new SidFontCascadeEvalResult(1.80f, null, cleanQp),
+                ("gm:013", "mid", SidFontTierKinds.Filtered1v) => new SidFontCascadeEvalResult(0.45f, null, cleanQp),
+                ("gm:013", "high", SidFontTierKinds.Dry1v) => new SidFontCascadeEvalResult(0.10f, null, cleanQp),
                 _ => null,
             });
 

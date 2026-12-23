@@ -2,6 +2,11 @@ using System.Globalization;
 
 namespace ChipForge.Core.SidFont;
 
+public readonly record struct SidFontCascadeEvalResult(
+    float Loss,
+    SidFontLossBreakdown? Breakdown = null,
+    SidFontQualityProfile? QualityProfile = null);
+
 public sealed record SidFontCascadeSyncStats(
     int SourceMultispeed,
     int TargetMultispeed,
@@ -148,7 +153,7 @@ public static class SidFontCascadeSync
     public static SidFontCascadeSyncResult SyncFromLowerMultispeed(
         SidFontFile sourceFont,
         SidFontFile targetFont,
-        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator = null,
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator = null,
         bool forceReimport = false,
         Action<int, int, string>? onProgress = null)
     {
@@ -455,7 +460,7 @@ public static class SidFontCascadeSync
         int sourceMs,
         int targetMs,
         string? srcUpdatedUtc,
-        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator)
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator)
     {
         var scaledLayers = srcTier.Layers
             .Select(l => ScaleLayerForMultispeed(l, sourceMs, targetMs))
@@ -486,11 +491,14 @@ public static class SidFontCascadeSync
             {
                 if (!float.IsFinite(eval.Loss) || eval.Loss <= 0f)
                     return null;
+                if (eval.QualityProfile is not { } evalQp || SidFontQualityGate.HasCriticalDefect(evalQp))
+                    return null;
 
                 candidate = candidate with
                 {
                     Loss = eval.Loss,
                     LossBreakdown = eval.Breakdown,
+                    QualityProfile = eval.QualityProfile,
                 };
             }
             else if (srcEntry.GmProgram.HasValue || srcEntry.GmPercNote.HasValue || srcEntry.ComboLayers is { Count: >= 2 })
@@ -626,7 +634,7 @@ public static class SidFontCascadeSync
     public static SidFontCascadeSyncResult SyncFromHigherMultispeed(
         SidFontFile sourceFont,
         SidFontFile targetFont,
-        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?> reevaluator,
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> reevaluator,
         bool forceReimport = false,
         Action<int, int, string>? onProgress = null)
     {
@@ -897,7 +905,7 @@ public static class SidFontCascadeSync
         int sourceMs,
         int targetMs,
         string? srcUpdatedUtc,
-        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?> reevaluator)
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> reevaluator)
     {
         var downscaledLayers = srcTier.Layers
             .Select(l => DownscaleLayerForMultispeed(l, sourceMs, targetMs))
@@ -927,11 +935,14 @@ public static class SidFontCascadeSync
 
         if (!float.IsFinite(eval.Loss) || eval.Loss <= 0f)
             return null;
+        if (eval.QualityProfile is not { } evalQp || SidFontQualityGate.HasCriticalDefect(evalQp))
+            return null;
 
         return candidate with
         {
             Loss = eval.Loss,
             LossBreakdown = eval.Breakdown,
+            QualityProfile = eval.QualityProfile,
         };
     }
 

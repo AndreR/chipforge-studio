@@ -32,7 +32,7 @@ fn compute_dc_and_sub30_drift(samples: &[f32], sample_rate: u32) -> f32 {
     let mut sum = 0.0_f64;
     let mut sq_sum = 0.0_f64;
     for &x in samples {
-        let xd = if x.is_finite() { x as f64 } else { 0.0 };
+        let xd = x as f64;
         sum += xd;
         sq_sum += xd * xd;
     }
@@ -50,7 +50,7 @@ fn compute_dc_and_sub30_drift(samples: &[f32], sample_rate: u32) -> f32 {
         prefix.push(0.0_f64);
         let mut acc = 0.0_f64;
         for &x in samples {
-            let xd = if x.is_finite() { x as f64 - mean } else { 0.0 };
+            let xd = x as f64 - mean;
             acc += xd;
             prefix.push(acc);
         }

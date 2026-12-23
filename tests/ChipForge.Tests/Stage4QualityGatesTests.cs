@@ -452,7 +452,7 @@ public sealed class Stage4QualityGatesTests
         SidFontCascadeSyncResult syncRes = SidFontCascadeSync.SyncFromHigherMultispeed(
             source4x,
             target1x,
-            (_, _, tier) => (tier.NeedsFilter ? 0.18f : 0.25f, null));
+            (_, _, tier) => new SidFontCascadeEvalResult(tier.NeedsFilter ? 0.18f : 0.25f, null, new SidFontQualityProfile { FilterResonance = 0f }));
 
         var (affectedEntries, affectedLayers) = SidFontArchive.CountNoWaveformLayers(syncRes.File.Bank);
         Assert.Equal(0, affectedEntries);

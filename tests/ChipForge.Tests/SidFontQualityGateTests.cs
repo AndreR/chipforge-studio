@@ -493,7 +493,286 @@ public sealed class SidFontQualityGateTests
             },
         };
         Assert.Null(SidFontStack.ResolveCell(entry, "high", "short", "mid", "retrigger"));
+        Assert.True(SidFontStack.LookupCellStatic(entry, "high", "short", "mid", "retrigger").IsSilentProbe);
         Assert.True(SidFontStack.IsSilentProbeAlias(entry, "high", "short", "mid", "retrigger"));
         Assert.False(SidFontStack.IsSilentProbeAlias(entry, "mid", "short", "mid", "retrigger"));
+
+        // All invalid/empty tiers -> SelectBestTier must return null.
+        var emptyLayerTier = validTier with { Layers = [] };
+        var onlyInvalidCell = cell with { Tiers = [badNoWf, badNeg, badZero, emptyLayerTier] };
+        Assert.Null(SidFontStack.SelectBestTier(onlyInvalidCell, availableVoices: 3, availableChips: ["8580"], filterAllowed: true, maxWtRows: 255));
+
+        // Stack-level LookupGmProgram discriminates silent_probe in a single lookup without falling back.
+        var pack = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "sp_test", Name = "SilentProbe", Multispeed = 1, PrimaryChip = "8580" },
+            Bank = new SidFontBank { Entries = [entry with { GmProgram = 0 }] },
+        };
+        var stack = new SidFontStack([pack]);
+        var spHit = stack.LookupGmProgram(0, "high", "short", "mid", "retrigger");
+        Assert.Null(spHit.Resolved);
+        Assert.True(spHit.IsSilentProbe);
+        var missHit = stack.LookupGmProgram(99, "high", "short", "mid", "retrigger");
+        Assert.Null(missHit.Resolved);
+        Assert.False(missHit.IsSilentProbe);
+    }
+
+    [Fact]
+    public void CascadeSync_EnforcesQualityProfile_RejectsDefectiveLowerLoss_And_AcceptsCleanProfiledBetter()
+    {
+        var cleanProfile = new SidFontQualityProfile
+        {
+            AttackSlopeErr = 0.08f,
+            SustainDropoutFrac = 0.01f,
+            ErbAttack = 0.15f,
+            ErbEarlySustain = 0.15f,
+            ErbLateSustain = 0.15f,
+            ErbRelease = 0.15f,
+            RoughnessExcess = 0.03f,
+            DcDriftExcess = 0.01f,
+            FilterResonance = 0f,
+        };
+        var defectiveProfile = cleanProfile with { AttackSlopeErr = 0.80f };
+        var layer = MakeTier(SidFontTierKinds.Dry1v, 1.0f).Layers[0];
+
+        var src1x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "src1x", Name = "Src1x", Multispeed = 1, PrimaryChip = "8580", UpdatedUtc = "2026-12-20T00:00:00Z" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:000",
+                        Name = "Piano",
+                        GmProgram = 0,
+                        Cells =
+                        [
+                            new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 0.90f, Layers = [layer] }] },
+                        ],
+                    },
+                    new SidFontEntry
+                    {
+                        Id = "gm:001",
+                        Name = "Bright",
+                        GmProgram = 1,
+                        Cells =
+                        [
+                            new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 0.90f, Layers = [layer] }] },
+                        ],
+                    },
+                ],
+            },
+        };
+        var dst4x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "dst4x", Name = "Dst4x", Multispeed = 4, PrimaryChip = "8580" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:000",
+                        Name = "Piano",
+                        GmProgram = 0,
+                        Cells =
+                        [
+                            new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 1.20f, Origin = SidFontTierOrigins.Native, SourceMultispeed = 4, Layers = [layer], QualityProfile = cleanProfile }] },
+                        ],
+                    },
+                    new SidFontEntry
+                    {
+                        Id = "gm:001",
+                        Name = "Bright",
+                        GmProgram = 1,
+                        Cells =
+                        [
+                            new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 1.20f, Origin = SidFontTierOrigins.Native, SourceMultispeed = 4, Layers = [layer], QualityProfile = cleanProfile }] },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var synced = SidFontCascadeSync.SyncFromLowerMultispeed(
+            src1x,
+            dst4x,
+            (entry, _, _) => entry.Id == "gm:000"
+                ? new SidFontCascadeEvalResult(0.70f, null, defectiveProfile)
+                : new SidFontCascadeEvalResult(0.75f, null, cleanProfile));
+
+        var e0 = synced.File.Bank.Entries.Single(e => e.Id == "gm:000").Cells[0].Tiers[0];
+        Assert.Equal(1.20f, e0.Loss, 3);
+        Assert.Equal(SidFontTierOrigins.Native, e0.Origin);
+
+        var e1 = synced.File.Bank.Entries.Single(e => e.Id == "gm:001").Cells[0].Tiers[0];
+        Assert.Equal(0.75f, e1.Loss, 3);
+        Assert.Equal(SidFontTierOrigins.Inherited, e1.Origin);
+        Assert.Equal(cleanProfile, e1.QualityProfile);
+    }
+
+    [Fact]
+    public async Task Reevaluate_PreservesSiblingProfiles_WhenActiveProfileIsUpdated()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"cf_reeval_mp_{Guid.NewGuid():N}.sidfont");
+        try
+        {
+            var layer = MakeTier(SidFontTierKinds.Dry1v, 1.0f).Layers[0];
+            var bank1x = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:000",
+                        Name = "Piano 1x",
+                        GmProgram = 0,
+                        Cells = [new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 1.0f, Layers = [layer] }] }],
+                    },
+                ],
+            };
+            var bank2x = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:005",
+                        Name = "EPiano 2x",
+                        GmProgram = 5,
+                        Cells = [new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger", Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 0.8f, Layers = [layer] }] }],
+                    },
+                ],
+            };
+            var file = new SidFontFile
+            {
+                Manifest = new SidFontManifest
+                {
+                    FormatVersion = 2,
+                    Id = "mp_reeval",
+                    Name = "MP Reeval",
+                    PrimaryChip = "8580",
+                    Multispeed = 1,
+                    Profiles = ["8580_1x", "8580_2x"],
+                    DefaultProfile = "8580_1x",
+                },
+                ActiveProfile = "8580_1x",
+                Bank = bank1x,
+                ProfileBanks = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["8580_1x"] = bank1x,
+                    ["8580_2x"] = bank2x,
+                },
+            };
+            SidFontArchive.Save(tmp, file);
+
+            var sf2 = File.Exists(@"C:\C64\SoundFonts\FluidR3_GM.sf2")
+                ? @"C:\C64\SoundFonts\FluidR3_GM.sf2"
+                : @"C:\C64\SoundFonts\MuseScore_General.sf2";
+            Assert.SkipWhen(!File.Exists(sf2) || !NativeDsp.IsAvailable(), "SF2 SoundFont or native DSP not available.");
+
+            var svc = new SidFontBuilderService();
+            await svc.RunAsync(
+                new SidFontBuildOptions { OutputPath = tmp, Sf2Path = sf2, Reevaluate = true, Workers = 1, NoCrossEval = true },
+                TestContext.Current.CancellationToken);
+
+            var reloaded = SidFontArchive.Load(tmp, loadAllProfiles: true);
+            Assert.NotNull(reloaded.ProfileBanks);
+            Assert.True(reloaded.ProfileBanks!.ContainsKey("8580_1x"));
+            Assert.True(reloaded.ProfileBanks.ContainsKey("8580_2x"));
+            Assert.Equal("gm:005", Assert.Single(reloaded.ProfileBanks["8580_2x"].Entries).Id);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    private sealed class RecordingAutotuneHook : IAutotuneHook
+    {
+        public int CallCount { get; private set; }
+        public int LastMelodicCount { get; private set; }
+        public int LastPercCount { get; private set; }
+        public AutotuneResult AutotuneSongInstruments(AutotuneRequest request)
+        {
+            CallCount++;
+            LastMelodicCount = request.ActiveCleanEvents.Count;
+            LastPercCount = request.PercEvents.Count;
+            return new AutotuneResult();
+        }
+    }
+
+    [Fact]
+    public void SidFontAutotuneHook_SilentProbe_DoesNotInvokeFallbackHook()
+    {
+        var layer = MakeTier(SidFontTierKinds.Dry1v, 1.0f).Layers[0];
+        var melCell = new SidFontCell
+        {
+            Register = "mid",
+            Duration = "short",
+            VelocityBand = "mid",
+            Articulation = "retrigger",
+            Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 1.0f, Layers = [layer] }],
+        };
+        var entry = new SidFontEntry
+        {
+            Id = "gm:000",
+            Name = "Piano",
+            GmProgram = 0,
+            Cells = [melCell],
+            Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+            {
+                [SidFontCellKey.Format("high", "short", "mid", "retrigger")] = new() { Target = "", Reason = "silent_probe" },
+            },
+        };
+        var percEntry = new SidFontEntry
+        {
+            Id = "perc:036",
+            Name = "Kick",
+            GmPercNote = 36,
+            Cells = [new SidFontCell { Register = "any", Duration = "short", VelocityBand = "hard", Articulation = "retrigger", Tiers = [new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 1.0f, Layers = [layer] }] }],
+            Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+            {
+                [SidFontCellKey.Format("any", "short", "mid", "retrigger")] = new() { Target = "", Reason = "silent_probe" },
+            },
+        };
+        var pack = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "sp_hook", Name = "SpHook", Multispeed = 1, PrimaryChip = "8580" },
+            Bank = new SidFontBank { Entries = [entry, percEntry] },
+        };
+        var stack = new SidFontStack([pack]);
+        var fallback = new RecordingAutotuneHook();
+        var hook = new SidFontAutotuneHook(stack, fallbackHook: fallback);
+
+        var req = new AutotuneRequest(
+            ActiveCleanEvents: [new QuantizedEvent { Id = 1, R0 = 0, R1 = 4, Pitch = 88, Vel = 96, Dyn = 0.7, Prog = 0, Trk = 0 }],
+            Instruments: [],
+            Tables: new SongTables(),
+            FxPtrs: new Dictionary<string, int>(),
+            LoudnessProfileDict: new Dictionary<string, LoudnessProfileEntry>(),
+            SecPerRow: 0.05,
+            SidModel: "8580",
+            BarRows: 16,
+            Multispeed: 1,
+            Brightness: 0.5,
+            FilterRouting: "auto",
+            ExtraRingmodProgs: new HashSet<int>(),
+            PercEvents: [new QuantizedEvent { Id = 2, R0 = 0, R1 = 2, Pitch = 36, RawDrumNote = 36, Vel = 96, Dyn = 0.7, Prog = 0, Trk = 9 }],
+            NumSids: 1,
+            SidModels: ["8580"],
+            StereoStage: "mono",
+            Layering: false,
+            MaxClustersOverride: null,
+            CachedState: null,
+            ReturnState: false);
+
+        var res = hook.AutotuneSongInstruments(req);
+        Assert.Equal(0, fallback.CallCount);
+        Assert.Empty(res.InstMap);
+        Assert.Empty(res.EventInstMap ?? new Dictionary<int, int>());
+        Assert.Empty(res.PercInstMap ?? new Dictionary<int, int>());
     }
 }

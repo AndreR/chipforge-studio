@@ -43,7 +43,7 @@ public static class SidFontSyncCommand
         if (string.IsNullOrWhiteSpace(sf2Path) && !ap.HasFlag("no-eval") && File.Exists(GmBankCommand.DefaultSf2))
             sf2Path = GmBankCommand.DefaultSf2;
 
-        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator = null;
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator = null;
         if (!ap.HasFlag("no-eval") && !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path))
         {
             uint rate = (uint)Math.Max(8000, ap.GetInt("rate", 48000));

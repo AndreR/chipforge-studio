@@ -2,6 +2,16 @@ using System.Globalization;
 
 namespace ChipForge.Core.SidFont;
 
+public readonly record struct SidFontCellLookup(
+    SidFontCell? Cell,
+    bool IsExactMatch,
+    SidFontCellAlias? ResolvedAlias,
+    bool IsSilentProbe);
+
+public readonly record struct SidFontResolvedCellLookup(
+    SidFontResolvedCell? Resolved,
+    bool IsSilentProbe);
+
 public sealed record SidFontResolvedCell(
     SidFontEntry Entry,
     SidFontCell Cell,
@@ -323,12 +333,16 @@ public sealed class SidFontStack
     {
         ArgumentNullException.ThrowIfNull(progs);
         string key = SidFontEntry.BuildComboProgramKey(progs);
-        var snap = _snapshot;
-        if (string.IsNullOrEmpty(key) || !snap.ByComboKey.TryGetValue(key, out var indexed) || indexed.Count == 0)
+        if (string.IsNullOrEmpty(key))
             return null;
 
+        var snap = _snapshot;
         if (targetMultispeed is null)
+        {
+            if (!snap.ByComboKey.TryGetValue(key, out var indexed) || indexed.Count == 0)
+                return null;
             return SelectWinnerWithMultispeed(indexed.Select(c => (c.Entry, c.Pack, c.Pack.GetActiveMultispeed())), null)?.Entry;
+        }
 
         return SelectWinnerWithMultispeed(
             EnumerateAllProfileEntries(snap.Packs, e =>
@@ -341,7 +355,7 @@ public sealed class SidFontStack
     /// Resolves a Bass+Drum combo slot (e.g. 36, 38, 48, 49) from the cascading stack.
     /// Matches <c>combo:{slotId}_*</c> or <c>combo:{slotId}</c> (later packs win unless user_locked).
     /// </summary>
-    public SidFontResolvedCell? ResolveComboSlot(int slotId, int? targetMultispeed = null)
+    public SidFontResolvedCellLookup LookupComboSlot(int slotId, int? targetMultispeed = null)
     {
         string comboPrefix = $"combo:{slotId}_";
         string comboExact = $"combo:{slotId}";
@@ -352,11 +366,45 @@ public sealed class SidFontStack
                 || entry.Id.Equals(comboExact, StringComparison.OrdinalIgnoreCase));
 
         if (SelectWinnerWithMultispeed(matches, targetMultispeed) is not var (winEntry, winPack))
-            return null;
-        var res = ResolveCell(winEntry, "mid", "any", "mid", "retrigger");
-        return res is { } r
-            ? new SidFontResolvedCell(winEntry, r.Cell, winPack, r.IsExactMatch, r.ResolvedAlias)
-            : null;
+            return default;
+        var res = LookupCellStatic(winEntry, "mid", "any", "mid", "retrigger");
+        if (res.IsSilentProbe)
+            return new SidFontResolvedCellLookup(null, true);
+        return res.Cell is not null
+            ? new SidFontResolvedCellLookup(new SidFontResolvedCell(winEntry, res.Cell, winPack, res.IsExactMatch, res.ResolvedAlias), false)
+            : default;
+    }
+
+    public SidFontResolvedCell? ResolveComboSlot(int slotId, int? targetMultispeed = null)
+        => LookupComboSlot(slotId, targetMultispeed).Resolved;
+
+    public SidFontCellLookup LookupCell(
+        SidFontEntry entry,
+        string targetReg,
+        string targetDur,
+        string targetVel = "mid",
+        string targetArt = "retrigger")
+        => LookupCellStatic(entry, targetReg, targetDur, targetVel, targetArt);
+
+    public SidFontResolvedCellLookup LookupEntryCell(
+        string entryId,
+        string register,
+        string duration,
+        string velocityBand,
+        string articulation,
+        int? targetMultispeed = null)
+    {
+        if (string.IsNullOrWhiteSpace(entryId))
+            return default;
+        if (ResolveById(entryId, targetMultispeed) is not var (entry, pack))
+            return default;
+
+        var res = LookupCellStatic(entry, register, duration, velocityBand, articulation);
+        if (res.IsSilentProbe)
+            return new SidFontResolvedCellLookup(null, true);
+        return res.Cell is not null
+            ? new SidFontResolvedCellLookup(new SidFontResolvedCell(entry, res.Cell, pack, res.IsExactMatch, res.ResolvedAlias), false)
+            : default;
     }
 
     public SidFontResolvedCell? ResolveEntryCell(
@@ -366,19 +414,9 @@ public sealed class SidFontStack
         string velocityBand,
         string articulation,
         int? targetMultispeed = null)
-    {
-        if (string.IsNullOrWhiteSpace(entryId))
-            return null;
-        if (ResolveById(entryId, targetMultispeed) is not var (entry, pack))
-            return null;
+        => LookupEntryCell(entryId, register, duration, velocityBand, articulation, targetMultispeed).Resolved;
 
-        var res = ResolveCell(entry, register, duration, velocityBand, articulation);
-        return res is { } r
-            ? new SidFontResolvedCell(entry, r.Cell, pack, r.IsExactMatch, r.ResolvedAlias)
-            : null;
-    }
-
-    public SidFontResolvedCell? ResolveGmProgram(
+    public SidFontResolvedCellLookup LookupGmProgram(
         int prog,
         string reg,
         string dur,
@@ -400,15 +438,26 @@ public sealed class SidFontStack
         }
 
         if (hit is not var (entry, pack))
-            return null;
+            return default;
 
-        var resolved = ResolveCell(entry, reg, dur, vel, art);
-        return resolved is null
-            ? null
-            : new SidFontResolvedCell(entry, resolved.Value.Cell, pack, resolved.Value.IsExactMatch, resolved.Value.ResolvedAlias);
+        var res = LookupCellStatic(entry, reg, dur, vel, art);
+        if (res.IsSilentProbe)
+            return new SidFontResolvedCellLookup(null, true);
+        return res.Cell is not null
+            ? new SidFontResolvedCellLookup(new SidFontResolvedCell(entry, res.Cell, pack, res.IsExactMatch, res.ResolvedAlias), false)
+            : default;
     }
 
-    public SidFontResolvedCell? ResolveGmPercussion(
+    public SidFontResolvedCell? ResolveGmProgram(
+        int prog,
+        string reg,
+        string dur,
+        string vel = "mid",
+        string art = "retrigger",
+        int? targetMultispeed = null)
+        => LookupGmProgram(prog, reg, dur, vel, art, targetMultispeed).Resolved;
+
+    public SidFontResolvedCellLookup LookupGmPercussion(
         int note,
         string vel = "mid",
         string art = "retrigger",
@@ -431,15 +480,25 @@ public sealed class SidFontStack
             hit = TryLookup(0);
 
         if (hit is not var (entry, pack))
-            return null;
+            return default;
 
-        var resolved = ResolveCell(entry, "any", "short", vel, art);
-        return resolved is null
-            ? null
-            : new SidFontResolvedCell(entry, resolved.Value.Cell, pack, resolved.Value.IsExactMatch, resolved.Value.ResolvedAlias);
+        var res = LookupCellStatic(entry, "any", "short", vel, art);
+        if (res.IsSilentProbe)
+            return new SidFontResolvedCellLookup(null, true);
+        return res.Cell is not null
+            ? new SidFontResolvedCellLookup(new SidFontResolvedCell(entry, res.Cell, pack, res.IsExactMatch, res.ResolvedAlias), false)
+            : default;
     }
 
-    public static (SidFontCell Cell, bool IsExactMatch, SidFontCellAlias? ResolvedAlias)? ResolveCell(
+    public SidFontResolvedCell? ResolveGmPercussion(
+        int note,
+        string vel = "mid",
+        string art = "retrigger",
+        int? targetMultispeed = null,
+        int drumKit = 0)
+        => LookupGmPercussion(note, vel, art, targetMultispeed, drumKit).Resolved;
+
+    public static SidFontCellLookup LookupCellStatic(
         SidFontEntry entry,
         string targetReg,
         string targetDur,
@@ -448,7 +507,7 @@ public sealed class SidFontStack
     {
         ArgumentNullException.ThrowIfNull(entry);
         if (entry.Cells.Count == 0)
-            return null;
+            return default;
 
         string reg = string.IsNullOrWhiteSpace(targetReg) ? "mid" : targetReg.Trim().ToLowerInvariant();
         string dur = string.IsNullOrWhiteSpace(targetDur) ? "any" : targetDur.Trim().ToLowerInvariant();
@@ -458,17 +517,29 @@ public sealed class SidFontStack
         // 1. Exact cell match
         SidFontCell? exact = FindExactCell(entry.Cells, reg, dur, vel, art);
         if (exact is not null)
-            return (exact, true, null);
+            return new SidFontCellLookup(exact, true, null, false);
 
+        // 2. Explicit alias lookup (up to 5 hops with cycle detection)
         var chain = ResolveAliasChain(entry, reg, dur, vel, art);
         if (chain.IsSilentProbe)
-            return null;
+            return new SidFontCellLookup(null, false, chain.FirstAlias, true);
         if (chain.Target is not null)
-            return (chain.Target, false, chain.FirstAlias);
+            return new SidFontCellLookup(chain.Target, false, chain.FirstAlias, false);
 
         // 3. Heuristic fallback
         SidFontCell? fallback = SelectBestCell(entry.Cells, reg, dur, vel, art);
-        return fallback is null ? null : (fallback, false, null);
+        return fallback is null ? default : new SidFontCellLookup(fallback, false, null, false);
+    }
+
+    public static (SidFontCell Cell, bool IsExactMatch, SidFontCellAlias? ResolvedAlias)? ResolveCell(
+        SidFontEntry entry,
+        string targetReg,
+        string targetDur,
+        string targetVel = "mid",
+        string targetArt = "retrigger")
+    {
+        var r = LookupCellStatic(entry, targetReg, targetDur, targetVel, targetArt);
+        return r.Cell is null ? null : (r.Cell, r.IsExactMatch, r.ResolvedAlias);
     }
 
     private static (SidFontCell? Target, SidFontCellAlias? FirstAlias, bool IsSilentProbe) ResolveAliasChain(
@@ -552,49 +623,6 @@ public sealed class SidFontStack
             return false;
 
         return ResolveAliasChain(entry, reg, dur, vel, art).IsSilentProbe;
-    }
-
-    public bool IsSilentProbeEntryCell(
-        string entryId,
-        string register,
-        string duration,
-        string velocityBand,
-        string articulation,
-        int? targetMultispeed = null)
-        => !string.IsNullOrWhiteSpace(entryId)
-            && ResolveById(entryId, targetMultispeed) is var (entry, _)
-            && IsSilentProbeAlias(entry, register, duration, velocityBand, articulation);
-
-    public bool IsSilentProbeGmProgram(
-        int prog,
-        string reg,
-        string dur,
-        string vel = "mid",
-        string art = "retrigger",
-        int? targetMultispeed = null)
-    {
-        var snap = _snapshot;
-        var hit = targetMultispeed is null
-            ? (snap.ByGmProgram.TryGetValue(prog, out var h) ? h : ((SidFontEntry, SidFontFile)?)null)
-            : SelectWinnerWithMultispeed(EnumerateAllProfileEntries(snap.Packs, e => e.GmProgram == prog), targetMultispeed);
-        return hit is var (entry, _) && IsSilentProbeAlias(entry, reg, dur, vel, art);
-    }
-
-    public bool IsSilentProbeGmPercussion(
-        int note,
-        string vel = "mid",
-        string art = "retrigger",
-        int? targetMultispeed = null,
-        int drumKit = 0)
-    {
-        var snap = _snapshot;
-        int kit = Math.Clamp(drumKit, 0, 127);
-        (SidFontEntry Entry, SidFontFile Pack)? TryLookup(int k)
-            => targetMultispeed is null
-                ? (snap.ByGmPercKey.TryGetValue((k, note), out var h) ? h : null)
-                : SelectWinnerWithMultispeed(EnumerateAllProfileEntries(snap.Packs, e => e.GmPercNote == note && (e.GmDrumKit ?? 0) == k), targetMultispeed);
-        var hit = TryLookup(kit) ?? (kit > 0 ? TryLookup(0) : null);
-        return hit is var (entry, _) && IsSilentProbeAlias(entry, "any", "short", vel, art);
     }
 
     private static bool TryGetAliasIgnoreCase(
