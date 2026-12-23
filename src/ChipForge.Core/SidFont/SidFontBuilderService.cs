@@ -763,13 +763,10 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                         if (existingCell is not null)
                         {
-                            float oldBest = existingCell.Tiers.Min(t => t.Loss);
-                            bool hasZeroTier = oldBest <= 0f || !float.IsFinite(oldBest);
-                            bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
-                            bool skipCell = ShouldSkipExistingCellForMode(
-                                hasZeroTier, options.AutoTrainer, hasInheritedTier, oldBest, improveAbove,
+                            var (oldBest, skipCell) = EvaluateExistingCellSkip(
+                                existingCell, options.AutoTrainer, improveAbove,
                                 deviationFiltered, cellDeviation, deviationMin,
-                                improve, resume, options.BucketDrainOnly, maxRestarts, existingCell.TotalRestarts);
+                                improve, resume, options.BucketDrainOnly, maxRestarts);
 
                             if (skipCell)
                             {
@@ -1008,13 +1005,10 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                             if (existingCell is not null)
                             {
-                                float oldBest = existingCell.Tiers.Min(t => t.Loss);
-                                bool hasZeroTier = oldBest <= 0f || !float.IsFinite(oldBest);
-                                bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
-                                bool skipCell = ShouldSkipExistingCellForMode(
-                                    hasZeroTier, options.AutoTrainer, hasInheritedTier, oldBest, improveAbove,
+                                var (oldBest, skipCell) = EvaluateExistingCellSkip(
+                                    existingCell, options.AutoTrainer, improveAbove,
                                     deviationFiltered, cellDeviation, deviationMin,
-                                    improve, resume, options.BucketDrainOnly, maxRestarts, existingCell.TotalRestarts);
+                                    improve, resume, options.BucketDrainOnly, maxRestarts);
 
                                 if (skipCell)
                                 {
@@ -1162,14 +1156,12 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                 if (existingDrumCell is not null)
                 {
-                    bool hasZeroDrumTier = existingDrumCell.Tiers.Any(t => !float.IsFinite(t.Loss) || t.Loss <= 0f);
-                    bool hasInheritedDrumTier = existingDrumCell.Tiers.Any(t => t.IsInherited);
-                    bool skipDrum = ShouldSkipExistingCellForMode(
-                        hasZeroDrumTier, options.AutoTrainer, hasInheritedDrumTier, existingLoss!.Value, improveAbove,
+                    var (_, skipDrum) = EvaluateExistingCellSkip(
+                        existingDrumCell, options.AutoTrainer, improveAbove,
                         deviationFiltered: options.AutoTrainer && options.DeviationMin > 0f,
                         cellDeviation: existingLoss!.Value,
                         deviationMin: options.DeviationMin,
-                        improve, resume, options.BucketDrainOnly, maxRestarts, existingDrumCell.TotalRestarts);
+                        improve, resume, options.BucketDrainOnly, maxRestarts);
                     if (skipDrum)
                     {
                         planSlots.Add(new SidFontClusterSlot(
@@ -1890,6 +1882,46 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
         }
         return diffs;
+    }
+
+    internal static (float OldBest, bool Skip) EvaluateExistingCellSkip(
+        SidFontCell cell,
+        bool autoTrainer,
+        float improveAbove,
+        bool deviationFiltered,
+        float cellDeviation,
+        float deviationMin,
+        bool improve,
+        bool resume,
+        bool bucketDrainOnly,
+        int maxRestarts)
+    {
+        float oldBest = float.PositiveInfinity;
+        float oldWorst = float.NegativeInfinity;
+        bool hasZeroTier = false;
+        bool hasInheritedTier = false;
+        foreach (var t in cell.Tiers)
+        {
+            if (!float.IsFinite(t.Loss) || t.Loss <= 0f)
+                hasZeroTier = true;
+            if (float.IsFinite(t.Loss))
+            {
+                if (t.Loss < oldBest) oldBest = t.Loss;
+                if (t.Loss > oldWorst) oldWorst = t.Loss;
+            }
+            if (t.IsInherited)
+                hasInheritedTier = true;
+        }
+        if (!float.IsFinite(oldBest)) oldBest = 0f;
+        if (!float.IsFinite(oldWorst)) oldWorst = oldBest;
+        // Per-tier --improve-above: evaluate against the worst tier so a single healthy tier
+        // never hides a catastrophic outlier tier (e.g. dry_1v = 85.3 while same_chip_2v = 1.1).
+        float evalLoss = improveAbove > 0f ? oldWorst : oldBest;
+        bool skip = ShouldSkipExistingCellForMode(
+            hasZeroTier, autoTrainer, hasInheritedTier, evalLoss, improveAbove,
+            deviationFiltered, cellDeviation, deviationMin,
+            improve, resume, bucketDrainOnly, maxRestarts, cell.TotalRestarts);
+        return (oldBest, skip);
     }
 
     internal static bool ShouldSkipExistingCellForMode(
