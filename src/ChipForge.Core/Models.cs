@@ -112,6 +112,8 @@ public sealed class QuantizedEvent
     public double? OrigDyn { get; set; }
     public int? OrigVel { get; set; }
     public int? RollStepFrames { get; set; }
+    /// <summary>Number of simultaneous same-program MIDI tracks merged into this event via unison/shadow consolidation.</summary>
+    public int UnisonLayerCount { get; set; } = 1;
 
     public QuantizedEvent Clone() => new()
     {
@@ -169,6 +171,7 @@ public sealed class QuantizedEvent
         OrigDyn = OrigDyn,
         OrigVel = OrigVel,
         RollStepFrames = RollStepFrames,
+        UnisonLayerCount = UnisonLayerCount,
     };
 }
 

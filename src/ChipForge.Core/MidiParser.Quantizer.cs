@@ -775,11 +775,25 @@ public static partial class MidiParser
                             }
                             if (matchedEd is not null)
                             {
-                                matchedEd.Dyn = Math.Max(matchedEd.Dyn, es.Dyn);
+                                bool sameProgShadow = matchedEd.Prog == es.Prog && matchedEd.R0 == es.R0;
+                                double edOrigDyn = matchedEd.OrigDyn ?? matchedEd.Dyn;
+                                double esOrigDyn = es.OrigDyn ?? es.Dyn;
+                                matchedEd.Dyn = sameProgShadow
+                                    ? CombineUnisonEnergy(matchedEd.Dyn, es.Dyn)
+                                    : Math.Max(matchedEd.Dyn, es.Dyn);
+                                matchedEd.OrigDyn = sameProgShadow
+                                    ? CombineUnisonEnergy(edOrigDyn, esOrigDyn)
+                                    : Math.Max(edOrigDyn, esOrigDyn);
+                                if (sameProgShadow)
+                                    matchedEd.UnisonLayerCount += Math.Max(1, es.UnisonLayerCount);
                                 foreach (var (pK, vK) in es.ProgVels)
                                     matchedEd.ProgVels[pK] = Math.Max(matchedEd.ProgVels.GetValueOrDefault(pK, 0), vK);
                                 foreach (var (pK, dK) in es.ProgDyns)
-                                    matchedEd.ProgDyns[pK] = Math.Max(matchedEd.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+                                {
+                                    matchedEd.ProgDyns[pK] = sameProgShadow && matchedEd.ProgDyns.TryGetValue(pK, out double exD)
+                                        ? CombineUnisonEnergy(exD, dK)
+                                        : Math.Max(matchedEd.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+                                }
                             }
                             else
                             {
@@ -952,6 +966,8 @@ public static partial class MidiParser
                                     matchedEa.OrigDyn = sameProgShadow
                                         ? CombineUnisonEnergy(eaOrigDyn, ebOrigDyn)
                                         : Math.Max(eaOrigDyn, ebOrigDyn);
+                                    if (sameProgShadow && matchedEa.R0 == eb.R0)
+                                        matchedEa.UnisonLayerCount += Math.Max(1, eb.UnisonLayerCount);
                                     matchedEa.Vel = Math.Max(matchedEa.Vel, eb.Vel);
                                     matchedEa.Progs.UnionWith(eb.Progs);
                                     foreach (var (pK, vK) in eb.ProgVels)
@@ -1287,6 +1303,8 @@ public static partial class MidiParser
             ex.OrigDyn = sameProgUnison
                 ? CombineUnisonEnergy(exOrigDyn, evOrigDyn)
                 : Math.Max(exOrigDyn, evOrigDyn);
+            if (sameProgUnison && ex.R0 == ev.R0)
+                ex.UnisonLayerCount += Math.Max(1, ev.UnisonLayerCount);
 
             ex.Cc1 = Math.Max(ex.Cc1, ev.Cc1);
             if (ex.Pb == 0 && ev.Pb != 0)
@@ -1515,6 +1533,8 @@ public static partial class MidiParser
         matchedLo.OrigDyn = sameProgOct
             ? CombineUnisonEnergy(loOrigDyn, evOrigDyn)
             : Math.Max(loOrigDyn, evOrigDyn);
+        if (sameProgOct && matchedLo.R0 == ev.R0)
+            matchedLo.UnisonLayerCount += Math.Max(1, ev.UnisonLayerCount);
         foreach (var (pK, vK) in ev.ProgVels)
             matchedLo.ProgVels[pK] = Math.Max(matchedLo.ProgVels.GetValueOrDefault(pK, 0), vK);
         foreach (var (pK, dK) in ev.ProgDyns)

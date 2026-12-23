@@ -1956,6 +1956,7 @@ public static partial class ChannelAllocator
 
                                 bool isSustAdInst = insDef.BaseS >= 4 &&
                                                     !insDef.IsPercussion;
+                                bool slowDecayForSustain = false;
                                 if (isSustAdInst && ev.Dyn < 0.48)
                                 {
                                     if (!slowAttackForNote && baseA >= 3 && insDef.BaseS >= 8)
@@ -2015,11 +2016,21 @@ public static partial class ChannelAllocator
                                     }
                                 }
 
+                                // On slow-decay patches (e.g. AD=3E, D=14=15 s) short notes never leave the 0xFF
+                                // peak, so 6xy (CmdSetSr) delivers ~0 dB attenuation. Physically tighten Decay
+                                // toward the requested Sustain attenuation when the envelope lags behind it.
+                                if (isSustAdInst && scaledS < insDef.BaseS
+                                    && TryTightenSlowDecayForSustain(targetA, targetD, insDef.BaseS, scaledS, evDurS) is { } tightenedD)
+                                {
+                                    targetD = tightenedD;
+                                    slowDecayForSustain = true;
+                                }
+
                                 if (targetA != baseA || targetD < baseD)
                                 {
                                     byte softAd = (byte)((targetA << 4) | targetD);
                                     int maxCloneCap = maxRamBytes is not null ? 56 : byte.MaxValue;
-                                    if ((slowAttackForNote || (isSustAdInst && ev.Dyn < 0.48)) &&
+                                    if ((slowAttackForNote || slowDecayForSustain || (isSustAdInst && ev.Dyn < 0.48)) &&
                                         chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr &&
                                         usedInstSet.Count < maxCloneCap && instruments.Count < byte.MaxValue && srCloneCache.Count < 12)
                                     {
@@ -2055,7 +2066,7 @@ public static partial class ChannelAllocator
                                         scaledS = insDef.BaseS;
                                     }
                                     else if (chRows[tCh][r].Cmd == Gt2Constants.CmdNone
-                                        || (slowAttackForNote && chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr))
+                                        || ((slowAttackForNote || slowDecayForSustain) && chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr))
                                     {
                                         if (chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr)
                                             scaledS = EffectiveBaseS(insDef); // 5xy replaces 6xy, so keep ev.OrigSr aligned with emitted hardware sustain.
@@ -2252,17 +2263,73 @@ public static partial class ChannelAllocator
 
                             if (scaledSCont < insDefS.BaseS)
                             {
-                                chRows[ch][r].Cmd = Gt2Constants.CmdSetSr;
-                                chRows[ch][r].Data = (byte)((scaledSCont << 4) | insDefS.BaseR);
-                                sEv.OrigSr = scaledSCont < effBaseSCont ? chRows[ch][r].Data : (byte)0;
+                                int baseAS = (insDefS.Ad >> 4) & 0x0F;
+                                int baseDS = insDefS.Ad & 0x0F;
+                                double sEvDurS = Math.Max(1, sEv.R1 - r) * secPerRow;
+                                byte srArgS = (byte)((scaledSCont << 4) | insDefS.BaseR);
+                                if (!insDefS.IsPercussion && !insDefS.IsChord
+                                    && TryTightenSlowDecayForSustain(baseAS, baseDS, insDefS.BaseS, scaledSCont, sEvDurS) is { } tightenedDS)
+                                {
+                                    byte softAdS = (byte)((baseAS << 4) | tightenedDS);
+                                    int maxCloneCapS = maxRamBytes is not null ? 56 : byte.MaxValue;
+                                    if (usedInstSet.Count < maxCloneCapS && instruments.Count < byte.MaxValue && srCloneCache.Count < 12)
+                                    {
+                                        var ckSrAdS = (instS, softAdS, srArgS);
+                                        if (!srCloneCache.TryGetValue(ckSrAdS, out int cidS))
+                                        {
+                                            var cloneInsS = insDefS.Clone();
+                                            cloneInsS.Id = instruments.Count + 1;
+                                            cloneInsS.Ad = softAdS;
+                                            cloneInsS.Sr = srArgS;
+                                            cloneInsS.PrimaryLayerVol = 15;
+                                            cloneInsS.BakedFromInstId = insDefS.BakedFromInstId > 0 ? insDefS.BakedFromInstId : instS;
+                                            cloneInsS.DualLayerInstId = 0;
+                                            cloneInsS.ExtraLayers = null;
+                                            cloneInsS.IsMelodicClone = true;
+                                            instruments.Add(cloneInsS);
+                                            cidS = cloneInsS.Id;
+                                            if (cloneInsS.LufsProfile is not null)
+                                                songLufsProfile[cidS.ToString()] = cloneInsS.LufsProfile;
+                                            instMaxWtRel[cidS] = instMaxWtRel.GetValueOrDefault(instS, 0);
+                                            if (cantabileSlurInsts.Contains(instS))
+                                                cantabileSlurInsts.Add(cidS);
+                                            srCloneCache[ckSrAdS] = cidS;
+                                        }
+                                        instS = cidS;
+                                        insDefS = instruments[instS - 1];
+                                        usedInstSet.Add(instS);
+                                        chRows[ch][r].Inst = (byte)instS;
+                                        chRows[ch][r].Cmd = Gt2Constants.CmdNone;
+                                        chRows[ch][r].Data = 0;
+                                        sEv.OrigSr = 0;
+                                        curSoundingAd[ch] = softAdS;
+                                        curSoundingSr[ch] = srArgS;
+                                    }
+                                    else
+                                    {
+                                        chRows[ch][r].Cmd = Gt2Constants.CmdSetAd;
+                                        chRows[ch][r].Data = softAdS;
+                                        sEv.OrigSr = 0;
+                                        curSoundingAd[ch] = softAdS;
+                                        curSoundingSr[ch] = insDefS.Sr;
+                                    }
+                                }
+                                else
+                                {
+                                    chRows[ch][r].Cmd = Gt2Constants.CmdSetSr;
+                                    chRows[ch][r].Data = srArgS;
+                                    sEv.OrigSr = scaledSCont < effBaseSCont ? srArgS : (byte)0;
+                                    curSoundingAd[ch] = insDefS.Ad;
+                                    curSoundingSr[ch] = srArgS;
+                                }
                             }
                             else
                             {
                                 sEv.OrigSr = 0;
+                                curSoundingAd[ch] = insDefS.Ad;
+                                curSoundingSr[ch] = insDefS.Sr;
                             }
                             curSoundingInst[ch] = instS;
-                            curSoundingAd[ch] = insDefS.Ad;
-                            curSoundingSr[ch] = chRows[ch][r].Cmd == Gt2Constants.CmdSetSr ? chRows[ch][r].Data : insDefS.Sr;
                             curSoundingHasAdSr[ch] = true;
                         }
 
@@ -3828,5 +3895,23 @@ public static partial class ChannelAllocator
                 soundingEvents.Add(new SoundingEvent(spanR0, totalRows, c, curEvS.Dyn, curEvS.Prog, curEvS.Pitch));
         }
         return soundingEvents;
+    }
+
+    internal static int? TryTightenSlowDecayForSustain(int targetA, int curD, int baseS, int scaledS, double evDurS)
+    {
+        if (baseS < 4 || scaledS >= baseS || curD <= 3 || evDurS <= FilterMaskAndCoherencePrimitives.SidAttackSecTable[Math.Clamp(targetA, 0, 15)])
+            return null;
+        double targetDropDb = 20.0 * Math.Log10(baseS / Math.Max(1.0, scaledS));
+        double curDropDb = FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(targetA, curD, scaledS, evDurS);
+        if (curDropDb >= targetDropDb - 2.0)
+            return null;
+        int chosenD = curD;
+        for (int candD = curD - 1; candD >= 3; candD--)
+        {
+            chosenD = candD;
+            if (FilterMaskAndCoherencePrimitives.EstimateSidDecayDropDb(targetA, candD, scaledS, evDurS) >= targetDropDb - 0.5)
+                break;
+        }
+        return chosenD < curD ? chosenD : null;
     }
 }

@@ -458,7 +458,9 @@ public static class SidFontPostOptimizer
 
         const uint ProbeSr = 22050;
         var trackSf2Lufs = new Dictionary<int, double>();
+        var trackSf2DropDb = new Dictionary<int, double>();
         var trackSidLufs = new Dictionary<int, double>();
+        var trackMasterVolDb = new Dictionary<int, double>();
         var trackProbeCtx = new Dictionary<int, (int Pitch, float Gate, float Dyn, bool Is6581)>();
         var trackChipByIdx = new Dictionary<int, int>();
         var instOwnerTracks = new Dictionary<int, HashSet<int>>();
@@ -552,6 +554,35 @@ public static class SidFontPostOptimizer
             double sf2Db = LoudnessProfiler.MeasureNoteEffectiveLufs(rawSf2, ProbeSr);
             if (!double.IsFinite(sf2Db) || sf2Db <= -59.0)
                 continue;
+            // Peak-to-body envelope drop (dB) matching EstimateSidDecayDropDb: take the loudest 15 ms
+            // sub-window inside [0..0.06s] so fast attack+decay transients are never blurred with sustain.
+            double sf2EarlyPeakDb = double.NegativeInfinity;
+            double earlyLimit = Math.Min(0.06, medGate);
+            if (earlyLimit > 0.015)
+            {
+                for (double ws = 0.0; ws < earlyLimit - 0.005; ws += 0.015)
+                {
+                    double we = Math.Min(earlyLimit, ws + 0.015);
+                    double winDb = LoudnessProfiler.MeasureNoteEffectiveLufs(rawSf2, ProbeSr, ws, we);
+                    if (double.IsFinite(winDb) && winDb > sf2EarlyPeakDb)
+                        sf2EarlyPeakDb = winDb;
+                }
+            }
+            if (!double.IsFinite(sf2EarlyPeakDb))
+                sf2EarlyPeakDb = LoudnessProfiler.MeasureNoteEffectiveLufs(rawSf2, ProbeSr, 0.0, earlyLimit);
+            double sf2BodyDb = medGate > 0.08
+                ? LoudnessProfiler.MeasureNoteEffectiveLufs(rawSf2, ProbeSr, 0.06, medGate)
+                : sf2EarlyPeakDb;
+            double sf2Drop = (double.IsFinite(sf2EarlyPeakDb) && double.IsFinite(sf2BodyDb))
+                ? Math.Max(0.0, sf2EarlyPeakDb - sf2BodyDb)
+                : 0.0;
+            trackSf2DropDb[trk] = sf2Drop;
+            // Account for simultaneous same-program MIDI unison/shadow doubles collapsed into one event
+            // (e.g. 2x SynthBrass 1 / Trumpet -> +3.0 dB incoherent RMS energy) so Pass 2 does not
+            // over-attenuate doubled lead melodies to match a single unstacked SF2 probe.
+            int medUnisonCount = Math.Max(1, evs.Select(e => e.UnisonLayerCount).OrderBy(u => u).ElementAt(evs.Count / 2));
+            if (medUnisonCount > 1)
+                sf2Db += 10.0 * Math.Log10(medUnisonCount);
 
             var instDef = instruments[domInstId - 1];
             int chipIdx = 0;
@@ -594,7 +625,11 @@ public static class SidFontPostOptimizer
                         var vols = evs.Select(e => ResolveMasterVolAtRow(chipIdx, e.R0)).OrderBy(v => v).ToList();
                         byte medMasterVol = vols[vols.Count / 2];
                         if (medMasterVol < 15)
-                            sidDb += 20.0 * Math.Log10(medMasterVol / 15.0);
+                        {
+                            double mvDb = 20.0 * Math.Log10(medMasterVol / 15.0);
+                            sidDb += mvDb;
+                            trackMasterVolDb[trk] = mvDb;
+                        }
                     }
                     trackSf2Lufs[trk] = sf2Db;
                     trackSidLufs[trk] = sidDb;
@@ -685,23 +720,31 @@ public static class SidFontPostOptimizer
         var minExcessByInstId = new Dictionary<int, double>();
         var probeCtxByInstId = new Dictionary<int, (int Pitch, float Gate, float Dyn, bool Is6581)>();
         var propagatedGateByInstId = new Dictionary<int, float>();
-        void ConstrainInstExcess(int id, double excess, (int Pitch, float Gate, float Dyn, bool Is6581)? ctx, float? srcGate = null)
+        var instSf2DropDb = new Dictionary<int, double>();
+        void ConstrainInstExcess(int id, double excess, (int Pitch, float Gate, float Dyn, bool Is6581)? ctx, float? srcGate = null, double? sf2DropVal = null)
         {
             if (id < 1 || id > instruments.Count)
                 return;
             if (minExcessByInstId.TryGetValue(id, out double cur))
             {
-                if (excess < cur)
+                if (excess < cur - 1e-9)
                 {
                     minExcessByInstId[id] = excess;
                     if (ctx is { } c) probeCtxByInstId[id] = c;
+                    else probeCtxByInstId.Remove(id);
                     if (srcGate is { } sg) propagatedGateByInstId[id] = sg;
                     else propagatedGateByInstId.Remove(id);
+                    if (sf2DropVal is { } sd) instSf2DropDb[id] = sd;
+                    else instSf2DropDb.Remove(id);
                 }
                 else if (Math.Abs(excess - cur) <= 1e-9 && srcGate is { } sgTie
                     && (!propagatedGateByInstId.TryGetValue(id, out float curGate) || sgTie > curGate))
                 {
                     propagatedGateByInstId[id] = sgTie;
+                    if (ctx is { } cTie) probeCtxByInstId[id] = cTie;
+                    else probeCtxByInstId.Remove(id);
+                    if (sf2DropVal is { } sdTie) instSf2DropDb[id] = sdTie;
+                    else instSf2DropDb.Remove(id);
                 }
             }
             else
@@ -709,6 +752,7 @@ public static class SidFontPostOptimizer
                 minExcessByInstId[id] = excess;
                 if (ctx is { } c) probeCtxByInstId[id] = c;
                 if (srcGate is { } sg) propagatedGateByInstId[id] = sg;
+                if (sf2DropVal is { } sd) instSf2DropDb[id] = sd;
             }
         }
 
@@ -736,21 +780,55 @@ public static class SidFontPostOptimizer
                     : null;
 
             float? ownGate = instMedianGateById.TryGetValue(instId, out float foundOwnGate) ? foundOwnGate : null;
-            ConstrainInstExcess(instId, minExcess, ownerCtx, ownGate);
+            double? ownerSf2Drop = governingTrk >= 0 && trackSf2DropDb.TryGetValue(governingTrk, out double foundDrop) ? foundDrop : null;
+            ConstrainInstExcess(instId, minExcess, ownerCtx, ownGate, ownerSf2Drop);
 
             // Propagate constraint deterministically to DryTwin and sub-layers so shared targets
             // take the minimum across all referencing primaries regardless of dictionary order.
             // Pass 2 handles PrimaryLayerVol < 15 continuously via EffectiveS(candS) canonicalization.
-            if (dryTwinMap is not null && dryTwinMap.TryGetValue(instId, out var dryFb))
-                ConstrainInstExcess(dryFb.DryInstId, minExcess, ownerCtx, ownGate);
+            if (dryTwinMap is not null && dryTwinMap.TryGetValue(instId, out var dryFb)
+                && dryFb.DryInstId >= 1 && dryFb.DryInstId <= instruments.Count)
+            {
+                double dryExcess = minExcess;
+                if (ownerCtx is { } dCtx && governingTrk >= 0 && trackSf2Lufs.TryGetValue(governingTrk, out double gSf2Db))
+                {
+                    try
+                    {
+                        var dryDef = instruments[dryFb.DryInstId - 1];
+                        var (dryGenome, dryFilter, _, _) = GenomeTables.ReadGenomeDetailed(dryDef, tables, multispeed);
+                        if (dryDef.PrimaryLayerVol is >= 1 and < 15)
+                        {
+                            int bS = (dryGenome.Sr >> 4) & 0x0F;
+                            int bR = dryGenome.Sr & 0x0F;
+                            if (bS > 0)
+                            {
+                                int scS = Math.Max(1, Math.Min(bS, (int)(bS * (dryDef.PrimaryLayerVol / 15.0) + 0.5)));
+                                dryGenome.Sr = (byte)((scS << 4) | bR);
+                            }
+                        }
+                        double drySidDb = LoudnessProfiler.MeasureGenomeEffectiveLufs(
+                            in dryGenome, in dryFilter, dCtx.Pitch, dCtx.Gate, dCtx.Is6581, multispeed, ProbeSr, velocityDyn: dCtx.Dyn);
+                        if (double.IsFinite(drySidDb) && drySidDb > -59.0)
+                        {
+                            drySidDb += trackMasterVolDb.GetValueOrDefault(governingTrk, 0.0);
+                            dryExcess = Math.Max(0.0, (drySidDb - gSf2Db) - anchorOffset);
+                        }
+                    }
+                    catch
+                    {
+                        // Keep primary minExcess if dry-twin measurement fails.
+                    }
+                }
+                ConstrainInstExcess(dryFb.DryInstId, dryExcess, ownerCtx, ownGate, ownerSf2Drop);
+            }
 
             var primaryIns = instruments[instId - 1];
             if (primaryIns.DualLayerInstId is int dlId && dlId >= 1 && dlId <= instruments.Count)
-                ConstrainInstExcess(dlId, minExcess, ownerCtx, ownGate);
+                ConstrainInstExcess(dlId, minExcess, ownerCtx, ownGate, ownerSf2Drop);
             if (primaryIns.ExtraLayers is { Count: > 0 } extras)
             {
                 foreach (var exLayer in extras)
-                    ConstrainInstExcess(exLayer.InstId, minExcess, ownerCtx, ownGate);
+                    ConstrainInstExcess(exLayer.InstId, minExcess, ownerCtx, ownGate, ownerSf2Drop);
             }
         }
 
@@ -933,6 +1011,53 @@ public static class SidFontPostOptimizer
                         {
                             break;
                         }
+                    }
+                    // Symmetric continuous L2 loudness+envelope balance: lowering S on a MOS SID cannot
+                    // lower the 0 dB A+D peak, so pushing flat-envelope instruments (brass/organ/guitar)
+                    // down to S=1..3 creates a massive 17..24 dB needle spike. Pull (D, S) back whenever
+                    // doing so reduces total (loudnessErr^2 + envelopeDropErr^2), comparing peak-to-body
+                    // drops on both sides (SF2 max-15ms-early minus body RMS vs. SID hardware ADSR peak-to-end).
+                    if (instSf2DropDb.TryGetValue(instId, out double refSf2DropDb))
+                    {
+                        double JointL2Cost(int candD, int candEffS, double candDropDb)
+                        {
+                            double loudErr = Math.Max(0.0, candDropDb) - attenDb;
+                            int runS = Math.Clamp((int)(candEffS * ctx.Dyn + 0.5), 1, candEffS);
+                            double sidDropDb = FilterMaskAndCoherencePrimitives.EstimateSidPeak15MsToBodyDropDb(baseA, candD, runS, ctx.Gate);
+                            double envErr = sidDropDb - refSf2DropDb;
+                            return (loudErr * loudErr) + (envErr * envErr);
+                        }
+
+                        // Full 2D scan over the small discrete (D, S) nibble space to find the true
+                        // joint optimum (no greedy stalls on quantization plateaus or 2x1D diagonal misses).
+                        double bestCost = JointL2Cost(targetD, targetEffS, dropDb);
+                        int bestEffS = targetEffS;
+                        int bestD = targetD;
+                        double bestDrop = dropDb;
+
+                        for (int candD = targetD; candD <= baseD; candD++)
+                        {
+                            for (int candEffS = targetEffS; candEffS <= baseEffS; candEffS++)
+                            {
+                                if (candD == targetD && candEffS == targetEffS)
+                                    continue;
+                                double candDrop = candEffS == baseEffS && candD == baseD
+                                    ? 0.0
+                                    : MeasureCandidateDropDb(candD, candEffS);
+                                double candCost = JointL2Cost(candD, candEffS, candDrop);
+                                if (candCost < bestCost - 1e-6)
+                                {
+                                    bestCost = candCost;
+                                    bestEffS = candEffS;
+                                    bestD = candD;
+                                    bestDrop = candDrop;
+                                }
+                            }
+                        }
+
+                        targetEffS = bestEffS;
+                        targetD = bestD;
+                        dropDb = bestDrop;
                     }
                     achievedDropDb = Math.Max(0.0, dropDb);
                 }

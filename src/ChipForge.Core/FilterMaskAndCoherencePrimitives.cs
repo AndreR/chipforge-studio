@@ -598,6 +598,47 @@ internal static class FilterMaskAndCoherencePrimitives
     }
 
     /// <summary>
+    /// Computes the analytical MOS 6581/8580 early-peak-to-body envelope drop (dB) matching the
+    /// SF2 reference definition: loudest 15 ms RMS sub-window in <c>[0..min(0.06s, gate)]</c>
+    /// minus body RMS in <c>[0.06s..gate]</c>. Returns <c>0.0</c> for <c>gate &lt;= 0.08s</c> or
+    /// slow-attack pads still rising past 60 ms.
+    /// </summary>
+    internal static double EstimateSidPeak15MsToBodyDropDb(int baseA, int baseD, int baseS, double gateSec)
+    {
+        if (!double.IsFinite(gateSec) || gateSec <= 0.08)
+            return 0.0;
+
+        double WindowRms(double t0, double t1, int steps)
+        {
+            if (t1 <= t0)
+                return 0.0;
+            double sumSq = 0.0;
+            double dt = (t1 - t0) / steps;
+            for (int i = 0; i < steps; i++)
+            {
+                double t = t0 + (i + 0.5) * dt;
+                double lvl = EstimateSidEnvelopeLevelAtGateOff(baseA, baseD, baseS, t);
+                sumSq += lvl * lvl;
+            }
+            return Math.Sqrt(sumSq / steps);
+        }
+
+        double earlyLimit = Math.Min(0.06, gateSec);
+        double earlyPeakRms = 0.0;
+        for (double ws = 0.0; ws < earlyLimit - 0.005; ws += 0.015)
+        {
+            double we = Math.Min(earlyLimit, ws + 0.015);
+            double rms = WindowRms(ws, we, 6);
+            if (rms > earlyPeakRms)
+                earlyPeakRms = rms;
+        }
+        double bodyRms = WindowRms(0.06, gateSec, 24);
+        if (earlyPeakRms <= 1e-6 || bodyRms <= 1e-6)
+            return 0.0;
+        return Math.Max(0.0, 20.0 * Math.Log10(earlyPeakRms / bodyRms));
+    }
+
+    /// <summary>
     /// Predicts the audible MOS 6581/8580 release-tail duration (in seconds) after a gate of
     /// <paramref name="gateSec"/> seconds, walking the exact 6-segment LFSR exponential divider
     /// down to the final segment boundary (<c>level = 6.0</c>, ≈ -32.5 dB).

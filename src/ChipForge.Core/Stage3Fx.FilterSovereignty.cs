@@ -181,15 +181,16 @@ public static partial class Stage3Fx
         InstrumentDef oldDef,
         InstrumentDef dryDef,
         List<InstrumentDef> instruments,
-        Dictionary<(int DryInstId, byte Sr), int> drySrBakeCache,
+        Dictionary<(int DryInstId, byte Ad, byte Sr), int> drySrBakeCache,
         Func<int, InstrumentDef?>? findInst = null,
         Func<InstrumentDef, int>? allocateCloneId = null,
         Action<InstrumentDef>? onCloneCreated = null,
-        double? evDyn = null)
+        double? evDyn = null,
+        double? evDurSec = null)
     {
         if (dryDef.BaseS <= 0)
         {
-            if (row.Cmd == Gt2Constants.CmdSetSr)
+            if (row.Cmd is Gt2Constants.CmdSetSr or Gt2Constants.CmdSetAd)
             {
                 row.Cmd = Gt2Constants.CmdNone;
                 row.Data = 0;
@@ -237,7 +238,10 @@ public static partial class Stage3Fx
                 for (int vi = 0; vi < visitedCount; vi++)
                 {
                     if (visited[vi] == nextDef.Id)
+                    {
+                        ClearStaleCmdSetAd(ref row);
                         return;
+                    }
                 }
                 if (visitedCount < visited.Length)
                     visited[visitedCount++] = nextDef.Id;
@@ -245,14 +249,25 @@ public static partial class Stage3Fx
                 curBaseId = nextDef.BakedFromInstId;
             }
             if (rootDef.Id == oldDef.Id)
+            {
+                ClearStaleCmdSetAd(ref row);
                 return;
+            }
             oldScaledS = oldDef.BaseS;
             oldBaseS = rootDef.BaseS;
             if (oldBaseS <= 0 || oldScaledS >= oldBaseS)
+            {
+                ClearStaleCmdSetAd(ref row);
                 return;
+            }
         }
         else
         {
+            if (row.Cmd == Gt2Constants.CmdSetAd)
+            {
+                row.Cmd = Gt2Constants.CmdNone;
+                row.Data = 0;
+            }
             return;
         }
 
@@ -265,22 +280,39 @@ public static partial class Stage3Fx
             if (newS < dryDef.BaseS)
             {
                 byte newSr = (byte)((newS << 4) | dryDef.BaseR);
-                if (row.Cmd == Gt2Constants.CmdSetSr || (row.Cmd == Gt2Constants.CmdNone && row.Data == 0))
+                int dryA = (dryDef.Ad >> 4) & 0x0F;
+                int dryD = dryDef.Ad & 0x0F;
+                int? tightenedD = (!dryDef.IsPercussion && !dryDef.IsChord && evDurSec is > 0.0)
+                    ? ChannelAllocator.TryTightenSlowDecayForSustain(dryA, dryD, dryDef.BaseS, newS, evDurSec.Value)
+                    : null;
+                byte effAd = tightenedD is { } td ? (byte)((dryA << 4) | td) : dryDef.Ad;
+                bool canWriteAdOrSr = row.Cmd == Gt2Constants.CmdSetSr
+                    || row.Cmd == Gt2Constants.CmdSetAd
+                    || (row.Cmd == Gt2Constants.CmdNone && row.Data == 0);
+                if (tightenedD is null && canWriteAdOrSr)
                 {
                     row.Cmd = Gt2Constants.CmdSetSr;
                     row.Data = newSr;
                     return;
                 }
-                // `row.Cmd` holds another effect (e.g. 0x0A filter ptr): bake `newSr` into a cached DryTwin clone
-                // so the dry twin never jumps back up to full-blast `dryDef.BaseS`.
-                var key = (dryDef.Id, newSr);
+                // Bake `newSr` + tightened `effAd` into a cached DryTwin clone so both Sustain and Decay
+                // are applied together on hardware without dropping `newSr` or overwriting a busy FX slot.
+                var key = (dryDef.Id, effAd, newSr);
                 if (!drySrBakeCache.TryGetValue(key, out int bakedId))
                 {
                     var clone = dryDef.Clone();
                     int nextId = allocateCloneId is not null ? allocateCloneId(clone) : instruments.Count + 1;
                     if (nextId <= 0 || nextId > byte.MaxValue)
+                    {
+                        if (canWriteAdOrSr && tightenedD is not null)
+                        {
+                            row.Cmd = Gt2Constants.CmdSetAd;
+                            row.Data = effAd;
+                        }
                         return;
+                    }
                     clone.Id = nextId;
+                    clone.Ad = effAd;
                     clone.Sr = newSr;
                     clone.PrimaryLayerVol = 15;
                     clone.BakedFromInstId = dryDef.BakedFromInstId > 0 ? dryDef.BakedFromInstId : dryDef.Id;
@@ -295,10 +327,24 @@ public static partial class Stage3Fx
                     drySrBakeCache[key] = bakedId;
                 }
                 row.Inst = (byte)bakedId;
+                if (row.Cmd is Gt2Constants.CmdSetAd or Gt2Constants.CmdSetSr)
+                {
+                    row.Cmd = Gt2Constants.CmdNone;
+                    row.Data = 0;
+                }
                 return;
             }
         }
-        if (row.Cmd == Gt2Constants.CmdSetSr)
+        if (row.Cmd is Gt2Constants.CmdSetSr or Gt2Constants.CmdSetAd)
+        {
+            row.Cmd = Gt2Constants.CmdNone;
+            row.Data = 0;
+        }
+    }
+
+    private static void ClearStaleCmdSetAd(ref TrackerRow row)
+    {
+        if (row.Cmd == Gt2Constants.CmdSetAd)
         {
             row.Cmd = Gt2Constants.CmdNone;
             row.Data = 0;
@@ -430,7 +476,7 @@ public static partial class Stage3Fx
         var ftLRef = tables.FtL;
         var ftRRef = tables.FtR;
         int? ftBypassFp = null;
-        var drySrBakeCache = new Dictionary<(int DryInstId, byte Sr), int>();
+        var drySrBakeCache = new Dictionary<(int DryInstId, byte Ad, byte Sr), int>();
         double msScale = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
 
         int GetOrCreateBypassFp()
@@ -745,7 +791,8 @@ public static partial class Stage3Fx
                                         instruments,
                                         drySrBakeCache,
                                         onCloneCreated: c => dryTwinIds.Add(c.Id),
-                                        evDyn: chActiveEv[ch][r]?.Dyn);
+                                        evDyn: chActiveEv[ch][r]?.Dyn,
+                                        evDurSec: chActiveEv[ch][r] is { } ev741 ? Math.Max(1, ev741.R1 - r) * secPerRow : null);
                                     emittedCurInst[lc] = chRows[ch][r].Inst;
                                 }
                                 ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, r, oldDef, instruments);
@@ -1515,7 +1562,8 @@ public static partial class Stage3Fx
                                         instruments,
                                         drySrBakeCache,
                                         onCloneCreated: c => dryTwinIds.Add(c.Id),
-                                        evDyn: chActiveEv[ch][rStart]?.Dyn);
+                                        evDyn: chActiveEv[ch][rStart]?.Dyn,
+                                        evDurSec: chActiveEv[ch][rStart] is { } ev1511 ? Math.Max(1, ev1511.R1 - rStart) * secPerRow : null);
                                     if (chRows[ch][rStart].Inst > 0)
                                         activeDrySub[lc] = chRows[ch][rStart].Inst;
                                 }
@@ -2949,7 +2997,7 @@ public static partial class Stage3Fx
         // Hardware Zero-Conflict Enforcement: guarantee that no single row on this SID chip
         // simultaneously triggers 2+ distinct FtPtrs (via 0x0A CmdSetFilterPtr and/or note-on FtPtr).
         if (totalRows > 0)
-            EnforceChipZeroFilterConflictsInternal(chRows, totalRows, instruments, tables, chipChTuple, dryMap, chActiveEv, drySrBakeCache);
+            EnforceChipZeroFilterConflictsInternal(chRows, totalRows, instruments, tables, chipChTuple, dryMap, chActiveEv, drySrBakeCache, secPerRow);
 
         // Ensure Row 0 has up to TWO free FX slots so 0x0A, 0x0F, and 0x0D can all fire on Row 0:
         if (totalRows > 0)
@@ -3039,7 +3087,8 @@ public static partial class Stage3Fx
         (int C0, int C1, int C2)? chipChTuple,
         IReadOnlyDictionary<int, DryTwinFallback>? dryMap,
         QuantizedEvent?[][]? chActiveEv = null,
-        Dictionary<(int DryInstId, byte Sr), int>? sharedDrySrBakeCache = null)
+        Dictionary<(int DryInstId, byte Ad, byte Sr), int>? sharedDrySrBakeCache = null,
+        double secPerRow = 0.08)
     {
         var (c0, c1, c2) = chipChTuple ?? (0, 1, 2);
         int[] chipChArr = [c0, c1, c2];
@@ -3066,7 +3115,7 @@ public static partial class Stage3Fx
             id > 0 && instById.TryGetValue(id, out var found) ? found : null;
 
         var sectionManagedCloneCache = new Dictionary<int, int>();
-        var drySrBakeCache = sharedDrySrBakeCache ?? new Dictionary<(int DryInstId, byte Sr), int>();
+        var drySrBakeCache = sharedDrySrBakeCache ?? new Dictionary<(int DryInstId, byte Ad, byte Sr), int>();
 
         bool IsSafeToClearFtPtr(int instId, int excludeRow, int excludeCh)
         {
@@ -3392,9 +3441,11 @@ public static partial class Stage3Fx
                     var dryDef = FindInst(fb.DryInstId);
                     if (oldDef is not null && dryDef is not null)
                     {
-                        double? evDyn = chActiveEv is not null && ch < chActiveEv.Length && r < chActiveEv[ch].Length
-                            ? chActiveEv[ch][r]?.Dyn
+                        var ev3398 = chActiveEv is not null && ch < chActiveEv.Length && r < chActiveEv[ch].Length
+                            ? chActiveEv[ch][r]
                             : null;
+                        double? evDyn = ev3398?.Dyn;
+                        double? evDurSec = ev3398 is not null ? Math.Max(1, ev3398.R1 - r) * secPerRow : null;
                         RescaleCmdSetSrForDryTwin(
                             ref chRows[ch][r],
                             oldDef,
@@ -3404,7 +3455,8 @@ public static partial class Stage3Fx
                             findInst: FindInst,
                             allocateCloneId: _ => (activeUsedInstIds.Count >= byte.MaxValue || maxInstId >= byte.MaxValue) ? byte.MaxValue + 1 : maxInstId + 1,
                             onCloneCreated: c => { maxInstId = Math.Max(maxInstId, c.Id); instById[c.Id] = c; },
-                            evDyn: evDyn);
+                            evDyn: evDyn,
+                            evDurSec: evDurSec);
                     }
                     newInstId = chRows[ch][r].Inst;
                     if (oldDef is not null)
