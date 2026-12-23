@@ -1487,9 +1487,15 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             }
         }
 
-        // 4. Post-resolution filter alignment & song-calibrated LUFS profiling
+        // 4. Post-resolution filter alignment & song-calibrated LUFS profiling.
+        // Restrict ActiveCleanEvents to events actually resolved into eventInstMap so skipped
+        // (missing-SidFont) notes cannot block quiet-bus $D418 drops in SidFontPostOptimizer.
+        var resolvedMelodic = request.ActiveCleanEvents.Where(e => eventInstMap.ContainsKey(e.Id)).ToList();
+        var postOptReq = resolvedMelodic.Count < request.ActiveCleanEvents.Count
+            ? request with { ActiveCleanEvents = resolvedMelodic }
+            : request;
         var postOpt = SidFontPostOptimizer.Optimize(
-            request,
+            postOptReq,
             sections,
             eventInstMap,
             instruments,

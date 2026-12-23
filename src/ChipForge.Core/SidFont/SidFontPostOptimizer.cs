@@ -1351,20 +1351,16 @@ public static class SidFontPostOptimizer
 
         foreach (var ev in melodicEvents)
         {
-            // Skip unmapped events (never assigned an instrument in eventInstMap) so missing
-            // SidFont cells never masquerade as foreground blockers on a pure quiet 8580 bus.
-            if (!eventInstMap.TryGetValue(ev.Id, out int evInstId))
-                continue;
-
             int r0 = Math.Max(0, ev.R0);
             int r1 = Math.Max(r0 + 1, ev.R1);
             if (r1 > maxSongRow)
                 maxSongRow = r1;
 
+            bool hasEvInst = eventInstMap.TryGetValue(ev.Id, out int evInstId);
             int chipIdx = 0;
             if (numSids > 1)
             {
-                if (instToChip is not null && instToChip.TryGetValue(evInstId, out int mappedChip))
+                if (instToChip is not null && hasEvInst && instToChip.TryGetValue(evInstId, out int mappedChip))
                     chipIdx = Math.Clamp(mappedChip, 0, numSids - 1);
                 else if (chipAffinity is not null && resolveSectionId is not null && buildProgKey is not null)
                     chipIdx = Math.Clamp(chipAffinity.GetValueOrDefault((resolveSectionId(r0), buildProgKey(ev)), trackChipByIdx.GetValueOrDefault(ev.Trk, 0)), 0, numSids - 1);
@@ -1374,7 +1370,8 @@ public static class SidFontPostOptimizer
 
             // Key intervals by actual event instrument so mixed loud/shared instruments on a quiet track
             // block $D418 drops while same-track quiet register/articulation variants stay cohesive.
-            int intervalInstId = instResidualDb.ContainsKey(evInstId) ? evInstId : -1;
+            // Unmapped events (e.g., loud notes omitted from eventInstMap) remain InstId = -1 blockers.
+            int intervalInstId = hasEvInst && instResidualDb.ContainsKey(evInstId) ? evInstId : -1;
             chipIntervals[chipIdx].Add((r0, r1, intervalInstId));
             chipOnsets[chipIdx].Add(r0);
         }
