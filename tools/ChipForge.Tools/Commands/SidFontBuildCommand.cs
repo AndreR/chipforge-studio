@@ -245,7 +245,7 @@ public static class SidFontBuildCommand
 
         var bestTierDeltas = file.Bank.Entries
             .SelectMany(e => e.Cells)
-            .Select(c => c.Tiers.OrderBy(t => t.Loss).FirstOrDefault())
+            .Select(c => c.Tiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f).OrderBy(SidFontQualityGate.ComputeCompositeScore).ThenBy(t => t.Loss).FirstOrDefault())
             .Where(t => t is not null && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
             .ToList();
 
@@ -268,7 +268,7 @@ public static class SidFontBuildCommand
             foreach (var entry in file.Bank.Entries)
             {
                 var entryBest = entry.Cells
-                    .Select(c => c.Tiers.OrderBy(t => t.Loss).FirstOrDefault())
+                    .Select(c => c.Tiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f).OrderBy(SidFontQualityGate.ComputeCompositeScore).ThenBy(t => t.Loss).FirstOrDefault())
                     .Where(t => t is not null && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
                     .ToList();
                 if (entryBest.Count == 0)
@@ -394,7 +394,7 @@ public static class SidFontBuildCommand
                 {
                     if (cell.VisualId is not int vi || vi < 0 || vi >= refreshedVisuals.Count || !refreshedIds.Add(vi))
                         continue;
-                    var best = cell.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                    var best = cell.Tiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f).OrderBy(SidFontQualityGate.ComputeCompositeScore).ThenBy(t => t.Loss).FirstOrDefault();
                     if (best is null || best.Layers.Count == 0)
                         continue;
 

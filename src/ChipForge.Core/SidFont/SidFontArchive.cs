@@ -960,13 +960,9 @@ public static class SidFontArchive
     {
         ArgumentNullException.ThrowIfNull(candidates);
 
-        var finiteCandidates = candidates.Where(t => float.IsFinite(t.Loss) && t.Loss >= 0f).ToList();
+        var finiteCandidates = candidates.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f).ToList();
         if (finiteCandidates.Count == 0)
             return [];
-
-        bool hasPositiveLoss = finiteCandidates.Any(t => t.Loss > 0f);
-        if (hasPositiveLoss)
-            finiteCandidates = finiteCandidates.Where(t => t.Loss > 0f).ToList();
 
         bool hasHealthyWaveformTier = finiteCandidates.Any(t => !TierHasNoWaveform(t));
         IEnumerable<SidFontTier> validCandidates = hasHealthyWaveformTier

@@ -484,7 +484,7 @@ public static class SidFontCascadeSync
         {
             if (reevaluator(srcEntry, srcCell, candidate) is { } eval)
             {
-                if (!float.IsFinite(eval.Loss) || eval.Loss < 0f)
+                if (!float.IsFinite(eval.Loss) || eval.Loss <= 0f)
                     return null;
 
                 candidate = candidate with
@@ -499,7 +499,7 @@ public static class SidFontCascadeSync
             }
         }
 
-        if (!float.IsFinite(candidate.Loss) || candidate.Loss < 0f || SidFontArchive.TierHasNoWaveform(candidate))
+        if (!float.IsFinite(candidate.Loss) || candidate.Loss <= 0f || SidFontArchive.TierHasNoWaveform(candidate))
             return null;
 
         return candidate;
@@ -925,7 +925,7 @@ public static class SidFontCascadeSync
         if (reevaluator(srcEntry, srcCell, candidate) is not { } eval)
             return null;
 
-        if (!float.IsFinite(eval.Loss) || eval.Loss < 0f)
+        if (!float.IsFinite(eval.Loss) || eval.Loss <= 0f)
             return null;
 
         return candidate with
@@ -937,13 +937,13 @@ public static class SidFontCascadeSync
 
     internal static bool IsPlausibleNewBackport(SidFontTier srcTier, SidFontTier candidate)
     {
-        if (!float.IsFinite(candidate.Loss) || candidate.Loss < 0f)
+        if (!float.IsFinite(candidate.Loss) || candidate.Loss <= 0f)
             return false;
 
         if (SidFontArchive.TierHasNoWaveform(candidate))
             return false;
 
-        if (!float.IsFinite(srcTier.Loss) || srcTier.Loss < 0f)
+        if (!float.IsFinite(srcTier.Loss) || srcTier.Loss <= 0f)
             return false;
 
         float maxAllowed = srcTier.Loss * 2.5f + 1.0f;

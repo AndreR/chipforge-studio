@@ -142,21 +142,24 @@ pub fn eval_quality_profile(
     ref_wav: &[f32],
     sample_rate: u32,
     gate_sec: f32,
-) -> NativeQualityProfile {
+) -> Option<NativeQualityProfile> {
     let sr = sample_rate.max(8_000);
     let n = cand_wav.len().min(ref_wav.len());
     if n < 64 {
-        return NativeQualityProfile::default();
+        return None;
     }
 
     let c_slice = &cand_wav[..n];
     let r_slice = &ref_wav[..n];
+    if c_slice.iter().any(|x| !x.is_finite()) || r_slice.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
 
     let c_psy = analyze_psycho(c_slice, sr);
     let r_psy = analyze_psycho(r_slice, sr);
     let hops = c_psy.num_frames.min(r_psy.num_frames);
     if hops == 0 {
-        return NativeQualityProfile::default();
+        return None;
     }
     let hop_sec = (c_psy.hop_frames as f32) / (sr as f32);
     let eff_gate_sec = if gate_sec.is_finite() && gate_sec > 0.02 {
@@ -175,7 +178,7 @@ pub fn eval_quality_profile(
         .copied()
         .fold(0.0_f32, f32::max);
     if r_peak < 1e-6 {
-        return NativeQualityProfile::default();
+        return None;
     }
 
     let inv_c_peak = if c_peak > 1e-6 { 1.0 / c_peak } else { 0.0 };
@@ -262,16 +265,28 @@ pub fn eval_quality_profile(
     let r_dc_drift = compute_dc_and_sub30_drift(r_slice, sr);
     let dc_drift_excess = (c_dc_drift - r_dc_drift).max(0.0);
 
-    NativeQualityProfile {
-        attack_slope_err: if attack_slope_err.is_finite() { attack_slope_err } else { 0.0 },
-        sustain_dropout_frac: if sustain_dropout_frac.is_finite() { sustain_dropout_frac } else { 0.0 },
-        erb_attack: if erb_attack.is_finite() { erb_attack } else { 0.0 },
-        erb_early_sustain: if erb_early_sustain.is_finite() { erb_early_sustain } else { 0.0 },
-        erb_late_sustain: if erb_late_sustain.is_finite() { erb_late_sustain } else { 0.0 },
-        erb_release: if erb_release.is_finite() { erb_release } else { 0.0 },
-        roughness_excess: if roughness_excess.is_finite() { roughness_excess } else { 0.0 },
-        dc_drift_excess: if dc_drift_excess.is_finite() { dc_drift_excess } else { 0.0 },
+    if !attack_slope_err.is_finite()
+        || !sustain_dropout_frac.is_finite()
+        || !erb_attack.is_finite()
+        || !erb_early_sustain.is_finite()
+        || !erb_late_sustain.is_finite()
+        || !erb_release.is_finite()
+        || !roughness_excess.is_finite()
+        || !dc_drift_excess.is_finite()
+    {
+        return None;
     }
+
+    Some(NativeQualityProfile {
+        attack_slope_err,
+        sustain_dropout_frac,
+        erb_attack,
+        erb_early_sustain,
+        erb_late_sustain,
+        erb_release,
+        roughness_excess,
+        dc_drift_excess,
+    })
 }
 
 /// C-ABI entry point evaluating `NativeQualityProfile` for one candidate/reference mono WAV pair.
@@ -290,13 +305,15 @@ pub unsafe extern "C" fn chipforge_eval_quality_profile(
     if cand_ptr.is_null() || ref_ptr.is_null() || out_profile.is_null() {
         return -1;
     }
-    if len == 0 {
-        *out_profile = NativeQualityProfile::default();
-        return 0;
+    if len < 64 {
+        return -2;
     }
     let cand = std::slice::from_raw_parts(cand_ptr, len);
     let ref_w = std::slice::from_raw_parts(ref_ptr, len);
-    *out_profile = eval_quality_profile(cand, ref_w, sample_rate, gate_sec);
+    let Some(profile) = eval_quality_profile(cand, ref_w, sample_rate, gate_sec) else {
+        return -2;
+    };
+    *out_profile = profile;
     0
 }
 
@@ -329,7 +346,7 @@ mod tests {
         // 1. Slow attack ref (0.5s) vs fast attack cand (0.05s) -> large attack_slope_err.
         let ref_slow = gen_sine_env(sr, 1.0, 220.0, 0.50, 0.0);
         let cand_fast = gen_sine_env(sr, 1.0, 220.0, 0.05, 0.0);
-        let p_att = eval_quality_profile(&cand_fast, &ref_slow, sr, 0.85);
+        let p_att = eval_quality_profile(&cand_fast, &ref_slow, sr, 0.85).expect("valid attack profile");
         assert!(
             p_att.attack_slope_err > 0.45,
             "Fast attack vs 0.5s slow attack must flag attack_slope_err > 0.45, got {}",
@@ -339,7 +356,7 @@ mod tests {
         // 2. Sustained ref vs early-dying cand -> large sustain_dropout_frac.
         let ref_sus = gen_sine_env(sr, 1.0, 440.0, 0.01, 0.0);
         let cand_drop = gen_sine_env(sr, 1.0, 440.0, 0.01, 0.06);
-        let p_drop = eval_quality_profile(&cand_drop, &ref_sus, sr, 0.85);
+        let p_drop = eval_quality_profile(&cand_drop, &ref_sus, sr, 0.85).expect("valid drop profile");
         assert!(
             p_drop.sustain_dropout_frac > 0.35,
             "Early-dying note must flag sustain_dropout_frac > 0.35, got {}",
@@ -348,7 +365,7 @@ mod tests {
 
         // 2b. Steep audible decay that stays above the old hard 0.02 cliff (-24 dB relative sag) MUST register.
         let cand_mid_sag = gen_sine_env(sr, 1.0, 440.0, 0.01, 0.22);
-        let p_sag = eval_quality_profile(&cand_mid_sag, &ref_sus, sr, 0.85);
+        let p_sag = eval_quality_profile(&cand_mid_sag, &ref_sus, sr, 0.85).expect("valid sag profile");
         assert!(
             p_sag.sustain_dropout_frac > 0.15,
             "Steep mid-level sustain sag (> -20 dB without hitting 0.02 cliff) must flag sustain_dropout_frac > 0.15, got {}",
@@ -357,7 +374,7 @@ mod tests {
 
         // 2c. Mild natural level difference (-3 dB) MUST NOT trigger sustain_dropout_frac.
         let cand_mild: Vec<f32> = ref_sus.iter().map(|&v| v * 0.707).collect();
-        let p_mild = eval_quality_profile(&cand_mild, &ref_sus, sr, 0.85);
+        let p_mild = eval_quality_profile(&cand_mild, &ref_sus, sr, 0.85).expect("valid mild profile");
         assert!(
             p_mild.sustain_dropout_frac < 0.01,
             "Mild -3 dB sustain difference must not flag sustain_dropout_frac, got {}",
@@ -373,7 +390,7 @@ mod tests {
             })
             .collect();
         let sym_sine = gen_sine_env(sr, 1.0, 110.0, 0.0, 0.0);
-        let p_pulse = eval_quality_profile(&pulse_125, &sym_sine, sr, 0.85);
+        let p_pulse = eval_quality_profile(&pulse_125, &sym_sine, sr, 0.85).expect("valid pulse profile");
         assert!(
             p_pulse.dc_drift_excess < 0.05,
             "12.5% narrow AC-coupled pulse wave must NOT trigger dc_drift_excess, got {}",
@@ -386,7 +403,7 @@ mod tests {
             .enumerate()
             .map(|(i, &s)| s + 0.25 + 0.15 * (TAU * 2.0 * (i as f32 / sr as f32)).sin())
             .collect();
-        let p_dc = eval_quality_profile(&dc_biased, &sym_sine, sr, 0.85);
+        let p_dc = eval_quality_profile(&dc_biased, &sym_sine, sr, 0.85).expect("valid dc profile");
         assert!(
             p_dc.dc_drift_excess > 0.35,
             "DC offset + 2 Hz drift must flag dc_drift_excess > 0.35, got {}",

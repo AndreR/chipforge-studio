@@ -742,13 +742,17 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 string dur,
                 string vel,
                 string art,
-                out string reg)
+                out string reg,
+                out bool isSilentProbe)
             {
                 reg = ClassifyRegister(pitch);
+                isSilentProbe = false;
                 SidFontResolvedCell? resolved = null;
                 if (!string.IsNullOrWhiteSpace(trkOv?.SidFontEntryId))
                 {
                     resolved = _stack.ResolveEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed);
+                    if (resolved is null && _stack.IsSilentProbeEntryCell(trkOv.SidFontEntryId!, reg, dur, vel, art, request.Multispeed))
+                        isSilentProbe = true;
                 }
                 else
                 {
@@ -761,9 +765,18 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                             comboEntryIdCache[comboKey] = comboId;
                         }
                         if (!string.IsNullOrEmpty(comboId))
+                        {
                             resolved = _stack.ResolveEntryCell(comboId, reg, dur, vel, art, request.Multispeed);
+                            if (resolved is null && _stack.IsSilentProbeEntryCell(comboId, reg, dur, vel, art, request.Multispeed))
+                            {
+                                isSilentProbe = true;
+                                return null;
+                            }
+                        }
                     }
                     resolved ??= _stack.ResolveGmProgram(prog, reg, dur, vel, art, request.Multispeed);
+                    if (resolved is null && _stack.IsSilentProbeGmProgram(prog, reg, dur, vel, art, request.Multispeed))
+                        isSilentProbe = true;
                 }
 
                 if (resolved?.Entry.RegisterAnchors is { Length: 3 } anchors)
@@ -772,7 +785,13 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     if (!string.Equals(anchoredReg, reg, StringComparison.Ordinal))
                     {
                         reg = anchoredReg;
-                        resolved = _stack.ResolveEntryCell(resolved.Entry.Id, anchoredReg, dur, vel, art, request.Multispeed) ?? resolved;
+                        var reResolved = _stack.ResolveEntryCell(resolved.Entry.Id, anchoredReg, dur, vel, art, request.Multispeed);
+                        if (reResolved is null && SidFontStack.IsSilentProbeAlias(resolved.Entry, anchoredReg, dur, vel, art))
+                        {
+                            isSilentProbe = true;
+                            return null;
+                        }
+                        resolved = reResolved ?? resolved;
                     }
                 }
                 return resolved;
@@ -789,7 +808,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 _trackOverrides.TryGetValue(ev.Trk, out var trkOv);
                 SidFontResolvedCell? resolved = ResolveMelodicCellForPitch(
-                    ev.Pitch, trkOv, prog, ev.Progs, dur, vel, art, out _);
+                    ev.Pitch, trkOv, prog, ev.Progs, dur, vel, art, out _, out bool isSilentProbe);
+                if (isSilentProbe)
+                {
+                    matchedEventIds.Add(ev.Id);
+                    continue;
+                }
                 int evSec = ResolveSectionId(ev.R0);
                 int evMaxVoices = secMaxVoices[Math.Clamp(evSec, 0, secMaxVoices.Length - 1)];
                 int? evMaxPerChip = Math.Min(3, evMaxVoices);
@@ -1308,6 +1332,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 if (resolved is null || sel is null)
                 {
+                    if (resolved is null && _stack.IsSilentProbeGmPercussion(drumNote, velBand, "retrigger", request.Multispeed, drumKit))
+                        continue;
                     unmatchedPerc.AddRange(pList);
                     continue;
                 }
@@ -1664,12 +1690,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
             if (ReferenceEquals(cell, resolved.Cell))
                 continue;
             var candSel = SelectHealthyDry1v(cell, chipModels, maxWtRows);
-            if (candSel is null)
+            if (candSel is null || !float.IsFinite(candSel.Tier.Loss) || candSel.Tier.Loss <= 0f)
                 continue;
             bool sameReg = string.Equals(cell.Register, resolved.Cell.Register, StringComparison.OrdinalIgnoreCase);
             if (bestSel is null
                 || (sameReg && !bestSameReg)
-                || (sameReg == bestSameReg && candSel.Tier.Loss < bestSel.Tier.Loss))
+                || (sameReg == bestSameReg && SidFontQualityGate.ComputeCompositeScore(candSel.Tier) < SidFontQualityGate.ComputeCompositeScore(bestSel.Tier)))
             {
                 bestCell = cell;
                 bestSel = candSel;

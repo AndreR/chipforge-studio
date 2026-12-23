@@ -1619,14 +1619,15 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
                         false,
                     )
                 };
-                res.dry_1v_loss = rescore(dry_g, None, 1);
+                let raw_dry_l = rescore(dry_g, None, 1);
+                res.dry_1v_loss = if raw_dry_l.is_finite() && raw_dry_l > 0.0 { raw_dry_l } else { f32::INFINITY };
                 if res.has_filtered_1v != 0 {
                     res.filtered_1v_loss = rescore(
                         &res.filtered_1v_genome,
                         active_filter_opt(&res.filtered_1v_filter),
                         1,
                     );
-                    if res.filtered_1v_loss >= res.dry_1v_loss {
+                    if !res.filtered_1v_loss.is_finite() || res.filtered_1v_loss <= 0.0 || res.filtered_1v_loss >= res.dry_1v_loss {
                         res.has_filtered_1v = 0;
                         res.filtered_1v_loss = res.dry_1v_loss;
                         res.filtered_1v_genome = *dry_g;
@@ -1642,7 +1643,7 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
                 if res.has_2v != 0 {
                     let vm2 = if res.v2_is_ringmod != 0 { 1 } else { 2 };
                     res.v2_loss = rescore(&res.v2_genome, active_filter_opt(&res.v2_filter), vm2);
-                    if res.v2_loss >= best_1v_full {
+                    if !res.v2_loss.is_finite() || res.v2_loss <= 0.0 || res.v2_loss >= best_1v_full {
                         res.has_2v = 0;
                         res.v2_loss = best_1v_full;
                     }
@@ -1652,7 +1653,7 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
                 let best_2v_full = best_1v_full.min(res.v2_loss);
                 if res.has_3v != 0 {
                     res.v3_loss = rescore(&res.v3_genome, active_filter_opt(&res.v3_filter), 3);
-                    if res.v3_loss >= best_2v_full {
+                    if !res.v3_loss.is_finite() || res.v3_loss <= 0.0 || res.v3_loss >= best_2v_full {
                         res.has_3v = 0;
                         res.v3_loss = best_2v_full;
                     }
@@ -1783,7 +1784,7 @@ pub unsafe extern "C" fn chipforge_refine_filtered_1v_ex(
                     )
                 };
 
-            if has_f && fl.is_finite() {
+            if has_f && fl.is_finite() && fl > 0.0 {
                 *out_filt_genome = fg;
                 *out_filt_spec = ff;
                 *out_filt_loss = fl;
@@ -2094,7 +2095,7 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_with_buckets_ex(
                     let mut best_l2 = f32::INFINITY;
                     let mut best_v1 = cur_v1;
                     for (&v1, l) in cand_v1s.iter().zip(losses2.into_iter()) {
-                        if l < best_l2 {
+                        if l.is_finite() && l > 0.0 && l < best_l2 {
                             best_l2 = l;
                             best_v1 = v1;
                         }
@@ -2176,7 +2177,7 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_with_buckets_ex(
                     let mut best_l3 = f32::INFINITY;
                     let mut best_vp = (cur_v1, cur_v2);
                     for (&vp, l) in vol_pairs.iter().zip(losses3.into_iter()) {
-                        if l < best_l3 {
+                        if l.is_finite() && l > 0.0 && l < best_l3 {
                             best_l3 = l;
                             best_vp = vp;
                         }
@@ -2624,10 +2625,10 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_ex(
                             top_cands.iter().enumerate().map(eval_top).collect()
                         };
 
-                    let mut best_full_loss = init_loss_full;
+                    let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full > 0.0 { init_loss_full } else { f32::INFINITY };
                     let mut best_full_genome = *seed_g;
                     for (l, _idx, cand) in scored_full {
-                        if l < best_full_loss {
+                        if l.is_finite() && l > 0.0 && l < best_full_loss {
                             best_full_loss = l;
                             best_full_genome = cand;
                         }
@@ -2778,7 +2779,7 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_ex(
                         raw_seeds.iter().map(eval_full_ms).collect()
                     };
                     for (&sg, sl) in raw_seeds.iter().zip(init_scores) {
-                        if sl < init_loss_full {
+                        if sl.is_finite() && sl > 0.0 && sl < init_loss_full {
                             init_loss_full = sl;
                             init_best_g = sg;
                         }
@@ -2805,10 +2806,10 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_ex(
                     } else {
                         half_out.top_k.iter().map(eval_full_ms).collect()
                     };
-                    let mut best_full_loss = init_loss_full;
+                    let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full > 0.0 { init_loss_full } else { f32::INFINITY };
                     let mut best_full_genome = init_best_g;
                     for (&cand, l) in half_out.top_k.iter().zip(top_scores) {
-                        if l < best_full_loss {
+                        if l.is_finite() && l > 0.0 && l < best_full_loss {
                             best_full_loss = l;
                             best_full_genome = cand;
                         }

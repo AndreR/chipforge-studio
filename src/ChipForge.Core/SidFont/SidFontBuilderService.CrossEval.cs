@@ -216,7 +216,7 @@ public sealed partial class SidFontBuilderService
                 }
             }
 
-            if (nextAlias is null || string.IsNullOrWhiteSpace(nextAlias.Target))
+            if (nextAlias is null || nextAlias.IsSilentProbe || string.IsNullOrWhiteSpace(nextAlias.Target))
                 return null;
 
             currentKey = nextAlias.Target;
@@ -1852,13 +1852,13 @@ public sealed partial class SidFontBuilderService
                         continue;
                     bool hasExC1 = exC1ByKind.TryGetValue(t.Kind, out var exC1Tier);
                     var (mLoud, mDelta, mCorr, mQp) = MeasureTierMetricsForTarget(t, c1Target, sampleRate, is6581, multispeed);
-                    if (mQp is not null && SidFontQualityGate.HasCriticalDefect(mQp))
+                    if (mQp is null || SidFontQualityGate.HasCriticalDefect(mQp))
                         continue;
                     var relocatedCand = t with
                     {
                         Loss = tierLoss,
                         Origin = SidFontTierOrigins.Inherited,
-                        SourceMultispeed = t.SourceMultispeed ?? multispeed,
+                        SourceMultispeed = t.SourceMultispeed,
                         LossBreakdown = null,
                         LoudnessDb = mLoud,
                         SpecDeltaDb = mDelta,
@@ -2023,7 +2023,9 @@ public sealed partial class SidFontBuilderService
                     foreach (var (kind, (st, stLoss)) in srcBestByKind)
                     {
                         bool hasCur = existingByKind.TryGetValue(kind, out var curTier);
-                        if (hasCur && float.IsFinite(curTier!.Loss) && curTier.Loss > 0f && stLoss >= curTier.Loss - 1e-4f)
+                        bool curValid = hasCur && float.IsFinite(curTier!.Loss) && curTier.Loss > 0f;
+                        bool inTieBand = curValid && stLoss >= curTier!.Loss - 1e-4f && stLoss <= curTier.Loss + 1e-4f;
+                        if (curValid && stLoss > curTier!.Loss + 1e-4f)
                             continue;
                         if (!SidFontCascadeSync.IsPlausibleNewBackport(st, st with { Loss = stLoss }))
                         {
@@ -2031,16 +2033,23 @@ public sealed partial class SidFontBuilderService
                             continue;
                         }
                         var (mLoud, mDelta, mCorr, mQp) = MeasureTierMetricsForTarget(st, ceTarget, sampleRate, is6581, multispeed);
-                        if (mQp is not null && SidFontQualityGate.HasCriticalDefect(mQp))
+                        if (mQp is null || SidFontQualityGate.HasCriticalDefect(mQp))
                         {
                             srcBeatsOrMatchesAllExisting = false;
+                            continue;
+                        }
+                        if (inTieBand)
+                        {
+                            var tieCand = st with { Loss = stLoss, QualityProfile = mQp };
+                            if (!SidFontQualityGate.ShouldReplaceTier(curTier, tieCand))
+                                srcBeatsOrMatchesAllExisting = false;
                             continue;
                         }
                         var candidate = st with
                         {
                             Loss = stLoss,
                             Origin = SidFontTierOrigins.Inherited,
-                            SourceMultispeed = st.SourceMultispeed ?? multispeed,
+                            SourceMultispeed = st.SourceMultispeed,
                             LossBreakdown = null,
                             LoudnessDb = mLoud,
                             SpecDeltaDb = mDelta,
@@ -2346,13 +2355,13 @@ public sealed partial class SidFontBuilderService
                             if (!SidFontCascadeSync.IsPlausibleNewBackport(st, st with { Loss = exactLoss }))
                                 continue;
                             var (mLoud, mDelta, mCorr, mQp) = MeasureTierMetricsForTarget(st, ceTarget, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
-                            if (mQp is not null && SidFontQualityGate.HasCriticalDefect(mQp))
+                            if (mQp is null || SidFontQualityGate.HasCriticalDefect(mQp))
                                 continue;
                             var candidate = st with
                             {
                                 Loss = exactLoss,
                                 Origin = SidFontTierOrigins.Inherited,
-                                SourceMultispeed = st.SourceMultispeed ?? ctx.Multispeed,
+                                SourceMultispeed = st.SourceMultispeed,
                                 LossBreakdown = null,
                                 LoudnessDb = mLoud,
                                 SpecDeltaDb = mDelta,
@@ -2443,13 +2452,13 @@ public sealed partial class SidFontBuilderService
                                 if (!SidFontCascadeSync.IsPlausibleNewBackport(st, st with { Loss = exactLoss }))
                                     continue;
                                 var (mLoud, mDelta, mCorr, mQp) = MeasureTierMetricsForTarget(st, ceTarget, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
-                                if (mQp is not null && SidFontQualityGate.HasCriticalDefect(mQp))
+                                if (mQp is null || SidFontQualityGate.HasCriticalDefect(mQp))
                                     continue;
                                 var candidate = st with
                                 {
                                     Loss = exactLoss,
                                     Origin = SidFontTierOrigins.Inherited,
-                                    SourceMultispeed = st.SourceMultispeed ?? ctx.Multispeed,
+                                    SourceMultispeed = st.SourceMultispeed,
                                     LossBreakdown = null,
                                     LoudnessDb = mLoud,
                                     SpecDeltaDb = mDelta,

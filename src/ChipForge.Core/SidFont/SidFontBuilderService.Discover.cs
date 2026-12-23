@@ -69,8 +69,8 @@ public sealed partial class SidFontBuilderService
             {
                 try
                 {
-                    var existingPack = SidFontArchive.Load(options.OutputPath);
-                    foreach (var e in existingPack.Bank.Entries)
+                    var existingPack = SidFontArchive.Load(options.OutputPath, loadAllProfiles: true);
+                    foreach (var e in existingPack.GetAllProfileBanksSnapshot().Values.SelectMany(b => b.Entries))
                     {
                         if (e.ComboLayers is { Count: >= 2 }
                             && (comboIdFilter is null || comboIdFilter.Contains(e.Id))

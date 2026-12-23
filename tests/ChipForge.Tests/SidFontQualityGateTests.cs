@@ -405,4 +405,91 @@ public sealed class SidFontQualityGateTests
         Assert.Null(SidFontQualityGate.EvaluateProfile(tooShort, tooShort, 24_000, 0.10f, validExisting));
         Assert.Null(SidFontQualityGate.EvaluateProfileForAnchors([tooShort], [tooShort], 24_000, 0.10f, validExisting));
     }
+
+    [Fact]
+    public void ShouldReplaceTier_And_DoesCheaperTierDominate_GuardMixedNullProfilesAndNonPositiveLoss()
+    {
+        var cleanProfile = new SidFontQualityProfile
+        {
+            AttackSlopeErr = 0.08f,
+            SustainDropoutFrac = 0.01f,
+            ErbAttack = 0.15f,
+            ErbEarlySustain = 0.15f,
+            ErbLateSustain = 0.15f,
+            ErbRelease = 0.15f,
+            RoughnessExcess = 0.03f,
+            DcDriftExcess = 0.01f,
+            FilterResonance = 4f,
+        };
+        var defectiveProfile = cleanProfile with { AttackSlopeErr = 0.70f };
+
+        var profiledClean = MakeTier(SidFontTierKinds.Filtered1v, 1.20f, needsFilter: true, filtRes: 0x04, profile: cleanProfile);
+        var unprofiledLower = MakeTier(SidFontTierKinds.Dry1v, 0.90f, needsFilter: false, filtRes: 0x00, profile: null);
+        var defectiveLower = MakeTier(SidFontTierKinds.Dry1v, 0.80f, needsFilter: false, filtRes: 0x00, profile: defectiveProfile);
+        var zeroLoss = MakeTier(SidFontTierKinds.Dry1v, 0.0f, needsFilter: false, filtRes: 0x00, profile: null);
+        var negLoss = MakeTier(SidFontTierKinds.Dry1v, -1.0f, needsFilter: false, filtRes: 0x00, profile: null);
+
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(profiledClean, unprofiledLower));
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(profiledClean, zeroLoss));
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(profiledClean, negLoss));
+        Assert.True(SidFontQualityGate.ShouldReplaceTier(unprofiledLower, MakeTier(SidFontTierKinds.Dry1v, 0.80f, needsFilter: false, profile: cleanProfile)));
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(unprofiledLower, defectiveLower));
+
+        Assert.False(SidFontQualityGate.DoesCheaperTierDominate(unprofiledLower, profiledClean, minGain: 0.01f));
+        Assert.False(SidFontQualityGate.DoesCheaperTierDominate(defectiveLower, unprofiledLower, minGain: 0.01f));
+    }
+
+    [Fact]
+    public void ParetoPruneTiers_DropsNonPositiveLoss_And_PreservesDistinctPulseTableSignatures()
+    {
+        var baseLayer = MakeTier(SidFontTierKinds.Dry1v, 1.0f, needsFilter: false, filtRes: 0x00).Layers[0];
+        var lPt1 = baseLayer with { Genome = baseLayer.Genome! with { PtLoop = 1, PtRows = [new SidFontWtRow(0x88, 0x00), new SidFontWtRow(0x10, 0x20)] } };
+        var lPt2 = baseLayer with { Genome = baseLayer.Genome! with { PtLoop = 1, PtRows = [new SidFontWtRow(0x88, 0x00), new SidFontWtRow(0x20, 0x40)] } };
+
+        var zeroTier = new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 0f, Layers = [lPt1] };
+        var negTier = new SidFontTier { Kind = SidFontTierKinds.Compact, Voices = 1, Chips = ["8580"], Loss = -1f, Layers = [lPt1] };
+        Assert.Empty(SidFontArchive.ParetoPruneTiers([zeroTier, negTier]));
+
+        var t1 = new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 1.10f, TableCost = new SidFontTableCost { WtRows = 2, PtRows = 2 }, Layers = [lPt1] };
+        var t2 = new SidFontTier { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], NeedsFilter = true, Loss = 0.90f, TableCost = new SidFontTableCost { WtRows = 2, PtRows = 2 }, Layers = [lPt2] };
+        var kept = SidFontArchive.ParetoPruneTiers([t1, t2]);
+        Assert.Equal(2, kept.Count);
+    }
+
+    [Fact]
+    public void SidFontStack_SilentProbeChain_ReturnsNullAndMatchesHelper_And_SelectBestTierRejectsInvalidLoss()
+    {
+        var validTier = MakeTier(SidFontTierKinds.Dry1v, 1.2f, needsFilter: false, filtRes: 0x00);
+        var noWfLayer = validTier.Layers[0] with { Genome = validTier.Layers[0].Genome! with { FirstWave = 0, WtRows = [new SidFontWtRow(0x00, 0x00)] } };
+        var badNoWf = validTier with { Kind = SidFontTierKinds.Minimal, Loss = 0.1f, Layers = [noWfLayer] };
+        var badNeg = validTier with { Kind = SidFontTierKinds.Compact, Loss = -1.0f };
+        var badZero = validTier with { Kind = SidFontTierKinds.Filtered1v, Loss = 0.0f };
+
+        var cell = new SidFontCell
+        {
+            Register = "mid",
+            Duration = "short",
+            VelocityBand = "mid",
+            Articulation = "retrigger",
+            Tiers = [badNoWf, badNeg, badZero, validTier],
+        };
+        var sel = SidFontStack.SelectBestTier(cell, availableVoices: 1, availableChips: ["8580"], filterAllowed: true, maxWtRows: 255);
+        Assert.NotNull(sel);
+        Assert.Equal(SidFontTierKinds.Dry1v, sel!.Tier.Kind);
+
+        var entry = new SidFontEntry
+        {
+            Id = "gm:000",
+            Name = "Test",
+            Cells = [cell],
+            Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+            {
+                [SidFontCellKey.Format("high", "short", "mid", "retrigger")] = new() { Target = SidFontCellKey.Format("high", "long", "mid", "retrigger") },
+                [SidFontCellKey.Format("high", "long", "mid", "retrigger")] = new() { Target = "", Reason = "silent_probe" },
+            },
+        };
+        Assert.Null(SidFontStack.ResolveCell(entry, "high", "short", "mid", "retrigger"));
+        Assert.True(SidFontStack.IsSilentProbeAlias(entry, "high", "short", "mid", "retrigger"));
+        Assert.False(SidFontStack.IsSilentProbeAlias(entry, "mid", "short", "mid", "retrigger"));
+    }
 }

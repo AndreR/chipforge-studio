@@ -1552,7 +1552,7 @@ public sealed partial class SidFontBuilderService
                         SidFontTier? bestCompactTier = null;
                         void Consider(in NativeSidGenome g, in NativeFilterSpec f, float loss)
                         {
-                            if (!float.IsFinite(loss))
+                            if (!float.IsFinite(loss) || loss <= 0f)
                                 return;
                             var layer = SidFontLayer.FromNative(in g, in f, ctx.ModelNorm);
                             var cost = layer.ComputeTableCost();
@@ -2245,7 +2245,7 @@ public sealed partial class SidFontBuilderService
                             var rtForLeg = rt with
                             {
                                 Origin = SidFontTierOrigins.Inherited,
-                                SourceMultispeed = rt.SourceMultispeed ?? ctx.Multispeed,
+                                SourceMultispeed = rt.SourceMultispeed,
                                 LossBreakdown = null,
                                 LoudnessDb = rt.LoudnessDb,
                                 SpecDeltaDb = rt.SpecDeltaDb,
@@ -2869,7 +2869,7 @@ public sealed partial class SidFontBuilderService
             {
                 Loss = winLoss,
                 Origin = SidFontTierOrigins.Inherited,
-                SourceMultispeed = candidateTier.SourceMultispeed ?? ctx.Multispeed,
+                SourceMultispeed = candidateTier.SourceMultispeed,
                 LossBreakdown = null,
                 LoudnessDb = winLoudness,
                 SpecDeltaDb = winSpecDelta,
@@ -3031,7 +3031,7 @@ public sealed partial class SidFontBuilderService
                 {
                     Loss = rtLoss,
                     Origin = SidFontTierOrigins.Inherited,
-                    SourceMultispeed = rt.SourceMultispeed ?? ctx.Multispeed,
+                    SourceMultispeed = rt.SourceMultispeed,
                     LossBreakdown = null,
                     LoudnessDb = null,
                     SpecDeltaDb = null,

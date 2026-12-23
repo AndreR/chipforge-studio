@@ -257,38 +257,45 @@ public static class SidFontQualityGate
     public static bool ShouldReplaceTier(SidFontTier? existing, SidFontTier candidate)
     {
         ArgumentNullException.ThrowIfNull(candidate);
-        if (!float.IsFinite(candidate.Loss))
+        if (!float.IsFinite(candidate.Loss) || candidate.Loss <= 0f)
             return false;
-        if (existing is null || !float.IsFinite(existing.Loss))
+        if (existing is null || !float.IsFinite(existing.Loss) || existing.Loss <= 0f)
             return true;
 
-        if (existing.QualityProfile is not { } exP || candidate.QualityProfile is not { } caP)
+        if (existing.QualityProfile is not { } exP && candidate.QualityProfile is not { } caOnly)
             return candidate.Loss < existing.Loss - 1e-4f;
+        if (existing.QualityProfile is not null && candidate.QualityProfile is null)
+            return false;
+        if (existing.QualityProfile is null && candidate.QualityProfile is { } caNew)
+            return IsProfileAxesFinite(caNew) && !HasCriticalDefect(caNew) && candidate.Loss < existing.Loss - 1e-4f;
+
+        SidFontQualityProfile exProf = existing.QualityProfile!;
+        SidFontQualityProfile caP = candidate.QualityProfile!;
 
         if (!IsProfileAxesFinite(caP))
             return false;
-        if (!IsProfileAxesFinite(exP))
+        if (!IsProfileAxesFinite(exProf))
             return true;
         if (caP.CrossEvalP90 is { } caP90Check && !float.IsFinite(caP90Check))
             return false;
 
-        if (caP.AttackSlopeErr > exP.AttackSlopeErr + AttackSlopeRegressTol)
+        if (caP.AttackSlopeErr > exProf.AttackSlopeErr + AttackSlopeRegressTol)
             return false;
-        if (caP.SustainDropoutFrac > exP.SustainDropoutFrac + SustainDropoutRegressTol)
+        if (caP.SustainDropoutFrac > exProf.SustainDropoutFrac + SustainDropoutRegressTol)
             return false;
-        if (caP.RoughnessExcess > exP.RoughnessExcess + RoughnessRegressTol)
+        if (caP.RoughnessExcess > exProf.RoughnessExcess + RoughnessRegressTol)
             return false;
-        if (caP.DcDriftExcess > exP.DcDriftExcess + DcDriftRegressTol)
+        if (caP.DcDriftExcess > exProf.DcDriftExcess + DcDriftRegressTol)
             return false;
-        if (caP.ErbAttack > exP.ErbAttack + ErbWindowRegressTol)
+        if (caP.ErbAttack > exProf.ErbAttack + ErbWindowRegressTol)
             return false;
-        if (caP.ErbEarlySustain > exP.ErbEarlySustain + ErbWindowRegressTol)
+        if (caP.ErbEarlySustain > exProf.ErbEarlySustain + ErbWindowRegressTol)
             return false;
-        if (caP.ErbLateSustain > exP.ErbLateSustain + ErbWindowRegressTol)
+        if (caP.ErbLateSustain > exProf.ErbLateSustain + ErbWindowRegressTol)
             return false;
-        if (caP.ErbRelease > exP.ErbRelease + ErbWindowRegressTol)
+        if (caP.ErbRelease > exProf.ErbRelease + ErbWindowRegressTol)
             return false;
-        if (exP.CrossEvalP90 is { } exP90 && caP.CrossEvalP90 is { } caP90
+        if (exProf.CrossEvalP90 is { } exP90 && caP.CrossEvalP90 is { } caP90
             && float.IsFinite(exP90) && float.IsFinite(caP90)
             && caP90 > exP90 + MathF.Max(CrossEvalP90AbsTol, exP90 * CrossEvalP90RelTol))
         {
@@ -301,14 +308,14 @@ public static class SidFontQualityGate
             return true;
 
         // Accept strict Pareto improvement on any risk axis when composite score ties.
-        bool anyBetter = caP.AttackSlopeErr < exP.AttackSlopeErr - 0.02f
-            || caP.SustainDropoutFrac < exP.SustainDropoutFrac - 0.02f
-            || caP.RoughnessExcess < exP.RoughnessExcess - 0.03f
-            || caP.DcDriftExcess < exP.DcDriftExcess - 0.02f
-            || caP.ErbAttack < exP.ErbAttack - 0.04f
-            || caP.ErbEarlySustain < exP.ErbEarlySustain - 0.04f
-            || caP.ErbLateSustain < exP.ErbLateSustain - 0.04f
-            || caP.ErbRelease < exP.ErbRelease - 0.04f;
+        bool anyBetter = caP.AttackSlopeErr < exProf.AttackSlopeErr - 0.02f
+            || caP.SustainDropoutFrac < exProf.SustainDropoutFrac - 0.02f
+            || caP.RoughnessExcess < exProf.RoughnessExcess - 0.03f
+            || caP.DcDriftExcess < exProf.DcDriftExcess - 0.02f
+            || caP.ErbAttack < exProf.ErbAttack - 0.04f
+            || caP.ErbEarlySustain < exProf.ErbEarlySustain - 0.04f
+            || caP.ErbLateSustain < exProf.ErbLateSustain - 0.04f
+            || caP.ErbRelease < exProf.ErbRelease - 0.04f;
         return anyBetter && caScore <= exScore + 0.02f;
     }
 
@@ -322,9 +329,14 @@ public static class SidFontQualityGate
         ArgumentNullException.ThrowIfNull(prev);
         ArgumentNullException.ThrowIfNull(cand);
 
-        // A cheaper tier with a critical temporal/perceptual defect must never prune a clean repair candidate.
-        if (prev.QualityProfile is { } pPrev && cand.QualityProfile is { } pCand
-            && HasCriticalDefect(pPrev) && !HasCriticalDefect(pCand))
+        // A cheaper tier with a critical temporal/perceptual defect must never prune a non-defective tier,
+        // and an unprofiled cheaper tier must never silently prune a clean profiled tier.
+        if (prev.QualityProfile is { } pPrev && HasCriticalDefect(pPrev)
+            && (cand.QualityProfile is not { } pCand || !HasCriticalDefect(pCand)))
+        {
+            return false;
+        }
+        if (prev.QualityProfile is null && cand.QualityProfile is { } pCandClean && !HasCriticalDefect(pCandClean))
         {
             return false;
         }

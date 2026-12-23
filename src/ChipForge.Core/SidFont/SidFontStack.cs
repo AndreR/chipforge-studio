@@ -460,40 +460,54 @@ public sealed class SidFontStack
         if (exact is not null)
             return (exact, true, null);
 
-        // 2. Explicit alias lookup (up to 4 hops with cycle detection)
-        if (entry.Aliases is { Count: > 0 })
-        {
-            string currentKey = SidFontCellKey.Format(reg, dur, vel, art);
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentKey };
-            SidFontCellAlias? firstAlias = null;
-
-            for (int hop = 0; hop < 5; hop++)
-            {
-                if (!TryGetAliasIgnoreCase(entry.Aliases, currentKey, out var alias) || alias is null)
-                    break;
-
-                if (alias.IsSilentProbe)
-                    return null;
-
-                firstAlias ??= alias;
-                if (!SidFontCellKey.TryParse(alias.Target, out string tReg, out string tDur, out string tVel, out string tArt))
-                    break;
-
-                SidFontCell? targetCell = FindExactCell(entry.Cells, tReg, tDur, tVel, tArt);
-                if (targetCell is not null)
-                    return (targetCell, false, firstAlias);
-
-                string nextKey = SidFontCellKey.Format(tReg, tDur, tVel, tArt);
-                if (!visited.Add(nextKey))
-                    break; // Cycle guard
-
-                currentKey = nextKey;
-            }
-        }
+        var chain = ResolveAliasChain(entry, reg, dur, vel, art);
+        if (chain.IsSilentProbe)
+            return null;
+        if (chain.Target is not null)
+            return (chain.Target, false, chain.FirstAlias);
 
         // 3. Heuristic fallback
         SidFontCell? fallback = SelectBestCell(entry.Cells, reg, dur, vel, art);
         return fallback is null ? null : (fallback, false, null);
+    }
+
+    private static (SidFontCell? Target, SidFontCellAlias? FirstAlias, bool IsSilentProbe) ResolveAliasChain(
+        SidFontEntry entry,
+        string reg,
+        string dur,
+        string vel,
+        string art)
+    {
+        if (entry.Aliases is not { Count: > 0 })
+            return (null, null, false);
+
+        string currentKey = SidFontCellKey.Format(reg, dur, vel, art);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentKey };
+        SidFontCellAlias? firstAlias = null;
+
+        for (int hop = 0; hop < 5; hop++)
+        {
+            if (!TryGetAliasIgnoreCase(entry.Aliases, currentKey, out var alias) || alias is null)
+                break;
+
+            if (alias.IsSilentProbe)
+                return (null, firstAlias ?? alias, true);
+
+            firstAlias ??= alias;
+            if (!SidFontCellKey.TryParse(alias.Target, out string tReg, out string tDur, out string tVel, out string tArt))
+                break;
+
+            SidFontCell? targetCell = FindExactCell(entry.Cells, tReg, tDur, tVel, tArt);
+            if (targetCell is not null)
+                return (targetCell, firstAlias, false);
+
+            string nextKey = SidFontCellKey.Format(tReg, tDur, tVel, tArt);
+            if (!visited.Add(nextKey))
+                break; // Cycle guard
+
+            currentKey = nextKey;
+        }
+        return (null, firstAlias, false);
     }
 
     private static SidFontCell? FindExactCell(
@@ -517,6 +531,70 @@ public sealed class SidFontStack
             }
         }
         return null;
+    }
+
+    public static bool IsSilentProbeAlias(
+        SidFontEntry entry,
+        string targetReg,
+        string targetDur,
+        string targetVel = "mid",
+        string targetArt = "retrigger")
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (entry.Cells.Count == 0 || entry.Aliases is not { Count: > 0 })
+            return false;
+
+        string reg = string.IsNullOrWhiteSpace(targetReg) ? "mid" : targetReg.Trim().ToLowerInvariant();
+        string dur = string.IsNullOrWhiteSpace(targetDur) ? "any" : targetDur.Trim().ToLowerInvariant();
+        string vel = string.IsNullOrWhiteSpace(targetVel) ? "mid" : targetVel.Trim().ToLowerInvariant();
+        string art = string.IsNullOrWhiteSpace(targetArt) ? "retrigger" : targetArt.Trim().ToLowerInvariant();
+        if (FindExactCell(entry.Cells, reg, dur, vel, art) is not null)
+            return false;
+
+        return ResolveAliasChain(entry, reg, dur, vel, art).IsSilentProbe;
+    }
+
+    public bool IsSilentProbeEntryCell(
+        string entryId,
+        string register,
+        string duration,
+        string velocityBand,
+        string articulation,
+        int? targetMultispeed = null)
+        => !string.IsNullOrWhiteSpace(entryId)
+            && ResolveById(entryId, targetMultispeed) is var (entry, _)
+            && IsSilentProbeAlias(entry, register, duration, velocityBand, articulation);
+
+    public bool IsSilentProbeGmProgram(
+        int prog,
+        string reg,
+        string dur,
+        string vel = "mid",
+        string art = "retrigger",
+        int? targetMultispeed = null)
+    {
+        var snap = _snapshot;
+        var hit = targetMultispeed is null
+            ? (snap.ByGmProgram.TryGetValue(prog, out var h) ? h : ((SidFontEntry, SidFontFile)?)null)
+            : SelectWinnerWithMultispeed(EnumerateAllProfileEntries(snap.Packs, e => e.GmProgram == prog), targetMultispeed);
+        return hit is var (entry, _) && IsSilentProbeAlias(entry, reg, dur, vel, art);
+    }
+
+    public bool IsSilentProbeGmPercussion(
+        int note,
+        string vel = "mid",
+        string art = "retrigger",
+        int? targetMultispeed = null,
+        int drumKit = 0)
+    {
+        var snap = _snapshot;
+        int kit = Math.Clamp(drumKit, 0, 127);
+        (SidFontEntry Entry, SidFontFile Pack)? TryLookup(int k)
+            => targetMultispeed is null
+                ? (snap.ByGmPercKey.TryGetValue((k, note), out var h) ? h : null)
+                : SelectWinnerWithMultispeed(EnumerateAllProfileEntries(snap.Packs, e => e.GmPercNote == note && (e.GmDrumKit ?? 0) == k), targetMultispeed);
+        var hit = TryLookup(kit) ?? (kit > 0 ? TryLookup(0) : null);
+        return hit is var (entry, _) && IsSilentProbeAlias(entry, "any", "short", vel, art);
     }
 
     private static bool TryGetAliasIgnoreCase(
@@ -592,7 +670,6 @@ public sealed class SidFontStack
             return null;
 
         var feasible = new List<SidFontTier>();
-        var allFeasible = new List<SidFontTier>();
         foreach (var tier in cell.Tiers)
         {
             int voices = Math.Max(1, tier.Voices);
@@ -612,13 +689,13 @@ public sealed class SidFontStack
             if (!AreChipsAvailable(tier.Chips, availableChips))
                 continue;
 
-            allFeasible.Add(tier);
-            if (!SidFontArchive.TierHasNoWaveform(tier) && float.IsFinite(tier.Loss) && tier.Loss > 0f)
-                feasible.Add(tier);
+            if (!float.IsFinite(tier.Loss) || tier.Loss <= 0f)
+                continue;
+            if (tier.Layers.Count > 0 && SidFontArchive.TierHasNoWaveform(tier))
+                continue;
+            feasible.Add(tier);
         }
 
-        if (feasible.Count == 0)
-            feasible = allFeasible;
         if (feasible.Count == 0)
             return null;
 
