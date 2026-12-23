@@ -2840,22 +2840,32 @@ public sealed partial class SidFontBuilderService
         float? winLoudness = candidateTier.LoudnessDb;
         float? winSpecDelta = candidateTier.SpecDeltaDb;
         float? winSpecCorr = candidateTier.SpecCorr2D;
+        SidFontQualityProfile? winQp = null;
         if (winTarget.Refs.Length > 0 && winTarget.Samples.Length == winTarget.Refs.Length)
         {
+            bool aaDecim = ctx.Preset.Options.EnableAaDecimation != 0;
+            var anchorWavs = new List<float[]>(winTarget.Refs.Length);
+            for (int ai = 0; ai < winTarget.Refs.Length; ai++)
+            {
+                var aSamp = winTarget.Samples[ai];
+                anchorWavs.Add(RenderTierMonoForLoudness(
+                    candidateTier, aSamp.MidiPitch, aSamp.GateSec, aSamp.VelocityDyn,
+                    ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecim));
+            }
             int cIdx = winTarget.Refs.Length / 2;
             float[] cRef = winTarget.Refs[cIdx];
-            var cSamp = winTarget.Samples[cIdx];
-            bool aaDecim = ctx.Preset.Options.EnableAaDecimation != 0;
-            float[] cWav = RenderTierMonoForLoudness(
-                candidateTier, cSamp.MidiPitch, cSamp.GateSec, cSamp.VelocityDyn,
-                ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecim);
+            float[] cWav = anchorWavs[cIdx];
             var refVis = SidFontVisuals.ComputeVisualRecord(cRef, (int)ctx.SampleRate);
             var sidVis = SidFontVisuals.ComputeVisualRecord(cWav, (int)ctx.SampleRate);
             var metrics = SidFontVisuals.ComputeSpectrogramMetrics(refVis, sidVis);
             winLoudness = SidFontVisuals.ComputeGainDb(cRef, cWav);
             winSpecDelta = (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero);
             winSpecCorr = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero);
+            winQp = SidFontQualityGate.EvaluateProfileForAnchors(
+                anchorWavs, winTarget.Refs, ctx.SampleRate, winTarget.Samples[cIdx].GateSec, candidateTier);
         }
+        if (winQp is null || SidFontQualityGate.HasCriticalDefect(winQp))
+            return false;
 
         var placedMetaCell = new SidFontCell
         {
@@ -2875,7 +2885,7 @@ public sealed partial class SidFontBuilderService
                 SpecDeltaDb = winSpecDelta,
                 SpecCorr2D = winSpecCorr,
                 CrossEvalMatrix = placedMatrix.Count > 0 ? placedMatrix : null,
-                QualityProfile = null,
+                QualityProfile = winQp,
             },
             placedMetaCell);
         SidFontEntry? snapEntry = null;
@@ -3092,19 +3102,30 @@ public sealed partial class SidFontBuilderService
         var prunedLeg = SidFontArchive.ParetoPruneTiers(candidateTiers)
             .Select(t =>
             {
-                if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
+                if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue && t.QualityProfile is not null)
                     return t;
-                float[] tWav = RenderTierMonoForLoudness(t, centerPitch, item.GateSec, velDyn, ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecimation);
+                var anchorWavs = new List<float[]>(refs.Length);
+                for (int ai = 0; ai < refs.Length; ai++)
+                {
+                    anchorWavs.Add(RenderTierMonoForLoudness(
+                        t, samples[ai].MidiPitch, samples[ai].GateSec, samples[ai].VelocityDyn,
+                        ctx.Multispeed, ctx.SampleRate, ctx.Is6581, aaDecimation));
+                }
+                float[] tWav = anchorWavs[centerIdx];
                 centerRefVis ??= SidFontVisuals.ComputeVisualRecord(centerRef, (int)ctx.SampleRate);
                 var sidVis = SidFontVisuals.ComputeVisualRecord(tWav, (int)ctx.SampleRate);
                 var metrics = SidFontVisuals.ComputeSpectrogramMetrics(centerRefVis, sidVis);
+                var qp = t.QualityProfile ?? SidFontQualityGate.EvaluateProfileForAnchors(
+                    anchorWavs, refs, ctx.SampleRate, item.GateSec, t);
                 return t with
                 {
                     LoudnessDb = t.LoudnessDb ?? SidFontVisuals.ComputeGainDb(centerRef, tWav),
                     SpecDeltaDb = t.SpecDeltaDb ?? (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
                     SpecCorr2D = t.SpecCorr2D ?? (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
+                    QualityProfile = qp,
                 };
             })
+            .Where(t => t.QualityProfile is not null && !SidFontQualityGate.HasCriticalDefect(t.QualityProfile))
             .ToList();
 
         if (prunedLeg.Count == 0)

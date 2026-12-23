@@ -262,12 +262,15 @@ public static class SidFontQualityGate
         if (existing is null || !float.IsFinite(existing.Loss) || existing.Loss <= 0f)
             return true;
 
-        if (existing.QualityProfile is not { } exP && candidate.QualityProfile is not { } caOnly)
+        if (existing.QualityProfile is null && candidate.QualityProfile is null)
             return candidate.Loss < existing.Loss - 1e-4f;
         if (existing.QualityProfile is not null && candidate.QualityProfile is null)
             return false;
         if (existing.QualityProfile is null && candidate.QualityProfile is { } caNew)
-            return IsProfileAxesFinite(caNew) && !HasCriticalDefect(caNew) && candidate.Loss < existing.Loss - 1e-4f;
+            return IsProfileAxesFinite(caNew)
+                && (caNew.CrossEvalP90 is not { } pNew || float.IsFinite(pNew))
+                && !HasCriticalDefect(caNew)
+                && candidate.Loss < existing.Loss - 1e-4f;
 
         SidFontQualityProfile exProf = existing.QualityProfile!;
         SidFontQualityProfile caP = candidate.QualityProfile!;
@@ -329,17 +332,20 @@ public static class SidFontQualityGate
         ArgumentNullException.ThrowIfNull(prev);
         ArgumentNullException.ThrowIfNull(cand);
 
-        // A cheaper tier with a critical temporal/perceptual defect must never prune a non-defective tier,
+        // A cheaper tier with a critical temporal/perceptual defect or non-finite profile axes must never prune a clean tier,
         // and an unprofiled cheaper tier must never silently prune a clean profiled tier.
-        if (prev.QualityProfile is { } pPrev && HasCriticalDefect(pPrev)
-            && (cand.QualityProfile is not { } pCand || !HasCriticalDefect(pCand)))
-        {
+        bool prevInvalidOrDefective = prev.QualityProfile is { } pPrev
+            && (!IsProfileAxesFinite(pPrev)
+                || (pPrev.CrossEvalP90 is { } pPrev90 && !float.IsFinite(pPrev90))
+                || HasCriticalDefect(pPrev));
+        bool candValidAndClean = cand.QualityProfile is not { } pCand
+            || (IsProfileAxesFinite(pCand)
+                && (pCand.CrossEvalP90 is not { } pCand90 || float.IsFinite(pCand90))
+                && !HasCriticalDefect(pCand));
+        if (prevInvalidOrDefective && candValidAndClean)
             return false;
-        }
-        if (prev.QualityProfile is null && cand.QualityProfile is { } pCandClean && !HasCriticalDefect(pCandClean))
-        {
+        if (prev.QualityProfile is null && cand.QualityProfile is not null && candValidAndClean)
             return false;
-        }
 
         float prevScore = ComputeCompositeScore(prev);
         float candScore = ComputeCompositeScore(cand);

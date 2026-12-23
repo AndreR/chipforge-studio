@@ -432,11 +432,15 @@ public sealed class SidFontQualityGateTests
         Assert.False(SidFontQualityGate.ShouldReplaceTier(profiledClean, unprofiledLower));
         Assert.False(SidFontQualityGate.ShouldReplaceTier(profiledClean, zeroLoss));
         Assert.False(SidFontQualityGate.ShouldReplaceTier(profiledClean, negLoss));
+        var nanP90New = MakeTier(SidFontTierKinds.Dry1v, 0.80f, needsFilter: false, profile: cleanProfile with { CrossEvalP90 = float.NaN });
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(unprofiledLower, nanP90New));
         Assert.True(SidFontQualityGate.ShouldReplaceTier(unprofiledLower, MakeTier(SidFontTierKinds.Dry1v, 0.80f, needsFilter: false, profile: cleanProfile)));
         Assert.False(SidFontQualityGate.ShouldReplaceTier(unprofiledLower, defectiveLower));
 
+        var nanAxesLower = MakeTier(SidFontTierKinds.Dry1v, 0.80f, needsFilter: false, profile: cleanProfile with { AttackSlopeErr = float.NaN });
         Assert.False(SidFontQualityGate.DoesCheaperTierDominate(unprofiledLower, profiledClean, minGain: 0.01f));
         Assert.False(SidFontQualityGate.DoesCheaperTierDominate(defectiveLower, unprofiledLower, minGain: 0.01f));
+        Assert.False(SidFontQualityGate.DoesCheaperTierDominate(nanAxesLower, profiledClean, minGain: 0.01f));
     }
 
     [Fact]
@@ -450,8 +454,8 @@ public sealed class SidFontQualityGateTests
         var negTier = new SidFontTier { Kind = SidFontTierKinds.Compact, Voices = 1, Chips = ["8580"], Loss = -1f, Layers = [lPt1] };
         Assert.Empty(SidFontArchive.ParetoPruneTiers([zeroTier, negTier]));
 
-        var t1 = new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], Loss = 1.10f, TableCost = new SidFontTableCost { WtRows = 2, PtRows = 2 }, Layers = [lPt1] };
-        var t2 = new SidFontTier { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], NeedsFilter = true, Loss = 0.90f, TableCost = new SidFontTableCost { WtRows = 2, PtRows = 2 }, Layers = [lPt2] };
+        var t1 = new SidFontTier { Kind = SidFontTierKinds.Minimal, Voices = 1, Chips = ["8580"], NeedsFilter = false, Loss = 1.10f, TableCost = new SidFontTableCost { WtRows = 2, PtRows = 2 }, Layers = [lPt1] };
+        var t2 = new SidFontTier { Kind = SidFontTierKinds.Dry1v, Voices = 1, Chips = ["8580"], NeedsFilter = false, Loss = 0.90f, TableCost = new SidFontTableCost { WtRows = 2, PtRows = 2 }, Layers = [lPt2] };
         var kept = SidFontArchive.ParetoPruneTiers([t1, t2]);
         Assert.Equal(2, kept.Count);
     }

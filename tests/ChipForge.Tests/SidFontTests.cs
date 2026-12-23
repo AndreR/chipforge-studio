@@ -710,6 +710,9 @@ public sealed class SidFontTests : IDisposable
     [Fact]
     public void SelectBestTier_RespectsBudgetConstraintsAndComputesDeltaLoss()
     {
+        var gDummy = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);
+        var l8580 = SidFontLayer.FromNative(in gDummy, default, "8580");
+        var l6581 = SidFontLayer.FromNative(in gDummy, default, "6581");
         var cell = new SidFontCell
         {
             Register = "mid",
@@ -724,6 +727,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = false,
                     Loss = 0.45f,
                     TableCost = new SidFontTableCost { WtRows = 2 },
+                    Layers = [l8580],
                 },
                 new SidFontTier
                 {
@@ -733,6 +737,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = false,
                     Loss = 0.35f,
                     TableCost = new SidFontTableCost { WtRows = 4 },
+                    Layers = [l8580],
                 },
                 new SidFontTier
                 {
@@ -742,6 +747,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = false,
                     Loss = 0.30f,
                     TableCost = new SidFontTableCost { WtRows = 8 },
+                    Layers = [l8580],
                 },
                 new SidFontTier
                 {
@@ -751,6 +757,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = true,
                     Loss = 0.22f,
                     TableCost = new SidFontTableCost { WtRows = 8, FtRows = 3 },
+                    Layers = [l8580],
                 },
                 new SidFontTier
                 {
@@ -760,6 +767,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = true,
                     Loss = 0.14f,
                     TableCost = new SidFontTableCost { WtRows = 8, FtRows = 3 },
+                    Layers = [l6581, l8580],
                 },
             ],
         };

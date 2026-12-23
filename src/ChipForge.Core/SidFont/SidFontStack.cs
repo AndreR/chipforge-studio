@@ -689,9 +689,7 @@ public sealed class SidFontStack
             if (!AreChipsAvailable(tier.Chips, availableChips))
                 continue;
 
-            if (!float.IsFinite(tier.Loss) || tier.Loss <= 0f)
-                continue;
-            if (tier.Layers.Count > 0 && SidFontArchive.TierHasNoWaveform(tier))
+            if (!float.IsFinite(tier.Loss) || tier.Loss <= 0f || SidFontArchive.TierHasNoWaveform(tier))
                 continue;
             feasible.Add(tier);
         }
