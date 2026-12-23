@@ -114,7 +114,7 @@ public static class Stage2Percussion
                         double pitchLift = Math.Max(-0.05, Math.Min(0.06, (evP.Pitch - medP) * 0.006));
                         double metricLift = MusicMath.Mod(evP.R0, barRows) == 0 ? 0.025 : 0.0;
                         double scale = 0.87 + 0.16 * arch + pitchLift + metricLift;
-                        evP.Dyn = Math.Max(0.45, Math.Min(1.0, evP.Dyn * scale));
+                        evP.Dyn = Math.Max(0.08, Math.Min(1.0, evP.Dyn * scale));
                     }
                 }
             }
