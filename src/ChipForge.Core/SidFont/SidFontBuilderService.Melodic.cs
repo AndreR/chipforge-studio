@@ -42,7 +42,33 @@ public sealed partial class SidFontBuilderService
         return false;
     }
 
-    private static void RefineShortSustainIdentifiability(
+    private const double PalFpsExact = 985248.0 / 19656.0;
+
+    private static double GetEffectiveFps(int multispeed) =>
+        PalFpsExact * (multispeed == 0 ? 0.5 : Math.Clamp(multispeed, 1, 16));
+
+    private static bool IsVibratoUnderIdentified(in NativeSidGenome g, float shortGateSec, int multispeed)
+    {
+        if (g.HasVib == 0 && g.VibDelay == 0)
+            return false;
+        double effFps = GetEffectiveFps(multispeed);
+        return (g.VibDelay > 1 ? g.VibDelay - 1 : 0) >= shortGateSec * 0.5 * effFps;
+    }
+
+    private static bool HasUnderIdentifiedVibrato(SidFontTier tier, float shortGateSec, int multispeed)
+    {
+        if (!float.IsFinite(tier.Loss) || tier.Loss <= 0f || tier.Layers.Count == 0)
+            return false;
+        for (int li = 0; li < tier.Layers.Count; li++)
+        {
+            var g = tier.Layers[li].ResolveGenome();
+            if (IsVibratoUnderIdentified(in g, shortGateSec, multispeed))
+                return true;
+        }
+        return false;
+    }
+
+    private static void RefineShortBucketIdentifiability(
         BuildRunContext ctx,
         MelodicWorkItem item,
         int[] progsArr,
@@ -52,16 +78,18 @@ public sealed partial class SidFontBuilderService
         NativeNoteSample[] samples,
         List<SidFontTier> candidates)
     {
-        bool anyQualifies = false;
+        bool anySustain = false;
+        bool anyVibrato = false;
         for (int ci = 0; ci < candidates.Count; ci++)
         {
-            if (HasUnderIdentifiedSustain(candidates[ci], item.GateSec))
-            {
-                anyQualifies = true;
+            if (!anySustain && HasUnderIdentifiedSustain(candidates[ci], item.GateSec))
+                anySustain = true;
+            if (!anyVibrato && HasUnderIdentifiedVibrato(candidates[ci], item.GateSec, ctx.Multispeed))
+                anyVibrato = true;
+            if (anySustain && anyVibrato)
                 break;
-            }
         }
-        if (!anyQualifies)
+        if (!anySustain && !anyVibrato)
             return;
 
         float upperGateSec = (float)(SidFontAutotuneHook.ShortBucketMaxGateSec - 0.01);
@@ -88,14 +116,111 @@ public sealed partial class SidFontBuilderService
             return;
 
         byte enableAa = ctx.Preset.Options.EnableAaDecimation != 0 ? (byte)1 : (byte)0;
-        RefineShortSustainIdentifiabilityCore(
-            candidates,
-            item.GateSec,
-            (tier, isUpper) => EvalMelodicTierLossEx(
-                isUpper ? refsUpper : refs,
-                isUpper ? samplesUpper : samples,
-                tier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
-                ResolveTierVoicesMode(tier.Kind), enableAaDecimation: enableAa, enableOnsetAlign: 1));
+        float Eval(SidFontTier tier, bool isUpper) => EvalMelodicTierLossEx(
+            isUpper ? refsUpper : refs,
+            isUpper ? samplesUpper : samples,
+            tier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
+            ResolveTierVoicesMode(tier.Kind), enableAaDecimation: enableAa, enableOnsetAlign: 1);
+
+        if (anySustain)
+            RefineShortSustainIdentifiabilityCore(candidates, item.GateSec, Eval);
+        if (anyVibrato)
+            RefineShortVibratoIdentifiabilityCore(candidates, item.GateSec, totalUpperSec, ctx.Multispeed, Eval);
+    }
+
+    internal static void RefineShortVibratoIdentifiabilityCore(
+        List<SidFontTier> candidates,
+        float shortGateSec,
+        float upperTotalSec,
+        int multispeed,
+        Func<SidFontTier, bool, float> evalLoss)
+    {
+        double effFps = GetEffectiveFps(multispeed);
+        int maxUpperFrames = Math.Max(6, (int)Math.Round(upperTotalSec * effFps));
+        for (int ci = 0; ci < candidates.Count; ci++)
+        {
+            var cand = candidates[ci];
+            if (!HasUnderIdentifiedVibrato(cand, shortGateSec, multispeed))
+                continue;
+
+            var curLayers = cand.Layers.ToArray();
+            bool deadCleared = false;
+            var probeIndices = new List<int>(curLayers.Length);
+            for (int li = 0; li < curLayers.Length; li++)
+            {
+                var g = curLayers[li].ResolveGenome();
+                if (g.HasVib == 0 && g.VibDelay == 0)
+                    continue;
+                if (g.VibDelay > maxUpperFrames)
+                {
+                    // Provably dead across the entire short bucket (0..maxUpperFrames ticks,
+                    // exact 1:1 parity with canonicalize_dead_vibrato in native/chipforge_dsp).
+                    curLayers[li] = curLayers[li].WithVibratoCleared();
+                    deadCleared = true;
+                }
+                else if (IsVibratoUnderIdentified(in g, shortGateSec, multispeed))
+                {
+                    probeIndices.Add(li);
+                }
+            }
+
+            if (deadCleared)
+            {
+                cand = cand with { Layers = [.. curLayers] };
+                candidates[ci] = cand;
+            }
+            if (probeIndices.Count == 0)
+                continue;
+
+            // Fresh baseline evaluation so stale Loss values never mask dormant vibrato.
+            float bestShort = evalLoss(cand, false);
+            if (!float.IsFinite(bestShort) || bestShort <= 0f)
+                continue;
+            float bestUpper = evalLoss(cand, true);
+            if (!float.IsFinite(bestUpper) || bestUpper <= 0f)
+                continue;
+            float bestObj = 0.5f * bestShort + 0.5f * bestUpper;
+            bool changed = deadCleared;
+
+            foreach (int li in probeIndices)
+            {
+                SidFontLayer origLayer = curLayers[li];
+                curLayers[li] = origLayer.WithVibratoCleared();
+                var probeTier = cand with { Layers = [.. curLayers] };
+                float cShort = evalLoss(probeTier, false);
+                float cUpper = evalLoss(probeTier, true);
+                if (float.IsFinite(cShort) && cShort > 0f && float.IsFinite(cUpper) && cUpper > 0f)
+                {
+                    float cObj = 0.5f * cShort + 0.5f * cUpper;
+                    // Prefer the simpler vibrato-free patch when clearing ties or improves the
+                    // short + upper-bucket objective (eliminates unvalidated dormant landmines).
+                    if (cObj <= bestObj + 1e-3f)
+                    {
+                        bestShort = cShort;
+                        bestUpper = cUpper;
+                        bestObj = cObj;
+                        changed = true;
+                        continue;
+                    }
+                }
+                curLayers[li] = origLayer;
+            }
+
+            if (changed)
+            {
+                candidates[ci] = cand with
+                {
+                    Layers = [.. curLayers],
+                    Loss = bestShort,
+                    LossBreakdown = null,
+                    LoudnessDb = null,
+                    SpecDeltaDb = null,
+                    SpecCorr2D = null,
+                    CrossEvalMatrix = null,
+                    QualityProfile = null,
+                };
+            }
+        }
     }
 
     internal static void RefineShortSustainIdentifiabilityCore(
@@ -192,6 +317,7 @@ public sealed partial class SidFontBuilderService
                 {
                     Layers = [.. curLayers],
                     Loss = bestShort,
+                    LossBreakdown = null,
                     LoudnessDb = null,
                     SpecDeltaDb = null,
                     SpecCorr2D = null,
@@ -1853,7 +1979,7 @@ public sealed partial class SidFontBuilderService
                     .FirstOrDefault();
 
                 if (string.Equals(item.Dur, "short", StringComparison.OrdinalIgnoreCase) && !item.LegatoRepairOnly)
-                    RefineShortSustainIdentifiability(ctx, item, progsArr, midiVel, velDyn, refs, samples, candidates);
+                    RefineShortBucketIdentifiability(ctx, item, progsArr, midiVel, velDyn, refs, samples, candidates);
 
                 float[] centerRef = refs[centerIdx];
                 bool aaDecimation = ctx.Preset.Options.EnableAaDecimation != 0;

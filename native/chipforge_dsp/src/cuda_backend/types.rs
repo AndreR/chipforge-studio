@@ -985,9 +985,12 @@ pub(super) fn build_feature_masks_gpu(sr: u32, midi_pitch: i32) -> Result<Box<Fe
     let mut v_lo_b_arr = [0i32; 5];
     let mut v_hi_b_arr = [0i32; 5];
     for h_i in 0..5usize {
-        let v_center_hz = ((h_i + 1) as f64) * f0;
-        v_lo_b_arr[h_i] = (((v_center_hz * 0.92) / df_v).floor() as usize).max(1) as i32;
-        v_hi_b_arr[h_i] = (((v_center_hz * 1.08) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2)) as i32;
+        let h_f = (h_i + 1) as f64;
+        let lo_mul = 0.80f64.max((h_f - 0.45) / h_f);
+        let hi_mul = 1.25f64.min((h_f + 0.45) / h_f);
+        let v_center_hz = h_f * f0;
+        v_lo_b_arr[h_i] = (((v_center_hz * lo_mul) / df_v).floor() as usize).max(1) as i32;
+        v_hi_b_arr[h_i] = (((v_center_hz * hi_mul) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2)) as i32;
     }
 
     let df = sr as f64 / m_main as f64;

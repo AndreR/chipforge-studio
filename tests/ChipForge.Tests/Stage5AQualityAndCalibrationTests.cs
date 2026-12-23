@@ -1253,4 +1253,82 @@ public sealed class Stage5AQualityAndCalibrationTests
         Assert.DoesNotContain(5, probedSustains);
         Assert.Equal([12, 11, 10, 9, 8, 7, 6], probedSustains);
     }
+
+    [Fact]
+    public void RefineShortVibratoIdentifiabilityCore_ClearsDormantAndDeadButKeepsGenuineVibrato()
+    {
+        // At 4x (200 Hz), vibdelay=36 -> 0.175s (>= 0.09s probe threshold, dormant on 0.18s short),
+        // vibdelay=140 -> 0.695s (>= 0.69s upperTotalSec, provably dead across the entire short bucket).
+        var dormantG = new NativeSidGenome { Ad = 0x3F, Sr = 0x0A, FirstWave = 0x09, HasVib = 1, VibDelay = 36, VibCmp = 40, VibShift = 2 };
+        var genuineG = new NativeSidGenome { Ad = 0x19, Sr = 0xA4, FirstWave = 0x09, HasVib = 1, VibDelay = 24, VibCmp = 16, VibShift = 6 };
+        var deadG = new NativeSidGenome { Ad = 0x3D, Sr = 0x45, FirstWave = 0x09, HasVib = 1, VibDelay = 140, VibCmp = 16, VibShift = 4 };
+        var f = default(NativeFilterSpec);
+
+        var list = new List<SidFontTier>
+        {
+            new() { Kind = SidFontTierKinds.Dry1v, Voices = 1, Loss = 0.80f, LossBreakdown = new SidFontLossBreakdown(), LoudnessDb = -10f, SpecDeltaDb = 2f, SpecCorr2D = 0.9f, Layers = [SidFontLayer.FromNative(in dormantG, in f, "8580")] },
+            new() { Kind = SidFontTierKinds.Dry1v, Voices = 1, Loss = 0.70f, LoudnessDb = -10f, SpecDeltaDb = 2f, SpecCorr2D = 0.9f, Layers = [SidFontLayer.FromNative(in genuineG, in f, "8580")] },
+            new() { Kind = SidFontTierKinds.Dry1v, Voices = 1, Loss = 0.60f, LoudnessDb = -10f, SpecDeltaDb = 2f, SpecCorr2D = 0.9f, Layers = [SidFontLayer.FromNative(in deadG, in f, "8580")] },
+        };
+
+        SidFontBuilderService.RefineShortVibratoIdentifiabilityCore(
+            list,
+            shortGateSec: 0.18f,
+            upperTotalSec: 0.69f,
+            multispeed: 4,
+            (tier, isUpper) =>
+            {
+                var g = tier.Layers[0].ResolveGenome();
+                if (g.Ad == 0x3F) // dormant siren: identical on 0.18s, explodes on 0.44s with vib
+                    return g.HasVib != 0 ? (isUpper ? 2.10f : 0.95f) : (isUpper ? 0.95f : 0.95f);
+                if (g.Ad == 0x19) // genuine delayed vibrato: clearing hurts 0.44s objective
+                    return g.HasVib != 0 ? (isUpper ? 0.60f : 0.70f) : (isUpper ? 1.40f : 0.72f);
+                throw new InvalidOperationException("Provably dead vibrato must be cleared without extra eval.");
+            });
+
+        var resDormant = list[0].Layers[0].ResolveGenome();
+        Assert.Equal(0, resDormant.HasVib);
+        Assert.Equal(0, resDormant.VibDelay);
+        Assert.Equal(0, resDormant.VibCmp);
+        Assert.Equal(0, resDormant.VibShift);
+        Assert.Equal(0.95f, list[0].Loss, 3);
+        Assert.Null(list[0].LossBreakdown);
+        Assert.Null(list[0].LoudnessDb);
+
+        var resGenuine = list[1].Layers[0].ResolveGenome();
+        Assert.Equal(1, resGenuine.HasVib);
+        Assert.Equal(24, resGenuine.VibDelay);
+        Assert.Equal(16, resGenuine.VibCmp);
+        Assert.Equal(6, resGenuine.VibShift);
+        Assert.Equal(0.70f, list[1].Loss, 3);
+        Assert.NotNull(list[1].LoudnessDb);
+
+        var resDead = list[2].Layers[0].ResolveGenome();
+        Assert.Equal(0, resDead.HasVib);
+        Assert.Equal(0, resDead.VibDelay);
+        Assert.Equal(0, resDead.VibCmp);
+        Assert.Equal(0, resDead.VibShift);
+
+        // multispeed == 0 -> 0.5x PAL_FPS (~25.06 Hz), so maxUpperFrames = round(0.69 * 25.06) = 17.
+        // vibdelay = 18 > 17 is provably dead, while vibdelay = 17 stays live for probing.
+        var ms0DeadG = new NativeSidGenome { Ad = 0x3D, Sr = 0x45, FirstWave = 0x09, HasVib = 1, VibDelay = 18, VibCmp = 4, VibShift = 4 };
+        var ms0LiveG = new NativeSidGenome { Ad = 0x3D, Sr = 0x45, FirstWave = 0x09, HasVib = 1, VibDelay = 17, VibCmp = 4, VibShift = 4 };
+        var ms0List = new List<SidFontTier>
+        {
+            new() { Kind = SidFontTierKinds.Dry1v, Voices = 1, Loss = 0.60f, Layers = [SidFontLayer.FromNative(in ms0DeadG, in f, "8580")] },
+            new() { Kind = SidFontTierKinds.Dry1v, Voices = 1, Loss = 0.60f, Layers = [SidFontLayer.FromNative(in ms0LiveG, in f, "8580")] },
+        };
+        SidFontBuilderService.RefineShortVibratoIdentifiabilityCore(
+            ms0List,
+            shortGateSec: 0.18f,
+            upperTotalSec: 0.69f,
+            multispeed: 0,
+            (tier, isUpper) =>
+            {
+                var g = tier.Layers[0].ResolveGenome();
+                return g.HasVib != 0 ? (isUpper ? 0.50f : 0.60f) : (isUpper ? 1.20f : 0.60f);
+            });
+        Assert.Equal(0, ms0List[0].Layers[0].ResolveGenome().HasVib);
+        Assert.Equal(1, ms0List[1].Layers[0].ResolveGenome().HasVib);
+    }
 }

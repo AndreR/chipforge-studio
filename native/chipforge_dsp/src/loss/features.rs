@@ -724,9 +724,9 @@ pub fn compute_audio_features_with_peak(
                 }
             }
             let norm_d = ((len as f32) * 0.612).max(1.0);
-            let slow_c = ((sum_slow2 * 2.0).sqrt() / norm_d).min(60.0);
-            let fast_c = ((sum_fast2 * 2.0).sqrt() / norm_d).min(60.0);
-            let tot_c = ((sum_all2 * 2.0).sqrt() / norm_d).min(60.0);
+            let slow_c = ((sum_slow2 * 2.0).sqrt() / norm_d).min(240.0);
+            let fast_c = ((sum_fast2 * 2.0).sqrt() / norm_d).min(240.0);
+            let tot_c = ((sum_all2 * 2.0).sqrt() / norm_d).min(240.0);
             let rate = if tot_c >= 4.0 && sum_all2 > 1e-12 {
                 weighted_f / sum_all2
             } else {
@@ -742,13 +742,15 @@ pub fn compute_audio_features_with_peak(
         let v_win = ((3.2 * sr as f64 / masks.f0.max(40.0)).round() as usize).clamp(hop * 2, hop * 3);
         let v_fft_len = next_5_smooth_even((v_win * 2).max(2048));
         let df_v = sr as f64 / v_fft_len as f64;
-        // Select the lowest harmonic in 190..=3600 Hz with >= 25% of the strongest harmonic's
-        // energy (so missing fundamentals skip to H2/H3/H4 cleanly, while lower partials aren't
-        // abandoned for noisy/beating upper modes in bells/chimes).
+        // Select the lowest harmonic cleanly resolved by the pitch-adaptive Hann window
+        // (>= 3 full cycles -> main lobe well clear of DC and adjacent harmonics) up to 3600 Hz
+        // with >= 25% of the strongest harmonic's energy (so missing fundamentals skip to H2/H3/H4,
+        // while pure low-bass triangle waves track H1 instead of falling through to weak H3 = 1/9 < 0.12).
+        let min_vib_hz = 3.0 * (sr as f64 / v_win.max(1) as f64);
         let mut best_h_raw = 0.0f64;
         for h_cand in 1usize..=5 {
             let fh = (h_cand as f64) * masks.f0;
-            if (190.0..=3600.0).contains(&fh) && masks.harm_bin_ranges[h_cand - 1].is_some() {
+            if (min_vib_hz..=3600.0).contains(&fh) && masks.harm_bin_ranges[h_cand - 1].is_some() {
                 let v = h_raw_sum[h_cand - 1];
                 if v > best_h_raw {
                     best_h_raw = v;
@@ -760,7 +762,7 @@ pub fn compute_audio_features_with_peak(
             let thresh = best_h_raw * 0.25;
             for h_cand in 1usize..=5 {
                 let fh = (h_cand as f64) * masks.f0;
-                if (190.0..=3600.0).contains(&fh)
+                if (min_vib_hz..=3600.0).contains(&fh)
                     && masks.harm_bin_ranges[h_cand - 1].is_some()
                     && h_raw_sum[h_cand - 1] >= thresh
                 {
@@ -773,16 +775,19 @@ pub fn compute_audio_features_with_peak(
             v_target_h = 1;
             for &h_cand in &[1usize, 3, 2, 5, 4] {
                 let fh = (h_cand as f64) * masks.f0;
-                if (190.0..=3600.0).contains(&fh) {
+                if (min_vib_hz..=3600.0).contains(&fh) {
                     v_target_h = h_cand;
                     break;
                 }
             }
         }
-        let v_center_hz = (v_target_h as f64) * masks.f0;
+        let h_f = v_target_h as f64;
+        let lo_mul = 0.80f64.max((h_f - 0.45) / h_f);
+        let hi_mul = 1.25f64.min((h_f + 0.45) / h_f);
+        let v_center_hz = h_f * masks.f0;
         let n_vbins = v_fft_len / 2 + 1;
-        let v_lo_b = (((v_center_hz * 0.92) / df_v).floor() as usize).max(1);
-        let v_hi_b = (((v_center_hz * 1.08) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
+        let v_lo_b = (((v_center_hz * lo_mul) / df_v).floor() as usize).max(1);
+        let v_hi_b = (((v_center_hz * hi_mul) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
         let v_hann = get_tls_hanning(v_win);
         let fft_tick = get_tls_real_fft(v_fft_len);
         let mut t_in = fft_tick.make_input_vec();
@@ -856,11 +861,11 @@ pub fn compute_audio_features_with_peak(
             } else {
                 0.5 * (sorted_f[n_fi / 2 - 1] + sorted_f[n_fi / 2])
             };
-            if f_med > 50.0 {
+            if f_med > 35.0 {
                 let cents: Vec<f32> = f_inst.iter().map(|&fi| 1200.0 * (fi / f_med).max(1e-3).log2()).collect();
                 let mut abs_cents: Vec<f32> = cents.iter().map(|&c| c.abs()).collect();
                 abs_cents.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                p95_pitch_dev_cents = abs_cents[((n_fi - 1) * 95) / 100].min(60.0);
+                p95_pitch_dev_cents = abs_cents[((n_fi - 1) * 95) / 100].min(240.0);
 
                 let vib_off = frame_idxs.partition_point(|&f| f < vib_s0);
                 let vib_sl = &cents[vib_off..];

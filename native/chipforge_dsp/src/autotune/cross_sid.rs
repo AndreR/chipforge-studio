@@ -4432,6 +4432,7 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
     ms: i32,
     min_pitch: i32,
     max_pitch: i32,
+    max_note_frames: i32,
 ) -> Option<(usize, CrossSidLayerSpec, bool, Vec<usize>)> {
     let k = rng.random_range(0..K);
     let orig = cur_layers[k];
@@ -4669,9 +4670,11 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
             1 => {
                 sync_vibrato_from_primary(&mut cand.genome, primary);
                 let ms_scale = ms.max(1);
+                let max_vd = max_note_frames.clamp(1, 220);
                 let offsets = [2i32, 4, 6];
                 let offset = offsets[rng.random_range(0..offsets.len())] * ms_scale;
-                cand.genome.vibdelay = ((primary.vibdelay as i32) + offset).clamp(1, 220) as u8;
+                let next_vd = ((primary.vibdelay as i32) + offset).clamp(1, max_vd);
+                cand.genome.vibdelay = next_vd as u8;
                 if rng.random_bool(0.5) {
                     let cur_cmp = (cand.genome.vib_cmp & 0x7E) as i32;
                     let dc = if rng.random_bool(0.5) { 2 } else { -2 } * ms_scale;
@@ -4687,7 +4690,7 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
         let ms_scale = ms.max(1);
         match rng.random_range(0..3) {
             0 => {
-                let max_vd = (60 * ms_scale).min(220);
+                let max_vd = (60 * ms_scale).min(max_note_frames).clamp(1, 220);
                 let dd = rng.random_range(-6i32..=6) * ms_scale;
                 cand.genome.vibdelay = ((cand.genome.vibdelay as i32) + dd).clamp(1, max_vd) as u8;
             }
@@ -5011,6 +5014,8 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
     let (cp_steps, recent_improve_grace) = funnel_checkpoints(n_steps);
     let mut next_cp = 0usize;
 
+    let (min_p, max_p) = sample_pitch_bounds(samples);
+    let max_nf = max_rendered_note_frames(samples, ref_feats, ms);
     let mut step = 0usize;
     while step < n_steps {
         let hit_cp = funnel_enabled && next_cp < cp_steps.len() && step >= cp_steps[next_cp];
@@ -5035,9 +5040,8 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                             new_layers[k] = other_d[k];
                         }
                     }
-                    let (min_p, max_p) = sample_pitch_bounds(samples);
                     if let Some((mk, mc, _, followers)) =
-                        propose_joint_layer_mutation(&new_layers, &mut st.rng, ms, min_p, max_p)
+                        propose_joint_layer_mutation(&new_layers, &mut st.rng, ms, min_p, max_p, max_nf)
                     {
                         new_layers[mk] = mc;
                         for &j in &followers {
@@ -5157,10 +5161,9 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
             if !st.active {
                 continue;
             }
-            let (min_p, max_p) = sample_pitch_bounds(samples);
             for _ in 0..m_props {
                 let Some((k, cand, synth_changed, synced_followers)) =
-                    propose_joint_layer_mutation(&st.cur_layers, &mut st.rng, ms, min_p, max_p)
+                    propose_joint_layer_mutation(&st.cur_layers, &mut st.rng, ms, min_p, max_p, max_nf)
                 else {
                     continue;
                 };
@@ -5618,6 +5621,8 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
     let mut reanchor_count = 0usize;
     let mut top_local: Vec<(f32, [CrossSidLayerSpec; K])> = vec![(best_loss, cur_layers)];
 
+    let (min_p, max_p) = sample_pitch_bounds(samples);
+    let max_nf = max_rendered_note_frames(samples, ref_feats, ms);
     for step in 0..n_steps {
         if no_improve >= plateau_patience || (step >= explore_steps && no_sig_improve >= sig_patience) {
             break;
@@ -5655,9 +5660,8 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
         let frac = (step as f32) / denom;
         let temp = t_start * (t_end / t_start).powf(frac);
 
-        let (min_p, max_p) = sample_pitch_bounds(samples);
         let Some((k, cand, synth_changed, synced_followers)) =
-            propose_joint_layer_mutation(&cur_layers, &mut rng, ms, min_p, max_p)
+            propose_joint_layer_mutation(&cur_layers, &mut rng, ms, min_p, max_p, max_nf)
         else {
             continue;
         };

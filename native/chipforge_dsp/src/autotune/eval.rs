@@ -1010,6 +1010,41 @@ pub(super) fn clear_vibrato(g: &mut SidGenome) {
 }
 
 #[inline]
+pub(super) fn max_rendered_note_frames(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    multispeed: i32,
+) -> i32 {
+    let ms = multispeed.clamp(0, 16);
+    let ms_scale = if ms == 0 {
+        0.5
+    } else {
+        ms as f64
+    };
+    let eff_fps = crate::sid_model::PAL_FPS * ms_scale;
+    let exact_sec = uniform_exact_total_sec(samples, ref_feats);
+    samples
+        .iter()
+        .map(|s| {
+            let g = s.gate_sec as f64;
+            let tot = exact_sec.map_or(g + 0.45, |e| e.clamp(g + 0.12, g + 0.45));
+            (tot * eff_fps).round() as i32
+        })
+        .max()
+        .unwrap_or(100)
+        .max(6)
+}
+
+#[inline]
+pub(super) fn canonicalize_dead_vibrato(g: &mut SidGenome, max_note_frames: i32) {
+    // Frame loop decrements vibdelay while > 1 across ticks 0..n_frames-1, so
+    // vibdelay > max_note_frames guarantees vibrato executes 0 times (zero audio effect).
+    if (g.has_vib != 0 || g.vibdelay > 0) && (g.vibdelay as i32) > max_note_frames.max(1) {
+        clear_vibrato(g);
+    }
+}
+
+#[inline]
 pub(super) fn maybe_inherit_primary_vibrato(dst: &mut SidGenome, src: &SidGenome) {
     if src.has_vib != 0 && is_pitched_tonal_layer(dst) {
         sync_vibrato_from_primary(dst, src);

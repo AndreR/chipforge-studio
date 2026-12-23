@@ -1294,6 +1294,24 @@ public sealed record SidFontLayer
         var f = ResolveFilter();
         return FromNative(in g, in f, Chip, DetuneCents, LayerVol);
     }
+
+    /// <summary>
+    /// Returns a copy of this layer with vibrato cleared (<c>HasVib=0</c>, <c>VibDelay=0</c>,
+    /// <c>VibCmp=0</c>, <c>VibShift=0</c>), keeping <see cref="GenomeHex"/>, <see cref="Genome"/>,
+    /// and <see cref="Filter"/> synchronized.
+    /// </summary>
+    public SidFontLayer WithVibratoCleared()
+    {
+        var g = ResolveGenome();
+        if (g.HasVib == 0 && g.VibDelay == 0 && g.VibCmp == 0 && g.VibShift == 0)
+            return this;
+        g.HasVib = 0;
+        g.VibDelay = 0;
+        g.VibCmp = 0;
+        g.VibShift = 0;
+        var f = ResolveFilter();
+        return FromNative(in g, in f, Chip, DetuneCents, LayerVol);
+    }
 }
 
 /// <summary>

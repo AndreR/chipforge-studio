@@ -420,9 +420,9 @@ __device__ void dev_measure_vib_bands(
             }
         }
         const float norm_d = fmaxf((float)len * 0.612f, 1.0f);
-        const float slow_c = fminf(sqrtf(sum_slow2 * 2.0f) / norm_d, 60.0f);
-        const float fast_c = fminf(sqrtf(sum_fast2 * 2.0f) / norm_d, 60.0f);
-        const float tot_c = fminf(sqrtf(sum_all2 * 2.0f) / norm_d, 60.0f);
+        const float slow_c = fminf(sqrtf(sum_slow2 * 2.0f) / norm_d, 240.0f);
+        const float fast_c = fminf(sqrtf(sum_fast2 * 2.0f) / norm_d, 240.0f);
+        const float tot_c = fminf(sqrtf(sum_all2 * 2.0f) / norm_d, 240.0f);
         const float rate = (tot_c >= 4.0f && sum_all2 > 1e-12f) ? (weighted_f / sum_all2) : 0.0f;
         s_red[0] = slow_c;
         s_red[1] = fast_c;
@@ -2374,10 +2374,11 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
         float fast_vib_cents = 0.0f, vib_rate_hz = 0.0f, p95_pitch_dev_cents = 0.0f;
 
         if (!flag_pitch_static) {
+        const float min_vib_hz = 3.0f * ((float)sr / (float)(m->v_win > 0 ? m->v_win : 1));
         float best_h_raw = 0.0f;
         for (int h_i = 0; h_i < 5; ++h_i) {
             const float fh = (float)(h_i + 1) * f0_f32;
-            if (fh >= 190.0f && fh <= 3600.0f && m->harm_b0[h_i] >= 0) {
+            if (fh >= min_vib_hz && fh <= 3600.0f && m->harm_b0[h_i] >= 0) {
                 const float v = s_f[14 + h_i];
                 if (v > best_h_raw) best_h_raw = v;
             }
@@ -2387,7 +2388,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             const float thresh = best_h_raw * 0.25f;
             for (int h_i = 0; h_i < 5; ++h_i) {
                 const float fh = (float)(h_i + 1) * f0_f32;
-                if (fh >= 190.0f && fh <= 3600.0f && m->harm_b0[h_i] >= 0 && s_f[14 + h_i] >= thresh) {
+                if (fh >= min_vib_hz && fh <= 3600.0f && m->harm_b0[h_i] >= 0 && s_f[14 + h_i] >= thresh) {
                     v_target_idx = h_i;
                     break;
                 }
@@ -2398,7 +2399,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
             for (int oi = 0; oi < 5; ++oi) {
                 const int h_i = (oi == 0) ? 0 : (oi == 1) ? 2 : (oi == 2) ? 1 : (oi == 3) ? 4 : 3;
                 const float fh = (float)(h_i + 1) * f0_f32;
-                if (fh >= 190.0f && fh <= 3600.0f) {
+                if (fh >= min_vib_hz && fh <= 3600.0f) {
                     v_target_idx = h_i;
                     break;
                 }
@@ -2505,7 +2506,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                         ? s_vwork[n_fi / 2]
                         : 0.5f * (s_vwork[n_fi / 2 - 1] + s_vwork[n_fi / 2]);
                     s_f[24] = f_med;
-                    if (f_med > 50.0f) {
+                    if (f_med > 35.0f) {
                         for (int i = 0; i < n_fi; ++i) {
                             const float ct = 1200.0f * log2f(fmaxf(s_f_inst[i] / f_med, 1e-3f));
                             s_cents[i] = ct;
@@ -2517,7 +2518,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                             while (j >= 0 && s_vwork[j] > k) { s_vwork[j + 1] = s_vwork[j]; --j; }
                             s_vwork[j + 1] = k;
                         }
-                        s_f[25] = fminf(s_vwork[((n_fi - 1) * 95) / 100], 60.0f);
+                        s_f[25] = fminf(s_vwork[((n_fi - 1) * 95) / 100], 240.0f);
                         int vib_off = n_fi;
                         for (int i = 0; i < n_fi; ++i) {
                             if (s_f_idxs[i] >= vib_s0) { vib_off = i; break; }
@@ -2528,7 +2529,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                 __syncthreads();
 
                 const float f_med = s_f[24];
-                if (f_med > 50.0f) {
+                if (f_med > 35.0f) {
                     p95_pitch_dev_cents = s_f[25];
                     const int vib_off = s_i[21];
                     const int vib_len = n_fi - vib_off;
@@ -2582,7 +2583,7 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
                                     }
                                 }
                                 const float norm_d = fmaxf((float)win_w * 0.612f, 1.0f);
-                                l_max_wv = fminf(sqrtf(sum_slow2 * 2.0f) / norm_d, 60.0f);
+                                l_max_wv = fminf(sqrtf(sum_slow2 * 2.0f) / norm_d, 240.0f);
                             }
                             const float win_max = block_reduce_max(l_max_wv, s_red, tid, bdim);
                             if (win_max > max_win_vib_cents) max_win_vib_cents = win_max;
