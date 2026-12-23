@@ -22,9 +22,44 @@ public static partial class ChannelAllocator
     ];
 
     private static (List<QuantizedEvent> CleanEvents, List<QuantizedEvent> PercEvents) DeduplicateQuantizedEvents(
-        IReadOnlyList<QuantizedEvent> quantizedEvents)
+        IReadOnlyList<QuantizedEvent> quantizedEvents,
+        int numSids)
     {
         static bool IsPerc(QuantizedEvent ev) => GmPrograms.AllPercProgs.Contains(ev.Prog);
+
+        int maxVoices = Math.Max(1, numSids) * 3;
+        var dedupDiff = new Dictionary<int, int>();
+        foreach (var evD in quantizedEvents)
+        {
+            if (!IsPerc(evD) && evD.R1 > evD.R0)
+            {
+                int r0 = evD.R0;
+                dedupDiff[r0] = dedupDiff.GetValueOrDefault(r0, 0) + 1;
+                dedupDiff[evD.R1] = dedupDiff.GetValueOrDefault(evD.R1, 0) - 1;
+            }
+        }
+        var sortedBounds = dedupDiff.Keys.OrderBy(x => x).ToList();
+        var boundCounts = new int[sortedBounds.Count];
+        int curActive = 0;
+        for (int i = 0; i < sortedBounds.Count; i++)
+        {
+            curActive += dedupDiff[sortedBounds[i]];
+            boundCounts[i] = curActive;
+        }
+        bool SpanOverCap(int r0, int r1)
+        {
+            if (sortedBounds.Count == 0 || r1 <= r0)
+                return false;
+            int idx = sortedBounds.BinarySearch(r0);
+            if (idx < 0)
+                idx = Math.Max(0, (~idx) - 1);
+            for (int i = idx; i < sortedBounds.Count && sortedBounds[i] < r1; i++)
+            {
+                if (boundCounts[i] > maxVoices)
+                    return true;
+            }
+            return false;
+        }
 
         // Precompute per-track mean pitch
         var rawTrkPSum = new Dictionary<int, double>();
@@ -41,6 +76,28 @@ public static partial class ChannelAllocator
         foreach (var kv in rawTrkPSum)
             rawTrkAvgP[kv.Key] = kv.Value / rawTrkPCnt[kv.Key];
 
+        static void MergeProgVelsDyns(QuantizedEvent dst, QuantizedEvent src)
+        {
+            if (src.ProgVels.Count > 0)
+            {
+                foreach (var (pk, vk) in src.ProgVels)
+                    dst.ProgVels[pk] = Math.Max(dst.ProgVels.GetValueOrDefault(pk), vk);
+            }
+            else
+            {
+                dst.ProgVels[src.Prog] = Math.Max(dst.ProgVels.GetValueOrDefault(src.Prog), src.Vel);
+            }
+            if (src.ProgDyns.Count > 0)
+            {
+                foreach (var (pk, dk) in src.ProgDyns)
+                    dst.ProgDyns[pk] = Math.Max(dst.ProgDyns.GetValueOrDefault(pk), dk);
+            }
+            else
+            {
+                dst.ProgDyns[src.Prog] = Math.Max(dst.ProgDyns.GetValueOrDefault(src.Prog), src.Dyn);
+            }
+        }
+
         // Merge unison notes starting at the same (r0, pitch, is_perc, chScope, forcedInst)
         var dedupMap = new Dictionary<(int Tier, int R0, int Pitch, int Trk, int Prog, bool IsP, int? ChScope, int ForcedInst), QuantizedEvent>();
         foreach (var ev in quantizedEvents)
@@ -49,7 +106,9 @@ public static partial class ChannelAllocator
             bool isSynthAcc = ev.IsAccompaniment || ev.IsSynthAccompany;
             int? chScope = (ev.LockCh is not null || isSynthAcc) ? ev.PrefCh : null;
             int forcedKey = ev.ForcedInst ?? 0;
-            var key = (0, ev.R0, ev.Pitch, 0, isP ? ev.Prog : 0, isP, chScope, forcedKey);
+            bool rowOverCap = !isP && SpanOverCap(ev.R0, ev.R1);
+            int progK = (isP || !rowOverCap) ? ev.Prog : 0;
+            var key = (0, ev.R0, ev.Pitch, 0, progK, isP, chScope, forcedKey);
             if (!dedupMap.TryGetValue(key, out var existing))
             {
                 var copyEv = ev.Clone();
@@ -104,36 +163,31 @@ public static partial class ChannelAllocator
                         existing.LockCh = ev.LockCh;
                     existing.Vel = Math.Max(existing.Vel, ev.Vel);
                     existing.Dyn = Math.Max(existing.Dyn, ev.Dyn);
-                    if (ev.ProgVels.Count > 0)
-                    {
-                        foreach (var (pk, vk) in ev.ProgVels)
-                            existing.ProgVels[pk] = Math.Max(existing.ProgVels.GetValueOrDefault(pk), vk);
-                    }
-                    else
-                    {
-                        existing.ProgVels[ev.Prog] = Math.Max(existing.ProgVels.GetValueOrDefault(ev.Prog), ev.Vel);
-                    }
-                    if (ev.ProgDyns.Count > 0)
-                    {
-                        foreach (var (pk, dk) in ev.ProgDyns)
-                            existing.ProgDyns[pk] = Math.Max(existing.ProgDyns.GetValueOrDefault(pk), dk);
-                    }
-                    else
-                    {
-                        existing.ProgDyns[ev.Prog] = Math.Max(existing.ProgDyns.GetValueOrDefault(ev.Prog), ev.Dyn);
-                    }
+                    MergeProgVelsDyns(existing, ev);
                 }
                 else
                 {
-                    var altKey = (1, ev.R0, ev.Pitch, ev.Trk, isP ? ev.Prog : 0, isP, chScope, forcedKey);
-                    var copyEv = ev.Clone();
-                    if (copyEv.Progs.Count == 0)
-                        copyEv.Progs.Add(copyEv.Prog);
-                    if (copyEv.ProgVels.Count == 0)
-                        copyEv.ProgVels[copyEv.Prog] = copyEv.Vel;
-                    if (copyEv.ProgDyns.Count == 0)
-                        copyEv.ProgDyns[copyEv.Prog] = copyEv.Dyn;
-                    dedupMap[altKey] = copyEv;
+                    var altKey = (1, ev.R0, ev.Pitch, ev.Trk, ev.Prog, isP, chScope, forcedKey);
+                    if (dedupMap.TryGetValue(altKey, out var exAlt))
+                    {
+                        exAlt.R1 = Math.Max(exAlt.R1, ev.R1);
+                        exAlt.Prio = Math.Max(exAlt.Prio, ev.Prio);
+                        exAlt.Vel = Math.Max(exAlt.Vel, ev.Vel);
+                        exAlt.Dyn = Math.Max(exAlt.Dyn, ev.Dyn);
+                        exAlt.Progs.UnionWith(ev.Progs);
+                        MergeProgVelsDyns(exAlt, ev);
+                    }
+                    else
+                    {
+                        var copyEv = ev.Clone();
+                        if (copyEv.Progs.Count == 0)
+                            copyEv.Progs.Add(copyEv.Prog);
+                        if (copyEv.ProgVels.Count == 0)
+                            copyEv.ProgVels[copyEv.Prog] = copyEv.Vel;
+                        if (copyEv.ProgDyns.Count == 0)
+                            copyEv.ProgDyns[copyEv.Prog] = copyEv.Dyn;
+                        dedupMap[altKey] = copyEv;
+                    }
                 }
             }
         }

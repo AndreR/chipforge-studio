@@ -70,7 +70,7 @@ public static partial class ChannelAllocator
         int[] allChTuple = Enumerable.Range(0, numCh).ToArray();
         barRows = Math.Max(4, barRows > 0 ? barRows : 16);
 
-        var (cleanEvents, percEvents) = DeduplicateQuantizedEvents(quantizedEvents);
+        var (cleanEvents, percEvents) = DeduplicateQuantizedEvents(quantizedEvents, numSids);
         cleanEvents = StripOctaveDoublings(cleanEvents, totalRows, numSids);
 
         var allProgs = cleanEvents.Select(ev => ev.Prog).ToHashSet();
@@ -119,10 +119,12 @@ public static partial class ChannelAllocator
             if (acts.Count == 0)
                 continue;
 
-            var byPitch = new Dictionary<(int? PrefCh, int Pitch, int ForcedInst), QuantizedEvent>();
+            int melodicCap = numCh - ((numCh >= 9 && percEvents.Count >= 8) ? 1 : 0);
+            var byPitch = new Dictionary<(int? PrefCh, int Pitch, int Prog, int ForcedInst), QuantizedEvent>();
             foreach (var ev in acts)
             {
-                var p = (ev.PrefCh, ev.Pitch, ev.ForcedInst ?? 0);
+                int progK = acts.Count <= melodicCap ? ev.Prog : 0;
+                var p = (ev.PrefCh, ev.Pitch, progK, ev.ForcedInst ?? 0);
                 if (!byPitch.TryGetValue(p, out var cur) ||
                     (ev.R0, ev.Prio, ev.R1).CompareTo((cur.R0, cur.Prio, cur.R1)) > 0)
                 {
@@ -135,8 +137,6 @@ public static partial class ChannelAllocator
                 .ThenByDescending(x => x.Prio)
                 .ToList();
             rowActive[r] = distinct;
-
-            int melodicCap = numCh - ((numCh >= 9 && percEvents.Count >= 8) ? 1 : 0);
             int chordBundleMinV = numCh <= 3 ? 3 : (melodicCap + 1);
             List<QuantizedEvent>? trackLocalPluckChord = null;
             if (numCh > 3 && distinct.Count > melodicCap && rowChordSpec[r] is null)
