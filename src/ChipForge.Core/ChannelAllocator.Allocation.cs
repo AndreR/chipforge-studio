@@ -1581,7 +1581,9 @@ public static partial class ChannelAllocator
 
                         var insDef = (inst >= 1 && inst <= instruments.Count) ? instruments[inst - 1] : null;
                         int effBaseS = insDef is not null ? EffectiveBaseS(insDef) : 10;
-                        int scaledS = (int)(effBaseS * ev.Dyn + 0.5);
+                        int scaledS = effBaseS > 0 && ev.Dyn > 0.0
+                            ? Math.Max(1, Math.Min(effBaseS, (int)(effBaseS * ev.Dyn + 0.5)))
+                            : 0;
                         double curLufs = MidiParser.GetInstLufs(inst, ev.Pitch, profileDict: songLufsProfile);
 
                         var otherMelodicLufs = new List<double>();
@@ -2113,7 +2115,9 @@ public static partial class ChannelAllocator
                             chRows[ch][r].Note = (byte)gtN;
                             chRows[ch][r].Inst = (byte)instS;
                             int effBaseSCont = EffectiveBaseS(insDefS);
-                            int scaledSCont = (int)(effBaseSCont * sEv.Dyn + 0.5);
+                            int scaledSCont = effBaseSCont > 0 && sEv.Dyn > 0.0
+                                ? Math.Max(1, Math.Min(effBaseSCont, (int)(effBaseSCont * sEv.Dyn + 0.5)))
+                                : 0;
                             double curLufsS = MidiParser.GetInstLufs(instS, sEv.Pitch, profileDict: songLufsProfile);
                             bool isLeadS = sEv.PrefCh is { } pCs ? pCs is 0 or 3 : ch == 0;
                             bool isBassS = sEv.PrefCh is { } pCb ? pCb is 2 or 5 : ch == 2;

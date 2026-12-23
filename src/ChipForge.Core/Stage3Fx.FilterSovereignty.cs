@@ -176,7 +176,7 @@ public static partial class Stage3Fx
         }
     }
 
-    private static void RescaleCmdSetSrForDryTwin(ref TrackerRow row, InstrumentDef oldDef, InstrumentDef dryDef)
+    private static void RescaleCmdSetSrForDryTwin(ref TrackerRow row, InstrumentDef oldDef, InstrumentDef dryDef, double? evDyn = null)
     {
         if (row.Cmd != Gt2Constants.CmdSetSr)
             return;
@@ -184,6 +184,8 @@ public static partial class Stage3Fx
         {
             int oldScaledS = (row.Data >> 4) & 0x0F;
             double ratio = Math.Clamp(oldScaledS / (double)oldDef.BaseS, 0.0, 1.0);
+            if (evDyn is { } d && d > 0.0 && double.IsFinite(d))
+                ratio = Math.Min(ratio, Math.Clamp(d, 0.0, 1.0));
             int newS = Math.Clamp((int)Math.Round(dryDef.BaseS * ratio), 1, dryDef.BaseS);
             if (newS < dryDef.BaseS)
             {
@@ -623,7 +625,7 @@ public static partial class Stage3Fx
                             {
                                 var oldDef = instruments[origId - 1];
                                 if (dryFb.DryInstId >= 1 && dryFb.DryInstId <= instruments.Count)
-                                    RescaleCmdSetSrForDryTwin(ref chRows[ch][r], oldDef, instruments[dryFb.DryInstId - 1]);
+                                    RescaleCmdSetSrForDryTwin(ref chRows[ch][r], oldDef, instruments[dryFb.DryInstId - 1], chActiveEv[ch][r]?.Dyn);
                                 ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, r, oldDef, instruments);
                             }
                         }
@@ -1371,7 +1373,7 @@ public static partial class Stage3Fx
                             {
                                 var oldDef = instruments[origId - 1];
                                 if (fb.DryInstId >= 1 && fb.DryInstId <= instruments.Count)
-                                    RescaleCmdSetSrForDryTwin(ref chRows[ch][rStart], oldDef, instruments[fb.DryInstId - 1]);
+                                    RescaleCmdSetSrForDryTwin(ref chRows[ch][rStart], oldDef, instruments[fb.DryInstId - 1], chActiveEv[ch][rStart]?.Dyn);
                                 // Clean up orphaned SL1/SL2 secondary-layer notes already placed by Stage3Fx.ApplyDualVoiceLayering
                                 // whenever Viterbi replaces a multi-voice filtered primary with its 1V DryTwin.
                                 ClearOrphanSubLayerNotes(chRows, chActiveEv, totalRows, ch, rStart, oldDef, instruments);

@@ -661,7 +661,6 @@ public static partial class ChannelAllocator
                         }
                         e.PrefCh = 1;
                         e.Prio = 7;
-                        e.Dyn = Math.Min(0.76, Math.Max(0.22, e.Dyn * 0.85));
                     }
                 }
 
@@ -688,7 +687,6 @@ public static partial class ChannelAllocator
                         }
                         e.PrefCh = 2;
                         e.Prio = isPrimB ? 10 : (isPadBass ? 3 : 8);
-                        e.Dyn = Math.Max(0.80, Math.Min(0.96, e.Dyn * 1.15));
                     }
                 }
 
@@ -704,7 +702,6 @@ public static partial class ChannelAllocator
                         {
                             e.PrefCh = isLowS ? 2 : 1;
                             e.Prio = 4;
-                            e.Dyn = Math.Max(0.68, Math.Min(0.85, e.Dyn));
                         }
                     }
 
@@ -724,7 +721,6 @@ public static partial class ChannelAllocator
                             {
                                 e.PrefCh = 0;
                                 e.Prio = 12;
-                                e.Dyn = Math.Max(0.88, Math.Min(1.00, e.Dyn * 1.20));
                                 foreach (int stT in soloTrks)
                                 {
                                     foreach (var so in byT[stT])
@@ -833,7 +829,6 @@ public static partial class ChannelAllocator
                         {
                             e.PrefCh = 0;
                             e.Prio = 12;
-                            e.Dyn = Math.Max(0.88, Math.Min(1.00, e.Dyn * 1.25));
                         }
                     }
                     else
@@ -849,7 +844,6 @@ public static partial class ChannelAllocator
                                 {
                                     e.PrefCh = 0;
                                     e.Prio = 11;
-                                    e.Dyn = Math.Max(0.85, Math.Min(0.98, e.Dyn * 1.20));
                                 }
                                 else
                                 {
@@ -867,13 +861,11 @@ public static partial class ChannelAllocator
                                 {
                                     e.PrefCh = 0;
                                     e.Prio = 11;
-                                    e.Dyn = Math.Max(0.86, Math.Min(1.00, e.Dyn * 1.20));
                                 }
                                 else
                                 {
                                     e.PrefCh = 1;
                                     e.Prio = duetPrio;
-                                    e.Dyn = Math.Max(0.78, Math.Min(0.92, e.Dyn * 1.15));
                                 }
                             }
                         }
@@ -984,7 +976,6 @@ public static partial class ChannelAllocator
                             if (role == 0)
                             {
                                 ev.Prio = Math.Max(ev.Prio, 12);
-                                ev.Dyn = Math.Max(0.85, Math.Min(1.00, ev.Dyn * 1.25));
                             }
                             else if (role == 1 && ev.Trk == rankedT[1] && rankedT.Count >= 4)
                             {
@@ -1109,7 +1100,7 @@ public static partial class ChannelAllocator
                                 if (!tooLoud && seenOids.Count >= 3 && maxOvlV <= 55)
                                 {
                                     int newV = maxOvlV + 6;
-                                    e.Dyn *= newV / 80.0;
+                                    e.Dyn = Math.Max(0.08, e.Dyn * (newV / 80.0));
                                     e.Vel = newV;
                                 }
                             }
