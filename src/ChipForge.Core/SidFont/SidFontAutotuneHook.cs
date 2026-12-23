@@ -1080,6 +1080,99 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
                 var finalCellMedians = keytrackMode == 2 ? BuildCellMedianPitches(bestSolutions) : null;
 
+                // Post-Viterbi zero-slot-bloat register rescue: after the Lagrangian slot budget
+                // has chosen the song's exact set of (EntryId, Cell, Tier[, KtKey]) instruments,
+                // redirect cross-register smoothed notes onto the best-matching already-exported
+                // slot of the SAME instrument (zero new slots, zero budget bypass) whenever
+                // CrossEvalMatrix confirms degradation exceeding ComputePatchSeamDistance.
+                var selectedSlotsByEntry = new Dictionary<string, List<(SidFontCell Cell, SidFontTier Tier)>>(StringComparer.Ordinal);
+                var selectedSlotTuples = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier)>();
+                var selectedKtSlotKeys = new HashSet<(string EntryId, SidFontCell Cell, SidFontTier Tier, string KtKey)>();
+                for (int gi = 0; gi < trackGroups.Count; gi++)
+                {
+                    var grp = trackGroups[gi];
+                    var sol = bestSolutions[gi];
+                    for (int bi = 0; bi < grp.PhraseItems.Count; bi++)
+                    {
+                        var (cellKey, chosenCell, chosenTier) = sol[bi];
+                        var pItems = grp.PhraseItems[bi];
+                        int phraseMedianPitch = keytrackMode == 1 ? ComputeMedianPitch(pItems) : 60;
+                        for (int ii = 0; ii < pItems.Count; ii++)
+                        {
+                            var item = pItems[ii];
+                            var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
+                            if (selectedSlotTuples.Add((grp.Entry.Id, effCell, effTier)))
+                            {
+                                if (!selectedSlotsByEntry.TryGetValue(grp.Entry.Id, out var list))
+                                {
+                                    list = [];
+                                    selectedSlotsByEntry[grp.Entry.Id] = list;
+                                }
+                                list.Add((effCell, effTier));
+                            }
+                            if (TierHasFilterKeytrack(effTier))
+                            {
+                                int ktPitch = keytrackMode switch
+                                {
+                                    1 => phraseMedianPitch,
+                                    2 => finalCellMedians!.TryGetValue((gi, SidFontCellKey.Format(effCell.Register, effCell.Duration, effCell.VelocityBand, effCell.Articulation)), out int fcm)
+                                        ? fcm
+                                        : finalCellMedians[(gi, cellKey)],
+                                    _ => item.Ev.Pitch,
+                                };
+                                selectedKtSlotKeys.Add((grp.Entry.Id, effCell, effTier, ResolveEffectiveKeytrackKey(effTier, ktPitch)));
+                            }
+                        }
+                    }
+                }
+
+                var rawRegisterOverrides = new Dictionary<int, (SidFontCell Cell, SidFontTier Tier)>();
+                for (int gi = 0; gi < trackGroups.Count; gi++)
+                {
+                    var grp = trackGroups[gi];
+                    if (!selectedSlotsByEntry.TryGetValue(grp.Entry.Id, out var entrySlots) || entrySlots.Count < 2)
+                        continue;
+                    var sol = bestSolutions[gi];
+                    for (int bi = 0; bi < grp.PhraseItems.Count; bi++)
+                    {
+                        var (cellKey, chosenCell, chosenTier) = sol[bi];
+                        var pItems = grp.PhraseItems[bi];
+                        int phraseMedianPitch = keytrackMode == 1 ? ComputeMedianPitch(pItems) : 60;
+                        for (int ii = 0; ii < pItems.Count; ii++)
+                        {
+                            var item = pItems[ii];
+                            if (item.Resolved is not { } rawResolved || item.Selection is not { } rawSel)
+                                continue;
+                            var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
+                            int evSec = ResolveSectionId(item.Ev.R0);
+                            int evMaxVoices = secMaxVoices[Math.Clamp(evSec, 0, secMaxVoices.Length - 1)];
+                            int evMaxPerChip = Math.Min(3, evMaxVoices);
+                            var eligibleSlots = entrySlots.Where(s =>
+                            {
+                                if (!IsTierWithinHeadroom(s.Tier, evMaxVoices, evMaxPerChip))
+                                    return false;
+                                if (!TierHasFilterKeytrack(s.Tier))
+                                    return true;
+                                int candKtPitch = keytrackMode switch
+                                {
+                                    1 => phraseMedianPitch,
+                                    2 => finalCellMedians!.TryGetValue((gi, SidFontCellKey.Format(s.Cell.Register, s.Cell.Duration, s.Cell.VelocityBand, s.Cell.Articulation)), out int fcm)
+                                        ? fcm
+                                        : finalCellMedians[(gi, cellKey)],
+                                    _ => item.Ev.Pitch,
+                                };
+                                return selectedKtSlotKeys.Contains((grp.Entry.Id, s.Cell, s.Tier, ResolveEffectiveKeytrackKey(s.Tier, candKtPitch)));
+                            });
+                            if (FilterMaskAndCoherencePrimitives.TryPickBetterExistingRegisterSlot(
+                                    grp.Entry, effCell, effTier, rawResolved.Cell, rawSel.Tier,
+                                    eligibleSlots, out var bestCell, out var bestTier))
+                            {
+                                rawRegisterOverrides[item.Ev.Id] = (bestCell, bestTier);
+                            }
+                        }
+                    }
+                }
+
                 // Precompute order-independent median pitch per 0.35-octave keytrack bin so the
                 // representative hardware cutoff never depends on which note appeared first.
                 var ktBinMedianPitch = new Dictionary<(string EntryId, SidFontCell Cell, SidFontTier Tier, string KtKey), int>();
@@ -1097,7 +1190,9 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                             for (int ii = 0; ii < pItems.Count; ii++)
                             {
                                 var item = pItems[ii];
-                                var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
+                                var (effCell, effTier) = rawRegisterOverrides.TryGetValue(item.Ev.Id, out var ovPair)
+                                    ? ovPair
+                                    : ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
                                 if (!TierHasFilterKeytrack(effTier))
                                     continue;
                                 var bk = (grp.Entry.Id, effCell, effTier, ResolveEffectiveKeytrackKey(effTier, item.Ev.Pitch));
@@ -1131,7 +1226,9 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         for (int ii = 0; ii < pItems.Count; ii++)
                         {
                             var item = pItems[ii];
-                            var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
+                            var (effCell, effTier) = rawRegisterOverrides.TryGetValue(item.Ev.Id, out var ovPair)
+                                ? ovPair
+                                : ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
                             string effCellKey = SidFontCellKey.Format(effCell.Register, effCell.Duration, effCell.VelocityBand, effCell.Articulation);
                             int effPitch = keytrackMode switch
                             {

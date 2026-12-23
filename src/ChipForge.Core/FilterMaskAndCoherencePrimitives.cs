@@ -512,6 +512,94 @@ internal static class FilterMaskAndCoherencePrimitives
         return (ad, sr);
     }
 
+    private static readonly (double Lo, double Mult)[] SidExpSegments =
+    [
+        (93.0, 1.0),
+        (54.0, 2.0),
+        (26.0, 4.0),
+        (14.0, 8.0),
+        (6.0, 16.0),
+        (0.0, 30.0),
+    ];
+
+    /// <summary>
+    /// Exact MOS 6581/8580 reSID exponential-counter weighted step sum:
+    /// (255-93)*1 + (93-54)*2 + (54-26)*4 + (26-14)*8 + (14-6)*16 + (6-0)*30 = 756.
+    /// </summary>
+    private const double SidExpTotalWeightedSteps = 756.0;
+
+    /// <summary>
+    /// Predicts the MOS 6581/8580 hardware ADSR envelope level (in <c>[0, 255]</c>) at gate-off
+    /// after <paramref name="gateSec"/> seconds of linear attack and 6-segment LFSR exponential decay.
+    /// </summary>
+    internal static double EstimateSidEnvelopeLevelAtGateOff(int baseA, int baseD, int baseS, double gateSec)
+    {
+        if (!double.IsFinite(gateSec) || gateSec <= 0.0)
+            return 0.0;
+
+        double attackSec = SidAttackSecTable[Math.Clamp(baseA, 0, 15)];
+        if (gateSec < attackSec)
+            return 255.0 * (gateSec / Math.Max(attackSec, 1e-6));
+
+        double targetLevel = Math.Clamp(baseS, 0, 15) * 17.0;
+        if (baseS >= 15)
+            return 255.0;
+
+        double decayDur = gateSec - attackSec;
+        double totalDecaySec = Stage3Fx.SidRelSecTable[Math.Clamp(baseD, 0, 15)];
+        double remainingSteps = (decayDur / Math.Max(totalDecaySec, 1e-6)) * SidExpTotalWeightedSteps;
+        double level = 255.0;
+
+        for (int i = 0; i < SidExpSegments.Length && remainingSteps > 0.0 && level > targetLevel; i++)
+        {
+            double segLo = Math.Max(SidExpSegments[i].Lo, targetLevel);
+            double maxDrop = level - segLo;
+            if (maxDrop <= 0.0)
+                continue;
+            double stepsNeeded = maxDrop * SidExpSegments[i].Mult;
+            if (remainingSteps >= stepsNeeded)
+            {
+                level = segLo;
+                remainingSteps -= stepsNeeded;
+            }
+            else
+            {
+                level -= remainingSteps / SidExpSegments[i].Mult;
+                remainingSteps = 0.0;
+            }
+        }
+
+        return Math.Max(level, targetLevel);
+    }
+
+    /// <summary>
+    /// Predicts the audible MOS 6581/8580 release-tail duration (in seconds) after a gate of
+    /// <paramref name="gateSec"/> seconds, walking the exact 6-segment LFSR exponential divider
+    /// down to the final segment boundary (<c>level = 6.0</c>, ≈ -32.5 dB).
+    /// </summary>
+    internal static double EstimateSidReleaseTailSec(int baseA, int baseD, int baseS, int baseR, double gateSec)
+    {
+        const double audibleFloor = 6.0;
+        double level = EstimateSidEnvelopeLevelAtGateOff(baseA, baseD, baseS, gateSec);
+        if (level <= audibleFloor)
+            return 0.0;
+
+        double steps = 0.0;
+        double hi = 255.0;
+        for (int i = 0; i < SidExpSegments.Length && level > audibleFloor; i++)
+        {
+            double lo = SidExpSegments[i].Lo;
+            double segHi = Math.Min(hi, level);
+            double segLo = Math.Max(lo, audibleFloor);
+            if (segHi > segLo)
+                steps += (segHi - segLo) * SidExpSegments[i].Mult;
+            hi = lo;
+        }
+
+        double totalRelSec = Stage3Fx.SidRelSecTable[Math.Clamp(baseR, 0, 15)];
+        return (steps / SidExpTotalWeightedSteps) * totalRelSec;
+    }
+
     /// <summary>
     /// Predicts the MOS 6581/8580 hardware ADSR envelope drop in dB over <paramref name="durationSec"/>
     /// after subtracting attack time, using the exact 6-segment LFSR exponential divider weights
@@ -524,48 +612,10 @@ internal static class FilterMaskAndCoherencePrimitives
             return 0.0;
 
         double attackSec = SidAttackSecTable[Math.Clamp(baseA, 0, 15)];
-        double decayDur = durationSec - attackSec;
-        if (decayDur <= 0.0)
+        if (durationSec <= attackSec)
             return 0.0;
 
-        double targetLevel = Math.Clamp(baseS, 0, 15) * 17.0;
-        double totalDecaySec = Stage3Fx.SidRelSecTable[Math.Clamp(baseD, 0, 15)];
-        // Exact MOS 6581/8580 reSID exponential-counter segments:
-        // (255-93)*1 + (93-54)*2 + (54-26)*4 + (26-14)*8 + (14-6)*16 + (6-0)*30 = 756.
-        const double totalWeightedSteps = 756.0;
-        double remainingSteps = (decayDur / Math.Max(totalDecaySec, 1e-6)) * totalWeightedSteps;
-        double level = 255.0;
-
-        ReadOnlySpan<(double Lo, double Mult)> segments =
-        [
-            (93.0, 1.0),
-            (54.0, 2.0),
-            (26.0, 4.0),
-            (14.0, 8.0),
-            (6.0, 16.0),
-            (0.0, 30.0),
-        ];
-
-        for (int i = 0; i < segments.Length && remainingSteps > 0.0 && level > targetLevel; i++)
-        {
-            double segLo = Math.Max(segments[i].Lo, targetLevel);
-            double maxDrop = level - segLo;
-            if (maxDrop <= 0.0)
-                continue;
-            double stepsNeeded = maxDrop * segments[i].Mult;
-            if (remainingSteps >= stepsNeeded)
-            {
-                level = segLo;
-                remainingSteps -= stepsNeeded;
-            }
-            else
-            {
-                level -= remainingSteps / segments[i].Mult;
-                remainingSteps = 0.0;
-            }
-        }
-
-        level = Math.Max(level, Math.Max(targetLevel, 1.0));
+        double level = Math.Max(EstimateSidEnvelopeLevelAtGateOff(baseA, baseD, baseS, durationSec), 1.0);
         return Math.Max(0.0, 20.0 * Math.Log10(255.0 / level));
     }
 
@@ -616,6 +666,121 @@ internal static class FilterMaskAndCoherencePrimitives
         if (rawMaxS <= chosenMaxS)
             return false;
         return chosenDropDb - rawDropDb >= 6.0;
+    }
+
+    /// <summary>
+    /// Selects the lowest-loss already-exported <c>(Cell, Tier)</c> slot in the note's
+    /// native register (<paramref name="rawCell"/>.<see cref="SidFontCell.Register"/>) when the
+    /// current cross-register smoothed tier degrades its measured <see cref="SidFontTier.CrossEvalMatrix"/>
+    /// loss by more than the audible timbre-seam cost <see cref="ComputePatchSeamDistance"/>
+    /// (zero new instrument slots, zero magic thresholds).
+    /// </summary>
+    internal static bool TryPickBetterExistingRegisterSlot(
+        SidFontEntry entry,
+        SidFontCell chosenCell,
+        SidFontTier chosenTier,
+        SidFontCell rawCell,
+        SidFontTier rawTier,
+        IEnumerable<(SidFontCell Cell, SidFontTier Tier)> existingSlots,
+        out SidFontCell bestCell,
+        out SidFontTier bestTier)
+    {
+        bestCell = chosenCell;
+        bestTier = chosenTier;
+        if (string.Equals(chosenCell.Register, rawCell.Register, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string chosenKey = SidFontCellKey.Format(chosenCell.Register, chosenCell.Duration, chosenCell.VelocityBand, chosenCell.Articulation);
+        string rawKey = SidFontCellKey.Format(rawCell.Register, rawCell.Duration, rawCell.VelocityBand, rawCell.Articulation);
+
+        if (!TryGetMeasuredCrossEvalLoss(entry, chosenKey, chosenTier, rawKey, out double currentLoss))
+            return false;
+
+        bool found = false;
+        double bestMargin = 0.0;
+        foreach (var (candCell, candTier) in existingSlots)
+        {
+            if (ReferenceEquals(candCell, chosenCell) && ReferenceEquals(candTier, chosenTier))
+                continue;
+            if (!string.Equals(candCell.Register, rawCell.Register, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string candKey = SidFontCellKey.Format(candCell.Register, candCell.Duration, candCell.VelocityBand, candCell.Articulation);
+            if (!TryGetMeasuredCrossEvalLoss(entry, candKey, candTier, rawKey, out double candLoss))
+                continue;
+
+            double seamCost = ComputePatchSeamDistance(chosenTier, candTier);
+            double margin = currentLoss - (candLoss + seamCost);
+            if (margin > bestMargin)
+            {
+                bestMargin = margin;
+                bestCell = candCell;
+                bestTier = candTier;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    private static bool IsBestTierForCellKey(SidFontEntry entry, string cellKey, SidFontTier tier)
+    {
+        foreach (var cell in entry.Cells)
+        {
+            string key = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
+            if (!string.Equals(key, cellKey, StringComparison.OrdinalIgnoreCase))
+                continue;
+            SidFontTier? best = null;
+            float bestLoss = float.PositiveInfinity;
+            foreach (var t in cell.Tiers)
+            {
+                if (!float.IsFinite(t.Loss) || t.Loss <= 0f)
+                    continue;
+                if (t.Loss < bestLoss)
+                {
+                    bestLoss = t.Loss;
+                    best = t;
+                }
+            }
+            return ReferenceEquals(best, tier);
+        }
+        return false;
+    }
+
+    private static bool TryGetMeasuredCrossEvalLoss(
+        SidFontEntry entry,
+        string sourceKey,
+        SidFontTier sourceTier,
+        string targetKey,
+        out double loss)
+    {
+        if (string.Equals(sourceKey, targetKey, StringComparison.OrdinalIgnoreCase))
+        {
+            if (float.IsFinite(sourceTier.Loss) && sourceTier.Loss > 0f)
+            {
+                loss = sourceTier.Loss;
+                return true;
+            }
+            loss = 0.0;
+            return false;
+        }
+        if (sourceTier.CrossEvalMatrix is not null
+            && sourceTier.CrossEvalMatrix.TryGetValue(targetKey, out float tierCross)
+            && float.IsFinite(tierCross) && tierCross > 0f)
+        {
+            loss = tierCross;
+            return true;
+        }
+        if (entry.CrossEvalMatrix is not null
+            && IsBestTierForCellKey(entry, sourceKey, sourceTier)
+            && entry.CrossEvalMatrix.TryGetValue(sourceKey, out var row)
+            && row.TryGetValue(targetKey, out float entryCross)
+            && float.IsFinite(entryCross) && entryCross > 0f)
+        {
+            loss = entryCross;
+            return true;
+        }
+        loss = 0.0;
+        return false;
     }
 
     /// <summary>

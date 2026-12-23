@@ -803,6 +803,26 @@ public static partial class Stage3Fx
                     }
 
                     var bDef = instruments[spec.InstId - 1];
+                    double effSecPerRow = secPerRow is > 0.0 && double.IsFinite(secPerRow.Value)
+                        ? secPerRow.Value
+                        : ticksPerRow / (50.0 * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed)));
+                    double gateDurSec = Math.Max(0.0, (r1 - r) * effSecPerRow);
+                    int bA = (bDef.Ad >> 4) & 0x0F;
+                    int bD = bDef.Ad & 0x0F;
+                    int bBaseS = bDef.BaseS;
+                    int bBaseR = bDef.BaseR;
+                    var (tailAd, tailSr) = tables is not null
+                        ? FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(bDef, tables)
+                        : (bDef.Ad, bDef.Sr);
+                    double ownTailSec = FilterMaskAndCoherencePrimitives.EstimateSidReleaseTailSec(
+                        (tailAd >> 4) & 0x0F,
+                        tailAd & 0x0F,
+                        (tailSr >> 4) & 0x0F,
+                        tailSr & 0x0F,
+                        gateDurSec);
+                    int ownTailRows = ownTailSec > 0.0
+                        ? Math.Min(totalRows - r1, (int)Math.Ceiling(ownTailSec / Math.Max(0.002, effSecPerRow)))
+                        : 0;
                     byte curMode = 0;
                     int curCut = -1;
                     byte curRes = 0;
@@ -818,15 +838,36 @@ public static partial class Stage3Fx
                         int candChip = DualSid.SidChipOf(cbCand);
                         bool candIs6581 = chipModels is not null && candChip < chipModels.Count
                             && string.Equals(chipModels[candChip], "6581", StringComparison.OrdinalIgnoreCase);
+                        int scanEnd = Math.Min(totalRows, r1 + ownTailRows);
                         var (cc0, cc1, cc2) = DualSid.ChipChannels(candChip);
                         for (int vi = 0; vi < 3; vi++)
                         {
                             int oc = vi == 0 ? cc0 : (vi == 1 ? cc1 : cc2);
                             if (oc == cbCand || oc < 0 || oc >= numCh)
                                 continue;
-                            for (int k = r; k < r1; k++)
+                            for (int k = r; k < scanEnd; k++)
                             {
+                                // Once the candidate channel retriggers after r1, this sub-layer's release tail is silenced.
+                                if (k >= r1 && (chActiveEv[cbCand][k] is not null
+                                    || chRows[cbCand][k].Inst > 0
+                                    || chRows[cbCand][k].Note is (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) or Gt2Constants.NoteKeyOn))
+                                {
+                                    break;
+                                }
                                 int oInstId = chRows[oc][k].Inst > 0 ? chRows[oc][k].Inst : chInstAt[oc][k];
+                                if (oInstId == 0 && chTailRing is not null && chTailRing[oc][k])
+                                {
+                                    // Follow the physical ADSR release tail back to the sounding instrument.
+                                    for (int t = k - 1; t >= 0; t--)
+                                    {
+                                        int prevId = chRows[oc][t].Inst > 0 ? chRows[oc][t].Inst : chInstAt[oc][t];
+                                        if (prevId > 0)
+                                        {
+                                            oInstId = prevId;
+                                            break;
+                                        }
+                                    }
+                                }
                                 if (oInstId < 1 || oInstId > instruments.Count || oInstId == spec.InstId)
                                     continue;
                                 var oDef = instruments[oInstId - 1];
@@ -872,8 +913,6 @@ public static partial class Stage3Fx
                     int layerPitch = rawLayerPitch;
                     int bNote = MidiParser.MidiPitchToGt(layerPitch, instMaxWtRel.GetValueOrDefault(spec.InstId, 0));
 
-                    int bBaseS = bDef.BaseS;
-                    int bBaseR = bDef.BaseR;
                     double layerGain = Math.Clamp(spec.LayerVol, (byte)1, (byte)15) / 15.0;
                     // On shared-$D418 (VOL=15) hardware, Sustain scaling only attenuates the post-Decay plateau;
                     // Attack and Decay always sweep through 0xFF (full chip master volume). Simulate the continuous
@@ -881,12 +920,7 @@ public static partial class Stage3Fx
                     // shared-$D418 hardware overshoots the tuned layer_vol target by > 6 dB (4x integrated energy).
                     if (spec.LayerVol < 15)
                     {
-                        double effSecPerRow = secPerRow is > 0.0
-                            ? secPerRow.Value
-                            : ticksPerRow / (50.0 * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed)));
                         double evDurSec = Math.Max(0.02, (r1 - r) * effSecPerRow);
-                        int bA = (bDef.Ad >> 4) & 0x0F;
-                        int bD = bDef.Ad & 0x0F;
                         int scSHw = bBaseS > 0 ? Math.Max(1, Math.Min(bBaseS, (int)Math.Round(bBaseS * layerGain))) : 0;
                         double attSec = FilterMaskAndCoherencePrimitives.SidAttackSecTable[bA];
                         double decTotalSec = SidRelSecTable[bD];

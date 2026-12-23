@@ -811,5 +811,210 @@ public sealed class Stage8SustainedTailProtectionTests
         Assert.Empty(RunQuietChipMasterVol("8580", eventR0: 0, eventR1: 32, eventInstId: 7, minExcessDb: 6.0));
     }
 
+    [Fact]
+    public void EstimateSidReleaseTailSec_MatchesMos6581_8580Physics()
+    {
+        // Matches Monkey Island SL1 Steel Drums (A=3/24ms, D=9/750ms, S=10, R=10/1.500s, gate=73ms):
+        // decays from 255 to ~205.6 during gate, then releases down to level 6.0 in ~1.045 s.
+        double tailMi = FilterMaskAndCoherencePrimitives.EstimateSidReleaseTailSec(
+            baseA: 3, baseD: 9, baseS: 10, baseR: 10, gateSec: 0.073);
+        Assert.InRange(tailMi, 1.00, 1.10);
 
+        // Zero and non-finite gates produce zero release tail.
+        Assert.Equal(0.0, FilterMaskAndCoherencePrimitives.EstimateSidReleaseTailSec(3, 9, 10, 10, 0.0), precision: 6);
+        Assert.Equal(0.0, FilterMaskAndCoherencePrimitives.EstimateSidReleaseTailSec(3, 9, 10, 10, double.NaN), precision: 6);
+        Assert.Equal(0.0, FilterMaskAndCoherencePrimitives.EstimateSidReleaseTailSec(3, 9, 10, 10, double.PositiveInfinity), precision: 6);
+
+        // Fast decay to S=0 before gate-off leaves no audible release tail.
+        Assert.Equal(0.0, FilterMaskAndCoherencePrimitives.EstimateSidReleaseTailSec(0, 0, 0, 10, 0.50), precision: 6);
+    }
+
+    [Fact]
+    public void TryPickBetterExistingRegisterSlot_RedirectsOnlyToExistingLowerLossSlotExceedingSeamCost()
+    {
+        var highLongCell = new SidFontCell { Register = "high", Duration = "long", VelocityBand = "mid", Articulation = "retrigger" };
+        var midShortCell = new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger" };
+        var midLongCell = new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger" };
+
+        var highLongTier = MakeSimpleTier(
+            SidFontTierKinds.Filtered1v, ad: 0x38, sr: 0x5B, loss: 1.495f, wave: 0x21,
+            crossEval: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/short/mid/retrigger"] = 5.079f,
+                ["mid/long/mid/retrigger"] = 4.749f,
+            });
+        var midShortExisting = MakeSimpleTier(
+            SidFontTierKinds.Minimal, ad: 0x0A, sr: 0xB8, loss: 1.287f, wave: 0x41,
+            crossEval: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/short/mid/retrigger"] = 1.287f,
+            });
+        var midShortUnexported = MakeSimpleTier(
+            SidFontTierKinds.CrossSid2v, ad: 0x4B, sr: 0x88, loss: 0.599f, wave: 0x51);
+        var midLongWorse = MakeSimpleTier(
+            SidFontTierKinds.Filtered1v, ad: 0x29, sr: 0xA0, loss: 1.051f, wave: 0x51,
+            crossEval: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/short/mid/retrigger"] = 5.502f,
+            });
+
+        var entry = new SidFontEntry { Id = "gm:000", Name = "Acoustic Grand Piano", Category = "keys" };
+
+        // Even though the note's raw tier (midShortUnexported) is not in existingSlots,
+        // the already-exported midShortExisting beats highLongTier by > ComputePatchSeamDistance.
+        Assert.True(FilterMaskAndCoherencePrimitives.TryPickBetterExistingRegisterSlot(
+            entry, highLongCell, highLongTier, midShortCell, midShortUnexported,
+            [(highLongCell, highLongTier), (midLongCell, midLongWorse), (midShortCell, midShortExisting)],
+            out var bestCell, out var bestTier));
+        Assert.Same(midShortCell, bestCell);
+        Assert.Same(midShortExisting, bestTier);
+
+        // When only midLongWorse (5.502 > 5.079) exists, never redirect away from highLongTier.
+        Assert.False(FilterMaskAndCoherencePrimitives.TryPickBetterExistingRegisterSlot(
+            entry, highLongCell, highLongTier, midShortCell, midShortUnexported,
+            [(highLongCell, highLongTier), (midLongCell, midLongWorse)],
+            out _, out _));
+
+        // Same-register smoothed note must never trigger cross-register rescue.
+        Assert.False(FilterMaskAndCoherencePrimitives.TryPickBetterExistingRegisterSlot(
+            entry, midLongCell, midLongWorse, midShortCell, midShortUnexported,
+            [(midLongCell, midLongWorse), (midShortCell, midShortExisting)],
+            out _, out _));
+
+        // A slot outside the note's native register (e.g. high/long for a low/short note) must never be chosen.
+        var lowShortCell = new SidFontCell { Register = "low", Duration = "short", VelocityBand = "mid", Articulation = "retrigger" };
+        var lowShortTier = MakeSimpleTier(SidFontTierKinds.Dry1v, ad: 0x38, sr: 0xC7, loss: 1.964f, wave: 0x11);
+        var midLongForLow = MakeSimpleTier(
+            SidFontTierKinds.Filtered1v, ad: 0x29, sr: 0xA0, loss: 1.051f, wave: 0x51,
+            crossEval: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["low/short/mid/retrigger"] = 7.5f,
+            });
+        var highLongForLow = MakeSimpleTier(
+            SidFontTierKinds.Filtered1v, ad: 0x38, sr: 0x5B, loss: 1.495f, wave: 0x21,
+            crossEval: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["low/short/mid/retrigger"] = 5.048f,
+            });
+        Assert.False(FilterMaskAndCoherencePrimitives.TryPickBetterExistingRegisterSlot(
+            entry, midLongCell, midLongForLow, lowShortCell, lowShortTier,
+            [(midLongCell, midLongForLow), (highLongCell, highLongForLow)],
+            out _, out _));
+
+        // Corrupt or unmeasured default losses (0f, -1f, NaN, +Inf) must never trigger a redirect.
+        foreach (float badLoss in new[] { 0f, -1f, float.NaN, float.PositiveInfinity })
+        {
+            var badTier = MakeSimpleTier(SidFontTierKinds.Minimal, ad: 0x0A, sr: 0xB8, loss: badLoss, wave: 0x41);
+            Assert.False(FilterMaskAndCoherencePrimitives.TryPickBetterExistingRegisterSlot(
+                entry, highLongCell, highLongTier, midShortCell, badTier,
+                [(highLongCell, highLongTier), (midShortCell, badTier)],
+                out _, out _));
+        }
+
+        // entry.CrossEvalMatrix fallback must only apply to the cell's lowest-loss (best) tier.
+        var midShortBest = MakeSimpleTier(SidFontTierKinds.CrossSid2v, ad: 0x4B, sr: 0x88, loss: 0.6f, wave: 0x51);
+        var midShortSecondary = MakeSimpleTier(SidFontTierKinds.Minimal, ad: 0x0A, sr: 0xB8, loss: 1.5f, wave: 0x41);
+        var midLongUnmeasured = MakeSimpleTier(SidFontTierKinds.Minimal, ad: 0x29, sr: 0xA0, loss: 1.8f, wave: 0x41);
+        var entryWithCross = new SidFontEntry
+        {
+            Id = "gm:000",
+            Name = "Acoustic Grand Piano",
+            Category = "keys",
+            Cells =
+            [
+                new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger", Tiers = [midShortBest, midLongUnmeasured] },
+            ],
+            CrossEvalMatrix = new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mid/long/mid/retrigger"] = new(StringComparer.OrdinalIgnoreCase) { ["mid/short/mid/retrigger"] = 0.9f },
+            },
+        };
+        // Non-best tier (midLongUnmeasured) without its own CrossEvalMatrix must not borrow the best tier's row.
+        Assert.False(FilterMaskAndCoherencePrimitives.TryPickBetterExistingRegisterSlot(
+            entryWithCross, highLongCell, highLongTier, midShortCell, midShortSecondary,
+            [(highLongCell, highLongTier), (midLongCell, midLongUnmeasured)],
+            out _, out _));
+    }
+
+    [Fact]
+    public void ApplyDualVoiceLayering_SkipsFilteredSubLayerWhoseReleaseTailCollidesWithSiblingFilter()
+    {
+        // Reproduces Monkey Island CLU-7: SL1 Steel Drums (R=A, BP $10) at R=0..1 on SID1 would ring
+        // ~1.045 s (~15 rows at 0.073 s/row) into an incompatible #03 Bass (LP $06 RES 7) at R=6 on SID1.V3.
+        var tables = new SongTables();
+        int AppendStaticFilter(byte mode, byte res, byte cut)
+        {
+            int fp = tables.FtL.Count + 1;
+            tables.FtL.Add(mode);
+            tables.FtR.Add((byte)((res << 4) | 0x07));
+            tables.FtL.Add(0x00);
+            tables.FtR.Add(cut);
+            tables.AppendFtJump(0);
+            return fp;
+        }
+
+        int fpBp = AppendStaticFilter(Gt2Constants.FilterBp, res: 10, cut: 0x10);
+        int fpLp = AppendStaticFilter(Gt2Constants.FilterLp, res: 7, cut: 0x06);
+
+        var instruments = new List<InstrumentDef>
+        {
+            new()
+            {
+                Id = 1,
+                Name = "Primary",
+                Ad = 0x11,
+                Sr = 0xF3,
+                FtPtr = fpBp,
+                ExtraLayers = [new ExtraVoiceLayerSpec(InstId: 2, CrossChip: false, LayerVol: 15)],
+            },
+            new() { Id = 2, Name = "SL1 Steel Drums", Ad = 0x39, Sr = 0xAA, FtPtr = fpBp },
+            new() { Id = 3, Name = "SF Electric Bas", Ad = 0x44, Sr = 0xF4, FtPtr = fpLp },
+            new() { Id = 4, Name = "Dry Blocker", Ad = 0x09, Sr = 0x00, FtPtr = 0 },
+        };
+
+        const int totalRows = 16;
+        const int numCh = 3;
+        var chRows = new TrackerRow[numCh][];
+        var chActiveEv = new QuantizedEvent?[numCh][];
+        var chInstAt = new int[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            chInstAt[c] = new int[totalRows];
+        }
+
+        var evPrimary = new QuantizedEvent { Id = 1, Trk = 1, Pitch = 72, R0 = 0, R1 = 1, Dyn = 1.0, Prog = 114, Progs = [114] };
+        chRows[0][0] = new TrackerRow { Note = 0x70, Inst = 1 };
+        chActiveEv[0][0] = evPrimary;
+        chInstAt[0][0] = 1;
+
+        // Occupy ch2 at row 0 so ch1 is the only free sibling candidate for SL1; ch2 enters LP $06 at row 6.
+        var evDry = new QuantizedEvent { Id = 3, Trk = 2, Pitch = 60, R0 = 0, R1 = 1, Dyn = 0.5, Prog = 0, Progs = [0] };
+        chRows[2][0] = new TrackerRow { Note = 0x64, Inst = 4 };
+        chActiveEv[2][0] = evDry;
+        chInstAt[2][0] = 4;
+
+        var evBass = new QuantizedEvent { Id = 2, Trk = 0, Pitch = 40, R0 = 6, R1 = 12, Dyn = 1.0, Prog = 33, Progs = [33] };
+        chRows[2][6] = new TrackerRow { Note = 0x50, Inst = 3 };
+        for (int r = 6; r < 12; r++)
+        {
+            chActiveEv[2][r] = evBass;
+            chInstAt[2][r] = 3;
+        }
+
+        int placed = Stage3Fx.ApplyDualVoiceLayering(
+            chRows, chActiveEv, chInstAt,
+            totalRows: totalRows,
+            instruments: instruments,
+            instMaxWtRel: new Dictionary<int, int>(),
+            tables: tables,
+            multispeed: 4,
+            secPerRow: 0.073,
+            chipModels: ["8580"]);
+
+        // Only sibling voice on SID1 is ch1 (ch2 enters LP $06 RES 7 at row 6 during SL1's release tail).
+        Assert.Equal(0, placed);
+        Assert.Equal(0, chRows[1][0].Inst);
+    }
 }
