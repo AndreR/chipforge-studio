@@ -2451,6 +2451,7 @@ public static partial class ChannelAllocator
                 chipIdx: chipI, phraseDryTwinTracksByChip: phraseDryTwinTracksByChip);
         }
 
+        var sharedWtScaleCache = new Dictionary<(int WtPtr, string Sig), int>();
         var chipMasterVolTimeline = autotune ? autotuneRes?.ChipMasterVolTimeline : null;
         var residualAttenInstIds = autotune ? autotuneRes?.ResidualAttenInstIds : null;
         if (chipMasterVolTimeline is { Count: > 0 } && totalRows > 0)
@@ -2610,17 +2611,32 @@ public static partial class ChannelAllocator
                     {
                         if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= byte.MaxValue)
                             continue;
-                        var cloneIns = instruments[insId - 1].Clone();
+                        var srcIns = instruments[insId - 1];
+                        var cloneIns = srcIns.Clone();
                         cloneIns.Id = instruments.Count + 1;
                         cloneIns.Sr = srArg;
-                        cloneIns.IsMelodicClone = true;
-                        cloneIns.BakedFromInstId = instruments[insId - 1].BakedFromInstId > 0 ? instruments[insId - 1].BakedFromInstId : insId;
+                        if (cloneIns.WtPtr > 0 && cloneIns.WtPtr <= tables.WtL.Count)
+                        {
+                            int origHdrS = srcIns.BaseS;
+                            int targetS = (srArg >> 4) & 0x0F;
+                            if (origHdrS > 0 && targetS < origHdrS)
+                            {
+                                cloneIns.WtPtr = TryCloneScaledWtForSustain(
+                                    tables, cloneIns.WtPtr, origHdrS, targetS, sharedWtScaleCache);
+                            }
+                        }
+                        cloneIns.IsMelodicClone = !srcIns.IsPercussion;
+                        cloneIns.BakedFromInstId = srcIns.BakedFromInstId > 0 ? srcIns.BakedFromInstId : insId;
+                        cloneIns.DrumLayerInstId = 0;
                         cloneIns.DualLayerInstId = 0;
                         cloneIns.ExtraLayers = null;
+                        cloneIns.AutoVariantRule = null;
                         instruments.Add(cloneIns);
                         bakedId = cloneIns.Id;
                         usedInstSet.Add(bakedId);
-                        if (cloneIns.LufsProfile is not null)
+                        if (songLufsProfile.TryGetValue(insId.ToString(), out var srcMvLp))
+                            songLufsProfile[bakedId.ToString()] = srcMvLp;
+                        else if (cloneIns.LufsProfile is not null)
                             songLufsProfile[bakedId.ToString()] = cloneIns.LufsProfile;
                         instMaxWtRel[bakedId] = instMaxWtRel.GetValueOrDefault(insId, 0);
                         mvSrBakeCache[bakeKey] = bakedId;
@@ -2648,6 +2664,9 @@ public static partial class ChannelAllocator
             }
         }
 
+        ApplyWtSrScaling(
+            chRows, totalRows, numCh, instruments, tables, songLufsProfile, instMaxWtRel, usedInstSet, sharedWtScaleCache);
+
         ApplyMidiPitchBends(
             chRows, chActiveEv, tables, totalRows, numCh, secPerRow, msAlloc, isNtsc);
 
@@ -2665,6 +2684,348 @@ public static partial class ChannelAllocator
         }
 
         return new AllocationResult(chRows, instruments, tables, ChipMasterVolTimeline: chipMasterVolTimeline, PlacedSourceMelodicCount: placedMelodic, PlacedSourceDrumCount: placedDrums);
+    }
+
+    /// <summary>
+    /// Proportionally scales wavetable <c>0xF6</c> (<c>SETSR</c>) sustain nibbles whenever a note
+    /// carries a tick-0 <see cref="Gt2Constants.CmdSetSr"/> attenuation command, so late WT
+    /// <c>0xF6</c> overrides never clobber MIDI velocity/CC7 or mix-balancing dynamics back up.
+    /// Never mutates shared/referenced <see cref="InstrumentDef.WtPtr"/> values in place; tracks
+    /// running GT2 channel instrument state so <c>Inst == 0</c> continuations never silently
+    /// inherit an attenuated clone.
+    /// </summary>
+    internal static void ApplyWtSrScaling(
+        TrackerRow[][] chRows,
+        int totalRows,
+        int numCh,
+        List<InstrumentDef> instruments,
+        SongTables tables,
+        Dictionary<string, LoudnessProfileEntry> songLufsProfile,
+        Dictionary<int, int> instMaxWtRel,
+        HashSet<int> usedInstSet,
+        Dictionary<(int WtPtr, string Sig), int>? wtScaleCache = null)
+    {
+        if (instruments.Count == 0 || tables.WtL.Count == 0 || totalRows <= 0)
+            return;
+
+        wtScaleCache ??= new Dictionary<(int WtPtr, string Sig), int>();
+
+        // Protect any instrument referenced as a sub-layer so its WtPtr is never silently mutated.
+        var protectedInstIds = new HashSet<int>();
+        foreach (var instDef in instruments)
+        {
+            if (instDef.DrumLayerInstId > 0)
+                protectedInstIds.Add(instDef.DrumLayerInstId);
+            if (instDef.DualLayerInstId > 0)
+                protectedInstIds.Add(instDef.DualLayerInstId);
+            if (instDef.ExtraLayers is { Count: > 0 } extras)
+            {
+                foreach (var ex in extras)
+                {
+                    if (ex.InstId > 0)
+                        protectedInstIds.Add(ex.InstId);
+                }
+            }
+        }
+
+        // Collect all note-on sites per effective running GT2 instrument ID.
+        var noteSitesByInst = new Dictionary<int, List<(int Ch, int Row, bool HasSetSr, int TargetS)>>();
+        var origInstAtCell = new int[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            origInstAtCell[c] = new int[totalRows];
+            var col = chRows[c];
+            int curInst = 0;
+            for (int r = 0; r < totalRows; r++)
+            {
+                ref readonly var cell = ref col[r];
+                bool isNoteOn = cell.Note is (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) or Gt2Constants.NoteKeyOn;
+                if (cell.Inst >= 1 && cell.Inst <= instruments.Count)
+                {
+                    curInst = cell.Inst;
+                    if (!isNoteOn)
+                        protectedInstIds.Add(curInst); // Explicit non-note/NoteRest instrument switch
+                }
+                else if (cell.Inst > instruments.Count)
+                {
+                    curInst = 0; // Preserve unresolved preview sentinel rows untouched
+                }
+                origInstAtCell[c][r] = curInst;
+                if (!isNoteOn || curInst < 1 || curInst > instruments.Count)
+                    continue;
+                if (cell.Inst == 0 && cell.Cmd == Gt2Constants.CmdTonePorta)
+                    continue; // Legato 3xx slur continues the prior note's instrument/envelope unchanged
+                bool hasSetSr = cell.Cmd == Gt2Constants.CmdSetSr;
+                int targetS = hasSetSr ? ((cell.Data >> 4) & 0x0F) : instruments[curInst - 1].BaseS;
+                if (!noteSitesByInst.TryGetValue(curInst, out var list))
+                {
+                    list = [];
+                    noteSitesByInst[curInst] = list;
+                }
+                list.Add((c, r, hasSetSr, targetS));
+            }
+        }
+
+        bool anyInstRewritten = false;
+        int origInstCount = instruments.Count;
+
+        for (int insId = 1; insId <= origInstCount; insId++)
+        {
+            if (!noteSitesByInst.TryGetValue(insId, out var sites) || sites.Count == 0)
+                continue;
+            var ins = instruments[insId - 1];
+            if (ins.WtPtr < 1 || ins.WtPtr > tables.WtL.Count || ins.BaseS <= 0)
+                continue;
+
+            var analysis = TryAnalyzeWtF6(tables, ins.WtPtr);
+            if (analysis is null)
+                continue;
+            var (slice, f6Indices, origSig) = analysis.Value;
+
+            int origWtPtr = ins.WtPtr;
+            int hdrS = ins.BaseS;
+            var groups = new Dictionary<string, (int RepTargetS, bool HasUnscaled, List<(int Ch, int Row)> Sites)>();
+            foreach (var (ch, row, hasSetSr, targetS) in sites)
+            {
+                double ratio = hasSetSr ? Math.Clamp((double)targetS / hdrS, 0.0, 1.0) : 1.0;
+                string sig = BuildWtF6Signature(tables, slice, f6Indices, ratio);
+                if (!groups.TryGetValue(sig, out var grp))
+                {
+                    grp = (targetS, !hasSetSr, []);
+                    groups[sig] = grp;
+                }
+                else if (!hasSetSr && !grp.HasUnscaled)
+                {
+                    grp.HasUnscaled = true;
+                    groups[sig] = grp;
+                }
+                grp.Sites.Add((ch, row));
+            }
+
+            if (groups.Count == 1 && groups.ContainsKey(origSig))
+                continue;
+
+            // Keep `origSig` on `ins` whenever unscaled notes exist OR `insId` is referenced elsewhere.
+            // Only replace `ins.WtPtr` when every reference to `insId` is accounted for in `groups`
+            // and the largest group is attenuated (avoids burning an extra slot when 100% of notes scale).
+            bool canRepointOriginal = !groups.ContainsKey(origSig) && !protectedInstIds.Contains(insId);
+            string primarySig = canRepointOriginal
+                ? groups.OrderByDescending(kv => kv.Value.Sites.Count).First().Key
+                : origSig;
+
+            if (canRepointOriginal && primarySig != origSig)
+            {
+                double primaryRatio = Math.Clamp((double)groups[primarySig].RepTargetS / hdrS, 0.0, 1.0);
+                ins.WtPtr = GetOrCloneScaledWt(tables, origWtPtr, slice, f6Indices, primaryRatio, primarySig, wtScaleCache);
+            }
+
+            foreach (var (sig, grp) in groups.OrderByDescending(kv => kv.Value.Sites.Count))
+            {
+                if (sig == primarySig)
+                    continue;
+                if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= byte.MaxValue)
+                    break;
+
+                double ratio = grp.HasUnscaled ? 1.0 : Math.Clamp((double)grp.RepTargetS / hdrS, 0.0, 1.0);
+                int scaledWtPtr = sig == origSig
+                    ? origWtPtr
+                    : GetOrCloneScaledWt(tables, origWtPtr, slice, f6Indices, ratio, sig, wtScaleCache);
+
+                var clone = ins.Clone();
+                clone.Id = instruments.Count + 1;
+                clone.WtPtr = scaledWtPtr;
+                clone.IsMelodicClone = !ins.IsPercussion;
+                clone.BakedFromInstId = ins.BakedFromInstId > 0 ? ins.BakedFromInstId : insId;
+                clone.DrumLayerInstId = 0;
+                clone.DualLayerInstId = 0;
+                clone.ExtraLayers = null;
+                clone.AutoVariantRule = null;
+                instruments.Add(clone);
+                usedInstSet.Add(clone.Id);
+                if (songLufsProfile.TryGetValue(insId.ToString(), out var srcLp))
+                    songLufsProfile[clone.Id.ToString()] = srcLp;
+                else if (clone.LufsProfile is not null)
+                    songLufsProfile[clone.Id.ToString()] = clone.LufsProfile;
+                instMaxWtRel[clone.Id] = instMaxWtRel.GetValueOrDefault(insId, 0);
+
+                foreach (var (ch, row) in grp.Sites)
+                {
+                    chRows[ch][row].Inst = (byte)clone.Id;
+                    anyInstRewritten = true;
+                }
+            }
+        }
+
+        // Preserve GT2 running-instrument semantics: whenever a rewritten note changes the channel's
+        // active instrument, explicitly stamp any subsequent non-slur NoteOn with Inst == 0 back to its original ID.
+        if (anyInstRewritten)
+        {
+            for (int c = 0; c < numCh; c++)
+            {
+                var col = chRows[c];
+                int emittedInst = 0;
+                for (int r = 0; r < totalRows; r++)
+                {
+                    ref var cell = ref col[r];
+                    bool isNoteOn = cell.Note is (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) or Gt2Constants.NoteKeyOn;
+                    if (cell.Inst > 0)
+                    {
+                        emittedInst = cell.Inst;
+                    }
+                    else if (isNoteOn && cell.Cmd != Gt2Constants.CmdTonePorta)
+                    {
+                        int origInst = origInstAtCell[c][r];
+                        if (origInst > 0 && emittedInst != origInst)
+                        {
+                            cell.Inst = (byte)origInst;
+                            emittedInst = origInst;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static (List<int> Slice, List<int> F6Indices, string OrigSig)? TryAnalyzeWtF6(
+        SongTables tables,
+        int wtPtr)
+    {
+        var slice = CollectReachableWtRows(tables, wtPtr);
+        if (slice.Count == 0)
+            return null;
+        var f6Indices = new List<int>();
+        for (int i = 0; i < slice.Count; i++)
+        {
+            if (tables.WtL[slice[i] - 1] == 0xF6)
+                f6Indices.Add(i);
+        }
+        if (f6Indices.Count == 0)
+            return null;
+        string origSig = BuildWtF6Signature(tables, slice, f6Indices, 1.0);
+        return (slice, f6Indices, origSig);
+    }
+
+    private static int TryCloneScaledWtForSustain(
+        SongTables tables,
+        int wtPtr,
+        int origHdrS,
+        int targetS,
+        Dictionary<(int WtPtr, string Sig), int> wtScaleCache)
+    {
+        var analysis = TryAnalyzeWtF6(tables, wtPtr);
+        if (analysis is null)
+            return wtPtr;
+        var (slice, f6Indices, origSig) = analysis.Value;
+        double ratio = Math.Clamp((double)targetS / origHdrS, 0.0, 1.0);
+        string sig = BuildWtF6Signature(tables, slice, f6Indices, ratio);
+        if (sig == origSig)
+            return wtPtr;
+        return GetOrCloneScaledWt(tables, wtPtr, slice, f6Indices, ratio, sig, wtScaleCache);
+    }
+
+    private static List<int> CollectReachableWtRows(SongTables tables, int startPtr1Based)
+    {
+        var ordered = new List<int>();
+        var visited = new HashSet<int>();
+        var queue = new Queue<int>();
+        queue.Enqueue(startPtr1Based);
+        while (queue.Count > 0)
+        {
+            int cur = queue.Dequeue();
+            while (cur >= 1 && cur <= tables.WtL.Count && visited.Add(cur))
+            {
+                ordered.Add(cur);
+                byte w = tables.WtL[cur - 1];
+                if (w == Gt2Constants.TableEndJump || w == 0xF8)
+                {
+                    int target = tables.GetWtJumpTarget(cur);
+                    if (target >= 1 && target <= tables.WtL.Count && !visited.Contains(target))
+                        queue.Enqueue(target);
+                    break;
+                }
+                cur++;
+            }
+        }
+        return ordered;
+    }
+
+    private static byte ScaleWtF6SrByte(byte origSr, double ratio)
+    {
+        int origS = (origSr >> 4) & 0x0F;
+        int origR = origSr & 0x0F;
+        int scaledS = Math.Clamp((int)Math.Round(origS * ratio), 0, origS);
+        return (byte)((scaledS << 4) | origR);
+    }
+
+    private static string BuildWtF6Signature(
+        SongTables tables,
+        List<int> slice,
+        List<int> f6Indices,
+        double ratio)
+    {
+        var sb = new System.Text.StringBuilder(f6Indices.Count * 3);
+        foreach (int idx in f6Indices)
+        {
+            byte sr = tables.WtR[slice[idx] - 1];
+            sb.Append(ScaleWtF6SrByte(sr, ratio).ToString("X2"));
+        }
+        return sb.ToString();
+    }
+
+    private static int GetOrCloneScaledWt(
+        SongTables tables,
+        int origWtPtr,
+        List<int> slice,
+        List<int> f6Indices,
+        double ratio,
+        string sig,
+        Dictionary<(int WtPtr, string Sig), int> wtScaleCache)
+    {
+        var key = (origWtPtr, sig);
+        if (wtScaleCache.TryGetValue(key, out int cached))
+            return cached;
+
+        var f6Set = new HashSet<int>(f6Indices);
+        int basePtr = tables.WtL.Count + 1;
+        var oldToNew = new Dictionary<int, int>(slice.Count);
+        for (int i = 0; i < slice.Count; i++)
+            oldToNew[slice[i]] = basePtr + i;
+
+        for (int i = 0; i < slice.Count; i++)
+        {
+            int oldR1 = slice[i];
+            byte w = tables.WtL[oldR1 - 1];
+            byte r = tables.WtR[oldR1 - 1];
+            if (w == Gt2Constants.TableEndJump)
+            {
+                int oldTgt = tables.GetWtJumpTarget(oldR1);
+                int newTgt = oldToNew.TryGetValue(oldTgt, out int mapped) ? mapped : oldTgt;
+                tables.AppendWtJump(newTgt);
+            }
+            else if (w == 0xF8)
+            {
+                int oldTgt = tables.GetWtJumpTarget(oldR1);
+                int newTgt = oldToNew.TryGetValue(oldTgt, out int mapped) ? mapped : oldTgt;
+                tables.WtL.Add(0xF8);
+                tables.WtR.Add(newTgt is > 0 and <= 255 ? (byte)newTgt : (byte)0x00);
+                if (newTgt > 0)
+                    tables.WtJumpTargets[tables.WtL.Count] = newTgt;
+            }
+            else if (f6Set.Contains(i))
+            {
+                tables.WtL.Add(w);
+                tables.WtR.Add(ScaleWtF6SrByte(r, ratio));
+            }
+            else
+            {
+                tables.WtL.Add(w);
+                tables.WtR.Add(r);
+            }
+        }
+
+        int newStart = oldToNew.TryGetValue(origWtPtr, out int s) ? s : basePtr;
+        wtScaleCache[key] = newStart;
+        return newStart;
     }
 
     private static void ApplyMidiPitchBends(

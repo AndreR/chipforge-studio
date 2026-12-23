@@ -337,7 +337,16 @@ public static class TablePruner
             d += Math.Abs(Math.Log2(FilterMaskAndCoherencePrimitives.SidAttackSecTable[aA]
                 / FilterMaskAndCoherencePrimitives.SidAttackSecTable[aB])) * 0.8;
             d += Math.Abs(Math.Log2(Stage3Fx.SidRelSecTable[dA] / Stage3Fx.SidRelSecTable[dB])) * 1.0 * decayWeight;
-            d += Math.Abs(sA - sB) * 0.8;
+            int effSA = sA;
+            int effSB = sB;
+            if (ia.WtPtr != ib.WtPtr)
+            {
+                var (_, effSrA) = FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(ia, tables);
+                var (_, effSrB) = FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(ib, tables);
+                effSA = (effSrA >> 4) & 0xF;
+                effSB = (effSrB >> 4) & 0xF;
+            }
+            d += Math.Abs(effSA - effSB) * 0.8;
             d += Math.Abs(Math.Log2(Stage3Fx.SidRelSecTable[rA] / Stage3Fx.SidRelSecTable[rB])) * 0.5;
             if (ia.PtPtr != ib.PtPtr)
                 d += 1.5;
