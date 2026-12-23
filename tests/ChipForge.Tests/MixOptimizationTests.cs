@@ -454,7 +454,7 @@ public sealed class MixOptimizationTests : IDisposable
         Assert.True(File.Exists(sidFontPath));
 
         var loaded1 = SidFontArchive.Load(sidFontPath);
-        Assert.Equal(1, loaded1.Manifest.FormatVersion);
+        Assert.Equal(2, loaded1.Manifest.FormatVersion);
         var loadedEntry1 = Assert.Single(loaded1.Bank.Entries);
         Assert.Equal(exported1.Id, loadedEntry1.Id);
         Assert.Equal(SidFontCategories.Combo, loadedEntry1.Category);

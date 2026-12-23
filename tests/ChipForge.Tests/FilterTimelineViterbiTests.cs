@@ -700,9 +700,8 @@ public class FilterTimelineViterbiTests
         var origInstFp = new Dictionary<int, int> { [1] = fpBass, [2] = 0, [3] = fpLead, [4] = 0 };
 
         // Part A: V0 starts FiltBass (Id=1) contended at row 0..15 -> DryBass (Id=2).
-        // At row 16, V1 stops (KeyOff) and V0 plays a long legato note (Inst=0) for rows 16..63.
-        // Viterbi itself would want V0 to take the filter at row 16, but because V0 is already DryBass in GT2,
-        // row 16 must treat V0 as dry and NOT route V0 (mask 0x01) through fpBass!
+        // At row 16, V1 stops (KeyOff) and V0 plays a non-porta note-on (Inst=0) for rows 16..63:
+        // per P15, once contention ends a fresh note-on restores FiltBass (Id=1) rather than staying stuck on DryBass.
         var dryFallbacksA = new Dictionary<int, Stage3Fx.DryTwinFallback>
         {
             [1] = new(2, 2.00),
@@ -721,20 +720,42 @@ public class FilterTimelineViterbiTests
         chRows[0][0] = new TrackerRow { Note = 0x6C, Inst = 1 };
         chRows[1][0] = new TrackerRow { Note = 0x78, Inst = 3 };
         chRows[1][16] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
-        chRows[0][16] = new TrackerRow { Note = 0x6E, Inst = 0 }; // legato continuation
+        chRows[0][16] = new TrackerRow { Note = 0x6E, Inst = 0 }; // fresh note-on after contention ends
 
         Stage3Fx.ApplyStage3FilterSovereignty(
             chRows, chActiveEv, totalRows, instruments, tables, origInstFp,
             secFtMap: null, getSecIdFn: _ => 0, dryTwinFallbacks: dryFallbacksA);
 
         Assert.Equal((byte)2, chRows[0][0].Inst);
-        Assert.Equal((byte)0, chRows[0][16].Inst);
-        // Any CmdSetFilterPtr at row 16 must NOT route bit 0 (DryBass) through the filter
+        Assert.Equal((byte)1, chRows[0][16].Inst);
+
+        // Part A2: True CmdTonePorta slur (Inst=0, Cmd=0x03) after DryTwin substitution must stay Inst=0
+        // and remain treated as dry (must NOT route bit 0 through the hardware filter).
+        var chRowsSlur = new TrackerRow[3][];
+        var chActiveEvSlur = new QuantizedEvent?[3][];
         for (int c = 0; c < 3; c++)
         {
-            if (chRows[c][16].Cmd == Gt2Constants.CmdSetFilterPtr)
+            chRowsSlur[c] = new TrackerRow[totalRows];
+            chActiveEvSlur[c] = new QuantizedEvent?[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRowsSlur[c][r] = TrackerRow.Empty;
+        }
+        chRowsSlur[0][0] = new TrackerRow { Note = 0x6C, Inst = 1 };
+        chRowsSlur[1][0] = new TrackerRow { Note = 0x78, Inst = 3 };
+        chRowsSlur[1][16] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+        chRowsSlur[0][16] = new TrackerRow { Note = 0x6E, Inst = 0, Cmd = Gt2Constants.CmdTonePorta, Data = 0x20 };
+
+        Stage3Fx.ApplyStage3FilterSovereignty(
+            chRowsSlur, chActiveEvSlur, totalRows, instruments, tables, origInstFp,
+            secFtMap: null, getSecIdFn: _ => 0, dryTwinFallbacks: dryFallbacksA);
+
+        Assert.Equal((byte)2, chRowsSlur[0][0].Inst);
+        Assert.Equal((byte)0, chRowsSlur[0][16].Inst);
+        for (int c = 0; c < 3; c++)
+        {
+            if (chRowsSlur[c][16].Cmd == Gt2Constants.CmdSetFilterPtr)
             {
-                int mask = tables.FtR[chRows[c][16].Data - 1] & 0x07;
+                int mask = tables.FtR[chRowsSlur[c][16].Data - 1] & 0x07;
                 Assert.Equal(0, mask & 0x01);
             }
         }

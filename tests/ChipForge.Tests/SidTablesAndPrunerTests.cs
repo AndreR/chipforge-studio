@@ -742,7 +742,7 @@ public class SidTablesAndPrunerTests
             {
                 Id = i,
                 Name = $"D{i:00}",
-                Ad = (byte)(((i % 16) << 4) | (i % 16)),
+                Ad = (byte)(((i % 16) << 4) | ((i / 16) % 16)),
                 Sr = (byte)(((i / 4) << 4) | ((i * 3) % 16)),
                 WtPtr = 1,
                 FirstWave = (byte)(0x10 + ((i % 4) << 4)),
@@ -790,10 +790,12 @@ public class SidTablesAndPrunerTests
         });
 
         for (int k = 0; k < 10; k++)
-            pat.Add(new TrackerRow { Note = 0x80, Inst = 62 });
+            pat.Add(new TrackerRow { Note = 0x80, Inst = 62, Cmd = 0x04, Data = 0x11 });
         for (int k = 0; k < 5; k++)
             pat.Add(new TrackerRow { Note = 0x82, Inst = 63 });
-        pat.Add(new TrackerRow { Note = 0x84, Inst = 64 });
+        // Occupy TempOc's FX slot so Pass 1.5 lossless Sr->CmdSetSr collapse leaves all 64
+        // instruments active, forcing the >63 DecayFlip merge decision to run.
+        pat.Add(new TrackerRow { Note = 0x84, Inst = 64, Cmd = 0x04, Data = 0x11 });
 
         return (insts, [pat], tables);
     }

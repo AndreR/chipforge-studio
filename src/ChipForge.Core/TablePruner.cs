@@ -170,6 +170,31 @@ public static class TablePruner
                 usedInstSet.Add(instById.Keys.Min());
         }
 
+        // Preserve manual sub-layers referenced transitively by any used instrument
+        // (DualLayerInstId / DrumLayerInstId / ExtraLayers). Unreferenced auto-generated sub-layers
+        // absent from patterns and manualInstrumentIds remain prunable to save GT2 instrument slots.
+        if (usedInstSet.Count > 0 && manualInstrumentIds is { Count: > 0 })
+        {
+            var layerQueue = new Queue<int>(usedInstSet);
+            while (layerQueue.Count > 0)
+            {
+                if (!instById.TryGetValue(layerQueue.Dequeue(), out var parent))
+                    continue;
+                if (parent.DrumLayerInstId > 0 && manualInstrumentIds.Contains(parent.DrumLayerInstId) && instById.ContainsKey(parent.DrumLayerInstId) && usedInstSet.Add(parent.DrumLayerInstId))
+                    layerQueue.Enqueue(parent.DrumLayerInstId);
+                if (parent.DualLayerInstId > 0 && manualInstrumentIds.Contains(parent.DualLayerInstId) && instById.ContainsKey(parent.DualLayerInstId) && usedInstSet.Add(parent.DualLayerInstId))
+                    layerQueue.Enqueue(parent.DualLayerInstId);
+                if (parent.ExtraLayers is { Count: > 0 } extras)
+                {
+                    foreach (var ex in extras)
+                    {
+                        if (ex.InstId > 0 && manualInstrumentIds.Contains(ex.InstId) && instById.ContainsKey(ex.InstId) && usedInstSet.Add(ex.InstId))
+                            layerQueue.Enqueue(ex.InstId);
+                    }
+                }
+            }
+        }
+
         List<int> usedInstIds = [.. usedInstSet];
 
         IReadOnlyList<byte> wtL = tables.WtL;
