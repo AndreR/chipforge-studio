@@ -2344,7 +2344,7 @@ public static partial class Stage3Fx
 
             // 4. Apply the 3 hardware-legal strategies:
             //    (1) Exclusive single-chip single-mask owner (1 << lc) or (2) consistent union mask -> static ins.FtPtr narrowing.
-            //    (3) Channel-rotating / context-varying / multi-chip shared owner -> per-(instId, mask) clone (max 3 clones per base, <= 63 insts),
+            //    (3) Channel-rotating / context-varying / multi-chip shared owner -> reuse or create per-(hardware, mask) clone (<= 7 masks per base, <= 255 pre-pruner insts),
             //        else dynamic 0x0A strictly on free FX rows (never displacing portamento/vibrato/ADSR).
             var inPlaceHandledInsts = new HashSet<int>();
             foreach (var (instId, mSet) in instDistinctMasks)
@@ -2368,8 +2368,55 @@ public static partial class Stage3Fx
             }
 
             var instMaskCloneCache = new Dictionary<(int BaseInstId, byte Mask), int>();
-            var cloneCountPerBaseInst = new Dictionary<int, int>();
             var activeEmittedInstByLc = new int[3];
+
+            int FindExistingMaskClone(InstrumentDef template, int targetFp, int expectedBaseInstId)
+            {
+                for (int idx = 0; idx < instruments.Count; idx++)
+                {
+                    var cand = instruments[idx];
+                    if (cand.Id == template.Id
+                        || subLayerIds.Contains(cand.Id)
+                        || cand.FtPtr != targetFp
+                        || cand.BakedFromInstId != expectedBaseInstId
+                        || cand.DrumLayerInstId != template.DrumLayerInstId
+                        || cand.Ad != template.Ad
+                        || cand.Sr != template.Sr
+                        || cand.WtPtr != template.WtPtr
+                        || cand.PtPtr != template.PtPtr
+                        || cand.StPtr != template.StPtr
+                        || cand.FirstWave != template.FirstWave
+                        || cand.GateTimer != template.GateTimer
+                        || cand.VibDelay != template.VibDelay
+                        || cand.MaxWtRel != template.MaxWtRel
+                        || cand.PrimaryLayerVol != template.PrimaryLayerVol
+                        || cand.BaseProg != template.BaseProg
+                        || cand.IsPerNoteFilter != template.IsPerNoteFilter
+                        || cand.IsPercussionTransient != template.IsPercussionTransient
+                        || cand.IsAutotunedPerc != template.IsAutotunedPerc
+                        || cand.IsAutotunedMelodic != template.IsAutotunedMelodic
+                        || cand.IsUnpitchedPerc != template.IsUnpitchedPerc
+                        || cand.IsNonTransposable != template.IsNonTransposable
+                        || cand.IsWtScaled != template.IsWtScaled
+                        || cand.IsExplicitlyDryLayer != template.IsExplicitlyDryLayer
+                        || cand.IsSongLocalCombo != template.IsSongLocalCombo
+                        || cand.IsChord != template.IsChord
+                        || cand.IsRingmodCarrier != template.IsRingmodCarrier
+                        || cand.IsRingmodModulator != template.IsRingmodModulator
+                        || cand.AutotuneRmVariant != template.AutotuneRmVariant
+                        || !string.Equals(cand.SidFontEntryId, template.SidFontEntryId, StringComparison.Ordinal)
+                        || !string.Equals(cand.SidFontCellKey, template.SidFontCellKey, StringComparison.Ordinal)
+                        || !string.Equals(cand.SidFontTierKind, template.SidFontTierKind, StringComparison.Ordinal)
+                        || cand.AutoVariantRule is not null
+                        || cand.DualLayerInstId != 0
+                        || cand.ExtraLayers is { Count: > 0 })
+                    {
+                        continue;
+                    }
+                    return cand.Id;
+                }
+                return 0;
+            }
 
             foreach (var (r, lc, instId, baseFp, desiredMask) in triggerDesiredMasks)
             {
@@ -2407,28 +2454,35 @@ public static partial class Stage3Fx
                 {
                     cloneId = cachedClone;
                 }
-                else if (instruments.Count < byte.MaxValue
-                         && cloneCountPerBaseInst.GetValueOrDefault(baseInstId, 0) < 3)
+                else
                 {
-                    // Allow mask-isolation clones beyond 63 here; TablePruner compacts >63 afterward
-                    // by merging the physically closest instruments (e.g. adjacent static keytrack cutoffs)
-                    // rather than sacrificing $D417 voice isolation on dry voices.
-                    // Track the per-base budget via BakedFromInstId so AD/SR clones do not multiply mask clones.
-                    int maskedFp = FilterMaskAndCoherencePrimitives.CloneMaskedFilterProgram(
-                        tables, baseFp, desiredMask, viterbiMaskCloneCache, int.MaxValue);
+                    // Allow reusing existing clones even at instruments.Count == byte.MaxValue without growing FTBL;
+                    // create new clones for all 7 hardware-legal 3-bit masks (0x01..0x07) while below byte.MaxValue.
+                    int maskedFp = instruments.Count < byte.MaxValue
+                        ? FilterMaskAndCoherencePrimitives.CloneMaskedFilterProgram(
+                            tables, baseFp, desiredMask, viterbiMaskCloneCache, int.MaxValue)
+                        : (viterbiMaskCloneCache.TryGetValue((baseFp, desiredMask), out int cachedFp) ? cachedFp : 0);
                     if (maskedFp != baseFp && maskedFp > 0)
                     {
-                        var clone = ins.Clone();
-                        clone.Id = instruments.Count + 1;
-                        clone.FtPtr = maskedFp;
-                        clone.AutoVariantRule = null;
-                        clone.DualLayerInstId = 0;
-                        clone.ExtraLayers = null;
-                        clone.BakedFromInstId = baseInstId;
-                        instruments.Add(clone);
-                        cloneId = clone.Id;
-                        instMaskCloneCache[cloneKey] = cloneId;
-                        cloneCountPerBaseInst[baseInstId] = cloneCountPerBaseInst.GetValueOrDefault(baseInstId, 0) + 1;
+                        int existingId = FindExistingMaskClone(ins, maskedFp, baseInstId);
+                        if (existingId > 0)
+                        {
+                            cloneId = existingId;
+                            instMaskCloneCache[cloneKey] = cloneId;
+                        }
+                        else if (instruments.Count < byte.MaxValue)
+                        {
+                            var clone = ins.Clone();
+                            clone.Id = instruments.Count + 1;
+                            clone.FtPtr = maskedFp;
+                            clone.AutoVariantRule = null;
+                            clone.DualLayerInstId = 0;
+                            clone.ExtraLayers = null;
+                            clone.BakedFromInstId = baseInstId;
+                            instruments.Add(clone);
+                            cloneId = clone.Id;
+                            instMaskCloneCache[cloneKey] = cloneId;
+                        }
                     }
                 }
 

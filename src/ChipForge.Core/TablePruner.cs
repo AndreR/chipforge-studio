@@ -477,6 +477,34 @@ public static class TablePruner
             return false;
         }
 
+        var usedVoiceBitsByInst = new Dictionary<int, byte>();
+        if (orderLists is not null)
+        {
+            for (int chIdx = 0; chIdx < orderLists.Count; chIdx++)
+            {
+                byte voiceBit = (byte)(1 << (chIdx % 3));
+                var ord = orderLists[chIdx];
+                int curInstId = 0;
+                for (int oi = 0; oi < ord.Length; oi++)
+                {
+                    int pid = ord[oi];
+                    if (pid == Gt2Constants.TableEndJump)
+                        break;
+                    if (pid >= 0xD0 || pid >= patterns.Count)
+                        continue;
+                    var pat = patterns[pid];
+                    for (int ri = 0; ri < pat.Count; ri++)
+                    {
+                        var r = pat[ri];
+                        if (r.Inst > 0)
+                            curInstId = r.Inst;
+                        if (r.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax && curInstId > 0)
+                            usedVoiceBitsByInst[curInstId] = (byte)(usedVoiceBitsByInst.GetValueOrDefault(curInstId) | voiceBit);
+                    }
+                }
+            }
+        }
+
         (int Src, int Dst) PickMergePair(
             IReadOnlyList<int> candidates,
             IReadOnlyList<int> activeIds,
@@ -528,8 +556,12 @@ public static class TablePruner
                         double cutResDist = Math.Min(35.0, octDiff * 12.0 + Math.Abs(fa.Res - fb.Res) * 3.0);
                         bool isSubsetPair = fa.Mask != 0 && fb.Mask != 0
                             && ((fa.Mask & fb.Mask) == fa.Mask || (fa.Mask & fb.Mask) == fb.Mask);
+                        byte srcBits = usedVoiceBitsByInst.GetValueOrDefault(idA);
+                        bool dstDropsSrcVoice = (srcBits & ~fb.Mask) != 0;
                         d -= 100.0;
-                        d += cutResDist + (isSubsetPair ? 80.0 : 140.0);
+                        // Keep static same-mode mask merges strictly below +200 (diff mode / dynamic filter):
+                        // max = 35 + 120 + 25 = 180 < 200.
+                        d += cutResDist + (isSubsetPair ? 75.0 : 120.0) + (dstDropsSrcVoice ? 25.0 : 0.0);
                     }
                     else if (!staticSameModeSameMask)
                     {
@@ -568,10 +600,17 @@ public static class TablePruner
                 {
                     var fa = TryReadStaticFilter(ftL, ftR, srcIns.FtPtr);
                     var fb = TryReadStaticFilter(ftL, ftR, dstIns.FtPtr);
-                    if (fa.Ok && fb.Ok && fa.Mode == fb.Mode && fa.Mask != 0 && fa.Mask != fb.Mask
-                        && (fa.Mask & fb.Mask) == fa.Mask)
+                    if (fa.Ok && fb.Ok && fa.Mode == fb.Mode && fa.Mask != 0 && fa.Mask != fb.Mask)
                     {
-                        return (bestDst, candSrc);
+                        byte srcBits = usedVoiceBitsByInst.GetValueOrDefault(candSrc);
+                        byte dstBits = usedVoiceBitsByInst.GetValueOrDefault(bestDst);
+                        bool faCoversDst = (dstBits & ~fa.Mask) == 0;
+                        bool fbCoversSrc = (srcBits & ~fb.Mask) == 0;
+                        bool faIsSubset = (fa.Mask & fb.Mask) == fa.Mask;
+                        // Keep narrower mask only when it still covers every playing voice of bestDst;
+                        // otherwise keep whichever mask prevents stripping the filter from active voices.
+                        if ((faIsSubset && faCoversDst) || (!fbCoversSrc && faCoversDst))
+                            return (bestDst, candSrc);
                     }
                 }
                 else if (srcIns.BakedFromInstId > 0
@@ -613,6 +652,7 @@ public static class TablePruner
 
                 mergeMap[candSrc] = bestDst;
                 instCounts[bestDst] = instCounts.GetValueOrDefault(bestDst) + instCounts.GetValueOrDefault(candSrc);
+                usedVoiceBitsByInst[bestDst] = (byte)(usedVoiceBitsByInst.GetValueOrDefault(bestDst) | usedVoiceBitsByInst.GetValueOrDefault(candSrc));
                 activeIds.Remove(candSrc);
             }
 
@@ -1140,6 +1180,7 @@ public static class TablePruner
 
                 mergeMap[candSrc] = bestDst;
                 instCounts[bestDst] = instCounts.GetValueOrDefault(bestDst) + instCounts.GetValueOrDefault(candSrc);
+                usedVoiceBitsByInst[bestDst] = (byte)(usedVoiceBitsByInst.GetValueOrDefault(bestDst) | usedVoiceBitsByInst.GetValueOrDefault(candSrc));
                 activeIds.Remove(candSrc);
 
                 var mergedPats = new List<List<TrackerRow>>(patterns.Count);
