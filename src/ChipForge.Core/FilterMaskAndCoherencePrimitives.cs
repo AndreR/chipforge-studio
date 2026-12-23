@@ -228,7 +228,7 @@ internal static class FilterMaskAndCoherencePrimitives
 
     internal static bool IsActiveFilterPtr(SongTables tables, int ftPtr)
     {
-        if (ftPtr < 1 || ftPtr > tables.FtL.Count)
+        if (ftPtr < 1 || ftPtr > tables.FtL.Count || ftPtr > tables.FtR.Count)
             return false;
         byte cmd = tables.FtL[ftPtr - 1];
         if (cmd < 0x80 || cmd == Gt2Constants.TableEndJump)

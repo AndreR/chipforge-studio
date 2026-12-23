@@ -808,8 +808,7 @@ public static partial class Stage3Fx
                     byte curRes = 0;
                     bool curSweep = false;
                     bool layerHasFilter = tables is not null
-                        && bDef.IsPerNoteFilter
-                        && bDef.FtPtr > 0
+                        && FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, bDef.FtPtr)
                         && TryGetFilterHardwareProps(tables, bDef.FtPtr, out curMode, out curCut, out curRes, out curSweep)
                         && (curMode & 0x70) != 0;
                     bool LayerConflictsWithChip(int cbCand)
@@ -831,7 +830,7 @@ public static partial class Stage3Fx
                                 if (oInstId < 1 || oInstId > instruments.Count || oInstId == spec.InstId)
                                     continue;
                                 var oDef = instruments[oInstId - 1];
-                                if (!oDef.IsPerNoteFilter || oDef.FtPtr <= 0)
+                                if (!FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, oDef.FtPtr))
                                     continue;
                                 if (!TryGetFilterHardwareProps(tables, oDef.FtPtr, out byte oMode, out int oCut, out byte oRes, out bool oSweep))
                                     continue;
@@ -850,7 +849,6 @@ public static partial class Stage3Fx
                     }
 
                     int? chosenB = null;
-                    int? fallbackConflictB = null;
                     foreach (int cb in candChs)
                     {
                         if (!IsChannelFreeForLayer(cb))
@@ -860,18 +858,6 @@ public static partial class Stage3Fx
                             chosenB = cb;
                             break;
                         }
-                        fallbackConflictB ??= cb;
-                    }
-
-                    if (chosenB is null)
-                    {
-                        if (fallbackConflictB is null)
-                            continue;
-                        // Last-resort protection: never emit a secondary filtered broadband noise layer (e.g. SL1 0x81)
-                        // onto a chip whose conflicting $D417 filter would strip it into harsh unfiltered static hiss.
-                        if (tables is not null && FilterMaskAndCoherencePrimitives.HasNoiseWaveform(tables, bDef.WtPtr))
-                            continue;
-                        chosenB = fallbackConflictB;
                     }
 
                     if (chosenB is not { } cbChosen)
