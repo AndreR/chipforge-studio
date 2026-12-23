@@ -1153,6 +1153,57 @@ public static partial class ChannelAllocator
                         targetCh = bestAltCh ?? fbCh;
                     }
 
+                    bool FilterRoutingOk(int? srcCN, int dstC)
+                    {
+                        if (!autotune || srcCN is not { } srcC || srcC < 0 || srcC >= numCh || srcC == dstC)
+                            return true;
+                        if (DualSid.SidChipOf(srcC) != DualSid.SidChipOf(dstC))
+                            return true;
+                        int chipI = DualSid.SidChipOf(srcC);
+                        var smDict = secMaskByChipId.TryGetValue(chipI, out var cd) ? cd : secMaskById;
+                        int sm = smDict.GetValueOrDefault(GetSecId(r), 0x07);
+                        if (sm == 0x07 || sm == 0x00)
+                            return true;
+                        bool srcFiltered = (sm & (1 << DualSid.LocalVoiceOf(srcC))) != 0;
+                        bool dstFiltered = (sm & (1 << DualSid.LocalVoiceOf(dstC))) != 0;
+                        return srcFiltered == dstFiltered;
+                    }
+
+                    bool IsCrossTrackStealBlocked(QuantizedEvent incoming, QuantizedEvent active, int chIdx)
+                    {
+                        if (incoming.Trk == active.Trk)
+                            return false;
+                        if (incoming.Prio < active.Prio)
+                            return true;
+                        if (incoming.Prio > active.Prio)
+                            return false;
+                        if (incoming.Dyn <= 0.0 && active.Dyn > 0.0)
+                            return true;
+                        int incDur = Math.Max(1, incoming.R1 - incoming.R0);
+                        int actEnd = curEnd[chIdx] > 0 ? curEnd[chIdx] : active.R1;
+                        int actRem = Math.Max(0, actEnd - r);
+                        // Equal priority: do not let a quieter, shorter event cut off a louder, longer sustaining voice.
+                        return incoming.Dyn < active.Dyn * 0.85 && actRem > incDur;
+                    }
+
+                    bool CanIdleSpillTo(int sc)
+                    {
+                        if (chBusy[sc] || IsPitchDoubledOnOther(sc) || !FilterRoutingOk(prefCh, sc))
+                            return false;
+                        if (prefCh is { } srcPc && srcPc >= 0 && srcPc < numCh
+                            && IsCrossBusForbidden(DualSid.SidChipOf(srcPc), DualSid.SidChipOf(sc), r, ev.R1))
+                            return false;
+                        if (prefCh != sc && unassigned.Any(u => u.R0 == r && u.PrefCh == sc && !evAssignedCh.ContainsKey(u.Id)))
+                            return false;
+                        if (sc == 1 && chBusy[2] && curEvObj[2] is not null && ev.Pitch < curEvObj[2]!.Pitch)
+                            return false;
+                        if (sc == 2 && chBusy[1] && curEvObj[1] is not null && ev.Pitch > curEvObj[1]!.Pitch)
+                            return false;
+                        return true;
+                    }
+
+                    bool HasIdleSpillCandidate() => spillPref.Any(CanIdleSpillTo);
+
                     // Step 2: Self-Channel Pre-Emption
                     if (targetCh is null && ev.R0 == r)
                     {
@@ -1176,6 +1227,7 @@ public static partial class ChannelAllocator
                             stealCandidates = rk == 0 ? [0] : primaryPref.Where(c => c != 0).ToList();
                         }
 
+                        bool idleSpillAvail = HasIdleSpillCandidate();
                         foreach (int c in stealCandidates)
                         {
                             var curObj = curEvObj[c];
@@ -1185,12 +1237,15 @@ public static partial class ChannelAllocator
                             {
                                 if (curObj is not null)
                                 {
+                                    // Equal-or-lower priority: prefer an idle compatible spill voice (Step 3) over cutting off another track.
+                                    if (ev.Trk != curObj.Trk && ev.Prio <= curObj.Prio && idleSpillAvail)
+                                        continue;
+                                    if (IsCrossTrackStealBlocked(ev, curObj, c))
+                                        continue;
                                     int curRk = rankOf.GetValueOrDefault(curObj.Id, 1);
                                     double curProm = ComputeEventProminence(curObj, r, curRk, nNow, barPrimaryBassTrk, barRows);
                                     double newProm = ComputeEventProminence(ev, r, rk, nNow, barPrimaryBassTrk, barRows);
-                                    if (c == 0 && ev.Trk != curObj.Trk && ev.Prio < curObj.Prio)
-                                        continue;
-                                    if (c == 1 && ev.Trk != curObj.Trk && (ev.Prio < curObj.Prio || newProm + 1.5 < curProm))
+                                    if (c == 1 && ev.Trk != curObj.Trk && newProm + 1.5 < curProm)
                                         continue;
                                     if (c == 2 && barPrimaryBassTrk.TryGetValue(MusicMath.FloorDiv(r, barRows), out int pbTrk2) &&
                                         curObj.Trk == pbTrk2 && ev.Trk != curObj.Trk)
@@ -1205,35 +1260,13 @@ public static partial class ChannelAllocator
                         }
                     }
 
-                    bool FilterRoutingOk(int? srcCN, int dstC)
-                    {
-                        if (!autotune || srcCN is not { } srcC || srcC < 0 || srcC >= numCh || srcC == dstC)
-                            return true;
-                        if (DualSid.SidChipOf(srcC) != DualSid.SidChipOf(dstC))
-                            return true;
-                        int chipI = DualSid.SidChipOf(srcC);
-                        var smDict = secMaskByChipId.TryGetValue(chipI, out var cd) ? cd : secMaskById;
-                        int sm = smDict.GetValueOrDefault(GetSecId(r), 0x07);
-                        if (sm == 0x07 || sm == 0x00)
-                            return true;
-                        bool srcFiltered = (sm & (1 << DualSid.LocalVoiceOf(srcC))) != 0;
-                        bool dstFiltered = (sm & (1 << DualSid.LocalVoiceOf(dstC))) != 0;
-                        return srcFiltered == dstFiltered;
-                    }
-
                     // Step 3: Virtual Voice Spillover
                     if (targetCh is null && ev.R0 == r && spillPref.Count > 0)
                     {
                         foreach (int c in spillPref)
                         {
-                            if (!chBusy[c] && !IsPitchDoubledOnOther(c) && FilterRoutingOk(prefCh, c))
+                            if (CanIdleSpillTo(c))
                             {
-                                if (prefCh != c && unassigned.Any(u => u.R0 == r && u.PrefCh == c && !evAssignedCh.ContainsKey(u.Id)))
-                                    continue;
-                                if (c == 1 && chBusy[2] && curEvObj[2] is not null && ev.Pitch < curEvObj[2]!.Pitch)
-                                    continue;
-                                if (c == 2 && chBusy[1] && curEvObj[1] is not null && ev.Pitch > curEvObj[1]!.Pitch)
-                                    continue;
                                 targetCh = c;
                                 break;
                             }
@@ -1254,7 +1287,7 @@ public static partial class ChannelAllocator
                             var curObj = curEvObj[c];
                             if (curObj is not null)
                             {
-                                if (ev.Trk != curObj.Trk && ev.Prio < curObj.Prio)
+                                if (IsCrossTrackStealBlocked(ev, curObj, c))
                                     continue;
                                 if (c == 2 && barPrimaryBassTrk.TryGetValue(MusicMath.FloorDiv(r, barRows), out int pbTrk3) &&
                                     curObj.Trk == pbTrk3 && ev.Trk != curObj.Trk)
@@ -2090,8 +2123,8 @@ public static partial class ChannelAllocator
                         (e.R1 - r) >= 2 &&
                         !activeIdsNow.Contains(e.Id) &&
                         !activePitchesNow.Contains(e.Pitch) &&
-                        (e.Pitch == endedP ||
-                         (ch == 2 && (e.R1 - r) >= 2) ||
+                        ((e.Pitch == endedP && (SidTables.GetInstrumentFamily(e.Progs) == endedFam || e.Trk == prevEnded.Trk)) ||
+                         (ch == 2 && (e.R1 - r) >= 2 && (SidTables.GetInstrumentFamily(e.Progs) == endedFam || e.Trk == prevEnded.Trk)) ||
                          (SidTables.GetInstrumentFamily(e.Progs) == endedFam && e.Prio >= endedPrio && (e.R1 - r) >= 6))).ToList();
 
                     if (sustainCands.Count > 0)
