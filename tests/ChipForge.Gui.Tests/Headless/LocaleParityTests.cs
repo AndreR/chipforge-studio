@@ -268,7 +268,7 @@ public sealed partial class LocaleParityTests
     private static readonly HashSet<string> TechnicalAxamlLiterals = new(StringComparer.Ordinal)
     {
         // Brand / credits / technical stack
-        "ChipForge Studio", "v0.1.0-beta", "reSIDfp 6581/8580", "DSP Engine", ".sidfont v1 · GTS5",
+        "ChipForge Studio", "v0.2.0-beta", "reSIDfp 6581/8580", "DSP Engine", ".sidfont v1 · GTS5",
         ".NET 10 · Avalonia 12 · SkiaSharp · Rust DSP", "André Reichelt (von Blankenburg)",
         "© 2026 · MIT License", "Twitch", "https://www.twitch.tv/von_blankenburg",
         // C64 / SID / MIDI / Tracker hardware tokens & short badges

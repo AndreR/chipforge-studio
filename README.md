@@ -105,11 +105,11 @@ To add or update a translation, keep all keys aligned with `en.json` (`LocalePar
 
 ## Releases
 
-Pushing a version tag (`v*`) on `main` triggers `.github/workflows/release.yml`, which runs `ChipForge.Tests` and `ChipForge.Gui.Tests`, builds all 5 platform targets, bundles `sidfonts/`, `LICENSE`, `README.md`, and `.sha256` checksums, and publishes the GitHub Release (tags containing `-` such as `v0.1.0-beta` are marked as Pre-release automatically):
+Pushing a version tag (`v*`) on `main` triggers `.github/workflows/release.yml`, which runs `ChipForge.Tests` and `ChipForge.Gui.Tests`, builds all 5 platform targets, bundles `sidfonts/`, `LICENSE`, `README.md`, and `.sha256` checksums, and publishes the GitHub Release (tags containing `-` such as `v0.2.0-beta` are marked as Pre-release automatically):
 
 ```pwsh
-git tag v0.1.0-beta
-git push origin v0.1.0-beta
+git tag v0.2.0-beta
+git push origin v0.2.0-beta
 ```
 
 ## Contributing

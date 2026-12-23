@@ -29,7 +29,7 @@ public partial class AboutDialog : Window
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         VersionText.Text = !string.IsNullOrWhiteSpace(infoVer)
             ? $"v{infoVer.Split('+')[0]}"
-            : "v0.1.0-beta";
+            : "v0.2.0-beta";
         _hasDsp = NativeDsp.IsAvailable();
         _hasCuda = _hasDsp && NativeDsp.chipforge_cuda_available() != 0;
 

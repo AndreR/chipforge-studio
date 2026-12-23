@@ -50,7 +50,7 @@ public static class UpdateCheckService
         if (!string.IsNullOrWhiteSpace(infoVer))
             return NormalizeVersion(infoVer);
         var ver = asm.GetName().Version;
-        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "0.1.0-beta";
+        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "0.2.0-beta";
     }
 
     public static string NormalizeVersion(string raw)
