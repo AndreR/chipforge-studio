@@ -1112,4 +1112,213 @@ public class FilterTimelineViterbiTests
         Assert.Equal((byte)1, chRows[0][0].Inst);
         Assert.Equal(Gt2Constants.CmdSetSr, chRows[0][0].Cmd);
     }
+
+    [Fact]
+    public void Viterbi_PenalizesSequentialIncompatibleFilterJumpOnSameVoice()
+    {
+        // Reproduces Green Hill Zone SID3.V2 (V8): one voice flips sequentially on NoteOn from
+        // BP $04 (dep=1.2) -> incompatible HP+LP $B8 (dep=0.3) -> BP $04 (dep=1.2).
+        // Because the SVF topology/cutoff jumps sharply even on the same voice slot, the brief
+        // conflicting island must fall back to its DryTwin instead of slamming $D440.
+        var segments = new List<(Stage3Fx.FilterVoiceSegment, Stage3Fx.FilterVoiceSegment, Stage3Fx.FilterVoiceSegment)>
+        {
+            (
+                new(IsActive: true, IsNoteOn: true, NeedsFilter: true, HasActiveSweep: false, FilterDeprivationCost: 1.20, DurationTicks: 2, FilterMode: 0xA0, FilterCutoff: 0x04, FilterRes: 4),
+                default,
+                default
+            ),
+            (
+                new(IsActive: true, IsNoteOn: true, NeedsFilter: true, HasActiveSweep: true, FilterDeprivationCost: 0.30, DurationTicks: 2, FilterMode: 0xC0, FilterCutoff: 0xB8, FilterRes: 9),
+                default,
+                default
+            ),
+            (
+                new(IsActive: true, IsNoteOn: true, NeedsFilter: true, HasActiveSweep: false, FilterDeprivationCost: 1.20, DurationTicks: 2, FilterMode: 0xA0, FilterCutoff: 0x04, FilterRes: 4),
+                default,
+                default
+            ),
+        };
+
+        var decisions = Stage3Fx.SolveFilterTimelineViterbi(segments);
+
+        Assert.Equal(0, decisions[0].OwnerVoice);
+        Assert.False(decisions[0].UseDryTwin0);
+        Assert.Equal(-1, decisions[1].OwnerVoice);
+        Assert.True(decisions[1].UseDryTwin0);
+        Assert.Equal(0, decisions[2].OwnerVoice);
+        Assert.False(decisions[2].UseDryTwin0);
+    }
+
+    [Fact]
+    public void ApplyStage3FilterSovereignty_WideningLpToLp_RespectsResDeltaSweepAnd6581Hz()
+    {
+        static int RunCase(byte prevRes, byte prevCut, byte newRes, byte newCut, bool newSweep, string sidModel)
+        {
+            var tables = new SongTables();
+            int AppendLp(byte res, byte cut, bool sweep)
+            {
+                int fp = tables.FtL.Count + 1;
+                tables.FtL.Add(Gt2Constants.FilterLp);
+                tables.FtR.Add((byte)((res << 4) | 0x07));
+                tables.FtL.Add(0x00);
+                tables.FtR.Add(cut);
+                if (sweep)
+                {
+                    tables.FtL.Add(0x04);
+                    tables.FtR.Add(0xF8);
+                }
+                tables.AppendFtJump(0);
+                return fp;
+            }
+
+            int fpLow = AppendLp(prevRes, prevCut, sweep: false);
+            int fpHigh = AppendLp(newRes, newCut, newSweep);
+
+            var instruments = new List<InstrumentDef>
+            {
+                new() { Id = 1, Name = "BassLpLow", Ad = 0x29, Sr = 0xA6, FtPtr = fpLow, IsPerNoteFilter = true, IsAutotunedMelodic = true },
+                new() { Id = 2, Name = "BassDry", Ad = 0x29, Sr = 0xA6, FtPtr = 0, IsAutotunedMelodic = true, IsExplicitlyDryLayer = true },
+                new() { Id = 3, Name = "PianoLpHigh", Ad = 0x38, Sr = 0x5B, FtPtr = fpHigh, IsPerNoteFilter = true, IsAutotunedMelodic = true },
+                new() { Id = 4, Name = "PianoDry", Ad = 0x38, Sr = 0x5B, FtPtr = 0, IsAutotunedMelodic = true, IsExplicitlyDryLayer = true },
+            };
+
+            const int totalRows = 8;
+            var chRows = new TrackerRow[3][];
+            var chActiveEv = new QuantizedEvent?[3][];
+            for (int c = 0; c < 3; c++)
+            {
+                chRows[c] = new TrackerRow[totalRows];
+                chActiveEv[c] = new QuantizedEvent?[totalRows];
+                for (int r = 0; r < totalRows; r++)
+                    chRows[c][r] = TrackerRow.Empty;
+            }
+
+            var evBass = new QuantizedEvent { Id = 1, Trk = 2, Pitch = 40, R0 = 0, R1 = 4 };
+            chRows[2][0] = new TrackerRow { Note = 0x70, Inst = 1 };
+            for (int r = 0; r < 4; r++)
+                chActiveEv[2][r] = evBass;
+            chRows[2][4] = new TrackerRow { Note = Gt2Constants.NoteKeyOff };
+
+            var evPiano = new QuantizedEvent { Id = 2, Trk = 0, Pitch = 72, R0 = 4, R1 = 8 };
+            chRows[0][4] = new TrackerRow { Note = 0x90, Inst = 3 };
+            for (int r = 4; r < 8; r++)
+                chActiveEv[0][r] = evPiano;
+
+            Stage3Fx.ApplyStage3FilterSovereignty(
+                chRows, chActiveEv, totalRows, instruments, tables, new Dictionary<int, int>(),
+                secFtMap: null, getSecIdFn: _ => 0,
+                sidModel: sidModel,
+                dryTwinFallbacks: new Dictionary<int, Stage3Fx.DryTwinFallback>
+                {
+                    [1] = new(2, 1.5),
+                    [3] = new(4, 1.5),
+                },
+                secPerRow: 0.08);
+
+            for (int c = 0; c < 3; c++)
+            {
+                if (chRows[c][4].Cmd == Gt2Constants.CmdSetFilterPtr)
+                    return tables.FtR[chRows[c][4].Data - 1] & 0x07;
+            }
+            return -1;
+        }
+
+        // Static 8580 LP $07 (res=0) -> LP $1E (res=3): widens cleanly within maxResDelta=3 -> keeps ch2 bit (0x05).
+        Assert.Equal(0x05, RunCase(0, 0x07, 3, 0x1E, newSweep: false, "8580"));
+        // Resonance spike (res=0 -> res=14) must NOT route the unresonant bass tail into near-self-oscillation.
+        Assert.Equal(0x01, RunCase(0, 0x07, 14, 0x1E, newSweep: false, "8580"));
+        // Active sweep on new LP must NOT drag the releasing bass tail through the sweep.
+        Assert.Equal(0x01, RunCase(0, 0x07, 2, 0x1E, newSweep: true, "8580"));
+        // MOS 6581 DAC kink: 0x7F -> 0x80 is a LOWER physical cutoff Hz on 6581 -> must NOT be treated as widening.
+        Assert.True(FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(0x80, is6581: true)
+            < FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(0x7F, is6581: true));
+        Assert.Equal(0x01, RunCase(0, 0x7F, 0, 0x80, newSweep: false, "6581"));
+    }
+
+    [Fact]
+    public void ApplyStage3FilterSovereignty_SoloSweepNotContention_SequentialIncompatibleTriggersViterbi()
+    {
+        static (int InstAtSeg1, int InstAtSeg2, byte CmdRow0, int MaskRow0) RunSequential(bool identicalSoloSweep)
+        {
+            var tables = new SongTables();
+            int fpA = tables.FtL.Count + 1;
+            tables.FtL.AddRange([Gt2Constants.FilterBp, 0x00, 0x04]);
+            tables.FtR.AddRange([0xB7, 0x20, 0xF8]); // high-res BP sweep (high deprivation cost)
+            tables.AppendFtJump(0);
+
+            int fpB = fpA;
+            if (!identicalSoloSweep)
+            {
+                fpB = tables.FtL.Count + 1;
+                tables.FtL.AddRange([Gt2Constants.FilterLp, 0x00]);
+                tables.FtR.AddRange([0x07, 0xB8]); // static low-res LP $B8 (low deprivation cost)
+                tables.AppendFtJump(0);
+            }
+
+            var grpA = new InstrumentVariantRule { GroupId = 1, GroupName = "GrpA" };
+            var grpB = new InstrumentVariantRule { GroupId = 2, GroupName = "GrpB" };
+            var instruments = new List<InstrumentDef>
+            {
+                new() { Id = 1, Name = "SwpA", Ad = 0x29, Sr = 0xA6, FtPtr = fpA, IsPerNoteFilter = true, IsAutotunedMelodic = true, AutoVariantRule = grpA },
+                new() { Id = 2, Name = "DryA", Ad = 0x29, Sr = 0xA6, FtPtr = 0, IsAutotunedMelodic = true, IsExplicitlyDryLayer = true, AutoVariantRule = grpA },
+                new() { Id = 3, Name = "AltB", Ad = 0x29, Sr = 0xA6, FtPtr = fpB, IsPerNoteFilter = true, IsAutotunedMelodic = true, AutoVariantRule = grpB },
+                new() { Id = 4, Name = "DryB", Ad = 0x29, Sr = 0xA6, FtPtr = 0, IsAutotunedMelodic = true, IsExplicitlyDryLayer = true, AutoVariantRule = grpB },
+            };
+
+            const int totalRows = 6;
+            var chRows = new TrackerRow[3][];
+            var chActiveEv = new QuantizedEvent?[3][];
+            for (int c = 0; c < 3; c++)
+            {
+                chRows[c] = new TrackerRow[totalRows];
+                chActiveEv[c] = new QuantizedEvent?[totalRows];
+                for (int r = 0; r < totalRows; r++)
+                    chRows[c][r] = TrackerRow.Empty;
+            }
+
+            var ev0 = new QuantizedEvent { Id = 1, Trk = 0, Pitch = 60, R0 = 0, R1 = 2 };
+            var ev1 = new QuantizedEvent { Id = 2, Trk = 0, Pitch = 62, R0 = 2, R1 = 4 };
+            var ev2 = new QuantizedEvent { Id = 3, Trk = 0, Pitch = 60, R0 = 4, R1 = 6 };
+            chRows[0][0] = new TrackerRow { Note = 0x80, Inst = 1 };
+            chRows[0][2] = new TrackerRow { Note = 0x82, Inst = (byte)(identicalSoloSweep ? 1 : 3) };
+            chRows[0][4] = new TrackerRow { Note = 0x80, Inst = 1 };
+            for (int r = 0; r < 2; r++) chActiveEv[0][r] = ev0;
+            for (int r = 2; r < 4; r++) chActiveEv[0][r] = ev1;
+            for (int r = 4; r < 6; r++) chActiveEv[0][r] = ev2;
+
+            // dryTwinFallbacks: null — exercises the auto-built dryMap + hasContention path directly.
+            Stage3Fx.ApplyStage3FilterSovereignty(
+                chRows, chActiveEv, totalRows, instruments, tables, new Dictionary<int, int>(),
+                secFtMap: null, getSecIdFn: _ => 0,
+                dryTwinFallbacks: null,
+                secPerRow: 0.08);
+
+            byte cmdRow0 = Gt2Constants.CmdNone;
+            int maskRow0 = -1;
+            for (int c = 0; c < 3; c++)
+            {
+                if (chRows[c][0].Cmd == Gt2Constants.CmdSetFilterPtr)
+                {
+                    cmdRow0 = Gt2Constants.CmdSetFilterPtr;
+                    maskRow0 = tables.FtR[chRows[c][0].Data - 1] & 0x07;
+                    break;
+                }
+            }
+            return (chRows[0][2].Inst, chRows[0][4].Inst, cmdRow0, maskRow0);
+        }
+
+        // Identical solo sweep continuing on voice 0 must NOT trigger Viterbi (no masked 0x01 Axx emitted at row 0).
+        var (soloMid, soloEnd, soloCmd0, soloMask0) = RunSequential(identicalSoloSweep: true);
+        Assert.Equal(1, soloMid);
+        Assert.Equal(1, soloEnd);
+        Assert.Equal(Gt2Constants.CmdNone, soloCmd0);
+        Assert.Equal(-1, soloMask0);
+
+        // Sequential incompatible filter island (high-res BP sweep -> low-res static LP $B8 -> high-res BP sweep)
+        // triggers Viterbi via sequential hasContention and deterministically demotes AltB (3) to DryB (4).
+        var (incMid, incEnd, _, incMask0) = RunSequential(identicalSoloSweep: false);
+        Assert.Equal(0x01, incMask0);
+        Assert.Equal(4, incMid);
+        Assert.Equal(1, incEnd);
+    }
 }

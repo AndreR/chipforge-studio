@@ -1270,6 +1270,38 @@ public static partial class Stage3Fx
                     }
                 }
 
+                bool chipIs6581Seg = string.Equals(sidModel, "6581", StringComparison.Ordinal);
+                if (!hasContention && t > 0)
+                {
+                    var prevTup = viterbiSegs[t - 1];
+                    for (int a = 0; a < 3 && !hasContention; a++)
+                    {
+                        var pa = GetVoice(in prevTup, a);
+                        if (!pa.NeedsFilter) continue;
+                        for (int b = 0; b < 3; b++)
+                        {
+                            if (!vs[b].NeedsFilter) continue;
+                            // Identical solo sweep continuing on the same voice is not a contention event.
+                            if (a == b && pa.HasActiveSweep && vs[b].HasActiveSweep
+                                && pa.FilterMode == vs[b].FilterMode
+                                && pa.FilterCutoff == vs[b].FilterCutoff
+                                && pa.FilterRes == vs[b].FilterRes)
+                            {
+                                continue;
+                            }
+                            if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                    pa.FilterMode, pa.FilterCutoff, pa.FilterRes, pa.HasActiveSweep,
+                                    vs[b].FilterMode, vs[b].FilterCutoff, vs[b].FilterRes, vs[b].HasActiveSweep,
+                                    maxCutoffOctaves: 0.35, maxResDelta: 3,
+                                    is6581: chipIs6581Seg))
+                            {
+                                hasContention = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 viterbiSegs.Add((vs[0], vs[1], vs[2]));
             }
 
@@ -1379,15 +1411,24 @@ public static partial class Stage3Fx
                         if (origFp > 0)
                         {
                             // Keep the filter routing bit set for inactive voices still ringing in a
-                            // compatible filtered release tail so $D417 never unfilters a tail mid-decay.
+                            // compatible filtered release tail (or static LP->LP widening within
+                            // matching resonance delta using exact chip Hz) so $D417 never snaps a
+                            // muffled tail straight to unfiltered 20 kHz bypass or into a resonant/diving sweep.
+                            bool prevIs6581 = string.Equals(sidModel, "6581", StringComparison.Ordinal);
                             if (prevPlacedFp > 0 && effMask != 0 && effMask != 0x07
                                 && TryGetFilterHardwareProps(prevPlacedFp, out byte prevMode, out int prevCut, out byte prevRes, out bool prevSweep)
                                 && TryGetFilterHardwareProps(origFp, out byte newMode, out int newCut, out byte newRes, out bool newSweep)
-                                && FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
-                                    prevMode, prevCut, prevRes, prevSweep,
-                                    newMode, newCut, newRes, newSweep,
-                                    maxCutoffOctaves: 0.35, maxResDelta: 3,
-                                    is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal)))
+                                && (FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                        prevMode, prevCut, prevRes, prevSweep,
+                                        newMode, newCut, newRes, newSweep,
+                                        maxCutoffOctaves: 0.35, maxResDelta: 3,
+                                        is6581: prevIs6581)
+                                    || (!prevSweep && !newSweep
+                                        && (prevMode & 0x70) == 0x10 && (newMode & 0x70) == 0x10
+                                        && prevCut >= 0 && newCut >= 0
+                                        && Math.Abs(newRes - prevRes) <= 3
+                                        && FilterMaskAndCoherencePrimitives.CutoffByteToHzExact((byte)Math.Clamp(newCut, 0, 255), prevIs6581)
+                                            >= FilterMaskAndCoherencePrimitives.CutoffByteToHzExact((byte)Math.Clamp(prevCut, 0, 255), prevIs6581))))
                             {
                                 var prevInfoRel = ParseFtProg(prevPlacedFp);
                                 int prevMaskRel = prevInfoRel is not null ? (prevInfoRel.ResMask & 0x07) : 0;

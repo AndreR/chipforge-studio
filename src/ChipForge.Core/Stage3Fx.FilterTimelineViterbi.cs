@@ -224,18 +224,17 @@ public static partial class Stage3Fx
         double cutoffJumpPenalty)
     {
         double jump = 0.0;
-        if (prevOwn.FilterMode != 0 && curOwn.FilterMode != 0 && prevOwn.FilterMode != curOwn.FilterMode)
-        {
-            if (!sameOwner || !curOwn.IsNoteOn || curOwn.GateHeld)
-                jump += modeJumpPenalty;
-        }
+        bool modeChanged = prevOwn.FilterMode != 0 && curOwn.FilterMode != 0 && prevOwn.FilterMode != curOwn.FilterMode;
+        if (modeChanged)
+            jump += modeJumpPenalty;
 
         if (prevOwn.FilterCutoff >= 0 && curOwn.FilterCutoff >= 0)
         {
             int pCut = Math.Min(255, prevOwn.FilterCutoff);
             int cCut = Math.Min(255, curOwn.FilterCutoff);
             int diff = Math.Abs(cCut - pCut);
-            if (diff > 8 && (!sameOwner || (!curOwn.HasActiveSweep && !prevOwn.HasActiveSweep && (!curOwn.IsNoteOn || curOwn.GateHeld))))
+            bool continuingSameSweep = sameOwner && !modeChanged && curOwn.HasActiveSweep && prevOwn.HasActiveSweep && (!curOwn.IsNoteOn || curOwn.GateHeld);
+            if (diff > 8 && !continuingSameSweep)
                 jump += cutoffJumpPenalty * (diff / 255.0);
         }
 
