@@ -198,10 +198,19 @@ public partial class VoiceScopeStrip : WidgetBase
     private readonly bool[] _cachedStageFilterValid = new bool[MaxChips];
     private string _stageSid2Address = "$D420";
     private static readonly Avalonia.Input.Cursor HandCursor = new(Avalonia.Input.StandardCursorType.Hand);
+    private static readonly Avalonia.Input.Cursor SizeWeCursor = new(Avalonia.Input.StandardCursorType.SizeWestEast);
     private readonly List<(Rect Frame, double HeaderBottom, int VoiceIdx)> _stageVoiceHitBoxes = [];
+    private Rect _lastRollRect;
+    private bool _isScrubbingRoll;
+    private double _rollDragStartX;
+    private double _rollDragStartSec;
+
+    /// <summary>Total media duration in seconds used to clamp Piano Roll scrubbing.</summary>
+    public double DurationSec { get; set; }
 
     public event Action<int>? VoiceMuteToggled;
     public event Action<int>? VoiceSoloToggled;
+    public event Action<double>? SeekRequested;
     private bool _stageNoMasterVol;
 
     /// <summary>Live smoothed Master Peak (0..1) for external dB/clip telemetry.</summary>
@@ -362,22 +371,54 @@ public partial class VoiceScopeStrip : WidgetBase
         _activeChipScopes = _chipRing[0];
         PointerMoved += OnStripPointerMoved;
         PointerPressed += OnStripPointerPressed;
+        PointerReleased += OnStripPointerReleased;
+        PointerCaptureLost += (_, _) => FinishRollScrub(null);
         PointerExited += (_, _) =>
         {
             _hoveredChipIdx = -1;
             ToolTip.SetTip(this, null);
-            if (Cursor != Avalonia.Input.Cursor.Default)
+            if (!_isScrubbingRoll && Cursor != Avalonia.Input.Cursor.Default)
                 Cursor = Avalonia.Input.Cursor.Default;
         };
     }
 
+    private void FinishRollScrub(Avalonia.Input.IPointer? pointer)
+    {
+        if (!_isScrubbingRoll) return;
+        _isScrubbingRoll = false;
+        pointer?.Capture(null);
+        if (Cursor != Avalonia.Input.Cursor.Default)
+            Cursor = Avalonia.Input.Cursor.Default;
+    }
+
+    private void OnStripPointerReleased(object? sender, Avalonia.Input.PointerReleasedEventArgs e)
+    {
+        if (!_isScrubbingRoll || e.InitialPressMouseButton != Avalonia.Input.MouseButton.Left) return;
+        FinishRollScrub(e.Pointer);
+        e.Handled = true;
+    }
+
     private void OnStripPointerPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
     {
+        var pt = e.GetPosition(this);
+        var props = e.GetCurrentPoint(this).Properties;
+        if (!_isScrubbingRoll && props.PointerUpdateKind == Avalonia.Input.PointerUpdateKind.LeftButtonPressed
+            && SeekRequested is not null && double.IsFinite(DurationSec) && DurationSec > 0
+            && _lastRollRect.Width > 1 && _lastRollRect.Contains(pt))
+        {
+            _isScrubbingRoll = true;
+            _rollDragStartX = pt.X;
+            _rollDragStartSec = _t;
+            e.Pointer.Capture(this);
+            if (Cursor != SizeWeCursor)
+                Cursor = SizeWeCursor;
+            e.Handled = true;
+            return;
+        }
+
         if (!StageMode || _stageVoiceHitBoxes.Count == 0)
             return;
 
-        var pt = e.GetPosition(this);
-        var props = e.GetCurrentPoint(this).Properties;
         foreach (var (frame, headerBottom, voiceIdx) in _stageVoiceHitBoxes)
         {
             if (!frame.Contains(pt)) continue;
@@ -400,6 +441,44 @@ public partial class VoiceScopeStrip : WidgetBase
 
     private void OnStripPointerMoved(object? sender, Avalonia.Input.PointerEventArgs e)
     {
+        var pt = e.GetPosition(this);
+        if (_isScrubbingRoll)
+        {
+            if (!double.IsFinite(DurationSec) || DurationSec <= 0)
+            {
+                FinishRollScrub(e.Pointer);
+                e.Handled = true;
+                return;
+            }
+            if (_lastRollRect.Width > 1)
+            {
+                double dx = pt.X - _rollDragStartX;
+                double targetSec = _rollDragStartSec - dx / _lastRollRect.Width * RollWindowSec;
+                targetSec = Math.Clamp(targetSec, 0.0, DurationSec);
+                if (Math.Abs(targetSec - _t) > 1e-4)
+                {
+                    _t = targetSec;
+                    SeekRequested?.Invoke(targetSec);
+                    InvalidateVisual();
+                }
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (SeekRequested is not null && double.IsFinite(DurationSec) && DurationSec > 0
+            && _lastRollRect.Width > 1 && _lastRollRect.Contains(pt))
+        {
+            if (_hoveredChipIdx >= 0)
+            {
+                _hoveredChipIdx = -1;
+                ToolTip.SetTip(this, null);
+            }
+            if (Cursor != SizeWeCursor)
+                Cursor = SizeWeCursor;
+            return;
+        }
+
         if (!StageMode)
         {
             if (_hoveredChipIdx >= 0)
@@ -412,7 +491,6 @@ public partial class VoiceScopeStrip : WidgetBase
             return;
         }
 
-        var pt = e.GetPosition(this);
         bool overVoiceHeader = false;
         for (int i = 0; i < _stageVoiceHitBoxes.Count; i++)
         {
@@ -950,7 +1028,11 @@ public partial class VoiceScopeStrip : WidgetBase
     public override void Render(DrawingContext context)
     {
         double w = Bounds.Width, h = Bounds.Height;
-        if (w < 60 || h < 40) return;
+        if (w < 60 || h < 40)
+        {
+            _lastRollRect = default;
+            return;
+        }
 
         _fpsFrameCount++;
         double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_fpsWindowStart).TotalSeconds;
@@ -1041,6 +1123,7 @@ public partial class VoiceScopeStrip : WidgetBase
             x += rollW + gap;
             roll = BuildRoll(rollRect, out playX);
         }
+        _lastRollRect = showRoll ? rollRect : default;
         if (showSpec)
             specRect = new Rect(x, top, Math.Max(20, w - pad - x), cellH);
 
@@ -1499,6 +1582,7 @@ public partial class VoiceScopeStrip : WidgetBase
             bx += rollW + gap;
             roll = BuildRoll(rollRect, out playX);
         }
+        _lastRollRect = showRoll ? rollRect : default;
         if (showSpec)
             specRect = new Rect(bx, by, Math.Max(40, w - pad - bx), bottomH);
 

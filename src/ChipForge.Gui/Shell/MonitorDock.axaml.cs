@@ -19,6 +19,12 @@ public partial class MonitorDock : UserControl
     public MonitorDock()
     {
         InitializeComponent();
+        ScopeStrip.SeekRequested += sec =>
+        {
+            if (_vm is null) return;
+            _vm.Preview.Seek(sec);
+            UpdateStrip();
+        };
     }
 
     private void OnCycleViceStereoClick(object? sender, RoutedEventArgs e) =>
@@ -173,6 +179,7 @@ public partial class MonitorDock : UserControl
         int voiceCount = p.IsSidPreview
             ? Math.Max(p.MonitorVoiceCount, chipCount * 3)
             : p.MonitorVoiceCount;
+        ScopeStrip.DurationSec = PreviewAudioService.GetStatus().TotalFrames > 0 ? p.DurationSec : 0.0;
         ScopeStrip.Update(
             p.PositionSec,
             voiceCount,
