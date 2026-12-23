@@ -33,6 +33,8 @@ public sealed record SidFontBuildOptions
 
     /// <summary>When <c>null</c>, expands to <c>27..87</c> (GM2/GS) if <see cref="IncludeDrums"/> is true, else empty.</summary>
     public IReadOnlyList<int>? Drums { get; init; }
+    /// <summary>Optional GM/GS percussion kit program numbers (ch=9 bank 128). <c>null</c> defaults to Kit 0 only.</summary>
+    public IReadOnlyList<int>? DrumKits { get; init; }
     public bool IncludeDrums { get; init; } = false;
 
     public static readonly IReadOnlyList<string> DefaultRegisters = ["low", "mid", "high"];
@@ -1132,12 +1134,47 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
         }
 
+        int[] drumKits = options.DrumKits is { Count: > 0 }
+            ? options.DrumKits.Select(k => Math.Clamp(k, 0, 127)).Distinct().OrderBy(k => k).ToArray()
+            : [0];
+        bool canDedupAgainstKit0 = options.DeviationMin <= 0f && !options.BucketDrainOnly && drumKits.Contains(0) && drumNotes.Length > 0 && drumKits.Any(k => k > 0) && NativeDsp.IsAvailable();
+        var drumHashToKit0 = new Dictionary<(int Note, ulong Hash), bool>();
+        if (drumNotes.Length > 0 && drumKits.Any(k => k > 0) && NativeDsp.IsAvailable())
+        {
+            foreach (int note0 in drumNotes)
+            {
+                string kit0EntryId = SidFontEntry.BuildDrumEntryId(note0, 0);
+                if (!canDedupAgainstKit0 && !entryMap.ContainsKey(kit0EntryId))
+                    continue;
+                ulong h0 = NativeDsp.GetSf2DrumNoteHash(sf2Path, 0, note0);
+                if (h0 != 0)
+                    drumHashToKit0[(note0, h0)] = true;
+            }
+        }
+        int dedupedKitDrums = 0;
+
+        foreach (int kit in drumKits)
         foreach (int note in drumNotes)
         {
-            string entryId = $"perc:{note:D2}";
-            string entryName = SidFontGmCatalog.GetPercussionName(note);
+            string entryId = SidFontEntry.BuildDrumEntryId(note, kit);
+            string entryName = kit > 0
+                ? $"{SidFontGmCatalog.GetPercussionName(note)} (Kit {kit})"
+                : SidFontGmCatalog.GetPercussionName(note);
             string cellKey = SidFontCellKey.Format("any", "short", "mid", "retrigger");
             int slotIdx = planSlots.Count;
+            if (kit > 0 && NativeDsp.IsAvailable())
+            {
+                ulong kitHash = NativeDsp.GetSf2DrumNoteHash(sf2Path, kit, note);
+                if (kitHash == 0 || drumHashToKit0.ContainsKey((note, kitHash)))
+                {
+                    planSlots.Add(new SidFontClusterSlot(
+                        slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
+                        SidFontClusterState.Skipped, null, kitHash == 0 ? "missing_in_sf2" : "same_as_kit0", 0));
+                    dedupedKitDrums++;
+                    skipped++;
+                    continue;
+                }
+            }
 
             SidFontCell? existingDrumCell = null;
             if (entryMap.TryGetValue(entryId, out var existingDrum))
@@ -1191,11 +1228,13 @@ public sealed partial class SidFontBuilderService : IDisposable
                     SidFontClusterState.Queued, null, null, 0));
             }
 
-            ulong drumSeed = (ulong)(10000 + note * 131);
+            ulong drumSeed = (ulong)(10000L + kit * 100003L + note * 131L);
             float drumDev = existingDrumCell is { Tiers.Count: > 0 } ? existingDrumCell.Tiers.Min(t => t.Loss) : 0f;
-            drumWork.Add(new DrumWorkItem(slotIdx, note, entryId, entryName, cellKey, drumSeed, existingDrumCell, drumDev));
+            drumWork.Add(new DrumWorkItem(slotIdx, note, entryId, entryName, cellKey, drumSeed, existingDrumCell, drumDev, kit));
             pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
         }
+        if (dedupedKitDrums > 0)
+            OnLog?.Invoke($"[sidfont-build] SF2 drum-kit dedup: skipped {dedupedKitDrums} identical or missing kit notes.");
 
         var initialEntryRefs = new Dictionary<string, SidFontEntry>(entryMap, StringComparer.Ordinal);
 
@@ -1262,7 +1301,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         if (melodicWork.Count > 0)
             _ = RenderSf2Probe(sf2Path, [melodicWork[0].Program], melodicWork[0].Pitches[0], melodicWork[0].GateSec, melodicWork[0].GateSec + 0.25f, sampleRate, isPerc: false);
         else if (drumWork.Count > 0)
-            _ = RenderDynamicDrumProbe(sf2Path, drumWork[0].Note, sampleRate, gateSec: 0.14f);
+            _ = RenderDynamicDrumProbe(sf2Path, drumWork[0].Note, sampleRate, gateSec: 0.14f, drumKit: drumWork[0].DrumKit);
 
         var tracker = new SidFontProgressTracker(totalRequested, workers, subProgressReader: ReadWorkerSubProgress);
         if (skipped > 0)
@@ -2130,7 +2169,8 @@ public sealed partial class SidFontBuilderService : IDisposable
         string CellKey,
         ulong BaseSeed,
         SidFontCell? ExistingCell = null,
-        float DeviationDelta = 0f);
+        float DeviationDelta = 0f,
+        int DrumKit = 0);
 
     private static bool AnyTierImproved(IReadOnlyList<SidFontTier> prevTiers, IReadOnlyList<SidFontTier> nextTiers)
     {
@@ -2244,7 +2284,8 @@ public sealed partial class SidFontBuilderService : IDisposable
         int[]? Pitches = null,
         int[]? RegisterAnchors = null,
         int[]? KeyRange = null,
-        bool LegatoRepairOnly = false);
+        bool LegatoRepairOnly = false,
+        int DrumKit = 0);
 
     private sealed class AutoTrainerJob
     {

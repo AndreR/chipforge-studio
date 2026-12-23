@@ -240,7 +240,8 @@ public static class Stage2Percussion
                     : 28)
                 : 0;
 
-            if (percInstMap is not null && pev.RawDrumNote is { } gmDn && percInstMap.TryGetValue(gmDn, out int mappedInst))
+            if (percInstMap is not null && pev.RawDrumNote is { } gmDn &&
+                percInstMap.TryGetValue(SidFont.SidFontEntry.PackPercKey(gmDn, pev.DrumKit), out int mappedInst))
             {
                 if (allowClassicFallback || (mappedInst >= 1 && mappedInst <= instruments.Count))
                     pInst = mappedInst;
@@ -1200,7 +1201,8 @@ public static class Stage2Percussion
                         : 28)
                     : 0;
 
-                if (percInstMap is not null && pev.RawDrumNote is { } gmDn && percInstMap.TryGetValue(gmDn, out int mappedInst))
+                if (percInstMap is not null && pev.RawDrumNote is { } gmDn &&
+                    percInstMap.TryGetValue(SidFont.SidFontEntry.PackPercKey(gmDn, pev.DrumKit), out int mappedInst))
                 {
                     if (allowClassicFallback || (mappedInst >= 1 && mappedInst <= instruments.Count))
                         pInst = mappedInst;

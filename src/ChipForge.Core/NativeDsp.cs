@@ -1147,6 +1147,19 @@ public static unsafe partial class NativeDsp
         chipforge_apply_filter_keytrack(cutoff, midiPitch, filtRes, is6581 ? (byte)1 : (byte)0);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern ulong chipforge_get_sf2_drum_note_hash(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
+        int kitProg,
+        int midiNote);
+
+    public static ulong GetSf2DrumNoteHash(string? sf2Path, int kitProg, int midiNote)
+    {
+        if (!IsAvailable() || string.IsNullOrWhiteSpace(sf2Path) || kitProg is < 0 or > 127 || midiNote is < 0 or > 127)
+            return 0;
+        return chipforge_get_sf2_drum_note_hash(sf2Path, kitProg, midiNote);
+    }
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_get_sf2_program_keyrange(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         int gmProgram,

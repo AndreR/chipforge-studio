@@ -24,7 +24,7 @@ public sealed class SidFontStack
         SidFontFile[] Packs,
         Dictionary<string, (SidFontEntry Entry, SidFontFile Pack)> ById,
         Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> ByGmProgram,
-        Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)> ByGmPercNote,
+        Dictionary<(int DrumKit, int Note), (SidFontEntry Entry, SidFontFile Pack)> ByGmPercKey,
         Dictionary<string, List<(SidFontEntry Entry, SidFontFile Pack)>> ByComboKey);
 
     private readonly Lock _writeLock = new();
@@ -34,7 +34,7 @@ public sealed class SidFontStack
         [],
         new Dictionary<string, (SidFontEntry Entry, SidFontFile Pack)>(StringComparer.Ordinal),
         new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>(),
-        new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>(),
+        new Dictionary<(int DrumKit, int Note), (SidFontEntry Entry, SidFontFile Pack)>(),
         new Dictionary<string, List<(SidFontEntry Entry, SidFontFile Pack)>>(StringComparer.Ordinal));
 
     public IReadOnlyList<SidFontFile> Packs => _snapshot.Packs;
@@ -173,7 +173,7 @@ public sealed class SidFontStack
         var packsCopy = _packs.ToArray();
         var byId = new Dictionary<string, (SidFontEntry Entry, SidFontFile Pack)>(StringComparer.Ordinal);
         var byGmProgram = new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>();
-        var byGmPercNote = new Dictionary<int, (SidFontEntry Entry, SidFontFile Pack)>();
+        var byGmPercKey = new Dictionary<(int DrumKit, int Note), (SidFontEntry Entry, SidFontFile Pack)>();
         var byComboKey = new Dictionary<string, List<(SidFontEntry Entry, SidFontFile Pack)>>(StringComparer.Ordinal);
 
         foreach (var pack in packsCopy)
@@ -192,8 +192,9 @@ public sealed class SidFontStack
 
                 if (entry.GmPercNote is { } perc)
                 {
-                    if (!(byGmPercNote.TryGetValue(perc, out var existingPerc) && _respectUserLock && existingPerc.Entry.UserLocked && !entry.UserLocked))
-                        byGmPercNote[perc] = (entry, pack);
+                    var percKey = (entry.GmDrumKit ?? 0, perc);
+                    if (!(byGmPercKey.TryGetValue(percKey, out var existingPerc) && _respectUserLock && existingPerc.Entry.UserLocked && !entry.UserLocked))
+                        byGmPercKey[percKey] = (entry, pack);
                 }
 
                 if (entry.ComboLayers is { Count: >= 2 } comboLayers)
@@ -212,7 +213,7 @@ public sealed class SidFontStack
             }
         }
 
-        _snapshot = new IndexSnapshot(packsCopy, byId, byGmProgram, byGmPercNote, byComboKey);
+        _snapshot = new IndexSnapshot(packsCopy, byId, byGmProgram, byGmPercKey, byComboKey);
     }
 
     private (SidFontEntry Entry, SidFontFile Pack)? SelectWinnerWithMultispeed(
@@ -411,20 +412,23 @@ public sealed class SidFontStack
         int note,
         string vel = "mid",
         string art = "retrigger",
-        int? targetMultispeed = null)
+        int? targetMultispeed = null,
+        int drumKit = 0)
     {
         var snap = _snapshot;
-        (SidFontEntry Entry, SidFontFile Pack)? hit;
-        if (targetMultispeed is null)
+        int kit = Math.Clamp(drumKit, 0, 127);
+        (SidFontEntry Entry, SidFontFile Pack)? TryLookup(int k)
         {
-            hit = snap.ByGmPercNote.TryGetValue(note, out var h) ? h : null;
-        }
-        else
-        {
-            hit = SelectWinnerWithMultispeed(
-                EnumerateAllProfileEntries(snap.Packs, e => e.GmPercNote == note),
+            if (targetMultispeed is null)
+                return snap.ByGmPercKey.TryGetValue((k, note), out var h) ? h : null;
+            return SelectWinnerWithMultispeed(
+                EnumerateAllProfileEntries(snap.Packs, e => e.GmPercNote == note && (e.GmDrumKit ?? 0) == k),
                 targetMultispeed);
         }
+
+        var hit = TryLookup(kit);
+        if (hit is null && kit > 0)
+            hit = TryLookup(0);
 
         if (hit is not var (entry, pack))
             return null;

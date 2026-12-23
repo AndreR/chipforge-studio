@@ -221,7 +221,8 @@ public static partial class MidiParser
                             gmDnM,
                             mergedPbCurve,
                             Math.Max(curN.PortamentoTime, nxtN.PortamentoTime),
-                            curN.PortamentoSourceNote ?? nxtN.PortamentoSourceNote);
+                            curN.PortamentoSourceNote ?? nxtN.PortamentoSourceNote,
+                            curN.DrumKit);
                         idxP++;
                         continue;
                     }
@@ -465,6 +466,7 @@ public static partial class MidiParser
                     PortaSourceNote = n.PortamentoSourceNote,
                     Pan = notePan,
                     RawDrumNote = n.RawDrumNote,
+                    DrumKit = n.DrumKit,
                     OrigVel = n.Velocity,
                     OrigDyn = dyn,
                     HasExplicitPan = trkHasPan,

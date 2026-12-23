@@ -159,6 +159,129 @@ pub fn get_sf2_program_keyrange(sf2_path: &str, gm_program: i32) -> Result<(i32,
     Ok((min_key, max_key))
 }
 
+/// Computes a deterministic 64-bit FNV-1a hash of the SF2 sample/zone definition for a
+/// percussion note (`bank == 128`, `patch == kit_prog`, `midi_note`), returning `0` if missing.
+/// Two drum kits that share an identical sample and zone parameters produce the exact same hash,
+/// enabling lossless aliasing instead of redundant GPU training.
+pub fn get_sf2_drum_note_hash(
+    sf2_path: &str,
+    kit_prog: i32,
+    midi_note: i32,
+) -> Result<u64, String> {
+    if !(0..=127).contains(&kit_prog) || !(0..=127).contains(&midi_note) {
+        return Ok(0);
+    }
+    let sf2 = load_soundfont_cached(sf2_path)?;
+    let Some(preset) = sf2
+        .get_presets()
+        .iter()
+        .find(|p| p.get_bank_number() == 128 && p.get_patch_number() == kit_prog)
+    else {
+        return Ok(0);
+    };
+
+    let instruments = sf2.get_instruments();
+    let sample_headers = sf2.get_sample_headers();
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0100_0000_01B3);
+    };
+    const PROBE_VEL: i32 = 100;
+    let mut matched = 0u64;
+    for p_reg in preset.get_regions() {
+        let p_lo = p_reg.get_key_range_start().clamp(0, 127);
+        let p_hi = p_reg.get_key_range_end().clamp(0, 127);
+        let p_vlo = p_reg.get_velocity_range_start().clamp(0, 127);
+        let p_vhi = p_reg.get_velocity_range_end().clamp(0, 127);
+        if midi_note < p_lo || midi_note > p_hi || PROBE_VEL < p_vlo || PROBE_VEL > p_vhi {
+            continue;
+        }
+        let Some(inst) = instruments.get(p_reg.get_instrument_id()) else {
+            continue;
+        };
+        for i_reg in inst.get_regions() {
+            let i_lo = i_reg.get_key_range_start().clamp(0, 127);
+            let i_hi = i_reg.get_key_range_end().clamp(0, 127);
+            let i_vlo = i_reg.get_velocity_range_start().clamp(0, 127);
+            let i_vhi = i_reg.get_velocity_range_end().clamp(0, 127);
+            if midi_note < i_lo || midi_note > i_hi || PROBE_VEL < i_vlo || PROBE_VEL > i_vhi {
+                continue;
+            }
+            let sid = i_reg.get_sample_id();
+            let Some(sh) = sample_headers.get(sid) else {
+                continue;
+            };
+            matched += 1;
+            mix(&mut h, sid as u64);
+            mix(&mut h, i_reg.get_root_key() as u64);
+            mix(&mut h, i_reg.get_coarse_tune() as i64 as u64);
+            mix(&mut h, i_reg.get_fine_tune() as i64 as u64);
+            mix(&mut h, i_reg.get_scale_tuning() as i64 as u64);
+            mix(&mut h, i_reg.get_sample_modes() as u64);
+            mix(&mut h, i_reg.get_pan().to_bits() as u64);
+            mix(&mut h, i_reg.get_initial_attenuation().to_bits() as u64);
+            mix(&mut h, i_reg.get_initial_filter_cutoff_frequency().to_bits() as u64);
+            mix(&mut h, i_reg.get_initial_filter_q().to_bits() as u64);
+            mix(&mut h, i_reg.get_delay_volume_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_attack_volume_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_hold_volume_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_decay_volume_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_sustain_volume_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_release_volume_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_delay_modulation_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_attack_modulation_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_hold_modulation_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_decay_modulation_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_sustain_modulation_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_release_modulation_envelope().to_bits() as u64);
+            mix(&mut h, i_reg.get_modulation_envelope_to_pitch() as i64 as u64);
+            mix(&mut h, i_reg.get_modulation_envelope_to_filter_cutoff_frequency() as i64 as u64);
+            mix(&mut h, i_reg.get_frequency_modulation_lfo().to_bits() as u64);
+            mix(&mut h, i_reg.get_modulation_lfo_to_pitch() as i64 as u64);
+            mix(&mut h, i_reg.get_modulation_lfo_to_filter_cutoff_frequency() as i64 as u64);
+            mix(&mut h, i_reg.get_modulation_lfo_to_volume().to_bits() as u64);
+            mix(&mut h, p_reg.get_coarse_tune() as i64 as u64);
+            mix(&mut h, p_reg.get_fine_tune() as i64 as u64);
+            mix(&mut h, p_reg.get_scale_tuning() as i64 as u64);
+            mix(&mut h, p_reg.get_pan().to_bits() as u64);
+            mix(&mut h, p_reg.get_initial_attenuation().to_bits() as u64);
+            mix(&mut h, p_reg.get_initial_filter_cutoff_frequency().to_bits() as u64);
+            mix(&mut h, p_reg.get_initial_filter_q().to_bits() as u64);
+            mix(&mut h, p_reg.get_delay_volume_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_attack_volume_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_hold_volume_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_decay_volume_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_sustain_volume_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_release_volume_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_delay_modulation_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_attack_modulation_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_hold_modulation_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_decay_modulation_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_sustain_modulation_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_release_modulation_envelope().to_bits() as u64);
+            mix(&mut h, p_reg.get_modulation_envelope_to_pitch() as i64 as u64);
+            mix(&mut h, p_reg.get_modulation_envelope_to_filter_cutoff_frequency() as i64 as u64);
+            mix(&mut h, p_reg.get_frequency_modulation_lfo().to_bits() as u64);
+            mix(&mut h, p_reg.get_modulation_lfo_to_pitch() as i64 as u64);
+            mix(&mut h, p_reg.get_modulation_lfo_to_filter_cutoff_frequency() as i64 as u64);
+            mix(&mut h, p_reg.get_modulation_lfo_to_volume().to_bits() as u64);
+            mix(&mut h, sh.get_start() as u64);
+            mix(&mut h, sh.get_end() as u64);
+            mix(&mut h, sh.get_start_loop() as u64);
+            mix(&mut h, sh.get_end_loop() as u64);
+            mix(&mut h, sh.get_sample_rate() as u64);
+            mix(&mut h, sh.get_original_pitch() as u64);
+            mix(&mut h, sh.get_pitch_correction() as i64 as u64);
+        }
+    }
+    if matched == 0 {
+        return Ok(0);
+    }
+    mix(&mut h, matched);
+    Ok(if h == 0 { 1 } else { h })
+}
+
 /// Renders a single probe note (or layered programs) using `rustysynth` with default MIDI velocity
 /// (96 melodic / 100 percussion).
 pub fn render_sf2_probe(
@@ -262,6 +385,12 @@ fn render_sf2_probe_core(
     };
 
     if is_perc {
+        if let Some(&kit_prog) = progs.first() {
+            let p_clamped = kit_prog.clamp(0, 127);
+            if p_clamped > 0 {
+                synth.process_midi_message(9, 0xC0, p_clamped, 0);
+            }
+        }
         apply_ccs(&mut synth, 9);
         synth.note_on(9, pitch, vel);
         active_channels.push(9);

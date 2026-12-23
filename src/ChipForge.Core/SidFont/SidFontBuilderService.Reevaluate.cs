@@ -709,7 +709,7 @@ public sealed partial class SidFontBuilderService
                     planSlots.Add(new SidFontClusterSlot(
                         slotIdx, entry.Id, entry.Name, true, SidFontCategories.Drums, cellKey,
                         SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
-                    reevalWork.Add(new ReevalWorkItem(slotIdx, entry.Id, entry.Name, IsDrum: true, percNote, cellKey, cell));
+                    reevalWork.Add(new ReevalWorkItem(slotIdx, entry.Id, entry.Name, IsDrum: true, percNote, cellKey, cell, DrumKit: entry.GmDrumKit ?? 0));
                     pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
                 }
             }
@@ -782,7 +782,7 @@ public sealed partial class SidFontBuilderService
         {
             var first = reevalWork[0];
             if (first.IsDrum)
-                _ = RenderDynamicDrumProbe(sf2Path, first.ProgramOrNote, sampleRate, gateSec: 0.14f);
+                _ = RenderDynamicDrumProbe(sf2Path, first.ProgramOrNote, sampleRate, gateSec: 0.14f, drumKit: first.DrumKit);
             else if (first.Pitches is { Length: > 0 }
                      && SidFontDurationSpecs.Specs.TryGetValue(first.Cell.Duration, out var dSpec))
                 _ = RenderSf2Probe(sf2Path, [first.ProgramOrNote], first.Pitches[0], dSpec.GateSec, dSpec.GateSec + 0.25f, sampleRate, isPerc: false);
@@ -878,7 +878,7 @@ public sealed partial class SidFontBuilderService
                             }
 
                             string label = item.IsDrum
-                                ? $"PERC{item.ProgramOrNote:D2}"
+                                ? (item.DrumKit > 0 ? $"PERC_K{item.DrumKit}_{item.ProgramOrNote:D2}" : $"PERC{item.ProgramOrNote:D2}")
                                 : item.ComboLayers is { Count: >= 2 }
                                     ? $"{item.EntryId}[{item.Cell.Register}/{item.Cell.Duration}/{item.Cell.VelocityBand}/{item.Cell.Articulation}]"
                                     : $"GM{item.ProgramOrNote:D3}[{item.Cell.Register}/{item.Cell.Duration}/{item.Cell.VelocityBand}/{item.Cell.Articulation}]";
@@ -894,7 +894,7 @@ public sealed partial class SidFontBuilderService
 
                         if (item.IsDrum)
                         {
-                            float[] wav = RenderDynamicDrumProbe(sf2Path, item.ProgramOrNote, sampleRate, gateSec: 0.14f);
+                            float[] wav = RenderDynamicDrumProbe(sf2Path, item.ProgramOrNote, sampleRate, gateSec: 0.14f, drumKit: item.DrumKit);
                             var sample = new NativeNoteSample { MidiPitch = item.ProgramOrNote, GateSec = 0.14f, VelocityDyn = 1.0f };
                             cellRefVisual = SidFontVisuals.ComputeVisualRecord(wav, (int)sampleRate);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.DrumOptimize, oldBestLoss);
@@ -1247,7 +1247,7 @@ public sealed partial class SidFontBuilderService
             {
                 if (!drumCache.TryGetValue(cacheKey, out var cached))
                 {
-                    float[] wav = RenderDynamicDrumProbe(sf2Path, percNote, sampleRate, gateSec: 0.14f);
+                    float[] wav = RenderDynamicDrumProbe(sf2Path, percNote, sampleRate, gateSec: 0.14f, drumKit: entry.GmDrumKit ?? 0);
                     var sample = new NativeNoteSample { MidiPitch = percNote, GateSec = 0.14f, VelocityDyn = 1.0f };
                     cached = (wav, sample);
                     drumCache[cacheKey] = cached;

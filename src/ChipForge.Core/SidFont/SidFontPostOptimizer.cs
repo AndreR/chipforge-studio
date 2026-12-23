@@ -210,7 +210,8 @@ public static class SidFontPostOptimizer
                                     {
                                         if (pe.R0 < sR0 || pe.R0 >= sR1)
                                             continue;
-                                        int pInstId = (pe.RawDrumNote is { } dn && percInstMap is not null && percInstMap.TryGetValue(dn, out int mappedP))
+                                        int pInstId = (pe.RawDrumNote is { } dn && percInstMap is not null &&
+                                            percInstMap.TryGetValue(SidFontEntry.PackPercKey(dn, pe.DrumKit), out int mappedP))
                                             ? mappedP : 0;
                                         bool pIsFilt = pInstId >= 1 && pInstId <= instruments.Count
                                             && (instruments[pInstId - 1].IsPerNoteFilter || instruments[pInstId - 1].FtPtr > 0);
@@ -654,7 +655,7 @@ public static class SidFontPostOptimizer
         {
             var topDrums = percEvents
                 .Where(e => (e.RawDrumNote ?? e.Pitch) is >= SidFontGmCatalog.MinPercNote and <= SidFontGmCatalog.MaxPercNote)
-                .GroupBy(e => e.RawDrumNote ?? e.Pitch)
+                .GroupBy(e => (Note: e.RawDrumNote ?? e.Pitch, e.DrumKit))
                 .OrderByDescending(g => g.Count())
                 .Take(3);
             foreach (var dg in topDrums)
@@ -663,8 +664,9 @@ public static class SidFontPostOptimizer
                 int dVel = Math.Clamp(dEvs.Select(e => e.Vel).OrderBy(v => v).ElementAt(dEvs.Count / 2), 1, 127);
                 int dCc7 = Math.Clamp(dEvs.Select(e => e.Cc7).OrderBy(v => v).ElementAt(dEvs.Count / 2), 0, 127);
                 int dCc11 = Math.Clamp(dEvs.Select(e => e.Cc11).OrderBy(v => v).ElementAt(dEvs.Count / 2), 0, 127);
+                ReadOnlySpan<int> dKitProg = dg.Key.DrumKit > 0 ? [dg.Key.DrumKit] : [];
                 float[] rawDrum = NativeDsp.RenderSf2ProbeRaw(
-                    sf2Path, [], dg.Key, 0.22f, 0.45f, ProbeSr, isPerc: true, dVel, dCc7, dCc11);
+                    sf2Path, dKitProg, dg.Key.Note, 0.22f, 0.45f, ProbeSr, isPerc: true, dVel, dCc7, dCc11);
                 if (rawDrum.Length > 0)
                 {
                     double drumDb = LoudnessProfiler.MeasureNoteEffectiveLufs(rawDrum, ProbeSr);

@@ -1274,14 +1274,15 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         var unmatchedPerc = new List<QuantizedEvent>();
         if (request.PercEvents.Count > 0)
         {
-            foreach (var pGrp in request.PercEvents.GroupBy(e => e.RawDrumNote))
+            foreach (var pGrp in request.PercEvents.GroupBy(e => (Note: e.RawDrumNote, e.DrumKit)))
             {
                 var pList = pGrp.ToList();
-                if (pGrp.Key is not int drumNote)
+                if (pGrp.Key.Note is not int drumNote)
                 {
                     unmatchedPerc.AddRange(pList);
                     continue;
                 }
+                int drumKit = pGrp.Key.DrumKit;
 
                 int medVel = pList.Select(e => e.Vel).OrderBy(v => v).ElementAt(pList.Count / 2);
                 double medDyn = pList.Select(e => e.Dyn).OrderBy(d => d).ElementAt(pList.Count / 2);
@@ -1296,9 +1297,10 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     .Min();
                 int percMaxVoices = (request.Layering && numSids >= 2) ? Math.Max(minSecVoices, 2) : minSecVoices;
                 int percMaxVoicesPerChip = Math.Min(3, minSecVoices);
-                SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger", request.Multispeed);
+                SidFontResolvedCell? resolved = _stack.ResolveGmPercussion(drumNote, velBand, "retrigger", request.Multispeed, drumKit);
+                int effectiveKit = resolved?.Entry.GmDrumKit ?? 0;
                 SidFontCell? repricedDrumCell = (resolved is not null && request.Layering && percMaxVoices >= 2)
-                    ? RepriceLowVolDrumCell(resolved.Cell, drumNote, chipModels, request.Multispeed, _sf2Path, resolved.SourcePack.Manifest.Engine?.SampleRate ?? 48000)
+                    ? RepriceLowVolDrumCell(resolved.Cell, drumNote, chipModels, request.Multispeed, _sf2Path, resolved.SourcePack.Manifest.Engine?.SampleRate ?? 48000, effectiveKit)
                     : resolved?.Cell;
                 SidFontTierSelection? sel = repricedDrumCell is not null
                     ? SelectExportableBestTier(repricedDrumCell, percMaxVoices, chipModels, filterAllowed, maxWtRows, maxVoicesPerChip: percMaxVoicesPerChip)
@@ -1310,19 +1312,21 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     continue;
                 }
 
-                int? pidOpt = ExportResolvedTier(resolved, sel, $"Perc {drumNote}", 60);
+                string drumLabel = effectiveKit > 0 ? $"Perc K{effectiveKit} {drumNote}" : $"Perc {drumNote}";
+                int? pidOpt = ExportResolvedTier(resolved, sel, drumLabel, 60);
                 if (pidOpt is not { } pid)
                 {
                     unmatchedPerc.AddRange(pList);
                     continue;
                 }
 
-                percInstMap[drumNote] = pid;
+                int percMapKey = SidFontEntry.PackPercKey(drumNote, drumKit);
+                percInstMap[percMapKey] = pid;
                 matchedPercNotes.Add(drumNote);
                 if (exportedPercMetaByInstId.TryGetValue(pid, out var prevPercMeta))
                     exportedPercMetaByInstId[pid] = prevPercMeta with { UsageCount = prevPercMeta.UsageCount + pList.Count };
                 else
-                    exportedPercMetaByInstId[pid] = (resolved, sel.Tier, $"Perc {drumNote}", pList.Count);
+                    exportedPercMetaByInstId[pid] = (resolved, sel.Tier, drumLabel, pList.Count);
             }
         }
 
@@ -1531,10 +1535,10 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 .OrderBy(p => p)
                 .ToList();
             var stillUnmatchedDrums = unmatchedPerc
-                .Where(e => e.RawDrumNote is int dn && !percInstMap.ContainsKey(dn))
-                .Select(e => e.RawDrumNote!.Value)
+                .Where(e => e.RawDrumNote is int dn && !percInstMap.ContainsKey(SidFontEntry.PackPercKey(dn, e.DrumKit)))
+                .Select(e => e.DrumKit > 0 ? $"K{e.DrumKit}:{e.RawDrumNote!.Value}" : $"{e.RawDrumNote!.Value}")
                 .Distinct()
-                .OrderBy(d => d)
+                .OrderBy(d => d, StringComparer.Ordinal)
                 .ToList();
             int unkeyedPercCount = unmatchedPerc.Count(e => !e.RawDrumNote.HasValue);
             if (stillUnmatchedProgs.Count > 0 || stillUnmatchedDrums.Count > 0 || unkeyedPercCount > 0)
@@ -1684,7 +1688,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         string[] chipModels,
         int multispeed,
         string? sf2Path,
-        uint packSampleRate)
+        uint packSampleRate,
+        int drumKit = 0)
     {
         if (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path))
             return cell;
@@ -1709,7 +1714,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         float[] refWav;
         try
         {
-            refWav = SidFontBuilderService.RenderDynamicDrumProbe(sf2Path, drumNote, sampleRate, GateSec);
+            refWav = SidFontBuilderService.RenderDynamicDrumProbe(sf2Path, drumNote, sampleRate, GateSec, drumKit);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
         {

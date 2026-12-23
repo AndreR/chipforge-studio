@@ -66,6 +66,7 @@ public static class SidFontBuildCommand
         bool reevaluate = ap.HasFlag("reevaluate");
         string? progsArg = ap.GetString("programs");
         string? drumsArg = ap.GetString("drums");
+        string? drumKitsArg = ap.GetString("drum-kits");
         string? regsArg = ap.GetString("regs");
         string? dursArg = ap.GetString("durs");
         string? velsArg = ap.GetString("velocities");
@@ -76,6 +77,7 @@ public static class SidFontBuildCommand
         int[]? drumNotes = reevaluate
             ? (drumsArg is not null ? ParseDrums(drumsArg) : null)
             : ParseDrums(drumsArg ?? "all");
+        int[]? drumKits = drumKitsArg is not null ? ParseIntRangeList(drumKitsArg.Trim(), 0, 127, "drum-kits", "drum kit") : null;
 
         bool includeMelodic = programs is not null ? programs.Length > 0 : (!reevaluate || drumsArg is null);
         bool includeDrums = drumNotes is not null ? drumNotes.Length > 0 : (reevaluate && progsArg is null);
@@ -137,6 +139,7 @@ public static class SidFontBuildCommand
             Programs = programs,
             IncludeMelodic = includeMelodic,
             Drums = drumNotes,
+            DrumKits = drumKits,
             IncludeDrums = includeDrums,
             IncludeCombos = includeCombos,
             Combos = combos,

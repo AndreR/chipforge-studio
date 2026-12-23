@@ -48,8 +48,8 @@ use once_cell::sync::Lazy;
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
 use sf2_synth::{
-    get_sf2_program_keyrange, render_fallback_probe, render_sf2_combo_probe,
-    render_sf2_probe_with_vel, Sf2MixLayer,
+    get_sf2_drum_note_hash, get_sf2_program_keyrange, render_fallback_probe,
+    render_sf2_combo_probe, render_sf2_probe_with_vel, Sf2MixLayer,
 };
 use shared_opt::active_filter_opt;
 pub use sid_model::{
@@ -3831,6 +3831,28 @@ pub unsafe extern "C" fn chipforge_apply_filter_keytrack(
         cutoff,
         AssertUnwindSafe(|| {
             sid_model::apply_filter_keytrack(cutoff, midi_pitch, filt_res, is_6581 != 0)
+        }),
+    )
+}
+
+/// Queries a deterministic FNV-1a hash of a bank-128 percussion kit note's SF2 sample/zone data.
+/// Returns `0` when the preset/note is missing or `sf2_path` cannot be loaded.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_get_sf2_drum_note_hash(
+    sf2_path: *const c_char,
+    kit_prog: i32,
+    midi_note: i32,
+) -> u64 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if sf2_path.is_null() {
+                return 0;
+            }
+            let Ok(sf2_str) = CStr::from_ptr(sf2_path).to_str() else {
+                return 0;
+            };
+            get_sf2_drum_note_hash(sf2_str, kit_prog, midi_note).unwrap_or(0)
         }),
     )
 }

@@ -574,6 +574,10 @@ public sealed record SidFontEntryMeta
     public List<string>? Tags { get; init; }
     public int? GmProgram { get; init; }
     public int? GmPercNote { get; init; }
+
+    [JsonPropertyName("gm_drum_kit")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? GmDrumKit { get; init; }
     public IReadOnlyList<SidFontComboLayer>? ComboLayers { get; init; }
     public bool UserLocked { get; init; }
     public string VelocityMode { get; init; } = "cutoff_and_sustain";
@@ -603,6 +607,7 @@ public sealed record SidFontEntryMeta
             Tags = entry.Tags,
             GmProgram = entry.GmProgram,
             GmPercNote = entry.GmPercNote,
+            GmDrumKit = entry.GmDrumKit is > 0 ? entry.GmDrumKit : null,
             ComboLayers = entry.ComboLayers,
             UserLocked = entry.UserLocked,
             VelocityMode = entry.VelocityMode,
@@ -622,6 +627,7 @@ public sealed record SidFontEntryMeta
         Tags = Tags is null ? null : [.. Tags],
         GmProgram = GmProgram,
         GmPercNote = GmPercNote,
+        GmDrumKit = GmDrumKit is > 0 ? GmDrumKit : null,
         ComboLayers = ComboLayers is null ? null : [.. ComboLayers],
         UserLocked = UserLocked,
         VelocityMode = VelocityMode,
@@ -757,6 +763,10 @@ public sealed record SidFontEntry
     public List<string>? Tags { get; init; }
     public int? GmProgram { get; init; }
     public int? GmPercNote { get; init; }
+
+    [JsonPropertyName("gm_drum_kit")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? GmDrumKit { get; init; }
     public IReadOnlyList<SidFontComboLayer>? ComboLayers { get; init; }
     public bool UserLocked { get; init; }
     public string VelocityMode { get; init; } = "cutoff_and_sustain";
@@ -793,6 +803,20 @@ public sealed record SidFontEntry
     {
         ArgumentNullException.ThrowIfNull(progs);
         return string.Join('+', progs.OrderBy(p => p));
+    }
+
+    public static int PackPercKey(int drumNote, int drumKit = 0)
+    {
+        int n = Math.Clamp(drumNote, 0, 127);
+        int k = Math.Clamp(drumKit, 0, 127);
+        return k > 0 ? (k << 8) | n : n;
+    }
+
+    public static string BuildDrumEntryId(int drumNote, int drumKit = 0)
+    {
+        int n = Math.Clamp(drumNote, 0, 127);
+        int k = Math.Clamp(drumKit, 0, 127);
+        return k > 0 ? $"perc:k{k:D3}:{n:D2}" : $"perc:{n:D2}";
     }
 }
 

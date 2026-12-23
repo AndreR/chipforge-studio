@@ -93,7 +93,7 @@ public sealed partial class SidFontBuilderService
                         return;
                     }
 
-                    string label = $"PERC{item.Note:D2}";
+                    string label = item.DrumKit > 0 ? $"PERC_K{item.DrumKit}_{item.Note:D2}" : $"PERC{item.Note:D2}";
                     try
                     {
                     int prevRestarts = item.ExistingCell?.TotalRestarts ?? 0;
@@ -119,7 +119,7 @@ public sealed partial class SidFontBuilderService
                     OnCellStarted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey);
                     ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
 
-                    float[] wav = RenderDynamicDrumProbe(ctx.Sf2Path, item.Note, ctx.SampleRate, gateSec: 0.14f);
+                    float[] wav = RenderDynamicDrumProbe(ctx.Sf2Path, item.Note, ctx.SampleRate, gateSec: 0.14f, drumKit: item.DrumKit);
                     SidFontVisualRecord? visualRec = ctx.Options.IncludeVisuals
                         ? SidFontVisuals.ComputeVisualRecord(wav, (int)ctx.SampleRate)
                         : null;
@@ -617,6 +617,7 @@ public sealed partial class SidFontBuilderService
                             Name = item.EntryName,
                             Category = SidFontCategories.Drums,
                             GmPercNote = item.Note,
+                            GmDrumKit = item.DrumKit > 0 ? item.DrumKit : null,
                             PreviewPattern = "drum_beat",
                             UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                             Cells =

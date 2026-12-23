@@ -19,7 +19,8 @@ public sealed record MidiNoteRaw(
     int? RawDrumNote = null,
     IReadOnlyList<PitchBendPoint>? PitchBendCurve = null,
     int PortamentoTime = 0,
-    int? PortamentoSourceNote = null
+    int? PortamentoSourceNote = null,
+    int DrumKit = 0
 );
 
 public sealed class MidiMetadata
@@ -88,6 +89,7 @@ public sealed class QuantizedEvent
     public bool NoTie { get; set; }
     public bool Legato { get; set; }
     public int? RawDrumNote { get; set; }
+    public int DrumKit { get; set; }
     public int? OrigInst { get; set; }
     public byte? OrigSr { get; set; }
     public List<int> ChordIntervals { get; set; } = [];
@@ -147,6 +149,7 @@ public sealed class QuantizedEvent
         NoTie = NoTie,
         Legato = Legato,
         RawDrumNote = RawDrumNote,
+        DrumKit = DrumKit,
         OrigInst = OrigInst,
         OrigSr = OrigSr,
         ChordIntervals = [.. ChordIntervals],

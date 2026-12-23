@@ -223,10 +223,11 @@ public sealed partial class SidFontBuilderService
         string sf2,
         int note,
         uint sampleRate,
-        float gateSec = 0.14f)
+        float gateSec = 0.14f,
+        int drumKit = 0)
     {
         const float MaxDrumSec = 1.25f;
-        float[] full = RenderSf2Probe(sf2, [0], note, gateSec, MaxDrumSec, sampleRate, isPerc: true);
+        float[] full = RenderSf2Probe(sf2, [Math.Clamp(drumKit, 0, 127)], note, gateSec, MaxDrumSec, sampleRate, isPerc: true);
         if (full.Length == 0)
             return full;
 
