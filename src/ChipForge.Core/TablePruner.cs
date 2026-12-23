@@ -211,9 +211,9 @@ public static class TablePruner
 
         // Lossless exact-hardware deduplication: collapse used instruments with identical
         // register/table/routing behavior even when <= 63 so GT2 slots are never wasted.
-        bool HasIdenticalHardware(InstrumentDef ia, InstrumentDef ib) =>
+        bool HasIdenticalHardwareCore(InstrumentDef ia, InstrumentDef ib, bool compareSr) =>
             ia.Ad == ib.Ad
-            && ia.Sr == ib.Sr
+            && (!compareSr || ia.Sr == ib.Sr)
             && ia.WtPtr == ib.WtPtr
             && ia.PtPtr == ib.PtPtr
             && ia.FtPtr == ib.FtPtr
@@ -233,7 +233,7 @@ public static class TablePruner
             && ia.IsNonTransposable == ib.IsNonTransposable
             && ia.IsWtScaled == ib.IsWtScaled
             && ia.IsExplicitlyDryLayer == ib.IsExplicitlyDryLayer
-            && ia.IsMelodicClone == ib.IsMelodicClone
+            && (!compareSr || ia.IsMelodicClone == ib.IsMelodicClone)
             && ia.IsSongLocalCombo == ib.IsSongLocalCombo
             && ia.BaseProg == ib.BaseProg
             && ia.DrumLayerInstId == ib.DrumLayerInstId
@@ -242,12 +242,37 @@ public static class TablePruner
             && string.Equals(ia.SidFontTierKind, ib.SidFontTierKind, StringComparison.Ordinal)
             && ia.AutoVariantRule == ib.AutoVariantRule
             && ia.AutotuneRmVariant == ib.AutotuneRmVariant
-            && (ReferenceEquals(ia.LufsProfile, ib.LufsProfile)
+            && (!compareSr
+                || ReferenceEquals(ia.LufsProfile, ib.LufsProfile)
                 || (ia.LufsProfile is not null && ib.LufsProfile is not null
                     && ia.LufsProfile.AvgSustainLufs.Equals(ib.LufsProfile.AvgSustainLufs)))
             && (ia.ExtraLayers?.Count ?? 0) == (ib.ExtraLayers?.Count ?? 0)
             && (ia.ExtraLayers is null || ib.ExtraLayers is null
                 || ia.ExtraLayers.Zip(ib.ExtraLayers).All(pair => pair.First == pair.Second));
+
+        bool HasIdenticalHardware(InstrumentDef ia, InstrumentDef ib) =>
+            HasIdenticalHardwareCore(ia, ib, compareSr: true);
+
+        bool HasIdenticalHardwareExceptSr(InstrumentDef ia, InstrumentDef ib) =>
+            HasIdenticalHardwareCore(ia, ib, compareSr: false);
+
+        // Checks whether collapsing two instruments that differ only in Sr preserves MOS 6581/8580
+        // NoHR / LFSR-wraparound GateTimer & FirstWave behavior (which GT2 evaluates on the header
+        // before tick 0 independently of CmdSetSr).
+        bool AreSrHeadersMergeCompatible(InstrumentDef ia, InstrumentDef ib, bool isManual)
+        {
+            if (isManual)
+                return true;
+            if ((ia.GateTimer & 0x80) == 0 && (ib.GateTimer & 0x80) == 0)
+                return true;
+            if ((ia.GateTimer & 0x80) != (ib.GateTimer & 0x80))
+                return false;
+            int aN = (ia.Ad >> 4) & 0x0F;
+            int rA = ia.Sr & 0x0F;
+            int rB = ib.Sr & 0x0F;
+            return (aN < rA) == (aN < rB)
+                && IsNohrLfsrSafe(ia.Ad, ia.Sr) == IsNohrLfsrSafe(ib.Ad, ib.Sr);
+        }
 
         (bool Ok, byte Mode, int Cutoff, byte Res, byte Mask) TryReadStaticFilter(IReadOnlyList<byte> fl, IReadOnlyList<byte> fr, int fp)
         {
@@ -346,7 +371,8 @@ public static class TablePruner
                 effSA = (effSrA >> 4) & 0xF;
                 effSB = (effSrB >> 4) & 0xF;
             }
-            d += Math.Abs(effSA - effSB) * 0.8;
+            double sustainDbDiff = Math.Abs(20.0 * Math.Log10((effSA + 0.5) / (effSB + 0.5)));
+            d += sustainDbDiff * 2.5;
             d += Math.Abs(Math.Log2(Stage3Fx.SidRelSecTable[rA] / Stage3Fx.SidRelSecTable[rB])) * 0.5;
             if (ia.PtPtr != ib.PtPtr)
                 d += 1.5;
@@ -650,14 +676,339 @@ public static class TablePruner
             return (candSrc, bestDst);
         }
 
+        // Analyze per-(pattern, row) running instrument ownership across orderLists (handling
+        // GT2 0xD0..0xDF repeats, 0xE0..0xFE transposes, 0xFF loop jump, and cold-start Inst=1)
+        // so Sr-preserving merges can safely emit CmdSetSr (0x06) on free FX slots—including
+        // Inst == 0 continuations—without corrupting shared or repeated patterns.
+        static bool IsSrReloadNoteTrigger(TrackerRow r) =>
+            r.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax
+            && r.Cmd != Gt2Constants.CmdTonePorta;
+
+        void WalkOrderList(List<List<TrackerRow>> curPatterns, byte[] ord, Action<int, int, int> onRow)
+        {
+            int curInst = needsDefaultInst1 ? 1 : 0;
+            int repeat = 1;
+            int loopTargetOi = -1;
+            bool followedLoop = false;
+            for (int oi = 0; oi < ord.Length; oi++)
+            {
+                byte b = ord[oi];
+                if (b == Gt2Constants.TableEndJump)
+                {
+                    if (!followedLoop && oi + 1 < ord.Length)
+                    {
+                        loopTargetOi = ord[oi + 1];
+                        if (loopTargetOi >= 0 && loopTargetOi < oi)
+                        {
+                            followedLoop = true;
+                            oi = loopTargetOi - 1;
+                            repeat = 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if (b is >= 0xD0 and <= 0xDF)
+                {
+                    repeat = (b - 0xD0) + 1;
+                    continue;
+                }
+                if (b >= 0xE0)
+                    continue;
+                int reps = Math.Min(repeat, 2);
+                repeat = 1;
+                if (b >= curPatterns.Count)
+                    continue;
+                var pat = curPatterns[b];
+                for (int rep = 0; rep < reps; rep++)
+                {
+                    for (int ri = 0; ri < pat.Count; ri++)
+                    {
+                        TrackerRow r = pat[ri];
+                        if (r.Inst > 0)
+                            curInst = r.Inst;
+                        onRow(b, ri, curInst);
+                    }
+                }
+            }
+        }
+
+        (int[][] RowOwner, Dictionary<int, bool> CanPreserveSr, Dictionary<int, int> NoteOnCounts, Dictionary<int, bool> OnlyExplicitSr)
+            AnalyzeInstSrRows(List<List<TrackerRow>> curPatterns)
+        {
+            const int ColdStartOwner = -2;
+            var rowOwner = new int[curPatterns.Count][];
+            for (int pid = 0; pid < curPatterns.Count; pid++)
+                rowOwner[pid] = new int[curPatterns[pid].Count];
+
+            void MarkRow(int pid, int ri, int curInst)
+            {
+                int owner = curInst > 0 ? curInst : ColdStartOwner;
+                int prev = rowOwner[pid][ri];
+                if (prev == 0)
+                    rowOwner[pid][ri] = owner;
+                else if (prev != owner)
+                    rowOwner[pid][ri] = -1; // ambiguous shared/repeated pattern across distinct instruments
+            }
+
+            if (orderLists is { Count: > 0 })
+            {
+                for (int chIdx = 0; chIdx < orderLists.Count; chIdx++)
+                    WalkOrderList(curPatterns, orderLists[chIdx], MarkRow);
+            }
+            else
+            {
+                for (int pid = 0; pid < curPatterns.Count; pid++)
+                {
+                    var pat = curPatterns[pid];
+                    int curInst = needsDefaultInst1 ? 1 : 0;
+                    for (int ri = 0; ri < pat.Count; ri++)
+                    {
+                        TrackerRow r = pat[ri];
+                        if (r.Inst > 0)
+                            curInst = r.Inst;
+                        MarkRow(pid, ri, curInst);
+                    }
+                }
+            }
+
+            var canPreserve = new Dictionary<int, bool>();
+            var noteCounts = new Dictionary<int, int>();
+            var onlyExplicit = new Dictionary<int, bool>();
+            for (int pid = 0; pid < curPatterns.Count; pid++)
+            {
+                var pat = curPatterns[pid];
+                var owners = rowOwner[pid];
+                for (int ri = 0; ri < pat.Count; ri++)
+                {
+                    TrackerRow r = pat[ri];
+                    if (!IsSrReloadNoteTrigger(r))
+                        continue;
+                    int ow = owners[ri];
+                    if (ow <= 0)
+                        continue;
+                    noteCounts[ow] = noteCounts.GetValueOrDefault(ow) + 1;
+                    bool hasExplicitSr = r.Cmd == Gt2Constants.CmdSetSr;
+                    bool isFreeFx = r.Cmd == Gt2Constants.CmdNone && r.Data == 0;
+                    bool rowOk = hasExplicitSr || isFreeFx;
+                    canPreserve[ow] = canPreserve.GetValueOrDefault(ow, true) && rowOk;
+                    onlyExplicit[ow] = onlyExplicit.GetValueOrDefault(ow, true) && hasExplicitSr;
+                }
+            }
+
+            // Second walk: mark any instrument that reaches an ambiguous (-1) note trigger as non-preservable.
+            if (orderLists is { Count: > 0 })
+            {
+                for (int chIdx = 0; chIdx < orderLists.Count; chIdx++)
+                {
+                    WalkOrderList(curPatterns, orderLists[chIdx], (pid, ri, curInst) =>
+                    {
+                        if (curInst > 0 && rowOwner[pid][ri] == -1 && IsSrReloadNoteTrigger(curPatterns[pid][ri]))
+                        {
+                            canPreserve[curInst] = false;
+                            onlyExplicit[curInst] = false;
+                        }
+                    });
+                }
+            }
+
+            return (rowOwner, canPreserve, noteCounts, onlyExplicit);
+        }
+
+        // Pass 1.5 (lossless Sr-to-CmdSetSr collapse): only runs when > 63 instruments remain after
+        // Pass 1. Collapses hardware-identical-except-Sr clones whose note-on rows already carry
+        // CmdSetSr (0x06) or have a free FX slot (0x0000), keeping 100% exact per-note sustain/release
+        // within the 255-byte GT2 packed pattern ceiling.
+        if (usedInstIds.Count > 63)
+        {
+            var subLayerIdsP15 = CollectReferencedSubLayerIds(usedInstIds);
+            var (rowOwnerP15, canPreserveP15, noteCountsP15, onlyExplicitP15) = AnalyzeInstSrRows(patterns);
+            var srGroups = new List<List<int>>();
+            foreach (int id in usedInstIds)
+            {
+                if (!instById.TryGetValue(id, out var curDef))
+                    continue;
+                bool curIsManual = manualInstrumentIds is not null && manualInstrumentIds.Contains(id);
+                List<int>? match = null;
+                foreach (var g in srGroups)
+                {
+                    int repId = g[0];
+                    if (instById.TryGetValue(repId, out var repDef)
+                        && curIsManual == (manualInstrumentIds is not null && manualInstrumentIds.Contains(repId))
+                        && HasIdenticalHardwareExceptSr(curDef, repDef)
+                        && AreSrHeadersMergeCompatible(curDef, repDef, curIsManual))
+                    {
+                        match = g;
+                        break;
+                    }
+                }
+                if (match is not null)
+                    match.Add(id);
+                else
+                    srGroups.Add([id]);
+            }
+
+            var srMergeMap = new Dictionary<int, int>();
+            var srInjectBySrc = new Dictionary<int, byte>();
+            var keptAfterP15 = new List<int>(usedInstIds.Count);
+            bool checkPackedLimit = orderLists is { Count: > 0 };
+            List<TrackerRow>[]? simPats = null;
+            if (checkPackedLimit)
+            {
+                simPats = new List<TrackerRow>[patterns.Count];
+                for (int pid = 0; pid < patterns.Count; pid++)
+                    simPats[pid] = new List<TrackerRow>(patterns[pid]);
+            }
+            foreach (var g in srGroups)
+            {
+                if (g.Count < 2)
+                {
+                    keptAfterP15.Add(g[0]);
+                    continue;
+                }
+                // Keep the slot that most needs its header Sr byte (default inst 1, sub-layer, busy FX rows
+                // that cannot take 0x06, highest note-on count) and collapse 0x06-preservable siblings into it.
+                var ordered = g
+                    .OrderBy(x => (x == 1 && needsDefaultInst1) ? 0 : 1)
+                    .ThenBy(x => subLayerIdsP15.Contains(x) ? 0 : 1)
+                    .ThenBy(x => canPreserveP15.GetValueOrDefault(x, true) ? 1 : 0)
+                    .ThenBy(x => onlyExplicitP15.GetValueOrDefault(x, false) ? 1 : 0)
+                    .ThenByDescending(x => noteCountsP15.GetValueOrDefault(x))
+                    .ThenByDescending(x => instCounts.GetValueOrDefault(x))
+                    .ThenBy(x => x)
+                    .ToList();
+                int dstId = ordered[0];
+                keptAfterP15.Add(dstId);
+                for (int i = 1; i < ordered.Count; i++)
+                {
+                    int srcId = ordered[i];
+                    if ((srcId == 1 && needsDefaultInst1)
+                        || subLayerIdsP15.Contains(srcId)
+                        || !canPreserveP15.GetValueOrDefault(srcId, true))
+                    {
+                        keptAfterP15.Add(srcId);
+                        continue;
+                    }
+                    bool needsInject = instById.TryGetValue(srcId, out var srcDef)
+                        && instById.TryGetValue(dstId, out var dstDef)
+                        && srcDef.Sr != dstDef.Sr;
+                    if (needsInject && simPats is not null)
+                    {
+                        var pendingPatUpdates = new List<(int Pid, List<TrackerRow> Pat)>();
+                        bool exceedsPack = false;
+                        for (int pid = 0; pid < simPats.Length && !exceedsPack; pid++)
+                        {
+                            var pat = simPats[pid];
+                            var owners = rowOwnerP15[pid];
+                            bool touched = false;
+                            for (int ri = 0; ri < pat.Count; ri++)
+                            {
+                                TrackerRow r = pat[ri];
+                                if (owners[ri] == srcId && IsSrReloadNoteTrigger(r) && r.Cmd == Gt2Constants.CmdNone && r.Data == 0)
+                                {
+                                    touched = true;
+                                    break;
+                                }
+                            }
+                            if (!touched)
+                                continue;
+                            var candPat = new List<TrackerRow>(pat.Count);
+                            for (int ri = 0; ri < pat.Count; ri++)
+                            {
+                                TrackerRow nr = pat[ri];
+                                if (owners[ri] == srcId && IsSrReloadNoteTrigger(nr) && nr.Cmd == Gt2Constants.CmdNone && nr.Data == 0)
+                                {
+                                    nr.Cmd = Gt2Constants.CmdSetSr;
+                                    nr.Data = srcDef!.Sr;
+                                }
+                                candPat.Add(nr);
+                            }
+                            if (PatternOptimizer.EstimateGt2PackedBytes(candPat) > 255)
+                                exceedsPack = true;
+                            else
+                                pendingPatUpdates.Add((pid, candPat));
+                        }
+                        if (exceedsPack)
+                        {
+                            keptAfterP15.Add(srcId);
+                            continue;
+                        }
+                        foreach (var (uPid, uPat) in pendingPatUpdates)
+                            simPats[uPid] = uPat;
+                    }
+                    srMergeMap[srcId] = dstId;
+                    if (needsInject)
+                        srInjectBySrc[srcId] = srcDef!.Sr;
+                    instCounts[dstId] = instCounts.GetValueOrDefault(dstId) + instCounts.GetValueOrDefault(srcId);
+                }
+            }
+
+            if (srMergeMap.Count > 0)
+            {
+                int ResolveSrMerge(int x)
+                {
+                    while (srMergeMap.TryGetValue(x, out int nxt))
+                        x = nxt;
+                    return x;
+                }
+                var srMergedPats = new List<List<TrackerRow>>(patterns.Count);
+                for (int pid = 0; pid < patterns.Count; pid++)
+                {
+                    var pat = patterns[pid];
+                    var owners = rowOwnerP15[pid];
+                    var mp = new List<TrackerRow>(pat.Count);
+                    for (int ri = 0; ri < pat.Count; ri++)
+                    {
+                        TrackerRow nr = pat[ri];
+                        int ow = owners[ri];
+                        if (ow > 0
+                            && srInjectBySrc.TryGetValue(ow, out byte origSr)
+                            && IsSrReloadNoteTrigger(nr)
+                            && nr.Cmd == Gt2Constants.CmdNone && nr.Data == 0)
+                        {
+                            nr.Cmd = Gt2Constants.CmdSetSr;
+                            nr.Data = origSr;
+                        }
+                        if (nr.Inst > 0)
+                            nr.Inst = (byte)ResolveSrMerge(nr.Inst);
+                        mp.Add(nr);
+                    }
+                    srMergedPats.Add(mp);
+                }
+                patterns = srMergedPats;
+                keptAfterP15.Sort();
+                usedInstIds = keptAfterP15;
+            }
+        }
+
         var mergeMap = new Dictionary<int, int>();
         if (usedInstIds.Count > 63)
         {
+            var (rowOwnerP2, canPreserveP2, _, _) = AnalyzeInstSrRows(patterns);
             var activeIds = new List<int>(usedInstIds);
             while (activeIds.Count > 63)
             {
                 var subLayerIds = CollectReferencedSubLayerIds(activeIds);
                 var (candSrc, bestDst) = PickMergePair(activeIds, activeIds, subLayerIds);
+
+                // Never drop a busy-FX instrument's header Sr when merging into an 0x06-preservable sibling
+                // of the exact same hardware family (e.g. row-0 tempo/filter command carrying S=2 vs S=14).
+                if (instById.TryGetValue(candSrc, out var msIns)
+                    && instById.TryGetValue(bestDst, out var mdIns)
+                    && msIns.Sr != mdIns.Sr
+                    && HasIdenticalHardwareExceptSr(msIns, mdIns)
+                    && AreSrHeadersMergeCompatible(msIns, mdIns,
+                        manualInstrumentIds is not null && (manualInstrumentIds.Contains(candSrc) || manualInstrumentIds.Contains(bestDst)))
+                    && !canPreserveP2.GetValueOrDefault(candSrc, true)
+                    && canPreserveP2.GetValueOrDefault(bestDst, true)
+                    && !(bestDst == 1 && needsDefaultInst1)
+                    && !IsProtectedSpecialInst(bestDst, subLayerIds)
+                    && !(manualInstrumentIds is not null
+                        && manualInstrumentIds.Contains(bestDst)
+                        && !manualInstrumentIds.Contains(candSrc)))
+                {
+                    (candSrc, bestDst) = (bestDst, candSrc);
+                }
 
                 mergeMap[candSrc] = bestDst;
                 instCounts[bestDst] = instCounts.GetValueOrDefault(bestDst) + instCounts.GetValueOrDefault(candSrc);
@@ -672,15 +1023,52 @@ public static class TablePruner
                 return x;
             }
 
-            var mergedPats = new List<List<TrackerRow>>(patterns.Count);
-            foreach (var pat in patterns)
+            // Compute final multi-hop Sr differences after the merge loop finishes (handles A->B->C cleanly).
+            var lossySrInjectBySrc = new Dictionary<int, byte>();
+            foreach (int srcId in mergeMap.Keys)
             {
-                var mp = new List<TrackerRow>(pat.Count);
-                foreach (TrackerRow r in pat)
+                int finalDst = ResolveMerge(srcId);
+                if (instById.TryGetValue(srcId, out var srcInsM)
+                    && instById.TryGetValue(finalDst, out var dstInsM)
+                    && srcInsM.Sr != dstInsM.Sr
+                    && ((dstInsM.GateTimer & 0x80) == 0 || IsNohrLfsrSafe(dstInsM.Ad, srcInsM.Sr)))
                 {
-                    TrackerRow nr = r;
-                    nr.Inst = r.Inst > 0 ? (byte)ResolveMerge(r.Inst) : (byte)0;
+                    lossySrInjectBySrc[srcId] = srcInsM.Sr;
+                }
+            }
+
+            var mergedPats = new List<List<TrackerRow>>(patterns.Count);
+            bool checkPackedP2 = orderLists is { Count: > 0 };
+            for (int pid = 0; pid < patterns.Count; pid++)
+            {
+                var pat = patterns[pid];
+                var owners = rowOwnerP2[pid];
+                var mp = new List<TrackerRow>(pat.Count);
+                for (int ri = 0; ri < pat.Count; ri++)
+                {
+                    TrackerRow nr = pat[ri];
+                    int ow = owners[ri];
+                    if (ow > 0
+                        && lossySrInjectBySrc.TryGetValue(ow, out byte origSr)
+                        && IsSrReloadNoteTrigger(nr)
+                        && nr.Cmd == Gt2Constants.CmdNone && nr.Data == 0)
+                    {
+                        nr.Cmd = Gt2Constants.CmdSetSr;
+                        nr.Data = origSr;
+                    }
+                    nr.Inst = nr.Inst > 0 ? (byte)ResolveMerge(nr.Inst) : (byte)0;
                     mp.Add(nr);
+                }
+                if (checkPackedP2 && PatternOptimizer.EstimateGt2PackedBytes(mp) > 255)
+                {
+                    // Revert newly added CmdSetSr bytes on this pattern if it would exceed GTS5's 255-byte pack cap.
+                    mp.Clear();
+                    for (int ri = 0; ri < pat.Count; ri++)
+                    {
+                        TrackerRow nr = pat[ri];
+                        nr.Inst = nr.Inst > 0 ? (byte)ResolveMerge(nr.Inst) : (byte)0;
+                        mp.Add(nr);
+                    }
                 }
                 mergedPats.Add(mp);
             }
@@ -689,6 +1077,50 @@ public static class TablePruner
             usedInstIds = activeIds;
         }
 
+        // Track instruments whose active note-on rows carry CmdSetSr with S < 15 (never mutate Decay)
+        // or S == 15 with lower Release (cap dN mutation so NoHR LFSR safety is never broken)—including
+        // ambiguous shared-pattern rows (owners[ri] == -1).
+        var instsWithSub15CmdSetSr = new HashSet<int>();
+        var minCmdS15RByInst = new Dictionary<int, int>();
+        {
+            void RecordCmdSetSrGuard(int instId, TrackerRow r)
+            {
+                if (instId <= 0 || r.Cmd != Gt2Constants.CmdSetSr)
+                    return;
+                int cs = (r.Data >> 4) & 0x0F;
+                int cr = r.Data & 0x0F;
+                if (cs < 0x0F)
+                {
+                    instsWithSub15CmdSetSr.Add(instId);
+                }
+                else
+                {
+                    if (!minCmdS15RByInst.TryGetValue(instId, out int prevR) || cr < prevR)
+                        minCmdS15RByInst[instId] = cr;
+                }
+            }
+
+            if (orderLists is { Count: > 0 })
+            {
+                for (int chIdx = 0; chIdx < orderLists.Count; chIdx++)
+                    WalkOrderList(patterns, orderLists[chIdx], (pid, ri, curInst) => RecordCmdSetSrGuard(curInst, patterns[pid][ri]));
+            }
+            else
+            {
+                for (int pid = 0; pid < patterns.Count; pid++)
+                {
+                    var pat = patterns[pid];
+                    int curInst = needsDefaultInst1 ? 1 : 0;
+                    for (int ri = 0; ri < pat.Count; ri++)
+                    {
+                        TrackerRow r = pat[ri];
+                        if (r.Inst > 0)
+                            curInst = r.Inst;
+                        RecordCmdSetSrGuard(curInst, r);
+                    }
+                }
+            }
+        }
         double msScaleGt = multispeed == 0 ? 0.5 : multispeed;
         var tempoVals = new List<int>();
         foreach (var pat in patterns)
@@ -1302,9 +1734,10 @@ public static class TablePruner
                 int aN = (adV >> 4) & 0x0F;
                 int dN = adV & 0x0F;
                 int rN = srV & 0x0F;
-                if (((srV >> 4) & 0x0F) == 0x0F)
+                if (((srV >> 4) & 0x0F) == 0x0F && !instsWithSub15CmdSetSr.Contains(oldId))
                 {
-                    dN = Math.Min(aN, rN);
+                    int effMinR = minCmdS15RByInst.TryGetValue(oldId, out int cmdR) ? Math.Min(rN, cmdR) : rN;
+                    dN = Math.Min(aN, effMinR);
                     ins.Ad = (byte)((aN << 4) | dN);
                 }
                 int gtFlags = ins.GateTimer & 0xC0;
