@@ -2339,7 +2339,8 @@ public static partial class ChannelAllocator
             chPitchAt, chR0At, chInstAt, instruments, instMaxWtRel,
             songLufsProfile, percPlacedMeta, percInstMap, tables,
             multispeed, secFtMapPerc, GetSecId, effectiveClassicFallback, chipModels,
-            hasAnyQuietDropSpans ? HasActiveMasterVolDrop : null);
+            hasAnyQuietDropSpans ? HasActiveMasterVolDrop : null,
+            secPerRow);
 
         var droppedMelEvents = new List<QuantizedEvent>();
         foreach (var rEvs in droppedAtRow)

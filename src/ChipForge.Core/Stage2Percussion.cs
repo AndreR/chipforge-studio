@@ -142,7 +142,8 @@ public static class Stage2Percussion
         Func<int, int>? getSecIdFn = null,
         bool allowClassicFallback = true,
         IReadOnlyList<string>? chipModels = null,
-        Func<int, int, int, bool>? isChipQuietAtSpanFn = null)
+        Func<int, int, int, bool>? isChipQuietAtSpanFn = null,
+        double secPerRow = 0.0)
     {
         if (percEvents.Count == 0 || totalRows <= 0)
             return 0;
@@ -445,6 +446,127 @@ public static class Stage2Percussion
                 set.Add(c);
             }
 
+            bool IsChipFilterCompat(int chipI, int rStart, int rEnd, byte subMode, int subCutoff, byte subRes, bool subSweep, int[][] busyInstMap)
+            {
+                int hiR = Math.Min(totalRows, Math.Max(rStart + 1, rEnd));
+                bool chipIs6581 = chipModels is not null && chipI < chipModels.Count
+                    && string.Equals(chipModels[chipI], "6581", StringComparison.Ordinal);
+                if (tables is not null && secFtMapByChip is not null && getSecIdFn is not null && secFtMapByChip.TryGetValue(chipI, out var cMap))
+                {
+                    int lastSecId = int.MinValue;
+                    for (int rr = rStart; rr < hiR; rr++)
+                    {
+                        int sId = getSecIdFn(rr);
+                        if (sId == lastSecId)
+                            continue;
+                        lastSecId = sId;
+                        if (cMap.TryGetValue(sId, out int secFp) && secFp > 0
+                            && Stage3Fx.TryGetFilterHardwareProps(tables, secFp, out byte cMode, out int cCut, out byte cRes, out bool cSweep)
+                            && !FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                cMode, cCut, cRes, cSweep,
+                                subMode, subCutoff, subRes, subSweep,
+                                maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: chipIs6581))
+                        {
+                            return false;
+                        }
+                    }
+                }
+
+                if (tables is null)
+                    return true;
+
+                var (cc0, cc1, cc2) = DualSid.ChipChannels(chipI);
+                int maxPossibleRelRows = secPerRow > 1e-4
+                    ? (int)Math.Ceiling(Stage3Fx.SidRelSecTable[15] / secPerRow)
+                    : 0;
+
+                foreach (int c in new[] { cc0, cc1, cc2 })
+                {
+                    if (c < 0 || c >= numCh)
+                        continue;
+
+                    bool sawActiveAtStart = false;
+                    for (int rr = rStart; rr < hiR; rr++)
+                    {
+                        int mInstId = 0;
+                        var ev = chActiveEv[c][rr];
+                        if (ev is not null && !ev.IsDrum)
+                        {
+                            int r0Ev = Math.Clamp(ev.R0, 0, totalRows - 1);
+                            mInstId = chRows[c][r0Ev].Inst;
+                            if (rr == rStart) sawActiveAtStart = true;
+                        }
+                        else if (chRows[c][rr].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                        {
+                            mInstId = chRows[c][rr].Inst;
+                            if (rr == rStart) sawActiveAtStart = true;
+                        }
+                        else if (busyInstMap[c][rr] > 0)
+                        {
+                            mInstId = busyInstMap[c][rr];
+                            if (rr == rStart) sawActiveAtStart = true;
+                        }
+                        if (mInstId < 1 || mInstId > instruments.Count)
+                            continue;
+                        var mDef = instruments[mInstId - 1];
+                        if (!mDef.IsPerNoteFilter || mDef.FtPtr <= 0)
+                            continue;
+                        if (Stage3Fx.TryGetFilterHardwareProps(tables, mDef.FtPtr, out byte mMode, out int mCut, out byte mRes, out bool mSweep)
+                            && !FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                mMode, mCut, mRes, mSweep,
+                                subMode, subCutoff, subRes, subSweep,
+                                maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: chipIs6581))
+                        {
+                            return false;
+                        }
+                    }
+
+                    // Also guard against overwriting an incompatible per-note filter whose previous
+                    // melodic or percussion voice is still audibly ringing in its hardware release tail.
+                    if (!sawActiveAtStart && maxPossibleRelRows > 0 && rStart > 0)
+                    {
+                        int minLookback = Math.Max(0, rStart - maxPossibleRelRows);
+                        for (int rr = rStart - 1; rr >= minLookback; rr--)
+                        {
+                            int mInstId = 0;
+                            var evPrev = chActiveEv[c][rr];
+                            if (evPrev is not null && !evPrev.IsDrum)
+                            {
+                                int r0Ev = Math.Clamp(evPrev.R0, 0, totalRows - 1);
+                                mInstId = chRows[c][r0Ev].Inst;
+                            }
+                            else if (chRows[c][rr].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                            {
+                                mInstId = chRows[c][rr].Inst;
+                            }
+                            else if (busyInstMap[c][rr] > 0)
+                            {
+                                mInstId = busyInstMap[c][rr];
+                            }
+                            if (mInstId < 1 || mInstId > instruments.Count)
+                            {
+                                if (chRows[c][rr].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                                    break;
+                                continue;
+                            }
+                            var mDef = instruments[mInstId - 1];
+                            int relRows = (int)Math.Ceiling(Stage3Fx.SidRelSecTable[Math.Clamp(mDef.BaseR, 0, 15)] / secPerRow);
+                            if (rr + relRows > rStart && mDef.IsPerNoteFilter && mDef.FtPtr > 0
+                                && Stage3Fx.TryGetFilterHardwareProps(tables, mDef.FtPtr, out byte mMode, out int mCut, out byte mRes, out bool mSweep)
+                                && !FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                    mMode, mCut, mRes, mSweep,
+                                    subMode, subCutoff, subRes, subSweep,
+                                    maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: chipIs6581))
+                            {
+                                return false;
+                            }
+                            break;
+                        }
+                    }
+                }
+                return true;
+            }
+
             (int ChosenC, bool UsedTailRetrig) PickPercussionChannel(
                 int[] effOrd,
                 int r,
@@ -460,11 +582,28 @@ public static class Stage2Percussion
                 Dictionary<int, HashSet<int>> usedByRow,
                 Dictionary<(int C, int R), int>? notes)
             {
-                if (isPerNoteDrum && isShortNonAccent)
+                bool hasDrumFt = false;
+                byte dMode = 0, dRes = 0;
+                int dCut = 0;
+                bool dSweep = false;
+                if (isPerNoteDrum && tables is not null && pInst >= 1 && pInst <= instruments.Count)
                 {
-                    // For filtered per-note hats/shakers, prefer staying on the primary percussion chip
-                    // (idle slot first, then non-cymbal tail retrigger) before spilling a shared-filter
-                    // write onto another chip hosting melodic instruments.
+                    var dDef = instruments[pInst - 1];
+                    hasDrumFt = dDef.FtPtr > 0
+                        && Stage3Fx.TryGetFilterHardwareProps(tables, dDef.FtPtr, out dMode, out dCut, out dRes, out dSweep);
+                }
+
+                bool IsDrumChCompat(int c)
+                {
+                    int ci = MusicMath.FloorDiv(c, 3);
+                    return ci == primaryPercChip || !hasDrumFt || IsChipFilterCompat(ci, r, r + 2, dMode, dCut, dRes, dSweep, busyInst);
+                }
+
+                if (isPerNoteDrum)
+                {
+                    // For filtered per-note drums (including hats, shakers, and cymbals), keep writes on the
+                    // primary percussion chip (idle first, then non-cymbal tail retrigger) before spilling a
+                    // shared-filter write onto a melodic chip.
                     foreach (int c in effOrd)
                     {
                         if (c / 3 == primaryPercChip && !busy[c][r] &&
@@ -478,19 +617,35 @@ public static class Stage2Percussion
                             return (c, true);
                     }
                 }
-                // Pass 1: strictly prefer truly idle channels over shortening a preceding drum's tail.
+                // Pass 1: strictly prefer truly idle, filter-compatible channels.
                 foreach (int c in effOrd)
                 {
-                    if (!busy[c][r] &&
+                    if (!busy[c][r] && IsDrumChCompat(c) &&
                         CanPlaceMulti(c, r, pInst, pevVel, isAccent, isShortNonAccent, busy, busyInst, busyVel, busyCymbal, usedByRow, notes))
                         return (c, false);
                 }
-                // Pass 2: allow short non-accent hats/shakers (or eligible tail retrigs) on non-cymbal tails.
+                // Pass 2: allow eligible tail retriggers on filter-compatible channels.
                 foreach (int c in effOrd)
                 {
-                    if (busy[c][r] &&
+                    if (busy[c][r] && IsDrumChCompat(c) &&
                         CanPlaceMulti(c, r, pInst, pevVel, isAccent, isShortNonAccent, busy, busyInst, busyVel, busyCymbal, usedByRow, notes))
                         return (c, true);
+                }
+                // Pass 3: last-resort spillover only if no filter-compatible chip is available.
+                if (hasDrumFt)
+                {
+                    foreach (int c in effOrd)
+                    {
+                        if (!busy[c][r] &&
+                            CanPlaceMulti(c, r, pInst, pevVel, isAccent, isShortNonAccent, busy, busyInst, busyVel, busyCymbal, usedByRow, notes))
+                            return (c, false);
+                    }
+                    foreach (int c in effOrd)
+                    {
+                        if (busy[c][r] &&
+                            CanPlaceMulti(c, r, pInst, pevVel, isAccent, isShortNonAccent, busy, busyInst, busyVel, busyCymbal, usedByRow, notes))
+                            return (c, true);
+                    }
                 }
                 return (-1, false);
             }
@@ -818,76 +973,8 @@ public static class Stage2Percussion
             {
                 const double UniformLayerCommitmentRatio = 0.85;
 
-                bool IsChipFilterCompatForSub(int chipI, int rStart, int rEnd, byte subMode, int subCutoff, byte subRes, bool subSweep)
-                {
-                    int hiR = Math.Min(totalRows, Math.Max(rStart + 1, rEnd));
-                    if (tables is not null && secFtMapByChip is not null && getSecIdFn is not null && secFtMapByChip.TryGetValue(chipI, out var cMap))
-                    {
-                        int lastSecId = int.MinValue;
-                        for (int rr = rStart; rr < hiR; rr++)
-                        {
-                            int sId = getSecIdFn(rr);
-                            if (sId == lastSecId)
-                                continue;
-                            lastSecId = sId;
-                            if (cMap.TryGetValue(sId, out int secFp) && secFp > 0
-                                && Stage3Fx.TryGetFilterHardwareProps(tables, secFp, out byte cMode, out int cCut, out byte cRes, out bool cSweep))
-                            {
-                                bool chipIs6581 = chipModels is not null && chipI < chipModels.Count
-                                    && string.Equals(chipModels[chipI], "6581", StringComparison.Ordinal);
-                                if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
-                                        cMode, cCut, cRes, cSweep,
-                                        subMode, subCutoff, subRes, subSweep,
-                                        maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: chipIs6581))
-                                    return false;
-                            }
-                        }
-                    }
-
-                    var (cc0, cc1, cc2) = DualSid.ChipChannels(chipI);
-                    if (tables is not null)
-                    {
-                        for (int rr = rStart; rr < hiR; rr++)
-                        {
-                            foreach (int c in new[] { cc0, cc1, cc2 })
-                            {
-                                if (c < 0 || c >= numCh)
-                                    continue;
-                                int mInstId = 0;
-                                var ev = chActiveEv[c][rr];
-                                if (ev is not null && !ev.IsDrum)
-                                {
-                                    int r0Ev = Math.Clamp(ev.R0, 0, totalRows - 1);
-                                    mInstId = chRows[c][r0Ev].Inst;
-                                }
-                                else if (chRows[c][rr].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
-                                {
-                                    mInstId = chRows[c][rr].Inst;
-                                }
-                                else if (percBusyInst[c][rr] > 0)
-                                {
-                                    mInstId = percBusyInst[c][rr];
-                                }
-                                if (mInstId < 1 || mInstId > instruments.Count)
-                                    continue;
-                                var mDef = instruments[mInstId - 1];
-                                if (!mDef.IsPerNoteFilter || mDef.FtPtr <= 0)
-                                    continue;
-                                if (Stage3Fx.TryGetFilterHardwareProps(tables, mDef.FtPtr, out byte mMode, out int mCut, out byte mRes, out bool mSweep))
-                                {
-                                    bool chipIs6581 = chipModels is not null && chipI < chipModels.Count
-                                        && string.Equals(chipModels[chipI], "6581", StringComparison.Ordinal);
-                                    if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
-                                            mMode, mCut, mRes, mSweep,
-                                            subMode, subCutoff, subRes, subSweep,
-                                            maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: chipIs6581))
-                                        return false;
-                                }
-                            }
-                        }
-                    }
-                    return true;
-                }
+                bool IsChipFilterCompatForSub(int chipI, int rStart, int rEnd, byte subMode, int subCutoff, byte subRes, bool subSweep) =>
+                    IsChipFilterCompat(chipI, rStart, rEnd, subMode, subCutoff, subRes, subSweep, percBusyInst);
 
                 int numSidsPerc = Math.Max(1, numCh / 3);
                 var tierGroups = new Dictionary<(int SrcInst, int SecId), (IReadOnlyList<ExtraVoiceLayerSpec> Layers, List<(int CSrc, int RSrc, PercPlacedMeta Meta)> Hits)>();
