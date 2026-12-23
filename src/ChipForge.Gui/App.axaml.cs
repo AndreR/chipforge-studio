@@ -8,6 +8,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using ChipForge.Gui.Shell;
+using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui;
 
@@ -35,28 +36,34 @@ public partial class App : Application
                 bool hasArg = HasValidStartupArg(desktop.Args);
                 bool isSecondary = SingleInstanceCoordinator.HasNewWindowFlag(desktop.Args);
                 MainWindow? main = null;
+                MainViewModel? vm = null;
                 try
                 {
-                    splash.SetStatus(Loc.Instance["SplashInitUi"], 30);
-                    await Task.Delay(16);
+                    await splash.SetStatusAndRenderAsync(Loc.Instance["SplashInitUi"], 20);
+                    vm = new MainViewModel();
 
-                    main = new MainWindow
+                    await splash.SetStatusAndRenderAsync(Loc.Instance["SplashInitUi"], 45);
+                    main = new MainWindow(vm)
                     {
                         SkipAutoSaveRecoveryPrompt = hasArg || isSecondary,
                     };
                     main.ViewModel.Session.IsSecondaryInstance = isSecondary;
 
-                    splash.SetStatus(Loc.Instance["SplashLoadSidFontDsp"], 75);
+                    await splash.SetStatusAndRenderAsync(Loc.Instance["SplashLoadSidFontDsp"], 70);
                     await main.ViewModel.SidFont.AutoLoadKnownSidFontsAsync();
 
-                    splash.SetStatus(Loc.Instance["StatusReady"], 100);
+                    await splash.SetStatusAndRenderAsync(Loc.Instance["StatusReady"], 100);
                 }
                 catch (Exception ex)
                 {
-                    main ??= new MainWindow
+                    if (main is null)
                     {
-                        SkipAutoSaveRecoveryPrompt = hasArg || isSecondary,
-                    };
+                        vm?.Shutdown();
+                        main = new MainWindow
+                        {
+                            SkipAutoSaveRecoveryPrompt = hasArg || isSecondary,
+                        };
+                    }
                     main.ViewModel.Session.IsSecondaryInstance = isSecondary;
                     main.ViewModel.Log.Append($"WARNING during startup initialization: {ex.Message}");
                 }

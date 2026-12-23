@@ -34,9 +34,13 @@ public partial class MainWindow : Window
 
     public MainViewModel ViewModel => _vm;
 
-    public MainWindow()
+    public MainWindow() : this(new MainViewModel())
     {
-        _vm = new MainViewModel();
+    }
+
+    public MainWindow(MainViewModel viewModel)
+    {
+        _vm = viewModel;
         _vm.Actions = new ShellActions(this, _vm)
         {
             ConfirmDiscardChangesAsync = ConfirmDiscardOrSaveAsync,
