@@ -308,8 +308,9 @@ public static partial class ChannelAllocator
         List<InstrumentDef> instruments,
         SongTables tables,
         Dictionary<int, int> instMaxWtRel,
-        Dictionary<(int BaseInstId, string IvsKey, int StepF), int> autotunedChordCache,
-        int maxAutotunedChords)
+        Dictionary<(int BaseInstId, string IvsKey, int StepF, bool IsOneShot), int> autotunedChordCache,
+        int maxAutotunedChords,
+        bool isOneShotRoll = false)
     {
         if (!autotune || baseInstId < 1 || baseInstId > instruments.Count)
             return null;
@@ -319,7 +320,7 @@ public static partial class ChannelAllocator
         int maxArpStepF = Math.Max(1, MusicMath.RoundToInt(msAlloc));
         int sf = Math.Clamp(stepF, 1, Math.Min(15, maxArpStepF));
         string ivsKey = string.Join(",", ivsT);
-        var key = (baseInstId, ivsKey, sf);
+        var key = (baseInstId, ivsKey, sf, isOneShotRoll);
         if (autotunedChordCache.TryGetValue(key, out int cached))
             return cached;
         if (autotunedChordCache.Count >= maxAutotunedChords)
@@ -375,9 +376,10 @@ public static partial class ChannelAllocator
             tables.WtL.Add(lwC);
             tables.WtR.Add(rwC);
         }
-        // Loop cleanly over all chord tones (classic C64 50 Hz arpeggio) instead of hanging on the top note.
+        // Explicit MIDI rolls stop cleanly on the top note (one-shot); simultaneous saturated chords
+        // loop over all chord tones (classic C64 50 Hz arpeggio) to preserve pitch-class harmony.
         tables.WtL.Add(Gt2Constants.TableEndJump);
-        tables.WtR.Add((byte)newWp);
+        tables.WtR.Add(isOneShotRoll ? (byte)0x00 : (byte)newWp);
 
         string baseNm = string.IsNullOrEmpty(baseIns.Name) ? "Chord" : baseIns.Name.TrimEnd();
         string ivTag = $"+{d1}" + (d2 is { } d2v ? $"+{d2v}" : "");

@@ -381,7 +381,7 @@ public static partial class ChannelAllocator
         int stDetune = fxPtrs["detune"];
         int stVibExpr = fxPtrs["vib_expr"];
 
-        var autotunedChordCache = new Dictionary<(int BaseInstId, string IvsKey, int StepF), int>();
+        var autotunedChordCache = new Dictionary<(int BaseInstId, string IvsKey, int StepF, bool IsOneShot), int>();
         int maxAutotunedChords = Math.Max(12, topChords.Count + 4);
 
         int GetSecId(int rIdx) => GetSectionId(autotuneSecs, rIdx);
@@ -678,6 +678,9 @@ public static partial class ChannelAllocator
                     curEvObj[ch] = null;
                     curR0[ch] = 0;
                     curGtNote[ch] = 0;
+                    curSoundingAd[ch] = 0;
+                    curSoundingSr[ch] = 0;
+                    curSoundingHasAdSr[ch] = false;
                 }
             }
 
@@ -691,6 +694,8 @@ public static partial class ChannelAllocator
                     curEvObj[ch] = null;
                     curR0[ch] = 0;
                     curGtNote[ch] = 0;
+                    curSoundingAd[ch] = 0;
+                    curSoundingSr[ch] = 0;
                     curSoundingInst[ch] = 0;
                     curSoundingHasAdSr[ch] = false;
                     curSlurRows[ch] = 0;
@@ -757,6 +762,155 @@ public static partial class ChannelAllocator
                     return (ev.R0 == r ? 1 : 0, rolePrio, MusicMath.Round(prom, 3), -rk);
                 }
 
+                double EstimateActiveVoiceEnvFrac(int chIdx)
+                {
+                    if (!curSoundingHasAdSr[chIdx])
+                        return 1.0;
+                    double elapsedSec = Math.Max(0.0, (r - curR0[chIdx]) * secPerRow);
+                    int actA = (curSoundingAd[chIdx] >> 4) & 0x0F;
+                    int actD = curSoundingAd[chIdx] & 0x0F;
+                    int actS = (curSoundingSr[chIdx] >> 4) & 0x0F;
+                    return FilterMaskAndCoherencePrimitives.EstimateSidEnvelopeLevelAtGateOff(actA, actD, actS, elapsedSec) / 255.0;
+                }
+
+                bool FilterRoutingOkForRow(int? srcCN, int dstC)
+                {
+                    if (!autotune || srcCN is not { } srcC || srcC < 0 || srcC >= numCh || srcC == dstC)
+                        return true;
+                    if (DualSid.SidChipOf(srcC) != DualSid.SidChipOf(dstC))
+                        return true;
+                    int chipI = DualSid.SidChipOf(srcC);
+                    var smDict = secMaskByChipId.TryGetValue(chipI, out var cd) ? cd : secMaskById;
+                    int sm = smDict.GetValueOrDefault(GetSecId(r), 0x07);
+                    if (sm == 0x07 || sm == 0x00)
+                        return true;
+                    bool srcFiltered = (sm & (1 << DualSid.LocalVoiceOf(srcC))) != 0;
+                    bool dstFiltered = (sm & (1 << DualSid.LocalVoiceOf(dstC))) != 0;
+                    return srcFiltered == dstFiltered;
+                }
+
+                (List<int> Primary, List<int> Spill) ComputeMultiSidPrefs(QuantizedEvent prefEv, int prefRk, bool prefIsTrueBass)
+                {
+                    int? pCh = prefEv.PrefCh;
+                    if (prefEv.LockCh is not null && pCh is { } lPc && lPc >= 0 && lPc < numCh)
+                        return ([lPc], []);
+                    int? affChip = null;
+                    if (chipAffinityMap is not null &&
+                        chipAffinityMap.TryGetValue((GetSecId(r), SidFont.SidFontPostOptimizer.BuildProgKey(prefEv)), out int acVal))
+                    {
+                        affChip = acVal;
+                    }
+                    if (affChip is { } afc && afc >= 0 && afc < numSids)
+                    {
+                        int ownBase = afc * 3;
+                        if (percReservedCh >= 0 && ownBase + 2 == percReservedCh)
+                        {
+                            var localOrder = (pCh is 0 or 3 or 6 || (pCh is null && prefRk == 0)) ? (0, 1) : (1, 0);
+                            return ([ownBase + localOrder.Item1], [ownBase + localOrder.Item2]);
+                        }
+                        (int L0, int L1, int L2) order3;
+                        if (pCh is 0 or 3 or 6 || (pCh is null && prefRk == 0))
+                            order3 = (0, 1, 2);
+                        else if (pCh is 2 or 5 or 8 || (prefIsTrueBass && prefEv.Pitch <= 50))
+                            order3 = (2, 1, 0);
+                        else
+                            order3 = (1, 0, 2);
+                        return ([ownBase + order3.L0], [ownBase + order3.L1, ownBase + order3.L2]);
+                    }
+                    if (pCh == 0) return ([0], [3, 4, 1, 5, 2]);
+                    if (pCh == 1) return ([1], [4, 3, 5, 0, 2]);
+                    if (pCh == 2) return ([2], prefEv.Pitch >= 48 ? [5, 4, 1] : [5]);
+                    if (pCh == 3) return ([3], [4, 0, 1, 5]);
+                    if (pCh == 4) return ([4], [3, 5, 1, 2]);
+                    if (pCh == 5) return ([5], [4, 2, 1]);
+                    if (prefRk == 0) return ([0, 3, 1, 4], [5, 2]);
+                    if (prefIsTrueBass && (nNow >= 3 || prefEv.Pitch <= 50)) return ([2, 5, 1, 4], [3]);
+                    return ([1, 4, 3, 5, 0, 2], []);
+                }
+
+                // Decide true-poly vs chord-arpeggio ONCE per row so a single chord never splits into
+                // an individual note plus a full arpeggio, and only count voices that Step 2/3a can
+                // actually steal under identical reachability, priority, filter-routing, and decayed-energy checks.
+                bool? rowChordCanPlayTruePoly = null;
+                bool rowChordHasRoll = false;
+                if (cSpec is { } csRow)
+                {
+                    int[] rowPool = (numSids >= 2 || allowCh2) ? allChTuple : [0, 1];
+                    int rowFreeCnt = rowPool.Count(cf => cf != percReservedCh && !chBusy[cf]);
+                    var chordEvsRow = unassigned.Where(u => csRow.AbsIds.Contains(u.Id)).ToList();
+                    rowChordHasRoll = chordEvsRow.Any(u => u.RollStepFrames is not null);
+                    bool preserveRollRow = numSids == 1 && rowChordHasRoll;
+                    if (preserveRollRow || !(numSids >= 2 || allowCh2))
+                    {
+                        rowChordCanPlayTruePoly = false;
+                    }
+                    else if (unassigned.Count <= rowFreeCnt)
+                    {
+                        rowChordCanPlayTruePoly = true;
+                    }
+                    else if (chordEvsRow.Count > 0 && numSids >= 2)
+                    {
+                        var weakest = chordEvsRow
+                            .OrderBy(u => u.Prio)
+                            .ThenBy(u => u.Dyn)
+                            .First();
+                        int weakRk = rankOf.GetValueOrDefault(weakest.Id, 1);
+                        bool weakIsTrueBass = weakest.Id == distinct[^1].Id;
+                        var (weakPrim, weakSpill) = ComputeMultiSidPrefs(weakest, weakRk, weakIsTrueBass);
+                        var weakReachable = new HashSet<int>(weakPrim);
+                        foreach (int sc in weakSpill)
+                        {
+                            if (FilterRoutingOkForRow(weakest.PrefCh, sc))
+                                weakReachable.Add(sc);
+                        }
+                        double weakProm = ComputeEventProminence(weakest, r, weakRk, nNow, barPrimaryBassTrk, barRows);
+                        int barIdxRow = MusicMath.FloorDiv(r, barRows);
+                        int rowStealableCnt = 0;
+                        foreach (int cf in weakReachable)
+                        {
+                            if (cf == percReservedCh || cf < 0 || cf >= numCh || !chBusy[cf] || curEvId[cf] is null || curR0[cf] >= r)
+                                continue;
+                            if (curEvObj[cf] is not { } actEv || csRow.AbsIds.Contains(actEv.Id))
+                                continue;
+                            if (actEv.Trk != weakest.Trk)
+                            {
+                                if (weakest.Prio < actEv.Prio)
+                                    continue;
+                                if (weakest.Prio == actEv.Prio)
+                                {
+                                    if (weakest.Dyn <= 0.0 && actEv.Dyn > 0.0)
+                                        continue;
+                                    int incDur = Math.Max(1, weakest.R1 - weakest.R0);
+                                    int actEnd = curEnd[cf] > 0 ? curEnd[cf] : actEv.R1;
+                                    int actRem = Math.Max(0, actEnd - r);
+                                    double actEffDyn = actEv.Dyn * EstimateActiveVoiceEnvFrac(cf);
+                                    if (weakest.Dyn < actEffDyn * 0.85 && actRem > incDur)
+                                        continue;
+                                }
+                            }
+                            if (cf == 1 && weakest.Trk != actEv.Trk)
+                            {
+                                int curRk = rankOf.GetValueOrDefault(actEv.Id, 1);
+                                double curProm = ComputeEventProminence(actEv, r, curRk, nNow, barPrimaryBassTrk, barRows);
+                                if (weakProm + 1.5 < curProm)
+                                    continue;
+                            }
+                            if (cf == 2 && barPrimaryBassTrk.TryGetValue(barIdxRow, out int pbTrkR) &&
+                                actEv.Trk == pbTrkR && weakest.Trk != actEv.Trk)
+                                continue;
+                            double incAtkAmp = Math.Max(0.05, weakest.Dyn);
+                            double actRemAmp = Math.Max(0.05, actEv.Dyn) * EstimateActiveVoiceEnvFrac(cf);
+                            if (actRemAmp < incAtkAmp)
+                                rowStealableCnt++;
+                        }
+                        rowChordCanPlayTruePoly = unassigned.Count <= (rowFreeCnt + rowStealableCnt);
+                    }
+                    else
+                    {
+                        rowChordCanPlayTruePoly = false;
+                    }
+                }
+
                 unassigned.Sort((a, b) => AllocSortKey(b).CompareTo(AllocSortKey(a)));
 
                 foreach (var ev in unassigned)
@@ -770,9 +924,9 @@ public static partial class ChannelAllocator
                     int freeChCnt = freeChPool.Count(cf => cf != percReservedCh && !chBusy[cf]);
                     int remUnassigned = unassigned.Count(uE => !evAssignedCh.ContainsKey(uE.Id));
                     bool preserveSingleSidRoll = numSids == 1 && ev.RollStepFrames is not null;
-                    bool canPlayTruePoly = (numSids >= 2 || allowCh2) &&
-                                           remUnassigned <= freeChCnt &&
-                                           !preserveSingleSidRoll;
+                    bool canPlayTruePoly = (cSpec is not null && rowChordCanPlayTruePoly is { } rcPoly)
+                        ? rcPoly
+                        : ((numSids >= 2 || allowCh2) && remUnassigned <= freeChCnt && !preserveSingleSidRoll);
 
                     if (cSpec is { } cs && !chordAssigned && !canPlayTruePoly && cs.AbsIds.Contains(eid))
                     {
@@ -841,7 +995,8 @@ public static partial class ChannelAllocator
                                 var (baseInstC, tunedInstC) = ResolveInstForEv(ev, arpCh, secIdC, fluteCount, isSectionTutti);
                                 arpInst = GetAutotunedChordInst(
                                     tunedInstC ?? baseInstC, cs.Ivs, cs.StepF, msAlloc, autotune, instruments, tables,
-                                    instMaxWtRel, autotunedChordCache, maxAutotunedChords);
+                                    instMaxWtRel, autotunedChordCache, maxAutotunedChords,
+                                    isOneShotRoll: rowChordHasRoll || ev.RollStepFrames is not null);
                             }
                             if (arpInst is null)
                             {
@@ -911,46 +1066,7 @@ public static partial class ChannelAllocator
                     }
                     else if (numSids >= 2)
                     {
-                        int? affChip = null;
-                        if (chipAffinityMap is not null &&
-                            chipAffinityMap.TryGetValue((GetSecId(r), SidFont.SidFontPostOptimizer.BuildProgKey(ev)), out int acVal))
-                        {
-                            affChip = acVal;
-                        }
-                        if (affChip is { } afc && afc >= 0 && afc < numSids)
-                        {
-                            int ownBase = afc * 3;
-                            if (percReservedCh >= 0 && ownBase + 2 == percReservedCh)
-                            {
-                                var localOrder = (prefCh is 0 or 3 or 6 || (prefCh is null && rk == 0)) ? (0, 1) : (1, 0);
-                                primaryPref = [ownBase + localOrder.Item1];
-                                spillPref = [ownBase + localOrder.Item2];
-                            }
-                            else
-                            {
-                                (int L0, int L1, int L2) localOrder;
-                                if (prefCh is 0 or 3 or 6 || (prefCh is null && rk == 0))
-                                    localOrder = (0, 1, 2);
-                                else if (prefCh is 2 or 5 or 8 || (isTrueBass && ev.Pitch <= 50))
-                                    localOrder = (2, 1, 0);
-                                else
-                                    localOrder = (1, 0, 2);
-                                primaryPref = [ownBase + localOrder.L0];
-                                spillPref = [ownBase + localOrder.L1, ownBase + localOrder.L2];
-                            }
-                        }
-                        else if (prefCh == 0) { primaryPref = [0]; spillPref = [3, 4, 1, 5, 2]; }
-                        else if (prefCh == 1) { primaryPref = [1]; spillPref = [4, 3, 5, 0, 2]; }
-                        else if (prefCh == 2) { primaryPref = [2]; spillPref = ev.Pitch >= 48 ? [5, 4, 1] : [5]; }
-                        else if (prefCh == 3) { primaryPref = [3]; spillPref = [4, 0, 1, 5]; }
-                        else if (prefCh == 4) { primaryPref = [4]; spillPref = [3, 5, 1, 2]; }
-                        else if (prefCh == 5) { primaryPref = [5]; spillPref = [4, 2, 1]; }
-                        else
-                        {
-                            if (rk == 0) { primaryPref = [0, 3, 1, 4]; spillPref = [5, 2]; }
-                            else if (isTrueBass && (nNow >= 3 || ev.Pitch <= 50)) { primaryPref = [2, 5, 1, 4]; spillPref = [3]; }
-                            else { primaryPref = [1, 4, 3, 5, 0, 2]; spillPref = []; }
-                        }
+                        (primaryPref, spillPref) = ComputeMultiSidPrefs(ev, rk, isTrueBass);
                     }
                     else if (!allowCh2)
                     {
@@ -1153,21 +1269,7 @@ public static partial class ChannelAllocator
                         targetCh = bestAltCh ?? fbCh;
                     }
 
-                    bool FilterRoutingOk(int? srcCN, int dstC)
-                    {
-                        if (!autotune || srcCN is not { } srcC || srcC < 0 || srcC >= numCh || srcC == dstC)
-                            return true;
-                        if (DualSid.SidChipOf(srcC) != DualSid.SidChipOf(dstC))
-                            return true;
-                        int chipI = DualSid.SidChipOf(srcC);
-                        var smDict = secMaskByChipId.TryGetValue(chipI, out var cd) ? cd : secMaskById;
-                        int sm = smDict.GetValueOrDefault(GetSecId(r), 0x07);
-                        if (sm == 0x07 || sm == 0x00)
-                            return true;
-                        bool srcFiltered = (sm & (1 << DualSid.LocalVoiceOf(srcC))) != 0;
-                        bool dstFiltered = (sm & (1 << DualSid.LocalVoiceOf(dstC))) != 0;
-                        return srcFiltered == dstFiltered;
-                    }
+                    bool FilterRoutingOk(int? srcCN, int dstC) => FilterRoutingOkForRow(srcCN, dstC);
 
                     bool IsCrossTrackStealBlocked(QuantizedEvent incoming, QuantizedEvent active, int chIdx)
                     {
@@ -1183,7 +1285,9 @@ public static partial class ChannelAllocator
                         int actEnd = curEnd[chIdx] > 0 ? curEnd[chIdx] : active.R1;
                         int actRem = Math.Max(0, actEnd - r);
                         // Equal priority: do not let a quieter, shorter event cut off a louder, longer sustaining voice.
-                        return incoming.Dyn < active.Dyn * 0.85 && actRem > incDur;
+                        // Scale active.Dyn by its current physical ADSR envelope fraction so decayed tails match pre-checks.
+                        double actEffDyn = active.Dyn * EstimateActiveVoiceEnvFrac(chIdx);
+                        return incoming.Dyn < actEffDyn * 0.85 && actRem > incDur;
                     }
 
                     bool CanIdleSpillTo(int sc)
@@ -2079,8 +2183,9 @@ public static partial class ChannelAllocator
 
                         if (slurPortaData is null && insDef is not null)
                         {
-                            curSoundingAd[tCh] = chRows[tCh][r].Cmd == Gt2Constants.CmdSetAd ? chRows[tCh][r].Data : insDef.Ad;
-                            curSoundingSr[tCh] = chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr ? chRows[tCh][r].Data : insDef.Sr;
+                            var (effHdrAd, effHdrSr) = FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(insDef, tables);
+                            curSoundingAd[tCh] = chRows[tCh][r].Cmd == Gt2Constants.CmdSetAd ? chRows[tCh][r].Data : effHdrAd;
+                            curSoundingSr[tCh] = chRows[tCh][r].Cmd == Gt2Constants.CmdSetSr ? chRows[tCh][r].Data : effHdrSr;
                             curSoundingHasAdSr[tCh] = true;
                         }
 
@@ -2319,15 +2424,17 @@ public static partial class ChannelAllocator
                                     chRows[ch][r].Cmd = Gt2Constants.CmdSetSr;
                                     chRows[ch][r].Data = srArgS;
                                     sEv.OrigSr = scaledSCont < effBaseSCont ? srArgS : (byte)0;
-                                    curSoundingAd[ch] = insDefS.Ad;
+                                    var (effAdS, _) = FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(insDefS, tables);
+                                    curSoundingAd[ch] = effAdS;
                                     curSoundingSr[ch] = srArgS;
                                 }
                             }
                             else
                             {
                                 sEv.OrigSr = 0;
-                                curSoundingAd[ch] = insDefS.Ad;
-                                curSoundingSr[ch] = insDefS.Sr;
+                                var (effAdS, effSrS) = FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(insDefS, tables);
+                                curSoundingAd[ch] = effAdS;
+                                curSoundingSr[ch] = effSrS;
                             }
                             curSoundingInst[ch] = instS;
                             curSoundingHasAdSr[ch] = true;
@@ -2355,6 +2462,8 @@ public static partial class ChannelAllocator
                     curEvObj[ch] = null;
                     curR0[ch] = 0;
                     curGtNote[ch] = 0;
+                    curSoundingAd[ch] = 0;
+                    curSoundingSr[ch] = 0;
                     curSoundingInst[ch] = 0;
                     curSoundingHasAdSr[ch] = false;
                     curSlurRows[ch] = 0;
