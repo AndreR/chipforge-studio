@@ -98,18 +98,33 @@ public static partial class MidiParser
 
         var quantizedEvents = new List<QuantizedEvent>();
 
-        var rawExprs = allRaw
-            .Select(n =>
-            {
-                double v = (Math.Max(1.0, n.Velocity) / 127.0) * (Math.Max(1.0, n.Cc7) / 127.0) * (Math.Max(1.0, n.Cc11) / 127.0);
-                return Math.Max(1e-4, Math.Pow(v, 1.5));
-            })
+        static double ComputeRawExpr(MidiNoteRaw n)
+        {
+            double v = (Math.Max(1.0, n.Velocity) / 127.0) * (Math.Max(1.0, n.Cc7) / 127.0) * (Math.Max(1.0, n.Cc11) / 127.0);
+            return Math.Max(1e-4, Math.Pow(v, 1.5));
+        }
+
+        static double ComputeP98(List<double> sorted, double fallback = 1.0) =>
+            sorted.Count > 0
+                ? Math.Clamp(sorted[Math.Min(sorted.Count - 1, (int)(0.98 * sorted.Count))], 0.12, 1.0)
+                : fallback;
+
+        var melExprs = allRaw
+            .Where(n => !GmPrograms.AllPercProgs.Contains(n.Program))
+            .Select(ComputeRawExpr)
             .OrderBy(x => x)
             .ToList();
-        double p98Expr = rawExprs.Count > 0
-            ? rawExprs[Math.Min(rawExprs.Count - 1, (int)(0.98 * rawExprs.Count))]
-            : 1.0;
-        p98Expr = Math.Max(0.12, Math.Min(1.0, p98Expr));
+        var percExprs = allRaw
+            .Where(n => GmPrograms.AllPercProgs.Contains(n.Program))
+            .Select(ComputeRawExpr)
+            .OrderBy(x => x)
+            .ToList();
+        var allExprs = allRaw.Select(ComputeRawExpr).OrderBy(x => x).ToList();
+        double p98All = ComputeP98(allExprs);
+        // Normalize melodic voices against melodic peaks only so loud drum kits (ch=9)
+        // never attenuate every melodic track globally.
+        double p98Mel = melExprs.Count > 0 ? ComputeP98(melExprs, p98All) : p98All;
+        double p98Perc = percExprs.Count > 0 ? ComputeP98(percExprs, p98All) : p98All;
 
         const double twoPi = 2.0 * Math.PI;
         for (int ti = 0; ti < tracks.Count; ti++)
@@ -419,10 +434,9 @@ public static partial class MidiParser
                     }
                 }
 
-                double rawExpr = Math.Pow(
-                    (Math.Max(1.0, n.Velocity) / 127.0) * (Math.Max(1.0, n.Cc7) / 127.0) * (Math.Max(1.0, n.Cc11) / 127.0),
-                    1.5);
-                double dyn = Math.Max(0.08, Math.Min(1.00, rawExpr / p98Expr));
+                double rawExpr = ComputeRawExpr(n);
+                double p98Norm = GmPrograms.AllPercProgs.Contains(n.Program) ? p98Perc : p98Mel;
+                double dyn = Math.Max(0.08, Math.Min(1.00, rawExpr / p98Norm));
 
                 int clampedR0 = Math.Max(0, r0);
                 var ev = new QuantizedEvent
@@ -929,13 +943,25 @@ public static partial class MidiParser
                                 if (matchedEa is not null && matchedIdx is { } mIdx)
                                 {
                                     matchedEaIdxs.Add(mIdx);
-                                    matchedEa.Dyn = Math.Max(matchedEa.Dyn, eb.Dyn);
+                                    bool sameProgShadow = matchedEa.Prog == eb.Prog;
+                                    double eaOrigDyn = matchedEa.OrigDyn ?? matchedEa.Dyn;
+                                    double ebOrigDyn = eb.OrigDyn ?? eb.Dyn;
+                                    matchedEa.Dyn = sameProgShadow
+                                        ? CombineUnisonEnergy(matchedEa.Dyn, eb.Dyn)
+                                        : Math.Max(matchedEa.Dyn, eb.Dyn);
+                                    matchedEa.OrigDyn = sameProgShadow
+                                        ? CombineUnisonEnergy(eaOrigDyn, ebOrigDyn)
+                                        : Math.Max(eaOrigDyn, ebOrigDyn);
                                     matchedEa.Vel = Math.Max(matchedEa.Vel, eb.Vel);
                                     matchedEa.Progs.UnionWith(eb.Progs);
                                     foreach (var (pK, vK) in eb.ProgVels)
                                         matchedEa.ProgVels[pK] = Math.Max(matchedEa.ProgVels.GetValueOrDefault(pK, 0), vK);
                                     foreach (var (pK, dK) in eb.ProgDyns)
-                                        matchedEa.ProgDyns[pK] = Math.Max(matchedEa.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+                                    {
+                                        matchedEa.ProgDyns[pK] = sameProgShadow && matchedEa.ProgDyns.TryGetValue(pK, out double exD)
+                                            ? CombineUnisonEnergy(exD, dK)
+                                            : Math.Max(matchedEa.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+                                    }
                                     if (avgB < 45.0)
                                         matchedEa.Pitch = eb.Pitch;
                                 }
@@ -1225,12 +1251,14 @@ public static partial class MidiParser
 
         void MergeDedupEv(QuantizedEvent ex, QuantizedEvent ev, bool isP)
         {
+            bool crossTrackDiff = !isP && ex.Trk != ev.Trk;
+            bool sameProgUnison = crossTrackDiff && ex.Prog == ev.Prog;
             ex.R1 = Math.Max(ex.R1, ev.R1);
             bool evTremPad = ev.IsTremPad;
             bool exTremPad = ex.IsTremPad;
-            bool evHigherVoice = !isP && !evTremPad && ev.Trk != ex.Trk &&
+            bool evHigherVoice = crossTrackDiff && !evTremPad &&
                                  byTrkAvgP.GetValueOrDefault(ev.Trk, 0.0) > byTrkAvgP.GetValueOrDefault(ex.Trk, 0.0) + 1.0;
-            bool exHigherVoice = !isP && !exTremPad && ev.Trk != ex.Trk &&
+            bool exHigherVoice = crossTrackDiff && !exTremPad &&
                                  byTrkAvgP.GetValueOrDefault(ex.Trk, 0.0) > byTrkAvgP.GetValueOrDefault(ev.Trk, 0.0) + 1.0;
             bool strictlyHigherPrio = ev.Prio > ex.Prio;
             bool evWins = strictlyHigherPrio ||
@@ -1246,15 +1274,19 @@ public static partial class MidiParser
             }
             if (!isP)
                 ex.Progs.UnionWith(ev.Progs);
-            ex.Vel = Math.Max(ex.Vel, ev.Vel);
             int evOrigVel = ev.OrigVel ?? ev.Vel;
             int exOrigVel = ex.OrigVel ?? ex.Vel;
+            ex.Vel = Math.Max(ex.Vel, ev.Vel);
             ex.OrigVel = Math.Max(exOrigVel, evOrigVel);
 
-            ex.Dyn = Math.Max(ex.Dyn, ev.Dyn);
             double evOrigDyn = ev.OrigDyn ?? ev.Dyn;
             double exOrigDyn = ex.OrigDyn ?? ex.Dyn;
-            ex.OrigDyn = Math.Max(exOrigDyn, evOrigDyn);
+            ex.Dyn = sameProgUnison
+                ? CombineUnisonEnergy(ex.Dyn, ev.Dyn)
+                : Math.Max(ex.Dyn, ev.Dyn);
+            ex.OrigDyn = sameProgUnison
+                ? CombineUnisonEnergy(exOrigDyn, evOrigDyn)
+                : Math.Max(exOrigDyn, evOrigDyn);
 
             ex.Cc1 = Math.Max(ex.Cc1, ev.Cc1);
             if (ex.Pb == 0 && ev.Pb != 0)
@@ -1283,7 +1315,11 @@ public static partial class MidiParser
             foreach (var (pK, vK) in ev.ProgVels)
                 ex.ProgVels[pK] = Math.Max(ex.ProgVels.GetValueOrDefault(pK, 0), vK);
             foreach (var (pK, dK) in ev.ProgDyns)
-                ex.ProgDyns[pK] = Math.Max(ex.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+            {
+                ex.ProgDyns[pK] = sameProgUnison && ex.ProgDyns.TryGetValue(pK, out double exD)
+                    ? CombineUnisonEnergy(exD, dK)
+                    : Math.Max(ex.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+            }
         }
 
         var dedupDiff = new Dictionary<int, int>();
@@ -1460,18 +1496,33 @@ public static partial class MidiParser
         return null;
     }
 
+    private static double CombineUnisonEnergy(double a, double b) =>
+        Math.Min(1.0, Math.Sqrt((a * a) + (b * b)));
+
     private static void MergeMatchedOctave(
         QuantizedEvent matchedLo,
         QuantizedEvent ev,
         Dictionary<int, List<QuantizedEvent>> byTrkEvs,
         Dictionary<int, HashSet<int>> targetTrkProgs)
     {
+        bool sameProgOct = matchedLo.Prog == ev.Prog;
+        double loOrigDyn = matchedLo.OrigDyn ?? matchedLo.Dyn;
+        double evOrigDyn = ev.OrigDyn ?? ev.Dyn;
         matchedLo.Progs.UnionWith(ev.Progs);
-        matchedLo.Dyn = Math.Max(matchedLo.Dyn, ev.Dyn);
+        matchedLo.Dyn = sameProgOct
+            ? CombineUnisonEnergy(matchedLo.Dyn, ev.Dyn)
+            : Math.Max(matchedLo.Dyn, ev.Dyn);
+        matchedLo.OrigDyn = sameProgOct
+            ? CombineUnisonEnergy(loOrigDyn, evOrigDyn)
+            : Math.Max(loOrigDyn, evOrigDyn);
         foreach (var (pK, vK) in ev.ProgVels)
             matchedLo.ProgVels[pK] = Math.Max(matchedLo.ProgVels.GetValueOrDefault(pK, 0), vK);
         foreach (var (pK, dK) in ev.ProgDyns)
-            matchedLo.ProgDyns[pK] = Math.Max(matchedLo.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+        {
+            matchedLo.ProgDyns[pK] = sameProgOct && matchedLo.ProgDyns.TryGetValue(pK, out double exD)
+                ? CombineUnisonEnergy(exD, dK)
+                : Math.Max(matchedLo.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+        }
 
         int evCount = byTrkEvs.TryGetValue(ev.Trk, out var evList) ? evList.Count : 0;
         int matchedCount = byTrkEvs.TryGetValue(matchedLo.Trk, out var mList) ? mList.Count : 0;

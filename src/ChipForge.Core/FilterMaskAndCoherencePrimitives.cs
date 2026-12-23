@@ -573,6 +573,31 @@ internal static class FilterMaskAndCoherencePrimitives
     }
 
     /// <summary>
+    /// Exact MOS 6581/8580 6-segment LFSR exponential decay time (in seconds) from peak (255)
+    /// down to the hardware sustain level (<c>17 * baseS</c>). Returns <c>0</c> for <c>baseS &gt;= 15</c>.
+    /// </summary>
+    internal static double EstimateSidDecayToSustainSec(int baseD, int baseS)
+    {
+        int clampedS = Math.Clamp(baseS, 0, 15);
+        if (clampedS >= 15)
+            return 0.0;
+        double targetLevel = clampedS * 17.0;
+        double totalDecaySec = Stage3Fx.SidRelSecTable[Math.Clamp(baseD, 0, 15)];
+        double level = 255.0;
+        double steps = 0.0;
+        for (int i = 0; i < SidExpSegments.Length && level > targetLevel; i++)
+        {
+            double segLo = Math.Max(SidExpSegments[i].Lo, targetLevel);
+            double maxDrop = level - segLo;
+            if (maxDrop <= 0.0)
+                continue;
+            steps += maxDrop * SidExpSegments[i].Mult;
+            level = segLo;
+        }
+        return totalDecaySec * (steps / SidExpTotalWeightedSteps);
+    }
+
+    /// <summary>
     /// Predicts the audible MOS 6581/8580 release-tail duration (in seconds) after a gate of
     /// <paramref name="gateSec"/> seconds, walking the exact 6-segment LFSR exponential divider
     /// down to the final segment boundary (<c>level = 6.0</c>, ≈ -32.5 dB).

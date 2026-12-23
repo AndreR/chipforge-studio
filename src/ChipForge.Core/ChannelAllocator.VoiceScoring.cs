@@ -1409,18 +1409,19 @@ public static partial class ChannelAllocator
         if (isLeadVoice)
         {
             // Keep a solo lead untouched; if competing melodic voices are active and the lead sits far
-            // above the loudest companion (+3 dB natural prominence), apply gentle 2:1 pocket attenuation.
-            double maxOtherLufs = double.NegativeInfinity;
+            // above their combined acoustic energy (+3 dB natural prominence), apply gentle 2:1 pocket attenuation.
+            double otherPowerSum = 0.0;
             for (int i = 0; i < otherMelodicLufs.Count; i++)
             {
                 double v = otherMelodicLufs[i];
-                if (double.IsFinite(v) && v > maxOtherLufs)
-                    maxOtherLufs = v;
+                if (double.IsFinite(v))
+                    otherPowerSum += Math.Pow(10.0, v / 10.0);
             }
-            if (!double.IsFinite(maxOtherLufs))
+            if (otherPowerSum <= 0.0)
                 return clampedS;
+            double otherTotalLufs = 10.0 * Math.Log10(otherPowerSum);
             const double leadHeadroomDb = 3.0;
-            excessDb = curActLufs - (maxOtherLufs + leadHeadroomDb);
+            excessDb = curActLufs - (otherTotalLufs + leadHeadroomDb);
         }
         else if (leadRefLufs is { } leadL && double.IsFinite(leadL))
         {

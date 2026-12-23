@@ -268,13 +268,46 @@ public static class LoudnessProfiler
     /// Identical metric for unnormalized SF2 probes and synthesized SID notes so Attack-Decay plucks
     /// (<c>BaseS == 0</c>), slow pads (<c>D &gt;= 8</c>), and sustained leads are compared apples-to-apples.
     /// </summary>
-    public static double MeasureNoteEffectiveLufs(ReadOnlySpan<float> samples, uint sampleRate = DefaultSampleRate)
+    public static double MeasureNoteEffectiveLufs(
+        ReadOnlySpan<float> samples,
+        uint sampleRate = DefaultSampleRate,
+        double windowStartSec = 0.0,
+        double? windowEndSec = null)
     {
         if (samples.Length == 0)
             return -60.0;
 
         double[] clean = ApplyDcBlocker(samples, sampleRate);
         double[] kWeighted = ApplyKWeighting(clean, sampleRate);
+
+        bool explicitWindow = windowStartSec != 0.0 || windowEndSec.HasValue;
+        if (explicitWindow)
+        {
+            if (!double.IsFinite(windowStartSec))
+                return -60.0;
+            double startS = Math.Max(0.0, windowStartSec);
+            double endS = windowEndSec is { } reqEnd
+                ? reqEnd
+                : (clean.Length / (double)sampleRate);
+            if (!double.IsFinite(endS) || endS <= startS)
+                return -60.0;
+            long rawStart = (long)Math.Round(startS * sampleRate);
+            long rawEnd = (long)Math.Round(endS * sampleRate);
+            if (rawStart >= clean.Length || rawEnd <= 0)
+                return -60.0;
+            int rangeStart = (int)Math.Clamp(rawStart, 0, clean.Length - 1);
+            int rangeEnd = (int)Math.Clamp(rawEnd, 0, clean.Length);
+            if (rangeEnd <= rangeStart)
+                return -60.0;
+            double winSumSq = 0.0;
+            for (int i = rangeStart; i < rangeEnd; i++)
+            {
+                double v = kWeighted[i];
+                winSumSq += v * v;
+            }
+            double winMeanSq = double.IsFinite(winSumSq) ? winSumSq / (rangeEnd - rangeStart) : 0.0;
+            return -0.691 + 10.0 * Math.Log10(Math.Max(1e-9, winMeanSq));
+        }
 
         double peakAbs = 0.0;
         for (int i = 0; i < clean.Length; i++)
@@ -330,7 +363,9 @@ public static class LoudnessProfiler
         int multispeed = 1,
         uint sampleRate = DefaultSampleRate,
         double? calibrationOffsetDb = null,
-        float velocityDyn = 1.0f)
+        float velocityDyn = 1.0f,
+        double windowStartSec = 0.0,
+        double? windowEndSec = null)
     {
         double offsetDb = calibrationOffsetDb ?? (is6581 ? CalibrationOffset6581Db : CalibrationOffset8580Db);
         double linearGain = Math.Pow(10.0, offsetDb / 20.0);
@@ -365,7 +400,7 @@ public static class LoudnessProfiler
                 for (int i = 0; i < len; i++)
                     buf[i] *= g;
             }
-            return MeasureNoteEffectiveLufs(buf.AsSpan(0, len), sampleRate);
+            return MeasureNoteEffectiveLufs(buf.AsSpan(0, len), sampleRate, windowStartSec, windowEndSec);
         }
     }
 

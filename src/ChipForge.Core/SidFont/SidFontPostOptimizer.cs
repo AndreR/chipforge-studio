@@ -794,17 +794,20 @@ public static class SidFontPostOptimizer
                 return Math.Clamp(targetEffS, 1, baseS);
             }
 
-            double MeasureCandidateDb(int candD, int candEffS)
+            double MeasureCandidateDb(int candD, int candEffS, double winStartSec = 0.0, double? winEndSec = null)
             {
                 var cg = baseGenome;
                 cg.Ad = (byte)((baseA << 4) | candD);
                 cg.Sr = (byte)((candEffS << 4) | baseR);
                 return LoudnessProfiler.MeasureGenomeEffectiveLufs(
-                    in cg, in baseFilter, ctx.Pitch, ctx.Gate, ctx.Is6581, multispeed, ProbeSr, velocityDyn: ctx.Dyn);
+                    in cg, in baseFilter, ctx.Pitch, ctx.Gate, ctx.Is6581, multispeed, ProbeSr,
+                    velocityDyn: ctx.Dyn, windowStartSec: winStartSec, windowEndSec: winEndSec);
             }
 
             int baseEffS = EffectiveS(baseS);
 
+            double fixedBodyStartSec = -1.0;
+            double baseBodyDb = double.NaN;
             if (probeCtxByInstId.TryGetValue(instId, out ctx))
             {
                 try
@@ -814,6 +817,23 @@ public static class SidFontPostOptimizer
                     baseFilter = f0;
                     baseInstDb = MeasureCandidateDb(baseD, baseEffS);
                     hasClosedLoop = double.IsFinite(baseInstDb) && baseInstDb > -59.0;
+                    if (hasClosedLoop && baseEffS >= 2)
+                    {
+                        // Lock the post-attack/decay body window once from the baseline so candidate
+                        // comparison never flips modes mid-search and remains strictly monotonic.
+                        double attS = FilterMaskAndCoherencePrimitives.SidAttackSecTable[Math.Clamp(baseA, 0, 15)];
+                        int baseRunS = Math.Clamp((int)(baseEffS * ctx.Dyn + 0.5), 1, baseEffS);
+                        double baseBodyStart = attS + FilterMaskAndCoherencePrimitives.EstimateSidDecayToSustainSec(baseD, baseRunS);
+                        if (baseBodyStart < ctx.Gate - 0.04)
+                        {
+                            double measuredBody = MeasureCandidateDb(baseD, baseEffS, baseBodyStart, ctx.Gate);
+                            if (double.IsFinite(measuredBody) && measuredBody > -59.0)
+                            {
+                                fixedBodyStartSec = baseBodyStart;
+                                baseBodyDb = measuredBody;
+                            }
+                        }
+                    }
                 }
                 catch
                 {
@@ -823,6 +843,11 @@ public static class SidFontPostOptimizer
 
             double MeasureCandidateDropDb(int candD, int candEffS)
             {
+                if (fixedBodyStartSec >= 0.0)
+                {
+                    double cBody = MeasureCandidateDb(candD, candEffS, fixedBodyStartSec, ctx.Gate);
+                    return double.IsFinite(cBody) ? baseBodyDb - cBody : 0.0;
+                }
                 double cDb = MeasureCandidateDb(candD, candEffS);
                 return double.IsFinite(cDb) ? baseInstDb - cDb : 0.0;
             }
