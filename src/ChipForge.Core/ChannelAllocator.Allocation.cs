@@ -1238,16 +1238,32 @@ public static partial class ChannelAllocator
                         return true;
                     }
 
-                    // Step 3b: Opportunistic Channel Sharing
+                    // Step 3b: Opportunistic Channel Sharing (allow multi-SID bass/voice notes to spill
+                    // onto idle voices of other chips instead of dropping while hardware voices sit silent).
+                    int? step3bFreeUntil = null;
                     if (targetCh is null &&
                         ev.R0 == r &&
                         ev.LockCh is null &&
                         (ev.R1 - r) >= 2 &&
                         !GmPrograms.AllPercProgs.Contains(ev.Prog) &&
                         !ev.IsChord &&
-                        !isTrueBass &&
-                        prefCh != 2)
+                        (numSids >= 2 || (!isTrueBass && prefCh != 2)))
                     {
+                        bool HasShareFilterConflict(int candCh)
+                        {
+                            if (numSids < 2)
+                                return false;
+                            var (altBase, altTuned) = ResolveInstForEv(ev, candCh, secIdStep1, fluteCount, isSectionTutti);
+                            int altInstId = altTuned ?? altBase;
+                            if (altInstId < 1 || altInstId > instruments.Count)
+                                return false;
+                            var altDef = instruments[altInstId - 1];
+                            return altDef.IsPerNoteFilter && altDef.FtPtr > 0
+                                && Stage3Fx.TryGetFilterHardwareProps(tables, altDef.FtPtr, out byte aMode, out int aCut, out byte aRes, out bool aSweep)
+                                && (aMode & 0x70) != 0
+                                && ChipHasFilterConflict(DualSid.SidChipOf(candCh), altInstId, aMode, aCut, aRes, aSweep);
+                        }
+
                         int[] candShare;
                         if (numSids >= 2 && chipAffinityMap is not null &&
                             chipAffinityMap.TryGetValue((GetSecId(r), SidFont.SidFontPostOptimizer.BuildProgKey(ev)), out int affSh) &&
@@ -1290,15 +1306,78 @@ public static partial class ChannelAllocator
                         else
                             candShare = [1, 0];
 
+                        int spanLimit = Math.Min(totalRows, ev.R1);
+                        int fullSpanRows = Math.Max(1, spanLimit - r);
+                        int bestShareCh = -1;
+                        int bestShareFreeUntil = 0;
+                        int bestShareFreeRows = 0;
+                        bool bestShareNoConflict = false;
+                        double bestShareScore = -1.0;
+
                         foreach (int altC in candShare)
                         {
-                            if (altC == percReservedCh)
+                            if (altC == percReservedCh || chBusy[altC] || IsPitchDoubledOnOther(altC) || !FilterRoutingOk(prefCh, altC))
                                 continue;
-                            if (FilterRoutingOk(prefCh, altC) && ChIsFreeAcross(altC, ev.R1))
+                            if (effVoiceAlloc == "poly" && chReleaseEnd[altC] > r)
+                                continue;
+
+                            int freeUntil = spanLimit;
+                            for (int kla = r; kla < spanLimit; kla++)
+                            {
+                                bool blocked = false;
+                                foreach (var uLa in rowActive[kla])
+                                {
+                                    if (!ReferenceEquals(uLa, ev) && uLa.R0 == kla &&
+                                        (uLa.PrefCh == altC || ((altC % 3) == 2 && uLa.Pitch < 52)))
+                                    {
+                                        blocked = true;
+                                        break;
+                                    }
+                                }
+                                if (blocked)
+                                {
+                                    freeUntil = kla;
+                                    break;
+                                }
+                            }
+
+                            int freeRows = freeUntil - r;
+                            if (numSids < 2)
+                            {
+                                if (freeUntil == spanLimit)
+                                {
+                                    targetCh = altC;
+                                    break;
+                                }
+                                continue;
+                            }
+                            if (freeRows < 2)
+                                continue;
+
+                            bool noConflict = !HasShareFilterConflict(altC);
+                            if (freeUntil == spanLimit && noConflict)
                             {
                                 targetCh = altC;
                                 break;
                             }
+
+                            double score = (freeRows / (double)fullSpanRows) * (noConflict ? 1.0 : 0.65);
+                            if (score > bestShareScore + 1e-9
+                                || (Math.Abs(score - bestShareScore) <= 1e-9 && (freeRows > bestShareFreeRows || (freeRows == bestShareFreeRows && noConflict && !bestShareNoConflict))))
+                            {
+                                bestShareScore = score;
+                                bestShareFreeRows = freeRows;
+                                bestShareFreeUntil = freeUntil;
+                                bestShareNoConflict = noConflict;
+                                bestShareCh = altC;
+                            }
+                        }
+
+                        if (targetCh is null && bestShareCh >= 0)
+                        {
+                            targetCh = bestShareCh;
+                            if (bestShareFreeUntil < ev.R1)
+                                step3bFreeUntil = bestShareFreeUntil;
                         }
                     }
 
@@ -1378,6 +1457,7 @@ public static partial class ChannelAllocator
                                 {
                                     spilledFromCh ??= tCh4b;
                                     targetCh = altC;
+                                    step3bFreeUntil = null;
                                     break;
                                 }
                             }
@@ -1893,7 +1973,7 @@ public static partial class ChannelAllocator
                         ev.OrigSr = (insDef is not null && scaledS < evEffBaseS) ? (byte)((scaledS << 4) | insDef.BaseR) : (byte)0;
                         curEvId[tCh] = eid;
                         curEvObj[tCh] = ev;
-                        curEnd[tCh] = Math.Max(ev.R1, Math.Max(prevHoldEnd, sameRoleUnisonEnd));
+                        curEnd[tCh] = step3bFreeUntil ?? Math.Max(ev.R1, Math.Max(prevHoldEnd, sameRoleUnisonEnd));
                         curR0[tCh] = ev.R0;
                         curGtNote[tCh] = gtN;
                         evAssignedCh[eid] = tCh;
