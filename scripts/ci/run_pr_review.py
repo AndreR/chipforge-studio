@@ -371,6 +371,8 @@ def render_markdown_comment(
     usage_rows: list[dict[str, Any]],
     data_summary: dict[str, Any] | None = None,
     chunk_errors: list[str] | None = None,
+    progress_note: str | None = None,
+    embed_state: bool = True,
 ) -> str:
     sha_short = state["last_reviewed_sha"][:7]
     verdict = state["verdict"]
@@ -380,9 +382,11 @@ def render_markdown_comment(
         COMMENT_MARKER,
         f"## Adversarial PR Review (`{sha_short}`)",
         "",
-        f"**Verdict:** `{verdict}` | **Coverage:** `{cov['status']}`",
-        "",
     ]
+    if progress_note:
+        lines.extend([f"**Status:** `in_progress` — {progress_note} | **Vorlaeufiges Verdict:** `{verdict}`", ""])
+    else:
+        lines.extend([f"**Verdict:** `{verdict}` | **Coverage:** `{cov['status']}`", ""])
     if state.get("pr_summary"):
         lines.extend([state["pr_summary"], ""])
 
@@ -460,16 +464,19 @@ def render_markdown_comment(
         lines.append(f"| **Gesamt** | **{total_in}** | **{total_out}** | **{total_think}** | **{total_all}** |")
         lines.extend(["", "</details>", ""])
 
-    state_json = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
-    encoded = base64.b64encode(state_json.encode("utf-8")).decode("ascii")
-    if len(encoded) <= MAX_EMBEDDED_STATE_BYTES:
-        lines.append(f"{STATE_BEGIN}{encoded}{STATE_END}")
+    if embed_state:
+        state_json = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+        encoded = base64.b64encode(state_json.encode("utf-8")).decode("ascii")
+        if len(encoded) <= MAX_EMBEDDED_STATE_BYTES:
+            lines.append(f"{STATE_BEGIN}{encoded}{STATE_END}")
+        else:
+            lines.append("<!-- adversarial-review:state-omitted-too-large (see workflow artifact) -->")
     else:
-        lines.append("<!-- adversarial-review:state-omitted-too-large (see workflow artifact) -->")
+        lines.append("<!-- adversarial-review:in-progress (state written on completion) -->")
     return "\n".join(lines) + "\n"
 
 
-def upsert_rolling_comment(repo: str, pr_number: int, comment_id: int | None, body: str) -> None:
+def upsert_rolling_comment(repo: str, pr_number: int, comment_id: int | None, body: str) -> int | None:
     payload = json.dumps({"body": body})
     if comment_id is not None:
         proc = run_cmd(
@@ -485,6 +492,12 @@ def upsert_rolling_comment(repo: str, pr_number: int, comment_id: int | None, bo
         )
     if proc.returncode != 0:
         raise RuntimeError(f"Failed to post PR comment via gh api: {proc.stderr.strip()}")
+    if comment_id is not None:
+        return comment_id
+    try:
+        return int(json.loads(proc.stdout)["id"])
+    except Exception:
+        return None
 
 
 def write_step_summary(state: dict[str, Any], usage_rows: list[dict[str, Any]]) -> None:
@@ -614,33 +627,61 @@ def main() -> int:
             )
             return chunk, res, usage
 
+        completed_chunks = 0
+        total_chunks = len(active_chunks)
+
+        def _publish_progress() -> None:
+            nonlocal comment_id
+            if args.dry_run or not args.repo or args.pr <= 0:
+                return
+            try:
+                prog_rows = sorted(usage_rows, key=lambda r: r["shard"])
+                prog_state = merge_results(
+                    [res for _, res in successful_pairs], prior_state, head_sha, extra_unreviewed
+                )
+                prog_body = render_markdown_comment(
+                    prog_state,
+                    prog_rows,
+                    manifest.get("data_summary"),
+                    chunk_errors,
+                    progress_note=f"Chunk {completed_chunks}/{total_chunks} abgeschlossen",
+                    embed_state=False,
+                )
+                comment_id = upsert_rolling_comment(args.repo, args.pr, comment_id, prog_body)
+            except Exception as exc:
+                print(f"[warn] could not publish progressive PR comment: {exc}")
+
         if args.concurrency > 1:
             with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
                 future_map = {pool.submit(_run_chunk, chunk): chunk for chunk in active_chunks}
                 for fut in concurrent.futures.as_completed(future_map):
                     chunk = future_map[fut]
+                    completed_chunks += 1
                     try:
                         c, res, usage = fut.result()
                         successful_pairs.append((c, res))
                         usage_rows.append({"shard": c["id"], "usage": usage})
-                        print(f"[ok] {c['id']} -> {res.get('verdict')} ({usage.get('total_tokens', 0)} tok)")
+                        print(f"[ok] ({completed_chunks}/{total_chunks}) {c['id']} -> {res.get('verdict')} ({usage.get('total_tokens', 0)} tok)")
                     except Exception as exc:
                         chunk_errors.append(f"`{chunk['id']}` fehlgeschlagen: {str(exc)[:180]}")
                         extra_unreviewed.extend(chunk["files"])
-                        print(f"[fail] {chunk['id']}: {exc}")
+                        print(f"[fail] ({completed_chunks}/{total_chunks}) {chunk['id']}: {exc}")
+                    _publish_progress()
         else:
             for idx, chunk in enumerate(active_chunks):
                 if idx > 0 and chunk_delay > 0:
                     time.sleep(chunk_delay)
+                completed_chunks += 1
                 try:
                     c, res, usage = _run_chunk(chunk)
                     successful_pairs.append((c, res))
                     usage_rows.append({"shard": c["id"], "usage": usage})
-                    print(f"[ok] {c['id']} -> {res.get('verdict')} ({usage.get('total_tokens', 0)} tok)")
+                    print(f"[ok] ({completed_chunks}/{total_chunks}) {c['id']} -> {res.get('verdict')} ({usage.get('total_tokens', 0)} tok)")
                 except Exception as exc:
                     chunk_errors.append(f"`{chunk['id']}` fehlgeschlagen: {str(exc)[:180]}")
                     extra_unreviewed.extend(chunk["files"])
-                    print(f"[fail] {chunk['id']}: {exc}")
+                    print(f"[fail] ({completed_chunks}/{total_chunks}) {chunk['id']}: {exc}")
+                _publish_progress()
 
         if not successful_pairs:
             raise RuntimeError(f"All {len(active_chunks)} review chunks failed: {chunk_errors}")

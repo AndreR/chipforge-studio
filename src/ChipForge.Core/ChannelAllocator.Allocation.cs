@@ -684,6 +684,9 @@ public static partial class ChannelAllocator
             var distinct = rowActive[r];
             var prevEndedObj = new QuantizedEvent?[numCh];
             var prevEndedEnd = new int[numCh];
+            var prevEndedAd = new byte[numCh];
+            var prevEndedSr = new byte[numCh];
+            var prevEndedHasAdSr = new bool[numCh];
             for (int ch = 0; ch < numCh; ch++)
             {
                 if (curEvId[ch] is not null && r >= curEnd[ch])
@@ -691,6 +694,9 @@ public static partial class ChannelAllocator
                     MarkReleaseTail(ch, r);
                     prevEndedObj[ch] = curEvObj[ch];
                     prevEndedEnd[ch] = curEnd[ch];
+                    prevEndedAd[ch] = curSoundingAd[ch];
+                    prevEndedSr[ch] = curSoundingSr[ch];
+                    prevEndedHasAdSr[ch] = curSoundingHasAdSr[ch];
                     curEvId[ch] = null;
                     curEvObj[ch] = null;
                     curR0[ch] = 0;
@@ -2027,6 +2033,13 @@ public static partial class ChannelAllocator
                                 pEffS = (curSoundingSr[tCh] >> 4) & 0x0F;
                                 hasHwState = true;
                             }
+                            else if (prevEndedHasAdSr[tCh])
+                            {
+                                pBaseA = (prevEndedAd[tCh] >> 4) & 0x0F;
+                                pBaseD = prevEndedAd[tCh] & 0x0F;
+                                pEffS = (prevEndedSr[tCh] >> 4) & 0x0F;
+                                hasHwState = true;
+                            }
                             else if (prevR0Ins >= 1 && prevR0Ins <= instruments.Count)
                             {
                                 var fbHw = instruments[prevR0Ins - 1];
@@ -2076,14 +2089,18 @@ public static partial class ChannelAllocator
                             chRows[tCh][r].Cmd = Gt2Constants.CmdTonePorta;
                             chRows[tCh][r].Data = (byte)portaData;
                             if (curSoundingInst[tCh] == 0)
-                            {
                                 curSoundingInst[tCh] = inst;
-                                if (insDef is not null)
-                                {
-                                    curSoundingAd[tCh] = insDef.Ad;
-                                    curSoundingSr[tCh] = insDef.Sr;
-                                    curSoundingHasAdSr[tCh] = true;
-                                }
+                            if (prevEndedHasAdSr[tCh] && !curSoundingHasAdSr[tCh])
+                            {
+                                curSoundingAd[tCh] = prevEndedAd[tCh];
+                                curSoundingSr[tCh] = prevEndedSr[tCh];
+                                curSoundingHasAdSr[tCh] = true;
+                            }
+                            else if (!curSoundingHasAdSr[tCh] && insDef is not null)
+                            {
+                                curSoundingAd[tCh] = insDef.Ad;
+                                curSoundingSr[tCh] = insDef.Sr;
+                                curSoundingHasAdSr[tCh] = true;
                             }
                         }
                         else
@@ -2126,6 +2143,21 @@ public static partial class ChannelAllocator
 
                                 bool isSustAdInst = insDef.BaseS >= 4 &&
                                                     !insDef.IsPercussion;
+                                // Do not shorten Decay right before a contiguous MIDI portamento glide or a
+                                // feasible bowed/wind legato slur continuation on the same track.
+                                bool canNextSlurHere = tCh is (0 or 1)
+                                    && isBowedOrWind
+                                    && insDef.BaseS >= 8
+                                    && MusicMath.Mod(ev.R1, barRows) != 0
+                                    && (ev.R1 - ev.R0) < 6;
+                                bool hasPortaOrSlurContinuation = isSustAdInst && ev.R1 >= 0 && ev.R1 < totalRows
+                                    && rowActive[ev.R1].Any(nx =>
+                                        nx.Id != eid && nx.R0 == ev.R1 && nx.Trk == ev.Trk
+                                        && nx.Pitch != ev.Pitch
+                                        && ((nx.PortaTime > 0 && Math.Abs(nx.Pitch - ev.Pitch) <= 24)
+                                            || (canNextSlurHere
+                                                && Math.Abs(nx.Pitch - ev.Pitch) <= 16
+                                                && Math.Abs(nx.Dyn - ev.Dyn) < 0.20)));
                                 bool slowDecayForSustain = false;
                                 if (isSustAdInst && ev.Dyn < 0.48)
                                 {
@@ -2136,21 +2168,6 @@ public static partial class ChannelAllocator
                                             softA--;
                                         targetA = softA;
                                     }
-                                    // Do not shorten Decay right before a contiguous MIDI portamento glide or a
-                                    // feasible bowed/wind legato slur continuation on the same track.
-                                    bool canNextSlurHere = tCh is (0 or 1)
-                                        && isBowedOrWind
-                                        && insDef.BaseS >= 8
-                                        && MusicMath.Mod(ev.R1, barRows) != 0
-                                        && (ev.R1 - ev.R0) < 6;
-                                    bool hasPortaOrSlurContinuation = ev.R1 >= 0 && ev.R1 < totalRows
-                                        && rowActive[ev.R1].Any(nx =>
-                                            nx.Id != eid && nx.R0 == ev.R1 && nx.Trk == ev.Trk
-                                            && nx.Pitch != ev.Pitch
-                                            && ((nx.PortaTime > 0 && Math.Abs(nx.Pitch - ev.Pitch) <= 24)
-                                                || (canNextSlurHere
-                                                    && Math.Abs(nx.Pitch - ev.Pitch) <= 16
-                                                    && Math.Abs(nx.Dyn - ev.Dyn) < 0.20)));
                                     if (baseA <= 3 && baseD >= 7 && evDurS <= 0.45 && ev.Dyn < 0.42 && !hasPortaOrSlurContinuation)
                                     {
                                         int dDrop = ev.Dyn < 0.16 ? 4 : (ev.Dyn < 0.26 ? 3 : (ev.Dyn < 0.34 ? 2 : 1));
@@ -2189,7 +2206,7 @@ public static partial class ChannelAllocator
                                 // On slow-decay patches (e.g. AD=3E, D=14=15 s) short notes never leave the 0xFF
                                 // peak, so 6xy (CmdSetSr) delivers ~0 dB attenuation. Physically tighten Decay
                                 // toward the requested Sustain attenuation when the envelope lags behind it.
-                                if (isSustAdInst && scaledS < insDef.BaseS
+                                if (isSustAdInst && scaledS < insDef.BaseS && !hasPortaOrSlurContinuation
                                     && TryTightenSlowDecayForSustain(targetA, targetD, insDef.BaseS, scaledS, evDurS) is { } tightenedD)
                                 {
                                     targetD = tightenedD;

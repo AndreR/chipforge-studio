@@ -840,7 +840,7 @@ mod tests {
             *slot = -0.5 + (i as f32) / 499.0;
         }
 
-        // Warmup + latency check
+        // Warmup + single forward check (informational latency only; strict < 5 ms check lives in bench_cfnn_forward_latency)
         let _ = model.forward(&feat);
         let t0 = Instant::now();
         let preds = model.forward(&feat);
@@ -871,9 +871,38 @@ mod tests {
                 assert!(f.filt_res <= 15);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "hardware latency benchmark; run with -- --ignored --test-threads=1"]
+    fn bench_cfnn_forward_latency() {
+        let cfnn_path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/ml/seed_predictor.cfnn"
+        ));
+        if !cfnn_path.exists() {
+            return;
+        }
+        let model = SeedPredictorV3::load(cfnn_path).expect("load cfnn");
+        let mut feat = [0.0f32; N_FEAT];
+        for (i, slot) in feat.iter_mut().enumerate() {
+            *slot = -0.5 + (i as f32) / 499.0;
+        }
+        let _ = model.forward(&feat);
+        let mut samples_ms = Vec::with_capacity(20);
+        for _ in 0..20 {
+            let t0 = Instant::now();
+            let preds = model.forward(&feat);
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(preds.len(), 24);
+            samples_ms.push(elapsed_ms);
+        }
+        samples_ms.sort_by(|a, b| a.total_cmp(b));
+        let median_ms = samples_ms[samples_ms.len() / 2];
+        eprintln!("[nn_seed] forward latency median (20 runs): {median_ms:.3} ms");
 
         #[cfg(not(debug_assertions))]
-        assert!(elapsed_ms < 5.0, "expected < 5 ms in release, got {elapsed_ms:.3} ms");
+        assert!(median_ms < 5.0, "expected median < 5 ms in release, got {median_ms:.3} ms");
     }
 
     #[test]

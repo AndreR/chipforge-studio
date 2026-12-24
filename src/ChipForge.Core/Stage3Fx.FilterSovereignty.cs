@@ -1566,7 +1566,8 @@ public static partial class Stage3Fx
                     foreach (var kv in dryDurBySecTrk)
                     {
                         double fDur = filtDurBySecTrk.GetValueOrDefault(kv.Key);
-                        if (fDur > 0.0)
+                        // Only lock the section when one mode holds a strict majority; exact ties preserve Viterbi's per-segment resolution.
+                        if (fDur > 0.0 && Math.Abs(kv.Value - fDur) > 1e-6)
                             autoSecDryLocks[kv.Key] = kv.Value > fDur;
                     }
                 }
