@@ -957,6 +957,14 @@ def main() -> int:
                 print(f"[warn] synthesis failed: {exc}")
 
         usage_rows.sort(key=lambda r: (1 if r["shard"] == "synthesis" else 0, r["shard"]))
+        chunks_dir = Path(args.out).parent / "chunks"
+        chunks_dir.mkdir(parents=True, exist_ok=True)
+        for chunk_meta, chunk_res in successful_pairs:
+            safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", str(chunk_meta.get("id", "chunk")))
+            (chunks_dir / f"{safe_id}.json").write_text(
+                json.dumps(chunk_res, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
         merged = merge_results([res for _, res in successful_pairs], prior_state, head_sha, extra_unreviewed)
 
     out_path = Path(args.out)

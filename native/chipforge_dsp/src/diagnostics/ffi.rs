@@ -427,7 +427,7 @@ pub unsafe extern "C" fn chipforge_diag_analyze_wav(
             if out_hygiene.is_null() {
                 return -1;
             }
-            let Some(l_slice) = slice_from_raw_checked(left, num_frames) else {
+            if num_frames == 0 {
                 *out_hygiene = NativeWavHygieneReport {
                     sample_rate,
                     integrated_lufs: -120.0,
@@ -436,6 +436,9 @@ pub unsafe extern "C" fn chipforge_diag_analyze_wav(
                     ..Default::default()
                 };
                 return 0;
+            }
+            let Some(l_slice) = slice_from_raw_checked(left, num_frames) else {
+                return -1;
             };
             let r_slice = if right.is_null() {
                 l_slice
@@ -1169,5 +1172,36 @@ mod tests {
         assert_eq!(std::mem::align_of::<NativeDiagCaptureConfig>(), 4);
         assert_eq!(std::mem::size_of::<NativeDiagCaptureReport>(), 216);
         assert_eq!(std::mem::align_of::<NativeDiagCaptureReport>(), 8);
+    }
+
+    #[test]
+    fn chipforge_diag_analyze_wav_rejects_null_left_with_nonzero_frames() {
+        let mut hygiene = NativeWavHygieneReport::default();
+        let rc = unsafe {
+            chipforge_diag_analyze_wav(
+                std::ptr::null(),
+                std::ptr::null(),
+                64,
+                48_000,
+                &mut hygiene,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(rc, -1);
+
+        let rc_empty = unsafe {
+            chipforge_diag_analyze_wav(
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                48_000,
+                &mut hygiene,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(rc_empty, 0);
+        assert_eq!(hygiene.sample_rate, 48_000);
     }
 }

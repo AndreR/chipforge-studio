@@ -269,7 +269,7 @@ public sealed class SidFontQualityGateTests
     public void EvaluateProfile_NativeRoundTrip_FlagsSlowAttackDropoutAndIgnoresNarrowPulse()
     {
         if (!NativeDsp.IsAvailable())
-            return;
+            Assert.Skip("NativeDsp unavailable; skipping native profile round-trip.");
 
         const uint sr = 24_000;
         const int len = 24_000;
