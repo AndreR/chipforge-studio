@@ -42,7 +42,7 @@
       "lower_third": "Left-click paints/selects · Right-click mutes · Drag ruler right-button to loop a section.",
       "lead_s": 0.4,
       "tail_s": 0.7,
-      "narration": "Start in the Timeline. Along the top, toggles switch GT2 Patterns, playback Follow, Roll Edit, Fullscreen, Ghost Notes, and Automation, plus a voice filter dropdown. The upper track grid lets you select ranges, mute individual bars, or right-drag the ruler to loop. Down in the piano roll, every color corresponds to one physical SID voice, and pitch glides show up clearly. The Bar Inspector below lets you tweak Instrument, Octave, Dynamics, Ornament, and Pan for any selected bar."
+      "narration": "Start in the Timeline. Along the top, toggles switch GoatTracker 2 Patterns, playback Follow, Roll Edit, Fullscreen, Ghost Notes, and Automation, plus a voice filter dropdown. The upper track grid lets you select ranges, mute individual bars, or right-drag the ruler to loop. Down in the piano roll, every color corresponds to one physical SID voice, and pitch glides show up clearly. The Bar Inspector below lets you tweak Instrument, Octave, Dynamics, Ornament, and Pan for any selected bar."
     },
     {
       "id": "tracker_patterns",
@@ -71,10 +71,35 @@
       "narration": "Switch to Tracker for classic row-by-row GoatTracker 2 editing. The telemetry strip tracks song RAM, pattern deduplication, table counts, and exact raster time on a real C64 screen. On the left, Bar Blocks and the Orderlist control which pattern plays on each voice. The main grid shows all six Dual-SID voices side by side with inline FX like vibrato and filter commands, while the right dock previews every instrument and its wave, pulse, and filter tables."
     },
     {
+      "id": "tracker_note_entry",
+      "type": "screenshot",
+      "chapter_title": "Entering Notes, Instruments & FX Live",
+      "chapter_label": "Step 3 / Note Entry",
+      "headline": "Enter Notes, Instruments & FX Row by Row",
+      "image": "tools/tutorial_gen/screenshots/tracker_view.png",
+      "bullet_times": [0.4, 5.4, 10.6, 15.8],
+      "actions": [
+        { "at": 2.0, "duration": 0.75, "to": [0.22, 0.215], "click": true, "image": "tools/tutorial_gen/screenshots/tracker_entry_1.png", "highlight": [0.20, 0.198, 0.275, 0.232], "hold": 3.0, "callout": "Row 002: C-4  01" },
+        { "at": 6.4, "duration": 0.75, "to": [0.22, 0.252], "click": true, "image": "tools/tutorial_gen/screenshots/tracker_entry_2.png", "highlight": [0.20, 0.236, 0.275, 0.27], "hold": 3.6, "callout": "Row 004: E-4  01" },
+        { "at": 11.4, "duration": 0.75, "to": [0.24, 0.272], "click": true, "image": "tools/tutorial_gen/screenshots/tracker_entry_3.png", "highlight": [0.20, 0.255, 0.275, 0.29], "hold": 5.0, "callout": "Row 005: G-4  01  300 (TonePorta)" }
+      ],
+      "bullets": [
+        "Each row has three columns: Note, Instrument, and FX.",
+        "Move to an empty row and press a keyboard key to enter C-4.",
+        "Move down to add E-4 and build your phrase step by step.",
+        "Type a hex FX code like 300 for TonePorta pitch glides."
+      ],
+      "keycaps": ["Z–M", "0–F"],
+      "lower_third": "Tip: Use QWERTY keys (Z–M, Q–P) for notes and 0–F hex digits for instruments and FX commands.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Each tracker row holds three columns: note, instrument, and effect. Move onto an empty row and press a piano key on your computer keyboard to enter C-4 with instrument 01. Step down a couple of rows and add E-4 to shape the phrase. Finally, add G-4 and type 300 in the blue FX column for a smooth GoatTracker 2 portamento glide into the next note."
+    },
+    {
       "id": "monitor_dock",
       "type": "screenshot",
       "chapter_title": "Transport Bar & Monitor Dock",
-      "chapter_label": "Step 3 / Monitor",
+      "chapter_label": "Step 4 / Monitor",
       "headline": "Watch Every Voice Live in the Monitor Dock",
       "image": "tools/tutorial_gen/screenshots/tracker_view.png",
       "bullet_times": [0.4, 5.8, 10.8, 15.0],

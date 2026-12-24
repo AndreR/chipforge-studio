@@ -41,7 +41,7 @@
       "lower_third": "Here #01 SF Choir Aahs shows AD=$28 SR=$CA with a Mid / Mid / Sustained / Legato variant.",
       "lead_s": 0.4,
       "tail_s": 0.7,
-      "narration": "At the top, you can toggle Song Autotune against an SF2 reference, switch between Synth Rack, Spectrogram, and From SidFont views, or trigger Autotune All Instruments and Optimize Mix and Filters. On the left sits the full instrument list showing exact register bytes like AD 28 and SR CA. Click keys on the keyboard or use MIDI-In to audition any patch, and use Variant Routing to clone different settings for low, mid, or high ranges."
+      "narration": "At the top, you can toggle Song Autotune against an SF2 reference, switch between Synth Rack, Spectrogram, and From SidFont views, or trigger Autotune All Instruments and Optimize Mix and Filters. On the left sits the full instrument list showing exact register bytes like A-D 28 and S-R C-A. Click keys on the keyboard or use MIDI-In to audition any patch, and use Variant Routing to clone different settings for low, mid, or high ranges."
     },
     {
       "id": "synth_adsr_filter",
@@ -89,7 +89,7 @@
       "lower_third": "Decoded human-readable hints appear right beside every hex byte in PTBL/FTBL.",
       "lead_s": 0.4,
       "tail_s": 0.7,
-      "narration": "At the bottom you get direct access to GoatTracker 2 tables. The Wavetable sequencer builds arpeggios, waveform switches, and classic noise-to-triangle drum hits, with one-click presets along the top. Next to it, the PTBL, FTBL, and STBL tabs control pulse sweeps, filter sweeps, and speed changes, with decoded timing hints right beside every hex pair. If you need raw register inspection, expand the Expert row underneath."
+      "narration": "At the bottom you get direct access to GoatTracker 2 tables. The Wavetable sequencer builds arpeggios, waveform switches, and classic noise-to-triangle drum hits, with one-click presets along the top. Next to it, the P-table, F-table, and S-table tabs control pulse sweeps, filter sweeps, and speed changes, with decoded timing hints right beside every hex pair. If you need raw register inspection, expand the Expert row underneath."
     },
     {
       "id": "synth_expert",

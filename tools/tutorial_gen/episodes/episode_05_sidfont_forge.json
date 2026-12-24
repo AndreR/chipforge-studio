@@ -41,7 +41,7 @@
       "lower_third": "Shown here: GM 000 Acoustic Grand Piano — Total Loss 1.342, 29 bytes (MOS 8580).",
       "lead_s": 0.4,
       "tail_s": 0.7,
-      "narration": "The top toolbar handles pack files: open a sidfont, stack extra packs on top, import or export classic GoatTracker dot ins instruments, or jump straight to Optimize in Forge. Pick any program in the browser on the left to inspect its matrix. Each cell pairs register and velocity with a perceptual loss score, and the tier table below lets you compare compact one-voice fits against richer same-chip and cross-SID stereo layers."
+      "narration": "The top toolbar handles pack files: open a sidfont, stack extra packs on top, import or export classic GoatTracker dot I-N-S instruments, or jump straight to Optimize in Forge. Pick any program in the browser on the left to inspect its matrix. Each cell pairs register and velocity with a perceptual loss score, and the tier table below lets you compare compact one-voice fits against richer same-chip and cross-SID stereo layers."
     },
     {
       "id": "sidfont_spectrograms",
@@ -66,7 +66,7 @@
       "lower_third": "Speed A/B toggles (1x / 2x / 4x) let you hear how multispeed affects timbre immediately.",
       "lead_s": 0.4,
       "tail_s": 0.7,
-      "narration": "On the right, three ERB spectrograms let you verify timbre visually: the SoundFont reference, the live reSID-fp render, and their difference heatmap. Below that, the RMS envelope checks loudness shape from attack through release, and the layer panel lists exact hardware bytes. At the bottom, click SID-Note, SF2 Ref, or A/B to listen side by side, test chords and melodies, or switch multispeed between 1x, 2x, and 4x."
+      "narration": "On the right, three ERB spectrograms let you verify timbre visually: the SoundFont reference, the live reSID-fp render, and their difference heatmap. Below that, the RMS envelope checks loudness shape from attack through release, and the layer panel lists exact hardware bytes. At the bottom, click SID-Note, SF2 Ref, or A/B to listen side by side, test chords and melodies, or switch multispeed between one-x, two-x, and four-x."
     },
     {
       "id": "sidfont_detail",
@@ -91,7 +91,7 @@
       "lower_third": "Shown here: GM 000 Acoustic Grand Piano · Filtered 1V · Δ20.5 dB · r = 58% · Total Loss 1.342.",
       "lead_s": 0.4,
       "tail_s": 0.7,
-      "narration": "Click Detail View in the top toolbar to expand everything to full width. Along the top strip you switch between Minimal, Compact, Dry 1V, Filtered 1V, and multi-SID tiers, plus register, duration, and velocity selectors on the right. The larger heatmaps span 30 Hertz to 10.8 kilohertz, making missing harmonics or extra fizz easy to spot in blue and red. Underneath, the 24-band ERB spectrum compares the averaged SoundFont energy directly against the SID patch."
+      "narration": "Click Detail View in the top toolbar to expand everything to full width. Along the top strip you switch between Minimal, Compact, Dry one-voice, Filtered one-voice, and multi-SID tiers, plus register, duration, and velocity selectors on the right. The larger heatmaps span 30 Hertz to 10.8 kilohertz, making missing harmonics or extra fizz easy to spot in blue and red. Underneath, the 24-band ERB spectrum compares the averaged SoundFont energy directly against the SID patch."
     },
     {
       "id": "sidfont_forge",
