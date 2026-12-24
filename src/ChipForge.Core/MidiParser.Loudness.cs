@@ -84,12 +84,8 @@ public static partial class MidiParser
     public static double GetInstLufs(
         int instId,
         double? pitch = null,
-        bool forDucking = false,
         IReadOnlyDictionary<string, LoudnessProfileEntry>? profileDict = null)
     {
-        if (forDucking && GmPrograms.PercussionTransientInsts.Contains(instId))
-            return -25.0;
-
         var prof = profileDict ?? LoudnessProfile;
         string sId = instId.ToString();
         if (!prof.TryGetValue(sId, out var pData))

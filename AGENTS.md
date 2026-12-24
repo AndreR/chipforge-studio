@@ -2,7 +2,7 @@
 
 ## 0. Project Status & Change Discipline (Greenfield / Pre-Release)
 - **No Internal Backwards Compatibility:** This is an unreleased `v0.x` project with zero external callers. When changing internal interfaces, data formats, or logic, **remove** old signatures, legacy paths, shims, and fallback branches completely unless explicitly requested. Leaving compatibility code for old internal states is a defect. When upgrading internal binary store formats (e.g. `.sidseeds`), migrate existing local data files once via a lossless script rather than keeping legacy version reader fallbacks in production code.
-- **No Silent Simplifications:** Optimizations and refactors must functionally preserve all existing branches (`if`/`switch`/error paths) and edge cases. Existing test assertions in `tests/` may only be changed or relaxed with explicit user approval.
+- **No Silent Simplifications:** Optimizations and refactors must functionally preserve all existing branches (`if`/`switch`/error paths) and edge cases. Existing test assertions in `tests/` may only be changed or relaxed with explicit user approval. **When an existing test blocks a cleaner or better solution** (for example due to identical dummy fixtures or an outdated expectation), do **not** silently drop the improvement or keep a suboptimal design—actively raise it to the user with a clear recommendation.
 - **Stop on Conflict & Mandatory Proof:** If a requirement cannot be met without losing functionality, STOP and report the conflict. Never end code changes with vague success claims; state (1) removed legacy symbols/paths, (2) for any removed condition, which code now handles that case, and (3) exact output of the build/test commands run.
 
 ## Build & Test Verification
@@ -22,6 +22,12 @@
   ```
   OS-level FlaUI smoke tests are opt-in (`$env:RUN_FLAUI="1"`). Use pure UIA3 patterns (`Invoke`, `Toggle`, `SelectionItem.Select`, `Window.Close`) instead of `Keyboard.SendInput`/`Mouse.SendInput` (blocked by Windows UIPI). Owned Avalonia windows (`Show(owner)`) appear as UIA children of `mainWindow`, not `desktop`.
 - **Sequential `dotnet test` / `dotnet run`:** Never launch multiple `dotnet test` / `dotnet run` commands concurrently against `ChipForge.Core` / `ChipForge.Tests` (can trigger `MSBUILD : error MSB4166` child-node crashes); run them sequentially.
+- **Token & Context Hygiene (keep tool outputs compact without hiding warnings/errors):**
+  - Prefer compact CLI output that preserves every warning/error: `dotnet build ... --nologo -v minimal`, `dotnet test ... --no-build --logger "console;verbosity=minimal"` (with `-class` filter), `cargo build --message-format=short`, and `cargo test -q`.
+  - Redirect huge dumps (`ptxas`, SidFont autotune logs, audio-QA outputs, large `git diff`) to `scratch\*.log` and inspect only the summary and relevant lines via `Select-String` / `Get-Content -Tail`.
+  - Locate symbols with `Select-String` first and pass explicit `StartLine`/`EndLine` ranges to `read_file` instead of reading whole large files.
+  - Delegate broad codebase/log scans to `research` / `flash` subagents so raw outputs stay out of the main context; run `/compact` around 50–60% context usage (or start a fresh chat between distinct phases).
+- **Audio Quality Gate (`chipforge-audio-judge`):** Whenever modifying MIDI→SID conversion (`ConversionPipeline`, voice allocation, accompaniment, post-optimizers), `.sng` playback, or `.sidfont` synth/filter logic, load `.agents/skills/chipforge-audio-judge/SKILL.md` and verify before/after snapshots via `ChipForge.Tools.exe audio-judge` (`ab` / `sng` + `diff` / `corpus-diff`); never commit changes returning Exit Code `3` (`VITALITY_GUARDRAIL_BREACH`). Never call `read_file` on full-song `.wav` exports—always use the `CCF-1` Zoom 0..3 funnel (`slice --probe` for `3.2s` `24 kHz` WAV + `768×384` Set-of-Mark PNG).
 
 ## Architecture & Safety Boundaries
 - **Safe GUI / Unsafe Core:** `ChipForge.Gui` does **not** allow `unsafe` code. Place all `fixed` pointer / `NativeDsp` P/Invoke wrappers in `ChipForge.Core` (`AllowUnsafeBlocks=true`) and expose safe managed APIs to the GUI.

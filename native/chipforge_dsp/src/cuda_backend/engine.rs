@@ -6,7 +6,7 @@ use super::*;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 static CUDA_PROF_ENABLED: OnceLock<bool> = OnceLock::new();
 static PROF_SYNTH_US: AtomicU64 = AtomicU64::new(0);
@@ -15,6 +15,60 @@ static PROF_FEAT_US: AtomicU64 = AtomicU64::new(0);
 static PROF_FEAT_CALLS: AtomicU64 = AtomicU64::new(0);
 static PROF_LOSS_US: AtomicU64 = AtomicU64::new(0);
 static PROF_LOSS_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_STFT_MIX_US: AtomicU64 = AtomicU64::new(0);
+static PROF_STFT_MIX_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_ANALYTIC_US: AtomicU64 = AtomicU64::new(0);
+static PROF_ANALYTIC_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_DRUM_US: AtomicU64 = AtomicU64::new(0);
+static PROF_DRUM_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_HOST_PACK_US: AtomicU64 = AtomicU64::new(0);
+static PROF_HOST_PACK_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_MIX_US: AtomicU64 = AtomicU64::new(0);
+static PROF_MIX_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_STFT_BANK_US: AtomicU64 = AtomicU64::new(0);
+static PROF_STFT_BANK_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_SLOT_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static PROF_SLOT_WAIT_CALLS: AtomicU64 = AtomicU64::new(0);
+static PROF_SLOT_HELD_US: AtomicU64 = AtomicU64::new(0);
+static PROF_MAX_CONC_SLOTS: AtomicU64 = AtomicU64::new(0);
+static PROF_CONC_SUM: AtomicU64 = AtomicU64::new(0);
+static PROF_CONC_SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn print_cuda_prof_line() {
+    let cs = PROF_CONC_SAMPLES.load(Ordering::Relaxed);
+    let avg_conc = if cs > 0 {
+        PROF_CONC_SUM.load(Ordering::Relaxed) as f64 / cs as f64
+    } else {
+        0.0
+    };
+    eprintln!(
+        "[CUDA_PROF] synth({}):{:.1}ms feat({}):{:.1}ms loss({}):{:.1}ms stft_mix({}):{:.1}ms analytic({}):{:.1}ms drum({}):{:.1}ms | pack({}):{:.1}ms mix({}):{:.1}ms stft_bank({}):{:.1}ms slot_wait({}):{:.1}ms slot_held:{:.1}ms conc(avg={:.2},max={})",
+        PROF_SYNTH_CALLS.load(Ordering::Relaxed),
+        PROF_SYNTH_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_FEAT_CALLS.load(Ordering::Relaxed),
+        PROF_FEAT_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_LOSS_CALLS.load(Ordering::Relaxed),
+        PROF_LOSS_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_STFT_MIX_CALLS.load(Ordering::Relaxed),
+        PROF_STFT_MIX_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_ANALYTIC_CALLS.load(Ordering::Relaxed),
+        PROF_ANALYTIC_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_DRUM_CALLS.load(Ordering::Relaxed),
+        PROF_DRUM_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_HOST_PACK_CALLS.load(Ordering::Relaxed),
+        PROF_HOST_PACK_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_MIX_CALLS.load(Ordering::Relaxed),
+        PROF_MIX_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_STFT_BANK_CALLS.load(Ordering::Relaxed),
+        PROF_STFT_BANK_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_SLOT_WAIT_CALLS.load(Ordering::Relaxed),
+        PROF_SLOT_WAIT_US.load(Ordering::Relaxed) as f64 / 1e3,
+        PROF_SLOT_HELD_US.load(Ordering::Relaxed) as f64 / 1e3,
+        avg_conc,
+        PROF_MAX_CONC_SLOTS.load(Ordering::Relaxed),
+    );
+}
 
 #[inline]
 fn cuda_prof_enabled() -> bool {
@@ -39,7 +93,7 @@ impl CudaStreamSlot {
         is_6581: bool,
         aa_decimation: bool,
         peak_norm: bool,
-    ) -> Result<(CUdeviceptr, CUdeviceptr), String> {
+    ) -> Result<(CUdeviceptr, CUdeviceptr, CUdeviceptr), String> {
         let batch_size = jobs.len();
         let max_frames = n_frames.max(1);
         let spf = samples_per_frame.max(1);
@@ -58,19 +112,20 @@ impl CudaStreamSlot {
             .checked_mul(n_out_samples)
             .ok_or_else(|| "CUDA batch output sample count overflow".to_string())?;
 
+        let pack_t0 = cuda_prof_enabled().then(Instant::now);
         {
             let hs = &mut self.host_scratch;
-            hs.ctrl.resize(total_frames, 0);
-            hs.freq.resize(total_frames, 0);
-            hs.pw.resize(total_frames, 0x0800);
-            hs.ad.resize(total_frames, 0);
-            hs.sr.resize(total_frames, 0);
-            hs.cut.resize(total_frames, 0xFF);
-            hs.res.resize(total_frames, 0);
-            hs.fmode.resize(total_frames, 0x90);
-            hs.flags.resize(batch_size, 0);
-            hs.rm.resize(batch_size, 1.0);
-            hs.n_frames.resize(batch_size, max_frames as i32);
+            hs.ctrl.resize_pinned(&engine.api, total_frames, 0);
+            hs.freq.resize_pinned(&engine.api, total_frames, 0);
+            hs.pw.resize_pinned(&engine.api, total_frames, 0x0800);
+            hs.ad.resize_pinned(&engine.api, total_frames, 0);
+            hs.sr.resize_pinned(&engine.api, total_frames, 0);
+            hs.cut.resize_pinned(&engine.api, total_frames, 0xFF);
+            hs.res.resize_pinned(&engine.api, total_frames, 0);
+            hs.fmode.resize_pinned(&engine.api, total_frames, 0x90);
+            hs.flags.resize_pinned(&engine.api, batch_size, 0);
+            hs.rm.resize_pinned(&engine.api, batch_size, 1.0);
+            hs.n_frames.resize_pinned(&engine.api, batch_size, max_frames as i32);
 
             for i in 0..batch_size {
                 let job = &jobs[order.map_or(i, |o| o[i])];
@@ -112,6 +167,10 @@ impl CudaStreamSlot {
                 hs.n_frames[i] = job_nf as i32;
             }
         }
+        if let Some(t0) = pack_t0 {
+            PROF_HOST_PACK_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_HOST_PACK_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
 
         let d_ctrl = self.dev_scratch.ctrl.ensure(&engine.api, total_frames)?;
         let d_freq = self
@@ -143,6 +202,10 @@ impl CudaStreamSlot {
         let d_ep = self
             .dev_scratch
             .ep
+            .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
+        let d_raw_pk = self
+            .dev_scratch
+            .raw_pk
             .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
 
         unsafe {
@@ -195,6 +258,7 @@ impl CudaStreamSlot {
             let mut arg_n_frames = d_n_frames;
             let mut arg_out = d_out;
             let mut arg_ep = d_ep;
+            let mut arg_raw_pk = d_raw_pk;
             let mut arg_batch = batch_size as i32;
             let mut arg_max_frames = max_frames as i32;
             let mut arg_spf = spf as i32;
@@ -204,7 +268,7 @@ impl CudaStreamSlot {
             let mut arg_out_note_stride = n_out_samples as i32;
             let mut arg_out_sample_stride = 1i32;
 
-            let mut params: [*mut c_void; 23] = [
+            let mut params: [*mut c_void; 24] = [
                 (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ctrl) as *mut CUdeviceptr as *mut c_void,
@@ -220,6 +284,7 @@ impl CudaStreamSlot {
                 (&mut arg_n_frames) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ep) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_raw_pk) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_batch) as *mut i32 as *mut c_void,
                 (&mut arg_max_frames) as *mut i32 as *mut c_void,
                 (&mut arg_spf) as *mut i32 as *mut c_void,
@@ -256,9 +321,16 @@ impl CudaStreamSlot {
                 let _ = engine.sync_stream(stream, "prof_post_synth");
                 PROF_SYNTH_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
                 PROF_SYNTH_CALLS.fetch_add(1, Ordering::Relaxed);
+            } else if cfg!(windows) && engine.active_slots.load(Ordering::Relaxed) > 1 {
+                // On Windows WDDM, draining the fused synth kernel before queueing
+                // mix/feat/loss across concurrent streams avoids severe tail-latency stalls
+                // (applies whenever active_slots > 1, regardless of block_dim;
+                // w=4: 58.75s -> 40.06s, w=2: 77.79s -> 61.09s; w=1 stays un-synced at 101.18s;
+                // note CHIPFORGE_CUDA_PROF=1 always syncs pre/post for isolated kernel timing).
+                engine.sync_stream(stream, "sync(post_synth_pace)")?;
             }
         }
-        Ok((d_out, d_ep))
+        Ok((d_out, d_ep, d_raw_pk))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -277,7 +349,7 @@ impl CudaStreamSlot {
         aa_decimation: bool,
         trim_test_f0_default: bool,
         peak_norm: bool,
-    ) -> Result<CUdeviceptr, String> {
+    ) -> Result<(CUdeviceptr, CUdeviceptr), String> {
         let batch_size = filter_frames.len();
         let n_dry_bufs = dry_wavs.len().max(1);
         let max_frames = n_frames.max(1);
@@ -306,10 +378,10 @@ impl CudaStreamSlot {
 
         {
             let hs = &mut self.host_scratch;
-            hs.cut.resize(total_frames, 0xFF);
-            hs.res.resize(total_frames, 0);
-            hs.fmode.resize(total_frames, 0x90);
-            hs.flags.resize(batch_size, 0);
+            hs.cut.resize_pinned(&engine.api, total_frames, 0xFF);
+            hs.res.resize_pinned(&engine.api, total_frames, 0);
+            hs.fmode.resize_pinned(&engine.api, total_frames, 0x90);
+            hs.flags.resize_pinned(&engine.api, batch_size, 0);
 
             for (i, (cut, res, fmode, voice_filtered)) in filter_frames.iter().enumerate() {
                 let base = i * max_frames;
@@ -357,13 +429,16 @@ impl CudaStreamSlot {
             .dev_scratch
             .out
             .ensure(&engine.api, total_out * std::mem::size_of::<f32>())?;
+        let d_raw_pk = self
+            .dev_scratch
+            .raw_pk
+            .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
 
         let dry_src_ptr = if dry_wavs.len() == 1 && dry_wavs[0].len() >= expected_dry {
             dry_wavs[0].as_ptr()
         } else {
             let dp = &mut self.host_scratch.dry_pad;
-            dp.clear();
-            dp.resize(total_dry, 0.0);
+            dp.resize_pinned_filled(&engine.api, total_dry, 0.0);
             for (bi, dw) in dry_wavs.iter().enumerate() {
                 let off = bi * expected_dry;
                 let copy_n = dw.len().min(expected_dry);
@@ -401,6 +476,7 @@ impl CudaStreamSlot {
             let mut arg_flags = d_flags;
             let mut arg_note_n_frames: CUdeviceptr = 0;
             let mut arg_out = d_out;
+            let mut arg_raw_pk = d_raw_pk;
             let mut arg_batch = batch_size as i32;
             let mut arg_max_frames = max_frames as i32;
             let mut arg_spf = spf as i32;
@@ -416,7 +492,7 @@ impl CudaStreamSlot {
             let mut arg_out_note_stride = n_out_samples as i32;
             let mut arg_out_sample_stride = 1i32;
 
-            let mut params: [*mut c_void; 20] = [
+            let mut params: [*mut c_void; 21] = [
                 (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_dry) as *mut CUdeviceptr as *mut c_void,
@@ -427,6 +503,7 @@ impl CudaStreamSlot {
                 (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_note_n_frames) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_raw_pk) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_batch) as *mut i32 as *mut c_void,
                 (&mut arg_max_frames) as *mut i32 as *mut c_void,
                 (&mut arg_spf) as *mut i32 as *mut c_void,
@@ -459,7 +536,7 @@ impl CudaStreamSlot {
                 ),
             )?;
         }
-        Ok(d_out)
+        Ok((d_out, d_raw_pk))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -468,6 +545,7 @@ impl CudaStreamSlot {
         engine: &CudaResidEngine,
         d_samples: CUdeviceptr,
         d_ep: CUdeviceptr,
+        d_raw_peaks: CUdeviceptr,
         env_peak_scalar: f32,
         midi_pitches: &[i32],
         gate_secs: &[Option<f64>],
@@ -475,7 +553,7 @@ impl CudaStreamSlot {
         batch_size: usize,
         n_out_samples: usize,
         sample_rate: u32,
-    ) -> Result<CUdeviceptr, String> {
+    ) -> Result<(CUdeviceptr, Arc<OwnedGpuBuf>), String> {
         let fn_feat = engine
             .fn_extract_features
             .ok_or_else(|| "CUDA PTX lacks resid_fp_extract_features_batch".to_string())?;
@@ -493,11 +571,14 @@ impl CudaStreamSlot {
             ));
         }
 
-        let d_masks = {
+        let masks_buf = {
             let mut mc = engine
                 .masks
                 .lock()
                 .map_err(|_| "CUDA masks mutex poisoned".to_string())?;
+            if midi_pitches.is_empty() || gate_secs.is_empty() {
+                return Err("CUDA extract_features_to_device requires non-empty midi_pitches and gate_secs".to_string());
+            }
             let hs = &mut self.host_scratch;
             hs.mask_indices.clear();
             hs.mask_indices.reserve(batch_size);
@@ -513,8 +594,10 @@ impl CudaStreamSlot {
                     None => -1.0f32,
                 };
             }
-            mc.upload_if_needed(&engine.api, engine.ctx)?
+            let on_oom = || engine.reclaim_for_pressure();
+            mc.upload_if_needed(&engine.alloc, &engine.api, engine.ctx, Some(&on_oom))?
         };
+        let d_masks = masks_buf.ptr;
 
         unsafe {
             engine
@@ -531,6 +614,9 @@ impl CudaStreamSlot {
             .gate_sec
             .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
         let d_patch_flags: CUdeviceptr = if let Some(pf) = patch_flags {
+            if pf.is_empty() {
+                return Err("CUDA extract_features_to_device received empty patch_flags slice".to_string());
+            }
             let hs = &mut self.host_scratch;
             hs.patch_flags.resize(batch_size, RESID_PATCH_FLAG_IS_REF);
             for i in 0..batch_size {
@@ -593,8 +679,9 @@ impl CudaStreamSlot {
             let mut arg_stride = n_out_samples as i32;
             let mut arg_ep_scalar = env_peak_scalar;
             let mut arg_patch_flags = d_patch_flags;
+            let mut arg_raw_peaks = d_raw_peaks;
 
-            let mut params: [*mut c_void; 12] = [
+            let mut params: [*mut c_void; 13] = [
                 (&mut arg_samples) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ep) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_gate) as *mut CUdeviceptr as *mut c_void,
@@ -607,12 +694,18 @@ impl CudaStreamSlot {
                 (&mut arg_stride) as *mut i32 as *mut c_void,
                 (&mut arg_ep_scalar) as *mut f32 as *mut c_void,
                 (&mut arg_patch_flags) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_raw_peaks) as *mut CUdeviceptr as *mut c_void,
             ];
 
             let prof_t0 = if cuda_prof_enabled() {
                 let _ = engine.sync_stream(stream, "prof_pre_feat");
                 Some(Instant::now())
             } else {
+                if cfg!(windows) && engine.active_slots.load(Ordering::Relaxed) > 1 {
+                    // On Windows WDDM, draining prior htod(fixed_wavs)/mix launches before
+                    // extract_features prevents multi-stream queue convoying (w=16: -8s).
+                    engine.sync_stream(stream, "sync(pre_feat_pace)")?;
+                }
                 None
             };
             api.check(
@@ -635,9 +728,11 @@ impl CudaStreamSlot {
                 let _ = engine.sync_stream(stream, "prof_post_feat");
                 PROF_FEAT_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
                 PROF_FEAT_CALLS.fetch_add(1, Ordering::Relaxed);
+            } else if cfg!(windows) && engine.active_slots.load(Ordering::Relaxed) > 1 {
+                engine.sync_stream(stream, "sync(post_feat_pace)")?;
             }
         }
-        Ok(d_out_feats)
+        Ok((d_out_feats, masks_buf))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -646,6 +741,7 @@ impl CudaStreamSlot {
         engine: &CudaResidEngine,
         d_samples: CUdeviceptr,
         d_ep: CUdeviceptr,
+        d_raw_peaks: CUdeviceptr,
         env_peak_scalar: f32,
         midi_pitches: &[i32],
         gate_secs: &[Option<f64>],
@@ -661,10 +757,11 @@ impl CudaStreamSlot {
             }
         }
         let t_start = if trace { Some(Instant::now()) } else { None };
-        let d_out_feats = self.extract_features_to_device(
+        let (d_out_feats, _masks_buf) = self.extract_features_to_device(
             engine,
             d_samples,
             d_ep,
+            d_raw_peaks,
             env_peak_scalar,
             midi_pitches,
             gate_secs,
@@ -720,6 +817,7 @@ impl CudaStreamSlot {
         engine: &CudaResidEngine,
         d_cand_feats: CUdeviceptr,
         d_ref_feats: CUdeviceptr,
+        ref_ptrs: Option<&[u64]>,
         loss_jobs: &[PatchLossJobGpu],
     ) -> Result<(), String> {
         let n_jobs = loss_jobs.len();
@@ -732,11 +830,30 @@ impl CudaStreamSlot {
         let jobs_bytes = n_jobs * std::mem::size_of::<PatchLossJobGpu>();
         let f32_bytes = n_jobs * std::mem::size_of::<f32>();
         let d_loss_jobs = self.dev_scratch.loss_jobs.ensure(&engine.api, jobs_bytes)?;
+        let d_ref_ptrs: CUdeviceptr = if let Some(ptrs) = ref_ptrs {
+            debug_assert!(!ptrs.is_empty(), "ref_ptrs must be non-empty when provided");
+            let ptrs_bytes = ptrs.len() * std::mem::size_of::<u64>();
+            let dp = self.dev_scratch.ref_ptrs.ensure(&engine.api, ptrs_bytes)?;
+            unsafe {
+                engine.htod_async(
+                    dp,
+                    ptrs.as_ptr() as *const c_void,
+                    ptrs_bytes,
+                    self.stream,
+                    "htod(ref_ptrs)",
+                )?;
+            }
+            dp
+        } else {
+            0
+        };
         let d_out_losses = self.dev_scratch.out_losses.ensure(&engine.api, f32_bytes)?;
         let d_out_weights = self.dev_scratch.out_weights.ensure(&engine.api, f32_bytes)?;
+        let d_out_fine_am = self.dev_scratch.out_fine_am.ensure(&engine.api, f32_bytes)?;
 
-        self.host_scratch.out_losses.resize(n_jobs, 0.0);
-        self.host_scratch.out_weights.resize(n_jobs, 0.0);
+        self.host_scratch.out_losses.resize_pinned(&engine.api, n_jobs, 0.0);
+        self.host_scratch.out_weights.resize_pinned(&engine.api, n_jobs, 0.0);
+        self.host_scratch.out_fine_am.resize_pinned(&engine.api, n_jobs, 0.0);
 
         unsafe {
             let api = &engine.api;
@@ -751,17 +868,21 @@ impl CudaStreamSlot {
 
             let mut arg_cand = d_cand_feats;
             let mut arg_ref = d_ref_feats;
+            let mut arg_ref_ptrs = d_ref_ptrs;
             let mut arg_jobs = d_loss_jobs;
             let mut arg_out_l = d_out_losses;
             let mut arg_out_w = d_out_weights;
+            let mut arg_out_fam = d_out_fine_am;
             let mut arg_n = n_jobs as i32;
 
-            let mut params: [*mut c_void; 6] = [
+            let mut params: [*mut c_void; 8] = [
                 (&mut arg_cand) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ref) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_ref_ptrs) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_jobs) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out_l) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out_w) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_out_fam) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_n) as *mut i32 as *mut c_void,
             ];
 
@@ -804,19 +925,18 @@ impl CudaStreamSlot {
                 stream,
                 "dtoh(out_weights)",
             )?;
+            engine.dtoh_async(
+                self.host_scratch.out_fine_am.as_mut_ptr() as *mut c_void,
+                d_out_fine_am,
+                f32_bytes,
+                stream,
+                "dtoh(out_fine_am)",
+            )?;
             engine.sync_stream(stream, "sync(eval_loss)")?;
             if let Some(t0) = prof_t0 {
                 PROF_LOSS_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
-                let lc = PROF_LOSS_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
-                eprintln!(
-                    "[CUDA_PROF] synth({}):{:.1}ms feat({}):{:.1}ms loss({}):{:.1}ms",
-                    PROF_SYNTH_CALLS.load(Ordering::Relaxed),
-                    PROF_SYNTH_US.load(Ordering::Relaxed) as f64 / 1e3,
-                    PROF_FEAT_CALLS.load(Ordering::Relaxed),
-                    PROF_FEAT_US.load(Ordering::Relaxed) as f64 / 1e3,
-                    lc,
-                    PROF_LOSS_US.load(Ordering::Relaxed) as f64 / 1e3,
-                );
+                PROF_LOSS_CALLS.fetch_add(1, Ordering::Relaxed);
+                print_cuda_prof_line();
             }
         }
         Ok(())
@@ -837,7 +957,7 @@ impl CudaStreamSlot {
         is_6581: bool,
         aa_decimation: bool,
         peak_norm: bool,
-    ) -> Result<(CUdeviceptr, CUdeviceptr), String> {
+    ) -> Result<(CUdeviceptr, CUdeviceptr, CUdeviceptr), String> {
         let fn_shared = engine
             .fn_shared_filter
             .ok_or_else(|| "CUDA PTX lacks resid_fp_shared_filter_batch".to_string())?;
@@ -867,10 +987,10 @@ impl CudaStreamSlot {
             let hs = &mut self.host_scratch;
             hs.shared_specs.clear();
             hs.shared_specs.reserve(batch_size);
-            hs.cut.resize(total_frames, 0xFF);
-            hs.res.resize(total_frames, 0);
-            hs.fmode.resize(total_frames, 0x90);
-            hs.ep.resize(batch_size, 0.0);
+            hs.cut.resize_pinned(&engine.api, total_frames, 0xFF);
+            hs.res.resize_pinned(&engine.api, total_frames, 0);
+            hs.fmode.resize_pinned(&engine.api, total_frames, 0x90);
+            hs.ep.resize_pinned(&engine.api, batch_size, 0.0);
 
             for (i, j) in shared_jobs.iter().enumerate() {
                 let base = i * max_frames;
@@ -927,6 +1047,10 @@ impl CudaStreamSlot {
             .dev_scratch
             .out
             .ensure(&engine.api, total_out * std::mem::size_of::<f32>())?;
+        let d_raw_pk = self
+            .dev_scratch
+            .raw_pk
+            .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
 
         unsafe {
             let api = &engine.api;
@@ -954,6 +1078,7 @@ impl CudaStreamSlot {
             let mut arg_res = d_res;
             let mut arg_fmode = d_fmode;
             let mut arg_out = d_out;
+            let mut arg_raw_pk = d_raw_pk;
             let mut arg_batch = batch_size as i32;
             let mut arg_max_frames = max_frames as i32;
             let mut arg_spf = spf as i32;
@@ -965,7 +1090,7 @@ impl CudaStreamSlot {
             let mut arg_out_note_stride = n_out_samples as i32;
             let mut arg_out_sample_stride = 1i32;
 
-            let mut params: [*mut c_void; 20] = [
+            let mut params: [*mut c_void; 21] = [
                 (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_v1) as *mut CUdeviceptr as *mut c_void,
@@ -976,6 +1101,7 @@ impl CudaStreamSlot {
                 (&mut arg_res) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_fmode) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_raw_pk) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_batch) as *mut i32 as *mut c_void,
                 (&mut arg_max_frames) as *mut i32 as *mut c_void,
                 (&mut arg_spf) as *mut i32 as *mut c_void,
@@ -1008,7 +1134,7 @@ impl CudaStreamSlot {
                 ),
             )?;
         }
-        Ok((d_out, d_ep))
+        Ok((d_out, d_ep, d_raw_pk))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1019,14 +1145,13 @@ impl CudaStreamSlot {
         batch_size: usize,
         n_out_samples: usize,
         sample_rate: u32,
-        recycled_idx: Option<usize>,
-    ) -> Result<(usize, CUdeviceptr, CUdeviceptr, CUdeviceptr, usize, usize, usize), String> {
+    ) -> Result<(OwnedGpuBuf, OwnedGpuBuf, OwnedGpuBuf, usize, usize, usize), String> {
         let fn_stft = engine
             .fn_extract_stft
             .ok_or_else(|| "CUDA PTX lacks resid_fp_extract_stft_batch".to_string())?;
         let sr = sample_rate.max(8000);
 
-        let (mask_idx, m_main, n_bins, hop, win_len, d_masks) = {
+        let (mask_idx, m_main, n_bins, hop, win_len, masks_buf) = {
             let mut mc = engine
                 .masks
                 .lock()
@@ -1036,9 +1161,11 @@ impl CudaStreamSlot {
             let nb = mc.h_masks[idx].n_bins as usize;
             let hp = mc.h_masks[idx].hop as usize;
             let wl = mc.h_masks[idx].win_len as usize;
-            let dm = mc.upload_if_needed(&engine.api, engine.ctx)?;
+            let on_oom = || engine.reclaim_for_pressure();
+            let dm = mc.upload_if_needed(&engine.alloc, &engine.api, engine.ctx, Some(&on_oom))?;
             (idx, m, nb, hp, wl, dm)
         };
+        let d_masks = masks_buf.ptr;
         let n_frames = if n_out_samples >= win_len {
             ((n_out_samples - win_len) / hop + 1).min(RESID_FEAT_MAX_FRAMES)
         } else {
@@ -1069,39 +1196,20 @@ impl CudaStreamSlot {
         let stats_floats = batch_size * 2;
         let stats_bytes = stats_floats * 4;
 
-        let (slot_idx, d_stft, d_rms, d_stats) = {
-            let mut vp = engine
-                .vram_pools
-                .lock()
-                .map_err(|_| "CUDA VRAM pool mutex poisoned".to_string())?;
-            let idx = match recycled_idx {
-                Some(i) if i < vp.vram_stft_slots.len() => i,
-                _ => {
-                    vp.vram_stft_slots.push((
-                        GpuBuffer::empty(),
-                        GpuBuffer::empty(),
-                        GpuBuffer::empty(),
-                    ));
-                    vp.vram_stft_slots.len() - 1
-                }
-            };
-            unsafe {
-                vp.trim_to_budget(
-                    &engine.api,
-                    &engine.recycled_stft_slots,
-                    &engine.recycled_dry_slots,
-                    engine.vram_pool_budget_bytes,
-                    Some(idx),
-                    None,
-                );
-            }
-            let ds = vp.vram_stft_slots[idx].0.ensure(&engine.api, stft_bytes)?;
-            let dr = vp.vram_stft_slots[idx].1.ensure(&engine.api, rms_bytes)?;
-            let dt = vp.vram_stft_slots[idx].2.ensure(&engine.api, stats_bytes)?;
-            (idx, ds, dr, dt)
-        };
+        let reclaim = || engine.reclaim_for_pressure();
+        engine.maybe_reclaim_for_pressure(stft_bytes.saturating_add(rms_bytes).saturating_add(stats_bytes));
+        let stft_buf = engine
+            .alloc
+            .alloc_pooled_owned(self.stream, stft_bytes, Some(&reclaim))?;
+        let rms_buf = engine
+            .alloc
+            .alloc_pooled_owned(self.stream, rms_bytes, Some(&reclaim))?;
+        let stats_buf = engine
+            .alloc
+            .alloc_pooled_owned(self.stream, stats_bytes, Some(&reclaim))?;
+        let (d_stft, d_rms, d_stats) = (stft_buf.ptr, rms_buf.ptr, stats_buf.ptr);
 
-        self.host_scratch.out_weights.resize(stats_floats, 0.0);
+        self.host_scratch.out_weights.resize_pinned(&engine.api, stats_floats, 0.0);
 
         unsafe {
             let api = &engine.api;
@@ -1166,7 +1274,7 @@ impl CudaStreamSlot {
             engine.sync_stream(stream, "sync(extract_stft)")?;
         }
 
-        Ok((slot_idx, d_stft, d_rms, d_stats, n_frames, n_bins, m_main))
+        Ok((stft_buf, rms_buf, stats_buf, n_frames, n_bins, m_main))
     }
 
     pub(super) fn eval_drum_loss_from_device(
@@ -1188,8 +1296,9 @@ impl CudaStreamSlot {
         let out_bytes = n_jobs * std::mem::size_of::<f32>();
         let d_jobs = self.dev_scratch.drum_jobs.ensure(&engine.api, jobs_bytes)?;
         let d_out = self.dev_scratch.out_losses.ensure(&engine.api, out_bytes)?;
-        self.host_scratch.out_losses.resize(n_jobs, 0.0);
+        self.host_scratch.out_losses.resize_pinned(&engine.api, n_jobs, 0.0);
 
+        let prof_t0 = cuda_prof_enabled().then(Instant::now);
         unsafe {
             let api = &engine.api;
             let stream = self.stream;
@@ -1236,6 +1345,11 @@ impl CudaStreamSlot {
                 "dtoh(drum_losses)",
             )?;
             engine.sync_stream(stream, "sync(eval_drum_loss)")?;
+            if let Some(t0) = prof_t0 {
+                PROF_DRUM_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                PROF_DRUM_CALLS.fetch_add(1, Ordering::Relaxed);
+                print_cuda_prof_line();
+            }
         }
         Ok(self.host_scratch.out_losses[..n_jobs].to_vec())
     }
@@ -1271,18 +1385,17 @@ pub struct CudaResidEngine {
     pub(super) fn_eval_drum_loss: Option<CUfunction>,
     pub(super) d_tables_8580: CUdeviceptr,
     pub(super) d_tables_6581: CUdeviceptr,
+    pub(super) alloc: Arc<GpuAllocator>,
     pub(super) masks: Mutex<MaskCache>,
     pub(super) refs: Mutex<RefCaches>,
-    pub(super) vram_pools: Mutex<VramSlotPools>,
-    pub(super) vram_pool_budget_bytes: usize,
     pub(super) slots: Vec<Mutex<CudaStreamSlot>>,
+    pub(super) active_slots: AtomicUsize,
     pub(super) slot_cursor: AtomicUsize,
-    pub(super) recycled_dry_slots: Arc<Mutex<Vec<usize>>>,
-    pub(super) recycled_stft_slots: Arc<Mutex<Vec<usize>>>,
     pub(super) mb_state: Mutex<MicroBatchState>,
     pub(super) mb_leader_cv: Condvar,
     pub(super) epoch_start: Instant,
     pub(super) last_concurrent_ms: AtomicU64,
+    pub(super) last_idle_sweep_ms: AtomicU64,
     pub(super) mb_launches: AtomicU64,
     pub(super) mb_total_jobs: AtomicU64,
 }
@@ -1290,29 +1403,48 @@ pub struct CudaResidEngine {
 unsafe impl Send for CudaResidEngine {}
 
 pub(super) struct AcquiredSlot<'a> {
-    guard: std::sync::MutexGuard<'a, CudaStreamSlot>,
-    api: &'a CudaDriverApi,
+    guard: Option<std::sync::MutexGuard<'a, CudaStreamSlot>>,
+    engine: &'a CudaResidEngine,
+    acquired_at: Option<Instant>,
 }
 
 impl<'a> std::ops::Deref for AcquiredSlot<'a> {
     type Target = CudaStreamSlot;
     fn deref(&self) -> &Self::Target {
-        &self.guard
+        self.guard.as_ref().expect("AcquiredSlot guard taken")
     }
 }
 
 impl<'a> std::ops::DerefMut for AcquiredSlot<'a> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.guard
+        self.guard.as_mut().expect("AcquiredSlot guard taken")
     }
 }
 
 impl<'a> Drop for AcquiredSlot<'a> {
     fn drop(&mut self) {
-        unsafe {
-            self.guard.dev_scratch.trim_oversized(self.api);
+        if let Some(mut g) = self.guard.take() {
+            // Ensure any in-flight async DMA/kernel on error or panic completes before
+            // trimming pinned host buffers or letting another worker reuse this stream slot.
+            if !g.stream.is_null() {
+                if let Some(sync_fn) = self.engine.api.cu_stream_synchronize {
+                    unsafe {
+                        let _ = (self.engine.api.cu_ctx_set_current)(self.engine.ctx);
+                        let _ = sync_fn(g.stream);
+                    }
+                }
+            }
+            g.last_used = Instant::now();
+            unsafe {
+                g.host_scratch.trim_oversized(&self.engine.api);
+            }
+            drop(g);
         }
-        self.guard.host_scratch.trim_oversized();
+        self.engine.active_slots.fetch_sub(1, Ordering::Relaxed);
+        if let Some(t0) = self.acquired_at {
+            PROF_SLOT_HELD_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+        self.engine.maybe_sweep_idle();
     }
 }
 unsafe impl Sync for CudaResidEngine {}
@@ -1332,18 +1464,21 @@ impl Drop for CudaResidEngine {
                         }
                         slot.stream = std::ptr::null_mut();
                     }
-                    slot.host_scratch.out_feats.free(&self.api);
-                    slot.dev_scratch.free_all(&self.api);
+                    slot.host_scratch.free_pinned(&self.api);
+                    slot.dev_scratch.free_sync_all(&self.api);
                 }
             }
             if let Ok(mut mc) = self.masks.lock() {
-                mc.free_all(&self.api);
+                mc.clear();
             }
             if let Ok(mut rc) = self.refs.lock() {
-                rc.free_all(&self.api);
+                rc.clear();
             }
-            if let Ok(mut vp) = self.vram_pools.lock() {
-                vp.free_all(&self.api);
+            self.alloc.trim_pool_to_zero();
+            // Serialize teardown against any surviving `OwnedGpuBuf::drop` before destroying ctx / unloading nvcuda.dll.
+            let mut teardown_guard = self.alloc.lifecycle.write().ok();
+            if let Some(ref mut alive) = teardown_guard {
+                **alive = false;
             }
             if self.d_tables_8580 != 0 {
                 let _ = (self.api.cu_mem_free)(self.d_tables_8580);
@@ -1409,14 +1544,14 @@ fn analytic_mix_vib_penalty(
         let half_ticks = vib_cmp + 2.0;
         let rate_hz = tick_fps / (2.0 * half_ticks);
         let peak_cents = 50.0 * half_ticks / ((1u32 << vib_shift) as f64);
-        let rms_cents = (0.573 * peak_cents * active_frac.sqrt()).min(60.0);
-        let p95_dev = (0.95 * peak_cents * active_frac.sqrt()).min(60.0);
+        let rms_cents = (0.573 * peak_cents * active_frac.sqrt()).min(240.0);
+        let p95_dev = (0.95 * peak_cents * active_frac.sqrt()).min(240.0);
         if (1.8..=9.0).contains(&rate_hz) {
             let win_frac = (active_sec / 0.24).clamp(0.0, 1.0);
-            let max_win = (0.573 * peak_cents * win_frac.sqrt()).min(60.0).max(rms_cents);
+            let max_win = (0.573 * peak_cents * win_frac.sqrt()).min(240.0).max(rms_cents);
             let late_frac = ((span_sec - vib_delay_sec.max(span_sec * 0.5)) / (span_sec * 0.5).max(0.05))
                 .clamp(0.0, 1.0);
-            let late_vib = (0.573 * peak_cents * late_frac.sqrt()).min(60.0);
+            let late_vib = (0.573 * peak_cents * late_frac.sqrt()).min(240.0);
             (rms_cents, max_win, late_vib, 0.0, p95_dev, rate_hz)
         } else if rate_hz > 9.0 && rate_hz <= 24.0 {
             (0.0, 0.0, 0.0, rms_cents, p95_dev, rate_hz)
@@ -1428,14 +1563,12 @@ fn analytic_mix_vib_penalty(
     };
 
     let ref_sust = ref_f.sust_vib_cents as f64;
-    let vib_active = ref_sust >= 6.0
-        || cand_sust_vib >= 6.0
-        || ref_f.max_win_vib_cents >= 6.0
-        || cand_max_win_vib >= 6.0
-        || ref_f.p95_pitch_dev_cents >= 6.0
-        || cand_p95_dev >= 6.0
-        || ref_f.fast_vib_cents >= 6.0
-        || cand_fast_vib >= 6.0;
+    let vib_active = ref_sust > 0.0
+        || cand_sust_vib > 0.0
+        || ref_f.max_win_vib_cents > 0.0
+        || cand_max_win_vib > 0.0
+        || ref_f.p95_pitch_dev_cents > 0.0
+        || cand_p95_dev > 0.0;
     if !vib_active {
         return 0.0;
     }
@@ -1597,15 +1730,19 @@ impl CudaResidEngine {
             let fn_analytic_filter_loss = get_fn(b"resid_fp_analytic_filter_loss_batch\0");
             let fn_eval_drum_loss = get_fn(b"resid_fp_eval_drum_loss_batch\0");
 
-            // Request 100% shared memory carveout (100 KB on SM 8.9) for high-SMEM blocks
+            // Request shared memory carveout on SM 8.9 for high-SMEM blocks (avoid cutting L1 on 64 B kernels).
             if let (Some(fn_feat), Some(set_attr)) = (fn_extract_features, api.cu_func_set_attribute) {
                 let _ = set_attr(fn_feat, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
             }
             if let (Some(fn_drum), Some(set_attr)) = (fn_eval_drum_loss, api.cu_func_set_attribute) {
                 let _ = set_attr(fn_drum, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
             }
-            if let (Some(fn_8580_1x), Some(set_attr)) = (fn_fused_8580_1x, api.cu_func_set_attribute) {
-                let _ = set_attr(fn_8580_1x, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 100);
+            // 2 blocks × 22,828 B = 45,656 B: 50% carveout (~64 KB SMEM / ~64 KB L1) gives headroom without starving L1.
+            if let (Some(fn_mix), Some(set_attr)) = (fn_mix_stft_loss, api.cu_func_set_attribute) {
+                let _ = set_attr(fn_mix, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 50);
+            }
+            if let (Some(fn_an), Some(set_attr)) = (fn_analytic_filter_loss, api.cu_func_set_attribute) {
+                let _ = set_attr(fn_an, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, 50);
             }
 
             let (
@@ -1667,19 +1804,48 @@ impl CudaResidEngine {
                 return None;
             }
 
-            let vram_pool_budget_bytes = if let Some(get_info) = api.cu_mem_get_info {
-                let mut free_b: usize = 0;
-                let mut total_b: usize = 0;
-                if get_info(&mut free_b, &mut total_b) == CUDA_SUCCESS && total_b > 0 {
-                    (total_b / 3).clamp(512 * 1024 * 1024, 12 * 1024 * 1024 * 1024)
+            // Enable native CUDA 11.2+ stream-ordered default memory pool when supported.
+            // `release_threshold = u64::MAX` keeps blocks warm across concurrent streams during active bursts;
+            // explicit `cuMemPoolTrimTo(pool, 0)` on idle sweeps / VRAM pressure returns physical VRAM to WDDM.
+            let pool: Option<CUmemoryPool> = {
+                let mut supported: i32 = 0;
+                let has_attr = (api.cu_device_get_attribute)(
+                    &mut supported,
+                    CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED,
+                    dev,
+                ) == CUDA_SUCCESS
+                    && supported != 0;
+                if has_attr {
+                    if let (Some(get_pool), Some(set_attr), Some(_trim), Some(_aa), Some(_fa)) = (
+                        api.cu_device_get_default_mem_pool,
+                        api.cu_mem_pool_set_attribute,
+                        api.cu_mem_pool_trim_to,
+                        api.cu_mem_alloc_async,
+                        api.cu_mem_free_async,
+                    ) {
+                        let mut p: CUmemoryPool = std::ptr::null_mut();
+                        if get_pool(&mut p, dev) == CUDA_SUCCESS && !p.is_null() {
+                            let mut threshold: u64 = u64::MAX;
+                            let _ = set_attr(
+                                p,
+                                CU_MEMPOOL_ATTR_RELEASE_THRESHOLD,
+                                (&mut threshold) as *mut u64 as *mut c_void,
+                            );
+                            Some(p)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
                 } else {
-                    2 * 1024 * 1024 * 1024
+                    None
                 }
-            } else {
-                2 * 1024 * 1024 * 1024
             };
+            let alloc = Arc::new(GpuAllocator::new(&api, ctx, pool));
 
             let mut slots = Vec::with_capacity(NUM_CUDA_STREAMS);
+            let now = Instant::now();
             for _ in 0..NUM_CUDA_STREAMS {
                 let mut stream: CUstream = std::ptr::null_mut();
                 if let Some(create_stream) = api.cu_stream_create {
@@ -1687,8 +1853,9 @@ impl CudaResidEngine {
                 }
                 slots.push(Mutex::new(CudaStreamSlot {
                     stream,
-                    dev_scratch: DeviceScratch::new(),
+                    dev_scratch: DeviceScratch::new_stream_scoped(stream, Arc::clone(&alloc)),
                     host_scratch: HostScratch::default(),
+                    last_used: now,
                 }));
             }
 
@@ -1720,42 +1887,169 @@ impl CudaResidEngine {
                 fn_eval_drum_loss,
                 d_tables_8580,
                 d_tables_6581,
+                alloc,
                 masks: Mutex::new(MaskCache::new()),
                 refs: Mutex::new(RefCaches::new()),
-                vram_pools: Mutex::new(VramSlotPools::new()),
-                vram_pool_budget_bytes,
                 slots,
+                active_slots: AtomicUsize::new(0),
                 slot_cursor: AtomicUsize::new(0),
-                recycled_dry_slots: Arc::new(Mutex::new(Vec::new())),
-                recycled_stft_slots: Arc::new(Mutex::new(Vec::new())),
                 mb_state: Mutex::new(MicroBatchState::default()),
                 mb_leader_cv: Condvar::new(),
-                epoch_start: Instant::now(),
+                epoch_start: now,
                 last_concurrent_ms: AtomicU64::new(0),
+                last_idle_sweep_ms: AtomicU64::new(0),
                 mb_launches: AtomicU64::new(0),
                 mb_total_jobs: AtomicU64::new(0),
             })
         }
     }
 
+    /// Computes a dynamic per-call chunk sizing budget from real free physical VRAM (`cuMemGetInfo`),
+    /// avoiding arbitrary fixed global pool caps while keeping single-batch scratch allocations bounded.
+    pub(super) fn dynamic_scratch_budget_bytes(&self) -> usize {
+        const MIN_CHUNK_BUDGET: usize = 64 * 1024 * 1024;
+        const MAX_CHUNK_BUDGET: usize = 2 * 1024 * 1024 * 1024;
+        let active_w = active_workers_hint()
+            .max(self.active_slots.load(Ordering::Relaxed))
+            .max(1);
+        match self.alloc.query_mem_info() {
+            Some((free_b, _total_b)) => (free_b / active_w.saturating_mul(4))
+                .clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET),
+            None => 256 * 1024 * 1024,
+        }
+    }
+
+    /// Immediately frees all idle stream-slot scratch buffers, unreferenced reference cache entries,
+    /// and returns unused driver memory-pool blocks to Windows WDDM / OS.
+    pub fn release_idle_vram(&self) {
+        let _ = self.trim_idle_slots(Duration::ZERO, true);
+        if let Ok(mut rc) = self.refs.lock() {
+            rc.evict_unreferenced_lru(0, 0);
+        }
+        self.alloc.trim_pool_to_zero();
+    }
+
+    fn reclaim_for_pressure(&self) {
+        let _ = self.trim_idle_slots(Duration::ZERO, false);
+        if let Ok(mut rc) = self.refs.lock() {
+            rc.evict_unreferenced_lru(0, 0);
+        }
+        self.alloc.trim_pool_to_zero();
+    }
+
+    fn maybe_reclaim_for_pressure(&self, extra_bytes: usize) {
+        if self.alloc.is_under_pressure(extra_bytes) {
+            self.reclaim_for_pressure();
+        }
+    }
+
+    fn maybe_sweep_idle(&self) {
+        let now_ms = self.epoch_start.elapsed().as_millis() as u64;
+        let prev_ms = self.last_idle_sweep_ms.load(Ordering::Relaxed);
+        // Always respect the 2s cooldown so sequential single-worker bursts keep pool blocks warm.
+        if now_ms.saturating_sub(prev_ms) < 2000 {
+            return;
+        }
+        if self
+            .last_idle_sweep_ms
+            .compare_exchange(prev_ms, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let under_pressure = self.alloc.is_under_pressure(0);
+        let freed_any = if under_pressure {
+            let f = self.trim_idle_slots(Duration::from_secs(2), false);
+            if let Ok(mut rc) = self.refs.lock() {
+                rc.evict_unreferenced_lru(8, 8);
+            }
+            f
+        } else {
+            self.trim_idle_slots(Duration::from_secs(5), false)
+        };
+        if freed_any || under_pressure {
+            self.alloc.trim_pool_to_zero();
+        }
+    }
+
+    fn trim_idle_slots(&self, max_idle: Duration, trim_host_pinned: bool) -> bool {
+        let now = Instant::now();
+        let mut freed_bytes = 0usize;
+        unsafe {
+            let _ = (self.api.cu_ctx_set_current)(self.ctx);
+        }
+        for slot_mu in &self.slots {
+            if let Ok(mut slot) = slot_mu.try_lock() {
+                if max_idle.is_zero() || now.saturating_duration_since(slot.last_used) >= max_idle {
+                    unsafe {
+                        freed_bytes += slot.dev_scratch.free_sync_all(&self.api);
+                        if trim_host_pinned {
+                            slot.host_scratch.free_pinned(&self.api);
+                        }
+                    }
+                }
+            }
+        }
+        freed_bytes > 0
+    }
+
+    fn finish_acquire<'a>(
+        &'a self,
+        mut guard: std::sync::MutexGuard<'a, CudaStreamSlot>,
+        prof_on: bool,
+    ) -> AcquiredSlot<'a> {
+        guard.last_used = Instant::now();
+        let c = self.active_slots.fetch_add(1, Ordering::Relaxed) + 1;
+        let acquired_at = if prof_on {
+            let c_u64 = c as u64;
+            PROF_CONC_SUM.fetch_add(c_u64, Ordering::Relaxed);
+            PROF_CONC_SAMPLES.fetch_add(1, Ordering::Relaxed);
+            let mut mx = PROF_MAX_CONC_SLOTS.load(Ordering::Relaxed);
+            while c_u64 > mx {
+                match PROF_MAX_CONC_SLOTS.compare_exchange_weak(
+                    mx,
+                    c_u64,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(cur) => mx = cur,
+                }
+            }
+            Some(Instant::now())
+        } else {
+            None
+        };
+        AcquiredSlot {
+            guard: Some(guard),
+            engine: self,
+            acquired_at,
+        }
+    }
+
     pub(super) fn acquire_slot(&self) -> Result<AcquiredSlot<'_>, String> {
+        // Ensure CUDA context is current on calling worker thread before any `cuMemHostAlloc` / `cuMemAlloc`.
+        unsafe {
+            self.api
+                .check("cuCtxSetCurrent", (self.api.cu_ctx_set_current)(self.ctx))?;
+        }
+        let prof_on = cuda_prof_enabled();
         let n = self.slots.len();
         for idx in 0..n {
             if let Ok(guard) = self.slots[idx].try_lock() {
-                return Ok(AcquiredSlot {
-                    guard,
-                    api: &self.api,
-                });
+                return Ok(self.finish_acquire(guard, prof_on));
             }
         }
+        let wait_t0 = prof_on.then(Instant::now);
         let fallback = self.slot_cursor.fetch_add(1, Ordering::Relaxed) % n;
         let guard = self.slots[fallback]
             .lock()
             .map_err(|_| "CUDA stream slot mutex poisoned".to_string())?;
-        Ok(AcquiredSlot {
-            guard,
-            api: &self.api,
-        })
+        if let Some(t0) = wait_t0 {
+            PROF_SLOT_WAIT_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_SLOT_WAIT_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(self.finish_acquire(guard, prof_on))
     }
 
     #[inline]
@@ -1876,19 +2170,48 @@ impl CudaResidEngine {
         aa_decimation: bool,
         peak_norm: bool,
     ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
+        let (wavs, eps, _) = self.render_fused_batch_with_peaks_ex(
+            jobs,
+            n_frames,
+            samples_per_frame,
+            n_out_samples,
+            sample_rate,
+            is_6581,
+            aa_decimation,
+            peak_norm,
+        )?;
+        Ok((wavs, eps))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_fused_batch_with_peaks_ex(
+        &self,
+        jobs: &[GpuNoteJob],
+        n_frames: usize,
+        samples_per_frame: usize,
+        n_out_samples: usize,
+        sample_rate: u32,
+        is_6581: bool,
+        aa_decimation: bool,
+        peak_norm: bool,
+    ) -> Result<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>), String> {
         let batch_size = jobs.len();
         if batch_size == 0 {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
         }
         if n_out_samples == 0 {
-            return Ok((vec![Vec::new(); batch_size], vec![0.0f32; batch_size]));
+            return Ok((
+                vec![Vec::new(); batch_size],
+                vec![0.0f32; batch_size],
+                vec![0.0f32; batch_size],
+            ));
         }
         let total_out = batch_size
             .checked_mul(n_out_samples)
             .ok_or_else(|| "CUDA batch output sample count overflow".to_string())?;
 
         let mut slot = self.acquire_slot()?;
-        let (d_out, d_ep) = slot.run_fused_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
             self,
             jobs,
             None,
@@ -1902,7 +2225,8 @@ impl CudaResidEngine {
         )?;
 
         slot.host_scratch.out_flat.resize(total_out, 0.0);
-        slot.host_scratch.ep.resize(batch_size, 0.0);
+        slot.host_scratch.ep.resize_pinned(&self.api, batch_size, 0.0);
+        let mut raw_peaks = vec![0.0f32; batch_size];
         unsafe {
             let stream = slot.stream;
             self.dtoh_async(
@@ -1919,6 +2243,13 @@ impl CudaResidEngine {
                 stream,
                 "dtoh(ep)",
             )?;
+            self.dtoh_async(
+                raw_peaks.as_mut_ptr() as *mut c_void,
+                d_raw_pk,
+                batch_size * std::mem::size_of::<f32>(),
+                stream,
+                "dtoh(raw_pk)",
+            )?;
             self.sync_stream(stream, "sync(render_fused)")?;
         }
 
@@ -1929,7 +2260,7 @@ impl CudaResidEngine {
             wavs.push(out_flat[start..start + n_out_samples].to_vec());
         }
         let eps = slot.host_scratch.ep[..batch_size].to_vec();
-        Ok((wavs, eps))
+        Ok((wavs, eps, raw_peaks))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2029,7 +2360,7 @@ impl CudaResidEngine {
             });
 
             let mut slot = self.acquire_slot()?;
-            let (d_out, d_ep) = slot.run_fused_to_device(
+            let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
                 self,
                 jobs,
                 Some(&order),
@@ -2045,6 +2376,7 @@ impl CudaResidEngine {
                 self,
                 d_out,
                 d_ep,
+                d_raw_pk,
                 0.0,
                 &s_pitches,
                 &s_gates,
@@ -2063,7 +2395,7 @@ impl CudaResidEngine {
         }
 
         let mut slot = self.acquire_slot()?;
-        let (d_out, d_ep) = slot.run_fused_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
             self,
             jobs,
             None,
@@ -2079,6 +2411,7 @@ impl CudaResidEngine {
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             midi_pitches,
             gate_secs,
@@ -2113,6 +2446,7 @@ impl CudaResidEngine {
             false,
             true,
         )
+        .map(|(wavs, _)| wavs)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2128,20 +2462,20 @@ impl CudaResidEngine {
         aa_decimation: bool,
         trim_test_f0: bool,
         peak_norm: bool,
-    ) -> Result<Vec<Vec<f32>>, String> {
+    ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
         let batch_size = filter_frames.len();
         if batch_size == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         if n_out_samples == 0 || dry_wav.is_empty() {
-            return Ok(vec![vec![0.0f32; n_out_samples]; batch_size]);
+            return Ok((vec![vec![0.0f32; n_out_samples]; batch_size], vec![0.0f32; batch_size]));
         }
         let total_out = batch_size
             .checked_mul(n_out_samples)
             .ok_or_else(|| "CUDA filter grid output count overflow".to_string())?;
 
         let mut slot = self.acquire_slot()?;
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, d_raw_pk) = slot.run_filter_grid_to_device(
             self,
             &[dry_wav],
             None,
@@ -2158,6 +2492,7 @@ impl CudaResidEngine {
         )?;
 
         slot.host_scratch.out_flat.resize(total_out, 0.0);
+        slot.host_scratch.raw_pk.resize_pinned(&self.api, batch_size, 0.0);
         unsafe {
             let stream = slot.stream;
             self.dtoh_async(
@@ -2167,16 +2502,24 @@ impl CudaResidEngine {
                 stream,
                 "dtoh(filter_grid_out)",
             )?;
+            self.dtoh_async(
+                slot.host_scratch.raw_pk.as_mut_ptr() as *mut c_void,
+                d_raw_pk,
+                batch_size * std::mem::size_of::<f32>(),
+                stream,
+                "dtoh(filter_grid_raw_pk)",
+            )?;
             self.sync_stream(stream, "sync(filter_grid)")?;
         }
 
         let out_flat = &slot.host_scratch.out_flat;
+        let raw_peaks = slot.host_scratch.raw_pk[..batch_size].to_vec();
         let mut wavs = Vec::with_capacity(batch_size);
         for i in 0..batch_size {
             let start = i * n_out_samples;
             wavs.push(out_flat[start..start + n_out_samples].to_vec());
         }
-        Ok(wavs)
+        Ok((wavs, raw_peaks))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2208,7 +2551,7 @@ impl CudaResidEngine {
             return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
         }
         let mut slot = self.acquire_slot()?;
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, d_raw_pk) = slot.run_filter_grid_to_device(
             self,
             &[dry_wav],
             None,
@@ -2227,6 +2570,7 @@ impl CudaResidEngine {
             self,
             d_out,
             0,
+            d_raw_pk,
             env_peak,
             &[midi_pitch],
             &[gate_sec],
@@ -2300,6 +2644,8 @@ impl CudaResidEngine {
         if dry_wavs.is_empty()
             || dry_indices.len() != batch_size
             || env_peaks.len() != batch_size
+            || midi_pitches.is_empty()
+            || gate_secs.is_empty()
             || n_out_samples == 0
         {
             return Err("Invalid arguments for multi-dry CUDA filter-grid features".to_string());
@@ -2309,7 +2655,7 @@ impl CudaResidEngine {
             return Err("CUDA PTX lacks resid_fp_extract_features_batch".to_string());
         }
         let mut slot = self.acquire_slot()?;
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, d_raw_pk) = slot.run_filter_grid_to_device(
             self,
             dry_wavs,
             Some(dry_indices),
@@ -2343,6 +2689,7 @@ impl CudaResidEngine {
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             midi_pitches,
             gate_secs,
@@ -2362,6 +2709,7 @@ impl CudaResidEngine {
         layer_jobs: &[GpuNoteJob],
         fixed_wavs: &[&[f32]],
         fixed_peaks: &[f32],
+        fixed_raw_peaks: &[f32],
         mixes: &[CrossSidMixSpec],
         n_frames: usize,
         samples_per_frame: usize,
@@ -2375,6 +2723,7 @@ impl CudaResidEngine {
             layer_jobs,
             fixed_wavs,
             fixed_peaks,
+            fixed_raw_peaks,
             mixes,
             None,
             n_frames,
@@ -2393,6 +2742,7 @@ impl CudaResidEngine {
         layer_jobs: &[GpuNoteJob],
         fixed_wavs: &[&[f32]],
         fixed_peaks: &[f32],
+        fixed_raw_peaks: &[f32],
         mixes: &[CrossSidMixSpec],
         patch_flags: Option<&[u32]>,
         n_frames: usize,
@@ -2408,7 +2758,12 @@ impl CudaResidEngine {
         if n_mixes == 0 {
             return Ok(Vec::new());
         }
-        if n_layers == 0 || fixed_wavs.is_empty() || fixed_peaks.len() < fixed_wavs.len() || n_out_samples == 0 {
+        if n_layers == 0
+            || fixed_wavs.is_empty()
+            || fixed_peaks.len() < fixed_wavs.len()
+            || n_out_samples == 0
+            || patch_flags.is_some_and(|pf| pf.len() < n_mixes)
+        {
             return Err("Invalid arguments for CUDA Cross-SID mix feature batch".to_string());
         }
         let fixed_len = fixed_wavs[0].len().min(n_out_samples);
@@ -2461,7 +2816,7 @@ impl CudaResidEngine {
         }
         let mut slot = self.acquire_slot()?;
 
-        let (d_layer_wavs, d_layer_eps) = slot.run_fused_to_device(
+        let (d_layer_wavs, d_layer_eps, d_layer_raw_pk) = slot.run_fused_to_device(
             self,
             layer_jobs,
             perm_opt.as_deref(),
@@ -2485,7 +2840,7 @@ impl CudaResidEngine {
             .ensure(&self.api, total_fixed * std::mem::size_of::<f32>())?;
         if fixed_len > 0 {
             let dp = &mut slot.host_scratch.dry_pad;
-            dp.resize(total_fixed, 0.0);
+            dp.resize_pinned(&self.api, total_fixed, 0.0);
             for (fi, fw) in fixed_wavs.iter().enumerate() {
                 let off = fi * fixed_len;
                 dp[off..off + fixed_len].copy_from_slice(&fw[..fixed_len]);
@@ -2511,6 +2866,10 @@ impl CudaResidEngine {
         let d_mix_ep = slot
             .dev_scratch
             .mix_ep
+            .ensure(&self.api, max_chunk_len * std::mem::size_of::<f32>())?;
+        let d_mix_raw_pk = slot
+            .dev_scratch
+            .mix_raw_pk
             .ensure(&self.api, max_chunk_len * std::mem::size_of::<f32>())?;
         let d_mix_specs = slot
             .dev_scratch
@@ -2545,6 +2904,7 @@ impl CudaResidEngine {
                     layer_gain: g_k,
                     inv_gain,
                     fixed_peak: fixed_peaks[sp.fixed_idx],
+                    fixed_raw_peak: fixed_raw_peaks.get(sp.fixed_idx).copied().unwrap_or(0.0),
                 });
                 chunk_pitches.push(sp.midi_pitch);
                 chunk_gates.push(sp.gate_sec);
@@ -2563,22 +2923,26 @@ impl CudaResidEngine {
 
                 let mut arg_layer = d_layer_wavs;
                 let mut arg_lep = d_layer_eps;
+                let mut arg_lraw = d_layer_raw_pk;
                 let mut arg_fixed = d_fixed;
                 let mut arg_specs = d_mix_specs;
                 let mut arg_out = d_mix_out;
                 let mut arg_oep = d_mix_ep;
+                let mut arg_oraw = d_mix_raw_pk;
                 let mut arg_nmix = c_len as i32;
                 let mut arg_nout = n_out_samples as i32;
                 let mut arg_nfix = fixed_len as i32;
                 let mut arg_fstride = fixed_len as i32;
 
-                let mut params: [*mut c_void; 10] = [
+                let mut params: [*mut c_void; 12] = [
                     (&mut arg_layer) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_lep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_lraw) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_fixed) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_specs) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_oep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_oraw) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_nmix) as *mut i32 as *mut c_void,
                     (&mut arg_nout) as *mut i32 as *mut c_void,
                     (&mut arg_nfix) as *mut i32 as *mut c_void,
@@ -2607,6 +2971,7 @@ impl CudaResidEngine {
                 self,
                 d_mix_out,
                 d_mix_ep,
+                d_mix_raw_pk,
                 0.0,
                 &chunk_pitches,
                 &chunk_gates,
@@ -2640,13 +3005,15 @@ impl CudaResidEngine {
             .lock()
             .map_err(|_| "CUDA refs mutex poisoned".to_string())?;
 
-        for (idx, slot) in rc.ref_slots.iter().enumerate() {
+        let seq = rc.next_seq();
+        for slot in &mut rc.ref_slots {
             if slot.hash == hash && slot.len == ref_feats.len() {
+                slot.last_used_seq = seq;
                 return Ok(RefFeaturesHandle {
-                    slot_idx: idx,
                     d_ptr: slot.buf.ptr,
                     len: slot.len,
                     ref_feats: Arc::clone(&slot.feats),
+                    _buf: Arc::clone(&slot.buf),
                 });
             }
         }
@@ -2657,31 +3024,27 @@ impl CudaResidEngine {
         }
 
         let elem_bytes = std::mem::size_of::<GpuAudioFeatures>();
-        let total_bytes = ref_feats.len() * elem_bytes;
+        let total_bytes = ref_feats
+            .len()
+            .checked_mul(elem_bytes)
+            .ok_or_else(|| "CUDA ref features allocation size overflow".to_string())?;
         let mut flat = Vec::with_capacity(ref_feats.len());
         for g in gpu_refs {
             flat.push(*g);
         }
 
-        let slot_idx = if rc.ref_slots.len() >= 64 {
-            if rc.ref_slots[0].buf.ptr != 0 {
-                let old = std::mem::replace(&mut rc.ref_slots[0].buf, GpuBuffer::empty());
-                rc.retired_ref_bufs.push(old);
-            }
-            0usize
+        // Release unreferenced LRU entries only when under real VRAM pressure or above working set size.
+        if self.alloc.is_under_pressure(total_bytes) {
+            rc.evict_unreferenced_lru(8, 8);
         } else {
-            let mut buf = GpuBuffer::empty();
-            let _ = buf.ensure(&self.api, total_bytes)?;
-            rc.ref_slots.push(RefSlotEntry {
-                hash: 0,
-                buf,
-                len: 0,
-                feats: Arc::new(Vec::new()),
-            });
-            rc.ref_slots.len() - 1
-        };
+            rc.evict_unreferenced_lru(63, 64);
+        }
 
-        let d_ptr = rc.ref_slots[slot_idx].buf.ensure(&self.api, total_bytes)?;
+        let on_oom = || {
+            let _ = self.trim_idle_slots(Duration::ZERO, false);
+        };
+        let alloc_buf = Arc::new(self.alloc.alloc_owned(total_bytes, Some(&on_oom))?);
+        let d_ptr = alloc_buf.ptr;
         unsafe {
             self.api.check(
                 "cuMemcpyHtoD_v2(ref_feats)",
@@ -2691,17 +3054,26 @@ impl CudaResidEngine {
                     total_bytes,
                 ),
             )?;
+            if let Some(sync_fn) = self.api.cu_stream_synchronize {
+                self.api.check("cuStreamSynchronize(ref_feats)", sync_fn(std::ptr::null_mut()))?;
+            } else {
+                self.api.check("cuCtxSynchronize(ref_feats)", (self.api.cu_ctx_synchronize)())?;
+            }
         }
         let arc_feats = Arc::new(ref_feats.to_vec());
-        rc.ref_slots[slot_idx].hash = hash;
-        rc.ref_slots[slot_idx].len = ref_feats.len();
-        rc.ref_slots[slot_idx].feats = Arc::clone(&arc_feats);
+        rc.ref_slots.push(RefSlotEntry {
+            hash,
+            buf: Arc::clone(&alloc_buf),
+            len: ref_feats.len(),
+            last_used_seq: seq,
+            feats: Arc::clone(&arc_feats),
+        });
 
         Ok(RefFeaturesHandle {
-            slot_idx,
             d_ptr,
             len: ref_feats.len(),
             ref_feats: arc_feats,
+            _buf: alloc_buf,
         })
     }
 
@@ -2807,7 +3179,7 @@ impl CudaResidEngine {
         );
         let loss_jobs = std::mem::take(&mut slot.host_scratch.loss_jobs);
 
-        let (d_out, d_ep) = slot.run_fused_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
             self,
             jobs,
             perm_opt.as_deref(),
@@ -2819,10 +3191,11 @@ impl CudaResidEngine {
             aa_decimation,
             peak_norm,
         )?;
-        let d_cand_feats = slot.extract_features_to_device(
+        let (d_cand_feats, _masks_buf) = slot.extract_features_to_device(
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             s_pitches.as_deref().unwrap_or(midi_pitches),
             s_gates.as_deref().unwrap_or(gate_secs),
@@ -2831,13 +3204,14 @@ impl CudaResidEngine {
             n_out_samples,
             sample_rate,
         )?;
-        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, &loss_jobs);
+        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, None, &loss_jobs);
         slot.host_scratch.loss_jobs = loss_jobs;
         res?;
 
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            Some(&slot.host_scratch.out_fine_am),
             n_cands,
             n_samples,
         ))
@@ -2880,6 +3254,8 @@ impl CudaResidEngine {
             || batch_size != n_cands * n_samples
             || dry_indices.len() != batch_size
             || env_peaks.len() != batch_size
+            || midi_pitches.is_empty()
+            || gate_secs.is_empty()
             || n_out_samples == 0
         {
             return Err("Invalid arguments for GPU-native multi-dry filter-grid losses".to_string());
@@ -2901,7 +3277,7 @@ impl CudaResidEngine {
         );
         let loss_jobs = std::mem::take(&mut slot.host_scratch.loss_jobs);
 
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, d_raw_pk) = slot.run_filter_grid_to_device(
             self,
             dry_wavs,
             Some(dry_indices),
@@ -2931,10 +3307,11 @@ impl CudaResidEngine {
             )?;
         }
 
-        let d_cand_feats = slot.extract_features_to_device(
+        let (d_cand_feats, _masks_buf) = slot.extract_features_to_device(
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             midi_pitches,
             gate_secs,
@@ -2943,13 +3320,14 @@ impl CudaResidEngine {
             n_out_samples,
             sample_rate,
         )?;
-        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, &loss_jobs);
+        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, None, &loss_jobs);
         slot.host_scratch.loss_jobs = loss_jobs;
         res?;
 
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            Some(&slot.host_scratch.out_fine_am),
             n_cands,
             n_samples,
         ))
@@ -2961,6 +3339,7 @@ impl CudaResidEngine {
         layer_jobs: &[GpuNoteJob],
         fixed_wavs: &[&[f32]],
         fixed_peaks: &[f32],
+        fixed_raw_peaks: &[f32],
         mixes: &[CrossSidMixSpec],
         ref_handle: &RefFeaturesHandle,
         genomes: &[SidGenome],
@@ -2991,6 +3370,7 @@ impl CudaResidEngine {
             || fixed_wavs.is_empty()
             || fixed_peaks.len() < fixed_wavs.len()
             || n_out_samples == 0
+            || patch_flags.is_some_and(|pf| pf.len() < n_mixes)
         {
             return Err("Invalid arguments for GPU-native Cross-SID mix losses".to_string());
         }
@@ -3041,7 +3421,7 @@ impl CudaResidEngine {
             .ok_or_else(|| "CUDA PTX lacks resid_fp_mix_layers_batch".to_string())?;
         let mut slot = self.acquire_slot()?;
 
-        let (d_layer_wavs, d_layer_eps) = slot.run_fused_to_device(
+        let (d_layer_wavs, d_layer_eps, d_layer_raw_pk) = slot.run_fused_to_device(
             self,
             layer_jobs,
             perm_opt.as_deref(),
@@ -3055,14 +3435,17 @@ impl CudaResidEngine {
         )?;
 
         let n_fixed = fixed_wavs.len();
-        let total_fixed = n_fixed * fixed_len.max(1);
-        let d_fixed = slot
-            .dev_scratch
-            .dry
-            .ensure(&self.api, total_fixed * std::mem::size_of::<f32>())?;
+        let total_fixed = n_fixed
+            .checked_mul(fixed_len.max(1))
+            .ok_or_else(|| "CUDA fixed_wavs buffer size overflow".to_string())?;
+        let fixed_bytes = total_fixed
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| "CUDA fixed_wavs byte size overflow".to_string())?;
+        let d_fixed = slot.dev_scratch.dry.ensure(&self.api, fixed_bytes)?;
+        let mix_t0 = cuda_prof_enabled().then(Instant::now);
         if fixed_len > 0 {
             let dp = &mut slot.host_scratch.dry_pad;
-            dp.resize(total_fixed, 0.0);
+            dp.resize_pinned(&self.api, total_fixed, 0.0);
             for (fi, fw) in fixed_wavs.iter().enumerate() {
                 let off = fi * fixed_len;
                 dp[off..off + fixed_len].copy_from_slice(&fw[..fixed_len]);
@@ -3078,15 +3461,26 @@ impl CudaResidEngine {
             }
         }
 
-        // Ensure chunk size is an exact multiple of n_samples so candidate chunks stay aligned!
-        let cands_per_chunk = (2048 / n_samples).max(1);
+        let mix_bytes_per_job = n_out_samples
+            .max(1)
+            .saturating_mul(std::mem::size_of::<f32>())
+            .saturating_add(RESID_FEAT_SCRATCH_FLOATS * std::mem::size_of::<f32>());
+        let mix_chunk_cap = (self.dynamic_scratch_budget_bytes() / mix_bytes_per_job.max(1)).clamp(1, 16384);
+        let cands_per_chunk = (mix_chunk_cap / n_samples).max(1);
         let max_mix_chunk = cands_per_chunk * n_samples;
         let max_chunk_len = n_mixes.min(max_mix_chunk);
-        let mix_samples_bytes = max_chunk_len * n_out_samples * std::mem::size_of::<f32>();
+        let mix_samples_bytes = max_chunk_len
+            .checked_mul(n_out_samples)
+            .and_then(|v| v.checked_mul(std::mem::size_of::<f32>()))
+            .ok_or_else(|| "CUDA Cross-SID mix_out size overflow".to_string())?;
         let d_mix_out = slot.dev_scratch.mix_out.ensure(&self.api, mix_samples_bytes)?;
         let d_mix_ep = slot
             .dev_scratch
             .mix_ep
+            .ensure(&self.api, max_chunk_len * std::mem::size_of::<f32>())?;
+        let d_mix_raw_pk = slot
+            .dev_scratch
+            .mix_raw_pk
             .ensure(&self.api, max_chunk_len * std::mem::size_of::<f32>())?;
         let d_mix_specs = slot
             .dev_scratch
@@ -3123,6 +3517,7 @@ impl CudaResidEngine {
                     layer_gain: g_k,
                     inv_gain,
                     fixed_peak: fixed_peaks[sp.fixed_idx],
+                    fixed_raw_peak: fixed_raw_peaks.get(sp.fixed_idx).copied().unwrap_or(0.0),
                 });
                 chunk_pitches.push(sp.midi_pitch);
                 chunk_gates.push(sp.gate_sec);
@@ -3141,22 +3536,26 @@ impl CudaResidEngine {
 
                 let mut arg_layer = d_layer_wavs;
                 let mut arg_lep = d_layer_eps;
+                let mut arg_lraw = d_layer_raw_pk;
                 let mut arg_fixed = d_fixed;
                 let mut arg_specs = d_mix_specs;
                 let mut arg_out = d_mix_out;
                 let mut arg_oep = d_mix_ep;
+                let mut arg_oraw = d_mix_raw_pk;
                 let mut arg_nmix = c_len as i32;
                 let mut arg_nout = n_out_samples as i32;
                 let mut arg_nfix = fixed_len as i32;
                 let mut arg_fstride = fixed_len as i32;
 
-                let mut params: [*mut c_void; 10] = [
+                let mut params: [*mut c_void; 12] = [
                     (&mut arg_layer) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_lep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_lraw) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_fixed) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_specs) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_oep) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_oraw) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_nmix) as *mut i32 as *mut c_void,
                     (&mut arg_nout) as *mut i32 as *mut c_void,
                     (&mut arg_nfix) as *mut i32 as *mut c_void,
@@ -3180,11 +3579,16 @@ impl CudaResidEngine {
                     ),
                 )?;
             }
+            if let Some(t0) = mix_t0 {
+                PROF_MIX_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+                PROF_MIX_CALLS.fetch_add(1, Ordering::Relaxed);
+            }
 
-            let d_cand_feats = slot.extract_features_to_device(
+            let (d_cand_feats, _masks_buf) = slot.extract_features_to_device(
                 self,
                 d_mix_out,
                 d_mix_ep,
+                d_mix_raw_pk,
                 0.0,
                 &chunk_pitches,
                 &chunk_gates,
@@ -3206,12 +3610,13 @@ impl CudaResidEngine {
                 &mut slot.host_scratch.loss_jobs,
             );
             let loss_jobs = std::mem::take(&mut slot.host_scratch.loss_jobs);
-            let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, &loss_jobs);
+            let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, None, &loss_jobs);
             slot.host_scratch.loss_jobs = loss_jobs;
             res?;
             out_cand_losses.extend(reduce_note_losses_to_candidates(
                 &slot.host_scratch.out_losses,
                 &slot.host_scratch.out_weights,
+                Some(&slot.host_scratch.out_fine_am),
                 chunk_cands,
                 n_samples,
             ));
@@ -3243,12 +3648,13 @@ impl CudaResidEngine {
         let n_dry_samples = n_out_samples
             .checked_mul(os)
             .ok_or_else(|| "CUDA dry sample count overflow".to_string())?;
-        let total_frames = batch_size * max_frames;
+        let total_frames = batch_size
+            .checked_mul(max_frames)
+            .ok_or_else(|| "CUDA dry frame count overflow".to_string())?;
         let total_dry = batch_size
             .checked_mul(n_dry_samples)
             .ok_or_else(|| "CUDA dry buffer size overflow".to_string())?;
 
-        let recycled_idx = self.recycled_dry_slots.lock().ok().and_then(|mut g| g.pop());
         let mut slot = self.acquire_slot()?;
 
         unsafe {
@@ -3258,14 +3664,14 @@ impl CudaResidEngine {
 
         {
             let hs = &mut slot.host_scratch;
-            hs.ctrl.resize(total_frames, 0);
-            hs.freq.resize(total_frames, 0);
-            hs.pw.resize(total_frames, 0x0800);
-            hs.ad.resize(total_frames, 0);
-            hs.sr.resize(total_frames, 0);
-            hs.flags.resize(batch_size, 0);
-            hs.rm.resize(batch_size, 1.0);
-            hs.n_frames.resize(batch_size, max_frames as i32);
+            hs.ctrl.resize_pinned(&self.api, total_frames, 0);
+            hs.freq.resize_pinned(&self.api, total_frames, 0);
+            hs.pw.resize_pinned(&self.api, total_frames, 0x0800);
+            hs.ad.resize_pinned(&self.api, total_frames, 0);
+            hs.sr.resize_pinned(&self.api, total_frames, 0);
+            hs.flags.resize_pinned(&self.api, batch_size, 0);
+            hs.rm.resize_pinned(&self.api, batch_size, 1.0);
+            hs.n_frames.resize_pinned(&self.api, batch_size, max_frames as i32);
             for (i, job) in jobs.iter().enumerate() {
                 let base = i * max_frames;
                 let end = base + max_frames;
@@ -3291,34 +3697,17 @@ impl CudaResidEngine {
 
         let dry_bytes = total_dry * std::mem::size_of::<f32>();
         let ep_bytes = batch_size * std::mem::size_of::<f32>();
-        let (slot_idx, d_dry, d_ep) = {
-            let mut vp = self
-                .vram_pools
-                .lock()
-                .map_err(|_| "CUDA VRAM pool mutex poisoned".to_string())?;
-            let idx = match recycled_idx {
-                Some(i) if i < vp.vram_dry_slots.len() => i,
-                _ => {
-                    vp.vram_dry_slots.push((GpuBuffer::empty(), GpuBuffer::empty()));
-                    vp.vram_dry_slots.len() - 1
-                }
-            };
-            unsafe {
-                vp.trim_to_budget(
-                    &self.api,
-                    &self.recycled_stft_slots,
-                    &self.recycled_dry_slots,
-                    self.vram_pool_budget_bytes,
-                    None,
-                    Some(idx),
-                );
-            }
-            let dd = vp.vram_dry_slots[idx].0.ensure(&self.api, dry_bytes)?;
-            let de = vp.vram_dry_slots[idx].1.ensure(&self.api, ep_bytes)?;
-            (idx, dd, de)
-        };
+        self.maybe_reclaim_for_pressure(dry_bytes.saturating_add(ep_bytes));
+        let reclaim = || self.reclaim_for_pressure();
+        let dry_buf = self
+            .alloc
+            .alloc_pooled_owned(slot.stream, dry_bytes, Some(&reclaim))?;
+        let ep_buf = self
+            .alloc
+            .alloc_pooled_owned(slot.stream, ep_bytes, Some(&reclaim))?;
+        let (d_dry, d_ep) = (dry_buf.ptr, ep_buf.ptr);
 
-        slot.host_scratch.ep.resize(batch_size, 0.0);
+        slot.host_scratch.ep.resize_pinned(&self.api, batch_size, 0.0);
         unsafe {
             let api = &self.api;
             let hs = &slot.host_scratch;
@@ -3374,7 +3763,7 @@ impl CudaResidEngine {
                 (&mut arg_d_sstride) as *mut i32 as *mut c_void,
             ];
 
-            let block_dim = optimal_fused_block_dim(batch_size).max(32);
+            let block_dim = optimal_fused_block_dim(batch_size);
             let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
             api.check(
                 "cuLaunchKernel(resid_fp_render_dry_batch)",
@@ -3404,7 +3793,6 @@ impl CudaResidEngine {
         let env_peaks = slot.host_scratch.ep[..batch_size].to_vec();
 
         Ok(VramDryBuffer {
-            slot_idx,
             d_dry,
             d_ep,
             count: batch_size,
@@ -3412,7 +3800,8 @@ impl CudaResidEngine {
             sample_rate: sr,
             aa_decimation,
             env_peaks,
-            recycled_slots: Some(Arc::clone(&self.recycled_dry_slots)),
+            _dry_buf: dry_buf,
+            _ep_buf: ep_buf,
         })
     }
 
@@ -3448,10 +3837,12 @@ impl CudaResidEngine {
                 }
             }
         }
-        let total_out = batch_size * n_out_samples;
+        let total_out = batch_size
+            .checked_mul(n_out_samples)
+            .ok_or_else(|| "CUDA shared filter output size overflow".to_string())?;
         let mut slot = self.acquire_slot()?;
 
-        let (d_out, _) = slot.run_shared_filter_to_device(
+        let (d_out, _, _) = slot.run_shared_filter_to_device(
             self,
             dry_v1.d_dry,
             dry_v2.d_dry,
@@ -3549,7 +3940,7 @@ impl CudaResidEngine {
         );
         let loss_jobs = std::mem::take(&mut slot.host_scratch.loss_jobs);
 
-        let (d_out, d_ep) = slot.run_shared_filter_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_shared_filter_to_device(
             self,
             dry_v1.d_dry,
             dry_v2.d_dry,
@@ -3564,10 +3955,11 @@ impl CudaResidEngine {
             peak_norm,
         )?;
 
-        let d_cand_feats = slot.extract_features_to_device(
+        let (d_cand_feats, _masks_buf) = slot.extract_features_to_device(
             self,
             d_out,
             d_ep,
+            d_raw_pk,
             0.0,
             &midi_pitches,
             &gate_secs,
@@ -3576,13 +3968,14 @@ impl CudaResidEngine {
             n_out_samples,
             sample_rate,
         )?;
-        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, &loss_jobs);
+        let res = slot.eval_loss_from_device(self, d_cand_feats, ref_handle.d_ptr, None, &loss_jobs);
         slot.host_scratch.loss_jobs = loss_jobs;
         res?;
 
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            Some(&slot.host_scratch.out_fine_am),
             n_cands,
             n_samples,
         ))
@@ -3616,28 +4009,26 @@ impl CudaResidEngine {
             return Err("Cannot extract STFT bank from empty VramDryBuffer".to_string());
         }
         let sr = dry_wavs.sample_rate.max(8000);
-        let recycled_idx = self.recycled_stft_slots.lock().ok().and_then(|mut g| g.pop());
-
         let mut slot = self.acquire_slot()?;
 
         let (d_wav_src, has_extfilt) = if dry_wavs.aa_decimation {
             // Pass 4x-oversampled dry through filter-bypass (extfilt + 4x Butterworth AA)
             let max_frames = n_frames.max(1);
             let spf = samples_per_frame.max(1);
-            let total_frames = batch_size * max_frames;
-            let total_out = batch_size * n_out_samples;
+            let total_frames = batch_size
+                .checked_mul(max_frames)
+                .ok_or_else(|| "CUDA STFT bypass frame count overflow".to_string())?;
+            let total_out = batch_size
+                .checked_mul(n_out_samples)
+                .ok_or_else(|| "CUDA STFT bypass output size overflow".to_string())?;
             {
                 let hs = &mut slot.host_scratch;
                 hs.dry_indices.clear();
                 hs.dry_indices.extend(0..batch_size as i32);
-                hs.cut.resize(total_frames, 0xFF);
-                hs.cut[..total_frames].fill(0xFF);
-                hs.res.resize(total_frames, 0);
-                hs.res[..total_frames].fill(0);
-                hs.fmode.resize(total_frames, 0x90);
-                hs.fmode[..total_frames].fill(0x90);
-                hs.flags.resize(batch_size, 0);
-                hs.flags[..batch_size].fill(0);
+                hs.cut.resize_pinned_filled(&self.api, total_frames, 0xFF);
+                hs.res.resize_pinned_filled(&self.api, total_frames, 0);
+                hs.fmode.resize_pinned_filled(&self.api, total_frames, 0x90);
+                hs.flags.resize_pinned_filled(&self.api, batch_size, 0);
             }
             let d_dry_indices = slot
                 .dev_scratch
@@ -3679,6 +4070,7 @@ impl CudaResidEngine {
                 let mut arg_flags = d_flags;
                 let mut arg_nnf: CUdeviceptr = 0;
                 let mut arg_out = d_out;
+                let mut arg_raw_pk: CUdeviceptr = 0;
                 let mut arg_b = batch_size as i32;
                 let mut arg_mf = max_frames as i32;
                 let mut arg_spf = spf as i32;
@@ -3690,7 +4082,7 @@ impl CudaResidEngine {
                 let mut arg_ons = n_out_samples as i32;
                 let mut arg_oss = 1i32;
 
-                let mut params: [*mut c_void; 20] = [
+                let mut params: [*mut c_void; 21] = [
                     (&mut arg_t8580) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_t6581) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_dry) as *mut CUdeviceptr as *mut c_void,
@@ -3701,6 +4093,7 @@ impl CudaResidEngine {
                     (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_nnf) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
+                    (&mut arg_raw_pk) as *mut CUdeviceptr as *mut c_void,
                     (&mut arg_b) as *mut i32 as *mut c_void,
                     (&mut arg_mf) as *mut i32 as *mut c_void,
                     (&mut arg_spf) as *mut i32 as *mut c_void,
@@ -3731,15 +4124,14 @@ impl CudaResidEngine {
             (dry_wavs.d_dry, false)
         };
 
-        let (slot_idx, d_stft, d_rms_env, d_raw_stats, stft_frames, n_bins, m_main) =
-            slot.extract_stft_to_slot(self, d_wav_src, batch_size, n_out_samples, sr, recycled_idx)?;
+        let (stft_buf, rms_buf, stats_buf, stft_frames, n_bins, m_main) =
+            slot.extract_stft_to_slot(self, d_wav_src, batch_size, n_out_samples, sr)?;
         let raw_stats = slot.host_scratch.out_weights[..batch_size * 2].to_vec();
 
         Ok(VramStftBank {
-            slot_idx,
-            d_stft,
-            d_rms_env,
-            d_raw_stats,
+            d_stft: stft_buf.ptr,
+            d_rms_env: rms_buf.ptr,
+            d_raw_stats: stats_buf.ptr,
             count: batch_size,
             n_frames: stft_frames,
             n_bins,
@@ -3749,7 +4141,10 @@ impl CudaResidEngine {
             has_extfilt,
             env_peaks: dry_wavs.env_peaks.clone(),
             raw_stats,
-            recycled_slots: Some(Arc::clone(&self.recycled_stft_slots)),
+            raw_peaks: vec![0.0f32; batch_size],
+            _stft_buf: stft_buf,
+            _rms_buf: rms_buf,
+            _stats_buf: stats_buf,
         })
     }
 
@@ -3770,10 +4165,9 @@ impl CudaResidEngine {
             return Err("Cannot render empty jobs to STFT bank".to_string());
         }
         let sr = sample_rate.max(8000);
-        let recycled_idx = self.recycled_stft_slots.lock().ok().and_then(|mut g| g.pop());
         let mut slot = self.acquire_slot()?;
 
-        let (d_out, d_ep) = slot.run_fused_to_device(
+        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
             self,
             jobs,
             None,
@@ -3785,7 +4179,8 @@ impl CudaResidEngine {
             aa_decimation,
             peak_norm,
         )?;
-        slot.host_scratch.ep.resize(batch_size, 0.0);
+        slot.host_scratch.ep.resize_pinned(&self.api, batch_size, 0.0);
+        slot.host_scratch.raw_pk.resize_pinned(&self.api, batch_size, 0.0);
         unsafe {
             self.dtoh_async(
                 slot.host_scratch.ep.as_mut_ptr() as *mut c_void,
@@ -3794,18 +4189,30 @@ impl CudaResidEngine {
                 slot.stream,
                 "dtoh(stft_ep)",
             )?;
+            self.dtoh_async(
+                slot.host_scratch.raw_pk.as_mut_ptr() as *mut c_void,
+                d_raw_pk,
+                batch_size * std::mem::size_of::<f32>(),
+                slot.stream,
+                "dtoh(stft_raw_pk)",
+            )?;
         }
 
-        let (slot_idx, d_stft, d_rms_env, d_raw_stats, stft_frames, n_bins, m_main) =
-            slot.extract_stft_to_slot(self, d_out, batch_size, n_out_samples, sr, recycled_idx)?;
+        let stft_b_t0 = cuda_prof_enabled().then(Instant::now);
+        let (stft_buf, rms_buf, stats_buf, stft_frames, n_bins, m_main) =
+            slot.extract_stft_to_slot(self, d_out, batch_size, n_out_samples, sr)?;
+        if let Some(t0) = stft_b_t0 {
+            PROF_STFT_BANK_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_STFT_BANK_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
         let env_peaks = slot.host_scratch.ep[..batch_size].to_vec();
+        let raw_peaks = slot.host_scratch.raw_pk[..batch_size].to_vec();
         let raw_stats = slot.host_scratch.out_weights[..batch_size * 2].to_vec();
 
         Ok(VramStftBank {
-            slot_idx,
-            d_stft,
-            d_rms_env,
-            d_raw_stats,
+            d_stft: stft_buf.ptr,
+            d_rms_env: rms_buf.ptr,
+            d_raw_stats: stats_buf.ptr,
             count: batch_size,
             n_frames: stft_frames,
             n_bins,
@@ -3815,7 +4222,10 @@ impl CudaResidEngine {
             has_extfilt: true,
             env_peaks,
             raw_stats,
-            recycled_slots: Some(Arc::clone(&self.recycled_stft_slots)),
+            raw_peaks,
+            _stft_buf: stft_buf,
+            _rms_buf: rms_buf,
+            _stats_buf: stats_buf,
         })
     }
 
@@ -3824,6 +4234,7 @@ impl CudaResidEngine {
         &self,
         fixed_wavs: &[&[f32]],
         fixed_peaks: &[f32],
+        fixed_raw_peaks: &[f32],
         n_out_samples: usize,
         sample_rate: u32,
     ) -> Result<VramStftBank, String> {
@@ -3832,14 +4243,14 @@ impl CudaResidEngine {
             return Err("Invalid fixed_wavs for STFT bank".to_string());
         }
         let sr = sample_rate.max(8000);
-        let recycled_idx = self.recycled_stft_slots.lock().ok().and_then(|mut g| g.pop());
         let mut slot = self.acquire_slot()?;
 
-        let total = batch_size * n_out_samples;
+        let total = batch_size
+            .checked_mul(n_out_samples)
+            .ok_or_else(|| "CUDA fixed STFT buffer size overflow".to_string())?;
         {
             let dp = &mut slot.host_scratch.dry_pad;
-            dp.clear();
-            dp.resize(total, 0.0);
+            dp.resize_pinned_filled(&self.api, total, 0.0);
             for (i, fw) in fixed_wavs.iter().enumerate() {
                 let off = i * n_out_samples;
                 let cn = fw.len().min(n_out_samples);
@@ -3861,15 +4272,22 @@ impl CudaResidEngine {
                 "htod(fixed_stft_src)",
             )?;
         }
-        let (slot_idx, d_stft, d_rms_env, d_raw_stats, stft_frames, n_bins, m_main) =
-            slot.extract_stft_to_slot(self, d_wavs, batch_size, n_out_samples, sr, recycled_idx)?;
+        let stft_b_t0 = cuda_prof_enabled().then(Instant::now);
+        let (stft_buf, rms_buf, stats_buf, stft_frames, n_bins, m_main) =
+            slot.extract_stft_to_slot(self, d_wavs, batch_size, n_out_samples, sr)?;
+        if let Some(t0) = stft_b_t0 {
+            PROF_STFT_BANK_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_STFT_BANK_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
         let raw_stats = slot.host_scratch.out_weights[..batch_size * 2].to_vec();
+        let raw_peaks: Vec<f32> = (0..batch_size)
+            .map(|i| fixed_raw_peaks.get(i).copied().unwrap_or(0.0))
+            .collect();
 
         Ok(VramStftBank {
-            slot_idx,
-            d_stft,
-            d_rms_env,
-            d_raw_stats,
+            d_stft: stft_buf.ptr,
+            d_rms_env: rms_buf.ptr,
+            d_raw_stats: stats_buf.ptr,
             count: batch_size,
             n_frames: stft_frames,
             n_bins,
@@ -3879,7 +4297,10 @@ impl CudaResidEngine {
             has_extfilt: true,
             env_peaks: fixed_peaks[..batch_size].to_vec(),
             raw_stats,
-            recycled_slots: Some(Arc::clone(&self.recycled_stft_slots)),
+            raw_peaks,
+            _stft_buf: stft_buf,
+            _rms_buf: rms_buf,
+            _stats_buf: stats_buf,
         })
     }
 
@@ -3928,7 +4349,7 @@ impl CudaResidEngine {
         let flags = if fast_f1_loss { 0x01u8 } else { 0u8 };
         let ms = multispeed.max(1);
 
-        let d_masks = {
+        let masks_buf = {
             let mut mc = self
                 .masks
                 .lock()
@@ -3945,9 +4366,14 @@ impl CudaResidEngine {
                     } else {
                         analytic_mix_vib_penalty(&ref_handle.ref_feats[s], g, ms, sp.gate_sec)
                     };
-                    let static_pitch_loss =
-                        compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g) as f32 + vib_penalty;
+                    let static_pitch_loss = (compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g)
+                        + compute_sustained_decay_extrapolation_penalty(&ref_handle.ref_feats[s], g)) as f32
+                        + vib_penalty;
                     let vel_dyn = sample_dyns.get(s).copied().unwrap_or(1.0);
+                    let fix_raw = fixed_bank.raw_peaks.get(sp.fixed_idx).copied().unwrap_or(0.0) * inv_gain;
+                    let lib_raw_val = lib_bank.raw_peaks.get(sp.layer_job_idx).copied().unwrap_or(0.0);
+                    let lib_raw = if lib_raw_val > 1.0 { lib_raw_val * g_k * inv_gain } else { 0.0 };
+                    let pre_norm_raw_peak = fix_raw.max(lib_raw);
                     specs.push(MixStftSpecGpu {
                         lib_idx: sp.layer_job_idx as u32,
                         fixed_idx: sp.fixed_idx as u32,
@@ -3961,6 +4387,7 @@ impl CudaResidEngine {
                         brightness,
                         static_pitch_loss,
                         gate_sec: sp.gate_sec.map_or(-1.0f32, |v| v as f32),
+                        pre_norm_raw_peak,
                         genome_ad: g.ad,
                         genome_gatetimer: g.gatetimer,
                         multispeed: ms,
@@ -3968,17 +4395,24 @@ impl CudaResidEngine {
                     });
                 }
             }
-            mc.upload_if_needed(&self.api, self.ctx)?
+            let on_oom = || self.reclaim_for_pressure();
+            mc.upload_if_needed(&self.alloc, &self.api, self.ctx, Some(&on_oom))?
         };
+        let d_masks = masks_buf.ptr;
 
-        let specs_bytes = n_mixes * std::mem::size_of::<MixStftSpecGpu>();
-        let f32_bytes = n_mixes * std::mem::size_of::<f32>();
+        let specs_bytes = n_mixes
+            .checked_mul(std::mem::size_of::<MixStftSpecGpu>())
+            .ok_or_else(|| "CUDA stft_specs byte size overflow".to_string())?;
+        let f32_bytes = n_mixes
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| "CUDA stft output byte size overflow".to_string())?;
         let d_specs = slot.dev_scratch.stft_specs.ensure(&self.api, specs_bytes)?;
         let d_out_losses = slot.dev_scratch.out_losses.ensure(&self.api, f32_bytes)?;
         let d_out_weights = slot.dev_scratch.out_weights.ensure(&self.api, f32_bytes)?;
-        slot.host_scratch.out_losses.resize(n_mixes, 0.0);
-        slot.host_scratch.out_weights.resize(n_mixes, 0.0);
+        slot.host_scratch.out_losses.resize_pinned(&self.api, n_mixes, 0.0);
+        slot.host_scratch.out_weights.resize_pinned(&self.api, n_mixes, 0.0);
 
+        let prof_t0 = cuda_prof_enabled().then(Instant::now);
         let res = unsafe {
             let api = &self.api;
             let stream = slot.stream;
@@ -4039,12 +4473,18 @@ impl CudaResidEngine {
                 })
                 .and_then(|_| self.sync_stream(stream, "sync(eval_stft_mix_losses)"))
         };
+        if let Some(t0) = prof_t0 {
+            PROF_STFT_MIX_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_STFT_MIX_CALLS.fetch_add(1, Ordering::Relaxed);
+            print_cuda_prof_line();
+        }
         slot.host_scratch.stft_specs = specs;
         res?;
 
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            None,
             n_cands,
             n_samples,
         ))
@@ -4076,6 +4516,7 @@ impl CudaResidEngine {
         if n_samples == 0
             || n_jobs != n_cands * n_samples
             || dry_indices.len() != n_jobs
+            || midi_pitches.is_empty()
         {
             return Err("Invalid arguments for eval_analytic_8580_filter_grid_losses".to_string());
         }
@@ -4090,15 +4531,17 @@ impl CudaResidEngine {
             .ok_or_else(|| "CUDA PTX lacks resid_fp_analytic_filter_loss_batch".to_string())?;
         let sr = dry_bank.sample_rate;
         let max_filt_frames = n_frames.max(1);
-        let total_filt_frames = n_jobs * max_filt_frames;
+        let total_filt_frames = n_jobs
+            .checked_mul(max_filt_frames)
+            .ok_or_else(|| "CUDA analytic filter frame count overflow".to_string())?;
 
         let mut slot = self.acquire_slot()?;
 
         {
             let hs = &mut slot.host_scratch;
-            hs.cut.resize(total_filt_frames, 0xFF);
-            hs.res.resize(total_filt_frames, 0);
-            hs.fmode.resize(total_filt_frames, 0x90);
+            hs.cut.resize_pinned(&self.api, total_filt_frames, 0xFF);
+            hs.res.resize_pinned(&self.api, total_filt_frames, 0);
+            hs.fmode.resize_pinned(&self.api, total_filt_frames, 0x90);
             for (i, (cut, res, fmode, voice_filtered)) in filter_frames.iter().enumerate() {
                 let base = i * max_filt_frames;
                 let end = base + max_filt_frames;
@@ -4125,7 +4568,7 @@ impl CudaResidEngine {
         }
         let ms = multispeed.max(1);
 
-        let d_masks = {
+        let masks_buf = {
             let mut mc = self
                 .masks
                 .lock()
@@ -4143,8 +4586,9 @@ impl CudaResidEngine {
                     } else {
                         analytic_mix_vib_penalty(&ref_handle.ref_feats[s], g, ms, gate_s)
                     };
-                    let static_pitch_loss =
-                        compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g) as f32 + vib_penalty;
+                    let static_pitch_loss = (compute_genome_pitch_penalty(&ref_handle.ref_feats[s], g)
+                        + compute_sustained_decay_extrapolation_penalty(&ref_handle.ref_feats[s], g)) as f32
+                        + vib_penalty;
                     let vel_dyn = sample_dyns.get(s).copied().unwrap_or(1.0);
                     let nf_j = filter_frames[ji].0.len().clamp(1, max_filt_frames) as i32;
                     jobs.push(AnalyticFilterJobGpu {
@@ -4165,20 +4609,27 @@ impl CudaResidEngine {
                     });
                 }
             }
-            mc.upload_if_needed(&self.api, self.ctx)?
+            let on_oom = || self.reclaim_for_pressure();
+            mc.upload_if_needed(&self.alloc, &self.api, self.ctx, Some(&on_oom))?
         };
+        let d_masks = masks_buf.ptr;
 
         let d_cut = slot.dev_scratch.cut.ensure(&self.api, total_filt_frames)?;
         let d_res = slot.dev_scratch.res.ensure(&self.api, total_filt_frames)?;
         let d_fmode = slot.dev_scratch.fmode.ensure(&self.api, total_filt_frames)?;
-        let jobs_bytes = n_jobs * std::mem::size_of::<AnalyticFilterJobGpu>();
-        let f32_bytes = n_jobs * std::mem::size_of::<f32>();
+        let jobs_bytes = n_jobs
+            .checked_mul(std::mem::size_of::<AnalyticFilterJobGpu>())
+            .ok_or_else(|| "CUDA analytic_jobs byte size overflow".to_string())?;
+        let f32_bytes = n_jobs
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| "CUDA analytic output byte size overflow".to_string())?;
         let d_jobs = slot.dev_scratch.analytic_jobs.ensure(&self.api, jobs_bytes)?;
         let d_out_losses = slot.dev_scratch.out_losses.ensure(&self.api, f32_bytes)?;
         let d_out_weights = slot.dev_scratch.out_weights.ensure(&self.api, f32_bytes)?;
-        slot.host_scratch.out_losses.resize(n_jobs, 0.0);
-        slot.host_scratch.out_weights.resize(n_jobs, 0.0);
+        slot.host_scratch.out_losses.resize_pinned(&self.api, n_jobs, 0.0);
+        slot.host_scratch.out_weights.resize_pinned(&self.api, n_jobs, 0.0);
 
+        let prof_t0 = cuda_prof_enabled().then(Instant::now);
         let res = unsafe {
             let api = &self.api;
             let hs = &slot.host_scratch;
@@ -4231,12 +4682,18 @@ impl CudaResidEngine {
                 .and_then(|_| self.dtoh_async(slot.host_scratch.out_weights.as_mut_ptr() as *mut c_void, d_out_weights, f32_bytes, stream, "dtoh(an_weights)"))
                 .and_then(|_| self.sync_stream(stream, "sync(eval_analytic)"))
         };
+        if let Some(t0) = prof_t0 {
+            PROF_ANALYTIC_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PROF_ANALYTIC_CALLS.fetch_add(1, Ordering::Relaxed);
+            print_cuda_prof_line();
+        }
         slot.host_scratch.analytic_jobs = jobs;
         res?;
 
         Ok(reduce_note_losses_to_candidates(
             &slot.host_scratch.out_losses,
             &slot.host_scratch.out_weights,
+            None,
             n_cands,
             n_samples,
         ))
@@ -4275,20 +4732,22 @@ impl CudaResidEngine {
             .refs
             .lock()
             .map_err(|_| "CUDA refs mutex poisoned".to_string())?;
-        if let Some((slot_idx, slot)) = rc
+        let seq = rc.next_seq();
+        if let Some(slot) = rc
             .drum_ref_slots
-            .iter()
-            .enumerate()
-            .find(|(_, s)| s.hash == h && s.len == ref_feats.len() && s.sr == sr && s.n_samples == n_out_samples)
+            .iter_mut()
+            .find(|s| s.hash == h && s.len == ref_feats.len() && s.sr == sr && s.n_samples == n_out_samples)
         {
+            slot.last_used_seq = seq;
             return Ok(RefDrumHandle {
-                slot_idx,
                 d_refs: slot.refs_buf.ptr,
                 d_masks: slot.masks_buf.ptr,
                 len: slot.len,
                 sample_rate: sr,
                 n_samples: n_out_samples,
                 ref_flat_b: slot.flat_b.clone(),
+                _refs_buf: Arc::clone(&slot.refs_buf),
+                _masks_buf: Arc::clone(&slot.masks_buf),
             });
         }
 
@@ -4297,13 +4756,22 @@ impl CudaResidEngine {
         let refs_bytes = gpu_refs.len() * std::mem::size_of::<DrumRefFeaturesGpu>();
         let masks_bytes = gpu_masks.len() * std::mem::size_of::<DrumMasksGpu>();
 
-        let mut refs_buf = GpuBuffer::empty();
-        let mut masks_buf = GpuBuffer::empty();
+        if self.alloc.is_under_pressure(refs_bytes.saturating_add(masks_bytes)) {
+            rc.evict_unreferenced_lru(8, 8);
+        } else {
+            rc.evict_unreferenced_lru(64, 63);
+        }
+
+        let on_oom = || {
+            let _ = self.trim_idle_slots(Duration::ZERO, false);
+        };
+        let refs_buf = Arc::new(self.alloc.alloc_owned(refs_bytes, Some(&on_oom))?);
+        let masks_buf = Arc::new(self.alloc.alloc_owned(masks_bytes, Some(&on_oom))?);
+        let d_refs = refs_buf.ptr;
+        let d_masks = masks_buf.ptr;
         unsafe {
             self.api
                 .check("cuCtxSetCurrent", (self.api.cu_ctx_set_current)(self.ctx))?;
-            let d_refs = refs_buf.ensure(&self.api, refs_bytes)?;
-            let d_masks = masks_buf.ensure(&self.api, masks_bytes)?;
             self.api.check(
                 "cuMemcpyHtoD_v2(drum_refs)",
                 (self.api.cu_memcpy_htod)(d_refs, gpu_refs.as_ptr() as *const c_void, refs_bytes),
@@ -4312,46 +4780,32 @@ impl CudaResidEngine {
                 "cuMemcpyHtoD_v2(drum_masks)",
                 (self.api.cu_memcpy_htod)(d_masks, gpu_masks.as_ptr() as *const c_void, masks_bytes),
             )?;
+            if let Some(sync_fn) = self.api.cu_stream_synchronize {
+                self.api.check("cuStreamSynchronize(drum_refs)", sync_fn(std::ptr::null_mut()))?;
+            } else {
+                self.api.check("cuCtxSynchronize(drum_refs)", (self.api.cu_ctx_synchronize)())?;
+            }
         }
-        let d_refs = refs_buf.ptr;
-        let d_masks = masks_buf.ptr;
-        let entry = DrumRefSlotEntry {
+        rc.drum_ref_slots.push(DrumRefSlotEntry {
             hash: h,
-            refs_buf,
-            masks_buf,
+            refs_buf: Arc::clone(&refs_buf),
+            masks_buf: Arc::clone(&masks_buf),
             len: ref_feats.len(),
             sr,
             n_samples: n_out_samples,
+            last_used_seq: seq,
             flat_b: flat_b.clone(),
-        };
-        let slot_idx = if rc.drum_ref_slots.len() >= 64 {
-            let idx = rc.drum_ref_cursor % 64;
-            rc.drum_ref_cursor = (idx + 1) % 64;
-            let old = std::mem::replace(&mut rc.drum_ref_slots[idx], entry);
-            rc.retired_ref_bufs.push(old.refs_buf);
-            rc.retired_ref_bufs.push(old.masks_buf);
-            if rc.retired_ref_bufs.len() > 16 {
-                let excess = rc.retired_ref_bufs.len() - 16;
-                for mut b in rc.retired_ref_bufs.drain(..excess) {
-                    unsafe {
-                        b.free(&self.api);
-                    }
-                }
-            }
-            idx
-        } else {
-            rc.drum_ref_slots.push(entry);
-            rc.drum_ref_slots.len() - 1
-        };
+        });
 
         Ok(RefDrumHandle {
-            slot_idx,
             d_refs,
             d_masks,
             len: ref_feats.len(),
             sample_rate: sr,
             n_samples: n_out_samples,
             ref_flat_b: flat_b,
+            _refs_buf: refs_buf,
+            _masks_buf: masks_buf,
         })
     }
 
@@ -4400,7 +4854,7 @@ impl CudaResidEngine {
 
         let mut slot = self.acquire_slot()?;
 
-        let (d_out, _) = slot.run_fused_to_device(
+        let (d_out, _, _) = slot.run_fused_to_device(
             self,
             jobs,
             perm_opt.as_deref(),
@@ -4469,7 +4923,7 @@ impl CudaResidEngine {
 
         let mut slot = self.acquire_slot()?;
 
-        let d_out = slot.run_filter_grid_to_device(
+        let (d_out, _) = slot.run_filter_grid_to_device(
             self,
             dry_wavs,
             Some(dry_indices),

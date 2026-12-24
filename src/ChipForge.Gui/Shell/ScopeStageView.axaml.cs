@@ -139,6 +139,12 @@ public partial class ScopeStageView : UserControl
         InitMonoRegGrid();
         StageScope.VoiceMuteToggled += v => _vm?.Preview.ToggleChannelMute(v);
         StageScope.VoiceSoloToggled += v => _vm?.Preview.ToggleChannelSolo(v);
+        StageScope.SeekRequested += sec =>
+        {
+            if (_vm is null || _offlineConfig.HasValue) return;
+            _vm.Preview.Seek(sec);
+            OnStageFrame();
+        };
         VfdTelemetryBar.TempoClicked += ToggleTempoDisplayMode;
         VfdTelemetryBar.TempoHoverChanged += over =>
             ToolTip.SetTip(VfdTelemetryBar, over ? Loc.Instance["StageTempoToggleTip"] : null);
@@ -468,6 +474,7 @@ public partial class ScopeStageView : UserControl
         var s = _vm.Session;
         var snap = _vm.Tracker.Snapshot;
 
+        StageScope.DurationSec = 0.0;
         StageScope.UpdateStageTelemetry(snap, s.Sid2Address, s.NoMasterVol);
         StageScope.Update(
             posSec,
@@ -504,6 +511,7 @@ public partial class ScopeStageView : UserControl
             ? Math.Max(p.MonitorVoiceCount, chipCount * 3)
             : p.MonitorVoiceCount;
 
+        StageScope.DurationSec = PreviewAudioService.GetStatus().TotalFrames > 0 ? p.DurationSec : 0.0;
         StageScope.UpdateStageTelemetry(snap, s.Sid2Address, s.NoMasterVol);
         StageScope.Update(
             posSec,

@@ -457,3 +457,38 @@ fn test_unified_pbt_funnel_and_reanchor_helpers() {
     assert_eq!(r0, Some((0.18, 20)));
     assert_eq!(r1, Some((0.21, 30)));
 }
+
+#[test]
+fn test_canonicalize_dead_vibrato_and_max_rendered_frames() {
+    let samples = [NoteSample {
+        midi_pitch: 38,
+        gate_sec: 0.18,
+        velocity_dyn: 0.8,
+    }];
+    // Without ref_feats exact duration, total = 0.18 + 0.45 = 0.63s -> 126 frames at 4x (200 Hz).
+    let max_nf = max_rendered_note_frames(&samples, &[], 4);
+    assert_eq!(max_nf, 126);
+
+    // vibdelay == max_nf is kept (could still trigger on the final tick).
+    let mut g_live = SidGenome::default();
+    g_live.has_vib = 1;
+    g_live.vibdelay = max_nf as u8;
+    g_live.vib_cmp = 40;
+    g_live.vib_shift = 2;
+    canonicalize_dead_vibrato(&mut g_live, max_nf);
+    assert_eq!(g_live.has_vib, 1);
+    assert_eq!(g_live.vibdelay, max_nf as u8);
+
+    // vibdelay > max_nf executes 0 times -> canonicalized to clean no-vibrato.
+    let mut g_dead = g_live;
+    g_dead.vibdelay = (max_nf + 1) as u8;
+    canonicalize_dead_vibrato(&mut g_dead, max_nf);
+    assert_eq!((g_dead.has_vib, g_dead.vibdelay, g_dead.vib_cmp, g_dead.vib_shift), (0, 0, 0, 0));
+
+    // Leftover vibdelay without has_vib also clears cleanly when > max_nf.
+    let mut g_leftover = SidGenome::default();
+    g_leftover.has_vib = 0;
+    g_leftover.vibdelay = (max_nf + 10) as u8;
+    canonicalize_dead_vibrato(&mut g_leftover, max_nf);
+    assert_eq!((g_leftover.has_vib, g_leftover.vibdelay, g_leftover.vib_cmp, g_leftover.vib_shift), (0, 0, 0, 0));
+}

@@ -79,6 +79,68 @@ public sealed class PostOptimizerTests
     }
 
     [Fact]
+    public void ChipPartitioner_3Sid_SeparatesIncompatibleFilterModes()
+    {
+        var tasksBySec = new Dictionary<int, List<ChipPartitionTask>>
+        {
+            [0] =
+            [
+                new ChipPartitionTask { SecId = 0, ProgKey = "0", DominantProg = 0, RoleCh = 1, TotalActiveRows = 120, CentroidHz = 520.0, PrimaryFilterMode = Gt2Constants.FilterLp },
+                new ChipPartitionTask { SecId = 0, ProgKey = "42", DominantProg = 42, RoleCh = 1, TotalActiveRows = 80, CentroidHz = 540.0, PrimaryFilterMode = Gt2Constants.FilterLpBp },
+                new ChipPartitionTask { SecId = 0, ProgKey = "41", DominantProg = 41, RoleCh = 0, TotalActiveRows = 70, CentroidHz = 560.0, PrimaryFilterMode = Gt2Constants.FilterBp },
+                new ChipPartitionTask { SecId = 0, ProgKey = "33", DominantProg = 33, RoleCh = 2, TotalActiveRows = 90, CentroidHz = 140.0, PrimaryFilterMode = Gt2Constants.FilterLp },
+            ]
+        };
+
+        var res = ChipPartitioner.PartitionSectionTasksByChip(tasksBySec, numSids: 3, stereoStage: "spectral");
+
+        // All LP voices share one chip, while LP+BP and BP each occupy their own dedicated chip.
+        Assert.Equal(res.ChipAffinity[(0, "33")], res.ChipAffinity[(0, "0")]);
+        Assert.NotEqual(res.ChipAffinity[(0, "0")], res.ChipAffinity[(0, "42")]);
+        Assert.NotEqual(res.ChipAffinity[(0, "0")], res.ChipAffinity[(0, "41")]);
+        Assert.NotEqual(res.ChipAffinity[(0, "42")], res.ChipAffinity[(0, "41")]);
+    }
+
+    [Fact]
+    public void ChipPartitioner_2Sid_ThreeModes_GroupsSupersetBeforeDisjoint()
+    {
+        var tasksBySec = new Dictionary<int, List<ChipPartitionTask>>
+        {
+            [0] =
+            [
+                new ChipPartitionTask { SecId = 0, ProgKey = "lp", RoleCh = 2, TotalActiveRows = 100, CentroidHz = 200.0, PrimaryFilterMode = Gt2Constants.FilterLp },
+                new ChipPartitionTask { SecId = 0, ProgKey = "lpbp", RoleCh = 1, TotalActiveRows = 100, CentroidHz = 400.0, PrimaryFilterMode = Gt2Constants.FilterLpBp },
+                new ChipPartitionTask { SecId = 0, ProgKey = "bp", RoleCh = 0, TotalActiveRows = 100, CentroidHz = 600.0, PrimaryFilterMode = Gt2Constants.FilterBp },
+            ]
+        };
+
+        var res = ChipPartitioner.PartitionSectionTasksByChip(tasksBySec, numSids: 2, stereoStage: "spectral");
+
+        // LP and BP are completely disjoint (Jaccard 1.0) so they must never share a chip.
+        Assert.NotEqual(res.ChipAffinity[(0, "lp")], res.ChipAffinity[(0, "bp")]);
+    }
+
+    [Fact]
+    public void ChipPartitioner_Orchestral_NoPan_SeparatesIncompatibleFilterModes()
+    {
+        var tasksBySec = new Dictionary<int, List<ChipPartitionTask>>
+        {
+            [0] =
+            [
+                new ChipPartitionTask { SecId = 0, ProgKey = "0", DominantProg = 0, RoleCh = 1, TotalActiveRows = 120, CentroidHz = 520.0, PrimaryFilterMode = Gt2Constants.FilterLp },
+                new ChipPartitionTask { SecId = 0, ProgKey = "42", DominantProg = 42, RoleCh = 1, TotalActiveRows = 80, CentroidHz = 540.0, PrimaryFilterMode = Gt2Constants.FilterLpBp },
+                new ChipPartitionTask { SecId = 0, ProgKey = "41", DominantProg = 41, RoleCh = 0, TotalActiveRows = 70, CentroidHz = 560.0, PrimaryFilterMode = Gt2Constants.FilterBp },
+            ]
+        };
+
+        var res = ChipPartitioner.PartitionSectionTasksByChip(tasksBySec, numSids: 3, stereoStage: "orchestral");
+
+        Assert.NotEqual(res.ChipAffinity[(0, "0")], res.ChipAffinity[(0, "42")]);
+        Assert.NotEqual(res.ChipAffinity[(0, "0")], res.ChipAffinity[(0, "41")]);
+        Assert.NotEqual(res.ChipAffinity[(0, "42")], res.ChipAffinity[(0, "41")]);
+    }
+
+    [Fact]
     public void BackwardS0TopologyCheck_AdoptsS1Mode_WhenWithinPenaltyMargin()
     {
         var f0 = new NativeFilterSpec { FiltEnabled = 1, FiltMode = Gt2Constants.FilterBp, FiltCutoff = 0x18, FiltRes = 2, FiltVoiceMask = 0x07 };

@@ -109,8 +109,8 @@ public static class SearchOptionsPresets
         opts.EnableAnalyticalSeeds = 1;
         opts.EnableCoordPolish = 1;
         opts.EnableAaDecimation = 1;
-        opts.Enable48kPolish = 1;
-        return new(Iterations: 200, Options: opts, SampleRateHint: 48000);
+        opts.Enable48kPolish = 0;
+        return new(Iterations: 200, Options: opts, SampleRateHint: 22050);
     }
 
     public static AutotuneEffortConfig Studio()

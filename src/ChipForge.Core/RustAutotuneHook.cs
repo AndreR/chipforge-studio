@@ -76,6 +76,11 @@ public sealed class RustAutotuneHook : IAutotuneHook
         Dictionary<(int SecId, string ProgKey), int>? sfTrackChipAffinity = null;
         Dictionary<int, int>? sfTrackSectionFtPtrs = null;
         Dictionary<int, Dictionary<int, int>>? sfTrackSectionFtPtrsByChip = null;
+        List<(int R0, int R1)>? sfTrackSections = null;
+        Dictionary<int, Stage3Fx.DryTwinFallback>? sfTrackDryTwinMap = null;
+        Dictionary<(int ChipIdx, int Row), byte>? sfTrackMasterVolTimeline = null;
+        IReadOnlySet<int>? sfTrackResidualAttenInstIds = null;
+        Dictionary<(int ChipIdx, int SecId), HashSet<int>>? sfTrackPhraseDryTwinTracksByChip = null;
 
         // Always honor explicit per-track SidFont overrides from TracksView even when AutotuneAlways is active.
         if (_sidFontStack is not null && _trackOverrides is { Count: > 0 })
@@ -90,7 +95,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 var explicitPerc = percEvents.Where(e => explicitTrks.Contains(e.Trk)).ToList();
                 if (explicitMel.Count > 0 || explicitPerc.Count > 0)
                 {
-                    var sfTrackHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides);
+                    var sfTrackHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides, sf2Path: _soundFontPath);
                     var sfTrackRes = sfTrackHook.AutotuneSongInstruments(request with
                     {
                         ActiveCleanEvents = explicitMel,
@@ -111,9 +116,14 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     sfTrackChipAffinity = sfTrackRes.ChipAffinityMap;
                     sfTrackSectionFtPtrs = sfTrackRes.SectionFtPtrs;
                     sfTrackSectionFtPtrsByChip = sfTrackRes.SectionFtPtrsByChip;
+                    sfTrackSections = sfTrackRes.Sections;
+                    sfTrackDryTwinMap = sfTrackRes.DryTwinMap;
+                    sfTrackMasterVolTimeline = sfTrackRes.ChipMasterVolTimeline;
+                    sfTrackResidualAttenInstIds = sfTrackRes.ResidualAttenInstIds;
+                    sfTrackPhraseDryTwinTracksByChip = sfTrackRes.PhraseDryTwinTracksByChip;
 
                     melodicEvents = melodicEvents.Where(e => !eventInstMap.ContainsKey(e.Id)).ToList();
-                    percEvents = percEvents.Where(e => e.RawDrumNote is not int dn || !percInstMap.ContainsKey(dn)).ToList();
+                    percEvents = percEvents.Where(e => e.RawDrumNote is not int dn || !percInstMap.ContainsKey(SidFontEntry.PackPercKey(dn, e.DrumKit))).ToList();
                     if (melodicEvents.Count == 0 && percEvents.Count == 0)
                     {
                         return new AutotuneResult
@@ -126,6 +136,10 @@ public sealed class RustAutotuneHook : IAutotuneHook
                             SectionFtPtrsByChip = sfTrackRes.SectionFtPtrsByChip,
                             PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
                             LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
+                            DryTwinMap = sfTrackRes.DryTwinMap,
+                            ChipMasterVolTimeline = sfTrackRes.ChipMasterVolTimeline,
+                            ResidualAttenInstIds = sfTrackRes.ResidualAttenInstIds,
+                            PhraseDryTwinTracksByChip = sfTrackRes.PhraseDryTwinTracksByChip,
                         };
                     }
                 }
@@ -158,7 +172,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
             if (uncoveredMelodic.Count > 0 || uncoveredPerc.Count > 0)
             {
-                var sidFontHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides);
+                var sidFontHook = new SidFontAutotuneHook(_sidFontStack, fallbackHook: null, trackOverrides: _trackOverrides, sf2Path: _soundFontPath);
                 var sfRes = sidFontHook.AutotuneSongInstruments(request with
                 {
                     ActiveCleanEvents = uncoveredMelodic,
@@ -187,7 +201,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     .Where(e => sfRes.EventInstMap is null || !sfRes.EventInstMap.ContainsKey(e.Id))
                     .ToList();
                 var missingPerc = uncoveredPerc
-                    .Where(e => e.RawDrumNote is not int dn || sfRes.PercInstMap is null || !sfRes.PercInstMap.ContainsKey(dn))
+                    .Where(e => e.RawDrumNote is not int dn || sfRes.PercInstMap is null || !sfRes.PercInstMap.ContainsKey(SidFontEntry.PackPercKey(dn, e.DrumKit)))
                     .ToList();
 
                 coveredMelodic.AddRange(missingMelodic);
@@ -200,8 +214,15 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         InstMap = instMap,
                         EventInstMap = eventInstMap.Count > 0 ? eventInstMap : null,
                         Sections = sfRes.Sections,
+                        ChipAffinityMap = sfRes.ChipAffinityMap,
+                        SectionFtPtrs = sfRes.SectionFtPtrs,
+                        SectionFtPtrsByChip = sfRes.SectionFtPtrsByChip,
                         PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
                         LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
+                        DryTwinMap = sfRes.DryTwinMap,
+                        ChipMasterVolTimeline = sfRes.ChipMasterVolTimeline,
+                        ResidualAttenInstIds = sfRes.ResidualAttenInstIds,
+                        PhraseDryTwinTracksByChip = sfRes.PhraseDryTwinTracksByChip,
                     };
                 }
             }
@@ -215,8 +236,16 @@ public sealed class RustAutotuneHook : IAutotuneHook
             {
                 InstMap = instMap,
                 EventInstMap = eventInstMap.Count > 0 ? eventInstMap : null,
+                Sections = sfTrackSections ?? [],
+                ChipAffinityMap = sfTrackChipAffinity,
+                SectionFtPtrs = sfTrackSectionFtPtrs,
+                SectionFtPtrsByChip = sfTrackSectionFtPtrsByChip,
                 PercInstMap = percInstMap.Count > 0 ? percInstMap : null,
                 LufsProfiles = lufsProfiles.Count > 0 ? lufsProfiles : null,
+                DryTwinMap = sfTrackDryTwinMap,
+                ChipMasterVolTimeline = sfTrackMasterVolTimeline,
+                ResidualAttenInstIds = sfTrackResidualAttenInstIds,
+                PhraseDryTwinTracksByChip = sfTrackPhraseDryTwinTracksByChip,
             };
 
         var instruments = request.Instruments;
@@ -333,11 +362,11 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     int medPitch = orderedPitches[orderedPitches.Count / 2];
                     double meanPan = evs.Average(e => (double)e.Pan);
                     bool hasExplicitPan = evs.Any(e => e.HasExplicitPan);
-                    int? domProg = evs[0].Progs.Count > 0 ? evs[0].Progs.OrderBy(p => p).First() : evs[0].Prog;
+                    int? domProg = evs[0].Prog;
 
                     double centHz = 440.0 * Math.Pow(2.0, (medPitch - 69.0) / 12.0);
                     var repEv = evs[evs.Count / 2];
-                    int[] repProgs = repEv.Progs.Count > 0 ? [.. repEv.Progs.OrderBy(p => p)] : [repEv.Prog];
+                    int[] repProgs = [repEv.Prog];
                     float repGate = (float)Math.Clamp((repEv.R1 - repEv.R0) * request.SecPerRow, 0.06, 1.20);
                     if (TryPickAudioRefSample(repEv.Prog, repProgs, repEv.Pitch, repGate, out var cWav, out _))
                     {
@@ -428,7 +457,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     for (int i = 0; i < repEvs.Count; i++)
                     {
                         var ev = repEvs[i];
-                        int[] progs = ev.Progs.Count > 0 ? [.. ev.Progs.OrderBy(p => p)] : [ev.Prog];
+                        int[] progs = [ev.Prog];
                         float gateSec = (float)Math.Clamp((ev.R1 - ev.R0) * request.SecPerRow, 0.06, 1.20);
                         float totalSec = gateSec + 0.25f;
 
@@ -447,7 +476,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                                 VelocityDyn = (float)Math.Clamp(ev.Dyn, 0.2, 1.0),
                             };
                         }
-                        int baseId = SidTables.MapProgsAndRoleToInst(ev.Progs, 1, false, false, false, ev.Vel);
+                        int baseId = SidTables.MapProgsAndRoleToInst(new HashSet<int> { ev.Prog }, 1, false, false, false, ev.Vel);
                         seedGenomes[i] = BuildSeedGenome(instruments, tables, baseId, samples[i].GateSec, ev.R1 - ev.R0, request.Multispeed);
                     }
 
@@ -493,7 +522,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
             if (repEvs.Count == 0)
                 continue;
 
-            int[] progs = repEvs[0].Progs.Count > 0 ? [.. repEvs[0].Progs.OrderBy(p => p)] : [repEvs[0].Prog];
+            int primaryProg = repEvs[0].Prog;
+            int[] progs = [primaryProg];
             List<float[]> refWavs;
             NativeNoteSample[] samples;
             float maxGate = 0.0f;
@@ -539,15 +569,15 @@ public sealed class RustAutotuneHook : IAutotuneHook
             int entryChipIdx = grp.Key.ChipIdx;
             byte entryIs6581 = chipModels[entryChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
             var usedFilter = sectionFiltersByChip[entryChipIdx].TryGetValue(repSecId, out var sf1) ? sf1 : defaultFilter;
-            int baseId = SidTables.MapProgsAndRoleToInst(repEvs[0].Progs, 1, false, false, false, repEvs[0].Vel);
+            int baseId = SidTables.MapProgsAndRoleToInst(new HashSet<int> { primaryProg }, 1, false, false, false, repEvs[0].Vel);
             var seedG = BuildSeedGenome(instruments, tables, baseId, maxGate, avgDurRows, request.Multispeed);
-            if (_sidFontStack is not null && progs.Length > 0)
+            if (_sidFontStack is not null)
             {
                 string regHint = SidFontAutotuneHook.ClassifyRegister(repEvs[0].Pitch);
                 string durHint = SidFontAutotuneHook.ClassifyDuration(maxGate);
                 string velHint = SidFontAutotuneHook.ClassifyVelocity(repEvs[0].Vel, repEvs[0].Dyn);
                 var sfWarm = SidFontAutotuneHook.ResolveWarmStartSeed(
-                    _sidFontStack, progs[0], regHint, durHint, velHint, "retrigger", chipModels, allowFilter);
+                    _sidFontStack, primaryProg, regHint, durHint, velHint, "retrigger", chipModels, allowFilter);
                 if (sfWarm is { } warm)
                 {
                     seedG = warm.Genome;
@@ -582,7 +612,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     ProgKey = grp.Key.ProgKey,
                     Progs = progs,
                     ShortOrLong = grp.Key.ShortOrLong,
-                    BaseProg = progs.Length > 0 ? (int?)progs[0] : null,
+                    BaseProg = primaryProg,
                     RefWavs = refWavs,
                     Samples = samples,
                     SectionIds = secIds,
@@ -950,7 +980,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     }
 
                     // Dual-Voice / Cross-SID Layer evaluation
-                    if (request.Layering && committedGenomes.Count < Gt2Constants.MaxInstruments - 10)
+                    if (request.Layering && committedGenomes.Count < byte.MaxValue && instruments.Count < byte.MaxValue)
                     {
                         bool crossHandled = false;
                         if (numSids >= 2 && _searchOptions is { } crossOpts && (entry.FromAudioRef || _iterations >= 400)
@@ -981,6 +1011,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
                                 for (int li = 0; li < extraArr.Length; li++)
                                 {
+                                    if (instruments.Count >= byte.MaxValue)
+                                        break;
                                     var (lg, lf, lDet, lVol) = extraArr[li];
                                     int layerChipIdx = (entryChipIdx + li + 1) % chipModels.Length;
                                     bool layerIs6581Chip = chipModels[layerChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
@@ -1067,7 +1099,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         // 3. Specialized Drum Autotuner (chipforge_optimize_drum_ex / 2sid_ex + optional 2-voice DrumLayerInstId)
         var percGroups = percEvents
             .Where(e => e.RawDrumNote.HasValue)
-            .GroupBy(e => e.RawDrumNote!.Value)
+            .GroupBy(e => (Note: e.RawDrumNote!.Value, e.DrumKit))
             .OrderByDescending(g => g.Count())
             .Take(6)
             .ToList();
@@ -1075,11 +1107,14 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
         foreach (var pGrp in percGroups)
         {
-            int drumNote = pGrp.Key;
+            int drumNote = pGrp.Key.Note;
+            int drumKit = pGrp.Key.DrumKit;
+            int percMapKey = SidFontEntry.PackPercKey(drumNote, drumKit);
             float[] wav;
             NativeNoteSample sample;
             bool drumFromAudioRef = false;
-            if (_audioRefMap is not null
+            if (drumKit == 0
+                && _audioRefMap is not null
                 && _audioRefMap.TryGetDrumSnippet(drumNote, out var drumSnip)
                 && drumSnip.GetSamplesAtRate((int)_sampleRate) is { Length: > 0 } drumRefWav)
             {
@@ -1094,7 +1129,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
             else
             {
-                wav = RenderProbeCached([0], drumNote, 0.14f, 0.32f, isPerc: true);
+                wav = RenderProbeCached([drumKit], drumNote, 0.14f, 0.32f, isPerc: true);
                 sample = new NativeNoteSample { MidiPitch = drumNote, GateSec = 0.14f, VelocityDyn = 1.0f };
             }
 
@@ -1116,7 +1151,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             seedP.WtWave[1] = 0x11;
             seedP.WtNote[1] = 0x00;
 
-            if (_sidFontStack?.ResolveGmPercussion(drumNote) is { } percWarm)
+            if (_sidFontStack?.ResolveGmPercussion(drumNote, drumKit: drumKit) is { } percWarm)
             {
                 var pTier = SidFontStack.SelectBestTier(percWarm.Cell, 1, chipModels, allowFilter, 16);
                 if (pTier is not null && pTier.Tier.Layers.Count > 0)
@@ -1124,7 +1159,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
             }
 
             uint drumIters = (uint)Math.Min(120, _iterations);
-            ulong drumSeed = _seed + (ulong)(10000 + drumNote * 131);
+            ulong drumSeed = _seed + (ulong)(10000L + drumKit * 100003L + drumNote * 131L);
+            string drumLabel = drumKit > 0 ? $"AT Drum K{drumKit} {drumNote}" : $"AT Drum {drumNote}";
 
             if (numSids >= 2 && request.Layering && (drumFromAudioRef || _searchOptions.HasValue)
                 && OptimizeDrum2Sid(wav, sample, seedP, drumIters, drumSeed, _sampleRate, primaryIs6581, request.Multispeed, out var drum2Res))
@@ -1132,14 +1168,14 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 NativeFilterSpec? f1Opt = drum2Res.F1.FiltEnabled != 0 ? drum2Res.F1 : null;
                 int? newPercId = GenomeTables.ExportGenomeAsInstrument(
                     instruments, tables, emitter, in drum2Res.G1,
-                    $"AT Drum {drumNote}",
+                    drumLabel,
                     baseProg: null,
                     isPerc: true,
                     perNoteFilter: f1Opt,
                     is6581: primaryIs6581Chip);
                 if (newPercId is { } pid)
                 {
-                    percInstMap[drumNote] = pid;
+                    percInstMap[percMapKey] = pid;
                     var drumProfile = LoudnessProfiler.MeasureGenomeProfile(
                         in drum2Res.G1, in drum2Res.F1, primaryIs6581Chip, request.Multispeed);
                     instruments[pid - 1].LufsProfile = drumProfile;
@@ -1174,12 +1210,12 @@ public sealed class RustAutotuneHook : IAutotuneHook
             {
                 int? newPercId = AppendGenomeAsInstrument(
                     instruments, tables, emitter, bestP,
-                    $"AT Drum {drumNote}",
+                    drumLabel,
                     baseProg: null,
                     isPerc: true);
                 if (newPercId is { } pid)
                 {
-                    percInstMap[drumNote] = pid;
+                    percInstMap[percMapKey] = pid;
                     var drumProfile = LoudnessProfiler.MeasureGenomeProfile(
                         in bestP, in emptyDrumFilter, primaryIs6581Chip, request.Multispeed);
                     instruments[pid - 1].LufsProfile = drumProfile;
@@ -1454,7 +1490,8 @@ public sealed class RustAutotuneHook : IAutotuneHook
         int durRows,
         int multispeed = 1)
     {
-        if (baseInstId < 1 || baseInstId > instruments.Count)
+        var ins = baseInstId >= 1 && baseInstId <= instruments.Count ? instruments[baseInstId - 1] : null;
+        if (ins is null || ins.IsAutotunedMelodic || ins.IsAutotunedPerc || !string.IsNullOrEmpty(ins.SidFontEntryId))
         {
             var def = new NativeSidGenome
             {
@@ -1478,7 +1515,6 @@ public sealed class RustAutotuneHook : IAutotuneHook
             return def;
         }
 
-        var ins = instruments[baseInstId - 1];
         var (g, _, _) = GenomeTables.ReadGenome(ins, tables, multispeed);
         if (g.WtLen == 0)
         {

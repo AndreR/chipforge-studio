@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 
 namespace ChipForge.Core;
@@ -56,28 +57,20 @@ public static partial class Stage3Fx
         _ => seg.V2
     };
 
-    private static bool AreFiltersCompatible(in FilterVoiceSegment owner, in FilterVoiceSegment other)
+    private static bool AreFiltersCompatible(in FilterVoiceSegment owner, in FilterVoiceSegment other, bool is6581)
     {
         if (!owner.IsActive || !owner.NeedsFilter || !other.IsActive || !other.NeedsFilter)
             return false;
-        // Active filter sweeps cannot share $D417 with another voice without corrupting the sweep or the other voice.
-        if (owner.HasActiveSweep || other.HasActiveSweep)
-            return false;
-        // Require explicit hardware filter parameters on both voices to enable $D417 sharing.
-        if (owner.FilterMode == 0 || other.FilterMode == 0 || owner.FilterCutoff < 0 || other.FilterCutoff < 0)
-            return false;
-        if (owner.FilterMode != other.FilterMode)
-            return false;
-        if (Math.Abs((owner.FilterRes & 0x0F) - (other.FilterRes & 0x0F)) > 2)
-            return false;
-        int ownerCut = Math.Min(255, owner.FilterCutoff);
-        int otherCut = Math.Min(255, other.FilterCutoff);
-        return Math.Abs(ownerCut - otherCut) <= 12;
+        return FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+            owner.FilterMode, owner.FilterCutoff, owner.FilterRes, owner.HasActiveSweep,
+            other.FilterMode, other.FilterCutoff, other.FilterRes, other.HasActiveSweep,
+            maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: is6581);
     }
 
     private static byte ComputeRoutingMask(
         in (FilterVoiceSegment V0, FilterVoiceSegment V1, FilterVoiceSegment V2) seg,
-        int state)
+        int state,
+        bool is6581)
     {
         if (state == 0)
             return 0;
@@ -88,11 +81,11 @@ public static partial class Stage3Fx
             return 0xFF; // Invalid: dry or inactive voice cannot own the hardware filter.
 
         int mask = 1 << owner;
-        if (owner != 0 && AreFiltersCompatible(in ownerSeg, in seg.V0))
+        if (owner != 0 && AreFiltersCompatible(in ownerSeg, in seg.V0, is6581))
             mask |= 1 << 0;
-        if (owner != 1 && AreFiltersCompatible(in ownerSeg, in seg.V1))
+        if (owner != 1 && AreFiltersCompatible(in ownerSeg, in seg.V1, is6581))
             mask |= 1 << 1;
-        if (owner != 2 && AreFiltersCompatible(in ownerSeg, in seg.V2))
+        if (owner != 2 && AreFiltersCompatible(in ownerSeg, in seg.V2, is6581))
             mask |= 1 << 2;
         return (byte)mask;
     }
@@ -232,18 +225,17 @@ public static partial class Stage3Fx
         double cutoffJumpPenalty)
     {
         double jump = 0.0;
-        if (prevOwn.FilterMode != 0 && curOwn.FilterMode != 0 && prevOwn.FilterMode != curOwn.FilterMode)
-        {
-            if (!sameOwner || !curOwn.IsNoteOn || curOwn.GateHeld)
-                jump += modeJumpPenalty;
-        }
+        bool modeChanged = prevOwn.FilterMode != 0 && curOwn.FilterMode != 0 && prevOwn.FilterMode != curOwn.FilterMode;
+        if (modeChanged)
+            jump += modeJumpPenalty;
 
         if (prevOwn.FilterCutoff >= 0 && curOwn.FilterCutoff >= 0)
         {
             int pCut = Math.Min(255, prevOwn.FilterCutoff);
             int cCut = Math.Min(255, curOwn.FilterCutoff);
             int diff = Math.Abs(cCut - pCut);
-            if (diff > 8 && (!sameOwner || (!curOwn.HasActiveSweep && !prevOwn.HasActiveSweep && (!curOwn.IsNoteOn || curOwn.GateHeld))))
+            bool continuingSameSweep = sameOwner && !modeChanged && curOwn.HasActiveSweep && prevOwn.HasActiveSweep && (!curOwn.IsNoteOn || curOwn.GateHeld);
+            if (diff > 8 && !continuingSameSweep)
                 jump += cutoffJumpPenalty * (diff / 255.0);
         }
 
@@ -261,7 +253,10 @@ public static partial class Stage3Fx
         double sweepAbortPenalty = 1.5,
         double noteOnSwitchPenalty = 0.02,
         double modeJumpPenalty = 0.40,
-        double cutoffJumpPenalty = 0.50)
+        double cutoffJumpPenalty = 0.50,
+        double shortGapHoldBonus = 0.0,
+        double dryFlipPenalty = 0.0,
+        bool is6581 = false)
     {
         ArgumentNullException.ThrowIfNull(segments);
         int n = segments.Count;
@@ -273,6 +268,8 @@ public static partial class Stage3Fx
         noteOnSwitchPenalty = SanitizeNonNegative(noteOnSwitchPenalty);
         modeJumpPenalty = SanitizeNonNegative(modeJumpPenalty);
         cutoffJumpPenalty = SanitizeNonNegative(cutoffJumpPenalty);
+        shortGapHoldBonus = SanitizeNonNegative(shortGapHoldBonus);
+        dryFlipPenalty = SanitizeNonNegative(dryFlipPenalty);
 
         double durSum = 0.0;
         int durCount = 0;
@@ -303,38 +300,80 @@ public static partial class Stage3Fx
         Span<double> currCost = stackalloc double[S];
         Span<byte> prevMasks = stackalloc byte[S];
         Span<byte> currMasks = stackalloc byte[S];
-        var back = new byte[n * S];
+        Span<sbyte> prevVoiceFiltState = stackalloc sbyte[S * 3];
+        Span<sbyte> currVoiceFiltState = stackalloc sbyte[S * 3];
+        Span<double> prevVoiceGapTicks = stackalloc double[S * 3];
+        Span<double> currVoiceGapTicks = stackalloc double[S * 3];
+        bool useDryFlip = dryFlipPenalty > 0.0;
+        bool useShortGapBonus = shortGapHoldBonus > 0.0;
+        if (useDryFlip)
+        {
+            prevVoiceFiltState.Fill(-1);
+            prevVoiceGapTicks.Clear();
+        }
+        byte[] back = ArrayPool<byte>.Shared.Rent(n * S);
+        try
+        {
 
         // Init t = 0
         var seg0 = segments[0];
         for (int s = 0; s < S; s++)
         {
-            byte m = ComputeRoutingMask(in seg0, s);
+            byte m = ComputeRoutingMask(in seg0, s, is6581);
             prevMasks[s] = m;
             prevCost[s] = ComputeEmissionCost(in seg0, m, invRefDur);
             back[s] = 0;
+            if (useDryFlip && m != 0xFF)
+            {
+                for (int v = 0; v < 3; v++)
+                {
+                    var vs0 = GetVoice(in seg0, v);
+                    if (vs0.IsActive && vs0.NeedsFilter)
+                        prevVoiceFiltState[s * 3 + v] = (sbyte)(((m & (1 << v)) != 0) ? 1 : 0);
+                }
+            }
         }
 
         // Forward DP
+        Span<int> prevLastNonBypass = stackalloc int[S];
+        Span<int> currLastNonBypass = stackalloc int[S];
+        Span<double> prevGapTicks = stackalloc double[S];
+        Span<double> currGapTicks = stackalloc double[S];
+        if (useShortGapBonus)
+        {
+            for (int s = 0; s < S; s++)
+                prevLastNonBypass[s] = s > 0 ? s : 0;
+        }
+
         var prevSeg = seg0;
         for (int t = 1; t < n; t++)
         {
             var curSeg = segments[t];
             int rowBase = t * S;
+            double segDur = (useShortGapBonus || useDryFlip)
+                ? Math.Max(1.0, Math.Max(curSeg.V0.DurationTicks, Math.Max(curSeg.V1.DurationTicks, curSeg.V2.DurationTicks)))
+                : 0.0;
             for (int s = 0; s < S; s++)
             {
-                byte curMask = ComputeRoutingMask(in curSeg, s);
+                byte curMask = ComputeRoutingMask(in curSeg, s, is6581);
                 currMasks[s] = curMask;
                 if (curMask == 0xFF)
                 {
                     currCost[s] = double.PositiveInfinity;
                     back[rowBase + s] = 0;
+                    if (useShortGapBonus)
+                    {
+                        currLastNonBypass[s] = 0;
+                        currGapTicks[s] = 0.0;
+                    }
                     continue;
                 }
 
                 double em = ComputeEmissionCost(in curSeg, curMask, invRefDur);
                 double best = double.PositiveInfinity;
                 byte bestPrev = 0;
+                int bestLastOwner = s > 0 ? s : 0;
+                double bestGap = 0.0;
                 for (int ps = 0; ps < S; ps++)
                 {
                     double pc = prevCost[ps];
@@ -350,18 +389,98 @@ public static partial class Stage3Fx
                         noteOnSwitchPenalty,
                         modeJumpPenalty,
                         cutoffJumpPenalty);
-                    double c = pc + tc + em;
+                    if (useShortGapBonus && s > 0)
+                    {
+                        int effPrevOwner = ps > 0 ? ps : prevLastNonBypass[ps];
+                        if (effPrevOwner > 0 && effPrevOwner != s)
+                        {
+                            double gap = ps > 0 ? 0.0 : prevGapTicks[ps];
+                            tc += shortGapHoldBonus / (1.0 + gap * 0.25);
+                        }
+                    }
+                    if (useDryFlip)
+                    {
+                        for (int v = 0; v < 3; v++)
+                        {
+                            var curV = GetVoice(in curSeg, v);
+                            if (!curV.IsActive || !curV.NeedsFilter || curV.GateHeld || !curV.IsNoteOn)
+                                continue;
+                            sbyte prevFilt = prevVoiceFiltState[ps * 3 + v];
+                            if (prevFilt < 0)
+                                continue;
+                            bool wasFiltered = prevFilt == 1;
+                            bool isFiltered = (curMask & (1 << v)) != 0;
+                            if (wasFiltered != isFiltered)
+                            {
+                                double depCost = curV.DryLoss.HasValue && curV.FilteredLoss.HasValue
+                                    ? Math.Max(0.0, SanitizeNonNegative(curV.DryLoss.Value) - SanitizeNonNegative(curV.FilteredLoss.Value))
+                                    : SanitizeNonNegative(curV.FilterDeprivationCost);
+                                double gap = prevVoiceGapTicks[ps * 3 + v];
+                                tc += dryFlipPenalty * Math.Clamp(depCost, 0.25, 2.0) / (1.0 + gap * 0.25);
+                            }
+                        }
+                    }
+                    double c = pc + tc;
                     if (c < best)
                     {
                         best = c;
                         bestPrev = (byte)ps;
+                        if (useShortGapBonus)
+                        {
+                            if (s > 0)
+                            {
+                                bestLastOwner = s;
+                                bestGap = 0.0;
+                            }
+                            else
+                            {
+                                bestLastOwner = ps > 0 ? ps : prevLastNonBypass[ps];
+                                bestGap = (ps > 0 ? 0.0 : prevGapTicks[ps]) + segDur;
+                            }
+                        }
                     }
                 }
-                currCost[s] = best;
+                currCost[s] = double.IsPositiveInfinity(best) ? best : best + em;
                 back[rowBase + s] = bestPrev;
+                if (useShortGapBonus)
+                {
+                    currLastNonBypass[s] = bestLastOwner;
+                    currGapTicks[s] = bestGap;
+                }
+                if (useDryFlip && !double.IsPositiveInfinity(best))
+                {
+                    for (int v = 0; v < 3; v++)
+                    {
+                        var curV = GetVoice(in curSeg, v);
+                        int idx = s * 3 + v;
+                        if (curV.IsActive && curV.NeedsFilter)
+                        {
+                            currVoiceFiltState[idx] = (sbyte)(((curMask & (1 << v)) != 0) ? 1 : 0);
+                            currVoiceGapTicks[idx] = 0.0;
+                        }
+                        else
+                        {
+                            sbyte pf = prevVoiceFiltState[bestPrev * 3 + v];
+                            currVoiceFiltState[idx] = pf;
+                            double vDur = SanitizeNonNegative(curV.DurationTicks);
+                            double stepDur = vDur > 0.0 ? vDur : segDur;
+                            currVoiceGapTicks[idx] = pf >= 0 ? prevVoiceGapTicks[bestPrev * 3 + v] + stepDur : 0.0;
+                        }
+                    }
+                }
             }
             currCost.CopyTo(prevCost);
             currMasks.CopyTo(prevMasks);
+            if (useShortGapBonus)
+            {
+                currLastNonBypass.CopyTo(prevLastNonBypass);
+                currGapTicks.CopyTo(prevGapTicks);
+            }
+            if (useDryFlip)
+            {
+                currVoiceFiltState.CopyTo(prevVoiceFiltState);
+                currVoiceGapTicks.CopyTo(prevVoiceGapTicks);
+            }
             prevSeg = curSeg;
         }
 
@@ -379,7 +498,7 @@ public static partial class Stage3Fx
         {
             int owner = cur - 1; // -1, 0, 1, 2
             var seg = segments[t];
-            byte mask = ComputeRoutingMask(in seg, cur);
+            byte mask = ComputeRoutingMask(in seg, cur, is6581);
             if (mask == 0xFF)
             {
                 owner = -1;
@@ -395,5 +514,10 @@ public static partial class Stage3Fx
         }
 
         return result;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(back);
+        }
     }
 }

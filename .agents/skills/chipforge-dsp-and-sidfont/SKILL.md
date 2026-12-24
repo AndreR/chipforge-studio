@@ -21,13 +21,16 @@ description: >-
   # Cwd: P:\GameDev\Dev\ChipForgeStudio\native\chipforge_dsp
   .\build.ps1          # Release + automatic ScopeCppSDK vc15 fallback & DLL copy
   .\build.ps1 -Native  # Local Zen3/AVX2 native build (chipforge_dsp_native.dll)
+  # Load the same vc15 PATH/INCLUDE/LIB env block from build.ps1 before cargo test (avoids link.exe not found):
   cargo +stable-x86_64-pc-windows-msvc test --release
   ```
+- **CUDA Parity Test Setup (`firstwave: 0x09`):** `SidGenome::default()` sets `firstwave: 0x09`; when CPU uses `trim_test_f0 = true`, pass `trim_test_f0: vf.has_test_f0` in `GpuNoteJob` and `RESID_PATCH_FLAG_IS_REF` for `f_ref` (otherwise `sust_self` mismatches).
 - **GUI File-Lock Note:** If `ChipForge.Gui` is running, it locks `src/ChipForge.Gui/bin/Debug/net10.0/ChipForge.Core.dll` (`MSB3027`). Build `ChipForge.Tools.csproj` standalone or close the GUI before rebuilding it.
-- **Mandatory Sync Targets:** Copy `target/release/chipforge_dsp.dll` to:
+- **Mandatory Sync Targets & SHA256 Check:** `build_cuda.ps1` emits `native/chipforge_dsp/cuda/build/resid_fp_batch.ptx` (not `cuda/resid_fp_batch.ptx`). Sync BOTH `chipforge_dsp.dll` and `chipforge_dsp_native.dll` to:
   1. `native/chipforge_dsp/target/native/release/chipforge_dsp.dll` (Tier-1 source for `ChipForge.Core.csproj`)
   2. `bin_dev/chipforge_dsp_native.dll` & `bin_dev/chipforge_dsp.dll`
-  3. `tools/ChipForge.Tools/bin/Release/net10.0/chipforge_dsp_native.dll` (plus `resid_fp_batch.ptx` whenever CUDA changed)
+  3. `tools/ChipForge.Tools/bin/Release/net10.0/` & `src/ChipForge.Gui/bin/Release/net10.0/` (plus `resid_fp_batch.ptx` to those dirs, `src/ChipForge.Cli/bin/Release/net10.0/`, and `tests/ChipForge.Tests/bin/Release/net10.0/` whenever CUDA changed)
+  Confirm identical hashes with `Get-FileHash -Algorithm SHA256` to catch stale `chipforge_dsp.dll` copies.
 
 ## 2. `.sidfont` v1 Build & Improve Recipes (RTX 4090 Sweet Spot)
 - **Standard Thorough Build (`1.4 cells/min` on RTX 4090):**
@@ -74,6 +77,7 @@ description: >-
 - **`nn_seed.rs` Safety & Parallel Tests:** Never use `OnceLock` for reloadable models (use `RwLock<Option<Arc<...>>>` + `AUTO_INIT_DONE` so `load_neural_seed_model` / `CHIPFORGE_NN_SEED_MODEL=off` work cleanly). Validate `.cfnn` bounds (`k <= 64`, `dim <= 2048`, `checked_mul`, `is_finite()`, `feat_std > 1e-8`) and keep reload tests isolated on a local `ModelSlot` so parallel `cargo test` determinism/bit-identity tests never race.
 - **SF2 Combo Probes & `.sidfont` Combos:** For `chipforge_render_sf2_combo_probe`, always query exact output length first (`outBuf: null, outLen: 0`) because `write_f32_out` truncates silently (`wav.len().min(dst.len())`). Route GM percussion `bank == 128` to MIDI channel `9` rather than `CC 0 = 128` on channel `0`, and key `CrossEvalTargetsCache` + `FinalizeEntryAliasesCore` by full combo identity rather than primary `GmProgram`.
 - **Multi-SID & Filter Post-Optimizer:** Keep `entry.FilterUsed` synced after Joint-Mix 2d, respect `chipModels[entry.ChipIdx]` in all post-passes (never merge across chips), guard `AppendFilterBypass` with `tables.FtL.Count <= 253`, and verify `IsActiveFilterPtr` before applying 3-point filter bridges so bypasses (`0x90 0x00`) never overwrite active section filters.
+- **Full-Mix Acoustic Verification (`chipforge-audio-judge`):** Low single-note autotune loss does not guarantee mix clarity or 6581 filter stability. After building/updating `.sidfont` packs or editing filter/mix post-optimizers, load `.agents/skills/chipforge-audio-judge/SKILL.md` and run `ChipForge.Tools.exe audio-judge ab` / `corpus-diff` to check for `MASKED_IN_MIX`, `FILTER_6581_COLLAPSE`, `ROUGH_MODULATION`, and `VitalityGuardrails` (`ExitCode != 3`).
 
 ## 6. CUDA-Optimierung, Autotune-Invarianten & Repo-Hygiene
 - **Kein `atomicAdd` auf `float` im Shared Memory für deterministische Reduktionen:** `atomicAdd` auf `float` (z. B. `s_chroma[12]`, `s_fine[48]`) erzeugt 1-ULP-Nichtdeterminismus über Runs/Thread-Counts hinweg. Stattdessen deterministische, aufsteigende Bin-Akkumulation verwenden.

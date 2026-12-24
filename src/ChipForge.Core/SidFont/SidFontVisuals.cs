@@ -1,26 +1,20 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 
 namespace ChipForge.Core.SidFont;
 
 /// <summary>
-/// Fixed-size 36,992-byte SF2 reference visual record stored in <c>visuals.bin</c> (<c>SDFV</c> v2):
-/// 128-point RMS envelope curve + 256x144 log-frequency spectrogram (-60..0 dB quantized to 0..255).
+/// Fixed-size 36,992-byte SF2 reference visual record stored in <c>visuals.bin</c> (<c>SDFV</c> v3,
+/// delta-coded 128-point RMS envelope + Paeth-row-filtered 256x144 log-frequency spectrogram).
 /// </summary>
 public sealed class SidFontVisualRecord
 {
     public const int RmsLength = 128;
-    public const int RmsCount = RmsLength;
     public const int ErbTimeFrames = 256;
-    public const int ErbFrames = ErbTimeFrames;
     public const int ErbBands = 144;
     public const int ErbLength = ErbTimeFrames * ErbBands; // 36,864
     public const int RecordSize = RmsLength + ErbLength;  // 36,992
-
-    public const int LegacyV1RmsLength = 64;
-    public const int LegacyV1ErbTimeFrames = 128;
-    public const int LegacyV1ErbBands = 96;
-    public const int LegacyV1ErbLength = LegacyV1ErbTimeFrames * LegacyV1ErbBands; // 12,288
-    public const int LegacyV1RecordSize = LegacyV1RmsLength + LegacyV1ErbLength;  // 12,352
 
     public byte[] RefRmsCurve { get; }
     public byte[] RefErbThumb { get; }
@@ -51,19 +45,18 @@ public sealed class SidFontVisualRecord
 public readonly record struct SidFontVisualMetrics(float SpecDeltaDb, float SpecCorr2D);
 
 /// <summary>
-/// Binary codec and audio feature extractor for <c>visuals.bin</c> (<c>SDFV</c> v2 format, with v1 backwards-compatible read).
+/// Binary codec and audio feature extractor for <c>visuals.bin</c> (<c>SDFV</c> v3: lossless delta+Paeth prefiltered records).
 /// </summary>
 public static class SidFontVisuals
 {
     public static ReadOnlySpan<byte> Magic => "SDFV"u8;
-    public const ushort FormatVersion = 2;
-    public const ushort LegacyV1FormatVersion = 1;
+    public const ushort FormatVersion = 3;
     public const int HeaderSize = 12; // 4 magic + 2 version + 2 recordSize + 4 count
     public const int FftSize = 1024;
     public const double MinFreqHz = 30.0;
     public const double MaxFreqHz = 10800.0;
 
-    // 97 log-spaced frequency edges (96 bands, ~1 semitone per bin) from 30 Hz to 10800 Hz.
+    // 145 log-spaced frequency edges (144 bands) from 30 Hz to 10800 Hz.
     private static readonly double[] LogBandEdges = BuildLogBandEdges();
 
     private static double[] BuildLogBandEdges()
@@ -87,11 +80,18 @@ public static class SidFontVisuals
         BinaryPrimitives.WriteUInt32LittleEndian(header[8..12], (uint)records.Count);
         stream.Write(header);
 
-        for (int i = 0; i < records.Count; i++)
+        byte[] encoded = ArrayPool<byte>.Shared.Rent(SidFontVisualRecord.RecordSize);
+        try
         {
-            var rec = records[i];
-            stream.Write(rec.RefRmsCurve, 0, SidFontVisualRecord.RmsLength);
-            stream.Write(rec.RefErbThumb, 0, SidFontVisualRecord.ErbLength);
+            for (int i = 0; i < records.Count; i++)
+            {
+                EncodeRecordPaeth(records[i], encoded.AsSpan(0, SidFontVisualRecord.RecordSize));
+                stream.Write(encoded, 0, SidFontVisualRecord.RecordSize);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(encoded);
         }
     }
 
@@ -114,40 +114,31 @@ public static class SidFontVisuals
 
         ushort version = BinaryPrimitives.ReadUInt16LittleEndian(header[4..6]);
         ushort recordSize = BinaryPrimitives.ReadUInt16LittleEndian(header[6..8]);
-        bool isV1 = version == LegacyV1FormatVersion && recordSize == SidFontVisualRecord.LegacyV1RecordSize;
-        bool isV2 = version == FormatVersion && recordSize == SidFontVisualRecord.RecordSize;
-        if (!isV1 && !isV2)
-            throw new InvalidDataException($"Unsupported visuals.bin version/recordSize ({version}/{recordSize}).");
+        if (version != FormatVersion || recordSize != SidFontVisualRecord.RecordSize)
+            throw new InvalidDataException($"Unsupported visuals.bin version/recordSize ({version}/{recordSize}; expected {FormatVersion}/{SidFontVisualRecord.RecordSize}).");
 
         uint count = BinaryPrimitives.ReadUInt32LittleEndian(header[8..12]);
-        int diskRecSize = isV1 ? SidFontVisualRecord.LegacyV1RecordSize : SidFontVisualRecord.RecordSize;
         if (stream.CanSeek)
         {
             long remaining = stream.Length - stream.Position;
-            long needed = (long)count * diskRecSize;
+            long needed = (long)count * SidFontVisualRecord.RecordSize;
             if (needed > remaining)
                 throw new InvalidDataException($"Truncated visuals.bin: header declares {count} records ({needed} bytes), only {remaining} bytes available.");
         }
 
         var records = new List<SidFontVisualRecord>((int)Math.Min(count, 4096));
-        for (uint i = 0; i < count; i++)
+        byte[] encoded = ArrayPool<byte>.Shared.Rent(SidFontVisualRecord.RecordSize);
+        try
         {
-            if (isV2)
+            for (uint i = 0; i < count; i++)
             {
-                var rms = new byte[SidFontVisualRecord.RmsLength];
-                var erb = new byte[SidFontVisualRecord.ErbLength];
-                ReadExact(stream, rms, "visuals.bin RMS curve");
-                ReadExact(stream, erb, "visuals.bin spectrogram");
-                records.Add(new SidFontVisualRecord(rms, erb));
+                ReadExact(stream, encoded.AsSpan(0, SidFontVisualRecord.RecordSize), "visuals.bin record");
+                records.Add(DecodeRecordPaeth(encoded.AsSpan(0, SidFontVisualRecord.RecordSize)));
             }
-            else
-            {
-                var rmsV1 = new byte[SidFontVisualRecord.LegacyV1RmsLength];
-                var erbV1 = new byte[SidFontVisualRecord.LegacyV1ErbLength];
-                ReadExact(stream, rmsV1, "visuals.bin v1 RMS curve");
-                ReadExact(stream, erbV1, "visuals.bin v1 spectrogram");
-                records.Add(UpgradeV1Record(rmsV1, erbV1));
-            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(encoded);
         }
         return records;
     }
@@ -161,14 +152,11 @@ public static class SidFontVisuals
 
         ushort version = BinaryPrimitives.ReadUInt16LittleEndian(data[4..6]);
         ushort recordSize = BinaryPrimitives.ReadUInt16LittleEndian(data[6..8]);
-        bool isV1 = version == LegacyV1FormatVersion && recordSize == SidFontVisualRecord.LegacyV1RecordSize;
-        bool isV2 = version == FormatVersion && recordSize == SidFontVisualRecord.RecordSize;
-        if (!isV1 && !isV2)
-            throw new InvalidDataException($"Unsupported visuals.bin version/recordSize ({version}/{recordSize}).");
+        if (version != FormatVersion || recordSize != SidFontVisualRecord.RecordSize)
+            throw new InvalidDataException($"Unsupported visuals.bin version/recordSize ({version}/{recordSize}; expected {FormatVersion}/{SidFontVisualRecord.RecordSize}).");
 
         uint count = BinaryPrimitives.ReadUInt32LittleEndian(data[8..12]);
-        int diskRecSize = isV1 ? SidFontVisualRecord.LegacyV1RecordSize : SidFontVisualRecord.RecordSize;
-        long needed = HeaderSize + (long)count * diskRecSize;
+        long needed = HeaderSize + (long)count * SidFontVisualRecord.RecordSize;
         if (data.Length < needed)
             throw new InvalidDataException($"Truncated visuals.bin: expected {needed} bytes for {count} records, got {data.Length}.");
 
@@ -176,66 +164,122 @@ public static class SidFontVisuals
         int pos = HeaderSize;
         for (uint i = 0; i < count; i++)
         {
-            if (isV2)
-            {
-                byte[] rms = data.Slice(pos, SidFontVisualRecord.RmsLength).ToArray();
-                pos += SidFontVisualRecord.RmsLength;
-                byte[] erb = data.Slice(pos, SidFontVisualRecord.ErbLength).ToArray();
-                pos += SidFontVisualRecord.ErbLength;
-                records.Add(new SidFontVisualRecord(rms, erb));
-            }
-            else
-            {
-                var rmsV1 = data.Slice(pos, SidFontVisualRecord.LegacyV1RmsLength);
-                pos += SidFontVisualRecord.LegacyV1RmsLength;
-                var erbV1 = data.Slice(pos, SidFontVisualRecord.LegacyV1ErbLength);
-                pos += SidFontVisualRecord.LegacyV1ErbLength;
-                records.Add(UpgradeV1Record(rmsV1, erbV1));
-            }
+            records.Add(DecodeRecordPaeth(data.Slice(pos, SidFontVisualRecord.RecordSize)));
+            pos += SidFontVisualRecord.RecordSize;
         }
         return records;
     }
 
-    private static SidFontVisualRecord UpgradeV1Record(ReadOnlySpan<byte> rmsV1, ReadOnlySpan<byte> erbV1)
+    /// <summary>
+    /// Computes the canonical SHA-256 hex digest over the raw unfiltered 36,992-byte record bytes
+    /// (independent of container compression or row-filtering).
+    /// </summary>
+    public static string ComputeRecordSha256(SidFontVisualRecord record)
     {
-        var rms = new byte[SidFontVisualRecord.RmsLength];
-        for (int i = 0; i < SidFontVisualRecord.RmsLength; i++)
+        ArgumentNullException.ThrowIfNull(record);
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        sha.AppendData(record.RefRmsCurve);
+        sha.AppendData(record.RefErbThumb);
+        Span<byte> hash = stackalloc byte[32];
+        sha.GetHashAndReset(hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    /// <summary>
+    /// Encodes a single visual record using lossless delta coding (RMS) and PNG Paeth row filtering (256x144 spectrogram).
+    /// </summary>
+    public static void EncodeRecordPaeth(SidFontVisualRecord record, Span<byte> destination)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (destination.Length < SidFontVisualRecord.RecordSize)
+            throw new ArgumentException($"Destination must be at least {SidFontVisualRecord.RecordSize} bytes.", nameof(destination));
+
+        ReadOnlySpan<byte> rms = record.RefRmsCurve;
+        destination[0] = rms[0];
+        for (int i = 1; i < SidFontVisualRecord.RmsLength; i++)
+            destination[i] = unchecked((byte)(rms[i] - rms[i - 1]));
+
+        ReadOnlySpan<byte> erb = record.RefErbThumb;
+        const int w = SidFontVisualRecord.ErbBands;
+        const int h = SidFontVisualRecord.ErbTimeFrames;
+        const int baseOff = SidFontVisualRecord.RmsLength;
+        for (int y = 0; y < h; y++)
         {
-            double srcPos = i * (SidFontVisualRecord.LegacyV1RmsLength - 1.0) / (SidFontVisualRecord.RmsLength - 1.0);
-            int i0 = (int)Math.Floor(srcPos);
-            int i1 = Math.Min(SidFontVisualRecord.LegacyV1RmsLength - 1, i0 + 1);
-            double frac = srcPos - i0;
-            rms[i] = (byte)Math.Clamp((int)Math.Round(rmsV1[i0] * (1.0 - frac) + rmsV1[i1] * frac), 0, 255);
+            int row = y * w;
+            for (int x = 0; x < w; x++)
+            {
+                int a = x > 0 ? erb[row + x - 1] : 0;
+                int b = y > 0 ? erb[row + x - w] : 0;
+                int c = (x > 0 && y > 0) ? erb[row + x - w - 1] : 0;
+                destination[baseOff + row + x] = unchecked((byte)(erb[row + x] - PaethPredictor(a, b, c)));
+            }
         }
+    }
+
+    /// <summary>
+    /// Decodes a single lossless delta+Paeth-filtered visual record back into raw bytes.
+    /// </summary>
+    public static SidFontVisualRecord DecodeRecordPaeth(ReadOnlySpan<byte> source)
+    {
+        if (source.Length < SidFontVisualRecord.RecordSize)
+            throw new InvalidDataException($"Visual record shorter than {SidFontVisualRecord.RecordSize} bytes.");
+
+        var rms = new byte[SidFontVisualRecord.RmsLength];
+        rms[0] = source[0];
+        for (int i = 1; i < SidFontVisualRecord.RmsLength; i++)
+            rms[i] = unchecked((byte)(rms[i - 1] + source[i]));
 
         var erb = new byte[SidFontVisualRecord.ErbLength];
-        const int srcT = SidFontVisualRecord.LegacyV1ErbTimeFrames;
-        const int srcB = SidFontVisualRecord.LegacyV1ErbBands;
-        const int dstT = SidFontVisualRecord.ErbTimeFrames;
-        const int dstB = SidFontVisualRecord.ErbBands;
-        for (int t = 0; t < dstT; t++)
+        const int w = SidFontVisualRecord.ErbBands;
+        const int h = SidFontVisualRecord.ErbTimeFrames;
+        const int baseOff = SidFontVisualRecord.RmsLength;
+        for (int y = 0; y < h; y++)
         {
-            double st = t * (srcT - 1.0) / (dstT - 1.0);
-            int t0 = (int)Math.Floor(st);
-            int t1 = Math.Min(srcT - 1, t0 + 1);
-            double ft = st - t0;
-            int rowOut = t * dstB;
-            for (int b = 0; b < dstB; b++)
+            int row = y * w;
+            for (int x = 0; x < w; x++)
             {
-                double sb = b * (srcB - 1.0) / (dstB - 1.0);
-                int b0 = (int)Math.Floor(sb);
-                int b1 = Math.Min(srcB - 1, b0 + 1);
-                double fb = sb - b0;
-                double v00 = erbV1[t0 * srcB + b0];
-                double v10 = erbV1[t1 * srcB + b0];
-                double v01 = erbV1[t0 * srcB + b1];
-                double v11 = erbV1[t1 * srcB + b1];
-                double v0 = v00 * (1.0 - ft) + v10 * ft;
-                double v1 = v01 * (1.0 - ft) + v11 * ft;
-                erb[rowOut + b] = (byte)Math.Clamp((int)Math.Round(v0 * (1.0 - fb) + v1 * fb), 0, 255);
+                int a = x > 0 ? erb[row + x - 1] : 0;
+                int b = y > 0 ? erb[row + x - w] : 0;
+                int c = (x > 0 && y > 0) ? erb[row + x - w - 1] : 0;
+                erb[row + x] = unchecked((byte)(source[baseOff + row + x] + PaethPredictor(a, b, c)));
             }
         }
         return new SidFontVisualRecord(rms, erb);
+    }
+
+    /// <summary>
+    /// Writes a single raw (unfiltered) record file for content-addressed caching.
+    /// </summary>
+    public static void WriteRawRecord(Stream stream, SidFontVisualRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(record);
+        stream.Write(record.RefRmsCurve, 0, SidFontVisualRecord.RmsLength);
+        stream.Write(record.RefErbThumb, 0, SidFontVisualRecord.ErbLength);
+    }
+
+    /// <summary>
+    /// Reads a single raw (unfiltered) record file from content-addressed caching.
+    /// </summary>
+    public static SidFontVisualRecord ReadRawRecord(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        var rms = new byte[SidFontVisualRecord.RmsLength];
+        var erb = new byte[SidFontVisualRecord.ErbLength];
+        ReadExact(stream, rms, "cached visual RMS curve");
+        ReadExact(stream, erb, "cached visual spectrogram");
+        return new SidFontVisualRecord(rms, erb);
+    }
+
+    private static int PaethPredictor(int a, int b, int c)
+    {
+        int p = a + b - c;
+        int pa = Math.Abs(p - a);
+        int pb = Math.Abs(p - b);
+        int pc = Math.Abs(p - c);
+        if (pa <= pb && pa <= pc) return a;
+        if (pb <= pc) return b;
+        return c;
     }
 
     /// <summary>
@@ -292,8 +336,7 @@ public static class SidFontVisuals
     }
 
     /// <summary>
-    /// Computes the 64-point RMS curve (20 ms ticks up to 1.28 s, or spanned if longer)
-    /// and 128x96 log-frequency spectrogram (30..10800 Hz, 2048-pt Hann FFT, -60..0 dB quantized to 0..255)
+    /// Computes the 128-point RMS curve and 256x144 log-frequency spectrogram (30..10800 Hz, -60..0 dB quantized to 0..255)
     /// from a mono reference WAV buffer.
     /// </summary>
     public static SidFontVisualRecord ComputeVisualRecord(ReadOnlySpan<float> refWav, int sampleRate)
@@ -304,7 +347,7 @@ public static class SidFontVisuals
         if (refWav.IsEmpty || sampleRate <= 0)
             return new SidFontVisualRecord(rmsCurve, erbThumb);
 
-        // 1. 64-point RMS curve (20-ms ticks for <= 1.28 s; stretched evenly if longer)
+        // 1. 128-point RMS curve (20-ms ticks for <= 2.56 s; stretched evenly if longer)
         int tick20Ms = Math.Max(1, sampleRate / 50);
         int rmsWin = Math.Max(tick20Ms, (refWav.Length + SidFontVisualRecord.RmsLength - 1) / SidFontVisualRecord.RmsLength);
         Span<double> rawRms = stackalloc double[SidFontVisualRecord.RmsLength];
@@ -336,7 +379,7 @@ public static class SidFontVisuals
             }
         }
 
-        // 2. 128 x 96 log-spaced spectrogram (-60..0 dB quantized to 0..255) using 2048-pt Hann FFT
+        // 2. 256 x 144 log-spaced spectrogram (-60..0 dB quantized to 0..255) using 1024-pt Hann FFT
         const int fftSize = FftSize;
         int numBins = fftSize / 2 + 1;
         double df = (double)sampleRate / fftSize;
@@ -426,14 +469,14 @@ public static class SidFontVisuals
     }
 
     /// <summary>
-    /// Downsamples the 128x96 spectrogram (groups of 4 frequency bins) across all frames
+    /// Downsamples the 256x144 spectrogram (groups of 6 frequency bins) across all frames
     /// into 24 normalized <c>[0..1]</c> band levels for compact EQ/bar displays.
     /// </summary>
     public static float[] Compute24BandErbAverage(SidFontVisualRecord rec)
     {
         ArgumentNullException.ThrowIfNull(rec);
         const int outBands = 24;
-        const int binsPerGroup = SidFontVisualRecord.ErbBands / outBands; // 4
+        const int binsPerGroup = SidFontVisualRecord.ErbBands / outBands; // 6
         var result = new float[outBands];
 
         if (rec.RefErbThumb.Length < SidFontVisualRecord.ErbLength)

@@ -1,0 +1,38 @@
+{
+  "format_version": 2,
+  "id": "hvsc_classics_8580_1x",
+  "name": "HVSC Classics \u0026 GT2 Collection (MOS 8580, 1x)",
+  "author": "ChipForge HVSC Extractor",
+  "version": "1.0.0",
+  "description": "Curated classic C64 SID instruments extracted from HVSC SID register traces and GoatTracker 2 presets.",
+  "license": "Community / HVSC",
+  "created_utc": "2026-12-05T11:56:19.8441700Z",
+  "updated_utc": "2026-12-05T13:32:10.9907948Z",
+  "multispeed": 1,
+  "primary_chip": "8580",
+  "default_profile": "8580_1x",
+  "profiles": [
+    "8580_1x"
+  ],
+  "supported_chip_profiles": [
+    [
+      "8580"
+    ]
+  ],
+  "coverage": {
+    "melodic_entries": 0,
+    "percussion_entries": 0,
+    "custom_entries": 200,
+    "median_loss_1v": 0.25,
+    "median_loss_best": 0.25
+  },
+  "profile_coverages": {
+    "8580_1x": {
+      "melodic_entries": 0,
+      "percussion_entries": 0,
+      "custom_entries": 200,
+      "median_loss_1v": 0.25,
+      "median_loss_best": 0.25
+    }
+  }
+}

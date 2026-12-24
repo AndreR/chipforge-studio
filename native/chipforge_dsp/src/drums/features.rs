@@ -25,6 +25,7 @@ struct DrumBinTables {
     b_chat_flat_1: usize,
     erb_ranges: [(usize, usize); 24],
     chatter_band_ranges: [(usize, usize); 8],
+    hf5_band_ranges: [(usize, usize); 5],
     log48_maps: [Log48Map; FINE_SPEC_BINS],
 }
 
@@ -80,6 +81,14 @@ impl DrumBinTables {
                 scan_bin_range(n_bins, df, |f| f <= max_freq && f >= lo && f < hi);
         }
 
+        let mut hf5_band_ranges = [(0usize, 0usize); 5];
+        for bi in 0..5 {
+            let lo = HF5_BAND_EDGES[bi];
+            let hi = HF5_BAND_EDGES[bi + 1];
+            hf5_band_ranges[bi] =
+                scan_bin_range(n_bins, df, |f| f <= max_freq && f >= lo && f < hi);
+        }
+
         let mut log48_maps = [Log48Map::Empty; FINE_SPEC_BINS];
         for bi in 0..FINE_SPEC_BINS {
             let (f_lo, f_mid, f_hi) = log48_bin_bounds(bi);
@@ -127,6 +136,7 @@ impl DrumBinTables {
             b_chat_flat_1,
             erb_ranges,
             chatter_band_ranges,
+            hf5_band_ranges,
             log48_maps,
         }
     }
@@ -923,6 +933,314 @@ fn compute_chatter_metrics_tls(plans: &mut DrumFftPlans, w_norm: &[f32], sr: u32
     (am_chatter, hf_chatter)
 }
 
+/// 5 ms sub-frame HF (>= 400 Hz) spectral chatter and 20th-percentile short-frame flatness.
+/// Eliminates the 10 ms Nyquist-aliasing blind spot for 4x-multispeed (200 Hz) 2-step WT loops
+/// and catches tonal bursts averaged out by the 130 ms body window, while gating on >= 5% HF
+/// energy keeps low-frequency kicks unaffected.
+fn compute_hf5_metrics_tls(plans: &mut DrumFftPlans, w_norm: &[f32], sr: u32) -> (f32, f32) {
+    let n = w_norm.len();
+    let hop5 = ((0.005 * sr as f64).round() as usize).max(1);
+    let n_frames = (n / hop5).min(DRUM_MAX_HF5_FRAMES);
+    if n_frames <= 7 {
+        return (0.0, 0.0);
+    }
+
+    let mut rms = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut max_rms = 0.0f32;
+    for fi in 0..n_frames {
+        let s0 = fi * hop5;
+        let s1 = s0 + hop5;
+        let mut sum_sq = 0.0f32;
+        for &v in &w_norm[s0..s1] {
+            sum_sq += v * v;
+        }
+        let r = (sum_sq / (hop5 as f32) + 1e-12).sqrt();
+        rms[fi] = r;
+        if r > max_rms {
+            max_rms = r;
+        }
+    }
+    if max_rms <= 1e-6 {
+        return (0.0, 0.0);
+    }
+
+    let active_thresh = 0.08 * max_rms;
+    let win_len = hop5.next_power_of_two().clamp(256, 1024);
+    let tables = plans.get_tables(sr, win_len);
+
+    let mut active_w = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut bfracs = [[0.0f32; 5]; DRUM_MAX_HF5_FRAMES];
+    let mut hf_sqrt = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut flat_vals = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut max_hf_sqrt = 0.0f32;
+
+    for fi in 6..n_frames {
+        if rms[fi] <= active_thresh {
+            continue;
+        }
+        let s0 = fi * hop5;
+        let n_bins = plans.run_hann_fft_pow(&w_norm[s0..s0 + hop5], win_len);
+        let spec_pow = &plans.spec_pow[..n_bins];
+
+        let mut tot_all = 0.0f32;
+        for &p in &spec_pow[1..n_bins] {
+            tot_all += p;
+        }
+
+        let mut band_e = [0.0f32; 5];
+        let mut tot_hf = 0.0f32;
+        for bi in 0..5 {
+            let (b0, b1) = tables.hf5_band_ranges[bi];
+            if b1 > b0 {
+                let mut sum_b = 0.0f32;
+                for &p in &spec_pow[b0..b1] {
+                    sum_b += p;
+                }
+                band_e[bi] = sum_b;
+                tot_hf += sum_b;
+            }
+        }
+        let hf_w = if tot_hf.is_finite() && tot_all.is_finite() {
+            ((tot_hf / (tot_all + 1e-12) - 0.03) / 0.05).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if hf_w <= 0.0 {
+            continue;
+        }
+
+        active_w[fi] = hf_w;
+        let inv_tot = 1.0 / tot_hf.max(1e-12);
+        for bi in 0..5 {
+            bfracs[fi][bi] = band_e[bi] * inv_tot;
+        }
+
+        let mut hf_e = 0.0f32;
+        if tables.b_chat_hf_1 > tables.b_chat_hf_0 {
+            for &p in &spec_pow[tables.b_chat_hf_0..tables.b_chat_hf_1] {
+                hf_e += p;
+            }
+        }
+        let hs = hf_e.sqrt();
+        hf_sqrt[fi] = hs;
+        if hs > max_hf_sqrt {
+            max_hf_sqrt = hs;
+        }
+
+        let mut raw_lin_sum = 0.0f64;
+        let mut flat_cnt = 0usize;
+        if tables.b_chat_flat_1 > tables.b_chat_flat_0 {
+            for &p_raw in &spec_pow[tables.b_chat_flat_0..tables.b_chat_flat_1] {
+                raw_lin_sum += p_raw as f64;
+                flat_cnt += 1;
+            }
+        }
+        flat_vals[fi] = if flat_cnt >= 4 {
+            let eps = ((raw_lin_sum / flat_cnt as f64) * 1e-3).max(1e-12);
+            let mut log_sum = 0.0f64;
+            let mut lin_sum = 0.0f64;
+            for &p_raw in &spec_pow[tables.b_chat_flat_0..tables.b_chat_flat_1] {
+                let p = p_raw as f64 + eps;
+                log_sum += p.ln();
+                lin_sum += p;
+            }
+            let gmean = (log_sum / flat_cnt as f64).exp();
+            let amean = (lin_sum / flat_cnt as f64).max(1e-12);
+            let raw_f = gmean / amean;
+            if raw_f.is_finite() {
+                raw_f.clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+    }
+
+    let mut hf_sum = 0.0f32;
+    let mut hf_max = 0.0f32;
+    let mut pair_w_sum = 0.0f32;
+    let mut sorted_flats = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut sorted_w = [0.0f32; DRUM_MAX_HF5_FRAMES];
+    let mut act_cnt = 0usize;
+    let mut total_w = 0.0f32;
+
+    for fi in 6..n_frames {
+        let w1 = active_w[fi];
+        if w1 > 0.0 {
+            let v = flat_vals[fi];
+            let mut j = act_cnt;
+            while j > 0 && sorted_flats[j - 1] > v {
+                sorted_flats[j] = sorted_flats[j - 1];
+                sorted_w[j] = sorted_w[j - 1];
+                j -= 1;
+            }
+            sorted_flats[j] = v;
+            sorted_w[j] = w1;
+            act_cnt += 1;
+            total_w += w1;
+        }
+        if fi >= 7 && w1 > 0.0 && active_w[fi - 1] > 0.0 {
+            let pair_w = w1.min(active_w[fi - 1]);
+            let mut flux = 0.0f32;
+            for bi in 0..5 {
+                flux += (bfracs[fi][bi] - bfracs[fi - 1][bi]).abs();
+            }
+            flux *= 0.5;
+            let hf_jump = if max_hf_sqrt > 1e-6 {
+                (hf_sqrt[fi] - hf_sqrt[fi - 1]).abs() / max_hf_sqrt
+            } else {
+                0.0
+            };
+            let flat_jump = (flat_vals[fi] - flat_vals[fi - 1]).abs();
+            let hf_step = 0.50 * flux + 0.35 * hf_jump + 0.35 * flat_jump;
+            hf_sum += pair_w * hf_step;
+            let w_step = pair_w * hf_step;
+            if w_step > hf_max {
+                hf_max = w_step;
+            }
+            pair_w_sum += pair_w;
+        }
+    }
+
+    let hf5_chatter = if pair_w_sum <= 0.0 {
+        0.0
+    } else {
+        hf_sum / pair_w_sum + hf_max
+    };
+    let short_flat_p20 = if act_cnt >= 4 && total_w > 0.0 {
+        let target = 0.20 * total_w;
+        let mut cum = 0.0f32;
+        let mut out = sorted_flats[act_cnt - 1];
+        for k in 0..act_cnt {
+            cum += sorted_w[k];
+            if cum >= target {
+                out = sorted_flats[k];
+                break;
+            }
+        }
+        out
+    } else {
+        0.0
+    };
+    (hf5_chatter, short_flat_p20)
+}
+
+fn periodic_peak_ratio_tls(
+    plans: &mut DrumFftPlans,
+    vals: &[f32],
+    b_lo: usize,
+    b_hi: usize,
+) -> f32 {
+    let act_n = vals.len();
+    if act_n < 16 {
+        return 0.0;
+    }
+    let n_f = act_n as f64;
+    let mean_t = 0.5 * (n_f - 1.0);
+    let mut sum_y = 0.0f64;
+    let mut sum_ay = 0.0f64;
+    for &v in vals {
+        let y = v as f64;
+        sum_y += y;
+        sum_ay += y.abs();
+    }
+    let mean_y = sum_y / n_f;
+    let mean_dc = sum_ay / n_f;
+    let (mut num, mut den) = (0.0f64, 0.0f64);
+    for (i, &v) in vals.iter().enumerate() {
+        let dt = (i as f64) - mean_t;
+        num += dt * ((v as f64) - mean_y);
+        den += dt * dt;
+    }
+    let slope = if den > 1e-12 { num / den } else { 0.0 };
+    let intercept = mean_y - slope * mean_t;
+
+    let mut det = [0.0f32; 192];
+    let mut sum_det2 = 0.0f64;
+    for (i, &v) in vals.iter().enumerate() {
+        let d = (v as f64) - (intercept + slope * (i as f64));
+        sum_det2 += d * d;
+        det[i] = d as f32;
+    }
+    let rms_ac = (sum_det2 / n_f).sqrt();
+    let depth = (rms_ac / (mean_dc + 0.05)).clamp(0.0, 1.0) as f32;
+    if depth <= 0.0 {
+        return 0.0;
+    }
+
+    let n_bins = plans.run_hann_fft_pow(&det[..act_n], 256);
+    let spec_pow = &plans.spec_pow[..n_bins];
+    let mut tot_p = 0.0f32;
+    let mut max_band_p = 0.0f32;
+    for (b, &p) in spec_pow.iter().enumerate().take(128).skip(1) {
+        tot_p += p;
+        if b >= b_lo && b <= b_hi && p > max_band_p {
+            max_band_p = p;
+        }
+    }
+    if tot_p < 1e-12 {
+        return 0.0;
+    }
+    ((max_band_p / tot_p).sqrt() * depth).clamp(0.0, 1.0)
+}
+
+fn compute_fine_mod_ring_tls(plans: &mut DrumFftPlans, w_norm: &[f32], sr: u32) -> f32 {
+    let n = w_norm.len();
+    let start_s = ((0.030 * sr as f64).round() as usize).min(n);
+    let end_s = ((0.420 * sr as f64).round() as usize).min(n);
+    let hop2 = ((0.002 * sr as f64).round() as usize).max(16);
+    let n_f = (end_s.saturating_sub(start_s) / hop2).min(192);
+    if n_f < 16 {
+        return 0.0;
+    }
+    let mut rms = [0.0f32; 192];
+    let mut hf_tilt = [0.0f32; 192];
+    for i in 0..n_f {
+        let s0 = start_s + i * hop2;
+        let s1 = (s0 + hop2).min(end_s);
+        let len = s1 - s0;
+        let mut sum_sq = 0.0f32;
+        let mut sum_diff_sq = 0.0f32;
+        if len > 0 {
+            let v0 = w_norm[s0];
+            sum_sq += v0 * v0;
+            for k in (s0 + 1)..s1 {
+                let v1 = w_norm[k];
+                let d = v1 - w_norm[k - 1];
+                sum_sq += v1 * v1;
+                sum_diff_sq += d * d;
+            }
+        }
+        rms[i] = if len > 0 {
+            (sum_sq / (len as f32)).sqrt()
+        } else {
+            0.0
+        };
+        hf_tilt[i] = if sum_sq > 1e-12 {
+            (sum_diff_sq / (2.0 * sum_sq)).clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+    }
+    let mut act_n = 0usize;
+    for i in (0..n_f).rev() {
+        if rms[i] >= 0.03 {
+            act_n = i + 1;
+            break;
+        }
+    }
+    if act_n < 16 {
+        return 0.0;
+    }
+    let fs_hop = sr as f32 / hop2 as f32;
+    let b_lo = ((20.0 * 256.0 / fs_hop).ceil() as usize).max(2);
+    let b_hi = ((180.0 * 256.0 / fs_hop).floor() as usize).min(126);
+    let r_rms = periodic_peak_ratio_tls(plans, &rms[..act_n], b_lo, b_hi);
+    let r_hf = periodic_peak_ratio_tls(plans, &hf_tilt[..act_n], b_lo, b_hi);
+    r_rms.max(r_hf)
+}
+
 pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
     let n = wav.len();
     let peak = wav.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
@@ -945,6 +1263,9 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
             decay_ratio: 0.0,
             am_chatter: 0.0,
             hf_band_chatter: 0.0,
+            hf5_chatter: 0.0,
+            short_flat_p20: 0.0,
+            fine_mod_ring: 0.0,
             f0_curve: [0.0; 8],
             centroid_curve: [0.0; 8],
         };
@@ -1052,6 +1373,8 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
         };
 
         let (am_chatter, hf_band_chatter) = compute_chatter_metrics_tls(plans, w, sr);
+        let (hf5_chatter, short_flat_p20) = compute_hf5_metrics_tls(plans, w, sr);
+        let fine_mod_ring = compute_fine_mod_ring_tls(plans, w, sr);
         let (f0_curve, centroid_curve) = compute_trajectory_curves_tls(plans, w, sr);
 
         let fine_max_n = ((0.35 * sr as f64).round() as usize).min(n);
@@ -1106,6 +1429,9 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
             decay_ratio,
             am_chatter,
             hf_band_chatter,
+            hf5_chatter,
+            short_flat_p20,
+            fine_mod_ring,
             f0_curve,
             centroid_curve,
         }
@@ -1236,13 +1562,61 @@ fn compute_trajectory_curves_tls(
     (f0_curve, centroid_curve)
 }
 
+pub(crate) fn compute_drum_tonal_noise_pen(ref_flat_b: f32, g: &SidGenome) -> f32 {
+    if ref_flat_b < 0.20 {
+        return 0.0;
+    }
+    let n = (g.wt_len as usize).min(16);
+    let mut last_w = None;
+    let mut any_noise = false;
+    for i in 0..n {
+        let wb = g.wt_wave[i];
+        if (0x10..0xF0).contains(&wb) {
+            let w = wb & 0xF0;
+            last_w = Some(w);
+            if w == 0x80 {
+                any_noise = true;
+            }
+        }
+    }
+    let mut pen = 0.0f32;
+    if g.wt_loop >= 0 && (g.wt_loop as usize) < n {
+        let loop_start = g.wt_loop as usize;
+        let mut n_loop = 0usize;
+        let mut n_tonal = 0usize;
+        for i in loop_start..n {
+            let wb = g.wt_wave[i];
+            if (0x10..0xF0).contains(&wb) {
+                n_loop += 1;
+                if (wb & 0xF0) != 0x80 {
+                    n_tonal += 1;
+                }
+            }
+        }
+        if n_loop > 0 {
+            if n_tonal > 0 {
+                let tonal_frac = n_tonal as f32 / n_loop as f32;
+                pen += 1.60 * tonal_frac;
+            }
+        } else if last_w != Some(0x80) {
+            pen += 1.60;
+        }
+    } else if last_w != Some(0x80) {
+        pen += 1.60;
+    }
+    if !any_noise {
+        pen += 1.00;
+    }
+    pen
+}
+
 pub fn compute_drum_patch_loss(
     ref_feat: &DrumAudioFeatures,
     cand_feat: &DrumAudioFeatures,
     cand_genome: Option<&SidGenome>,
 ) -> f32 {
     if cand_feat.peak < 1e-4 {
-        return 10.0;
+        return if ref_feat.peak < 1e-4 { 0.0 } else { 100.0 };
     }
 
     let d_trans = ref_feat
@@ -1397,22 +1771,10 @@ pub fn compute_drum_patch_loss(
         0.0
     };
 
-    let mut tonal_noise_pen = 0.0f32;
-    if let Some(g) = cand_genome {
-        if ref_flat_b >= 0.20 {
-            let n = (g.wt_len as usize).min(16);
-            let non_delay_waves: Vec<u8> = (0..n)
-                .filter(|&i| (0x10..0xF0).contains(&g.wt_wave[i]))
-                .map(|i| g.wt_wave[i] & 0xF0)
-                .collect();
-            if non_delay_waves.last().copied() != Some(0x80) {
-                tonal_noise_pen += 1.60;
-            }
-            if !non_delay_waves.iter().any(|&w| w == 0x80) {
-                tonal_noise_pen += 1.00;
-            }
-        }
-    }
+    let tonal_noise_pen = cand_genome.map_or(0.0, |g| compute_drum_tonal_noise_pen(ref_flat_b, g));
+    let fmr_ex = (cand_feat.fine_mod_ring - ref_feat.fine_mod_ring - 0.04).max(0.0);
+    let fmr_pen = 1.40 * fmr_ex * fmr_ex + 0.35 * fmr_ex;
+    let d_hf5_chatter = (cand_feat.hf5_chatter - ref_feat.hf5_chatter - 0.06).max(0.0);
 
     let ref_body_peak = ref_feat
         .erb_body
@@ -1464,6 +1826,17 @@ pub fn compute_drum_patch_loss(
     }
 
     let tonal_f0_w = ((0.22 - ref_flat_b) / 0.07).clamp(0.0, 1.0);
+    // Continuous narrowband-tone excess penalty when reference body is broadband noisy (e.g. hi-hats/cymbals)
+    // and candidate injects a narrow tonal beep (lower flatness / higher spectral crest than reference).
+    let broadband_w = ((ref_flat_b - 0.10) / 0.15).clamp(0.0, 1.0);
+    let flat_def = (ref_flat_b - cand_feat.flatness_body - 0.04).max(0.0);
+    let crest_ex = (cand_feat.crest_body - ref_feat.crest_body - 0.08).max(0.0);
+    let sf_w = ((ref_feat.short_flat_p20 - 0.10) / 0.10).clamp(0.0, 1.0);
+    let short_flat_def = (ref_feat.short_flat_p20 - cand_feat.short_flat_p20 - 0.04).max(0.0);
+    let narrowband_tone_pen = broadband_w
+        * (2.20 * flat_def * flat_def
+            + 2.50 * crest_ex * crest_ex
+            + sf_w * (18.0 * short_flat_def * short_flat_def + 4.0 * short_flat_def));
 
     #[inline]
     fn pearson_corr_slices(a_slices: &[&[f32]], b_slices: &[&[f32]]) -> f32 {
@@ -1511,6 +1884,13 @@ pub fn compute_drum_patch_loss(
     let d_corr_erb = 1.0 - r_erb.max(0.0);
     let d_corr_fine = 1.0 - r_fine.max(0.0);
 
+    // Peak deficit capped at 0.25 (mirrors patch_loss.rs:257 so clean SID drums at 0.25..0.5
+    // are not penalized against normalized 0.8..1.0 references, while clamping to ref_feat.peak
+    // preserves self_loss(x, x) == 0 for quiet references).
+    let peak_floor = ref_feat.peak.min(0.25);
+    let peak_deficit = (peak_floor / cand_feat.peak.max(1e-4)).ln().max(0.0);
+    let peak_def_pen = 0.5 * peak_deficit * peak_deficit;
+
     1.25 * d_trans
         + 1.35 * d_body
         + 0.55 * d_tail
@@ -1529,6 +1909,7 @@ pub fn compute_drum_patch_loss(
         + 2.50 * d_am_chatter
         + 1.80 * d_am_missing
         + 2.50 * d_hf_chatter
+        + 2.50 * d_hf5_chatter
         + 0.65 * d_cent_traj
         + 0.85 * d_cent_slope
         + tonal_f0_w * (0.90 * d_f0_traj + 1.25 * d_f0_slope)
@@ -1537,11 +1918,14 @@ pub fn compute_drum_patch_loss(
         + 0.45 * max_band_dev * max_band_dev
         + 1.35 * d_corr_erb
         + 0.75 * d_corr_fine
+        + narrowband_tone_pen
         + tonal_noise_pen
+        + fmr_pen
+        + peak_def_pen
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eval_drum_at_gate(
+pub(super) fn eval_drum_at_gate(
     g: &SidGenome,
     filter: Option<&FilterSpec>,
     eff_pitch: i32,

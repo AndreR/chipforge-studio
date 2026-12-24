@@ -30,8 +30,6 @@ public static partial class Stage3Fx
     public static readonly HashSet<int> RingmodFusedSkipInsts = [36, 37, 38, 48, 49, 69, 71];
 
     public const int Gt2MaxPatternNoteIdx = 92;
-    public const int Gt2MaxInstruments = Gt2Constants.MaxInstruments;
-    public const int Gt2MaxWtblSafeRows = 250;
 
     public const byte RingmodSilentAd = 0x00;
     public const byte RingmodSilentSr = 0x00;
@@ -288,8 +286,10 @@ public static partial class Stage3Fx
                 if (noteR1 <= r)
                     continue;
 
-                if (srcDef.IsChord || srcDef.IsRingmodCarrier || srcDef.IsRingmodModulator ||
-                    RingmodFusedSkipInsts.Contains(srcInst))
+                bool isClassicSlot = !srcDef.IsAutotunedMelodic && !srcDef.IsAutotunedPerc && string.IsNullOrEmpty(srcDef.SidFontEntryId);
+                if (srcDef.IsChord || srcDef.IsRingmodCarrier || srcDef.IsRingmodModulator
+                    || (isClassicSlot && RingmodFusedSkipInsts.Contains(srcInst))
+                    || (atRmVar is null && !isClassicSlot))
                     continue;
 
                 bool isPresetHarm = bellProg is { } bp && RingmodPresetHarmonicProfiles.ContainsKey(bp);
@@ -445,7 +445,7 @@ public static partial class Stage3Fx
             }
         }
 
-        if (usedInstsNow.Count + 2 > Gt2MaxInstruments || wtL.Count + 6 > Gt2MaxWtblSafeRows)
+        if (usedInstsNow.Count + 2 > byte.MaxValue || instruments.Count + 2 > byte.MaxValue)
             return 0;
 
         int AppendWt(IEnumerable<(byte W, byte R)> rows)
@@ -467,8 +467,6 @@ public static partial class Stage3Fx
                 return 0;
             var ptL = tables.PtL;
             var ptR = tables.PtR;
-            if (ptL.Count + 3 > 250)
-                return 0;
             int pPtr = ptL.Count + 1;
             ptL.Add((byte)(0x80 | ((pwVal >> 8) & 0x0F)));
             ptR.Add((byte)(pwVal & 0xFF));
@@ -480,7 +478,7 @@ public static partial class Stage3Fx
         int modSpeedPtr = 0;
         var stL = tables.StL;
         var stR = tables.StR;
-        if (stL.Count < Gt2Constants.MaxOrderBytes)
+        if (stL.Count < Gt2Constants.MaxTableRows)
         {
             int shiftAdd = msScale > 1.0 ? MusicMath.RoundToInt(Math.Log2(msScale)) : 0;
             int vibCmp = Math.Max(4, Math.Min(0x7E, MusicMath.RoundToInt(0x0A * msScale) & 0xFE));
@@ -521,7 +519,7 @@ public static partial class Stage3Fx
             var ck = (cand.SrcInst, cand.ProfileKey);
             if (!carrierInstCache.TryGetValue(ck, out int carrierId))
             {
-                if (instSlotsUsed + 1 > Gt2MaxInstruments)
+                if (instSlotsUsed + 1 > byte.MaxValue || instruments.Count >= byte.MaxValue)
                     continue;
 
                 byte effWave = cand.CWave;
@@ -533,16 +531,12 @@ public static partial class Stage3Fx
                         effPwPtr = AllocPw(cand.Pw12);
                         carrierPwCache[cand.Pw12] = effPwPtr;
                     }
-                    if (effPwPtr == 0)
-                        effWave = RingmodCarrierWave;
                 }
 
                 var wtK = (cand.ProfileKey, effWave, cand.NoiseAtt);
                 if (!carrierWtCache.TryGetValue(wtK, out int carrierWp))
                 {
                     var cWtRows = BuildRingmodCarrierWtRows(cand.MalletPingSec, effFps, effWave, cand.NoiseAtt);
-                    if (wtL.Count + cWtRows.Count + 1 > Gt2MaxWtblSafeRows)
-                        continue;
                     carrierWp = AppendWt(cWtRows);
                     carrierWtCache[wtK] = carrierWp;
                 }
@@ -631,7 +625,9 @@ public static partial class Stage3Fx
         ChannelAudibilityMap? audibilityMap = null,
         bool[][]? chTailRing = null,
         SongTables? tables = null,
-        int multispeed = 1)
+        int multispeed = 1,
+        double? secPerRow = null,
+        IReadOnlyList<string>? chipModels = null)
     {
         int numCh = chRows.Length;
         var mutableInsts = instruments as List<InstrumentDef>;
@@ -806,10 +802,99 @@ public static partial class Stage3Fx
                         }
                     }
 
+                    var bDef = instruments[spec.InstId - 1];
+                    double effSecPerRow = secPerRow is > 0.0 && double.IsFinite(secPerRow.Value)
+                        ? secPerRow.Value
+                        : ticksPerRow / (50.0 * (multispeed == 0 ? 0.5 : Math.Max(1, multispeed)));
+                    double gateDurSec = Math.Max(0.0, (r1 - r) * effSecPerRow);
+                    int bA = (bDef.Ad >> 4) & 0x0F;
+                    int bD = bDef.Ad & 0x0F;
+                    int bBaseS = bDef.BaseS;
+                    int bBaseR = bDef.BaseR;
+                    var (tailAd, tailSr) = tables is not null
+                        ? FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(bDef, tables)
+                        : (bDef.Ad, bDef.Sr);
+                    double ownTailSec = FilterMaskAndCoherencePrimitives.EstimateSidReleaseTailSec(
+                        (tailAd >> 4) & 0x0F,
+                        tailAd & 0x0F,
+                        (tailSr >> 4) & 0x0F,
+                        tailSr & 0x0F,
+                        gateDurSec);
+                    int ownTailRows = ownTailSec > 0.0
+                        ? Math.Min(totalRows - r1, (int)Math.Ceiling(ownTailSec / Math.Max(0.002, effSecPerRow)))
+                        : 0;
+                    byte curMode = 0;
+                    int curCut = -1;
+                    byte curRes = 0;
+                    bool curSweep = false;
+                    bool layerHasFilter = tables is not null
+                        && FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, bDef.FtPtr)
+                        && TryGetFilterHardwareProps(tables, bDef.FtPtr, out curMode, out curCut, out curRes, out curSweep)
+                        && (curMode & 0x70) != 0;
+                    bool LayerConflictsWithChip(int cbCand)
+                    {
+                        if (!layerHasFilter || tables is null)
+                            return false;
+                        int candChip = DualSid.SidChipOf(cbCand);
+                        bool candIs6581 = chipModels is not null && candChip < chipModels.Count
+                            && string.Equals(chipModels[candChip], "6581", StringComparison.OrdinalIgnoreCase);
+                        int scanEnd = Math.Min(totalRows, r1 + ownTailRows);
+                        var (cc0, cc1, cc2) = DualSid.ChipChannels(candChip);
+                        for (int vi = 0; vi < 3; vi++)
+                        {
+                            int oc = vi == 0 ? cc0 : (vi == 1 ? cc1 : cc2);
+                            if (oc == cbCand || oc < 0 || oc >= numCh)
+                                continue;
+                            for (int k = r; k < scanEnd; k++)
+                            {
+                                // Once the candidate channel retriggers after r1, this sub-layer's release tail is silenced.
+                                if (k >= r1 && (chActiveEv[cbCand][k] is not null
+                                    || chRows[cbCand][k].Inst > 0
+                                    || chRows[cbCand][k].Note is (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) or Gt2Constants.NoteKeyOn))
+                                {
+                                    break;
+                                }
+                                int oInstId = chRows[oc][k].Inst > 0 ? chRows[oc][k].Inst : chInstAt[oc][k];
+                                if (oInstId == 0 && chTailRing is not null && chTailRing[oc][k])
+                                {
+                                    // Follow the physical ADSR release tail back to the sounding instrument.
+                                    for (int t = k - 1; t >= 0; t--)
+                                    {
+                                        int prevId = chRows[oc][t].Inst > 0 ? chRows[oc][t].Inst : chInstAt[oc][t];
+                                        if (prevId > 0)
+                                        {
+                                            oInstId = prevId;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (oInstId < 1 || oInstId > instruments.Count || oInstId == spec.InstId)
+                                    continue;
+                                var oDef = instruments[oInstId - 1];
+                                if (!FilterMaskAndCoherencePrimitives.IsActiveFilterPtr(tables, oDef.FtPtr))
+                                    continue;
+                                if (!TryGetFilterHardwareProps(tables, oDef.FtPtr, out byte oMode, out int oCut, out byte oRes, out bool oSweep))
+                                    continue;
+                                if ((oMode & 0x70) == 0)
+                                    continue;
+                                if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                                        curMode, curCut, curRes, curSweep,
+                                        oMode, oCut, oRes, oSweep,
+                                        maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: candIs6581))
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    }
+
                     int? chosenB = null;
                     foreach (int cb in candChs)
                     {
-                        if (IsChannelFreeForLayer(cb))
+                        if (!IsChannelFreeForLayer(cb))
+                            continue;
+                        if (!layerHasFilter || !LayerConflictsWithChip(cb))
                         {
                             chosenB = cb;
                             break;
@@ -818,21 +903,38 @@ public static partial class Stage3Fx
 
                     if (chosenB is not { } cbChosen)
                         continue;
+                    int transposeSemis = (int)Math.Round(spec.DetuneCents / 100.0f);
+                    float microDetuneCents = spec.DetuneCents - transposeSemis * 100.0f;
+                    int rawLayerPitch = cPitch + transposeSemis;
+                    // Never clamp an out-of-range sub-layer onto MIDI 12/107 (which breaks negative-octave + WT
+                    // remainder cancellation into dissonant +2/+6 intervals); skip unplayable sub-layer notes cleanly.
+                    if (rawLayerPitch < Gt2Constants.MidiNoteOffset || rawLayerPitch > 107)
+                        continue;
+                    int layerPitch = rawLayerPitch;
+                    int bNote = MidiParser.MidiPitchToGt(layerPitch, instMaxWtRel.GetValueOrDefault(spec.InstId, 0));
+
+                    double layerGain = Math.Clamp(spec.LayerVol, (byte)1, (byte)15) / 15.0;
+                    // On shared-$D418 (VOL=15) hardware, Sustain scaling only attenuates the post-Decay plateau;
+                    // Attack and Decay always sweep through 0xFF (full chip master volume). Simulate the continuous
+                    // MOS ADSR envelope through a 100 ms Zwicker loudness-integration window and skip the layer if
+                    // shared-$D418 hardware overshoots the tuned layer_vol target by > 6 dB (4x integrated energy).
+                    if (spec.LayerVol < 15)
+                    {
+                        double evDurSec = Math.Max(0.02, (r1 - r) * effSecPerRow);
+                        int scSHw = bBaseS > 0 ? Math.Max(1, Math.Min(bBaseS, (int)Math.Round(bBaseS * layerGain))) : 0;
+                        double attSec = FilterMaskAndCoherencePrimitives.SidAttackSecTable[bA];
+                        double decTotalSec = SidRelSecTable[bD];
+                        double maxExcessRatio = ComputeSharedVolOvershootRatio(attSec, decTotalSec, bBaseS, scSHw, layerGain, evDurSec);
+                        if (maxExcessRatio > 4.0)
+                            continue;
+                    }
 
                     if (spec.CrossChip)
                         usedChips.Add(DualSid.SidChipOf(cbChosen));
 
-                    var bDef = instruments[spec.InstId - 1];
-                    int transposeSemis = (int)Math.Round(spec.DetuneCents / 100.0f);
-                    float microDetuneCents = spec.DetuneCents - transposeSemis * 100.0f;
-                    int layerPitch = Math.Clamp(cPitch + transposeSemis, 12, 107);
-                    int bNote = MidiParser.MidiPitchToGt(layerPitch, instMaxWtRel.GetValueOrDefault(spec.InstId, 0));
                     chRows[cbChosen][r].Note = (byte)bNote;
                     chRows[cbChosen][r].Inst = (byte)spec.InstId;
 
-                    int bBaseS = bDef.BaseS;
-                    int bBaseR = bDef.BaseR;
-                    double layerGain = Math.Clamp(spec.LayerVol, (byte)1, (byte)15) / 15.0;
                     double effDyn = cDyn * layerGain;
                     int scaledSr = -1;
                     if (bBaseS >= 2 && effDyn < 0.92)
@@ -851,7 +953,7 @@ public static partial class Stage3Fx
                         if (detStPtrOpt is not null && mutableInsts is not null)
                         {
                             var bakeKey = (spec.InstId, (byte)scaledSr);
-                            if (!srBakeCache.TryGetValue(bakeKey, out int bakedId) && mutableInsts.Count < Gt2Constants.MaxInstruments - 2)
+                            if (!srBakeCache.TryGetValue(bakeKey, out int bakedId) && mutableInsts.Count < byte.MaxValue)
                             {
                                 var clone = bDef.Clone();
                                 clone.Id = mutableInsts.Count + 1;
@@ -904,7 +1006,13 @@ public static partial class Stage3Fx
                         Dyn = effDyn,
                         Prog = ev.Prog,
                         Progs = [.. ev.Progs],
+                        Pb = ev.Pb,
+                        PbCurve = ev.PbCurve,
+                        PortaTime = ev.PortaTime,
+                        PortaSourceNote = ev.PortaSourceNote,
                         IsLayerSecondary = true,
+                        PrimaryChannel = ch,
+                        ParentEvent = ev,
                     };
                     for (int k = r; k < r1; k++)
                     {
@@ -931,9 +1039,7 @@ public static partial class Stage3Fx
         bool? reverb = null,
         int? maxRamBytes = null,
         int barRows = 16,
-        bool[][]? chTailRing = null,
-        SongTables? tables = null,
-        int multispeed = 1)
+        bool[][]? chTailRing = null)
     {
         if (reverb is false || totalRows < 8)
             return 0;
@@ -948,9 +1054,9 @@ public static partial class Stage3Fx
                     usedInsts.Add(chRows[c][r].Inst);
             }
         }
+        // No 61-slot reserve needed now that FilterSovereignty clones up to byte.MaxValue (TablePruner compacts >63 at .sng export).
         int usedInstCnt = usedInsts.Count;
-        int maxUsedCap = reverb is null ? 61 : Gt2MaxInstruments;
-        if (usedInstCnt >= maxUsedCap)
+        if (usedInstCnt >= byte.MaxValue || instruments.Count >= byte.MaxValue)
             return 0;
 
         barRows = Math.Max(4, barRows > 0 ? barRows : 16);
@@ -958,63 +1064,43 @@ public static partial class Stage3Fx
         int delay = Math.Max(1, Math.Min(3, MusicMath.RoundToInt(0.14 / Math.Max(0.03, secPerRow > 0.0 ? secPerRow : 0.10))));
         int minEchoGap = Math.Max(8, barRows / 2);
 
-        var echoCloneCache = new Dictionary<(int SrcId, bool UseHrCh2), int>();
-        var fallbackClone = new Dictionary<bool, int>();
+        var echoCloneCache = new Dictionary<int, int>();
 
-        int GetOrCreateEchoInst(int srcId, int chTarget)
+        int GetOrCreateEchoInst(int srcId)
         {
-            bool useHrCh2 = MusicMath.Mod(chTarget, 3) == 2;
-            var ck = (srcId, useHrCh2);
-            if (echoCloneCache.TryGetValue(ck, out int cached))
+            if (echoCloneCache.TryGetValue(srcId, out int cached))
                 return cached;
-            if (echoCloneCache.Count >= 2)
-            {
-                if (fallbackClone.TryGetValue(useHrCh2, out int fb))
-                    return fb;
-                return echoCloneCache.Values.First();
-            }
-            if (usedInstCnt + echoCloneCache.Count >= Gt2MaxInstruments)
-                return echoCloneCache.Count > 0 ? echoCloneCache.Values.First() : 0;
+            if (usedInstCnt + echoCloneCache.Count >= byte.MaxValue || instruments.Count >= byte.MaxValue)
+                return 0;
 
             var srcDef = instruments[srcId - 1];
-            const byte echoR = 0x07;
-            int echoWp = srcDef.WtPtr;
-            const byte wSust = Gt2Constants.WaveTri | Gt2Constants.WaveGate;
-            double msE = multispeed == 0 ? 0.5 : multispeed;
-            double effFpsE = 50.125 * msE;
-            if (tables is not null)
-            {
-                int gateTicks = Math.Max(1, Math.Min(0x0F, MusicMath.RoundToInt(0.018 * effFpsE)));
-                byte wRel = wSust & 0xFE;
-                echoWp = tables.WtL.Count + 1;
-                tables.WtL.Add(wSust); tables.WtR.Add(0x00);
-                tables.WtL.Add((byte)gateTicks); tables.WtR.Add(0x00);
-                tables.WtL.Add(wRel); tables.WtR.Add(0x00);
-                tables.WtL.Add(Gt2Constants.TableEndJump); tables.WtR.Add(0x00);
-            }
+            int baseA = (srcDef.Ad >> 4) & 0x0F;
+            int baseD = srcDef.Ad & 0x0F;
+            int baseS = srcDef.BaseS;
+            int baseR = srcDef.BaseR;
+            // Faithfully clone the source timbre and attenuate sustain/decay/release without collapsing short plucks to 6 ms clicks.
+            int echoD = (baseS < 4 && baseD >= 3) ? baseD - 1 : baseD;
+            int echoS = baseS > 0 ? Math.Clamp(MusicMath.RoundToInt(baseS * 0.45), 1, baseS) : 0;
+            int echoR = Math.Min(baseR, 7);
 
-            byte echoGt = (byte)Math.Max(2, Math.Min(0x0F, MusicMath.RoundToInt(2.0 * msE)));
             var echoIns = srcDef.Clone();
             int echoId = instruments.Count + 1;
             echoIns.Id = echoId;
             string baseNm = string.IsNullOrEmpty(srcDef.Name) ? "Echo" : srcDef.Name;
             echoIns.Name = baseNm + " Hal";
-            echoIns.Ad = 0x80;
-            echoIns.Sr = echoR;
-            echoIns.WtPtr = echoWp;
-            echoIns.PtPtr = 0;
-            echoIns.FtPtr = 0;
+            echoIns.Ad = (byte)((baseA << 4) | echoD);
+            echoIns.Sr = (byte)((echoS << 4) | echoR);
             echoIns.StPtr = 0;
             echoIns.VibDelay = 0;
-            echoIns.GateTimer = echoGt;
-            echoIns.FirstWave = Gt2Constants.TableEndJump;
+            echoIns.DualLayerInstId = 0;
+            echoIns.ExtraLayers = null;
+            echoIns.AutoVariantRule = null;
+            echoIns.BakedFromInstId = srcDef.BakedFromInstId > 0 ? srcDef.BakedFromInstId : srcId;
             echoIns.IsMelodicClone = true;
-            echoIns.IsWtScaled = true;
 
             instruments.Add(echoIns);
             instMaxWtRel[echoId] = instMaxWtRel.GetValueOrDefault(srcId, 0);
-            echoCloneCache[ck] = echoId;
-            fallbackClone.TryAdd(useHrCh2, echoId);
+            echoCloneCache[srcId] = echoId;
             return echoId;
         }
 
@@ -1050,9 +1136,8 @@ public static partial class Stage3Fx
             int srcId = chRows[lCh][r].Inst;
             if (srcId < 1 || srcId > instruments.Count)
                 continue;
-            if (GmPrograms.PercussionTransientInsts.Contains(srcId) ||
-                instruments[srcId - 1].IsChord ||
-                instruments[srcId - 1].IsAutotunedPerc)
+            if (instruments[srcId - 1].IsChord ||
+                instruments[srcId - 1].IsPercussion)
                 continue;
 
             var ev0 = chActiveEv[lCh][r];
@@ -1129,7 +1214,7 @@ public static partial class Stage3Fx
                 int maxEchoLen = (echoR0 + avail == totalRows) ? avail : (avail - 1);
                 if (maxEchoLen >= 3)
                 {
-                    int echoInstId = GetOrCreateEchoInst(srcId, ec);
+                    int echoInstId = GetOrCreateEchoInst(srcId);
                     if (echoInstId <= 0)
                         break;
                     int echoLen = Math.Min(4, maxEchoLen);
@@ -1156,5 +1241,56 @@ public static partial class Stage3Fx
         }
 
         return injected;
+    }
+
+    /// <summary>
+    /// Computes the peak ratio of hardware shared-$D418 (VOL=15) integrated energy to desired
+    /// <paramref name="layerGain"/>-scaled energy through a 100 ms Zwicker loudness-integration window.
+    /// Uses continuous MOS Attack and Decay ramps without step cutoffs on attack, decay, or note duration.
+    /// </summary>
+    private static double ComputeSharedVolOvershootRatio(
+        double attSec,
+        double decTotalSec,
+        int baseS,
+        int hwS,
+        double layerGain,
+        double evDurSec)
+    {
+        static double SampleMosEnv(double t, double att, double decTotal, int sustainNibble)
+        {
+            double sLvl = sustainNibble / 15.0;
+            if (att > 1e-6 && t < att)
+                return t / att;
+            if (sLvl >= 1.0 || decTotal <= 1e-6)
+                return 1.0;
+            double td = Math.Max(0.0, t - att);
+            // Continuous exponential decay scaled to match MOS 6581/8580 full-range 255->0 duration.
+            double rate = 4.605170185988091 / decTotal; // ln(100) / T_full
+            return sLvl + (1.0 - sLvl) * Math.Exp(-rate * td);
+        }
+
+        double horizon = Math.Min(evDurSec, Math.Max(0.10, attSec + decTotalSec));
+        int steps = Math.Clamp((int)Math.Ceiling(horizon / 0.005), 16, 200);
+        double dt = horizon / steps;
+        double alpha = 1.0 - Math.Exp(-dt / 0.10); // 100 ms Zwicker temporal integration constant
+        double eHw = 0.0;
+        double eWant = 0.0;
+        double maxRatio = 1.0;
+        double gainSq = layerGain * layerGain;
+        for (int i = 0; i < steps; i++)
+        {
+            double t = (i + 0.5) * dt;
+            double envHw = SampleMosEnv(t, attSec, decTotalSec, hwS);
+            double envWant = SampleMosEnv(t, attSec, decTotalSec, baseS);
+            eHw += alpha * (envHw * envHw - eHw);
+            eWant += alpha * (gainSq * envWant * envWant - eWant);
+            if (eWant > 1e-9)
+            {
+                double r = eHw / eWant;
+                if (r > maxRatio)
+                    maxRatio = r;
+            }
+        }
+        return maxRatio;
     }
 }

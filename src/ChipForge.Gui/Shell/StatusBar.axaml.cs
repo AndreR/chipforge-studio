@@ -5,7 +5,7 @@ using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui.Shell;
 
-/// <summary>Bottom 26 px status strip: conversion state, warn/error badges, score summary and CLI preview.</summary>
+/// <summary>Bottom 26 px status strip: conversion state, warn/error badges, conversion fidelity summary and CLI preview.</summary>
 public partial class StatusBar : UserControl
 {
     private static readonly Avalonia.Input.Cursor HandCursor = new(Avalonia.Input.StandardCursorType.Hand);
@@ -86,18 +86,17 @@ public partial class StatusBar : UserControl
         else
             StatusLabel.Cursor = Avalonia.Input.Cursor.Default;
 
-        if (c.LastScore is { } s)
+        if (c.LastFidelity is { } f)
         {
-            ScorePillText.Text = string.Create(Loc.Instance.CurrentCulture, $"Score {s.Total:F1} · {s.Tier}");
-            ScorePill.Classes.Set("ok", s.Total >= 88);
-            ScorePill.Classes.Set("accent", s.Total is >= 78 and < 88);
-            ScorePill.Classes.Set("warn", s.Total is >= 65 and < 78);
-            ScorePill.Classes.Set("error", s.Total < 65);
-            ScorePill.IsVisible = true;
+            FidelityPillText.Text = Loc.Format("FidelityPill", (f.NoteRetention * 100.0).ToString("F0", Loc.Instance.CurrentCulture));
+            FidelityPill.Classes.Set("ok", f.NoteRetention >= 0.9);
+            FidelityPill.Classes.Set("warn", f.NoteRetention is >= 0.6 and < 0.9);
+            FidelityPill.Classes.Set("error", f.NoteRetention < 0.6);
+            FidelityPill.IsVisible = true;
         }
         else
         {
-            ScorePill.IsVisible = false;
+            FidelityPill.IsVisible = false;
         }
     }
 

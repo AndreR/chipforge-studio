@@ -81,10 +81,7 @@ public static class PatternOptimizer
         public override int GetHashCode() => _hash;
     }
 
-    private static readonly HashSet<int> NonTransposableInsts =
-    [
-        21, 22, 23, 28, 35, 36, 37, 38, 42, 46, 47, 48, 49, 54, 55, 58, 64, 67, 69, 70, 71
-    ];
+    // Fallback only when OptimizePatternsAndOrderlists is invoked with instruments == null.
 
     public static byte[] EncodeOrderlistBytes(
         IReadOnlyList<(int Pid, int Transp)> ordItems,
@@ -314,13 +311,12 @@ public static class PatternOptimizer
                 return true;
             if (instById.TryGetValue(ins, out var insD))
             {
-                if (insD.IsChord || insD.IsRingmodCarrier || insD.IsRingmodModulator)
-                    return false;
-                if (!insD.IsAutotunedMelodic && !insD.IsMelodicClone && (NonTransposableInsts.Contains(ins) || ins > SidTables.BaseInstCount))
+                if (insD.IsChord || insD.IsRingmodCarrier || insD.IsRingmodModulator
+                    || insD.IsNonTransposable || insD.IsPercussion || insD.IsSongLocalCombo)
                     return false;
                 return true;
             }
-            return !(NonTransposableInsts.Contains(ins) || ins > SidTables.BaseInstCount);
+            return !(GmPrograms.NonTransposableClassicInsts.Contains(ins) || ins > SidTables.BaseInstCount);
         }
 
         (CanonSeqKey CanonRows, int P0, int MinIdx, int MaxIdx, int MaxWtRel)? CanTransposePat(

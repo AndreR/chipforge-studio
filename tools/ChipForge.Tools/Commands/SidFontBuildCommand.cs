@@ -19,7 +19,7 @@ public static class SidFontBuildCommand
         var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "resume", "cross-sid", "same-chip-mv", "mv-only", "compact", "improve", "legato", "reevaluate",
-            "auto-trainer", "detect-ghost-hits", "dynamic-workers", "bucket-drain"
+            "auto-trainer", "detect-ghost-hits", "dynamic-workers", "bucket-drain", "no-crosseval"
         });
 
         string? outPath = ap.GetString("out");
@@ -66,6 +66,7 @@ public static class SidFontBuildCommand
         bool reevaluate = ap.HasFlag("reevaluate");
         string? progsArg = ap.GetString("programs");
         string? drumsArg = ap.GetString("drums");
+        string? drumKitsArg = ap.GetString("drum-kits");
         string? regsArg = ap.GetString("regs");
         string? dursArg = ap.GetString("durs");
         string? velsArg = ap.GetString("velocities");
@@ -76,6 +77,7 @@ public static class SidFontBuildCommand
         int[]? drumNotes = reevaluate
             ? (drumsArg is not null ? ParseDrums(drumsArg) : null)
             : ParseDrums(drumsArg ?? "all");
+        int[]? drumKits = drumKitsArg is not null ? ParseIntRangeList(drumKitsArg.Trim(), 0, 127, "drum-kits", "drum kit") : null;
 
         bool includeMelodic = programs is not null ? programs.Length > 0 : (!reevaluate || drumsArg is null);
         bool includeDrums = drumNotes is not null ? drumNotes.Length > 0 : (reevaluate && progsArg is null);
@@ -101,6 +103,7 @@ public static class SidFontBuildCommand
                 File.ReadAllText(combosJsonPath),
                 new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         }
+        bool includeCombos = combos is { Count: > 0 } || (progsArg is null && drumsArg is null);
         string seedModeArg = (ap.GetString("seed-mode", "best")!).ToLowerInvariant();
         if (seedModeArg is not ("mapped" or "best" or "both"))
             throw new ArgumentException($"Invalid --seed-mode '{seedModeArg}'. Expected mapped|best|both.");
@@ -136,7 +139,9 @@ public static class SidFontBuildCommand
             Programs = programs,
             IncludeMelodic = includeMelodic,
             Drums = drumNotes,
+            DrumKits = drumKits,
             IncludeDrums = includeDrums,
+            IncludeCombos = includeCombos,
             Combos = combos,
             Registers = regs ?? SidFontBuildOptions.DefaultRegisters,
             Durations = durs ?? SidFontBuildOptions.DefaultDurations,
@@ -177,6 +182,7 @@ public static class SidFontBuildCommand
             LimitMinutes = ap.GetDouble("limit-minutes", 0.0),
             BucketDrainOnly = ap.HasFlag("bucket-drain"),
             UseNeuralSeeds = useNeuralSeeds,
+            NoCrossEval = ap.HasFlag("no-crosseval"),
         };
 
         var service = new SidFontBuilderService();
@@ -222,11 +228,12 @@ public static class SidFontBuildCommand
         }
 
         bool asJson = ap.HasFlag("json");
+        string? profile = ap.GetString("profile");
         float minCorr = (float)ap.GetDouble("min-corr", 0.85);
         float maxDb = (float)ap.GetDouble("max-db", 12.0);
 
         var sw = Stopwatch.StartNew();
-        SidFontFile file = SidFontArchive.Load(path);
+        SidFontFile file = SidFontArchive.Load(path, profile: profile, loadAllProfiles: profile is null);
         sw.Stop();
 
         var m = file.Manifest;
@@ -238,7 +245,7 @@ public static class SidFontBuildCommand
 
         var bestTierDeltas = file.Bank.Entries
             .SelectMany(e => e.Cells)
-            .Select(c => c.Tiers.OrderBy(t => t.Loss).FirstOrDefault())
+            .Select(c => c.Tiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f).OrderBy(SidFontQualityGate.ComputeCompositeScore).ThenBy(t => t.Loss).FirstOrDefault())
             .Where(t => t is not null && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
             .ToList();
 
@@ -261,7 +268,7 @@ public static class SidFontBuildCommand
             foreach (var entry in file.Bank.Entries)
             {
                 var entryBest = entry.Cells
-                    .Select(c => c.Tiers.OrderBy(t => t.Loss).FirstOrDefault())
+                    .Select(c => c.Tiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f).OrderBy(SidFontQualityGate.ComputeCompositeScore).ThenBy(t => t.Loss).FirstOrDefault())
                     .Where(t => t is not null && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
                     .ToList();
                 if (entryBest.Count == 0)
@@ -294,6 +301,8 @@ public static class SidFontBuildCommand
             var payload = new
             {
                 file = Path.GetFileName(path),
+                activeProfile = file.ResolveActiveProfile(),
+                profiles = m.Profiles,
                 multispeed = m.Multispeed,
                 chip = m.PrimaryChip.ToString(),
                 lossVersion = m.Engine?.LossVersion,
@@ -320,9 +329,11 @@ public static class SidFontBuildCommand
         Console.WriteLine($"SidFont Info: {Path.GetFileName(path)} ({sizeBytes:N0} bytes, loaded in {sw.Elapsed.TotalMilliseconds:F1} ms)");
         Console.WriteLine($"  ID / Name     : {m.Id} | {m.Name}");
         Console.WriteLine($"  Author / Ver  : {m.Author} | v{m.Version} (format v{m.FormatVersion})");
-        Console.WriteLine($"  Chip / Speed  : MOS {m.PrimaryChip} | {m.Multispeed}x");
+        Console.WriteLine($"  Chip / Speed  : MOS {m.PrimaryChip} | {m.Multispeed}x (active={file.ResolveActiveProfile()})");
+        if (m.Profiles.Count > 0)
+            Console.WriteLine($"  Pack Profiles : {string.Join(", ", m.Profiles)} (default={m.DefaultProfile ?? file.ResolveActiveProfile()})");
         if (m.SupportedChipProfiles.Count > 0)
-            Console.WriteLine($"  Profiles      : {string.Join(", ", m.SupportedChipProfiles.Select(p => "[" + string.Join("+", p) + "]"))}");
+            Console.WriteLine($"  Chip Configs  : {string.Join(", ", m.SupportedChipProfiles.Select(p => "[" + string.Join("+", p) + "]"))}");
         if (m.Engine is { } eng)
             Console.WriteLine($"  Engine        : DSP v{eng.DspVersion}, loss={eng.LossVersion}, effort={eng.Effort}, rate={eng.SampleRate}Hz, aa={eng.AaDecimation}");
         if (m.SourceSf2 is { } sf2)
@@ -369,27 +380,31 @@ public static class SidFontBuildCommand
         if (!File.Exists(path))
             throw new FileNotFoundException($"SidFont archive not found: '{path}'", path);
 
-        SidFontFile file = SidFontArchive.Load(path);
-        int ms = Math.Max(1, file.Manifest.Multispeed);
+        SidFontFile file = SidFontArchive.Load(path, loadAllProfiles: true);
         var refreshedVisuals = file.Visuals.Select(v => v.Clone()).ToList();
+        var refreshedIds = new HashSet<int>();
         int updated = 0;
 
-        foreach (var entry in file.Bank.Entries)
+        foreach (var (profileKey, bank) in file.GetAllProfileBanksSnapshot())
         {
-            foreach (var cell in entry.Cells)
+            int ms = Math.Max(1, SidFontManifest.ParseProfileKey(profileKey).Multispeed);
+            foreach (var entry in bank.Entries)
             {
-                if (cell.VisualId is not int vi || vi < 0 || vi >= refreshedVisuals.Count)
-                    continue;
-                var best = cell.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
-                if (best is null || best.Layers.Count == 0)
-                    continue;
+                foreach (var cell in entry.Cells)
+                {
+                    if (cell.VisualId is not int vi || vi < 0 || vi >= refreshedVisuals.Count || !refreshedIds.Add(vi))
+                        continue;
+                    var best = cell.Tiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f).OrderBy(SidFontQualityGate.ComputeCompositeScore).ThenBy(t => t.Loss).FirstOrDefault();
+                    if (best is null || best.Layers.Count == 0)
+                        continue;
 
-                int pitch = entry.GmPercNote ?? 60;
-                float gateSec = entry.GmPercNote.HasValue ? 0.14f : 0.70f;
-                var (_, vis) = SidFontRenderer.RenderTierMonoAndVisual(
-                    best, pitch, gateSec, 0.85f, ms, SidFontRenderer.DefaultSampleRate, aaDecimation: true);
-                refreshedVisuals[vi] = vis;
-                updated++;
+                    int pitch = entry.GmPercNote ?? 60;
+                    float gateSec = entry.GmPercNote.HasValue ? 0.14f : 0.70f;
+                    var (_, vis) = SidFontRenderer.RenderTierMonoAndVisual(
+                        best, pitch, gateSec, 0.85f, ms, SidFontRenderer.DefaultSampleRate, aaDecimation: true);
+                    refreshedVisuals[vi] = vis;
+                    updated++;
+                }
             }
         }
 
@@ -398,6 +413,8 @@ public static class SidFontBuildCommand
             Manifest = file.Manifest with { UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
             Bank = file.Bank,
             Visuals = refreshedVisuals,
+            ActiveProfile = file.ResolveActiveProfile(),
+            ProfileBanks = file.GetAllProfileBanksSnapshot(),
         };
         SidFontArchive.Save(path, updatedFile);
         Console.WriteLine($"[sidfont-refresh-visuals] Refreshed {updated}/{refreshedVisuals.Count} visuals to SDFV v{SidFontVisuals.FormatVersion} ({SidFontVisualRecord.ErbTimeFrames}x{SidFontVisualRecord.ErbBands}) in {Path.GetFileName(path)}");

@@ -83,6 +83,18 @@ pub fn mix_fixed_and_layer_vol(
     layer_wav: &[f32],
     layer_vol: u8,
 ) -> Vec<f32> {
+    mix_fixed_and_layer_vol_with_peak(fixed_wav, fixed_vol_sum, layer_wav, layer_vol).0
+}
+
+/// Linearly mixes `fixed_wav` (weighted by `fixed_vol_sum`) with `layer_wav` scaled by its 4-bit
+/// `$D418` chip volume, returning `(normalized_mix, pre_norm_peak)`.
+#[inline]
+pub fn mix_fixed_and_layer_vol_with_peak(
+    fixed_wav: &[f32],
+    fixed_vol_sum: f32,
+    layer_wav: &[f32],
+    layer_vol: u8,
+) -> (Vec<f32>, f32) {
     let g_k = layer_vol_to_gain(layer_vol);
     let inv_gain = 1.0f32 / (fixed_vol_sum + g_k).max(1e-6);
     let n = fixed_wav.len().min(layer_wav.len());
@@ -102,7 +114,7 @@ pub fn mix_fixed_and_layer_vol(
             *v *= inv_p;
         }
     }
-    mix
+    (mix, peak)
 }
 
 #[cfg(test)]

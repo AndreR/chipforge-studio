@@ -100,7 +100,9 @@ internal sealed class ScopeCell
     public string? ModReticleText { get; init; }
 }
 
-internal readonly record struct RollNote(float X0, float X1, float Y, Color Color, bool Playing, byte ChipIndex = 0);
+internal readonly record struct RollPitchPoint(float X, float Y);
+
+internal readonly record struct RollNote(float X0, float X1, float Y, Color Color, bool Playing, byte ChipIndex = 0, RollPitchPoint[]? PitchPts = null);
 
 /// <summary>
 /// Custom draw operation: draws the scope strip with direct Skia (phosphor glow via blur mask filter)
@@ -140,12 +142,12 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
     [ThreadStatic] private static SKPaint? t_vfdLabelPaint, t_expTextPaint, t_expGlowPaint;
     [ThreadStatic] private static SKFont? t_vfdFont, t_expFontTitle, t_expFontVal, t_expFontMicro;
     [ThreadStatic] private static SKPathEffect? t_modDash;
-    [ThreadStatic] private static byte[]? t_rollGrid;
-    [ThreadStatic] private static SKPath[]? t_dimPaths, t_litPaths, t_cellPaths;
+    [ThreadStatic] private static byte[]? t_rollGrid, t_rollAlpha;
+    [ThreadStatic] private static SKPath[]? t_dimPaths, t_midPaths, t_litPaths, t_cellPaths;
     [ThreadStatic] private static SKPath? t_specCyanPath, t_specAmberPath, t_specRedPath;
     [ThreadStatic] private static SKPath? t_vuMeshPath, t_curvePath, t_areaPath;
     [ThreadStatic] private static SKPath? t_vuOffPath, t_vuNormPath, t_vuAmberPath, t_vuRedPath;
-    [ThreadStatic] private static SKPath? t_hdrOffPath, t_hdrLit1Path, t_hdrLit2Path, t_expDotPath, t_bloomClipPath, t_bridgePath;
+    [ThreadStatic] private static SKPath? t_hdrOffPath, t_hdrLit1Path, t_hdrLit2Path, t_expDotPath, t_bloomClipPath, t_bridgePath, t_pbPath;
     [ThreadStatic] private static Dictionary<uint, SKPath>? t_rollGlowPaths;
     [ThreadStatic] private static SKSurface? t_bloomSurface;
     [ThreadStatic] private static int t_bloomW, t_bloomH;
@@ -753,11 +755,52 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 int maxRows = Math.Max(1, (int)(bodyH / cellH));
                 int totalCells = maxCols * maxRows;
 
-                // Physical pixel ownership table: 1 phosphor dot per (col, row), playing notes win (zero-alloc)
+                // Physical pixel ownership table: 1 phosphor dot per (col, row) with sub-cell alpha balance
+                // for smooth pitch-bend motion across the discrete 4x3 VFD phosphor matrix (zero-alloc).
                 var grid = t_rollGrid;
+                var alphaGrid = t_rollAlpha;
                 if (grid is null || grid.Length < totalCells)
-                    grid = t_rollGrid = new byte[Math.Max(totalCells, 4096)];
+                {
+                    int cap = Math.Max(totalCells, 4096);
+                    grid = t_rollGrid = new byte[cap];
+                    alphaGrid = t_rollAlpha = new byte[cap];
+                }
+                else if (alphaGrid is null || alphaGrid.Length < totalCells)
+                {
+                    alphaGrid = t_rollAlpha = new byte[grid.Length];
+                }
                 Array.Clear(grid, 0, totalCells);
+                Array.Clear(alphaGrid, 0, totalCells);
+
+                static void WriteVfdDot(byte[] g, byte[] a, int cols, int rows, int col, int row, byte val, byte intensity)
+                {
+                    if ((uint)col >= (uint)cols || (uint)row >= (uint)rows || intensity == 0)
+                        return;
+                    int idx = row * cols + col;
+                    byte cur = g[idx];
+                    bool incomingPlaying = (val & 4) != 0;
+                    bool curPlaying = (cur & 4) != 0;
+                    if (cur == 0 || (incomingPlaying && !curPlaying) || (incomingPlaying == curPlaying && intensity > a[idx]))
+                    {
+                        g[idx] = val;
+                        a[idx] = intensity;
+                    }
+                }
+
+                static float SamplePitchY(RollPitchPoint[] pts, float x)
+                {
+                    if (x <= pts[0].X) return pts[0].Y;
+                    for (int i = 1; i < pts.Length; i++)
+                    {
+                        if (x <= pts[i].X)
+                        {
+                            float dx = pts[i].X - pts[i - 1].X;
+                            float t = dx > 1e-4f ? (x - pts[i - 1].X) / dx : 0f;
+                            return pts[i - 1].Y + t * (pts[i].Y - pts[i - 1].Y);
+                        }
+                    }
+                    return pts[^1].Y;
+                }
 
                 foreach (var n in notes)
                 {
@@ -767,21 +810,53 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     if (g1 <= 0 || g0 >= maxCols) continue;
                     int c0 = Math.Clamp(g0, 0, maxCols - 1);
                     int c1 = Math.Clamp(g1 - 1, c0, maxCols - 1);
-                    int r = Math.Clamp((int)MathF.Floor((n.Y - bodyTop) / cellH), 0, maxRows - 1);
                     byte ci = (byte)(n.ChipIndex % 3);
                     byte val = (byte)((ci + 1) | (n.Playing ? 4 : 0));
-                    int rowBase = r * maxCols;
-                    for (int col = c0; col <= c1; col++)
+                    byte baseInt = n.Playing ? (byte)255 : (byte)150;
+
+                    if (n.PitchPts is { Length: >= 2 } pts)
                     {
-                        byte cur = grid[rowBase + col];
-                        if (cur == 0 || (n.Playing && (cur & 4) == 0))
-                            grid[rowBase + col] = val;
+                        int prevRow = -1;
+                        for (int col = c0; col <= c1; col++)
+                        {
+                            float xCenter = bodyLeft + (col + 0.5f) * cellW;
+                            float yPt = SamplePitchY(pts, xCenter);
+                            float rowF = Math.Clamp((yPt - bodyTop) / cellH, 0f, Math.Max(0f, maxRows - 1.001f));
+                            int r0 = (int)MathF.Floor(rowF);
+                            float frac = rowF - r0;
+
+                            // Sub-cell phosphor balance between adjacent vertical cells preserves the discrete matrix
+                            // while making pitch glides look fluid across 3 px rows.
+                            byte a0 = (byte)MathF.Round(baseInt * (1f - frac));
+                            byte a1 = (byte)MathF.Round(baseInt * frac);
+                            WriteVfdDot(grid, alphaGrid, maxCols, maxRows, col, r0, val, a0);
+                            if (frac > 0.08f && r0 + 1 < maxRows)
+                                WriteVfdDot(grid, alphaGrid, maxCols, maxRows, col, r0 + 1, val, a1);
+
+                            // Vertical phosphor trail when a fast bend jumps >= 2 rows in one 4 px column.
+                            if (prevRow >= 0 && Math.Abs(r0 - prevRow) >= 2)
+                            {
+                                byte trailInt = (byte)(n.Playing ? 120 : 75);
+                                int loR = Math.Min(r0, prevRow) + 1;
+                                int hiR = Math.Max(r0, prevRow) - 1;
+                                for (int tr = loR; tr <= hiR; tr++)
+                                    WriteVfdDot(grid, alphaGrid, maxCols, maxRows, col, tr, val, trailInt);
+                            }
+                            prevRow = r0;
+                        }
+                    }
+                    else
+                    {
+                        int r = Math.Clamp((int)MathF.Floor((n.Y - bodyTop) / cellH), 0, maxRows - 1);
+                        for (int col = c0; col <= c1; col++)
+                            WriteVfdDot(grid, alphaGrid, maxCols, maxRows, col, r, val, baseInt);
                     }
                 }
 
                 var dimPaths = t_dimPaths ??= [new(), new(), new()];
+                var midPaths = t_midPaths ??= [new(), new(), new()];
                 var litPaths = t_litPaths ??= [new(), new(), new()];
-                for (int i = 0; i < 3; i++) { dimPaths[i].Rewind(); litPaths[i].Rewind(); }
+                for (int i = 0; i < 3; i++) { dimPaths[i].Rewind(); midPaths[i].Rewind(); litPaths[i].Rewind(); }
 
                 for (int r = 0; r < maxRows; r++)
                 {
@@ -789,12 +864,20 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     float py0 = bodyTop + 1f + r * cellH;
                     for (int col = 0; col < maxCols; col++)
                     {
-                        byte val = grid[rowBase + col];
+                        int idx = rowBase + col;
+                        byte val = grid[idx];
                         if (val == 0) continue;
                         int ci = (val & 3) - 1;
                         bool playing = (val & 4) != 0;
+                        byte inten = alphaGrid[idx];
                         float px0 = bodyLeft + 1f + col * cellW;
-                        (playing ? litPaths[ci] : dimPaths[ci]).AddRect(new SKRect(px0, py0, px0 + 3f, py0 + 2f));
+                        var dotRect = new SKRect(px0, py0, px0 + 3f, py0 + 2f);
+                        if (playing && inten >= 160)
+                            litPaths[ci].AddRect(dotRect);
+                        else if (inten >= 95)
+                            midPaths[ci].AddRect(dotRect);
+                        else
+                            dimPaths[ci].AddRect(dotRect);
                     }
                 }
 
@@ -804,8 +887,13 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 {
                     if (!dimPaths[ci].IsEmpty)
                     {
-                        fill.Color = vfdCols[ci].WithAlpha(120);
+                        fill.Color = vfdCols[ci].WithAlpha(64);
                         canvas.DrawPath(dimPaths[ci], fill);
+                    }
+                    if (!midPaths[ci].IsEmpty)
+                    {
+                        fill.Color = vfdCols[ci].WithAlpha(132);
+                        canvas.DrawPath(midPaths[ci], fill);
                     }
                     if (!litPaths[ci].IsEmpty)
                     {
@@ -840,11 +928,43 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 bool hasPlaying = false;
                 foreach (var n in notes)
                 {
-                    var nr = new SKRect(n.X0, n.Y - 2f, Math.Max(n.X0 + 2.5f, n.X1), n.Y + 2f);
+                    if (n.PitchPts is { Length: >= 2 } pts)
+                    {
+                        var nr = new SKRect(n.X0, n.Y - 1.5f, Math.Max(n.X0 + 2.5f, n.X1), n.Y + 1.5f);
+                        fill.Color = Sk(n.Color, n.Playing ? 0.22 : 0.14);
+                        canvas.DrawRoundRect(nr, 1f, 1f, fill);
+
+                        var pbPath = t_pbPath ??= new SKPath();
+                        pbPath.Rewind();
+                        pbPath.MoveTo(pts[0].X, pts[0].Y);
+                        for (int pi = 1; pi < pts.Length; pi++)
+                            pbPath.LineTo(pts[pi].X, pts[pi].Y);
+
+                        var prevCap = stroke.StrokeCap;
+                        var prevJoin = stroke.StrokeJoin;
+                        float prevWidth = stroke.StrokeWidth;
+                        stroke.StrokeCap = SKStrokeCap.Round;
+                        stroke.StrokeJoin = SKStrokeJoin.Round;
+                        stroke.StrokeWidth = n.Playing ? 3.8f : 3.2f;
+                        if (n.Playing)
+                        {
+                            stroke.MaskFilter = LedBlur;
+                            stroke.Color = Sk(n.Color, 0.6);
+                            canvas.DrawPath(pbPath, stroke);
+                            stroke.MaskFilter = null;
+                        }
+                        stroke.Color = Sk(n.Color, n.Playing ? 1.0 : 0.72);
+                        canvas.DrawPath(pbPath, stroke);
+                        stroke.StrokeCap = prevCap;
+                        stroke.StrokeJoin = prevJoin;
+                        stroke.StrokeWidth = prevWidth;
+                        continue;
+                    }
+                    var nr2 = new SKRect(n.X0, n.Y - 2f, Math.Max(n.X0 + 2.5f, n.X1), n.Y + 2f);
                     if (!n.Playing)
                     {
                         fill.Color = Sk(n.Color, 0.6);
-                        canvas.DrawRoundRect(nr, 1.5f, 1.5f, fill);
+                        canvas.DrawRoundRect(nr2, 1.5f, 1.5f, fill);
                     }
                     else
                     {
@@ -854,7 +974,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                             gp = new SKPath();
                             rollGlows[key] = gp;
                         }
-                        gp.AddRoundRect(nr, 1.5f, 1.5f);
+                        gp.AddRoundRect(nr2, 1.5f, 1.5f);
                         hasPlaying = true;
                     }
                 }
@@ -1295,8 +1415,21 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             using (ctx.PushClip(_f.RollRect))
             {
                 foreach (var n in notes)
-                    ctx.DrawRectangle(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(n.Color, n.Playing ? 1 : 0.6)), null,
-                        new Rect(n.X0, n.Y - 2, Math.Max(2.5, n.X1 - n.X0), 4), 1.5, 1.5);
+                {
+                    if (n.PitchPts is { Length: >= 2 } pts)
+                    {
+                        var pen = new ImmutablePen(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(n.Color, n.Playing ? 1 : 0.7)), 2.0, lineCap: PenLineCap.Round);
+                        ctx.DrawRectangle(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(n.Color, 0.16)), null,
+                            new Rect(n.X0, n.Y - 1.5, Math.Max(2.5, n.X1 - n.X0), 3), 1, 1);
+                        for (int pi = 1; pi < pts.Length; pi++)
+                            ctx.DrawLine(pen, new Point(pts[pi - 1].X, pts[pi - 1].Y), new Point(pts[pi].X, pts[pi].Y));
+                    }
+                    else
+                    {
+                        ctx.DrawRectangle(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(n.Color, n.Playing ? 1 : 0.6)), null,
+                            new Rect(n.X0, n.Y - 2, Math.Max(2.5, n.X1 - n.X0), 4), 1.5, 1.5);
+                    }
+                }
                 ctx.DrawLine(new ImmutablePen(new ImmutableSolidColorBrush(_f.Accent), 1.2),
                     new Point(_f.PlayheadX, _f.RollRect.Y + 15), new Point(_f.PlayheadX, _f.RollRect.Bottom - 2));
             }

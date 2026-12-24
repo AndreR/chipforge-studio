@@ -1,11 +1,12 @@
 use crate::loss::{
-    compute_audio_features, compute_audio_features_with_flags, compute_patch_loss_ms,
-    AudioFeatures, RESID_PATCH_FLAG_FAST_F1, RESID_PATCH_FLAG_PITCH_STATIC,
-    RESID_PATCH_FLAG_SKIP_TICK_FLUX,
+    compute_audio_features, compute_audio_features_with_peak,
+    compute_patch_loss_ms, AudioFeatures, RESID_PATCH_FLAG_FAST_F1, RESID_PATCH_FLAG_IS_REF,
+    RESID_PATCH_FLAG_PITCH_STATIC, RESID_PATCH_FLAG_SKIP_TICK_FLUX,
 };
 use crate::resid_fp::EnvelopeGeneratorFp;
 use crate::shared_opt::{
-    active_filter_opt, hz_to_gt2_cutoff_byte, layer_vol_to_gain, mix_fixed_and_layer_vol,
+    active_filter_opt, hz_to_gt2_cutoff_byte, layer_vol_to_gain,
+    mix_fixed_and_layer_vol_with_peak,
 };
 use crate::sid_model::{
     compute_physical_gatetimers, enforce_nohr_noise_invariant, genome_patch_flags,
@@ -261,19 +262,58 @@ fn cuda_trace_enabled() -> bool {
     })
 }
 
-#[inline]
-fn trace_gpu_dispatch(counter: &AtomicU64, label: &str, items: usize, min_nf: usize, max_nf: usize) {
-    let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
-    if cuda_trace_enabled() {
-        eprintln!(
-            "[CUDA_TRACE] {} #{} items={} nf={}..{}",
-            label, n, items, min_nf, max_nf
-        );
+std::thread_local! {
+    static CROSS_SID_TRACE_TAG: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+pub(super) struct CrossSidTraceScope(Option<&'static str>);
+
+impl CrossSidTraceScope {
+    #[inline]
+    pub(super) fn enter(tag: &'static str) -> Self {
+        if !cuda_trace_enabled() {
+            return Self(None);
+        }
+        let prev = CROSS_SID_TRACE_TAG.with(|c| c.replace(tag));
+        Self(Some(prev))
+    }
+}
+
+impl Drop for CrossSidTraceScope {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(prev) = self.0 {
+            CROSS_SID_TRACE_TAG.with(|c| c.set(prev));
+        }
     }
 }
 
 #[inline]
-fn uniform_exact_total_sec(samples: &[NoteSample], ref_feats: &[AudioFeatures]) -> Option<f64> {
+pub(super) fn current_cross_sid_trace_tag() -> &'static str {
+    CROSS_SID_TRACE_TAG.with(|c| c.get())
+}
+
+#[inline]
+fn trace_gpu_dispatch(counter: &AtomicU64, label: &str, items: usize, min_nf: usize, max_nf: usize) {
+    let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
+    if cuda_trace_enabled() {
+        let tag = current_cross_sid_trace_tag();
+        if tag.is_empty() {
+            eprintln!(
+                "[CUDA_TRACE] {} #{} items={} nf={}..{}",
+                label, n, items, min_nf, max_nf
+            );
+        } else {
+            eprintln!(
+                "[CUDA_TRACE] {}@{} #{} items={} nf={}..{}",
+                label, tag, n, items, min_nf, max_nf
+            );
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn uniform_exact_total_sec(samples: &[NoteSample], ref_feats: &[AudioFeatures]) -> Option<f64> {
     let mut max_gate = 0.0f64;
     let mut max_ref_dur = 0.0f64;
     let mut any_valid = false;
@@ -630,9 +670,14 @@ use cross_sid::*;
 use same_chip::*;
 
 #[allow(unused_imports)]
-pub use eval::{eval_single_genome, eval_single_genome_ex, render_cross_sid_mix, render_cross_sid_mix_stereo};
+pub(crate) use cross_sid::layer_pitch_in_gt2_range;
 #[allow(unused_imports)]
-pub(crate) use eval::{eval_single_genome_ms_ex, eval_genome_filter_pairs_ms_ex, eval_cross_sid_layers_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_cross_matrix_buckets_ms_ex};
+pub use eval::{
+    eval_single_genome, eval_single_genome_ex, render_cross_sid_mix, render_cross_sid_mix_exact,
+    render_cross_sid_mix_stereo, render_cross_sid_mix_with_peak,
+};
+#[allow(unused_imports)]
+pub(crate) use eval::{eval_single_genome_ms_ex, eval_single_genome_ms_ex_with_fine_am, eval_genome_filter_pairs_ms_ex, eval_cross_sid_layers_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_cross_matrix_buckets_ms_ex};
 #[allow(unused_imports)]
 pub use seeds::{generate_coarse_sweep_candidates_ex, trim_preroll_silence, generate_analytical_seeds, mutate_genome, generate_random_genome, mutate_genome_ex};
 #[allow(unused_imports)]
@@ -647,17 +692,7 @@ pub use variants::{eval_filter_grid_parallel, eval_filter_grid_ex, InstrumentVar
 #[allow(unused_imports)]
 pub(crate) use variants::{build_preferred_filter_grid, refine_filtered_1v_ex};
 pub(super) fn effective_adsr(g: &SidGenome) -> (u8, u8) {
-    let mut ad = g.ad;
-    let mut sr = g.sr;
-    let n = (g.wt_len as usize).min(16);
-    for i in 0..n {
-        if g.wt_wave[i] == 0xF5 {
-            ad = g.wt_note[i];
-        } else if g.wt_wave[i] == 0xF6 {
-            sr = g.wt_note[i];
-        }
-    }
-    (ad, sr)
+    crate::loss::resolve_effective_sustained_adsr(g, None)
 }
 
 #[allow(unused_imports)]

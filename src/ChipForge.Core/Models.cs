@@ -3,6 +3,9 @@ using ChipForge.Core.SidFont;
 
 namespace ChipForge.Core;
 
+public sealed record PitchBendPoint(int DeltaTick, double Semitones);
+public sealed record PitchBendRowPoint(double DeltaRow, double Semitones);
+
 public sealed record MidiNoteRaw(
     int StartTick,
     int DurTick,
@@ -13,7 +16,11 @@ public sealed record MidiNoteRaw(
     int Cc11,
     int Cc1,
     int PitchBend,
-    int? RawDrumNote = null
+    int? RawDrumNote = null,
+    IReadOnlyList<PitchBendPoint>? PitchBendCurve = null,
+    int PortamentoTime = 0,
+    int? PortamentoSourceNote = null,
+    int DrumKit = 0
 );
 
 public sealed class MidiMetadata
@@ -29,9 +36,19 @@ public sealed class MidiMetadata
     public string? Copyright { get; set; }
 }
 
+/// <summary>
+/// Raw channel event of the source MIDI file (controller or pitch bend) for faithful SoundFont playback.
+/// <see cref="IsPitchBend"/>: <see cref="Value"/> is the raw 14-bit bend (0..16383); otherwise the controller value (0..127).
+/// </summary>
+public readonly record struct MidiChannelEvent(int Tick, bool IsPitchBend, int Number, int Value);
+
 public sealed class ParsedMidi
 {
     public List<List<MidiNoteRaw>> Tracks { get; init; } = [];
+    /// <summary>MIDI channel (0..15) of each entry in <see cref="Tracks"/>.</summary>
+    public List<int> TrackChannels { get; init; } = [];
+    /// <summary>Controller / pitch-bend events of the channel of each entry in <see cref="Tracks"/>, in file order.</summary>
+    public List<List<MidiChannelEvent>> TrackChannelEvents { get; init; } = [];
     public List<List<(int Tick, int Cc11)>> TrackCc11 { get; init; } = [];
     public int Division { get; init; } = 480;
     public double MainBpm { get; init; } = 120.0;
@@ -58,7 +75,12 @@ public sealed class QuantizedEvent
     public int? ForcedInst { get; set; }
     public int Pan { get; set; } = 64;
     public int Cc1 { get; set; }
+    public int Cc7 { get; set; } = 100;
+    public int Cc11 { get; set; } = 127;
     public int Pb { get; set; }
+    public IReadOnlyList<PitchBendRowPoint>? PbCurve { get; set; }
+    public int PortaTime { get; set; }
+    public int? PortaSourceNote { get; set; }
     public bool IsAccompaniment { get; set; }
     public bool IsChord { get; set; }
     public bool IsBassRole { get; set; }
@@ -67,6 +89,7 @@ public sealed class QuantizedEvent
     public bool NoTie { get; set; }
     public bool Legato { get; set; }
     public int? RawDrumNote { get; set; }
+    public int DrumKit { get; set; }
     public int? OrigInst { get; set; }
     public byte? OrigSr { get; set; }
     public List<int> ChordIntervals { get; set; } = [];
@@ -80,6 +103,8 @@ public sealed class QuantizedEvent
     public bool IsCodaSynth { get; set; }
     public bool IsDrum { get; set; }
     public bool IsLayerSecondary { get; set; }
+    public int? PrimaryChannel { get; set; }
+    public QuantizedEvent? ParentEvent { get; set; }
     public bool IsOuvert { get; set; }
     public bool IsReverbEcho { get; set; }
     public bool IsRingmodMod { get; set; }
@@ -89,6 +114,8 @@ public sealed class QuantizedEvent
     public double? OrigDyn { get; set; }
     public int? OrigVel { get; set; }
     public int? RollStepFrames { get; set; }
+    /// <summary>Number of simultaneous same-program MIDI tracks merged into this event via unison/shadow consolidation.</summary>
+    public int UnisonLayerCount { get; set; } = 1;
 
     public QuantizedEvent Clone() => new()
     {
@@ -108,7 +135,12 @@ public sealed class QuantizedEvent
         ForcedInst = ForcedInst,
         Pan = Pan,
         Cc1 = Cc1,
+        Cc7 = Cc7,
+        Cc11 = Cc11,
         Pb = Pb,
+        PbCurve = PbCurve is null ? null : [.. PbCurve],
+        PortaTime = PortaTime,
+        PortaSourceNote = PortaSourceNote,
         IsAccompaniment = IsAccompaniment,
         IsChord = IsChord,
         IsBassRole = IsBassRole,
@@ -117,6 +149,7 @@ public sealed class QuantizedEvent
         NoTie = NoTie,
         Legato = Legato,
         RawDrumNote = RawDrumNote,
+        DrumKit = DrumKit,
         OrigInst = OrigInst,
         OrigSr = OrigSr,
         ChordIntervals = [.. ChordIntervals],
@@ -130,6 +163,8 @@ public sealed class QuantizedEvent
         IsCodaSynth = IsCodaSynth,
         IsDrum = IsDrum,
         IsLayerSecondary = IsLayerSecondary,
+        PrimaryChannel = PrimaryChannel,
+        ParentEvent = ParentEvent,
         IsOuvert = IsOuvert,
         IsReverbEcho = IsReverbEcho,
         IsRingmodMod = IsRingmodMod,
@@ -139,6 +174,7 @@ public sealed class QuantizedEvent
         OrigDyn = OrigDyn,
         OrigVel = OrigVel,
         RollStepFrames = RollStepFrames,
+        UnisonLayerCount = UnisonLayerCount,
     };
 }
 
@@ -191,7 +227,12 @@ public sealed class InstrumentDef
     public string? SidFontEntryId { get; set; }
     public string? SidFontCellKey { get; set; }
     public string? SidFontTierKind { get; set; }
+    public bool IsExplicitlyDryLayer { get; set; }
     public bool IsSongLocalCombo { get; set; }
+    public bool IsPercussionTransient { get; set; }
+    public bool IsUnpitchedPerc { get; set; }
+    public bool IsNonTransposable { get; set; }
+    public bool IsPercussion => IsPercussionTransient || IsAutotunedPerc;
     public int BaseS => (Sr >> 4) & 0x0F;
     public int BaseR => Sr & 0x0F;
 
@@ -228,7 +269,11 @@ public sealed class InstrumentDef
         SidFontEntryId = SidFontEntryId,
         SidFontCellKey = SidFontCellKey,
         SidFontTierKind = SidFontTierKind,
+        IsExplicitlyDryLayer = IsExplicitlyDryLayer,
         IsSongLocalCombo = IsSongLocalCombo,
+        IsPercussionTransient = IsPercussionTransient,
+        IsUnpitchedPerc = IsUnpitchedPerc,
+        IsNonTransposable = IsNonTransposable,
         AutoVariantRule = AutoVariantRule is null ? null : AutoVariantRule with { },
     };
 }
@@ -254,17 +299,86 @@ public sealed class SongTables
     public List<byte> StL { get; } = [];
     public List<byte> StR { get; } = [];
 
+    /// <summary>
+    /// 1-based symbolic jump targets for table rows (e.g. 0xFF / 0xF8) so uncompacted raw tables &gt; 255 rows
+    /// never wrap modulo 256 before <see cref="TablePruner"/> compacts them into the 255-row GTS5 limit.
+    /// </summary>
+    public Dictionary<int, int> WtJumpTargets { get; } = [];
+    public Dictionary<int, int> PtJumpTargets { get; } = [];
+    public Dictionary<int, int> FtJumpTargets { get; } = [];
+
+    public void AppendWtJump(int targetPtr)
+    {
+        WtL.Add(Gt2Constants.TableEndJump);
+        WtR.Add(targetPtr is > 0 and <= 255 ? (byte)targetPtr : (byte)0x00);
+        if (targetPtr > 0)
+            WtJumpTargets[WtL.Count] = targetPtr;
+    }
+
+    public void AppendPtJump(int targetPtr)
+    {
+        PtL.Add(Gt2Constants.TableEndJump);
+        PtR.Add(targetPtr is > 0 and <= 255 ? (byte)targetPtr : (byte)0x00);
+        if (targetPtr > 0)
+            PtJumpTargets[PtL.Count] = targetPtr;
+    }
+
+    public void AppendFtJump(int targetPtr)
+    {
+        FtL.Add(Gt2Constants.TableEndJump);
+        FtR.Add(targetPtr is > 0 and <= 255 ? (byte)targetPtr : (byte)0x00);
+        if (targetPtr > 0)
+            FtJumpTargets[FtL.Count] = targetPtr;
+    }
+
+    public int GetWtJumpTarget(int row1Based) =>
+        WtJumpTargets.TryGetValue(row1Based, out int t)
+            ? t
+            : (row1Based >= 1 && row1Based <= WtR.Count ? WtR[row1Based - 1] : 0);
+
+    public int GetPtJumpTarget(int row1Based) =>
+        PtJumpTargets.TryGetValue(row1Based, out int t)
+            ? t
+            : (row1Based >= 1 && row1Based <= PtR.Count ? PtR[row1Based - 1] : 0);
+
+    public int GetFtJumpTarget(int row1Based) =>
+        FtJumpTargets.TryGetValue(row1Based, out int t)
+            ? t
+            : (row1Based >= 1 && row1Based <= FtR.Count ? FtR[row1Based - 1] : 0);
+
+    public bool HasJumpTargetAbove255()
+    {
+        foreach (int v in WtJumpTargets.Values)
+            if (v > 255) return true;
+        foreach (int v in PtJumpTargets.Values)
+            if (v > 255) return true;
+        foreach (int v in FtJumpTargets.Values)
+            if (v > 255) return true;
+        return false;
+    }
+
+    public void CopyFrom(SongTables src)
+    {
+        WtL.Clear(); WtL.AddRange(src.WtL);
+        WtR.Clear(); WtR.AddRange(src.WtR);
+        PtL.Clear(); PtL.AddRange(src.PtL);
+        PtR.Clear(); PtR.AddRange(src.PtR);
+        FtL.Clear(); FtL.AddRange(src.FtL);
+        FtR.Clear(); FtR.AddRange(src.FtR);
+        StL.Clear(); StL.AddRange(src.StL);
+        StR.Clear(); StR.AddRange(src.StR);
+        WtJumpTargets.Clear();
+        foreach (var kv in src.WtJumpTargets) WtJumpTargets[kv.Key] = kv.Value;
+        PtJumpTargets.Clear();
+        foreach (var kv in src.PtJumpTargets) PtJumpTargets[kv.Key] = kv.Value;
+        FtJumpTargets.Clear();
+        foreach (var kv in src.FtJumpTargets) FtJumpTargets[kv.Key] = kv.Value;
+    }
+
     public SongTables Clone()
     {
         var copy = new SongTables();
-        copy.WtL.AddRange(WtL);
-        copy.WtR.AddRange(WtR);
-        copy.PtL.AddRange(PtL);
-        copy.PtR.AddRange(PtR);
-        copy.FtL.AddRange(FtL);
-        copy.FtR.AddRange(FtR);
-        copy.StL.AddRange(StL);
-        copy.StR.AddRange(StR);
+        copy.CopyFrom(this);
         return copy;
     }
 }
@@ -1079,7 +1193,8 @@ public sealed class ConversionOptions
     public int?[]? ChannelPatternLens { get; set; }
     public AccompanimentMode Accompany { get; set; } = AccompanimentMode.Auto;
     public string AccompanyStyle { get; set; } = "auto";
-    public bool Score { get; set; }
+    /// <summary>Print / show the conversion fidelity report after the conversion.</summary>
+    public bool FidelityReport { get; set; }
     public bool Autotune { get; set; }
     public bool AutotuneAlways { get; set; }
     public string? SoundFontPath { get; set; }
@@ -1124,20 +1239,24 @@ public sealed class ConversionOptions
     public ProjectInstrumentsData? CustomInstruments { get; set; }
 }
 
-public sealed class QualityScoreBreakdown
+/// <summary>
+/// How faithfully a conversion kept the source material, from quantities the pipeline measures directly:
+/// the share of the source's melodic notes that were scored into the song and the size of the result.
+/// Audio agreement with the SoundFont rendering is measured separately (see <c>SidAudioVerifier</c>).
+/// </summary>
+public sealed class ConversionFidelityReport
 {
-    public double Polyphony { get; init; }
-    public double Harmonic { get; init; }
-    public double RhythmPerc { get; init; }
-    public double Duration { get; init; }
-    public double Footprint { get; init; }
-}
+    /// <summary>Share of source MIDI notes placed into the song (melodic notes, or total notes for drum-only MIDIs), in [0, 1].</summary>
+    public double NoteRetention { get; init; }
 
-public sealed class QualityScoreReport
-{
-    public double Total { get; init; }
-    public string Tier { get; init; } = "";
-    public QualityScoreBreakdown Breakdown { get; init; } = new();
+    /// <summary>Uncompressed relocated C64 RAM size in bytes (comparable against <see cref="RamBudgetBytes"/>), or 0 when relocation did not run.</summary>
+    public int RelocatedBytes { get; init; }
+
+    /// <summary>ZX02-compressed size of the relocated song in bytes, or 0 when no ZX02 output was produced.</summary>
+    public int FootprintBytes { get; init; }
+
+    /// <summary>Configured C64 RAM budget for the song in bytes, if any.</summary>
+    public int? RamBudgetBytes { get; init; }
 }
 
 public sealed class ConversionResult
@@ -1149,7 +1268,7 @@ public sealed class ConversionResult
     public double DurationSec { get; init; }
     public int RelocatedBytes { get; init; }
     public int Zx02Bytes { get; init; }
-    public QualityScoreReport? ScoreReport { get; init; }
+    public ConversionFidelityReport? FidelityReport { get; init; }
     public bool RelocSucceeded { get; init; }
 }
 

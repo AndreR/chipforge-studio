@@ -914,7 +914,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     }
 
     public bool CanStart => !IsRunning;
-    public bool CanEditMultispeed => CanStart && !IsTargetArchiveExisting;
+    public bool CanEditMultispeed => CanStart && (!IsTargetArchiveExisting || _targetArchiveProfiles.Count > 1);
+    private List<string> _targetArchiveProfiles = [];
     public bool CanEditMelodicDims => CanStart && (IncludeMelodic || IncludeCombos);
 
     partial void OnIsTargetArchiveExistingChanged(bool value) => OnPropertyChanged(nameof(CanEditMultispeed));
@@ -923,26 +924,22 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
     {
         _discoverDetailSeq++;
         ShowDiscoverDetail = false;
+        _targetArchiveProfiles = [];
         if (!string.IsNullOrWhiteSpace(value) && File.Exists(value))
         {
             try
             {
-                using var zip = System.IO.Compression.ZipFile.OpenRead(value);
-                var entry = zip.GetEntry("manifest.json");
-                if (entry is not null)
-                {
-                    using var s = entry.Open();
-                    var manifest = System.Text.Json.JsonSerializer.Deserialize<SidFontManifest>(s, SidFontJson.Options);
-                    if (manifest is not null)
-                    {
-                        MultispeedIndex = MultispeedToIndex(manifest.Multispeed);
-                        ChipIndex = string.Equals(manifest.PrimaryChip, "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-                        IsTargetArchiveExisting = true;
-                        RefreshTargetPackOptions();
-                        if (IsDiscoverMode) RefreshDiscoverBucketsFromDisk();
-                        return;
-                    }
-                }
+                var manifest = SidFontArchive.ReadManifestOnly(value);
+                _targetArchiveProfiles = manifest.Profiles.Count > 0
+                    ? [.. manifest.Profiles]
+                    : [SidFontManifest.BuildProfileKey(manifest.PrimaryChip, manifest.Multispeed)];
+                MultispeedIndex = MultispeedToIndex(manifest.Multispeed);
+                ChipIndex = string.Equals(manifest.PrimaryChip, "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                IsTargetArchiveExisting = true;
+                OnPropertyChanged(nameof(CanEditMultispeed));
+                RefreshTargetPackOptions();
+                if (IsDiscoverMode) RefreshDiscoverBucketsFromDisk();
+                return;
             }
             catch
             {
@@ -950,6 +947,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
             }
         }
         IsTargetArchiveExisting = false;
+        OnPropertyChanged(nameof(CanEditMultispeed));
         RefreshTargetPackOptions();
         if (IsDiscoverMode) RefreshDiscoverBucketsFromDisk();
     }
@@ -1699,7 +1697,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         int[]? progs = IncludeMelodic ? parsedProgs : [];
         string[]? comboIds = IncludeCombos ? parsedCombos : [];
         int[]? drums = IncludeDrums
-            ? ((!IncludeMelodic && !IncludeCombos) ? ParseRangeFilter(ProgramFilterText, 35, 81) : (hasRangeFilter ? [] : null))
+            ? ((!IncludeMelodic && !IncludeCombos) ? ParseRangeFilter(ProgramFilterText, SidFontGmCatalog.MinPercNote, SidFontGmCatalog.MaxPercNote) : (hasRangeFilter ? [] : null))
             : [];
         float improveAbove = float.TryParse(ImproveAboveText?.Replace(',', '.'),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ia)
@@ -1796,7 +1794,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         {
             int targetProgs = (IncludeMelodic ? (progs?.Length ?? 128) : 0)
                 + (IncludeCombos ? (comboIds?.Length ?? distinctCombosInBank) : 0);
-            int targetDrums = IncludeDrums ? (drums?.Length ?? 47) : 0;
+            int targetDrums = IncludeDrums ? (drums?.Length ?? SidFontGmCatalog.PercussionNames.Length) : 0;
             int velsPerCombo = vels.Count + (IncludeLegato ? 1 : 0);
             int targetCells = targetProgs * regs.Count * durs.Count * velsPerCombo + targetDrums;
             FilterMatchSummary = _tiles.Count > 0
@@ -2151,6 +2149,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         try
         {
             int effectiveTargetMs = selectedMs;
+#if DEBUG
+            string? devUnpackWarn = null;
+#endif
             var result = await Task.Run(() =>
             {
                 SidFontFile baseFont = SidFontArchive.Load(basePath);
@@ -2160,29 +2161,36 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 }
 
                 SidFontFile targetFont = File.Exists(outPath)
-                    ? SidFontArchive.Load(outPath)
+                    ? SidFontArchive.Load(outPath, profile: SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs), loadAllProfiles: true)
                     : new SidFontFile
                     {
                         Manifest = new SidFontManifest
                         {
+                            FormatVersion = SidFontArchive.FormatVersion,
                             Id = Path.GetFileNameWithoutExtension(outPath),
                             Name = BuildDerivedPackName(sf2, baseFont.Manifest, selectedChip, effectiveTargetMs, outPath),
                             PrimaryChip = selectedChip,
                             Multispeed = effectiveTargetMs,
+                            DefaultProfile = SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs),
+                            Profiles = [SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs)],
                             Author = "ChipForge",
                         },
                         Bank = new SidFontBank(),
+                        ActiveProfile = SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs),
                     };
 
-                if (targetFont.Manifest.Multispeed <= baseFont.Manifest.Multispeed)
-                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeSyncMultispeedError", targetFont.Manifest.Multispeed, baseFont.Manifest.Multispeed));
+                int targetMs = targetFont.GetActiveMultispeed();
+                int baseMs = baseFont.GetActiveMultispeed();
+                string targetChip = SidFontManifest.ParseProfileKey(targetFont.ResolveActiveProfile()).Chip;
+                if (targetMs <= baseMs)
+                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeSyncMultispeedError", targetMs, baseMs));
 
-                Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator =
+                Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator =
                     !string.IsNullOrWhiteSpace(sf2) && File.Exists(sf2)
                         ? SidFontBuilderService.CreateCascadeReevaluator(
                             sf2,
-                            targetFont.Manifest.PrimaryChip,
-                            targetFont.Manifest.Multispeed)
+                            targetChip,
+                            targetMs)
                         : null;
 
                 var syncResult = SidFontCascadeSync.SyncFromLowerMultispeed(
@@ -2198,6 +2206,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         LastLogLine = $"{done}/{total} · {entryName}";
                     }));
                 SidFontArchive.Save(outPath, syncResult.File);
+#if DEBUG
+                devUnpackWarn = TryAutoUnpackDevSidFont(outPath, syncResult.File);
+#endif
                 return (SyncResult: (SidFontCascadeSyncResult?)syncResult, Error: (string?)null);
             });
 
@@ -2207,6 +2218,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 LastLogLine = result.Error ?? "";
                 return;
             }
+#if DEBUG
+            if (!string.IsNullOrWhiteSpace(devUnpackWarn))
+                LastLogLine = devUnpackWarn;
+#endif
 
             int targetMsIdx = MultispeedToIndex(result.SyncResult.Stats.TargetMultispeed);
             if (MultispeedIndex != targetMsIdx)
@@ -2269,6 +2284,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         try
         {
             int effectiveTargetMs = selectedMs;
+#if DEBUG
+            string? devUnpackWarn = null;
+#endif
             var result = await Task.Run(() =>
             {
                 SidFontFile sourceFont = SidFontArchive.Load(sourcePath);
@@ -2278,28 +2296,34 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 }
 
                 SidFontFile targetFont = File.Exists(outPath)
-                    ? SidFontArchive.Load(outPath)
+                    ? SidFontArchive.Load(outPath, profile: SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs), loadAllProfiles: true)
                     : new SidFontFile
                     {
                         Manifest = new SidFontManifest
                         {
+                            FormatVersion = SidFontArchive.FormatVersion,
                             Id = Path.GetFileNameWithoutExtension(outPath),
                             Name = BuildDerivedPackName(sf2, sourceFont.Manifest, selectedChip, effectiveTargetMs, outPath),
                             PrimaryChip = selectedChip,
                             Multispeed = effectiveTargetMs,
+                            DefaultProfile = SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs),
+                            Profiles = [SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs)],
                             Author = "ChipForge",
                         },
                         Bank = new SidFontBank(),
+                        ActiveProfile = SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs),
                     };
 
-                if (sourceFont.Manifest.Multispeed <= targetFont.Manifest.Multispeed ||
-                    sourceFont.Manifest.Multispeed % targetFont.Manifest.Multispeed != 0)
-                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeBackportMultispeedError", sourceFont.Manifest.Multispeed, targetFont.Manifest.Multispeed));
+                int sourceMs = sourceFont.GetActiveMultispeed();
+                int targetMs = targetFont.GetActiveMultispeed();
+                string targetChip = SidFontManifest.ParseProfileKey(targetFont.ResolveActiveProfile()).Chip;
+                if (sourceMs <= targetMs || sourceMs % targetMs != 0)
+                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeBackportMultispeedError", sourceMs, targetMs));
 
                 var reevaluator = SidFontBuilderService.CreateCascadeReevaluator(
                     sf2,
-                    targetFont.Manifest.PrimaryChip,
-                    targetFont.Manifest.Multispeed);
+                    targetChip,
+                    targetMs);
 
                 var syncResult = SidFontCascadeSync.SyncFromHigherMultispeed(
                     sourceFont,
@@ -2314,6 +2338,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         LastLogLine = $"{done}/{total} · {entryName}";
                     }));
                 SidFontArchive.Save(outPath, syncResult.File);
+#if DEBUG
+                devUnpackWarn = TryAutoUnpackDevSidFont(outPath, syncResult.File);
+#endif
                 return (SyncResult: (SidFontCascadeSyncResult?)syncResult, Error: (string?)null);
             });
 
@@ -2323,6 +2350,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 LastLogLine = result.Error ?? "";
                 return;
             }
+#if DEBUG
+            if (!string.IsNullOrWhiteSpace(devUnpackWarn))
+                LastLogLine = devUnpackWarn;
+#endif
 
             int targetMsIdx = MultispeedToIndex(result.SyncResult.Stats.TargetMultispeed);
             if (MultispeedIndex != targetMsIdx)
@@ -3289,7 +3320,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         if (string.IsNullOrWhiteSpace(baseDir))
             baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(baseDir, "ChipForgeStudio", "SidFonts", "Default_GM_8580_1x.sidfont");
+        return Path.Combine(baseDir, "ChipForgeStudio", "SidFonts", "Default_GM_8580.sidfont");
     }
 
     private static Avalonia.Collections.AvaloniaList<Avalonia.Point> BuildSparklinePoints(
@@ -3823,6 +3854,54 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (!_disposed && stereo is { Length: >= 2 })
             PreviewAudioService.LoadStereoPcmAndPlay(stereo, SidFontAuditionService.SampleRate, stereoMode);
     }
+
+#if DEBUG
+    private static string? TryAutoUnpackDevSidFont(string outPath, SidFontFile file)
+    {
+        try
+        {
+            if (file.IsPartialLoad || string.IsNullOrWhiteSpace(outPath))
+                return null;
+            string fullOut = Path.GetFullPath(outPath);
+            string? packDir = Path.GetDirectoryName(fullOut);
+            if (string.IsNullOrEmpty(packDir) || !string.Equals(Path.GetFileName(packDir), "sidfonts", StringComparison.OrdinalIgnoreCase))
+                return null;
+            string? repoRoot = Path.GetDirectoryName(packDir);
+            if (string.IsNullOrEmpty(repoRoot))
+                return null;
+            string packName = Path.GetFileNameWithoutExtension(fullOut);
+            string srcDir = Path.Combine(repoRoot, "sidfonts-src", packName);
+            if (!File.Exists(Path.Combine(srcDir, SidFontArchive.ManifestEntryName)))
+                return null;
+
+            string releaseTag = "sidfont-assets-v1";
+            string? bundleFile = null;
+            string? bundleSha256 = null;
+            if (File.Exists(Path.Combine(srcDir, SidFontArchive.VisualsLockFileName)))
+            {
+                var prev = SidFontArchive.ReadVisualLock(srcDir);
+                if (!string.IsNullOrWhiteSpace(prev.ReleaseTag))
+                    releaseTag = prev.ReleaseTag;
+                var (_, _, nextHashes) = SidFontArchive.CompactVisualsMultiProfile(file.GetAllProfileBanksSnapshot(), file.Visuals);
+                if (prev.VisualHashes.SequenceEqual(nextHashes, StringComparer.Ordinal))
+                {
+                    bundleFile = prev.BundleFile;
+                    bundleSha256 = prev.BundleSha256;
+                }
+            }
+            string visualStore = Path.Combine(repoRoot, ".cache", "sidfont-visuals");
+            SidFontArchive.SaveDirectory(srcDir, file, visualStore, releaseTag, bundleFile, bundleSha256);
+            return bundleSha256 is null
+                ? $"[DEBUG] Unpacked '{packName}' -> sidfonts-src (new visuals require publish-sidfont-assets.ps1)."
+                : null;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[AutoUnpackDevSidFont] Failed for '{outPath}': {ex.Message}");
+            return $"[DEBUG] Auto-unpack skipped for '{Path.GetFileName(outPath)}': {ex.Message}";
+        }
+    }
+#endif
 
     public void Dispose()
     {

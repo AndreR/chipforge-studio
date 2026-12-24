@@ -2,6 +2,11 @@ using System.Globalization;
 
 namespace ChipForge.Core.SidFont;
 
+public readonly record struct SidFontCascadeEvalResult(
+    float Loss,
+    SidFontLossBreakdown? Breakdown = null,
+    SidFontQualityProfile? QualityProfile = null);
+
 public sealed record SidFontCascadeSyncStats(
     int SourceMultispeed,
     int TargetMultispeed,
@@ -148,15 +153,15 @@ public static class SidFontCascadeSync
     public static SidFontCascadeSyncResult SyncFromLowerMultispeed(
         SidFontFile sourceFont,
         SidFontFile targetFont,
-        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator = null,
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator = null,
         bool forceReimport = false,
         Action<int, int, string>? onProgress = null)
     {
         ArgumentNullException.ThrowIfNull(sourceFont);
         ArgumentNullException.ThrowIfNull(targetFont);
 
-        int sourceMs = sourceFont.Manifest.Multispeed;
-        int targetMs = targetFont.Manifest.Multispeed;
+        int sourceMs = sourceFont.GetActiveMultispeed();
+        int targetMs = targetFont.GetActiveMultispeed();
         int ratio = ValidateRatio(sourceMs, targetMs);
         if (ratio <= 1)
             throw new ArgumentException(
@@ -202,24 +207,42 @@ public static class SidFontCascadeSync
                     {
                         var candidate = BuildScaledInheritedTier(
                             srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                        importedTiers.Add(candidate);
-                        importedNew++;
+                        if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
+                        {
+                            importedTiers.Add(candidate);
+                            importedNew++;
+                        }
                     }
 
-                    newCells.Add(srcCell with
+                    if (importedTiers.Count > 0)
                     {
-                        TotalRestarts = 0,
-                        Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
-                    });
+                        newCells.Add(srcCell with
+                        {
+                            TotalRestarts = 0,
+                            Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
+                        });
+                    }
                 }
 
-                var newEntry = srcEntry with
+                if (newCells.Count > 0)
                 {
-                    Cells = newCells,
-                    UpdatedUtc = nowUtc,
-                };
-                entryOrder.Add(newEntry.Id);
-                workingEntries[newEntry.Id] = (newEntry, sourceFont);
+                    var validKeys = new HashSet<string>(
+                        newCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
+                        StringComparer.OrdinalIgnoreCase);
+                    Dictionary<string, SidFontCellAlias>? keptAliases = srcEntry.Aliases is { Count: > 0 }
+                        ? srcEntry.Aliases
+                            .Where(kv => kv.Value.IsSilentProbe || validKeys.Contains(kv.Value.Target))
+                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+                        : null;
+                    var newEntry = srcEntry with
+                    {
+                        Cells = newCells,
+                        Aliases = keptAliases is { Count: > 0 } ? keptAliases : null,
+                        UpdatedUtc = nowUtc,
+                    };
+                    entryOrder.Add(newEntry.Id);
+                    workingEntries[newEntry.Id] = (newEntry, sourceFont);
+                }
                 continue;
             }
 
@@ -243,22 +266,28 @@ public static class SidFontCascadeSync
                     {
                         var candidate = BuildScaledInheritedTier(
                             srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                        importedTiers.Add(candidate);
-                        importedNew++;
+                        if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
+                        {
+                            importedTiers.Add(candidate);
+                            importedNew++;
+                        }
                     }
 
-                    // Remap VisualId later from sourceFont if dstEntry came from targetFont:
-                    // keep VisualId null on newly injected cells when target entry already owns visuals from targetFont
-                    // to avoid mismatched visual indices across archives.
-                    var cellToAdd = targetPair.VisualSource == sourceFont
-                        ? srcCell
-                        : srcCell with { VisualId = null };
-                    dstCells.Add(cellToAdd with
+                    if (importedTiers.Count > 0)
                     {
-                        TotalRestarts = 0,
-                        Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
-                    });
-                    entryChanged = true;
+                        // Remap VisualId later from sourceFont if dstEntry came from targetFont:
+                        // keep VisualId null on newly injected cells when target entry already owns visuals from targetFont
+                        // to avoid mismatched visual indices across archives.
+                        var cellToAdd = targetPair.VisualSource == sourceFont
+                            ? srcCell
+                            : srcCell with { VisualId = null };
+                        dstCells.Add(cellToAdd with
+                        {
+                            TotalRestarts = 0,
+                            Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
+                        });
+                        entryChanged = true;
+                    }
                     continue;
                 }
 
@@ -271,9 +300,14 @@ public static class SidFontCascadeSync
                 foreach (var srcTier in srcCell.Tiers)
                 {
                     tierByKind.TryGetValue(srcTier.Kind, out var existingTier);
+                    bool existingBroken = existingTier is not null
+                        && (SidFontArchive.TierHasNoWaveform(existingTier)
+                            || !float.IsFinite(existingTier.Loss)
+                            || existingTier.Loss <= 0f);
 
                     if (!forceReimport
                         && existingTier is not null
+                        && !existingBroken
                         && existingTier.SourceMultispeed == sourceMs
                         && IsSourceNotNewer(srcUpdatedUtc, existingTier.SourceUpdatedUtc))
                     {
@@ -283,16 +317,37 @@ public static class SidFontCascadeSync
 
                     var candidate = BuildScaledInheritedTier(
                         srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
+                    if (candidate is null)
+                    {
+                        if (existingTier is not null)
+                            keptBetter++;
+                        continue;
+                    }
 
                     if (existingTier is null)
                     {
-                        tierByKind[candidate.Kind] = candidate;
-                        importedNew++;
-                        cellChanged = true;
+                        if (IsPlausibleNewBackport(srcTier, candidate))
+                        {
+                            tierByKind[candidate.Kind] = candidate;
+                            importedNew++;
+                            cellChanged = true;
+                        }
+                    }
+                    else if (existingBroken)
+                    {
+                        if (IsPlausibleNewBackport(srcTier, candidate))
+                        {
+                            tierByKind[candidate.Kind] = candidate;
+                            if (existingTier.IsInherited)
+                                updatedInherited++;
+                            else
+                                replacedNative++;
+                            cellChanged = true;
+                        }
                     }
                     else if (existingTier.IsInherited)
                     {
-                        if (candidate.Loss <= existingTier.Loss + 1e-4f || reevaluator is null)
+                        if (IsPlausibleNewBackport(srcTier, candidate) && SidFontQualityGate.ShouldReplaceTier(existingTier, candidate))
                         {
                             tierByKind[candidate.Kind] = candidate;
                             updatedInherited++;
@@ -306,7 +361,7 @@ public static class SidFontCascadeSync
                     else
                     {
                         // Native or inherited_polished: strict Better-Wins protection.
-                        if (candidate.Loss < existingTier.Loss - 1e-4f)
+                        if (IsPlausibleNewBackport(srcTier, candidate) && SidFontQualityGate.ShouldReplaceTier(existingTier, candidate))
                         {
                             tierByKind[candidate.Kind] = candidate;
                             replacedNative++;
@@ -329,13 +384,29 @@ public static class SidFontCascadeSync
                 }
             }
 
-            if (entryChanged)
+            var metaFilled = BackfillOptionalMetadata(dstEntry, srcEntry, out bool metaChanged);
+            if (entryChanged || metaChanged)
             {
-                workingEntries[dstEntry.Id] = (
-                    dstEntry with
+                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = metaFilled.Aliases;
+                if (entryChanged && cleanedAliases is { Count: > 0 })
+                {
+                    var dstRealKeys = new HashSet<string>(
+                        dstCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
+                        StringComparer.OrdinalIgnoreCase);
+                    if (cleanedAliases.Keys.Any(k => dstRealKeys.Contains(k)))
                     {
-                        Cells = dstCells,
-                        UpdatedUtc = nowUtc,
+                        var filtered = cleanedAliases
+                            .Where(kv => !dstRealKeys.Contains(kv.Key))
+                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                        cleanedAliases = filtered.Count > 0 ? filtered : null;
+                    }
+                }
+                workingEntries[dstEntry.Id] = (
+                    metaFilled with
+                    {
+                        Cells = entryChanged ? dstCells : metaFilled.Cells,
+                        Aliases = cleanedAliases,
+                        UpdatedUtc = entryChanged ? nowUtc : metaFilled.UpdatedUtc,
                     },
                     targetPair.VisualSource);
             }
@@ -343,21 +414,37 @@ public static class SidFontCascadeSync
 
         var finalEntries = new List<SidFontEntry>(entryOrder.Count);
         var finalVisuals = new List<SidFontVisualRecord>();
+        var hashToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (string id in entryOrder)
         {
             var (entry, visualSource) = workingEntries[id];
-            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals));
+            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals, hashToIndex));
         }
+
+        string activeProfile = targetFont.ResolveActiveProfile();
+        var syncedBank = new SidFontBank { Entries = finalEntries };
+        var syncedProfileBanks = PreserveSiblingProfileBanks(targetFont, activeProfile, syncedBank, finalVisuals, hashToIndex);
+        var activeCov = SidFontArchive.ComputeCoverage(finalEntries);
+        var updatedProfileCovs = targetFont.Manifest.ProfileCoverages is { } existingCovs
+            ? new Dictionary<string, SidFontCoverageInfo>(existingCovs, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
+        updatedProfileCovs[activeProfile] = activeCov;
 
         var syncedFile = new SidFontFile
         {
             Manifest = targetFont.Manifest with
             {
+                FormatVersion = SidFontArchive.FormatVersion,
                 UpdatedUtc = nowUtc,
-                Coverage = SidFontArchive.ComputeCoverage(finalEntries),
+                Coverage = activeCov,
+                ProfileCoverages = updatedProfileCovs,
             },
-            Bank = new SidFontBank { Entries = finalEntries },
+            Bank = syncedBank,
             Visuals = finalVisuals,
+            ActiveProfile = activeProfile,
+            ProfileBanks = syncedProfileBanks,
+            IsPartialLoad = targetFont.IsPartialLoad,
+            SourcePath = targetFont.SourcePath,
         };
 
         return new SidFontCascadeSyncResult(
@@ -373,22 +460,23 @@ public static class SidFontCascadeSync
                 skippedLocked));
     }
 
-    private static SidFontTier BuildScaledInheritedTier(
+    private static SidFontTier? BuildScaledInheritedTier(
         SidFontEntry srcEntry,
         SidFontCell srcCell,
         SidFontTier srcTier,
         int sourceMs,
         int targetMs,
         string? srcUpdatedUtc,
-        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator)
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator)
     {
         var scaledLayers = srcTier.Layers
             .Select(l => ScaleLayerForMultispeed(l, sourceMs, targetMs))
             .ToList();
 
-        SidFontTableCost? tableCost = scaledLayers.Count > 0
-            ? SumTableCost(scaledLayers)
-            : srcTier.TableCost;
+        if (scaledLayers.Count == 0 || scaledLayers.Any(l => !SidFontArchive.LayerHasExplicitWaveform(l)))
+            return null;
+
+        SidFontTableCost? tableCost = SumTableCost(scaledLayers);
 
         var candidate = srcTier with
         {
@@ -397,16 +485,37 @@ public static class SidFontCascadeSync
             Origin = SidFontTierOrigins.Inherited,
             SourceMultispeed = sourceMs,
             SourceUpdatedUtc = srcUpdatedUtc,
+            LoudnessDb = null,
+            SpecDeltaDb = null,
+            SpecCorr2D = null,
+            CrossEvalMatrix = null,
+            QualityProfile = null,
         };
 
-        if (reevaluator is not null && reevaluator(srcEntry, srcCell, candidate) is { } eval)
+        if (reevaluator is not null)
         {
-            candidate = candidate with
+            if (reevaluator(srcEntry, srcCell, candidate) is { } eval)
             {
-                Loss = eval.Loss,
-                LossBreakdown = eval.Breakdown ?? candidate.LossBreakdown,
-            };
+                if (!float.IsFinite(eval.Loss) || eval.Loss <= 0f)
+                    return null;
+                if (eval.QualityProfile is not { } evalQp || SidFontQualityGate.HasCriticalDefect(evalQp))
+                    return null;
+
+                candidate = candidate with
+                {
+                    Loss = eval.Loss,
+                    LossBreakdown = eval.Breakdown,
+                    QualityProfile = eval.QualityProfile,
+                };
+            }
+            else if (srcEntry.GmProgram.HasValue || srcEntry.GmPercNote.HasValue || srcEntry.ComboLayers is { Count: >= 2 })
+            {
+                return null;
+            }
         }
+
+        if (!float.IsFinite(candidate.Loss) || candidate.Loss <= 0f || SidFontArchive.TierHasNoWaveform(candidate))
+            return null;
 
         return candidate;
     }
@@ -532,7 +641,7 @@ public static class SidFontCascadeSync
     public static SidFontCascadeSyncResult SyncFromHigherMultispeed(
         SidFontFile sourceFont,
         SidFontFile targetFont,
-        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?> reevaluator,
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> reevaluator,
         bool forceReimport = false,
         Action<int, int, string>? onProgress = null)
     {
@@ -540,8 +649,8 @@ public static class SidFontCascadeSync
         ArgumentNullException.ThrowIfNull(targetFont);
         ArgumentNullException.ThrowIfNull(reevaluator);
 
-        int sourceMs = sourceFont.Manifest.Multispeed;
-        int targetMs = targetFont.Manifest.Multispeed;
+        int sourceMs = sourceFont.GetActiveMultispeed();
+        int targetMs = targetFont.GetActiveMultispeed();
         int ratio = ValidateDownscaleRatio(sourceMs, targetMs);
         if (ratio <= 1)
             throw new ArgumentException(
@@ -587,7 +696,7 @@ public static class SidFontCascadeSync
                     {
                         var candidate = BuildDownscaledBackportTier(
                             srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                        if (candidate is not null)
+                        if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
                         {
                             evaluatedTiers.Add(candidate);
                             importedNew++;
@@ -638,7 +747,7 @@ public static class SidFontCascadeSync
                     {
                         var candidate = BuildDownscaledBackportTier(
                             srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                        if (candidate is not null)
+                        if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
                         {
                             evaluatedTiers.Add(candidate);
                             importedNew++;
@@ -669,9 +778,14 @@ public static class SidFontCascadeSync
                 foreach (var srcTier in srcCell.Tiers)
                 {
                     tierByKind.TryGetValue(srcTier.Kind, out var existingTier);
+                    bool existingBroken = existingTier is not null
+                        && (SidFontArchive.TierHasNoWaveform(existingTier)
+                            || !float.IsFinite(existingTier.Loss)
+                            || existingTier.Loss <= 0f);
 
                     if (!forceReimport
                         && existingTier is not null
+                        && !existingBroken
                         && existingTier.SourceMultispeed == sourceMs
                         && IsSourceNotNewer(srcUpdatedUtc, existingTier.SourceUpdatedUtc))
                     {
@@ -683,17 +797,21 @@ public static class SidFontCascadeSync
                         srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
                     if (candidate is null)
                     {
-                        keptBetter++;
+                        if (existingTier is not null)
+                            keptBetter++;
                         continue;
                     }
 
                     if (existingTier is null)
                     {
-                        tierByKind[candidate.Kind] = candidate;
-                        importedNew++;
-                        cellChanged = true;
+                        if (IsPlausibleNewBackport(srcTier, candidate))
+                        {
+                            tierByKind[candidate.Kind] = candidate;
+                            importedNew++;
+                            cellChanged = true;
+                        }
                     }
-                    else if (candidate.Loss < existingTier.Loss - 1e-4f)
+                    else if (IsPlausibleNewBackport(srcTier, candidate) && (existingBroken || SidFontQualityGate.ShouldReplaceTier(existingTier, candidate)))
                     {
                         tierByKind[candidate.Kind] = candidate;
                         if (existingTier.IsInherited)
@@ -718,13 +836,29 @@ public static class SidFontCascadeSync
                 }
             }
 
-            if (entryChanged)
+            var metaFilled = BackfillOptionalMetadata(dstEntry, srcEntry, out bool metaChanged);
+            if (entryChanged || metaChanged)
             {
-                workingEntries[dstEntry.Id] = (
-                    dstEntry with
+                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = metaFilled.Aliases;
+                if (entryChanged && cleanedAliases is { Count: > 0 })
+                {
+                    var dstRealKeys = new HashSet<string>(
+                        dstCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
+                        StringComparer.OrdinalIgnoreCase);
+                    if (cleanedAliases.Keys.Any(k => dstRealKeys.Contains(k)))
                     {
-                        Cells = dstCells,
-                        UpdatedUtc = nowUtc,
+                        var filtered = cleanedAliases
+                            .Where(kv => !dstRealKeys.Contains(kv.Key))
+                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                        cleanedAliases = filtered.Count > 0 ? filtered : null;
+                    }
+                }
+                workingEntries[dstEntry.Id] = (
+                    metaFilled with
+                    {
+                        Cells = entryChanged ? dstCells : metaFilled.Cells,
+                        Aliases = cleanedAliases,
+                        UpdatedUtc = entryChanged ? nowUtc : metaFilled.UpdatedUtc,
                     },
                     targetPair.VisualSource);
             }
@@ -732,21 +866,37 @@ public static class SidFontCascadeSync
 
         var finalEntries = new List<SidFontEntry>(entryOrder.Count);
         var finalVisuals = new List<SidFontVisualRecord>();
+        var hashToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (string id in entryOrder)
         {
             var (entry, visualSource) = workingEntries[id];
-            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals));
+            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals, hashToIndex));
         }
+
+        string activeProfile = targetFont.ResolveActiveProfile();
+        var syncedBank = new SidFontBank { Entries = finalEntries };
+        var syncedProfileBanks = PreserveSiblingProfileBanks(targetFont, activeProfile, syncedBank, finalVisuals, hashToIndex);
+        var activeCov = SidFontArchive.ComputeCoverage(finalEntries);
+        var updatedProfileCovs = targetFont.Manifest.ProfileCoverages is { } existingCovs
+            ? new Dictionary<string, SidFontCoverageInfo>(existingCovs, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
+        updatedProfileCovs[activeProfile] = activeCov;
 
         var syncedFile = new SidFontFile
         {
             Manifest = targetFont.Manifest with
             {
+                FormatVersion = SidFontArchive.FormatVersion,
                 UpdatedUtc = nowUtc,
-                Coverage = SidFontArchive.ComputeCoverage(finalEntries),
+                Coverage = activeCov,
+                ProfileCoverages = updatedProfileCovs,
             },
-            Bank = new SidFontBank { Entries = finalEntries },
+            Bank = syncedBank,
             Visuals = finalVisuals,
+            ActiveProfile = activeProfile,
+            ProfileBanks = syncedProfileBanks,
+            IsPartialLoad = targetFont.IsPartialLoad,
+            SourcePath = targetFont.SourcePath,
         };
 
         return new SidFontCascadeSyncResult(
@@ -769,15 +919,16 @@ public static class SidFontCascadeSync
         int sourceMs,
         int targetMs,
         string? srcUpdatedUtc,
-        Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?> reevaluator)
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> reevaluator)
     {
         var downscaledLayers = srcTier.Layers
             .Select(l => DownscaleLayerForMultispeed(l, sourceMs, targetMs))
             .ToList();
 
-        SidFontTableCost? tableCost = downscaledLayers.Count > 0
-            ? SumTableCost(downscaledLayers)
-            : srcTier.TableCost;
+        if (downscaledLayers.Count == 0 || downscaledLayers.Any(l => !SidFontArchive.LayerHasExplicitWaveform(l)))
+            return null;
+
+        SidFontTableCost? tableCost = SumTableCost(downscaledLayers);
 
         var candidate = srcTier with
         {
@@ -786,16 +937,45 @@ public static class SidFontCascadeSync
             Origin = SidFontTierOrigins.Inherited,
             SourceMultispeed = sourceMs,
             SourceUpdatedUtc = srcUpdatedUtc,
+            LoudnessDb = null,
+            SpecDeltaDb = null,
+            SpecCorr2D = null,
+            CrossEvalMatrix = null,
+            QualityProfile = null,
         };
 
         if (reevaluator(srcEntry, srcCell, candidate) is not { } eval)
             return null;
 
+        if (!float.IsFinite(eval.Loss) || eval.Loss <= 0f)
+            return null;
+        if (eval.QualityProfile is not { } evalQp || SidFontQualityGate.HasCriticalDefect(evalQp))
+            return null;
+
         return candidate with
         {
             Loss = eval.Loss,
-            LossBreakdown = eval.Breakdown ?? candidate.LossBreakdown,
+            LossBreakdown = eval.Breakdown,
+            QualityProfile = eval.QualityProfile,
         };
+    }
+
+    internal static bool IsPlausibleNewBackport(SidFontTier srcTier, SidFontTier candidate)
+    {
+        if (!float.IsFinite(candidate.Loss) || candidate.Loss <= 0f)
+            return false;
+
+        if (SidFontArchive.TierHasNoWaveform(candidate))
+            return false;
+
+        if (!float.IsFinite(srcTier.Loss) || srcTier.Loss <= 0f)
+            return false;
+
+        float maxAllowed = srcTier.Loss * 2.5f + 1.0f;
+        if (candidate.Loss > maxAllowed)
+            return false;
+
+        return true;
     }
 
     private static SidFontTableCost SumTableCost(IReadOnlyList<SidFontLayer> layers)
@@ -849,7 +1029,7 @@ public static class SidFontCascadeSync
         return (stretched, mappedLoop);
     }
 
-    private static (List<SidFontWtRow> Rows, sbyte Loop) DownscaleWavetable(
+    internal static (List<SidFontWtRow> Rows, sbyte Loop) DownscaleWavetable(
         IReadOnlyList<SidFontWtRow> srcRows,
         sbyte srcLoop,
         int ratio)
@@ -858,29 +1038,139 @@ public static class SidFontCascadeSync
         if (n == 0 || ratio <= 1)
             return (srcRows.ToList(), srcLoop);
 
-        var dst = new List<SidFontWtRow>(Math.Max(1, (n + ratio - 1) / ratio));
-        for (int i = 0; i < n; i += ratio)
+        static bool IsHoldWaitRow(SidFontWtRow r) => r.Wave is >= 0x01 and <= 0x0F;
+        static bool IsCriticalWtCommand(SidFontWtRow r) => r.Wave is 0xF5 or 0xF6 or 0xF7;
+        static bool IsConcreteWaveform(SidFontWtRow r) => r.Wave is >= 0x10 and <= 0xDF;
+        static bool IsNoiseOnlyWaveform(SidFontWtRow r) => r.Wave is >= 0x80 and <= 0x8F;
+        static bool IsTonalWaveform(SidFontWtRow r) => (r.Wave is >= 0x10 and <= 0x7F) || (r.Wave is >= 0x90 and <= 0xDF);
+        static bool IsExplicitWaveformRow(SidFontWtRow r) =>
+            r.Wave is >= 0x10 and <= 0xDF || (r.Wave == 0xF7 && r.Note is >= 0x10 and <= 0xDF);
+
+        var emitted = new List<(SidFontWtRow Row, bool IsOptionalTransient, int SrcIndex)>(Math.Min(16, n));
+        int i = 0;
+        while (i < n)
         {
-            SidFontWtRow chosen = srcRows[i];
-            // Within a ratio-frame window, prefer a concrete waveform row over a hold row (0x01..0x0F).
-            if (chosen.Wave is >= 0x01 and <= 0x0F)
+            if (IsHoldWaitRow(srcRows[i]))
             {
-                int end = Math.Min(n, i + ratio);
-                for (int j = i + 1; j < end; j++)
+                int scaledWait = Math.Max(0, srcRows[i].Wave / ratio);
+                if (scaledWait >= 1)
+                    emitted.Add((new SidFontWtRow((byte)scaledWait, srcRows[i].Note), false, i));
+                i++;
+                continue;
+            }
+
+            int frames = 0;
+            int end = i;
+            while (end < n && !IsHoldWaitRow(srcRows[end]))
+            {
+                if (frames >= ratio)
+                    break;
+                if (!IsCriticalWtCommand(srcRows[end]))
+                    frames++;
+                end++;
+            }
+            if (end == i)
+                end = i + 1;
+
+            int firstNoiseIdx = -1;
+            int lastTonalIdx = -1;
+            int lastConcreteIdx = -1;
+            int firstNonCriticalFrameIdx = -1;
+            bool hasCriticalCmd = false;
+
+            for (int k = i; k < end; k++)
+            {
+                var r = srcRows[k];
+                if (IsCriticalWtCommand(r))
+                    hasCriticalCmd = true;
+                else if (firstNonCriticalFrameIdx < 0)
+                    firstNonCriticalFrameIdx = k;
+
+                if (IsConcreteWaveform(r))
                 {
-                    if (srcRows[j].Wave is >= 0x10 and < 0xF0)
+                    lastConcreteIdx = k;
+                    if (IsNoiseOnlyWaveform(r) && firstNoiseIdx < 0)
+                        firstNoiseIdx = k;
+                    if (IsTonalWaveform(r))
+                        lastTonalIdx = k;
+                }
+            }
+
+            bool hasNoiseToTonal = firstNoiseIdx >= 0 && lastTonalIdx > firstNoiseIdx;
+            if (lastConcreteIdx >= 0 || hasCriticalCmd)
+            {
+                for (int k = i; k < end; k++)
+                {
+                    var r = srcRows[k];
+                    if (IsCriticalWtCommand(r))
                     {
-                        chosen = srcRows[j];
-                        break;
+                        emitted.Add((r, false, k));
+                    }
+                    else if (hasNoiseToTonal && k == firstNoiseIdx)
+                    {
+                        emitted.Add((r, true, k));
+                    }
+                    else if (k == lastConcreteIdx || (hasNoiseToTonal && k == lastTonalIdx))
+                    {
+                        emitted.Add((r, false, k));
+                    }
+                    else if (lastConcreteIdx < 0 && hasCriticalCmd && k == firstNonCriticalFrameIdx)
+                    {
+                        emitted.Add((r, false, k));
                     }
                 }
             }
-            dst.Add(chosen);
+            else
+            {
+                emitted.Add((srcRows[i], false, i));
+            }
+
+            i = end;
         }
 
-        sbyte dstLoop = srcLoop >= 0 && srcLoop < n && dst.Count > 0
-            ? (sbyte)Math.Clamp(srcLoop / ratio, 0, dst.Count - 1)
-            : (sbyte)-1;
+        // Enforce GT2 16-row hardware budget: drop optional attack transients first, then non-waveform rows,
+        // preserving explicit waveform rows (and final sustain waveform) as highest priority.
+        while (emitted.Count > 16)
+        {
+            int dropIdx = emitted.FindLastIndex(e => e.IsOptionalTransient);
+            if (dropIdx < 0)
+                dropIdx = emitted.FindLastIndex(e => !IsExplicitWaveformRow(e.Row) && !IsCriticalWtCommand(e.Row));
+            if (dropIdx < 0)
+                dropIdx = emitted.FindLastIndex(e => !IsExplicitWaveformRow(e.Row));
+            if (dropIdx < 0)
+                dropIdx = emitted.Count >= 2 ? emitted.Count - 2 : emitted.Count - 1;
+            emitted.RemoveAt(dropIdx);
+        }
+
+        // Guarantee at least one explicit waveform byte whenever the source wavetable had one.
+        if (srcRows.Any(IsExplicitWaveformRow) && !emitted.Any(e => IsExplicitWaveformRow(e.Row)))
+        {
+            for (int k = n - 1; k >= 0; k--)
+            {
+                if (IsExplicitWaveformRow(srcRows[k]))
+                {
+                    if (emitted.Count < 16)
+                        emitted.Add((srcRows[k], false, k));
+                    else
+                        emitted[^1] = (srcRows[k], false, k);
+                    break;
+                }
+            }
+        }
+
+        var dst = new List<SidFontWtRow>(emitted.Count);
+        foreach (var item in emitted)
+            dst.Add(item.Row);
+
+        sbyte dstLoop = -1;
+        if (srcLoop >= 0 && srcLoop < n && dst.Count > 0)
+        {
+            int mapped = emitted.FindIndex(e => e.SrcIndex >= srcLoop);
+            if (mapped < 0)
+                mapped = dst.Count - 1;
+            dstLoop = (sbyte)Math.Clamp(mapped, 0, dst.Count - 1);
+        }
+
         return (dst, dstLoop);
     }
 
@@ -939,5 +1229,67 @@ public static class SidFontCascadeSync
         }
 
         return string.Equals(srcUpdatedUtc, recordedSourceUtc, StringComparison.Ordinal);
+    }
+
+    private static SidFontEntry BackfillOptionalMetadata(SidFontEntry dst, SidFontEntry src, out bool changed)
+    {
+        var tags = dst.Tags is { Count: > 0 } ? dst.Tags : src.Tags;
+        var gmProg = dst.GmProgram ?? src.GmProgram;
+        var gmPerc = dst.GmPercNote ?? src.GmPercNote;
+        var gmKit = dst.GmPercNote is not null
+            ? dst.GmDrumKit
+            : (src.GmDrumKit is > 0 ? src.GmDrumKit : null);
+        var combos = dst.ComboLayers is { Count: > 0 } ? dst.ComboLayers : src.ComboLayers;
+        var preview = !string.IsNullOrWhiteSpace(dst.PreviewPattern) ? dst.PreviewPattern : src.PreviewPattern;
+        var similar = dst.SimilarIds is { Count: > 0 } ? dst.SimilarIds : src.SimilarIds;
+        var anchors = dst.RegisterAnchors is { Length: > 0 } ? dst.RegisterAnchors : src.RegisterAnchors;
+        var keyRange = dst.KeyRange is { Length: > 0 } ? dst.KeyRange : src.KeyRange;
+
+        changed = !ReferenceEquals(tags, dst.Tags)
+            || gmProg != dst.GmProgram
+            || gmPerc != dst.GmPercNote
+            || gmKit != dst.GmDrumKit
+            || !ReferenceEquals(combos, dst.ComboLayers)
+            || !string.Equals(preview, dst.PreviewPattern, StringComparison.Ordinal)
+            || !ReferenceEquals(similar, dst.SimilarIds)
+            || !ReferenceEquals(anchors, dst.RegisterAnchors)
+            || !ReferenceEquals(keyRange, dst.KeyRange);
+
+        if (!changed)
+            return dst;
+
+        return dst with
+        {
+            Tags = tags,
+            GmProgram = gmProg,
+            GmPercNote = gmPerc,
+            GmDrumKit = gmKit,
+            ComboLayers = combos,
+            PreviewPattern = preview,
+            SimilarIds = similar,
+            RegisterAnchors = anchors,
+            KeyRange = keyRange,
+        };
+    }
+
+    private static Dictionary<string, SidFontBank> PreserveSiblingProfileBanks(
+        SidFontFile targetFont,
+        string activeProfile,
+        SidFontBank activeBank,
+        List<SidFontVisualRecord> finalVisuals,
+        Dictionary<string, int> hashToIndex)
+    {
+        var result = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (pk, pBank) in targetFont.ProfileBanks)
+        {
+            if (string.Equals(pk, activeProfile, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var remapped = pBank.Entries
+                .Select(e => SidFontArchive.CloneEntryWithRemappedVisuals(e, targetFont.Visuals, finalVisuals, hashToIndex))
+                .ToList();
+            result[pk] = new SidFontBank { Entries = remapped };
+        }
+        result[activeProfile] = activeBank;
+        return result;
     }
 }

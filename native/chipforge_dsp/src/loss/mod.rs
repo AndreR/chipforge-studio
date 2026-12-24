@@ -61,6 +61,12 @@ pub struct AudioFeatures {
     pub am_mod_fast: f32,
     pub am_mod_slow: f32,
     pub fine_am_ring: f32,
+    pub fine_am_rms_lo: f32,
+    pub fine_am_rms_mid: f32,
+    pub fine_am_rms_hi: f32,
+    pub fine_am_pk_lo: f32,
+    pub fine_am_pk_mid: f32,
+    pub fine_am_pk_hi: f32,
     pub tick_spec_flux: f32,
     pub sust_vib_cents: f32,
     pub max_win_vib_cents: f32,
@@ -95,6 +101,7 @@ pub struct AudioFeatures {
     pub max_interior_hf_burst: f32,
     pub max_interior_sample_click: f32,
     pub max_interior_dc_thump: f32,
+    pub max_dc_offset: f32,
     pub max_interior_erb_notch: f32,
     pub max_interior_rms_dropout: f32,
     pub chroma_vec: [f32; 12],
@@ -111,10 +118,14 @@ mod features;
 mod masks;
 mod patch_loss;
 
-pub use features::{compute_audio_features, compute_audio_features_with_flags};
+pub use features::{
+    compute_audio_features, compute_audio_features_with_flags, compute_audio_features_with_peak,
+};
 pub use masks::{ErbConsts, FeatureMasks, ERB_CONSTS};
 use masks::{get_feature_masks, get_tls_hanning, get_tls_real_fft, next_5_smooth_even, percentile_active};
+pub(crate) use patch_loss::resolve_effective_sustained_adsr;
 pub use patch_loss::{
-    compute_genome_pitch_penalty, compute_patch_loss, compute_patch_loss_ms,
+    compute_extra_layers_pitch_penalty, compute_genome_pitch_penalty, compute_patch_loss,
+    compute_patch_loss_ms, compute_sustained_decay_extrapolation_penalty,
     eval_fine_am_ring_penalty,
 };

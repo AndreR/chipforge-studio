@@ -9,10 +9,22 @@ public static partial class MidiParser
     public static ParsedMidi ParseMidiFull(string path) =>
         ParseMidiFull(path, out _);
 
+    /// <summary>
+    /// Parses the file. By default notes the SID conversion treats as inaudible (velocity &lt;= 5, or channel volume /
+    /// expression &lt;= 8 at note-on) are dropped; <paramref name="includeInaudibleNotes"/> keeps every note
+    /// (needed for a faithful SoundFont preview, where a player would still play them quietly).
+    /// </summary>
+    public static ParsedMidi ParseMidiFull(string path, bool includeInaudibleNotes) =>
+        ParseMidiFull(path, out _, includeInaudibleNotes);
+
     public static ParsedMidi ParseMidiFull(
         string path,
-        out List<(List<(int Tick, int Pan)> Events, bool HasPan)> trackPan)
+        out List<(List<(int Tick, int Pan)> Events, bool HasPan)> trackPan,
+        bool includeInaudibleNotes = false)
     {
+        bool IsAudible(int vel, int cc7, int cc11) =>
+            includeInaudibleNotes || IsNoteAudible(vel, cc7, cc11);
+
         byte[] data = File.ReadAllBytes(path);
         if (data.Length < 14 || data[0] != (byte)'M' || data[1] != (byte)'T' || data[2] != (byte)'h' || data[3] != (byte)'d')
             throw new InvalidDataException($"Invalid Standard MIDI File header: {path}");
@@ -33,6 +45,10 @@ public static partial class MidiParser
         var trackNotes = new List<List<MidiNoteRaw>>();
         var trackProgExplicit = new List<bool>();
         var trackCc11 = new List<List<(int Tick, int Cc11)>>();
+        var trackChannels = new List<int>();
+        var globalChannelEvents = new List<MidiChannelEvent>[16];
+        for (int c = 0; c < 16; c++)
+            globalChannelEvents[c] = [];
         trackPan = [];
         var tempos = new List<(int Tick, int SeqIdx, int TempoUs)>();
         int tsNum = 4;
@@ -42,6 +58,9 @@ public static partial class MidiParser
         int seqIdx = 0;
 
         var utf8Strict = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+        // Track persistent SMF format-1 program state across tracks (e.g. dedicated setup/init track).
+        var fileChProg = new int[16];
+        var fileChProgExplicit = new bool[16];
 
         for (int t = 0; t < numTracks; t++)
         {
@@ -60,7 +79,7 @@ public static partial class MidiParser
 
             int pos = 0;
             int ticks = 0;
-            var active = new Dictionary<(int Ch, int Note), (int Stk, int Vel, int Cc7, int Cc11, int Prog, int Pitch, int Cc1)>();
+            var active = new Dictionary<(int Ch, int Note), List<(int Stk, int Vel, int Cc7, int Cc11, int Prog, int Pitch, int Cc1, int PortaTime, int? PortaSrc, int DrumKit)>>();
             var chNotes = new List<MidiNoteRaw>[16];
             var chExpr = new List<(int Tick, int Cc11)>[16];
             var chProg = new int[16];
@@ -70,19 +89,35 @@ public static partial class MidiParser
             var chHasPan = new bool[16];
             var chCc11 = new int[16];
             var chCc1 = new int[16];
+            var chCc5 = new int[16];
+            var chCc65 = new bool[16];
+            var chCc84 = new int?[16];
+            var chRpnMsb = new int[16];
+            var chRpnLsb = new int[16];
+            var chNrpnActive = new bool[16];
+            var chPbRangeSemi = new int[16];
+            var chPbRangeCents = new int[16];
             var chPedalOn = new int?[16];
+            var chSawNoteOn = new bool[16];
             var chPedals = new List<(int On, int Off)>[16];
-            var chPbEvents = new List<(int Tick, int Pb)>[16];
+            var chPbEvents = new List<(int Tick, double Semitones)>[16];
+            var chRawEvents = new List<MidiChannelEvent>[16];
 
             for (int c = 0; c < 16; c++)
             {
                 chNotes[c] = [];
                 chExpr[c] = [(0, 127)];
+                chProg[c] = fileChProg[c];
+                chProgExplicit[c] = fileChProgExplicit[c];
                 chCc7[c] = 100;
                 chCc10[c] = [(0, 64)];
                 chCc11[c] = 127;
+                chRpnMsb[c] = 127;
+                chRpnLsb[c] = 127;
+                chPbRangeSemi[c] = 2; // Standard GM default ±2 semitones
                 chPedals[c] = [];
                 chPbEvents[c] = [];
+                chRawEvents[c] = [];
             }
 
             int runningStatus = 0;
@@ -226,32 +261,65 @@ public static partial class MidiParser
                             var (pProg, pPitch) = MapPercussionNote(note);
                             if (vel > 0)
                             {
-                                if (active.Remove((ch, note), out var prev))
+                                chSawNoteOn[ch] = true;
+                                if (active.TryGetValue((ch, note), out var pList) && pList.Count > 0)
                                 {
-                                    if (prev.Vel > 5 && prev.Cc7 > 8 && prev.Cc11 > 8)
-                                        chNotes[ch].Add(new MidiNoteRaw(prev.Stk, Math.Max(1, ticks - prev.Stk), prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, note));
+                                    var prev = pList[0];
+                                    pList.Clear();
+                                    if (IsAudible(prev.Vel, prev.Cc7, prev.Cc11))
+                                        chNotes[ch].Add(new MidiNoteRaw(prev.Stk, Math.Max(1, ticks - prev.Stk), prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, note, null, 0, DrumKit: prev.DrumKit));
                                 }
-                                active[(ch, note)] = (ticks, vel, chCc7[ch], chCc11[ch], pProg, pPitch, chCc1[ch]);
+                                else
+                                {
+                                    pList = [];
+                                    active[(ch, note)] = pList;
+                                }
+                                pList.Add((ticks, vel, chCc7[ch], chCc11[ch], pProg, pPitch, chCc1[ch], 0, null, chProg[ch]));
                             }
-                            else if (active.Remove((ch, note), out var prev))
+                            else if (active.TryGetValue((ch, note), out var pOffList) && pOffList.Count > 0)
                             {
-                                if (prev.Vel > 5 && prev.Cc7 > 8 && prev.Cc11 > 8)
-                                    chNotes[ch].Add(new MidiNoteRaw(prev.Stk, Math.Max(1, ticks - prev.Stk), prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, note));
+                                var prev = pOffList[0];
+                                pOffList.RemoveAt(0);
+                                if (pOffList.Count == 0)
+                                    active.Remove((ch, note));
+                                if (IsAudible(prev.Vel, prev.Cc7, prev.Cc11))
+                                    chNotes[ch].Add(new MidiNoteRaw(prev.Stk, Math.Max(1, ticks - prev.Stk), prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, note, null, 0, DrumKit: prev.DrumKit));
                             }
                         }
                         else if (vel > 0)
                         {
-                            if (active.Remove((ch, note), out var prev))
+                            chSawNoteOn[ch] = true;
+                            int? portaSrc = chCc84[ch];
+                            int portaTime = (chCc65[ch] || portaSrc.HasValue) ? chCc5[ch] : 0;
+                            chCc84[ch] = null;
+                            if (!active.TryGetValue((ch, note), out var mList))
                             {
-                                if (prev.Vel > 5 && prev.Cc7 > 8 && prev.Cc11 > 8 && ticks > prev.Stk)
-                                    chNotes[ch].Add(new MidiNoteRaw(prev.Stk, ticks - prev.Stk, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0));
+                                mList = [];
+                                active[(ch, note)] = mList;
                             }
-                            active[(ch, note)] = (ticks, vel, chCc7[ch], chCc11[ch], chProg[ch], note, chCc1[ch]);
+                            else if (mList.Count > 0 && ticks > mList[^1].Stk)
+                            {
+                                // On a later retrigger (ticks > prev.Stk), close prior active entries so a
+                                // single missing Note-Off cannot shift all subsequent pairings or hang to EOF.
+                                foreach (var prev in mList)
+                                {
+                                    if (IsAudible(prev.Vel, prev.Cc7, prev.Cc11))
+                                        chNotes[ch].Add(new MidiNoteRaw(prev.Stk, ticks - prev.Stk, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, null, null, prev.PortaTime, prev.PortaSrc));
+                                }
+                                mList.Clear();
+                            }
+                            // Preserve same-tick overlapping identical-pitch Note-Ons via FIFO queue so a short
+                            // strum at the same tick never drops a concurrent sustained chord note.
+                            mList.Add((ticks, vel, chCc7[ch], chCc11[ch], chProg[ch], note, chCc1[ch], portaTime, portaTime > 0 ? portaSrc : null, 0));
                         }
-                        else if (active.Remove((ch, note), out var prev))
+                        else if (active.TryGetValue((ch, note), out var mOffList) && mOffList.Count > 0)
                         {
-                            if (prev.Vel > 5 && prev.Cc7 > 8 && prev.Cc11 > 8 && ticks > prev.Stk)
-                                chNotes[ch].Add(new MidiNoteRaw(prev.Stk, ticks - prev.Stk, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0));
+                            var prev = mOffList[0];
+                            mOffList.RemoveAt(0);
+                            if (mOffList.Count == 0)
+                                active.Remove((ch, note));
+                            if (IsAudible(prev.Vel, prev.Cc7, prev.Cc11) && ticks > prev.Stk)
+                                chNotes[ch].Add(new MidiNoteRaw(prev.Stk, ticks - prev.Stk, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, null, null, prev.PortaTime, prev.PortaSrc));
                         }
                     }
                     else if (cmd == 0x80)
@@ -260,14 +328,18 @@ public static partial class MidiParser
                             break;
                         int note = tdata[pos];
                         pos += 2;
-                        if (active.Remove((ch, note), out var prev))
+                        if (active.TryGetValue((ch, note), out var offList) && offList.Count > 0)
                         {
-                            if (prev.Vel > 5 && prev.Cc7 > 8 && prev.Cc11 > 8 && (ch == 9 || ticks > prev.Stk))
+                            var prev = offList[0];
+                            offList.RemoveAt(0);
+                            if (offList.Count == 0)
+                                active.Remove((ch, note));
+                            if (IsAudible(prev.Vel, prev.Cc7, prev.Cc11) && (ch == 9 || ticks > prev.Stk))
                             {
                                 int durN = ch == 9 ? Math.Max(1, ticks - prev.Stk) : (ticks - prev.Stk);
                                 chNotes[ch].Add(ch == 9
-                                    ? new MidiNoteRaw(prev.Stk, durN, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, note)
-                                    : new MidiNoteRaw(prev.Stk, durN, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0));
+                                    ? new MidiNoteRaw(prev.Stk, durN, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, note, null, 0, DrumKit: prev.DrumKit)
+                                    : new MidiNoteRaw(prev.Stk, durN, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, null, null, prev.PortaTime, prev.PortaSrc));
                             }
                         }
                     }
@@ -278,25 +350,47 @@ public static partial class MidiParser
                         int cn = tdata[pos];
                         int cv = tdata[pos + 1];
                         pos += 2;
+                        if (IsPlaybackController(cn))
+                            chRawEvents[ch].Add(new MidiChannelEvent(ticks, false, cn, cv & 0x7F));
 
                         if (cn == 1)
                         {
                             chCc1[ch] = cv;
-                            foreach (var key in active.Keys.ToList())
+                            foreach (var (key, list) in active)
                             {
-                                var v = active[key];
-                                if (key.Ch == ch && cv > v.Cc1)
-                                    active[key] = (v.Stk, v.Vel, v.Cc7, v.Cc11, v.Prog, v.Pitch, cv);
+                                if (key.Ch != ch) continue;
+                                for (int i = 0; i < list.Count; i++)
+                                {
+                                    var v = list[i];
+                                    if (cv > v.Cc1)
+                                        list[i] = (v.Stk, v.Vel, v.Cc7, v.Cc11, v.Prog, v.Pitch, cv, v.PortaTime, v.PortaSrc, v.DrumKit);
+                                }
+                            }
+                        }
+                        else if (cn == 5)
+                        {
+                            chCc5[ch] = cv & 0x7F;
+                        }
+                        else if (cn == 6)
+                        {
+                            if (!chNrpnActive[ch] && chRpnMsb[ch] == 0 && chRpnLsb[ch] == 0)
+                            {
+                                chPbRangeSemi[ch] = Math.Clamp(cv, 0, 24);
+                                chPbRangeCents[ch] = 0; // Reset fractional cents when MSB semitones are updated.
                             }
                         }
                         else if (cn == 7)
                         {
                             chCc7[ch] = cv;
-                            foreach (var key in active.Keys.ToList())
+                            foreach (var (key, list) in active)
                             {
-                                var v = active[key];
-                                if (key.Ch == ch && cv > v.Cc7)
-                                    active[key] = (v.Stk, v.Vel, cv, v.Cc11, v.Prog, v.Pitch, v.Cc1);
+                                if (key.Ch != ch) continue;
+                                for (int i = 0; i < list.Count; i++)
+                                {
+                                    var v = list[i];
+                                    if (cv > v.Cc7)
+                                        list[i] = (v.Stk, v.Vel, cv, v.Cc11, v.Prog, v.Pitch, v.Cc1, v.PortaTime, v.PortaSrc, v.DrumKit);
+                                }
                             }
                         }
                         else if (cn == 10)
@@ -308,12 +402,21 @@ public static partial class MidiParser
                         {
                             chCc11[ch] = cv;
                             chExpr[ch].Add((ticks, cv));
-                            foreach (var key in active.Keys.ToList())
+                            foreach (var (key, list) in active)
                             {
-                                var v = active[key];
-                                if (key.Ch == ch && cv > v.Cc11)
-                                    active[key] = (v.Stk, v.Vel, v.Cc7, cv, v.Prog, v.Pitch, v.Cc1);
+                                if (key.Ch != ch) continue;
+                                for (int i = 0; i < list.Count; i++)
+                                {
+                                    var v = list[i];
+                                    if (cv > v.Cc11)
+                                        list[i] = (v.Stk, v.Vel, v.Cc7, cv, v.Prog, v.Pitch, v.Cc1, v.PortaTime, v.PortaSrc, v.DrumKit);
+                                }
                             }
+                        }
+                        else if (cn == 38)
+                        {
+                            if (!chNrpnActive[ch] && chRpnMsb[ch] == 0 && chRpnLsb[ch] == 0)
+                                chPbRangeCents[ch] = Math.Clamp(cv, 0, 99);
                         }
                         else if (cn == 64)
                         {
@@ -328,18 +431,43 @@ public static partial class MidiParser
                                 chPedalOn[ch] = null;
                             }
                         }
+                        else if (cn == 65)
+                        {
+                            chCc65[ch] = cv >= 64;
+                        }
+                        else if (cn == 84)
+                        {
+                            chCc84[ch] = cv & 0x7F;
+                        }
+                        else if (cn == 98 || cn == 99)
+                        {
+                            chNrpnActive[ch] = true;
+                        }
+                        else if (cn == 100)
+                        {
+                            chRpnLsb[ch] = cv & 0x7F;
+                            chNrpnActive[ch] = false;
+                        }
+                        else if (cn == 101)
+                        {
+                            chRpnMsb[ch] = cv & 0x7F;
+                            chNrpnActive[ch] = false;
+                        }
                         else if (cn == 120 || cn == 123)
                         {
                             foreach (var key in active.Keys.Where(k => k.Ch == ch).ToList())
                             {
-                                var prev = active[key];
+                                var list = active[key];
                                 active.Remove(key);
-                                if (prev.Vel > 5 && prev.Cc7 > 8 && prev.Cc11 > 8 && (ch == 9 || ticks > prev.Stk))
+                                foreach (var prev in list)
                                 {
-                                    int durN = ch == 9 ? Math.Max(1, ticks - prev.Stk) : (ticks - prev.Stk);
-                                    chNotes[ch].Add(ch == 9
-                                        ? new MidiNoteRaw(prev.Stk, durN, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, key.Note)
-                                        : new MidiNoteRaw(prev.Stk, durN, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0));
+                                    if (IsAudible(prev.Vel, prev.Cc7, prev.Cc11) && (ch == 9 || ticks > prev.Stk))
+                                    {
+                                        int durN = ch == 9 ? Math.Max(1, ticks - prev.Stk) : (ticks - prev.Stk);
+                                        chNotes[ch].Add(ch == 9
+                                            ? new MidiNoteRaw(prev.Stk, durN, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, key.Note, null, 0, DrumKit: prev.DrumKit)
+                                            : new MidiNoteRaw(prev.Stk, durN, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, null, null, prev.PortaTime, prev.PortaSrc));
+                                    }
                                 }
                             }
                         }
@@ -353,8 +481,10 @@ public static partial class MidiParser
                             }
                             chCc1[ch] = 0;
                             chCc11[ch] = 127;
+                            chCc65[ch] = false;
+                            chCc84[ch] = null;
                             chExpr[ch].Add((ticks, 127));
-                            chPbEvents[ch].Add((ticks, 0));
+                            chPbEvents[ch].Add((ticks, 0.0));
                         }
                     }
                     else if (cmd == 0xC0)
@@ -372,8 +502,11 @@ public static partial class MidiParser
                         int lsb = tdata[pos];
                         int msb = tdata[pos + 1];
                         pos += 2;
+                        chRawEvents[ch].Add(new MidiChannelEvent(ticks, true, 0, ((msb & 0x7F) << 7) | (lsb & 0x7F)));
                         int pbVal = ((msb << 7) | lsb) - 8192;
-                        chPbEvents[ch].Add((ticks, pbVal));
+                        double pbRangeSt = chPbRangeSemi[ch] + (chPbRangeCents[ch] / 100.0);
+                        double pbSt = (pbVal / 8192.0) * pbRangeSt;
+                        chPbEvents[ch].Add((ticks, pbSt));
                     }
                     else if (cmd == 0xA0)
                     {
@@ -388,18 +521,33 @@ public static partial class MidiParser
 
             for (int chP = 0; chP < 16; chP++)
             {
+                globalChannelEvents[chP].AddRange(chRawEvents[chP]);
+                // Only persist program state across tracks from note-less setup/init tracks so
+                // a mid-song program change in a note-bearing track cannot leak into another track.
+                if (chProgExplicit[chP] && !chSawNoteOn[chP])
+                {
+                    fileChProg[chP] = chProg[chP];
+                    fileChProgExplicit[chP] = true;
+                }
+            }
+
+            for (int chP = 0; chP < 16; chP++)
+            {
                 if (chPedalOn[chP] is { } pOn && ticks > pOn)
                     chPedals[chP].Add((pOn, ticks));
             }
 
-            foreach (var ((ch, note), prev) in active)
+            foreach (var ((ch, note), list) in active)
             {
-                if (prev.Vel > 5 && prev.Cc7 > 8 && prev.Cc11 > 8)
+                foreach (var prev in list)
                 {
-                    int dur = Math.Max(Math.Max(1, division / 8), ticks - prev.Stk);
-                    chNotes[ch].Add(ch == 9
-                        ? new MidiNoteRaw(prev.Stk, dur, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, note)
-                        : new MidiNoteRaw(prev.Stk, dur, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0));
+                    if (IsAudible(prev.Vel, prev.Cc7, prev.Cc11))
+                    {
+                        int dur = Math.Max(Math.Max(1, division / 8), ticks - prev.Stk);
+                        chNotes[ch].Add(ch == 9
+                            ? new MidiNoteRaw(prev.Stk, dur, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, note, null, 0, DrumKit: prev.DrumKit)
+                            : new MidiNoteRaw(prev.Stk, dur, prev.Pitch, prev.Vel, prev.Prog, prev.Cc7, prev.Cc11, prev.Cc1, 0, null, null, prev.PortaTime, prev.PortaSrc));
+                    }
                 }
             }
 
@@ -423,7 +571,7 @@ public static partial class MidiParser
                     .ThenByDescending(n => n.Pitch)
                     .ToList();
 
-                if (ch != 9 && (chPedals[ch].Count > 0 || (chPbEvents[ch].Count >= 1 && chPbEvents[ch].Any(x => x.Pb != 0))))
+                if (ch != 9 && (chPedals[ch].Count > 0 || chPbEvents[ch].Any(x => Math.Abs(x.Semitones) > 1e-4)))
                 {
                     var stksByPitch = new Dictionary<int, List<int>>();
                     foreach (var nS in chNotes[ch])
@@ -439,7 +587,7 @@ public static partial class MidiParser
                     var pedList = chPedals[ch];
                     var pedOns = pedList.Select(p => p.On).ToList();
                     var pbList = chPbEvents[ch];
-                    bool hasPb = pbList.Count >= 1 && pbList.Any(x => x.Pb != 0);
+                    bool hasPb = pbList.Any(x => Math.Abs(x.Semitones) > 1e-4);
                     var pbTicks = hasPb ? pbList.Select(x => x.Tick).ToList() : [];
 
                     var updated = new List<MidiNoteRaw>(chNotes[ch].Count);
@@ -447,6 +595,7 @@ public static partial class MidiParser
                     {
                         int dur = n.DurTick;
                         int sPb = n.PitchBend;
+                        IReadOnlyList<PitchBendPoint>? pbCurve = n.PitchBendCurve;
                         if (!GmPrograms.AllPercProgs.Contains(n.Program))
                         {
                             if (pedList.Count > 0)
@@ -477,33 +626,44 @@ public static partial class MidiParser
 
                             if (hasPb)
                             {
+                                int endT = n.StartTick + dur;
                                 int idxBefore = BisectRight(pbTicks, n.StartTick) - 1;
-                                int p0Pb = idxBefore >= 0 ? pbList[idxBefore].Pb : 0;
-                                int idxPb1 = BisectLeft(pbTicks, n.StartTick + dur);
+                                double p0St = idxBefore >= 0 ? pbList[idxBefore].Semitones : 0.0;
+                                int idxPb1 = BisectRight(pbTicks, endT);
                                 int sliceStart = Math.Max(0, idxBefore);
-                                int maxPb = p0Pb;
-                                int minPb = p0Pb;
+                                double maxSt = p0St;
+                                double minSt = p0St;
+                                var pts = new List<PitchBendPoint> { new(0, p0St) };
                                 for (int k = sliceStart; k < idxPb1; k++)
                                 {
-                                    if (pbList[k].Tick >= n.StartTick)
+                                    int tk = pbList[k].Tick;
+                                    if (tk >= n.StartTick && tk <= endT)
                                     {
-                                        int v = pbList[k].Pb;
-                                        if (v > maxPb) maxPb = v;
-                                        if (v < minPb) minPb = v;
+                                        double stV = pbList[k].Semitones;
+                                        if (stV > maxSt) maxSt = stV;
+                                        if (stV < minSt) minSt = stV;
+                                        int dTick = tk - n.StartTick;
+                                        if (pts[^1].DeltaTick == dTick)
+                                            pts[^1] = new PitchBendPoint(dTick, stV);
+                                        else
+                                            pts.Add(new PitchBendPoint(dTick, stV));
                                     }
                                 }
-                                if (maxPb - p0Pb >= 1024)
+                                if (maxSt - p0St >= 0.25)
                                     sPb = 1;
-                                else if (minPb - p0Pb <= -1024)
+                                else if (minSt - p0St <= -0.25)
                                     sPb = -1;
+                                if ((maxSt - minSt) >= 0.15 || Math.Abs(p0St) >= 0.15)
+                                    pbCurve = pts;
                             }
                         }
-                        updated.Add(n with { DurTick = dur, PitchBend = sPb });
+                        updated.Add(n with { DurTick = dur, PitchBend = sPb, PitchBendCurve = pbCurve });
                     }
                     chNotes[ch] = updated;
                 }
 
                 trackNotes.Add(chNotes[ch]);
+                trackChannels.Add(ch);
                 trackProgExplicit.Add(ch != 9 && chProgExplicit[ch]);
                 trackCc11.Add(chExpr[ch]);
                 trackPan.Add((chCc10[ch], chHasPan[ch]));
@@ -522,9 +682,7 @@ public static partial class MidiParser
                 trackNotes.Where((tr, ti) => !trackProgExplicit[ti] && tr.All(n => n.Program == 0)).Any())
             {
                 int domProg = MostCommon(nonZeroProgs);
-                string lowBase = Path.GetFileName(path).ToLowerInvariant();
-                if (domProg is 19 or 20 or 52 or 53 or 54 ||
-                    ContainsAny(lowBase, "ave_maria", "arcadelt", "motet", "choral", "missa", "messe"))
+                if (domProg is 19 or 20 or 52 or 53 or 54)
                 {
                     for (int ti = 0; ti < trackNotes.Count; ti++)
                     {
@@ -539,40 +697,12 @@ public static partial class MidiParser
             }
         }
 
-        if (trackNotes.Count > 0 &&
-            !trackProgExplicit.Any(x => x) &&
-            trackNotes.SelectMany(tr => tr).All(n => n.Program == 0))
-        {
-            string lowBase = Path.GetFileName(path).ToLowerInvariant();
-            int fallbackProg = 0;
-
-            if (ContainsAny(lowBase, "stadtpfeifer", "pezel", "speer", "gefecht", "belagerung", "kampf", "battle", "fanfare", "fight", "cavalry"))
-                fallbackProg = 56;
-            else if (ContainsAny(lowBase, "praeamb", "choral", "bremen", "neumark", "buxtehude", "scheidemann", "weckmann", "feste_burg", "luther"))
-                fallbackProg = 19;
-            else if (ContainsAny(lowBase, "liturgie", "kontakion", "vexilla", "polnisch_renaiss", "motet", "ave_maria", "arcadelt"))
-                fallbackProg = 52;
-            else if (ContainsAny(lowBase, "nordisch", "polska", "halling", "bruralaat", "noring", "lindormen", "irish"))
-                fallbackProg = 40;
-            else if (ContainsAny(lowBase, "ocean", "daydream", "dreamer", "friend"))
-                fallbackProg = 73;
-            else if (ContainsAny(lowBase, "emotion", "ending", "credits"))
-                fallbackProg = 41;
-            else if (ContainsAny(lowBase, "tempus_adest", "kosaken", "cossack", "baltisch"))
-                fallbackProg = 15;
-            else if (ContainsAny(lowBase, "bruegge", "meiskin", "deventer", "groningen", "dowland", "greensleeves", "barleycorn", "ratsmusik", "schop", "intro_theme", "beginning", "menu"))
-                fallbackProg = 6;
-
-            if (fallbackProg != 0)
-            {
-                for (int ti = 0; ti < trackNotes.Count; ti++)
-                {
-                    trackNotes[ti] = trackNotes[ti]
-                        .Select(n => n with { Program = fallbackProg })
-                        .ToList();
-                }
-            }
-        }
+        // Channel state belongs to the channel, not to the file track that happens to carry it (format-1 files
+        // often keep volume / bend / pedal in a different track than the notes): every parsed track gets the
+        // complete, tick-ordered controller stream of its channel.
+        var trackChannelEvents = trackChannels
+            .Select(chn => globalChannelEvents[chn].OrderBy(e => e.Tick).ToList())
+            .ToList();
 
         var sortedTempos = tempos
             .OrderBy(x => x.Tick)
@@ -596,8 +726,14 @@ public static partial class MidiParser
 
         int firstNoteTick = trackNotes
             .SelectMany(tr => tr)
+            .Where(n => IsNoteAudible(n.Velocity, n.Cc7, n.Cc11))
             .Select(n => (int?)n.StartTick)
-            .Min() ?? 0;
+            .Min()
+            ?? trackNotes
+                .SelectMany(tr => tr)
+                .Select(n => (int?)n.StartTick)
+                .Min()
+            ?? 0;
 
         int initUs = cleanTempos[0].TempoUs;
         foreach (var (tk, tus) in cleanTempos)
@@ -623,6 +759,8 @@ public static partial class MidiParser
         return new ParsedMidi
         {
             Tracks = trackNotes,
+            TrackChannels = trackChannels,
+            TrackChannelEvents = trackChannelEvents,
             TrackCc11 = trackCc11,
             Division = division,
             MainBpm = mainBpm,
@@ -630,6 +768,28 @@ public static partial class MidiParser
             Metadata = metadata,
         };
     }
+
+    /// <summary>
+    /// Controllers a SoundFont player must receive to sound like the source file: bank select MSB/LSB,
+    /// modulation, portamento time/on/control, data entry (RPN pitch-bend range), volume, pan, expression,
+    /// sustain/sostenuto/soft pedals, reverb/chorus sends, RPN/NRPN selectors, all-sound-off,
+    /// reset-all-controllers and all-notes-off.
+    /// </summary>
+    internal static bool IsNoteAudible(int vel, int cc7, int cc11) =>
+        vel > 5 && cc7 > 8 && cc11 > 8;
+
+    /// <summary>
+    /// Drops notes below the SID audibility threshold while preserving every track slot
+    /// so track indices remain aligned with <see cref="ParseMidiFull(string, bool)"/>
+    /// (<c>includeInaudibleNotes: true</c>) and <c>TrackOverride.TrackIndex</c>.
+    /// </summary>
+    internal static List<List<MidiNoteRaw>> FilterAudibleNotes(List<List<MidiNoteRaw>> rawTracks) =>
+        rawTracks
+            .Select(t => t.Where(n => IsNoteAudible(n.Velocity, n.Cc7, n.Cc11)).ToList())
+            .ToList();
+
+    internal static bool IsPlaybackController(int cc) =>
+        cc is 0 or 1 or 5 or 6 or 7 or 10 or 11 or 32 or 38 or 64 or 65 or 66 or 67 or 84 or 91 or 93 or 98 or 99 or 100 or 101 or 120 or 121 or 123;
 
     private static (int Prog, int Pitch) MapPercussionNote(int note) => note switch
     {
@@ -691,21 +851,6 @@ public static partial class MidiParser
                 hi = mid;
             else
                 lo = mid + 1;
-        }
-        return lo;
-    }
-
-    private static int BisectLeft(IReadOnlyList<int> list, int value)
-    {
-        int lo = 0;
-        int hi = list.Count;
-        while (lo < hi)
-        {
-            int mid = (lo + hi) >> 1;
-            if (list[mid] < value)
-                lo = mid + 1;
-            else
-                hi = mid;
         }
         return lo;
     }

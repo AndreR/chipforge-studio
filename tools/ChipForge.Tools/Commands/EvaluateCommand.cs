@@ -10,15 +10,12 @@ public static class EvaluateCommand
 {
     public sealed record EvalEntry(
         string File,
-        double Total,
-        string Tier,
-        double Polyphony,
-        double Harmonic,
-        double RhythmPerc,
-        double Duration,
-        double Footprint,
+        double NoteRetention,
         int RamBytes,
         int Zx02Bytes,
+        double? SpectralDrift,
+        double? MaxSectionDeviationDb,
+        int? ClippedSamples,
         string? Error);
 
     public static int Run(string[] args)
@@ -36,6 +33,7 @@ public static class EvaluateCommand
         int multispeed = 1;
         string sidModel = "8580";
         bool mixOpt = false;
+        bool audio = false;
         string? jsonOut = null;
         string? csvOut = null;
         int? limit = null;
@@ -67,6 +65,9 @@ public static class EvaluateCommand
                     break;
                 case "--mix-opt":
                     mixOpt = true;
+                    break;
+                case "--audio":
+                    audio = true;
                     break;
                 case "--json":
                     jsonOut = Next();
@@ -103,6 +104,17 @@ public static class EvaluateCommand
             return 0;
         }
 
+        if (audio && (string.IsNullOrWhiteSpace(sf2Path) || !File.Exists(sf2Path)))
+        {
+            Console.Error.WriteLine("WARN: --audio requested without a valid --sf2 path; audio fidelity metrics will be skipped.");
+            audio = false;
+        }
+        else if (audio && !NativeDsp.IsAvailable())
+        {
+            Console.Error.WriteLine("WARN: --audio requested but native chipforge_dsp library is unavailable; audio fidelity metrics will be skipped.");
+            audio = false;
+        }
+
         string tempDir = Path.Combine(Path.GetTempPath(), $"ChipForge_EvalDir_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         var entries = new List<EvalEntry>(midis.Count);
@@ -123,7 +135,7 @@ public static class EvaluateCommand
                     NumSids = numSids,
                     Multispeed = multispeed,
                     SidModel = OptionEnumExtensions.ParseSidChipModel(sidModel),
-                    Score = true,
+                    FidelityReport = true,
                 };
                 try
                 {
@@ -135,16 +147,17 @@ public static class EvaluateCommand
                         hook = PreviewAudioService.TryCreateActiveMixOverlayHook();
                     }
                     var res = new ConversionPipeline(autotuneHook: hook).Convert(opts, _ => { });
-                    var s = res.ScoreReport ?? new QualityScoreReport();
+                    var f = res.FidelityReport ?? new ConversionFidelityReport();
+                    SidAudioAuditReport? audioReport = audio ? SidAudioVerifier.VerifyConversionResult(opts, res) : null;
                     entries.Add(new EvalEntry(
-                        rel, s.Total, s.Tier,
-                        s.Breakdown.Polyphony, s.Breakdown.Harmonic, s.Breakdown.RhythmPerc,
-                        s.Breakdown.Duration, s.Breakdown.Footprint,
-                        res.RelocatedBytes, res.Zx02Bytes, null));
+                        rel, f.NoteRetention,
+                        res.RelocatedBytes, res.Zx02Bytes,
+                        audioReport?.SpectralDrift, audioReport?.MaxSectionDeviationDb, audioReport?.ClippedSamples,
+                        null));
                 }
                 catch (Exception ex)
                 {
-                    entries.Add(new EvalEntry(rel, 0, "ERR", 0, 0, 0, 0, 0, 0, 0, ex.Message));
+                    entries.Add(new EvalEntry(rel, 0, 0, 0, null, null, null, ex.Message));
                 }
             }
         }
@@ -153,13 +166,21 @@ public static class EvaluateCommand
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
         }
 
-        var sorted = entries.OrderByDescending(e => e.Total).ThenBy(e => e.File, StringComparer.OrdinalIgnoreCase).ToList();
+        var sorted = entries
+            .OrderBy(e => e.Error is not null ? 1 : 0)
+            .ThenByDescending(e => e.NoteRetention)
+            .ThenBy(e => e.File, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         Console.WriteLine($"EVAL-DIR: {sorted.Count} MIDI(s) in '{dir}' [SIDs={numSids}, {multispeed}x, MixOpt={mixOpt}]");
-        Console.WriteLine($"{"Total",6} {"Tier",-24} {"3V",5} {"Harm",5} {"Rhy",5} {"Dur",5} {"RAM/ZX02",11}  File");
+        Console.WriteLine($"{"Kept",6} {"Drift",7} {"SecDev",7} {"Clip",6} {"RAM/ZX02",11}  File");
         foreach (var e in sorted)
         {
+            string kept = e.Error is not null ? "ERR" : e.NoteRetention.ToString("P0", CultureInfo.InvariantCulture);
             string sz = e.Zx02Bytes > 0 ? $"{e.Zx02Bytes}B" : (e.RamBytes > 0 ? $"{e.RamBytes}B" : "-");
-            Console.WriteLine($"{e.Total,6:F1} {e.Tier,-24} {e.Polyphony,5:F1} {e.Harmonic,5:F1} {e.RhythmPerc,5:F1} {e.Duration,5:F1} {sz,11}  {e.File}");
+            string drift = e.SpectralDrift is { } d ? d.ToString("F4", CultureInfo.InvariantCulture) : "-";
+            string dev = e.MaxSectionDeviationDb is { } v ? v.ToString("F1", CultureInfo.InvariantCulture) : "-";
+            string clip = e.ClippedSamples?.ToString(CultureInfo.InvariantCulture) ?? "-";
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{kept,6} {drift,7} {dev,7} {clip,6} {sz,11}  {e.File}"));
         }
 
         if (!string.IsNullOrWhiteSpace(jsonOut))
@@ -170,14 +191,16 @@ public static class EvaluateCommand
         if (!string.IsNullOrWhiteSpace(csvOut))
         {
             var sb = new StringBuilder();
-            sb.AppendLine("File,Total,Tier,Polyphony,Harmonic,RhythmPerc,Duration,Footprint,RamBytes,Zx02Bytes,Error");
+            sb.AppendLine("File,NoteRetention,RamBytes,Zx02Bytes,SpectralDrift,MaxSectionDeviationDb,ClippedSamples,Error");
             foreach (var e in sorted)
             {
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                    "\"{0}\",{1:F1},\"{2}\",{3:F1},{4:F1},{5:F1},{6:F1},{7:F1},{8},{9},\"{10}\"",
-                    e.File.Replace("\"", "\"\""), e.Total, e.Tier.Replace("\"", "\"\""),
-                    e.Polyphony, e.Harmonic, e.RhythmPerc, e.Duration, e.Footprint,
-                    e.RamBytes, e.Zx02Bytes, (e.Error ?? "").Replace("\"", "\"\"")));
+                    "\"{0}\",{1:F4},{2},{3},{4},{5},{6},\"{7}\"",
+                    e.File.Replace("\"", "\"\""), e.NoteRetention, e.RamBytes, e.Zx02Bytes,
+                    e.SpectralDrift?.ToString("F4", CultureInfo.InvariantCulture) ?? "",
+                    e.MaxSectionDeviationDb?.ToString("F2", CultureInfo.InvariantCulture) ?? "",
+                    e.ClippedSamples?.ToString(CultureInfo.InvariantCulture) ?? "",
+                    (e.Error ?? "").Replace("\"", "\"\"")));
             }
             File.WriteAllText(csvOut, sb.ToString());
             Console.WriteLine($"  -> CSV: {csvOut}");
@@ -198,6 +221,7 @@ public static class EvaluateCommand
               --multispeed 1|2|4     Player speed multiplier (default: 1)
               --sid-model 8580|6581  Target SID model (default: 8580)
               --mix-opt              Enable post-import Mix & Filter optimization
+              --audio                Also measure spectral drift / loudness stability / clipping against the SoundFont (needs --sf2; slow)
               --json <path>          Export ranked results as JSON
               --csv <path>           Export ranked results as CSV
               --limit N              Evaluate at most N MIDI files

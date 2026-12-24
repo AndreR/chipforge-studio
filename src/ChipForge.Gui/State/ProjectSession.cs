@@ -51,7 +51,7 @@ public sealed partial class ProjectSession : ObservableObject
         _autoSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
         _autoSaveTimer.Tick += (_, _) =>
         {
-            if (_autoSaveDirty && HasActiveSong && (HasUnsavedChanges || TrackerOverrides.Count > 0))
+            if (!IsSecondaryInstance && _autoSaveDirty && HasActiveSong && (HasUnsavedChanges || TrackerOverrides.Count > 0))
                 SaveAutoSaveSnapshot();
         };
         _autoSaveTimer.Start();
@@ -65,6 +65,7 @@ public sealed partial class ProjectSession : ObservableObject
         RebuildStyleOptions(keepSelection: true);
         OnPropertyChanged(nameof(MultispeedLabel));
         OnPropertyChanged(nameof(SoundFontLabel));
+        OnPropertyChanged(nameof(HardwareRasterWarningText));
         if (StandaloneSong is { } s)
             MidiInfo = string.IsNullOrWhiteSpace(s.ImportedSngPath)
                 ? FormatStandaloneMidiInfo(s)
@@ -73,11 +74,14 @@ public sealed partial class ProjectSession : ObservableObject
             MidiInfo = ms.ToString();
     }
 
+    public bool IsSecondaryInstance { get; set; }
+
     public void ClearDirty()
     {
         HasUnsavedChanges = false;
         _autoSaveDirty = false;
-        DeleteAutoSaveFile();
+        if (!IsSecondaryInstance)
+            DeleteAutoSaveFile();
     }
 
     public void MarkDirty()
@@ -112,6 +116,8 @@ public sealed partial class ProjectSession : ObservableObject
     {
         _autoSaveTimer.Stop();
         Loc.Instance.PropertyChanged -= OnLocPropertyChanged;
+        if (IsSecondaryInstance)
+            return;
         if (_autoSaveDirty && HasActiveSong && (HasUnsavedChanges || TrackerOverrides.Count > 0))
             SaveAutoSaveSnapshot();
         else if (!HasUnsavedChanges)
@@ -227,7 +233,7 @@ public sealed partial class ProjectSession : ObservableObject
     };
 
     public void CycleViceStereoMode() => ViceStereoModeIndex = (ViceStereoModeIndex + 1) % 3;
-    [ObservableProperty] private int _multispeed = 1;        // 0 = 0.5x .. 16
+    [ObservableProperty] private int _multispeed = 4;        // 0 = 0.5x .. 16
     [ObservableProperty] private int _videoStandardIndex;    // PAL, NTSC
     [ObservableProperty] private string _maxRamBytesText = "";
     [ObservableProperty] private bool _noMasterVol;
@@ -260,7 +266,7 @@ public sealed partial class ProjectSession : ObservableObject
         base.OnPropertyChanged(StrophesIndexChangedArgs);
     [ObservableProperty] private int _accompanyModeIndex;    // Auto, On, Off
     [ObservableProperty] private int _accompanyStyleIndex;
-    [ObservableProperty] private bool _score = true;
+    [ObservableProperty] private bool _fidelityReport = true;
 
     // ───────────────────────────── Autotune / DSP / SidFont ─────────────────────────────
     [ObservableProperty] private bool _autotune;
@@ -964,7 +970,7 @@ public sealed partial class ProjectSession : ObservableObject
         && File.Exists(InputPath?.Trim() ?? "");
     public bool IsStandaloneMode => StandaloneSong is not null;
     public bool HasActiveSong => HasMidi || IsStandaloneMode;
-    public string MidiFileName => HasMidi ? Path.GetFileName((InputPath ?? "").Trim()) : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? "Neuer SID-Song" : SongTitle) : "");
+    public string MidiFileName => HasMidi ? Path.GetFileName((InputPath ?? "").Trim()) : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? Loc.Instance["StandaloneNewSongTitle"] : SongTitle) : "");
     public int NumSids => Math.Clamp(NumSidsIndex + 1, 1, 3);
     public bool IsMultiSid => NumSids >= 2;
     public bool IsTripleSid => NumSids >= 3;
@@ -973,6 +979,14 @@ public sealed partial class ProjectSession : ObservableObject
     public string MultispeedLabel => Multispeed == 0
         ? $"{0.5.ToString("0.#", Loc.Instance.CurrentCulture)}× · {BaseHz / 2} Hz"
         : $"{Multispeed}× · {Multispeed * BaseHz} Hz";
+    public bool IsHardwareRasterWarningSevere => NumSids >= 3 && Multispeed >= 4;
+    public bool HasHardwareRasterWarning =>
+        IsHardwareRasterWarningSevere || (NumSids == 2 && Multispeed >= 4) || (NumSids >= 3 && Multispeed >= 2);
+    public string HardwareRasterWarningText => IsHardwareRasterWarningSevere
+        ? Loc.Instance["HardwareRasterWarn3Sid4x"]
+        : HasHardwareRasterWarning
+            ? Loc.Instance["HardwareRasterNote2Sid4x"]
+            : string.Empty;
     private int BaseHz => VideoStandardIndex == 1 ? 60 : 50;
     public bool HasSoundFont => !string.IsNullOrWhiteSpace(SoundFontPath) && File.Exists(SoundFontPath);
     public string SoundFontLabel => HasSoundFont ? Path.GetFileName(SoundFontPath) : Loc.Instance["Sf2Fallback"];
@@ -1037,6 +1051,9 @@ public sealed partial class ProjectSession : ObservableObject
                 OnPropertyChanged(nameof(IsTripleSid));
                 OnPropertyChanged(nameof(VoiceCount));
                 OnPropertyChanged(nameof(HardwareSummary));
+                OnPropertyChanged(nameof(IsHardwareRasterWarningSevere));
+                OnPropertyChanged(nameof(HasHardwareRasterWarning));
+                OnPropertyChanged(nameof(HardwareRasterWarningText));
                 break;
             case nameof(ViceStereoModeIndex):
                 OnPropertyChanged(nameof(IsViceStereoActive));
@@ -1052,6 +1069,9 @@ public sealed partial class ProjectSession : ObservableObject
             case nameof(Multispeed) or nameof(VideoStandardIndex):
                 OnPropertyChanged(nameof(MultispeedLabel));
                 OnPropertyChanged(nameof(HardwareSummary));
+                OnPropertyChanged(nameof(IsHardwareRasterWarningSevere));
+                OnPropertyChanged(nameof(HasHardwareRasterWarning));
+                OnPropertyChanged(nameof(HardwareRasterWarningText));
                 break;
             case nameof(SoundFontPath):
                 OnPropertyChanged(nameof(HasSoundFont));
@@ -1067,7 +1087,8 @@ public sealed partial class ProjectSession : ObservableObject
 
         if (_suspendOptionEvents || NonOptionProps.Contains(name) || name is nameof(NumSids) or nameof(MaxSubtuneCount) or nameof(IsMultiSid)
             or nameof(IsTripleSid) or nameof(VoiceCount) or nameof(HardwareSummary) or nameof(Is6581)
-            or nameof(MultispeedLabel) or nameof(HasSoundFont) or nameof(SoundFontLabel) or nameof(MaxRamBytes)
+            or nameof(MultispeedLabel) or nameof(IsHardwareRasterWarningSevere) or nameof(HasHardwareRasterWarning)
+            or nameof(HardwareRasterWarningText) or nameof(HasSoundFont) or nameof(SoundFontLabel) or nameof(MaxRamBytes)
             or nameof(StrophesValue) or nameof(HasMidi) or nameof(MidiFileName))
             return;
 
@@ -1132,11 +1153,11 @@ public sealed partial class ProjectSession : ObservableObject
             switch (key)
             {
                 case PresetStandard:
-                    Sid1ModelIndex = 0; NumSidsIndex = 0; Multispeed = 1; MaxRamBytesText = ""; NoMasterVol = false;
+                    Sid1ModelIndex = 0; NumSidsIndex = 0; Multispeed = 4; MaxRamBytesText = ""; NoMasterVol = false;
                     AccompanyModeIndex = 0; AccompanyStyleIndex = 0;
                     break;
                 case PresetMulti2:
-                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; NumSidsIndex = 1; Sid2Address = "$D420"; Multispeed = 1;
+                    Sid1ModelIndex = 0; Sid2ModelIndex = 0; NumSidsIndex = 1; Sid2Address = "$D420"; Multispeed = 4;
                     MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
                     break;
                 case PresetMulti3:
@@ -1148,11 +1169,11 @@ public sealed partial class ProjectSession : ObservableObject
                         return;
                     }
                     Sid1ModelIndex = 0; Sid2ModelIndex = 0; Sid3ModelIndex = 0; NumSidsIndex = 2; Sid2Address = "$D420";
-                    Multispeed = 1; MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
+                    Multispeed = 4; MaxRamBytesText = ""; NoMasterVol = false; AccompanyModeIndex = 0;
                     break;
                 case PresetRomBudget:
                     Sid1ModelIndex = 0; NumSidsIndex = 0; Multispeed = 1; MaxRamBytesText = "5120"; NoMasterVol = true;
-                    Score = true; AccompanyModeIndex = 0;
+                    FidelityReport = true; AccompanyModeIndex = 0;
                     break;
                 default:
                     return;
@@ -1578,15 +1599,17 @@ public sealed partial class ProjectSession : ObservableObject
         if (enabled.Count == 0)
             return [];
 
-        int maxNotes = enabled.Max(s => s.NoteCount);
         var mel = enabled.Where(s => !s.IsPercussion && TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex)?.Role != TrackRoleOverride.Percussion).ToList();
+        // Match MedievalTheory.ExpandShortPieceStrophes: compute maxNotes strictly over melodic tracks (excluding percussion)
+        // so ProjectSession and ExpandShortPieceStrophes never disagree on leadTrk and silently drop a track.
+        int maxMelNotes = mel.Count > 0 ? mel.Max(s => s.NoteCount) : 0;
         int? leadTrk = mel.Count > 0
             ? mel.MaxBy(s =>
             {
                 var ov = TrackOverrides.FirstOrDefault(o => o.TrackIndex == s.TrackIndex);
                 return (ov?.Role == TrackRoleOverride.Lead ? 100.0 : 0.0)
                     + s.AvgPitch
-                    + (s.NoteCount >= 0.4 * maxNotes ? 12.0 : -24.0);
+                    + (s.NoteCount >= 0.4 * maxMelNotes ? 12.0 : -24.0);
             })?.TrackIndex
             : null;
 
@@ -1712,10 +1735,12 @@ public sealed partial class ProjectSession : ObservableObject
     public static string ProjectSourceCacheDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChipForge", "project_cache");
 
-    public bool HasAutoSaveRecovery => File.Exists(AutoSavePath);
+    public bool HasAutoSaveRecovery => !IsSecondaryInstance && File.Exists(AutoSavePath);
 
     public void SaveAutoSaveSnapshot()
     {
+        if (IsSecondaryInstance)
+            return;
         try
         {
             SaveCurrentToActiveSubtune();
@@ -1880,7 +1905,7 @@ public sealed partial class ProjectSession : ObservableObject
             ReverbIndex = m.Engine.Reverb switch { true => 1, false => 2, _ => 0 };
             Brightness = m.Engine.Brightness;
             NoMasterVol = m.Engine.NoMasterVol;
-            Score = m.Engine.Score;
+            FidelityReport = m.Engine.FidelityReport;
             Autotune = m.Engine.Autotune;
             AutotuneAlways = m.Engine.AutotuneAlways;
             TempoText = m.Engine.TrackerTempo?.ToString() ?? "";
@@ -1922,6 +1947,34 @@ public sealed partial class ProjectSession : ObservableObject
                 ActiveSidFontStack = !string.IsNullOrWhiteSpace(ActiveSidFontPaths)
                     ? SidFontStack.LoadFromPathSpec(ActiveSidFontPaths)
                     : null;
+                if (ActiveSidFontStack is { Packs.Count: > 0 } loadedStack)
+                {
+                    var affectedPackLabels = new List<string>();
+                    int totalAffectedEntries = 0;
+                    int totalAffectedLayers = 0;
+                    foreach (var pack in loadedStack.Packs)
+                    {
+                        var (affectedEntries, affectedLayers) = SidFontArchive.CountNoWaveformLayers(pack.Bank);
+                        if (affectedLayers > 0)
+                        {
+                            string packLabel = !string.IsNullOrWhiteSpace(pack.Manifest.Name)
+                                ? pack.Manifest.Name
+                                : (!string.IsNullOrWhiteSpace(pack.Manifest.Id) ? pack.Manifest.Id : "SidFont");
+                            affectedPackLabels.Add(packLabel);
+                            totalAffectedEntries += affectedEntries;
+                            totalAffectedLayers += affectedLayers;
+                        }
+                    }
+
+                    if (totalAffectedLayers > 0)
+                    {
+                        NotifyStatus(Loc.Format(
+                            "SidFontLegacyNoWfWarning",
+                            string.Join(", ", affectedPackLabels),
+                            totalAffectedLayers,
+                            totalAffectedEntries));
+                    }
+                }
             }
             else
             {
@@ -2164,7 +2217,7 @@ public sealed partial class ProjectSession : ObservableObject
                     Reverb = ReverbIndex switch { 1 => true, 2 => false, _ => null },
                     Brightness = Math.Round(Brightness, 2),
                     NoMasterVol = NoMasterVol,
-                    Score = Score,
+                    FidelityReport = FidelityReport,
                     Autotune = opts?.Autotune ?? Autotune,
                     AutotuneAlways = AutotuneAlways,
                     TrackerTempo = opts?.TrackerTempo,
@@ -2268,7 +2321,7 @@ public sealed partial class ProjectSession : ObservableObject
             Layering = Layering,
             MaxRamBytes = maxRamBytes,
             NoMasterVol = NoMasterVol,
-            Score = Score,
+            FidelityReport = FidelityReport,
             Gt2RelocPath = NullIfBlank(Gt2RelocPath),
             Zx02Path = NullIfBlank(Zx02Path),
             Strophes = StrophesValue,
@@ -2353,7 +2406,7 @@ public sealed partial class ProjectSession : ObservableObject
         Layering = src.Layering,
         MaxRamBytes = src.MaxRamBytes,
         NoMasterVol = src.NoMasterVol,
-        Score = src.Score,
+        FidelityReport = src.FidelityReport,
         Gt2RelocPath = src.Gt2RelocPath,
         Zx02Path = src.Zx02Path,
         Strophes = src.Strophes,
@@ -2420,7 +2473,7 @@ public sealed partial class ProjectSession : ObservableObject
         if (!styleId.Equals("auto", StringComparison.OrdinalIgnoreCase)) args.Add($"--accompany-style {styleId}");
         if (!Layering) args.Add("--no-layering");
         if (NoMasterVol) args.Add("--no-master-vol");
-        if (Score) args.Add("--score");
+        if (FidelityReport) args.Add("--fidelity");
         if (NullIfBlank(MaxRamBytesText) is { } maxRam) args.Add($"--max-ram-bytes {maxRam}");
 
         if (UseSidFont && NullIfBlank(ActiveSidFontPaths) is { } sfPaths)

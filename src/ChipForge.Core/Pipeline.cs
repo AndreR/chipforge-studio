@@ -83,94 +83,6 @@ public sealed class ConversionPipeline
 
     public IAccompanimentStyleRegistry AccompanimentRegistry => _accompanimentRegistry;
 
-    public static QualityScoreReport ComputeQualityScore(
-        double durSec,
-        int totalNotes,
-        double pct3v,
-        double bassSopOverlap,
-        int pitchSpan,
-        int uniquePitches,
-        int uniqueDurs,
-        int percHits,
-        double noteRetention,
-        int zxSize)
-    {
-        if (totalNotes == 0)
-        {
-            return new QualityScoreReport
-            {
-                Total = 0.0,
-                Tier = "C (Keine Noten)",
-                Breakdown = new QualityScoreBreakdown(),
-            };
-        }
-
-        double pts3v = Math.Min(20.0, (pct3v / 0.55) * 20.0);
-        double ptsOverlap = Math.Min(10.0, (bassSopOverlap / 0.45) * 10.0);
-        double polyScore = pts3v + ptsOverlap;
-
-        double ptsSpan = Math.Min(12.0, (pitchSpan / 26.0) * 12.0);
-        double ptsUniqP = Math.Min(8.0, (uniquePitches / 16.0) * 8.0);
-        double harmonicScore = ptsSpan + ptsUniqP;
-
-        double percRate = percHits / Math.Max(1.0, durSec);
-        double ptsRet = Math.Min(8.0, Math.Max(0.0, (noteRetention - 0.35) / 0.60) * 8.0);
-        double noPercScore = Math.Min(12.0, (uniqueDurs / 6.0) * 12.0) + ptsRet;
-        double rhythmScore;
-        if (percHits <= 0)
-        {
-            rhythmScore = noPercScore;
-        }
-        else
-        {
-            double ptsRhythmVarP = Math.Min(8.0, (uniqueDurs / 6.0) * 8.0);
-            double ptsPercFull = percRate <= 1.2
-                ? 12.0
-                : Math.Max(4.0, 12.0 - 8.0 * ((percRate - 1.2) / 1.3));
-            double percModeScore = ptsRhythmVarP + ptsPercFull;
-            double wPerc = Math.Min(1.0, percRate / 0.15);
-            rhythmScore = (1.0 - wPerc) * noPercScore + wPerc * percModeScore;
-        }
-
-        double durScore;
-        if (durSec is >= 65.0 and <= 240.0)
-            durScore = 15.0;
-        else if (durSec < 65.0)
-            durScore = durSec > 20.0 ? Math.Max(2.0, 2.0 + 13.0 * ((durSec - 20.0) / 45.0)) : 2.0;
-        else
-            durScore = Math.Max(2.0, 15.0 - 13.0 * ((durSec - 240.0) / 150.0));
-
-        double footScore;
-        if (zxSize <= 0)
-            footScore = 0.0;
-        else if (zxSize <= 1800)
-            footScore = 15.0;
-        else if (zxSize <= 3200)
-            footScore = Math.Max(1.0, 15.0 - 14.0 * ((zxSize - 1800.0) / 1400.0));
-        else
-            footScore = 1.0;
-
-        double total = MusicMath.Round(polyScore + harmonicScore + rhythmScore + durScore + footScore, 1);
-        string tier = total >= 88.0 ? "S (Kernstück-Kandidat)"
-            : total >= 78.0 ? "A (Sehr gutes Stadt-Theme)"
-            : total >= 65.0 ? "B (Solide / Floppy-Soundtrack)"
-            : "C (Einfach / Monoton)";
-
-        return new QualityScoreReport
-        {
-            Total = total,
-            Tier = tier,
-            Breakdown = new QualityScoreBreakdown
-            {
-                Polyphony = MusicMath.Round(polyScore, 1),
-                Harmonic = MusicMath.Round(harmonicScore, 1),
-                RhythmPerc = MusicMath.Round(rhythmScore, 1),
-                Duration = MusicMath.Round(durScore, 1),
-                Footprint = MusicMath.Round(footScore, 1),
-            }
-        };
-    }
-
     public ConversionResult Convert(ConversionOptions opts, Action<string>? log = null, CancellationToken ct = default)
     {
         log ??= Console.WriteLine;
@@ -202,9 +114,9 @@ public sealed class ConversionPipeline
                 numSids, numCh, sidModel, chipModels, multispeed, importedSng: null, log);
         }
 
-        var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan);
+        var parsed = MidiParser.ParseMidiFull(opts.MidiPath, out var trackPan, includeInaudibleNotes: true);
         ct.ThrowIfCancellationRequested();
-        var tracks = ApplyTrackOverridesToRawTracks(parsed.Tracks, opts.TrackOverrides);
+        var tracks = ApplyTrackOverridesToRawTracks(MidiParser.FilterAudibleNotes(parsed.Tracks), opts.TrackOverrides);
         int division = parsed.Division;
         double bpm = parsed.MainBpm;
         var tempos = parsed.Tempos;
@@ -263,13 +175,10 @@ public sealed class ConversionPipeline
             int totRows = origTotalRows;
             int? stropheStride = null;
 
-            bool hasActiveSynthSlotInPlan = opts.StrophePlan?.Any(sp =>
-                sp.AccompanimentSlots.Any(sl =>
-                    !sl.Muted &&
-                    sl.SourceTrackIndex is null &&
-                    !string.Equals(sl.RoleId, "percussion", StringComparison.OrdinalIgnoreCase))) ?? false;
+            var (isNeutralPlan, hasActiveSynthSlotInPlan, shouldRunAccompaniment, shouldExpandStrophes) =
+                MedievalTheory.EvaluateAccompanimentAndStropheGating(opts.StrophePlan, opts.Accompany, opts.Strophes);
 
-            if (opts.Accompany != AccompanimentMode.Off)
+            if (shouldRunAccompaniment)
             {
                 var ctx = new AccompanimentContext
                 {
@@ -294,10 +203,11 @@ public sealed class ConversionPipeline
                 totRows = accRes.TotalRows > 0 ? accRes.TotalRows : totRows;
             }
 
-            if (expandStrophes && (opts.Strophes != 1 || opts.StrophePlan is { Count: > 0 })
-                && (opts.Accompany != AccompanimentMode.Off || opts.Strophes is >= 2 || opts.StrophePlan is { Count: > 0 }))
+            if (expandStrophes && shouldExpandStrophes)
             {
-                var effectivePlan = SanitizePlanForAccompanyMode(opts.StrophePlan, opts.Accompany);
+                var effectivePlan = isNeutralPlan
+                    ? null
+                    : SanitizePlanForAccompanyMode(opts.StrophePlan, opts.Accompany);
 
                 var stropheRes = MedievalTheory.ExpandShortPieceStrophes(
                     qEvs, origTotalRows, division, (int)Math.Round(grid), opts.MidiPath, midiMeta, resolvedStyle, numSids,
@@ -329,9 +239,11 @@ public sealed class ConversionPipeline
                 sidModels: chipModels,
                 stereoStage: opts.StereoStage.ToCliString(),
                 layering: opts.Layering,
-                returnSounding: true,
+                returnSounding: false,
                 autotuneHook: effectiveAutotuneHook,
-                isNtsc: isNtsc);
+                allowClassicFallback: sidFontStack is null,
+                isNtsc: isNtsc,
+                noMasterVol: opts.NoMasterVol);
 
             bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
             HashSet<int>? manualIds = null;
@@ -341,23 +253,15 @@ public sealed class ConversionPipeline
                     alloc.Instruments, alloc.Tables, midiCustom, is6581: is6581, standaloneMode: false);
             }
 
-            var soundingQ = (alloc.SoundingEvents ?? [])
-                .Select(s => new QuantizedEvent { R0 = s.R0, R1 = s.R1, Pitch = s.Pitch, Prog = s.Prog, Dyn = s.Dyn })
-                .ToList();
-
             var (estSec, tempoLog) = ChannelAllocator.ApplyExpressiveMidiTempos(
                 alloc.ChRows, tempos, minT, grid, division, totRows,
                 overrideTempo: opts.TrackerTempo,
-                quantizedEvents: soundingQ,
                 origTotalRows: origTotalRows,
                 stropheStride: stropheStride,
                 enableMicroEq: enableMicroEq,
-                noMasterVol: opts.NoMasterVol,
                 tables: alloc.Tables,
                 multispeed: multispeed,
-                sidModel: sidModel,
                 instruments: alloc.Instruments,
-                sidModels: chipModels,
                 isNtsc: isNtsc);
 
             TrackerCellOverride.ApplyTo(alloc.ChRows, opts.TrackerOverrides);
@@ -366,40 +270,108 @@ public sealed class ConversionPipeline
             if (srQuantizeStep > 0)
                 CompactMinorSrChanges(chRowsList, alloc.Instruments, srQuantizeStep);
 
-            if (!opts.TrackerTempo.HasValue)
-            {
-                var (compRows, compTot, nHalved) = Expression.CompactEvenBarsMultirate(
-                    chRowsList, totRows, detectedBarRows, alloc.Tables, multispeed, alloc.Instruments);
-                chRowsList = compRows;
-                totRows = compTot;
-                if (nHalved > 0)
-                    log($"  [Multi-Rate Grid] {nHalved} Takte verlustfrei halbiert (-> {totRows} Rows).");
-            }
-
             List<List<TrackerRow>> patterns;
             List<byte[]> chOrders;
             int optPatternLen;
             double bestReuse;
+            List<InstrumentDef> runInsts = alloc.Instruments;
+            SongTables runTables = alloc.Tables;
+            int placedMelodicCount = alloc.PlacedSourceMelodicCount;
+            int placedDrumCount = alloc.PlacedSourceDrumCount;
             if (opts.MutableArrangement is { Patterns.Count: > 0 } mutArr)
             {
                 (patterns, chOrders, var mutChRows, totRows, optPatternLen, bestReuse) = BuildAndPruneMutableArrangement(
                     mutArr, numCh, trueSecPerRow, opts.VideoStandard, multispeed, opts.TrackerOverrides, injectInitialTempo: false);
                 chRowsList = mutChRows.Select(c => c.ToList()).ToList();
+                (placedMelodicCount, placedDrumCount) = CountMutableArrangementNoteOns(chRowsList, runInsts);
             }
             else
             {
-                (patterns, chOrders, optPatternLen, bestReuse) = PatternOptimizer.OptimizePatternsAndOrderlists(
-                    chRowsList, totRows, opts.PatternLen, alloc.Instruments, alloc.Tables, opts.ChannelPatternLens);
+                static int ComputePackedBytesCost(List<List<TrackerRow>> pats, List<byte[]> ords, SongTables tbls)
+                {
+                    var usedInsts = new HashSet<byte>();
+                    int patBytes = 0;
+                    foreach (var p in pats)
+                    {
+                        patBytes += PatternOptimizer.EstimateGt2PackedBytes(p);
+                        foreach (var r in p)
+                        {
+                            if (r.Inst > 0)
+                                usedInsts.Add(r.Inst);
+                        }
+                    }
+                    return patBytes
+                        + 2 * pats.Count
+                        + ords.Sum(o => o.Length)
+                        + 2 * tbls.StL.Count
+                        + 25 * Math.Min(usedInsts.Count, Gt2Constants.MaxInstruments);
+                }
+
+                (List<List<TrackerRow>> Patterns, List<byte[]> ChOrders, int OptPatternLen, double ReusePct)? baseOpt = null;
+                InvalidOperationException? baseErr = null;
+                try
+                {
+                    baseOpt = PatternOptimizer.OptimizePatternsAndOrderlists(
+                        chRowsList, totRows, opts.PatternLen, runInsts, runTables, opts.ChannelPatternLens);
+                }
+                catch (InvalidOperationException ex) when (!opts.TrackerTempo.HasValue
+                    && ex.Message.Contains("Could not find a valid pattern configuration"))
+                {
+                    baseErr = ex;
+                }
+
+                var chosenOpt = baseOpt;
+                if (!opts.TrackerTempo.HasValue)
+                {
+                    var compRowsIn = chRowsList.Select(c => c.ToList()).ToList();
+                    var compInsts = runInsts.Select(i => i.Clone()).ToList();
+                    var compTables = runTables.Clone();
+                    var (compRows, compTot, nHalved) = Expression.CompactEvenBarsMultirate(
+                        compRowsIn, totRows, detectedBarRows, compTables, multispeed, compInsts);
+                    if (nHalved > 0)
+                    {
+                        try
+                        {
+                            var compOpt = PatternOptimizer.OptimizePatternsAndOrderlists(
+                                compRows, compTot, opts.PatternLen, compInsts, compTables, opts.ChannelPatternLens);
+                            int compCost = ComputePackedBytesCost(compOpt.Patterns, compOpt.ChOrders, compTables);
+                            int? baseCost = baseOpt is { } bo ? ComputePackedBytesCost(bo.Patterns, bo.ChOrders, runTables) : null;
+                            if (baseCost is null || compCost < baseCost.Value)
+                            {
+                                chRowsList = compRows;
+                                totRows = compTot;
+                                runInsts = compInsts;
+                                runTables = compTables;
+                                chosenOpt = compOpt;
+                                log($"  [Multi-Rate Grid] {nHalved} Takte verlustfrei halbiert (-> {totRows} Rows).");
+                            }
+                            else
+                            {
+                                log($"  [Multi-Rate Grid] {nHalved} Takte verworfen (GTS5-Bytes {compCost} >= {baseCost.Value}).");
+                            }
+                        }
+                        catch (InvalidOperationException ex) when (baseOpt is not null
+                            && ex.Message.Contains("Could not find a valid pattern configuration"))
+                        {
+                            log($"  [Multi-Rate Grid] {nHalved} Takte verworfen ({ex.Message}).");
+                        }
+                    }
+                }
+
+                if (chosenOpt is null)
+                    throw baseErr!;
+                (patterns, chOrders, optPatternLen, bestReuse) = chosenOpt.Value;
             }
 
             var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-                alloc.Instruments, patterns, alloc.Tables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
+                runInsts, patterns, runTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc, orderLists: chOrders);
             var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
                 pInsts, pPats, pTables, [chOrders], log, reserveEmptyForTripleSid: numSids == 3);
 
             return new PipelineRunOutput(
-                qEvs, totRows, chRowsList, alloc.Instruments, lowInsts, lowPats, chOrders, lowTables,
-                estSec, tempoLog, optPatternLen, bestReuse);
+                qEvs, totRows, chRowsList, runInsts, lowInsts, lowPats, chOrders, lowTables,
+                estSec, tempoLog, optPatternLen, bestReuse,
+                placedMelodicCount, placedDrumCount);
         }
 
         PipelineRunOutput? output = null;
@@ -504,7 +476,13 @@ public sealed class ConversionPipeline
         if (!okReloc)
             log(FormatRelocMissingWarn(numSids));
 
-        var score = ComputeQualityScoreFromOutput(output, numCh, zxSize);
+        ConversionFidelityReport? fidelity = null;
+        if (opts.FidelityReport)
+        {
+            int sourceMelodicNotes = baseEvents.Count(e => !e.IsDrum && !e.RawDrumNote.HasValue && !GmPrograms.AllPercProgs.Contains(e.Prog));
+            int sourceDrumNotes = baseEvents.Count - sourceMelodicNotes;
+            fidelity = ComputeFidelityReport(output, sourceMelodicNotes, sourceDrumNotes, binSize, zxSize, opts.MaxRamBytes);
+        }
         string? zxOutPath = zxSize > 0 ? Path.ChangeExtension(sngPath, ".zx02") : null;
         return new ConversionResult
         {
@@ -515,7 +493,7 @@ public sealed class ConversionPipeline
             DurationSec = output.EstSec,
             RelocatedBytes = binSize,
             Zx02Bytes = zxSize,
-            ScoreReport = score,
+            FidelityReport = fidelity,
             RelocSucceeded = okReloc,
         };
     }
@@ -620,7 +598,7 @@ public sealed class ConversionPipeline
         bool isNtsc = opts.VideoStandard == VideoStandard.Ntsc;
         var chRowsList = chRows.Select(c => c.ToList()).ToList();
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            baseInstruments, patterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
+            baseInstruments, patterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc, orderLists: chOrders);
         var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
             pInsts, pPats, pTables, [chOrders], log, reserveEmptyForTripleSid: numSids == 3);
 
@@ -999,8 +977,9 @@ public sealed class ConversionPipeline
             totalEstSec += totRows * secPerRow;
         }
 
+        var allSubtuneOrders = subtuneOrders.SelectMany(o => o).ToList();
         var (pInsts, pPats, pTables) = TablePruner.PruneUnusedInstrumentsAndTables(
-            baseInstruments, pooledPatterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc);
+            baseInstruments, pooledPatterns, baseTables, multispeed, manualInstrumentIds: manualIds, isNtsc: isNtsc, orderLists: allSubtuneOrders);
         var (lowInsts, lowPats, lowTables) = Gt2EffectLowering.LowerForSngExport(
             pInsts, pPats, pTables, subtuneOrders, log, reserveEmptyForTripleSid: numSids == 3);
         var pPatsRo = lowPats.Select(p => (IReadOnlyList<TrackerRow>)p).ToList();
@@ -1493,83 +1472,56 @@ public sealed class ConversionPipeline
         public override int GetHashCode() => _hash;
     }
 
-    private static QualityScoreReport ComputeQualityScoreFromOutput(PipelineRunOutput o, int numCh, int zxSize)
+    private static (int Melodic, int Drums) CountMutableArrangementNoteOns(
+        List<List<TrackerRow>> chRows,
+        List<InstrumentDef> instruments)
     {
-        int totalRows = o.TotalRows;
-        var percInstSet = new HashSet<int>(GmPrograms.PercussionTransientInsts) { 36, 37, 38, 48, 49 };
-        int sidPercHits = 0;
-        var sidMelPitches = new List<int>();
-        var sidDurs = new HashSet<int>();
-        var rowSounding = new int[totalRows];
-        var rowPitches = new List<int>[totalRows];
-        for (int r = 0; r < totalRows; r++) rowPitches[r] = [];
-
-        for (int c = 0; c < numCh; c++)
+        int melodic = 0;
+        int drums = 0;
+        for (int c = 0; c < chRows.Count; c++)
         {
-            int? curP = null;
-            int curInst = 0;
-            int curStart = 0;
-            int? curMaxSoundRows = null;
-            for (int r = 0; r < totalRows; r++)
+            var rows = chRows[c];
+            int lastInst = 0;
+            for (int r = 0; r < rows.Count; r++)
             {
-                var row = o.ChRows[c][r];
-                if (row.Note is >= 0x60 and <= 0xBC)
-                {
-                    if (curP.HasValue && r > curStart) sidDurs.Add(r - curStart);
-                    curP = (row.Note - 0x60) + 12;
-                    if (row.Inst > 0) curInst = row.Inst;
-                    curStart = r;
-                    if (GmPrograms.UnpitchedPercInsts.Contains(curInst))
-                        curMaxSoundRows = 2;
-                    else if (GmPrograms.PercussionTransientInsts.Contains(curInst))
-                        curMaxSoundRows = 6;
-                    else if (o.UnprunedInstruments.FirstOrDefault(i => i.Id == curInst) is { } curInsObj)
-                    {
-                        int bs = curInsObj.BaseS;
-                        curMaxSoundRows = bs <= 6 ? 6 + bs : null;
-                    }
-                    else
-                        curMaxSoundRows = null;
-
-                    if (percInstSet.Contains(curInst)) sidPercHits++;
-                    if (!GmPrograms.UnpitchedPercInsts.Contains(curInst)) sidMelPitches.Add(curP.Value);
-                }
-                else if (row.Note == 0xBE)
-                {
-                    if (curP.HasValue && r > curStart) sidDurs.Add(r - curStart);
-                    curP = null;
-                }
-                else if (curP.HasValue && curMaxSoundRows.HasValue && (r - curStart) >= curMaxSoundRows.Value)
-                {
-                    sidDurs.Add(r - curStart);
-                    curP = null;
-                }
-
-                if (curP.HasValue)
-                {
-                    rowSounding[r]++;
-                    if (!GmPrograms.UnpitchedPercInsts.Contains(curInst))
-                        rowPitches[r].Add(curP.Value);
-                }
+                var row = rows[r];
+                if (row.Inst > 0)
+                    lastInst = row.Inst;
+                if (row.Note < Gt2Constants.NoteMin || row.Note > Gt2Constants.NoteMax)
+                    continue;
+                bool isPerc = lastInst >= 1 && lastInst <= instruments.Count && instruments[lastInst - 1].IsPercussion;
+                if (isPerc)
+                    drums++;
+                else
+                    melodic++;
             }
-            if (curP.HasValue && totalRows > curStart) sidDurs.Add(totalRows - curStart);
         }
+        return (melodic, drums);
+    }
 
-        int pitchSpan = sidMelPitches.Count > 0 ? sidMelPitches.Max() - sidMelPitches.Min() : 12;
-        int uniquePitches = sidMelPitches.Count > 0 ? sidMelPitches.Distinct().Count() : 7;
-        int uniqueDurs = sidDurs.Count > 0 ? sidDurs.Count : 1;
-        int soundingRows = Math.Max(1, rowSounding.Count(x => x > 0));
-        double pct3v = rowSounding.Count(x => x >= 3) / (double)soundingRows;
-        double bassSopOverlap = Enumerable.Range(0, totalRows)
-            .Count(r => rowPitches[r].Count >= 2 && (rowPitches[r].Max() - rowPitches[r].Min()) >= 12) / (double)soundingRows;
-        int midiMelCnt = Math.Max(1, o.QuantizedEvents.Count(e => !GmPrograms.AllPercProgs.Contains(e.Prog)));
-        double noteRetention = Math.Min(1.0, sidMelPitches.Count / (double)midiMelCnt);
-        int totalNotes = Enumerable.Range(0, numCh)
-            .Sum(c => o.ChRows[c].Count(row => row.Note is >= 0x60 and <= 0xBC));
+    private static ConversionFidelityReport ComputeFidelityReport(
+        PipelineRunOutput o,
+        int sourceMelodicNotes,
+        int sourceDrumNotes,
+        int relocatedBytes,
+        int zxSize,
+        int? ramBudgetBytes)
+    {
+        double retention;
+        if (sourceMelodicNotes > 0)
+            retention = Math.Clamp(o.PlacedSourceMelodicCount / (double)sourceMelodicNotes, 0.0, 1.0);
+        else if (sourceDrumNotes > 0)
+            retention = Math.Clamp(o.PlacedSourceDrumCount / (double)sourceDrumNotes, 0.0, 1.0);
+        else
+            retention = 1.0;
 
-        return ComputeQualityScore(
-            o.EstSec, totalNotes, pct3v, bassSopOverlap, pitchSpan, uniquePitches, uniqueDurs,
-            sidPercHits, noteRetention, zxSize);
+        return new ConversionFidelityReport
+        {
+            NoteRetention = retention,
+            RelocatedBytes = relocatedBytes,
+            FootprintBytes = zxSize,
+            RamBudgetBytes = ramBudgetBytes,
+        };
     }
 
     private static (bool Ok, string SidPath, int BinSize, int ZxSize) SerializeAndRelocate(
@@ -1903,7 +1855,9 @@ public sealed class ConversionPipeline
                     seed: (ulong)opts.AutotuneSeed,
                     effort: opts.AutotuneEffort)
                 : null;
-            return new SidFontAutotuneHook(sidFontStack, fallbackHook: rustFallback, log: log, trackOverrides: opts.TrackOverrides);
+            return new SidFontAutotuneHook(
+                sidFontStack, fallbackHook: rustFallback, log: log,
+                trackOverrides: opts.TrackOverrides, sf2Path: opts.SoundFontPath);
         }
         if (opts.Autotune)
         {
@@ -1928,6 +1882,8 @@ public sealed class ConversionPipeline
         double EstSec,
         List<(int Row, double Tempo)> TempoLog,
         int OptPatternLen,
-        double BestReuse
+        double BestReuse,
+        int PlacedSourceMelodicCount = 0,
+        int PlacedSourceDrumCount = 0
     );
 }

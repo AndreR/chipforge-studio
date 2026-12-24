@@ -54,7 +54,7 @@ internal sealed class SettingsBackupScope : IDisposable
         string? dir = AppContext.BaseDirectory;
         while (!string.IsNullOrEmpty(dir))
         {
-            string cand = Path.Combine(dir, "sidfonts", "Default_GM_8580_1x.sidfont");
+            string cand = Path.Combine(dir, "sidfonts", "Default_GM_8580.sidfont");
             if (File.Exists(cand))
                 return cand;
             string? parent = Path.GetDirectoryName(dir);

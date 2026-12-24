@@ -91,6 +91,24 @@ public struct NativeMidiPreviewNote
     public int Prog;
 }
 
+/// <summary>
+/// Channel controller / pitch-bend event of the SoundFont MIDI preview.
+/// <see cref="Kind"/> 0 = control change (<see cref="Number"/> = controller, <see cref="Value"/> 0..127),
+/// 1 = pitch bend (<see cref="Value"/> = raw 14-bit 0..16383).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NativeMidiPreviewCtrl
+{
+    public const int KindControlChange = 0;
+    public const int KindPitchBend = 1;
+
+    public float TimeSec;
+    public int Channel;
+    public int Kind;
+    public int Number;
+    public int Value;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public struct NativeSidSequenceNote
 {
@@ -482,6 +500,40 @@ public static unsafe partial class NativeDsp
         out float outEnvPeak);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_synth_genome_exact(
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        float velocityDyn,
+        int voicesMode,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation,
+        byte trimTestF0,
+        float* outBuf,
+        nuint outLen,
+        out float outEnvPeak);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_synth_genome_raw(
+        in NativeSidGenome genome,
+        in NativeFilterSpec filter,
+        int midiPitch,
+        float gateSec,
+        float velocityDyn,
+        int voicesMode,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte trimTestF0,
+        float* outBuf,
+        nuint outLen,
+        out float outEnvPeak);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern float chipforge_eval_loss(
         float** refWavs,
         nuint* refLens,
@@ -830,6 +882,24 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_render_cross_sid_note_exact(
+        NativeSidGenome* genomes,
+        NativeFilterSpec* filters,
+        float* detuneCents,
+        byte* layerVol,
+        nuint numLayers,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        float velocityDyn,
+        uint sampleRate,
+        byte is6581,
+        int multispeed,
+        byte enableAaDecimation,
+        float* outBuf,
+        nuint outLen);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_render_cross_sid_note_stereo(
         NativeSidGenome* genomes,
         NativeFilterSpec* filters,
@@ -997,6 +1067,63 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint chipforge_render_sf2_probe_raw(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
+        int* progs,
+        nuint numProgs,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        byte isPerc,
+        byte velocity,
+        byte cc7,
+        byte cc11,
+        float* outBuf,
+        nuint outLen);
+
+    /// <summary>
+    /// Renders an unnormalized SF2 probe with explicit velocity, CC7, and CC11 so song-level
+    /// loudness calibration sees real SoundFont preset gain + MIDI channel volume/expression.
+    /// Returns an empty array if native DSP or SF2 is unavailable.
+    /// </summary>
+    public static float[] RenderSf2ProbeRaw(
+        string? sf2Path,
+        ReadOnlySpan<int> progs,
+        int midiPitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        bool isPerc,
+        int velocity,
+        int cc7 = 100,
+        int cc11 = 127)
+    {
+        if (!IsAvailable() || string.IsNullOrWhiteSpace(sf2Path))
+            return [];
+        byte velB = (byte)Math.Clamp(velocity, 1, 127);
+        byte cc7B = (byte)Math.Clamp(cc7, 0, 127);
+        byte cc11B = (byte)Math.Clamp(cc11, 0, 127);
+        byte percB = isPerc ? (byte)1 : (byte)0;
+        fixed (int* pProgs = progs)
+        {
+            nuint req = chipforge_render_sf2_probe_raw(
+                sf2Path, pProgs, (nuint)progs.Length, midiPitch, gateSec, totalSec, sampleRate, percB, velB, cc7B, cc11B, null, 0);
+            if (req == 0)
+                return [];
+            var buf = new float[(int)req];
+            fixed (float* pOut = buf)
+            {
+                nuint written = chipforge_render_sf2_probe_raw(
+                    sf2Path, pProgs, (nuint)progs.Length, midiPitch, gateSec, totalSec, sampleRate, percB, velB, cc7B, cc11B, pOut, req);
+                if (written == 0)
+                    return [];
+                return (int)written == buf.Length ? buf : buf[..(int)written];
+            }
+        }
+    }
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_render_sf2_combo_probe(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         NativeSf2MixLayer* layers,
@@ -1020,6 +1147,19 @@ public static unsafe partial class NativeDsp
         chipforge_apply_filter_keytrack(cutoff, midiPitch, filtRes, is6581 ? (byte)1 : (byte)0);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern ulong chipforge_get_sf2_drum_note_hash(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
+        int kitProg,
+        int midiNote);
+
+    public static ulong GetSf2DrumNoteHash(string? sf2Path, int kitProg, int midiNote)
+    {
+        if (!IsAvailable() || string.IsNullOrWhiteSpace(sf2Path) || kitProg is < 0 or > 127 || midiNote is < 0 or > 127)
+            return 0;
+        return chipforge_get_sf2_drum_note_hash(sf2Path, kitProg, midiNote);
+    }
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_get_sf2_program_keyrange(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         int gmProgram,
@@ -1031,6 +1171,8 @@ public static unsafe partial class NativeDsp
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? sf2Path,
         NativeMidiPreviewNote* notes,
         nuint numNotes,
+        NativeMidiPreviewCtrl* ctrls,
+        nuint numCtrls,
         uint sampleRate);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]

@@ -1189,6 +1189,7 @@ pub(super) fn truncate_wt_compact(g: &SidGenome, max_rows: usize, multispeed: i3
     set_wt_rows_with_loop(&mut out, &rows, loop_idx);
     sanitize_pulsetable(&mut out);
     enforce_nohr_noise_invariant(&mut out, multispeed.max(0));
+    crate::sid_model::enforce_explicit_waveform_invariant(&mut out, 0x41);
     clamp_cmd_setsr_invariant(&mut out);
     out
 }
@@ -2382,7 +2383,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             let eval_fine = |&(base_l, g): &(f32, SidGenome)| -> (f32, SidGenome) {
                 let mut cand_feats = Vec::with_capacity(samples.len());
                 for (i, s) in samples.iter().enumerate() {
-                    let (wav_c, ep_c) = renderer.synthesize_genome_with_len_exact_ex(
+                    let (wav_c, ep_c, raw_peak_c) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
                         &g,
                         s.midi_pitch,
                         s.gate_sec as f64,
@@ -2397,12 +2398,13 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                     let flags = ref_feats
                         .get(i)
                         .map_or(0, |rf| candidate_patch_flags(&g, section_filter, rf, false));
-                    cand_feats.push(compute_audio_features_with_flags(
+                    cand_feats.push(compute_audio_features_with_peak(
                         &wav_c,
                         renderer.sr,
                         s.midi_pitch,
                         Some(s.gate_sec as f64),
                         ep_c,
+                        Some(raw_peak_c),
                         flags,
                     ));
                 }
@@ -2426,7 +2428,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                 let exact_sec = uniform_exact_total_sec(samples, ref_feats);
                 let mut cand_feats = Vec::with_capacity(samples.len());
                 for (i, s) in samples.iter().enumerate() {
-                    let (wav_c, ep_c) = renderer.synthesize_genome_with_len_exact_ex(
+                    let (wav_c, ep_c, raw_peak_c) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
                         &global_best_genome,
                         s.midi_pitch,
                         s.gate_sec as f64,
@@ -2441,12 +2443,13 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                     let flags = ref_feats
                         .get(i)
                         .map_or(0, |rf| candidate_patch_flags(&global_best_genome, section_filter, rf, false));
-                    cand_feats.push(compute_audio_features_with_flags(
+                    cand_feats.push(compute_audio_features_with_peak(
                         &wav_c,
                         renderer.sr,
                         s.midi_pitch,
                         Some(s.gate_sec as f64),
                         ep_c,
+                        Some(raw_peak_c),
                         flags,
                     ));
                 }
@@ -2465,28 +2468,38 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                     global_best_loss = tot_canon;
                 }
             }
-            let (compact2, compact4) = finalize_compact(
+            let (mut compact2, mut compact4) = finalize_compact(
                 global_best_loss,
                 global_best_genome,
                 &cand_pool,
                 &scored_seeds,
                 &mut eval_cache,
             );
+            let max_note_frames = max_rendered_note_frames(samples, ref_feats, multispeed);
+            canonicalize_dead_vibrato(&mut global_best_genome, max_note_frames);
+            if let Some((_, ref mut g2)) = compact2 {
+                canonicalize_dead_vibrato(g2, max_note_frames);
+            }
+            if let Some((_, ref mut g4)) = compact4 {
+                canonicalize_dead_vibrato(g4, max_note_frames);
+            }
             let mut top_unique = Vec::with_capacity(top_k.max(1));
             if top_k > 1 {
                 let mut seen_top: HashSet<GenomeCacheKey> = HashSet::new();
-                for (_, g) in fine_pool {
+                for (_, mut g) in fine_pool {
                     if top_unique.len() >= top_k {
                         break;
                     }
+                    canonicalize_dead_vibrato(&mut g, max_note_frames);
                     if seen_top.insert(genome_cache_key(&g, voices_mode, multispeed)) {
                         top_unique.push(g);
                     }
                 }
-                for (_, g) in cand_pool {
+                for (_, mut g) in cand_pool {
                     if top_unique.len() >= top_k {
                         break;
                     }
+                    canonicalize_dead_vibrato(&mut g, max_note_frames);
                     if seen_top.insert(genome_cache_key(&g, voices_mode, multispeed)) {
                         top_unique.push(g);
                     }
@@ -2503,13 +2516,21 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
         }
     }
 
-    let (compact2, compact4) = finalize_compact(
+    let (mut compact2, mut compact4) = finalize_compact(
         global_best_loss,
         global_best_genome,
         &cand_pool,
         &scored_seeds,
         &mut eval_cache,
     );
+    let max_note_frames = max_rendered_note_frames(samples, ref_feats, multispeed);
+    canonicalize_dead_vibrato(&mut global_best_genome, max_note_frames);
+    if let Some((_, ref mut g2)) = compact2 {
+        canonicalize_dead_vibrato(g2, max_note_frames);
+    }
+    if let Some((_, ref mut g4)) = compact4 {
+        canonicalize_dead_vibrato(g4, max_note_frames);
+    }
     let mut top_unique = Vec::with_capacity(top_k.max(1));
     if top_k > 1 {
         let mut seen_top: HashSet<GenomeCacheKey> = HashSet::new();
@@ -2517,10 +2538,11 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
         if seen_top.insert(genome_cache_key(&global_best_genome, voices_mode, multispeed)) {
             top_unique.push(global_best_genome);
         }
-        for (_, g) in cand_pool {
+        for (_, mut g) in cand_pool {
             if top_unique.len() >= top_k {
                 break;
             }
+            canonicalize_dead_vibrato(&mut g, max_note_frames);
             let k = genome_cache_key(&g, voices_mode, multispeed);
             if seen_top.insert(k) {
                 top_unique.push(g);
@@ -3478,12 +3500,11 @@ pub(super) fn coordinate_descent_polish(
             .is_some_and(|cuda| cuda.has_gpu_feature_extraction());
     let use_par = should_use_rayon(opts.max_inner_threads);
 
+    let max_note_frames = max_rendered_note_frames(samples, ref_feats, multispeed);
+    let max_vd = max_note_frames.clamp(1, 220);
+    canonicalize_dead_vibrato(&mut best, max_note_frames);
+
     if coalesce_cuda {
-        let max_note_frames: i32 = samples
-            .iter()
-            .map(|s| (((s.gate_sec + 0.25) * 50.0) * (ms_scale.max(1.0) as f32)).ceil() as i32)
-            .max()
-            .unwrap_or(100);
         let default_lt = ((28.0 * ms_scale).round() as i32).clamp(2, 127) as u8;
         let pw_offsets = [
             -384i32, -256, -192, -128, -96, -64, -48, -32, -24, -16, -8, -4, 4, 8, 16, 24, 32,
@@ -3602,21 +3623,24 @@ pub(super) fn coordinate_descent_polish(
             }
             if best.vibdelay > 0 || best.has_vib != 0 {
                 let mut c_off = best;
-                c_off.has_vib = 0;
-                c_off.vibdelay = 0;
+                clear_vibrato(&mut c_off);
                 if c_off != best {
                     tagged.push((10, c_off));
                 }
                 let cur_vd = best.vibdelay as i32;
                 for &d in &[-8i32, -4, -2, 2, 4, 8] {
+                    let next_vd = (cur_vd + d).clamp(1, max_vd);
+                    if next_vd == cur_vd {
+                        continue;
+                    }
                     let mut c = best;
                     c.has_vib = 1;
-                    c.vibdelay = (cur_vd + d).clamp(1, 220) as u8;
+                    c.vibdelay = next_vd as u8;
                     if c != best {
                         tagged.push((10, c));
                     }
                 }
-                if (best.vibdelay as i32) < max_note_frames {
+                if (best.vibdelay as i32) <= max_note_frames {
                     for sh in 2u8..=7u8 {
                         let mut c = best;
                         c.vib_shift = sh;
@@ -3703,12 +3727,17 @@ pub(super) fn coordinate_descent_polish(
                 if let Some(g) = axis_best[10].1 {
                     combo_mod.has_vib = g.has_vib;
                     combo_mod.vibdelay = g.vibdelay;
+                    if g.has_vib == 0 && g.vibdelay == 0 {
+                        clear_vibrato(&mut combo_mod);
+                    }
                 }
-                if let Some(g) = axis_best[11].1 {
-                    combo_mod.vib_shift = g.vib_shift;
-                }
-                if let Some(g) = axis_best[12].1 {
-                    combo_mod.vib_cmp = g.vib_cmp;
+                if combo_mod.has_vib != 0 || combo_mod.vibdelay > 0 {
+                    if let Some(g) = axis_best[11].1 {
+                        combo_mod.vib_shift = g.vib_shift;
+                    }
+                    if let Some(g) = axis_best[12].1 {
+                        combo_mod.vib_cmp = g.vib_cmp;
+                    }
                 }
                 sanitize_pulsetable(&mut combo_mod);
 
@@ -3911,28 +3940,26 @@ pub(super) fn coordinate_descent_polish(
     }
 
     if best.vibdelay > 0 || best.has_vib != 0 {
-        let max_note_frames: i32 = samples
-            .iter()
-            .map(|s| (((s.gate_sec + 0.25) * 50.0) * (ms_scale.max(1.0) as f32)).ceil() as i32)
-            .max()
-            .unwrap_or(100);
         let cur_vd = best.vibdelay as i32;
         let mut vd_cands = Vec::with_capacity(7);
         {
             let mut c_off = best;
-            c_off.has_vib = 0;
-            c_off.vibdelay = 0;
+            clear_vibrato(&mut c_off);
             vd_cands.push(c_off);
         }
         for &d in &[-8i32, -4, -2, 2, 4, 8] {
+            let next_vd = (cur_vd + d).clamp(1, max_vd);
+            if next_vd == cur_vd {
+                continue;
+            }
             let mut c = best;
             c.has_vib = 1;
-            c.vibdelay = (cur_vd + d).clamp(1, 220) as u8;
+            c.vibdelay = next_vd as u8;
             vd_cands.push(c);
         }
         eval_axis(vd_cands, &mut best, &mut best_loss);
 
-        if (best.vibdelay > 0 || best.has_vib != 0) && (best.vibdelay as i32) < max_note_frames {
+        if (best.vibdelay > 0 || best.has_vib != 0) && (best.vibdelay as i32) <= max_note_frames {
             let vs_cands: Vec<SidGenome> = (2u8..=7u8)
                 .map(|sh| {
                     let mut c = best;
@@ -3954,6 +3981,7 @@ pub(super) fn coordinate_descent_polish(
         }
     }
 
+    canonicalize_dead_vibrato(&mut best, max_rendered_note_frames(samples, ref_feats, multispeed));
     (best_loss, best)
 }
 
@@ -4040,6 +4068,10 @@ pub fn focused_48k_coord_polish(
                         c.wt_note[0] = 0x00;
                     }
                     c.wt_wave[bi] = w;
+                    // Coupled (wave, note) reset: switching noise -> tonal must clear fixed-pitch noise note >= 0x81
+                    if (w & 0x80) == 0 && c.wt_note[bi] >= 0x81 {
+                        c.wt_note[bi] = 0x00;
+                    }
                     sanitize_pulsetable(&mut c);
                     finalize_adsr(&mut c);
                     if c != best {
@@ -4143,7 +4175,9 @@ pub fn focused_48k_coord_polish(
                         combo_all.wt_loop = -1;
                         combo_all.wt_note[0] = 0x00;
                     }
-                    combo_all.wt_wave[bi] = g.wt_wave[bi.min((g.wt_len as usize).saturating_sub(1))];
+                    let src_bi = bi.min((g.wt_len as usize).saturating_sub(1));
+                    combo_all.wt_wave[bi] = g.wt_wave[src_bi];
+                    combo_all.wt_note[bi] = g.wt_note[src_bi];
                 }
                 if let Some(g) = axis_best[5].1 {
                     combo_all.pt_init = g.pt_init;
@@ -4207,6 +4241,9 @@ pub fn focused_48k_coord_polish(
                     c.wt_note[0] = 0x00;
                 }
                 c.wt_wave[bi] = w;
+                if (w & 0x80) == 0 && c.wt_note[bi] >= 0x81 {
+                    c.wt_note[bi] = 0x00;
+                }
                 sanitize_pulsetable(&mut c);
                 finalize_adsr(&mut c);
                 c
@@ -4275,6 +4312,7 @@ pub fn focused_48k_coord_polish(
         }
     }
 
+    canonicalize_dead_vibrato(&mut best, max_rendered_note_frames(samples, ref_feats, multispeed));
     (best_loss, best)
 }
 

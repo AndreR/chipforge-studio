@@ -55,6 +55,21 @@ impl CudaResidEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn render_fused_batch_with_peaks_ex(
+        &self,
+        _jobs: &[GpuNoteJob],
+        _n_frames: usize,
+        _samples_per_frame: usize,
+        _n_out_samples: usize,
+        _sample_rate: u32,
+        _is_6581: bool,
+        _aa_decimation: bool,
+        _peak_norm: bool,
+    ) -> Result<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>), String> {
+        Err("CUDA backend is only available on Windows".to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_filter_grid_batch(
         &self,
         _dry_wav: &[f32],
@@ -81,7 +96,7 @@ impl CudaResidEngine {
         _aa_decimation: bool,
         _trim_test_f0: bool,
         _peak_norm: bool,
-    ) -> Result<Vec<Vec<f32>>, String> {
+    ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
         Err("CUDA backend is only available on Windows".to_string())
     }
 
@@ -197,6 +212,7 @@ impl CudaResidEngine {
         _layer_jobs: &[GpuNoteJob],
         _fixed_wavs: &[&[f32]],
         _fixed_peaks: &[f32],
+        _fixed_raw_peaks: &[f32],
         _mixes: &[CrossSidMixSpec],
         _n_frames: usize,
         _samples_per_frame: usize,
@@ -215,6 +231,7 @@ impl CudaResidEngine {
         _layer_jobs: &[GpuNoteJob],
         _fixed_wavs: &[&[f32]],
         _fixed_peaks: &[f32],
+        _fixed_raw_peaks: &[f32],
         _mixes: &[CrossSidMixSpec],
         _patch_flags: Option<&[u32]>,
         _n_frames: usize,
@@ -257,7 +274,7 @@ impl CudaResidEngine {
         &self,
         _jobs: Vec<GpuNoteJob>,
         _meta: MicroBatchMeta,
-    ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
+    ) -> Result<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>), String> {
         Err("CUDA backend is only available on Windows".to_string())
     }
 
@@ -268,6 +285,8 @@ impl CudaResidEngine {
     pub fn has_shared_filter_gpu(&self) -> bool {
         false
     }
+
+    pub fn release_idle_vram(&self) {}
 
     pub fn upload_ref_features(&self, _ref_feats: &[AudioFeatures]) -> Result<RefFeaturesHandle, String> {
         Err("CUDA backend is only available on Windows".to_string())
@@ -352,6 +371,7 @@ impl CudaResidEngine {
         _layer_jobs: &[GpuNoteJob],
         _fixed_wavs: &[&[f32]],
         _fixed_peaks: &[f32],
+        _fixed_raw_peaks: &[f32],
         _mixes: &[CrossSidMixSpec],
         _ref_handle: &RefFeaturesHandle,
         _genomes: &[SidGenome],
@@ -472,6 +492,7 @@ impl CudaResidEngine {
         &self,
         _fixed_wavs: &[&[f32]],
         _fixed_peaks: &[f32],
+        _fixed_raw_peaks: &[f32],
         _n_out_samples: usize,
         _sample_rate: u32,
     ) -> Result<VramStftBank, String> {

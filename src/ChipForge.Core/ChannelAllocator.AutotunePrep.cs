@@ -9,6 +9,7 @@ public static partial class ChannelAllocator
         List<(int R0, int R1)> AutotuneSecs,
         Dictionary<(int SecId, string ProgKey), int>? ChipAffinityMap,
         int PercReservedCh,
+        bool[]? Ch7DrumDemand,
         Dictionary<int, int> SecMaskById,
         Dictionary<int, Dictionary<int, int>> SecMaskByChipId
     );
@@ -34,10 +35,12 @@ public static partial class ChannelAllocator
         bool autotune,
         int? autotuneMaxClusters,
         IAutotuneHook? autotuneHook,
-        AutotuneResult? autotuneCache)
+        AutotuneResult? autotuneCache,
+        bool noMasterVol = false,
+        bool allowClassicFallback = true)
     {
         AutotuneResult? autotuneRes = null;
-        if (autotuneHook is ChipForge.Core.SidFont.SidFontAutotuneHook sfHook)
+        if (allowClassicFallback && autotuneHook is ChipForge.Core.SidFont.SidFontAutotuneHook sfHook)
         {
             bool allowFilt = !string.Equals(filterRouting, "off", StringComparison.OrdinalIgnoreCase);
             sfHook.ApplyComboOverrides(instruments, tables, chipModels, allowFilt, multispeed);
@@ -69,7 +72,8 @@ public static partial class ChannelAllocator
                     layering && maxRamBytes is null,
                     autotuneMaxClusters,
                     autotuneCache?.State,
-                    autotuneCache is not null && autotuneCache.State is null
+                    autotuneCache is not null && autotuneCache.State is null,
+                    noMasterVol
                 );
                 autotuneRes = autotuneHook.AutotuneSongInstruments(req);
                 if (autotuneCache is not null && autotuneRes.State is not null)
@@ -86,8 +90,10 @@ public static partial class ChannelAllocator
             }
         }
 
-        var cantabileSlurInsts = new HashSet<int> { 1, 2, 3, 4, 5, 10, 11, 12, 13, 18, 19, 20, 29, 30, 31, 32, 40, 41, 43, 44, 50, 51 };
-        if (autotune)
+        var cantabileSlurInsts = allowClassicFallback
+            ? new HashSet<int> { 1, 2, 3, 4, 5, 10, 11, 12, 13, 18, 19, 20, 29, 30, 31, 32, 40, 41, 43, 44, 50, 51 }
+            : new HashSet<int>();
+        if (autotune || !allowClassicFallback)
         {
             for (int iIdx = 1; iIdx <= instruments.Count; iIdx++)
             {
@@ -125,6 +131,49 @@ public static partial class ChannelAllocator
         var autotuneSecs = autotuneRes?.Sections ?? [];
         var chipAffinityMap = (autotune && numSids >= 2) ? autotuneRes?.ChipAffinityMap : null;
         int percReservedCh = (numSids >= 3 && percEvents.Count >= 8) ? 8 : -1;
+        bool[]? ch7DrumDemand = null;
+        if (numSids >= 3 && percEvents.Count >= 8)
+        {
+            static int GetDrumSpanRows(int pr) =>
+                (GmPrograms.Timpani.Contains(pr) || pr == 118 || pr == GmPrograms.PercSnare
+                    || pr == GmPrograms.PercCymbal || GmPrograms.HighBells.Contains(pr)) ? 2 : 1;
+
+            int maxPercRow = 0;
+            foreach (var pev in percEvents)
+            {
+                if (pev.R0 < 0)
+                    continue;
+                int endR = pev.R0 + GetDrumSpanRows(pev.Prog);
+                if (endR > maxPercRow)
+                    maxPercRow = endR;
+            }
+            if (maxPercRow > 0)
+            {
+                var streamsByRow = new Dictionary<int, HashSet<int>>();
+                foreach (var pev in percEvents)
+                {
+                    if (pev.R0 < 0)
+                        continue;
+                    int streamKey = pev.RawDrumNote is { } dn ? (dn << 8) | (pev.DrumKit & 0xFF) : -(pev.Prog + 1);
+                    int endR = Math.Min(maxPercRow, pev.R0 + GetDrumSpanRows(pev.Prog));
+                    for (int rr = pev.R0; rr < endR; rr++)
+                    {
+                        if (!streamsByRow.TryGetValue(rr, out var set))
+                        {
+                            set = [];
+                            streamsByRow[rr] = set;
+                        }
+                        set.Add(streamKey);
+                    }
+                }
+                ch7DrumDemand = new bool[maxPercRow];
+                foreach (var (rr, set) in streamsByRow)
+                {
+                    if (set.Count >= 2)
+                        ch7DrumDemand[rr] = true;
+                }
+            }
+        }
         var secFtMapInit = autotune ? autotuneRes?.SectionFtPtrs : null;
         var secFtMapByChipInit = autotune ? autotuneRes?.SectionFtPtrsByChip : null;
         var secMaskById = new Dictionary<int, int>();
@@ -170,6 +219,7 @@ public static partial class ChannelAllocator
             autotuneSecs,
             chipAffinityMap,
             percReservedCh,
+            ch7DrumDemand,
             secMaskById,
             secMaskByChipId);
     }
@@ -205,6 +255,7 @@ public static partial class ChannelAllocator
         {
             if (ins.Id == primaryOrAnyInstId)
                 baseRule = ins.AutoVariantRule;
+            if (ins.DrumLayerInstId > 0) subLayerIds.Add(ins.DrumLayerInstId);
             if (ins.DualLayerInstId > 0) subLayerIds.Add(ins.DualLayerInstId);
             if (ins.ExtraLayers is { Count: > 0 })
             {
@@ -263,7 +314,7 @@ public static partial class ChannelAllocator
         if (autotuneRes is { EventInstMap: { Count: > 0 } evMap } && evMap.TryGetValue(evCand.Id, out int evInst))
             return (evInst, evInst);
 
-        string pkC = MakeProgKey(evCand.Progs);
+        string pkC = SidFont.SidFontPostOptimizer.BuildProgKey(evCand);
         int dbC = MidiParser.QuantizeDurationToMusicalBin(Math.Max(1, evCand.R1 - evCand.R0), secPerRow);
         string stC = dbC <= 3 ? "short" : "long";
         int localCh = MusicMath.Mod(chCand, 3);
@@ -297,20 +348,24 @@ public static partial class ChannelAllocator
         int baseInstId,
         int[] ivsT,
         int stepF,
+        double msAlloc,
         bool autotune,
         List<InstrumentDef> instruments,
         SongTables tables,
         Dictionary<int, int> instMaxWtRel,
-        Dictionary<(int BaseInstId, string IvsKey, int StepF), int> autotunedChordCache,
-        int maxAutotunedChords)
+        Dictionary<(int BaseInstId, string IvsKey, int StepF, bool IsOneShot), int> autotunedChordCache,
+        int maxAutotunedChords,
+        bool isOneShotRoll = false)
     {
         if (!autotune || baseInstId < 1 || baseInstId > instruments.Count)
             return null;
         var baseIns = instruments[baseInstId - 1];
         if (!baseIns.IsAutotunedMelodic)
             return null;
+        int maxArpStepF = Math.Max(1, MusicMath.RoundToInt(msAlloc));
+        int sf = Math.Clamp(stepF, 1, Math.Min(15, maxArpStepF));
         string ivsKey = string.Join(",", ivsT);
-        var key = (baseInstId, ivsKey, stepF);
+        var key = (baseInstId, ivsKey, sf, isOneShotRoll);
         if (autotunedChordCache.TryGetValue(key, out int cached))
             return cached;
         if (autotunedChordCache.Count >= maxAutotunedChords)
@@ -335,22 +390,30 @@ public static partial class ChannelAllocator
                 ? (byte)(Gt2Constants.WavePulse | Gt2Constants.WaveGate)
                 : (byte)(Gt2Constants.WaveSaw | Gt2Constants.WaveGate);
         }
+        // Ensure a gate-off loop byte (e.g. 0x40) in the source wavetable never produces a silent arpeggio.
+        sustW |= Gt2Constants.WaveGate;
 
         byte d0 = (byte)ivsT[0];
         byte d1 = (byte)ivsT[1];
         byte? d2 = ivsT.Length >= 3 ? (byte)ivsT[2] : null;
         var rowsC = new List<(byte W, byte R)>();
-        int sf = Math.Max(1, Math.Min(15, stepF));
-        rowsC.Add((sustW, d0));
-        if (sf >= 2)
-            rowsC.Add(((byte)(sf - 1), d0));
-        rowsC.Add((sustW, d1));
-        if (d2 is { } d2Val)
+        void AppendChordTone(byte noteOff)
         {
-            if (sf >= 2)
-                rowsC.Add(((byte)(sf - 1), d1));
-            rowsC.Add((sustW, d2Val));
+            rowsC.Add((sustW, noteOff));
+            // GT2 wavetable delay byte D (0x00..0x0F) consumes D + 1 frames, so sf - 2 yields sf total frames.
+            if (sf >= 3)
+                rowsC.Add(((byte)(sf - 2), 0x80));
+            else if (sf == 2)
+                rowsC.Add((sustW, 0x80));
         }
+
+        AppendChordTone(d0);
+        AppendChordTone(d1);
+        if (d2 is { } d2Val)
+            AppendChordTone(d2Val);
+
+        if (instruments.Count >= byte.MaxValue || tables.WtL.Count + rowsC.Count + 1 > 245)
+            return null;
 
         int newWp = tables.WtL.Count + 1;
         foreach (var (lwC, rwC) in rowsC)
@@ -358,8 +421,10 @@ public static partial class ChannelAllocator
             tables.WtL.Add(lwC);
             tables.WtR.Add(rwC);
         }
+        // Explicit MIDI rolls stop cleanly on the top note (one-shot); simultaneous saturated chords
+        // loop over all chord tones (classic C64 50 Hz arpeggio) to preserve pitch-class harmony.
         tables.WtL.Add(Gt2Constants.TableEndJump);
-        tables.WtR.Add(0x00);
+        tables.WtR.Add(isOneShotRoll ? (byte)0x00 : (byte)newWp);
 
         string baseNm = string.IsNullOrEmpty(baseIns.Name) ? "Chord" : baseIns.Name.TrimEnd();
         string ivTag = $"+{d1}" + (d2 is { } d2v ? $"+{d2v}" : "");
@@ -374,11 +439,12 @@ public static partial class ChannelAllocator
             WtPtr = newWp,
             PtPtr = baseIns.PtPtr,
             FtPtr = baseIns.FtPtr,
-            StPtr = baseIns.StPtr,
-            VibDelay = baseIns.VibDelay,
+            StPtr = 0,
+            VibDelay = 0,
             GateTimer = baseIns.GateTimer,
             FirstWave = baseIns.FirstWave,
             IsChord = true,
+            PrimaryLayerVol = baseIns.PrimaryLayerVol,
         });
         instMaxWtRel[newId] = ivsT.Max();
         autotunedChordCache[key] = newId;

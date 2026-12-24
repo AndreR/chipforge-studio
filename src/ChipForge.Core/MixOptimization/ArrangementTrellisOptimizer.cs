@@ -152,18 +152,61 @@ public static class ArrangementTrellisOptimizer
                 continue;
 
             var pitches = trkEvs.Select(e => e.Pitch).OrderBy(p => p).ToArray();
-            var vels = trkEvs.Select(e => Math.Clamp(e.Vel, 1, 127)).OrderBy(v => v).ToArray();
-            var dyns = trkEvs.Select(e => Math.Clamp(e.Dyn, 0.05, 1.0)).OrderBy(d => d).ToArray();
             var gates = trkEvs.Select(e => Math.Max(1, e.R1 - e.R0) * safeSecPerRow).OrderBy(g => g).ToArray();
 
-            int mid = trkEvs.Count / 2;
+            static double WeightedMedian(IReadOnlyList<(double Val, double Weight)> items)
+            {
+                if (items.Count == 0)
+                    return 0.0;
+                var sorted = items.OrderBy(x => x.Val).ToArray();
+                double totalW = sorted.Sum(x => x.Weight);
+                if (totalW <= 0.0)
+                    return sorted[sorted.Length / 2].Val;
+                double half = totalW * 0.5;
+                double acc = 0.0;
+                for (int i = 0; i < sorted.Length; i++)
+                {
+                    acc += sorted[i].Weight;
+                    if (acc >= half)
+                        return sorted[i].Val;
+                }
+                return sorted[^1].Val;
+            }
+
+            var pitchW = new List<(double Val, double Weight)>(trkEvs.Count);
+            var velW = new List<(double Val, double Weight)>(trkEvs.Count);
+            var dynW = new List<(double Val, double Weight)>(trkEvs.Count);
+            foreach (var ev in trkEvs)
+            {
+                double gSec = Math.Max(1, ev.R1 - ev.R0) * safeSecPerRow;
+                double dVal = Math.Clamp(ev.Dyn, 0.08, 1.0);
+                double w = gSec * dVal;
+                pitchW.Add((ev.Pitch, w));
+                velW.Add((Math.Clamp(ev.Vel, 1, 127), w));
+                dynW.Add((dVal, w));
+            }
+
             int minPitch = pitches[0];
-            int medPitch = pitches[mid];
+            int medPitch = (int)Math.Round(WeightedMedian(pitchW));
             int maxPitch = pitches[^1];
-            int medVel = vels[mid];
-            double medDyn = dyns[mid];
-            double medGate = gates[mid];
+            int medVel = Math.Clamp((int)Math.Round(WeightedMedian(velW)), 1, 127);
+            double medDyn = Math.Clamp(WeightedMedian(dynW), 0.08, 1.0);
+            // Keep medGate unweighted so occasional long-tail notes still trigger NeedsLongGateCheck
+            // while sameDurationBucket prevents forceUnified from merging distinct duration buckets.
+            double medGate = Math.Max(0.05, gates[gates.Length / 2]);
+            double p85Gate = gates[(int)Math.Floor(0.85 * (gates.Length - 1))];
             double maxGate = gates[^1];
+            double totalGateWeight = 0.0;
+            double sustainedGateWeight = 0.0;
+            for (int ei = 0; ei < trkEvs.Count; ei++)
+            {
+                double gSec = Math.Max(1, trkEvs[ei].R1 - trkEvs[ei].R0) * safeSecPerRow;
+                totalGateWeight += gSec;
+                if (gSec >= 0.45)
+                    sustainedGateWeight += gSec;
+            }
+            bool hasGenuineSustainedNotes = p85Gate >= 0.45
+                || (maxGate >= 0.45 && totalGateWeight > 0.0 && (sustainedGateWeight / totalGateWeight) >= 0.25);
 
             int domProg = trkEvs
                 .GroupBy(e => e.Prog)
@@ -242,7 +285,7 @@ public static class ArrangementTrellisOptimizer
                 var resCell = SidFontStack.ResolveCell(entry, vr, vd, vv, va);
                 if (resCell is null)
                     continue;
-                var tierSel = SidFontStack.SelectBestTier(
+                var tierSel = SidFontAutotuneHook.SelectExportableBestTier(
                     resCell.Value.Cell,
                     maxVoices,
                     effChips,
@@ -273,18 +316,19 @@ public static class ArrangementTrellisOptimizer
 
             if (resolvedCells.TryGetValue(unifiedKey, out basePair))
             {
-                var baseLayer = basePair.Tier.Layers.Count > 0 ? basePair.Tier.Layers[0] : null;
                 foreach (var (vk, (cell, tier)) in resolvedCells)
                 {
                     if (string.Equals(vk, unifiedKey, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    double lossDelta = ResolveCrossEvalDelta(entry, unifiedKey, basePair.Tier, vk, tier);
+                    double lossDelta = FilterMaskAndCoherencePrimitives.ResolveCrossEvalDelta(entry, unifiedKey, basePair.Tier, vk, tier);
                     double lufsA = basePair.Tier.LoudnessDb ?? basePair.Cell.LoudnessDb;
                     double lufsB = tier.LoudnessDb ?? cell.LoudnessDb;
                     double lufsDelta = Math.Abs(lufsA - lufsB);
 
-                    bool timbreMismatch = HasSeamDiscontinuity(basePair.Tier, tier);
+                    double seamDist = FilterMaskAndCoherencePrimitives.ComputePatchSeamDistance(basePair.Tier, tier);
+                    bool timbreMismatch = seamDist >= 0.65
+                        || FilterMaskAndCoherencePrimitives.HasEnvelopeOrPitchDiscontinuity(basePair.Tier, tier);
 
                     if (lufsDelta > 3.5)
                         timbreMismatch = true;
@@ -294,7 +338,7 @@ public static class ArrangementTrellisOptimizer
                     if (timbreMismatch)
                         hasTimbralDiscontinuity = true;
 
-                    double seamScore = lossDelta + (lufsDelta > 3.5 ? 0.25 * (lufsDelta - 3.5) : 0.0) + (timbreMismatch ? 0.4 : 0.0);
+                    double seamScore = lossDelta + (lufsDelta > 3.5 ? 0.25 * (lufsDelta - 3.5) : 0.0) + 0.4 * seamDist;
                     if (seamScore > worstSeamScore)
                     {
                         worstSeamScore = seamScore;
@@ -328,8 +372,19 @@ public static class ArrangementTrellisOptimizer
             if (resolvedCells.TryGetValue(unifiedKey, out basePair))
             {
                 hasLateTailMod = HasLateTailModulationRisk(basePair.Tier);
+                static bool IsAllZeroSustain(SidFontTier tier) =>
+                    tier.Layers.Count > 0 && tier.Layers.All(l =>
+                    {
+                        var g = l.ResolveGenome();
+                        return ((FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(in g).Sr >> 4) & 0x0F) == 0;
+                    });
 
-                if (maxGate > cellTestedGate * 1.35)
+                bool shortPluckWithSustainedNotes =
+                    string.Equals(uDur, "short", StringComparison.OrdinalIgnoreCase)
+                    && IsAllZeroSustain(basePair.Tier)
+                    && hasGenuineSustainedNotes;
+
+                if (maxGate > cellTestedGate * 1.35 || shortPluckWithSustainedNotes)
                 {
                     bool upgradedCell = false;
                     string[] longerDurs = uDur switch
@@ -348,20 +403,27 @@ public static class ArrangementTrellisOptimizer
                         if (!string.Equals(candRes.Value.Cell.Duration, candDur, StringComparison.OrdinalIgnoreCase))
                             continue;
 
-                        var candSel = SidFontStack.SelectBestTier(
+                        var candSel = SidFontAutotuneHook.SelectExportableBestTier(
                             candRes.Value.Cell, maxVoices, effChips, filterAllowed, 16, trkOv?.SidFontTierKind);
                         if (candSel is null || candSel.Tier.Layers.Count == 0 || basePair.Tier.Layers.Count == 0)
                             continue;
 
-                        bool compatible = !HasSeamDiscontinuity(basePair.Tier, candSel.Tier)
-                            && Math.Abs(candSel.Tier.Loss - basePair.Tier.Loss) <= 0.15f;
+                        bool candHasSustain = !IsAllZeroSustain(candSel.Tier);
+                        bool pluckToSustainUpgrade = shortPluckWithSustainedNotes && candHasSustain;
+                        double seamDist = FilterMaskAndCoherencePrimitives.ComputePatchSeamDistance(basePair.Tier, candSel.Tier);
+                        bool compatible = pluckToSustainUpgrade
+                            // Allow the intentional zero-sustain->sustaining envelope jump while blocking unrelated wave/filter/mod jumps.
+                            ? (candSel.Tier.Loss <= basePair.Tier.Loss + 0.22f && seamDist < 1.25)
+                            : (seamDist < 0.65 && Math.Abs(candSel.Tier.Loss - basePair.Tier.Loss) <= 0.15f);
                         if (compatible)
                         {
                             unifiedKey = SidFontCellKey.Format(uReg, candDur, uVel, uArt);
                             cellTestedGate = candTested;
                             basePair = (candRes.Value.Cell, candSel.Tier);
                             hasLateTailMod = HasLateTailModulationRisk(candSel.Tier);
-                            if (maxGate <= cellTestedGate * 1.35)
+                            if (candHasSustain)
+                                shortPluckWithSustainedNotes = false;
+                            if (maxGate <= cellTestedGate * 1.35 && !shortPluckWithSustainedNotes)
                             {
                                 upgradedCell = true;
                                 break;
@@ -497,12 +559,27 @@ public static class ArrangementTrellisOptimizer
                 useLoadedInstrumentsOnly,
                 out var phraseBaselineOpts);
 
-            baselineStates.Add(EvaluateBaselinePhraseState(phrase, phraseBaselineOpts, safeNumSids, effChips));
+            var baselineState = EvaluateBaselinePhraseState(
+                phrase,
+                phraseBaselineOpts,
+                safeNumSids,
+                effChips,
+                audibilityMode,
+                maxRamBytes,
+                voiceAlloc,
+                preferTrackOverrides,
+                useLoadedInstrumentsOnly,
+                stereoStage);
+            baselineStates.Add(baselineState);
 
-            var states = GeneratePhraseStates(phrase, trackOpts, safeNumSids, effChips, allowDynamicMasterVol, audibilityMode, maxRamBytes, voiceAlloc);
+            var states = GeneratePhraseStates(phrase, trackOpts, safeNumSids, effChips, allowDynamicMasterVol, audibilityMode, maxRamBytes, voiceAlloc, stereoStage);
             if (states.Count == 0)
             {
-                states.Add(BuildFallbackPhraseState(phrase, trackOpts, safeNumSids, effChips, allowDynamicMasterVol, audibilityMode, maxRamBytes, voiceAlloc));
+                states.Add(BuildFallbackPhraseState(phrase, trackOpts, safeNumSids, effChips, allowDynamicMasterVol, audibilityMode, maxRamBytes, voiceAlloc, stereoStage));
+            }
+            if (!states.Any(s => AreEquivalentPhraseStates(s, baselineState)))
+            {
+                states.Add(baselineState);
             }
             phraseCandidates.Add(states);
         }
@@ -654,7 +731,10 @@ public static class ArrangementTrellisOptimizer
         int[] LayerBaseS,
         int[] LayerVoiceCosts,
         string[] RequiredLayerChips,
-        string CellKey)
+        string CellKey,
+        bool[] LayerHasNoise,
+        bool IsMeasuredDepCost = false,
+        SidFontTier? ResolvedTier = null)
     {
         public bool AnyLayerNeedsFilter => LayerNeedsFilter.Any(f => f);
     }
@@ -664,6 +744,7 @@ public static class ArrangementTrellisOptimizer
         Dictionary<int, int> TrackPrimaryChips,
         Dictionary<int, int[]> TrackLayerChips,
         Dictionary<int, string> TrackCellKeys,
+        Dictionary<int, SidFontTier?> TrackResolvedTiers,
         Dictionary<int, byte> ChipMasterVols,
         Dictionary<int, double> ChipVolMismatchLoss,
         Dictionary<int, ChipFilterDecision> ChipFilters,
@@ -677,7 +758,8 @@ public static class ArrangementTrellisOptimizer
         int BaseS,
         bool NeedsFilter,
         NativeFilterSpec FilterSpec,
-        bool HasActiveSweep);
+        bool HasActiveSweep,
+        bool HasNoise);
 
     private readonly record struct BeamNode(
         PhraseState State,
@@ -743,25 +825,49 @@ public static class ArrangementTrellisOptimizer
                     entry = sidFontStack.ResolveGmProgram(ambStats.DominantProgram, "mid", "long", "mid", "retrigger", multispeed)?.Entry;
             }
 
-            SidFontCell? cell = null;
+            SidFontCell? localCell = null;
+            SidFontCell? unifiedCell = null;
             string resolvedCellKey = analysis?.UnifiedCellKey ?? "mid/long/mid/retrigger";
+            string unifiedCellKey = resolvedCellKey;
             if (entry is not null)
             {
-                // H2: When UnifyToSingleCell == false, resolve this phrase's own local cell instead of forcing UnifiedCellKey.
-                string targetKey = (analysis is not null && analysis.UnifyToSingleCell && !string.IsNullOrWhiteSpace(analysis.UnifiedCellKey))
-                    ? analysis.UnifiedCellKey
-                    : SidFontCellKey.Format(
-                        SidFontAutotuneHook.ClassifyRegister(ambStats.MedianPitch, entry.RegisterAnchors),
-                        SidFontAutotuneHook.ClassifyDuration(ambStats.MedianGateSec),
-                        SidFontAutotuneHook.ClassifyVelocity(ambStats.MedianVel, ambStats.MedianDyn),
-                        ambStats.IsLegatoDominant ? "legato" : "retrigger");
+                string rawLocalKey = SidFontCellKey.Format(
+                    SidFontAutotuneHook.ClassifyRegister(ambStats.MedianPitch, entry.RegisterAnchors),
+                    SidFontAutotuneHook.ClassifyDuration(ambStats.MedianGateSec),
+                    SidFontAutotuneHook.ClassifyVelocity(ambStats.MedianVel, ambStats.MedianDyn),
+                    ambStats.IsLegatoDominant ? "legato" : "retrigger");
 
-                resolvedCellKey = targetKey;
-                if (SidFontCellKey.TryParse(targetKey, out string r, out string d, out string v, out string a))
+                if (SidFontCellKey.TryParse(rawLocalKey, out string lr, out string ld, out string lv, out string la))
                 {
-                    cell = SidFontStack.ResolveCell(entry, r, d, v, a)?.Cell;
-                    if (cell is not null)
-                        resolvedCellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
+                    localCell = SidFontStack.ResolveCell(entry, lr, ld, lv, la)?.Cell;
+                    if (localCell is not null)
+                        resolvedCellKey = SidFontCellKey.Format(localCell.Register, localCell.Duration, localCell.VelocityBand, localCell.Articulation);
+                    else
+                        resolvedCellKey = rawLocalKey;
+                }
+
+                if (analysis is not null && !string.IsNullOrWhiteSpace(analysis.UnifiedCellKey)
+                    && SidFontCellKey.TryParse(analysis.UnifiedCellKey, out string ur, out string ud, out string uv, out string ua))
+                {
+                    unifiedCell = SidFontStack.ResolveCell(entry, ur, ud, uv, ua)?.Cell;
+                    if (unifiedCell is not null)
+                        unifiedCellKey = SidFontCellKey.Format(unifiedCell.Register, unifiedCell.Duration, unifiedCell.VelocityBand, unifiedCell.Articulation);
+                }
+
+                // NEVER force-unify across distinct Duration buckets (e.g. short pluck vs. long sustain),
+                // so a sustained melody is never collapsed onto a short/SR=02 variant.
+                bool sameDurationBucket = localCell is not null && unifiedCell is not null
+                    && string.Equals(localCell.Duration, unifiedCell.Duration, StringComparison.OrdinalIgnoreCase);
+                bool forceUnified = analysis is not null
+                    && analysis.UnifyToSingleCell
+                    && !analysis.HasTimbralDiscontinuity
+                    && sameDurationBucket
+                    && unifiedCell is not null
+                    && unifiedCell.Tiers.Count > 0;
+                if (forceUnified || (localCell is null && unifiedCell is not null))
+                {
+                    localCell = unifiedCell;
+                    resolvedCellKey = unifiedCellKey;
                 }
             }
 
@@ -784,8 +890,7 @@ public static class ArrangementTrellisOptimizer
 
                 foreach (var bi in baselineInstruments)
                 {
-                    if (bi.Id < 1 || subLayerIds.Contains(bi.Id) || bi.IsChord || bi.IsAutotunedPerc
-                        || GmPrograms.PercussionTransientInsts.Contains(bi.Id)
+                    if (bi.Id < 1 || subLayerIds.Contains(bi.Id) || bi.IsChord || bi.IsPercussion
                         || (bi.Name?.StartsWith("Slot #", StringComparison.Ordinal) ?? false))
                     {
                         continue;
@@ -816,6 +921,7 @@ public static class ArrangementTrellisOptimizer
                     var needsF = new bool[totalVoices];
                     var fSpecs = new NativeFilterSpec[totalVoices];
                     var hasSweep = new bool[totalVoices];
+                    var hasNoise = new bool[totalVoices];
                     for (int li = 0; li < totalVoices; li++)
                     {
                         var (ld, _, lv) = layerDefs[li];
@@ -825,6 +931,7 @@ public static class ArrangementTrellisOptimizer
                         needsF[li] = lf.FiltEnabled != 0 && filterAllowed;
                         fSpecs[li] = lf;
                         hasSweep[li] = lf.FiltEnvTicks > 0;
+                        hasNoise[li] = FilterMaskAndCoherencePrimitives.HasNoiseWaveform(in lg);
                     }
 
                     bool directMatch = (baseInst is not null && baseInst.Id == bi.Id)
@@ -852,21 +959,23 @@ public static class ArrangementTrellisOptimizer
                         LayerBaseS: baseS,
                         LayerVoiceCosts: [.. Enumerable.Repeat(1, totalVoices)],
                         RequiredLayerChips: new string[totalVoices],
-                        CellKey: $"loaded:{bi.Id}"));
+                        CellKey: $"loaded:{bi.Id}",
+                        LayerHasNoise: hasNoise,
+                        IsMeasuredDepCost: false));
                 }
             }
-            else if (cell is not null && cell.Tiers.Count > 0)
+            else if (entry is not null && localCell is not null && localCell.Tiers.Count > 0)
             {
                 float dryLoss = float.PositiveInfinity;
                 float filtLoss = float.PositiveInfinity;
-                foreach (var t in cell.Tiers)
+                foreach (var t in localCell.Tiers)
                 {
-                    if (!IsTierCompatibleWithChipModels(t, chipModels))
+                    if (!IsTierCompatibleWithChipModels(t, chipModels) || SidFontAutotuneHook.IsUnexportableRingSyncTier(t))
                         continue;
                     if (string.Equals(t.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase))
-                        dryLoss = Math.Min(dryLoss, t.Loss);
+                        dryLoss = Math.Min(dryLoss, SidFontQualityGate.ComputeCompositeScore(t));
                     else if (string.Equals(t.Kind, SidFontTierKinds.Filtered1v, StringComparison.OrdinalIgnoreCase))
-                        filtLoss = Math.Min(filtLoss, t.Loss);
+                        filtLoss = Math.Min(filtLoss, SidFontQualityGate.ComputeCompositeScore(t));
                 }
 
                 double fallbackDeprivation = (float.IsFinite(dryLoss) && float.IsFinite(filtLoss))
@@ -876,10 +985,11 @@ public static class ArrangementTrellisOptimizer
                 string? preferredKind = (preferTrackOverrides && !string.IsNullOrWhiteSpace(trkOv?.SidFontTierKind))
                     ? trkOv.SidFontTierKind.Trim()
                     : null;
-                bool hasPreferredCompatibleTier = preferredKind is not null && cell.Tiers.Any(t =>
+                bool hasPreferredCompatibleTier = preferredKind is not null && localCell.Tiers.Any(t =>
                     string.Equals(t.Kind, preferredKind, StringComparison.OrdinalIgnoreCase)
                     && t.Layers.Count > 0
                     && (!t.NeedsFilter || filterAllowed)
+                    && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                     && IsTierCompatibleWithChipModels(t, chipModels));
 
                 foreach (string kind in CandidateTierOrder)
@@ -896,11 +1006,14 @@ public static class ArrangementTrellisOptimizer
                     if (kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid4v && numSids < 2) continue;
                     if (kind == SidFontTierKinds.Filtered1v && !filterAllowed) continue;
 
-                    var tier = cell.Tiers
+                    var tier = localCell.Tiers
                         .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
+                            && t.Layers.Count > 0
                             && (!t.NeedsFilter || filterAllowed)
+                            && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
                             && IsTierCompatibleWithChipModels(t, chipModels))
-                        .OrderBy(t => t.Loss)
+                        .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                        .ThenBy(t => t.Loss)
                         .FirstOrDefault();
                     if (tier is null || tier.Layers.Count == 0)
                         continue;
@@ -912,57 +1025,17 @@ public static class ArrangementTrellisOptimizer
                     if (spread == 1 && voices > 3)
                         continue;
 
-                    int layerCount = tier.Layers.Count;
-                    var layerNeedsFilt = new bool[layerCount];
-                    var layerFilters = new NativeFilterSpec[layerCount];
-                    var layerSweeps = new bool[layerCount];
-                    var vols = new byte[layerCount];
-                    var baseSs = new int[layerCount];
-                    var layerVoiceCosts = new int[layerCount];
-                    var reqChips = new string[layerCount];
-
-                    for (int li = 0; li < layerCount; li++)
-                    {
-                        var layer = tier.Layers[li];
-                        var g = layer.ResolveGenome();
-                        var lf = (filterAllowed && tier.NeedsFilter) ? layer.ResolveFilter() : default;
-                        bool lNeedsFilt = lf.FiltEnabled != 0;
-                        layerNeedsFilt[li] = lNeedsFilt;
-                        layerFilters[li] = lNeedsFilt ? lf : default;
-                        layerSweeps[li] = lNeedsFilt && (lf.FiltEnvTicks > 0 || lf.FiltLfoTicks > 0 || lf.FiltStage2Delay > 0 || lf.FtLen > 2);
-                        vols[li] = Math.Clamp(layer.LayerVol, (byte)1, (byte)15);
-                        baseSs[li] = (g.Sr >> 4) & 0x0F;
-                        layerVoiceCosts[li] = (spread > 1 && layer.HasModBits()) ? 2 : 1;
-                        reqChips[li] = !string.IsNullOrWhiteSpace(layer.Chip)
-                            ? layer.Chip
-                            : (li < tier.Chips.Count ? tier.Chips[li] : string.Empty);
-                    }
-
-                    bool anyNeedsFilt = tier.NeedsFilter && layerNeedsFilt.Any(f => f);
+                    float tierScore = SidFontQualityGate.ComputeCompositeScore(tier);
+                    bool anyNeedsFilt = tier.NeedsFilter && filterAllowed && tier.Layers.Any(l => l.ResolveFilter().FiltEnabled != 0);
                     double depCost = anyNeedsFilt
-                        ? (float.IsFinite(dryLoss) ? Math.Max(0.02, dryLoss - tier.Loss) : fallbackDeprivation)
+                        ? (float.IsFinite(dryLoss) ? Math.Max(0.02, dryLoss - tierScore) : fallbackDeprivation)
                         : 0.0;
 
-                    options.Add(new TrackTierOption(
-                        TrackIndex: trk,
-                        Prominence: prom,
-                        TierKind: tier.Kind,
-                        TotalVoices: voices,
-                        ChipSpread: spread,
-                        FixedChipHint: -1,
-                        Loss: tier.Loss,
-                        FilterDeprivationCost: depCost,
-                        LayerNeedsFilter: layerNeedsFilt,
-                        LayerFilters: layerFilters,
-                        LayerHasActiveSweep: layerSweeps,
-                        LayerVols: vols,
-                        LayerBaseS: baseSs,
-                        LayerVoiceCosts: layerVoiceCosts,
-                        RequiredLayerChips: reqChips,
-                        CellKey: resolvedCellKey));
+                    options.Add(BuildTrackTierOptionFromSidFontTier(
+                        trk, prom, tier, resolvedCellKey, numSids, filterAllowed, tierScore, depCost));
                 }
 
-                // Always guarantee a dry_1v fallback option even if cell lacked explicit dry_1v tier.
+                // Always guarantee a dry_1v fallback option on the local cell even if it lacked an explicit dry_1v tier.
                 if (!options.Any(o => !o.AnyLayerNeedsFilter && o.TotalVoices == 1))
                 {
                     var baseTier = options.Count > 0 ? options[^1] : null;
@@ -991,7 +1064,135 @@ public static class ArrangementTrellisOptimizer
                         LayerBaseS: [fbBaseS],
                         LayerVoiceCosts: [1],
                         RequiredLayerChips: [fbChip],
-                        CellKey: resolvedCellKey));
+                        CellKey: resolvedCellKey,
+                        LayerHasNoise: [false],
+                        IsMeasuredDepCost: false,
+                        ResolvedTier: null));
+                }
+
+                // Expose track-unified cell candidate(s) evaluated via ResolveCrossEvalStayLoss against localCellKey
+                // so Beam-Viterbi can trade off stay-loss vs. cell-to-cell seam transition cost.
+                if (unifiedCell is not null && unifiedCell.Tiers.Count > 0
+                    && !string.Equals(unifiedCellKey, resolvedCellKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    bool hasPreferredUnified = preferredKind is not null && unifiedCell.Tiers.Any(t =>
+                        string.Equals(t.Kind, preferredKind, StringComparison.OrdinalIgnoreCase)
+                        && t.Layers.Count > 0
+                        && (!t.NeedsFilter || filterAllowed)
+                        && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
+                        && IsTierCompatibleWithChipModels(t, chipModels));
+
+                    var localBestCompat = localCell.Tiers
+                        .Where(t => t.Layers.Count > 0
+                            && (!t.NeedsFilter || filterAllowed)
+                            && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
+                            && IsTierCompatibleWithChipModels(t, chipModels))
+                        .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                        .ThenBy(t => t.Loss)
+                        .FirstOrDefault();
+
+                    var localDryTier = localCell.Tiers
+                        .Where(t => string.Equals(t.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
+                            && t.Layers.Count > 0
+                            && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
+                            && IsTierCompatibleWithChipModels(t, chipModels))
+                        .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                        .ThenBy(t => t.Loss)
+                        .FirstOrDefault();
+
+                    var unifiedCandidates = new List<(SidFontTier Tier, double StayLoss)>();
+                    double? unifiedDryStayLoss = null;
+
+                    foreach (string kind in CandidateTierOrder)
+                    {
+                        if (hasPreferredUnified
+                            && !string.Equals(kind, preferredKind, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        if (!layering && !hasPreferredUnified && kind is not (SidFontTierKinds.Dry1v or SidFontTierKinds.Filtered1v))
+                            continue;
+
+                        if (kind is SidFontTierKinds.CrossSid3v or SidFontTierKinds.CrossSid6v && numSids < 3) continue;
+                        if (kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid4v && numSids < 2) continue;
+                        if (kind == SidFontTierKinds.Filtered1v && !filterAllowed) continue;
+
+                        var uTier = unifiedCell.Tiers
+                            .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
+                                && t.Layers.Count > 0
+                                && (!t.NeedsFilter || filterAllowed)
+                                && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
+                                && IsTierCompatibleWithChipModels(t, chipModels))
+                            .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                            .ThenBy(t => t.Loss)
+                            .FirstOrDefault();
+                        if (uTier is null || uTier.Layers.Count == 0)
+                            continue;
+
+                        int voices = Math.Max(1, uTier.Voices);
+                        int spread = (kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v or SidFontTierKinds.CrossSid4v or SidFontTierKinds.CrossSid6v)
+                            ? Math.Min(numSids, uTier.Layers.Count)
+                            : 1;
+                        if (spread == 1 && voices > 3)
+                            continue;
+
+                        var localMatch = localCell.Tiers
+                            .Where(t => string.Equals(t.Kind, kind, StringComparison.OrdinalIgnoreCase)
+                                && t.Layers.Count > 0
+                                && (!t.NeedsFilter || filterAllowed)
+                                && !SidFontAutotuneHook.IsUnexportableRingSyncTier(t)
+                                && IsTierCompatibleWithChipModels(t, chipModels))
+                            .OrderBy(t => t.Loss)
+                            .FirstOrDefault() ?? localBestCompat;
+
+                        double stayLoss = FilterMaskAndCoherencePrimitives.ResolveCrossEvalStayLoss(
+                            entry, unifiedCellKey, uTier, resolvedCellKey, localMatch);
+                        unifiedCandidates.Add((uTier, stayLoss));
+
+                        if (string.Equals(kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase))
+                        {
+                            unifiedDryStayLoss = unifiedDryStayLoss.HasValue
+                                ? Math.Min(unifiedDryStayLoss.Value, stayLoss)
+                                : stayLoss;
+                        }
+                    }
+
+                    if (unifiedCandidates.Count > 0)
+                    {
+                        var selectedUnified = new List<(SidFontTier Tier, double StayLoss)>();
+                        var bestUnified = unifiedCandidates.OrderBy(x => x.StayLoss).First();
+                        selectedUnified.Add(bestUnified);
+
+                        if (bestUnified.Tier.Voices > 1 || bestUnified.Tier.NeedsFilter)
+                        {
+                            var filtUnified = unifiedCandidates
+                                .Where(x => string.Equals(x.Tier.Kind, SidFontTierKinds.Filtered1v, StringComparison.OrdinalIgnoreCase))
+                                .OrderBy(x => x.StayLoss)
+                                .FirstOrDefault();
+                            if (filtUnified.Tier is not null && !ReferenceEquals(filtUnified.Tier, bestUnified.Tier))
+                                selectedUnified.Add(filtUnified);
+
+                            var dryUnified = unifiedCandidates
+                                .Where(x => string.Equals(x.Tier.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase))
+                                .OrderBy(x => x.StayLoss)
+                                .FirstOrDefault();
+                            if (dryUnified.Tier is not null && !ReferenceEquals(dryUnified.Tier, bestUnified.Tier))
+                                selectedUnified.Add(dryUnified);
+                        }
+
+                        foreach (var (uTier, stayLoss) in selectedUnified)
+                        {
+                            bool anyNeedsFilt = uTier.NeedsFilter && filterAllowed && uTier.Layers.Any(l => l.ResolveFilter().FiltEnabled != 0);
+                            double depCost = anyNeedsFilt
+                                ? (unifiedDryStayLoss.HasValue
+                                    ? Math.Max(0.02, unifiedDryStayLoss.Value - stayLoss)
+                                    : (localDryTier is not null ? Math.Max(0.02, localDryTier.Loss - stayLoss) : fallbackDeprivation))
+                                : 0.0;
+
+                            options.Add(BuildTrackTierOptionFromSidFontTier(
+                                trk, prom, uTier, unifiedCellKey, numSids, filterAllowed, (float)stayLoss, depCost));
+                        }
+                    }
                 }
             }
 
@@ -1025,7 +1226,9 @@ public static class ArrangementTrellisOptimizer
                     LayerBaseS: [baseS],
                     LayerVoiceCosts: [1],
                     RequiredLayerChips: [string.Empty],
-                    CellKey: resolvedCellKey));
+                    CellKey: resolvedCellKey,
+                    LayerHasNoise: [baseInst is not null && FilterMaskAndCoherencePrimitives.HasNoiseWaveform(baselineTables, baseInst.WtPtr)],
+                    IsMeasuredDepCost: false));
 
                 if (needsFilt)
                 {
@@ -1045,14 +1248,22 @@ public static class ArrangementTrellisOptimizer
                         LayerBaseS: [baseS],
                         LayerVoiceCosts: [1],
                         RequiredLayerChips: [string.Empty],
-                        CellKey: resolvedCellKey));
+                        CellKey: resolvedCellKey,
+                        LayerHasNoise: [false],
+                        IsMeasuredDepCost: false));
                 }
             }
 
             // Record baseline option for apples-to-apples BaselineMixLoss evaluation (C6).
             string baseTierKind = baseInst?.SidFontTierKind ?? (baseInst?.IsPerNoteFilter == true ? SidFontTierKinds.Filtered1v : SidFontTierKinds.Dry1v);
-            var matchedBase = options.FirstOrDefault(o => string.Equals(o.TierKind, baseTierKind, StringComparison.OrdinalIgnoreCase)) ?? options[0];
+            var matchedBase = options.FirstOrDefault(o => string.Equals(o.CellKey, resolvedCellKey, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(o.TierKind, baseTierKind, StringComparison.OrdinalIgnoreCase))
+                ?? options.FirstOrDefault(o => string.Equals(o.TierKind, baseTierKind, StringComparison.OrdinalIgnoreCase))
+                ?? options[0];
             baselineTrackOptions[idx] = matchedBase;
+
+            if (!useLoadedInstrumentsOnly && options.Count > 1)
+                options.Sort((a, b) => a.Loss.CompareTo(b.Loss));
 
             // Prune tail tracks beyond MaxBranchingTracksPerPhrase to cheapest 1V options to guarantee < 100 ms runtime.
             if (idx >= MaxBranchingTracksPerPhrase && options.Count > 2)
@@ -1068,6 +1279,71 @@ public static class ArrangementTrellisOptimizer
         return result;
     }
 
+    private static TrackTierOption BuildTrackTierOptionFromSidFontTier(
+        int trk,
+        double prom,
+        SidFontTier tier,
+        string cellKey,
+        int numSids,
+        bool filterAllowed,
+        float loss,
+        double depCost)
+    {
+        int voices = Math.Max(1, tier.Voices);
+        int spread = (tier.Kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v or SidFontTierKinds.CrossSid4v or SidFontTierKinds.CrossSid6v)
+            ? Math.Min(numSids, tier.Layers.Count)
+            : 1;
+
+        int layerCount = tier.Layers.Count;
+        var layerNeedsFilt = new bool[layerCount];
+        var layerFilters = new NativeFilterSpec[layerCount];
+        var layerSweeps = new bool[layerCount];
+        var layerHasNoise = new bool[layerCount];
+        var vols = new byte[layerCount];
+        var baseSs = new int[layerCount];
+        var layerVoiceCosts = new int[layerCount];
+        var reqChips = new string[layerCount];
+
+        for (int li = 0; li < layerCount; li++)
+        {
+            var layer = tier.Layers[li];
+            var g = layer.ResolveGenome();
+            var lf = (filterAllowed && tier.NeedsFilter) ? layer.ResolveFilter() : default;
+            bool lNeedsFilt = lf.FiltEnabled != 0;
+            layerNeedsFilt[li] = lNeedsFilt;
+            layerFilters[li] = lNeedsFilt ? lf : default;
+            layerSweeps[li] = lNeedsFilt && (lf.FiltEnvTicks > 0 || lf.FiltLfoTicks > 0 || lf.FiltStage2Delay > 0 || lf.FtLen > 2);
+            layerHasNoise[li] = FilterMaskAndCoherencePrimitives.HasNoiseWaveform(in g);
+            vols[li] = Math.Clamp(layer.LayerVol, (byte)1, (byte)15);
+            baseSs[li] = (g.Sr >> 4) & 0x0F;
+            layerVoiceCosts[li] = (spread > 1 && layer.HasModBits()) ? 2 : 1;
+            reqChips[li] = !string.IsNullOrWhiteSpace(layer.Chip)
+                ? layer.Chip
+                : (li < tier.Chips.Count ? tier.Chips[li] : string.Empty);
+        }
+
+        return new TrackTierOption(
+            TrackIndex: trk,
+            Prominence: prom,
+            TierKind: tier.Kind,
+            TotalVoices: voices,
+            ChipSpread: spread,
+            FixedChipHint: -1,
+            Loss: loss,
+            FilterDeprivationCost: depCost,
+            LayerNeedsFilter: layerNeedsFilt,
+            LayerFilters: layerFilters,
+            LayerHasActiveSweep: layerSweeps,
+            LayerVols: vols,
+            LayerBaseS: baseSs,
+            LayerVoiceCosts: layerVoiceCosts,
+            RequiredLayerChips: reqChips,
+            CellKey: cellKey,
+            LayerHasNoise: layerHasNoise,
+            IsMeasuredDepCost: true,
+            ResolvedTier: tier);
+    }
+
     private static List<PhraseState> GeneratePhraseStates(
         MusicalPhrase phrase,
         List<List<TrackTierOption>> trackOpts,
@@ -1076,14 +1352,11 @@ public static class ArrangementTrellisOptimizer
         bool allowDynamicMasterVol,
         AudibilityMode audibilityMode,
         int? maxRamBytes,
-        VoiceAllocationMode voiceAlloc)
+        VoiceAllocationMode voiceAlloc,
+        StereoStageMode stereoStage = StereoStageMode.Orchestral)
     {
         var states = new List<PhraseState>(64);
         int trackCount = trackOpts.Count;
-        var chosenOpt = new TrackTierOption[trackCount];
-        var chosenLayerChips = new int[trackCount][];
-        var chipVoicesUsed = new int[numSids];
-
         int lastChip = numSids - 1;
         bool strictPercReserve = phrase.HasPercussion && trackCount <= numSids * 3 - 1;
 
@@ -1108,91 +1381,148 @@ public static class ArrangementTrellisOptimizer
             }
         }
 
-        void Recurse(int tIdx)
+        // Beam search across tracks (sorted by prominence descending) instead of depth-first 160-state truncation:
+        // explores balanced multi-SID layouts across all chips while accounting for intra-track polyphony (p90PolyVoices).
+        const int BeamWidth = 48;
+        var beam = new List<(TrackTierOption[] Opts, int[][] LayerChips, int[] VoicesUsed, double PartialScore)>
         {
-            if (states.Count >= 160)
-                return;
+            (new TrackTierOption[trackCount], new int[trackCount][], new int[numSids], 0.0),
+        };
 
-            if (tIdx == trackCount)
-            {
-                states.Add(EvaluatePhraseAssignment(
-                    phrase, chosenOpt, chosenLayerChips, chipVoicesUsed, numSids, chipModels,
-                    allowDynamicMasterVol: allowDynamicMasterVol, allowFilterResolution: true, audibilityMode: audibilityMode,
-                    maxRamBytes: maxRamBytes, voiceAlloc: voiceAlloc));
-                return;
-            }
-
+        for (int tIdx = 0; tIdx < trackCount; tIdx++)
+        {
             var opts = boundedOptsByTrack[tIdx];
+            var nextBeam = new List<(TrackTierOption[] Opts, int[][] LayerChips, int[] VoicesUsed, double PartialScore)>();
 
-            for (int oi = 0; oi < opts.Count; oi++)
+            foreach (var cur in beam)
             {
-                var opt = opts[oi];
-                if (opt.ChipSpread > 1)
+                bool anyForCur = false;
+                for (int pass = 0; pass < 2 && !anyForCur; pass++)
                 {
-                    if (opt.ChipSpread > numSids)
-                        continue;
-
-                    var placements = EnumerateCrossChipPlacements(opt, chipVoicesUsed, numSids, strictPercReserve, lastChip, chipModels);
-                    var seenPrimaryChipModels = (tIdx == 0 && numSids > 1) ? new HashSet<string>(StringComparer.Ordinal) : null;
-                    foreach (var layerChips in placements)
+                    // Pass 0 enforces true intra-track polyphony (e.g. 3V chords on Electric Guitar);
+                    // Pass 1 relaxes to opt.TotalVoices only if no chip combination has headroom (e.g. dense 1-SID).
+                    bool useIntraTrackPoly = pass == 0;
+                    for (int oi = 0; oi < opts.Count; oi++)
                     {
-                        if (seenPrimaryChipModels is not null)
+                        var opt = opts[oi];
+                        int polyNeed = useIntraTrackPoly
+                            && phrase.TrackAmbitus.TryGetValue(opt.TrackIndex, out var stPoly)
+                            ? Math.Clamp(stPoly.P90PolyVoices, 1, 3)
+                            : 1;
+
+                        if (opt.ChipSpread > 1)
                         {
-                            int c0 = layerChips[0];
-                            if (chipVoicesUsed[c0] == 0)
+                            if (opt.ChipSpread > numSids)
+                                continue;
+
+                            var placements = EnumerateCrossChipPlacements(opt, cur.VoicesUsed, numSids, strictPercReserve, lastChip, chipModels);
+                            var seenPrimaryChipModels = (tIdx == 0 && numSids > 1) ? new HashSet<string>(StringComparer.Ordinal) : null;
+                            foreach (var layerChips in placements)
                             {
-                                string modelKey = (phrase.HasPercussion && c0 == lastChip)
-                                    ? $"{NormalizeChipModel(chipModels[c0])}_PERC"
-                                    : NormalizeChipModel(chipModels[c0]);
-                                if (!seenPrimaryChipModels.Add(modelKey))
+                                if (seenPrimaryChipModels is not null)
+                                {
+                                    int c0 = layerChips[0];
+                                    if (cur.VoicesUsed[c0] == 0)
+                                    {
+                                        string modelKey = (phrase.HasPercussion && c0 == lastChip)
+                                            ? $"{NormalizeChipModel(chipModels[c0])}_PERC"
+                                            : NormalizeChipModel(chipModels[c0]);
+                                        if (!seenPrimaryChipModels.Add(modelKey))
+                                            continue;
+                                    }
+                                }
+                                var nextVoices = (int[])cur.VoicesUsed.Clone();
+                                for (int li = 0; li < layerChips.Length; li++)
+                                {
+                                    int lcCost = li < opt.LayerVoiceCosts.Length ? opt.LayerVoiceCosts[li] : 1;
+                                    if (li == 0 && useIntraTrackPoly)
+                                        lcCost = Math.Min(3, Math.Max(lcCost, polyNeed));
+                                    nextVoices[layerChips[li]] += lcCost;
+                                }
+                                bool overCap = false;
+                                for (int c = 0; c < numSids; c++)
+                                {
+                                    int cap = (strictPercReserve && c == lastChip) ? 2 : 3;
+                                    if (nextVoices[c] > cap)
+                                    {
+                                        overCap = true;
+                                        break;
+                                    }
+                                }
+                                if (overCap)
                                     continue;
+
+                                var nextOpts = (TrackTierOption[])cur.Opts.Clone();
+                                var nextLayerChips = (int[][])cur.LayerChips.Clone();
+                                nextOpts[tIdx] = opt;
+                                nextLayerChips[tIdx] = layerChips;
+                                double crowd = 0.0;
+                                for (int c = 0; c < numSids; c++)
+                                    crowd += 0.015 * nextVoices[c] * nextVoices[c];
+                                double pScore = cur.PartialScore + opt.Prominence * opt.Loss + crowd;
+                                nextBeam.Add((nextOpts, nextLayerChips, nextVoices, pScore));
+                                anyForCur = true;
                             }
                         }
-                        for (int li = 0; li < layerChips.Length; li++)
-                            chipVoicesUsed[layerChips[li]] += li < opt.LayerVoiceCosts.Length ? opt.LayerVoiceCosts[li] : 1;
-                        chosenOpt[tIdx] = opt;
-                        chosenLayerChips[tIdx] = layerChips;
-                        Recurse(tIdx + 1);
-                        for (int li = 0; li < layerChips.Length; li++)
-                            chipVoicesUsed[layerChips[li]] -= li < opt.LayerVoiceCosts.Length ? opt.LayerVoiceCosts[li] : 1;
-                    }
-                }
-                else
-                {
-                    int vNeed = opt.TotalVoices;
-                    var seenEmptyChipModels = new HashSet<string>(StringComparer.Ordinal);
-                    for (int c = 0; c < numSids; c++)
-                    {
-                        int cap = (strictPercReserve && c == lastChip) ? 2 : 3;
-                        if (chipVoicesUsed[c] + vNeed > cap)
-                            continue;
-                        if (!CanPlaceSingleChipOptionOnChip(opt, chipModels[c]))
-                            continue;
-
-                        // Symmetry breaking only across identical empty chip models on first track (respecting perc reserve & mixed chips).
-                        if (tIdx == 0 && chipVoicesUsed[c] == 0 && numSids > 1)
+                        else
                         {
-                            string modelKey = (phrase.HasPercussion && c == lastChip)
-                                ? $"{NormalizeChipModel(chipModels[c])}_PERC"
-                                : NormalizeChipModel(chipModels[c]);
-                            if (!seenEmptyChipModels.Add(modelKey))
-                                continue;
+                            int vNeed = Math.Min(3, Math.Max(opt.TotalVoices, polyNeed));
+                            var seenEmptyChipModels = new HashSet<string>(StringComparer.Ordinal);
+                            for (int c = 0; c < numSids; c++)
+                            {
+                                int cap = (strictPercReserve && c == lastChip) ? 2 : 3;
+                                if (cur.VoicesUsed[c] + vNeed > cap)
+                                    continue;
+                                if (!CanPlaceSingleChipOptionOnChip(opt, chipModels[c]))
+                                    continue;
+
+                                if (tIdx == 0 && cur.VoicesUsed[c] == 0 && numSids > 1)
+                                {
+                                    string modelKey = (phrase.HasPercussion && c == lastChip)
+                                        ? $"{NormalizeChipModel(chipModels[c])}_PERC"
+                                        : NormalizeChipModel(chipModels[c]);
+                                    if (!seenEmptyChipModels.Add(modelKey))
+                                        continue;
+                                }
+
+                                var layerChips = new int[opt.LayerVols.Length];
+                                Array.Fill(layerChips, c);
+                                var nextVoices = (int[])cur.VoicesUsed.Clone();
+                                nextVoices[c] += vNeed;
+
+                                var nextOpts = (TrackTierOption[])cur.Opts.Clone();
+                                var nextLayerChips = (int[][])cur.LayerChips.Clone();
+                                nextOpts[tIdx] = opt;
+                                nextLayerChips[tIdx] = layerChips;
+                                double crowd = 0.015 * nextVoices[c] * nextVoices[c];
+                                double pScore = cur.PartialScore + opt.Prominence * opt.Loss + crowd;
+                                nextBeam.Add((nextOpts, nextLayerChips, nextVoices, pScore));
+                                anyForCur = true;
+                            }
                         }
-
-                        var layerChips = new int[opt.LayerVols.Length];
-                        Array.Fill(layerChips, c);
-
-                        chipVoicesUsed[c] += vNeed;
-                        chosenOpt[tIdx] = opt;
-                        chosenLayerChips[tIdx] = layerChips;
-                        Recurse(tIdx + 1);
-                        chipVoicesUsed[c] -= vNeed;
                     }
                 }
             }
+
+            if (nextBeam.Count == 0)
+            {
+                beam.Clear();
+                break;
+            }
+
+            nextBeam.Sort((a, b) => a.PartialScore.CompareTo(b.PartialScore));
+            if (nextBeam.Count > BeamWidth)
+                nextBeam.RemoveRange(BeamWidth, nextBeam.Count - BeamWidth);
+            beam = nextBeam;
         }
 
-        Recurse(0);
+        foreach (var done in beam)
+        {
+            states.Add(EvaluatePhraseAssignment(
+                phrase, done.Opts, done.LayerChips, done.VoicesUsed, numSids, chipModels,
+                allowDynamicMasterVol: allowDynamicMasterVol, allowFilterResolution: true, audibilityMode: audibilityMode,
+                maxRamBytes: maxRamBytes, voiceAlloc: voiceAlloc, stereoStage: stereoStage));
+        }
 
         // Keep top diverse states by emission loss.
         states.Sort((a, b) => a.EmissionLoss.CompareTo(b.EmissionLoss));
@@ -1209,7 +1539,8 @@ public static class ArrangementTrellisOptimizer
         bool allowDynamicMasterVol,
         AudibilityMode audibilityMode,
         int? maxRamBytes,
-        VoiceAllocationMode voiceAlloc)
+        VoiceAllocationMode voiceAlloc,
+        StereoStageMode stereoStage = StereoStageMode.Orchestral)
     {
         int n = trackOpts.Count;
         var chosenOpt = new TrackTierOption[n];
@@ -1260,14 +1591,20 @@ public static class ArrangementTrellisOptimizer
         return EvaluatePhraseAssignment(
             phrase, chosenOpt, chosenLayerChips, chipVoices, numSids, chipModels,
             allowDynamicMasterVol: allowDynamicMasterVol, allowFilterResolution: true, audibilityMode: audibilityMode,
-            maxRamBytes: maxRamBytes, voiceAlloc: voiceAlloc);
+            maxRamBytes: maxRamBytes, voiceAlloc: voiceAlloc, stereoStage: stereoStage);
     }
 
     private static PhraseState EvaluateBaselinePhraseState(
         MusicalPhrase phrase,
         TrackTierOption[] baselineOpts,
         int numSids,
-        string[] chipModels)
+        string[] chipModels,
+        AudibilityMode audibilityMode = AudibilityMode.Conservative,
+        int? maxRamBytes = null,
+        VoiceAllocationMode voiceAlloc = VoiceAllocationMode.Auto,
+        bool preferTrackOverrides = true,
+        bool useLoadedInstrumentsOnly = false,
+        StereoStageMode stereoStage = StereoStageMode.Orchestral)
     {
         int n = baselineOpts.Length;
         var chosenLayerChips = new int[n][];
@@ -1327,7 +1664,31 @@ public static class ArrangementTrellisOptimizer
 
         return EvaluatePhraseAssignment(
             phrase, baselineOpts, chosenLayerChips, chipVoices, numSids, chipModels,
-            allowDynamicMasterVol: false, allowFilterResolution: false, audibilityMode: AudibilityMode.Conservative);
+            allowDynamicMasterVol: false, allowFilterResolution: false, audibilityMode: audibilityMode,
+            maxRamBytes: maxRamBytes, voiceAlloc: voiceAlloc,
+            preferTrackOverrides: preferTrackOverrides, useLoadedInstrumentsOnly: useLoadedInstrumentsOnly,
+            stereoStage: stereoStage);
+    }
+
+    private static bool AreEquivalentPhraseStates(PhraseState a, PhraseState b)
+    {
+        if (Math.Abs(a.EmissionLoss - b.EmissionLoss) > 1e-6)
+            return false;
+        if (a.TrackTiers.Count != b.TrackTiers.Count || a.ChipMasterVols.Count != b.ChipMasterVols.Count)
+            return false;
+        foreach (var (trk, tier) in a.TrackTiers)
+        {
+            if (!b.TrackTiers.TryGetValue(trk, out var otherTier) || !string.Equals(tier, otherTier, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (a.TrackPrimaryChips.GetValueOrDefault(trk, -1) != b.TrackPrimaryChips.GetValueOrDefault(trk, -1))
+                return false;
+        }
+        foreach (var (chip, mv) in a.ChipMasterVols)
+        {
+            if (!b.ChipMasterVols.TryGetValue(chip, out var otherMv) || mv != otherMv)
+                return false;
+        }
+        return true;
     }
 
     private static PhraseState EvaluatePhraseAssignment(
@@ -1343,12 +1704,14 @@ public static class ArrangementTrellisOptimizer
         int? maxRamBytes = null,
         VoiceAllocationMode voiceAlloc = VoiceAllocationMode.Auto,
         bool preferTrackOverrides = true,
-        bool useLoadedInstrumentsOnly = false)
+        bool useLoadedInstrumentsOnly = false,
+        StereoStageMode stereoStage = StereoStageMode.Orchestral)
     {
         var trackTiers = new Dictionary<int, string>(chosenOpt.Length);
         var trackPrimaryChips = new Dictionary<int, int>(chosenOpt.Length);
         var trackLayerChips = new Dictionary<int, int[]>(chosenOpt.Length);
         var trackCellKeys = new Dictionary<int, string>(chosenOpt.Length);
+        var trackResolvedTiers = new Dictionary<int, SidFontTier?>(chosenOpt.Length);
         var chipMasterVols = new Dictionary<int, byte>(numSids);
         var chipVolMismatch = new Dictionary<int, double>(numSids);
         var chipFilters = new Dictionary<int, ChipFilterDecision>(numSids);
@@ -1356,6 +1719,36 @@ public static class ArrangementTrellisOptimizer
         var voicesByChip = new List<PlacedChipVoice>[numSids];
         for (int c = 0; c < numSids; c++)
             voicesByChip[c] = [];
+
+        // Compute relative SF2 loudness across active tracks in this phrase so 8580 multi-SID
+        // $D418 grouping naturally isolates quiet background pads from loud foreground tracks.
+        double maxPhraseRawSf2 = double.NegativeInfinity;
+        if (numSids > 1 && allowDynamicMasterVol)
+        {
+            foreach (var st in phrase.TrackAmbitus.Values)
+            {
+                if (st.RawSf2LufsDb is { } ldb && double.IsFinite(ldb) && ldb > maxPhraseRawSf2)
+                    maxPhraseRawSf2 = ldb;
+            }
+        }
+        bool hasPhraseRawSf2 = double.IsFinite(maxPhraseRawSf2) && maxPhraseRawSf2 > -58.0;
+
+        // Identify foreground melody tracks so $D418 never crushes main melodies on their chip,
+        // while pure accompaniment/bass chips retain full $D418 < 15 dynamic range.
+        int topPromTrack = -1;
+        double topPromVal = -1.0;
+        for (int i = 0; i < chosenOpt.Length; i++)
+        {
+            if (chosenOpt[i].Prominence > topPromVal)
+            {
+                topPromVal = chosenOpt[i].Prominence;
+                topPromTrack = chosenOpt[i].TrackIndex;
+            }
+        }
+        var chipHasForegroundMelody = new bool[numSids];
+        var chipForegroundMelWeight = new double[numSids];
+        var chipForegroundMelTargetVol = new byte[numSids];
+        var chipMinQuietRelSf2 = new double[numSids];
 
         double totalLoss = 0.0;
         for (int i = 0; i < chosenOpt.Length; i++)
@@ -1366,9 +1759,24 @@ public static class ArrangementTrellisOptimizer
             trackPrimaryChips[opt.TrackIndex] = layerChips.Length > 0 ? layerChips[0] : 0;
             trackLayerChips[opt.TrackIndex] = [.. layerChips];
             trackCellKeys[opt.TrackIndex] = opt.CellKey;
+            trackResolvedTiers[opt.TrackIndex] = opt.ResolvedTier;
             totalLoss += opt.Prominence * opt.Loss;
             if (opt.TotalVoices > 1 && (maxRamBytes is <= 5600 || voiceAlloc == VoiceAllocationMode.Fixed))
                 totalLoss += 0.22 * (opt.TotalVoices - 1);
+
+            bool hasAmb = phrase.TrackAmbitus.TryGetValue(opt.TrackIndex, out var trkAmb);
+            bool isForegroundMelody = hasAmb && trkAmb!.IsMelodyRole;
+            if (!isForegroundMelody && phrase.ActiveTrackIndices.Count > 1 && opt.TrackIndex == topPromTrack && (!hasAmb || !trkAmb!.IsAccompaniment))
+                isForegroundMelody = true;
+
+            double trackRelSf2Db = 0.0;
+            if (hasPhraseRawSf2
+                && hasAmb
+                && trkAmb!.RawSf2LufsDb is { } trkSf2Db
+                && double.IsFinite(trkSf2Db))
+            {
+                trackRelSf2Db = Math.Clamp(trkSf2Db - maxPhraseRawSf2, -24.0, 0.0);
+            }
 
             int layerCount = Math.Max(1, Math.Min(layerChips.Length, opt.LayerVols.Length));
             double layerWeight = opt.Prominence / layerCount;
@@ -1376,22 +1784,52 @@ public static class ArrangementTrellisOptimizer
             {
                 int targetChip = Math.Clamp(layerChips[li], 0, numSids - 1);
                 byte vol = li < opt.LayerVols.Length ? opt.LayerVols[li] : (byte)15;
+                if (isForegroundMelody && li == 0)
+                {
+                    chipHasForegroundMelody[targetChip] = true;
+                    chipForegroundMelWeight[targetChip] += Math.Max(0.25, layerWeight);
+                    if (vol > chipForegroundMelTargetVol[targetChip])
+                        chipForegroundMelTargetVol[targetChip] = vol;
+                }
+                else if (!isForegroundMelody && hasPhraseRawSf2 && trackRelSf2Db < -3.0)
+                {
+                    // Map true SF2 attenuation gently into 8580 chip $D418 desired volume [4..15]
+                    // for non-melody background tracks so quiet pads can share a lower-$D418 chip.
+                    vol = (byte)Math.Clamp((int)Math.Round(vol * Math.Pow(10.0, trackRelSf2Db / 26.0)), 4, 15);
+                    chipMinQuietRelSf2[targetChip] = Math.Min(chipMinQuietRelSf2[targetChip], trackRelSf2Db);
+                }
                 int baseS = li < opt.LayerBaseS.Length ? opt.LayerBaseS[li] : 8;
                 bool needsFilt = li < opt.LayerNeedsFilter.Length && opt.LayerNeedsFilter[li];
                 var fSpec = li < opt.LayerFilters.Length ? opt.LayerFilters[li] : default;
                 bool hasSweep = li < opt.LayerHasActiveSweep.Length && opt.LayerHasActiveSweep[li];
+                bool hasNoise = li < opt.LayerHasNoise.Length && opt.LayerHasNoise[li];
 
                 voicesByChip[targetChip].Add(new PlacedChipVoice(
-                    opt, li, layerWeight, vol, baseS, needsFilt, fSpec, hasSweep));
+                    opt, li, layerWeight, vol, baseS, needsFilt, fSpec, hasSweep, hasNoise));
             }
         }
 
-        // Percussion slot contention penalty on last chip if all 3 voices were occupied while drums are active.
-        if (phrase.HasPercussion && chipVoicesUsed[numSids - 1] >= 3)
-            totalLoss += 0.35;
+        // Continuous separation penalty when a chip mixes a foreground melody with heavily attenuated quiet tracks
+        // (encourages beam search to place quiet accompaniment pads on their own chip).
+        if (numSids > 1 && hasPhraseRawSf2)
+        {
+            for (int c = 0; c < numSids; c++)
+            {
+                if (chipHasForegroundMelody[c] && chipMinQuietRelSf2[c] < -6.0)
+                    totalLoss += 0.018 * (-chipMinQuietRelSf2[c] - 6.0);
+            }
+        }
 
-        // Continuous stereo-stage balance across SID chips based on each track's loudness-weighted Prominence.
-        // Eliminates mono-on-one-chip collapse smoothly without cliff thresholds.
+        // Continuous percussion slot contention penalty on last chip (SID 3 center in 3-SID Orchestral)
+        // proportional to phrase.PercDensity so busy drum phrases protect their voice slot strongly.
+        if (phrase.HasPercussion && chipVoicesUsed[numSids - 1] >= 3)
+        {
+            double percPressure = Math.Max(0.15, phrase.PercDensity);
+            totalLoss += 0.65 * percPressure;
+        }
+
+        // Continuous stereo-stage balance across SID chips based on each track's loudness-weighted Prominence
+        // plus equal-footed percussion prominence on the percussion chip (numSids - 1).
         if (numSids > 1 && phrase.ActiveTrackIndices.Count >= numSids)
         {
             var chipPrimaryProm = new double[numSids];
@@ -1402,6 +1840,13 @@ public static class ArrangementTrellisOptimizer
                 double prom = Math.Max(0.0, chosenOpt[i].Prominence);
                 chipPrimaryProm[pc] += prom;
                 totalPrimaryProm += prom;
+            }
+            if (phrase.HasPercussion)
+            {
+                double percProm = (stereoStage == StereoStageMode.Orchestral && numSids >= 3 ? 0.35 : 0.30)
+                    * Math.Max(0.15, phrase.PercDensity);
+                chipPrimaryProm[numSids - 1] += percProm;
+                totalPrimaryProm += percProm;
             }
             if (totalPrimaryProm > 1e-6)
             {
@@ -1470,6 +1915,9 @@ public static class ArrangementTrellisOptimizer
                 volCandidates = [15];
             }
 
+            bool percActiveOnChip = phrase.HasPercussion && c == numSids - 1;
+            double percMvWeight = percActiveOnChip ? Math.Max(0.25, 0.55 * Math.Max(0.25, phrase.PercDensity)) : 0.0;
+
             foreach (byte candVol in volCandidates)
             {
                 double vLoss = 0.0;
@@ -1501,6 +1949,23 @@ public static class ArrangementTrellisOptimizer
                     double dbLoss = 0.025 * unabsorbableDb + 0.0020 * unabsorbableDb * unabsorbableDb;
                     vLoss += v.LayerWeight * dbLoss;
                 }
+
+                // Protect foreground melodies and active percussion on this chip from being crushed by
+                // quiet accompaniment/sub-layers via $D418 (while pure accompaniment chips retain full $D418 < 15).
+                if (percActiveOnChip && candVol < 15)
+                {
+                    double percDeltaDb = Math.Abs(20.0 * Math.Log10(Math.Max(1.0, candVol) / 15.0));
+                    double percDbLoss = 0.025 * percDeltaDb + 0.0020 * percDeltaDb * percDeltaDb;
+                    vLoss += percMvWeight * percDbLoss;
+                }
+                if (chipHasForegroundMelody[c] && candVol < chipForegroundMelTargetVol[c])
+                {
+                    double melTarget = Math.Max(1.0, chipForegroundMelTargetVol[c]);
+                    double melDeltaDb = Math.Abs(20.0 * Math.Log10(Math.Max(1.0, candVol) / melTarget));
+                    double melDbLoss = 0.030 * melDeltaDb + 0.0025 * melDeltaDb * melDeltaDb;
+                    vLoss += Math.Max(0.45, chipForegroundMelWeight[c]) * melDbLoss;
+                }
+
                 if (vLoss < bestVolLoss)
                 {
                     bestVolLoss = vLoss;
@@ -1539,13 +2004,15 @@ public static class ArrangementTrellisOptimizer
                     trackFilteredCounts[fv.Opt.TrackIndex] = trackFilteredCounts.GetValueOrDefault(fv.Opt.TrackIndex) + 1;
 
                 // Stage 2: Evaluate shared compromise filter (when filter resolution is enabled)
+                bool chipIs6581 = c < chipModels.Length && string.Equals(chipModels[c], "6581", StringComparison.OrdinalIgnoreCase);
                 NativeFilterSpec sharedSpec = default;
                 double sharedPenalty = 0.0;
                 bool canShare = allowFilterResolution
-                    && TryBuildSharedCompromiseFilter(filteredVoices, out sharedSpec, out sharedPenalty);
+                    && TryBuildSharedCompromiseFilter(filteredVoices, chipIs6581, out sharedSpec, out sharedPenalty);
                 double sharedCost = canShare ? sharedPenalty : double.PositiveInfinity;
 
-                // Stage 3: Exclusive owner (highest prominence * FilterDeprivationCost) + dry_1v twins
+                // Stage 3: Exclusive owner — use measured SidFont deprivation cost directly (no double-counting);
+                // apply physical per-layer filter sensitivity only to unmeasured synthetic/loaded fallback estimates.
                 PlacedChipVoice bestOwner = filteredVoices[0];
                 double bestExclCost = double.PositiveInfinity;
                 foreach (var candOwner in filteredVoices)
@@ -1553,14 +2020,18 @@ public static class ArrangementTrellisOptimizer
                     double depCost = 0.0;
                     foreach (var other in filteredVoices)
                     {
+                        double effDep = other.Opt.IsMeasuredDepCost
+                            ? other.Opt.FilterDeprivationCost
+                            : other.Opt.FilterDeprivationCost * FilterMaskAndCoherencePrimitives.ComputeLayerFilterSensitivity(
+                                other.HasNoise, other.FilterSpec.FiltMode, other.FilterSpec.FiltCutoff, other.FilterSpec.FiltRes, chipIs6581);
                         if (other.Opt.TrackIndex != candOwner.Opt.TrackIndex)
                         {
                             double w = other.Opt.Prominence / trackFilteredCounts[other.Opt.TrackIndex];
-                            depCost += w * other.Opt.FilterDeprivationCost;
+                            depCost += w * effDep;
                         }
                         else if (!AreFilterSpecsEquivalent(other.FilterSpec, candOwner.FilterSpec))
                         {
-                            depCost += other.LayerWeight * other.Opt.FilterDeprivationCost;
+                            depCost += other.LayerWeight * effDep;
                         }
                     }
                     if (depCost < bestExclCost)
@@ -1597,12 +2068,13 @@ public static class ArrangementTrellisOptimizer
         }
 
         return new PhraseState(
-            trackTiers, trackPrimaryChips, trackLayerChips, trackCellKeys,
+            trackTiers, trackPrimaryChips, trackLayerChips, trackCellKeys, trackResolvedTiers,
             chipMasterVols, chipVolMismatch, chipFilters, totalLoss);
     }
 
     private static bool TryBuildSharedCompromiseFilter(
         IReadOnlyList<PlacedChipVoice> filteredVoices,
+        bool is6581,
         out NativeFilterSpec compromiseSpec,
         out double compromisePenalty)
     {
@@ -1612,40 +2084,57 @@ public static class ArrangementTrellisOptimizer
         if (filteredVoices.Count < 2)
             return false;
 
-        byte mode = (byte)(filteredVoices[0].FilterSpec.FiltMode & 0x70);
-        int minCut = 255;
-        int maxCut = 0;
-        int minRes = 15;
-        int maxRes = 0;
-        double weightedCut = 0.0;
+        var firstSpec = filteredVoices[0].FilterSpec;
+        if (firstSpec.FiltEnabled == 0)
+            return false;
+        byte mode = (byte)(firstSpec.FiltMode & 0x70);
+        double weightedLogHz = 0.0;
         double weightedRes = 0.0;
         double weightSum = 0.0;
 
         for (int i = 0; i < filteredVoices.Count; i++)
         {
-            var v = filteredVoices[i];
-            if (v.HasActiveSweep)
+            var vi = filteredVoices[i];
+            if (vi.HasActiveSweep)
                 return false;
-            var f = v.FilterSpec;
-            if (f.FiltEnabled == 0 || (byte)(f.FiltMode & 0x70) != mode)
+            var fi = vi.FilterSpec;
+            if (fi.FiltEnabled == 0)
                 return false;
 
-            int cut = f.FiltCutoff;
-            int res = f.FiltRes & 0x0F;
-            minCut = Math.Min(minCut, cut);
-            maxCut = Math.Max(maxCut, cut);
-            minRes = Math.Min(minRes, res);
-            maxRes = Math.Max(maxRes, res);
+            for (int j = i + 1; j < filteredVoices.Count; j++)
+            {
+                var vj = filteredVoices[j];
+                var fj = vj.FilterSpec;
+                if (fj.FiltEnabled == 0)
+                    return false;
+                if (!FilterMaskAndCoherencePrimitives.AreFilterHardwarePropsCompatible(
+                        fi.FiltMode, fi.FiltCutoff, fi.FiltRes, vi.HasActiveSweep,
+                        fj.FiltMode, fj.FiltCutoff, fj.FiltRes, vj.HasActiveSweep,
+                        maxCutoffOctaves: 0.35, maxResDelta: 3, is6581: is6581))
+                {
+                    return false;
+                }
+            }
 
-            weightedCut += v.LayerWeight * cut;
-            weightedRes += v.LayerWeight * res;
-            weightSum += v.LayerWeight;
+            double hz = Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(fi.FiltCutoff, is6581));
+            int res = fi.FiltRes & 0x0F;
+            weightedLogHz += vi.LayerWeight * Math.Log2(hz);
+            weightedRes += vi.LayerWeight * res;
+            weightSum += vi.LayerWeight;
         }
 
-        if (maxCut - minCut > 24 || maxRes - minRes > 3)
-            return false;
-
-        byte compCut = (byte)Math.Clamp((int)Math.Round(weightedCut / Math.Max(1e-6, weightSum)), 4, 255);
+        double targetLogHz = weightedLogHz / Math.Max(1e-6, weightSum);
+        byte compCut = 4;
+        double bestOctDist = double.PositiveInfinity;
+        for (int c = 4; c <= 255; c++)
+        {
+            double dist = Math.Abs(Math.Log2(Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(c, is6581))) - targetLogHz);
+            if (dist < bestOctDist)
+            {
+                bestOctDist = dist;
+                compCut = (byte)c;
+            }
+        }
         byte compRes = (byte)Math.Clamp((int)Math.Round(weightedRes / Math.Max(1e-6, weightSum)), 0, 15);
 
         compromiseSpec = new NativeFilterSpec
@@ -1654,15 +2143,20 @@ public static class ArrangementTrellisOptimizer
             FiltMode = (byte)(0x80 | mode),
             FiltCutoff = compCut,
             FiltRes = compRes,
+            // Pre-allocation hardware-neutral mask; Stage3Fx.FilterSovereignty strips actual dry/percussion channels post-allocation.
             FiltVoiceMask = 0x07,
         };
 
+        double compLogHz = Math.Log2(Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(compCut, is6581)));
         double penalty = 0.0;
         foreach (var v in filteredVoices)
         {
-            double cutShift = Math.Abs(v.FilterSpec.FiltCutoff - compCut) / 24.0;
+            double vLogHz = Math.Log2(Math.Max(1.0, FilterMaskAndCoherencePrimitives.CutoffByteToHzExact(v.FilterSpec.FiltCutoff, is6581)));
+            double cutShift = Math.Abs(vLogHz - compLogHz) / 0.35;
             double resShift = Math.Abs((v.FilterSpec.FiltRes & 0x0F) - compRes) / 15.0;
-            penalty += v.LayerWeight * (0.045 * cutShift + 0.02 * resShift);
+            double sens = FilterMaskAndCoherencePrimitives.ComputeLayerFilterSensitivity(
+                v.HasNoise, v.FilterSpec.FiltMode, v.FilterSpec.FiltCutoff, v.FilterSpec.FiltRes, is6581);
+            penalty += v.LayerWeight * sens * (0.045 * cutShift + 0.02 * resShift);
         }
         compromisePenalty = penalty;
         return true;
@@ -1685,12 +2179,38 @@ public static class ArrangementTrellisOptimizer
                 continue;
 
             double prom = Math.Max(0.05, curPhrase.TrackProminence.GetValueOrDefault(trk, 0.25));
-            if (!string.Equals(prevKind, curKind, StringComparison.OrdinalIgnoreCase))
+            bool tierKindChanged = !string.Equals(prevKind, curKind, StringComparison.OrdinalIgnoreCase);
+            bool cellKeyChanged = prev.TrackCellKeys.TryGetValue(trk, out var prevCellKey)
+                && cur.TrackCellKeys.TryGetValue(trk, out var curCellKey)
+                && !string.Equals(prevCellKey, curCellKey, StringComparison.OrdinalIgnoreCase);
+            var prevTier = prev.TrackResolvedTiers.GetValueOrDefault(trk);
+            var curTier = cur.TrackResolvedTiers.GetValueOrDefault(trk);
+            bool resolvedTierChanged = prevTier is not null && curTier is not null && !ReferenceEquals(prevTier, curTier);
+
+            if (tierKindChanged || cellKeyChanged || resolvedTierChanged)
             {
-                int prevV = TierVoiceCount(prevKind);
-                int curV = TierVoiceCount(curKind);
-                double flipCost = prevV != curV ? 0.22 : 0.12;
-                cost += prom * flipCost * restDiscount;
+                if (prevTier is not null && curTier is not null)
+                {
+                    double seamDist = FilterMaskAndCoherencePrimitives.ComputePatchSeamDistance(prevTier, curTier);
+                    if (seamDist >= 1e-6)
+                    {
+                        cost += 0.55 * prom * seamDist * restDiscount;
+                    }
+                    else if (tierKindChanged)
+                    {
+                        int prevV = TierVoiceCount(prevKind);
+                        int curV = TierVoiceCount(curKind);
+                        double flipCost = prevV != curV ? 0.22 : 0.12;
+                        cost += prom * flipCost * restDiscount;
+                    }
+                }
+                else
+                {
+                    int prevV = TierVoiceCount(prevKind);
+                    int curV = TierVoiceCount(curKind);
+                    double flipCost = prevV != curV ? 0.22 : (tierKindChanged ? 0.12 : 0.15);
+                    cost += prom * flipCost * restDiscount;
+                }
             }
 
             double chipMovePenalty = stereoStage == StereoStageMode.Orchestral
@@ -1762,7 +2282,7 @@ public static class ArrangementTrellisOptimizer
         return r.Length == 0 || a.Length == 0 || string.Equals(r, a, StringComparison.Ordinal);
     }
 
-    private static bool IsTierCompatibleWithChipModels(SidFontTier tier, string[] chipModels)
+    internal static bool IsTierCompatibleWithChipModels(SidFontTier tier, string[] chipModels)
     {
         if (chipModels.Length == 0)
             return false;
@@ -1963,74 +2483,6 @@ public static class ArrangementTrellisOptimizer
         SidFontTierKinds.SameChip2v => 2,
         _ => 1,
     };
-
-    private static double ResolveCrossEvalDelta(
-        SidFontEntry entry,
-        string sourceKey,
-        SidFontTier sourceTier,
-        string targetKey,
-        SidFontTier targetTier)
-    {
-        if (sourceTier.CrossEvalMatrix is not null && sourceTier.CrossEvalMatrix.TryGetValue(targetKey, out float tierCrossLoss))
-            return Math.Max(0.0, tierCrossLoss - targetTier.Loss);
-
-        if (entry.CrossEvalMatrix is not null
-            && entry.CrossEvalMatrix.TryGetValue(sourceKey, out var row)
-            && row.TryGetValue(targetKey, out float entryCrossLoss))
-        {
-            return Math.Max(0.0, entryCrossLoss - targetTier.Loss);
-        }
-
-        return Math.Abs(sourceTier.Loss - targetTier.Loss);
-    }
-
-    private static bool HasSeamDiscontinuity(SidFontTier tierA, SidFontTier tierB)
-    {
-        if (tierA.Layers.Count == 0 || tierB.Layers.Count == 0)
-            return false;
-        if (tierA.Layers.Count != tierB.Layers.Count)
-            return true;
-        for (int li = 0; li < tierA.Layers.Count; li++)
-        {
-            if (HasSeamDiscontinuity(tierA.Layers[li], tierB.Layers[li]))
-                return true;
-        }
-        return false;
-    }
-
-    private static unsafe bool HasSeamDiscontinuity(SidFontLayer a, SidFontLayer b)
-    {
-        var ga = a.ResolveGenome();
-        var gb = b.ResolveGenome();
-
-        byte waveA = ga.WtLen > 0 ? ga.WtWave[0] : ga.FirstWave;
-        byte waveB = gb.WtLen > 0 ? gb.WtWave[0] : gb.FirstWave;
-        byte famA = (byte)(waveA & 0xF0);
-        byte famB = (byte)(waveB & 0xF0);
-        if (famA != famB)
-            return true;
-
-        if ((waveA & 0x06) != (waveB & 0x06))
-            return true;
-
-        if ((famA & 0x40) != 0 && Math.Abs((ga.PtInit & 0x0FFF) - (gb.PtInit & 0x0FFF)) > 512)
-            return true;
-
-        var fa = a.ResolveFilter();
-        var fb = b.ResolveFilter();
-        if (fa.FiltEnabled != fb.FiltEnabled)
-            return true;
-
-        if (fa.FiltEnabled != 0)
-        {
-            if ((fa.FiltMode & 0x70) != (fb.FiltMode & 0x70))
-                return true;
-            if (Math.Abs(fa.FiltCutoff - fb.FiltCutoff) > 32)
-                return true;
-        }
-
-        return false;
-    }
 
     private static bool HasLateTailModulationRisk(SidFontTier tier)
     {

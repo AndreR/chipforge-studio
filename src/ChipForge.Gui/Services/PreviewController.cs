@@ -185,6 +185,7 @@ public sealed partial class PreviewController : ObservableObject
 
     private int _warningGeneration;
     private long _renderEpoch;
+    private long _transportEpoch;
 
     private void OnInstrumentsReset()
     {
@@ -509,6 +510,12 @@ public sealed partial class PreviewController : ObservableObject
         }
     }
 
+    private void SyncLiveSidMuteMaskForPlayback()
+    {
+        if (IsSidPreview && PlayingTrackIndex is null && AuditioningSlot is null && !_auditioningLead)
+            PreviewAudioService.SetLiveVoiceMuteMask(GetSidVoiceMuteMask());
+    }
+
     public async Task PlayAsync()
     {
         var st = PreviewAudioService.GetStatus();
@@ -517,6 +524,7 @@ public sealed partial class PreviewController : ObservableObject
         {
             if (st.CurrentFrame >= st.TotalFrames)
                 PreviewAudioService.Seek(0);
+            SyncLiveSidMuteMaskForPlayback();
             if (PreviewAudioService.Play())
                 IsPlaying = true;
             return;
@@ -537,6 +545,7 @@ public sealed partial class PreviewController : ObservableObject
             Seek(0.0);
             if (!st.IsPlaying)
             {
+                SyncLiveSidMuteMaskForPlayback();
                 PreviewAudioService.Play();
                 IsPlaying = true;
             }
@@ -547,12 +556,13 @@ public sealed partial class PreviewController : ObservableObject
 
     public async Task TogglePlayAsync()
     {
-        if (PreviewAudioService.GetStatus().IsPlaying) Pause();
+        if (IsPlaying || PreviewAudioService.GetStatus().IsPlaying) Pause();
         else await PlayAsync();
     }
 
     public void Pause()
     {
+        _transportEpoch++;
         PreviewAudioService.Pause();
         IsPlaying = false;
         FlushPendingLiveRecReRenderIfStopped();
@@ -560,6 +570,7 @@ public sealed partial class PreviewController : ObservableObject
 
     public void Stop()
     {
+        _transportEpoch++;
         PreviewAudioService.Stop();
         IsPlaying = false;
         PlayingTrackIndex = null;
@@ -592,16 +603,21 @@ public sealed partial class PreviewController : ObservableObject
 
     public void Seek(double sec)
     {
+        if (!double.IsFinite(sec)) sec = 0.0;
         var st = PreviewAudioService.GetStatus();
         if (st.TotalFrames == 0) return;
         ulong frame = (ulong)Math.Clamp(sec * PreviewAudioService.DefaultSampleRate, 0, st.TotalFrames);
         PreviewAudioService.Seek(frame);
+        var updated = PreviewAudioService.GetStatus();
+        PositionSec = updated.CurrentSec;
+        TimeText = FormatTime(updated.CurrentSec, true);
     }
 
     /// <summary>Jumps playback to the given 0-based strophe and optionally loops that strophe.</summary>
     public async Task JumpToStropheAsync(int stropheIndex, bool loopStrophe)
     {
         if (!_session.HasMidi) return;
+        long transportEpochAtStart = _transportEpoch;
         int n = Math.Max(1, _session.StrophePlan.Count);
         int idx = Math.Clamp(stropheIndex, 0, n - 1);
 
@@ -616,7 +632,7 @@ public sealed partial class PreviewController : ObservableObject
         }
 
         st = PreviewAudioService.GetStatus();
-        if (st.TotalFrames == 0) return;
+        if (st.TotalFrames == 0 || _transportEpoch != transportEpochAtStart) return;
 
         double totalSec = st.TotalFrames / (double)PreviewAudioService.DefaultSampleRate;
         double startSec = totalSec * idx / n;
@@ -636,7 +652,9 @@ public sealed partial class PreviewController : ObservableObject
         }
 
         Seek(startSec);
-        PreviewAudioService.Play();
+        SyncLiveSidMuteMaskForPlayback();
+        if (_transportEpoch == transportEpochAtStart && PreviewAudioService.Play())
+            IsPlaying = true;
     }
 
     /// <summary>Auditions a single accompaniment slot (or lead if slot is null) isolated in SID mode without altering the strophe's mute states.</summary>
@@ -674,6 +692,7 @@ public sealed partial class PreviewController : ObservableObject
             await SetSourceAsync(isSid: true, triggerRender: false);
 
         IsRendering = true;
+        long transportEpochAtStart = _transportEpoch;
         _reRenderTimer.Stop();
         try
         {
@@ -707,6 +726,8 @@ public sealed partial class PreviewController : ObservableObject
 
             if (totalFrames > 0)
             {
+                if (_transportEpoch != transportEpochAtStart)
+                    return false;
                 InstrumentWarningText = "";
                 PlayingTrackIndex = null;
                 AuditioningSlot = slot;
@@ -718,7 +739,8 @@ public sealed partial class PreviewController : ObservableObject
                 if (n > 1)
                     SetLoop(startSec, endSec);
                 Seek(startSec);
-                PreviewAudioService.Play();
+                if (PreviewAudioService.Play())
+                    IsPlaying = true;
                 return true;
             }
             else
@@ -824,6 +846,7 @@ public sealed partial class PreviewController : ObservableObject
 
         IsRendering = true;
         long renderEpochAtStart = _renderEpoch;
+        long transportEpochAtStart = _transportEpoch;
         _previewDirty = false;
         HasPendingLiveRecReRender = false;
         _sidCountDirty = false;
@@ -883,7 +906,7 @@ public sealed partial class PreviewController : ObservableObject
                 PreviewAudioService.Seek(seekFrame);
                 if (_loopEndFrame > _loopStartFrame)
                     PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
-                if (autoPlay && PreviewAudioService.Play())
+                if (autoPlay && _transportEpoch == transportEpochAtStart && PreviewAudioService.Play())
                     IsPlaying = true;
             }
             if (_renderEpoch != renderEpochAtStart)
@@ -930,6 +953,7 @@ public sealed partial class PreviewController : ObservableObject
         }
         if (!_session.HasMidi)
             return;
+        long transportEpochAtStart = _transportEpoch;
 
         var opts = _session.BuildPreviewOptions();
         var singleTrack = new HashSet<int> { trackIndex };
@@ -955,10 +979,11 @@ public sealed partial class PreviewController : ObservableObject
         });
         if (preserveEditedTimeline && PreviewAudioService.LastTrackerSnapshot is { TotalRows: > 0 } latestSnap)
             PreviewAudioService.RebuildPreviewTimelineFromSnapshot(latestSnap);
-        if (frames > 0)
+        if (frames > 0 && _transportEpoch == transportEpochAtStart)
         {
             PlayingTrackIndex = trackIndex;
-            PreviewAudioService.Play();
+            if (PreviewAudioService.Play())
+                IsPlaying = true;
         }
     }
 

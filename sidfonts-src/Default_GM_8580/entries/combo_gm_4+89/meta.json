@@ -1,0 +1,32 @@
+{
+  "id": "combo:gm_4\u002B89",
+  "name": "Electric Piano \u0026 Warm Pad",
+  "category": "Combo",
+  "combo_layers": [
+    {
+      "bank": 0,
+      "program": 4,
+      "gain": 1,
+      "transpose": 0
+    },
+    {
+      "bank": 0,
+      "program": 89,
+      "gain": 0.75,
+      "transpose": 12
+    }
+  ],
+  "user_locked": false,
+  "velocity_mode": "cutoff_and_sustain",
+  "preview_pattern": "chord_arp",
+  "register_anchors": [
+    32,
+    49,
+    66
+  ],
+  "key_range": [
+    24,
+    74
+  ],
+  "updated_utc": "2026-12-21T08:37:38.3166691Z"
+}

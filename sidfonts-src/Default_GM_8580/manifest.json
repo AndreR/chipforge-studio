@@ -1,0 +1,98 @@
+{
+  "format_version": 2,
+  "id": "gm_8580_musescore_general",
+  "name": "ChipForge MuseScore_General (MOS 8580, 1x/2x/4x)",
+  "author": "ChipForge",
+  "version": "1.0.0",
+  "description": "Pre-tuned 128 melodic \u002B 394 drum (8580_4x; 47 in 1x/2x) \u002B 18 combo SidFont from MuseScore_General.sf2 (8580_1x/2x/4x)",
+  "license": "MIT",
+  "created_utc": "2026-12-05T15:03:37.0873501Z",
+  "updated_utc": "2026-12-24T02:22:41.1771793Z",
+  "multispeed": 4,
+  "primary_chip": "8580",
+  "default_profile": "8580_4x",
+  "profiles": [
+    "8580_1x",
+    "8580_2x",
+    "8580_4x"
+  ],
+  "supported_chip_profiles": [
+    [
+      "8580"
+    ],
+    [
+      "8580",
+      "8580"
+    ],
+    [
+      "8580",
+      "8580",
+      "8580"
+    ]
+  ],
+  "engine": {
+    "dsp_version": 1,
+    "loss_version": "v8.5",
+    "effort": "thorough",
+    "sample_rate": 48000,
+    "aa_decimation": true
+  },
+  "profile_engines": {
+    "8580_1x": {
+      "dsp_version": 1,
+      "loss_version": "v8.4",
+      "effort": "exhaustive",
+      "sample_rate": 48000,
+      "aa_decimation": true
+    },
+    "8580_2x": {
+      "dsp_version": 1,
+      "loss_version": "v8.4",
+      "effort": "exhaustive",
+      "sample_rate": 48000,
+      "aa_decimation": true
+    },
+    "8580_4x": {
+      "dsp_version": 1,
+      "loss_version": "v8.5",
+      "effort": "thorough",
+      "sample_rate": 48000,
+      "aa_decimation": true
+    }
+  },
+  "source_sf2": {
+    "file_name": "MuseScore_General.sf2",
+    "size_bytes": 215614036,
+    "sha256_1mb": "d61b4ec1715be76f94b757e37efe86e5a581639d4f528a33daf15844acf1dcc1"
+  },
+  "coverage": {
+    "melodic_entries": 128,
+    "percussion_entries": 394,
+    "custom_entries": 18,
+    "median_loss_1v": 1.7269895,
+    "median_loss_best": 1.2987629
+  },
+  "profile_coverages": {
+    "8580_1x": {
+      "melodic_entries": 128,
+      "percussion_entries": 181,
+      "custom_entries": 18,
+      "median_loss_1v": 2.3074434,
+      "median_loss_best": 1.8033497
+    },
+    "8580_2x": {
+      "melodic_entries": 128,
+      "percussion_entries": 273,
+      "custom_entries": 18,
+      "median_loss_1v": 2.0567713,
+      "median_loss_best": 1.6533116
+    },
+    "8580_4x": {
+      "melodic_entries": 128,
+      "percussion_entries": 394,
+      "custom_entries": 18,
+      "median_loss_1v": 1.7269895,
+      "median_loss_best": 1.2987629
+    }
+  }
+}

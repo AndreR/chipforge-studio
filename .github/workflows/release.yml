@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & upload (e.g. v0.1.0-beta)'
+        description: 'Release tag to build & upload (e.g. v0.2.0-beta)'
         required: true
         type: string
       rid:
@@ -122,10 +122,30 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
+      - name: Cache SidFont Visual Assets
+        uses: actions/cache@v4
+        with:
+          path: .cache/sidfont-visuals
+          key: sidfont-visuals-${{ hashFiles('sidfonts-src/*/visuals.lock.json') }}
+
+      - name: Sync & Pack SidFonts from sidfonts-src
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (Test-Path "sidfonts-src") {
+            dotnet build tools/ChipForge.Tools/ChipForge.Tools.csproj -c Release -p:UseSharedCompilation=false --nologo -v minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            dotnet tools/ChipForge.Tools/bin/Release/net10.0/ChipForge.Tools.dll sidfont-sync-assets --src-root sidfonts-src --visual-store .cache/sidfont-visuals
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/pack-sidfonts.ps1 -SrcRoot sidfonts-src -OutRoot sidfonts -VisualStore .cache/sidfont-visuals
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Publish CLI & GUI
         run: |
-          dotnet publish src/ChipForge.Cli/ChipForge.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:Version=${{ steps.meta.outputs.version }} -o dist/${{ matrix.rid }}/cli
-          dotnet publish src/ChipForge.Gui/ChipForge.Gui.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:Version=${{ steps.meta.outputs.version }} -o dist/${{ matrix.rid }}/gui
+          dotnet publish src/ChipForge.Cli/ChipForge.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:Version=${{ steps.meta.outputs.version }} -p:SkipSidFontPack=true -o dist/${{ matrix.rid }}/cli
+          dotnet publish src/ChipForge.Gui/ChipForge.Gui.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:Version=${{ steps.meta.outputs.version }} -p:SkipSidFontPack=true -o dist/${{ matrix.rid }}/gui
 
       - name: Bundle Native DSP, SidFonts & Docs
         shell: pwsh

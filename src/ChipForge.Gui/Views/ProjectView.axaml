@@ -262,7 +262,7 @@
                   <TextBlock DockPanel.Dock="Left" Classes="label" Text="{l:T Multispeed}" />
                   <TextBlock DockPanel.Dock="Right" Classes="value" Text="{Binding Session.MultispeedLabel}" HorizontalAlignment="Right" />
                 </DockPanel>
-                <c:ValueStepper Name="MultispeedStepper" Minimum="0" Maximum="16" DefaultValue="1"
+                <c:ValueStepper Name="MultispeedStepper" Minimum="0" Maximum="16" DefaultValue="4"
                                 Value="{Binding Session.Multispeed}"
                                 ToolTip.Tip="{l:T MultispeedTip}" />
               </StackPanel>
@@ -273,9 +273,18 @@
               </StackPanel>
             </Grid>
 
+            <Border Classes="rasterWarn"
+                    Classes.severe="{Binding Session.IsHardwareRasterWarningSevere}"
+                    IsVisible="{Binding Session.HasHardwareRasterWarning}">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="7">
+                <PathIcon Grid.Column="0" Classes="sm" Data="{StaticResource IconWarning}" />
+                <TextBlock Grid.Column="1" Text="{Binding Session.HardwareRasterWarningText}" />
+              </Grid>
+            </Border>
+
             <WrapPanel Orientation="Horizontal" ItemSpacing="14" LineSpacing="4">
               <CheckBox Classes="switch" Content="{l:T NoMasterVol}" IsChecked="{Binding Session.NoMasterVol}" />
-              <CheckBox Classes="switch" Content="{l:T QualityScore}" IsChecked="{Binding Session.Score}" />
+              <CheckBox Classes="switch" Content="{l:T FidelityReport}" IsChecked="{Binding Session.FidelityReport}" />
             </WrapPanel>
           </StackPanel>
 
@@ -300,7 +309,7 @@
         </Grid>
       </Border>
 
-      <!-- Conversion Results Panel (Score Breakdown + RAM Budget + RAM Advisor) -->
+      <!-- Conversion Results Panel (Fidelity + RAM Budget + RAM Advisor) -->
       <Border Classes="card" IsVisible="{Binding Conversion.HasResult}">
         <Grid RowDefinitions="Auto,*">
           <Border Classes="cardHeader">
@@ -308,20 +317,16 @@
               <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T SectionResult}" />
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
                 <TextBlock Classes="mono" FontSize="11.5" FontWeight="SemiBold" Text="{Binding Conversion.RamText}" />
-                <Border Classes="badge" Name="ResultScoreBadge" IsVisible="False">
-                  <TextBlock Name="ResultScoreText" Classes="mono" FontSize="11" FontWeight="SemiBold" />
+                <Border Classes="badge" Name="ResultFidelityBadge" IsVisible="False">
+                  <TextBlock Name="ResultFidelityText" Classes="mono" FontSize="11" FontWeight="SemiBold" />
                 </Border>
               </StackPanel>
             </DockPanel>
           </Border>
           <StackPanel Grid.Row="1" Spacing="12" Margin="12">
-            <!-- Score Breakdown -->
-            <FlexPanel Name="ScoreBreakdownPanel" Wrap="Wrap" ColumnSpacing="14" RowSpacing="8" IsVisible="False">
-              <c:MeterBar Name="ScorePolyMeter" Flex.Grow="1" Flex.Basis="150" Maximum="30" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScorePoly}" />
-              <c:MeterBar Name="ScoreHarmMeter" Flex.Grow="1" Flex.Basis="150" Maximum="20" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScoreHarm}" />
-              <c:MeterBar Name="ScoreRhyMeter" Flex.Grow="1" Flex.Basis="150" Maximum="20" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScoreRhy}" />
-              <c:MeterBar Name="ScoreDurMeter" Flex.Grow="1" Flex.Basis="150" Maximum="15" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScoreDur}" />
-              <c:MeterBar Name="ScoreFootMeter" Flex.Grow="1" Flex.Basis="150" Maximum="15" HigherIsBetter="True" Warning="0.6" Critical="0.35" Text="{l:T ScoreFoot}" />
+            <!-- Conversion fidelity -->
+            <FlexPanel Name="FidelityPanel" Wrap="Wrap" ColumnSpacing="14" RowSpacing="8" IsVisible="False">
+              <c:MeterBar Name="FidelityRetentionMeter" Flex.Grow="1" Flex.Basis="150" Maximum="100" HigherIsBetter="True" Warning="0.9" Critical="0.6" Text="{l:T FidelityRetention}" />
             </FlexPanel>
 
             <!-- RAM Budget Meter -->
@@ -364,7 +369,7 @@
               <TextBlock Grid.Column="1" Classes="muted" FontSize="10.5" Text="{l:T StatDuration}" HorizontalAlignment="Right" />
               <TextBlock Grid.Column="2" Classes="muted" FontSize="10.5" Text="Reloc" HorizontalAlignment="Right" />
               <TextBlock Grid.Column="3" Classes="muted" FontSize="10.5" Text="ZX02" HorizontalAlignment="Right" />
-              <TextBlock Grid.Column="4" Classes="muted" FontSize="10.5" Text="Score" HorizontalAlignment="Right" />
+              <TextBlock Grid.Column="4" Classes="muted" FontSize="10.5" Text="{l:T FidelityRetention}" HorizontalAlignment="Right" />
             </Grid>
             <ItemsControl ItemsSource="{Binding Conversion.BatchResults}">
               <ItemsControl.ItemTemplate>
@@ -377,9 +382,8 @@
                       <TextBlock Grid.Column="2" Classes="mono" FontSize="11" Text="{Binding RelocText}" HorizontalAlignment="Right" />
                       <TextBlock Grid.Column="3" Classes="mono muted" FontSize="11" Text="{Binding Zx02Text}" HorizontalAlignment="Right" />
                       <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
-                        <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Text="{Binding ScoreText}"
-                                   Foreground="{Binding ScoreValue, Converter={x:Static l:Conv.ScoreBrush}}" />
-                        <TextBlock Classes="muted" FontSize="10.5" Text="{Binding TierText}" />
+                        <TextBlock Classes="mono" FontSize="11" FontWeight="SemiBold" Text="{Binding RetentionText}"
+                                   Foreground="{Binding RetentionValue, Converter={x:Static l:Conv.RetentionBrush}}" />
                       </StackPanel>
                     </Grid>
                   </Button>

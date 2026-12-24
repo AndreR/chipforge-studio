@@ -7,12 +7,13 @@ pub fn compute_audio_features(
     gate_sec: Option<f64>,
     env_peak: f32,
 ) -> AudioFeatures {
-    compute_audio_features_with_flags(
+    compute_audio_features_with_peak(
         wav,
         sr,
         midi_pitch,
         gate_sec,
         env_peak,
+        None,
         RESID_PATCH_FLAG_IS_REF,
     )
 }
@@ -23,6 +24,18 @@ pub fn compute_audio_features_with_flags(
     midi_pitch: i32,
     gate_sec: Option<f64>,
     env_peak: f32,
+    flags: u32,
+) -> AudioFeatures {
+    compute_audio_features_with_peak(wav, sr, midi_pitch, gate_sec, env_peak, None, flags)
+}
+
+pub fn compute_audio_features_with_peak(
+    wav: &[f32],
+    sr: u32,
+    midi_pitch: i32,
+    gate_sec: Option<f64>,
+    env_peak: f32,
+    raw_peak_override: Option<f32>,
     flags: u32,
 ) -> AudioFeatures {
     let is_ref = (flags & RESID_PATCH_FLAG_IS_REF) != 0;
@@ -52,6 +65,7 @@ pub fn compute_audio_features_with_flags(
     };
 
     let mut rms_env = vec![0.0f32; n_frames];
+    let mut frame_dc_off = vec![0.0f32; n_frames];
     let mut spec_mat = vec![0.0f32; n_frames * n_bins];
     let mut spec_pow = vec![0.0f32; n_frames * n_bins];
 
@@ -63,15 +77,20 @@ pub fn compute_audio_features_with_flags(
         let s0 = f * hop;
         let frame = &w_slice[s0..s0 + win_len];
         let mut sum_sq = 0.0f32;
+        let mut sum_v = 0.0f32;
         for i in 0..win_len {
             let v = frame[i];
             sum_sq += v * v;
+            sum_v += v;
             in_buf[i] = v * masks.window[i];
         }
         if in_buf.len() > win_len {
             in_buf[win_len..].fill(0.0);
         }
-        rms_env[f] = (sum_sq / (win_len as f32) + 1e-8).sqrt();
+        let rms_f = (sum_sq / (win_len as f32) + 1e-8).sqrt();
+        rms_env[f] = rms_f;
+        // Pre-DC-blocker time-domain DC offset ratio |mean(frame)| / rms(frame)
+        frame_dc_off[f] = ((sum_v / (win_len as f32)).abs() / rms_f).min(1.0);
         let _ = masks.fft_main.process_with_scratch(&mut in_buf, &mut out_buf, &mut scratch);
         let row_off = f * n_bins;
         for b in 0..n_bins {
@@ -97,6 +116,12 @@ pub fn compute_audio_features_with_flags(
         .max(max_rms * 0.25)
         .max(1e-6);
     let norm_rms: Vec<f32> = rms_env.iter().map(|&r| r / (p95_rms + 1e-6)).collect();
+    let mut max_dc_offset = 0.0f32;
+    for f in 0..n_frames {
+        if norm_rms[f] >= 0.05 && frame_dc_off[f] > max_dc_offset {
+            max_dc_offset = frame_dc_off[f];
+        }
+    }
     let mut last_aud_f = 0usize;
     for f in (0..n_frames).rev() {
         if norm_rms[f] >= 0.04 {
@@ -337,8 +362,18 @@ pub fn compute_audio_features_with_flags(
     let glob_rms_peak = max_rms.max(e_rms_max).max(1e-6);
     let onset_rms_fine: Vec<f32> = e_rms_full[..n_eframes].iter().map(|&r| r / glob_rms_peak).collect();
 
-    // Fine sub-frame AM ringing energy (12..42 Hz) on 1.45 ms RMS (avoids 40 ms window smearing)
+    // Fine sub-frame AM ringing energy on 1.45 ms RMS (avoids 40 ms window smearing):
+    // - `fine_am_ring`: global-peak-normalized 12..42 Hz RMS (for deficit when the ref genuinely rings)
+    // - `fine_am_rms_{lo,mid,hi}` & `fine_am_pk_{lo,mid,hi}`: local-mean-normalized sub-bands
+    //   [12, 30), [30, 65), [65, 150] Hz (for excess so coherent 25..150 Hz strobes cannot hide
+    //   behind attack peaks or broadband piano decay shimmer).
     let mut fine_am_ring = 0.0f32;
+    let mut fine_am_rms_lo = 0.0f32;
+    let mut fine_am_rms_mid = 0.0f32;
+    let mut fine_am_rms_hi = 0.0f32;
+    let mut fine_am_pk_lo = 0.0f32;
+    let mut fine_am_pk_mid = 0.0f32;
+    let mut fine_am_pk_hi = 0.0f32;
     if e_rms_full.len() >= 32 {
         let e_fps = sr as f32 / e_hop as f32;
         let skip_att = (e_rms_full.len() / 8).min((0.04 * e_fps) as usize);
@@ -367,14 +402,39 @@ pub fn compute_audio_features_with_flags(
             }
             let _ = fft_f.process_with_scratch(&mut f_in, &mut f_out, &mut f_scr);
             let f_df = e_fps / n_sl as f32;
-            let mut sum_r2 = 0.0f32;
+            let mut sum_g2 = 0.0f32;
+            let mut sum_lo2 = 0.0f32;
+            let mut sum_mid2 = 0.0f32;
+            let mut sum_hi2 = 0.0f32;
+            let mut pk_lo2 = 0.0f32;
+            let mut pk_mid2 = 0.0f32;
+            let mut pk_hi2 = 0.0f32;
             for (b, c) in f_out.iter().enumerate() {
                 let rf = b as f32 * f_df;
+                let p2 = c.re * c.re + c.im * c.im;
                 if (12.0..=42.0).contains(&rf) {
-                    sum_r2 += c.re * c.re + c.im * c.im;
+                    sum_g2 += p2;
+                }
+                if (12.0..30.0).contains(&rf) {
+                    sum_lo2 += p2;
+                    if p2 > pk_lo2 { pk_lo2 = p2; }
+                } else if (30.0..65.0).contains(&rf) {
+                    sum_mid2 += p2;
+                    if p2 > pk_mid2 { pk_mid2 = p2; }
+                } else if (65.0..=150.0).contains(&rf) {
+                    sum_hi2 += p2;
+                    if p2 > pk_hi2 { pk_hi2 = p2; }
                 }
             }
-            fine_am_ring = ((sum_r2 * 2.0).sqrt() / ((n_sl as f32) * 0.612).max(1.0)).min(1.0);
+            let g_norm = ((n_sl as f32) * 0.612).max(1.0);
+            let l_norm = g_norm * (mean_y as f32).max(0.08);
+            fine_am_ring = ((sum_g2 * 2.0).sqrt() / g_norm).min(1.0);
+            fine_am_rms_lo = ((sum_lo2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_rms_mid = ((sum_mid2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_rms_hi = ((sum_hi2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_pk_lo = ((pk_lo2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_pk_mid = ((pk_mid2 * 2.0).sqrt() / l_norm).min(1.0);
+            fine_am_pk_hi = ((pk_hi2 * 2.0).sqrt() / l_norm).min(1.0);
         }
     }
 
@@ -664,9 +724,9 @@ pub fn compute_audio_features_with_flags(
                 }
             }
             let norm_d = ((len as f32) * 0.612).max(1.0);
-            let slow_c = ((sum_slow2 * 2.0).sqrt() / norm_d).min(60.0);
-            let fast_c = ((sum_fast2 * 2.0).sqrt() / norm_d).min(60.0);
-            let tot_c = ((sum_all2 * 2.0).sqrt() / norm_d).min(60.0);
+            let slow_c = ((sum_slow2 * 2.0).sqrt() / norm_d).min(240.0);
+            let fast_c = ((sum_fast2 * 2.0).sqrt() / norm_d).min(240.0);
+            let tot_c = ((sum_all2 * 2.0).sqrt() / norm_d).min(240.0);
             let rate = if tot_c >= 4.0 && sum_all2 > 1e-12 {
                 weighted_f / sum_all2
             } else {
@@ -682,13 +742,15 @@ pub fn compute_audio_features_with_flags(
         let v_win = ((3.2 * sr as f64 / masks.f0.max(40.0)).round() as usize).clamp(hop * 2, hop * 3);
         let v_fft_len = next_5_smooth_even((v_win * 2).max(2048));
         let df_v = sr as f64 / v_fft_len as f64;
-        // Select the lowest harmonic in 190..=3600 Hz with >= 25% of the strongest harmonic's
-        // energy (so missing fundamentals skip to H2/H3/H4 cleanly, while lower partials aren't
-        // abandoned for noisy/beating upper modes in bells/chimes).
+        // Select the lowest harmonic cleanly resolved by the pitch-adaptive Hann window
+        // (>= 3 full cycles -> main lobe well clear of DC and adjacent harmonics) up to 3600 Hz
+        // with >= 25% of the strongest harmonic's energy (so missing fundamentals skip to H2/H3/H4,
+        // while pure low-bass triangle waves track H1 instead of falling through to weak H3 = 1/9 < 0.12).
+        let min_vib_hz = 3.0 * (sr as f64 / v_win.max(1) as f64);
         let mut best_h_raw = 0.0f64;
         for h_cand in 1usize..=5 {
             let fh = (h_cand as f64) * masks.f0;
-            if (190.0..=3600.0).contains(&fh) && masks.harm_bin_ranges[h_cand - 1].is_some() {
+            if (min_vib_hz..=3600.0).contains(&fh) && masks.harm_bin_ranges[h_cand - 1].is_some() {
                 let v = h_raw_sum[h_cand - 1];
                 if v > best_h_raw {
                     best_h_raw = v;
@@ -700,7 +762,7 @@ pub fn compute_audio_features_with_flags(
             let thresh = best_h_raw * 0.25;
             for h_cand in 1usize..=5 {
                 let fh = (h_cand as f64) * masks.f0;
-                if (190.0..=3600.0).contains(&fh)
+                if (min_vib_hz..=3600.0).contains(&fh)
                     && masks.harm_bin_ranges[h_cand - 1].is_some()
                     && h_raw_sum[h_cand - 1] >= thresh
                 {
@@ -713,16 +775,19 @@ pub fn compute_audio_features_with_flags(
             v_target_h = 1;
             for &h_cand in &[1usize, 3, 2, 5, 4] {
                 let fh = (h_cand as f64) * masks.f0;
-                if (190.0..=3600.0).contains(&fh) {
+                if (min_vib_hz..=3600.0).contains(&fh) {
                     v_target_h = h_cand;
                     break;
                 }
             }
         }
-        let v_center_hz = (v_target_h as f64) * masks.f0;
+        let h_f = v_target_h as f64;
+        let lo_mul = 0.80f64.max((h_f - 0.45) / h_f);
+        let hi_mul = 1.25f64.min((h_f + 0.45) / h_f);
+        let v_center_hz = h_f * masks.f0;
         let n_vbins = v_fft_len / 2 + 1;
-        let v_lo_b = (((v_center_hz * 0.92) / df_v).floor() as usize).max(1);
-        let v_hi_b = (((v_center_hz * 1.08) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
+        let v_lo_b = (((v_center_hz * lo_mul) / df_v).floor() as usize).max(1);
+        let v_hi_b = (((v_center_hz * hi_mul) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
         let v_hann = get_tls_hanning(v_win);
         let fft_tick = get_tls_real_fft(v_fft_len);
         let mut t_in = fft_tick.make_input_vec();
@@ -796,11 +861,11 @@ pub fn compute_audio_features_with_flags(
             } else {
                 0.5 * (sorted_f[n_fi / 2 - 1] + sorted_f[n_fi / 2])
             };
-            if f_med > 50.0 {
+            if f_med > 35.0 {
                 let cents: Vec<f32> = f_inst.iter().map(|&fi| 1200.0 * (fi / f_med).max(1e-3).log2()).collect();
                 let mut abs_cents: Vec<f32> = cents.iter().map(|&c| c.abs()).collect();
                 abs_cents.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                p95_pitch_dev_cents = abs_cents[((n_fi - 1) * 95) / 100].min(60.0);
+                p95_pitch_dev_cents = abs_cents[((n_fi - 1) * 95) / 100].min(240.0);
 
                 let vib_off = frame_idxs.partition_point(|&f| f < vib_s0);
                 let vib_sl = &cents[vib_off..];
@@ -1717,6 +1782,12 @@ pub fn compute_audio_features_with_flags(
         early_pitch_dev_st = top2_dev;
     }
 
+    let raw_peak = if let Some(rp) = raw_peak_override {
+        raw_peak.max(rp)
+    } else {
+        raw_peak
+    };
+
     AudioFeatures {
         rms: norm_rms,
         rms_db,
@@ -1754,6 +1825,12 @@ pub fn compute_audio_features_with_flags(
         am_mod_fast,
         am_mod_slow,
         fine_am_ring,
+        fine_am_rms_lo,
+        fine_am_rms_mid,
+        fine_am_rms_hi,
+        fine_am_pk_lo,
+        fine_am_pk_mid,
+        fine_am_pk_hi,
         tick_spec_flux,
         sust_vib_cents,
         max_win_vib_cents,
@@ -1788,6 +1865,7 @@ pub fn compute_audio_features_with_flags(
         max_interior_hf_burst,
         max_interior_sample_click,
         max_interior_dc_thump,
+        max_dc_offset,
         max_interior_erb_notch,
         max_interior_rms_dropout,
         chroma_vec,

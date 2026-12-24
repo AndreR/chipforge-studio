@@ -28,6 +28,11 @@ public static class Program
                 "sidfont-build" => SidFontBuildCommand.Run(rest),
                 "sidfont-discover" => SidFontBuildCommand.RunDiscover(rest),
                 "sidfont-info" => SidFontBuildCommand.RunInfo(rest),
+                "sidfont-unpack" => SidFontPackCommands.RunUnpack(rest),
+                "sidfont-pack" => SidFontPackCommands.RunPack(rest),
+                "sidfont-sync-assets" => SidFontPackCommands.RunSyncAssets(rest),
+                "sidfont-bundle-assets" => SidFontPackCommands.RunBundleAssets(rest),
+                "sidfont-merge-profiles" => SidFontPackCommands.RunMergeProfiles(rest),
                 "sidfont-refresh-visuals" => SidFontBuildCommand.RunRefreshVisuals(rest),
                 "sidfont-sync" => SidFontSyncCommand.Run(rest),
                 "sidfont-migrate-rm" => SidFontSyncCommand.RunMigrateRm(rest),
@@ -36,6 +41,7 @@ public static class Program
                 "medieval-export" => HvscExtractCommand.RunMedievalExport(rest),
                 "convert" => ConvertCommand.Run(rest),
                 "verify-audio" => VerifyAudioCommand.Run(rest),
+                "audio-judge" => AudioJudgeCommand.Run(rest),
                 "eval-dir" => EvaluateCommand.Run(rest),
                 "audio2sid" => Audio2SidCommand.Run(rest),
                 _ => UnknownCommand(cmd),
@@ -83,31 +89,43 @@ public static class Program
                                      --seed-mode best|mapped|both --coverage <csv> --resume --limit-minutes <N>
               roundtrip     Export gm-bank genomes through Core emitter/reader and verify render parity
                             Options: --bank <path> (required) --out <report.json> --rate 22050 --model 8580|6581
-              sidfont-build Build resumable .sidfont v1 archive (manifest, Pareto-pruned bank, visuals.bin)
+              sidfont-build Build resumable .sidfont v2 multi-profile archive (manifest, split entries, SDFV v3 visuals)
                             Options: --out <file.sidfont> (required) --sf2 <path> --model 8580|6581 --multispeed 1|2|4
                                      --effort draft|studio|master|fast|normal|thorough|exhaustive --rate <Hz> --iters <N>
                                      --restarts <N> --max-restarts <N> --workers <N> --dynamic-workers --max-dynamic-workers <N> --intra-threads auto|0|1
                                      --programs all|none|0,24,... --drums all|none|35..81 --regs low,mid,high --durs short,long,sustained --velocities soft,mid,hard
                                      --legato --reevaluate --improve --improve-above <loss> --auto-trainer --target-loss <loss>
                                      --deviation-min <delta> --deviation-metric max|alias|outlier --cross-sid --same-chip-mv --mv-only --compact
-                                     --detect-ghost-hits --bucket-drain --use-neural-seeds[=true|false] --seed-mode mapped|best|both --coverage <csv>
+                                     --detect-ghost-hits --bucket-drain --no-crosseval --use-neural-seeds[=true|false] --seed-mode mapped|best|both --coverage <csv>
                                      --progress-json <path> --id <str> --name <str> --author <str> --description <str> --license <str> --resume --limit-minutes <N>
               sidfont-discover Reverse-discover SID patches into a .sidseeds bucket store for sidfont-build
                             Options: --out <file.sidfont> (required) --sf2 <path> --model 8580|6581 --multispeed 1|2|4 --rate <Hz>
                                      --programs all|none|0,24,... --drums all|none|35..81 --regs low,mid,high --durs short,long,sustained --velocities soft,mid,hard
                                      --patches <N|0> --bucket-target <1..256> --bucket-cap <4..256> --threshold <score> --limit-minutes <N>
               sidfont-info  Print manifest metadata, coverage stats, category counts, and median losses
-                            Usage: sidfont-info <file.sidfont>
-              sidfont-sync  Incrementally import & tick-rescale tiers from a lower-speed .sidfont into a higher-speed pack
-                            Options: --base <1x.sidfont> --target <2x.sidfont> [--out <out.sidfont>] [--sf2 <path>] [--force] [--no-eval]
+                            Usage: sidfont-info <file.sidfont> [--profile <key>] [--json] [--min-corr <f>] [--max-db <f>]
+              sidfont-unpack Unpack .sidfont v2 into git-friendly sidfonts-src/<pack>/ + visual CAS cache
+                            Options: --in <file.sidfont> --out <dir> [--visual-store <dir>] [--release-tag <tag>] [--bundle-file <name>] [--bundle-sha256 <hex>]
+              sidfont-pack  Pack sidfonts-src/<pack>/ back into .sidfont v2 (auto-syncs missing visuals from GitHub Release)
+                            Options: --src <dir> --out <file.sidfont> [--visual-store <dir>] [--bundle <local.sdfvb>] [--no-sync]
+              sidfont-sync-assets Download missing visual records referenced by sidfonts-src/*/visuals.lock.json
+                            Options: [--src-root sidfonts-src] [--visual-store .cache/sidfont-visuals] [--bundle <local.sdfvb>]
+              sidfont-bundle-assets Build a single Paeth+Deflate SDFB visual bundle and optionally update visuals.lock.json
+                            Options: --out <bundle.sdfvb> [--src-root sidfonts-src] [--visual-store .cache/sidfont-visuals] [--release-tag <tag>] [--update-locks]
+              sidfont-merge-profiles Combine single-profile .sidfont v2 packs into one multi-profile pack with shared visuals (enforces matching source_sf2)
+                            Options: --in <a.sidfont> --in <b.sidfont> ... --out <merged.sidfont> [--id <id>] [--name <name>] [--default-profile <key>] [--allow-override]
+              sidfont-sync  Incrementally import & tick-rescale tiers between multispeed .sidfont profiles (lower->higher or higher->lower)
+                            Options: --base <src.sidfont> --target <dst.sidfont> [--base-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--sf2 <path>] [--force] [--no-eval]
               hvsc-extract  Extract classic C64 SID instruments from HVSC (.sid) & GoatTracker2 (.sng/.ins) into a .sidfont pack
                             Options: [--out <file.sidfont>] [--hvsc-dir <dir>] [--gt2-dir <dir>] [--model 8580|6581] [--max-sids N] [--max-instruments N]
               convert       Convert MIDI to .sng/.sid using stacked .sidfont packs (and optional Rust fallback)
-                            Options: <input.mid> -o <out.sng> --sidfont <pack.sidfont> --audio-refs <audio_refs.json> [--sids 1|2|3] [--autotune [always]] [--mix-opt] [--eval-dir <dir>]
+                            Options: <input.mid> [-o <out.sng>] [--sidfont <pack.sidfont>] [--audio-refs <audio_refs.json>] [--sf2 <file.sf2>] [--model 8580|6581] [--sid-models <csv>] [--sids 1|2|3] [--multispeed 1|2|4] [--autotune [always]] [--mix-opt] [--fidelity] [--eval-dir <dir>] (use `convert --help` for all flags)
               verify-audio  Full-song SID audio audit (clipping, DC, silence drops, section loudness, spectral drift vs MIDI+SF2)
-                            Options: <input.sng> [--midi <file.mid>] [--sf2 <file.sf2>] [--sid-model 8580|6581]
-              eval-dir      Recursive MIDI directory benchmark ranked by QualityScoreReport
-                            Options: <dir> [--sidfont <pack.sidfont>] [--sf2 <file.sf2>] [--sids 1|2|3] [--multispeed 1|2|4] [--mix-opt] [--json <out>] [--csv <out>]
+                            Options: <input.sng> [--midi <file.mid>] [--sf2 <file.sf2>] [--sid-model 8580|6581] [--multispeed N] [--sid-wav <out.wav>] [--ref-wav <out.wav>]
+              audio-judge   Psychoacoustic defect clustering in compact CCF-1 format (wav|sng)
+                            Options: wav <in.wav> | sng <in.sng> [--model 8580|6581] [--multispeed N] [--stereo 0|1|2] [--no-loop-wrap] [--json <out.json>] [--all]
+              eval-dir      Recursive MIDI directory benchmark ranked by note retention (optionally audio fidelity)
+                            Options: <dir> [--sidfont <pack.sidfont>] [--sf2 <file.sf2>] [--sids 1|2|3] [--multispeed 1|2|4] [--mix-opt] [--audio] [--json <out>] [--csv <out>]
               audio2sid     Transcribe audio (MP3/OGG/FLAC/WAV) via Python prototype and convert with direct-audio autotuning
                             Options: --in <audio> [--out <out.sng|sid>] [--sidfont <pack.sidfont>] [--sids 1|2|3] [--chip 8580|6581] [--effort fast|normal|thorough] [--python <exe>]
             """);

@@ -1,6 +1,7 @@
 pub mod audio_player;
 pub mod autotune;
 pub mod cuda_backend;
+pub mod diagnostics;
 pub mod drums;
 pub mod live_synth;
 pub mod loss;
@@ -13,7 +14,7 @@ pub mod sid_model;
 use audio_player::{
     audio_status, export_current_wav, get_scope_and_spectrum, get_scope_and_spectrum_at,
     load_pcm_buffer, pause_audio, play_audio, render_midi_preview_pcm, render_sid_preview_pcm,
-    seek_audio, set_audio_loop, set_audio_speed, stop_audio, MidiPreviewNote, SidPreviewNote,
+    seek_audio, set_audio_loop, set_audio_speed, stop_audio, MidiPreviewCtrl, MidiPreviewNote, SidPreviewNote,
 };
 pub use audio_player::{
     NativeTrackerPreviewInst, NativeTrackerPreviewRow, NativeTrackerPreviewSong,
@@ -23,27 +24,32 @@ pub use live_synth::SidSynthPatch;
 use autotune::{
     coordinate_descent_polish_ex, eval_cross_matrix_buckets_ms_ex,
     eval_cross_sid_tiers_batch_ms_ex, eval_filter_grid_parallel, eval_genome_filter_pairs_ms_ex,
-    eval_single_genome_ex, eval_single_genome_ms_ex, focused_48k_coord_polish,
+    eval_single_genome_ex, eval_single_genome_ms_ex, eval_single_genome_ms_ex_with_fine_am, focused_48k_coord_polish,
     ms_u8, optimize_instrument_multi_seed_pairs_ex, optimize_instrument_sa, optimize_instrument_sa_ex,
     optimize_instrument_sa_multi_seed_ex, optimize_instrument_sa_top_k,
     optimize_melodic_same_chip_ex, refine_cross_sid_mod_variants_ex,
     refine_cross_sid_variants_with_buckets_ex, refine_filtered_1v_ex,
     refine_instrument_variants_ex, refine_legato_retrigger, render_cross_sid_mix,
-    render_cross_sid_mix_stereo, should_use_rayon, trim_preroll_silence, CrossSidVariantsResult,
-    InstrumentVariantsResult, NoteSample, SearchOptions,
+    render_cross_sid_mix_exact, render_cross_sid_mix_stereo, render_cross_sid_mix_with_peak,
+    should_use_rayon,
+    trim_preroll_silence, CrossSidVariantsResult, InstrumentVariantsResult, NoteSample,
+    SearchOptions,
 };
 use drums::{
     eval_drum_cross_sid_loss, optimize_drum_all_tiers_ex, optimize_drum_cross_sid_2v,
     optimize_drum_cross_sid_3v, optimize_drum_patch_ex, optimize_drum_same_chip_2v, Drum2SidResult,
     Drum3SidResult,
 };
-use loss::{compute_audio_features, compute_patch_loss_ms, AudioFeatures};
+use loss::{
+    compute_audio_features, compute_audio_features_with_peak, compute_extra_layers_pitch_penalty,
+    compute_patch_loss_ms, eval_fine_am_ring_penalty, AudioFeatures, RESID_PATCH_FLAG_IS_REF,
+};
 use once_cell::sync::Lazy;
 use rayon::prelude::*;
 use resid_fp::downsample_2x_butterworth;
 use sf2_synth::{
-    get_sf2_program_keyrange, render_fallback_probe, render_sf2_combo_probe,
-    render_sf2_probe_with_vel, Sf2MixLayer,
+    get_sf2_drum_note_hash, get_sf2_program_keyrange, render_fallback_probe,
+    render_sf2_combo_probe, render_sf2_probe_with_vel, Sf2MixLayer,
 };
 use shared_opt::active_filter_opt;
 pub use sid_model::{
@@ -230,21 +236,31 @@ pub unsafe extern "C" fn chipforge_audio_load_midi_preview(
     sf2_path: *const c_char,
     notes: *const MidiPreviewNote,
     num_notes: usize,
+    ctrls: *const MidiPreviewCtrl,
+    num_ctrls: usize,
     sample_rate: u32,
 ) -> usize {
     ffi_guard(
         0,
         AssertUnwindSafe(|| {
-            let sr = sample_rate.max(22050);
+            let sr = sample_rate.clamp(22050, 192_000);
             let Some(note_slice) = slice_from_raw_checked(notes, num_notes) else {
                 return load_pcm_buffer(Vec::new(), sr);
+            };
+            let ctrl_slice: &[MidiPreviewCtrl] = if num_ctrls == 0 {
+                &[]
+            } else {
+                let Some(slice) = slice_from_raw_checked(ctrls, num_ctrls) else {
+                    return load_pcm_buffer(Vec::new(), sr);
+                };
+                slice
             };
             let sf2_opt = if sf2_path.is_null() {
                 None
             } else {
                 CStr::from_ptr(sf2_path).to_str().ok()
             };
-            let pcm = render_midi_preview_pcm(sf2_opt, note_slice, sr);
+            let pcm = render_midi_preview_pcm(sf2_opt, note_slice, ctrl_slice, sr);
             load_pcm_buffer(pcm, sr)
         }),
     )
@@ -261,7 +277,7 @@ pub unsafe extern "C" fn chipforge_audio_load_sid_preview(
     ffi_guard(
         0,
         AssertUnwindSafe(|| {
-            let sr = sample_rate.max(22050);
+            let sr = sample_rate.clamp(22050, 192_000);
             let Some(note_slice) = slice_from_raw_checked(notes, num_notes) else {
                 return load_pcm_buffer(Vec::new(), sr);
             };
@@ -283,7 +299,7 @@ pub unsafe extern "C" fn chipforge_audio_load_sid_preview_voices(
     ffi_guard(
         0,
         AssertUnwindSafe(|| {
-            let sr = sample_rate.max(22050);
+            let sr = sample_rate.clamp(22050, 192_000);
             let Some(note_slice) = slice_from_raw_checked(notes, num_notes) else {
                 return audio_player::load_pcm_buffer(Vec::new(), sr);
             };
@@ -312,7 +328,7 @@ pub unsafe extern "C" fn chipforge_audio_load_sid_preview_voices_progressive(
     ffi_guard(
         0,
         AssertUnwindSafe(|| {
-            let sr = sample_rate.max(22050);
+            let sr = sample_rate.clamp(22050, 192_000);
             let Some(note_slice) = slice_from_raw_checked(notes, num_notes) else {
                 return audio_player::load_pcm_buffer(Vec::new(), sr);
             };
@@ -814,6 +830,114 @@ pub unsafe extern "C" fn chipforge_synth_genome(
     )
 }
 
+/// Synthesizes a single `SidGenome` note over an exact total duration (`total_sec > 0.0`, else
+/// default `gate_sec + 0.45`) with optional AA decimation for exact 1:1 SF2/SID probe alignment
+/// (including long dynamic drum tails up to `1.25 s`).
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_synth_genome_exact(
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    velocity_dyn: f32,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+    trim_test_f0: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+    out_env_peak: *mut f32,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if genome.is_null() {
+                return 0;
+            }
+            let g = &*genome;
+            let f_opt = if filter.is_null() {
+                None
+            } else {
+                Some(&*filter)
+            };
+            let exact_sec = if total_sec.is_finite() && total_sec > 0.0 {
+                Some((total_sec as f64).min(4.0))
+            } else {
+                None
+            };
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            let (wav, env_peak) = renderer.synthesize_genome_with_len_exact_ex(
+                g,
+                midi_pitch,
+                gate_sec as f64,
+                velocity_dyn as f64,
+                voices_mode,
+                f_opt,
+                trim_test_f0 != 0,
+                enable_aa_decimation != 0,
+                exact_sec,
+                exact_sec,
+            );
+            if !out_env_peak.is_null() {
+                *out_env_peak = env_peak;
+            }
+            write_f32_out(&wav, out_buf, out_len)
+        }),
+    )
+}
+
+/// Synthesizes a single `SidGenome` note into `out_buf` WITHOUT `peak > 1.0` normalization,
+/// preserving real hardware filter resonance gain for loudness profiling and polyphonic mix evaluation.
+/// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_synth_genome_raw(
+    genome: *const SidGenome,
+    filter: *const FilterSpec,
+    midi_pitch: i32,
+    gate_sec: f32,
+    velocity_dyn: f32,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    trim_test_f0: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+    out_env_peak: *mut f32,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if genome.is_null() {
+                return 0;
+            }
+            let g = &*genome;
+            let f_opt = if filter.is_null() {
+                None
+            } else {
+                Some(&*filter)
+            };
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            let (wav, env_peak) = renderer.synthesize_genome_raw(
+                g,
+                midi_pitch,
+                gate_sec as f64,
+                velocity_dyn as f64,
+                voices_mode,
+                f_opt,
+                trim_test_f0 != 0,
+            );
+            if !out_env_peak.is_null() {
+                *out_env_peak = env_peak;
+            }
+            write_f32_out(&wav, out_buf, out_len)
+        }),
+    )
+}
+
 /// Evaluates psychoacoustic patch loss between reference audio buffers and a candidate `SidGenome`.
 /// Returns a negative value (`-1.0`) if input pointers are invalid.
 #[no_mangle]
@@ -1120,7 +1244,7 @@ pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
             let aa_decim = enable_aa_decimation != 0;
 
             if num_layers == 1 {
-                return eval_single_genome_ms_ex(
+                return eval_single_genome_ms_ex_with_fine_am(
                     layers[0].0,
                     samp_slice,
                     &ref_feats,
@@ -1136,18 +1260,93 @@ pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
 
             let mut cand_feats = Vec::with_capacity(num_samples);
             let mut dyns = Vec::with_capacity(num_samples);
-            for s in samp_slice {
-                let (mix, ep_max) = render_cross_sid_mix(&layers, s, &renderer, aa_decim);
-                cand_feats.push(compute_audio_features(
-                    &mix,
-                    renderer.sr,
-                    s.midi_pitch,
-                    Some(s.gate_sec as f64),
-                    ep_max,
-                ));
-                dyns.push(s.velocity_dyn);
+            if voices_mode == 2 || voices_mode == 3 {
+                // Single-SID shared-$D417 evaluation (SameChip2v / SameChip3v):
+                // sum filtered voices through one nonlinear chip filter instead of linear Cross-SID mix.
+                // Only layers matching the active shared FilterSpec enter vmask (mirrors same_chip.rs:656).
+                let mut sf_opt: Option<&FilterSpec> = None;
+                for layer in &layers {
+                    if let Some(f) = layer.1 {
+                        if f.filt_enabled != 0 && (f.filt_voice_mask & 0x07) != 0 {
+                            sf_opt = Some(f);
+                            break;
+                        }
+                    }
+                }
+                let mut vmask = 0u8;
+                if let Some(sf) = sf_opt {
+                    for (li, layer) in layers.iter().enumerate() {
+                        if layer.1 == Some(sf) {
+                            vmask |= 1u8 << li;
+                        }
+                    }
+                }
+                let exact_sec = autotune::uniform_exact_total_sec(samp_slice, &ref_feats);
+                for s in samp_slice {
+                    let mut dry_bufs: Vec<Vec<f32>> = Vec::with_capacity(layers.len());
+                    let mut max_nf = 1usize;
+                    let mut peak = 0.0f32;
+                    for &(g, _f_opt, det, _vol) in &layers {
+                        // Each layer renders with voices_mode=1 (RingMod/Sync already engages mod_wave internally).
+                        let (dry, nf, _t0, ep) = renderer.synthesize_prefilter_dry_with_len_detuned_exact_ex(
+                            g,
+                            s.midi_pitch,
+                            s.gate_sec as f64,
+                            s.velocity_dyn as f64,
+                            1,
+                            false,
+                            det,
+                            aa_decim,
+                            None,
+                            exact_sec,
+                        );
+                        if nf > max_nf {
+                            max_nf = nf;
+                        }
+                        if ep > peak {
+                            peak = ep;
+                        }
+                        dry_bufs.push(dry);
+                    }
+                    let voice_refs: Vec<(&[f32], f32)> =
+                        dry_bufs.iter().map(|b| (b.as_slice(), 1.0f32)).collect();
+                    let mixed = renderer.apply_shared_single_sid_filter_ex(
+                        &voice_refs,
+                        max_nf,
+                        sf_opt,
+                        vmask,
+                        aa_decim,
+                        s.midi_pitch,
+                    );
+                    cand_feats.push(compute_audio_features(
+                        &mixed,
+                        renderer.sr,
+                        s.midi_pitch,
+                        Some(s.gate_sec as f64),
+                        peak,
+                    ));
+                    dyns.push(s.velocity_dyn);
+                }
+            } else {
+                for s in samp_slice {
+                    let (mix, ep_max, raw_peak) =
+                        render_cross_sid_mix_with_peak(&layers, s, &renderer, aa_decim);
+                    cand_feats.push(compute_audio_features_with_peak(
+                        &mix,
+                        renderer.sr,
+                        s.midi_pitch,
+                        Some(s.gate_sec as f64),
+                        ep_max,
+                        Some(raw_peak),
+                        RESID_PATCH_FLAG_IS_REF,
+                    ));
+                    dyns.push(s.velocity_dyn);
+                }
             }
+            let extra_gs: Vec<&SidGenome> = layers[1..].iter().map(|l| l.0).collect();
             compute_patch_loss_ms(&ref_feats, &cand_feats, layers[0].0, &dyns, brightness, ms_u8(multispeed))
+                + eval_fine_am_ring_penalty(&ref_feats, &cand_feats)
+                + compute_extra_layers_pitch_penalty(&ref_feats, &extra_gs)
         }),
     )
 }
@@ -1420,14 +1619,15 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
                         false,
                     )
                 };
-                res.dry_1v_loss = rescore(dry_g, None, 1);
+                let raw_dry_l = rescore(dry_g, None, 1);
+                res.dry_1v_loss = if raw_dry_l.is_finite() && raw_dry_l > 0.0 { raw_dry_l } else { f32::INFINITY };
                 if res.has_filtered_1v != 0 {
                     res.filtered_1v_loss = rescore(
                         &res.filtered_1v_genome,
                         active_filter_opt(&res.filtered_1v_filter),
                         1,
                     );
-                    if res.filtered_1v_loss >= res.dry_1v_loss {
+                    if !res.filtered_1v_loss.is_finite() || res.filtered_1v_loss <= 0.0 || res.filtered_1v_loss >= res.dry_1v_loss {
                         res.has_filtered_1v = 0;
                         res.filtered_1v_loss = res.dry_1v_loss;
                         res.filtered_1v_genome = *dry_g;
@@ -1443,7 +1643,7 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
                 if res.has_2v != 0 {
                     let vm2 = if res.v2_is_ringmod != 0 { 1 } else { 2 };
                     res.v2_loss = rescore(&res.v2_genome, active_filter_opt(&res.v2_filter), vm2);
-                    if res.v2_loss >= best_1v_full {
+                    if !res.v2_loss.is_finite() || res.v2_loss <= 0.0 || res.v2_loss >= best_1v_full {
                         res.has_2v = 0;
                         res.v2_loss = best_1v_full;
                     }
@@ -1453,7 +1653,7 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
                 let best_2v_full = best_1v_full.min(res.v2_loss);
                 if res.has_3v != 0 {
                     res.v3_loss = rescore(&res.v3_genome, active_filter_opt(&res.v3_filter), 3);
-                    if res.v3_loss >= best_2v_full {
+                    if !res.v3_loss.is_finite() || res.v3_loss <= 0.0 || res.v3_loss >= best_2v_full {
                         res.has_3v = 0;
                         res.v3_loss = best_2v_full;
                     }
@@ -1584,7 +1784,7 @@ pub unsafe extern "C" fn chipforge_refine_filtered_1v_ex(
                     )
                 };
 
-            if has_f && fl.is_finite() {
+            if has_f && fl.is_finite() && fl > 0.0 {
                 *out_filt_genome = fg;
                 *out_filt_spec = ff;
                 *out_filt_loss = fl;
@@ -1833,7 +2033,7 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_with_buckets_ex(
                 let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
                 let aa_full = search_opts.enable_aa_decimation != 0;
                 let use_par_full = should_use_rayon(search_opts.max_inner_threads);
-                let base_1v_full = eval_single_genome_ms_ex(
+                let base_1v_full = eval_single_genome_ms_ex_with_fine_am(
                     &*base_g1,
                     samp_slice,
                     &ref_feats_full,
@@ -1895,7 +2095,7 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_with_buckets_ex(
                     let mut best_l2 = f32::INFINITY;
                     let mut best_v1 = cur_v1;
                     for (&v1, l) in cand_v1s.iter().zip(losses2.into_iter()) {
-                        if l < best_l2 {
+                        if l.is_finite() && l > 0.0 && l < best_l2 {
                             best_l2 = l;
                             best_v1 = v1;
                         }
@@ -1977,7 +2177,7 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_with_buckets_ex(
                     let mut best_l3 = f32::INFINITY;
                     let mut best_vp = (cur_v1, cur_v2);
                     for (&vp, l) in vol_pairs.iter().zip(losses3.into_iter()) {
-                        if l < best_l3 {
+                        if l.is_finite() && l > 0.0 && l < best_l3 {
                             best_l3 = l;
                             best_vp = vp;
                         }
@@ -2055,6 +2255,60 @@ pub unsafe extern "C" fn chipforge_render_cross_sid_note(
             let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
             let (wav, _) =
                 render_cross_sid_mix(&layers, &sample, &renderer, enable_aa_decimation != 0);
+            write_f32_out(&wav, out_buf, out_len)
+        }),
+    )
+}
+
+/// Renders a Cross-SID multi-layer note (`num_layers` in `1..=3`) over an exact total duration
+/// (`total_sec > 0.0`, else default `gate_sec + 0.45`) into mono `f32` PCM for 1:1 SF2/SID alignment.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_render_cross_sid_note_exact(
+    genomes: *const SidGenome,
+    filters: *const FilterSpec,
+    detune_cents: *const f32,
+    layer_vol: *const u8,
+    num_layers: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    velocity_dyn: f32,
+    sample_rate: u32,
+    is_6581: u8,
+    multispeed: i32,
+    enable_aa_decimation: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if num_layers == 0 || num_layers > 3 {
+                return 0;
+            }
+            let Some(layers) =
+                collect_layer_tuples(genomes, filters, detune_cents, layer_vol, num_layers)
+            else {
+                return 0;
+            };
+            let sample = NoteSample {
+                midi_pitch,
+                gate_sec,
+                velocity_dyn,
+            };
+            let exact_sec = if total_sec.is_finite() && total_sec > 0.0 {
+                Some((total_sec as f64).min(4.0))
+            } else {
+                None
+            };
+            let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
+            let (wav, _) = render_cross_sid_mix_exact(
+                &layers,
+                &sample,
+                &renderer,
+                enable_aa_decimation != 0,
+                exact_sec,
+            );
             write_f32_out(&wav, out_buf, out_len)
         }),
     )
@@ -2371,10 +2625,10 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_ex(
                             top_cands.iter().enumerate().map(eval_top).collect()
                         };
 
-                    let mut best_full_loss = init_loss_full;
+                    let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full > 0.0 { init_loss_full } else { f32::INFINITY };
                     let mut best_full_genome = *seed_g;
                     for (l, _idx, cand) in scored_full {
-                        if l < best_full_loss {
+                        if l.is_finite() && l > 0.0 && l < best_full_loss {
                             best_full_loss = l;
                             best_full_genome = cand;
                         }
@@ -2525,7 +2779,7 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_ex(
                         raw_seeds.iter().map(eval_full_ms).collect()
                     };
                     for (&sg, sl) in raw_seeds.iter().zip(init_scores) {
-                        if sl < init_loss_full {
+                        if sl.is_finite() && sl > 0.0 && sl < init_loss_full {
                             init_loss_full = sl;
                             init_best_g = sg;
                         }
@@ -2552,10 +2806,10 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_ex(
                     } else {
                         half_out.top_k.iter().map(eval_full_ms).collect()
                     };
-                    let mut best_full_loss = init_loss_full;
+                    let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full > 0.0 { init_loss_full } else { f32::INFINITY };
                     let mut best_full_genome = init_best_g;
                     for (&cand, l) in half_out.top_k.iter().zip(top_scores) {
-                        if l < best_full_loss {
+                        if l.is_finite() && l > 0.0 && l < best_full_loss {
                             best_full_loss = l;
                             best_full_genome = cand;
                         }
@@ -3379,6 +3633,69 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe_vel(
     )
 }
 
+/// Unnormalized SF2 probe with explicit MIDI velocity (`1..=127`), CC7 (`0..=127`), and CC11 (`0..=127`).
+/// Preserves intrinsic SoundFont preset gain for song-level loudness calibration.
+/// Returns `0` when `sf2_path` is null/empty or fails to load (never fabricates a synthetic fallback).
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_render_sf2_probe_raw(
+    sf2_path: *const c_char,
+    progs: *const i32,
+    num_progs: usize,
+    midi_pitch: i32,
+    gate_sec: f32,
+    total_sec: f32,
+    sample_rate: u32,
+    is_perc: u8,
+    velocity: u8,
+    cc7: u8,
+    cc11: u8,
+    out_buf: *mut f32,
+    out_len: usize,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let sr = sample_rate.max(8000);
+            if sf2_path.is_null() {
+                return 0;
+            }
+            let sf2_str = CStr::from_ptr(sf2_path).to_str().unwrap_or("");
+            if sf2_str.trim().is_empty() {
+                return 0;
+            }
+            let progs_slice: &[i32] = if num_progs == 0 {
+                &[]
+            } else {
+                match slice_from_raw_checked(progs, num_progs) {
+                    Some(s) => s,
+                    None => return 0,
+                }
+            };
+            if out_buf.is_null() || out_len == 0 {
+                if crate::sf2_synth::load_soundfont_cached(sf2_str).is_err() {
+                    return 0;
+                }
+                return crate::sf2_synth::sanitize_probe_durations(gate_sec, total_sec, sr).0;
+            }
+            match crate::sf2_synth::render_sf2_probe_raw(
+                sf2_str,
+                progs_slice,
+                midi_pitch,
+                gate_sec,
+                total_sec,
+                sr,
+                is_perc != 0,
+                velocity,
+                cc7,
+                cc11,
+            ) {
+                Ok(wav) => write_f32_out(&wav, out_buf, out_len),
+                Err(_) => 0,
+            }
+        }),
+    )
+}
+
 /// Multi-layer SF2 combo probe: renders each `Sf2MixLayer` (bank, prog, gain, transpose) on an
 /// isolated synthesizer instance, sums with layer weights, and peak-normalizes. Falls back to a
 /// weighted deterministic synthetic probe if `sf2_path` is null/empty or fails to load.
@@ -3515,6 +3832,28 @@ pub unsafe extern "C" fn chipforge_apply_filter_keytrack(
         cutoff,
         AssertUnwindSafe(|| {
             sid_model::apply_filter_keytrack(cutoff, midi_pitch, filt_res, is_6581 != 0)
+        }),
+    )
+}
+
+/// Queries a deterministic FNV-1a hash of a bank-128 percussion kit note's SF2 sample/zone data.
+/// Returns `0` when the preset/note is missing or `sf2_path` cannot be loaded.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_get_sf2_drum_note_hash(
+    sf2_path: *const c_char,
+    kit_prog: i32,
+    midi_note: i32,
+) -> u64 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if sf2_path.is_null() {
+                return 0;
+            }
+            let Ok(sf2_str) = CStr::from_ptr(sf2_path).to_str() else {
+                return 0;
+            };
+            get_sf2_drum_note_hash(sf2_str, kit_prog, midi_note).unwrap_or(0)
         }),
     )
 }

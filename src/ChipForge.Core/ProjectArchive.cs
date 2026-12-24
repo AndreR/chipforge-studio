@@ -54,7 +54,7 @@ public sealed record ProjectEngineSpec
     public bool? Reverb { get; init; }
     public double Brightness { get; init; }
     public bool NoMasterVol { get; init; }
-    public bool Score { get; init; }
+    public bool FidelityReport { get; init; }
     public bool Autotune { get; init; } = true;
     public bool AutotuneAlways { get; init; }
     public int? TrackerTempo { get; init; }
@@ -129,6 +129,9 @@ public sealed record ProjectInstrumentSnapshot
             || Def.IsRingmodModulator != other.Def.IsRingmodModulator
             || Def.IsAutotunedMelodic != other.Def.IsAutotunedMelodic
             || Def.IsAutotunedPerc != other.Def.IsAutotunedPerc
+            || Def.IsPercussionTransient != other.Def.IsPercussionTransient
+            || Def.IsUnpitchedPerc != other.Def.IsUnpitchedPerc
+            || Def.IsNonTransposable != other.Def.IsNonTransposable
             || Def.IsMelodicClone != other.Def.IsMelodicClone
             || Def.IsPerNoteFilter != other.Def.IsPerNoteFilter
             || Def.IsWtScaled != other.Def.IsWtScaled
@@ -230,6 +233,14 @@ public sealed record ComboInstrumentSuggestion
     public string? MatchedSidFontComboId { get; init; }
 }
 
+public sealed record MixScoreBreakdown(
+    double ChromaLoss,
+    double MultiBandSpectralBalanceLoss,
+    double Erb2DContrastLoss,
+    double LeadAccompSeparationLoss,
+    double RefRelativeDcAndPeakPenalty,
+    double Total);
+
 public sealed record MixOptimizationReport
 {
     public bool RanWithSf2 { get; init; }
@@ -240,6 +251,8 @@ public sealed record MixOptimizationReport
     public int UnifiedSubVariants { get; init; }
     public double BeforeMixLoss { get; init; }
     public double AfterMixLoss { get; init; }
+    public MixScoreBreakdown? BeforeMixScore { get; init; }
+    public MixScoreBreakdown? AfterMixScore { get; init; }
     public List<ComboInstrumentSuggestion> ComboSuggestions { get; init; } = [];
     public List<string> SummaryLines { get; init; } = [];
 }
@@ -468,7 +481,7 @@ public static class ProjectArchive
         options.Reverb = m.Engine.Reverb;
         options.Brightness = m.Engine.Brightness;
         options.NoMasterVol = m.Engine.NoMasterVol;
-        options.Score = m.Engine.Score;
+        options.FidelityReport = m.Engine.FidelityReport;
         options.Autotune = m.Engine.Autotune;
         options.AutotuneAlways = m.Engine.AutotuneAlways;
         options.TrackerTempo = m.Engine.TrackerTempo;

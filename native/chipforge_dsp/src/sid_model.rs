@@ -491,6 +491,53 @@ pub fn sanitize_pulsetable(g: &mut SidGenome) {
     g.pt_lfo_speed = lfo_s as u8;
 }
 
+/// Returns `true` iff `g` produces at least one explicit SID oscillator waveform
+/// via `firstwave` (`0x10..0xDF`), a WT waveform row (`0x10..0xDF`), or WT command `0xF7` (`0x10..0xDF`).
+#[inline]
+pub fn genome_has_explicit_waveform(g: &SidGenome) -> bool {
+    if (0x10..0xE0).contains(&g.firstwave) {
+        return true;
+    }
+    let n = (g.wt_len as usize).min(16);
+    for i in 0..n {
+        let w = g.wt_wave[i];
+        if (0x10..0xE0).contains(&w) {
+            return true;
+        }
+        if w == 0xF7 && (0x10..0xE0).contains(&g.wt_note[i]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Ensures `g` contains at least one explicit waveform row (`0x10..0xDF`) so `NO_WF` genomes
+/// (e.g. `[0xF5:5C]` without a waveform byte) can never survive search, mutation, or compact truncation.
+pub fn enforce_explicit_waveform_invariant(g: &mut SidGenome, fallback_wave: u8) {
+    if genome_has_explicit_waveform(g) {
+        return;
+    }
+    let wf = if (0x10..0xE0).contains(&fallback_wave) {
+        fallback_wave
+    } else {
+        0x41
+    };
+    let n = (g.wt_len as usize).min(16);
+    if n == 0 {
+        g.wt_wave[0] = wf;
+        g.wt_note[0] = 0x00;
+        g.wt_len = 1;
+        g.wt_loop = -1;
+    } else if n < 16 {
+        g.wt_wave[n] = wf;
+        g.wt_note[n] = 0x00;
+        g.wt_len = (n + 1) as u8;
+    } else {
+        g.wt_wave[n - 1] = wf;
+        g.wt_note[n - 1] = 0x00;
+    }
+}
+
 pub fn enforce_nohr_noise_invariant(g: &mut SidGenome, multispeed: i32) {
     let gt = g.gatetimer;
     let n = (g.wt_len as usize).min(16);
@@ -510,7 +557,13 @@ pub fn enforce_nohr_noise_invariant(g: &mut SidGenome, multispeed: i32) {
         while n - start >= 2 && (0x01..=0x0F).contains(&g.wt_wave[start]) {
             start += 1;
         }
-        if start < n && g.wt_wave[start] > 0x0F {
+        // Only strip leading 0x81 if an actual concrete oscillator waveform (0x10..0xDF) follows,
+        // never when only silent (0xE0..0xEF) or WT command (0xF0..0xFF, e.g. 0xF5/0xF6) rows follow.
+        let remaining_has_wf = (start..n).any(|idx| {
+            let w = g.wt_wave[idx];
+            (0x10..0xE0).contains(&w) || (w == 0xF7 && (0x10..0xE0).contains(&g.wt_note[idx]))
+        });
+        if start < n && (0x10..0xE0).contains(&g.wt_wave[start]) && remaining_has_wf {
             let new_len = n - start;
             for i in 0..new_len {
                 g.wt_wave[i] = g.wt_wave[start + i];
@@ -1477,6 +1530,14 @@ impl FastGt2SidRenderer {
         )
     }
 
+    #[inline]
+    fn scale_sustain_nibble(base_s_idx: i32, velocity_dyn: f64) -> i32 {
+        let min_s_floor = if base_s_idx >= 2 { 1 } else { 0 };
+        ((base_s_idx as f64 * velocity_dyn + 0.5).floor() as i32)
+            .min(base_s_idx)
+            .max(min_s_floor)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn build_voice_frames_ex(
         &self,
@@ -1544,10 +1605,12 @@ impl FastGt2SidRenderer {
         let mut c_vibtime: u8 = 0;
         let mut c_porta_speed: i32 = 0;
 
-        let init_wt_wave = if wt_len > 0 && (0x10..0xF0).contains(&genome.wt_wave[0]) {
+        // GT2 hardware cold-start parity (gplay.c:195: cptr->wave = 0): never invent a 0x41 pulse
+        // when the wavetable lacks a concrete leading waveform (e.g. 0xF5/0xF6 ADSR-only rows).
+        let init_wt_wave = if wt_len > 0 && (0x10..0xE0).contains(&genome.wt_wave[0]) {
             genome.wt_wave[0]
         } else {
-            0x41
+            0x00
         };
         let mut c_wave = if firstwave >= 0xFE || firstwave == 0 {
             init_wt_wave
@@ -1564,10 +1627,7 @@ impl FastGt2SidRenderer {
 
         let base_s_idx = ((genome.sr >> 4) & 0x0F) as i32;
         let base_r_idx = genome.sr & 0x0F;
-        let min_s_floor = if base_s_idx >= 2 { (base_s_idx / 2).clamp(1, 4) } else { 0 };
-        let scaled_s_idx = ((base_s_idx as f64 * velocity_dyn + 0.5).floor() as i32)
-            .min(base_s_idx)
-            .max(min_s_floor);
+        let scaled_s_idx = Self::scale_sustain_nibble(base_s_idx, velocity_dyn);
         let mut c_sr: u8 = ((scaled_s_idx as u8) << 4) | base_r_idx;
         let mut c_ad: u8 = genome.ad;
 
@@ -1812,6 +1872,59 @@ impl FastGt2SidRenderer {
         aa_decimation: bool,
         midi_pitch: i32,
     ) -> Vec<f32> {
+        self.apply_filter_to_dry_ex_opt(
+            dry_out,
+            n_frames,
+            has_test_f0,
+            section_filter,
+            role_ch,
+            trim_test_f0,
+            aa_decimation,
+            midi_pitch,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_filter_to_dry_ex_opt(
+        &self,
+        dry_out: &[f32],
+        n_frames: usize,
+        has_test_f0: bool,
+        section_filter: Option<&FilterSpec>,
+        role_ch: u8,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+        midi_pitch: i32,
+        peak_norm: bool,
+    ) -> Vec<f32> {
+        self.apply_filter_to_dry_ex_with_peak(
+            dry_out,
+            n_frames,
+            has_test_f0,
+            section_filter,
+            role_ch,
+            trim_test_f0,
+            aa_decimation,
+            midi_pitch,
+            peak_norm,
+        )
+        .0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_filter_to_dry_ex_with_peak(
+        &self,
+        dry_out: &[f32],
+        n_frames: usize,
+        has_test_f0: bool,
+        section_filter: Option<&FilterSpec>,
+        role_ch: u8,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+        midi_pitch: i32,
+        peak_norm: bool,
+    ) -> (Vec<f32>, f32) {
         let voice_bit = 1u8 << (role_ch & 0x07);
         let voice_is_filtered = section_filter.is_some_and(|sf| filter_is_active_for_voice_bit(sf, voice_bit));
 
@@ -1846,13 +1959,13 @@ impl FastGt2SidRenderer {
                 peak = av;
             }
         }
-        if peak > 1.0 {
+        if peak_norm && peak > 1.0 {
             let inv = 1.0 / peak;
             for v in &mut out {
                 *v *= inv;
             }
         }
-        out
+        (out, peak)
     }
 
     /// Stateful single-voice channel synthesis across a sequence of
@@ -1932,7 +2045,7 @@ impl FastGt2SidRenderer {
         let mut win_idx = 0usize;
         let mut cur_win: Option<&NoteWindow<'_>> = None;
         let mut c_rm_ratio = 1.498f64;
-        let mut c_wave: u8 = 0x11;
+        let mut c_wave: u8 = 0x00;
         let mut c_gate: u8 = 0xFE;
         let mut c_freq: i32 = gt2_note_to_freq_word(48) as i32;
         let mut c_pulse: i32 = 0x0800;
@@ -1990,10 +2103,10 @@ impl FastGt2SidRenderer {
                     c_vibtime = 0;
                     c_porta_speed = 0;
                     let firstwave = genome.firstwave;
-                    let init_wt_wave = if wt_len > 0 && (0x10..0xF0).contains(&wt_wave[0]) {
+                    let init_wt_wave = if wt_len > 0 && (0x10..0xE0).contains(&wt_wave[0]) {
                         wt_wave[0]
                     } else {
-                        0x41
+                        0x00
                     };
                     c_wave = if firstwave >= 0xFE || firstwave == 0 {
                         init_wt_wave
@@ -2014,10 +2127,7 @@ impl FastGt2SidRenderer {
                     c_rm_ratio = genome.ring_mod_ratio as f64;
                     let base_s_idx = ((genome.sr >> 4) & 0x0F) as i32;
                     let base_r_idx = genome.sr & 0x0F;
-                    let min_s_floor = if base_s_idx >= 2 { (base_s_idx / 2).clamp(1, 4) } else { 0 };
-                    let scaled_s_idx = ((base_s_idx as f64 * nw.dyn_val + 0.5).floor() as i32)
-                        .min(base_s_idx)
-                        .max(min_s_floor);
+                    let scaled_s_idx = Self::scale_sustain_nibble(base_s_idx, nw.dyn_val);
                     c_sr = ((scaled_s_idx as u8) << 4) | base_r_idx;
 
                     if firstwave >= 0xFE {
@@ -2178,6 +2288,43 @@ impl FastGt2SidRenderer {
         dry_full
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesize_genome_raw(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        section_filter: Option<&FilterSpec>,
+        trim_test_f0: bool,
+    ) -> (Vec<f32>, f32) {
+        let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry_with_len_detuned_exact_ex(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            trim_test_f0,
+            0.0,
+            false,
+            None,
+            None,
+        );
+        let out = self.apply_filter_to_dry_ex_opt(
+            &dry_out,
+            n_frames,
+            has_test_f0,
+            section_filter,
+            genome.role_ch,
+            trim_test_f0,
+            false,
+            midi_pitch,
+            false,
+        );
+        (out, env_peak)
+    }
+
     pub fn synthesize_genome(
         &self,
         genome: &SidGenome,
@@ -2265,6 +2412,35 @@ impl FastGt2SidRenderer {
         min_total_sec: Option<f64>,
         exact_total_sec: Option<f64>,
     ) -> (Vec<f32>, f32) {
+        let (out, env_peak, _) = self.synthesize_genome_with_len_exact_ex_with_peak(
+            genome,
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+            section_filter,
+            trim_test_f0,
+            aa_decimation,
+            min_total_sec,
+            exact_total_sec,
+        );
+        (out, env_peak)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn synthesize_genome_with_len_exact_ex_with_peak(
+        &self,
+        genome: &SidGenome,
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+        section_filter: Option<&FilterSpec>,
+        trim_test_f0: bool,
+        aa_decimation: bool,
+        min_total_sec: Option<f64>,
+        exact_total_sec: Option<f64>,
+    ) -> (Vec<f32>, f32, f32) {
         let (dry_out, n_frames, has_test_f0, env_peak) = self.synthesize_prefilter_dry_with_len_detuned_exact_ex(
             genome,
             midi_pitch,
@@ -2277,7 +2453,7 @@ impl FastGt2SidRenderer {
             min_total_sec,
             exact_total_sec,
         );
-        let out = self.apply_filter_to_dry_ex(
+        let (out, raw_peak) = self.apply_filter_to_dry_ex_with_peak(
             &dry_out,
             n_frames,
             has_test_f0,
@@ -2286,8 +2462,9 @@ impl FastGt2SidRenderer {
             trim_test_f0,
             aa_decimation,
             midi_pitch,
+            true,
         );
-        (out, env_peak)
+        (out, env_peak, raw_peak)
     }
 }
 
@@ -2350,6 +2527,9 @@ pub struct StatefulSidChip {
     voice_filters: [FilterFp; 3],
     voice_extfilts: [ExternalFilterFp; 3],
     voice_aa_filters: [ButterworthLp4; 3],
+    quiescent_filter: FilterFp,
+    quiescent_extfilt: ExternalFilterFp,
+    quiescent_aa_filter: ButterworthLp4,
     last_voice: [f32; 3],
     last_raw_osc: [f32; 3],
     regs: [u8; 25],
@@ -2391,6 +2571,13 @@ impl StatefulSidChip {
             voice_extfilts[vi].reset_with_dc(v_dc_out);
         }
 
+        let mut quiescent_filter = FilterFp::new(is_6581, fclk);
+        quiescent_filter.write_res_filt(0x00);
+        quiescent_filter.write_mode_vol(0x0F);
+        let q_dc_out = quiescent_filter.settle_dc(3.0 * voice_dc);
+        let mut quiescent_extfilt = ExternalFilterFp::new(fclk);
+        quiescent_extfilt.reset_with_dc(q_dc_out);
+
         let mut regs = [0u8; 25];
         regs[24] = 0x0F;
 
@@ -2411,6 +2598,9 @@ impl StatefulSidChip {
                 ButterworthLp4::for_decimation_4x(sr_u32),
                 ButterworthLp4::for_decimation_4x(sr_u32),
             ],
+            quiescent_filter,
+            quiescent_extfilt,
+            quiescent_aa_filter: ButterworthLp4::for_decimation_4x(sr_u32),
             last_voice: [voice_dc; 3],
             last_raw_osc: [0.0; 3],
             regs,
@@ -2474,7 +2664,45 @@ impl StatefulSidChip {
         }
     }
 
+    /// Writes shared chip filter & raw `$D418` register (`0x80` = `3 OFF`, `0x70` = HP/BP/LP, `0x0F` = master volume).
+    /// Configures `filter`, all three positional `voice_filters`, and `quiescent_filter` identically so
+    /// linear MOS 8580 satisfies `y_chip(t) = y_q(t) + sum_i y_i(t)` across live sweeps and `3 OFF` toggles.
+    #[inline]
+    pub fn write_hw_filter_d418(
+        &mut self,
+        filt_mask: u8,
+        cut_lo: u8,
+        cut_hi: u8,
+        res: u8,
+        d418: u8,
+    ) {
+        let mask3 = filt_mask & 0x07;
+        let res4 = (res & 0x0F) << 4;
+        let fc_lo3 = cut_lo & 0x07;
+        let res_filt = res4 | mask3;
+        self.regs[21] = fc_lo3;
+        self.regs[22] = cut_hi;
+        self.regs[23] = res_filt;
+        self.regs[24] = d418;
+        self.filter.write_fc_lo(fc_lo3);
+        self.filter.write_fc_hi(cut_hi);
+        self.filter.write_res_filt(res_filt);
+        self.filter.write_mode_vol(d418);
+        self.quiescent_filter.write_fc_lo(fc_lo3);
+        self.quiescent_filter.write_fc_hi(cut_hi);
+        self.quiescent_filter.write_res_filt(res_filt);
+        self.quiescent_filter.write_mode_vol(d418);
+        for vi in 0..3 {
+            let vf = &mut self.voice_filters[vi];
+            vf.write_fc_lo(fc_lo3);
+            vf.write_fc_hi(cut_hi);
+            vf.write_res_filt(res_filt);
+            vf.write_mode_vol(d418);
+        }
+    }
+
     /// Writes shared chip filter & master volume registers ($D415-$D418).
+    /// Masks `fmode & 0x70` because GT2 FTBL encodes its command marker in bit `0x80` rather than `$D418` `3 OFF`.
     #[inline]
     pub fn write_hw_filter(
         &mut self,
@@ -2485,25 +2713,33 @@ impl StatefulSidChip {
         fmode: u8,
         master_vol: u8,
     ) {
-        let mv = master_vol & 0x0F;
-        let mask3 = filt_mask & 0x07;
-        let res4 = (res & 0x0F) << 4;
-        let fc_lo3 = cut_lo & 0x07;
-        let mode_bits = fmode & 0x70;
-        self.regs[21] = fc_lo3;
-        self.regs[22] = cut_hi;
-        self.regs[23] = res4 | mask3;
-        self.regs[24] = mode_bits | mv;
-        self.filter.write_fc_lo(fc_lo3);
-        self.filter.write_fc_hi(cut_hi);
-        self.filter.write_res_filt(res4 | mask3);
-        self.filter.write_mode_vol(mode_bits | mv);
+        let d418 = (fmode & 0x70) | (master_vol & 0x0F);
+        self.write_hw_filter_d418(filt_mask, cut_lo, cut_hi, res, d418);
+    }
+
+    /// Sets each voice's 23-bit noise LFSR shift register to a deterministic non-zero seed
+    /// derived from `seed` and voice index.
+    pub fn set_noise_lfsr_seed(&mut self, seed: u32) {
+        let base = if seed == 0 { 0x7F_FFFF } else { seed };
         for vi in 0..3 {
-            let vf = &mut self.voice_filters[vi];
-            vf.write_fc_lo(fc_lo3);
-            vf.write_fc_hi(cut_hi);
-            vf.write_res_filt(res4 | if (mask3 & (1 << vi)) != 0 { 0x01 } else { 0x00 });
-            vf.write_mode_vol(mode_bits | mv);
+            let mut s = base.wrapping_add((vi as u32).wrapping_mul(0x27_D4EB)) & 0x7F_FFFF;
+            if s == 0 {
+                s = 0x5A_5A5A;
+            }
+            self.voices[vi].wave.shift_register = s;
+            let mut ms = s ^ 0x3C_3C3C;
+            if ms == 0 {
+                ms = 0x3F_FFFF;
+            }
+            self.voices[vi].mod_wave.shift_register = ms;
+        }
+    }
+
+    /// Clocks the chip silently for `n_samples` (with gates off) to settle 6581 `ExternalFilterFp`
+    /// coupling capacitors across all filter taps before Tick 0.
+    pub fn preroll_silent_samples(&mut self, n_samples: usize) {
+        for _ in 0..n_samples {
+            let _ = self.render_sample_with_voices_inner::<true, true>();
         }
     }
 
@@ -2558,13 +2794,14 @@ impl StatefulSidChip {
     fn clock_boxcar_step_inner<const HW_MOD: bool, const TRACK_VOICE_FILT: bool>(
         &mut self,
         cycles_step: f64,
-    ) -> (f32, [f32; 3]) {
+    ) -> (f32, [f32; 3], f32) {
         self.cycle_accum += cycles_step;
         let n_cycles = self.cycle_accum as u32;
         self.cycle_accum -= n_cycles as f64;
 
         let mut acc_out = 0.0f32;
         let mut acc_v_out = [0.0f32; 3];
+        let mut acc_q_out = 0.0f32;
         let mut out_count = 0u32;
         let vdc = self.voice_dc;
 
@@ -2633,12 +2870,21 @@ impl StatefulSidChip {
                 acc_out += self.extfilt.output();
                 out_count += 1;
                 if TRACK_VOICE_FILT {
-                    let avgs = [avg0, avg1, avg2];
-                    for vi in 0..3 {
-                        let vf_out = self.voice_filters[vi].clock(avgs[vi], vdc, vdc, 0.0);
-                        self.voice_extfilts[vi].clock(vf_out);
-                        acc_v_out[vi] += self.voice_extfilts[vi].output();
-                    }
+                    let qf_out = self.quiescent_filter.clock(vdc, vdc, vdc, 0.0);
+                    self.quiescent_extfilt.clock(qf_out);
+                    acc_q_out += self.quiescent_extfilt.output();
+
+                    let vf0 = self.voice_filters[0].clock(avg0, vdc, vdc, 0.0);
+                    self.voice_extfilts[0].clock(vf0);
+                    acc_v_out[0] += self.voice_extfilts[0].output();
+
+                    let vf1 = self.voice_filters[1].clock(vdc, avg1, vdc, 0.0);
+                    self.voice_extfilts[1].clock(vf1);
+                    acc_v_out[1] += self.voice_extfilts[1].output();
+
+                    let vf2 = self.voice_filters[2].clock(vdc, vdc, avg2, 0.0);
+                    self.voice_extfilts[2].clock(vf2);
+                    acc_v_out[2] += self.voice_extfilts[2].output();
                 }
             }
             self.last_voice = cur_v;
@@ -2647,43 +2893,49 @@ impl StatefulSidChip {
         const NORM: f32 = 1.0 / (2047.0 * 255.0);
         if out_count > 0 {
             let inv = NORM / (out_count as f32);
-            let v_filt = if TRACK_VOICE_FILT {
-                [acc_v_out[0] * inv, acc_v_out[1] * inv, acc_v_out[2] * inv]
+            if TRACK_VOICE_FILT {
+                let q = acc_q_out * inv;
+                let v_filt = [
+                    acc_v_out[0] * inv,
+                    acc_v_out[1] * inv,
+                    acc_v_out[2] * inv,
+                ];
+                (acc_out * inv, v_filt, q)
             } else {
-                [0.0; 3]
-            };
-            (acc_out * inv, v_filt)
+                (acc_out * inv, [0.0; 3], 0.0)
+            }
+        } else if TRACK_VOICE_FILT {
+            let q = self.quiescent_extfilt.output() * NORM;
+            let v_filt = std::array::from_fn(|vi| self.voice_extfilts[vi].output() * NORM);
+            (self.extfilt.output() * NORM, v_filt, q)
         } else {
-            let v_filt = if TRACK_VOICE_FILT {
-                std::array::from_fn(|vi| self.voice_extfilts[vi].output() * NORM)
-            } else {
-                [0.0; 3]
-            };
-            (self.extfilt.output() * NORM, v_filt)
+            (self.extfilt.output() * NORM, [0.0; 3], 0.0)
         }
     }
 
     #[inline]
     fn render_sample_with_voices_inner<const HW_MOD: bool, const TRACK_VOICE_FILT: bool>(
         &mut self,
-    ) -> (f32, [f32; 3], [f32; 3]) {
+    ) -> (f32, [f32; 3], [f32; 3], f32) {
         let _ = self.is_6581;
-        let (out, v_filt) = if !self.aa_decimation {
+        let (out, v_filt, q_out) = if !self.aa_decimation {
             self.clock_boxcar_step_inner::<HW_MOD, TRACK_VOICE_FILT>(self.cycles_per_sample)
         } else {
             let mut acc = 0.0f32;
             let mut acc_vf = [0.0f32; 3];
+            let mut acc_q = 0.0f32;
             for _ in 0..4 {
-                let (s, vf) =
+                let (s, vf, q) =
                     self.clock_boxcar_step_inner::<HW_MOD, TRACK_VOICE_FILT>(self.cycles_per_sample_4x);
                 acc = self.aa_filter.process(s);
                 if TRACK_VOICE_FILT {
+                    acc_q = self.quiescent_aa_filter.process(q);
                     for vi in 0..3 {
                         acc_vf[vi] = self.voice_aa_filters[vi].process(vf[vi]);
                     }
                 }
             }
-            (acc, acc_vf)
+            (acc, acc_vf, acc_q)
         };
         let norm = 1.0f32 / (2047.0 * 255.0);
         let vdc = self.voice_dc;
@@ -2692,12 +2944,12 @@ impl StatefulSidChip {
             ((self.last_voice[1] - vdc) * norm).clamp(-1.0, 1.0),
             ((self.last_voice[2] - vdc) * norm).clamp(-1.0, 1.0),
         ];
-        (out, voices, v_filt)
+        (out, voices, v_filt, q_out)
     }
 
     #[inline]
     fn render_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
-        let (out, voices, _) = self.render_sample_with_voices_inner::<false, false>();
+        let (out, voices, _, _) = self.render_sample_with_voices_inner::<false, false>();
         (out, voices)
     }
 
@@ -2720,7 +2972,7 @@ impl StatefulSidChip {
     /// Silent or muted voices actively modulating their neighbor `(vi + 1) % 3` expose their live raw oscillator tap.
     #[inline]
     pub fn render_hw_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
-        let (out, mut voices, _) = self.render_sample_with_voices_inner::<true, false>();
+        let (out, mut voices, _, _) = self.render_sample_with_voices_inner::<true, false>();
         self.apply_modulator_scope_taps(&mut voices);
         (out, voices)
     }
@@ -2728,10 +2980,27 @@ impl StatefulSidChip {
     /// Renders one output sample, 3 pre-filter per-voice scope taps, and 3 post-filter/post-MV per-voice mix taps.
     #[inline]
     pub fn render_hw_sample_with_voices_and_filtered(&mut self) -> (f32, [f32; 3], [f32; 3]) {
-        let (out, mut pre_voices, post_voices) =
+        let (out, mut pre_voices, post_voices, _) =
             self.render_sample_with_voices_inner::<true, true>();
         self.apply_modulator_scope_taps(&mut pre_voices);
         (out, pre_voices, post_voices)
+    }
+
+    /// Renders one diagnostic sample with raw physical taps:
+    /// `(chip_out, raw_pre_voices, post_solo_voices, quiescent_out)`.
+    /// Unlike `render_hw_sample_with_voices*`, this does NOT inject synthetic modulator scope taps,
+    /// so silent modulators (`env == 0` or `mix_gain == 0`) report `raw_pre_voices[vi] == 0.0`,
+    /// and subtracts live `quiescent_out` from each positional voice filter output.
+    #[inline]
+    pub fn render_hw_sample_diagnostic(&mut self) -> (f32, [f32; 3], [f32; 3], f32) {
+        let (out, pre_voices, raw_post_voices, q) =
+            self.render_sample_with_voices_inner::<true, true>();
+        let post_solo = [
+            raw_post_voices[0] - q,
+            raw_post_voices[1] - q,
+            raw_post_voices[2] - q,
+        ];
+        (out, pre_voices, post_solo, q)
     }
 }
 

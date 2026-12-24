@@ -459,7 +459,33 @@
   </Style>
   <Style Selector="ComboBox.dense, TextBox.dense">
     <Setter Property="MinHeight" Value="24" />
+    <Setter Property="MinWidth" Value="0" />
     <Setter Property="FontSize" Value="11" />
+  </Style>
+  <Style Selector="TextBox.dense">
+    <Setter Property="Padding" Value="5,2" />
+  </Style>
+  <Style Selector="NumericUpDown">
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="Padding" Value="6,1" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="NumericUpDown /template/ TextBox#PART_TextBox">
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="MinHeight" Value="22" />
+    <Setter Property="Padding" Value="5,1" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="NumericUpDown /template/ ButtonSpinner#PART_Spinner">
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="MinHeight" Value="24" />
+  </Style>
+  <Style Selector="NumericUpDown /template/ ButtonSpinner#PART_Spinner /template/ RepeatButton">
+    <Setter Property="MinWidth" Value="18" />
+    <Setter Property="Width" Value="18" />
+    <Setter Property="Padding" Value="0" />
   </Style>
   <Style Selector="ComboBoxItem">
     <Setter Property="FontSize" Value="11.5" />
@@ -643,6 +669,36 @@
   </Style>
   <Style Selector="Border.strip.disabled">
     <Setter Property="Opacity" Value="0.55" />
+  </Style>
+
+  <!-- ================= Raster-Time Notice / Warning Banner ================= -->
+  <Style Selector="Border.rasterWarn">
+    <Setter Property="Background" Value="{DynamicResource VfdCyanSoftBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource VfdCyanLineBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Padding" Value="8,6" />
+  </Style>
+  <Style Selector="Border.rasterWarn PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource VfdCyanTextBrush}" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+    <Setter Property="Margin" Value="0,2,0,0" />
+  </Style>
+  <Style Selector="Border.rasterWarn TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Border.rasterWarn.severe">
+    <Setter Property="Background" Value="{DynamicResource WarnSoftBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource WarnBrush}" />
+  </Style>
+  <Style Selector="Border.rasterWarn.severe PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
+  </Style>
+  <Style Selector="Border.rasterWarn.severe TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource WarnBrush}" />
   </Style>
 
   <!-- ================= Typography ================= -->

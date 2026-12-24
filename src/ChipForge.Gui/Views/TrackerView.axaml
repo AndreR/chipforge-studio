@@ -416,7 +416,7 @@
               <FlexPanel DockPanel.Dock="Right" Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4" Margin="10,0,0,0">
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" ToolTip.Tip="{l:T TrackerResizePatternTip}">
                   <TextBlock Text="{l:T TrackerPatLenLabel}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                  <NumericUpDown Name="SinglePatternLenSpinner" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5"
+                  <NumericUpDown Name="SinglePatternLenSpinner" Width="74" MinHeight="22" Padding="4,1" FontSize="10.5"
                                  Minimum="1" Maximum="128" Increment="1" FormatString="0"
                                  Value="{Binding Tracker.FocusedPatternLengthSpin, Mode=TwoWay}" />
                   <Button Classes="ghost dense" Padding="5,1" MinHeight="22" FontSize="10"

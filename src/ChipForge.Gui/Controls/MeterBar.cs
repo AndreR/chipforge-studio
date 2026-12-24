@@ -34,7 +34,7 @@ public partial class MeterBar : WidgetBase
 
     /// <summary>
     /// False (default, e.g. RAM budget): frac ≥ Critical → Error, ≥ Warning → Warn.
-    /// True (e.g. score): frac ≤ Critical → Error, ≤ Warning → Warn (use e.g. Warning=0.6, Critical=0.35).
+    /// True (e.g. retention): frac &lt; Critical → Error, &lt; Warning → Warn (use e.g. Warning=0.9, Critical=0.6).
     /// </summary>
     [GeneratedStyledProperty]
     public partial bool HigherIsBetter { get; set; }
@@ -96,8 +96,8 @@ public partial class MeterBar : WidgetBase
         get
         {
             double f = Fraction;
-            bool err = HigherIsBetter ? f <= Critical : f >= Critical;
-            bool warn = HigherIsBetter ? f <= Warning : f >= Warning;
+            bool err = HigherIsBetter ? f < Critical : f >= Critical;
+            bool warn = HigherIsBetter ? f < Warning : f >= Warning;
             return err ? ErrorBrush ?? FallbackError : warn ? WarnBrush ?? FallbackWarn : OkBrush ?? FallbackOk;
         }
     }

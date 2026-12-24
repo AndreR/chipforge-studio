@@ -68,6 +68,12 @@ jobs:
           curl -fsSL https://antigravity.google/cli/install.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - name: List available runner models (diagnostic)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          agy --settings '{"modelProvider":"gemini"}' models || true
+
       - name: Run read-only adversarial review & update rolling PR comment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -87,6 +93,7 @@ jobs:
             --comment-out .review-artifacts/review-comment.md
 
       - name: Upload review artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: adversarial-review-pr-${{ steps.pr.outputs.number }}

@@ -120,27 +120,24 @@ public partial class ProjectView : UserControl
     {
         if (_vm is null) return;
         var c = _vm.Conversion;
-        if (c.LastScore is { } s)
+        if (c.LastFidelity is { } f)
         {
             var culture = Loc.Instance.CurrentCulture;
-            ResultScoreText.Text = $"{s.Total.ToString("F1", culture)} / 100 · {s.Tier}";
-            ResultScoreBadge.Classes.Set("ok", s.Total >= 88);
-            ResultScoreBadge.Classes.Set("accent", s.Total is >= 78 and < 88);
-            ResultScoreBadge.Classes.Set("warn", s.Total is >= 65 and < 78);
-            ResultScoreBadge.Classes.Set("error", s.Total < 65);
-            ResultScoreBadge.IsVisible = true;
+            double kept = f.NoteRetention * 100.0;
+            ResultFidelityText.Text = Loc.Format("FidelityPill", kept.ToString("F0", culture));
+            ResultFidelityBadge.Classes.Set("ok", f.NoteRetention >= 0.9);
+            ResultFidelityBadge.Classes.Set("warn", f.NoteRetention is >= 0.6 and < 0.9);
+            ResultFidelityBadge.Classes.Set("error", f.NoteRetention < 0.6);
+            ResultFidelityBadge.IsVisible = true;
 
-            ScorePolyMeter.Value = s.Breakdown.Polyphony; ScorePolyMeter.ValueText = $"{s.Breakdown.Polyphony.ToString("F1", culture)}/30";
-            ScoreHarmMeter.Value = s.Breakdown.Harmonic; ScoreHarmMeter.ValueText = $"{s.Breakdown.Harmonic.ToString("F1", culture)}/20";
-            ScoreRhyMeter.Value = s.Breakdown.RhythmPerc; ScoreRhyMeter.ValueText = $"{s.Breakdown.RhythmPerc.ToString("F1", culture)}/20";
-            ScoreDurMeter.Value = s.Breakdown.Duration; ScoreDurMeter.ValueText = $"{s.Breakdown.Duration.ToString("F1", culture)}/15";
-            ScoreFootMeter.Value = s.Breakdown.Footprint; ScoreFootMeter.ValueText = $"{s.Breakdown.Footprint.ToString("F1", culture)}/15";
-            ScoreBreakdownPanel.IsVisible = true;
+            FidelityRetentionMeter.Value = kept;
+            FidelityRetentionMeter.ValueText = $"{kept.ToString("F1", culture)} %";
+            FidelityPanel.IsVisible = true;
         }
         else
         {
-            ResultScoreBadge.IsVisible = false;
-            ScoreBreakdownPanel.IsVisible = false;
+            ResultFidelityBadge.IsVisible = false;
+            FidelityPanel.IsVisible = false;
         }
 
         if (c.LastRelocatedBytes > 0 && c.LastRamLimit is > 0)

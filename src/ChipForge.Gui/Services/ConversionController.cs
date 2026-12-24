@@ -13,21 +13,28 @@ using ChipForge.Gui.State;
 
 namespace ChipForge.Gui.Services;
 
-public sealed record BatchResultRow(string MidiPath, ConversionResult Result)
+public sealed class BatchResultRow(string midiPath, ConversionResult result) : ObservableObject
 {
+    public string MidiPath { get; } = midiPath;
+    public ConversionResult Result { get; } = result;
     public string FileName => Path.GetFileName(MidiPath);
-    public string DurationText => $"{Result.DurationSec:F1} s";
+    public string DurationText => string.Create(Loc.Instance.CurrentCulture, $"{Result.DurationSec:F1} s");
     public string RelocText => $"{Result.RelocatedBytes} B";
     public string Zx02Text => Result.Zx02Bytes > 0 ? $"{Result.Zx02Bytes} B" : "—";
-    public double ScoreValue => Result.ScoreReport?.Total ?? 0;
-    public string ScoreText => Result.ScoreReport is { } s ? $"{s.Total:F1}" : "—";
-    public string TierText => Result.ScoreReport?.Tier ?? "";
+    public double? RetentionValue => Result.FidelityReport is { } f ? f.NoteRetention * 100.0 : null;
+    public string RetentionText => Result.FidelityReport is { } f ? f.NoteRetention.ToString("P0", Loc.Instance.CurrentCulture) : "—";
+
+    public void RefreshLocale()
+    {
+        OnPropertyChanged(nameof(DurationText));
+        OnPropertyChanged(nameof(RetentionText));
+    }
 }
 
 public sealed record RamAdvice(string Title, RamSuggestionAction? Action, bool IsAutoFit);
 
 /// <summary>
-/// Runs single-file and batch conversions, tracks the last result (score, RAM, output files),
+/// Runs single-file and batch conversions, tracks the last result (fidelity report, RAM, output files),
 /// the RAM-budget assistant and the external player/export actions.
 /// </summary>
 public sealed partial class ConversionController : ObservableObject
@@ -54,6 +61,14 @@ public sealed partial class ConversionController : ObservableObject
                 _sessionOwnedOutputs.Clear();
         };
         _session.MidiLoaded += () => _sessionOwnedOutputs.Clear();
+        Loc.Instance.PropertyChanged += (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(Loc.CurrentCulture))
+            {
+                foreach (var row in BatchResults)
+                    row.RefreshLocale();
+            }
+        };
     }
 
     [ObservableProperty] private bool _isConverting;
@@ -61,7 +76,7 @@ public sealed partial class ConversionController : ObservableObject
     [ObservableProperty] private double _progressMax = 1;
     [ObservableProperty] private bool _isIndeterminate;
     [ObservableProperty] private string _statusText = "";
-    [ObservableProperty] private QualityScoreReport? _lastScore;
+    [ObservableProperty] private ConversionFidelityReport? _lastFidelity;
     [ObservableProperty] private int _lastRelocatedBytes;
     [ObservableProperty] private int? _lastRamLimit;
     [ObservableProperty] private ConversionResult? _lastResult;
@@ -208,7 +223,7 @@ public sealed partial class ConversionController : ObservableObject
         Progress = 0;
         IsIndeterminate = jobs.Count == 1;
         StatusText = Loc.Instance["Converting"];
-        LastScore = null;
+        LastFidelity = null;
         LastResult = null;
         LastRelocatedBytes = 0;
         ShowRamAdvisor = false;
@@ -293,8 +308,11 @@ public sealed partial class ConversionController : ObservableObject
                             _log.Post($"  -> SID:  {res.SidPath} ({res.RelocatedBytes} B)");
                         if (res.Zx02Path is not null)
                             _log.Post($"  -> ZX02: {res.Zx02Path} ({res.Zx02Bytes} B)");
-                        if (res.ScoreReport is { } s)
-                            _log.Post($"  -> Score: {s.Total:F1}/100.0 [{s.Tier}] (Poly={s.Breakdown.Polyphony:F1}, Harm={s.Breakdown.Harmonic:F1}, Rhy={s.Breakdown.RhythmPerc:F1}, Dur={s.Breakdown.Duration:F1}, Foot={s.Breakdown.Footprint:F1})");
+                        if (res.FidelityReport is { } f)
+                        {
+                            string ramPart = f.RamBudgetBytes is int budget ? $" (RAM {f.RelocatedBytes} / {budget} B)" : "";
+                            _log.Post(FormattableString.Invariant($"  -> Fidelity: notes kept {f.NoteRetention:P1}, ZX02 {f.FootprintBytes} B{ramPart}"));
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -324,7 +342,7 @@ public sealed partial class ConversionController : ObservableObject
             if (jobs.Count > 1)
             {
                 _log.Append($"Batch complete: {succeeded}/{jobs.Count} succeeded.");
-                foreach (var (m, r) in batchItems.OrderByDescending(x => x.Res.ScoreReport?.Total ?? 0))
+                foreach (var (m, r) in batchItems.OrderByDescending(x => x.Res.FidelityReport?.NoteRetention ?? 0))
                     BatchResults.Add(new BatchResultRow(m, r));
                 OnPropertyChanged(nameof(HasBatchResults));
             }
@@ -377,7 +395,7 @@ public sealed partial class ConversionController : ObservableObject
         LastOutputDir = Path.GetDirectoryName(result.SngPath);
         LastSngPath = File.Exists(result.SngPath) ? result.SngPath : null;
         LastSidPath = !string.IsNullOrWhiteSpace(result.SidPath) && File.Exists(result.SidPath) ? result.SidPath : null;
-        LastScore = result.ScoreReport;
+        LastFidelity = result.FidelityReport;
         LastRamLimit = opts.MaxRamBytes;
         LastRelocatedBytes = result.RelocatedBytes;
         if (opts.MaxRamBytes is { } lim && result.RelocatedBytes > lim)
@@ -415,7 +433,7 @@ public sealed partial class ConversionController : ObservableObject
                 if (resTuple.Success && resTuple.Result is { } fitted)
                 {
                     ShowRamAdvisor = false;
-                    LastScore = fitted.ScoreReport;
+                    LastFidelity = fitted.FidelityReport;
                     LastRamLimit = opts.MaxRamBytes;
                     LastRelocatedBytes = fitted.RelocatedBytes;
                     LastResult = fitted;

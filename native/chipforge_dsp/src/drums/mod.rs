@@ -7,7 +7,7 @@ use crate::shared_opt::{
     mix_fixed_and_layer_vol, sanitize_filter_spec as sanitize_drum_filter,
 };
 use crate::sid_model::{
-    compute_physical_gatetimers, genome_uses_mod_flag, genome_uses_pulse, sanitize_pulsetable,
+    compute_physical_gatetimers, genome_uses_pulse, sanitize_pulsetable,
     FastGt2SidRenderer, FilterSpec, SidGenome, ERB_BAND_EDGES,
 };
 use rand::rngs::SmallRng;
@@ -32,15 +32,16 @@ mod tests;
 pub use features::{
     compute_drum_audio_features, compute_drum_diff_compass, compute_drum_patch_loss,
 };
+pub(crate) use features::compute_drum_tonal_noise_pen;
 use features::{
     drum_dual_gate_identical, eval_drum_cands, eval_drum_dual_gate, log48_bin_bounds, DRUM_TLS,
 };
 
 pub use seeds::{build_drum_candidate_genomes, sanitize_drum_genome};
 use seeds::{
-    analyze_drum_reference_seeds, build_drum_candidate_genomes_with_probe, build_drum_filter_grid,
-    build_drum_rm_sync_full_grid, drum_base_key, make_drum_genome, mutate_drum_wt_structural,
-    screen_filter_grid_for_bases, DrumBaseKey,
+    analyze_drum_reference_seeds, build_drum_candidate_genomes_no_mod, build_drum_filter_grid,
+    drum_base_key, make_drum_genome, mutate_drum_wt_structural, screen_filter_grid_for_bases,
+    strip_drum_mod_bits, DrumBaseKey,
 };
 
 pub use optimize_1v::optimize_drum_patch_ex;
@@ -55,6 +56,8 @@ use multi_layer::render_drum_wav_for_gate;
 const CHATTER_BAND_EDGES: [f64; 9] = [
     30.0, 150.0, 350.0, 750.0, 1500.0, 3000.0, 6000.0, 12000.0, 22000.0,
 ];
+pub(crate) const HF5_BAND_EDGES: [f64; 6] = [400.0, 750.0, 1500.0, 3000.0, 6000.0, 12000.0];
+pub(crate) const DRUM_MAX_HF5_FRAMES: usize = 320;
 const DRUM_GATE_LONG_W: f32 = 0.88;
 const DRUM_GATE_SHORT_W: f32 = 0.12;
 const FINE_SPEC_BINS: usize = 48;
@@ -80,6 +83,9 @@ pub struct DrumAudioFeatures {
     pub decay_ratio: f32,
     pub am_chatter: f32,
     pub hf_band_chatter: f32,
+    pub hf5_chatter: f32,
+    pub short_flat_p20: f32,
+    pub fine_mod_ring: f32,
     pub f0_curve: [f32; 8],
     pub centroid_curve: [f32; 8],
 }

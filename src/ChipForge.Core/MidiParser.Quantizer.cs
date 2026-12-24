@@ -98,18 +98,33 @@ public static partial class MidiParser
 
         var quantizedEvents = new List<QuantizedEvent>();
 
-        var rawExprs = allRaw
-            .Select(n =>
-            {
-                double v = (Math.Max(1.0, n.Velocity) / 127.0) * (Math.Max(1.0, n.Cc7) / 127.0) * (Math.Max(1.0, n.Cc11) / 127.0);
-                return Math.Max(1e-4, Math.Pow(v, 1.5));
-            })
+        static double ComputeRawExpr(MidiNoteRaw n)
+        {
+            double v = (Math.Max(1.0, n.Velocity) / 127.0) * (Math.Max(1.0, n.Cc7) / 127.0) * (Math.Max(1.0, n.Cc11) / 127.0);
+            return Math.Max(1e-4, Math.Pow(v, 1.5));
+        }
+
+        static double ComputeP98(List<double> sorted, double fallback = 1.0) =>
+            sorted.Count > 0
+                ? Math.Clamp(sorted[Math.Min(sorted.Count - 1, (int)(0.98 * sorted.Count))], 0.12, 1.0)
+                : fallback;
+
+        var melExprs = allRaw
+            .Where(n => !GmPrograms.AllPercProgs.Contains(n.Program))
+            .Select(ComputeRawExpr)
             .OrderBy(x => x)
             .ToList();
-        double p98Expr = rawExprs.Count > 0
-            ? rawExprs[Math.Min(rawExprs.Count - 1, (int)(0.98 * rawExprs.Count))]
-            : 1.0;
-        p98Expr = Math.Max(0.12, Math.Min(1.0, p98Expr));
+        var percExprs = allRaw
+            .Where(n => GmPrograms.AllPercProgs.Contains(n.Program))
+            .Select(ComputeRawExpr)
+            .OrderBy(x => x)
+            .ToList();
+        var allExprs = allRaw.Select(ComputeRawExpr).OrderBy(x => x).ToList();
+        double p98All = ComputeP98(allExprs);
+        // Normalize melodic voices against melodic peaks only so loud drum kits (ch=9)
+        // never attenuate every melodic track globally.
+        double p98Mel = melExprs.Count > 0 ? ComputeP98(melExprs, p98All) : p98All;
+        double p98Perc = percExprs.Count > 0 ? ComputeP98(percExprs, p98All) : p98All;
 
         const double twoPi = 2.0 * Math.PI;
         for (int ti = 0; ti < tracks.Count; ti++)
@@ -176,6 +191,23 @@ public static partial class MidiParser
                         var nxtN = pNotes[idxP + 1];
                         int newDur = (nxtN.StartTick + nxtN.DurTick) - curN.StartTick;
                         int? gmDnM = curN.RawDrumNote ?? nxtN.RawDrumNote;
+                        IReadOnlyList<PitchBendPoint>? mergedPbCurve = curN.PitchBendCurve;
+                        if (nxtN.PitchBendCurve is { Count: > 0 } nxtCurve)
+                        {
+                            int dtShift = nxtN.StartTick - curN.StartTick;
+                            var combined = curN.PitchBendCurve is { Count: > 0 } curCurve
+                                ? new List<PitchBendPoint>(curCurve)
+                                : new List<PitchBendPoint> { new(0, 0.0) };
+                            foreach (var pt in nxtCurve)
+                            {
+                                var shifted = new PitchBendPoint(pt.DeltaTick + dtShift, pt.Semitones);
+                                if (combined[^1].DeltaTick == shifted.DeltaTick)
+                                    combined[^1] = shifted;
+                                else
+                                    combined.Add(shifted);
+                            }
+                            mergedPbCurve = combined;
+                        }
                         pNotes[idxP + 1] = new MidiNoteRaw(
                             curN.StartTick,
                             newDur,
@@ -185,8 +217,12 @@ public static partial class MidiParser
                             Math.Max(curN.Cc7, nxtN.Cc7),
                             Math.Max(curN.Cc11, nxtN.Cc11),
                             Math.Max(curN.Cc1, nxtN.Cc1),
-                            curN.PitchBend,
-                            gmDnM);
+                            curN.PitchBend != 0 ? curN.PitchBend : nxtN.PitchBend,
+                            gmDnM,
+                            mergedPbCurve,
+                            Math.Max(curN.PortamentoTime, nxtN.PortamentoTime),
+                            curN.PortamentoSourceNote ?? nxtN.PortamentoSourceNote,
+                            curN.DrumKit);
                         idxP++;
                         continue;
                     }
@@ -231,6 +267,10 @@ public static partial class MidiParser
                                 int segMaxV = segStart.Velocity;
                                 int segCc7 = segStart.Cc7;
                                 int segCc11 = segStart.Cc11;
+                                int segPb = segStart.PitchBend;
+                                IReadOnlyList<PitchBendPoint>? segPbCurve = segStart.PitchBendCurve;
+                                int segPortaTime = segStart.PortamentoTime;
+                                int? segPortaSrc = segStart.PortamentoSourceNote;
                                 for (int idxRn = 1; idxRn < run.Count; idxRn++)
                                 {
                                     var rN = run[idxRn];
@@ -248,17 +288,31 @@ public static partial class MidiParser
                                             segCc7,
                                             segCc11,
                                             segStart.Cc1,
-                                            segStart.PitchBend));
+                                            segPb,
+                                            null,
+                                            segPbCurve,
+                                            segPortaTime,
+                                            segPortaSrc));
                                         segStart = rN;
                                         segMaxV = rN.Velocity;
                                         segCc7 = rN.Cc7;
                                         segCc11 = rN.Cc11;
+                                        segPb = rN.PitchBend;
+                                        segPbCurve = rN.PitchBendCurve;
+                                        segPortaTime = rN.PortamentoTime;
+                                        segPortaSrc = rN.PortamentoSourceNote;
                                     }
                                     else
                                     {
                                         segMaxV = Math.Max(segMaxV, rN.Velocity);
                                         segCc7 = Math.Max(segCc7, rN.Cc7);
                                         segCc11 = Math.Max(segCc11, rN.Cc11);
+                                        if (segPb == 0 && rN.PitchBend != 0)
+                                            segPb = rN.PitchBend;
+                                        segPbCurve ??= rN.PitchBendCurve;
+                                        if (rN.PortamentoTime > segPortaTime)
+                                            segPortaTime = rN.PortamentoTime;
+                                        segPortaSrc ??= rN.PortamentoSourceNote;
                                     }
                                 }
                                 var lastN = run[^1];
@@ -271,7 +325,11 @@ public static partial class MidiParser
                                     segCc7,
                                     segCc11,
                                     segStart.Cc1,
-                                    segStart.PitchBend));
+                                    segPb,
+                                    null,
+                                    segPbCurve,
+                                    segPortaTime,
+                                    segPortaSrc));
                             }
                             else
                             {
@@ -377,10 +435,9 @@ public static partial class MidiParser
                     }
                 }
 
-                double rawExpr = Math.Pow(
-                    (Math.Max(1.0, n.Velocity) / 127.0) * (Math.Max(1.0, n.Cc7) / 127.0) * (Math.Max(1.0, n.Cc11) / 127.0),
-                    1.5);
-                double dyn = Math.Max(0.08, Math.Min(1.00, rawExpr / p98Expr));
+                double rawExpr = ComputeRawExpr(n);
+                double p98Norm = GmPrograms.AllPercProgs.Contains(n.Program) ? p98Perc : p98Mel;
+                double dyn = Math.Max(0.08, Math.Min(1.00, rawExpr / p98Norm));
 
                 int clampedR0 = Math.Max(0, r0);
                 var ev = new QuantizedEvent
@@ -399,9 +456,17 @@ public static partial class MidiParser
                     Prio = prio,
                     Dyn = dyn,
                     Cc1 = n.Cc1,
+                    Cc7 = n.Cc7,
+                    Cc11 = n.Cc11,
                     Pb = n.PitchBend,
+                    PbCurve = n.PitchBendCurve is { Count: > 0 } pbc
+                        ? pbc.Select(pt => new PitchBendRowPoint(pt.DeltaTick / grid, pt.Semitones)).ToList()
+                        : null,
+                    PortaTime = n.PortamentoTime,
+                    PortaSourceNote = n.PortamentoSourceNote,
                     Pan = notePan,
                     RawDrumNote = n.RawDrumNote,
+                    DrumKit = n.DrumKit,
                     OrigVel = n.Velocity,
                     OrigDyn = dyn,
                     HasExplicitPan = trkHasPan,
@@ -712,11 +777,25 @@ public static partial class MidiParser
                             }
                             if (matchedEd is not null)
                             {
-                                matchedEd.Dyn = Math.Max(matchedEd.Dyn, es.Dyn);
+                                bool sameProgShadow = matchedEd.Prog == es.Prog && matchedEd.R0 == es.R0;
+                                double edOrigDyn = matchedEd.OrigDyn ?? matchedEd.Dyn;
+                                double esOrigDyn = es.OrigDyn ?? es.Dyn;
+                                matchedEd.Dyn = sameProgShadow
+                                    ? CombineUnisonEnergy(matchedEd.Dyn, es.Dyn)
+                                    : Math.Max(matchedEd.Dyn, es.Dyn);
+                                matchedEd.OrigDyn = sameProgShadow
+                                    ? CombineUnisonEnergy(edOrigDyn, esOrigDyn)
+                                    : Math.Max(edOrigDyn, esOrigDyn);
+                                if (sameProgShadow)
+                                    matchedEd.UnisonLayerCount += Math.Max(1, es.UnisonLayerCount);
                                 foreach (var (pK, vK) in es.ProgVels)
                                     matchedEd.ProgVels[pK] = Math.Max(matchedEd.ProgVels.GetValueOrDefault(pK, 0), vK);
                                 foreach (var (pK, dK) in es.ProgDyns)
-                                    matchedEd.ProgDyns[pK] = Math.Max(matchedEd.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+                                {
+                                    matchedEd.ProgDyns[pK] = sameProgShadow && matchedEd.ProgDyns.TryGetValue(pK, out double exD)
+                                        ? CombineUnisonEnergy(exD, dK)
+                                        : Math.Max(matchedEd.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+                                }
                             }
                             else
                             {
@@ -880,13 +959,27 @@ public static partial class MidiParser
                                 if (matchedEa is not null && matchedIdx is { } mIdx)
                                 {
                                     matchedEaIdxs.Add(mIdx);
-                                    matchedEa.Dyn = Math.Max(matchedEa.Dyn, eb.Dyn);
+                                    bool sameProgShadow = matchedEa.Prog == eb.Prog;
+                                    double eaOrigDyn = matchedEa.OrigDyn ?? matchedEa.Dyn;
+                                    double ebOrigDyn = eb.OrigDyn ?? eb.Dyn;
+                                    matchedEa.Dyn = sameProgShadow
+                                        ? CombineUnisonEnergy(matchedEa.Dyn, eb.Dyn)
+                                        : Math.Max(matchedEa.Dyn, eb.Dyn);
+                                    matchedEa.OrigDyn = sameProgShadow
+                                        ? CombineUnisonEnergy(eaOrigDyn, ebOrigDyn)
+                                        : Math.Max(eaOrigDyn, ebOrigDyn);
+                                    if (sameProgShadow && matchedEa.R0 == eb.R0)
+                                        matchedEa.UnisonLayerCount += Math.Max(1, eb.UnisonLayerCount);
                                     matchedEa.Vel = Math.Max(matchedEa.Vel, eb.Vel);
                                     matchedEa.Progs.UnionWith(eb.Progs);
                                     foreach (var (pK, vK) in eb.ProgVels)
                                         matchedEa.ProgVels[pK] = Math.Max(matchedEa.ProgVels.GetValueOrDefault(pK, 0), vK);
                                     foreach (var (pK, dK) in eb.ProgDyns)
-                                        matchedEa.ProgDyns[pK] = Math.Max(matchedEa.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+                                    {
+                                        matchedEa.ProgDyns[pK] = sameProgShadow && matchedEa.ProgDyns.TryGetValue(pK, out double exD)
+                                            ? CombineUnisonEnergy(exD, dK)
+                                            : Math.Max(matchedEa.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+                                    }
                                     if (avgB < 45.0)
                                         matchedEa.Pitch = eb.Pitch;
                                 }
@@ -968,6 +1061,13 @@ public static partial class MidiParser
         if (byTrkEvs.Count >= 2)
         {
             var avgPitchByTrk = byTrkEvs.ToDictionary(kv => kv.Key, kv => kv.Value.Average(e => e.Pitch));
+            var avgPolyByTrk = byTrkEvs.ToDictionary(
+                kv => kv.Key,
+                kv =>
+                {
+                    int distinctOnsets = kv.Value.Select(e => e.R0).Distinct().Count();
+                    return distinctOnsets > 0 ? kv.Value.Count / (double)distinctOnsets : 1.0;
+                });
             foreach (var (tHi, evsHi) in byTrkEvs)
             {
                 double avgHi = avgPitchByTrk[tHi];
@@ -980,7 +1080,12 @@ public static partial class MidiParser
                 {
                     if (tLo == tHi || avgPitchByTrk[tLo] < 56.0)
                         continue;
-                    if (!needCrossInstOctFold && evsHi[0].Prog != byTrkEvs[tLo][0].Prog)
+                    bool sameProg = evsHi[0].Prog == byTrkEvs[tLo][0].Prog;
+                    if (!needCrossInstOctFold && !sameProg)
+                        continue;
+                    // Do not absorb a distinct melodic line into a polyphonic chord-strum accompaniment
+                    // track (triad+ density per onset) purely because chord tones fall 1-2 octaves below.
+                    if (!sameProg && avgPolyByTrk[tLo] >= 3.0)
                         continue;
 
                     var loB = octBuckets[tLo];
@@ -1164,12 +1269,14 @@ public static partial class MidiParser
 
         void MergeDedupEv(QuantizedEvent ex, QuantizedEvent ev, bool isP)
         {
+            bool crossTrackDiff = !isP && ex.Trk != ev.Trk;
+            bool sameProgUnison = crossTrackDiff && ex.Prog == ev.Prog;
             ex.R1 = Math.Max(ex.R1, ev.R1);
             bool evTremPad = ev.IsTremPad;
             bool exTremPad = ex.IsTremPad;
-            bool evHigherVoice = !isP && !evTremPad && ev.Trk != ex.Trk &&
+            bool evHigherVoice = crossTrackDiff && !evTremPad &&
                                  byTrkAvgP.GetValueOrDefault(ev.Trk, 0.0) > byTrkAvgP.GetValueOrDefault(ex.Trk, 0.0) + 1.0;
-            bool exHigherVoice = !isP && !exTremPad && ev.Trk != ex.Trk &&
+            bool exHigherVoice = crossTrackDiff && !exTremPad &&
                                  byTrkAvgP.GetValueOrDefault(ex.Trk, 0.0) > byTrkAvgP.GetValueOrDefault(ev.Trk, 0.0) + 1.0;
             bool strictlyHigherPrio = ev.Prio > ex.Prio;
             bool evWins = strictlyHigherPrio ||
@@ -1180,22 +1287,33 @@ public static partial class MidiParser
                 ex.Prio = ev.Prio;
                 ex.Prog = ev.Prog;
                 ex.Trk = ev.Trk;
+                ex.Cc7 = ev.Cc7;
+                ex.Cc11 = ev.Cc11;
             }
             if (!isP)
                 ex.Progs.UnionWith(ev.Progs);
-            ex.Vel = Math.Max(ex.Vel, ev.Vel);
             int evOrigVel = ev.OrigVel ?? ev.Vel;
             int exOrigVel = ex.OrigVel ?? ex.Vel;
+            ex.Vel = Math.Max(ex.Vel, ev.Vel);
             ex.OrigVel = Math.Max(exOrigVel, evOrigVel);
 
-            ex.Dyn = Math.Max(ex.Dyn, ev.Dyn);
             double evOrigDyn = ev.OrigDyn ?? ev.Dyn;
             double exOrigDyn = ex.OrigDyn ?? ex.Dyn;
-            ex.OrigDyn = Math.Max(exOrigDyn, evOrigDyn);
+            ex.Dyn = sameProgUnison
+                ? CombineUnisonEnergy(ex.Dyn, ev.Dyn)
+                : Math.Max(ex.Dyn, ev.Dyn);
+            ex.OrigDyn = sameProgUnison
+                ? CombineUnisonEnergy(exOrigDyn, evOrigDyn)
+                : Math.Max(exOrigDyn, evOrigDyn);
+            if (sameProgUnison && ex.R0 == ev.R0)
+                ex.UnisonLayerCount += Math.Max(1, ev.UnisonLayerCount);
 
             ex.Cc1 = Math.Max(ex.Cc1, ev.Cc1);
             if (ex.Pb == 0 && ev.Pb != 0)
                 ex.Pb = ev.Pb;
+            ex.PbCurve ??= ev.PbCurve;
+            ex.PortaTime = Math.Max(ex.PortaTime, ev.PortaTime);
+            ex.PortaSourceNote ??= ev.PortaSourceNote;
             if (!evTremPad)
                 ex.IsTremPad = false;
 
@@ -1217,7 +1335,11 @@ public static partial class MidiParser
             foreach (var (pK, vK) in ev.ProgVels)
                 ex.ProgVels[pK] = Math.Max(ex.ProgVels.GetValueOrDefault(pK, 0), vK);
             foreach (var (pK, dK) in ev.ProgDyns)
-                ex.ProgDyns[pK] = Math.Max(ex.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+            {
+                ex.ProgDyns[pK] = sameProgUnison && ex.ProgDyns.TryGetValue(pK, out double exD)
+                    ? CombineUnisonEnergy(exD, dK)
+                    : Math.Max(ex.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+            }
         }
 
         var dedupDiff = new Dictionary<int, int>();
@@ -1394,18 +1516,35 @@ public static partial class MidiParser
         return null;
     }
 
+    private static double CombineUnisonEnergy(double a, double b) =>
+        Math.Min(1.0, Math.Sqrt((a * a) + (b * b)));
+
     private static void MergeMatchedOctave(
         QuantizedEvent matchedLo,
         QuantizedEvent ev,
         Dictionary<int, List<QuantizedEvent>> byTrkEvs,
         Dictionary<int, HashSet<int>> targetTrkProgs)
     {
+        bool sameProgOct = matchedLo.Prog == ev.Prog;
+        double loOrigDyn = matchedLo.OrigDyn ?? matchedLo.Dyn;
+        double evOrigDyn = ev.OrigDyn ?? ev.Dyn;
         matchedLo.Progs.UnionWith(ev.Progs);
-        matchedLo.Dyn = Math.Max(matchedLo.Dyn, ev.Dyn);
+        matchedLo.Dyn = sameProgOct
+            ? CombineUnisonEnergy(matchedLo.Dyn, ev.Dyn)
+            : Math.Max(matchedLo.Dyn, ev.Dyn);
+        matchedLo.OrigDyn = sameProgOct
+            ? CombineUnisonEnergy(loOrigDyn, evOrigDyn)
+            : Math.Max(loOrigDyn, evOrigDyn);
+        if (sameProgOct && matchedLo.R0 == ev.R0)
+            matchedLo.UnisonLayerCount += Math.Max(1, ev.UnisonLayerCount);
         foreach (var (pK, vK) in ev.ProgVels)
             matchedLo.ProgVels[pK] = Math.Max(matchedLo.ProgVels.GetValueOrDefault(pK, 0), vK);
         foreach (var (pK, dK) in ev.ProgDyns)
-            matchedLo.ProgDyns[pK] = Math.Max(matchedLo.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+        {
+            matchedLo.ProgDyns[pK] = sameProgOct && matchedLo.ProgDyns.TryGetValue(pK, out double exD)
+                ? CombineUnisonEnergy(exD, dK)
+                : Math.Max(matchedLo.ProgDyns.GetValueOrDefault(pK, 0.0), dK);
+        }
 
         int evCount = byTrkEvs.TryGetValue(ev.Trk, out var evList) ? evList.Count : 0;
         int matchedCount = byTrkEvs.TryGetValue(matchedLo.Trk, out var mList) ? mList.Count : 0;

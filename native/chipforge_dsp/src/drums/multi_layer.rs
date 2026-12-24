@@ -318,7 +318,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
     }
 
     for &tn in &tonal_notes {
-        for &(w_t, rm_r) in &[(0x11u8, 1.498f32), (0x41, 1.498), (0x31, 1.498), (0x15, 1.414), (0x57, 1.587)] {
+        for &(w_t, rm_r) in &[(0x11u8, 1.498f32), (0x41, 1.498), (0x31, 1.498), (0x51, 1.498)] {
             for &(ad_v, sr_v) in &[(0x05u8, 0x05u8), (0x08, 0x08), (0x09, 0x59)] {
                 add_g2_group(
                     make_drum_genome(&[(w_t, tn)], 0x0500, -1, ad_v, sr_v, gt_hr, rm_r, eff_pitch, ms),
@@ -418,8 +418,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                 (0x11u8, 1.498f32),
                 (0x41, 1.498),
                 (0x21, 1.498),
-                (0x15, 1.414),
-                (0x57, 1.587),
+                (0x51, 1.498),
             ] {
                 for &(ad_v, sr_v) in &bi_adsrs {
                     add_g2_group_detuned(
@@ -798,31 +797,8 @@ fn optimize_drum_cross_sid_2v_from_1v(
             }
         }
 
-        // 4. Polish ring_mod_ratio / PW if applicable
+        // 4. Polish PW if applicable
         report_subprogress(SUBSTAGE_CROSS_2V, (base_p + 10) as u8, 1, 1, best_2v_loss.min(cl));
-        if genome_uses_mod_flag(&cg2) {
-            let rm_cands: Vec<SidGenome> = [-8i32, -5, -3, -2, -1, 1, 2, 3, 5, 8]
-                .iter()
-                .map(|&cstep| {
-                    let mut tg = cg2;
-                    tg.ring_mod_ratio =
-                        (tg.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 14.0);
-                    sanitize_drum_genome(&mut tg, eff_pitch, ms);
-                    tg
-                })
-                .collect();
-            let rm_losses: Vec<f32> = if use_par {
-                rm_cands.par_iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
-            } else {
-                rm_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
-            };
-            for (lv, tg) in rm_losses.into_iter().zip(rm_cands.into_iter()) {
-                if lv < cl {
-                    cl = lv;
-                    cg2 = tg;
-                }
-            }
-        }
         if genome_uses_pulse(&cg2) {
             let pw_cands: Vec<SidGenome> = [0x0240u16, 0x0400, 0x0580, 0x0700]
                 .iter()
@@ -979,7 +955,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             for &(w_t, ad_t, sr_t) in &[
                 (0x11u8, 0x05u8, 0x05u8),
                 (0x41, 0x06, 0x06),
-                (0x15, 0x07, 0x07),
+                (0x51, 0x07, 0x07),
             ] {
                 let g_t = make_drum_genome(&[(w_t, tn)], 0x0480, -1, ad_t, sr_t, gt_hr, 1.498, eff_pitch, ms);
                 l1_tonal_cands.push((g_t, FilterSpec::default()));
@@ -1138,7 +1114,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             }
             let wn1 = (p_g1.wt_len as usize).min(16);
             if wn1 > 0 && (0x10..0xF0).contains(&p_g1.wt_wave[0]) {
-                let w1_cands: Vec<SidGenome> = [0x11u8, 0x21, 0x41, 0x31, 0x51, 0x71, 0x81, 0x15, 0x55, 0x17]
+                let w1_cands: Vec<SidGenome> = [0x11u8, 0x21, 0x41, 0x31, 0x51, 0x71, 0x81]
                     .iter()
                     .filter(|&&w| w != p_g1.wt_wave[0])
                     .map(|&w| { let mut t = p_g1; t.wt_wave[0] = w; sanitize_drum_genome(&mut t, eff_pitch, ms); t })
@@ -1401,7 +1377,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             let mut nxt = cur_j;
             let layer_pick = rng_j.random_range(0..2);
             let (g_mut, f_mut) = if layer_pick == 0 { (&mut nxt.0, &mut nxt.1) } else { (&mut nxt.2, &mut nxt.3) };
-            match rng_j.random_range(0..8) {
+            match rng_j.random_range(0..7) {
                 0 => {
                     let a = ((g_mut.ad >> 4) as i32 + rng_j.random_range(-2..=2)).clamp(0, 8) as u8;
                     let d = ((g_mut.ad & 0x0F) as i32 + rng_j.random_range(-2..=2)).clamp(0, 15) as u8;
@@ -1460,11 +1436,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                 4 if genome_uses_pulse(g_mut) => {
                     g_mut.pt_init = ((g_mut.pt_init as i32) + rng_j.random_range(-128..=128)).clamp(0x0018, 0x0FC0) as u16;
                 }
-                5 if genome_uses_mod_flag(g_mut) => {
-                    let step = rng_j.random_range(-5i32..=5);
-                    g_mut.ring_mod_ratio = (g_mut.ring_mod_ratio * 2.0f32.powf((step as f32) / 60.0)).clamp(0.35, 14.0);
-                }
-                6 => {
+                5 => {
                     let df = sa_sig_delays[rng_j.random_range(0..sa_sig_delays.len())];
                     *g_mut = crate::sid_model::with_silent_delay(g_mut, df);
                 }
@@ -1760,22 +1732,21 @@ fn optimize_drum_cross_sid_3v_with_feat(
             FilterSpec { filt_enabled: 1, filt_mode: 0x90, filt_cutoff: bi_cut, filt_res: 4, filt_voice_mask: 0x07, ..Default::default() },
         ];
         let nb = 0x80 | ((bi_n & 0x7F).clamp(6, 95));
-        for &w in &[0x11u8, 0x41, 0x15, 0x57, 0x35] {
+        for &w in &[0x11u8, 0x41, 0x51, 0x31] {
             for &(ad_v, sr_v) in &[(0x04u8, 0x04u8), (0x07, 0x07), (0x0A, 0x3A)] {
                 push_g3(
-                    make_drum_genome(&[(w, nb)], 0x0480, -1, ad_v, sr_v, gt_hr, 1.587, eff_pitch, ms),
+                    make_drum_genome(&[(w, nb)], 0x0480, -1, ad_v, sr_v, gt_hr, 1.498, eff_pitch, ms),
                     bi_c,
                     bi_filt.clone(),
                 );
             }
         }
     }
-    // Crisp transient / click + RingMod + Noise shimmer layer 3 candidates
+    // Crisp transient / click + combined-wave + Noise shimmer layer 3 candidates
     for &(w, n, rm) in &[
         (0x81u8, 0xD8u8, 1.498f32),
         (0x81, 0xDF, 1.498),
-        (0x15, 0x80 | (c_note.clamp(6, 95) as u8), 1.85),
-        (0x57, 0x80 | ((c_note + 7).clamp(6, 95) as u8), 2.24),
+        (0x51, 0x80 | ((c_note + 7).clamp(6, 95) as u8), 1.498),
         (0x11, 0x80 | (c_note.clamp(6, 95) as u8), 1.498),
     ] {
         for &(ad_v, sr_v) in &[(0x03u8, 0x03u8), (0x06, 0x06), (0x09, 0x28)] {
@@ -2060,7 +2031,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
                     1 => (&mut nxt.4, &mut nxt.5, &mut nxt.6, &mut nxt.7),
                     _ => (&mut nxt.8, &mut nxt.9, &mut nxt.10, &mut nxt.11),
                 };
-                match rng_3.random_range(0..8) {
+                match rng_3.random_range(0..7) {
                     0 => {
                         let a = ((g_mut.ad >> 4) as i32 + rng_3.random_range(-2..=2)).clamp(0, 8) as u8;
                         let d = ((g_mut.ad & 0x0F) as i32 + rng_3.random_range(-2..=2)).clamp(0, 15) as u8;
@@ -2122,11 +2093,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
                     4 if genome_uses_pulse(g_mut) => {
                         g_mut.pt_init = ((g_mut.pt_init as i32) + rng_3.random_range(-128..=128)).clamp(0x0018, 0x0FC0) as u16;
                     }
-                    5 if genome_uses_mod_flag(g_mut) => {
-                        let st = rng_3.random_range(-7i32..=7);
-                        g_mut.ring_mod_ratio = (g_mut.ring_mod_ratio * 2.0f32.powf((st as f32) / 60.0)).clamp(0.35, 14.0);
-                    }
-                    6 => {
+                    5 => {
                         // ±50c microtuning on ALL 3 layers (including L1!) for sharp modal drums
                         *d_mut = (*d_mut + rng_3.random_range(-14.0f32..=14.0f32)).clamp(-50.0, 50.0);
                     }
@@ -2219,7 +2186,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
             let (n3, c3) = hz_to_gt2_note_and_cents(f3_hz as f32);
             let m_g1 = make_drum_genome(&[(0x11, 0x80 | (n1 & 0x7F).clamp(6, 95))], 0x0400, -1, 0x06, 0x06, gt_hr, 1.498, eff_pitch, ms);
             let m_f1 = FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: hz_to_gt2_cutoff_byte(f1_hz as f32, is_6581), filt_res: 6, filt_voice_mask: 0x07, ..Default::default() };
-            let m_g2 = make_drum_genome(&[(0x57, 0x80 | (n2 & 0x7F).clamp(6, 95))], 0x0048, -1, 0x07, 0x07, gt_hr, 2.71, eff_pitch, ms);
+            let m_g2 = make_drum_genome(&[(0x51, 0x80 | (n2 & 0x7F).clamp(6, 95))], 0x0048, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, ms);
             let m_f2 = FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: hz_to_gt2_cutoff_byte(f2_hz as f32, is_6581), filt_res: 7, filt_voice_mask: 0x07, ..Default::default() };
             let m_g3_tonal = make_drum_genome(&[(0x41, 0x80 | (n3 & 0x7F).clamp(6, 95))], 0x0024, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, ms);
             let m_f3_tonal = FilterSpec { filt_enabled: 1, filt_mode: 0xC0, filt_cutoff: hz_to_gt2_cutoff_byte(f3_hz as f32, is_6581), filt_res: 6, filt_voice_mask: 0x07, ..Default::default() };
@@ -2474,7 +2441,7 @@ fn optimize_drum_same_chip_2v_with_feat(
         // 3. Waveform & PW polish for DRY layer
         let wn = (gd.wt_len as usize).min(16);
         if wn > 0 && (0x10..0xF0).contains(&gd.wt_wave[0]) {
-            let w_cands: Vec<SidGenome> = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x81, 0x15, 0x55, 0x17]
+            let w_cands: Vec<SidGenome> = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x81]
                 .iter()
                 .filter(|&&w| w != gd.wt_wave[0])
                 .map(|&w| { let mut t = gd; t.wt_wave[0] = w; sanitize_drum_genome(&mut t, eff_pitch, ms); t })

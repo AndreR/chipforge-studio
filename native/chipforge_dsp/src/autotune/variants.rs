@@ -457,6 +457,7 @@ pub(super) fn eval_filter_grid_ms_ex(
 
             let mut per_sample_feats: Vec<Vec<AudioFeatures>> = Vec::with_capacity(samples.len());
             let mut per_sample_wavs: Vec<Vec<Vec<f32>>> = Vec::with_capacity(samples.len());
+            let mut per_sample_raw_peaks: Vec<Vec<f32>> = Vec::with_capacity(samples.len());
             let mut cuda_ok = true;
             for (s_idx, (ref dry, n_frames, has_t0, env_peak, g)) in dry_cache.iter().enumerate() {
                 let voice_bit = 1u8 << (g.role_ch & 0x07);
@@ -521,7 +522,10 @@ pub(super) fn eval_filter_grid_ms_ex(
                     *has_t0,
                     true,
                 ) {
-                    Ok(wavs) => per_sample_wavs.push(wavs),
+                    Ok((wavs, raw_pks)) => {
+                        per_sample_wavs.push(wavs);
+                        per_sample_raw_peaks.push(raw_pks);
+                    }
                     Err(_) => {
                         cuda_ok = false;
                         break;
@@ -553,12 +557,13 @@ pub(super) fn eval_filter_grid_ms_ex(
                             .map_or(if fast_f1 { RESID_PATCH_FLAG_FAST_F1 } else { 0 }, |rf| {
                                 candidate_patch_flags(dry_cache[i].4, f_opt, rf, fast_f1)
                             });
-                        cand_feats.push(compute_audio_features_with_flags(
+                        cand_feats.push(compute_audio_features_with_peak(
                             &per_sample_wavs[i][f_idx],
                             renderer.sr,
                             s.midi_pitch,
                             Some(s.gate_sec as f64),
                             env_peak,
+                            Some(per_sample_raw_peaks[i][f_idx]),
                             flags,
                         ));
                     }
@@ -578,7 +583,7 @@ pub(super) fn eval_filter_grid_ms_ex(
         let f_opt = active_filter_opt(fspec);
         for (i, s) in samples.iter().enumerate() {
             let (ref dry, n_frames, has_t0, env_peak, g) = dry_cache[i];
-            let wav = renderer.apply_filter_to_dry_ex(
+            let (wav, raw_peak) = renderer.apply_filter_to_dry_ex_with_peak(
                 dry,
                 n_frames,
                 has_t0,
@@ -587,18 +592,20 @@ pub(super) fn eval_filter_grid_ms_ex(
                 true,
                 aa_decimation,
                 s.midi_pitch,
+                true,
             );
             let flags = ref_feats
                 .get(i)
                 .map_or(if fast_f1 { RESID_PATCH_FLAG_FAST_F1 } else { 0 }, |rf| {
                     candidate_patch_flags(g, f_opt, rf, fast_f1)
                 });
-            cand_feats.push(compute_audio_features_with_flags(
+            cand_feats.push(compute_audio_features_with_peak(
                 &wav,
                 renderer.sr,
                 s.midi_pitch,
                 Some(s.gate_sec as f64),
                 env_peak,
+                Some(raw_peak),
                 flags,
             ));
         }
@@ -1777,19 +1784,20 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
             return (res, None);
         }
 
-        if let Some((wavs, eps)) = try_render_note_jobs_cuda(jobs_with_idx, renderer, aa_decim) {
+        if let Some((wavs, eps, raw_pks)) = try_render_note_jobs_cuda(jobs_with_idx, renderer, aa_decim) {
             let score_pair = |pair_idx: usize| -> (usize, usize, f32) {
                 let b_idx = pair_idx / n_f;
                 let f_idx = pair_idx % n_f;
                 let base = pair_idx * n_s;
                 let mut cand_feats = Vec::with_capacity(n_s);
                 for (i, s) in samples.iter().enumerate() {
-                    cand_feats.push(compute_audio_features_with_flags(
+                    cand_feats.push(compute_audio_features_with_peak(
                         &wavs[base + i],
                         renderer.sr,
                         s.midi_pitch,
                         Some(s.gate_sec as f64),
                         eps[base + i],
+                        Some(raw_pks[base + i]),
                         job_flags[base + i],
                     ));
                 }
@@ -2583,7 +2591,7 @@ pub(super) fn compass_guided_polish_1v(
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let (wav, ep) = renderer.synthesize_genome_with_len_exact_ex(
+                let (wav, ep, raw_peak) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
                     g,
                     s.midi_pitch,
                     s.gate_sec as f64,
@@ -2598,12 +2606,13 @@ pub(super) fn compass_guided_polish_1v(
                 let flags = ref_feats
                     .get(i)
                     .map_or(0, |rf| candidate_patch_flags(g, f_opt, rf, false));
-                compute_audio_features_with_flags(
+                compute_audio_features_with_peak(
                     &wav,
                     renderer.sr,
                     s.midi_pitch,
                     Some(s.gate_sec as f64),
                     ep,
+                    Some(raw_peak),
                     flags,
                 )
             })

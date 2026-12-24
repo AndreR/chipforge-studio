@@ -216,7 +216,7 @@ public sealed partial class SidFontBuilderService
                 }
             }
 
-            if (nextAlias is null || string.IsNullOrWhiteSpace(nextAlias.Target))
+            if (nextAlias is null || nextAlias.IsSilentProbe || string.IsNullOrWhiteSpace(nextAlias.Target))
                 return null;
 
             currentKey = nextAlias.Target;
@@ -655,6 +655,53 @@ public sealed partial class SidFontBuilderService
         return false;
     }
 
+    private static bool IsSustainingDuration(string? dur) =>
+        string.Equals(dur, "long", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(dur, "sustained", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTierZeroSustain(SidFontTier tier) =>
+        tier.Layers.Count > 0 && tier.Layers.All(l =>
+        {
+            var g = l.ResolveGenome();
+            return ((FilterMaskAndCoherencePrimitives.ResolveEffectiveAdsr(in g).Sr >> 4) & 0x0F) == 0;
+        });
+
+    private static string NormalizeExactLossCellKey(string cellKey) =>
+        SidFontCellKey.TryParse(cellKey, out string reg, out string dur, out string vel, out string art)
+            ? SidFontCellKey.Format(reg, dur, vel, art)
+            : cellKey;
+
+    private static float EvalTierLossCached(
+        string entryId,
+        string targetCellKey,
+        SidFontTier tier,
+        float[][] refs,
+        NativeNoteSample[] samples,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        System.Collections.Concurrent.ConcurrentDictionary<(string EntryId, ulong TierHash, string TargetKey), float>? exactLossCache)
+    {
+        if (exactLossCache is not null)
+        {
+            var cacheKey = (entryId, ComputeTierFingerprint(tier), NormalizeExactLossCellKey(targetCellKey));
+            if (exactLossCache.TryGetValue(cacheKey, out float cached))
+                return cached;
+
+            float computed = EvalMelodicTierLossEx(
+                refs, samples, tier,
+                sampleRate, is6581, multispeed, ResolveTierVoicesMode(tier.Kind),
+                enableAaDecimation: 1, enableOnsetAlign: 1);
+            exactLossCache[cacheKey] = computed;
+            return computed;
+        }
+
+        return EvalMelodicTierLossEx(
+            refs, samples, tier,
+            sampleRate, is6581, multispeed, ResolveTierVoicesMode(tier.Kind),
+            enableAaDecimation: 1, enableOnsetAlign: 1);
+    }
+
     private bool TryHandleCrossCellAnchorAlias(
         BuildRunContext ctx,
         MelodicWorkItem item,
@@ -673,12 +720,25 @@ public sealed partial class SidFontBuilderService
         {
             SidFontCell? anchorCell = null;
             SidFontTier? anchorTier = null;
+            bool targetSustains = SidFontCellKey.TryParse(item.CellKey, out _, out string targetDur, out _, out _)
+                && IsSustainingDuration(targetDur);
             lock (ctx.Sync)
             {
                 if (ctx.EntryMap.TryGetValue(item.EntryId, out var curE) && curE.Cells.Count > 0)
                 {
                     anchorCell = curE.Cells
-                        .Where(c => c.Tiers.Count > 0)
+                        .Where(c =>
+                        {
+                            if (c.Tiers.Count == 0)
+                                return false;
+                            if (targetSustains && string.Equals(c.Duration, "short", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var bt = c.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
+                                if (bt is not null && IsTierZeroSustain(bt))
+                                    return false;
+                            }
+                            return true;
+                        })
                         .OrderByDescending(c => string.Equals(c.Register, "mid", StringComparison.OrdinalIgnoreCase)
                             && string.Equals(c.Duration, "long", StringComparison.OrdinalIgnoreCase))
                         .ThenBy(c => c.Tiers.Min(t => t.Loss))
@@ -792,9 +852,15 @@ public sealed partial class SidFontBuilderService
         bool changed = !ReferenceEquals(working, snap);
 
         var probeCache = new Dictionary<(string Reg, string Dur, string Vel), float[]>();
+        List<CrossEvalTarget>? activeTargets = cachedTargets;
         if (working.Aliases is { Count: > 0 })
         {
             var (_, entryPitches, _) = ResolveEntryRegisterSpec(working, prog, working.ComboLayers, sf2Path);
+            if (forceReevalAliases && activeTargets is null)
+            {
+                activeTargets = BuildCrossEvalTargets(
+                    prog, working.ComboLayers, sf2Path, sampleRate, probeCache, working.RegisterAnchors, working.KeyRange);
+            }
             Dictionary<string, SidFontCellAlias>? updatedAliases = null;
 
             foreach (var (aliasKey, alias) in working.Aliases)
@@ -838,15 +904,17 @@ public sealed partial class SidFontBuilderService
 
                 int centerPitch = regPitches[regPitches.Length / 2];
                 var cacheKey = (aReg.ToLowerInvariant(), aDur.ToLowerInvariant(), aVel.ToLowerInvariant());
+                CrossEvalTarget? matchedTarget = null;
                 float[]? probe = null;
-                if (cachedTargets is not null)
+                if (activeTargets is not null)
                 {
                     string expectedTargetKey = SidFontCellKey.Format(aReg, aDur, aVel, "retrigger");
-                    foreach (var ceTarget in cachedTargets)
+                    foreach (var ceTarget in activeTargets)
                     {
                         if (string.Equals(ceTarget.RetrigKey, expectedTargetKey, StringComparison.OrdinalIgnoreCase)
                             && ceTarget.Refs.Length > 0)
                         {
+                            matchedTarget = ceTarget;
                             int targetCenterIdx = ceTarget.Refs.Length / 2;
                             if (ceTarget.Samples.Length == ceTarget.Refs.Length
                                 && ceTarget.Samples[targetCenterIdx].MidiPitch == centerPitch
@@ -859,49 +927,76 @@ public sealed partial class SidFontBuilderService
                         }
                     }
                 }
-                if (probe is null && !probeCache.TryGetValue(cacheKey, out probe))
-                {
-                    probe = isCombo
-                        ? RenderSf2ComboProbe(
-                            sf2Path, working.ComboLayers!, centerPitch, durSpec.GateSec, durSpec.GateSec + 0.25f,
-                            sampleRate, aliasMidiVel)
-                        : RenderSf2Probe(
-                            sf2Path, [prog], centerPitch, durSpec.GateSec, durSpec.GateSec + 0.25f,
-                            sampleRate, isPerc: false, aliasMidiVel);
-                    probeCache[cacheKey] = probe;
-                }
 
-                var aliasSample = new NativeNoteSample
-                {
-                    MidiPitch = centerPitch,
-                    GateSec = durSpec.GateSec,
-                    VelocityDyn = aliasVelDyn,
-                };
                 float rawEval;
-                if (useExtendedEval || targetTier.Layers.Count > 1 || targetTier.Chips.Count > 1 || targetTier.Voices > 1)
+                if (forceReevalAliases && matchedTarget is { Refs.Length: > 0 } multiTarget
+                    && multiTarget.Samples.Length == multiTarget.Refs.Length)
                 {
-                    rawEval = EvalMelodicTierLossEx(
-                        [probe], [aliasSample], targetTier,
-                        sampleRate, is6581, multispeed, ResolveTierVoicesMode(targetTier.Kind),
-                        enableAaDecimation: 1, enableOnsetAlign: 1);
+                    rawEval = EvalTierLossCached(
+                        working.Id,
+                        SidFontCellKey.Format(aReg, aDur, aVel, "retrigger"),
+                        targetTier,
+                        multiTarget.Refs,
+                        multiTarget.Samples,
+                        sampleRate,
+                        is6581,
+                        multispeed,
+                        exactLossCache);
                 }
                 else
                 {
-                    NativeSidGenome targetG = targetTier.Layers[0].ResolveGenome();
-                    NativeFilterSpec targetF = targetTier.Layers[0].ResolveFilter();
-                    rawEval = EvalGenomeLoss(
-                        [probe], [aliasSample], in targetG, in targetF,
-                        sampleRate, is6581, multispeed, Math.Max(1, ResolveTierVoicesMode(targetTier.Kind)));
+                    if (probe is null && !probeCache.TryGetValue(cacheKey, out probe))
+                    {
+                        probe = isCombo
+                            ? RenderSf2ComboProbe(
+                                sf2Path, working.ComboLayers!, centerPitch, durSpec.GateSec, durSpec.GateSec + 0.25f,
+                                sampleRate, aliasMidiVel)
+                            : RenderSf2Probe(
+                                sf2Path, [prog], centerPitch, durSpec.GateSec, durSpec.GateSec + 0.25f,
+                                sampleRate, isPerc: false, aliasMidiVel);
+                        probeCache[cacheKey] = probe;
+                    }
+
+                    var aliasSample = new NativeNoteSample
+                    {
+                        MidiPitch = centerPitch,
+                        GateSec = durSpec.GateSec,
+                        VelocityDyn = aliasVelDyn,
+                    };
+                    if (useExtendedEval || targetTier.Layers.Count > 1 || targetTier.Chips.Count > 1 || targetTier.Voices > 1)
+                    {
+                        rawEval = EvalMelodicTierLossEx(
+                            [probe], [aliasSample], targetTier,
+                            sampleRate, is6581, multispeed, ResolveTierVoicesMode(targetTier.Kind),
+                            enableAaDecimation: 1, enableOnsetAlign: 1);
+                    }
+                    else
+                    {
+                        NativeSidGenome targetG = targetTier.Layers[0].ResolveGenome();
+                        NativeFilterSpec targetF = targetTier.Layers[0].ResolveFilter();
+                        rawEval = EvalGenomeLoss(
+                            [probe], [aliasSample], in targetG, in targetF,
+                            sampleRate, is6581, multispeed, Math.Max(1, ResolveTierVoicesMode(targetTier.Kind)));
+                    }
                 }
 
                 if (float.IsFinite(rawEval) && rawEval > 0f)
                 {
-                    float targetBestLoss = targetCell.Tiers.Min(t => t.Loss);
+                    float targetBestLoss = targetCell.Tiers
+                        .Where(t => float.IsFinite(t.Loss) && t.Loss > 0f)
+                        .Select(t => t.Loss)
+                        .DefaultIfEmpty(float.PositiveInfinity)
+                        .Min();
+                    // Intentionally resets TotalRestarts even when moving from a legacy 1-pitch probe
+                    // to full multi-pitch evaluation: if the alias sounds measurably worse across the
+                    // full pitch span, `--reevaluate` must flag it for immediate retraining.
+                    bool aliasLossWorsened = alias.EvalLoss.HasValue && rawEval > alias.EvalLoss.Value + 0.01f;
                     updatedAliases ??= new Dictionary<string, SidFontCellAlias>(working.Aliases, StringComparer.OrdinalIgnoreCase);
                     updatedAliases[aliasKey] = alias with
                     {
                         EvalLoss = rawEval,
                         DeltaLoss = rawEval - targetBestLoss,
+                        TotalRestarts = aliasLossWorsened ? 0 : alias.TotalRestarts,
                     };
                 }
             }
@@ -920,7 +1015,7 @@ public sealed partial class SidFontBuilderService
             bool anyMatrixNull = working.Cells.Any(c => c.Tiers.Any(t => t.Layers.Count > 0 && t.CrossEvalMatrix is null));
             if (working.Cells.Count >= 1 && ((pass == 0 && forceReevalAliases) || anyMatrixNull))
             {
-                var matrixUpdated = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache, forceRecompute: pass == 0 && forceReevalAliases, cachedTargets: cachedTargets);
+                var matrixUpdated = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache, forceRecompute: pass == 0 && forceReevalAliases, cachedTargets: activeTargets);
                 if (matrixUpdated is not null)
                 {
                     working = matrixUpdated;
@@ -931,7 +1026,7 @@ public sealed partial class SidFontBuilderService
             if (working.Cells.Count < 1)
                 break;
 
-            var upgraded = ConsolidateCrossCellUpgradesCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache, cachedTargets: cachedTargets, exactLossCache: exactLossCache, onMutation: onMutation);
+            var upgraded = ConsolidateCrossCellUpgradesCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache, cachedTargets: activeTargets, exactLossCache: exactLossCache, onMutation: onMutation);
             if (upgraded is null)
                 break;
 
@@ -942,7 +1037,7 @@ public sealed partial class SidFontBuilderService
         // Ensure no cell is left with a null CrossEvalMatrix after final relocation/tier-split.
         if (working.Cells.Count >= 1 && working.Cells.Any(c => c.Tiers.Any(t => t.Layers.Count > 0 && t.CrossEvalMatrix is null)))
         {
-            var finalMat = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache, forceRecompute: false, cachedTargets: cachedTargets);
+            var finalMat = ComputeCrossEvalMatrixCore(working, prog, sf2Path, sampleRate, is6581, multispeed, probeCache, forceRecompute: false, cachedTargets: activeTargets);
             if (finalMat is not null)
             {
                 working = finalMat;
@@ -1310,10 +1405,13 @@ public sealed partial class SidFontBuilderService
 
                 if (rowLookup.TryGetValue((ci, ti), out var tierRow) && tierRow.Count > 0)
                 {
-                    updatedTiers.Add(tier with { CrossEvalMatrix = tierRow });
-                    if (tier.Loss < bestTierLoss)
+                    var withMatrix = SidFontQualityGate.AttachCompatibleCrossEvalStats(
+                        tier with { CrossEvalMatrix = tierRow },
+                        cell);
+                    updatedTiers.Add(withMatrix);
+                    if (withMatrix.Loss < bestTierLoss)
                     {
-                        bestTierLoss = tier.Loss;
+                        bestTierLoss = withMatrix.Loss;
                         bestRow = tierRow;
                     }
                 }
@@ -1373,6 +1471,46 @@ public sealed partial class SidFontBuilderService
         return h;
     }
 
+    private static (float? LoudnessDb, float? SpecDeltaDb, float? SpecCorr2D, SidFontQualityProfile? QualityProfile) MeasureTierMetricsForTarget(
+        SidFontTier tier,
+        CrossEvalTarget target,
+        uint sr,
+        bool c6581,
+        int ms)
+    {
+        if (tier.Layers.Count == 0 || target.Refs.Length == 0 || target.Samples.Length != target.Refs.Length)
+            return (null, null, null, null);
+        int centerIdx = target.Refs.Length / 2;
+        var centerSample = target.Samples[centerIdx];
+        float[] centerRef = target.Refs[centerIdx];
+        if (centerRef.Length == 0)
+            return (null, null, null, null);
+        var anchorWavs = new float[target.Refs.Length][];
+        anchorWavs[centerIdx] = RenderTierMonoForLoudness(
+            tier, centerSample.MidiPitch, centerSample.GateSec, centerSample.VelocityDyn, ms, sr, c6581, aaDecimation: true);
+        float[] mono = anchorWavs[centerIdx];
+        if (mono.Length == 0)
+            return (null, null, null, null);
+        for (int ai = 0; ai < target.Refs.Length; ai++)
+        {
+            if (ai == centerIdx)
+                continue;
+            var sample = target.Samples[ai];
+            anchorWavs[ai] = RenderTierMonoForLoudness(
+                tier, sample.MidiPitch, sample.GateSec, sample.VelocityDyn, ms, sr, c6581, aaDecimation: true);
+        }
+        float gainDb = SidFontVisuals.ComputeGainDb(centerRef, mono);
+        var refVis = SidFontVisuals.ComputeVisualRecord(centerRef, (int)sr);
+        var sidVis = SidFontVisuals.ComputeVisualRecord(mono, (int)sr);
+        var metrics = SidFontVisuals.ComputeSpectrogramMetrics(refVis, sidVis);
+        var qp = SidFontQualityGate.EvaluateProfileForAnchors(anchorWavs, target.Refs, sr, centerSample.GateSec, tier);
+        return (
+            float.IsFinite(gainDb) ? gainDb : null,
+            float.IsFinite(metrics.SpecDeltaDb) ? (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero) : null,
+            float.IsFinite(metrics.SpecCorr2D) ? (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero) : null,
+            qp);
+    }
+
     private static SidFontEntry? ConsolidateCrossCellUpgradesCore(
         SidFontEntry entry,
         int prog,
@@ -1415,8 +1553,9 @@ public sealed partial class SidFontBuilderService
             .Select(kv => (
                 Key: kv.Key,
                 Cell: kv.Value,
-                BestTier: kv.Value.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault()))
-            .Where(x => x.BestTier is { CrossEvalMatrix.Count: > 0 })
+                BestTier: kv.Value.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault(),
+                MatrixTiers: kv.Value.Tiers.Where(t => t.Layers.Count > 0 && t.CrossEvalMatrix is { Count: > 0 }).OrderBy(t => t.Loss).ToList()))
+            .Where(x => x.BestTier is not null && x.MatrixTiers.Count > 0)
             .OrderBy(x => x.BestTier!.Loss)
             .ToList();
 
@@ -1433,26 +1572,52 @@ public sealed partial class SidFontBuilderService
             candidateTargets[ck] = (cell.Tiers.Min(t => t.Loss), true, cell, null);
         foreach (var (ak, al) in aliasMap)
         {
+            if (al.IsSilentProbe)
+                continue;
             if (!candidateTargets.ContainsKey(ak))
                 candidateTargets[ak] = (al.EvalLoss ?? float.PositiveInfinity, false, null, al);
         }
         foreach (var src in orderedSources)
         {
-            foreach (var rawKey in src.BestTier!.CrossEvalMatrix!.Keys)
+            foreach (var mt in src.MatrixTiers)
             {
-                if (!SidFontCellKey.TryParse(rawKey, out string mReg, out string mDur, out string mVel, out string mArt))
-                    continue;
-                string mk = SidFontCellKey.Format(mReg, mDur, mVel, mArt);
-                if (!candidateTargets.ContainsKey(mk))
-                    candidateTargets[mk] = (float.PositiveInfinity, false, null, null);
+                foreach (var rawKey in mt.CrossEvalMatrix!.Keys)
+                {
+                    if (!SidFontCellKey.TryParse(rawKey, out string mReg, out string mDur, out string mVel, out string mArt))
+                        continue;
+                    string mk = SidFontCellKey.Format(mReg, mDur, mVel, mArt);
+                    if (!candidateTargets.ContainsKey(mk))
+                        candidateTargets[mk] = (float.PositiveInfinity, false, null, null);
+                }
             }
         }
 
         var bestUpgradeForTarget = new Dictionary<string, (string SrcKey, SidFontTier SrcTier, float ExactLoss)>(StringComparer.OrdinalIgnoreCase);
         foreach (var (targetKey, info) in candidateTargets)
         {
-            if (!SidFontCellKey.TryParse(targetKey, out _, out _, out _, out string tArt))
+            if (!SidFontCellKey.TryParse(targetKey, out _, out string tDur, out _, out string tArt))
                 continue;
+
+            bool targetIsSustainingDur = IsSustainingDuration(tDur);
+            SidFontCell? targetEffCell = info.RealCell;
+            if (targetEffCell is null && info.Alias is not null)
+            {
+                string curAk = info.Alias.Target;
+                var seenAk = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { targetKey };
+                for (int hop = 0; hop < 5; hop++)
+                {
+                    if (realCells.TryGetValue(curAk, out var alCell) && alCell.Tiers.Count > 0)
+                    {
+                        targetEffCell = alCell;
+                        break;
+                    }
+                    if (!seenAk.Add(curAk) || !aliasMap.TryGetValue(curAk, out var nextAl) || nextAl.IsSilentProbe)
+                        break;
+                    curAk = nextAl.Target;
+                }
+            }
+            bool targetHasSustain = targetEffCell is not null
+                && targetEffCell.Tiers.Any(t => t.Layers.Count > 0 && !IsTierZeroSustain(t));
 
             bool isMissingTarget = !info.IsReal && info.Alias is null;
             // Pure float tie-breaker (1e-4f) without artificial hysteresis; Phase 3 preserves any better per-kind tiers on real cells.
@@ -1464,22 +1629,51 @@ public sealed partial class SidFontBuilderService
                 : info.CurrentLoss - exactMargin + matrixPreFilterSlack;
             var shortlist = new List<(string SrcKey, SidFontTier SrcTier, float MatrixLoss)>(4);
 
+            // If an alias (e.g. legato -> cross_eval_fill retrigger) already points to a cell of another
+            // articulation, allow comparing against that target's articulation too so retrained cells
+            // never trap cross-articulation aliases at catastrophic eval losses.
+            string targetArtForCompare = !info.IsReal && info.Alias is not null
+                && SidFontCellKey.TryParse(info.Alias.Target, out _, out _, out _, out string alTargetArt)
+                ? alTargetArt
+                : tArt;
+
             foreach (var src in orderedSources)
             {
                 if (string.Equals(targetKey, src.Key, StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (!SidFontCellKey.TryParse(src.Key, out _, out _, out _, out string srcArt))
+                if (!SidFontCellKey.TryParse(src.Key, out _, out string srcDur, out _, out string srcArt))
                     continue;
-                if (!isMissingTarget && !string.Equals(tArt, srcArt, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                SidFontTier srcTier = src.BestTier!;
-                if (!srcTier.CrossEvalMatrix!.TryGetValue(targetKey, out float matrixLoss))
-                    continue;
-                if (!float.IsFinite(matrixLoss) || matrixLoss < 0f || matrixLoss > bestMatrixLoss)
+                if (!isMissingTarget
+                    && !string.Equals(tArt, srcArt, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(targetArtForCompare, srcArt, StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                shortlist.Add((src.Key, srcTier, matrixLoss));
+                // Evaluate the source cell's best target-compatible tier rather than only BestTier
+                // (e.g. low/long's filtered_1v may sustain far better than its cross_sid_3v BestTier).
+                SidFontTier? bestSrcTier = null;
+                float bestSrcMatLoss = bestMatrixLoss;
+                foreach (var mt in src.MatrixTiers)
+                {
+                    if (targetIsSustainingDur
+                        && string.Equals(srcDur, "short", StringComparison.OrdinalIgnoreCase)
+                        && IsTierZeroSustain(mt)
+                        && (targetHasSustain || isMissingTarget))
+                    {
+                        continue;
+                    }
+
+                    if (!mt.CrossEvalMatrix!.TryGetValue(targetKey, out float ml))
+                        continue;
+                    if (!float.IsFinite(ml) || ml < 0f || ml > bestSrcMatLoss)
+                        continue;
+
+                    bestSrcMatLoss = ml;
+                    bestSrcTier = mt;
+                }
+                if (bestSrcTier is null)
+                    continue;
+
+                shortlist.Add((src.Key, bestSrcTier, bestSrcMatLoss));
             }
 
             if (shortlist.Count == 0)
@@ -1506,26 +1700,9 @@ public sealed partial class SidFontBuilderService
             for (int si = 0; si < shortlist.Count && si < 3; si++)
             {
                 var cand = shortlist[si];
-                float exactLoss;
-                if (exactLossCache is not null)
-                {
-                    var cacheKey = (entry.Id, ComputeTierFingerprint(cand.SrcTier), targetKey);
-                    if (!exactLossCache.TryGetValue(cacheKey, out exactLoss))
-                    {
-                        exactLoss = EvalMelodicTierLossEx(
-                            ceTarget.Refs, ceTarget.Samples, cand.SrcTier,
-                            sampleRate, is6581, multispeed, ResolveTierVoicesMode(cand.SrcTier.Kind),
-                            enableAaDecimation: 1, enableOnsetAlign: 1);
-                        exactLossCache[cacheKey] = exactLoss;
-                    }
-                }
-                else
-                {
-                    exactLoss = EvalMelodicTierLossEx(
-                        ceTarget.Refs, ceTarget.Samples, cand.SrcTier,
-                        sampleRate, is6581, multispeed, ResolveTierVoicesMode(cand.SrcTier.Kind),
-                        enableAaDecimation: 1, enableOnsetAlign: 1);
-                }
+                float exactLoss = EvalTierLossCached(
+                    entry.Id, targetKey, cand.SrcTier, ceTarget.Refs, ceTarget.Samples,
+                    sampleRate, is6581, multispeed, exactLossCache);
                 if (float.IsFinite(exactLoss) && exactLoss > 0f && exactLoss < bestExact)
                 {
                     bestExact = exactLoss;
@@ -1584,11 +1761,15 @@ public sealed partial class SidFontBuilderService
             if (relocationCandidates.Count == 0)
             {
                 var bBestMat = bInfo.RealCell.Tiers.Where(t => t.Layers.Count > 0 && t.CrossEvalMatrix is { Count: > 0 }).OrderBy(t => t.Loss).FirstOrDefault();
-                if (bBestMat?.CrossEvalMatrix is { Count: > 0 } bMat)
+                if (bBestMat?.CrossEvalMatrix is { Count: > 0 } bMat
+                    && SidFontCellKey.TryParse(bKey, out _, out _, out _, out string bArt))
                 {
                     foreach (var (mk, ml) in bMat.OrderBy(kv => kv.Value))
                     {
                         if (string.Equals(mk, bKey, StringComparison.OrdinalIgnoreCase) || !float.IsFinite(ml) || ml <= 0f)
+                            continue;
+                        if (!SidFontCellKey.TryParse(mk, out _, out _, out _, out string mkArt)
+                            || !string.Equals(mkArt, bArt, StringComparison.OrdinalIgnoreCase))
                             continue;
                         if (!candidateTargets.TryGetValue(mk, out var mkInfo))
                             continue;
@@ -1608,6 +1789,12 @@ public sealed partial class SidFontBuilderService
             if (string.Equals(finalSrcForB, bKey, StringComparison.OrdinalIgnoreCase) || !realCells.ContainsKey(finalSrcForB))
                 continue;
 
+            var bCell = bInfo.RealCell;
+            var bBestTier = bCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
+            bool bIsShortZeroSustain = string.Equals(bCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                && bBestTier is not null
+                && IsTierZeroSustain(bBestTier);
+
             // Pick a candidate target (that isn't wB.SrcKey, isn't a real cell protected as a source, and hasn't already been relocated)
             string? c1Key = relocationCandidates.FirstOrDefault(d =>
                 !string.Equals(d, wB.SrcKey, StringComparison.OrdinalIgnoreCase) &&
@@ -1616,6 +1803,8 @@ public sealed partial class SidFontBuilderService
                 !relocatedOriginalTo.ContainsValue(d) &&
                 !aliasMap.Values.Any(a => string.Equals(a.Target, d, StringComparison.OrdinalIgnoreCase)) &&
                 !bestUpgradeForTarget.Values.Any(u => string.Equals(u.SrcKey, d, StringComparison.OrdinalIgnoreCase)) &&
+                (!bIsShortZeroSustain || !SidFontCellKey.TryParse(d, out _, out string dDur, out _, out _) || !IsSustainingDuration(dDur)
+                    || (realCells.TryGetValue(d, out var dCellS) && !dCellS.Tiers.Any(t => t.Layers.Count > 0 && !IsTierZeroSustain(t)))) &&
                 (bHas1Sid || !realCells.TryGetValue(d, out var dCell) || !dCell.Tiers.Any(t => t.Chips.Count <= 1 && t.Layers.Count > 0)));
             if (c1Key is null || !SidFontCellKey.TryParse(c1Key, out string cReg, out string cDur, out string cVel, out string cArt))
                 continue;
@@ -1635,52 +1824,58 @@ public sealed partial class SidFontBuilderService
             if (targetByKey is null || !targetByKey.TryGetValue(c1Key, out var c1Target))
                 continue;
 
-            var bCell = bInfo.RealCell;
-            var bBestTier = bCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
             float c1CurrentLoss = realCells.TryGetValue(c1Key, out var existingC1Cell) && existingC1Cell.Tiers.Count > 0
                 ? existingC1Cell.Tiers.Min(t => t.Loss)
                 : (aliasMap.TryGetValue(c1Key, out var c1Al) && c1Al.EvalLoss is { } alLoss ? alLoss : float.PositiveInfinity);
+
+            var exC1ByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
+            if (existingC1Cell is not null)
+            {
+                foreach (var et in existingC1Cell.Tiers)
+                {
+                    if (!exC1ByKind.TryGetValue(et.Kind, out var cur) || !float.IsFinite(cur.Loss) || cur.Loss <= 0f || (float.IsFinite(et.Loss) && et.Loss > 0f && et.Loss < cur.Loss))
+                        exC1ByKind[et.Kind] = et;
+                }
+            }
 
             var evaluatedRelocatedTiers = new List<SidFontTier>();
             foreach (var t in bCell.Tiers)
             {
                 if (t.Layers.Count == 0)
                     continue;
-                float tierLoss;
-                if (exactLossCache is not null)
-                {
-                    var cacheKey = (entry.Id, ComputeTierFingerprint(t), c1Key);
-                    if (!exactLossCache.TryGetValue(cacheKey, out tierLoss))
-                    {
-                        tierLoss = EvalMelodicTierLossEx(
-                            c1Target.Refs, c1Target.Samples, t,
-                            sampleRate, is6581, multispeed, ResolveTierVoicesMode(t.Kind),
-                            enableAaDecimation: 1, enableOnsetAlign: 1);
-                        exactLossCache[cacheKey] = tierLoss;
-                    }
-                }
-                else
-                {
-                    tierLoss = EvalMelodicTierLossEx(
-                        c1Target.Refs, c1Target.Samples, t,
-                        sampleRate, is6581, multispeed, ResolveTierVoicesMode(t.Kind),
-                        enableAaDecimation: 1, enableOnsetAlign: 1);
-                }
+                float tierLoss = EvalTierLossCached(
+                    entry.Id, c1Key, t, c1Target.Refs, c1Target.Samples,
+                    sampleRate, is6581, multispeed, exactLossCache);
                 if (float.IsFinite(tierLoss) && tierLoss > 0f)
                 {
-                    evaluatedRelocatedTiers.Add(t with
+                    if (!SidFontCascadeSync.IsPlausibleNewBackport(t, t with { Loss = tierLoss }))
+                        continue;
+                    bool hasExC1 = exC1ByKind.TryGetValue(t.Kind, out var exC1Tier);
+                    var (mLoud, mDelta, mCorr, mQp) = MeasureTierMetricsForTarget(t, c1Target, sampleRate, is6581, multispeed);
+                    if (mQp is null || SidFontQualityGate.HasCriticalDefect(mQp))
+                        continue;
+                    var relocatedCand = t with
                     {
                         Loss = tierLoss,
-                        LoudnessDb = null,
-                        SpecDeltaDb = null,
-                        SpecCorr2D = null,
+                        Origin = SidFontTierOrigins.Inherited,
+                        SourceMultispeed = t.SourceMultispeed,
+                        LossBreakdown = null,
+                        LoudnessDb = mLoud,
+                        SpecDeltaDb = mDelta,
+                        SpecCorr2D = mCorr,
                         CrossEvalMatrix = null,
-                    });
+                        QualityProfile = mQp,
+                    };
+                    if (hasExC1 && !SidFontQualityGate.ShouldReplaceTier(exC1Tier!, relocatedCand))
+                        continue;
+                    evaluatedRelocatedTiers.Add(relocatedCand);
                 }
             }
             if (evaluatedRelocatedTiers.Count == 0)
                 continue;
             float relocatedBestLoss = evaluatedRelocatedTiers.Min(t => t.Loss);
+            if (!float.IsFinite(c1CurrentLoss) && !float.IsInfinity(c1CurrentLoss))
+                c1CurrentLoss = float.PositiveInfinity;
             if (!float.IsInfinity(c1CurrentLoss) && relocatedBestLoss >= c1CurrentLoss - 1e-4f)
                 continue;
 
@@ -1690,10 +1885,15 @@ public sealed partial class SidFontBuilderService
             if (relocatedTiers.Count == 0)
                 continue;
 
+            var relocatedBestTier = relocatedTiers
+                .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                .ThenBy(t => t.Loss)
+                .First();
             var relocatedCell = existingC1Cell is not null
                 ? existingC1Cell with
                 {
                     TotalRestarts = Math.Max(existingC1Cell.TotalRestarts, bCell.TotalRestarts),
+                    LoudnessDb = relocatedBestTier.LoudnessDb ?? existingC1Cell.LoudnessDb,
                     Tiers = relocatedTiers,
                 }
                 : bCell with
@@ -1703,7 +1903,7 @@ public sealed partial class SidFontBuilderService
                     VelocityBand = cVel,
                     Articulation = cArt,
                     VisualId = null,
-                    LoudnessDb = 0f,
+                    LoudnessDb = relocatedBestTier.LoudnessDb ?? 0f,
                     Tiers = relocatedTiers,
                 };
 
@@ -1769,7 +1969,10 @@ public sealed partial class SidFontBuilderService
                 var existingByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
                 foreach (var rt in rc.Tiers)
                 {
-                    if (!existingByKind.TryGetValue(rt.Kind, out var cur) || rt.Loss < cur.Loss)
+                    if (!existingByKind.TryGetValue(rt.Kind, out var cur)
+                        || !float.IsFinite(cur.Loss)
+                        || cur.Loss <= 0f
+                        || (float.IsFinite(rt.Loss) && rt.Loss > 0f && rt.Loss < cur.Loss))
                         existingByKind[rt.Kind] = rt;
                 }
 
@@ -1779,31 +1982,23 @@ public sealed partial class SidFontBuilderService
 
                 if (ceTarget is not null)
                 {
+                    bool p3Sustaining = SidFontCellKey.TryParse(targetKey, out _, out string p3Dur, out _, out _)
+                        && IsSustainingDuration(p3Dur);
                     var srcBestByKind = new Dictionary<string, (SidFontTier Tier, float Loss)>(StringComparer.OrdinalIgnoreCase);
                     foreach (var st in srcCell.Tiers)
                     {
                         if (st.Layers.Count == 0)
                             continue;
-                        float stLoss;
-                        if (exactLossCache is not null)
+                        if (p3Sustaining
+                            && string.Equals(srcCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                            && IsTierZeroSustain(st)
+                            && (!existingByKind.TryGetValue(st.Kind, out var exTier) || !IsTierZeroSustain(exTier)))
                         {
-                            var cacheKey = (entry.Id, ComputeTierFingerprint(st), targetKey);
-                            if (!exactLossCache.TryGetValue(cacheKey, out stLoss))
-                            {
-                                stLoss = EvalMelodicTierLossEx(
-                                    ceTarget.Refs, ceTarget.Samples, st,
-                                    sampleRate, is6581, multispeed, ResolveTierVoicesMode(st.Kind),
-                                    enableAaDecimation: 1, enableOnsetAlign: 1);
-                                exactLossCache[cacheKey] = stLoss;
-                            }
+                            continue;
                         }
-                        else
-                        {
-                            stLoss = EvalMelodicTierLossEx(
-                                ceTarget.Refs, ceTarget.Samples, st,
-                                sampleRate, is6581, multispeed, ResolveTierVoicesMode(st.Kind),
-                                enableAaDecimation: 1, enableOnsetAlign: 1);
-                        }
+                        float stLoss = EvalTierLossCached(
+                            entry.Id, targetKey, st, ceTarget.Refs, ceTarget.Samples,
+                            sampleRate, is6581, multispeed, exactLossCache);
                         if (!float.IsFinite(stLoss) || stLoss <= 0f)
                             continue;
                         if (!srcBestByKind.TryGetValue(st.Kind, out var prev) || stLoss < prev.Loss)
@@ -1817,23 +2012,58 @@ public sealed partial class SidFontBuilderService
                             srcBeatsOrMatchesAllExisting = false;
                             break;
                         }
+                        if (!SidFontCascadeSync.IsPlausibleNewBackport(sBest.Tier, sBest.Tier with { Loss = sBest.Loss })
+                            || (sBest.Tier.QualityProfile is { } sbQp && SidFontQualityGate.HasCriticalDefect(sbQp)))
+                        {
+                            srcBeatsOrMatchesAllExisting = false;
+                            break;
+                        }
                     }
 
                     foreach (var (kind, (st, stLoss)) in srcBestByKind)
                     {
-                        if (!existingByKind.TryGetValue(kind, out var curTier) || stLoss < curTier.Loss - 1e-4f)
+                        bool hasCur = existingByKind.TryGetValue(kind, out var curTier);
+                        bool curValid = hasCur && float.IsFinite(curTier!.Loss) && curTier.Loss > 0f;
+                        bool inTieBand = curValid && stLoss >= curTier!.Loss - 1e-4f && stLoss <= curTier.Loss + 1e-4f;
+                        if (curValid && stLoss > curTier!.Loss + 1e-4f)
+                            continue;
+                        if (!SidFontCascadeSync.IsPlausibleNewBackport(st, st with { Loss = stLoss }))
                         {
-                            inheritedCandidates.Add(st with
-                            {
-                                Loss = stLoss,
-                                Origin = SidFontTierOrigins.Inherited,
-                                LoudnessDb = null,
-                                SpecDeltaDb = null,
-                                SpecCorr2D = null,
-                                CrossEvalMatrix = null,
-                            });
-                            anyTierImproved = true;
+                            srcBeatsOrMatchesAllExisting = false;
+                            continue;
                         }
+                        var (mLoud, mDelta, mCorr, mQp) = MeasureTierMetricsForTarget(st, ceTarget, sampleRate, is6581, multispeed);
+                        if (mQp is null || SidFontQualityGate.HasCriticalDefect(mQp))
+                        {
+                            srcBeatsOrMatchesAllExisting = false;
+                            continue;
+                        }
+                        if (inTieBand)
+                        {
+                            var tieCand = st with { Loss = stLoss, QualityProfile = mQp };
+                            if (!SidFontQualityGate.ShouldReplaceTier(curTier, tieCand))
+                                srcBeatsOrMatchesAllExisting = false;
+                            continue;
+                        }
+                        var candidate = st with
+                        {
+                            Loss = stLoss,
+                            Origin = SidFontTierOrigins.Inherited,
+                            SourceMultispeed = st.SourceMultispeed,
+                            LossBreakdown = null,
+                            LoudnessDb = mLoud,
+                            SpecDeltaDb = mDelta,
+                            SpecCorr2D = mCorr,
+                            CrossEvalMatrix = null,
+                            QualityProfile = mQp,
+                        };
+                        if (hasCur && !SidFontQualityGate.ShouldReplaceTier(curTier!, candidate))
+                        {
+                            srcBeatsOrMatchesAllExisting = false;
+                            continue;
+                        }
+                        inheritedCandidates.Add(candidate);
+                        anyTierImproved = true;
                     }
                 }
                 else
@@ -1974,8 +2204,11 @@ public sealed partial class SidFontBuilderService
         return false;
     }
 
-    private int ApplyCrossEntryTierInheritance(BuildRunContext ctx)
+    private List<string> ApplyCrossEntryTierInheritance(BuildRunContext ctx, IReadOnlySet<string>? dirtyEntryIds = null)
     {
+        if (dirtyEntryIds is { Count: 0 })
+            return [];
+
         Dictionary<string, SidFontEntry> snapshotMap;
         IReadOnlyList<SidFontVisualRecord>? visualsSnap;
         lock (ctx.Sync)
@@ -1984,15 +2217,15 @@ public sealed partial class SidFontBuilderService
             visualsSnap = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
         }
         if (snapshotMap.Count < 2)
-            return 0;
+            return [];
 
         var melodicEntries = snapshotMap.Values
             .Where(e => !e.UserLocked && (e.GmProgram is int || e.ComboLayers is { Count: >= 2 }))
             .ToList();
         if (melodicEntries.Count < 2)
-            return 0;
+            return [];
 
-        int updatedCount = 0;
+        var updatedIds = new ConcurrentBag<string>();
         Parallel.ForEach(
             melodicEntries,
             new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
@@ -2009,6 +2242,13 @@ public sealed partial class SidFontBuilderService
                 }
                 if (related.Count == 0)
                     return;
+
+                if (dirtyEntryIds is not null
+                    && !dirtyEntryIds.Contains(targetEntry.Id)
+                    && !related.Any(r => dirtyEntryIds.Contains(r.Id)))
+                {
+                    return;
+                }
 
                 int tProg = targetEntry.GmProgram ?? Math.Clamp(targetEntry.ComboLayers![0].Program, 0, 127);
                 int[]? tAnchors = targetEntry.RegisterAnchors;
@@ -2068,7 +2308,7 @@ public sealed partial class SidFontBuilderService
                     {
                         if (t.Loss < currentBestLoss)
                             currentBestLoss = t.Loss;
-                        if (!existingByKind.TryGetValue(t.Kind, out var cur) || t.Loss < cur.Loss)
+                        if (!existingByKind.TryGetValue(t.Kind, out var cur) || !float.IsFinite(cur.Loss) || cur.Loss <= 0f || (float.IsFinite(t.Loss) && t.Loss > 0f && t.Loss < cur.Loss))
                             existingByKind[t.Kind] = t;
                     }
 
@@ -2103,33 +2343,38 @@ public sealed partial class SidFontBuilderService
                     for (int si = 0; si < evalLimit; si++)
                     {
                         var st = screenList[si].Tier;
-                        var cacheKey = (targetEntry.Id, ComputeTierFingerprint(st), cellKey);
-                        if (!ctx.CrossEvalExactLossCache.TryGetValue(cacheKey, out float exactLoss))
-                        {
-                            exactLoss = EvalMelodicTierLossEx(
-                                ceTarget.Refs, ceTarget.Samples, st,
-                                ctx.SampleRate, ctx.Is6581, ctx.Multispeed, ResolveTierVoicesMode(st.Kind),
-                                enableAaDecimation: 1, enableOnsetAlign: 1);
-                            ctx.CrossEvalExactLossCache[cacheKey] = exactLoss;
-                        }
+                        float exactLoss = EvalTierLossCached(
+                            targetEntry.Id, cellKey, st, ceTarget.Refs, ceTarget.Samples,
+                            ctx.SampleRate, ctx.Is6581, ctx.Multispeed, ctx.CrossEvalExactLossCache);
                         if (!float.IsFinite(exactLoss) || exactLoss <= 0f)
                             continue;
-                        float compareLoss = existingByKind.TryGetValue(st.Kind, out var curKindTier)
-                            ? curKindTier.Loss
-                            : currentBestLoss;
+                        bool hasCurKind = existingByKind.TryGetValue(st.Kind, out var curKindTier);
+                        float compareLoss = hasCurKind ? curKindTier!.Loss : currentBestLoss;
                         if (exactLoss < compareLoss - 1e-4f)
                         {
-                            if (!bestInheritedByKind.TryGetValue(st.Kind, out var prevInh) || exactLoss < prevInh.Loss)
+                            if (!SidFontCascadeSync.IsPlausibleNewBackport(st, st with { Loss = exactLoss }))
+                                continue;
+                            var (mLoud, mDelta, mCorr, mQp) = MeasureTierMetricsForTarget(st, ceTarget, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
+                            if (mQp is null || SidFontQualityGate.HasCriticalDefect(mQp))
+                                continue;
+                            var candidate = st with
                             {
-                                bestInheritedByKind[st.Kind] = st with
-                                {
-                                    Loss = exactLoss,
-                                    Origin = SidFontTierOrigins.Inherited,
-                                    LoudnessDb = null,
-                                    SpecDeltaDb = null,
-                                    SpecCorr2D = null,
-                                    CrossEvalMatrix = null,
-                                };
+                                Loss = exactLoss,
+                                Origin = SidFontTierOrigins.Inherited,
+                                SourceMultispeed = st.SourceMultispeed,
+                                LossBreakdown = null,
+                                LoudnessDb = mLoud,
+                                SpecDeltaDb = mDelta,
+                                SpecCorr2D = mCorr,
+                                CrossEvalMatrix = null,
+                                QualityProfile = mQp,
+                            };
+                            if (hasCurKind && !SidFontQualityGate.ShouldReplaceTier(curKindTier!, candidate))
+                                continue;
+                            if (!bestInheritedByKind.TryGetValue(st.Kind, out var prevInh)
+                                || SidFontQualityGate.ComputeCompositeScore(candidate) < SidFontQualityGate.ComputeCompositeScore(prevInh))
+                            {
+                                bestInheritedByKind[st.Kind] = candidate;
                             }
                         }
                     }
@@ -2199,28 +2444,32 @@ public sealed partial class SidFontBuilderService
                         for (int si = 0; si < evalLimit; si++)
                         {
                             var st = screenList[si].Tier;
-                            var cacheKey = (targetEntry.Id, ComputeTierFingerprint(st), aliasKey);
-                            if (!ctx.CrossEvalExactLossCache.TryGetValue(cacheKey, out float exactLoss))
-                            {
-                                exactLoss = EvalMelodicTierLossEx(
-                                    ceTarget.Refs, ceTarget.Samples, st,
-                                    ctx.SampleRate, ctx.Is6581, ctx.Multispeed, ResolveTierVoicesMode(st.Kind),
-                                    enableAaDecimation: 1, enableOnsetAlign: 1);
-                                ctx.CrossEvalExactLossCache[cacheKey] = exactLoss;
-                            }
+                            float exactLoss = EvalTierLossCached(
+                                targetEntry.Id, aliasKey, st, ceTarget.Refs, ceTarget.Samples,
+                                ctx.SampleRate, ctx.Is6581, ctx.Multispeed, ctx.CrossEvalExactLossCache);
                             if (float.IsFinite(exactLoss) && exactLoss > 0f && exactLoss < curAliasLoss - 1e-4f)
                             {
-                                if (!bestByKind.TryGetValue(st.Kind, out var prev) || exactLoss < prev.Loss)
+                                if (!SidFontCascadeSync.IsPlausibleNewBackport(st, st with { Loss = exactLoss }))
+                                    continue;
+                                var (mLoud, mDelta, mCorr, mQp) = MeasureTierMetricsForTarget(st, ceTarget, ctx.SampleRate, ctx.Is6581, ctx.Multispeed);
+                                if (mQp is null || SidFontQualityGate.HasCriticalDefect(mQp))
+                                    continue;
+                                var candidate = st with
                                 {
-                                    bestByKind[st.Kind] = st with
-                                    {
-                                        Loss = exactLoss,
-                                        Origin = SidFontTierOrigins.Inherited,
-                                        LoudnessDb = null,
-                                        SpecDeltaDb = null,
-                                        SpecCorr2D = null,
-                                        CrossEvalMatrix = null,
-                                    };
+                                    Loss = exactLoss,
+                                    Origin = SidFontTierOrigins.Inherited,
+                                    SourceMultispeed = st.SourceMultispeed,
+                                    LossBreakdown = null,
+                                    LoudnessDb = mLoud,
+                                    SpecDeltaDb = mDelta,
+                                    SpecCorr2D = mCorr,
+                                    CrossEvalMatrix = null,
+                                    QualityProfile = mQp,
+                                };
+                                if (!bestByKind.TryGetValue(st.Kind, out var prev)
+                                    || SidFontQualityGate.ComputeCompositeScore(candidate) < SidFontQualityGate.ComputeCompositeScore(prev))
+                                {
+                                    bestByKind[st.Kind] = candidate;
                                 }
                             }
                         }
@@ -2267,10 +2516,10 @@ public sealed partial class SidFontBuilderService
                     ctx.EntryMap[targetEntry.Id] = updatedEntry;
                     ctx.EntryVersions.AddOrUpdate(targetEntry.Id, 1, (_, v) => v + 1);
                 }
-                Interlocked.Increment(ref updatedCount);
+                updatedIds.Add(targetEntry.Id);
                 OnEntryUpdated?.Invoke(ctx.OutPath, updatedEntry, visualsSnap);
             });
 
-        return updatedCount;
+        return updatedIds.Distinct(StringComparer.Ordinal).ToList();
     }
 }

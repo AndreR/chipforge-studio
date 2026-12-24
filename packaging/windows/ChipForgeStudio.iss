@@ -3,7 +3,7 @@
 ; Passed via ISCC: /DMyAppVersion=<ver> /DMyRid=<win-x64|win-arm64> /DDistDir=<path> /DRepoRoot=<path> /DOutDir=<path>
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.2.0"
 #endif
 #ifndef MyRid
   #define MyRid "win-x64"

@@ -97,20 +97,43 @@ pub struct NativeTrackerPreviewSong {
     pub st_len: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MidiEvKind {
-    NoteOff = 0,
-    NoteOn = 1,
+/// Channel controller / pitch-bend event for the SoundFont MIDI preview (time in seconds).
+///
+/// `kind == 0`: control change (`number` = controller 0..127, `value` = 0..127).
+/// `kind == 1`: pitch bend (`value` = raw 14-bit 0..16383, `number` ignored).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MidiPreviewCtrl {
+    pub time_sec: f32,
+    pub channel: i32,
+    pub kind: i32,
+    pub number: i32,
+    pub value: i32,
 }
 
-#[derive(Clone, Copy)]
-struct ScheduledMidiEv {
-    sample_idx: usize,
-    kind: MidiEvKind,
-    channel: i32,
-    pitch: i32,
-    vel: i32,
-    prog: i32,
+pub const MIDI_CTRL_KIND_CC: i32 = 0;
+pub const MIDI_CTRL_KIND_PITCH_BEND: i32 = 1;
+
+/// Variant order is the tie-break order at identical sample positions:
+/// note-offs first, then channel state (controllers / bend), then note-ons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MidiEvKind {
+    NoteOff = 0,
+    Control = 1,
+    PitchBend = 2,
+    NoteOn = 3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScheduledMidiEv {
+    pub(crate) sample_idx: usize,
+    pub(crate) kind: MidiEvKind,
+    pub(crate) channel: i32,
+    /// Pitch for notes, controller number for `Control`.
+    pub(crate) pitch: i32,
+    /// Velocity for notes, controller value (`Control`) or raw 14-bit bend (`PitchBend`).
+    pub(crate) vel: i32,
+    pub(crate) prog: i32,
 }
 
 const MAX_PREVIEW_SEC: f64 = 600.0;
@@ -124,13 +147,83 @@ fn sanitize_sec(val: f32, min_val: f64, max_val: f64) -> f64 {
     }
 }
 
-/// Renders a list of `MidiPreviewNote` into interleaved stereo PCM (`f32`, 2 channels).
+/// SoundFont preview polyphony (rustysynth default is 64, which steals voices in dense MIDI passages).
+pub(crate) const MIDI_PREVIEW_MAX_POLYPHONY: usize = 256;
+
+/// Builds the time-ordered synth event list for the SoundFont preview.
+pub(crate) fn schedule_midi_events(
+    notes: &[MidiPreviewNote],
+    ctrls: &[MidiPreviewCtrl],
+    sr: u32,
+    total_frames: usize,
+) -> Vec<ScheduledMidiEv> {
+    let mut events = Vec::with_capacity(notes.len() * 2 + ctrls.len());
+    let max_end_sec = (total_frames as f64) / (sr as f64);
+    for n in notes {
+        let st = sanitize_sec(n.start_sec, 0.0, MAX_PREVIEW_SEC);
+        let dur = sanitize_sec(n.dur_sec, 0.03, MAX_PREVIEW_SEC);
+        let s_on = ((st * sr as f64).round() as usize).min(total_frames.saturating_sub(1));
+        let s_off = (((st + dur).min(MAX_PREVIEW_SEC) * sr as f64).round() as usize).min(total_frames);
+        let ch = n.channel.clamp(0, 15);
+        let pitch = n.pitch.clamp(0, 127);
+        let vel = n.vel.clamp(1, 127);
+        let prog = n.prog.clamp(0, 127);
+        events.push(ScheduledMidiEv {
+            sample_idx: s_on,
+            kind: MidiEvKind::NoteOn,
+            channel: ch,
+            pitch,
+            vel,
+            prog,
+        });
+        events.push(ScheduledMidiEv {
+            sample_idx: s_off.max(s_on.saturating_add(1)),
+            kind: MidiEvKind::NoteOff,
+            channel: ch,
+            pitch,
+            vel: 0,
+            prog,
+        });
+    }
+    for c in ctrls {
+        let at = sanitize_sec(c.time_sec, 0.0, MAX_PREVIEW_SEC);
+        if at > max_end_sec {
+            continue;
+        }
+        let sample_idx = ((at * sr as f64).round() as usize).min(total_frames.saturating_sub(1));
+        let channel = c.channel.clamp(0, 15);
+        match c.kind {
+            MIDI_CTRL_KIND_CC => events.push(ScheduledMidiEv {
+                sample_idx,
+                kind: MidiEvKind::Control,
+                channel,
+                pitch: c.number.clamp(0, 127),
+                vel: c.value.clamp(0, 127),
+                prog: 0,
+            }),
+            MIDI_CTRL_KIND_PITCH_BEND => events.push(ScheduledMidiEv {
+                sample_idx,
+                kind: MidiEvKind::PitchBend,
+                channel,
+                pitch: 0,
+                vel: c.value.clamp(0, 16383),
+                prog: 0,
+            }),
+            _ => {}
+        }
+    }
+    events.sort_by_key(|e| (e.sample_idx, e.kind as u8));
+    events
+}
+
+/// Renders a list of `MidiPreviewNote` (plus channel controller / pitch-bend events) into interleaved stereo PCM (`f32`, 2 channels).
 pub fn render_midi_preview_pcm(
     sf2_path: Option<&str>,
     notes: &[MidiPreviewNote],
+    ctrls: &[MidiPreviewCtrl],
     sample_rate: u32,
 ) -> Vec<f32> {
-    let sr = sample_rate.max(22050);
+    let sr = sample_rate.clamp(22050, 192_000);
     if notes.is_empty() {
         return Vec::new();
     }
@@ -139,7 +232,7 @@ pub fn render_midi_preview_pcm(
         .iter()
         .map(|n| {
             let st = sanitize_sec(n.start_sec, 0.0, MAX_PREVIEW_SEC);
-            let dur = sanitize_sec(n.dur_sec, 0.04, MAX_PREVIEW_SEC);
+            let dur = sanitize_sec(n.dur_sec, 0.03, MAX_PREVIEW_SEC);
             (st + dur).min(MAX_PREVIEW_SEC)
         })
         .fold(0.0_f64, f64::max)
@@ -155,36 +248,9 @@ pub fn render_midi_preview_pcm(
         if let Ok(sf2) = load_soundfont_cached(path) {
             let mut settings = SynthesizerSettings::new(sr as i32);
             settings.enable_reverb_and_chorus = true;
+            settings.maximum_polyphony = MIDI_PREVIEW_MAX_POLYPHONY;
             if let Ok(mut synth) = Synthesizer::new(&sf2, &settings) {
-                let mut events = Vec::with_capacity(notes.len() * 2);
-                for n in notes {
-                    let st = sanitize_sec(n.start_sec, 0.0, MAX_PREVIEW_SEC);
-                    let dur = sanitize_sec(n.dur_sec, 0.03, MAX_PREVIEW_SEC);
-                    let s_on = ((st * sr as f64).round() as usize).min(total_frames.saturating_sub(1));
-                    let s_off = (((st + dur).min(MAX_PREVIEW_SEC) * sr as f64).round() as usize)
-                        .min(total_frames);
-                    let ch = n.channel.clamp(0, 15);
-                    let pitch = n.pitch.clamp(0, 127);
-                    let vel = n.vel.clamp(1, 127);
-                    let prog = n.prog.clamp(0, 127);
-                    events.push(ScheduledMidiEv {
-                        sample_idx: s_on,
-                        kind: MidiEvKind::NoteOn,
-                        channel: ch,
-                        pitch,
-                        vel,
-                        prog,
-                    });
-                    events.push(ScheduledMidiEv {
-                        sample_idx: s_off.max(s_on.saturating_add(1)),
-                        kind: MidiEvKind::NoteOff,
-                        channel: ch,
-                        pitch,
-                        vel: 0,
-                        prog,
-                    });
-                }
-                events.sort_by_key(|e| (e.sample_idx, e.kind as u8));
+                let events = schedule_midi_events(notes, ctrls, sr, total_frames);
 
                 let mut last_prog = [-1_i32; 16];
                 let mut pcm = vec![0.0_f32; total_samples];
@@ -208,6 +274,17 @@ pub fn render_midi_preview_pcm(
                             MidiEvKind::NoteOff => {
                                 synth.note_off(ev.channel, ev.pitch);
                             }
+                            MidiEvKind::Control => {
+                                // Bank Select (CC 0 / CC 32) invalidates cached program so the next NoteOn
+                                // re-emits 0xC0 even when the program number is unchanged.
+                                if ev.pitch == 0 || ev.pitch == 32 {
+                                    last_prog[ev.channel as usize] = -1;
+                                }
+                                synth.process_midi_message(ev.channel, 0xB0, ev.pitch, ev.vel);
+                            }
+                            MidiEvKind::PitchBend => {
+                                synth.process_midi_message(ev.channel, 0xE0, ev.vel & 0x7F, (ev.vel >> 7) & 0x7F);
+                            }
                         }
                         ev_idx += 1;
                     }
@@ -226,7 +303,9 @@ pub fn render_midi_preview_pcm(
                     }
                     cur_frame += step;
                 }
-                normalize_stereo_peak(&mut pcm, 0.90);
+                // Clip guard only: the render keeps its absolute SoundFont level (no content-dependent
+                // loudness change); it is attenuated solely when the mix would exceed full scale.
+                normalize_stereo_peak(&mut pcm, 1.0);
                 return pcm;
             }
         }
@@ -236,7 +315,7 @@ pub fn render_midi_preview_pcm(
     let mut pcm = vec![0.0_f32; total_samples];
     for n in notes {
         let st = sanitize_sec(n.start_sec, 0.0, MAX_PREVIEW_SEC);
-        let dur = sanitize_sec(n.dur_sec, 0.04, MAX_PREVIEW_SEC);
+        let dur = sanitize_sec(n.dur_sec, 0.03, MAX_PREVIEW_SEC);
         let start = ((st * sr as f64).round() as usize).min(total_frames);
         let len = ((dur * sr as f64).round() as usize).min(total_frames);
         let end = start.saturating_add(len).min(total_frames);
@@ -266,7 +345,7 @@ pub fn render_midi_preview_pcm(
             pcm[f * 2 + 1] += v;
         }
     }
-    normalize_stereo_peak(&mut pcm, 0.88);
+    normalize_stereo_peak(&mut pcm, 1.0);
     pcm
 }
 
@@ -334,8 +413,30 @@ pub fn set_vice_stereo_mode(mode: u8) {
     VICE_STEREO_MODE.store(mode, Ordering::SeqCst);
 }
 
+/// Safe 1-SID linear chip gain targeting <= -0.5 dBTP with zero clipping even on resonant 3-voice chords.
+pub(crate) const BASE_1SID_SAFE_SCALE: f32 = 0.21;
+
+/// Maximum summed stereo bus gain (L or R) across `n_sids` chips for the given `stereo_mode`.
 #[inline]
-fn vice_chip_gains(voice_idx: usize, stereo_mode: u8) -> (f32, f32) {
+pub(crate) fn max_bus_gain(n_sids: usize, stereo_mode: u8) -> f32 {
+    let chips = n_sids.max(1);
+    let (mut sum_l, mut sum_r) = (0.0_f32, 0.0_f32);
+    for c in 0..chips {
+        let (gl, gr) = vice_chip_gains(c * 3, stereo_mode);
+        sum_l += gl;
+        sum_r += gr;
+    }
+    sum_l.max(sum_r).max(1e-3)
+}
+
+/// Static, pumping-free per-chip scale giving identical peak headroom across 1/2/3-SID and stereo modes.
+#[inline]
+pub(crate) fn compute_chip_scale(n_sids: usize, stereo_mode: u8) -> f32 {
+    BASE_1SID_SAFE_SCALE / max_bus_gain(n_sids, stereo_mode)
+}
+
+#[inline]
+pub(crate) fn vice_chip_gains(voice_idx: usize, stereo_mode: u8) -> (f32, f32) {
     match stereo_mode {
         1 => match voice_idx / 3 {
             0 => (1.0, 0.0), // SID 1 ($D400): 100% Left, 0% Right (VICE c64sound.c)
@@ -617,11 +718,7 @@ impl AudioData {
                     return (0.0, 0.0);
                 }
                 let n_sids = (active_voices.clamp(1, MAX_SCOPE_VOICES) + 2) / 3;
-                let chip_scale = if n_sids == 1 {
-                    0.32
-                } else {
-                    0.45 / (n_sids as f32).sqrt()
-                };
+                let chip_scale = compute_chip_scale(n_sids, stereo_mode);
                 let mut yl = 0.0_f32;
                 let mut yr = 0.0_f32;
                 for v in 0..active_voices {
@@ -1676,6 +1773,14 @@ impl SidChunkRenderState {
         let mut chunk_voice = self.out.alloc_voice_chunk(len);
         let mut chunk_voice_mix = self.out.alloc_voice_chunk(len);
 
+        let active_voices = self
+            .out
+            .used_voices
+            .iter()
+            .rposition(|&u| u)
+            .map_or(0, |last| last + 1);
+        let n_sids = (active_voices.clamp(1, MAX_SCOPE_VOICES) + 2) / 3;
+        let preview_chip_scale = compute_chip_scale(n_sids, self.stereo_mode);
         for an in &self.active {
             let ov_start = an.start_frame.max(chunk_start);
             let ov_end = an.end_frame.min(chunk_end);
@@ -1687,7 +1792,7 @@ impl SidChunkRenderState {
             for f in ov_start..ov_end {
                 let s = an.wav[f - an.start_frame];
                 let local = f - chunk_start;
-                let scaled = s * 0.45;
+                let scaled = s * preview_chip_scale;
                 chunk_pcm[local * 2] += scaled * gl;
                 chunk_pcm[local * 2 + 1] += scaled * gr;
                 if has_v {
@@ -1953,10 +2058,10 @@ const GT2_CMD_NOTE_DELAY: u8 = 0x10;
 const GT2_CMD_NOTE_CUT: u8 = 0x11;
 
 #[derive(Clone, Copy)]
-struct RowSchedule {
-    start_sample: usize,
-    end_sample: usize,
-    n_ticks: usize,
+pub(crate) struct RowSchedule {
+    pub(crate) start_sample: usize,
+    pub(crate) end_sample: usize,
+    pub(crate) n_ticks: usize,
 }
 
 #[derive(Clone)]
@@ -1994,7 +2099,8 @@ impl ChannelPlayerState {
             freq: gt2_note_to_freq_word(48),
             target_freq: gt2_note_to_freq_word(48),
             gate: 0xFE,
-            wave: 0x41,
+            // Exact GT2 hardware cold-start parity (gplay.c:195: cptr->wave = 0).
+            wave: 0x00,
             ad: 0x09,
             sr: 0xA6,
             pulse: 0x0800,
@@ -2014,8 +2120,8 @@ impl ChannelPlayerState {
     }
 }
 
-struct ChipPlayerState {
-    sid: StatefulSidChip,
+pub(crate) struct ChipPlayerState {
+    pub(crate) sid: StatefulSidChip,
     channels: [ChannelPlayerState; 3],
     ft_ptr: usize,
     filttime: u8,
@@ -2023,14 +2129,25 @@ struct ChipPlayerState {
     filt_res: u8,
     filt_mask: u8,
     filt_mode: u8,
-    master_vol: u8,
+    pub(crate) master_vol: u8,
 }
 
 impl ChipPlayerState {
     fn new(is_6581: bool, sr: u32, default_inst: u8, muted_mask: u16, chip_idx: usize) -> Self {
+        Self::new_with_options(is_6581, sr, default_inst, muted_mask, chip_idx, false)
+    }
+
+    pub(crate) fn new_with_options(
+        is_6581: bool,
+        sr: u32,
+        default_inst: u8,
+        muted_mask: u16,
+        chip_idx: usize,
+        aa_decimation: bool,
+    ) -> Self {
         let base = chip_idx * 3;
         Self {
-            sid: StatefulSidChip::new(is_6581, sr, false),
+            sid: StatefulSidChip::new(is_6581, sr, aa_decimation),
             channels: [
                 ChannelPlayerState::new(default_inst, (muted_mask & (1 << base)) != 0),
                 ChannelPlayerState::new(default_inst, (muted_mask & (1 << (base + 1))) != 0),
@@ -2047,8 +2164,8 @@ impl ChipPlayerState {
     }
 }
 
-struct ChipChunkRenderState {
-    chips: Vec<ChipPlayerState>,
+pub(crate) struct ChipChunkRenderState {
+    pub(crate) chips: Vec<ChipPlayerState>,
     total_rows: usize,
     rows: Vec<NativeTrackerPreviewRow>,
     insts: Vec<NativeTrackerPreviewInst>,
@@ -2060,13 +2177,13 @@ struct ChipChunkRenderState {
     ft_r: Vec<u8>,
     st_l: Vec<u8>,
     st_r: Vec<u8>,
-    row_schedule: Vec<RowSchedule>,
+    pub(crate) row_schedule: Vec<RowSchedule>,
     cur_row: usize,
     cur_tick: usize,
     cur_sample: usize,
     tick_prepared: bool,
     stereo_mode: u8,
-    chip_scale: f32,
+    pub(crate) chip_scale: f32,
     out: ProgressiveOutputState,
 }
 
@@ -2366,13 +2483,12 @@ impl ChipChunkRenderState {
                 }
             }
         }
-        chip.sid.write_hw_filter(
+        chip.sid.write_hw_filter_d418(
             chip.filt_mask,
             0x00,
             chip.filt_cutoff,
             chip.filt_res,
-            chip.filt_mode,
-            chip.master_vol,
+            (chip.filt_mode & 0x70) | (chip.master_vol & 0x0F),
         );
     }
 
@@ -2419,15 +2535,9 @@ impl ChipChunkRenderState {
                     ch.gate = 0xFF;
                     if ch.wt_ptr > 0 {
                         run_wtbl = false;
-                    } else if (inst.first_wave & 0xF0) == 0 {
-                        // Safety fallback if instrument specifies 0x09 with empty WTBL
-                        ch.wave = 0x41;
                     }
                 } else {
                     ch.gate = 0xFF;
-                    if ch.wt_ptr == 0 {
-                        ch.wave = 0x41;
-                    }
                 }
 
                 if inst.ft_ptr > 0 {
@@ -2500,7 +2610,50 @@ impl ChipChunkRenderState {
         }
     }
 
-    fn step_gt2_tick(&mut self, row_idx: usize, tick_in_row: usize, row_n_ticks: usize) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_offline(
+        chips: Vec<ChipPlayerState>,
+        total_rows: usize,
+        rows: Vec<NativeTrackerPreviewRow>,
+        insts: Vec<NativeTrackerPreviewInst>,
+        wt_l: Vec<u8>,
+        wt_r: Vec<u8>,
+        pt_l: Vec<u8>,
+        pt_r: Vec<u8>,
+        ft_l: Vec<u8>,
+        ft_r: Vec<u8>,
+        st_l: Vec<u8>,
+        st_r: Vec<u8>,
+        row_schedule: Vec<RowSchedule>,
+        sr: u32,
+        stereo_mode: u8,
+        chip_scale: f32,
+    ) -> Self {
+        Self {
+            chips,
+            total_rows,
+            rows,
+            insts,
+            wt_l,
+            wt_r,
+            pt_l,
+            pt_r,
+            ft_l,
+            ft_r,
+            st_l,
+            st_r,
+            row_schedule,
+            cur_row: 0,
+            cur_tick: 0,
+            cur_sample: 0,
+            tick_prepared: false,
+            stereo_mode,
+            chip_scale,
+            out: ProgressiveOutputState::new(sr, 0, [false; MAX_SCOPE_VOICES]),
+        }
+    }
+
+    pub(crate) fn step_gt2_tick(&mut self, row_idx: usize, tick_in_row: usize, row_n_ticks: usize) {
         let num_chips = self.chips.len();
         for c_idx in 0..num_chips {
             for v_idx in 0..3 {
@@ -2826,7 +2979,7 @@ impl ChipChunkRenderState {
     }
 }
 
-fn build_tracker_row_schedule(
+pub(crate) fn build_tracker_row_schedule(
     row_times: &[f64],
     total_rows: usize,
     sr: u32,
@@ -2918,11 +3071,8 @@ pub fn load_sid_preview_chips_progressive_slices(
         })
         .collect();
 
-    let chip_scale = if n_sids == 1 {
-        0.32
-    } else {
-        0.45 / (n_sids as f32).sqrt()
-    };
+    let stereo_mode = VICE_STEREO_MODE.load(Ordering::Relaxed);
+    let chip_scale = compute_chip_scale(n_sids, stereo_mode);
 
     let mut state = ChipChunkRenderState {
         chips,
@@ -2942,7 +3092,7 @@ pub fn load_sid_preview_chips_progressive_slices(
         cur_tick: 0,
         cur_sample: 0,
         tick_prepared: false,
-        stereo_mode: VICE_STEREO_MODE.load(Ordering::Relaxed),
+        stereo_mode,
         chip_scale,
         out: ProgressiveOutputState::new(sr, total_frames, used_voices),
     };
@@ -3634,9 +3784,11 @@ pub fn export_current_wav(path: &str) -> Result<(), String> {
     file.write_all(b"data").map_err(|e| e.to_string())?;
     file.write_all(&data_bytes.to_le_bytes()).map_err(|e| e.to_string())?;
 
+    let mute_mask = PLAYER.live_voice_mute_mask.load(Ordering::Relaxed);
+    let stereo_mode = VICE_STEREO_MODE.load(Ordering::Relaxed);
     let mut raw = Vec::with_capacity(export_frames * 4);
     for f in 0..export_frames {
-        let (l, r) = data.sample_lr(f);
+        let (l, r) = data.sample_lr_with_mute(f, mute_mask, stereo_mode);
         let ql = (l.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         let qr = (r.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         raw.extend_from_slice(&ql.to_le_bytes());
@@ -3647,10 +3799,60 @@ pub fn export_current_wav(path: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
+pub(crate) static AUDIO_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    static AUDIO_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+    fn note(start: f32, dur: f32, ch: i32, pitch: i32) -> MidiPreviewNote {
+        MidiPreviewNote { start_sec: start, dur_sec: dur, channel: ch, pitch, vel: 100, prog: 5 }
+    }
+
+    #[test]
+    fn midi_preview_schedule_orders_note_off_then_controls_then_note_on_at_same_sample() {
+        let notes = [note(0.0, 1.0, 3, 60), note(1.0, 1.0, 3, 62)];
+        let ctrls = [
+            MidiPreviewCtrl { time_sec: 1.0, channel: 3, kind: MIDI_CTRL_KIND_CC, number: 7, value: 40 },
+            MidiPreviewCtrl { time_sec: 1.0, channel: 3, kind: MIDI_CTRL_KIND_PITCH_BEND, number: 0, value: 12000 },
+        ];
+        let ev = schedule_midi_events(&notes, &ctrls, 1000, 5000);
+        let at_1s: Vec<MidiEvKind> = ev.iter().filter(|e| e.sample_idx == 1000).map(|e| e.kind).collect();
+        assert_eq!(
+            at_1s,
+            vec![MidiEvKind::NoteOff, MidiEvKind::Control, MidiEvKind::PitchBend, MidiEvKind::NoteOn]
+        );
+        assert!(ev.windows(2).all(|w| w[0].sample_idx <= w[1].sample_idx));
+    }
+
+    #[test]
+    fn midi_preview_schedule_clamps_controller_values_and_drops_unknown_kinds() {
+        let notes = [note(0.0, 0.5, 0, 60)];
+        let ctrls = [
+            MidiPreviewCtrl { time_sec: 0.0, channel: 99, kind: MIDI_CTRL_KIND_CC, number: 500, value: -3 },
+            MidiPreviewCtrl { time_sec: 0.1, channel: 0, kind: MIDI_CTRL_KIND_PITCH_BEND, number: 0, value: 99_999 },
+            MidiPreviewCtrl { time_sec: 0.2, channel: 0, kind: 42, number: 1, value: 1 },
+            MidiPreviewCtrl { time_sec: f32::NAN, channel: 0, kind: MIDI_CTRL_KIND_CC, number: 1, value: 64 },
+        ];
+        let ev = schedule_midi_events(&notes, &ctrls, 1000, 5000);
+        let cc: Vec<_> = ev.iter().filter(|e| e.kind == MidiEvKind::Control).collect();
+        assert_eq!(cc.len(), 2, "unknown controller kinds are dropped, NaN time is clamped to 0");
+        assert_eq!((cc[0].channel, cc[0].pitch, cc[0].vel), (15, 127, 0));
+        let pb = ev.iter().find(|e| e.kind == MidiEvKind::PitchBend).unwrap();
+        assert_eq!(pb.vel, 16383);
+        assert_eq!(ev.iter().filter(|e| e.kind == MidiEvKind::PitchBend).count(), 1);
+    }
+
+    #[test]
+    fn midi_preview_without_soundfont_ignores_controllers_but_still_renders() {
+        let notes = [note(0.0, 0.25, 0, 60)];
+        let ctrls = [MidiPreviewCtrl { time_sec: 0.0, channel: 0, kind: MIDI_CTRL_KIND_CC, number: 7, value: 10 }];
+        let pcm = render_midi_preview_pcm(None, &notes, &ctrls, 44100);
+        assert!(pcm.iter().any(|&v| v.abs() > 0.01));
+    }
+
+
+    use super::AUDIO_TEST_LOCK;
 
     fn make_test_sid_note(start_sec: f32, dur_sec: f32, pitch: i32) -> SidPreviewNote {
         SidPreviewNote {
@@ -4232,7 +4434,7 @@ mod tests {
             cur_sample: 0,
             tick_prepared: false,
             stereo_mode: 0,
-            chip_scale: 0.45,
+            chip_scale: compute_chip_scale(1, 0),
             out: ProgressiveOutputState::new(22050, total_rows * 1000, [true, false, false, false, false, false, false, false, false]),
         }
     }
@@ -4701,7 +4903,8 @@ mod tests {
         assert_eq!(data.sample_lr_with_mute(total - 1, 0b110, 0), (0.0, 0.0));
 
         // 2. Soloing filtered V0 (`mute_mask = 0b110`) must preserve LP filter attenuation (>1500 Hz)
-        // compared to raw pre-filter oscilloscope tap `voice_sample_f32(0, f) * 0.32`
+        // compared to raw pre-filter oscilloscope tap `voice_sample_f32(0, f) * compute_chip_scale(1, 0)`
+        let chip_scale_1s = compute_chip_scale(1, 0);
         const FFT_N: usize = 2048;
         let start_f = 4000usize;
         let mut solo_in = vec![0.0_f32; FFT_N];
@@ -4714,7 +4917,7 @@ mod tests {
             let solo_m = 0.5 * (sl + sr_s);
             solo_sq += (solo_m * solo_m) as f64;
             solo_in[i] = solo_m * win;
-            raw_in[i] = data.voice_sample_f32(0, f) * 0.32 * win;
+            raw_in[i] = data.voice_sample_f32(0, f) * chip_scale_1s * win;
         }
         let solo_rms = (solo_sq / FFT_N as f64).sqrt() as f32;
         assert!(solo_rms > 0.01, "Soloed filtered V0 must be audible (rms={solo_rms})");
@@ -5537,5 +5740,106 @@ mod tests {
         assert_eq!(r3[24] & 0x70, 0x40);
 
         crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn export_current_wav_respects_live_voice_mute_mask() {
+        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let sr = 22050_u32;
+        let row_times = [0.0_f64, 0.25, 0.50];
+        let chip_is_6581 = [false];
+        // Channel-major [ch][row]: V0 plays a loud saw note, V1 & V2 are completely silent.
+        let rows = [
+            NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+            NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
+        ];
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x00,
+            sr: 0xF0,
+            gate_timer: 0x02,
+            first_wave: 0x21,
+            vib_delay: 0,
+            is_per_note_filter: 0,
+            _pad: 0,
+            wt_ptr: 0,
+            pt_ptr: 0,
+            ft_ptr: 0,
+            st_ptr: 0,
+        }];
+
+        let read_max_abs = |path: &std::path::Path| -> i16 {
+            let bytes = std::fs::read(path).expect("read exported wav");
+            assert!(bytes.len() > 44);
+            bytes[44..]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]).saturating_abs())
+                .max()
+                .unwrap_or(0)
+        };
+
+        struct StemTestCleanup(std::path::PathBuf, std::path::PathBuf);
+        impl Drop for StemTestCleanup {
+            fn drop(&mut self) {
+                crate::chipforge_audio_stop();
+                let _ = std::fs::remove_file(&self.0);
+                let _ = std::fs::remove_file(&self.1);
+            }
+        }
+
+        let tmp = std::env::temp_dir();
+        let pid = std::process::id();
+        let p_v0 = tmp.join(format!("cf_test_stem_v0_{pid}.wav"));
+        let p_v1 = tmp.join(format!("cf_test_stem_v1_{pid}.wav"));
+        let _cleanup = StemTestCleanup(p_v0.clone(), p_v1.clone());
+
+        // V0 solo (`mute_mask = 0b110`) must carry real audio.
+        let f0 = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0b110, 2, &row_times, &rows, &insts,
+            &[], &[], &[], &[], &[], &[], &[], &[], false,
+        );
+        assert!(f0 > 0);
+        wait_for_progressive_done(f0);
+        export_current_wav(p_v0.to_str().unwrap()).expect("export v0 wav");
+
+        // V1 solo (`mute_mask = 0b101`) must be completely silent (NOT full mix!).
+        let f1 = load_sid_preview_chips_progressive_slices(
+            1, &chip_is_6581, 1, sr, 0b101, 2, &row_times, &rows, &insts,
+            &[], &[], &[], &[], &[], &[], &[], &[], false,
+        );
+        assert!(f1 > 0);
+        wait_for_progressive_done(f1);
+        export_current_wav(p_v1.to_str().unwrap()).expect("export v1 wav");
+
+        let peak_v0 = read_max_abs(&p_v0);
+        let peak_v1 = read_max_abs(&p_v1);
+        drop(_cleanup);
+
+        assert!(peak_v0 > 1000, "Expected audible V0 stem, got peak {peak_v0}");
+        assert_eq!(peak_v1, 0, "Expected silent V1 stem when muted, got peak {peak_v1}");
+    }
+
+    #[test]
+    fn compute_chip_scale_equalizes_max_bus_gain_across_sids_and_stereo_modes() {
+        for stereo_mode in 0u8..=2u8 {
+            for n_sids in 1usize..=3usize {
+                let scale = compute_chip_scale(n_sids, stereo_mode);
+                let (mut sum_l, mut sum_r) = (0.0_f32, 0.0_f32);
+                for c in 0..n_sids {
+                    let (gl, gr) = vice_chip_gains(c * 3, stereo_mode);
+                    sum_l += gl * scale;
+                    sum_r += gr * scale;
+                }
+                let max_bus = sum_l.max(sum_r);
+                assert!(
+                    (max_bus - BASE_1SID_SAFE_SCALE).abs() < 1e-5,
+                    "n_sids={n_sids} mode={stereo_mode}: max_bus={max_bus} expected {BASE_1SID_SAFE_SCALE}"
+                );
+            }
+        }
     }
 }

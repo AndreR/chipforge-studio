@@ -93,10 +93,14 @@ public static class Program
                 Console.WriteLine($"  -> SID: {singleRes.SidPath} ({singleRes.RelocatedBytes} B)");
             if (singleRes.Zx02Path is not null)
                 Console.WriteLine($"  -> ZX02: {singleRes.Zx02Path} ({singleRes.Zx02Bytes} B)");
-            if (opts.Score && singleRes.ScoreReport is not null)
+            if (opts.FidelityReport && singleRes.FidelityReport is { } fidelity)
             {
-                var s = singleRes.ScoreReport;
-                Console.WriteLine($"  -> Score: {s.Total:F1}/100.0 [{s.Tier}] (Poly={s.Breakdown.Polyphony:F1}, Harm={s.Breakdown.Harmonic:F1}, Rhy={s.Breakdown.RhythmPerc:F1}, Dur={s.Breakdown.Duration:F1}, Foot={s.Breakdown.Footprint:F1})");
+                string budgetText = fidelity.RamBudgetBytes is int budget
+                    ? FormattableString.Invariant($" (RAM {fidelity.RelocatedBytes} / {budget} B)")
+                    : string.Empty;
+                Console.WriteLine(FormattableString.Invariant(
+                    $"  -> Fidelity: notes kept {fidelity.NoteRetention:P1}, ZX02 {fidelity.FootprintBytes} B{budgetText}"));
+                PrintAudioFidelity(opts, singleRes);
             }
             return 0;
         }
@@ -105,6 +109,20 @@ public static class Program
             Console.Error.WriteLine($"Error: {ex.Message}");
             return 1;
         }
+    }
+
+    private static void PrintAudioFidelity(ConversionOptions opts, ConversionResult res)
+    {
+        var audio = SidAudioVerifier.VerifyConversionResult(opts, res);
+        if (audio is null)
+        {
+            Console.WriteLine("  -> Audio fidelity: skipped (needs --sf2, the source MIDI and the native DSP library)");
+            return;
+        }
+
+        Console.WriteLine($"  -> Audio fidelity: {SidAudioVerifier.FormatSummary(audio)}");
+        foreach (string issue in audio.Issues)
+            Console.WriteLine($"     [ISSUE] {issue}");
     }
 
     private static ConversionOptions CloneOptionsForBatch(ConversionOptions src, string midPath) => new()
@@ -117,7 +135,7 @@ public static class Program
         PatternLen = src.PatternLen,
         Accompany = src.Accompany,
         AccompanyStyle = src.AccompanyStyle,
-        Score = src.Score,
+        FidelityReport = src.FidelityReport,
         Autotune = src.Autotune,
         AutotuneAlways = src.AutotuneAlways,
         AutotuneEffort = src.AutotuneEffort,
@@ -195,9 +213,8 @@ public static class Program
                 case "--accompany-style":
                     opts.AccompanyStyle = Next();
                     break;
-                case "-s":
-                case "--score":
-                    opts.Score = true;
+                case "--fidelity":
+                    opts.FidelityReport = true;
                     break;
                 case "--autotune":
                     opts.Autotune = true;
@@ -336,13 +353,14 @@ public static class Program
         Console.WriteLine("         --autotune [always], --autotune-effort fast|normal|thorough|exhaustive, --brightness N,");
         Console.WriteLine("         --filter-routing auto|separate|all, --audibility-mode <mode>, --sf2 <path>, --audio-refs <audio_refs.json>,");
         Console.WriteLine("         --sidfont <pack.sidfont>, --strophes auto|1..8, --video-standard pal|ntsc, --arrangement <file.chipforge>,");
-        Console.WriteLine("         --gt2reloc <path>, --zx02 <path>, --copyright <text>, --score");
-        Console.WriteLine("         sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--out <out.sidfont>] [--force]");
+        Console.WriteLine("         --gt2reloc <path>, --zx02 <path>, --copyright <text>, --fidelity");
+        Console.WriteLine("         sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--source-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--force]");
     }
 
     private static int RunSidFontBackport(string[] args)
     {
         string? sourcePath = null, targetPath = null, sf2Path = null, outPath = null;
+        string? sourceProfile = null, targetProfile = null;
         bool force = false;
         for (int i = 0; i < args.Length; i++)
         {
@@ -350,6 +368,8 @@ public static class Program
             {
                 case "--source" when i + 1 < args.Length: sourcePath = args[++i]; break;
                 case "--target" when i + 1 < args.Length: targetPath = args[++i]; break;
+                case "--source-profile" when i + 1 < args.Length: sourceProfile = args[++i]; break;
+                case "--target-profile" when i + 1 < args.Length: targetProfile = args[++i]; break;
                 case "--sf2" when i + 1 < args.Length: sf2Path = args[++i]; break;
                 case "--out" when i + 1 < args.Length: outPath = args[++i]; break;
                 case "--force": force = true; break;
@@ -361,16 +381,16 @@ public static class Program
 
         if (string.IsNullOrWhiteSpace(sourcePath) || string.IsNullOrWhiteSpace(targetPath) || string.IsNullOrWhiteSpace(sf2Path))
         {
-            Console.Error.WriteLine("Usage: ChipForge.Cli sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--out <out.sidfont>] [--force]");
+            Console.Error.WriteLine("Usage: ChipForge.Cli sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--source-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--force]");
             return 1;
         }
 
         outPath ??= targetPath;
-        var sourceFont = SidFontArchive.Load(sourcePath);
-        var targetFont = SidFontArchive.Load(targetPath);
+        var sourceFont = SidFontArchive.Load(sourcePath, profile: sourceProfile, loadAllProfiles: false);
+        var targetFont = SidFontArchive.Load(targetPath, profile: targetProfile, loadAllProfiles: true);
 
-        Console.WriteLine($"[backport] Source: {Path.GetFileName(sourcePath)} ({sourceFont.Manifest.PrimaryChip} {sourceFont.Manifest.Multispeed}x, {sourceFont.Bank.Entries.Count} entries)");
-        Console.WriteLine($"[backport] Target: {Path.GetFileName(targetPath)} ({targetFont.Manifest.PrimaryChip} {targetFont.Manifest.Multispeed}x, {targetFont.Bank.Entries.Count} entries)");
+        Console.WriteLine($"[backport] Source: {Path.GetFileName(sourcePath)} [{sourceFont.ResolveActiveProfile()}] ({sourceFont.Manifest.PrimaryChip} {sourceFont.Manifest.Multispeed}x, {sourceFont.Bank.Entries.Count} entries)");
+        Console.WriteLine($"[backport] Target: {Path.GetFileName(targetPath)} [{targetFont.ResolveActiveProfile()}] ({targetFont.Manifest.PrimaryChip} {targetFont.Manifest.Multispeed}x, {targetFont.Bank.Entries.Count} entries)");
         Console.WriteLine($"[backport] SF2:    {sf2Path} (force={force})");
 
         var reevaluator = SidFontBuilderService.CreateCascadeReevaluator(

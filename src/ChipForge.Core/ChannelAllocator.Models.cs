@@ -12,6 +12,8 @@ public sealed class AutotuneResult
     public Dictionary<string, LoudnessProfileEntry>? LufsProfiles { get; init; }
     public Dictionary<int, Stage3Fx.DryTwinFallback>? DryTwinMap { get; init; }
     public Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline { get; init; }
+    public IReadOnlySet<int>? ResidualAttenInstIds { get; init; }
+    public Dictionary<(int ChipIdx, int SecId), HashSet<int>>? PhraseDryTwinTracksByChip { get; init; }
     public object? State { get; set; }
 }
 
@@ -35,7 +37,8 @@ public sealed record AutotuneRequest(
     bool Layering,
     int? MaxClustersOverride,
     object? CachedState,
-    bool ReturnState
+    bool ReturnState,
+    bool NoMasterVol = false
 );
 
 public interface IAutotuneHook
@@ -50,5 +53,7 @@ public sealed record AllocationResult(
     List<InstrumentDef> Instruments,
     SongTables Tables,
     IReadOnlyList<SoundingEvent>? SoundingEvents = null,
-    Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline = null
+    Dictionary<(int ChipIdx, int Row), byte>? ChipMasterVolTimeline = null,
+    int PlacedSourceMelodicCount = 0,
+    int PlacedSourceDrumCount = 0
 );

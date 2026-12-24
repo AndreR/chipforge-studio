@@ -3,7 +3,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>0.1.0-beta</Version>
+    <Version>0.2.0-beta</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>ChipForge Studio</Product>
     <Authors>André Reichelt (von Blankenburg)</Authors>
@@ -31,12 +31,29 @@
     </Content>
   </ItemGroup>
 
+  <Target Name="PackSidFontsIfStale" BeforeTargets="BeforeBuild" Condition="Exists('..\..\sidfonts-src') And '$(SkipSidFontPack)' != 'true' And '$(DesignTimeBuild)' != 'true'">
+    <Exec Condition="'$(OS)' == 'Windows_NT'" Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;..\..\scripts\pack-sidfonts.ps1&quot;" />
+    <Exec Condition="'$(OS)' != 'Windows_NT'" Command="pwsh -NoProfile -File &quot;../../scripts/pack-sidfonts.ps1&quot;" />
+  </Target>
+
+  <Target Name="IncludePackedSidFonts" AfterTargets="PackSidFontsIfStale" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <None Remove="..\..\sidfonts\*.sidfont" />
+      <None Include="..\..\sidfonts\*.sidfont" Condition="Exists('..\..\sidfonts')">
+        <Link>sidfonts\%(Filename)%(Extension)</Link>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <Visible>false</Visible>
+      </None>
+    </ItemGroup>
+  </Target>
+
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.2.1" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.1" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.2" />
   </ItemGroup>
 
   <ItemGroup>

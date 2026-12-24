@@ -205,21 +205,21 @@ static bool run_parity_suite(const ChipTablesGpu* d_t8580, const ChipTablesGpu* 
             resid_fp_render_fused_8580_aa<<<1, 1>>>(
                 d_t8580, d_t6581,
                 d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
-                d_flags, d_rm, nullptr, d_out, d_ep,
+                d_flags, d_rm, nullptr, d_out, d_ep, nullptr,
                 1, max_frames, spf, n_out, tc.sr, tc.aa, n_out, 1
             );
         } else if (tc.aa != 0 && (flags & RESID_FLAG_IS_6581) != 0u) {
             resid_fp_render_fused_6581_aa<<<1, 1>>>(
                 d_t8580, d_t6581,
                 d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
-                d_flags, d_rm, nullptr, d_out, d_ep,
+                d_flags, d_rm, nullptr, d_out, d_ep, nullptr,
                 1, max_frames, spf, n_out, tc.sr, tc.aa, n_out, 1
             );
         } else {
             resid_fp_render_fused_batch<<<1, 1>>>(
                 d_t8580, d_t6581,
                 d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
-                d_flags, d_rm, nullptr, d_out, d_ep,
+                d_flags, d_rm, nullptr, d_out, d_ep, nullptr,
                 1, max_frames, spf, n_out, tc.sr, tc.aa, n_out, 1
             );
         }
@@ -307,7 +307,7 @@ static bool run_parity_suite(const ChipTablesGpu* d_t8580, const ChipTablesGpu* 
         );
         resid_fp_apply_filter_batch<<<grid_n, 1>>>(
             d_t8580, d_t6581, d_dry, nullptr, d_cut, d_res, d_fmode, d_flags_grid, nullptr,
-            d_out, grid_n, max_frames, spf, n_out, sr_hz, 1, 0, 1, n_out, 1
+            d_out, nullptr, grid_n, max_frames, spf, n_out, sr_hz, 1, 0, 1, n_out, 1
         );
         CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -492,14 +492,14 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
                         resid_fp_render_fused_8580_aa<<<gdim, bdim>>>(
                             d_t8580, d_t6581,
                             d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
-                            d_flags, d_rm, nullptr, d_out, d_ep,
+                            d_flags, d_rm, nullptr, d_out, d_ep, nullptr,
                             N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
                         );
                     } else {
                         resid_fp_render_fused_6581_aa<<<gdim, bdim>>>(
                             d_t8580, d_t6581,
                             d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
-                            d_flags, d_rm, nullptr, d_out, d_ep,
+                            d_flags, d_rm, nullptr, d_out, d_ep, nullptr,
                             N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
                         );
                     }
@@ -507,7 +507,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
                     resid_fp_render_fused_8580_aa<<<gdim, bdim>>>(
                         d_t8580, d_t6581,
                         d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
-                        d_flags, d_rm, nullptr, d_tmp, d_ep,
+                        d_flags, d_rm, nullptr, d_tmp, d_ep, nullptr,
                         N, max_frames, spf, n_out, sr_hz, 1, 1, N
                     );
                     dim3 tb(32, 32);
@@ -603,13 +603,13 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
             int gdim = (N + bdim - 1) / bdim;
             resid_fp_render_fused_8580_aa<<<gdim, bdim>>>(
                 d_t8580, d_t6581, s_ctrl, s_freq, s_pw, s_ad, s_sr, s_cut, s_res, s_fmode,
-                s_flags, s_rm, nullptr, s_out, s_ep, N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
+                s_flags, s_rm, nullptr, s_out, s_ep, nullptr, N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
             );
             CUDA_CHECK(cudaDeviceSynchronize());
             CUDA_CHECK(cudaEventRecord(ev_start));
             resid_fp_render_fused_8580_aa<<<gdim, bdim>>>(
                 d_t8580, d_t6581, s_ctrl, s_freq, s_pw, s_ad, s_sr, s_cut, s_res, s_fmode,
-                s_flags, s_rm, nullptr, s_out, s_ep, N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
+                s_flags, s_rm, nullptr, s_out, s_ep, nullptr, N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
             );
             CUDA_CHECK(cudaEventRecord(ev_stop));
             CUDA_CHECK(cudaEventSynchronize(ev_stop));
@@ -660,7 +660,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
             auto launch_f = [&]() {
                 resid_fp_apply_filter_8580<<<gdim, bdim>>>(
                     d_t8580, d_t6581, d_dry, nullptr, d_cut, d_res, d_fmode, d_flags, nullptr,
-                    d_out, N, max_frames, spf, n_out, sr_hz, 1, 0, 1, n_out, 1
+                    d_out, nullptr, N, max_frames, spf, n_out, sr_hz, 1, 0, 1, n_out, 1
                 );
             };
             upload_f();

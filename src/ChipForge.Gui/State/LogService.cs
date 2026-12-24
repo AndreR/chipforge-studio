@@ -85,7 +85,7 @@ public sealed partial class LogService : ObservableObject
     }
 
     private static bool IsWarnOrError(LogLine l) =>
-        l.Level is LogLevel.Warning or LogLevel.Error || l.Text.Contains("Score:", StringComparison.OrdinalIgnoreCase);
+        l.Level is LogLevel.Warning or LogLevel.Error || l.Text.Contains("Fidelity:", StringComparison.OrdinalIgnoreCase);
 
     private static LogLevel Classify(string line)
     {

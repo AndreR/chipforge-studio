@@ -30,6 +30,48 @@ public static class SidTables
             : $"{ivsPart}|{fam.Value}";
     }
 
+    /// <summary>
+    /// Builds only the 5 minimal GT2 STBL effect pointers (<c>porta_med</c>, <c>porta_fast</c>,
+    /// <c>porta_expr</c>, <c>detune</c>, <c>vib_expr</c>) with empty instrument/WT/PT/FT tables,
+    /// used whenever a <c>.sidfont</c> stack or preseeded bank replaces the 71 classic slots.
+    /// </summary>
+    public static SidTableBuildResult BuildMinimalFxTables(int multispeed = 1)
+    {
+        double msScale = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
+        var tables = new SongTables();
+        var stL = tables.StL;
+        var stR = tables.StR;
+        var stCache = new Dictionary<(byte L, byte R), int>();
+
+        int AddSt(int lB, int rB)
+        {
+            var key = ((byte)(lB & 0xFF), (byte)(rB & 0xFF));
+            if (stCache.TryGetValue(key, out int cached))
+                return cached;
+            stL.Add(key.Item1);
+            stR.Add(key.Item2);
+            int ptr = stL.Count;
+            stCache[key] = ptr;
+            return ptr;
+        }
+
+        int shiftAdd = msScale > 1.0 ? MusicMath.RoundToInt(Math.Log2(msScale)) : 0;
+        int scaledVibCmp = Math.Max(2, Math.Min(0x7E, MusicMath.RoundToInt(0x02 * msScale) & 0xFE));
+        int scaledVibShift = Math.Min(7, 0x03 + shiftAdd);
+
+        var fxPtrs = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["porta_med"] = AddSt(0x80, Math.Min(7, 0x01 + shiftAdd)),
+            ["porta_fast"] = AddSt(0x80, Math.Min(7, Math.Max(0, shiftAdd - 1))),
+            ["porta_expr"] = AddSt(0x80, Math.Min(7, shiftAdd)),
+            ["detune"] = AddSt(0x80, Math.Min(15, 0x07 + shiftAdd)),
+            ["vib_expr"] = AddSt(0x80 | scaledVibCmp, scaledVibShift),
+            ["pt_consort"] = 0,
+        };
+
+        return new SidTableBuildResult([], tables, new Dictionary<string, int>(StringComparer.Ordinal), fxPtrs);
+    }
+
     public static SidTableBuildResult BuildTablesAndInstruments(
         List<List<int>> chordIntervalsList,
         string sidModel = "8580",
@@ -447,6 +489,13 @@ public static class SidTables
             new() { Id = 70, Name = "Akkordeon+Trom.",  Ad = 0x08, Sr = 0xD6, WtPtr = wtTavern,     PtPtr = ptAccordion,  FtPtr = 0, StPtr = stVibTenor, VibDelay = 0x14, GateTimer = 0x02, FirstWave = 0x09 },
             new() { Id = 71, Name = "Symphonie-Bass",   Ad = 0x0A, Sr = 0xFA, WtPtr = wtSymphBass,  PtPtr = ptTuttiBass,  FtPtr = 0, StPtr = 0,          VibDelay = 0x00, GateTimer = 0x02, FirstWave = 0x09 },
         };
+
+        foreach (var ins in instruments)
+        {
+            ins.IsPercussionTransient = GmPrograms.PercussionTransientInsts.Contains(ins.Id);
+            ins.IsUnpitchedPerc = GmPrograms.UnpitchedPercInsts.Contains(ins.Id);
+            ins.IsNonTransposable = GmPrograms.NonTransposableClassicInsts.Contains(ins.Id);
+        }
 
         // Phase 4 PTBL & CPU Optimization
         foreach (var ins in instruments)

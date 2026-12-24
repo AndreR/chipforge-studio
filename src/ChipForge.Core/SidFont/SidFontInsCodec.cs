@@ -12,8 +12,8 @@ public static class SidFontInsCodec
 
     /// <summary>
     /// Exports a <see cref="SidFontLayer"/> into the converter's <see cref="InstrumentDef"/> list and
-    /// <see cref="SongTables"/> via <paramref name="emitter"/>, ensuring active filter voice masks cover
-    /// any physical channel on the assigned SID chip.
+    /// <see cref="SongTables"/> via <paramref name="emitter"/>, normalizing an empty filter voice mask
+    /// to <c>0x01</c> so chip-global mask assignment stays with <see cref="Stage3Fx"/>.
     /// </summary>
     public static int? ExportLayerAsInstrument(
         SidFontLayer layer,
@@ -31,13 +31,13 @@ public static class SidFontInsCodec
 
         NativeSidGenome genome = layer.ResolveGenome();
         NativeFilterSpec filter = layer.ResolveFilter();
-        if (filter.FiltEnabled != 0 && (filter.FiltVoiceMask & 0x07) is 0 or 0x01)
-            filter = filter with { FiltVoiceMask = 0x07 };
+        if (filter.FiltEnabled != 0 && (filter.FiltVoiceMask & 0x07) == 0)
+            filter = filter with { FiltVoiceMask = 0x01 };
 
         bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
         string safeName = string.IsNullOrWhiteSpace(instrumentName) ? "SidFont Inst" : instrumentName.Trim();
 
-        return GenomeTables.ExportGenomeAsInstrument(
+        int? idOpt = GenomeTables.ExportGenomeAsInstrument(
             instruments,
             tables,
             emitter,
@@ -47,6 +47,9 @@ public static class SidFontInsCodec
             isPerc: isPerc,
             perNoteFilter: filter.FiltEnabled != 0 ? filter : null,
             is6581: is6581);
+        if (idOpt is { } idVal && idVal >= 1 && idVal <= instruments.Count && filter.FiltEnabled == 0)
+            instruments[idVal - 1].IsExplicitlyDryLayer = true;
+        return idOpt;
     }
 
     public static void ExportToInsFile(

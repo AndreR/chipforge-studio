@@ -1,4 +1,6 @@
+using System.Text;
 using ChipForge.Core;
+using ChipForge.Core.Diagnostics;
 
 namespace ChipForge.Tools.Commands;
 
@@ -6,6 +8,7 @@ public static class VerifyAudioCommand
 {
     public static int Run(string[] args)
     {
+        Console.OutputEncoding = Encoding.UTF8;
         if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
         {
             PrintUsage();
@@ -16,6 +19,9 @@ public static class VerifyAudioCommand
         string? midiPath = null;
         string? sf2Path = null;
         string sidModel = "8580";
+        string? sidWavPath = null;
+        string? refWavPath = null;
+        int? multispeed = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -32,6 +38,15 @@ public static class VerifyAudioCommand
                 case "--sid-model":
                     sidModel = Next();
                     break;
+                case "--multispeed":
+                    multispeed = int.Parse(Next());
+                    break;
+                case "--sid-wav":
+                    sidWavPath = Next();
+                    break;
+                case "--ref-wav":
+                    refWavPath = Next();
+                    break;
                 default:
                     if (!a.StartsWith('-') && string.IsNullOrWhiteSpace(sngPath))
                         sngPath = a;
@@ -41,12 +56,15 @@ public static class VerifyAudioCommand
             }
         }
 
-        var report = SidAudioVerifier.VerifySngFile(sngPath, midiPath, sf2Path, sidModel);
+        var report = SidAudioVerifier.VerifySngFile(sngPath, midiPath, sf2Path, sidModel, sidWavPath, refWavPath, multispeed);
+        if (report.JudgeReport is not null)
+        {
+            Console.Write(Ccf1Formatter.Format(report.JudgeReport));
+            return report.Passed ? 0 : 2;
+        }
+
         Console.WriteLine($"VERIFY-AUDIO: {Path.GetFileName(sngPath)} -> {(report.Passed ? "PASS" : "FAIL")}");
         Console.WriteLine($"  Duration={report.DurationSec:F1}s | Peak={report.PeakAbs:F4} | Clipped={report.ClippedSamples} | DC={report.DcOffset:F5}");
-        Console.WriteLine($"  MedianRMS={report.MedianRmsDb:F1} dB | MaxSectionDev={report.MaxSectionDeviationDb:F1} dB | SilenceDrops={report.SilenceDropCount}");
-        if (report.SpectralDrift is { } sd)
-            Console.WriteLine($"  SpectralDrift={sd:F4}");
         foreach (string issue in report.Issues)
             Console.WriteLine($"  [ISSUE] {issue}");
         return report.Passed ? 0 : 2;
@@ -58,9 +76,12 @@ public static class VerifyAudioCommand
             Usage: ChipForge.Tools verify-audio <input.sng> [options]
 
             Options:
-              --midi <path>         Optional source MIDI for reference comparison
-              --sf2 <path>          Optional SoundFont (.sf2) for reference comparison
+              --midi <path>         Optional source MIDI for dry A/B comparison
+              --sf2 <path>          Optional SoundFont (.sf2) for dry A/B comparison
               --sid-model 8580|6581 Target SID model (default: 8580)
+              --multispeed N        Playback speed multiplier override
+              --sid-wav <path>      Write stateless dry 48 kHz SID WAV
+              --ref-wav <path>      Write stateless dry 48 kHz SF2 WAV (needs --midi and --sf2)
             """);
     }
 }

@@ -210,12 +210,12 @@ public sealed class WtStepVm : SynthTableRowVmBase
     {
         WaveChoices = SynthViewModel.WaveChoices.ToList();
         EnsureWaveChoice(wave, notify: false);
-        NoteChoices = SynthViewModel.NoteChoices.ToList();
+        NoteChoices = BuildNoteChoicesForWave(wave, note);
         EnsureNoteChoice(note, notify: false);
     }
 
     public List<(string Label, byte Wave)> WaveChoices { get; }
-    public List<(string Label, byte Note)> NoteChoices { get; }
+    public List<(string Label, byte Note)> NoteChoices { get; private set; }
     public List<string> WaveLabels => WaveChoices.Select(w => w.Label).ToList();
     public List<string> NoteLabels => NoteChoices.Select(n => n.Label).ToList();
     public byte Wave => Byte1Core;
@@ -267,15 +267,63 @@ public sealed class WtStepVm : SynthTableRowVmBase
         if (byte1Changed)
         {
             EnsureWaveChoice(Wave, notify: true);
+            NoteChoices = BuildNoteChoicesForWave(Wave, Note);
+            EnsureNoteChoice(Note, notify: false);
             OnPropertyChanged(nameof(Wave));
             OnPropertyChanged(nameof(WaveIndex));
-        }
-        if (byte2Changed)
-        {
-            EnsureNoteChoice(Note, notify: true);
-            OnPropertyChanged(nameof(Note));
+            OnPropertyChanged(nameof(NoteLabels));
             OnPropertyChanged(nameof(NoteIndex));
         }
+        else if (byte2Changed)
+        {
+            bool isCmd = IsCommandWave(Wave);
+            if (isCmd)
+                NoteChoices = BuildNoteChoicesForWave(Wave, Note);
+            EnsureNoteChoice(Note, notify: !isCmd);
+            OnPropertyChanged(nameof(Note));
+            if (isCmd)
+                OnPropertyChanged(nameof(NoteLabels));
+            OnPropertyChanged(nameof(NoteIndex));
+        }
+    }
+
+    private static bool IsCommandWave(byte wave) => wave is >= 0xF1 and <= 0xFE;
+
+    private static List<(string Label, byte Note)> BuildNoteChoicesForWave(byte wave, byte note)
+    {
+        if (!IsCommandWave(wave))
+            return SynthViewModel.NoteChoices.ToList();
+
+        return [(FormatCommandArg(wave, note), note)];
+    }
+
+    private static string FormatCommandArg(byte wave, byte arg) => wave switch
+    {
+        0xF5 => $"A={(arg >> 4) & 0xF:X1} D={arg & 0xF:X1} (${arg:X2})",
+        0xF6 => $"S={(arg >> 4) & 0xF:X1} R={arg & 0xF:X1} (${arg:X2})",
+        0xF7 => $"{FormatWaveByte(arg)} (${arg:X2})",
+        0xF8 => $"→ #{arg:D2} (${arg:X2})",
+        0xF9 or 0xFA => $"Ptr ${arg:X2}",
+        0xFB => $"Mask ${arg:X2}",
+        0xFC => $"Cut ${arg:X2}",
+        0xFD => $"Vol {arg & 0xF} (${arg:X2})",
+        0xFE => $"⏹ (${arg:X2})",
+        0xF1 or 0xF2 or 0xF3 or 0xF4 => $"ST ${arg:X2}",
+        _ => Loc.Format("SynthWtRaw", $"{arg:X2}"),
+    };
+
+    private static string FormatWaveByte(byte w)
+    {
+        var parts = new List<string>(6);
+        if ((w & 0x10) != 0) parts.Add("TRI");
+        if ((w & 0x20) != 0) parts.Add("SAW");
+        if ((w & 0x40) != 0) parts.Add("PUL");
+        if ((w & 0x80) != 0) parts.Add("NOI");
+        if ((w & 0x08) != 0) parts.Add("TST");
+        if ((w & 0x04) != 0) parts.Add("RNG");
+        if ((w & 0x02) != 0) parts.Add("SYN");
+        if ((w & 0x01) != 0) parts.Add("GAT");
+        return parts.Count > 0 ? string.Join("+", parts) : $"${w:X2}";
     }
 
     protected override void CommitOwnerTable(string? coalesceKey) => Owner.CommitSteps(coalesceKey);
@@ -290,7 +338,7 @@ public sealed class WtStepVm : SynthTableRowVmBase
     private void EnsureNoteChoice(byte note, bool notify)
     {
         if (NoteChoices.Any(n => n.Note == note)) return;
-        NoteChoices.Add((Loc.Format("SynthWtRaw", $"{note:X2}"), note));
+        NoteChoices.Add((IsCommandWave(Wave) ? FormatCommandArg(Wave, note) : Loc.Format("SynthWtRaw", $"{note:X2}"), note));
         if (notify) OnPropertyChanged(nameof(NoteLabels));
     }
 }

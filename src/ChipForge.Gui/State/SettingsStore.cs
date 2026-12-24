@@ -35,7 +35,7 @@ internal sealed class GuiToolSettings
     public int? AudibilityIndex { get; set; }
     public bool? Layering { get; set; }
     public bool? NoMasterVol { get; set; }
-    public bool? Score { get; set; }
+    public bool? FidelityReport { get; set; }
     public string? ActivePreset { get; set; }
 
     // UI layout state (new in the workstation redesign)
@@ -175,7 +175,7 @@ internal static class SettingsStore
             if (s.AudibilityIndex is >= 0 and <= 1) p.AudibilityIndex = s.AudibilityIndex.Value;
             if (s.Layering is bool l) p.Layering = l;
             if (s.NoMasterVol is bool nmv) p.NoMasterVol = nmv;
-            if (s.Score is bool sc) p.Score = sc;
+            if (s.FidelityReport is bool fr) p.FidelityReport = fr;
             if (s.UseSidFont is bool usf) p.UseSidFont = usf;
             p.ActivePresetKey = s.ActivePreset;
         });
@@ -209,7 +209,7 @@ internal static class SettingsStore
         s.AudibilityIndex = p.AudibilityIndex;
         s.Layering = p.Layering;
         s.NoMasterVol = p.NoMasterVol;
-        s.Score = p.Score;
+        s.FidelityReport = p.FidelityReport;
         s.UseSidFont = p.UseSidFont;
         s.ActivePreset = p.ActivePresetKey;
     }

@@ -105,7 +105,27 @@ pub(super) fn merge_consecutive_delays(g: &mut SidGenome) {
 
 pub(super) fn simplify_wavetable(g: &mut SidGenome) {
     merge_consecutive_delays(g);
+    let len = (g.wt_len as usize).min(16);
+    if g.wt_loop >= 0 && (g.wt_loop as usize) >= len {
+        g.wt_loop = -1;
+    }
     if g.wt_loop >= 0 {
+        // Pure waveform/shimmer/re-gate loops (no non-zero pitch offset, no portamento,
+        // no absolute noise freq anywhere in the WT) must use 0x80 ("unchanged") instead
+        // of 0x00 so GT2 does not reset ch.freq / ch.vibtime on every loop cycle.
+        let ls = g.wt_loop as usize;
+        let has_pitch_logic = (0..len).any(|i| {
+            let w = g.wt_wave[i];
+            let n = g.wt_note[i];
+            matches!(w, 0xF1..=0xF3) || (w < 0xF0 && n != 0x00 && n != 0x80)
+        });
+        if !has_pitch_logic {
+            for i in ls..len {
+                if g.wt_wave[i] < 0xF0 && g.wt_note[i] == 0x00 {
+                    g.wt_note[i] = 0x80;
+                }
+            }
+        }
         return;
     }
     while g.wt_len > 1 {
@@ -124,6 +144,7 @@ pub(super) fn simplify_wavetable(g: &mut SidGenome) {
             break;
         }
     }
+    crate::sid_model::enforce_explicit_waveform_invariant(g, 0x41);
 }
 
 pub fn generate_coarse_sweep_candidates_ex(
@@ -901,7 +922,7 @@ pub fn generate_random_genome(
             }
             if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() + 1 <= max_wt_cap && rng.random_bool(0.45) {
                 let safe_max_s = safe_setsr_max_s(s);
-                let s_low = rng.random_range(0..=safe_max_s);
+                let s_low = rng.random_range(1u8..=safe_max_s.max(1u8));
                 let r_cmd = rng.random_range(0u8..=15u8);
                 wt.push((0xF6, (s_low << 4) | r_cmd));
             } else if wt.len() + 1 <= max_wt_cap {
@@ -1225,6 +1246,8 @@ pub fn mutate_genome_ex(
                 };
                 let new_n = if new_w == 0x81 {
                     rng.random_range(0xD0u8..0xE0u8)
+                } else if (new_w & 0x80) == 0 && rn >= 0x81 {
+                    0x00
                 } else {
                     rn
                 };
@@ -1361,8 +1384,9 @@ pub fn mutate_genome_ex(
             let d_cur = g.ad & 0x0F;
             let sr_cmd_idx = wt.iter().position(|&(w, _)| w == 0xF6);
             let safe_max_s = safe_setsr_max_s(s_cur);
+            let min_cmd_s = if s_cur >= 2 { 1u8 } else { 0u8 };
             if let Some(ci) = sr_cmd_idx {
-                let new_s = rng.random_range(0..=safe_max_s);
+                let new_s = rng.random_range(min_cmd_s..=safe_max_s.max(min_cmd_s));
                 let new_r = if rng.random_bool(0.5) { r_cur } else { rng.random_range(0u8..=15u8) };
                 wt[ci] = (0xF6, (new_s << 4) | new_r);
                 if ci > 0 && (0x01..=0x0F).contains(&wt[ci - 1].0) && rng.random_bool(0.5) {
@@ -1377,7 +1401,7 @@ pub fn mutate_genome_ex(
                     sust_w
                 };
                 let d_mid = ((rng.random_range(2..=12) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
-                let s_low = rng.random_range(0..=safe_max_s);
+                let s_low = rng.random_range(min_cmd_s..=safe_max_s.max(min_cmd_s));
                 let new_sr = (s_low << 4) | r_cur;
                 let include_setad = max_wt_cap >= 4 && rng.random_bool(0.45);
                 let new_d = rng.random_range(3u8..=13u8).max(d_cur.min(13));
@@ -1414,15 +1438,16 @@ pub fn mutate_genome_ex(
                 wt = vec![(base_w, 0x00), (cmd, spd), (0xF1, 0x00)];
             }
         } else if sub_op == 14 && max_wt_cap >= 3 {
-            // Mid-WT Gate-Off (Bit 0 = 0 or silent 0x00) or Re-Gating (1 -> 0 -> 1)
+            // Mid-WT Gate-Off (Bit 0 = 0; never 0x00 which GT2 treats as a 0-tick delay leaving the wave on)
+            // or Re-Gating (1 -> 0 -> 1). Keep note_b = 0x80 in loops so ch.freq/vibtime do not reset every cycle.
             let base_w = if !wave_rows.is_empty() { wave_rows[0].0 } else { sust_w };
-            let gate_off_w = if rng.random_bool(0.30) { 0x00 } else { base_w & 0xFE };
+            let gate_off_w = base_w & 0xFE;
             let d_row = ((rng.random_range(1..=4) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
             if can_long_fx && max_wt_cap >= 5 && rng.random_bool(0.45) {
-                wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x00), (d_row, 0x80), (base_w, 0x00)];
+                wt = vec![(base_w, 0x80), (d_row, 0x80), (gate_off_w, 0x80), (d_row, 0x80), (base_w, 0x80)];
                 new_wt_loop = 0;
             } else {
-                wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x00)];
+                wt = vec![(base_w, 0x00), (d_row, 0x80), (gate_off_w, 0x80)];
             }
         } else if sub_op == 15 && !wt.is_empty() {
             // Toggle Test-Bit (0x08) phase-reset on row 0 or an active waveform row
@@ -1480,6 +1505,7 @@ pub fn mutate_genome_ex(
             new_wt_loop = -1;
         }
         set_wt_rows_with_loop(&mut g, &wt[..max_len], new_wt_loop);
+        crate::sid_model::enforce_explicit_waveform_invariant(&mut g, sust_w);
     } else if choice == 2 {
         let pw_delta = if temperature >= 0.4 {
             rng.random_range(-256..=256)

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Block accidental commits of packed .sidfont binary archives (source of truth lives in sidfonts-src/).
+STAGED_SIDFONTS=$(git diff --cached --name-only --diff-filter=ACM | grep -iE '^sidfonts/.*\.sidfont$' || true)
+if [ -n "$STAGED_SIDFONTS" ]; then
+  echo "ERROR: Do not commit packed .sidfont binaries:"
+  echo "$STAGED_SIDFONTS"
+  echo "Run: dotnet tools/ChipForge.Tools/bin/Release/net10.0/ChipForge.Tools.dll sidfont-unpack --in <file.sidfont> --out sidfonts-src/<Pack>"
+  echo "and stage sidfonts-src/ instead."
+  exit 1
+fi
+exit 0

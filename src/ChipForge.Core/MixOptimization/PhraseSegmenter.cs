@@ -14,11 +14,15 @@ public sealed record TrackAmbitusStats
     public int MinVel { get; init; }
     public int MedianVel { get; init; }
     public int MaxVel { get; init; }
+    public int MedianCc7 { get; init; } = 100;
+    public int MedianCc11 { get; init; } = 127;
+    public double? RawSf2LufsDb { get; set; }
     public double MinGateSec { get; init; }
     public double MedianGateSec { get; init; }
     public double MaxGateSec { get; init; }
     public int NoteCount { get; init; }
     public int ActiveRows { get; init; }
+    public int P90PolyVoices { get; init; } = 1;
     public double MedianDyn { get; init; } = 1.0;
     public int DominantProgram { get; init; }
     public IReadOnlyList<int> Progs { get; init; } = [];
@@ -43,6 +47,9 @@ public sealed record MusicalPhrase
     public Dictionary<int, TrackAmbitusStats> TrackAmbitus { get; init; } = [];
     public Dictionary<int, double> TrackProminence { get; init; } = [];
     public bool HasPercussion { get; init; }
+    public int PercEventCount { get; init; }
+    public int PercAudibleRows { get; init; }
+    public double PercDensity { get; init; }
     public IReadOnlyList<QuantizedEvent> Events { get; init; } = [];
 }
 
@@ -52,7 +59,7 @@ public sealed record MusicalPhrase
 /// </summary>
 public static class PhraseSegmenter
 {
-    private readonly record struct ProbeCacheKey(int Program, int Pitch, int GateMs, int Vel, bool Legato);
+    private readonly record struct ProbeCacheKey(int Program, int Pitch, int GateMs, int Vel, int Cc7, int Cc11, bool Legato);
 
     /// <summary>
     /// Segments <paramref name="events"/> into bar-aligned <see cref="MusicalPhrase"/> regions.
@@ -117,6 +124,8 @@ public static class PhraseSegmenter
 
         var barTracks = new HashSet<int>[numBars];
         var barAttackCount = new int[numBars];
+        var barPitchSum = new double[numBars];
+        var barPitchCount = new int[numBars];
         var barHasPerc = new bool[numBars];
         for (int b = 0; b < numBars; b++)
             barTracks[b] = [];
@@ -126,6 +135,8 @@ public static class PhraseSegmenter
             int b0 = Math.Clamp(ev.R0 / safeBarRows, 0, numBars - 1);
             int b1 = Math.Clamp(Math.Max(ev.R0, ev.R1 - 1) / safeBarRows, b0, numBars - 1);
             barAttackCount[b0]++;
+            barPitchSum[b0] += ev.Pitch;
+            barPitchCount[b0]++;
             for (int b = b0; b <= b1; b++)
                 barTracks[b].Add(ev.Trk);
         }
@@ -189,8 +200,12 @@ public static class PhraseSegmenter
                 bool trackSetChanged = !barTracks[b].SetEquals(barTracks[b - 1]);
                 double prevDensity = Math.Max(1, barAttackCount[b - 1]);
                 double curDensity = barAttackCount[b];
-                bool densitySurge = curDensity >= prevDensity * 2.25 && curDensity - prevDensity >= 4;
-                bool hypermeterBoundary = (curLenBars >= 8) && (curLenBars % 4 == 0) && (trackSetChanged || densitySurge);
+                bool densityShift = (curDensity >= prevDensity * 1.65 || prevDensity >= curDensity * 1.65)
+                    && Math.Abs(curDensity - prevDensity) >= 3;
+                bool registerShift = barPitchCount[b] > 0 && barPitchCount[b - 1] > 0
+                    && Math.Abs((barPitchSum[b] / barPitchCount[b]) - (barPitchSum[b - 1] / barPitchCount[b - 1])) >= 4.0;
+                bool hypermeterBoundary = (curLenBars >= 8) && (curLenBars % 4 == 0)
+                    && (trackSetChanged || densityShift || registerShift || curLenBars >= 16);
 
                 if (trackSetChanged || hypermeterBoundary)
                 {
@@ -207,7 +222,7 @@ public static class PhraseSegmenter
         if (rawRanges.Count == 0)
             rawRanges.Add((0, numBars, false));
 
-        var probeCache = new Dictionary<ProbeCacheKey, double>();
+        var probeCache = new Dictionary<ProbeCacheKey, (double Lufs, bool IsRaw)>();
         bool canUseSf2 = !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path) && NativeDsp.IsAvailable();
         var phrases = new List<MusicalPhrase>(rawRanges.Count);
 
@@ -230,13 +245,31 @@ public static class PhraseSegmenter
             if (phraseEvents.Count == 0)
                 continue;
 
-            bool hasPerc = false;
-            for (int b = bStart; b < bEnd; b++)
+            int percEventCount = 0;
+            int percAudibleRows = 0;
+            for (int i = 0; i < combinedPercEvents.Count; i++)
             {
-                if (barHasPerc[b])
+                var pe = combinedPercEvents[i];
+                int peEnd = Math.Max(pe.R1, pe.R0 + 2);
+                if (pe.R0 < endRow && peEnd > startRow)
                 {
-                    hasPerc = true;
-                    break;
+                    percEventCount++;
+                    percAudibleRows += Math.Max(1, Math.Min(endRow, peEnd) - Math.Max(startRow, pe.R0));
+                }
+            }
+            int phraseRowSpan = Math.Max(1, endRow - startRow);
+            double percDensity = Math.Clamp(percAudibleRows / (double)phraseRowSpan, 0.0, 1.0);
+
+            bool hasPerc = percEventCount > 0;
+            if (!hasPerc)
+            {
+                for (int b = bStart; b < bEnd; b++)
+                {
+                    if (barHasPerc[b])
+                    {
+                        hasPerc = true;
+                        break;
+                    }
                 }
             }
 
@@ -259,6 +292,9 @@ public static class PhraseSegmenter
                 TrackAmbitus = ambitus,
                 TrackProminence = prominence,
                 HasPercussion = hasPerc,
+                PercEventCount = percEventCount,
+                PercAudibleRows = percAudibleRows,
+                PercDensity = percDensity,
                 Events = phraseEvents,
             });
         }
@@ -279,7 +315,7 @@ public static class PhraseSegmenter
         ArgumentNullException.ThrowIfNull(trackAmbitus);
 
         bool canUseSf2 = !string.IsNullOrWhiteSpace(sf2Path) && File.Exists(sf2Path) && NativeDsp.IsAvailable();
-        var cache = new Dictionary<ProbeCacheKey, double>();
+        var cache = new Dictionary<ProbeCacheKey, (double Lufs, bool IsRaw)>();
         return ComputeLoudnessWeightedProminenceInternal(
             phraseEvents,
             trackAmbitus,
@@ -311,9 +347,11 @@ public static class PhraseSegmenter
         {
             var pitches = new int[evs.Count];
             var vels = new int[evs.Count];
+            var cc7s = new int[evs.Count];
+            var cc11s = new int[evs.Count];
             var dyns = new double[evs.Count];
             var gates = new double[evs.Count];
-            var activeRowSet = new HashSet<int>();
+            var activeRowCounts = new Dictionary<int, int>();
             var progCounts = new Dictionary<int, int>();
             var allProgs = new HashSet<int>();
             int melodyVotes = 0;
@@ -328,13 +366,15 @@ public static class PhraseSegmenter
                 var ev = evs[i];
                 pitches[i] = ev.Pitch;
                 vels[i] = Math.Clamp(ev.Vel, 1, 127);
+                cc7s[i] = Math.Clamp(ev.Cc7, 0, 127);
+                cc11s[i] = Math.Clamp(ev.Cc11, 0, 127);
                 dyns[i] = Math.Clamp(ev.Dyn, 0.05, 1.0);
                 gates[i] = Math.Max(1, ev.R1 - ev.R0) * secPerRow;
 
                 int r0 = Math.Max(startRow, ev.R0);
                 int r1 = Math.Min(endRow, ev.R1);
                 for (int r = r0; r < r1; r++)
-                    activeRowSet.Add(r);
+                    activeRowCounts[r] = activeRowCounts.GetValueOrDefault(r) + 1;
 
                 progCounts[ev.Prog] = progCounts.GetValueOrDefault(ev.Prog) + 1;
                 if (ev.Progs.Count > 0)
@@ -357,11 +397,21 @@ public static class PhraseSegmenter
 
             Array.Sort(pitches);
             Array.Sort(vels);
+            Array.Sort(cc7s);
+            Array.Sort(cc11s);
             Array.Sort(dyns);
             Array.Sort(gates);
 
             int mid = evs.Count / 2;
             int domProg = progCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key;
+
+            int p90Poly = 1;
+            if (activeRowCounts.Count > 0)
+            {
+                var polyVals = activeRowCounts.Values.OrderBy(v => v).ToArray();
+                int idx90 = Math.Clamp((int)Math.Floor(0.90 * (polyVals.Length - 1)), 0, polyVals.Length - 1);
+                p90Poly = Math.Clamp(polyVals[idx90], 1, 3);
+            }
 
             result[trk] = new TrackAmbitusStats
             {
@@ -371,11 +421,14 @@ public static class PhraseSegmenter
                 MinVel = vels[0],
                 MedianVel = vels[mid],
                 MaxVel = vels[^1],
+                MedianCc7 = cc7s[mid],
+                MedianCc11 = cc11s[mid],
                 MinGateSec = gates[0],
                 MedianGateSec = gates[mid],
                 MaxGateSec = gates[^1],
                 NoteCount = evs.Count,
-                ActiveRows = Math.Max(1, activeRowSet.Count),
+                ActiveRows = Math.Max(1, activeRowCounts.Count),
+                P90PolyVoices = p90Poly,
                 MedianDyn = dyns[mid],
                 DominantProgram = domProg,
                 Progs = [.. allProgs.OrderBy(p => p)],
@@ -396,7 +449,7 @@ public static class PhraseSegmenter
         IReadOnlyDictionary<int, TrackAmbitusStats> trackAmbitus,
         double secPerRow,
         string? sf2Path,
-        Dictionary<ProbeCacheKey, double> probeCache)
+        Dictionary<ProbeCacheKey, (double Lufs, bool IsRaw)> probeCache)
     {
         var rawWeights = new Dictionary<int, double>(trackAmbitus.Count);
         if (trackAmbitus.Count == 0)
@@ -409,7 +462,9 @@ public static class PhraseSegmenter
         foreach (var (trk, stats) in trackAmbitus)
         {
             double roleWeight = ResolveRoleWeight(stats);
-            double exprGain = Math.Clamp((stats.MedianVel / 127.0) * stats.MedianDyn, 0.05, 1.0);
+            double exprGain = Math.Clamp(
+                (stats.MedianVel / 127.0) * (stats.MedianCc7 / 127.0) * (stats.MedianCc11 / 127.0),
+                0.05, 1.0);
             double activityFactor = 0.85 + 0.15 * Math.Clamp(stats.ActiveRows / (double)maxActiveRows, 0.0, 1.0);
             double perceptualLoudness = exprGain;
 
@@ -418,37 +473,56 @@ public static class PhraseSegmenter
                 double gateSec = Math.Clamp(stats.MedianGateSec, 0.08, 1.40);
                 int gateMs = (int)Math.Round(gateSec * 1000.0);
                 int vel = Math.Clamp(stats.MedianVel, 1, 127);
-                var cacheKey = new ProbeCacheKey(stats.DominantProgram, stats.MedianPitch, gateMs, vel, stats.IsLegatoDominant);
+                int cc7 = Math.Clamp(stats.MedianCc7, 0, 127);
+                int cc11 = Math.Clamp(stats.MedianCc11, 0, 127);
+                var cacheKey = new ProbeCacheKey(stats.DominantProgram, stats.MedianPitch, gateMs, vel, cc7, cc11, stats.IsLegatoDominant);
 
-                if (!probeCache.TryGetValue(cacheKey, out double probeLufs))
+                if (!probeCache.TryGetValue(cacheKey, out var cachedProbe))
                 {
-                    float[] wav = SidFontRenderer.RenderSf2ReferenceMono(
+                    float[] rawWav = NativeDsp.RenderSf2ProbeRaw(
                         sf2Path,
-                        stats.DominantProgram,
-                        isPercussion: false,
+                        [stats.DominantProgram],
                         stats.MedianPitch,
                         (float)gateSec,
+                        (float)(gateSec + 0.25),
                         sampleRate: 22050,
-                        midiVelocity: vel,
-                        legato: stats.IsLegatoDominant);
+                        isPerc: false,
+                        velocity: vel,
+                        cc7: cc7,
+                        cc11: cc11);
 
-                    if (wav.Length > 0)
+                    double probeLufs;
+                    bool isRaw = rawWav.Length > 0;
+                    if (isRaw)
                     {
-                        probeLufs = MeasureProbeLufsForGate(wav, gateSec, sampleRate: 22050);
+                        probeLufs = LoudnessProfiler.MeasureNoteEffectiveLufs(rawWav, sampleRate: 22050);
                     }
                     else
                     {
-                        probeLufs = double.NaN;
+                        float[] wav = SidFontRenderer.RenderSf2ReferenceMono(
+                            sf2Path,
+                            stats.DominantProgram,
+                            isPercussion: false,
+                            stats.MedianPitch,
+                            (float)gateSec,
+                            sampleRate: 22050,
+                            midiVelocity: vel,
+                            legato: stats.IsLegatoDominant);
+
+                        probeLufs = wav.Length > 0
+                            ? MeasureProbeLufsForGate(wav, gateSec, sampleRate: 22050)
+                                + 20.0 * Math.Log10(Math.Max(0.10, (cc7 / 127.0) * (cc11 / 127.0)))
+                            : double.NaN;
                     }
-                    probeCache[cacheKey] = probeLufs;
+                    cachedProbe = (probeLufs, isRaw);
+                    probeCache[cacheKey] = cachedProbe;
                 }
 
-                if (double.IsFinite(probeLufs) && probeLufs > -49.0)
+                if (double.IsFinite(cachedProbe.Lufs) && cachedProbe.Lufs > -59.0)
                 {
-                    // Apply phrase dynamics scaling on top of MIDI velocity-rendered SF2 loudness,
-                    // then convert dB LUFS to Stevens perceptual loudness (doubles every +10 dB).
-                    double effectiveLufs = probeLufs + 20.0 * Math.Log10(Math.Max(0.10, stats.MedianDyn));
-                    double soneLike = Math.Pow(10.0, Math.Clamp(effectiveLufs + 36.0, 0.0, 36.0) * 0.030103);
+                    if (cachedProbe.IsRaw)
+                        stats.RawSf2LufsDb = cachedProbe.Lufs;
+                    double soneLike = Math.Pow(10.0, Math.Clamp(cachedProbe.Lufs + 54.0, 0.0, 54.0) * 0.030103);
                     perceptualLoudness = Math.Max(0.08, soneLike);
                 }
             }

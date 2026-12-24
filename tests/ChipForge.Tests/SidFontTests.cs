@@ -134,19 +134,24 @@ public sealed class SidFontTests : IDisposable
         Assert.True(File.Exists(path));
         Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp.*"));
 
-        // Verify ZIP contains the 3 canonical entries
+        // Verify ZIP contains v2 manifest, split entry meta/profile JSONs, and visuals.bin (no monolithic bank.json)
         using (var zip = ZipFile.OpenRead(path))
         {
             Assert.NotNull(zip.GetEntry("manifest.json"));
-            Assert.NotNull(zip.GetEntry("bank.json"));
+            Assert.NotNull(zip.GetEntry("entries/gm_000/meta.json"));
+            Assert.NotNull(zip.GetEntry("entries/gm_000/8580_2x.json"));
+            Assert.NotNull(zip.GetEntry("entries/perc_38/meta.json"));
+            Assert.NotNull(zip.GetEntry("entries/perc_38/8580_2x.json"));
             Assert.NotNull(zip.GetEntry("visuals.bin"));
+            Assert.Null(zip.GetEntry("bank.json"));
         }
 
         // Verify ReadManifestOnly matches
         SidFontManifest manifestOnly = SidFontArchive.ReadManifestOnly(path);
         Assert.Equal("test_pack_8580", manifestOnly.Id);
-        Assert.Equal(1, manifestOnly.FormatVersion);
+        Assert.Equal(2, manifestOnly.FormatVersion);
         Assert.Equal(2, manifestOnly.Multispeed);
+        Assert.Contains("8580_2x", manifestOnly.Profiles);
         Assert.Equal("deadbeef", manifestOnly.SourceSf2?.Sha2561mb);
         Assert.NotNull(manifestOnly.Coverage);
         Assert.Equal(1, manifestOnly.Coverage!.MelodicEntries);
@@ -174,8 +179,8 @@ public sealed class SidFontTests : IDisposable
     [Fact]
     public void Visuals_BinaryCodecAndComputeVisualRecord_Roundtrips36992Bytes()
     {
-        Assert.Equal(128, SidFontVisualRecord.RmsCount);
-        Assert.Equal(256, SidFontVisualRecord.ErbFrames);
+        Assert.Equal(128, SidFontVisualRecord.RmsLength);
+        Assert.Equal(256, SidFontVisualRecord.ErbTimeFrames);
         Assert.Equal(144, SidFontVisualRecord.ErbBands);
         Assert.Equal(36_992, SidFontVisualRecord.RecordSize);
 
@@ -228,20 +233,17 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal(recSilent.RefRmsCurve, decoded[1].RefRmsCurve);
         Assert.Equal(recSilent.RefErbThumb, decoded[1].RefErbThumb);
 
-        // Legacy SDFV v1 (12,352 bytes) must decode & upsample cleanly
-        var v1 = new byte[SidFontVisuals.HeaderSize + SidFontVisualRecord.LegacyV1RecordSize];
+        // Legacy SDFV v1 (version 1) must be rejected cleanly under v3-only reader
+        var v1 = new byte[SidFontVisuals.HeaderSize + 12352];
         v1[0] = (byte)'S'; v1[1] = (byte)'D'; v1[2] = (byte)'F'; v1[3] = (byte)'V';
-        v1[4] = 1; v1[5] = 0; // version 1
-        v1[6] = unchecked((byte)(SidFontVisualRecord.LegacyV1RecordSize & 0xFF));
-        v1[7] = unchecked((byte)((SidFontVisualRecord.LegacyV1RecordSize >> 8) & 0xFF));
+        v1[4] = 1; v1[5] = 0; // legacy version 1
+        v1[6] = unchecked((byte)(12352 & 0xFF));
+        v1[7] = unchecked((byte)((12352 >> 8) & 0xFF));
         v1[8] = 1; // count = 1
-        Array.Fill(v1, (byte)200, SidFontVisuals.HeaderSize, SidFontVisualRecord.LegacyV1RecordSize);
-        List<SidFontVisualRecord> decodedV1 = SidFontVisuals.FromBytes(v1);
-        Assert.Single(decodedV1);
-        Assert.Equal(SidFontVisualRecord.RmsLength, decodedV1[0].RefRmsCurve.Length);
-        Assert.Equal(SidFontVisualRecord.ErbLength, decodedV1[0].RefErbThumb.Length);
-        Assert.Equal((byte)200, decodedV1[0].RefRmsCurve[0]);
-        Assert.Equal((byte)200, decodedV1[0].RefErbThumb[0]);
+        Assert.Throws<InvalidDataException>(() => SidFontVisuals.FromBytes(v1));
+
+        // Content-addressed hash must be deterministic and equal after Paeth round-trip
+        Assert.Equal(SidFontVisuals.ComputeRecordSha256(rec1), SidFontVisuals.ComputeRecordSha256(decoded[0]));
 
         // Corrupt magic must throw
         byte[] bad = (byte[])bin.Clone();
@@ -708,6 +710,9 @@ public sealed class SidFontTests : IDisposable
     [Fact]
     public void SelectBestTier_RespectsBudgetConstraintsAndComputesDeltaLoss()
     {
+        var gDummy = MakeSampleGenome(ad: 0x09, sr: 0xA2, ptInit: 0x0800, wtWave0: 0x21, wtNote0: 0x00, wtWave1: 0x20, wtNote1: 0x00);
+        var l8580 = SidFontLayer.FromNative(in gDummy, default, "8580");
+        var l6581 = SidFontLayer.FromNative(in gDummy, default, "6581");
         var cell = new SidFontCell
         {
             Register = "mid",
@@ -722,6 +727,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = false,
                     Loss = 0.45f,
                     TableCost = new SidFontTableCost { WtRows = 2 },
+                    Layers = [l8580],
                 },
                 new SidFontTier
                 {
@@ -731,6 +737,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = false,
                     Loss = 0.35f,
                     TableCost = new SidFontTableCost { WtRows = 4 },
+                    Layers = [l8580],
                 },
                 new SidFontTier
                 {
@@ -740,6 +747,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = false,
                     Loss = 0.30f,
                     TableCost = new SidFontTableCost { WtRows = 8 },
+                    Layers = [l8580],
                 },
                 new SidFontTier
                 {
@@ -749,6 +757,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = true,
                     Loss = 0.22f,
                     TableCost = new SidFontTableCost { WtRows = 8, FtRows = 3 },
+                    Layers = [l8580],
                 },
                 new SidFontTier
                 {
@@ -758,6 +767,7 @@ public sealed class SidFontTests : IDisposable
                     NeedsFilter = true,
                     Loss = 0.14f,
                     TableCost = new SidFontTableCost { WtRows = 8, FtRows = 3 },
+                    Layers = [l6581, l8580],
                 },
             ],
         };
@@ -880,7 +890,7 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
-    public void SidFontCategories_CoversAll128GmProgramsAnd47PercussionNotes()
+    public void SidFontCategories_CoversAll128GmProgramsAnd61PercussionNotes()
     {
         var seenCats = new HashSet<string>();
         for (int p = 0; p < 128; p++)
@@ -898,7 +908,8 @@ public sealed class SidFontTests : IDisposable
             Assert.False(string.IsNullOrWhiteSpace(name));
             Assert.DoesNotContain("Perc ", name);
         }
-        Assert.Equal(47, SidFontGmCatalog.MaxPercNote - SidFontGmCatalog.MinPercNote + 1);
+        Assert.Equal(61, SidFontGmCatalog.MaxPercNote - SidFontGmCatalog.MinPercNote + 1);
+        Assert.Equal(61, SidFontGmCatalog.PercussionNames.Length);
     }
 
     [Fact]
@@ -1677,7 +1688,7 @@ public sealed class SidFontTests : IDisposable
         {
             Manifest = new SidFontManifest
             {
-                FormatVersion = 1,
+                FormatVersion = 2,
                 Id = "test_multi",
                 Name = "Test Multi",
                 Multispeed = 1,
@@ -1782,7 +1793,7 @@ public sealed class SidFontTests : IDisposable
             {
                 Manifest = new SidFontManifest
                 {
-                    FormatVersion = 1,
+                    FormatVersion = 2,
                     Id = "conv_smoke",
                     Name = "Conv Smoke",
                     Multispeed = 1,
@@ -2479,7 +2490,7 @@ public sealed class SidFontTests : IDisposable
         {
             Manifest = new SidFontManifest
             {
-                FormatVersion = 1,
+                FormatVersion = 2,
                 Id = "rm_test",
                 Name = "RM Test",
                 PrimaryChip = "8580",
@@ -2554,8 +2565,140 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal(1, stripped);
         var drumTier = migrated.Bank.Entries[0].Cells[0].Tiers[0];
         Assert.False(drumTier.Layers[0].HasModBits());
+        Assert.Null(drumTier.LossBreakdown);
+        Assert.Null(drumTier.QualityProfile);
         var pianoTier = migrated.Bank.Entries[1].Cells[0].Tiers[0];
         Assert.True(pianoTier.Layers[0].HasModBits());
+    }
+
+    [Fact]
+    public void HasModBitsAndWithoutModBits_PreserveDelayRows_AndSanitizeSetWaveAndFirstWave()
+    {
+        var delayGenome = new NativeSidGenome
+        {
+            Ad = 0x05,
+            Sr = 0x05,
+            GateTimer = 7,
+            FirstWave = 0x09,
+            RoleCh = 2,
+            WtLoop = -1,
+            WtLen = 6,
+            RingModRatio = 2.24f,
+        };
+        unsafe
+        {
+            delayGenome.WtWave[0] = 0x81; delayGenome.WtNote[0] = 0xD2;
+            delayGenome.WtWave[1] = 0x02; delayGenome.WtNote[1] = 0x80; // delay 2 frames
+            delayGenome.WtWave[2] = 0x04; delayGenome.WtNote[2] = 0x80; // delay 4 frames
+            delayGenome.WtWave[3] = 0x06; delayGenome.WtNote[3] = 0x80; // delay 6 frames
+            delayGenome.WtWave[4] = 0x03; delayGenome.WtNote[4] = 0x80; // delay 3 frames
+            delayGenome.WtWave[5] = 0x11; delayGenome.WtNote[5] = 0xB8;
+        }
+        var delayLayer = SidFontLayer.FromNative(in delayGenome, default, "8580");
+        Assert.False(delayLayer.HasModBits());
+        var unchanged = delayLayer.WithoutModBits();
+        var unchangedG = unchanged.ResolveGenome();
+        unsafe
+        {
+            Assert.Equal((byte)0x02, unchangedG.WtWave[1]);
+            Assert.Equal((byte)0x04, unchangedG.WtWave[2]);
+            Assert.Equal((byte)0x06, unchangedG.WtWave[3]);
+            Assert.Equal((byte)0x03, unchangedG.WtWave[4]);
+        }
+
+        var setWaveGenome = delayGenome;
+        setWaveGenome.FirstWave = 0x15; // RingMod bit in FirstWave
+        setWaveGenome.WtLen = 2;
+        unsafe
+        {
+            setWaveGenome.WtWave[0] = 0xF7; setWaveGenome.WtNote[0] = 0x57; // SETWAVE with HardSync+RingMod
+            setWaveGenome.WtWave[1] = 0x05; setWaveGenome.WtNote[1] = 0x80; // delay 5 frames (must survive!)
+        }
+        var setWaveLayer = SidFontLayer.FromNative(in setWaveGenome, default, "8580");
+        Assert.True(setWaveLayer.HasModBits());
+        var strippedLayer = setWaveLayer.WithoutModBits();
+        Assert.False(strippedLayer.HasModBits());
+        var strippedG = strippedLayer.ResolveGenome();
+        Assert.Equal((byte)0x11, strippedG.FirstWave);
+        Assert.Equal(1.498f, strippedG.RingModRatio);
+        unsafe
+        {
+            Assert.Equal((byte)0xF7, strippedG.WtWave[0]);
+            Assert.Equal((byte)0x51, strippedG.WtNote[0]);
+            Assert.Equal((byte)0x05, strippedG.WtWave[1]);
+        }
+    }
+
+    [Fact]
+    public void MigrateIllegalRingModTiers_SkipsParetoPruningWhenStripped_PreservingCleanSibling()
+    {
+        var rmG = new NativeSidGenome { Ad = 0x08, Sr = 0x08, GateTimer = 7, FirstWave = 0x09, WtLoop = -1, WtLen = 1, RingModRatio = 2.24f };
+        var cleanG = new NativeSidGenome { Ad = 0x08, Sr = 0x08, GateTimer = 7, FirstWave = 0x09, WtLoop = -1, WtLen = 1, RingModRatio = 1.498f };
+        unsafe
+        {
+            rmG.WtWave[0] = 0x55; rmG.WtNote[0] = 0xC4;
+            cleanG.WtWave[0] = 0x81; cleanG.WtNote[0] = 0xDF;
+        }
+        var rmLayer = SidFontLayer.FromNative(in rmG, default, "8580");
+        var cleanLayer = SidFontLayer.FromNative(in cleanG, default, "8580");
+        var font = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Name = "Test" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "perc:49",
+                        Name = "Crash",
+                        Category = "Drums",
+                        GmPercNote = 49,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "any",
+                                Duration = "short",
+                                VelocityBand = "mid",
+                                Articulation = "retrigger",
+                                LoudnessDb = -12.0f,
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        Loss = 0.2f, // stale RM loss lower than clean 4V sibling
+                                        Layers = [rmLayer],
+                                        QualityProfile = new SidFontQualityProfile { SustainDropoutFrac = 0.0f },
+                                    },
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.CrossSid4v,
+                                        Voices = 4,
+                                        Chips = ["8580", "8580"],
+                                        Loss = 0.35f,
+                                        Layers = [cleanLayer, rmLayer],
+                                        QualityProfile = new SidFontQualityProfile { SustainDropoutFrac = 0.0f },
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var (migrated, _, _, stripped) = SidFontArchive.MigrateIllegalRingModTiers(font);
+        Assert.Equal(1, stripped);
+        var cell = migrated.Bank.Entries[0].Cells[0];
+        Assert.Equal(2, cell.Tiers.Count);
+        Assert.False(cell.Tiers[0].Layers[0].HasModBits());
+        Assert.Null(cell.Tiers[0].QualityProfile);
+        Assert.Null(cell.Tiers[0].LoudnessDb);
+        Assert.True(cell.Tiers[1].Layers[1].HasModBits());
     }
 
     [Fact]
@@ -2616,5 +2759,245 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal(3, PreviewAudioService.GetAllVariantRules().Count);
 
         PreviewAudioService.ClearSidInstruments();
+    }
+
+    [Fact]
+    public void SidFontMode_NeverPreallocatesClassicSlots_AndWarnsAndSkipsMissingEntries()
+    {
+        var gPiano = MakeSampleGenome(ad: 0x19, sr: 0x94, ptInit: 0x0500, wtWave0: 0x41, wtNote0: 0x00, wtWave1: 0x40, wtNote1: 0x00);
+        var fEmpty = new NativeFilterSpec();
+        var font = new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                Id = "minimal_piano_only_8580",
+                Name = "Minimal Piano Only",
+                PrimaryChip = "8580",
+                Multispeed = 1,
+            },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:000",
+                        Name = "TestPiano",
+                        Category = "melodic",
+                        GmProgram = 0,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "mid",
+                                Duration = "short",
+                                VelocityBand = "mid",
+                                Articulation = "retrigger",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        Loss = 0.25f,
+                                        Layers = [SidFontLayer.FromNative(in gPiano, in fEmpty, "8580")],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var stack = new SidFontStack([font]);
+        var logs = new List<string>();
+        var hook = new SidFontAutotuneHook(stack, log: logs.Add);
+
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, R0 = 0, R1 = 4, Pitch = 60, Vel = 100, Dyn = 0.85, Trk = 1, Prog = 0, Progs = new HashSet<int> { 0 } },
+            new() { Id = 2, R0 = 4, R1 = 8, Pitch = 72, Vel = 100, Dyn = 0.85, Trk = 2, Prog = 73, Progs = new HashSet<int> { 73 } },
+            new() { Id = 3, R0 = 2, R1 = 3, Pitch = 36, Vel = 110, Dyn = 0.90, Trk = 9, Prog = GmPrograms.PercTimpani, Progs = new HashSet<int> { GmPrograms.PercTimpani }, IsDrum = true, RawDrumNote = 36 },
+        };
+
+        var res = ChannelAllocator.AllocateThreeChannels(
+            events,
+            totalRows: 12,
+            autotune: true,
+            secPerRow: 0.125,
+            sidModel: "8580",
+            barRows: 8,
+            numSids: 1,
+            autotuneHook: hook,
+            allowClassicFallback: false);
+
+        // Zero classic slots pre-allocated (only the resolved SidFont instrument at Id=1).
+        var only = Assert.Single(res.Instruments);
+        Assert.Equal(1, only.Id);
+        Assert.Contains("TestPiano", only.Name, StringComparison.Ordinal);
+        Assert.DoesNotContain(res.Instruments, i => i.Name.Contains("Holzfloete", StringComparison.OrdinalIgnoreCase));
+
+        // Explicit warning emitted for both missing GM program 73 and missing drum 36.
+        Assert.Contains(logs, l => l.Contains("WARN [SidFont]: Missing in loaded pack(s)", StringComparison.Ordinal)
+            && l.Contains("GM programs [73]", StringComparison.Ordinal)
+            && l.Contains("drums [36]", StringComparison.Ordinal));
+
+        // Only the resolved GM 0 note (at row 0) is written; missing GM 73 (row 4) and drum 36 (row 2) are cleanly skipped.
+        int noteOns = 0;
+        for (int ch = 0; ch < res.ChRows.Length; ch++)
+        {
+            for (int r = 0; r < res.ChRows[ch].Length; r++)
+            {
+                var cell = res.ChRows[ch][r];
+                Assert.True(cell.Inst == 0 || cell.Inst == 1, $"Unexpected inst {cell.Inst} at ch={ch} r={r}");
+                if (cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+                {
+                    noteOns++;
+                    Assert.Equal(0, r);
+                    Assert.Equal((byte)1, cell.Inst);
+                }
+            }
+        }
+        Assert.Equal(1, noteOns);
+    }
+
+    [Fact]
+    public void SidFontMode_SkippedMissingEvent_DoesNotBlockSpilloverForValidEventsOnSameRow_AndWarnsOnUnkeyedPerc()
+    {
+        var gPiano = MakeSampleGenome(ad: 0x09, sr: 0xA8, ptInit: 0x0500, wtWave0: 0x41, wtNote0: 0x00, wtWave1: 0x40, wtNote1: 0x00);
+        var gKick = MakeSampleGenome(ad: 0x06, sr: 0x08, ptInit: 0x0400, wtWave0: 0x81, wtNote0: 0xC0, wtWave1: 0x11, wtNote1: 0x90);
+        var fEmpty = new NativeFilterSpec();
+        var pack = new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                Id = "spillover_guard_pack_8580",
+                Name = "SpilloverGuardPack",
+                PrimaryChip = "8580",
+                Multispeed = 1,
+            },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:000",
+                        Name = "TestPiano",
+                        Category = "melodic",
+                        GmProgram = 0,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "mid",
+                                Duration = "short",
+                                VelocityBand = "mid",
+                                Articulation = "retrigger",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        Loss = 0.25f,
+                                        Layers = [SidFontLayer.FromNative(in gPiano, in fEmpty, "8580")],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                    new SidFontEntry
+                    {
+                        Id = "perc:36",
+                        Name = "TestKick",
+                        Category = SidFontCategories.Drums,
+                        GmPercNote = 36,
+                        Cells =
+                        [
+                            new SidFontCell
+                            {
+                                Register = "any",
+                                Duration = "short",
+                                Tiers =
+                                [
+                                    new SidFontTier
+                                    {
+                                        Kind = SidFontTierKinds.Dry1v,
+                                        Voices = 1,
+                                        Chips = ["8580"],
+                                        Loss = 0.20f,
+                                        Layers = [SidFontLayer.FromNative(in gKick, in fEmpty, "8580")],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var logs = new List<string>();
+        var stack = new SidFontStack([pack]);
+        var hook = new SidFontAutotuneHook(stack, fallbackHook: null, log: logs.Add);
+
+        // Row 0: missing GM 73 prefers ch 1, while two valid GM 0 melody events prefer ch 0 and a
+        // valid GM 0 bass event prefers ch 2. Because missing GM 73 is stripped before allocation,
+        // the second valid ch 0 event MUST spill onto ch 1 (not be blocked or dropped).
+        // Also include an unkeyed percussion event with Pitch == 36 (matches loaded drum 36 by pitch,
+        // but RawDrumNote == null) to verify it is still explicitly warned as unkeyed percussion.
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, R0 = 0, R1 = 6, Pitch = 67, Vel = 100, Dyn = 0.85, Prog = 73, Progs = new HashSet<int> { 73 }, Trk = 1, Prio = 95, PrefCh = 1 },
+            new() { Id = 2, R0 = 0, R1 = 6, Pitch = 60, Vel = 100, Dyn = 0.85, Prog = 0, Progs = new HashSet<int> { 0 }, Trk = 0, Prio = 90, PrefCh = 0 },
+            new() { Id = 3, R0 = 0, R1 = 6, Pitch = 64, Vel = 100, Dyn = 0.85, Prog = 0, Progs = new HashSet<int> { 0 }, Trk = 0, Prio = 80, PrefCh = 0 },
+            new() { Id = 5, R0 = 0, R1 = 6, Pitch = 48, Vel = 100, Dyn = 0.85, Prog = 0, Progs = new HashSet<int> { 0 }, Trk = 3, Prio = 92, PrefCh = 2 },
+            new() { Id = 6, R0 = 6, R1 = 7, Pitch = 36, Vel = 100, Dyn = 0.85, Prog = GmPrograms.PercTimpani, Progs = new HashSet<int> { GmPrograms.PercTimpani }, Trk = 9, Prio = 65, PrefCh = 2, IsDrum = true, RawDrumNote = 36 },
+            new() { Id = 4, R0 = 4, R1 = 5, Pitch = 36, Vel = 100, Dyn = 0.85, Prog = 47, Progs = new HashSet<int> { 47 }, Trk = 2, Prio = 60, PrefCh = 2, IsDrum = true, RawDrumNote = null },
+        };
+
+        var res = ChannelAllocator.AllocateThreeChannels(
+            events,
+            totalRows: 10,
+            autotune: true,
+            secPerRow: 0.125,
+            sidModel: "8580",
+            barRows: 8,
+            numSids: 1,
+            layering: false,
+            autotuneHook: hook,
+            allowClassicFallback: false);
+
+        // Zero classic slots pre-allocated; every instrument belongs to the resolved SidFont piano or kick.
+        Assert.NotEmpty(res.Instruments);
+        Assert.All(res.Instruments, i =>
+            Assert.True(
+                i.Name.Contains("TestPiano", StringComparison.Ordinal) || i.Name.Contains("TestKick", StringComparison.Ordinal),
+                $"Unexpected non-SidFont instrument: {i.Id}:{i.Name}"));
+
+        // All 3 valid GM 0 notes (pitch 60 on ch 0, pitch 64 spilled to ch 1, pitch 48 on ch 2) must be placed at row 0.
+        var row0Notes = new Dictionary<int, byte>();
+        for (int ch = 0; ch < res.ChRows.Length; ch++)
+        {
+            if (res.ChRows[ch][0].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
+            {
+                row0Notes[ch] = res.ChRows[ch][0].Note;
+                int instId = res.ChRows[ch][0].Inst;
+                Assert.InRange(instId, 1, res.Instruments.Count);
+                Assert.Contains("TestPiano", res.Instruments[instId - 1].Name, StringComparison.Ordinal);
+            }
+        }
+        Assert.Equal(3, row0Notes.Count);
+        Assert.Equal((byte)MidiParser.MidiPitchToGt(60, 0), row0Notes[0]);
+        Assert.Equal((byte)MidiParser.MidiPitchToGt(64, 0), row0Notes[1]);
+        Assert.Equal((byte)MidiParser.MidiPitchToGt(48, 0), row0Notes[2]);
+
+        // Unkeyed percussion event with Pitch == 36 must NOT be silenced by percInstMap[36].
+        Assert.Contains(logs, l => l.Contains("WARN [SidFont]: Missing in loaded pack(s)", StringComparison.Ordinal)
+            && l.Contains("GM programs [73]", StringComparison.Ordinal)
+            && l.Contains("unkeyed percussion (1 events)", StringComparison.Ordinal));
     }
 }

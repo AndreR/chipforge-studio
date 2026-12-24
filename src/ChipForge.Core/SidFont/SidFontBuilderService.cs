@@ -31,8 +31,10 @@ public sealed record SidFontBuildOptions
     public bool IncludeCombos { get; init; } = true;
     public IReadOnlyList<string>? ComboIds { get; init; }
 
-    /// <summary>When <c>null</c>, expands to <c>35..81</c> if <see cref="IncludeDrums"/> is true, else empty.</summary>
+    /// <summary>When <c>null</c>, expands to <c>27..87</c> (GM2/GS) if <see cref="IncludeDrums"/> is true, else empty.</summary>
     public IReadOnlyList<int>? Drums { get; init; }
+    /// <summary>Optional GM/GS percussion kit program numbers (ch=9 bank 128). <c>null</c> defaults to Kit 0 only.</summary>
+    public IReadOnlyList<int>? DrumKits { get; init; }
     public bool IncludeDrums { get; init; } = false;
 
     public static readonly IReadOnlyList<string> DefaultRegisters = ["low", "mid", "high"];
@@ -88,6 +90,8 @@ public sealed record SidFontBuildOptions
     public bool DiscoverEvaluateOnly { get; init; } = false;
     public bool BucketDrainOnly { get; init; } = false;
     public bool UseNeuralSeeds { get; init; } = true;
+    /// <summary>Skip post-build alias/matrix Cross-Eval and cross-entry tier inheritance (ideal for isolated partial rebuilds).</summary>
+    public bool NoCrossEval { get; init; } = false;
 }
 
 public sealed record SidFontDiscoverProgress(
@@ -199,7 +203,32 @@ public sealed record SidFontBuildSummary(
 /// </summary>
 public sealed partial class SidFontBuilderService : IDisposable
 {
-    public const string CurrentLossVersion = "v8.4";
+    public const string CurrentLossVersion = "v8.5";
+
+    /// <summary>
+    /// Computes which entries must run post-build alias/matrix finalization and cross-entry inheritance.
+    /// Relies on the builder replacing <see cref="SidFontEntry"/> instances via <c>with</c> rather than mutating
+    /// <see cref="SidFontEntry.Cells"/> or <see cref="SidFontEntry.Aliases"/> in-place.
+    /// </summary>
+    internal static (HashSet<string> ChangedEntryIds, List<string> FinalizeIds) ComputePostBuildDirtyEntries(
+        IReadOnlyDictionary<string, SidFontEntry> initialEntryRefs,
+        IReadOnlyDictionary<string, SidFontEntry> currentEntries)
+    {
+        var changedIds = new HashSet<string>(StringComparer.Ordinal);
+        var finalizeIds = new List<string>();
+        foreach (var (eid, curEntry) in currentEntries)
+        {
+            bool mutated = !initialEntryRefs.TryGetValue(eid, out var initEntry) || !ReferenceEquals(initEntry, curEntry);
+            if (mutated)
+                changedIds.Add(eid);
+
+            bool needsMatrixOrAliasEval = curEntry.Cells.Any(c => c.Tiers.Any(t => t.Layers.Count > 0 && t.CrossEvalMatrix is null))
+                || (curEntry.Aliases is { Count: > 0 } al && al.Values.Any(a => !a.IsSilentProbe && !a.EvalLoss.HasValue));
+            if (mutated || needsMatrixOrAliasEval)
+                finalizeIds.Add(eid);
+        }
+        return (changedIds, finalizeIds);
+    }
 
     private static (int[] Anchors, Dictionary<string, int[]> Pitches) ResolveProgramRegisterSpec(
         string sf2Path,
@@ -494,20 +523,61 @@ public sealed partial class SidFontBuilderService : IDisposable
         var visuals = new List<SidFontVisualRecord>();
         string createdUtc = nowUtc;
 
+        string targetProfileKey = SidFontManifest.BuildProfileKey(modelNorm, multispeed);
+        var preservedProfileBanks = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase);
+        var preservedProfileEngines = new Dictionary<string, SidFontEngineInfo>(StringComparer.OrdinalIgnoreCase);
+        var preservedProfileCoverages = new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
+        string? existingDefaultProfile = null;
+
         if (resume && File.Exists(outPath))
         {
-            var existing = SidFontArchive.Load(outPath);
-            if (!string.Equals(existing.Manifest.PrimaryChip, modelNorm, StringComparison.OrdinalIgnoreCase)
-                || existing.Manifest.Multispeed != multispeed)
+            var existing = SidFontArchive.Load(outPath, profile: targetProfileKey, loadAllProfiles: true);
+            if (!existing.ProfileBanks.ContainsKey(targetProfileKey)
+                && (!string.Equals(existing.Manifest.PrimaryChip, modelNorm, StringComparison.OrdinalIgnoreCase)
+                    || existing.Manifest.Multispeed != multispeed))
             {
                 throw new InvalidOperationException(
-                    $"Existing archive '{outPath}' mismatch (chip={existing.Manifest.PrimaryChip}, multispeed={existing.Manifest.Multispeed}).");
+                    $"Existing archive '{outPath}' mismatch (profiles=[{string.Join(", ", existing.Manifest.Profiles)}], requested={targetProfileKey}).");
             }
+
+            if (existing.Manifest.SourceSf2 is { } exSf2)
+            {
+                string sf2FileName = Path.GetFileName(sf2Path);
+                if (!string.Equals(exSf2.FileName, sf2FileName, StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrWhiteSpace(exSf2.Sha2561mb)
+                    || string.IsNullOrWhiteSpace(sf2Sha1Mb)
+                    || !string.Equals(exSf2.Sha2561mb, sf2Sha1Mb, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot resume '{outPath}' with incompatible or unverified source_sf2: existing={exSf2.FileName}/{exSf2.Sha2561mb}, requested={sf2FileName}/{sf2Sha1Mb}.");
+                }
+            }
+
             createdUtc = string.IsNullOrWhiteSpace(existing.Manifest.CreatedUtc) ? nowUtc : existing.Manifest.CreatedUtc;
+            existingDefaultProfile = existing.Manifest.DefaultProfile;
+            if (existing.Manifest.ProfileEngines is not null)
+            {
+                foreach (var (k, v) in existing.Manifest.ProfileEngines)
+                    preservedProfileEngines[k] = v;
+            }
+            if (existing.Manifest.ProfileCoverages is not null)
+            {
+                foreach (var (k, v) in existing.Manifest.ProfileCoverages)
+                    preservedProfileCoverages[k] = v;
+            }
+            foreach (var (k, v) in existing.ProfileBanks)
+            {
+                if (!string.Equals(k, targetProfileKey, StringComparison.OrdinalIgnoreCase))
+                    preservedProfileBanks[k] = v;
+            }
+
             visuals.AddRange(existing.Visuals);
-            foreach (var entry in existing.Bank.Entries)
+            var targetEntries = existing.ProfileBanks.TryGetValue(targetProfileKey, out var tb)
+                ? tb.Entries
+                : existing.Bank.Entries;
+            foreach (var entry in targetEntries)
                 entryMap[entry.Id] = entry;
-            OnLog?.Invoke($"[sidfont-build] Resuming '{outPath}': {entryMap.Count} entries, {visuals.Count} visuals.");
+            OnLog?.Invoke($"[sidfont-build] Resuming '{outPath}' [{targetProfileKey}]: {entryMap.Count} entries, {visuals.Count} visuals (sibling profiles preserved: {preservedProfileBanks.Count}).");
         }
 
         var supportedProfiles = new List<List<string>>
@@ -517,9 +587,29 @@ public sealed partial class SidFontBuilderService : IDisposable
             new() { modelNorm, modelNorm, modelNorm },
         };
 
+        var currentEngine = new SidFontEngineInfo
+        {
+            DspVersion = (int)dspVersion,
+            LossVersion = CurrentLossVersion,
+            Effort = effortLabel,
+            SampleRate = sampleRate,
+            AaDecimation = preset.Options.EnableAaDecimation != 0,
+        };
+        preservedProfileEngines[targetProfileKey] = currentEngine;
+
+        var allProfileKeys = preservedProfileBanks.Keys
+            .Append(targetProfileKey)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        string resolvedDefaultProfile = !string.IsNullOrWhiteSpace(existingDefaultProfile)
+            && allProfileKeys.Contains(existingDefaultProfile, StringComparer.OrdinalIgnoreCase)
+                ? existingDefaultProfile
+                : targetProfileKey;
+
         var baseManifest = new SidFontManifest
         {
-            FormatVersion = 1,
+            FormatVersion = SidFontArchive.FormatVersion,
             Id = packId,
             Name = packName,
             Author = author,
@@ -530,15 +620,11 @@ public sealed partial class SidFontBuilderService : IDisposable
             UpdatedUtc = nowUtc,
             Multispeed = multispeed,
             PrimaryChip = modelNorm,
+            DefaultProfile = resolvedDefaultProfile,
+            Profiles = allProfileKeys,
             SupportedChipProfiles = supportedProfiles,
-            Engine = new SidFontEngineInfo
-            {
-                DspVersion = (int)dspVersion,
-                LossVersion = CurrentLossVersion,
-                Effort = effortLabel,
-                SampleRate = sampleRate,
-                AaDecimation = preset.Options.EnableAaDecimation != 0,
-            },
+            Engine = currentEngine,
+            ProfileEngines = preservedProfileEngines,
             SourceSf2 = new SidFontSourceSf2Info
             {
                 FileName = Path.GetFileName(sf2Path),
@@ -554,16 +640,30 @@ public sealed partial class SidFontBuilderService : IDisposable
                 .ThenBy(e => e.Id, StringComparer.Ordinal)
                 .ToList();
 
+            var activeBank = new SidFontBank { Entries = sortedEntries };
+            var allBanks = new Dictionary<string, SidFontBank>(preservedProfileBanks, StringComparer.OrdinalIgnoreCase)
+            {
+                [targetProfileKey] = activeBank,
+            };
+            var activeCov = SidFontArchive.ComputeCoverage(sortedEntries);
+            var covs = new Dictionary<string, SidFontCoverageInfo>(preservedProfileCoverages, StringComparer.OrdinalIgnoreCase)
+            {
+                [targetProfileKey] = activeCov,
+            };
+
             var manifest = baseManifest with
             {
                 UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                Coverage = SidFontArchive.ComputeCoverage(sortedEntries),
+                Coverage = activeCov,
+                ProfileCoverages = covs,
             };
             return new SidFontFile
             {
                 Manifest = manifest,
-                Bank = new SidFontBank { Entries = sortedEntries },
+                Bank = activeBank,
                 Visuals = visuals.Select(v => v.Clone()).ToList(),
+                ActiveProfile = targetProfileKey,
+                ProfileBanks = allBanks,
             };
         }
 
@@ -665,16 +765,10 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                         if (existingCell is not null)
                         {
-                            float oldBest = existingCell.Tiers.Min(t => t.Loss);
-                            bool hasZeroTier = oldBest <= 0f || !float.IsFinite(oldBest);
-                            bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
-                            bool skipCell = !hasZeroTier && (options.AutoTrainer
-                                ? ((!hasInheritedTier && oldBest <= improveAbove) || (deviationFiltered && cellDeviation <= deviationMin))
-                                : (!improve
-                                    ? resume
-                                    : ((!hasInheritedTier && oldBest <= improveAbove)
-                                        || (maxRestarts > 0 && existingCell.TotalRestarts >= maxRestarts)
-                                        || (deviationFiltered && cellDeviation <= deviationMin))));
+                            var (oldBest, skipCell) = EvaluateExistingCellSkip(
+                                existingCell, options.AutoTrainer, improveAbove,
+                                deviationFiltered, cellDeviation, deviationMin,
+                                improve, resume, options.BucketDrainOnly, maxRestarts, multispeed);
 
                             if (skipCell)
                             {
@@ -712,16 +806,10 @@ public sealed partial class SidFontBuilderService : IDisposable
                         {
                             bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
                             bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
-                            bool shouldRetryAlias = deviationFiltered
-                                ? (cellDeviation > deviationMin)
-                                : (options.AutoTrainer
-                                    ? !percussive
-                                    : (isAutoFillAlias && !improve && options.Resume
-                                        ? true
-                                        : (improve
-                                            && !percussive
-                                            && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value <= 0f || existingAlias.EvalLoss.Value > improveAbove)
-                                            && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts))));
+                            bool shouldRetryAlias = ShouldRetryExistingAliasForMode(
+                                deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
+                                isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
+                                existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
 
                             if (!shouldRetryAlias)
                             {
@@ -919,16 +1007,10 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                             if (existingCell is not null)
                             {
-                                float oldBest = existingCell.Tiers.Min(t => t.Loss);
-                                bool hasZeroTier = oldBest <= 0f || !float.IsFinite(oldBest);
-                                bool hasInheritedTier = existingCell.Tiers.Any(t => t.IsInherited);
-                                bool skipCell = !hasZeroTier && (options.AutoTrainer
-                                    ? ((!hasInheritedTier && oldBest <= improveAbove) || (deviationFiltered && cellDeviation <= deviationMin))
-                                    : (!improve
-                                        ? resume
-                                        : ((!hasInheritedTier && oldBest <= improveAbove)
-                                            || (maxRestarts > 0 && existingCell.TotalRestarts >= maxRestarts)
-                                            || (deviationFiltered && cellDeviation <= deviationMin))));
+                                var (oldBest, skipCell) = EvaluateExistingCellSkip(
+                                    existingCell, options.AutoTrainer, improveAbove,
+                                    deviationFiltered, cellDeviation, deviationMin,
+                                    improve, resume, options.BucketDrainOnly, maxRestarts, multispeed);
 
                                 if (skipCell)
                                 {
@@ -970,16 +1052,10 @@ public sealed partial class SidFontBuilderService : IDisposable
                             {
                                 bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
                                 bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
-                                bool shouldRetryAlias = deviationFiltered
-                                    ? (cellDeviation > deviationMin)
-                                    : (options.AutoTrainer
-                                        ? !percussive
-                                        : (isAutoFillAlias && !improve && options.Resume
-                                            ? true
-                                            : (improve
-                                                && !percussive
-                                                && (!existingAlias.EvalLoss.HasValue || existingAlias.EvalLoss.Value <= 0f || existingAlias.EvalLoss.Value > improveAbove)
-                                                && (maxRestarts <= 0 || existingAlias.TotalRestarts < maxRestarts))));
+                                bool shouldRetryAlias = ShouldRetryExistingAliasForMode(
+                                    deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
+                                    isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
+                                    existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
 
                                 if (!shouldRetryAlias)
                                 {
@@ -1058,12 +1134,47 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
         }
 
+        int[] drumKits = options.DrumKits is { Count: > 0 }
+            ? options.DrumKits.Select(k => Math.Clamp(k, 0, 127)).Distinct().OrderBy(k => k).ToArray()
+            : [0];
+        bool canDedupAgainstKit0 = options.DeviationMin <= 0f && !options.BucketDrainOnly && drumKits.Contains(0) && drumNotes.Length > 0 && drumKits.Any(k => k > 0) && NativeDsp.IsAvailable();
+        var drumHashToKit0 = new Dictionary<(int Note, ulong Hash), bool>();
+        if (drumNotes.Length > 0 && drumKits.Any(k => k > 0) && NativeDsp.IsAvailable())
+        {
+            foreach (int note0 in drumNotes)
+            {
+                string kit0EntryId = SidFontEntry.BuildDrumEntryId(note0, 0);
+                if (!canDedupAgainstKit0 && !entryMap.ContainsKey(kit0EntryId))
+                    continue;
+                ulong h0 = NativeDsp.GetSf2DrumNoteHash(sf2Path, 0, note0);
+                if (h0 != 0)
+                    drumHashToKit0[(note0, h0)] = true;
+            }
+        }
+        int dedupedKitDrums = 0;
+
+        foreach (int kit in drumKits)
         foreach (int note in drumNotes)
         {
-            string entryId = $"perc:{note:D2}";
-            string entryName = SidFontGmCatalog.GetPercussionName(note);
+            string entryId = SidFontEntry.BuildDrumEntryId(note, kit);
+            string entryName = kit > 0
+                ? $"{SidFontGmCatalog.GetPercussionName(note)} (Kit {kit})"
+                : SidFontGmCatalog.GetPercussionName(note);
             string cellKey = SidFontCellKey.Format("any", "short", "mid", "retrigger");
             int slotIdx = planSlots.Count;
+            if (kit > 0 && NativeDsp.IsAvailable())
+            {
+                ulong kitHash = NativeDsp.GetSf2DrumNoteHash(sf2Path, kit, note);
+                if (kitHash == 0 || drumHashToKit0.ContainsKey((note, kitHash)))
+                {
+                    planSlots.Add(new SidFontClusterSlot(
+                        slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
+                        SidFontClusterState.Skipped, null, kitHash == 0 ? "missing_in_sf2" : "same_as_kit0", 0));
+                    dedupedKitDrums++;
+                    skipped++;
+                    continue;
+                }
+            }
 
             SidFontCell? existingDrumCell = null;
             if (entryMap.TryGetValue(entryId, out var existingDrum))
@@ -1082,14 +1193,12 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                 if (existingDrumCell is not null)
                 {
-                    bool hasZeroDrumTier = existingDrumCell.Tiers.Any(t => !float.IsFinite(t.Loss) || t.Loss <= 0f);
-                    bool hasInheritedDrumTier = existingDrumCell.Tiers.Any(t => t.IsInherited);
-                    bool skipDrum = !hasZeroDrumTier && (options.AutoTrainer
-                        ? ((!hasInheritedDrumTier && existingLoss!.Value <= improveAbove) || (options.DeviationMin > 0f && existingLoss!.Value <= options.DeviationMin))
-                        : (!improve
-                            ? resume
-                            : ((!hasInheritedDrumTier && existingLoss!.Value <= improveAbove)
-                                || (maxRestarts > 0 && existingDrumCell.TotalRestarts >= maxRestarts))));
+                    var (_, skipDrum) = EvaluateExistingCellSkip(
+                        existingDrumCell, options.AutoTrainer, improveAbove,
+                        deviationFiltered: options.AutoTrainer && options.DeviationMin > 0f,
+                        cellDeviation: existingLoss!.Value,
+                        deviationMin: options.DeviationMin,
+                        improve, resume, options.BucketDrainOnly, maxRestarts, multispeed);
                     if (skipDrum)
                     {
                         planSlots.Add(new SidFontClusterSlot(
@@ -1119,11 +1228,15 @@ public sealed partial class SidFontBuilderService : IDisposable
                     SidFontClusterState.Queued, null, null, 0));
             }
 
-            ulong drumSeed = (ulong)(10000 + note * 131);
+            ulong drumSeed = (ulong)(10000L + kit * 100003L + note * 131L);
             float drumDev = existingDrumCell is { Tiers.Count: > 0 } ? existingDrumCell.Tiers.Min(t => t.Loss) : 0f;
-            drumWork.Add(new DrumWorkItem(slotIdx, note, entryId, entryName, cellKey, drumSeed, existingDrumCell, drumDev));
+            drumWork.Add(new DrumWorkItem(slotIdx, note, entryId, entryName, cellKey, drumSeed, existingDrumCell, drumDev, kit));
             pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
         }
+        if (dedupedKitDrums > 0)
+            OnLog?.Invoke($"[sidfont-build] SF2 drum-kit dedup: skipped {dedupedKitDrums} identical or missing kit notes.");
+
+        var initialEntryRefs = new Dictionary<string, SidFontEntry>(entryMap, StringComparer.Ordinal);
 
         var bucketStore = File.Exists(SidFontBucketStore.GetDefaultBucketPath(outPath))
             ? SidFontBucketStore.LoadOrCreate(outPath)
@@ -1188,7 +1301,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         if (melodicWork.Count > 0)
             _ = RenderSf2Probe(sf2Path, [melodicWork[0].Program], melodicWork[0].Pitches[0], melodicWork[0].GateSec, melodicWork[0].GateSec + 0.25f, sampleRate, isPerc: false);
         else if (drumWork.Count > 0)
-            _ = RenderSf2Probe(sf2Path, [0], drumWork[0].Note, 0.14f, 0.32f, sampleRate, isPerc: true);
+            _ = RenderDynamicDrumProbe(sf2Path, drumWork[0].Note, sampleRate, gateSec: 0.14f, drumKit: drumWork[0].DrumKit);
 
         var tracker = new SidFontProgressTracker(totalRequested, workers, subProgressReader: ReadWorkerSubProgress);
         if (skipped > 0)
@@ -1345,17 +1458,41 @@ public sealed partial class SidFontBuilderService : IDisposable
         if (!cancelled)
         {
             int anyPostFixedInt = 0;
-            var allEntryIds = entryMap.Keys.ToList();
-            Parallel.ForEach(
-                allEntryIds,
-                new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
-                eid =>
+            if (!ctx.Options.NoCrossEval)
+            {
+                var (initialChangedIds, finalizeIds) = ComputePostBuildDirtyEntries(initialEntryRefs, entryMap);
+                var changedEntryIds = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+                foreach (string cid in initialChangedIds)
+                    changedEntryIds[cid] = 1;
+
+                if (finalizeIds.Count > 0)
                 {
-                    if (FinalizeEntryAliases(ctx, eid))
-                        Interlocked.Exchange(ref anyPostFixedInt, 1);
-                });
-            if (ApplyCrossEntryTierInheritance(ctx) > 0)
-                anyPostFixedInt = 1;
+                    Parallel.ForEach(
+                        finalizeIds,
+                        new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
+                        eid =>
+                        {
+                            if (FinalizeEntryAliases(ctx, eid))
+                            {
+                                changedEntryIds[eid] = 1;
+                                Interlocked.Exchange(ref anyPostFixedInt, 1);
+                            }
+                        });
+                }
+
+                if (changedEntryIds.Count > 0)
+                {
+                    var crossUpdatedIds = ApplyCrossEntryTierInheritance(ctx, new HashSet<string>(changedEntryIds.Keys, StringComparer.Ordinal));
+                    if (crossUpdatedIds.Count > 0)
+                    {
+                        anyPostFixedInt = 1;
+                        Parallel.ForEach(
+                            crossUpdatedIds,
+                            new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount) },
+                            eid => FinalizeEntryAliases(ctx, eid));
+                    }
+                }
+            }
             if (anyPostFixedInt != 0 || !File.Exists(outPath))
                 SidFontArchive.Save(outPath, BuildSnapshot());
         }
@@ -1420,6 +1557,8 @@ public sealed partial class SidFontBuilderService : IDisposable
 
     private bool FinalizeEntryAliases(BuildRunContext ctx, string entryId, int workerId = -1)
     {
+        if (ctx.Options.NoCrossEval)
+            return false;
         bool stageNotified = false;
         try
         {
@@ -1738,7 +1877,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         {
             foreach (var t in beforeTiers)
             {
-                if (!beforeMap.TryGetValue(t.Kind, out float cur) || t.Loss < cur)
+                if (!beforeMap.TryGetValue(t.Kind, out float cur) || !float.IsFinite(cur) || cur <= 0f || (float.IsFinite(t.Loss) && t.Loss > 0f && t.Loss < cur))
                     beforeMap[t.Kind] = t.Loss;
             }
         }
@@ -1747,7 +1886,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         {
             foreach (var t in afterTiers)
             {
-                if (!afterMap.TryGetValue(t.Kind, out var cur) || t.Loss < cur.Loss)
+                if (!afterMap.TryGetValue(t.Kind, out var cur) || !float.IsFinite(cur.Loss) || cur.Loss <= 0f || (float.IsFinite(t.Loss) && t.Loss > 0f && t.Loss < cur.Loss))
                     afterMap[t.Kind] = t;
             }
         }
@@ -1782,6 +1921,100 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
         }
         return diffs;
+    }
+
+    internal static (float OldBest, bool Skip) EvaluateExistingCellSkip(
+        SidFontCell cell,
+        bool autoTrainer,
+        float improveAbove,
+        bool deviationFiltered,
+        float cellDeviation,
+        float deviationMin,
+        bool improve,
+        bool resume,
+        bool bucketDrainOnly,
+        int maxRestarts,
+        int targetMultispeed)
+    {
+        float oldBest = float.PositiveInfinity;
+        float oldWorst = float.NegativeInfinity;
+        bool hasZeroTier = false;
+        bool hasInheritedTier = false;
+        foreach (var t in cell.Tiers)
+        {
+            if (!float.IsFinite(t.Loss) || t.Loss <= 0f)
+                hasZeroTier = true;
+            if (float.IsFinite(t.Loss))
+            {
+                if (t.Loss < oldBest) oldBest = t.Loss;
+                if (t.Loss > oldWorst) oldWorst = t.Loss;
+            }
+            if (t.IsInherited && t.SourceMultispeed != targetMultispeed)
+                hasInheritedTier = true;
+        }
+        if (!float.IsFinite(oldBest)) oldBest = 0f;
+        if (!float.IsFinite(oldWorst)) oldWorst = oldBest;
+        // Per-tier --improve-above: evaluate against the worst tier so a single healthy tier
+        // never hides a catastrophic outlier tier (e.g. dry_1v = 85.3 while same_chip_2v = 1.1).
+        float evalLoss = improveAbove > 0f ? oldWorst : oldBest;
+        bool skip = ShouldSkipExistingCellForMode(
+            hasZeroTier, autoTrainer, hasInheritedTier, evalLoss, improveAbove,
+            deviationFiltered, cellDeviation, deviationMin,
+            improve, resume, bucketDrainOnly, maxRestarts, cell.TotalRestarts);
+        return (oldBest, skip);
+    }
+
+    internal static bool ShouldSkipExistingCellForMode(
+        bool hasZeroTier,
+        bool autoTrainer,
+        bool hasInheritedTier,
+        float oldBest,
+        float improveAbove,
+        bool deviationFiltered,
+        float cellDeviation,
+        float deviationMin,
+        bool improve,
+        bool resume,
+        bool bucketDrainOnly,
+        int maxRestarts,
+        int totalRestarts)
+    {
+        if (hasZeroTier)
+            return false;
+        if (autoTrainer)
+            return (!hasInheritedTier && oldBest <= improveAbove) || (deviationFiltered && cellDeviation <= deviationMin);
+        if (!improve)
+            return resume && !bucketDrainOnly;
+        return (!hasInheritedTier && oldBest <= improveAbove)
+            || (maxRestarts > 0 && totalRestarts >= maxRestarts)
+            || (deviationFiltered && cellDeviation <= deviationMin);
+    }
+
+    internal static bool ShouldRetryExistingAliasForMode(
+        bool deviationFiltered,
+        float cellDeviation,
+        float deviationMin,
+        bool autoTrainer,
+        bool percussive,
+        bool isAutoFillAlias,
+        bool improve,
+        bool resume,
+        bool bucketDrainOnly,
+        float? evalLoss,
+        float improveAbove,
+        int maxRestarts,
+        int totalRestarts)
+    {
+        if (deviationFiltered)
+            return cellDeviation > deviationMin;
+        if (autoTrainer)
+            return !percussive;
+        if (!improve && resume && (isAutoFillAlias || (bucketDrainOnly && !percussive)))
+            return true;
+        return improve
+            && !percussive
+            && (!evalLoss.HasValue || evalLoss.Value <= 0f || evalLoss.Value > improveAbove)
+            && (maxRestarts <= 0 || totalRestarts < maxRestarts);
     }
 
     internal static bool IsWavSilent(ReadOnlySpan<float> wav, float minPeak = 1e-4f)
@@ -1911,7 +2144,9 @@ public sealed partial class SidFontBuilderService : IDisposable
             && c.Tiers.Count > 0);
         if (found is null)
             return false;
-        float legBest = found.Tiers.Min(t => t.Loss);
+        float legBest = found.Tiers.Any(t => !float.IsFinite(t.Loss))
+            ? float.NaN
+            : found.Tiers.Min(t => t.Loss);
         if (!float.IsFinite(legBest) || legBest <= 0f)
         {
             legatoCell = found;
@@ -1937,18 +2172,28 @@ public sealed partial class SidFontBuilderService : IDisposable
         string CellKey,
         ulong BaseSeed,
         SidFontCell? ExistingCell = null,
-        float DeviationDelta = 0f);
+        float DeviationDelta = 0f,
+        int DrumKit = 0);
 
     private static bool AnyTierImproved(IReadOnlyList<SidFontTier> prevTiers, IReadOnlyList<SidFontTier> nextTiers)
     {
-        var prevByKind = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        var prevByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
         foreach (var t in prevTiers)
-            prevByKind[t.Kind] = prevByKind.TryGetValue(t.Kind, out float cur) ? Math.Min(cur, t.Loss) : t.Loss;
+        {
+            if (!prevByKind.TryGetValue(t.Kind, out var cur)
+                || SidFontQualityGate.ComputeCompositeScore(t) < SidFontQualityGate.ComputeCompositeScore(cur))
+            {
+                prevByKind[t.Kind] = t;
+            }
+        }
 
         foreach (var t in nextTiers)
         {
-            if (!prevByKind.TryGetValue(t.Kind, out float oldLoss) || t.Loss < oldLoss - 1e-4f)
+            if (!prevByKind.TryGetValue(t.Kind, out var prevTier)
+                || SidFontQualityGate.ShouldReplaceTier(prevTier, t))
+            {
                 return true;
+            }
         }
         return false;
     }
@@ -2042,7 +2287,8 @@ public sealed partial class SidFontBuilderService : IDisposable
         int[]? Pitches = null,
         int[]? RegisterAnchors = null,
         int[]? KeyRange = null,
-        bool LegatoRepairOnly = false);
+        bool LegatoRepairOnly = false,
+        int DrumKit = 0);
 
     private sealed class AutoTrainerJob
     {

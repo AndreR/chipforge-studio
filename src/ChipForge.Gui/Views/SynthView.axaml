@@ -582,7 +582,7 @@
                       <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                                   ToolTip.Tip="{l:T SynthHrTicksTip}">
                         <TextBlock Classes="label" Text="{l:T SynthHrTicks}" VerticalAlignment="Center" />
-                        <NumericUpDown Name="HrTicksUpDown" Width="74" Minimum="0" Maximum="63" Increment="1"
+                        <NumericUpDown Name="HrTicksUpDown" Width="78" Minimum="0" Maximum="63" Increment="1"
                                        Value="{Binding Synth.HardRestartTicksDec}" FormatString="0" />
                       </StackPanel>
                       <ToggleButton Name="FirstWaveTestGateToggle" Classes="chip" MinHeight="22" Padding="7,2"
@@ -609,7 +609,7 @@
                               IsChecked="{Binding Synth.FilterEnabled}" />
                   </DockPanel>
                 </Border>
-                <StackPanel Grid.Row="1" Spacing="6" Margin="8" IsEnabled="{Binding Synth.FilterEnabled}">
+                <StackPanel Grid.Row="1" Spacing="6" Margin="8" VerticalAlignment="Center" IsEnabled="{Binding Synth.FilterEnabled}">
                   <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="4" RowSpacing="4">
                     <StackPanel Orientation="Horizontal" Spacing="3">
                       <ToggleButton Classes="chip" MinHeight="22" Padding="7,2" Content="LP"
@@ -709,7 +709,7 @@
                   <!-- Step table -->
                   <Border Classes="inset" Padding="6">
                     <StackPanel Spacing="4">
-                      <Grid ColumnDefinitions="24,24,*,38,148,38,74" ColumnSpacing="5" Margin="2,0,2,2">
+                      <Grid ColumnDefinitions="24,24,*,42,148,42,74" ColumnSpacing="5" Margin="2,0,2,2">
                         <TextBlock Grid.Column="0" Classes="muted" FontSize="10" Text="#" />
                         <TextBlock Grid.Column="2" Classes="muted" FontSize="10" Text="{l:T WtColWave}" />
                         <TextBlock Grid.Column="3" Classes="muted mono" FontSize="10" Text="HEX" HorizontalAlignment="Center" />
@@ -726,7 +726,7 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                           <DataTemplate x:DataType="vm:WtStepVm">
-                            <Grid ColumnDefinitions="24,24,*,38,148,38,74" ColumnSpacing="5">
+                            <Grid ColumnDefinitions="24,24,*,42,148,42,74" ColumnSpacing="5">
                               <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                                 <Border Width="5" Height="5" CornerRadius="3" Background="{DynamicResource AccentBrush}"
                                         IsVisible="{Binding IsLoopTarget}" ToolTip.Tip="{l:T SynthLoopTargetTip}" />
@@ -809,7 +809,7 @@
                     </FlexPanel>
                     <Border Classes="inset" Padding="6">
                       <StackPanel Spacing="4">
-                        <Grid ColumnDefinitions="24,156,38,38,*,74" ColumnSpacing="5" Margin="2,0,2,2">
+                        <Grid ColumnDefinitions="24,156,42,42,*,74" ColumnSpacing="5" Margin="2,0,2,2">
                           <TextBlock Grid.Column="0" Classes="muted" FontSize="10" Text="#" />
                           <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="{l:T SynthTblColMode}" />
                           <TextBlock Grid.Column="2" Classes="muted mono" FontSize="10" Text="L" HorizontalAlignment="Center" />
@@ -825,7 +825,7 @@
                           </ItemsControl.ItemsPanel>
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:PtStepVm">
-                              <Grid ColumnDefinitions="24,156,38,38,*,74" ColumnSpacing="5">
+                              <Grid ColumnDefinitions="24,156,42,42,*,74" ColumnSpacing="5">
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                                   <Border Width="5" Height="5" CornerRadius="3" Background="{DynamicResource AccentBrush}"
                                           IsVisible="{Binding IsLoopTarget}" ToolTip.Tip="{l:T SynthLoopTargetTip}" />
@@ -875,7 +875,7 @@
                     </FlexPanel>
                     <Border Classes="inset" Padding="6">
                       <StackPanel Spacing="4">
-                        <Grid ColumnDefinitions="24,156,38,38,*,74" ColumnSpacing="5" Margin="2,0,2,2">
+                        <Grid ColumnDefinitions="24,156,42,42,*,74" ColumnSpacing="5" Margin="2,0,2,2">
                           <TextBlock Grid.Column="0" Classes="muted" FontSize="10" Text="#" />
                           <TextBlock Grid.Column="1" Classes="muted" FontSize="10" Text="{l:T SynthTblColType}" />
                           <TextBlock Grid.Column="2" Classes="muted mono" FontSize="10" Text="L" HorizontalAlignment="Center" />
@@ -891,7 +891,7 @@
                           </ItemsControl.ItemsPanel>
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:FtStepVm">
-                              <Grid ColumnDefinitions="24,156,38,38,*,74" ColumnSpacing="5">
+                              <Grid ColumnDefinitions="24,156,42,42,*,74" ColumnSpacing="5">
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                                   <Border Width="5" Height="5" CornerRadius="3" Background="{DynamicResource AccentBrush}"
                                           IsVisible="{Binding IsLoopTarget}" ToolTip.Tip="{l:T SynthLoopTargetTip}" />
@@ -935,7 +935,7 @@
                     </WrapPanel>
                     <Border Classes="inset" Padding="6">
                       <StackPanel Spacing="4">
-                        <Grid ColumnDefinitions="36,38,38,*,54,26" ColumnSpacing="5" Margin="2,0,2,2">
+                        <Grid ColumnDefinitions="36,42,42,*,54,26" ColumnSpacing="5" Margin="2,0,2,2">
                           <TextBlock Grid.Column="0" Classes="muted mono" FontSize="10" Text="PTR" />
                           <TextBlock Grid.Column="1" Classes="muted mono" FontSize="10" Text="L" HorizontalAlignment="Center" />
                           <TextBlock Grid.Column="2" Classes="muted mono" FontSize="10" Text="R" HorizontalAlignment="Center" />
@@ -951,7 +951,7 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                               <DataTemplate x:DataType="vm:StRowVm">
-                                <Grid ColumnDefinitions="36,38,38,*,54,26" ColumnSpacing="5">
+                                <Grid ColumnDefinitions="36,42,42,*,54,26" ColumnSpacing="5">
                                   <TextBlock Grid.Column="0" Classes="mono" FontSize="11" Foreground="{DynamicResource AccentBrush}"
                                              Text="{Binding PtrText}" VerticalAlignment="Center" />
                                   <TextBox Grid.Column="1" Classes="mono dense" MaxLength="4" TextAlignment="Center"
@@ -980,31 +980,32 @@
               </Grid>
             </Border>
 
-            <!-- Expert GT2 Hex Registers (collapsible) -->
-            <Border Classes="rackModule" Flex.Grow="1.0" Flex.Basis="260">
-              <Expander Header="{l:T ExpertRegisters}" HorizontalAlignment="Stretch" Padding="10,8">
-                <StackPanel Spacing="8">
-                  <Grid ColumnDefinitions="*,*,*" ColumnSpacing="6">
-                    <StackPanel Grid.Column="0" Spacing="3">
-                      <TextBlock Classes="label mono" Text="FirstWave" />
-                      <TextBox Classes="mono dense" Text="{Binding Synth.FirstWaveText}" LostFocus="OnRegisterLostFocus" KeyDown="OnRegisterKeyDown" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Spacing="3">
-                      <TextBlock Classes="label mono" Text="GateTimer" />
-                      <TextBox Classes="mono dense" Text="{Binding Synth.GateTimerText}" LostFocus="OnRegisterLostFocus" KeyDown="OnRegisterKeyDown" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Spacing="3">
-                      <TextBlock Classes="label mono" Text="VibDelay" />
-                      <TextBox Classes="mono dense" Text="{Binding Synth.VibDelayText}" LostFocus="OnRegisterLostFocus" KeyDown="OnRegisterKeyDown" />
-                    </StackPanel>
-                  </Grid>
-                  <Border Classes="inset" Padding="8,6">
-                    <TextBlock Classes="mono muted" FontSize="10.5" TextWrapping="Wrap" Text="{Binding Synth.PointersText}" />
-                  </Border>
-                </StackPanel>
-              </Expander>
-            </Border>
           </FlexPanel>
+
+          <!-- Expert GT2 Hex Registers (collapsible, full width below tables) -->
+          <Border Classes="rackModule">
+            <Expander Header="{l:T ExpertRegisters}" HorizontalAlignment="Stretch" Padding="10,8">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="6">
+                  <StackPanel Grid.Column="0" Spacing="3">
+                    <TextBlock Classes="label mono" Text="FirstWave" />
+                    <TextBox Classes="mono dense" Text="{Binding Synth.FirstWaveText}" LostFocus="OnRegisterLostFocus" KeyDown="OnRegisterKeyDown" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock Classes="label mono" Text="GateTimer" />
+                    <TextBox Classes="mono dense" Text="{Binding Synth.GateTimerText}" LostFocus="OnRegisterLostFocus" KeyDown="OnRegisterKeyDown" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Spacing="3">
+                    <TextBlock Classes="label mono" Text="VibDelay" />
+                    <TextBox Classes="mono dense" Text="{Binding Synth.VibDelayText}" LostFocus="OnRegisterLostFocus" KeyDown="OnRegisterKeyDown" />
+                  </StackPanel>
+                </Grid>
+                <Border Classes="inset" Padding="8,6">
+                  <TextBlock Classes="mono muted" FontSize="10.5" TextWrapping="Wrap" Text="{Binding Synth.PointersText}" />
+                </Border>
+              </StackPanel>
+            </Expander>
+          </Border>
         </StackPanel>
       </ScrollViewer>
 

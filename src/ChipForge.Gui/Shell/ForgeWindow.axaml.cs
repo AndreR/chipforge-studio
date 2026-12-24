@@ -131,7 +131,7 @@ public partial class ForgeWindow : Window
         {
             Title = Loc.Instance["ForgePickOutputTitle"],
             DefaultExtension = "sidfont",
-            SuggestedFileName = "Default_GM_8580_1x.sidfont",
+            SuggestedFileName = "Default_GM_8580.sidfont",
             FileTypeChoices = [new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] }],
         });
         var path = file?.TryGetLocalPath();

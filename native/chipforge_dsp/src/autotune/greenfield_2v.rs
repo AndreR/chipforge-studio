@@ -660,14 +660,22 @@ fn render_pool_patches(
             .par_iter()
             .map(|(g, f)| {
                 let f_opt = if f.filt_enabled != 0 { Some(f) } else { None };
-                let (wav, env_peak) = super::eval::render_cross_sid_mix_exact(
+                let (wav, env_peak, raw_peak) = super::eval::render_cross_sid_mix_exact_with_peak(
                     &[(g, f_opt, 0.0, 15)],
                     &sample,
                     renderer,
                     false,
                     Some(total_sec),
                 );
-                compute_audio_features(&wav, renderer.sr, anchor_pitch, Some(gate_sec), env_peak)
+                compute_audio_features_with_peak(
+                    &wav,
+                    renderer.sr,
+                    anchor_pitch,
+                    Some(gate_sec),
+                    env_peak,
+                    Some(raw_peak),
+                    RESID_PATCH_FLAG_IS_REF,
+                )
             })
             .collect();
         Some(feats)
@@ -1391,14 +1399,22 @@ fn render_discover_features(
                 .par_iter()
                 .map(|(g, f)| {
                     let f_opt = if f.filt_enabled != 0 { Some(f) } else { None };
-                    let (wav, env_peak) = super::eval::render_cross_sid_mix_exact(
+                    let (wav, env_peak, raw_peak) = super::eval::render_cross_sid_mix_exact_with_peak(
                         &[(g, f_opt, 0.0, 15)],
                         &sample,
                         renderer,
                         false,
                         Some(total_sec),
                     );
-                    compute_audio_features(&wav, sr, anchor_pitch, Some(gate_sec), env_peak)
+                    compute_audio_features_with_peak(
+                        &wav,
+                        sr,
+                        anchor_pitch,
+                        Some(gate_sec),
+                        env_peak,
+                        Some(raw_peak),
+                        RESID_PATCH_FLAG_IS_REF,
+                    )
                 })
                 .collect(),
         )
@@ -1995,14 +2011,22 @@ pub fn discover_drum_score_batch(
             .par_iter()
             .map(|(g, f)| {
                 let f_opt = if f.filt_enabled != 0 { Some(f) } else { None };
-                let (wav, env_peak) = super::eval::render_cross_sid_mix_exact(
+                let (wav, env_peak, raw_peak) = super::eval::render_cross_sid_mix_exact_with_peak(
                     &[(g, f_opt, 0.0, 15)],
                     &sample,
                     &renderer,
                     false,
                     Some(total_sec),
                 );
-                compute_audio_features(&wav, sr, anchor_pitch, Some(gate_sec), env_peak)
+                compute_audio_features_with_peak(
+                    &wav,
+                    sr,
+                    anchor_pitch,
+                    Some(gate_sec),
+                    env_peak,
+                    Some(raw_peak),
+                    RESID_PATCH_FLAG_IS_REF,
+                )
             })
             .collect()
     };

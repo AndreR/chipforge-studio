@@ -32,6 +32,19 @@ public static partial class ChannelAllocator
             return;
 
         var sid3BakeCache = new Dictionary<(string Kind, int Ins, byte Arg), int>();
+        var usedInstSet = new HashSet<int>();
+        if (instruments is not null)
+        {
+            for (int cIdx = 0; cIdx < chRows.Count; cIdx++)
+            {
+                var col = chRows[cIdx];
+                for (int rIdx = 0; rIdx < totalRows; rIdx++)
+                {
+                    if (col[rIdx].Inst > 0)
+                        usedInstSet.Add(col[rIdx].Inst);
+                }
+            }
+        }
         var activeSid3Inst = new int[3];
         bool touchedSid3Filter = false;
 
@@ -118,14 +131,18 @@ public static partial class ChannelAllocator
                             activeSid3Inst[c3 - 6] = newId;
                             bakedFp = true;
                         }
-                        else if (instruments!.Count < Gt2Constants.MaxInstruments)
+                        else if (instruments!.Count < byte.MaxValue && usedInstSet.Count < byte.MaxValue)
                         {
                             var cl = instruments[curIns - 1].Clone();
                             cl.Id = instruments.Count + 1;
                             cl.FtPtr = curArg;
                             cl.IsPerNoteFilter = true;
+                            cl.BakedFromInstId = instruments[curIns - 1].BakedFromInstId > 0 ? instruments[curIns - 1].BakedFromInstId : curIns;
+                            cl.DualLayerInstId = 0;
+                            cl.ExtraLayers = null;
                             instruments.Add(cl);
                             newId = cl.Id;
+                            usedInstSet.Add(newId);
                             sid3BakeCache[bkK] = newId;
                             row3.Inst = (byte)newId;
                             activeSid3Inst[c3 - 6] = newId;
@@ -183,13 +200,17 @@ public static partial class ChannelAllocator
                         row3.Inst = (byte)newId;
                         activeSid3Inst[c3 - 6] = newId;
                     }
-                    else if (instruments.Count < Gt2Constants.MaxInstruments)
+                    else if (instruments.Count < byte.MaxValue && usedInstSet.Count < byte.MaxValue)
                     {
                         var cl = instruments[curIns - 1].Clone();
                         cl.Id = instruments.Count + 1;
                         cl.Sr = curArg;
+                        cl.BakedFromInstId = instruments[curIns - 1].BakedFromInstId > 0 ? instruments[curIns - 1].BakedFromInstId : curIns;
+                        cl.DualLayerInstId = 0;
+                        cl.ExtraLayers = null;
                         instruments.Add(cl);
                         newId = cl.Id;
+                        usedInstSet.Add(newId);
                         sid3BakeCache[bkK] = newId;
                         row3.Inst = (byte)newId;
                         activeSid3Inst[c3 - 6] = newId;
@@ -236,13 +257,17 @@ public static partial class ChannelAllocator
                                         var bkSr = ("sr", nextIns, nextArg);
                                         if (!sid3BakeCache.TryGetValue(bkSr, out int newId))
                                         {
-                                            if (instruments.Count >= Gt2Constants.MaxInstruments)
+                                            if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= byte.MaxValue)
                                                 continue;
                                             var cl = instruments[nextIns - 1].Clone();
                                             cl.Id = instruments.Count + 1;
                                             cl.Sr = nextArg;
+                                            cl.BakedFromInstId = instruments[nextIns - 1].BakedFromInstId > 0 ? instruments[nextIns - 1].BakedFromInstId : nextIns;
+                                            cl.DualLayerInstId = 0;
+                                            cl.ExtraLayers = null;
                                             instruments.Add(cl);
                                             newId = cl.Id;
+                                            usedInstSet.Add(newId);
                                             sid3BakeCache[bkSr] = newId;
                                         }
                                         var nextRow = chRows[cDef][r + 1];
@@ -291,16 +316,12 @@ public static partial class ChannelAllocator
         int division,
         int totalRows,
         int? overrideTempo = null,
-        IReadOnlyList<QuantizedEvent>? quantizedEvents = null,
         int? origTotalRows = null,
         int? stropheStride = null,
         bool enableMicroEq = true,
-        bool noMasterVol = false,
         SongTables? tables = null,
         int multispeed = 1,
-        string sidModel = "8580",
         List<InstrumentDef>? instruments = null,
-        IEnumerable<string>? sidModels = null,
         bool isNtsc = false)
     {
         if (totalRows <= 0)
@@ -476,11 +497,15 @@ public static partial class ChannelAllocator
                             foreach (var chX in chRows)
                                 foreach (var rx in chX)
                                     if (rx.Inst > 0) usedT0.Add(rx.Inst);
-                            if (instruments is not null && ins0T >= 1 && ins0T <= instruments.Count && usedT0.Count < Gt2Constants.MaxInstruments)
+                            if (instruments is not null && ins0T >= 1 && ins0T <= instruments.Count
+                                && usedT0.Count < byte.MaxValue && instruments.Count < byte.MaxValue)
                             {
                                 var clT0 = instruments[ins0T - 1].Clone();
                                 clT0.Id = instruments.Count + 1;
                                 clT0.Sr = sr0Arg;
+                                clT0.BakedFromInstId = instruments[ins0T - 1].BakedFromInstId > 0 ? instruments[ins0T - 1].BakedFromInstId : ins0T;
+                                clT0.DualLayerInstId = 0;
+                                clT0.ExtraLayers = null;
                                 instruments.Add(clT0);
                                 chRows[tCh][0].Inst = (byte)clT0.Id;
                             }
@@ -672,7 +697,7 @@ public static partial class ChannelAllocator
                                         foreach (var chX in chRows)
                                             foreach (var rx in chX)
                                                 if (rx.Inst > 0) usedEq.Add(rx.Inst);
-                                        if (usedEq.Count < 62)
+                                        if (usedEq.Count < byte.MaxValue && instruments.Count < byte.MaxValue)
                                             return (srC, true);
                                     }
                                     return (null, false);
@@ -750,46 +775,89 @@ public static partial class ChannelAllocator
 
                                     if (allSlotsValid)
                                     {
-                                        var eqBakeCache = new Dictionary<(int Ins, byte Sr), int>();
-                                        void BakeSrSlot(int cBk, int rBk)
+                                        var eqBakeSlots = new List<(int C, int R)>();
+                                        foreach (var (tc, rStep, _, needBake) in plannedWrites)
                                         {
-                                            int insBk = chRows[cBk][rBk].Inst;
-                                            byte srBk = chRows[cBk][rBk].Data;
-                                            var bkKey = (insBk, srBk);
-                                            if (eqBakeCache.TryGetValue(bkKey, out int cachedId))
+                                            if (needBake)
+                                                eqBakeSlots.Add((tc, rStep));
+                                        }
+                                        if (resBake)
+                                            eqBakeSlots.Add((rCh, rRestore));
+
+                                        bool bakeOk = true;
+                                        if (eqBakeSlots.Count > 0)
+                                        {
+                                            if (instruments is null)
                                             {
-                                                chRows[cBk][rBk].Inst = (byte)cachedId;
-                                                return;
+                                                bakeOk = false;
                                             }
-                                            if (instruments is not null && insBk >= 1 && insBk <= instruments.Count)
+                                            else
                                             {
-                                                var cloneIns = instruments[insBk - 1].Clone();
-                                                cloneIns.Id = instruments.Count + 1;
-                                                cloneIns.Sr = srBk;
-                                                instruments.Add(cloneIns);
-                                                eqBakeCache[bkKey] = cloneIns.Id;
-                                                chRows[cBk][rBk].Inst = (byte)cloneIns.Id;
+                                                var eqUsedInstSet = new HashSet<int>();
+                                                foreach (var colEq in chRows)
+                                                    foreach (var rxEq in colEq)
+                                                        if (rxEq.Inst > 0) eqUsedInstSet.Add(rxEq.Inst);
+
+                                                var uniqueKeys = new HashSet<(int Ins, byte Sr)>();
+                                                foreach (var (cBk, rBk) in eqBakeSlots)
+                                                {
+                                                    int insBk = chRows[cBk][rBk].Inst;
+                                                    if (insBk < 1 || insBk > instruments.Count)
+                                                    {
+                                                        bakeOk = false;
+                                                        break;
+                                                    }
+                                                    uniqueKeys.Add((insBk, chRows[cBk][rBk].Data));
+                                                }
+                                                if (bakeOk
+                                                    && (instruments.Count + uniqueKeys.Count > byte.MaxValue
+                                                        || eqUsedInstSet.Count + uniqueKeys.Count > byte.MaxValue))
+                                                {
+                                                    bakeOk = false;
+                                                }
                                             }
                                         }
 
-                                        foreach (var (tc, rStep, tVal, needBake) in plannedWrites)
+                                        if (bakeOk)
                                         {
-                                            if (needBake)
-                                                BakeSrSlot(tc, rStep);
-                                            chRows[tc][rStep].Cmd = Gt2Constants.CmdSetTempo;
-                                            chRows[tc][rStep].Data = (byte)tVal;
+                                            var eqBakeCache = new Dictionary<(int Ins, byte Sr), int>();
+                                            foreach (var (cBk, rBk) in eqBakeSlots)
+                                            {
+                                                int insBk = chRows[cBk][rBk].Inst;
+                                                byte srBk = chRows[cBk][rBk].Data;
+                                                var bkKey = (insBk, srBk);
+                                                if (!eqBakeCache.TryGetValue(bkKey, out int bakedId))
+                                                {
+                                                    var cloneIns = instruments![insBk - 1].Clone();
+                                                    cloneIns.Id = instruments.Count + 1;
+                                                    cloneIns.Sr = srBk;
+                                                    cloneIns.BakedFromInstId = instruments[insBk - 1].BakedFromInstId > 0
+                                                        ? instruments[insBk - 1].BakedFromInstId
+                                                        : insBk;
+                                                    cloneIns.DualLayerInstId = 0;
+                                                    cloneIns.ExtraLayers = null;
+                                                    instruments.Add(cloneIns);
+                                                    bakedId = cloneIns.Id;
+                                                    eqBakeCache[bkKey] = bakedId;
+                                                }
+                                                chRows[cBk][rBk].Inst = (byte)bakedId;
+                                            }
+
+                                            foreach (var (tc, rStep, tVal, _) in plannedWrites)
+                                            {
+                                                chRows[tc][rStep].Cmd = Gt2Constants.CmdSetTempo;
+                                                chRows[tc][rStep].Data = (byte)tVal;
+                                            }
+                                            chRows[rCh][rRestore].Cmd = Gt2Constants.CmdSetTempo;
+                                            chRows[rCh][rRestore].Data = (byte)activeT;
+                                            for (int rk = rStart; rk <= rRestore; rk++)
+                                                eqClaimedRows.Add(rk);
+                                            tempoLog.Add((rStart, t2Row));
+                                            tempoLog.Add((rRestore, activeT));
+                                            tempoLog.Sort((a, b) => a.Row.CompareTo(b.Row));
+                                            idxO = ko;
+                                            continue;
                                         }
-                                        if (resBake)
-                                            BakeSrSlot(rCh, rRestore);
-                                        chRows[rCh][rRestore].Cmd = Gt2Constants.CmdSetTempo;
-                                        chRows[rCh][rRestore].Data = (byte)activeT;
-                                        for (int rk = rStart; rk <= rRestore; rk++)
-                                            eqClaimedRows.Add(rk);
-                                        tempoLog.Add((rStart, t2Row));
-                                        tempoLog.Add((rRestore, activeT));
-                                        tempoLog.Sort((a, b) => a.Row.CompareTo(b.Row));
-                                        idxO = ko;
-                                        continue;
                                     }
                                 }
                             }
@@ -801,174 +869,6 @@ public static partial class ChannelAllocator
         }
 
         SyncSid3TempoRows(chRows, totalRows, instruments, tables);
-
-        bool hasExplicitMasterVol = false;
-        for (int cMv = 0; cMv < numCh && !hasExplicitMasterVol; cMv++)
-        {
-            int rLim = Math.Min(totalRows, chRows[cMv].Length);
-            for (int rMv = 0; rMv < rLim; rMv++)
-            {
-                if (chRows[cMv][rMv].Cmd == Gt2Constants.CmdSetMasterVol)
-                {
-                    hasExplicitMasterVol = true;
-                    break;
-                }
-            }
-        }
-
-        int numSidsMv = Math.Max(1, numCh / 3);
-        string[] chipModelsMv = DualSid.ResolveSidModels(sidModel, numSidsMv, sidModels);
-        if (!hasExplicitMasterVol && !noMasterVol && chipModelsMv.All(m => m == "8580") && quantizedEvents is { Count: > 0 } && totalRows > 0)
-        {
-            var rowActiveDyns = new List<double>[totalRows];
-            for (int r = 0; r < totalRows; r++)
-                rowActiveDyns[r] = [];
-            foreach (var e in quantizedEvents)
-            {
-                int er0 = Math.Max(0, e.R0);
-                int er1 = Math.Min(totalRows, e.R1);
-                for (int rk = er0; rk < er1; rk++)
-                    rowActiveDyns[rk].Add(e.Dyn);
-            }
-
-            var rowDyn = new double?[totalRows];
-            for (int r = 0; r < totalRows; r++)
-            {
-                if (rowActiveDyns[r].Count > 0)
-                    rowDyn[r] = rowActiveDyns[r].Average();
-            }
-
-            var validAvgs = new List<double>();
-            double lastValid = 0.75;
-            var smoothedDyn = new double[totalRows];
-            for (int r = 0; r < totalRows; r++)
-            {
-                double sumW = 0.0;
-                int cntW = 0;
-                int wEnd = Math.Min(totalRows, r + 5);
-                for (int k = Math.Max(0, r - 3); k < wEnd; k++)
-                {
-                    if (rowDyn[k] is { } dVal)
-                    {
-                        sumW += dVal;
-                        cntW++;
-                    }
-                }
-                double avgV;
-                if (cntW > 0)
-                {
-                    avgV = sumW / cntW;
-                    lastValid = avgV;
-                    validAvgs.Add(avgV);
-                }
-                else
-                {
-                    avgV = lastValid;
-                }
-                smoothedDyn[r] = avgV;
-            }
-
-            if (validAvgs.Count == 0)
-                validAvgs.Add(0.75);
-            validAvgs.Sort();
-            int nSa = validAvgs.Count;
-            double p15 = validAvgs[Math.Max(0, (int)(0.15 * (nSa - 1)))];
-            double p50 = validAvgs[Math.Max(0, (int)(0.50 * (nSa - 1)))];
-            double p90 = validAvgs[Math.Max(0, (int)(0.90 * (nSa - 1)))];
-            double dynSpan = p90 - p15;
-
-            int DynToMv(double avgV)
-            {
-                if (dynSpan < 0.06)
-                {
-                    if (p50 >= 0.85) return 15;
-                    if (p50 >= 0.72) return 14;
-                    if (p50 >= 0.58) return 13;
-                    return 12;
-                }
-                double rel = (avgV - p15) / Math.Max(0.08, dynSpan);
-                if (avgV < 0.35) return 10;
-                if (rel < 0.15) return 11;
-                if (rel < 0.38) return 12;
-                if (rel < 0.65) return 13;
-                if (rel < 0.88) return 14;
-                return 15;
-            }
-
-            var desiredMv = new int[totalRows];
-            for (int r = 0; r < totalRows; r++)
-                desiredMv[r] = DynToMv(smoothedDyn[r]);
-
-            int[] chipChs = new[] { 2, 1, 0 }.Where(ck => ck < numCh).ToArray();
-            if (chipChs.Length > 0)
-            {
-                int curV = 15;
-                int target0 = desiredMv[0];
-                int lastMvR = 0;
-                bool placedMv = false;
-                for (int rMv = 0; rMv <= 1 && rMv < totalRows; rMv++)
-                {
-                    foreach (int c in chipChs.OrderBy(ck => chRows[ck][rMv].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax ? 1 : 0))
-                    {
-                        if (chRows[c][rMv].Cmd == Gt2Constants.CmdNone)
-                        {
-                            chRows[c][rMv].Cmd = Gt2Constants.CmdSetMasterVol;
-                            chRows[c][rMv].Data = (byte)target0;
-                            curV = target0;
-                            lastMvR = rMv;
-                            placedMv = true;
-                            break;
-                        }
-                    }
-                    if (placedMv)
-                        break;
-                }
-
-                for (int r = 4; r < totalRows; r++)
-                {
-                    int t = desiredMv[r];
-                    if (t == curV)
-                        continue;
-                    int stepDir = t > curV ? 1 : -1;
-                    int minStepGap = Math.Abs(t - curV) >= 2 ? 4 : 6;
-                    if (r - lastMvR < minStepGap)
-                        continue;
-
-                    bool sustainedDir = true;
-                    int endChk = Math.Min(totalRows, r + 4);
-                    for (int k = r; k < endChk; k++)
-                    {
-                        if ((desiredMv[k] - curV) * stepDir <= 0)
-                        {
-                            sustainedDir = false;
-                            break;
-                        }
-                    }
-                    if (!sustainedDir)
-                        continue;
-
-                    int nextV = curV + stepDir;
-                    foreach (int rTry in new[] { r, Math.Min(totalRows - 1, r + 1) })
-                    {
-                        bool placedStep = false;
-                        foreach (int c in chipChs.OrderBy(ck => chRows[ck][rTry].Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax ? 1 : 0))
-                        {
-                            if (chRows[c][rTry].Cmd == Gt2Constants.CmdNone)
-                            {
-                                chRows[c][rTry].Cmd = Gt2Constants.CmdSetMasterVol;
-                                chRows[c][rTry].Data = (byte)nextV;
-                                curV = nextV;
-                                lastMvR = rTry;
-                                placedStep = true;
-                                break;
-                            }
-                        }
-                        if (placedStep)
-                            break;
-                    }
-                }
-            }
-        }
 
         if (tables is not null && instruments is not null)
             Stage3Fx.EnforceAllChipsZeroFilterConflicts(chRows, instruments, tables, Math.Max(1, numCh / 3), totalRows);

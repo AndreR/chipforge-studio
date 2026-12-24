@@ -262,16 +262,10 @@ fn test_v23_diff_spec_compass_steering_and_blue_island() {
 
 #[test]
 fn test_drum_gpu_vs_cpu_snare_parity() {
-    let Some(_cuda) = crate::cuda_backend::global_cuda_engine() else {
-        eprintln!("SKIP test_drum_gpu_vs_cpu_snare_parity (no CUDA)");
+    let Some(cuda) = crate::cuda_backend::require_cuda_engine_or_skip("test_drum_gpu_vs_cpu_snare_parity") else {
         return;
     };
-    if !crate::cuda_backend::global_cuda_engine()
-        .map_or(false, |c| c.has_drum_loss_gpu())
-    {
-        eprintln!("SKIP test_drum_gpu_vs_cpu_snare_parity (no drum loss GPU kernel)");
-        return;
-    }
+    assert!(cuda.has_drum_loss_gpu(), "PTX must expose the drum loss GPU kernel");
     let sr = 48000u32;
     let n_target = 15360usize; // 0.32 s @ 48 kHz
     let eff_pitch = 60i32;
@@ -380,8 +374,23 @@ fn test_drum_gpu_vs_cpu_snare_parity() {
         "Snare GPU vs CPU loss mismatch exceeded 2e-2: max_diff={max_diff:.6}"
     );
 
-    // Also check FULL Stage-1 probe genome set (~720 diverse drums, 0xF1/0xF2/0xF5/0xF6/RM/Sync/Noise)
-    let (stage1_probe, probe_start) = build_drum_candidate_genomes_with_probe(eff_pitch, 1);
+    // Also check FULL Stage-1 probe genome set (0xF1/0xF2/0xF5/0xF6/Noise + explicit RM/Sync parity cases)
+    let mut stage1_probe = build_drum_candidate_genomes_no_mod(eff_pitch, 1);
+    let probe_start = stage1_probe.len();
+    let (gt_hr_test, _) = compute_physical_gatetimers(1);
+    const RM_WAVES: [u8; 9] = [0x15, 0x55, 0x13, 0x53, 0x17, 0x57, 0x35, 0x65, 0x75];
+    const RM_PROBE_NOTES: [u8; 4] = [0xB4, 0xC0, 0xCE, 0xDC];
+    const RM_PROBE_RATIOS: [f32; 8] = [0.55, 0.707, 1.26, 1.414, 1.85, 2.24, 3.45, 5.12];
+    for &w in &RM_WAVES {
+        for &note_b in &RM_PROBE_NOTES {
+            for &ratio in &RM_PROBE_RATIOS {
+                stage1_probe.push(make_drum_genome(
+                    &[(w, note_b)],
+                    0x0500, -1, 0x08, 0x08, gt_hr_test, ratio, eff_pitch, 1,
+                ));
+            }
+        }
+    }
     let probe_gpu = eval_drum_cands(
         &stage1_probe,
         None,
@@ -553,4 +562,761 @@ fn test_drum_gpu_vs_cpu_snare_parity() {
         fg_diff < 2e-2 && fg_winner_diff < 2e-2,
         "Multi-Dry FG GPU vs CPU mismatch: fg_diff={fg_diff:.6}, winner_diff={fg_winner_diff:.6}"
     );
+}
+
+#[test]
+fn test_stage6_drum_fine_mod_ring_and_wt_loop_tonal_noise_parity() {
+    let sr = 48000u32;
+    let n_target = 19200usize; // 0.40 s @ 48 kHz
+    let target_sec = n_target as f64 / (sr as f64);
+    let eff_pitch = 60i32;
+    let gate_long = 0.25f64;
+    let gate_short = 0.25f64;
+    let renderer = FastGt2SidRenderer::new(sr, false, 4); // 4x PAL 8580
+    let (gt_hr, _) = compute_physical_gatetimers(4);
+
+    // 1. Smooth filtered-noise cymbal reference (non-looping 0x81 noise + HP filter)
+    let g_smooth = make_drum_genome(
+        &[(0x81, 0xDF)],
+        0x0400,
+        -1,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let hp_filt = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x40, // HP
+        filt_voice_mask: 0x07,
+        filt_cutoff: 0x68,
+        filt_res: 2,
+        ..FilterSpec::default()
+    };
+    let (mut w_smooth, _) = renderer.synthesize_genome_with_len_ex(
+        &g_smooth,
+        eff_pitch,
+        gate_long,
+        1.0,
+        1,
+        Some(&hp_filt),
+        true,
+        true,
+        Some(target_sec + 0.025),
+    );
+    w_smooth.truncate(n_target);
+    let f_smooth = compute_drum_audio_features(&w_smooth, sr);
+    assert!(
+        f_smooth.flatness_body >= 0.20,
+        "expected broadband noise cymbal ref, got flatness_body={}",
+        f_smooth.flatness_body
+    );
+
+    // 2. PERC 51-style tonal<->noise WT loop: [51:D7 21:DC 81:DF], wt_loop=0
+    let g_perc51 = make_drum_genome(
+        &[(0x51, 0xD7), (0x21, 0xDC), (0x81, 0xDF)],
+        0x0400,
+        0,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let (mut w_perc51, _) = renderer.synthesize_genome_with_len_ex(
+        &g_perc51,
+        eff_pitch,
+        gate_long,
+        1.0,
+        1,
+        None,
+        true,
+        true,
+        Some(target_sec + 0.025),
+    );
+    w_perc51.truncate(n_target);
+    let f_perc51 = compute_drum_audio_features(&w_perc51, sr);
+
+    // 3. PERC 53-style F2 portamento-noise WT loop: [81:98 F2:FF 01:80], wt_loop=0 (plus raw [81:CF F2:15 01:80] in parity batch)
+    let g_perc53 = make_drum_genome(
+        &[(0x81, 0x98), (0xF2, 0xFF), (0x01, 0x80)],
+        0x0400,
+        0,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let (mut w_perc53, _) = renderer.synthesize_genome_with_len_ex(
+        &g_perc53,
+        eff_pitch,
+        gate_long,
+        1.0,
+        1,
+        Some(&hp_filt),
+        true,
+        true,
+        Some(target_sec + 0.025),
+    );
+    w_perc53.truncate(n_target);
+    let f_perc53 = compute_drum_audio_features(&w_perc53, sr);
+
+    assert!(
+        f_perc51.fine_mod_ring > f_smooth.fine_mod_ring + 0.08,
+        "PERC 51 tonal<->noise loop must yield higher fine_mod_ring than smooth noise (perc51={}, smooth={})",
+        f_perc51.fine_mod_ring,
+        f_smooth.fine_mod_ring
+    );
+    assert!(
+        f_perc53.fine_mod_ring > f_smooth.fine_mod_ring + 0.04,
+        "PERC 53 F2 portamento-noise loop must yield higher fine_mod_ring than smooth noise (perc53={}, smooth={})",
+        f_perc53.fine_mod_ring,
+        f_smooth.fine_mod_ring
+    );
+
+    // Verify wt_loop >= 0 tonal_noise_pen fix & preserved wt_loop < 0 behavior
+    let g_nonloop_noise_tail = make_drum_genome(
+        &[(0x51, 0xD7), (0x81, 0xDF)],
+        0x0400,
+        -1,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let g_pure_tonal_loop = make_drum_genome(
+        &[(0x51, 0xD7), (0x21, 0xDC)],
+        0x0400,
+        0,
+        0x09,
+        0x09,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let pen_nonloop = compute_drum_tonal_noise_pen(f_smooth.flatness_body, &g_nonloop_noise_tail);
+    let pen_perc51 = compute_drum_tonal_noise_pen(f_smooth.flatness_body, &g_perc51);
+    let pen_pure_loop = compute_drum_tonal_noise_pen(f_smooth.flatness_body, &g_pure_tonal_loop);
+    assert!(pen_nonloop == 0.0, "non-looping WT ending in 0x81 must stay unpenalized, got {pen_nonloop}");
+    assert!(
+        (pen_perc51 - 1.60 * (2.0 / 3.0)).abs() < 1e-5,
+        "PERC 51 2/3 tonal loop must get scaled tonal_noise_pen, got {pen_perc51}"
+    );
+    assert!(
+        (pen_pure_loop - 2.60).abs() < 1e-5,
+        "pure tonal loop must keep full 2.60 tonal_noise_pen, got {pen_pure_loop}"
+    );
+
+    let loss_self = compute_drum_patch_loss(&f_smooth, &f_smooth, Some(&g_smooth));
+    let loss_perc51 = compute_drum_patch_loss(&f_smooth, &f_perc51, Some(&g_perc51));
+    let loss_perc53 = compute_drum_patch_loss(&f_smooth, &f_perc53, Some(&g_perc53));
+    assert!(loss_self < 1e-5);
+    assert!(
+        loss_perc51 > 1.5,
+        "PERC 51 must be strongly penalized (fine_mod_ring + wt_loop tonal_noise_pen), got {loss_perc51}"
+    );
+    assert!(
+        loss_perc53 > 0.3,
+        "PERC 53 F2 portamento-noise loop must be penalized, got {loss_perc53}"
+    );
+
+    // 4. CUDA CPU/GPU 1:1 parity on eval_drum_cands (>= 16 cands)
+    if let Some(cuda) = crate::cuda_backend::require_cuda_engine_or_skip("test_stage6_drum_fine_mod_ring_and_wt_loop_tonal_noise_parity") {
+        assert!(cuda.has_drum_loss_gpu(), "PTX must expose the drum loss GPU kernel");
+        let g_perc53_raw = make_drum_genome(
+                &[(0x81, 0xCF), (0xF2, 0x15), (0x01, 0x80)],
+                0x0400,
+                0,
+                0x09,
+                0x09,
+                gt_hr,
+                1.498,
+                eff_pitch,
+                4,
+            );
+            let mut parity_cands = vec![g_smooth, g_perc51, g_perc53, g_perc53_raw];
+            for k in 0..12u8 {
+                let g_pad = match k % 3 {
+                    0 => make_drum_genome(
+                        &[(0x41, 0xCC), (0x81, 0xD8 + (k & 3))],
+                        0x0400,
+                        0,
+                        0x09,
+                        0x09,
+                        gt_hr,
+                        1.498,
+                        eff_pitch,
+                        4,
+                    ),
+                    1 => make_drum_genome(
+                        &[(0x81, 0x96 + k), (0xF2, 0xE0 + (k & 15)), (0x01, 0x80)],
+                        0x0400,
+                        0,
+                        0x09,
+                        0x09,
+                        gt_hr,
+                        1.498,
+                        eff_pitch,
+                        4,
+                    ),
+                    _ => make_drum_genome(
+                        &[(0x81, 0xD4 + (k & 3)), (0x81, 0xCE)],
+                        0x0400,
+                        -1,
+                        0x09,
+                        0x09,
+                        gt_hr,
+                        1.498,
+                        eff_pitch,
+                        4,
+                    ),
+                };
+                parity_cands.push(g_pad);
+            }
+            let gpu_losses = eval_drum_cands(
+                &parity_cands,
+                None,
+                eff_pitch,
+                gate_long,
+                gate_short,
+                n_target,
+                &f_smooth,
+                &renderer,
+                true,
+            );
+            let jobs: Vec<crate::cuda_backend::GpuNoteJob> = parity_cands
+                .iter()
+                .map(|g| {
+                    let vf = renderer.build_voice_frames_ex(
+                        g,
+                        eff_pitch,
+                        gate_long,
+                        1.0,
+                        1,
+                        true,
+                        Some(target_sec + 0.025),
+                        None,
+                        0.0,
+                    );
+                    let nf = vf.n_frames;
+                    crate::cuda_backend::GpuNoteJob {
+                        frame_ctrl: vf.frame_ctrl,
+                        frame_freq: vf.frame_freq,
+                        frame_pw: vf.frame_pw,
+                        frame_ad: vf.frame_ad,
+                        frame_sr: vf.frame_sr,
+                        frame_cut: vec![0xFF; nf],
+                        frame_res: vec![0; nf],
+                        frame_fmode: vec![0x90; nf],
+                        voice_is_filtered: false,
+                        trim_test_f0: vf.has_test_f0,
+                        ring_mod_ratio: g.ring_mod_ratio,
+                    }
+                })
+                .collect();
+            let nf_max = jobs.iter().map(|j| j.frame_ctrl.len()).max().unwrap_or(1);
+            let n_out = nf_max * renderer.samples_per_frame;
+            let n_eval = (n_target + renderer.samples_per_frame).min(n_out);
+            let (gpu_wavs, _) = cuda
+                .render_fused_batch_ex(
+                    &jobs,
+                    nf_max,
+                    renderer.samples_per_frame,
+                    n_eval,
+                    renderer.sr,
+                    renderer.is_6581,
+                    true,
+                    true,
+                )
+                .expect("render_fused_batch_ex failed");
+            let mut max_loss_diff = 0.0f32;
+            let mut max_e2e_diff = 0.0f32;
+            for (ci, g) in parity_cands.iter().enumerate() {
+                let mut w_gpu = gpu_wavs[ci].clone();
+                w_gpu.truncate(n_target);
+                let gwav_cpu_loss = compute_drum_patch_loss(
+                    &f_smooth,
+                    &compute_drum_audio_features(&w_gpu, sr),
+                    Some(g),
+                );
+                let loss_diff = (gpu_losses[ci] - gwav_cpu_loss).abs();
+                if loss_diff > max_loss_diff {
+                    max_loss_diff = loss_diff;
+                }
+                let cpu_e2e = eval_drum_dual_gate(
+                    g,
+                    None,
+                    eff_pitch,
+                    gate_long,
+                    gate_short,
+                    n_target,
+                    &f_smooth,
+                    &renderer,
+                );
+                let e2e_diff = (gpu_losses[ci] - cpu_e2e).abs();
+                if e2e_diff > max_e2e_diff {
+                    max_e2e_diff = e2e_diff;
+                }
+            }
+            assert!(
+                max_loss_diff < 1e-3,
+                "Stage 6.3 CPU/GPU drum loss parity mismatch: max_loss_diff={max_loss_diff:.6}"
+            );
+            assert!(
+                max_e2e_diff < 2e-2,
+                "Stage 6.3 CPU/GPU e2e eval_drum_cands parity mismatch: max_e2e_diff={max_e2e_diff:.6}"
+            );
+    }
+}
+
+#[test]
+fn test_drum_peak_deficit_preserves_self_loss_and_penalizes_attenuation() {
+    let sr = 48000u32;
+    let n = (0.18 * sr as f32) as usize;
+    let make_wav = |amp: f32| -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                amp * (-t * 24.0).exp() * (2.0 * std::f32::consts::PI * 140.0 * t).sin()
+            })
+            .collect()
+    };
+
+    let f_quiet = compute_drum_audio_features(&make_wav(0.08), sr);
+    let self_quiet = compute_drum_patch_loss(&f_quiet, &f_quiet, None);
+    assert!(self_quiet < 1e-5, "quiet drum self_loss must stay 0, got {self_quiet}");
+
+    let f_loud = compute_drum_audio_features(&make_wav(0.80), sr);
+    let self_loud = compute_drum_patch_loss(&f_loud, &f_loud, None);
+    assert!(self_loud < 1e-5, "loud drum self_loss must stay 0, got {self_loud}");
+
+    let loss_att = compute_drum_patch_loss(&f_loud, &f_quiet, None);
+    let expected = 0.5 * (0.25f32 / f_quiet.peak).ln().powi(2);
+    assert!(
+        (loss_att - expected).abs() < 1e-3,
+        "attenuated drum peak_deficit mismatch: loss={loss_att:.6}, expected={expected:.6}, q_peak={:.6}",
+        f_quiet.peak
+    );
+
+    // Sub-0.25 reference clamps peak_floor to ref_feat.peak (not 0.25).
+    let f_mid_q = compute_drum_audio_features(&make_wav(0.15), sr);
+    let f_tiny = compute_drum_audio_features(&make_wav(0.05), sr);
+    let loss_sub = compute_drum_patch_loss(&f_mid_q, &f_tiny, None);
+    let expected_sub = 0.5 * (f_mid_q.peak / f_tiny.peak).ln().powi(2);
+    assert!(
+        (loss_sub - expected_sub).abs() < 1e-3,
+        "sub-0.25 ref peak_deficit mismatch: loss={loss_sub:.6}, expected={expected_sub:.6}"
+    );
+
+    // Silence must stay strictly worse than a 1e-4 attenuated hit (no inverted sentinel).
+    let f_near_sil = compute_drum_audio_features(&make_wav(1.5e-4), sr);
+    let f_sil = compute_drum_audio_features(&vec![0.0f32; n], sr);
+    let loss_near_sil = compute_drum_patch_loss(&f_loud, &f_near_sil, None);
+    let loss_sil = compute_drum_patch_loss(&f_loud, &f_sil, None);
+    assert!(
+        loss_sil > loss_near_sil,
+        "silence ({loss_sil:.3}) must be worse than near-silent hit ({loss_near_sil:.3})"
+    );
+    assert_eq!(compute_drum_patch_loss(&f_sil, &f_sil, None), 0.0);
+}
+
+#[test]
+fn test_drum_gpu_peak_deficit_quiet_and_silent_ref_parity() {
+    let Some(cuda) = crate::cuda_backend::require_cuda_engine_or_skip("test_drum_gpu_peak_deficit_quiet_and_silent_ref_parity") else {
+        return;
+    };
+    assert!(cuda.has_drum_loss_gpu(), "PTX must expose the drum loss GPU kernel");
+    let sr = 48000u32;
+    let n_target = 15360usize;
+    let eff_pitch = 60i32;
+    let gate_long = 0.14f64;
+    let gate_short = 0.08f64;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    // Quiet reference (peak < 0.25) and completely silent reference (peak == 0.0).
+    let quiet_wav: Vec<f32> = (0..n_target)
+        .map(|i| {
+            let t = i as f32 / sr as f32;
+            0.09 * (-t * 20.0).exp() * (2.0 * PI * 180.0 * t).sin()
+        })
+        .collect();
+    let silent_wav = vec![0.0f32; n_target];
+    let mut cands = Vec::with_capacity(16);
+    // Diverse 16 candidates so eval_drum_cands ALWAYS hits CUDA (>= 16), including:
+    // - [0] silent candidate (control=0x08 test-bit reset, peak == 0.0 -> tests GPU 0.0 / 100.0 sentinel)
+    // - [1] slow-attack attenuated candidate (bypass sanitize_drum_genome's A<=8 clamp so A=0xE=5s
+    //       keeps peak strictly inside [1e-4, rf.peak) over the 0.14s gate -> tests peak_def > 0)
+    // - [2..15] normal loud drum variants
+    cands.push(make_drum_genome(&[(0x08, 0xA0)], 0x0300, -1, 0x00, 0x00, 0, 1.498, eff_pitch, 1));
+    let mut slow_att = make_drum_genome(&[(0x11, 0xA4)], 0x0400, -1, 0x84, 0x00, 0, 1.498, eff_pitch, 1);
+    slow_att.ad = 0xE4;
+    cands.push(slow_att);
+    cands.push(make_drum_genome(&[(0x81, 0xD2)], 0x0500, -1, 0x06, 0x06, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x41, 0xA6), (0x81, 0xCF)], 0x0200, -1, 0x07, 0x07, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x11, 0x90)], 0x0300, -1, 0x0F, 0x00, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD0), (0x41, 0xA6), (0x81, 0xCA)], 0x0580, -1, 0x07, 0x26, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x41, 0xAC), (0x81, 0xCE)], 0x0540, -1, 0x04, 0x04, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD2), (0x11, 0xA8), (0x81, 0xD0)], 0x0500, -1, 0x08, 0x27, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x21, 0xA6), (0x81, 0xD0)], 0x0500, -1, 0x09, 0x19, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD8), (0x41, 0xAE), (0x81, 0xD4)], 0x0380, -1, 0x06, 0x05, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xDF), (0x81, 0xDC)], 0x0400, -1, 0x07, 0x07, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x11, 0xA4)], 0x0400, -1, 0x06, 0x06, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xCF), (0x11, 0xAA), (0x81, 0xD5)], 0x0400, -1, 0x06, 0x08, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xD6)], 0x0400, -1, 0x05, 0x05, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xC8), (0x81, 0xCE), (0x81, 0xD3)], 0x0400, -1, 0x07, 0x46, 0, 1.498, eff_pitch, 1));
+    cands.push(make_drum_genome(&[(0x81, 0xCE), (0x51, 0xAA), (0x81, 0xD6)], 0x0500, -1, 0x0A, 0x0A, 0, 1.498, eff_pitch, 1));
+    assert!(cands.len() >= 16);
+
+    for (tag, wav) in [("quiet", &quiet_wav), ("silent", &silent_wav)] {
+        let rf = compute_drum_audio_features(wav, sr);
+        let gpu_losses = eval_drum_cands(&cands, None, eff_pitch, gate_long, gate_short, n_target, &rf, &renderer, true);
+        let mut saw_sentinel = false;
+        let mut saw_attenuated = false;
+        let mut c1_peak = 0.0f32;
+        for (ci, g) in cands.iter().enumerate() {
+            let cpu_l = eval_drum_dual_gate(g, None, eff_pitch, gate_long, gate_short, n_target, &rf, &renderer);
+            if tag == "quiet" && (cpu_l - 100.0).abs() < 1e-4 {
+                saw_sentinel = true;
+            }
+            if tag == "silent" && cpu_l.abs() < 1e-4 {
+                saw_sentinel = true;
+            }
+            if tag == "quiet" && ci == 1 {
+                let target_sec = n_target as f64 / (sr as f64);
+                let (dry, n_fr, has_t0, _) = renderer.synthesize_prefilter_dry_with_len_ex(
+                    g, eff_pitch, gate_long, 1.0, 1, true, true, Some(target_sec + 0.025));
+                let mut cw = renderer.apply_filter_to_dry_ex(&dry, n_fr, has_t0, None, g.role_ch, true, true, eff_pitch);
+                cw.truncate(n_target);
+                c1_peak = cw.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
+                if c1_peak >= 1e-4 && c1_peak < rf.peak {
+                    saw_attenuated = true;
+                }
+            }
+            assert!(gpu_losses[ci].is_finite(), "{tag} c={ci}: GPU loss not finite");
+            assert!(
+                (gpu_losses[ci] - cpu_l).abs() < 2e-2,
+                "{tag} c={ci}: GPU={} vs CPU={} diff={}",
+                gpu_losses[ci],
+                cpu_l,
+                (gpu_losses[ci] - cpu_l).abs()
+            );
+        }
+        assert!(saw_sentinel, "{tag}: expected silent candidate sentinel to trigger");
+        if tag == "quiet" {
+            assert!(saw_attenuated, "quiet: expected slow-attack candidate 1e-4 <= peak={c1_peak:.5} < rf.peak={:.4}", rf.peak);
+        }
+    }
+}
+
+#[test]
+fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
+    fn build_gpu_job(
+        renderer: &FastGt2SidRenderer,
+        g: &SidGenome,
+        filt: Option<&FilterSpec>,
+        pitch: i32,
+        gate: f64,
+        n_target: usize,
+    ) -> (crate::cuda_backend::GpuNoteJob, usize) {
+        let mut g_tmp = *g;
+        g_tmp.role_ch = 2;
+        let vf = renderer.build_voice_frames_ex(
+            &g_tmp,
+            pitch,
+            gate,
+            1.0,
+            1,
+            true,
+            Some(n_target as f64 / renderer.sr as f64 + 0.025),
+            None,
+            0.0,
+        );
+        let nf = vf.n_frames;
+        let voice_bit = 1u8 << (g_tmp.role_ch & 0x07);
+        let voice_is_filtered = filt.is_some_and(|sf| {
+            crate::sid_model::filter_is_active_for_voice_bit(sf, voice_bit)
+        });
+        let (frame_cut, frame_res, mut frame_fmode) = if voice_is_filtered {
+            renderer.compute_filter_frames_raw(filt, nf, pitch)
+        } else {
+            (vec![0xFF; nf], vec![0; nf], vec![0x90; nf])
+        };
+        if voice_is_filtered {
+            crate::sid_model::normalize_fmode_for_single_voice(&mut frame_fmode, voice_bit);
+        }
+        let job = crate::cuda_backend::GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut,
+            frame_res,
+            frame_fmode,
+            voice_is_filtered,
+            trim_test_f0: vf.has_test_f0,
+            ring_mod_ratio: g_tmp.ring_mod_ratio,
+        };
+        (job, nf)
+    }
+
+    fn assert_gpu_batch_parity(
+        cuda: &crate::cuda_backend::CudaResidEngine,
+        renderer: &FastGt2SidRenderer,
+        cands: &[SidGenome],
+        filt: Option<&FilterSpec>,
+        pitch: i32,
+        gate: f64,
+        n_target: usize,
+        ref_feat: &DrumAudioFeatures,
+        label: &str,
+    ) {
+        let built: Vec<(crate::cuda_backend::GpuNoteJob, usize)> = cands
+            .iter()
+            .map(|g| build_gpu_job(renderer, g, filt, pitch, gate, n_target))
+            .collect();
+        let nf_max = built.iter().map(|(_, nf)| *nf).max().unwrap_or(1);
+        let jobs: Vec<crate::cuda_backend::GpuNoteJob> =
+            built.into_iter().map(|(j, _)| j).collect();
+        let n_out = nf_max * renderer.samples_per_frame;
+        assert!(n_out >= n_target, "{label}: n_out={n_out} < n_target={n_target}");
+        let n_eval = (n_target + renderer.samples_per_frame).min(n_out);
+        let aa_decim = renderer.sr >= 44100;
+        let ref_h = cuda
+            .upload_drum_ref_features(std::slice::from_ref(ref_feat), renderer.sr, n_target)
+            .expect("upload_drum_ref_features must succeed on GPU (no silent fallback)");
+        let gpu_losses = cuda
+            .render_fused_drum_losses_batch_ex(
+                &jobs,
+                &ref_h,
+                cands,
+                nf_max,
+                renderer.samples_per_frame,
+                n_eval,
+                renderer.sr,
+                renderer.is_6581,
+                aa_decim,
+                true,
+            )
+            .expect("render_fused_drum_losses_batch_ex must succeed on GPU (no silent fallback)");
+
+        let mut max_diff = 0.0f32;
+        for (ci, g) in cands.iter().enumerate() {
+            let cpu_l = crate::drums::features::eval_drum_at_gate(g, filt, pitch, gate, n_target, ref_feat, renderer);
+            let diff = (gpu_losses[ci] - cpu_l).abs();
+            if diff > max_diff {
+                max_diff = diff;
+            }
+            assert!(
+                diff < 1e-2,
+                "{label} cand {ci}: GPU={} vs CPU={} diff={diff}",
+                gpu_losses[ci],
+                cpu_l
+            );
+        }
+        assert!(max_diff < 1e-2, "{label}: max CPU/GPU diff too high: {max_diff}");
+    }
+
+    let sr = 22050u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 4);
+    let (gt_hr, _) = compute_physical_gatetimers(4);
+    let eff_pitch = 51;
+    let gate_long = 0.14;
+    // 1.25 s => 250 5ms frames (> previous 128-frame / 640 ms cap)
+    let n_target = (1.25 * sr as f64) as usize;
+    let target_sec = n_target as f64 / sr as f64;
+
+    let mut bphp_filt = FilterSpec::default();
+    bphp_filt.filt_enabled = 1;
+    bphp_filt.filt_mode = 0xE0;
+    bphp_filt.filt_cutoff = 0x96;
+    bphp_filt.filt_res = 4;
+    bphp_filt.filt_voice_mask = 0x07;
+
+    let mut perc51_filt = bphp_filt;
+    perc51_filt.filt_res = 6;
+    perc51_filt.filt_env_start = 54;
+    perc51_filt.filt_env_ticks = 8;
+    perc51_filt.filt_env_step = 12;
+
+    // 1. Clean broadband noise ride reference (non-looping attack ping + noise)
+    let g_clean = make_drum_genome(
+        &[(0x51, 0xDF), (0x81, 0xDF)],
+        0x0400,
+        -1,
+        0x0B,
+        0x0B,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        4,
+    );
+    let (mut w_clean, _) = renderer.synthesize_genome_with_len_ex(
+        &g_clean, eff_pitch, gate_long, 1.0, 1, Some(&bphp_filt), true, false, Some(target_sec + 0.025),
+    );
+    w_clean.truncate(n_target);
+    let f_clean = compute_drum_audio_features(&w_clean, sr);
+
+    // 2. Exact 4x-multispeed 2-step tonal<->noise loop (10 ms period = 100 Hz, invisible to 10 ms hop!)
+    let g_loop100 = make_drum_genome(
+        &[(0x51, 0xDF), (0x51, 0xD8), (0x81, 0xDE)],
+        0x047A,
+        1,
+        0x0C,
+        0x0A,
+        gt_hr,
+        1.681,
+        eff_pitch,
+        4,
+    );
+    let (mut w_loop100, _) = renderer.synthesize_genome_with_len_ex(
+        &g_loop100, eff_pitch, gate_long, 1.0, 1, Some(&perc51_filt), true, false, Some(target_sec + 0.025),
+    );
+    w_loop100.truncate(n_target);
+    let f_loop100 = compute_drum_audio_features(&w_loop100, sr);
+
+    // 3. Low-frequency kick must produce zero hf5_chatter (no 5 ms phase-aliasing false positive)
+    let g_kick = make_drum_genome(
+        &[(0x11, 0x94), (0xF2, 0x18)],
+        0x0400,
+        -1,
+        0x06,
+        0x04,
+        gt_hr,
+        1.498,
+        36,
+        4,
+    );
+    let (mut w_kick, _) = renderer.synthesize_genome_with_len_ex(
+        &g_kick, 36, gate_long, 1.0, 1, None, true, false, Some(target_sec + 0.025),
+    );
+    w_kick.truncate(n_target);
+    let f_kick = compute_drum_audio_features(&w_kick, sr);
+
+    assert!(
+        f_kick.hf5_chatter == 0.0,
+        "Low-frequency kick must have zero hf5_chatter, got {}",
+        f_kick.hf5_chatter
+    );
+    assert!(
+        f_loop100.hf5_chatter > f_clean.hf5_chatter + 0.30,
+        "100 Hz 2-step WT loop must trigger hf5_chatter (loop100={}, clean={})",
+        f_loop100.hf5_chatter,
+        f_clean.hf5_chatter
+    );
+    assert!(
+        f_loop100.short_flat_p20 + 0.15 < f_clean.short_flat_p20,
+        "100 Hz 2-step WT loop must drop short_flat_p20 (loop100={}, clean={})",
+        f_loop100.short_flat_p20,
+        f_clean.short_flat_p20
+    );
+
+    // Verify self-loss is zero and hf5/short_flat penalties are active even with fmr isolated
+    let self_loss = compute_drum_patch_loss(&f_clean, &f_clean, None);
+    assert!(self_loss < 1e-5, "Self-loss must remain zero, got {self_loss}");
+    let mut f_loop_no_fmr = f_loop100.clone();
+    f_loop_no_fmr.fine_mod_ring = f_clean.fine_mod_ring;
+    let mut f_loop_clean_hf5 = f_loop_no_fmr.clone();
+    f_loop_clean_hf5.hf5_chatter = f_clean.hf5_chatter;
+    f_loop_clean_hf5.short_flat_p20 = f_clean.short_flat_p20;
+    let isolated_hf5_sf_delta = compute_drum_patch_loss(&f_clean, &f_loop_no_fmr, Some(&g_loop100))
+        - compute_drum_patch_loss(&f_clean, &f_loop_clean_hf5, Some(&g_loop100));
+    assert!(
+        isolated_hf5_sf_delta > 1.5,
+        "hf5_chatter + short_flat_p20 alone must add strong penalty, got {isolated_hf5_sf_delta}"
+    );
+
+    // Verify continuous ramp around short_flat_p20 = 0.14 (no discontinuity)
+    let mut r_lo = f_clean.clone();
+    r_lo.flatness_body = 0.30;
+    r_lo.short_flat_p20 = 0.1399;
+    let mut r_hi = r_lo.clone();
+    r_hi.short_flat_p20 = 0.1401;
+    let mut c_zero = r_lo.clone();
+    c_zero.short_flat_p20 = 0.0;
+    let jump = (compute_drum_patch_loss(&r_hi, &c_zero, None)
+        - compute_drum_patch_loss(&r_lo, &c_zero, None))
+    .abs();
+    assert!(jump < 0.02, "short_flat_p20 ramp must be continuous at 0.14, got jump={jump}");
+
+    // 4. Direct GPU parity (no silent CPU fallback) across 1.25 s, perc51_filt, kick, short edge, and 48 kHz
+    if let Some(cuda) = crate::cuda_backend::require_cuda_engine_or_skip(
+        "test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity",
+    ) {
+        assert!(cuda.has_drum_loss_gpu(), "PTX must expose drum loss GPU kernel");
+        let mut cands = vec![g_clean, g_loop100, g_kick];
+        for k in 0..13u8 {
+            let g_pad = match k % 3 {
+                0 => make_drum_genome(&[(0x81, 0xD2 + (k & 7))], 0x0400, -1, 0x09, 0x09, gt_hr, 1.498, eff_pitch, 4),
+                1 => make_drum_genome(&[(0x41, 0xDC), (0x21, 0xDA), (0x81, 0xD8)], 0x0400, 1, 0x09, 0xAA, gt_hr, 1.498, eff_pitch, 4),
+                _ => make_drum_genome(&[(0x51, 0xD8), (0x81, 0xDC)], 0x0400, -1, 0x0A, 0x08, gt_hr, 1.498, eff_pitch, 4),
+            };
+            cands.push(g_pad);
+        }
+
+        // a) perc51_filt over 1.25 s (250 5ms frames)
+        assert_gpu_batch_parity(
+            cuda, &renderer, &cands, Some(&perc51_filt), eff_pitch, gate_long, n_target, &f_clean,
+            "sr22050_perc51_filt_1.25s",
+        );
+        // b) unfiltered kick (hf5_chatter == 0.0)
+        assert_gpu_batch_parity(
+            cuda, &renderer, &[g_kick], None, 36, gate_long, (1.0 * sr as f64) as usize, &f_kick,
+            "sr22050_kick_unfilt",
+        );
+        // c) short edge case (n_frames <= 7)
+        let n_short = (0.030 * sr as f64) as usize;
+        let f_short = compute_drum_audio_features(&w_clean[..n_short], sr);
+        assert_eq!(f_short.hf5_chatter, 0.0);
+        assert_eq!(f_short.short_flat_p20, 0.0);
+        assert_gpu_batch_parity(
+            cuda, &renderer, &[g_clean, g_loop100], Some(&bphp_filt), eff_pitch, gate_long, n_short, &f_short,
+            "sr22050_short_edge",
+        );
+        // d) second sample rate (48 kHz, hop5 = 240)
+        let sr48 = 48000u32;
+        let renderer48 = FastGt2SidRenderer::new(sr48, false, 4);
+        let n_48 = (0.90 * sr48 as f64) as usize;
+        let (mut w_clean48, _) = renderer48.synthesize_genome_with_len_ex(
+            &g_clean, eff_pitch, gate_long, 1.0, 1, Some(&bphp_filt), true, true, Some(0.925),
+        );
+        w_clean48.truncate(n_48);
+        let f_clean48 = compute_drum_audio_features(&w_clean48, sr48);
+        assert_gpu_batch_parity(
+            cuda, &renderer48, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, gate_long, n_48, &f_clean48,
+            "sr48000_perc51_filt",
+        );
+        // e) long tail exceeding DRUM_MAX_HF5_FRAMES (1.80 s = 360 raw 5ms frames, capped at 320)
+        let n_cap = (1.80 * sr as f64) as usize;
+        let (mut w_clean_cap, _) = renderer.synthesize_genome_with_len_ex(
+            &g_clean, eff_pitch, 1.70, 1.0, 1, Some(&bphp_filt), true, true, Some(1.80),
+        );
+        w_clean_cap.truncate(n_cap);
+        let f_clean_cap = compute_drum_audio_features(&w_clean_cap, sr);
+        assert_gpu_batch_parity(
+            cuda, &renderer, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 1.70, n_cap, &f_clean_cap,
+            "sr22050_hf5_cap_320",
+        );
+        // f) 96 kHz sample rate (hop5 = 480, hf5_win = 512)
+        let sr96 = 96000u32;
+        let renderer96 = FastGt2SidRenderer::new(sr96, false, 4);
+        let n_96 = (0.20 * sr96 as f64) as usize;
+        let (mut w_clean96, _) = renderer96.synthesize_genome_with_len_ex(
+            &g_clean, eff_pitch, 0.16, 1.0, 1, Some(&bphp_filt), true, true, Some(0.22),
+        );
+        w_clean96.truncate(n_96);
+        let f_clean96 = compute_drum_audio_features(&w_clean96, sr96);
+        assert_gpu_batch_parity(
+            cuda, &renderer96, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 0.16, n_96, &f_clean96,
+            "sr96000_perc51_filt",
+        );
+    }
 }

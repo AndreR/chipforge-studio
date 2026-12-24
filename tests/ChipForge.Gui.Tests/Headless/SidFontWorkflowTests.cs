@@ -163,7 +163,10 @@ public sealed class SidFontWorkflowTests : IDisposable
             sf.AuditionTestMelody();
             Dispatcher.UIThread.RunJobs();
 
-            Assert.NotNull(win.CaptureRenderedFrame());
+            Assert.False(sf.HasPacks);
+            Assert.Empty(sf.LoadedPacks);
+            Assert.Null(sf.SelectedEntry);
+            Assert.Null(sf.ActiveTier);
         }
         finally
         {
@@ -588,21 +591,34 @@ public sealed class SidFontWorkflowTests : IDisposable
         using var _ = new SettingsBackupScope();
         string sidFontPath = Path.Combine(_tempDir, "workflow_test.sidfont");
         var pack = BuildSyntheticPack();
+        var updatedEntry0Cells = new List<SidFontCell>(pack.Bank.Entries[0].Cells.Count);
         foreach (var cell in pack.Bank.Entries[0].Cells)
         {
-            if (cell.Tiers.Count == 0 || cell.Tiers[0].Layers.Count == 0) continue;
+            if (cell.Tiers.Count == 0 || cell.Tiers[0].Layers.Count == 0)
+            {
+                updatedEntry0Cells.Add(cell);
+                continue;
+            }
             var cross2vLayer0 = cell.Tiers[0].Layers[0];
             var cross2vLayer1 = cross2vLayer0 with { DetuneCents = 6f, LayerVol = 13 };
-            cell.Tiers.Add(new SidFontTier
+            updatedEntry0Cells.Add(cell with
             {
-                Kind = SidFontTierKinds.CrossSid2v,
-                Voices = 2,
-                Chips = ["8580", "8580"],
-                NeedsFilter = true,
-                Loss = 0.08f,
-                Layers = [cross2vLayer0, cross2vLayer1],
+                Tiers =
+                [
+                    .. cell.Tiers,
+                    new SidFontTier
+                    {
+                        Kind = SidFontTierKinds.CrossSid2v,
+                        Voices = 2,
+                        Chips = ["8580", "8580"],
+                        NeedsFilter = true,
+                        Loss = 0.08f,
+                        Layers = [cross2vLayer0, cross2vLayer1],
+                    },
+                ],
             });
         }
+        pack.Bank.Entries[0] = pack.Bank.Entries[0] with { Cells = updatedEntry0Cells };
         pack.Bank.Entries.Add(new SidFontEntry
         {
             Id = "gm:040",
@@ -837,7 +853,7 @@ public sealed class SidFontWorkflowTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "c166_slot_audition.mid");
-        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580_4x.sidfont");
+        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580.sidfont");
         Assert.True(File.Exists(sfPath), $"Missing SidFont pack: {sfPath}");
 
         PreviewAudioService.ClearSidInstruments();
@@ -855,7 +871,8 @@ public sealed class SidFontWorkflowTests : IDisposable
 
             var sf = SidFontArchive.Load(sfPath);
             var violin = sf.Bank.Entries.First(e => e.Id == "gm:040").Cells.SelectMany(c => c.Tiers).First(t => t.Layers.Count == 1);
-            var oboe2v = sf.Bank.Entries.First(e => e.Id == "gm:068").Cells.SelectMany(c => c.Tiers).First(t => t.Layers.Count == 2);
+            var oboe2v = sf.Bank.Entries.First(e => e.Id == "gm:068").Cells.SelectMany(c => c.Tiers)
+                .First(t => t.Layers.Count == 2 && t.Layers.All(l => l.LayerVol >= 8));
             var violinDef = PreviewAudioService.ImportOrReplaceFromSidFontTier(violin, "Violin")!;
             var oboeDef = PreviewAudioService.ImportOrReplaceFromSidFontTier(oboe2v, "Oboe")!;
             vm.Synth.RefreshInstruments();
@@ -903,7 +920,7 @@ public sealed class SidFontWorkflowTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "c166_delete_import.mid");
-        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580_4x.sidfont");
+        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580.sidfont");
         Assert.True(File.Exists(sfPath), $"Missing SidFont pack: {sfPath}");
 
         PreviewAudioService.ClearSidInstruments();
@@ -992,15 +1009,20 @@ public sealed class SidFontWorkflowTests : IDisposable
             Assert.True(PreviewAudioService.GetStatus().IsPlaying);
 
             var tl = PreviewAudioService.LastPreviewTimeline;
+            var oboeL0Ids = PreviewAudioService.LastSidInstruments
+                .Where(i => i.Id == oboeId || i.BakedFromInstId == oboeId)
+                .Select(i => i.Id)
+                .ToHashSet();
+            oboeL0Ids.Add(oboeId);
             var oboeSubIds = PreviewAudioService.LastSidInstruments
                 .Where(i => i.Id == oboeSubId || i.BakedFromInstId == oboeSubId)
                 .Select(i => i.Id)
                 .ToHashSet();
             oboeSubIds.Add(oboeSubId);
-            int oboeL0 = tl.Count(n => n.SidInstId == oboeId);
+            int oboeL0 = tl.Count(n => oboeL0Ids.Contains(n.SidInstId));
             int oboeL1 = tl.Count(n => oboeSubIds.Contains(n.SidInstId));
             Assert.Contains(tl, n => n.SidInstId == violinId);
-            Assert.True(oboeL0 >= 30, $"Expected >=30 Oboe L0 (#{oboeId}) notes, got {oboeL0}");
+            Assert.True(oboeL0 >= 30, $"Expected >=30 Oboe L0 (#{oboeId}, incl. baked/dry variants) notes, got {oboeL0}");
             Assert.True(oboeL1 >= 30, $"Expected >=30 Oboe L1 (#{oboeSubId}) notes (including slurs), got {oboeL1}");
 
             // Step 6c: Deleting Oboe makes slot audition fail validation consistently with full Play
@@ -1025,7 +1047,7 @@ public sealed class SidFontWorkflowTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = WriteDeterministicMultiTrackMidi(_tempDir, "archive_roundtrip.mid");
-        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580_4x.sidfont");
+        string sfPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "sidfonts", "Default_GM_8580.sidfont");
         string projPath = Path.Combine(_tempDir, "my_song.chipforge");
         Assert.True(File.Exists(sfPath), $"Missing SidFont pack: {sfPath}");
 

@@ -154,11 +154,16 @@ public static partial class MidiParser
         return (origAuthor, origCr, origYear);
     }
 
+    /// <summary>Maximum length of the author / copyright fields of a GoatTracker song header.</summary>
+    private const int SongHeaderFieldMaxChars = 31;
+
+    /// <summary>
+    /// Author and copyright for the song header, taken exclusively from the MIDI file's own metadata
+    /// (copyright text, composer / "composed by" meta text, year). Nothing is derived from the file name and no
+    /// arranger is injected; missing information stays empty.
+    /// </summary>
     public static (string Author, string Copyright) ExtractMidiAuthorship(string midiPath)
     {
-        string fname = Path.GetFileName(midiPath);
-        string lowName = fname.ToLowerInvariant();
-
         string? metaAuthor = null;
         string? metaCr = null;
         string? metaYear = null;
@@ -168,166 +173,27 @@ public static partial class MidiParser
             {
                 (metaAuthor, metaCr, metaYear) = ExtractMidiMetadataFromFile(midiPath);
             }
-            catch
+            catch (Exception)
             {
-                // Ignore metadata parse errors
+                // Metadata is optional: any parse failure leaves the song header author / copyright empty
+                // (the notes themselves are parsed, and validated, separately by ParseMidiFull).
             }
         }
 
-        string? origAuthor = null;
-        string? origCr = null;
+        string author = Truncate(metaAuthor, SongHeaderFieldMaxChars);
 
-        if (ContainsAny(lowName, "country manor", "cavalry", "in the begin", "fight 2", "daydream", "anno 1602", "pitzer"))
-        {
-            origAuthor = "Markus Pitzer";
-            origCr = "1998 Sunflowers";
-        }
-        else if (ContainsAny(lowName, "som_maintheme", "som_pureland", "som_underworld", "secret of mana", "one_of_them_is_hope"))
-        {
-            origAuthor = "Hiroki Kikuta";
-            origCr = "1993 Square";
-        }
-        else if (lowName.Contains("settlers", StringComparison.Ordinal) || SettlersRegex().IsMatch(lowName))
-        {
-            origAuthor = "Haiko Ruttmann";
-            origCr = "1996 BlueByte";
-        }
-        else if (ContainsAny(lowName, "dhalsim", "honda", "street_fighter", "sf2"))
-        {
-            origAuthor = "Yoko Shimomura";
-            origCr = "1991 Capcom";
-        }
-        else if (lowName.Contains("arcadelt", StringComparison.Ordinal))
-        {
-            origAuthor = "Jacob Arcadelt";
-        }
-        else if (lowName.Contains("bruckner", StringComparison.Ordinal))
-        {
-            origAuthor = "Anton Bruckner";
-        }
-        else if (lowName.Contains("wolkenstein", StringComparison.Ordinal))
-        {
-            origAuthor = "O. v. Wolkenstein";
-        }
-        else if (lowName.Contains("machaut", StringComparison.Ordinal))
-        {
-            origAuthor = "G. de Machaut";
-        }
-        else if (lowName.Contains("philippe-de-vitry", StringComparison.Ordinal) || lowName.Contains("vitry", StringComparison.Ordinal))
-        {
-            origAuthor = "Philippe de Vitry";
-        }
-        else if (lowName.Contains("isaac", StringComparison.Ordinal))
-        {
-            origAuthor = "Heinrich Isaac";
-            origCr = "Curtis Clark";
-        }
-        else if (ContainsAny(lowName, "quite noble festivities", "suess") || SssRegex().IsMatch(lowName))
-        {
-            origAuthor = "Y.Süss & R.Birner";
-        }
-        else if (ContainsAny(lowName, "rule the world", "glante", "glnte"))
-        {
-            origAuthor = "Håkan Glänte";
-        }
-        else if (ContainsAny(lowName, "palaestinalied", "walther"))
-        {
-            origAuthor = "W. v. d. Vogelweide";
-        }
-        else if (ContainsAny(lowName, "cantiga", "alfonso") || CantigaRegex().IsMatch(lowName))
-        {
-            origAuthor = "Alfonso X";
-        }
-        else
-        {
-            if (!string.IsNullOrEmpty(metaAuthor))
-                origAuthor = metaAuthor;
-            if (!string.IsNullOrEmpty(metaCr))
-                origCr = (metaYear is not null ? $"{metaYear} " : "") + metaCr;
-            else if (!string.IsNullOrEmpty(metaYear))
-                origCr = metaYear;
-        }
+        string origCr = !string.IsNullOrEmpty(metaCr)
+            ? (metaYear is not null ? $"{metaYear} " : "") + metaCr
+            : metaYear ?? string.Empty;
+        string copyright = Truncate(origCr, SongHeaderFieldMaxChars);
 
-        if (string.IsNullOrEmpty(origAuthor))
-        {
-            var mArr = ArrangedByRegex().Match(fname);
-            if (mArr.Success)
-            {
-                origAuthor = mArr.Groups[1].Value.Trim();
-            }
-            else if (fname.Contains(" - ", StringComparison.Ordinal))
-            {
-                string prefix = fname.Split(" - ", 2)[0].Trim();
-                if (prefix.Length is >= 3 and <= 20 &&
-                    !DigitsOnlyRegex().IsMatch(prefix) &&
-                    !ContainsAny(prefix.ToLowerInvariant(), "anno", "c64", "track"))
-                {
-                    origAuthor = prefix;
-                }
-            }
-        }
+        return (author, copyright);
+    }
 
-        const string arrSuffix = " / Arr. A. Reichelt";
-        const string arrSuffixShort = " / Arr. A.Reichelt";
-
-        string author;
-        if (!string.IsNullOrEmpty(origAuthor))
-        {
-            string full = $"{origAuthor}{arrSuffix}";
-            if (full.Length <= 31)
-            {
-                author = full;
-            }
-            else
-            {
-                string full2 = $"{origAuthor}{arrSuffixShort}";
-                if (full2.Length <= 31)
-                {
-                    author = full2;
-                }
-                else
-                {
-                    string[] parts = origAuthor.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                    if (parts.Length >= 2)
-                    {
-                        string shortOrig = $"{parts[0][0]}. {string.Join(" ", parts.Skip(1))}";
-                        string full3 = $"{shortOrig}{arrSuffixShort}";
-                        author = full3.Length <= 31 ? full3 : full3[..31];
-                    }
-                    else
-                    {
-                        author = full2[..31];
-                    }
-                }
-            }
-        }
-        else
-        {
-            author = "Andre Reichelt";
-        }
-
-        string copyrightStr;
-        if (!string.IsNullOrEmpty(origCr))
-        {
-            string[] words = origCr.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            string cTag;
-            if (words.Length >= 2 && words[0].All(char.IsAsciiDigit))
-            {
-                string compName = words[1].Length > 6 ? words[1][..6] : words[1];
-                cTag = $"{words[0]} {compName}" + (words[1].Length > 6 ? "." : "");
-            }
-            else
-            {
-                cTag = (origCr.Length > 12 ? origCr[..12] : origCr).Trim();
-            }
-            copyrightStr = cTag.Length > 31 ? cTag[..31] : cTag;
-        }
-        else
-        {
-            copyrightStr = string.Empty;
-        }
-
-        return (author, copyrightStr);
+    private static string Truncate(string? text, int maxChars)
+    {
+        string t = (text ?? string.Empty).Trim();
+        return t.Length > maxChars ? t[..maxChars].TrimEnd() : t;
     }
 
     [GeneratedRegex(@"\b(19\d\d|20\d\d)\b")]
@@ -338,19 +204,4 @@ public static partial class MidiParser
 
     [GeneratedRegex(@"\b(?:by|composed by|composer:)\s+([A-Za-z0-9_\-\.\s&]{3,25})", RegexOptions.IgnoreCase)]
     private static partial Regex ComposedByRegex();
-
-    [GeneratedRegex(@"(?:^|[^a-z0-9])(?:01-intro|02-settlers|03-settlers|04-settlers|05-settlers)(?:[^a-z0-9]|$)")]
-    private static partial Regex SettlersRegex();
-
-    [GeneratedRegex(@"(?:^|[^a-z0-9])sss(?:[^a-z0-9]|$)")]
-    private static partial Regex SssRegex();
-
-    [GeneratedRegex(@"(?:^|[^a-z0-9])c(?:10|42|77|100|119|129|166|193|215|332|353|384)(?:[^a-z0-9]|$)")]
-    private static partial Regex CantigaRegex();
-
-    [GeneratedRegex(@"arranged by\s+([A-Za-z0-9_\-]+)", RegexOptions.IgnoreCase)]
-    private static partial Regex ArrangedByRegex();
-
-    [GeneratedRegex(@"^\d+$")]
-    private static partial Regex DigitsOnlyRegex();
 }
