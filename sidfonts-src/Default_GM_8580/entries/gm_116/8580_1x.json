@@ -5732,6 +5732,79 @@
           "source_updated_utc": "2026-12-11T20:05:14.9316370Z"
         }
       ]
+    },
+    {
+      "register": "mid",
+      "duration": "short",
+      "velocity_band": "soft",
+      "articulation": "legato",
+      "loudness_db": -0.3,
+      "total_restarts": 0,
+      "effort": "studio",
+      "tiers": [
+        {
+          "kind": "dry_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 10.511505,
+          "quality_profile": {
+            "attack_slope_err": 0.3497154,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 1.7838378,
+            "erb_early_sustain": 1.8592771,
+            "erb_late_sustain": 1.8734035,
+            "erb_release": 3.002462,
+            "roughness_excess": 0.108007774,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 2,
+            "pt_rows": 0,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "190402ff000104080001ff001100000000000000000000000000000080000000000000000000000000000000c00801600000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 25,
+                "sr": 4,
+                "gate_timer": 2,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 1,
+                "vib_delay": 4,
+                "vib_cmp": 8,
+                "vib_shift": 0,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 17,
+                    "note": 128
+                  }
+                ],
+                "pt_init": 2240,
+                "pt_att_ticks": 1,
+                "pt_att_delta": 96,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-21T09:04:23.9379558Z"
+        }
+      ]
     }
   ],
   "aliases": {
@@ -5740,42 +5813,6 @@
       "reason": "cross_eval_upgrade",
       "eval_loss": 4.805579,
       "delta_loss": 1.9323084
-    },
-    "high/long/hard/legato": {
-      "target": "high/short/mid/legato",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 4.742948,
-      "delta_loss": 1.3818038
-    },
-    "high/sustained/soft/retrigger": {
-      "target": "high/long/hard/retrigger",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 3.4972053,
-      "delta_loss": -2.9065204
-    },
-    "mid/long/soft/legato": {
-      "target": "high/short/mid/legato",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 4.0051255,
-      "delta_loss": 0.6439812
-    },
-    "mid/sustained/mid/legato": {
-      "target": "high/short/mid/legato",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 5.8333683,
-      "delta_loss": 2.472224
-    },
-    "low/short/mid/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 2.9294167,
-      "delta_loss": 0.056145906
-    },
-    "low/short/mid/legato": {
-      "target": "high/short/mid/legato",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 4.1694307,
-      "delta_loss": 0.8082864
     },
     "low/short/soft/legato": {
       "target": "mid/short/soft/retrigger",
@@ -5824,12 +5861,6 @@
       "reason": "cross_eval_fill",
       "eval_loss": 5.400424,
       "delta_loss": 0.9514904
-    },
-    "mid/short/soft/legato": {
-      "target": "high/short/mid/legato",
-      "reason": "cross_eval_fill",
-      "eval_loss": 1.9828855,
-      "delta_loss": -1.3782588
     },
     "mid/short/mid/retrigger": {
       "target": "high/short/mid/legato",
@@ -5946,5 +5977,5 @@
       "delta_loss": -2.9065197
     }
   },
-  "updated_utc": "2026-12-15T00:27:50.9981790Z"
+  "updated_utc": "2026-12-24T02:22:41.1771793Z"
 }

@@ -1,0 +1,95 @@
+{
+  "cells": [
+    {
+      "register": "any",
+      "duration": "short",
+      "velocity_band": "mid",
+      "articulation": "retrigger",
+      "loudness_db": -2.6,
+      "visual_id": 767,
+      "total_restarts": 0,
+      "effort": "thorough",
+      "tiers": [
+        {
+          "kind": "dry_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 9.817206,
+          "quality_profile": {
+            "attack_slope_err": 0.17521964,
+            "sustain_dropout_frac": 0.1270329,
+            "erb_attack": 1.2440637,
+            "erb_early_sustain": 0.99668175,
+            "erb_late_sustain": 1.0527381,
+            "erb_release": 1.3203714,
+            "roughness_excess": 0.26913875,
+            "dc_drift_excess": 0.13558118,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 6,
+            "pt_rows": 3,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "0745040902000203040500006102f2f5f60000000000000000000000d4809108480000000000000000000000ea03012c0000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 7,
+                "sr": 69,
+                "gate_timer": 4,
+                "first_wave": 9,
+                "role_ch": 2,
+                "has_vib": 0,
+                "vib_delay": 2,
+                "vib_cmp": 3,
+                "vib_shift": 4,
+                "wt_loop": 0,
+                "wt_rows": [
+                  {
+                    "wave": 97,
+                    "note": 212
+                  },
+                  {
+                    "wave": 2,
+                    "note": 128
+                  },
+                  {
+                    "wave": 242,
+                    "note": 145
+                  },
+                  {
+                    "wave": 245,
+                    "note": 8
+                  },
+                  {
+                    "wave": 246,
+                    "note": 72
+                  }
+                ],
+                "pt_init": 1002,
+                "pt_att_ticks": 1,
+                "pt_att_delta": 44,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-23T09:36:23.8511579Z"
+        }
+      ]
+    }
+  ],
+  "updated_utc": "2026-12-24T01:59:32.1212414Z"
+}

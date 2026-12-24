@@ -2430,6 +2430,85 @@
           "origin": "inherited",
           "source_multispeed": 4,
           "source_updated_utc": "2026-12-12T18:10:34.5367867Z"
+        },
+        {
+          "kind": "same_chip_3v",
+          "voices": 3,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": true,
+          "loss": 8.070363,
+          "quality_profile": {
+            "attack_slope_err": 0.2801952,
+            "sustain_dropout_frac": 0.003969475,
+            "erb_attack": 0.58377767,
+            "erb_early_sustain": 0.6104971,
+            "erb_late_sustain": 0.68255556,
+            "erb_release": 1.2372694,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.00421571,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 2,
+            "pt_rows": 0,
+            "ft_rows": 3
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "6f0784ff000000080701ff001100000000000000000000000000000000000000000000000000000000000000400700004004000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 111,
+                "sr": 7,
+                "gate_timer": 132,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 0,
+                "vib_delay": 0,
+                "vib_cmp": 8,
+                "vib_shift": 7,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 17,
+                    "note": 0
+                  }
+                ],
+                "pt_init": 1856,
+                "pt_att_ticks": 0,
+                "pt_att_delta": 0,
+                "pt_lfo_ticks": 64,
+                "pt_lfo_speed": 4,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "filter": {
+                "enabled": 1,
+                "mode": 144,
+                "cutoff": 34,
+                "res": 32,
+                "voice_mask": 7,
+                "env_start": 0,
+                "env_ticks": 0,
+                "env_step": 0,
+                "env_delta": 0,
+                "lfo_ticks": 0,
+                "lfo_speed": 0,
+                "stage2_delay": 0,
+                "stage2_mode": 0,
+                "stage2_cutoff": 0,
+                "stage2_res_mask": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-23T06:45:29.6350486Z"
         }
       ]
     },
@@ -2500,6 +2579,85 @@
           "origin": "inherited",
           "source_multispeed": 4,
           "source_updated_utc": "2026-12-12T18:10:34.5367867Z"
+        },
+        {
+          "kind": "same_chip_3v",
+          "voices": 3,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": true,
+          "loss": 8.070363,
+          "quality_profile": {
+            "attack_slope_err": 0.2801952,
+            "sustain_dropout_frac": 0.003969475,
+            "erb_attack": 0.58377767,
+            "erb_early_sustain": 0.6104971,
+            "erb_late_sustain": 0.68255556,
+            "erb_release": 1.2372694,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.00421571,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 2,
+            "pt_rows": 0,
+            "ft_rows": 3
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "6f0784ff000000080701ff001100000000000000000000000000000000000000000000000000000000000000400700004004000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 111,
+                "sr": 7,
+                "gate_timer": 132,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 0,
+                "vib_delay": 0,
+                "vib_cmp": 8,
+                "vib_shift": 7,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 17,
+                    "note": 0
+                  }
+                ],
+                "pt_init": 1856,
+                "pt_att_ticks": 0,
+                "pt_att_delta": 0,
+                "pt_lfo_ticks": 64,
+                "pt_lfo_speed": 4,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "filter": {
+                "enabled": 1,
+                "mode": 144,
+                "cutoff": 34,
+                "res": 32,
+                "voice_mask": 7,
+                "env_start": 0,
+                "env_ticks": 0,
+                "env_step": 0,
+                "env_delta": 0,
+                "lfo_ticks": 0,
+                "lfo_speed": 0,
+                "stage2_delay": 0,
+                "stage2_mode": 0,
+                "stage2_cutoff": 0,
+                "stage2_res_mask": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-23T06:45:29.6350486Z"
         }
       ]
     },
@@ -4767,43 +4925,7 @@
     }
   ],
   "aliases": {
-    "mid/long/mid/retrigger": {
-      "target": "high/short/hard/retrigger",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 3.3505483,
-      "delta_loss": -0.50512624
-    },
-    "low/short/mid/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.353687,
-      "delta_loss": 2.3841858E-07
-    },
-    "low/short/mid/legato": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.353687,
-      "delta_loss": 2.3841858E-07
-    },
-    "low/short/hard/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.3536866,
-      "delta_loss": -2.3841858E-07
-    },
-    "low/short/hard/legato": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.3536866,
-      "delta_loss": -2.3841858E-07
-    },
     "low/long/soft/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.2087338,
-      "delta_loss": -0.14495301
-    },
-    "low/long/soft/legato": {
       "target": "low/short/soft/retrigger",
       "reason": "cross_eval_fill",
       "eval_loss": 3.2087338,
@@ -4845,12 +4967,6 @@
       "eval_loss": 3.8408678,
       "delta_loss": 0.48718095
     },
-    "low/sustained/mid/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 4.0679016,
-      "delta_loss": 0.7142148
-    },
     "low/sustained/mid/legato": {
       "target": "low/short/soft/retrigger",
       "reason": "cross_eval_fill",
@@ -4869,29 +4985,11 @@
       "eval_loss": 4.0679016,
       "delta_loss": 0.7142148
     },
-    "mid/short/soft/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.820637,
-      "delta_loss": 0.46695018
-    },
     "mid/short/soft/legato": {
       "target": "low/short/soft/retrigger",
       "reason": "cross_eval_fill",
       "eval_loss": 3.820637,
       "delta_loss": 0.46695018
-    },
-    "mid/short/mid/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.8206372,
-      "delta_loss": 0.46695042
-    },
-    "mid/short/mid/legato": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.8206372,
-      "delta_loss": 0.46695042
     },
     "mid/short/hard/retrigger": {
       "target": "high/short/hard/retrigger",
@@ -4916,12 +5014,6 @@
       "reason": "cross_eval_fill",
       "eval_loss": 3.3232524,
       "delta_loss": -0.53242207
-    },
-    "mid/long/mid/legato": {
-      "target": "high/short/hard/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.3505483,
-      "delta_loss": -0.50512624
     },
     "mid/long/hard/retrigger": {
       "target": "high/short/hard/retrigger",
@@ -4959,29 +5051,11 @@
       "eval_loss": 2.799928,
       "delta_loss": -0.55375886
     },
-    "mid/sustained/hard/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 2.799928,
-      "delta_loss": -0.55375886
-    },
-    "mid/sustained/hard/legato": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 2.799928,
-      "delta_loss": -0.55375886
-    },
     "high/short/soft/retrigger": {
       "target": "high/short/hard/retrigger",
       "reason": "cross_eval_fill",
       "eval_loss": 3.9615765,
       "delta_loss": 0.10590196
-    },
-    "high/short/mid/legato": {
-      "target": "high/short/hard/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.9171493,
-      "delta_loss": 0.0614748
     },
     "high/short/hard/legato": {
       "target": "high/short/hard/retrigger",
@@ -4989,31 +5063,13 @@
       "eval_loss": 3.8556745,
       "delta_loss": 0
     },
-    "high/long/soft/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 4.3114185,
-      "delta_loss": 0.9577317
-    },
     "high/long/soft/legato": {
       "target": "low/short/soft/retrigger",
       "reason": "cross_eval_fill",
       "eval_loss": 4.3114185,
       "delta_loss": 0.9577317
     },
-    "high/long/mid/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 4.3114185,
-      "delta_loss": 0.9577317
-    },
     "high/long/mid/legato": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 4.3114185,
-      "delta_loss": 0.9577317
-    },
-    "high/long/hard/retrigger": {
       "target": "low/short/soft/retrigger",
       "reason": "cross_eval_fill",
       "eval_loss": 4.3114185,
@@ -5037,18 +5093,6 @@
       "eval_loss": 3.6522453,
       "delta_loss": 0.29855847
     },
-    "high/sustained/mid/retrigger": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.6522453,
-      "delta_loss": 0.29855847
-    },
-    "high/sustained/mid/legato": {
-      "target": "low/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 3.6522453,
-      "delta_loss": 0.29855847
-    },
     "high/sustained/hard/retrigger": {
       "target": "low/short/soft/retrigger",
       "reason": "cross_eval_fill",
@@ -5062,5 +5106,5 @@
       "delta_loss": 0.29855847
     }
   },
-  "updated_utc": "2026-12-15T00:23:21.6201313Z"
+  "updated_utc": "2026-12-24T01:59:32.1212414Z"
 }

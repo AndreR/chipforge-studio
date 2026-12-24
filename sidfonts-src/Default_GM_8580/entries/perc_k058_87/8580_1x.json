@@ -1,0 +1,136 @@
+{
+  "cells": [
+    {
+      "register": "any",
+      "duration": "short",
+      "velocity_band": "mid",
+      "articulation": "retrigger",
+      "loudness_db": -5.9,
+      "visual_id": 522,
+      "total_restarts": 0,
+      "effort": "thorough",
+      "tiers": [
+        {
+          "kind": "filtered_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": true,
+          "loss": 7.6135883,
+          "quality_profile": {
+            "attack_slope_err": 0.1818269,
+            "sustain_dropout_frac": 0.011377065,
+            "erb_attack": 0.93186617,
+            "erb_early_sustain": 0.9535813,
+            "erb_late_sustain": 0.8190266,
+            "erb_release": 3.8806653,
+            "roughness_excess": 0.0012782051,
+            "dc_drift_excess": 0.1486789,
+            "filter_resonance": 2
+          },
+          "table_cost": {
+            "wt_rows": 12,
+            "pt_rows": 3,
+            "ft_rows": 5
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "029702ff02000003050b01006950f5f5f6f6f601f6f6f10000000000d2b7040104737a8063256400000000003c0501380160000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 2,
+                "sr": 151,
+                "gate_timer": 2,
+                "first_wave": 255,
+                "role_ch": 2,
+                "has_vib": 0,
+                "vib_delay": 0,
+                "vib_cmp": 3,
+                "vib_shift": 5,
+                "wt_loop": 1,
+                "wt_rows": [
+                  {
+                    "wave": 105,
+                    "note": 210
+                  },
+                  {
+                    "wave": 80,
+                    "note": 183
+                  },
+                  {
+                    "wave": 245,
+                    "note": 4
+                  },
+                  {
+                    "wave": 245,
+                    "note": 1
+                  },
+                  {
+                    "wave": 246,
+                    "note": 4
+                  },
+                  {
+                    "wave": 246,
+                    "note": 115
+                  },
+                  {
+                    "wave": 246,
+                    "note": 122
+                  },
+                  {
+                    "wave": 1,
+                    "note": 128
+                  },
+                  {
+                    "wave": 246,
+                    "note": 99
+                  },
+                  {
+                    "wave": 246,
+                    "note": 37
+                  },
+                  {
+                    "wave": 241,
+                    "note": 100
+                  }
+                ],
+                "pt_init": 1340,
+                "pt_att_ticks": 1,
+                "pt_att_delta": 56,
+                "pt_lfo_ticks": 1,
+                "pt_lfo_speed": 96,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "filter": {
+                "enabled": 1,
+                "mode": 144,
+                "cutoff": 86,
+                "res": 2,
+                "voice_mask": 7,
+                "env_start": 246,
+                "env_ticks": 2,
+                "env_step": -64,
+                "env_delta": 0,
+                "lfo_ticks": 0,
+                "lfo_speed": 0,
+                "stage2_delay": 0,
+                "stage2_mode": 0,
+                "stage2_cutoff": 0,
+                "stage2_res_mask": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-23T09:40:01.8689377Z"
+        }
+      ]
+    }
+  ],
+  "updated_utc": "2026-12-24T02:22:41.1771793Z"
+}

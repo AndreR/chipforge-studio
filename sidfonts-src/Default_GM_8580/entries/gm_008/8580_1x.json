@@ -1139,15 +1139,98 @@
           "source_updated_utc": "2026-12-11T17:09:02.3605006Z"
         }
       ]
+    },
+    {
+      "register": "mid",
+      "duration": "short",
+      "velocity_band": "mid",
+      "articulation": "retrigger",
+      "loudness_db": -4.5,
+      "total_restarts": 0,
+      "effort": "exhaustive",
+      "tiers": [
+        {
+          "kind": "dry_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 2.192597,
+          "quality_profile": {
+            "attack_slope_err": 0.38326687,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 1.629052,
+            "erb_early_sustain": 1.3105356,
+            "erb_late_sustain": 1.1785026,
+            "erb_release": 1.0631714,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.0034713275,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 6,
+            "pt_rows": 0,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "1a0c02ff000001080505ff00110202f6f600000000000000000000000080800c0c00000000000000000000005f040e140000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 26,
+                "sr": 12,
+                "gate_timer": 2,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 0,
+                "vib_delay": 1,
+                "vib_cmp": 8,
+                "vib_shift": 5,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 17,
+                    "note": 0
+                  },
+                  {
+                    "wave": 2,
+                    "note": 128
+                  },
+                  {
+                    "wave": 2,
+                    "note": 128
+                  },
+                  {
+                    "wave": 246,
+                    "note": 12
+                  },
+                  {
+                    "wave": 246,
+                    "note": 12
+                  }
+                ],
+                "pt_init": 1119,
+                "pt_att_ticks": 14,
+                "pt_att_delta": 20,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-21T08:33:25.4692590Z"
+        }
+      ]
     }
   ],
   "aliases": {
-    "mid/short/mid/retrigger": {
-      "target": "low/short/mid/retrigger",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 1.329795,
-      "delta_loss": 0.38292414
-    },
     "mid/long/mid/retrigger": {
       "target": "low/long/mid/retrigger",
       "reason": "cross_eval_upgrade",
@@ -1159,12 +1242,6 @@
       "reason": "cross_eval_upgrade",
       "eval_loss": 0.944553,
       "delta_loss": -0.31441605
-    },
-    "low/sustained/soft/retrigger": {
-      "target": "low/sustained/soft/legato",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 1.3618598,
-      "delta_loss": -0.07388532
     },
     "low/short/soft/retrigger": {
       "target": "high/short/soft/legato",
@@ -1201,12 +1278,6 @@
       "reason": "cross_eval_fill",
       "eval_loss": 1.1301706,
       "delta_loss": -0.016044617
-    },
-    "low/long/mid/legato": {
-      "target": "low/long/mid/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 1.1462152,
-      "delta_loss": 0
     },
     "low/long/hard/retrigger": {
       "target": "low/long/mid/retrigger",
@@ -1413,5 +1484,5 @@
       "delta_loss": 0.15363026
     }
   },
-  "updated_utc": "2026-12-15T00:27:50.9981790Z"
+  "updated_utc": "2026-12-24T02:22:41.1771793Z"
 }

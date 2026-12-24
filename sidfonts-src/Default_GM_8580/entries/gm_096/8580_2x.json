@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -1.9,
-      "visual_id": 625,
+      "visual_id": 725,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -243,20 +243,27 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 4.4970737,
-          "loudness_db": -2.6,
-          "spec_delta_db": 35.21,
-          "spec_corr_2d": 0.0956,
-          "cross_eval_matrix": {"high/long/hard/legato": 1.9618415, "high/long/hard/retrigger": 1.9618415, "high/long/mid/legato": 2.161984, "high/long/mid/retrigger": 2.161984, "high/long/soft/legato": 2.469325, "high/long/soft/retrigger": 2.469325, "high/short/hard/legato": 2.4909768, "high/short/hard/retrigger": 2.4909768, "high/short/mid/legato": 2.493543, "high/short/mid/retrigger": 2.493543, "high/short/soft/legato": 2.5280526, "high/short/soft/retrigger": 2.5280526, "high/sustained/hard/legato": 1.1878647, "high/sustained/hard/retrigger": 1.1878647, "high/sustained/mid/legato": 1.5110289, "high/sustained/mid/retrigger": 1.5110289, "high/sustained/soft/legato": 1.7814827, "high/sustained/soft/retrigger": 1.7814827, "low/long/hard/legato": 3.6368864, "low/long/hard/retrigger": 3.6368864, "low/long/mid/legato": 3.6376565, "low/long/mid/retrigger": 3.6376565, "low/long/soft/legato": 3.8442981, "low/long/soft/retrigger": 3.8442981, "low/short/hard/legato": 3.121534, "low/short/hard/retrigger": 3.121534, "low/short/mid/legato": 3.047235, "low/short/mid/retrigger": 3.047235, "low/short/soft/legato": 3.08103, "low/short/soft/retrigger": 3.08103, "low/sustained/hard/legato": 4.0028706, "low/sustained/hard/retrigger": 4.0028706, "low/sustained/mid/legato": 3.960494, "low/sustained/mid/retrigger": 3.960494, "low/sustained/soft/legato": 3.971464, "low/sustained/soft/retrigger": 3.971464, "mid/long/hard/legato": 2.9993374, "mid/long/hard/retrigger": 2.9993374, "mid/long/mid/legato": 2.9967675, "mid/long/mid/retrigger": 2.9967675, "mid/long/soft/legato": 3.1615784, "mid/long/soft/retrigger": 3.1615784, "mid/short/hard/legato": 2.4421003, "mid/short/hard/retrigger": 2.4421003, "mid/short/mid/legato": 2.2580614, "mid/short/mid/retrigger": 2.2580614, "mid/short/soft/legato": 2.2651818, "mid/short/soft/retrigger": 2.2651818, "mid/sustained/hard/legato": 3.0443578, "mid/sustained/hard/retrigger": 3.0443578, "mid/sustained/mid/legato": 3.0345054, "mid/sustained/mid/retrigger": 3.0345054, "mid/sustained/soft/legato": 3.1024375, "mid/sustained/soft/retrigger": 3.1024375},
+          "loss": 3.7097468,
+          "quality_profile": {
+            "attack_slope_err": 0.41008037,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 1.3031632,
+            "erb_early_sustain": 1.345549,
+            "erb_late_sustain": 1.3539515,
+            "erb_release": 1.2882233,
+            "roughness_excess": 0.023517262,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0
+          },
           "table_cost": {
-            "wt_rows": 3,
+            "wt_rows": 4,
             "pt_rows": 0,
             "ft_rows": 0
           },
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "0a6a04ff00010204050200001111000000000000000000000000000000010000000000000000000000000000600602e80a20000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "0a6a04ff00010204050300001104110000000000000000000000000000800100000000000000000000000000600602e80a20000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 10,
                 "sr": 106,
@@ -272,6 +279,10 @@
                   {
                     "wave": 17,
                     "note": 0
+                  },
+                  {
+                    "wave": 4,
+                    "note": 128
                   },
                   {
                     "wave": 17,
@@ -293,7 +304,7 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-11T17:01:05.8015385Z"
+          "source_updated_utc": "2026-12-21T08:30:30.2059811Z"
         },
         {
           "kind": "minimal",
@@ -398,85 +409,74 @@
       "effort": "studio",
       "tiers": [
         {
-          "kind": "filtered_1v",
+          "kind": "dry_1v",
           "voices": 1,
           "chips": [
             "8580"
           ],
-          "needs_filter": true,
-          "loss": 0.9421534,
-          "loudness_db": -3.4,
-          "cross_eval_matrix": {"high/long/hard/legato": 1.1983532, "high/long/hard/retrigger": 1.1983532, "high/long/mid/legato": 1.0617306, "high/long/mid/retrigger": 1.0617306, "high/long/soft/legato": 0.8637982, "high/long/soft/retrigger": 0.8637982, "high/short/hard/legato": 1.3507912, "high/short/hard/retrigger": 1.3507912, "high/short/mid/legato": 1.2069563, "high/short/mid/retrigger": 1.2069563, "high/short/soft/legato": 1.0742885, "high/short/soft/retrigger": 1.0742885, "high/sustained/hard/legato": 0.8421119, "high/sustained/hard/retrigger": 0.8421119, "high/sustained/mid/legato": 0.76599777, "high/sustained/mid/retrigger": 0.76599777, "high/sustained/soft/legato": 0.6811629, "high/sustained/soft/retrigger": 0.6811629, "low/long/hard/legato": 4.4298425, "low/long/hard/retrigger": 4.4298425, "low/long/mid/legato": 4.4387383, "low/long/mid/retrigger": 4.4387383, "low/long/soft/legato": 4.458977, "low/long/soft/retrigger": 4.458977, "low/short/hard/legato": 2.9839547, "low/short/hard/retrigger": 2.9839547, "low/short/mid/legato": 2.9802172, "low/short/mid/retrigger": 2.9802172, "low/short/soft/legato": 2.9920285, "low/short/soft/retrigger": 2.9920285, "low/sustained/hard/legato": 3.7346811, "low/sustained/hard/retrigger": 3.7346811, "low/sustained/mid/legato": 3.7405686, "low/sustained/mid/retrigger": 3.7405686, "low/sustained/soft/legato": 3.7491176, "low/sustained/soft/retrigger": 3.7491176, "mid/long/hard/legato": 2.7339475, "mid/long/hard/retrigger": 2.7339475, "mid/long/mid/legato": 2.6548219, "mid/long/mid/retrigger": 2.6548219, "mid/long/soft/legato": 2.6252298, "mid/long/soft/retrigger": 2.6252298, "mid/short/hard/legato": 2.938671, "mid/short/hard/retrigger": 2.938671, "mid/short/mid/legato": 2.7917845, "mid/short/mid/retrigger": 2.7917845, "mid/short/soft/legato": 2.797569, "mid/short/soft/retrigger": 2.797569, "mid/sustained/hard/legato": 2.1675267, "mid/sustained/hard/retrigger": 2.1675267, "mid/sustained/mid/legato": 2.1698396, "mid/sustained/mid/retrigger": 2.1698396, "mid/sustained/soft/legato": 2.1882584, "mid/sustained/soft/retrigger": 2.1882584},
+          "needs_filter": false,
+          "loss": 3.1790957,
+          "quality_profile": {
+            "attack_slope_err": 0.3569529,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 1.4920548,
+            "erb_early_sustain": 1.4960588,
+            "erb_late_sustain": 1.4903898,
+            "erb_release": 1.3123707,
+            "roughness_excess": 0.023527544,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0
+          },
           "table_cost": {
-            "wt_rows": 2,
+            "wt_rows": 6,
             "pt_rows": 0,
-            "ft_rows": 6
+            "ft_rows": 0
           },
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "1e0884ff000109040401ff00f60000000000000000000000000000000a000000000000000000000000000000780718f43408000077bebf3f000080bfffffffff040200008608840c000000000000000000000000c0e087150000000000000000000000000000000000000000",
+              "genome_hex": "099904ff00012218060500001104000411000000000000000000000000800080010000000000000000000000a80600000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
-                "ad": 30,
-                "sr": 8,
-                "gate_timer": 132,
+                "ad": 9,
+                "sr": 153,
+                "gate_timer": 4,
                 "first_wave": 255,
                 "role_ch": 0,
                 "has_vib": 1,
-                "vib_delay": 9,
-                "vib_cmp": 4,
-                "vib_shift": 4,
-                "wt_loop": -1,
+                "vib_delay": 34,
+                "vib_cmp": 24,
+                "vib_shift": 6,
+                "wt_loop": 0,
                 "wt_rows": [
                   {
-                    "wave": 246,
-                    "note": 10
+                    "wave": 17,
+                    "note": 0
+                  },
+                  {
+                    "wave": 4,
+                    "note": 128
+                  },
+                  {
+                    "wave": 0,
+                    "note": 0
+                  },
+                  {
+                    "wave": 4,
+                    "note": 128
+                  },
+                  {
+                    "wave": 17,
+                    "note": 1
                   }
                 ],
-                "pt_init": 1912,
-                "pt_att_ticks": 24,
-                "pt_att_delta": -12,
-                "pt_lfo_ticks": 52,
-                "pt_lfo_speed": 8,
+                "pt_init": 1704,
+                "pt_att_ticks": 0,
+                "pt_att_delta": 0,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
                 "ring_mod_ratio": 1.498,
                 "max_gate_sec": -1,
-                "dur_rows": -1,
-                "pt_loop": 2,
-                "pt_rows": [
-                  {
-                    "wave": 134,
-                    "note": 192
-                  },
-                  {
-                    "wave": 8,
-                    "note": 224
-                  },
-                  {
-                    "wave": 132,
-                    "note": 135
-                  },
-                  {
-                    "wave": 12,
-                    "note": 21
-                  }
-                ]
-              },
-              "filter": {
-                "enabled": 1,
-                "mode": 144,
-                "cutoff": 46,
-                "res": 4,
-                "voice_mask": 1,
-                "env_start": 0,
-                "env_ticks": 0,
-                "env_step": 0,
-                "env_delta": 0,
-                "lfo_ticks": 0,
-                "lfo_speed": 0,
-                "stage2_delay": 1,
-                "stage2_mode": 144,
-                "stage2_cutoff": 28,
-                "stage2_res_mask": 161
+                "dur_rows": -1
               },
               "detune_cents": 0,
               "layer_vol": 15
@@ -484,7 +484,86 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-11T17:01:05.8015385Z"
+          "source_updated_utc": "2026-12-21T08:30:30.2059811Z"
+        },
+        {
+          "kind": "minimal",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": true,
+          "loss": 4.4423394,
+          "quality_profile": {
+            "attack_slope_err": 0.3516894,
+            "sustain_dropout_frac": 0.00856897,
+            "erb_attack": 0.91789407,
+            "erb_early_sustain": 0.9499788,
+            "erb_late_sustain": 0.7710953,
+            "erb_release": 0.64056766,
+            "roughness_excess": 0.01777813,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 2,
+            "pt_rows": 5,
+            "ft_rows": 3
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "099984ff000106050401ff0041000000000000000000000000000000000000000000000000000000000000007f0610e0381e000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 9,
+                "sr": 153,
+                "gate_timer": 132,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 1,
+                "vib_delay": 6,
+                "vib_cmp": 5,
+                "vib_shift": 4,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 65,
+                    "note": 0
+                  }
+                ],
+                "pt_init": 1663,
+                "pt_att_ticks": 16,
+                "pt_att_delta": -32,
+                "pt_lfo_ticks": 56,
+                "pt_lfo_speed": 30,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "filter": {
+                "enabled": 1,
+                "mode": 144,
+                "cutoff": 16,
+                "res": 0,
+                "voice_mask": 7,
+                "env_start": 0,
+                "env_ticks": 0,
+                "env_step": 0,
+                "env_delta": 0,
+                "lfo_ticks": 0,
+                "lfo_speed": 0,
+                "stage2_delay": 0,
+                "stage2_mode": 0,
+                "stage2_cutoff": 0,
+                "stage2_res_mask": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-21T08:30:30.2059811Z"
         }
       ]
     },
@@ -727,12 +806,6 @@
       "eval_loss": 1.4141732,
       "delta_loss": -0.016677856
     },
-    "mid/long/mid/legato": {
-      "target": "mid/long/mid/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 1.4308511,
-      "delta_loss": 0
-    },
     "mid/long/hard/retrigger": {
       "target": "mid/long/mid/retrigger",
       "reason": "cross_eval_fill",
@@ -876,19 +949,7 @@
       "reason": "cross_eval_fill",
       "eval_loss": 3.962366,
       "delta_loss": 2.5315151
-    },
-    "high/sustained/hard/retrigger": {
-      "target": "mid/long/mid/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 4.7407923,
-      "delta_loss": 3.3099413
-    },
-    "high/sustained/hard/legato": {
-      "target": "mid/long/mid/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 4.7407923,
-      "delta_loss": 3.3099413
     }
   },
-  "updated_utc": "2026-12-15T00:23:21.6201313Z"
+  "updated_utc": "2026-12-24T01:59:32.1212414Z"
 }

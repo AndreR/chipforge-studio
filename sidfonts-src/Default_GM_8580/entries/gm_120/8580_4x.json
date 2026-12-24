@@ -6,7 +6,6 @@
       "velocity_band": "hard",
       "articulation": "retrigger",
       "loudness_db": 1,
-      "visual_id": 1305,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -21,7 +20,20 @@
           "loudness_db": -5.7,
           "spec_delta_db": 21.11,
           "spec_corr_2d": 0.7522,
-          "cross_eval_matrix": {"high/long/hard/legato": 17.229937, "high/long/hard/retrigger": 17.229937, "high/long/mid/legato": 17.229937, "high/long/mid/retrigger": 17.229937, "high/long/soft/legato": 17.229937, "high/long/soft/retrigger": 17.229937, "high/short/hard/legato": 11.847035, "high/short/hard/retrigger": 11.847035, "high/short/mid/legato": 11.846821, "high/short/mid/retrigger": 11.846821, "high/short/soft/legato": 11.811706, "high/short/soft/retrigger": 11.811706, "high/sustained/hard/legato": 17.624182, "high/sustained/hard/retrigger": 17.624182, "high/sustained/mid/legato": 17.487669, "high/sustained/mid/retrigger": 17.487669, "high/sustained/soft/legato": 17.452627, "high/sustained/soft/retrigger": 17.452627, "low/long/hard/legato": 14.462396, "low/long/hard/retrigger": 14.462396, "low/long/mid/legato": 14.462396, "low/long/mid/retrigger": 14.462396, "low/long/soft/legato": 14.462396, "low/long/soft/retrigger": 14.462396, "low/short/hard/legato": 7.9782486, "low/short/hard/retrigger": 7.9782486, "low/short/mid/legato": 7.9768243, "low/short/mid/retrigger": 7.9768243, "low/short/soft/legato": 7.9234753, "low/short/soft/retrigger": 7.9234753, "low/sustained/hard/legato": 15.187129, "low/sustained/hard/retrigger": 15.187129, "low/sustained/mid/legato": 15.065803, "low/sustained/mid/retrigger": 15.065803, "low/sustained/soft/legato": 15.011815, "low/sustained/soft/retrigger": 15.011815, "mid/long/hard/legato": 16.292532, "mid/long/hard/retrigger": 16.292532, "mid/long/mid/legato": 16.292534, "mid/long/mid/retrigger": 16.292534, "mid/long/soft/legato": 16.292532, "mid/long/soft/retrigger": 16.292532, "mid/short/hard/legato": 11.459237, "mid/short/hard/retrigger": 11.459237, "mid/short/mid/legato": 11.459059, "mid/short/mid/retrigger": 11.459059, "mid/short/soft/legato": 11.459637, "mid/short/soft/retrigger": 11.459637, "mid/sustained/hard/legato": 16.812183, "mid/sustained/hard/retrigger": 16.812183, "mid/sustained/mid/legato": 16.68385, "mid/sustained/mid/retrigger": 16.68385, "mid/sustained/soft/legato": 16.646856, "mid/sustained/soft/retrigger": 16.646856},
+          "cross_eval_matrix": {"high/long/hard/legato": 17.229944, "high/long/hard/retrigger": 17.229944, "high/long/mid/legato": 17.229944, "high/long/mid/retrigger": 17.229944, "high/long/soft/legato": 17.229944, "high/long/soft/retrigger": 17.229944, "high/short/hard/legato": 11.847035, "high/short/hard/retrigger": 11.847035, "high/short/mid/legato": 11.846821, "high/short/mid/retrigger": 11.846821, "high/short/soft/legato": 11.811706, "high/short/soft/retrigger": 11.811706, "high/sustained/hard/legato": 17.624184, "high/sustained/hard/retrigger": 17.624184, "high/sustained/mid/legato": 17.48767, "high/sustained/mid/retrigger": 17.48767, "high/sustained/soft/legato": 17.452627, "high/sustained/soft/retrigger": 17.452627, "low/long/hard/legato": 14.462392, "low/long/hard/retrigger": 14.462392, "low/long/mid/legato": 14.462392, "low/long/mid/retrigger": 14.462392, "low/long/soft/legato": 14.462392, "low/long/soft/retrigger": 14.462392, "low/short/hard/legato": 7.9782486, "low/short/hard/retrigger": 7.9782486, "low/short/mid/legato": 7.9768243, "low/short/mid/retrigger": 7.9768243, "low/short/soft/legato": 7.9234753, "low/short/soft/retrigger": 7.9234753, "low/sustained/hard/legato": 15.187127, "low/sustained/hard/retrigger": 15.187127, "low/sustained/mid/legato": 15.065801, "low/sustained/mid/retrigger": 15.065801, "low/sustained/soft/legato": 15.011819, "low/sustained/soft/retrigger": 15.011819, "mid/long/hard/legato": 16.292542, "mid/long/hard/retrigger": 16.292542, "mid/long/mid/legato": 16.292542, "mid/long/mid/retrigger": 16.292542, "mid/long/soft/legato": 16.292542, "mid/long/soft/retrigger": 16.292542, "mid/short/hard/legato": 11.459242, "mid/short/hard/retrigger": 11.459242, "mid/short/mid/legato": 11.459064, "mid/short/mid/retrigger": 11.459064, "mid/short/soft/legato": 11.459641, "mid/short/soft/retrigger": 11.459641, "mid/sustained/hard/legato": 16.812178, "mid/sustained/hard/retrigger": 16.812178, "mid/sustained/mid/legato": 16.683847, "mid/sustained/mid/retrigger": 16.683847, "mid/sustained/soft/legato": 16.646854, "mid/sustained/soft/retrigger": 16.646854},
+          "quality_profile": {
+            "attack_slope_err": 1.0802038,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.9429092,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.9304142,
+            "erb_release": 1.6414156,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.04043435,
+            "filter_resonance": 0,
+            "cross_eval_median": 7.9768243,
+            "cross_eval_p90": 7.9782486
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -75,7 +87,20 @@
           "loudness_db": -6,
           "spec_delta_db": 11.92,
           "spec_corr_2d": 0.7363,
-          "cross_eval_matrix": {"high/long/hard/legato": 20.034721, "high/long/hard/retrigger": 20.034721, "high/long/mid/legato": 20.034721, "high/long/mid/retrigger": 20.034721, "high/long/soft/legato": 20.034721, "high/long/soft/retrigger": 20.034721, "high/short/hard/legato": 7.6980925, "high/short/hard/retrigger": 7.6980925, "high/short/mid/legato": 7.6978006, "high/short/mid/retrigger": 7.6978006, "high/short/soft/legato": 7.6634984, "high/short/soft/retrigger": 7.6634984, "high/sustained/hard/legato": 21.444962, "high/sustained/hard/retrigger": 21.444962, "high/sustained/mid/legato": 21.444962, "high/sustained/mid/retrigger": 21.444962, "high/sustained/soft/legato": 21.444963, "high/sustained/soft/retrigger": 21.444963, "low/long/hard/legato": 6.758036, "low/long/hard/retrigger": 6.758036, "low/long/mid/legato": 6.758036, "low/long/mid/retrigger": 6.758036, "low/long/soft/legato": 6.758036, "low/long/soft/retrigger": 6.758036, "low/short/hard/legato": 4.117393, "low/short/hard/retrigger": 4.117393, "low/short/mid/legato": 4.1164203, "low/short/mid/retrigger": 4.1164203, "low/short/soft/legato": 4.0662704, "low/short/soft/retrigger": 4.0662704, "low/sustained/hard/legato": 6.990944, "low/sustained/hard/retrigger": 6.990944, "low/sustained/mid/legato": 6.9909444, "low/sustained/mid/retrigger": 6.9909444, "low/sustained/soft/legato": 6.9909444, "low/sustained/soft/retrigger": 6.9909444, "mid/long/hard/legato": 19.092577, "mid/long/hard/retrigger": 19.092577, "mid/long/mid/legato": 19.092577, "mid/long/mid/retrigger": 19.092577, "mid/long/soft/legato": 19.092577, "mid/long/soft/retrigger": 19.092577, "mid/short/hard/legato": 8.444751, "mid/short/hard/retrigger": 8.444751, "mid/short/mid/legato": 8.444314, "mid/short/mid/retrigger": 8.444314, "mid/short/soft/legato": 8.441757, "mid/short/soft/retrigger": 8.441757, "mid/sustained/hard/legato": 17.28864, "mid/sustained/hard/retrigger": 17.28864, "mid/sustained/mid/legato": 17.28864, "mid/sustained/mid/retrigger": 17.28864, "mid/sustained/soft/legato": 17.28864, "mid/sustained/soft/retrigger": 17.28864},
+          "cross_eval_matrix": {"high/long/hard/legato": 20.034725, "high/long/hard/retrigger": 20.034725, "high/long/mid/legato": 20.034725, "high/long/mid/retrigger": 20.034725, "high/long/soft/legato": 20.034725, "high/long/soft/retrigger": 20.034725, "high/short/hard/legato": 7.6980925, "high/short/hard/retrigger": 7.6980925, "high/short/mid/legato": 7.6978006, "high/short/mid/retrigger": 7.6978006, "high/short/soft/legato": 7.6634984, "high/short/soft/retrigger": 7.6634984, "high/sustained/hard/legato": 21.444963, "high/sustained/hard/retrigger": 21.444963, "high/sustained/mid/legato": 21.444963, "high/sustained/mid/retrigger": 21.444963, "high/sustained/soft/legato": 21.444963, "high/sustained/soft/retrigger": 21.444963, "low/long/hard/legato": 6.7580357, "low/long/hard/retrigger": 6.7580357, "low/long/mid/legato": 6.758036, "low/long/mid/retrigger": 6.758036, "low/long/soft/legato": 6.758036, "low/long/soft/retrigger": 6.758036, "low/short/hard/legato": 4.117393, "low/short/hard/retrigger": 4.117393, "low/short/mid/legato": 4.1164203, "low/short/mid/retrigger": 4.1164203, "low/short/soft/legato": 4.0662704, "low/short/soft/retrigger": 4.0662704, "low/sustained/hard/legato": 6.990944, "low/sustained/hard/retrigger": 6.990944, "low/sustained/mid/legato": 6.9909444, "low/sustained/mid/retrigger": 6.9909444, "low/sustained/soft/legato": 6.9909444, "low/sustained/soft/retrigger": 6.9909444, "mid/long/hard/legato": 19.09257, "mid/long/hard/retrigger": 19.09257, "mid/long/mid/legato": 19.09257, "mid/long/mid/retrigger": 19.09257, "mid/long/soft/legato": 19.09257, "mid/long/soft/retrigger": 19.09257, "mid/short/hard/legato": 8.444748, "mid/short/hard/retrigger": 8.444748, "mid/short/mid/legato": 8.444312, "mid/short/mid/retrigger": 8.444312, "mid/short/soft/legato": 8.441755, "mid/short/soft/retrigger": 8.441755, "mid/sustained/hard/legato": 17.288643, "mid/sustained/hard/retrigger": 17.288643, "mid/sustained/mid/legato": 17.288645, "mid/sustained/mid/retrigger": 17.288645, "mid/sustained/soft/legato": 17.288643, "mid/sustained/soft/retrigger": 17.288643},
+          "quality_profile": {
+            "attack_slope_err": 1.1360303,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.9327485,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.9374461,
+            "erb_release": 1.2313557,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0,
+            "cross_eval_median": 4.1164203,
+            "cross_eval_p90": 4.117393
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 0,
@@ -141,7 +166,20 @@
           "loudness_db": 1.2,
           "spec_delta_db": 18.79,
           "spec_corr_2d": 0.7846,
-          "cross_eval_matrix": {"high/long/hard/legato": 9.026065, "high/long/hard/retrigger": 9.026065, "high/long/mid/legato": 8.955768, "high/long/mid/retrigger": 8.955768, "high/long/soft/legato": 8.828374, "high/long/soft/retrigger": 8.828374, "high/short/hard/legato": 7.900282, "high/short/hard/retrigger": 7.900282, "high/short/mid/legato": 7.904716, "high/short/mid/retrigger": 7.904716, "high/short/soft/legato": 7.625841, "high/short/soft/retrigger": 7.625841, "high/sustained/hard/legato": 10.351582, "high/sustained/hard/retrigger": 10.351582, "high/sustained/mid/legato": 10.294241, "high/sustained/mid/retrigger": 10.294241, "high/sustained/soft/legato": 10.209202, "high/sustained/soft/retrigger": 10.209202, "low/long/hard/legato": 5.482393, "low/long/hard/retrigger": 5.482393, "low/long/mid/legato": 5.402267, "low/long/mid/retrigger": 5.402267, "low/long/soft/legato": 5.542995, "low/long/soft/retrigger": 5.542995, "low/short/hard/legato": 3.938331, "low/short/hard/retrigger": 3.938331, "low/short/mid/legato": 3.8825765, "low/short/mid/retrigger": 3.8825765, "low/short/soft/legato": 3.9441094, "low/short/soft/retrigger": 3.9441094, "low/sustained/hard/legato": 6.0370708, "low/sustained/hard/retrigger": 6.0370708, "low/sustained/mid/legato": 5.994011, "low/sustained/mid/retrigger": 5.994011, "low/sustained/soft/legato": 6.038995, "low/sustained/soft/retrigger": 6.038995, "mid/long/hard/legato": 6.546093, "mid/long/hard/retrigger": 6.546093, "mid/long/mid/legato": 6.4709444, "mid/long/mid/retrigger": 6.4709444, "mid/long/soft/legato": 6.3706627, "mid/long/soft/retrigger": 6.3706627, "mid/short/hard/legato": 7.4009113, "mid/short/hard/retrigger": 7.4009113, "mid/short/mid/legato": 7.450577, "mid/short/mid/retrigger": 7.450577, "mid/short/soft/legato": 7.2966824, "mid/short/soft/retrigger": 7.2966824, "mid/sustained/hard/legato": 7.020946, "mid/sustained/hard/retrigger": 7.020946, "mid/sustained/mid/legato": 6.9864016, "mid/sustained/mid/retrigger": 6.9864016, "mid/sustained/soft/legato": 6.913705, "mid/sustained/soft/retrigger": 6.913705},
+          "cross_eval_matrix": {"high/long/hard/legato": 9.026066, "high/long/hard/retrigger": 9.026066, "high/long/mid/legato": 8.955758, "high/long/mid/retrigger": 8.955758, "high/long/soft/legato": 8.828378, "high/long/soft/retrigger": 8.828378, "high/short/hard/legato": 7.9002824, "high/short/hard/retrigger": 7.9002824, "high/short/mid/legato": 7.9047165, "high/short/mid/retrigger": 7.9047165, "high/short/soft/legato": 7.6258416, "high/short/soft/retrigger": 7.6258416, "high/sustained/hard/legato": 10.351582, "high/sustained/hard/retrigger": 10.351582, "high/sustained/mid/legato": 10.294241, "high/sustained/mid/retrigger": 10.294241, "high/sustained/soft/legato": 10.209192, "high/sustained/soft/retrigger": 10.209192, "low/long/hard/legato": 5.482393, "low/long/hard/retrigger": 5.482393, "low/long/mid/legato": 5.402267, "low/long/mid/retrigger": 5.402267, "low/long/soft/legato": 5.5429945, "low/long/soft/retrigger": 5.5429945, "low/short/hard/legato": 3.938331, "low/short/hard/retrigger": 3.938331, "low/short/mid/legato": 3.8825765, "low/short/mid/retrigger": 3.8825765, "low/short/soft/legato": 3.9441092, "low/short/soft/retrigger": 3.9441092, "low/sustained/hard/legato": 6.0370708, "low/sustained/hard/retrigger": 6.0370708, "low/sustained/mid/legato": 5.9940114, "low/sustained/mid/retrigger": 5.9940114, "low/sustained/soft/legato": 6.038995, "low/sustained/soft/retrigger": 6.038995, "mid/long/hard/legato": 6.546093, "mid/long/hard/retrigger": 6.546093, "mid/long/mid/legato": 6.4709444, "mid/long/mid/retrigger": 6.4709444, "mid/long/soft/legato": 6.3706627, "mid/long/soft/retrigger": 6.3706627, "mid/short/hard/legato": 7.4009113, "mid/short/hard/retrigger": 7.4009113, "mid/short/mid/legato": 7.450577, "mid/short/mid/retrigger": 7.450577, "mid/short/soft/legato": 7.2966824, "mid/short/soft/retrigger": 7.2966824, "mid/sustained/hard/legato": 7.020946, "mid/sustained/hard/retrigger": 7.020946, "mid/sustained/mid/legato": 6.986402, "mid/sustained/mid/retrigger": 6.986402, "mid/sustained/soft/legato": 6.913705, "mid/sustained/soft/retrigger": 6.913705},
+          "quality_profile": {
+            "attack_slope_err": 1.069419,
+            "sustain_dropout_frac": 0.0048933546,
+            "erb_attack": 0.7241277,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.58100927,
+            "erb_release": 1.0343785,
+            "roughness_excess": 0.079473235,
+            "dc_drift_excess": 0.010460966,
+            "filter_resonance": 11,
+            "cross_eval_median": 3.938331,
+            "cross_eval_p90": 3.9441092
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 5,
@@ -244,6 +282,19 @@
           "spec_delta_db": 16.02,
           "spec_corr_2d": 0.7985,
           "cross_eval_matrix": {"high/long/hard/legato": 9.497791, "high/long/hard/retrigger": 9.497791, "high/long/mid/legato": 9.451078, "high/long/mid/retrigger": 9.451078, "high/long/soft/legato": 9.469697, "high/long/soft/retrigger": 9.469697, "high/short/hard/legato": 7.6086235, "high/short/hard/retrigger": 7.6086235, "high/short/mid/legato": 7.686974, "high/short/mid/retrigger": 7.686974, "high/short/soft/legato": 7.7944016, "high/short/soft/retrigger": 7.7944016, "high/sustained/hard/legato": 10.014372, "high/sustained/hard/retrigger": 10.014372, "high/sustained/mid/legato": 9.999775, "high/sustained/mid/retrigger": 9.999775, "high/sustained/soft/legato": 10.029249, "high/sustained/soft/retrigger": 10.029249, "low/long/hard/legato": 4.8865175, "low/long/hard/retrigger": 4.8865175, "low/long/mid/legato": 4.863295, "low/long/mid/retrigger": 4.863295, "low/long/soft/legato": 5.110893, "low/long/soft/retrigger": 5.110893, "low/short/hard/legato": 3.7041485, "low/short/hard/retrigger": 3.7041485, "low/short/mid/legato": 3.778726, "low/short/mid/retrigger": 3.778726, "low/short/soft/legato": 3.863074, "low/short/soft/retrigger": 3.863074, "low/sustained/hard/legato": 5.219594, "low/sustained/hard/retrigger": 5.219594, "low/sustained/mid/legato": 5.204842, "low/sustained/mid/retrigger": 5.204842, "low/sustained/soft/legato": 5.458518, "low/sustained/soft/retrigger": 5.458518, "mid/long/hard/legato": 7.5516753, "mid/long/hard/retrigger": 7.5516753, "mid/long/mid/legato": 7.570269, "mid/long/mid/retrigger": 7.570269, "mid/long/soft/legato": 7.4917707, "mid/long/soft/retrigger": 7.4917707, "mid/short/hard/legato": 7.4896154, "mid/short/hard/retrigger": 7.4896154, "mid/short/mid/legato": 7.3845854, "mid/short/mid/retrigger": 7.3845854, "mid/short/soft/legato": 7.7642756, "mid/short/soft/retrigger": 7.7642756, "mid/sustained/hard/legato": 9.235475, "mid/sustained/hard/retrigger": 9.235475, "mid/sustained/mid/legato": 9.316057, "mid/sustained/mid/retrigger": 9.316057, "mid/sustained/soft/legato": 9.273476, "mid/sustained/soft/retrigger": 9.273476},
+          "quality_profile": {
+            "attack_slope_err": 0.78999114,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.66857624,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.599944,
+            "erb_release": 1.0295068,
+            "roughness_excess": 0.46015346,
+            "dc_drift_excess": 0.001900956,
+            "filter_resonance": 15,
+            "cross_eval_median": 3.778726,
+            "cross_eval_p90": 3.863074
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -311,7 +362,6 @@
       "velocity_band": "soft",
       "articulation": "legato",
       "loudness_db": -2.1,
-      "visual_id": 1306,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -326,7 +376,20 @@
           "loudness_db": -0.6,
           "spec_delta_db": 14.92,
           "spec_corr_2d": 0.6762,
-          "cross_eval_matrix": {"high/long/hard/legato": 6.8761115, "high/long/hard/retrigger": 6.8761115, "high/long/mid/legato": 6.8706627, "high/long/mid/retrigger": 6.8706627, "high/long/soft/legato": 7.6487055, "high/long/soft/retrigger": 7.6487055, "high/short/hard/legato": 4.997038, "high/short/hard/retrigger": 4.997038, "high/short/mid/legato": 4.9656262, "high/short/mid/retrigger": 4.9656262, "high/short/soft/legato": 5.622361, "high/short/soft/retrigger": 5.622361, "high/sustained/hard/legato": 7.2322845, "high/sustained/hard/retrigger": 7.2322845, "high/sustained/mid/legato": 7.25264, "high/sustained/mid/retrigger": 7.25264, "high/sustained/soft/legato": 7.5746603, "high/sustained/soft/retrigger": 7.5746603, "low/long/hard/legato": 10.175178, "low/long/hard/retrigger": 10.175178, "low/long/mid/legato": 10.197347, "low/long/mid/retrigger": 10.197347, "low/long/soft/legato": 11.398189, "low/long/soft/retrigger": 11.398189, "low/short/hard/legato": 7.90487, "low/short/hard/retrigger": 7.90487, "low/short/mid/legato": 8.116232, "low/short/mid/retrigger": 8.116232, "low/short/soft/legato": 9.87873, "low/short/soft/retrigger": 9.87873, "low/sustained/hard/legato": 10.143582, "low/sustained/hard/retrigger": 10.143582, "low/sustained/mid/legato": 10.197144, "low/sustained/mid/retrigger": 10.197144, "low/sustained/soft/legato": 10.970815, "low/sustained/soft/retrigger": 10.970815, "mid/long/hard/legato": 7.9849305, "mid/long/hard/retrigger": 7.9849305, "mid/long/mid/legato": 7.998906, "mid/long/mid/retrigger": 7.998906, "mid/long/soft/legato": 8.898944, "mid/long/soft/retrigger": 8.898944, "mid/short/hard/legato": 9.828224, "mid/short/hard/retrigger": 9.828224, "mid/short/mid/legato": 9.7032175, "mid/short/mid/retrigger": 9.7032175, "mid/short/soft/legato": 11.353324, "mid/short/soft/retrigger": 11.353324, "mid/sustained/hard/legato": 8.3061, "mid/sustained/hard/retrigger": 8.3061, "mid/sustained/mid/legato": 8.3216095, "mid/sustained/mid/retrigger": 8.3216095, "mid/sustained/soft/legato": 8.809552, "mid/sustained/soft/retrigger": 8.809552},
+          "cross_eval_matrix": {"high/long/hard/legato": 6.876111, "high/long/hard/retrigger": 6.876111, "high/long/mid/legato": 6.8706627, "high/long/mid/retrigger": 6.8706627, "high/long/soft/legato": 7.6487055, "high/long/soft/retrigger": 7.6487055, "high/short/hard/legato": 4.997038, "high/short/hard/retrigger": 4.997038, "high/short/mid/legato": 4.9656262, "high/short/mid/retrigger": 4.9656262, "high/short/soft/legato": 5.622361, "high/short/soft/retrigger": 5.622361, "high/sustained/hard/legato": 7.2322845, "high/sustained/hard/retrigger": 7.2322845, "high/sustained/mid/legato": 7.25264, "high/sustained/mid/retrigger": 7.25264, "high/sustained/soft/legato": 7.5746603, "high/sustained/soft/retrigger": 7.5746603, "low/long/hard/legato": 10.175187, "low/long/hard/retrigger": 10.175187, "low/long/mid/legato": 10.197355, "low/long/mid/retrigger": 10.197355, "low/long/soft/legato": 11.3982, "low/long/soft/retrigger": 11.3982, "low/short/hard/legato": 7.90487, "low/short/hard/retrigger": 7.90487, "low/short/mid/legato": 8.116232, "low/short/mid/retrigger": 8.116232, "low/short/soft/legato": 9.87873, "low/short/soft/retrigger": 9.87873, "low/sustained/hard/legato": 10.143584, "low/sustained/hard/retrigger": 10.143584, "low/sustained/mid/legato": 10.197156, "low/sustained/mid/retrigger": 10.197156, "low/sustained/soft/legato": 10.970803, "low/sustained/soft/retrigger": 10.970803, "mid/long/hard/legato": 7.9849305, "mid/long/hard/retrigger": 7.9849305, "mid/long/mid/legato": 7.998903, "mid/long/mid/retrigger": 7.998903, "mid/long/soft/legato": 8.898944, "mid/long/soft/retrigger": 8.898944, "mid/short/hard/legato": 9.828227, "mid/short/hard/retrigger": 9.828227, "mid/short/mid/legato": 9.703216, "mid/short/mid/retrigger": 9.703216, "mid/short/soft/legato": 11.353324, "mid/short/soft/retrigger": 11.353324, "mid/sustained/hard/legato": 8.306098, "mid/sustained/hard/retrigger": 8.306098, "mid/sustained/mid/legato": 8.321611, "mid/sustained/mid/retrigger": 8.321611, "mid/sustained/soft/legato": 8.809554, "mid/sustained/soft/retrigger": 8.809554},
+          "quality_profile": {
+            "attack_slope_err": 0.708867,
+            "sustain_dropout_frac": 0.18682535,
+            "erb_attack": 0.9252331,
+            "erb_early_sustain": 0.84841,
+            "erb_late_sustain": 0.9665104,
+            "erb_release": 1.170713,
+            "roughness_excess": 0.040000767,
+            "dc_drift_excess": 0.03090328,
+            "filter_resonance": 0,
+            "cross_eval_median": 4.997038,
+            "cross_eval_p90": 5.622361
+          },
           "table_cost": {
             "wt_rows": 4,
             "pt_rows": 3,
@@ -387,7 +450,20 @@
           "loudness_db": -2.1,
           "spec_delta_db": 16.87,
           "spec_corr_2d": 0.8263,
-          "cross_eval_matrix": {"high/long/hard/legato": 7.588521, "high/long/hard/retrigger": 7.588521, "high/long/mid/legato": 7.534799, "high/long/mid/retrigger": 7.534799, "high/long/soft/legato": 7.534799, "high/long/soft/retrigger": 7.534799, "high/short/hard/legato": 2.9311094, "high/short/hard/retrigger": 2.9311094, "high/short/mid/legato": 2.8885722, "high/short/mid/retrigger": 2.8885722, "high/short/soft/legato": 2.8407772, "high/short/soft/retrigger": 2.8407772, "high/sustained/hard/legato": 43.696354, "high/sustained/hard/retrigger": 43.696354, "high/sustained/mid/legato": 40.878475, "high/sustained/mid/retrigger": 40.878475, "high/sustained/soft/legato": 15.772489, "high/sustained/soft/retrigger": 15.772489, "low/long/hard/legato": 4.7080274, "low/long/hard/retrigger": 4.7080274, "low/long/mid/legato": 4.6588254, "low/long/mid/retrigger": 4.6588254, "low/long/soft/legato": 4.658825, "low/long/soft/retrigger": 4.658825, "low/short/hard/legato": 4.5611324, "low/short/hard/retrigger": 4.5611324, "low/short/mid/legato": 4.5168157, "low/short/mid/retrigger": 4.5168157, "low/short/soft/legato": 4.467238, "low/short/soft/retrigger": 4.467238, "low/sustained/hard/legato": 5.1380477, "low/sustained/hard/retrigger": 5.1380477, "low/sustained/mid/legato": 5.103725, "low/sustained/mid/retrigger": 5.103725, "low/sustained/soft/legato": 5.072293, "low/sustained/soft/retrigger": 5.072293, "mid/long/hard/legato": 5.4392567, "mid/long/hard/retrigger": 5.4392567, "mid/long/mid/legato": 5.388237, "mid/long/mid/retrigger": 5.388237, "mid/long/soft/legato": 5.388237, "mid/long/soft/retrigger": 5.388237, "mid/short/hard/legato": 4.5655785, "mid/short/hard/retrigger": 4.5655785, "mid/short/mid/legato": 4.541296, "mid/short/mid/retrigger": 4.541296, "mid/short/soft/legato": 4.535152, "mid/short/soft/retrigger": 4.535152, "mid/sustained/hard/legato": 5.812693, "mid/sustained/hard/retrigger": 5.812693, "mid/sustained/mid/legato": 5.7709603, "mid/sustained/mid/retrigger": 5.7709603, "mid/sustained/soft/legato": 5.7397037, "mid/sustained/soft/retrigger": 5.7397037},
+          "cross_eval_matrix": {"high/long/hard/legato": 7.588521, "high/long/hard/retrigger": 7.588521, "high/long/mid/legato": 7.534799, "high/long/mid/retrigger": 7.534799, "high/long/soft/legato": 7.534799, "high/long/soft/retrigger": 7.534799, "high/short/hard/legato": 2.9311094, "high/short/hard/retrigger": 2.9311094, "high/short/mid/legato": 2.8885722, "high/short/mid/retrigger": 2.8885722, "high/short/soft/legato": 2.8407772, "high/short/soft/retrigger": 2.8407772, "high/sustained/hard/legato": 43.696384, "high/sustained/hard/retrigger": 43.696384, "high/sustained/mid/legato": 40.878437, "high/sustained/mid/retrigger": 40.878437, "high/sustained/soft/legato": 15.772452, "high/sustained/soft/retrigger": 15.772452, "low/long/hard/legato": 4.7080274, "low/long/hard/retrigger": 4.7080274, "low/long/mid/legato": 4.6588254, "low/long/mid/retrigger": 4.6588254, "low/long/soft/legato": 4.658825, "low/long/soft/retrigger": 4.658825, "low/short/hard/legato": 4.5611324, "low/short/hard/retrigger": 4.5611324, "low/short/mid/legato": 4.5168157, "low/short/mid/retrigger": 4.5168157, "low/short/soft/legato": 4.4672375, "low/short/soft/retrigger": 4.4672375, "low/sustained/hard/legato": 5.138048, "low/sustained/hard/retrigger": 5.138048, "low/sustained/mid/legato": 5.103725, "low/sustained/mid/retrigger": 5.103725, "low/sustained/soft/legato": 5.072293, "low/sustained/soft/retrigger": 5.072293, "mid/long/hard/legato": 5.4392567, "mid/long/hard/retrigger": 5.4392567, "mid/long/mid/legato": 5.388237, "mid/long/mid/retrigger": 5.388237, "mid/long/soft/legato": 5.388237, "mid/long/soft/retrigger": 5.388237, "mid/short/hard/legato": 4.5655785, "mid/short/hard/retrigger": 4.5655785, "mid/short/mid/legato": 4.541296, "mid/short/mid/retrigger": 4.541296, "mid/short/soft/legato": 4.5351515, "mid/short/soft/retrigger": 4.5351515, "mid/sustained/hard/legato": 5.812693, "mid/sustained/hard/retrigger": 5.812693, "mid/sustained/mid/legato": 5.770961, "mid/sustained/mid/retrigger": 5.770961, "mid/sustained/soft/legato": 5.7397037, "mid/sustained/soft/retrigger": 5.7397037},
+          "quality_profile": {
+            "attack_slope_err": 0.7463663,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.5944228,
+            "erb_early_sustain": 0.77680933,
+            "erb_late_sustain": 0.71460193,
+            "erb_release": 0.9479186,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.00021421444,
+            "filter_resonance": 15,
+            "cross_eval_median": 2.8885722,
+            "cross_eval_p90": 2.9311094
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -468,7 +544,20 @@
           "loudness_db": -9.2,
           "spec_delta_db": 18.47,
           "spec_corr_2d": 0.7535,
-          "cross_eval_matrix": {"high/long/hard/legato": 6.4983516, "high/long/hard/retrigger": 6.4983516, "high/long/mid/legato": 6.4983516, "high/long/mid/retrigger": 6.4983516, "high/long/soft/legato": 6.4983516, "high/long/soft/retrigger": 6.4983516, "high/short/hard/legato": 4.1447845, "high/short/hard/retrigger": 4.1447845, "high/short/mid/legato": 4.144253, "high/short/mid/retrigger": 4.144253, "high/short/soft/legato": 4.1022644, "high/short/soft/retrigger": 4.1022644, "high/sustained/hard/legato": 6.799234, "high/sustained/hard/retrigger": 6.799234, "high/sustained/mid/legato": 6.799234, "high/sustained/mid/retrigger": 6.799234, "high/sustained/soft/legato": 6.799234, "high/sustained/soft/retrigger": 6.799234, "low/long/hard/legato": 15.651769, "low/long/hard/retrigger": 15.651769, "low/long/mid/legato": 15.651769, "low/long/mid/retrigger": 15.651769, "low/long/soft/legato": 15.651769, "low/long/soft/retrigger": 15.651769, "low/short/hard/legato": 6.4353704, "low/short/hard/retrigger": 6.4353704, "low/short/mid/legato": 6.4329033, "low/short/mid/retrigger": 6.4329033, "low/short/soft/legato": 6.3817816, "low/short/soft/retrigger": 6.3817816, "low/sustained/hard/legato": 18.055567, "low/sustained/hard/retrigger": 18.055567, "low/sustained/mid/legato": 18.055567, "low/sustained/mid/retrigger": 18.055567, "low/sustained/soft/legato": 18.055567, "low/sustained/soft/retrigger": 18.055567, "mid/long/hard/legato": 8.370968, "mid/long/hard/retrigger": 8.370968, "mid/long/mid/legato": 8.370968, "mid/long/mid/retrigger": 8.370968, "mid/long/soft/legato": 8.370968, "mid/long/soft/retrigger": 8.370968, "mid/short/hard/legato": 9.478176, "mid/short/hard/retrigger": 9.478176, "mid/short/mid/legato": 9.475959, "mid/short/mid/retrigger": 9.475959, "mid/short/soft/legato": 9.466867, "mid/short/soft/retrigger": 9.466867, "mid/sustained/hard/legato": 8.718883, "mid/sustained/hard/retrigger": 8.718883, "mid/sustained/mid/legato": 8.7188835, "mid/sustained/mid/retrigger": 8.7188835, "mid/sustained/soft/legato": 8.718883, "mid/sustained/soft/retrigger": 8.718883},
+          "cross_eval_matrix": {"high/long/hard/legato": 6.4983506, "high/long/hard/retrigger": 6.4983506, "high/long/mid/legato": 6.4983506, "high/long/mid/retrigger": 6.4983506, "high/long/soft/legato": 6.4983506, "high/long/soft/retrigger": 6.4983506, "high/short/hard/legato": 4.1447845, "high/short/hard/retrigger": 4.1447845, "high/short/mid/legato": 4.144253, "high/short/mid/retrigger": 4.144253, "high/short/soft/legato": 4.1022644, "high/short/soft/retrigger": 4.1022644, "high/sustained/hard/legato": 6.7992334, "high/sustained/hard/retrigger": 6.7992334, "high/sustained/mid/legato": 6.799234, "high/sustained/mid/retrigger": 6.799234, "high/sustained/soft/legato": 6.799234, "high/sustained/soft/retrigger": 6.799234, "low/long/hard/legato": 15.651791, "low/long/hard/retrigger": 15.651791, "low/long/mid/legato": 15.651791, "low/long/mid/retrigger": 15.651791, "low/long/soft/legato": 15.651791, "low/long/soft/retrigger": 15.651791, "low/short/hard/legato": 6.4353704, "low/short/hard/retrigger": 6.4353704, "low/short/mid/legato": 6.4329033, "low/short/mid/retrigger": 6.4329033, "low/short/soft/legato": 6.3817816, "low/short/soft/retrigger": 6.3817816, "low/sustained/hard/legato": 18.055561, "low/sustained/hard/retrigger": 18.055561, "low/sustained/mid/legato": 18.055561, "low/sustained/mid/retrigger": 18.055561, "low/sustained/soft/legato": 18.055561, "low/sustained/soft/retrigger": 18.055561, "mid/long/hard/legato": 8.370967, "mid/long/hard/retrigger": 8.370967, "mid/long/mid/legato": 8.370967, "mid/long/mid/retrigger": 8.370967, "mid/long/soft/legato": 8.370967, "mid/long/soft/retrigger": 8.370967, "mid/short/hard/legato": 9.478176, "mid/short/hard/retrigger": 9.478176, "mid/short/mid/legato": 9.47596, "mid/short/mid/retrigger": 9.47596, "mid/short/soft/legato": 9.466867, "mid/short/soft/retrigger": 9.466867, "mid/sustained/hard/legato": 8.718883, "mid/sustained/hard/retrigger": 8.718883, "mid/sustained/mid/legato": 8.718883, "mid/sustained/mid/retrigger": 8.718883, "mid/sustained/soft/legato": 8.718882, "mid/sustained/soft/retrigger": 8.718882},
+          "quality_profile": {
+            "attack_slope_err": 0.9405774,
+            "sustain_dropout_frac": 0.0022619425,
+            "erb_attack": 0.80168337,
+            "erb_early_sustain": 0.7223336,
+            "erb_late_sustain": 0.71403635,
+            "erb_release": 1.2142001,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.0253205,
+            "filter_resonance": 0,
+            "cross_eval_median": 4.144253,
+            "cross_eval_p90": 4.1447845
+          },
           "table_cost": {
             "wt_rows": 4,
             "pt_rows": 5,
@@ -549,7 +638,20 @@
           "loudness_db": -2.2,
           "spec_delta_db": 16.78,
           "spec_corr_2d": 0.8251,
-          "cross_eval_matrix": {"high/long/hard/legato": 7.6696677, "high/long/hard/retrigger": 7.6696677, "high/long/mid/legato": 7.5782094, "high/long/mid/retrigger": 7.5782094, "high/long/soft/legato": 7.5782094, "high/long/soft/retrigger": 7.5782094, "high/short/hard/legato": 2.898701, "high/short/hard/retrigger": 2.898701, "high/short/mid/legato": 2.8260872, "high/short/mid/retrigger": 2.8260872, "high/short/soft/legato": 2.7939155, "high/short/soft/retrigger": 2.7939155, "high/sustained/hard/legato": 41.326214, "high/sustained/hard/retrigger": 41.326214, "high/sustained/mid/legato": 40.82716, "high/sustained/mid/retrigger": 40.82716, "high/sustained/soft/legato": 15.721032, "high/sustained/soft/retrigger": 15.721032, "low/long/hard/legato": 4.789195, "low/long/hard/retrigger": 4.789195, "low/long/mid/legato": 4.699919, "low/long/mid/retrigger": 4.699919, "low/long/soft/legato": 4.6999187, "low/long/soft/retrigger": 4.6999187, "low/short/hard/legato": 4.358125, "low/short/hard/retrigger": 4.358125, "low/short/mid/legato": 4.279238, "low/short/mid/retrigger": 4.279238, "low/short/soft/legato": 4.231744, "low/short/soft/retrigger": 4.231744, "low/sustained/hard/legato": 5.1782427, "low/sustained/hard/retrigger": 5.1782427, "low/sustained/mid/legato": 5.1139097, "low/sustained/mid/retrigger": 5.1139097, "low/sustained/soft/legato": 5.080222, "low/sustained/soft/retrigger": 5.080222, "mid/long/hard/legato": 5.5209746, "mid/long/hard/retrigger": 5.5209746, "mid/long/mid/legato": 5.4305525, "mid/long/mid/retrigger": 5.4305525, "mid/long/soft/legato": 5.4305525, "mid/long/soft/retrigger": 5.4305525, "mid/short/hard/legato": 4.233636, "mid/short/hard/retrigger": 4.233636, "mid/short/mid/legato": 4.1748047, "mid/short/mid/retrigger": 4.1748047, "mid/short/soft/legato": 4.1715593, "mid/short/soft/retrigger": 4.1715593, "mid/sustained/hard/legato": 5.854269, "mid/sustained/hard/retrigger": 5.854269, "mid/sustained/mid/legato": 5.787498, "mid/sustained/mid/retrigger": 5.787498, "mid/sustained/soft/legato": 5.75375, "mid/sustained/soft/retrigger": 5.75375},
+          "cross_eval_matrix": {"high/long/hard/legato": 7.6696677, "high/long/hard/retrigger": 7.6696677, "high/long/mid/legato": 7.5782094, "high/long/mid/retrigger": 7.5782094, "high/long/soft/legato": 7.5782094, "high/long/soft/retrigger": 7.5782094, "high/short/hard/legato": 2.898701, "high/short/hard/retrigger": 2.898701, "high/short/mid/legato": 2.8260872, "high/short/mid/retrigger": 2.8260872, "high/short/soft/legato": 2.7939155, "high/short/soft/retrigger": 2.7939155, "high/sustained/hard/legato": 41.32623, "high/sustained/hard/retrigger": 41.32623, "high/sustained/mid/legato": 40.827187, "high/sustained/mid/retrigger": 40.827187, "high/sustained/soft/legato": 15.72105, "high/sustained/soft/retrigger": 15.72105, "low/long/hard/legato": 4.789195, "low/long/hard/retrigger": 4.789195, "low/long/mid/legato": 4.699919, "low/long/mid/retrigger": 4.699919, "low/long/soft/legato": 4.6999187, "low/long/soft/retrigger": 4.6999187, "low/short/hard/legato": 4.358125, "low/short/hard/retrigger": 4.358125, "low/short/mid/legato": 4.279238, "low/short/mid/retrigger": 4.279238, "low/short/soft/legato": 4.231744, "low/short/soft/retrigger": 4.231744, "low/sustained/hard/legato": 5.1782427, "low/sustained/hard/retrigger": 5.1782427, "low/sustained/mid/legato": 5.1139097, "low/sustained/mid/retrigger": 5.1139097, "low/sustained/soft/legato": 5.080222, "low/sustained/soft/retrigger": 5.080222, "mid/long/hard/legato": 5.5209746, "mid/long/hard/retrigger": 5.5209746, "mid/long/mid/legato": 5.4305525, "mid/long/mid/retrigger": 5.4305525, "mid/long/soft/legato": 5.4305525, "mid/long/soft/retrigger": 5.4305525, "mid/short/hard/legato": 4.233636, "mid/short/hard/retrigger": 4.233636, "mid/short/mid/legato": 4.1748047, "mid/short/mid/retrigger": 4.1748047, "mid/short/soft/legato": 4.1715593, "mid/short/soft/retrigger": 4.1715593, "mid/sustained/hard/legato": 5.854269, "mid/sustained/hard/retrigger": 5.854269, "mid/sustained/mid/legato": 5.787498, "mid/sustained/mid/retrigger": 5.787498, "mid/sustained/soft/legato": 5.75375, "mid/sustained/soft/retrigger": 5.75375},
+          "quality_profile": {
+            "attack_slope_err": 0.7110716,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.5983226,
+            "erb_early_sustain": 0.80849236,
+            "erb_late_sustain": 0.6975415,
+            "erb_release": 0.9421463,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.00013773842,
+            "filter_resonance": 15,
+            "cross_eval_median": 2.8260872,
+            "cross_eval_p90": 2.898701
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -610,110 +712,6 @@
           "source_multispeed": 4
         },
         {
-          "kind": "cross_sid_2v",
-          "voices": 2,
-          "chips": [
-            "8580",
-            "8580"
-          ],
-          "needs_filter": true,
-          "loss": 2.689921,
-          "loudness_db": -2,
-          "spec_delta_db": 15.3,
-          "spec_corr_2d": 0.7972,
-          "cross_eval_matrix": {"high/long/hard/legato": 6.4711313, "high/long/hard/retrigger": 6.4711313, "high/long/mid/legato": 6.4029007, "high/long/mid/retrigger": 6.4029007, "high/long/soft/legato": 6.4029007, "high/long/soft/retrigger": 6.4029007, "high/short/hard/legato": 2.8309755, "high/short/hard/retrigger": 2.8309755, "high/short/mid/legato": 2.7442741, "high/short/mid/retrigger": 2.7442741, "high/short/soft/legato": 2.689921, "high/short/soft/retrigger": 2.689921, "high/sustained/hard/legato": 20.788712, "high/sustained/hard/retrigger": 20.788712, "high/sustained/mid/legato": 22.848494, "high/sustained/mid/retrigger": 22.848494, "high/sustained/soft/legato": 22.810598, "high/sustained/soft/retrigger": 22.810598, "low/long/hard/legato": 6.216725, "low/long/hard/retrigger": 6.216725, "low/long/mid/legato": 6.141976, "low/long/mid/retrigger": 6.141976, "low/long/soft/legato": 6.141976, "low/long/soft/retrigger": 6.141976, "low/short/hard/legato": 4.521538, "low/short/hard/retrigger": 4.521538, "low/short/mid/legato": 4.4506855, "low/short/mid/retrigger": 4.4506855, "low/short/soft/legato": 4.3996143, "low/short/soft/retrigger": 4.3996143, "low/sustained/hard/legato": 6.7298527, "low/sustained/hard/retrigger": 6.7298527, "low/sustained/mid/legato": 6.6124973, "low/sustained/mid/retrigger": 6.6124973, "low/sustained/soft/legato": 6.581038, "low/sustained/soft/retrigger": 6.581038, "mid/long/hard/legato": 6.2904396, "mid/long/hard/retrigger": 6.2904396, "mid/long/mid/legato": 6.2403574, "mid/long/mid/retrigger": 6.2403574, "mid/long/soft/legato": 6.2403574, "mid/long/soft/retrigger": 6.2403574, "mid/short/hard/legato": 5.023226, "mid/short/hard/retrigger": 5.023226, "mid/short/mid/legato": 4.95478, "mid/short/mid/retrigger": 4.95478, "mid/short/soft/legato": 4.946794, "mid/short/soft/retrigger": 4.946794, "mid/sustained/hard/legato": 6.7075157, "mid/sustained/hard/retrigger": 6.7075157, "mid/sustained/mid/legato": 6.5955634, "mid/sustained/mid/retrigger": 6.5955634, "mid/sustained/soft/legato": 6.5627823, "mid/sustained/soft/retrigger": 6.5627823},
-          "table_cost": {
-            "wt_rows": 4,
-            "pt_rows": 4,
-            "ft_rows": 3
-          },
-          "layers": [
-            {
-              "chip": "8580",
-              "genome_hex": "3ff407ff000000040401ff0081000000000000000000000000000000ba000000000000000000000000000000470600000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-              "genome": {
-                "ad": 63,
-                "sr": 244,
-                "gate_timer": 7,
-                "first_wave": 255,
-                "role_ch": 0,
-                "has_vib": 0,
-                "vib_delay": 0,
-                "vib_cmp": 4,
-                "vib_shift": 4,
-                "wt_loop": -1,
-                "wt_rows": [
-                  {
-                    "wave": 129,
-                    "note": 186
-                  }
-                ],
-                "pt_init": 1607,
-                "pt_att_ticks": 0,
-                "pt_att_delta": 0,
-                "pt_lfo_ticks": 0,
-                "pt_lfo_speed": 0,
-                "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
-                "dur_rows": -1
-              },
-              "filter": {
-                "enabled": 1,
-                "mode": 160,
-                "cutoff": 53,
-                "res": 15,
-                "voice_mask": 7,
-                "env_start": 0,
-                "env_ticks": 0,
-                "env_step": 0,
-                "env_delta": 0,
-                "lfo_ticks": 0,
-                "lfo_speed": 0,
-                "stage2_delay": 0,
-                "stage2_mode": 0,
-                "stage2_cutoff": 0,
-                "stage2_res_mask": 0
-              },
-              "detune_cents": 0,
-              "layer_vol": 11
-            },
-            {
-              "chip": "8580",
-              "genome_hex": "0ff007ff000000040401ff004100000000000000000000000000000013000000000000000000000000000000f30700001c02000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-              "genome": {
-                "ad": 15,
-                "sr": 240,
-                "gate_timer": 7,
-                "first_wave": 255,
-                "role_ch": 0,
-                "has_vib": 0,
-                "vib_delay": 0,
-                "vib_cmp": 4,
-                "vib_shift": 4,
-                "wt_loop": -1,
-                "wt_rows": [
-                  {
-                    "wave": 65,
-                    "note": 19
-                  }
-                ],
-                "pt_init": 2035,
-                "pt_att_ticks": 0,
-                "pt_att_delta": 0,
-                "pt_lfo_ticks": 28,
-                "pt_lfo_speed": 2,
-                "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
-                "dur_rows": -1
-              },
-              "detune_cents": 1199.3445,
-              "layer_vol": 3
-            }
-          ],
-          "origin": "inherited",
-          "source_multispeed": 4
-        },
-        {
           "kind": "cross_sid_3v",
           "voices": 3,
           "chips": [
@@ -726,7 +724,20 @@
           "loudness_db": -0.9,
           "spec_delta_db": 15.73,
           "spec_corr_2d": 0.7861,
-          "cross_eval_matrix": {"high/long/hard/legato": 6.429145, "high/long/hard/retrigger": 6.429145, "high/long/mid/legato": 6.3589106, "high/long/mid/retrigger": 6.3589106, "high/long/soft/legato": 6.3589106, "high/long/soft/retrigger": 6.3589106, "high/short/hard/legato": 2.8045702, "high/short/hard/retrigger": 2.8045702, "high/short/mid/legato": 2.6521528, "high/short/mid/retrigger": 2.6521528, "high/short/soft/legato": 2.548223, "high/short/soft/retrigger": 2.548223, "high/sustained/hard/legato": 6.786064, "high/sustained/hard/retrigger": 6.786064, "high/sustained/mid/legato": 7.985359, "high/sustained/mid/retrigger": 7.985359, "high/sustained/soft/legato": 7.9540715, "high/sustained/soft/retrigger": 7.9540715, "low/long/hard/legato": 6.220667, "low/long/hard/retrigger": 6.220667, "low/long/mid/legato": 6.167617, "low/long/mid/retrigger": 6.167617, "low/long/soft/legato": 6.1676164, "low/long/soft/retrigger": 6.1676164, "low/short/hard/legato": 4.79203, "low/short/hard/retrigger": 4.79203, "low/short/mid/legato": 4.6453004, "low/short/mid/retrigger": 4.6453004, "low/short/soft/legato": 4.542988, "low/short/soft/retrigger": 4.542988, "low/sustained/hard/legato": 6.7432137, "low/sustained/hard/retrigger": 6.7432137, "low/sustained/mid/legato": 6.69292, "low/sustained/mid/retrigger": 6.69292, "low/sustained/soft/legato": 6.603294, "low/sustained/soft/retrigger": 6.603294, "mid/long/hard/legato": 6.261827, "mid/long/hard/retrigger": 6.261827, "mid/long/mid/legato": 6.2430425, "mid/long/mid/retrigger": 6.2430425, "mid/long/soft/legato": 6.2430425, "mid/long/soft/retrigger": 6.2430425, "mid/short/hard/legato": 5.15819, "mid/short/hard/retrigger": 5.15819, "mid/short/mid/legato": 5.015037, "mid/short/mid/retrigger": 5.015037, "mid/short/soft/legato": 4.9615483, "mid/short/soft/retrigger": 4.9615483, "mid/sustained/hard/legato": 6.6684527, "mid/sustained/hard/retrigger": 6.6684527, "mid/sustained/mid/legato": 6.58186, "mid/sustained/mid/retrigger": 6.58186, "mid/sustained/soft/legato": 6.552631, "mid/sustained/soft/retrigger": 6.552631},
+          "cross_eval_matrix": {"high/long/hard/legato": 6.429145, "high/long/hard/retrigger": 6.429145, "high/long/mid/legato": 6.3589106, "high/long/mid/retrigger": 6.3589106, "high/long/soft/legato": 6.3589106, "high/long/soft/retrigger": 6.3589106, "high/short/hard/legato": 2.80457, "high/short/hard/retrigger": 2.80457, "high/short/mid/legato": 2.6521528, "high/short/mid/retrigger": 2.6521528, "high/short/soft/legato": 2.548223, "high/short/soft/retrigger": 2.548223, "high/sustained/hard/legato": 6.786064, "high/sustained/hard/retrigger": 6.786064, "high/sustained/mid/legato": 7.985359, "high/sustained/mid/retrigger": 7.985359, "high/sustained/soft/legato": 7.9540715, "high/sustained/soft/retrigger": 7.9540715, "low/long/hard/legato": 6.220667, "low/long/hard/retrigger": 6.220667, "low/long/mid/legato": 6.167617, "low/long/mid/retrigger": 6.167617, "low/long/soft/legato": 6.1676164, "low/long/soft/retrigger": 6.1676164, "low/short/hard/legato": 4.79203, "low/short/hard/retrigger": 4.79203, "low/short/mid/legato": 4.6453004, "low/short/mid/retrigger": 4.6453004, "low/short/soft/legato": 4.542988, "low/short/soft/retrigger": 4.542988, "low/sustained/hard/legato": 6.7432137, "low/sustained/hard/retrigger": 6.7432137, "low/sustained/mid/legato": 6.69292, "low/sustained/mid/retrigger": 6.69292, "low/sustained/soft/legato": 6.603294, "low/sustained/soft/retrigger": 6.603294, "mid/long/hard/legato": 6.261827, "mid/long/hard/retrigger": 6.261827, "mid/long/mid/legato": 6.2430425, "mid/long/mid/retrigger": 6.2430425, "mid/long/soft/legato": 6.2430425, "mid/long/soft/retrigger": 6.2430425, "mid/short/hard/legato": 5.15819, "mid/short/hard/retrigger": 5.15819, "mid/short/mid/legato": 5.015037, "mid/short/mid/retrigger": 5.015037, "mid/short/soft/legato": 4.9615483, "mid/short/soft/retrigger": 4.9615483, "mid/sustained/hard/legato": 6.668453, "mid/sustained/hard/retrigger": 6.668453, "mid/sustained/mid/legato": 6.58186, "mid/sustained/mid/retrigger": 6.58186, "mid/sustained/soft/legato": 6.552631, "mid/sustained/soft/retrigger": 6.552631},
+          "quality_profile": {
+            "attack_slope_err": 0.9992892,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.7108416,
+            "erb_early_sustain": 0.86147135,
+            "erb_late_sustain": 0.70845526,
+            "erb_release": 1.148506,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0,
+            "filter_resonance": 15,
+            "cross_eval_median": 2.6521528,
+            "cross_eval_p90": 2.80457
+          },
           "table_cost": {
             "wt_rows": 6,
             "pt_rows": 4,
@@ -874,104 +885,7 @@
       "duration": "short",
       "velocity_band": "soft",
       "articulation": "retrigger",
-      "loudness_db": -1.1,
-      "total_restarts": 0,
-      "effort": "studio",
-      "tiers": [
-        {
-          "kind": "filtered_1v",
-          "voices": 1,
-          "chips": [
-            "8580"
-          ],
-          "needs_filter": true,
-          "loss": 3.4859872,
-          "loudness_db": -1.1,
-          "spec_delta_db": 14.4,
-          "spec_corr_2d": 0.6902,
-          "cross_eval_matrix": {"high/long/hard/legato": 46.501728, "high/long/hard/retrigger": 46.501728, "high/long/mid/legato": 46.501728, "high/long/mid/retrigger": 46.501728, "high/long/soft/legato": 46.501728, "high/long/soft/retrigger": 46.501728, "high/short/hard/legato": 6.117601, "high/short/hard/retrigger": 6.117601, "high/short/mid/legato": 6.072277, "high/short/mid/retrigger": 6.072277, "high/short/soft/legato": 6.045499, "high/short/soft/retrigger": 6.045499, "high/sustained/hard/legato": 51.89915, "high/sustained/hard/retrigger": 51.89915, "high/sustained/mid/legato": 51.78399, "high/sustained/mid/retrigger": 51.78399, "high/sustained/soft/legato": 51.847782, "high/sustained/soft/retrigger": 51.847782, "low/long/hard/legato": 4.5675373, "low/long/hard/retrigger": 4.5675373, "low/long/mid/legato": 4.567538, "low/long/mid/retrigger": 4.567538, "low/long/soft/legato": 4.5675373, "low/long/soft/retrigger": 4.5675373, "low/short/hard/legato": 4.120615, "low/short/hard/retrigger": 4.120615, "low/short/mid/legato": 3.8337731, "low/short/mid/retrigger": 3.8337731, "low/short/soft/legato": 3.5453746, "low/short/soft/retrigger": 3.5453746, "low/sustained/hard/legato": 4.926948, "low/sustained/hard/retrigger": 4.926948, "low/sustained/mid/legato": 4.8461847, "low/sustained/mid/retrigger": 4.8461847, "low/sustained/soft/legato": 4.835559, "low/sustained/soft/retrigger": 4.835559, "mid/long/hard/legato": 4.909352, "mid/long/hard/retrigger": 4.909352, "mid/long/mid/legato": 4.909352, "mid/long/mid/retrigger": 4.909352, "mid/long/soft/legato": 4.909352, "mid/long/soft/retrigger": 4.909352, "mid/short/hard/legato": 3.5668998, "mid/short/hard/retrigger": 3.5668998, "mid/short/mid/legato": 3.4872458, "mid/short/mid/retrigger": 3.4872458, "mid/short/soft/legato": 3.4859872, "mid/short/soft/retrigger": 3.4859872, "mid/sustained/hard/legato": 5.145723, "mid/sustained/hard/retrigger": 5.145723, "mid/sustained/mid/legato": 5.070191, "mid/sustained/mid/retrigger": 5.070191, "mid/sustained/soft/legato": 5.059987, "mid/sustained/soft/retrigger": 5.059987},
-          "table_cost": {
-            "wt_rows": 6,
-            "pt_rows": 3,
-            "ft_rows": 3
-          },
-          "layers": [
-            {
-              "chip": "8580",
-              "genome_hex": "3eb587ff00002020050500001704810f41000000000000000000000018000200800000000000000000000000a00604e800000000c041f03f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-              "genome": {
-                "ad": 62,
-                "sr": 181,
-                "gate_timer": 135,
-                "first_wave": 255,
-                "role_ch": 0,
-                "has_vib": 0,
-                "vib_delay": 32,
-                "vib_cmp": 32,
-                "vib_shift": 5,
-                "wt_loop": 0,
-                "wt_rows": [
-                  {
-                    "wave": 23,
-                    "note": 24
-                  },
-                  {
-                    "wave": 4,
-                    "note": 0
-                  },
-                  {
-                    "wave": 129,
-                    "note": 2
-                  },
-                  {
-                    "wave": 15,
-                    "note": 0
-                  },
-                  {
-                    "wave": 65,
-                    "note": 128
-                  }
-                ],
-                "pt_init": 1696,
-                "pt_att_ticks": 4,
-                "pt_att_delta": -24,
-                "pt_lfo_ticks": 0,
-                "pt_lfo_speed": 0,
-                "ring_mod_ratio": 1.8770065,
-                "max_gate_sec": -1,
-                "dur_rows": -1
-              },
-              "filter": {
-                "enabled": 1,
-                "mode": 160,
-                "cutoff": 62,
-                "res": 12,
-                "voice_mask": 7,
-                "env_start": 0,
-                "env_ticks": 0,
-                "env_step": 0,
-                "env_delta": 0,
-                "lfo_ticks": 0,
-                "lfo_speed": 0,
-                "stage2_delay": 0,
-                "stage2_mode": 0,
-                "stage2_cutoff": 0,
-                "stage2_res_mask": 0
-              },
-              "detune_cents": 0,
-              "layer_vol": 15
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "register": "mid",
-      "duration": "short",
-      "velocity_band": "hard",
-      "articulation": "retrigger",
-      "loudness_db": -1.2,
-      "visual_id": 1307,
+      "loudness_db": 1.4,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -982,11 +896,11 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 9.503762,
-          "loudness_db": -6,
-          "spec_delta_db": 16.9,
-          "spec_corr_2d": 0.7293,
-          "cross_eval_matrix": {"high/long/hard/legato": 10.186536, "high/long/hard/retrigger": 10.186536, "high/long/mid/legato": 10.132417, "high/long/mid/retrigger": 10.132417, "high/long/soft/legato": 9.66316, "high/long/soft/retrigger": 9.66316, "high/short/hard/legato": 7.4597316, "high/short/hard/retrigger": 7.4597316, "high/short/mid/legato": 7.715242, "high/short/mid/retrigger": 7.715242, "high/short/soft/legato": 8.20273, "high/short/soft/retrigger": 8.20273, "high/sustained/hard/legato": 10.624864, "high/sustained/hard/retrigger": 10.624864, "high/sustained/mid/legato": 10.627962, "high/sustained/mid/retrigger": 10.627962, "high/sustained/soft/legato": 10.746221, "high/sustained/soft/retrigger": 10.746221, "low/long/hard/legato": 15.515471, "low/long/hard/retrigger": 15.515471, "low/long/mid/legato": 15.5106735, "low/long/mid/retrigger": 15.5106735, "low/long/soft/legato": 19.207195, "low/long/soft/retrigger": 19.207195, "low/short/hard/legato": 8.661215, "low/short/hard/retrigger": 8.661215, "low/short/mid/legato": 8.901126, "low/short/mid/retrigger": 8.901126, "low/short/soft/legato": 10.051472, "low/short/soft/retrigger": 10.051472, "low/sustained/hard/legato": 18.775759, "low/sustained/hard/retrigger": 18.775759, "low/sustained/mid/legato": 18.829782, "low/sustained/mid/retrigger": 18.829782, "low/sustained/soft/legato": 19.136072, "low/sustained/soft/retrigger": 19.136072, "mid/long/hard/legato": 8.650504, "mid/long/hard/retrigger": 8.650504, "mid/long/mid/legato": 8.589096, "mid/long/mid/retrigger": 8.589096, "mid/long/soft/legato": 8.103395, "mid/long/soft/retrigger": 8.103395, "mid/short/hard/legato": 9.503762, "mid/short/hard/retrigger": 9.503762, "mid/short/mid/legato": 9.927807, "mid/short/mid/retrigger": 9.927807, "mid/short/soft/legato": 11.05685, "mid/short/soft/retrigger": 11.05685, "mid/sustained/hard/legato": 9.225527, "mid/sustained/hard/retrigger": 9.225527, "mid/sustained/mid/legato": 9.225394, "mid/sustained/mid/retrigger": 9.225394, "mid/sustained/soft/legato": 9.325414, "mid/sustained/soft/retrigger": 9.325414},
+          "loss": 5.8548794,
+          "loudness_db": -6.4,
+          "spec_delta_db": 17.52,
+          "spec_corr_2d": 0.7003,
+          "cross_eval_matrix": {"high/long/hard/legato": 58.288967, "high/long/hard/retrigger": 58.288967, "high/long/mid/legato": 58.262188, "high/long/mid/retrigger": 58.262188, "high/long/soft/legato": 57.749306, "high/long/soft/retrigger": 57.749306, "high/short/hard/legato": 3.403935, "high/short/hard/retrigger": 3.403935, "high/short/mid/legato": 3.3442066, "high/short/mid/retrigger": 3.3442066, "high/short/soft/legato": 3.4934747, "high/short/soft/retrigger": 3.4934747, "high/sustained/hard/legato": 59.3653, "high/sustained/hard/retrigger": 59.3653, "high/sustained/mid/legato": 59.392212, "high/sustained/mid/retrigger": 59.392212, "high/sustained/soft/legato": 59.16999, "high/sustained/soft/retrigger": 59.16999, "low/long/hard/legato": 6.50197, "low/long/hard/retrigger": 6.50197, "low/long/mid/legato": 6.476333, "low/long/mid/retrigger": 6.476333, "low/long/soft/legato": 5.9879494, "low/long/soft/retrigger": 5.9879494, "low/short/hard/legato": 5.258182, "low/short/hard/retrigger": 5.258182, "low/short/mid/legato": 5.5206537, "low/short/mid/retrigger": 5.5206537, "low/short/soft/legato": 5.9411907, "low/short/soft/retrigger": 5.9411907, "low/sustained/hard/legato": 6.9121156, "low/sustained/hard/retrigger": 6.9121156, "low/sustained/mid/legato": 6.941569, "low/sustained/mid/retrigger": 6.941569, "low/sustained/soft/legato": 6.7591333, "low/sustained/soft/retrigger": 6.7591333, "mid/long/hard/legato": 6.612584, "mid/long/hard/retrigger": 6.612584, "mid/long/mid/legato": 6.5920005, "mid/long/mid/retrigger": 6.5920005, "mid/long/soft/legato": 6.1038675, "mid/long/soft/retrigger": 6.1038675, "mid/short/hard/legato": 4.93198, "mid/short/hard/retrigger": 4.93198, "mid/short/mid/legato": 5.2243276, "mid/short/mid/retrigger": 5.2243276, "mid/short/soft/legato": 5.8548794, "mid/short/soft/retrigger": 5.8548794, "mid/sustained/hard/legato": 6.9403534, "mid/sustained/hard/retrigger": 6.9403534, "mid/sustained/mid/legato": 6.9756885, "mid/sustained/mid/retrigger": 6.9756885, "mid/sustained/soft/legato": 6.785141, "mid/sustained/soft/retrigger": 6.785141},
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 5,
@@ -995,61 +909,61 @@
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "38a587ff000010200504000041001100000000000000000000000000008003800000000000000000000000004b0700005004000077bebf3f000080bfffffffff04ff0000871088140000000000000000000000004b1996f10000000000000000000000000000000000000000",
+              "genome_hex": "39c40709000004200304020081094111000000000000000000000000d6808080000000000000000000000000850600005005000077bebf3f000080bfffffffff04ff00008620881c00000000000000000000000085f9c6ff0000000000000000000000000000000000000000",
               "genome": {
-                "ad": 56,
-                "sr": 165,
-                "gate_timer": 135,
-                "first_wave": 255,
+                "ad": 57,
+                "sr": 196,
+                "gate_timer": 7,
+                "first_wave": 9,
                 "role_ch": 0,
                 "has_vib": 0,
-                "vib_delay": 16,
+                "vib_delay": 4,
                 "vib_cmp": 32,
-                "vib_shift": 5,
-                "wt_loop": 0,
+                "vib_shift": 3,
+                "wt_loop": 2,
                 "wt_rows": [
                   {
-                    "wave": 65,
-                    "note": 0
+                    "wave": 129,
+                    "note": 214
                   },
                   {
-                    "wave": 0,
+                    "wave": 9,
+                    "note": 128
+                  },
+                  {
+                    "wave": 65,
                     "note": 128
                   },
                   {
                     "wave": 17,
-                    "note": 3
-                  },
-                  {
-                    "wave": 0,
                     "note": 128
                   }
                 ],
-                "pt_init": 1867,
+                "pt_init": 1669,
                 "pt_att_ticks": 0,
                 "pt_att_delta": 0,
                 "pt_lfo_ticks": 80,
-                "pt_lfo_speed": 4,
+                "pt_lfo_speed": 5,
                 "ring_mod_ratio": 1.498,
                 "max_gate_sec": -1,
                 "dur_rows": -1,
                 "pt_loop": -1,
                 "pt_rows": [
                   {
-                    "wave": 135,
-                    "note": 75
+                    "wave": 134,
+                    "note": 133
                   },
                   {
-                    "wave": 16,
-                    "note": 25
+                    "wave": 32,
+                    "note": 249
                   },
                   {
                     "wave": 136,
-                    "note": 150
+                    "note": 198
                   },
                   {
-                    "wave": 20,
-                    "note": 241
+                    "wave": 28,
+                    "note": 255
                   }
                 ]
               },
@@ -1057,71 +971,74 @@
               "layer_vol": 15
             }
           ],
-          "origin": "native",
+          "origin": "inherited",
           "source_multispeed": 4
         },
         {
-          "kind": "filtered_1v",
+          "kind": "minimal",
           "voices": 1,
           "chips": [
             "8580"
           ],
           "needs_filter": true,
-          "loss": 3.5669067,
-          "loudness_db": -1.2,
-          "spec_delta_db": 14.4,
-          "spec_corr_2d": 0.6898,
-          "cross_eval_matrix": {"high/long/hard/legato": 46.501728, "high/long/hard/retrigger": 46.501728, "high/long/mid/legato": 46.501728, "high/long/mid/retrigger": 46.501728, "high/long/soft/legato": 46.501728, "high/long/soft/retrigger": 46.501728, "high/short/hard/legato": 6.117601, "high/short/hard/retrigger": 6.117601, "high/short/mid/legato": 6.072277, "high/short/mid/retrigger": 6.072277, "high/short/soft/legato": 6.045499, "high/short/soft/retrigger": 6.045499, "high/sustained/hard/legato": 51.89915, "high/sustained/hard/retrigger": 51.89915, "high/sustained/mid/legato": 51.78399, "high/sustained/mid/retrigger": 51.78399, "high/sustained/soft/legato": 51.847782, "high/sustained/soft/retrigger": 51.847782, "low/long/hard/legato": 4.5675373, "low/long/hard/retrigger": 4.5675373, "low/long/mid/legato": 4.567538, "low/long/mid/retrigger": 4.567538, "low/long/soft/legato": 4.5675373, "low/long/soft/retrigger": 4.5675373, "low/short/hard/legato": 4.120615, "low/short/hard/retrigger": 4.120615, "low/short/mid/legato": 3.8337731, "low/short/mid/retrigger": 3.8337731, "low/short/soft/legato": 3.5453746, "low/short/soft/retrigger": 3.5453746, "low/sustained/hard/legato": 4.926948, "low/sustained/hard/retrigger": 4.926948, "low/sustained/mid/legato": 4.8461847, "low/sustained/mid/retrigger": 4.8461847, "low/sustained/soft/legato": 4.835559, "low/sustained/soft/retrigger": 4.835559, "mid/long/hard/legato": 4.909352, "mid/long/hard/retrigger": 4.909352, "mid/long/mid/legato": 4.909352, "mid/long/mid/retrigger": 4.909352, "mid/long/soft/legato": 4.909352, "mid/long/soft/retrigger": 4.909352, "mid/short/hard/legato": 3.5669067, "mid/short/hard/retrigger": 3.5669067, "mid/short/mid/legato": 3.4872458, "mid/short/mid/retrigger": 3.4872458, "mid/short/soft/legato": 3.4859867, "mid/short/soft/retrigger": 3.4859867, "mid/sustained/hard/legato": 5.145723, "mid/sustained/hard/retrigger": 5.145723, "mid/sustained/mid/legato": 5.070191, "mid/sustained/mid/retrigger": 5.070191, "mid/sustained/soft/legato": 5.059987, "mid/sustained/soft/retrigger": 5.059987},
+          "loss": 3.771594,
+          "loudness_db": -1.5,
+          "spec_delta_db": 16.85,
+          "spec_corr_2d": 0.7718,
+          "cross_eval_matrix": {"high/long/hard/legato": 33.133175, "high/long/hard/retrigger": 33.133175, "high/long/mid/legato": 33.133175, "high/long/mid/retrigger": 33.133175, "high/long/soft/legato": 33.133175, "high/long/soft/retrigger": 33.133175, "high/short/hard/legato": 4.213392, "high/short/hard/retrigger": 4.213392, "high/short/mid/legato": 4.1836143, "high/short/mid/retrigger": 4.1836143, "high/short/soft/legato": 4.150034, "high/short/soft/retrigger": 4.150034, "high/sustained/hard/legato": 31.510857, "high/sustained/hard/retrigger": 31.510857, "high/sustained/mid/legato": 31.510857, "high/sustained/mid/retrigger": 31.510857, "high/sustained/soft/legato": 31.510857, "high/sustained/soft/retrigger": 31.510857, "low/long/hard/legato": 4.6629066, "low/long/hard/retrigger": 4.6629066, "low/long/mid/legato": 4.6629066, "low/long/mid/retrigger": 4.6629066, "low/long/soft/legato": 4.6629066, "low/long/soft/retrigger": 4.6629066, "low/short/hard/legato": 4.570056, "low/short/hard/retrigger": 4.570056, "low/short/mid/legato": 4.2352195, "low/short/mid/retrigger": 4.2352195, "low/short/soft/legato": 3.836225, "low/short/soft/retrigger": 3.836225, "low/sustained/hard/legato": 4.9193306, "low/sustained/hard/retrigger": 4.9193306, "low/sustained/mid/legato": 4.919331, "low/sustained/mid/retrigger": 4.919331, "low/sustained/soft/legato": 4.9193306, "low/sustained/soft/retrigger": 4.9193306, "mid/long/hard/legato": 5.303882, "mid/long/hard/retrigger": 5.303882, "mid/long/mid/legato": 5.303882, "mid/long/mid/retrigger": 5.303882, "mid/long/soft/legato": 5.303882, "mid/long/soft/retrigger": 5.303882, "mid/short/hard/legato": 3.8958123, "mid/short/hard/retrigger": 3.8958123, "mid/short/mid/legato": 3.7911632, "mid/short/mid/retrigger": 3.7911632, "mid/short/soft/legato": 3.771594, "mid/short/soft/retrigger": 3.771594, "mid/sustained/hard/legato": 5.49813, "mid/sustained/hard/retrigger": 5.49813, "mid/sustained/mid/legato": 5.49813, "mid/sustained/mid/retrigger": 5.49813, "mid/sustained/soft/legato": 5.49813, "mid/sustained/soft/retrigger": 5.49813},
           "table_cost": {
-            "wt_rows": 6,
-            "pt_rows": 3,
+            "wt_rows": 2,
+            "pt_rows": 0,
             "ft_rows": 3
           },
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "3eb587ff00002020050500001704810f41000000000000000000000018000200800000000000000000000000a00604e800000000c041f03f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "1e040709000000100701ff008100000000000000000000000000000007000000000000000000000000000000370414020000000077bebf3f000080bfffffffff04ff0000831c8220000000000000000000000000fbecbffb0000000000000000000000000000000000000000",
               "genome": {
-                "ad": 62,
-                "sr": 181,
-                "gate_timer": 135,
-                "first_wave": 255,
+                "ad": 30,
+                "sr": 4,
+                "gate_timer": 7,
+                "first_wave": 9,
                 "role_ch": 0,
                 "has_vib": 0,
-                "vib_delay": 32,
-                "vib_cmp": 32,
-                "vib_shift": 5,
-                "wt_loop": 0,
+                "vib_delay": 0,
+                "vib_cmp": 16,
+                "vib_shift": 7,
+                "wt_loop": -1,
                 "wt_rows": [
                   {
-                    "wave": 23,
-                    "note": 24
-                  },
-                  {
-                    "wave": 4,
-                    "note": 0
-                  },
-                  {
                     "wave": 129,
-                    "note": 2
-                  },
-                  {
-                    "wave": 15,
-                    "note": 0
-                  },
-                  {
-                    "wave": 65,
-                    "note": 128
+                    "note": 7
                   }
                 ],
-                "pt_init": 1696,
-                "pt_att_ticks": 4,
-                "pt_att_delta": -24,
+                "pt_init": 1079,
+                "pt_att_ticks": 20,
+                "pt_att_delta": 2,
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
-                "ring_mod_ratio": 1.8770065,
+                "ring_mod_ratio": 1.498,
                 "max_gate_sec": -1,
-                "dur_rows": -1
+                "dur_rows": -1,
+                "pt_loop": -1,
+                "pt_rows": [
+                  {
+                    "wave": 131,
+                    "note": 251
+                  },
+                  {
+                    "wave": 28,
+                    "note": 236
+                  },
+                  {
+                    "wave": 130,
+                    "note": 191
+                  },
+                  {
+                    "wave": 32,
+                    "note": 251
+                  }
+                ]
               },
               "filter": {
                 "enabled": 1,
@@ -1144,7 +1061,194 @@
               "layer_vol": 15
             }
           ],
-          "origin": "inherited"
+          "origin": "inherited",
+          "source_multispeed": 4
+        }
+      ]
+    },
+    {
+      "register": "mid",
+      "duration": "short",
+      "velocity_band": "hard",
+      "articulation": "retrigger",
+      "loudness_db": 1.2,
+      "total_restarts": 0,
+      "effort": "studio",
+      "tiers": [
+        {
+          "kind": "dry_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 4.9319787,
+          "loudness_db": -7.9,
+          "spec_delta_db": 17.81,
+          "spec_corr_2d": 0.721,
+          "cross_eval_matrix": {"high/long/hard/legato": 58.288967, "high/long/hard/retrigger": 58.288967, "high/long/mid/legato": 58.262188, "high/long/mid/retrigger": 58.262188, "high/long/soft/legato": 57.749306, "high/long/soft/retrigger": 57.749306, "high/short/hard/legato": 3.403935, "high/short/hard/retrigger": 3.403935, "high/short/mid/legato": 3.3442066, "high/short/mid/retrigger": 3.3442066, "high/short/soft/legato": 3.4934747, "high/short/soft/retrigger": 3.4934747, "high/sustained/hard/legato": 59.3653, "high/sustained/hard/retrigger": 59.3653, "high/sustained/mid/legato": 59.392212, "high/sustained/mid/retrigger": 59.392212, "high/sustained/soft/legato": 59.16999, "high/sustained/soft/retrigger": 59.16999, "low/long/hard/legato": 6.50197, "low/long/hard/retrigger": 6.50197, "low/long/mid/legato": 6.476333, "low/long/mid/retrigger": 6.476333, "low/long/soft/legato": 5.9879494, "low/long/soft/retrigger": 5.9879494, "low/short/hard/legato": 5.258182, "low/short/hard/retrigger": 5.258182, "low/short/mid/legato": 5.5206537, "low/short/mid/retrigger": 5.5206537, "low/short/soft/legato": 5.9411907, "low/short/soft/retrigger": 5.9411907, "low/sustained/hard/legato": 6.9121156, "low/sustained/hard/retrigger": 6.9121156, "low/sustained/mid/legato": 6.941569, "low/sustained/mid/retrigger": 6.941569, "low/sustained/soft/legato": 6.7591333, "low/sustained/soft/retrigger": 6.7591333, "mid/long/hard/legato": 6.612584, "mid/long/hard/retrigger": 6.612584, "mid/long/mid/legato": 6.5920005, "mid/long/mid/retrigger": 6.5920005, "mid/long/soft/legato": 6.1038675, "mid/long/soft/retrigger": 6.1038675, "mid/short/hard/legato": 4.9319787, "mid/short/hard/retrigger": 4.9319787, "mid/short/mid/legato": 5.2243276, "mid/short/mid/retrigger": 5.2243276, "mid/short/soft/legato": 5.8548784, "mid/short/soft/retrigger": 5.8548784, "mid/sustained/hard/legato": 6.9403534, "mid/sustained/hard/retrigger": 6.9403534, "mid/sustained/mid/legato": 6.9756885, "mid/sustained/mid/retrigger": 6.9756885, "mid/sustained/soft/legato": 6.785141, "mid/sustained/soft/retrigger": 6.785141},
+          "table_cost": {
+            "wt_rows": 5,
+            "pt_rows": 5,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "39c40709000004200304020081094111000000000000000000000000d6808080000000000000000000000000850600005005000077bebf3f000080bfffffffff04ff00008620881c00000000000000000000000085f9c6ff0000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 57,
+                "sr": 196,
+                "gate_timer": 7,
+                "first_wave": 9,
+                "role_ch": 0,
+                "has_vib": 0,
+                "vib_delay": 4,
+                "vib_cmp": 32,
+                "vib_shift": 3,
+                "wt_loop": 2,
+                "wt_rows": [
+                  {
+                    "wave": 129,
+                    "note": 214
+                  },
+                  {
+                    "wave": 9,
+                    "note": 128
+                  },
+                  {
+                    "wave": 65,
+                    "note": 128
+                  },
+                  {
+                    "wave": 17,
+                    "note": 128
+                  }
+                ],
+                "pt_init": 1669,
+                "pt_att_ticks": 0,
+                "pt_att_delta": 0,
+                "pt_lfo_ticks": 80,
+                "pt_lfo_speed": 5,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1,
+                "pt_loop": -1,
+                "pt_rows": [
+                  {
+                    "wave": 134,
+                    "note": 133
+                  },
+                  {
+                    "wave": 32,
+                    "note": 249
+                  },
+                  {
+                    "wave": 136,
+                    "note": 198
+                  },
+                  {
+                    "wave": 28,
+                    "note": 255
+                  }
+                ]
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4
+        },
+        {
+          "kind": "minimal",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": true,
+          "loss": 3.8958142,
+          "loudness_db": -1.6,
+          "spec_delta_db": 16.87,
+          "spec_corr_2d": 0.7708,
+          "cross_eval_matrix": {"high/long/hard/legato": 33.133175, "high/long/hard/retrigger": 33.133175, "high/long/mid/legato": 33.133175, "high/long/mid/retrigger": 33.133175, "high/long/soft/legato": 33.133175, "high/long/soft/retrigger": 33.133175, "high/short/hard/legato": 4.213392, "high/short/hard/retrigger": 4.213392, "high/short/mid/legato": 4.1836143, "high/short/mid/retrigger": 4.1836143, "high/short/soft/legato": 4.150034, "high/short/soft/retrigger": 4.150034, "high/sustained/hard/legato": 31.510857, "high/sustained/hard/retrigger": 31.510857, "high/sustained/mid/legato": 31.510857, "high/sustained/mid/retrigger": 31.510857, "high/sustained/soft/legato": 31.510857, "high/sustained/soft/retrigger": 31.510857, "low/long/hard/legato": 4.6629066, "low/long/hard/retrigger": 4.6629066, "low/long/mid/legato": 4.6629066, "low/long/mid/retrigger": 4.6629066, "low/long/soft/legato": 4.6629066, "low/long/soft/retrigger": 4.6629066, "low/short/hard/legato": 4.570056, "low/short/hard/retrigger": 4.570056, "low/short/mid/legato": 4.2352195, "low/short/mid/retrigger": 4.2352195, "low/short/soft/legato": 3.836225, "low/short/soft/retrigger": 3.836225, "low/sustained/hard/legato": 4.9193306, "low/sustained/hard/retrigger": 4.9193306, "low/sustained/mid/legato": 4.919331, "low/sustained/mid/retrigger": 4.919331, "low/sustained/soft/legato": 4.9193306, "low/sustained/soft/retrigger": 4.9193306, "mid/long/hard/legato": 5.303882, "mid/long/hard/retrigger": 5.303882, "mid/long/mid/legato": 5.303882, "mid/long/mid/retrigger": 5.303882, "mid/long/soft/legato": 5.303882, "mid/long/soft/retrigger": 5.303882, "mid/short/hard/legato": 3.8958142, "mid/short/hard/retrigger": 3.8958142, "mid/short/mid/legato": 3.7911632, "mid/short/mid/retrigger": 3.7911632, "mid/short/soft/legato": 3.7715952, "mid/short/soft/retrigger": 3.7715952, "mid/sustained/hard/legato": 5.49813, "mid/sustained/hard/retrigger": 5.49813, "mid/sustained/mid/legato": 5.49813, "mid/sustained/mid/retrigger": 5.49813, "mid/sustained/soft/legato": 5.49813, "mid/sustained/soft/retrigger": 5.49813},
+          "table_cost": {
+            "wt_rows": 2,
+            "pt_rows": 0,
+            "ft_rows": 3
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "1e040709000000100701ff008100000000000000000000000000000007000000000000000000000000000000370414020000000077bebf3f000080bfffffffff04ff0000831c8220000000000000000000000000fbecbffb0000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 30,
+                "sr": 4,
+                "gate_timer": 7,
+                "first_wave": 9,
+                "role_ch": 0,
+                "has_vib": 0,
+                "vib_delay": 0,
+                "vib_cmp": 16,
+                "vib_shift": 7,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 129,
+                    "note": 7
+                  }
+                ],
+                "pt_init": 1079,
+                "pt_att_ticks": 20,
+                "pt_att_delta": 2,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1,
+                "pt_loop": -1,
+                "pt_rows": [
+                  {
+                    "wave": 131,
+                    "note": 251
+                  },
+                  {
+                    "wave": 28,
+                    "note": 236
+                  },
+                  {
+                    "wave": 130,
+                    "note": 191
+                  },
+                  {
+                    "wave": 32,
+                    "note": 251
+                  }
+                ]
+              },
+              "filter": {
+                "enabled": 1,
+                "mode": 160,
+                "cutoff": 62,
+                "res": 12,
+                "voice_mask": 7,
+                "env_start": 0,
+                "env_ticks": 0,
+                "env_step": 0,
+                "env_delta": 0,
+                "lfo_ticks": 0,
+                "lfo_speed": 0,
+                "stage2_delay": 0,
+                "stage2_mode": 0,
+                "stage2_cutoff": 0,
+                "stage2_res_mask": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4
         }
       ]
     },
@@ -1154,7 +1258,6 @@
       "velocity_band": "hard",
       "articulation": "legato",
       "loudness_db": 0,
-      "visual_id": 1307,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -1169,7 +1272,20 @@
           "loudness_db": 0,
           "spec_delta_db": 17.93,
           "spec_corr_2d": 0.7577,
-          "cross_eval_matrix": {"high/long/hard/legato": 9.205413, "high/long/hard/retrigger": 9.205413, "high/long/mid/legato": 9.205413, "high/long/mid/retrigger": 9.205413, "high/long/soft/legato": 9.205413, "high/long/soft/retrigger": 9.205413, "high/short/hard/legato": 4.177261, "high/short/hard/retrigger": 4.177261, "high/short/mid/legato": 4.074259, "high/short/mid/retrigger": 4.074259, "high/short/soft/legato": 4.031061, "high/short/soft/retrigger": 4.031061, "high/sustained/hard/legato": 9.725839, "high/sustained/hard/retrigger": 9.725839, "high/sustained/mid/legato": 9.72584, "high/sustained/mid/retrigger": 9.72584, "high/sustained/soft/legato": 9.72584, "high/sustained/soft/retrigger": 9.72584, "low/long/hard/legato": 11.473992, "low/long/hard/retrigger": 11.473992, "low/long/mid/legato": 11.473992, "low/long/mid/retrigger": 11.473992, "low/long/soft/legato": 11.473992, "low/long/soft/retrigger": 11.473992, "low/short/hard/legato": 5.3070817, "low/short/hard/retrigger": 5.3070817, "low/short/mid/legato": 4.8736076, "low/short/mid/retrigger": 4.8736076, "low/short/soft/legato": 4.234335, "low/short/soft/retrigger": 4.234335, "low/sustained/hard/legato": 11.336819, "low/sustained/hard/retrigger": 11.336819, "low/sustained/mid/legato": 11.336819, "low/sustained/mid/retrigger": 11.336819, "low/sustained/soft/legato": 11.336819, "low/sustained/soft/retrigger": 11.336819, "mid/long/hard/legato": 4.822717, "mid/long/hard/retrigger": 4.822717, "mid/long/mid/legato": 4.822717, "mid/long/mid/retrigger": 4.822717, "mid/long/soft/legato": 4.8227167, "mid/long/soft/retrigger": 4.8227167, "mid/short/hard/legato": 3.1232896, "mid/short/hard/retrigger": 3.1232896, "mid/short/mid/legato": 2.9347608, "mid/short/mid/retrigger": 2.9347608, "mid/short/soft/legato": 2.8386755, "mid/short/soft/retrigger": 2.8386755, "mid/sustained/hard/legato": 5.648843, "mid/sustained/hard/retrigger": 5.648843, "mid/sustained/mid/legato": 5.6488433, "mid/sustained/mid/retrigger": 5.6488433, "mid/sustained/soft/legato": 5.648843, "mid/sustained/soft/retrigger": 5.648843},
+          "cross_eval_matrix": {"high/long/hard/legato": 9.205419, "high/long/hard/retrigger": 9.205419, "high/long/mid/legato": 9.205419, "high/long/mid/retrigger": 9.205419, "high/long/soft/legato": 9.205419, "high/long/soft/retrigger": 9.205419, "high/short/hard/legato": 4.1772614, "high/short/hard/retrigger": 4.1772614, "high/short/mid/legato": 4.0742593, "high/short/mid/retrigger": 4.0742593, "high/short/soft/legato": 4.0310616, "high/short/soft/retrigger": 4.0310616, "high/sustained/hard/legato": 9.725842, "high/sustained/hard/retrigger": 9.725842, "high/sustained/mid/legato": 9.725842, "high/sustained/mid/retrigger": 9.725842, "high/sustained/soft/legato": 9.725842, "high/sustained/soft/retrigger": 9.725842, "low/long/hard/legato": 11.473986, "low/long/hard/retrigger": 11.473986, "low/long/mid/legato": 11.473986, "low/long/mid/retrigger": 11.473986, "low/long/soft/legato": 11.473986, "low/long/soft/retrigger": 11.473986, "low/short/hard/legato": 5.3070817, "low/short/hard/retrigger": 5.3070817, "low/short/mid/legato": 4.8736076, "low/short/mid/retrigger": 4.8736076, "low/short/soft/legato": 4.234335, "low/short/soft/retrigger": 4.234335, "low/sustained/hard/legato": 11.336831, "low/sustained/hard/retrigger": 11.336831, "low/sustained/mid/legato": 11.336832, "low/sustained/mid/retrigger": 11.336832, "low/sustained/soft/legato": 11.336832, "low/sustained/soft/retrigger": 11.336832, "mid/long/hard/legato": 4.822717, "mid/long/hard/retrigger": 4.822717, "mid/long/mid/legato": 4.822717, "mid/long/mid/retrigger": 4.822717, "mid/long/soft/legato": 4.8227167, "mid/long/soft/retrigger": 4.8227167, "mid/short/hard/legato": 3.1232896, "mid/short/hard/retrigger": 3.1232896, "mid/short/mid/legato": 2.9347608, "mid/short/mid/retrigger": 2.9347608, "mid/short/soft/legato": 2.8386755, "mid/short/soft/retrigger": 2.8386755, "mid/sustained/hard/legato": 5.648841, "mid/sustained/hard/retrigger": 5.648841, "mid/sustained/mid/legato": 5.6488414, "mid/sustained/mid/retrigger": 5.6488414, "mid/sustained/soft/legato": 5.648841, "mid/sustained/soft/retrigger": 5.648841},
+          "quality_profile": {
+            "attack_slope_err": 0.6726111,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.66221964,
+            "erb_early_sustain": 0.27029908,
+            "erb_late_sustain": 0.6846606,
+            "erb_release": 1.0862726,
+            "roughness_excess": 0.15725657,
+            "dc_drift_excess": 0.00202531,
+            "filter_resonance": 12,
+            "cross_eval_median": 2.9347608,
+            "cross_eval_p90": 3.1232896
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 5,
@@ -1265,8 +1381,7 @@
       "duration": "short",
       "velocity_band": "mid",
       "articulation": "retrigger",
-      "loudness_db": -1.2,
-      "visual_id": 1308,
+      "loudness_db": -1.6,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -1281,7 +1396,20 @@
           "loudness_db": -7.1,
           "spec_delta_db": 17.78,
           "spec_corr_2d": 0.7122,
-          "cross_eval_matrix": {"high/long/hard/legato": 58.288975, "high/long/hard/retrigger": 58.288975, "high/long/mid/legato": 58.26216, "high/long/mid/retrigger": 58.26216, "high/long/soft/legato": 57.749283, "high/long/soft/retrigger": 57.749283, "high/short/hard/legato": 3.403935, "high/short/hard/retrigger": 3.403935, "high/short/mid/legato": 3.3442066, "high/short/mid/retrigger": 3.3442066, "high/short/soft/legato": 3.4934747, "high/short/soft/retrigger": 3.4934747, "high/sustained/hard/legato": 59.365417, "high/sustained/hard/retrigger": 59.365417, "high/sustained/mid/legato": 59.392334, "high/sustained/mid/retrigger": 59.392334, "high/sustained/soft/legato": 59.170116, "high/sustained/soft/retrigger": 59.170116, "low/long/hard/legato": 6.50197, "low/long/hard/retrigger": 6.50197, "low/long/mid/legato": 6.476333, "low/long/mid/retrigger": 6.476333, "low/long/soft/legato": 5.9879494, "low/long/soft/retrigger": 5.9879494, "low/short/hard/legato": 5.258182, "low/short/hard/retrigger": 5.258182, "low/short/mid/legato": 5.5206537, "low/short/mid/retrigger": 5.5206537, "low/short/soft/legato": 5.9411907, "low/short/soft/retrigger": 5.9411907, "low/sustained/hard/legato": 6.912116, "low/sustained/hard/retrigger": 6.912116, "low/sustained/mid/legato": 6.9415684, "low/sustained/mid/retrigger": 6.9415684, "low/sustained/soft/legato": 6.7591333, "low/sustained/soft/retrigger": 6.7591333, "mid/long/hard/legato": 6.6125836, "mid/long/hard/retrigger": 6.6125836, "mid/long/mid/legato": 6.5920005, "mid/long/mid/retrigger": 6.5920005, "mid/long/soft/legato": 6.1038675, "mid/long/soft/retrigger": 6.1038675, "mid/short/hard/legato": 4.93198, "mid/short/hard/retrigger": 4.93198, "mid/short/mid/legato": 5.224328, "mid/short/mid/retrigger": 5.224328, "mid/short/soft/legato": 5.854878, "mid/short/soft/retrigger": 5.854878, "mid/sustained/hard/legato": 6.940354, "mid/sustained/hard/retrigger": 6.940354, "mid/sustained/mid/legato": 6.9756875, "mid/sustained/mid/retrigger": 6.9756875, "mid/sustained/soft/legato": 6.7851415, "mid/sustained/soft/retrigger": 6.7851415},
+          "cross_eval_matrix": {"high/long/hard/legato": 58.288967, "high/long/hard/retrigger": 58.288967, "high/long/mid/legato": 58.262188, "high/long/mid/retrigger": 58.262188, "high/long/soft/legato": 57.749306, "high/long/soft/retrigger": 57.749306, "high/short/hard/legato": 3.403935, "high/short/hard/retrigger": 3.403935, "high/short/mid/legato": 3.3442066, "high/short/mid/retrigger": 3.3442066, "high/short/soft/legato": 3.4934747, "high/short/soft/retrigger": 3.4934747, "high/sustained/hard/legato": 59.365414, "high/sustained/hard/retrigger": 59.365414, "high/sustained/mid/legato": 59.392338, "high/sustained/mid/retrigger": 59.392338, "high/sustained/soft/legato": 59.170116, "high/sustained/soft/retrigger": 59.170116, "low/long/hard/legato": 6.50197, "low/long/hard/retrigger": 6.50197, "low/long/mid/legato": 6.476333, "low/long/mid/retrigger": 6.476333, "low/long/soft/legato": 5.9879494, "low/long/soft/retrigger": 5.9879494, "low/short/hard/legato": 5.258182, "low/short/hard/retrigger": 5.258182, "low/short/mid/legato": 5.5206537, "low/short/mid/retrigger": 5.5206537, "low/short/soft/legato": 5.9411907, "low/short/soft/retrigger": 5.9411907, "low/sustained/hard/legato": 6.9121165, "low/sustained/hard/retrigger": 6.9121165, "low/sustained/mid/legato": 6.9415684, "low/sustained/mid/retrigger": 6.9415684, "low/sustained/soft/legato": 6.759134, "low/sustained/soft/retrigger": 6.759134, "mid/long/hard/legato": 6.612584, "mid/long/hard/retrigger": 6.612584, "mid/long/mid/legato": 6.5920005, "mid/long/mid/retrigger": 6.5920005, "mid/long/soft/legato": 6.1038675, "mid/long/soft/retrigger": 6.1038675, "mid/short/hard/legato": 4.93198, "mid/short/hard/retrigger": 4.93198, "mid/short/mid/legato": 5.224328, "mid/short/mid/retrigger": 5.224328, "mid/short/soft/legato": 5.8548784, "mid/short/soft/retrigger": 5.8548784, "mid/sustained/hard/legato": 6.940354, "mid/sustained/hard/retrigger": 6.940354, "mid/sustained/mid/legato": 6.975688, "mid/sustained/mid/retrigger": 6.975688, "mid/sustained/soft/legato": 6.785142, "mid/sustained/soft/retrigger": 6.785142},
+          "quality_profile": {
+            "attack_slope_err": 0.7883408,
+            "sustain_dropout_frac": 0.00064872426,
+            "erb_attack": 0.895046,
+            "erb_early_sustain": 0.23389146,
+            "erb_late_sustain": 0.9634417,
+            "erb_release": 1.3735164,
+            "roughness_excess": 0.18245429,
+            "dc_drift_excess": 0.03075583,
+            "filter_resonance": 0,
+            "cross_eval_median": 5.224328,
+            "cross_eval_p90": 5.8548784
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 5,
@@ -1366,7 +1494,20 @@
           "loudness_db": -1.6,
           "spec_delta_db": 16.87,
           "spec_corr_2d": 0.7712,
-          "cross_eval_matrix": {"high/long/hard/legato": 33.133163, "high/long/hard/retrigger": 33.133163, "high/long/mid/legato": 33.133163, "high/long/mid/retrigger": 33.133163, "high/long/soft/legato": 33.133163, "high/long/soft/retrigger": 33.133163, "high/short/hard/legato": 4.213392, "high/short/hard/retrigger": 4.213392, "high/short/mid/legato": 4.1836143, "high/short/mid/retrigger": 4.1836143, "high/short/soft/legato": 4.150034, "high/short/soft/retrigger": 4.150034, "high/sustained/hard/legato": 31.510843, "high/sustained/hard/retrigger": 31.510843, "high/sustained/mid/legato": 31.510843, "high/sustained/mid/retrigger": 31.510843, "high/sustained/soft/legato": 31.510843, "high/sustained/soft/retrigger": 31.510843, "low/long/hard/legato": 4.6629066, "low/long/hard/retrigger": 4.6629066, "low/long/mid/legato": 4.6629066, "low/long/mid/retrigger": 4.6629066, "low/long/soft/legato": 4.6629066, "low/long/soft/retrigger": 4.6629066, "low/short/hard/legato": 4.570056, "low/short/hard/retrigger": 4.570056, "low/short/mid/legato": 4.2352195, "low/short/mid/retrigger": 4.2352195, "low/short/soft/legato": 3.836225, "low/short/soft/retrigger": 3.836225, "low/sustained/hard/legato": 4.919331, "low/sustained/hard/retrigger": 4.919331, "low/sustained/mid/legato": 4.9193306, "low/sustained/mid/retrigger": 4.9193306, "low/sustained/soft/legato": 4.9193306, "low/sustained/soft/retrigger": 4.9193306, "mid/long/hard/legato": 5.303882, "mid/long/hard/retrigger": 5.303882, "mid/long/mid/legato": 5.303882, "mid/long/mid/retrigger": 5.303882, "mid/long/soft/legato": 5.303882, "mid/long/soft/retrigger": 5.303882, "mid/short/hard/legato": 3.8958123, "mid/short/hard/retrigger": 3.8958123, "mid/short/mid/legato": 3.791163, "mid/short/mid/retrigger": 3.791163, "mid/short/soft/legato": 3.7715952, "mid/short/soft/retrigger": 3.7715952, "mid/sustained/hard/legato": 5.49813, "mid/sustained/hard/retrigger": 5.49813, "mid/sustained/mid/legato": 5.49813, "mid/sustained/mid/retrigger": 5.49813, "mid/sustained/soft/legato": 5.4981303, "mid/sustained/soft/retrigger": 5.4981303},
+          "cross_eval_matrix": {"high/long/hard/legato": 33.133175, "high/long/hard/retrigger": 33.133175, "high/long/mid/legato": 33.133175, "high/long/mid/retrigger": 33.133175, "high/long/soft/legato": 33.133175, "high/long/soft/retrigger": 33.133175, "high/short/hard/legato": 4.213392, "high/short/hard/retrigger": 4.213392, "high/short/mid/legato": 4.1836143, "high/short/mid/retrigger": 4.1836143, "high/short/soft/legato": 4.150034, "high/short/soft/retrigger": 4.150034, "high/sustained/hard/legato": 31.510857, "high/sustained/hard/retrigger": 31.510857, "high/sustained/mid/legato": 31.510857, "high/sustained/mid/retrigger": 31.510857, "high/sustained/soft/legato": 31.510857, "high/sustained/soft/retrigger": 31.510857, "low/long/hard/legato": 4.6629066, "low/long/hard/retrigger": 4.6629066, "low/long/mid/legato": 4.6629066, "low/long/mid/retrigger": 4.6629066, "low/long/soft/legato": 4.6629066, "low/long/soft/retrigger": 4.6629066, "low/short/hard/legato": 4.570056, "low/short/hard/retrigger": 4.570056, "low/short/mid/legato": 4.2352195, "low/short/mid/retrigger": 4.2352195, "low/short/soft/legato": 3.836225, "low/short/soft/retrigger": 3.836225, "low/sustained/hard/legato": 4.919331, "low/sustained/hard/retrigger": 4.919331, "low/sustained/mid/legato": 4.919331, "low/sustained/mid/retrigger": 4.919331, "low/sustained/soft/legato": 4.9193306, "low/sustained/soft/retrigger": 4.9193306, "mid/long/hard/legato": 5.303882, "mid/long/hard/retrigger": 5.303882, "mid/long/mid/legato": 5.303882, "mid/long/mid/retrigger": 5.303882, "mid/long/soft/legato": 5.303882, "mid/long/soft/retrigger": 5.303882, "mid/short/hard/legato": 3.8958123, "mid/short/hard/retrigger": 3.8958123, "mid/short/mid/legato": 3.791163, "mid/short/mid/retrigger": 3.791163, "mid/short/soft/legato": 3.7715952, "mid/short/soft/retrigger": 3.7715952, "mid/sustained/hard/legato": 5.4981303, "mid/sustained/hard/retrigger": 5.4981303, "mid/sustained/mid/legato": 5.4981303, "mid/sustained/mid/retrigger": 5.4981303, "mid/sustained/soft/legato": 5.4981303, "mid/sustained/soft/retrigger": 5.4981303},
+          "quality_profile": {
+            "attack_slope_err": 0.63526523,
+            "sustain_dropout_frac": 0.0034120777,
+            "erb_attack": 0.6565789,
+            "erb_early_sustain": 0.3002569,
+            "erb_late_sustain": 0.7670938,
+            "erb_release": 1.4291458,
+            "roughness_excess": 0.1494189,
+            "dc_drift_excess": 0,
+            "filter_resonance": 12,
+            "cross_eval_median": 3.791163,
+            "cross_eval_p90": 3.8958123
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -1444,92 +1585,6 @@
           ],
           "origin": "native",
           "source_multispeed": 4
-        },
-        {
-          "kind": "filtered_1v",
-          "voices": 1,
-          "chips": [
-            "8580"
-          ],
-          "needs_filter": true,
-          "loss": 3.4872475,
-          "loudness_db": -1.2,
-          "spec_delta_db": 14.41,
-          "spec_corr_2d": 0.69,
-          "cross_eval_matrix": {"high/long/hard/legato": 46.501728, "high/long/hard/retrigger": 46.501728, "high/long/mid/legato": 46.501728, "high/long/mid/retrigger": 46.501728, "high/long/soft/legato": 46.501728, "high/long/soft/retrigger": 46.501728, "high/short/hard/legato": 6.117601, "high/short/hard/retrigger": 6.117601, "high/short/mid/legato": 6.072277, "high/short/mid/retrigger": 6.072277, "high/short/soft/legato": 6.045499, "high/short/soft/retrigger": 6.045499, "high/sustained/hard/legato": 51.89915, "high/sustained/hard/retrigger": 51.89915, "high/sustained/mid/legato": 51.78399, "high/sustained/mid/retrigger": 51.78399, "high/sustained/soft/legato": 51.847782, "high/sustained/soft/retrigger": 51.847782, "low/long/hard/legato": 4.5675373, "low/long/hard/retrigger": 4.5675373, "low/long/mid/legato": 4.567538, "low/long/mid/retrigger": 4.567538, "low/long/soft/legato": 4.5675373, "low/long/soft/retrigger": 4.5675373, "low/short/hard/legato": 4.120615, "low/short/hard/retrigger": 4.120615, "low/short/mid/legato": 3.8337731, "low/short/mid/retrigger": 3.8337731, "low/short/soft/legato": 3.5453746, "low/short/soft/retrigger": 3.5453746, "low/sustained/hard/legato": 4.926948, "low/sustained/hard/retrigger": 4.926948, "low/sustained/mid/legato": 4.8461847, "low/sustained/mid/retrigger": 4.8461847, "low/sustained/soft/legato": 4.835559, "low/sustained/soft/retrigger": 4.835559, "mid/long/hard/legato": 4.909352, "mid/long/hard/retrigger": 4.909352, "mid/long/mid/legato": 4.909352, "mid/long/mid/retrigger": 4.909352, "mid/long/soft/legato": 4.909352, "mid/long/soft/retrigger": 4.909352, "mid/short/hard/legato": 3.5668998, "mid/short/hard/retrigger": 3.5668998, "mid/short/mid/legato": 3.4872475, "mid/short/mid/retrigger": 3.4872475, "mid/short/soft/legato": 3.4859867, "mid/short/soft/retrigger": 3.4859867, "mid/sustained/hard/legato": 5.145723, "mid/sustained/hard/retrigger": 5.145723, "mid/sustained/mid/legato": 5.070191, "mid/sustained/mid/retrigger": 5.070191, "mid/sustained/soft/legato": 5.059987, "mid/sustained/soft/retrigger": 5.059987},
-          "table_cost": {
-            "wt_rows": 6,
-            "pt_rows": 3,
-            "ft_rows": 3
-          },
-          "layers": [
-            {
-              "chip": "8580",
-              "genome_hex": "3eb587ff00002020050500001704810f41000000000000000000000018000200800000000000000000000000a00604e800000000c041f03f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-              "genome": {
-                "ad": 62,
-                "sr": 181,
-                "gate_timer": 135,
-                "first_wave": 255,
-                "role_ch": 0,
-                "has_vib": 0,
-                "vib_delay": 32,
-                "vib_cmp": 32,
-                "vib_shift": 5,
-                "wt_loop": 0,
-                "wt_rows": [
-                  {
-                    "wave": 23,
-                    "note": 24
-                  },
-                  {
-                    "wave": 4,
-                    "note": 0
-                  },
-                  {
-                    "wave": 129,
-                    "note": 2
-                  },
-                  {
-                    "wave": 15,
-                    "note": 0
-                  },
-                  {
-                    "wave": 65,
-                    "note": 128
-                  }
-                ],
-                "pt_init": 1696,
-                "pt_att_ticks": 4,
-                "pt_att_delta": -24,
-                "pt_lfo_ticks": 0,
-                "pt_lfo_speed": 0,
-                "ring_mod_ratio": 1.8770065,
-                "max_gate_sec": -1,
-                "dur_rows": -1
-              },
-              "filter": {
-                "enabled": 1,
-                "mode": 160,
-                "cutoff": 62,
-                "res": 12,
-                "voice_mask": 7,
-                "env_start": 0,
-                "env_ticks": 0,
-                "env_step": 0,
-                "env_delta": 0,
-                "lfo_ticks": 0,
-                "lfo_speed": 0,
-                "stage2_delay": 0,
-                "stage2_mode": 0,
-                "stage2_cutoff": 0,
-                "stage2_res_mask": 0
-              },
-              "detune_cents": 0,
-              "layer_vol": 15
-            }
-          ],
-          "origin": "inherited"
         }
       ]
     },
@@ -1539,7 +1594,6 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 2.8,
-      "visual_id": 375,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -1554,7 +1608,20 @@
           "loudness_db": -1.7,
           "spec_delta_db": 17.77,
           "spec_corr_2d": 0.687,
-          "cross_eval_matrix": {"high/long/hard/legato": 6.016494, "high/long/hard/retrigger": 6.016494, "high/long/mid/legato": 6.016494, "high/long/mid/retrigger": 6.016494, "high/long/soft/legato": 6.0164933, "high/long/soft/retrigger": 6.0164933, "high/short/hard/legato": 10.024567, "high/short/hard/retrigger": 10.024567, "high/short/mid/legato": 9.90917, "high/short/mid/retrigger": 9.90917, "high/short/soft/legato": 9.851749, "high/short/soft/retrigger": 9.851749, "high/sustained/hard/legato": 4.8628154, "high/sustained/hard/retrigger": 4.8628154, "high/sustained/mid/legato": 4.8628154, "high/sustained/mid/retrigger": 4.8628154, "high/sustained/soft/legato": 4.8628154, "high/sustained/soft/retrigger": 4.8628154, "low/long/hard/legato": 9.0272, "low/long/hard/retrigger": 9.0272, "low/long/mid/legato": 9.027201, "low/long/mid/retrigger": 9.027201, "low/long/soft/legato": 9.0272, "low/long/soft/retrigger": 9.0272, "low/short/hard/legato": 11.753824, "low/short/hard/retrigger": 11.753824, "low/short/mid/legato": 11.651508, "low/short/mid/retrigger": 11.651508, "low/short/soft/legato": 11.605402, "low/short/soft/retrigger": 11.605402, "low/sustained/hard/legato": 5.7858734, "low/sustained/hard/retrigger": 5.7858734, "low/sustained/mid/legato": 5.785874, "low/sustained/mid/retrigger": 5.785874, "low/sustained/soft/legato": 5.7858734, "low/sustained/soft/retrigger": 5.7858734, "mid/long/hard/legato": 6.708865, "mid/long/hard/retrigger": 6.708865, "mid/long/mid/legato": 6.70887, "mid/long/mid/retrigger": 6.70887, "mid/long/soft/legato": 6.7088656, "mid/long/soft/retrigger": 6.7088656, "mid/short/hard/legato": 13.495458, "mid/short/hard/retrigger": 13.495458, "mid/short/mid/legato": 13.386726, "mid/short/mid/retrigger": 13.386726, "mid/short/soft/legato": 13.374734, "mid/short/soft/retrigger": 13.374734, "mid/sustained/hard/legato": 4.4260902, "mid/sustained/hard/retrigger": 4.4260902, "mid/sustained/mid/legato": 4.4260902, "mid/sustained/mid/retrigger": 4.4260902, "mid/sustained/soft/legato": 4.4260902, "mid/sustained/soft/retrigger": 4.4260902},
+          "cross_eval_matrix": {"high/long/hard/legato": 6.016494, "high/long/hard/retrigger": 6.016494, "high/long/mid/legato": 6.016494, "high/long/mid/retrigger": 6.016494, "high/long/soft/legato": 6.016494, "high/long/soft/retrigger": 6.016494, "high/short/hard/legato": 10.024567, "high/short/hard/retrigger": 10.024567, "high/short/mid/legato": 9.909171, "high/short/mid/retrigger": 9.909171, "high/short/soft/legato": 9.85175, "high/short/soft/retrigger": 9.85175, "high/sustained/hard/legato": 4.862816, "high/sustained/hard/retrigger": 4.862816, "high/sustained/mid/legato": 4.8628154, "high/sustained/mid/retrigger": 4.8628154, "high/sustained/soft/legato": 4.8628154, "high/sustained/soft/retrigger": 4.8628154, "low/long/hard/legato": 9.0272, "low/long/hard/retrigger": 9.0272, "low/long/mid/legato": 9.027201, "low/long/mid/retrigger": 9.027201, "low/long/soft/legato": 9.0272, "low/long/soft/retrigger": 9.0272, "low/short/hard/legato": 11.753824, "low/short/hard/retrigger": 11.753824, "low/short/mid/legato": 11.651508, "low/short/mid/retrigger": 11.651508, "low/short/soft/legato": 11.605402, "low/short/soft/retrigger": 11.605402, "low/sustained/hard/legato": 5.7858734, "low/sustained/hard/retrigger": 5.7858734, "low/sustained/mid/legato": 5.785874, "low/sustained/mid/retrigger": 5.785874, "low/sustained/soft/legato": 5.7858734, "low/sustained/soft/retrigger": 5.7858734, "mid/long/hard/legato": 6.708865, "mid/long/hard/retrigger": 6.708865, "mid/long/mid/legato": 6.70887, "mid/long/mid/retrigger": 6.70887, "mid/long/soft/legato": 6.7088656, "mid/long/soft/retrigger": 6.7088656, "mid/short/hard/legato": 13.495458, "mid/short/hard/retrigger": 13.495458, "mid/short/mid/legato": 13.386726, "mid/short/mid/retrigger": 13.386726, "mid/short/soft/legato": 13.374734, "mid/short/soft/retrigger": 13.374734, "mid/sustained/hard/legato": 4.4260907, "mid/sustained/hard/retrigger": 4.4260907, "mid/sustained/mid/legato": 4.4260907, "mid/sustained/mid/retrigger": 4.4260907, "mid/sustained/soft/legato": 4.4260902, "mid/sustained/soft/retrigger": 4.4260902},
+          "quality_profile": {
+            "attack_slope_err": 0.84993756,
+            "sustain_dropout_frac": 0.4722465,
+            "erb_attack": 0.97140735,
+            "erb_early_sustain": 2.6171157,
+            "erb_late_sustain": 0,
+            "erb_release": 0,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.16973636,
+            "filter_resonance": 0,
+            "cross_eval_median": 6.7088656,
+            "cross_eval_p90": 6.70887
+          },
           "table_cost": {
             "wt_rows": 7,
             "pt_rows": 5,
@@ -1647,7 +1714,20 @@
           "loudness_db": 2.4,
           "spec_delta_db": 15.95,
           "spec_corr_2d": 0.8227,
-          "cross_eval_matrix": {"high/long/hard/legato": 2.420573, "high/long/hard/retrigger": 2.420573, "high/long/mid/legato": 2.420572, "high/long/mid/retrigger": 2.420572, "high/long/soft/legato": 2.420572, "high/long/soft/retrigger": 2.420572, "high/short/hard/legato": 4.6439323, "high/short/hard/retrigger": 4.6439323, "high/short/mid/legato": 4.4676676, "high/short/mid/retrigger": 4.4676676, "high/short/soft/legato": 4.3883615, "high/short/soft/retrigger": 4.3883615, "high/sustained/hard/legato": 2.2852256, "high/sustained/hard/retrigger": 2.2852256, "high/sustained/mid/legato": 2.2852244, "high/sustained/mid/retrigger": 2.2852244, "high/sustained/soft/legato": 2.2852247, "high/sustained/soft/retrigger": 2.2852247, "low/long/hard/legato": 3.5218775, "low/long/hard/retrigger": 3.5218775, "low/long/mid/legato": 3.521675, "low/long/mid/retrigger": 3.521675, "low/long/soft/legato": 3.5215442, "low/long/soft/retrigger": 3.5215442, "low/short/hard/legato": 6.105814, "low/short/hard/retrigger": 6.105814, "low/short/mid/legato": 5.644774, "low/short/mid/retrigger": 5.644774, "low/short/soft/legato": 4.9296627, "low/short/soft/retrigger": 4.9296627, "low/sustained/hard/legato": 1.927307, "low/sustained/hard/retrigger": 1.927307, "low/sustained/mid/legato": 1.9271078, "low/sustained/mid/retrigger": 1.9271078, "low/sustained/soft/legato": 1.9269742, "low/sustained/soft/retrigger": 1.9269742, "mid/long/hard/legato": 1.8340142, "mid/long/hard/retrigger": 1.8340142, "mid/long/mid/legato": 1.8339365, "mid/long/mid/retrigger": 1.8339365, "mid/long/soft/legato": 1.8339248, "mid/long/soft/retrigger": 1.8339248, "mid/short/hard/legato": 5.919505, "mid/short/hard/retrigger": 5.919505, "mid/short/mid/legato": 5.589321, "mid/short/mid/retrigger": 5.589321, "mid/short/soft/legato": 5.281843, "mid/short/soft/retrigger": 5.281843, "mid/sustained/hard/legato": 1.3928643, "mid/sustained/hard/retrigger": 1.3928643, "mid/sustained/mid/legato": 1.3927999, "mid/sustained/mid/retrigger": 1.3927999, "mid/sustained/soft/legato": 1.392792, "mid/sustained/soft/retrigger": 1.392792},
+          "cross_eval_matrix": {"high/long/hard/legato": 2.4205732, "high/long/hard/retrigger": 2.4205732, "high/long/mid/legato": 2.420572, "high/long/mid/retrigger": 2.420572, "high/long/soft/legato": 2.4205723, "high/long/soft/retrigger": 2.4205723, "high/short/hard/legato": 4.643933, "high/short/hard/retrigger": 4.643933, "high/short/mid/legato": 4.4676676, "high/short/mid/retrigger": 4.4676676, "high/short/soft/legato": 4.388362, "high/short/soft/retrigger": 4.388362, "high/sustained/hard/legato": 2.2852259, "high/sustained/hard/retrigger": 2.2852259, "high/sustained/mid/legato": 2.2852247, "high/sustained/mid/retrigger": 2.2852247, "high/sustained/soft/legato": 2.2852247, "high/sustained/soft/retrigger": 2.2852247, "low/long/hard/legato": 3.5218775, "low/long/hard/retrigger": 3.5218775, "low/long/mid/legato": 3.521675, "low/long/mid/retrigger": 3.521675, "low/long/soft/legato": 3.5215442, "low/long/soft/retrigger": 3.5215442, "low/short/hard/legato": 6.105814, "low/short/hard/retrigger": 6.105814, "low/short/mid/legato": 5.644774, "low/short/mid/retrigger": 5.644774, "low/short/soft/legato": 4.9296627, "low/short/soft/retrigger": 4.9296627, "low/sustained/hard/legato": 1.927307, "low/sustained/hard/retrigger": 1.927307, "low/sustained/mid/legato": 1.9271078, "low/sustained/mid/retrigger": 1.9271078, "low/sustained/soft/legato": 1.9269742, "low/sustained/soft/retrigger": 1.9269742, "mid/long/hard/legato": 1.8340142, "mid/long/hard/retrigger": 1.8340142, "mid/long/mid/legato": 1.8339365, "mid/long/mid/retrigger": 1.8339365, "mid/long/soft/legato": 1.8339247, "mid/long/soft/retrigger": 1.8339247, "mid/short/hard/legato": 5.919505, "mid/short/hard/retrigger": 5.919505, "mid/short/mid/legato": 5.589321, "mid/short/mid/retrigger": 5.589321, "mid/short/soft/legato": 5.281843, "mid/short/soft/retrigger": 5.281843, "mid/sustained/hard/legato": 1.3928642, "mid/sustained/hard/retrigger": 1.3928642, "mid/sustained/mid/legato": 1.3927997, "mid/sustained/mid/retrigger": 1.3927997, "mid/sustained/soft/legato": 1.392792, "mid/sustained/soft/retrigger": 1.392792},
+          "quality_profile": {
+            "attack_slope_err": 0.69201744,
+            "sustain_dropout_frac": 0.09032867,
+            "erb_attack": 0.899546,
+            "erb_early_sustain": 1.1792107,
+            "erb_late_sustain": 0,
+            "erb_release": 0,
+            "roughness_excess": 0.0078347325,
+            "dc_drift_excess": 0.0051672617,
+            "filter_resonance": 12,
+            "cross_eval_median": 1.8339365,
+            "cross_eval_p90": 1.8340142
+          },
           "table_cost": {
             "wt_rows": 7,
             "pt_rows": 5,
@@ -1739,7 +1819,20 @@
           "loudness_db": 2.5,
           "spec_delta_db": 16.03,
           "spec_corr_2d": 0.8203,
-          "cross_eval_matrix": {"high/long/hard/legato": 2.4729211, "high/long/hard/retrigger": 2.4729211, "high/long/mid/legato": 2.4729197, "high/long/mid/retrigger": 2.4729197, "high/long/soft/legato": 2.4729197, "high/long/soft/retrigger": 2.4729197, "high/short/hard/legato": 4.7158113, "high/short/hard/retrigger": 4.7158113, "high/short/mid/legato": 4.5415106, "high/short/mid/retrigger": 4.5415106, "high/short/soft/legato": 4.4379883, "high/short/soft/retrigger": 4.4379883, "high/sustained/hard/legato": 2.3272686, "high/sustained/hard/retrigger": 2.3272686, "high/sustained/mid/legato": 2.3272672, "high/sustained/mid/retrigger": 2.3272672, "high/sustained/soft/legato": 2.3272672, "high/sustained/soft/retrigger": 2.3272672, "low/long/hard/legato": 3.6780167, "low/long/hard/retrigger": 3.6780167, "low/long/mid/legato": 3.6778018, "low/long/mid/retrigger": 3.6778018, "low/long/soft/legato": 3.6776507, "low/long/soft/retrigger": 3.6776507, "low/short/hard/legato": 6.3668437, "low/short/hard/retrigger": 6.3668437, "low/short/mid/legato": 5.8900185, "low/short/mid/retrigger": 5.8900185, "low/short/soft/legato": 5.1275973, "low/short/soft/retrigger": 5.1275973, "low/sustained/hard/legato": 1.9698405, "low/sustained/hard/retrigger": 1.9698405, "low/sustained/mid/legato": 1.9696305, "low/sustained/mid/retrigger": 1.9696305, "low/sustained/soft/legato": 1.9694782, "low/sustained/soft/retrigger": 1.9694782, "mid/long/hard/legato": 1.7624681, "mid/long/hard/retrigger": 1.7624681, "mid/long/mid/legato": 1.7623614, "mid/long/mid/retrigger": 1.7623614, "mid/long/soft/legato": 1.7623289, "mid/long/soft/retrigger": 1.7623289, "mid/short/hard/legato": 6.141276, "mid/short/hard/retrigger": 6.141276, "mid/short/mid/legato": 5.791097, "mid/short/mid/retrigger": 5.791097, "mid/short/soft/legato": 5.4292455, "mid/short/soft/retrigger": 5.4292455, "mid/sustained/hard/legato": 1.2215822, "mid/sustained/hard/retrigger": 1.2215822, "mid/sustained/mid/legato": 1.2214851, "mid/sustained/mid/retrigger": 1.2214851, "mid/sustained/soft/legato": 1.2214601, "mid/sustained/soft/retrigger": 1.2214601},
+          "cross_eval_matrix": {"high/long/hard/legato": 2.4729214, "high/long/hard/retrigger": 2.4729214, "high/long/mid/legato": 2.47292, "high/long/mid/retrigger": 2.47292, "high/long/soft/legato": 2.47292, "high/long/soft/retrigger": 2.47292, "high/short/hard/legato": 4.7158117, "high/short/hard/retrigger": 4.7158117, "high/short/mid/legato": 4.541511, "high/short/mid/retrigger": 4.541511, "high/short/soft/legato": 4.4379888, "high/short/soft/retrigger": 4.4379888, "high/sustained/hard/legato": 2.3272686, "high/sustained/hard/retrigger": 2.3272686, "high/sustained/mid/legato": 2.3272672, "high/sustained/mid/retrigger": 2.3272672, "high/sustained/soft/legato": 2.3272672, "high/sustained/soft/retrigger": 2.3272672, "low/long/hard/legato": 3.6780167, "low/long/hard/retrigger": 3.6780167, "low/long/mid/legato": 3.6778018, "low/long/mid/retrigger": 3.6778018, "low/long/soft/legato": 3.6776507, "low/long/soft/retrigger": 3.6776507, "low/short/hard/legato": 6.3668437, "low/short/hard/retrigger": 6.3668437, "low/short/mid/legato": 5.8900185, "low/short/mid/retrigger": 5.8900185, "low/short/soft/legato": 5.1275973, "low/short/soft/retrigger": 5.1275973, "low/sustained/hard/legato": 1.9698405, "low/sustained/hard/retrigger": 1.9698405, "low/sustained/mid/legato": 1.9696305, "low/sustained/mid/retrigger": 1.9696305, "low/sustained/soft/legato": 1.9694782, "low/sustained/soft/retrigger": 1.9694782, "mid/long/hard/legato": 1.7624681, "mid/long/hard/retrigger": 1.7624681, "mid/long/mid/legato": 1.7623614, "mid/long/mid/retrigger": 1.7623614, "mid/long/soft/legato": 1.7623289, "mid/long/soft/retrigger": 1.7623289, "mid/short/hard/legato": 6.141276, "mid/short/hard/retrigger": 6.141276, "mid/short/mid/legato": 5.7910976, "mid/short/mid/retrigger": 5.7910976, "mid/short/soft/legato": 5.4292455, "mid/short/soft/retrigger": 5.4292455, "mid/sustained/hard/legato": 1.2215822, "mid/sustained/hard/retrigger": 1.2215822, "mid/sustained/mid/legato": 1.2214851, "mid/sustained/mid/retrigger": 1.2214851, "mid/sustained/soft/legato": 1.2214601, "mid/sustained/soft/retrigger": 1.2214601},
+          "quality_profile": {
+            "attack_slope_err": 0.68739456,
+            "sustain_dropout_frac": 0.09930749,
+            "erb_attack": 0.9099328,
+            "erb_early_sustain": 1.2077843,
+            "erb_late_sustain": 0,
+            "erb_release": 0,
+            "roughness_excess": 0.010224377,
+            "dc_drift_excess": 0.005633385,
+            "filter_resonance": 12,
+            "cross_eval_median": 1.7623614,
+            "cross_eval_p90": 1.7624681
+          },
           "table_cost": {
             "wt_rows": 7,
             "pt_rows": 5,
@@ -1831,7 +1924,20 @@
           "loudness_db": 2.8,
           "spec_delta_db": 14.71,
           "spec_corr_2d": 0.8229,
-          "cross_eval_matrix": {"high/long/hard/legato": 2.3422928, "high/long/hard/retrigger": 2.3422928, "high/long/mid/legato": 2.3422918, "high/long/mid/retrigger": 2.3422918, "high/long/soft/legato": 2.3422918, "high/long/soft/retrigger": 2.3422918, "high/short/hard/legato": 4.5813317, "high/short/hard/retrigger": 4.5813317, "high/short/mid/legato": 4.427019, "high/short/mid/retrigger": 4.427019, "high/short/soft/legato": 4.336671, "high/short/soft/retrigger": 4.336671, "high/sustained/hard/legato": 2.1742482, "high/sustained/hard/retrigger": 2.1742482, "high/sustained/mid/legato": 2.1742473, "high/sustained/mid/retrigger": 2.1742473, "high/sustained/soft/legato": 2.1742473, "high/sustained/soft/retrigger": 2.1742473, "low/long/hard/legato": 3.1098828, "low/long/hard/retrigger": 3.1098828, "low/long/mid/legato": 3.1096723, "low/long/mid/retrigger": 3.1096723, "low/long/soft/legato": 3.1095204, "low/long/soft/retrigger": 3.1095204, "low/short/hard/legato": 5.902354, "low/short/hard/retrigger": 5.902354, "low/short/mid/legato": 5.424126, "low/short/mid/retrigger": 5.424126, "low/short/soft/legato": 4.6558547, "low/short/soft/retrigger": 4.6558547, "low/sustained/hard/legato": 1.6773543, "low/sustained/hard/retrigger": 1.6773543, "low/sustained/mid/legato": 1.6771579, "low/sustained/mid/retrigger": 1.6771579, "low/sustained/soft/legato": 1.6770091, "low/sustained/soft/retrigger": 1.6770091, "mid/long/hard/legato": 1.5004258, "mid/long/hard/retrigger": 1.5004258, "mid/long/mid/legato": 1.5006275, "mid/long/mid/retrigger": 1.5006275, "mid/long/soft/legato": 1.5002999, "mid/long/soft/retrigger": 1.5002999, "mid/short/hard/legato": 5.444051, "mid/short/hard/retrigger": 5.444051, "mid/short/mid/legato": 5.0924172, "mid/short/mid/retrigger": 5.0924172, "mid/short/soft/legato": 4.730638, "mid/short/soft/retrigger": 4.730638, "mid/sustained/hard/legato": 1.0456803, "mid/sustained/hard/retrigger": 1.0456803, "mid/sustained/mid/legato": 1.0455754, "mid/sustained/mid/retrigger": 1.0455754, "mid/sustained/soft/legato": 1.0455493, "mid/sustained/soft/retrigger": 1.0455493},
+          "cross_eval_matrix": {"high/long/hard/legato": 2.3422928, "high/long/hard/retrigger": 2.3422928, "high/long/mid/legato": 2.342292, "high/long/mid/retrigger": 2.342292, "high/long/soft/legato": 2.342292, "high/long/soft/retrigger": 2.342292, "high/short/hard/legato": 4.5813317, "high/short/hard/retrigger": 4.5813317, "high/short/mid/legato": 4.427019, "high/short/mid/retrigger": 4.427019, "high/short/soft/legato": 4.336671, "high/short/soft/retrigger": 4.336671, "high/sustained/hard/legato": 2.1742482, "high/sustained/hard/retrigger": 2.1742482, "high/sustained/mid/legato": 2.1742473, "high/sustained/mid/retrigger": 2.1742473, "high/sustained/soft/legato": 2.1742473, "high/sustained/soft/retrigger": 2.1742473, "low/long/hard/legato": 3.1098828, "low/long/hard/retrigger": 3.1098828, "low/long/mid/legato": 3.1096723, "low/long/mid/retrigger": 3.1096723, "low/long/soft/legato": 3.1095207, "low/long/soft/retrigger": 3.1095207, "low/short/hard/legato": 5.902354, "low/short/hard/retrigger": 5.902354, "low/short/mid/legato": 5.424126, "low/short/mid/retrigger": 5.424126, "low/short/soft/legato": 4.655854, "low/short/soft/retrigger": 4.655854, "low/sustained/hard/legato": 1.6773543, "low/sustained/hard/retrigger": 1.6773543, "low/sustained/mid/legato": 1.6771579, "low/sustained/mid/retrigger": 1.6771579, "low/sustained/soft/legato": 1.6770091, "low/sustained/soft/retrigger": 1.6770091, "mid/long/hard/legato": 1.5004258, "mid/long/hard/retrigger": 1.5004258, "mid/long/mid/legato": 1.5006275, "mid/long/mid/retrigger": 1.5006275, "mid/long/soft/legato": 1.5002999, "mid/long/soft/retrigger": 1.5002999, "mid/short/hard/legato": 5.444051, "mid/short/hard/retrigger": 5.444051, "mid/short/mid/legato": 5.0924177, "mid/short/mid/retrigger": 5.0924177, "mid/short/soft/legato": 4.730638, "mid/short/soft/retrigger": 4.730638, "mid/sustained/hard/legato": 1.0456803, "mid/sustained/hard/retrigger": 1.0456803, "mid/sustained/mid/legato": 1.0455754, "mid/sustained/mid/retrigger": 1.0455754, "mid/sustained/soft/legato": 1.0455493, "mid/sustained/soft/retrigger": 1.0455493},
+          "quality_profile": {
+            "attack_slope_err": 0.6532693,
+            "sustain_dropout_frac": 0.07006715,
+            "erb_attack": 0.7773466,
+            "erb_early_sustain": 1.2381282,
+            "erb_late_sustain": 0,
+            "erb_release": 0,
+            "roughness_excess": 0.04097133,
+            "dc_drift_excess": 0.0054495297,
+            "filter_resonance": 15,
+            "cross_eval_median": 1.5004258,
+            "cross_eval_p90": 1.5006275
+          },
           "table_cost": {
             "wt_rows": 9,
             "pt_rows": 5,
@@ -1968,7 +2074,6 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -2.2,
-      "visual_id": 1309,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -1983,7 +2088,20 @@
           "loudness_db": -9.2,
           "spec_delta_db": 18.47,
           "spec_corr_2d": 0.7532,
-          "cross_eval_matrix": {"high/long/hard/legato": 6.4983516, "high/long/hard/retrigger": 6.4983516, "high/long/mid/legato": 6.4983516, "high/long/mid/retrigger": 6.4983516, "high/long/soft/legato": 6.4983516, "high/long/soft/retrigger": 6.4983516, "high/short/hard/legato": 4.1447845, "high/short/hard/retrigger": 4.1447845, "high/short/mid/legato": 4.1442494, "high/short/mid/retrigger": 4.1442494, "high/short/soft/legato": 4.1022677, "high/short/soft/retrigger": 4.1022677, "high/sustained/hard/legato": 6.799234, "high/sustained/hard/retrigger": 6.799234, "high/sustained/mid/legato": 6.799234, "high/sustained/mid/retrigger": 6.799234, "high/sustained/soft/legato": 6.799234, "high/sustained/soft/retrigger": 6.799234, "low/long/hard/legato": 15.651769, "low/long/hard/retrigger": 15.651769, "low/long/mid/legato": 15.651769, "low/long/mid/retrigger": 15.651769, "low/long/soft/legato": 15.651769, "low/long/soft/retrigger": 15.651769, "low/short/hard/legato": 6.4353704, "low/short/hard/retrigger": 6.4353704, "low/short/mid/legato": 6.4329033, "low/short/mid/retrigger": 6.4329033, "low/short/soft/legato": 6.3817816, "low/short/soft/retrigger": 6.3817816, "low/sustained/hard/legato": 18.055567, "low/sustained/hard/retrigger": 18.055567, "low/sustained/mid/legato": 18.055567, "low/sustained/mid/retrigger": 18.055567, "low/sustained/soft/legato": 18.055567, "low/sustained/soft/retrigger": 18.055567, "mid/long/hard/legato": 8.370968, "mid/long/hard/retrigger": 8.370968, "mid/long/mid/legato": 8.370968, "mid/long/mid/retrigger": 8.370968, "mid/long/soft/legato": 8.370968, "mid/long/soft/retrigger": 8.370968, "mid/short/hard/legato": 9.478176, "mid/short/hard/retrigger": 9.478176, "mid/short/mid/legato": 9.475959, "mid/short/mid/retrigger": 9.475959, "mid/short/soft/legato": 9.466867, "mid/short/soft/retrigger": 9.466867, "mid/sustained/hard/legato": 8.718883, "mid/sustained/hard/retrigger": 8.718883, "mid/sustained/mid/legato": 8.7188835, "mid/sustained/mid/retrigger": 8.7188835, "mid/sustained/soft/legato": 8.718883, "mid/sustained/soft/retrigger": 8.718883},
+          "cross_eval_matrix": {"high/long/hard/legato": 6.4983506, "high/long/hard/retrigger": 6.4983506, "high/long/mid/legato": 6.4983506, "high/long/mid/retrigger": 6.4983506, "high/long/soft/legato": 6.4983506, "high/long/soft/retrigger": 6.4983506, "high/short/hard/legato": 4.1447845, "high/short/hard/retrigger": 4.1447845, "high/short/mid/legato": 4.1442494, "high/short/mid/retrigger": 4.1442494, "high/short/soft/legato": 4.1022673, "high/short/soft/retrigger": 4.1022673, "high/sustained/hard/legato": 6.7992334, "high/sustained/hard/retrigger": 6.7992334, "high/sustained/mid/legato": 6.799234, "high/sustained/mid/retrigger": 6.799234, "high/sustained/soft/legato": 6.799234, "high/sustained/soft/retrigger": 6.799234, "low/long/hard/legato": 15.651791, "low/long/hard/retrigger": 15.651791, "low/long/mid/legato": 15.651791, "low/long/mid/retrigger": 15.651791, "low/long/soft/legato": 15.651791, "low/long/soft/retrigger": 15.651791, "low/short/hard/legato": 6.4353704, "low/short/hard/retrigger": 6.4353704, "low/short/mid/legato": 6.4329033, "low/short/mid/retrigger": 6.4329033, "low/short/soft/legato": 6.3817816, "low/short/soft/retrigger": 6.3817816, "low/sustained/hard/legato": 18.055561, "low/sustained/hard/retrigger": 18.055561, "low/sustained/mid/legato": 18.055561, "low/sustained/mid/retrigger": 18.055561, "low/sustained/soft/legato": 18.055561, "low/sustained/soft/retrigger": 18.055561, "mid/long/hard/legato": 8.370967, "mid/long/hard/retrigger": 8.370967, "mid/long/mid/legato": 8.370967, "mid/long/mid/retrigger": 8.370967, "mid/long/soft/legato": 8.370967, "mid/long/soft/retrigger": 8.370967, "mid/short/hard/legato": 9.478176, "mid/short/hard/retrigger": 9.478176, "mid/short/mid/legato": 9.47596, "mid/short/mid/retrigger": 9.47596, "mid/short/soft/legato": 9.466867, "mid/short/soft/retrigger": 9.466867, "mid/sustained/hard/legato": 8.718883, "mid/sustained/hard/retrigger": 8.718883, "mid/sustained/mid/legato": 8.718883, "mid/sustained/mid/retrigger": 8.718883, "mid/sustained/soft/legato": 8.718882, "mid/sustained/soft/retrigger": 8.718882},
+          "quality_profile": {
+            "attack_slope_err": 0.9405774,
+            "sustain_dropout_frac": 0.0022619453,
+            "erb_attack": 0.8018796,
+            "erb_early_sustain": 0.7224486,
+            "erb_late_sustain": 0.7138824,
+            "erb_release": 1.216749,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.025318831,
+            "filter_resonance": 0,
+            "cross_eval_median": 4.1442494,
+            "cross_eval_p90": 4.1447845
+          },
           "table_cost": {
             "wt_rows": 4,
             "pt_rows": 5,
@@ -2064,7 +2182,20 @@
           "loudness_db": -2.6,
           "spec_delta_db": 17.23,
           "spec_corr_2d": 0.7616,
-          "cross_eval_matrix": {"high/long/hard/legato": 36.13223, "high/long/hard/retrigger": 36.13223, "high/long/mid/legato": 36.12059, "high/long/mid/retrigger": 36.12059, "high/long/soft/legato": 35.32052, "high/long/soft/retrigger": 35.32052, "high/short/hard/legato": 4.0733314, "high/short/hard/retrigger": 4.0733314, "high/short/mid/legato": 4.1745977, "high/short/mid/retrigger": 4.1745977, "high/short/soft/legato": 4.4315166, "high/short/soft/retrigger": 4.4315166, "high/sustained/hard/legato": 55.208508, "high/sustained/hard/retrigger": 55.208508, "high/sustained/mid/legato": 55.195995, "high/sustained/mid/retrigger": 55.195995, "high/sustained/soft/legato": 55.339577, "high/sustained/soft/retrigger": 55.339577, "low/long/hard/legato": 5.9027143, "low/long/hard/retrigger": 5.9027143, "low/long/mid/legato": 5.889983, "low/long/mid/retrigger": 5.889983, "low/long/soft/legato": 5.900872, "low/long/soft/retrigger": 5.900872, "low/short/hard/legato": 6.726587, "low/short/hard/retrigger": 6.726587, "low/short/mid/legato": 6.93606, "low/short/mid/retrigger": 6.93606, "low/short/soft/legato": 7.0196834, "low/short/soft/retrigger": 7.0196834, "low/sustained/hard/legato": 6.4692116, "low/sustained/hard/retrigger": 6.4692116, "low/sustained/mid/legato": 6.4549456, "low/sustained/mid/retrigger": 6.4549456, "low/sustained/soft/legato": 6.4883614, "low/sustained/soft/retrigger": 6.4883614, "mid/long/hard/legato": 6.3250003, "mid/long/hard/retrigger": 6.3250003, "mid/long/mid/legato": 6.312634, "mid/long/mid/retrigger": 6.312634, "mid/long/soft/legato": 6.430114, "mid/long/soft/retrigger": 6.430114, "mid/short/hard/legato": 7.3029976, "mid/short/hard/retrigger": 7.3029976, "mid/short/mid/legato": 7.538049, "mid/short/mid/retrigger": 7.538049, "mid/short/soft/legato": 7.826173, "mid/short/soft/retrigger": 7.826173, "mid/sustained/hard/legato": 6.8426394, "mid/sustained/hard/retrigger": 6.8426394, "mid/sustained/mid/legato": 6.8299603, "mid/sustained/mid/retrigger": 6.8299603, "mid/sustained/soft/legato": 6.9701653, "mid/sustained/soft/retrigger": 6.9701653},
+          "cross_eval_matrix": {"high/long/hard/legato": 36.132244, "high/long/hard/retrigger": 36.132244, "high/long/mid/legato": 36.120598, "high/long/mid/retrigger": 36.120598, "high/long/soft/legato": 35.320526, "high/long/soft/retrigger": 35.320526, "high/short/hard/legato": 4.0733314, "high/short/hard/retrigger": 4.0733314, "high/short/mid/legato": 4.1745977, "high/short/mid/retrigger": 4.1745977, "high/short/soft/legato": 4.4315166, "high/short/soft/retrigger": 4.4315166, "high/sustained/hard/legato": 55.20851, "high/sustained/hard/retrigger": 55.20851, "high/sustained/mid/legato": 55.196003, "high/sustained/mid/retrigger": 55.196003, "high/sustained/soft/legato": 55.339584, "high/sustained/soft/retrigger": 55.339584, "low/long/hard/legato": 5.9027143, "low/long/hard/retrigger": 5.9027143, "low/long/mid/legato": 5.889983, "low/long/mid/retrigger": 5.889983, "low/long/soft/legato": 5.900872, "low/long/soft/retrigger": 5.900872, "low/short/hard/legato": 6.7265863, "low/short/hard/retrigger": 6.7265863, "low/short/mid/legato": 6.93606, "low/short/mid/retrigger": 6.93606, "low/short/soft/legato": 7.0196834, "low/short/soft/retrigger": 7.0196834, "low/sustained/hard/legato": 6.469212, "low/sustained/hard/retrigger": 6.469212, "low/sustained/mid/legato": 6.4549456, "low/sustained/mid/retrigger": 6.4549456, "low/sustained/soft/legato": 6.4883614, "low/sustained/soft/retrigger": 6.4883614, "mid/long/hard/legato": 6.325, "mid/long/hard/retrigger": 6.325, "mid/long/mid/legato": 6.3126335, "mid/long/mid/retrigger": 6.3126335, "mid/long/soft/legato": 6.430114, "mid/long/soft/retrigger": 6.430114, "mid/short/hard/legato": 7.3029976, "mid/short/hard/retrigger": 7.3029976, "mid/short/mid/legato": 7.538049, "mid/short/mid/retrigger": 7.538049, "mid/short/soft/legato": 7.8261733, "mid/short/soft/retrigger": 7.8261733, "mid/sustained/hard/legato": 6.8426394, "mid/sustained/hard/retrigger": 6.8426394, "mid/sustained/mid/legato": 6.8299603, "mid/sustained/mid/retrigger": 6.8299603, "mid/sustained/soft/legato": 6.9701653, "mid/sustained/soft/retrigger": 6.9701653},
+          "quality_profile": {
+            "attack_slope_err": 0.98403,
+            "sustain_dropout_frac": 0.012802922,
+            "erb_attack": 0.6987991,
+            "erb_early_sustain": 0.75017345,
+            "erb_late_sustain": 0.7730727,
+            "erb_release": 1.4914684,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0,
+            "filter_resonance": 11,
+            "cross_eval_median": 4.1745977,
+            "cross_eval_p90": 4.4315166
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -2135,7 +2266,20 @@
           "loudness_db": -2.2,
           "spec_delta_db": 16.78,
           "spec_corr_2d": 0.8249,
-          "cross_eval_matrix": {"high/long/hard/legato": 7.6696677, "high/long/hard/retrigger": 7.6696677, "high/long/mid/legato": 7.5782094, "high/long/mid/retrigger": 7.5782094, "high/long/soft/legato": 7.5782094, "high/long/soft/retrigger": 7.5782094, "high/short/hard/legato": 2.898701, "high/short/hard/retrigger": 2.898701, "high/short/mid/legato": 2.8260877, "high/short/mid/retrigger": 2.8260877, "high/short/soft/legato": 2.7939153, "high/short/soft/retrigger": 2.7939153, "high/sustained/hard/legato": 41.326214, "high/sustained/hard/retrigger": 41.326214, "high/sustained/mid/legato": 40.82716, "high/sustained/mid/retrigger": 40.82716, "high/sustained/soft/legato": 15.721032, "high/sustained/soft/retrigger": 15.721032, "low/long/hard/legato": 4.789195, "low/long/hard/retrigger": 4.789195, "low/long/mid/legato": 4.699919, "low/long/mid/retrigger": 4.699919, "low/long/soft/legato": 4.6999187, "low/long/soft/retrigger": 4.6999187, "low/short/hard/legato": 4.358125, "low/short/hard/retrigger": 4.358125, "low/short/mid/legato": 4.279238, "low/short/mid/retrigger": 4.279238, "low/short/soft/legato": 4.231744, "low/short/soft/retrigger": 4.231744, "low/sustained/hard/legato": 5.1782427, "low/sustained/hard/retrigger": 5.1782427, "low/sustained/mid/legato": 5.1139097, "low/sustained/mid/retrigger": 5.1139097, "low/sustained/soft/legato": 5.080222, "low/sustained/soft/retrigger": 5.080222, "mid/long/hard/legato": 5.5209746, "mid/long/hard/retrigger": 5.5209746, "mid/long/mid/legato": 5.4305525, "mid/long/mid/retrigger": 5.4305525, "mid/long/soft/legato": 5.4305525, "mid/long/soft/retrigger": 5.4305525, "mid/short/hard/legato": 4.233636, "mid/short/hard/retrigger": 4.233636, "mid/short/mid/legato": 4.1748047, "mid/short/mid/retrigger": 4.1748047, "mid/short/soft/legato": 4.1715593, "mid/short/soft/retrigger": 4.1715593, "mid/sustained/hard/legato": 5.854269, "mid/sustained/hard/retrigger": 5.854269, "mid/sustained/mid/legato": 5.787498, "mid/sustained/mid/retrigger": 5.787498, "mid/sustained/soft/legato": 5.75375, "mid/sustained/soft/retrigger": 5.75375},
+          "cross_eval_matrix": {"high/long/hard/legato": 7.6696677, "high/long/hard/retrigger": 7.6696677, "high/long/mid/legato": 7.5782094, "high/long/mid/retrigger": 7.5782094, "high/long/soft/legato": 7.5782094, "high/long/soft/retrigger": 7.5782094, "high/short/hard/legato": 2.898701, "high/short/hard/retrigger": 2.898701, "high/short/mid/legato": 2.8260877, "high/short/mid/retrigger": 2.8260877, "high/short/soft/legato": 2.7939153, "high/short/soft/retrigger": 2.7939153, "high/sustained/hard/legato": 41.32623, "high/sustained/hard/retrigger": 41.32623, "high/sustained/mid/legato": 40.827187, "high/sustained/mid/retrigger": 40.827187, "high/sustained/soft/legato": 15.72105, "high/sustained/soft/retrigger": 15.72105, "low/long/hard/legato": 4.789195, "low/long/hard/retrigger": 4.789195, "low/long/mid/legato": 4.699919, "low/long/mid/retrigger": 4.699919, "low/long/soft/legato": 4.6999187, "low/long/soft/retrigger": 4.6999187, "low/short/hard/legato": 4.358125, "low/short/hard/retrigger": 4.358125, "low/short/mid/legato": 4.279238, "low/short/mid/retrigger": 4.279238, "low/short/soft/legato": 4.231744, "low/short/soft/retrigger": 4.231744, "low/sustained/hard/legato": 5.1782427, "low/sustained/hard/retrigger": 5.1782427, "low/sustained/mid/legato": 5.1139097, "low/sustained/mid/retrigger": 5.1139097, "low/sustained/soft/legato": 5.080222, "low/sustained/soft/retrigger": 5.080222, "mid/long/hard/legato": 5.5209746, "mid/long/hard/retrigger": 5.5209746, "mid/long/mid/legato": 5.4305525, "mid/long/mid/retrigger": 5.4305525, "mid/long/soft/legato": 5.4305525, "mid/long/soft/retrigger": 5.4305525, "mid/short/hard/legato": 4.233636, "mid/short/hard/retrigger": 4.233636, "mid/short/mid/legato": 4.1748047, "mid/short/mid/retrigger": 4.1748047, "mid/short/soft/legato": 4.1715593, "mid/short/soft/retrigger": 4.1715593, "mid/sustained/hard/legato": 5.854269, "mid/sustained/hard/retrigger": 5.854269, "mid/sustained/mid/legato": 5.787498, "mid/sustained/mid/retrigger": 5.787498, "mid/sustained/soft/legato": 5.75375, "mid/sustained/soft/retrigger": 5.75375},
+          "quality_profile": {
+            "attack_slope_err": 0.7110716,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.598695,
+            "erb_early_sustain": 0.8085193,
+            "erb_late_sustain": 0.6975553,
+            "erb_release": 0.94428533,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.00012541935,
+            "filter_resonance": 15,
+            "cross_eval_median": 2.8260877,
+            "cross_eval_p90": 2.898701
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -2208,7 +2352,7 @@
           "loudness_db": -0.9,
           "spec_delta_db": 15.73,
           "spec_corr_2d": 0.7857,
-          "cross_eval_matrix": {"high/long/hard/legato": 6.429145, "high/long/hard/retrigger": 6.429145, "high/long/mid/legato": 6.3589106, "high/long/mid/retrigger": 6.3589106, "high/long/soft/legato": 6.3589106, "high/long/soft/retrigger": 6.3589106, "high/short/hard/legato": 2.8045702, "high/short/hard/retrigger": 2.8045702, "high/short/mid/legato": 2.8006907, "high/short/mid/retrigger": 2.8006907, "high/short/soft/legato": 2.5515492, "high/short/soft/retrigger": 2.5515492, "high/sustained/hard/legato": 6.786064, "high/sustained/hard/retrigger": 6.786064, "high/sustained/mid/legato": 7.985359, "high/sustained/mid/retrigger": 7.985359, "high/sustained/soft/legato": 7.9540715, "high/sustained/soft/retrigger": 7.9540715, "low/long/hard/legato": 6.220667, "low/long/hard/retrigger": 6.220667, "low/long/mid/legato": 6.167617, "low/long/mid/retrigger": 6.167617, "low/long/soft/legato": 6.1676164, "low/long/soft/retrigger": 6.1676164, "low/short/hard/legato": 4.79203, "low/short/hard/retrigger": 4.79203, "low/short/mid/legato": 4.6453004, "low/short/mid/retrigger": 4.6453004, "low/short/soft/legato": 4.542988, "low/short/soft/retrigger": 4.542988, "low/sustained/hard/legato": 6.7432137, "low/sustained/hard/retrigger": 6.7432137, "low/sustained/mid/legato": 6.69292, "low/sustained/mid/retrigger": 6.69292, "low/sustained/soft/legato": 6.603294, "low/sustained/soft/retrigger": 6.603294, "mid/long/hard/legato": 6.261827, "mid/long/hard/retrigger": 6.261827, "mid/long/mid/legato": 6.2430425, "mid/long/mid/retrigger": 6.2430425, "mid/long/soft/legato": 6.2430425, "mid/long/soft/retrigger": 6.2430425, "mid/short/hard/legato": 5.15819, "mid/short/hard/retrigger": 5.15819, "mid/short/mid/legato": 5.015037, "mid/short/mid/retrigger": 5.015037, "mid/short/soft/legato": 4.9615483, "mid/short/soft/retrigger": 4.9615483, "mid/sustained/hard/legato": 6.6684527, "mid/sustained/hard/retrigger": 6.6684527, "mid/sustained/mid/legato": 6.58186, "mid/sustained/mid/retrigger": 6.58186, "mid/sustained/soft/legato": 6.552631, "mid/sustained/soft/retrigger": 6.552631},
+          "cross_eval_matrix": {"high/long/hard/legato": 6.429145, "high/long/hard/retrigger": 6.429145, "high/long/mid/legato": 6.3589106, "high/long/mid/retrigger": 6.3589106, "high/long/soft/legato": 6.3589106, "high/long/soft/retrigger": 6.3589106, "high/short/hard/legato": 2.80457, "high/short/hard/retrigger": 2.80457, "high/short/mid/legato": 2.8006907, "high/short/mid/retrigger": 2.8006907, "high/short/soft/legato": 2.5515492, "high/short/soft/retrigger": 2.5515492, "high/sustained/hard/legato": 6.786064, "high/sustained/hard/retrigger": 6.786064, "high/sustained/mid/legato": 7.985359, "high/sustained/mid/retrigger": 7.985359, "high/sustained/soft/legato": 7.9540715, "high/sustained/soft/retrigger": 7.9540715, "low/long/hard/legato": 6.220667, "low/long/hard/retrigger": 6.220667, "low/long/mid/legato": 6.167617, "low/long/mid/retrigger": 6.167617, "low/long/soft/legato": 6.1676164, "low/long/soft/retrigger": 6.1676164, "low/short/hard/legato": 4.79203, "low/short/hard/retrigger": 4.79203, "low/short/mid/legato": 4.6453004, "low/short/mid/retrigger": 4.6453004, "low/short/soft/legato": 4.542988, "low/short/soft/retrigger": 4.542988, "low/sustained/hard/legato": 6.7432137, "low/sustained/hard/retrigger": 6.7432137, "low/sustained/mid/legato": 6.69292, "low/sustained/mid/retrigger": 6.69292, "low/sustained/soft/legato": 6.603294, "low/sustained/soft/retrigger": 6.603294, "mid/long/hard/legato": 6.261827, "mid/long/hard/retrigger": 6.261827, "mid/long/mid/legato": 6.2430425, "mid/long/mid/retrigger": 6.2430425, "mid/long/soft/legato": 6.2430425, "mid/long/soft/retrigger": 6.2430425, "mid/short/hard/legato": 5.15819, "mid/short/hard/retrigger": 5.15819, "mid/short/mid/legato": 5.015037, "mid/short/mid/retrigger": 5.015037, "mid/short/soft/legato": 4.9615483, "mid/short/soft/retrigger": 4.9615483, "mid/sustained/hard/legato": 6.668453, "mid/sustained/hard/retrigger": 6.668453, "mid/sustained/mid/legato": 6.58186, "mid/sustained/mid/retrigger": 6.58186, "mid/sustained/soft/legato": 6.552631, "mid/sustained/soft/retrigger": 6.552631},
           "table_cost": {
             "wt_rows": 6,
             "pt_rows": 4,
@@ -2371,7 +2515,20 @@
           "loudness_db": -5.7,
           "spec_delta_db": 21.06,
           "spec_corr_2d": 0.7528,
-          "cross_eval_matrix": {"high/long/hard/legato": 17.229937, "high/long/hard/retrigger": 17.229937, "high/long/mid/legato": 17.229937, "high/long/mid/retrigger": 17.229937, "high/long/soft/legato": 17.229937, "high/long/soft/retrigger": 17.229937, "high/short/hard/legato": 11.847035, "high/short/hard/retrigger": 11.847035, "high/short/mid/legato": 11.846821, "high/short/mid/retrigger": 11.846821, "high/short/soft/legato": 11.811706, "high/short/soft/retrigger": 11.811706, "high/sustained/hard/legato": 17.624182, "high/sustained/hard/retrigger": 17.624182, "high/sustained/mid/legato": 17.487669, "high/sustained/mid/retrigger": 17.487669, "high/sustained/soft/legato": 17.452627, "high/sustained/soft/retrigger": 17.452627, "low/long/hard/legato": 14.462396, "low/long/hard/retrigger": 14.462396, "low/long/mid/legato": 14.462396, "low/long/mid/retrigger": 14.462396, "low/long/soft/legato": 14.462396, "low/long/soft/retrigger": 14.462396, "low/short/hard/legato": 7.9783354, "low/short/hard/retrigger": 7.9783354, "low/short/mid/legato": 7.9768243, "low/short/mid/retrigger": 7.9768243, "low/short/soft/legato": 7.9233885, "low/short/soft/retrigger": 7.9233885, "low/sustained/hard/legato": 15.187129, "low/sustained/hard/retrigger": 15.187129, "low/sustained/mid/legato": 15.065803, "low/sustained/mid/retrigger": 15.065803, "low/sustained/soft/legato": 15.011815, "low/sustained/soft/retrigger": 15.011815, "mid/long/hard/legato": 16.292532, "mid/long/hard/retrigger": 16.292532, "mid/long/mid/legato": 16.292534, "mid/long/mid/retrigger": 16.292534, "mid/long/soft/legato": 16.292532, "mid/long/soft/retrigger": 16.292532, "mid/short/hard/legato": 11.459237, "mid/short/hard/retrigger": 11.459237, "mid/short/mid/legato": 11.459059, "mid/short/mid/retrigger": 11.459059, "mid/short/soft/legato": 11.459637, "mid/short/soft/retrigger": 11.459637, "mid/sustained/hard/legato": 16.812183, "mid/sustained/hard/retrigger": 16.812183, "mid/sustained/mid/legato": 16.68385, "mid/sustained/mid/retrigger": 16.68385, "mid/sustained/soft/legato": 16.646856, "mid/sustained/soft/retrigger": 16.646856},
+          "cross_eval_matrix": {"high/long/hard/legato": 17.229944, "high/long/hard/retrigger": 17.229944, "high/long/mid/legato": 17.229944, "high/long/mid/retrigger": 17.229944, "high/long/soft/legato": 17.229944, "high/long/soft/retrigger": 17.229944, "high/short/hard/legato": 11.847035, "high/short/hard/retrigger": 11.847035, "high/short/mid/legato": 11.846821, "high/short/mid/retrigger": 11.846821, "high/short/soft/legato": 11.811706, "high/short/soft/retrigger": 11.811706, "high/sustained/hard/legato": 17.624184, "high/sustained/hard/retrigger": 17.624184, "high/sustained/mid/legato": 17.48767, "high/sustained/mid/retrigger": 17.48767, "high/sustained/soft/legato": 17.452627, "high/sustained/soft/retrigger": 17.452627, "low/long/hard/legato": 14.462392, "low/long/hard/retrigger": 14.462392, "low/long/mid/legato": 14.462392, "low/long/mid/retrigger": 14.462392, "low/long/soft/legato": 14.462392, "low/long/soft/retrigger": 14.462392, "low/short/hard/legato": 7.9783354, "low/short/hard/retrigger": 7.9783354, "low/short/mid/legato": 7.9768243, "low/short/mid/retrigger": 7.9768243, "low/short/soft/legato": 7.9233885, "low/short/soft/retrigger": 7.9233885, "low/sustained/hard/legato": 15.187127, "low/sustained/hard/retrigger": 15.187127, "low/sustained/mid/legato": 15.065801, "low/sustained/mid/retrigger": 15.065801, "low/sustained/soft/legato": 15.011819, "low/sustained/soft/retrigger": 15.011819, "mid/long/hard/legato": 16.292542, "mid/long/hard/retrigger": 16.292542, "mid/long/mid/legato": 16.292542, "mid/long/mid/retrigger": 16.292542, "mid/long/soft/legato": 16.292542, "mid/long/soft/retrigger": 16.292542, "mid/short/hard/legato": 11.459242, "mid/short/hard/retrigger": 11.459242, "mid/short/mid/legato": 11.459064, "mid/short/mid/retrigger": 11.459064, "mid/short/soft/legato": 11.459641, "mid/short/soft/retrigger": 11.459641, "mid/sustained/hard/legato": 16.812178, "mid/sustained/hard/retrigger": 16.812178, "mid/sustained/mid/legato": 16.683847, "mid/sustained/mid/retrigger": 16.683847, "mid/sustained/soft/legato": 16.646854, "mid/sustained/soft/retrigger": 16.646854},
+          "quality_profile": {
+            "attack_slope_err": 1.0774451,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.9428302,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.9301517,
+            "erb_release": 1.636566,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.040426657,
+            "filter_resonance": 0,
+            "cross_eval_median": 7.9768243,
+            "cross_eval_p90": 7.9783354
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -2425,7 +2582,20 @@
           "loudness_db": -6,
           "spec_delta_db": 11.9,
           "spec_corr_2d": 0.7372,
-          "cross_eval_matrix": {"high/long/hard/legato": 20.034721, "high/long/hard/retrigger": 20.034721, "high/long/mid/legato": 20.034721, "high/long/mid/retrigger": 20.034721, "high/long/soft/legato": 20.034721, "high/long/soft/retrigger": 20.034721, "high/short/hard/legato": 7.6980925, "high/short/hard/retrigger": 7.6980925, "high/short/mid/legato": 7.6978006, "high/short/mid/retrigger": 7.6978006, "high/short/soft/legato": 7.6634984, "high/short/soft/retrigger": 7.6634984, "high/sustained/hard/legato": 21.444962, "high/sustained/hard/retrigger": 21.444962, "high/sustained/mid/legato": 21.444962, "high/sustained/mid/retrigger": 21.444962, "high/sustained/soft/legato": 21.444963, "high/sustained/soft/retrigger": 21.444963, "low/long/hard/legato": 6.758036, "low/long/hard/retrigger": 6.758036, "low/long/mid/legato": 6.758036, "low/long/mid/retrigger": 6.758036, "low/long/soft/legato": 6.758036, "low/long/soft/retrigger": 6.758036, "low/short/hard/legato": 4.117393, "low/short/hard/retrigger": 4.117393, "low/short/mid/legato": 4.1164203, "low/short/mid/retrigger": 4.1164203, "low/short/soft/legato": 4.066271, "low/short/soft/retrigger": 4.066271, "low/sustained/hard/legato": 6.990944, "low/sustained/hard/retrigger": 6.990944, "low/sustained/mid/legato": 6.9909444, "low/sustained/mid/retrigger": 6.9909444, "low/sustained/soft/legato": 6.9909444, "low/sustained/soft/retrigger": 6.9909444, "mid/long/hard/legato": 19.092577, "mid/long/hard/retrigger": 19.092577, "mid/long/mid/legato": 19.092577, "mid/long/mid/retrigger": 19.092577, "mid/long/soft/legato": 19.092577, "mid/long/soft/retrigger": 19.092577, "mid/short/hard/legato": 8.444751, "mid/short/hard/retrigger": 8.444751, "mid/short/mid/legato": 8.444314, "mid/short/mid/retrigger": 8.444314, "mid/short/soft/legato": 8.441757, "mid/short/soft/retrigger": 8.441757, "mid/sustained/hard/legato": 17.28864, "mid/sustained/hard/retrigger": 17.28864, "mid/sustained/mid/legato": 17.28864, "mid/sustained/mid/retrigger": 17.28864, "mid/sustained/soft/legato": 17.28864, "mid/sustained/soft/retrigger": 17.28864},
+          "cross_eval_matrix": {"high/long/hard/legato": 20.034725, "high/long/hard/retrigger": 20.034725, "high/long/mid/legato": 20.034725, "high/long/mid/retrigger": 20.034725, "high/long/soft/legato": 20.034725, "high/long/soft/retrigger": 20.034725, "high/short/hard/legato": 7.6980925, "high/short/hard/retrigger": 7.6980925, "high/short/mid/legato": 7.6978006, "high/short/mid/retrigger": 7.6978006, "high/short/soft/legato": 7.6634984, "high/short/soft/retrigger": 7.6634984, "high/sustained/hard/legato": 21.444963, "high/sustained/hard/retrigger": 21.444963, "high/sustained/mid/legato": 21.444963, "high/sustained/mid/retrigger": 21.444963, "high/sustained/soft/legato": 21.444963, "high/sustained/soft/retrigger": 21.444963, "low/long/hard/legato": 6.7580357, "low/long/hard/retrigger": 6.7580357, "low/long/mid/legato": 6.758036, "low/long/mid/retrigger": 6.758036, "low/long/soft/legato": 6.758036, "low/long/soft/retrigger": 6.758036, "low/short/hard/legato": 4.117393, "low/short/hard/retrigger": 4.117393, "low/short/mid/legato": 4.1164203, "low/short/mid/retrigger": 4.1164203, "low/short/soft/legato": 4.066271, "low/short/soft/retrigger": 4.066271, "low/sustained/hard/legato": 6.990944, "low/sustained/hard/retrigger": 6.990944, "low/sustained/mid/legato": 6.9909444, "low/sustained/mid/retrigger": 6.9909444, "low/sustained/soft/legato": 6.9909444, "low/sustained/soft/retrigger": 6.9909444, "mid/long/hard/legato": 19.09257, "mid/long/hard/retrigger": 19.09257, "mid/long/mid/legato": 19.09257, "mid/long/mid/retrigger": 19.09257, "mid/long/soft/legato": 19.09257, "mid/long/soft/retrigger": 19.09257, "mid/short/hard/legato": 8.444748, "mid/short/hard/retrigger": 8.444748, "mid/short/mid/legato": 8.444312, "mid/short/mid/retrigger": 8.444312, "mid/short/soft/legato": 8.441755, "mid/short/soft/retrigger": 8.441755, "mid/sustained/hard/legato": 17.288643, "mid/sustained/hard/retrigger": 17.288643, "mid/sustained/mid/legato": 17.288645, "mid/sustained/mid/retrigger": 17.288645, "mid/sustained/soft/legato": 17.288643, "mid/sustained/soft/retrigger": 17.288643},
+          "quality_profile": {
+            "attack_slope_err": 1.1332716,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.93272585,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.93726265,
+            "erb_release": 1.225544,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0,
+            "cross_eval_median": 4.1164203,
+            "cross_eval_p90": 4.117393
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 0,
@@ -2491,7 +2661,20 @@
           "loudness_db": 6.2,
           "spec_delta_db": 18.84,
           "spec_corr_2d": 0.7839,
-          "cross_eval_matrix": {"high/long/hard/legato": 9.026065, "high/long/hard/retrigger": 9.026065, "high/long/mid/legato": 8.955768, "high/long/mid/retrigger": 8.955768, "high/long/soft/legato": 8.828374, "high/long/soft/retrigger": 8.828374, "high/short/hard/legato": 7.900282, "high/short/hard/retrigger": 7.900282, "high/short/mid/legato": 7.904716, "high/short/mid/retrigger": 7.904716, "high/short/soft/legato": 7.625841, "high/short/soft/retrigger": 7.625841, "high/sustained/hard/legato": 10.351582, "high/sustained/hard/retrigger": 10.351582, "high/sustained/mid/legato": 10.294241, "high/sustained/mid/retrigger": 10.294241, "high/sustained/soft/legato": 10.209202, "high/sustained/soft/retrigger": 10.209202, "low/long/hard/legato": 5.482393, "low/long/hard/retrigger": 5.482393, "low/long/mid/legato": 5.402267, "low/long/mid/retrigger": 5.402267, "low/long/soft/legato": 5.542995, "low/long/soft/retrigger": 5.542995, "low/short/hard/legato": 3.938321, "low/short/hard/retrigger": 3.938321, "low/short/mid/legato": 3.8825765, "low/short/mid/retrigger": 3.8825765, "low/short/soft/legato": 3.9441123, "low/short/soft/retrigger": 3.9441123, "low/sustained/hard/legato": 6.0370708, "low/sustained/hard/retrigger": 6.0370708, "low/sustained/mid/legato": 5.994011, "low/sustained/mid/retrigger": 5.994011, "low/sustained/soft/legato": 6.038995, "low/sustained/soft/retrigger": 6.038995, "mid/long/hard/legato": 6.546093, "mid/long/hard/retrigger": 6.546093, "mid/long/mid/legato": 6.4709444, "mid/long/mid/retrigger": 6.4709444, "mid/long/soft/legato": 6.3706627, "mid/long/soft/retrigger": 6.3706627, "mid/short/hard/legato": 7.4009113, "mid/short/hard/retrigger": 7.4009113, "mid/short/mid/legato": 7.450577, "mid/short/mid/retrigger": 7.450577, "mid/short/soft/legato": 7.2966824, "mid/short/soft/retrigger": 7.2966824, "mid/sustained/hard/legato": 7.020946, "mid/sustained/hard/retrigger": 7.020946, "mid/sustained/mid/legato": 6.9864016, "mid/sustained/mid/retrigger": 6.9864016, "mid/sustained/soft/legato": 6.913705, "mid/sustained/soft/retrigger": 6.913705},
+          "cross_eval_matrix": {"high/long/hard/legato": 9.026066, "high/long/hard/retrigger": 9.026066, "high/long/mid/legato": 8.955758, "high/long/mid/retrigger": 8.955758, "high/long/soft/legato": 8.828378, "high/long/soft/retrigger": 8.828378, "high/short/hard/legato": 7.9002824, "high/short/hard/retrigger": 7.9002824, "high/short/mid/legato": 7.9047165, "high/short/mid/retrigger": 7.9047165, "high/short/soft/legato": 7.6258416, "high/short/soft/retrigger": 7.6258416, "high/sustained/hard/legato": 10.351582, "high/sustained/hard/retrigger": 10.351582, "high/sustained/mid/legato": 10.294241, "high/sustained/mid/retrigger": 10.294241, "high/sustained/soft/legato": 10.209192, "high/sustained/soft/retrigger": 10.209192, "low/long/hard/legato": 5.482393, "low/long/hard/retrigger": 5.482393, "low/long/mid/legato": 5.402267, "low/long/mid/retrigger": 5.402267, "low/long/soft/legato": 5.5429945, "low/long/soft/retrigger": 5.5429945, "low/short/hard/legato": 3.9383214, "low/short/hard/retrigger": 3.9383214, "low/short/mid/legato": 3.8825765, "low/short/mid/retrigger": 3.8825765, "low/short/soft/legato": 3.9441123, "low/short/soft/retrigger": 3.9441123, "low/sustained/hard/legato": 6.0370708, "low/sustained/hard/retrigger": 6.0370708, "low/sustained/mid/legato": 5.9940114, "low/sustained/mid/retrigger": 5.9940114, "low/sustained/soft/legato": 6.038995, "low/sustained/soft/retrigger": 6.038995, "mid/long/hard/legato": 6.546093, "mid/long/hard/retrigger": 6.546093, "mid/long/mid/legato": 6.4709444, "mid/long/mid/retrigger": 6.4709444, "mid/long/soft/legato": 6.3706627, "mid/long/soft/retrigger": 6.3706627, "mid/short/hard/legato": 7.4009113, "mid/short/hard/retrigger": 7.4009113, "mid/short/mid/legato": 7.450577, "mid/short/mid/retrigger": 7.450577, "mid/short/soft/legato": 7.2966824, "mid/short/soft/retrigger": 7.2966824, "mid/sustained/hard/legato": 7.020946, "mid/sustained/hard/retrigger": 7.020946, "mid/sustained/mid/legato": 6.986402, "mid/sustained/mid/retrigger": 6.986402, "mid/sustained/soft/legato": 6.913705, "mid/sustained/soft/retrigger": 6.913705},
+          "quality_profile": {
+            "attack_slope_err": 1.0477626,
+            "sustain_dropout_frac": 0.012228531,
+            "erb_attack": 0.7341691,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.65093964,
+            "erb_release": 1.1387495,
+            "roughness_excess": 0.07923563,
+            "dc_drift_excess": 0.009916639,
+            "filter_resonance": 11,
+            "cross_eval_median": 3.9383214,
+            "cross_eval_p90": 3.9441123
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 5,
@@ -2595,7 +2778,20 @@
           "loudness_db": 7.2,
           "spec_delta_db": 14.88,
           "spec_corr_2d": 0.7746,
-          "cross_eval_matrix": {"high/long/hard/legato": 9.239191, "high/long/hard/retrigger": 9.239191, "high/long/mid/legato": 8.449874, "high/long/mid/retrigger": 8.449874, "high/long/soft/legato": 8.331032, "high/long/soft/retrigger": 8.331032, "high/short/hard/legato": 7.73855, "high/short/hard/retrigger": 7.73855, "high/short/mid/legato": 7.6742277, "high/short/mid/retrigger": 7.6742277, "high/short/soft/legato": 7.4141493, "high/short/soft/retrigger": 7.4141493, "high/sustained/hard/legato": 9.389136, "high/sustained/hard/retrigger": 9.389136, "high/sustained/mid/legato": 9.041391, "high/sustained/mid/retrigger": 9.041391, "high/sustained/soft/legato": 8.636632, "high/sustained/soft/retrigger": 8.636632, "low/long/hard/legato": 5.487781, "low/long/hard/retrigger": 5.487781, "low/long/mid/legato": 5.410646, "low/long/mid/retrigger": 5.410646, "low/long/soft/legato": 5.353611, "low/long/soft/retrigger": 5.353611, "low/short/hard/legato": 3.5379956, "low/short/hard/retrigger": 3.5379956, "low/short/mid/legato": 3.4181721, "low/short/mid/retrigger": 3.4181721, "low/short/soft/legato": 3.5969667, "low/short/soft/retrigger": 3.5969667, "low/sustained/hard/legato": 5.819955, "low/sustained/hard/retrigger": 5.819955, "low/sustained/mid/legato": 5.7767434, "low/sustained/mid/retrigger": 5.7767434, "low/sustained/soft/legato": 5.8683524, "low/sustained/soft/retrigger": 5.8683524, "mid/long/hard/legato": 6.6498485, "mid/long/hard/retrigger": 6.6498485, "mid/long/mid/legato": 6.5586877, "mid/long/mid/retrigger": 6.5586877, "mid/long/soft/legato": 6.482523, "mid/long/soft/retrigger": 6.482523, "mid/short/hard/legato": 6.7442474, "mid/short/hard/retrigger": 6.7442474, "mid/short/mid/legato": 6.7439117, "mid/short/mid/retrigger": 6.7439117, "mid/short/soft/legato": 6.5651636, "mid/short/soft/retrigger": 6.5651636, "mid/sustained/hard/legato": 7.089391, "mid/sustained/hard/retrigger": 7.089391, "mid/sustained/mid/legato": 7.036127, "mid/sustained/mid/retrigger": 7.036127, "mid/sustained/soft/legato": 6.9898195, "mid/sustained/soft/retrigger": 6.9898195},
+          "cross_eval_matrix": {"high/long/hard/legato": 9.239188, "high/long/hard/retrigger": 9.239188, "high/long/mid/legato": 8.449871, "high/long/mid/retrigger": 8.449871, "high/long/soft/legato": 8.331032, "high/long/soft/retrigger": 8.331032, "high/short/hard/legato": 7.73855, "high/short/hard/retrigger": 7.73855, "high/short/mid/legato": 7.674228, "high/short/mid/retrigger": 7.674228, "high/short/soft/legato": 7.4141493, "high/short/soft/retrigger": 7.4141493, "high/sustained/hard/legato": 9.389137, "high/sustained/hard/retrigger": 9.389137, "high/sustained/mid/legato": 9.041386, "high/sustained/mid/retrigger": 9.041386, "high/sustained/soft/legato": 8.636633, "high/sustained/soft/retrigger": 8.636633, "low/long/hard/legato": 5.487781, "low/long/hard/retrigger": 5.487781, "low/long/mid/legato": 5.410646, "low/long/mid/retrigger": 5.410646, "low/long/soft/legato": 5.353611, "low/long/soft/retrigger": 5.353611, "low/short/hard/legato": 3.5379956, "low/short/hard/retrigger": 3.5379956, "low/short/mid/legato": 3.4181721, "low/short/mid/retrigger": 3.4181721, "low/short/soft/legato": 3.5969667, "low/short/soft/retrigger": 3.5969667, "low/sustained/hard/legato": 5.819955, "low/sustained/hard/retrigger": 5.819955, "low/sustained/mid/legato": 5.7767434, "low/sustained/mid/retrigger": 5.7767434, "low/sustained/soft/legato": 5.8683524, "low/sustained/soft/retrigger": 5.8683524, "mid/long/hard/legato": 6.6498485, "mid/long/hard/retrigger": 6.6498485, "mid/long/mid/legato": 6.5586877, "mid/long/mid/retrigger": 6.5586877, "mid/long/soft/legato": 6.482523, "mid/long/soft/retrigger": 6.482523, "mid/short/hard/legato": 6.744248, "mid/short/hard/retrigger": 6.744248, "mid/short/mid/legato": 6.7439117, "mid/short/mid/retrigger": 6.7439117, "mid/short/soft/legato": 6.5651636, "mid/short/soft/retrigger": 6.5651636, "mid/sustained/hard/legato": 7.089391, "mid/sustained/hard/retrigger": 7.089391, "mid/sustained/mid/legato": 7.036127, "mid/sustained/mid/retrigger": 7.036127, "mid/sustained/soft/legato": 6.9898195, "mid/sustained/soft/retrigger": 6.9898195},
+          "quality_profile": {
+            "attack_slope_err": 0.950031,
+            "sustain_dropout_frac": 0.0009246217,
+            "erb_attack": 0.7271945,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.64233387,
+            "erb_release": 1.1211221,
+            "roughness_excess": 0.12954144,
+            "dc_drift_excess": 0.006657829,
+            "filter_resonance": 15,
+            "cross_eval_median": 3.5379956,
+            "cross_eval_p90": 3.5969667
+          },
           "table_cost": {
             "wt_rows": 9,
             "pt_rows": 5,
@@ -2791,8 +2987,7 @@
       "duration": "short",
       "velocity_band": "mid",
       "articulation": "legato",
-      "loudness_db": 1.2,
-      "visual_id": 1310,
+      "loudness_db": 3.1,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -2807,7 +3002,20 @@
           "loudness_db": -5.7,
           "spec_delta_db": 21.11,
           "spec_corr_2d": 0.7525,
-          "cross_eval_matrix": {"high/long/hard/legato": 17.229937, "high/long/hard/retrigger": 17.229937, "high/long/mid/legato": 17.229937, "high/long/mid/retrigger": 17.229937, "high/long/soft/legato": 17.229937, "high/long/soft/retrigger": 17.229937, "high/short/hard/legato": 11.847035, "high/short/hard/retrigger": 11.847035, "high/short/mid/legato": 11.846821, "high/short/mid/retrigger": 11.846821, "high/short/soft/legato": 11.811706, "high/short/soft/retrigger": 11.811706, "high/sustained/hard/legato": 17.624182, "high/sustained/hard/retrigger": 17.624182, "high/sustained/mid/legato": 17.487669, "high/sustained/mid/retrigger": 17.487669, "high/sustained/soft/legato": 17.452627, "high/sustained/soft/retrigger": 17.452627, "low/long/hard/legato": 14.462396, "low/long/hard/retrigger": 14.462396, "low/long/mid/legato": 14.462396, "low/long/mid/retrigger": 14.462396, "low/long/soft/legato": 14.462396, "low/long/soft/retrigger": 14.462396, "low/short/hard/legato": 7.9783354, "low/short/hard/retrigger": 7.9783354, "low/short/mid/legato": 7.976737, "low/short/mid/retrigger": 7.976737, "low/short/soft/legato": 7.9234753, "low/short/soft/retrigger": 7.9234753, "low/sustained/hard/legato": 15.187129, "low/sustained/hard/retrigger": 15.187129, "low/sustained/mid/legato": 15.065803, "low/sustained/mid/retrigger": 15.065803, "low/sustained/soft/legato": 15.011815, "low/sustained/soft/retrigger": 15.011815, "mid/long/hard/legato": 16.292532, "mid/long/hard/retrigger": 16.292532, "mid/long/mid/legato": 16.292534, "mid/long/mid/retrigger": 16.292534, "mid/long/soft/legato": 16.292532, "mid/long/soft/retrigger": 16.292532, "mid/short/hard/legato": 11.459237, "mid/short/hard/retrigger": 11.459237, "mid/short/mid/legato": 11.459059, "mid/short/mid/retrigger": 11.459059, "mid/short/soft/legato": 11.459637, "mid/short/soft/retrigger": 11.459637, "mid/sustained/hard/legato": 16.812183, "mid/sustained/hard/retrigger": 16.812183, "mid/sustained/mid/legato": 16.68385, "mid/sustained/mid/retrigger": 16.68385, "mid/sustained/soft/legato": 16.646856, "mid/sustained/soft/retrigger": 16.646856},
+          "cross_eval_matrix": {"high/long/hard/legato": 17.229944, "high/long/hard/retrigger": 17.229944, "high/long/mid/legato": 17.229944, "high/long/mid/retrigger": 17.229944, "high/long/soft/legato": 17.229944, "high/long/soft/retrigger": 17.229944, "high/short/hard/legato": 11.847035, "high/short/hard/retrigger": 11.847035, "high/short/mid/legato": 11.846821, "high/short/mid/retrigger": 11.846821, "high/short/soft/legato": 11.811706, "high/short/soft/retrigger": 11.811706, "high/sustained/hard/legato": 17.624184, "high/sustained/hard/retrigger": 17.624184, "high/sustained/mid/legato": 17.48767, "high/sustained/mid/retrigger": 17.48767, "high/sustained/soft/legato": 17.452627, "high/sustained/soft/retrigger": 17.452627, "low/long/hard/legato": 14.462392, "low/long/hard/retrigger": 14.462392, "low/long/mid/legato": 14.462392, "low/long/mid/retrigger": 14.462392, "low/long/soft/legato": 14.462392, "low/long/soft/retrigger": 14.462392, "low/short/hard/legato": 7.9783354, "low/short/hard/retrigger": 7.9783354, "low/short/mid/legato": 7.976737, "low/short/mid/retrigger": 7.976737, "low/short/soft/legato": 7.9234753, "low/short/soft/retrigger": 7.9234753, "low/sustained/hard/legato": 15.187127, "low/sustained/hard/retrigger": 15.187127, "low/sustained/mid/legato": 15.065801, "low/sustained/mid/retrigger": 15.065801, "low/sustained/soft/legato": 15.011819, "low/sustained/soft/retrigger": 15.011819, "mid/long/hard/legato": 16.292542, "mid/long/hard/retrigger": 16.292542, "mid/long/mid/legato": 16.292542, "mid/long/mid/retrigger": 16.292542, "mid/long/soft/legato": 16.292542, "mid/long/soft/retrigger": 16.292542, "mid/short/hard/legato": 11.459242, "mid/short/hard/retrigger": 11.459242, "mid/short/mid/legato": 11.459064, "mid/short/mid/retrigger": 11.459064, "mid/short/soft/legato": 11.459641, "mid/short/soft/retrigger": 11.459641, "mid/sustained/hard/legato": 16.812178, "mid/sustained/hard/retrigger": 16.812178, "mid/sustained/mid/legato": 16.683847, "mid/sustained/mid/retrigger": 16.683847, "mid/sustained/soft/legato": 16.646854, "mid/sustained/soft/retrigger": 16.646854},
+          "quality_profile": {
+            "attack_slope_err": 1.0802038,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.9428258,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.93047523,
+            "erb_release": 1.6401833,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.040430624,
+            "filter_resonance": 0,
+            "cross_eval_median": 7.976737,
+            "cross_eval_p90": 7.9783354
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -2861,7 +3069,20 @@
           "loudness_db": -6,
           "spec_delta_db": 11.92,
           "spec_corr_2d": 0.7368,
-          "cross_eval_matrix": {"high/long/hard/legato": 20.034721, "high/long/hard/retrigger": 20.034721, "high/long/mid/legato": 20.034721, "high/long/mid/retrigger": 20.034721, "high/long/soft/legato": 20.034721, "high/long/soft/retrigger": 20.034721, "high/short/hard/legato": 7.6980925, "high/short/hard/retrigger": 7.6980925, "high/short/mid/legato": 7.6978006, "high/short/mid/retrigger": 7.6978006, "high/short/soft/legato": 7.6634984, "high/short/soft/retrigger": 7.6634984, "high/sustained/hard/legato": 21.444962, "high/sustained/hard/retrigger": 21.444962, "high/sustained/mid/legato": 21.444962, "high/sustained/mid/retrigger": 21.444962, "high/sustained/soft/legato": 21.444963, "high/sustained/soft/retrigger": 21.444963, "low/long/hard/legato": 6.758036, "low/long/hard/retrigger": 6.758036, "low/long/mid/legato": 6.758036, "low/long/mid/retrigger": 6.758036, "low/long/soft/legato": 6.758036, "low/long/soft/retrigger": 6.758036, "low/short/hard/legato": 4.117393, "low/short/hard/retrigger": 4.117393, "low/short/mid/legato": 4.1164207, "low/short/mid/retrigger": 4.1164207, "low/short/soft/legato": 4.0662704, "low/short/soft/retrigger": 4.0662704, "low/sustained/hard/legato": 6.990944, "low/sustained/hard/retrigger": 6.990944, "low/sustained/mid/legato": 6.9909444, "low/sustained/mid/retrigger": 6.9909444, "low/sustained/soft/legato": 6.9909444, "low/sustained/soft/retrigger": 6.9909444, "mid/long/hard/legato": 19.092577, "mid/long/hard/retrigger": 19.092577, "mid/long/mid/legato": 19.092577, "mid/long/mid/retrigger": 19.092577, "mid/long/soft/legato": 19.092577, "mid/long/soft/retrigger": 19.092577, "mid/short/hard/legato": 8.444751, "mid/short/hard/retrigger": 8.444751, "mid/short/mid/legato": 8.444314, "mid/short/mid/retrigger": 8.444314, "mid/short/soft/legato": 8.441757, "mid/short/soft/retrigger": 8.441757, "mid/sustained/hard/legato": 17.28864, "mid/sustained/hard/retrigger": 17.28864, "mid/sustained/mid/legato": 17.28864, "mid/sustained/mid/retrigger": 17.28864, "mid/sustained/soft/legato": 17.28864, "mid/sustained/soft/retrigger": 17.28864},
+          "cross_eval_matrix": {"high/long/hard/legato": 20.034725, "high/long/hard/retrigger": 20.034725, "high/long/mid/legato": 20.034725, "high/long/mid/retrigger": 20.034725, "high/long/soft/legato": 20.034725, "high/long/soft/retrigger": 20.034725, "high/short/hard/legato": 7.6980925, "high/short/hard/retrigger": 7.6980925, "high/short/mid/legato": 7.6978006, "high/short/mid/retrigger": 7.6978006, "high/short/soft/legato": 7.6634984, "high/short/soft/retrigger": 7.6634984, "high/sustained/hard/legato": 21.444963, "high/sustained/hard/retrigger": 21.444963, "high/sustained/mid/legato": 21.444963, "high/sustained/mid/retrigger": 21.444963, "high/sustained/soft/legato": 21.444963, "high/sustained/soft/retrigger": 21.444963, "low/long/hard/legato": 6.7580357, "low/long/hard/retrigger": 6.7580357, "low/long/mid/legato": 6.758036, "low/long/mid/retrigger": 6.758036, "low/long/soft/legato": 6.758036, "low/long/soft/retrigger": 6.758036, "low/short/hard/legato": 4.117393, "low/short/hard/retrigger": 4.117393, "low/short/mid/legato": 4.1164207, "low/short/mid/retrigger": 4.1164207, "low/short/soft/legato": 4.0662704, "low/short/soft/retrigger": 4.0662704, "low/sustained/hard/legato": 6.990944, "low/sustained/hard/retrigger": 6.990944, "low/sustained/mid/legato": 6.9909444, "low/sustained/mid/retrigger": 6.9909444, "low/sustained/soft/legato": 6.9909444, "low/sustained/soft/retrigger": 6.9909444, "mid/long/hard/legato": 19.09257, "mid/long/hard/retrigger": 19.09257, "mid/long/mid/legato": 19.09257, "mid/long/mid/retrigger": 19.09257, "mid/long/soft/legato": 19.09257, "mid/long/soft/retrigger": 19.09257, "mid/short/hard/legato": 8.444748, "mid/short/hard/retrigger": 8.444748, "mid/short/mid/legato": 8.444312, "mid/short/mid/retrigger": 8.444312, "mid/short/soft/legato": 8.441755, "mid/short/soft/retrigger": 8.441755, "mid/sustained/hard/legato": 17.288643, "mid/sustained/hard/retrigger": 17.288643, "mid/sustained/mid/legato": 17.288645, "mid/sustained/mid/retrigger": 17.288645, "mid/sustained/soft/legato": 17.288643, "mid/sustained/soft/retrigger": 17.288643},
+          "quality_profile": {
+            "attack_slope_err": 1.1360302,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.9327394,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.9377737,
+            "erb_release": 1.2295392,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0,
+            "cross_eval_median": 4.1164207,
+            "cross_eval_p90": 4.117393
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 0,
@@ -2927,7 +3148,20 @@
           "loudness_db": 1.3,
           "spec_delta_db": 18.78,
           "spec_corr_2d": 0.7815,
-          "cross_eval_matrix": {"high/long/hard/legato": 9.026065, "high/long/hard/retrigger": 9.026065, "high/long/mid/legato": 8.955768, "high/long/mid/retrigger": 8.955768, "high/long/soft/legato": 8.828374, "high/long/soft/retrigger": 8.828374, "high/short/hard/legato": 7.900282, "high/short/hard/retrigger": 7.900282, "high/short/mid/legato": 7.904716, "high/short/mid/retrigger": 7.904716, "high/short/soft/legato": 7.625841, "high/short/soft/retrigger": 7.625841, "high/sustained/hard/legato": 10.351582, "high/sustained/hard/retrigger": 10.351582, "high/sustained/mid/legato": 10.294241, "high/sustained/mid/retrigger": 10.294241, "high/sustained/soft/legato": 10.209202, "high/sustained/soft/retrigger": 10.209202, "low/long/hard/legato": 5.482393, "low/long/hard/retrigger": 5.482393, "low/long/mid/legato": 5.402267, "low/long/mid/retrigger": 5.402267, "low/long/soft/legato": 5.542995, "low/long/soft/retrigger": 5.542995, "low/short/hard/legato": 3.938321, "low/short/hard/retrigger": 3.938321, "low/short/mid/legato": 3.8825846, "low/short/mid/retrigger": 3.8825846, "low/short/soft/legato": 3.9441094, "low/short/soft/retrigger": 3.9441094, "low/sustained/hard/legato": 6.0370708, "low/sustained/hard/retrigger": 6.0370708, "low/sustained/mid/legato": 5.994011, "low/sustained/mid/retrigger": 5.994011, "low/sustained/soft/legato": 6.038995, "low/sustained/soft/retrigger": 6.038995, "mid/long/hard/legato": 6.546093, "mid/long/hard/retrigger": 6.546093, "mid/long/mid/legato": 6.4709444, "mid/long/mid/retrigger": 6.4709444, "mid/long/soft/legato": 6.3706627, "mid/long/soft/retrigger": 6.3706627, "mid/short/hard/legato": 7.4009113, "mid/short/hard/retrigger": 7.4009113, "mid/short/mid/legato": 7.450577, "mid/short/mid/retrigger": 7.450577, "mid/short/soft/legato": 7.2966824, "mid/short/soft/retrigger": 7.2966824, "mid/sustained/hard/legato": 7.020946, "mid/sustained/hard/retrigger": 7.020946, "mid/sustained/mid/legato": 6.9864016, "mid/sustained/mid/retrigger": 6.9864016, "mid/sustained/soft/legato": 6.913705, "mid/sustained/soft/retrigger": 6.913705},
+          "cross_eval_matrix": {"high/long/hard/legato": 9.026066, "high/long/hard/retrigger": 9.026066, "high/long/mid/legato": 8.955758, "high/long/mid/retrigger": 8.955758, "high/long/soft/legato": 8.828378, "high/long/soft/retrigger": 8.828378, "high/short/hard/legato": 7.9002824, "high/short/hard/retrigger": 7.9002824, "high/short/mid/legato": 7.9047165, "high/short/mid/retrigger": 7.9047165, "high/short/soft/legato": 7.6258416, "high/short/soft/retrigger": 7.6258416, "high/sustained/hard/legato": 10.351582, "high/sustained/hard/retrigger": 10.351582, "high/sustained/mid/legato": 10.294241, "high/sustained/mid/retrigger": 10.294241, "high/sustained/soft/legato": 10.209192, "high/sustained/soft/retrigger": 10.209192, "low/long/hard/legato": 5.482393, "low/long/hard/retrigger": 5.482393, "low/long/mid/legato": 5.402267, "low/long/mid/retrigger": 5.402267, "low/long/soft/legato": 5.5429945, "low/long/soft/retrigger": 5.5429945, "low/short/hard/legato": 3.9383214, "low/short/hard/retrigger": 3.9383214, "low/short/mid/legato": 3.8825846, "low/short/mid/retrigger": 3.8825846, "low/short/soft/legato": 3.9441092, "low/short/soft/retrigger": 3.9441092, "low/sustained/hard/legato": 6.0370708, "low/sustained/hard/retrigger": 6.0370708, "low/sustained/mid/legato": 5.9940114, "low/sustained/mid/retrigger": 5.9940114, "low/sustained/soft/legato": 6.038995, "low/sustained/soft/retrigger": 6.038995, "mid/long/hard/legato": 6.546093, "mid/long/hard/retrigger": 6.546093, "mid/long/mid/legato": 6.4709444, "mid/long/mid/retrigger": 6.4709444, "mid/long/soft/legato": 6.3706627, "mid/long/soft/retrigger": 6.3706627, "mid/short/hard/legato": 7.4009113, "mid/short/hard/retrigger": 7.4009113, "mid/short/mid/legato": 7.450577, "mid/short/mid/retrigger": 7.450577, "mid/short/soft/legato": 7.2966824, "mid/short/soft/retrigger": 7.2966824, "mid/sustained/hard/legato": 7.020946, "mid/sustained/hard/retrigger": 7.020946, "mid/sustained/mid/legato": 6.986402, "mid/sustained/mid/retrigger": 6.986402, "mid/sustained/soft/legato": 6.913705, "mid/sustained/soft/retrigger": 6.913705},
+          "quality_profile": {
+            "attack_slope_err": 1.0625765,
+            "sustain_dropout_frac": 0.010455325,
+            "erb_attack": 0.7219105,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.6504445,
+            "erb_release": 1.0911136,
+            "roughness_excess": 0.07947324,
+            "dc_drift_excess": 0.010484685,
+            "filter_resonance": 11,
+            "cross_eval_median": 3.9383214,
+            "cross_eval_p90": 3.9441092
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 5,
@@ -3031,7 +3265,20 @@
           "loudness_db": 3.1,
           "spec_delta_db": 16.72,
           "spec_corr_2d": 0.7848,
-          "cross_eval_matrix": {"high/long/hard/legato": 9.239191, "high/long/hard/retrigger": 9.239191, "high/long/mid/legato": 8.449874, "high/long/mid/retrigger": 8.449874, "high/long/soft/legato": 8.331032, "high/long/soft/retrigger": 8.331032, "high/short/hard/legato": 7.73855, "high/short/hard/retrigger": 7.73855, "high/short/mid/legato": 7.6742277, "high/short/mid/retrigger": 7.6742277, "high/short/soft/legato": 7.4141493, "high/short/soft/retrigger": 7.4141493, "high/sustained/hard/legato": 9.389136, "high/sustained/hard/retrigger": 9.389136, "high/sustained/mid/legato": 9.041391, "high/sustained/mid/retrigger": 9.041391, "high/sustained/soft/legato": 8.636632, "high/sustained/soft/retrigger": 8.636632, "low/long/hard/legato": 5.487781, "low/long/hard/retrigger": 5.487781, "low/long/mid/legato": 5.410646, "low/long/mid/retrigger": 5.410646, "low/long/soft/legato": 5.353611, "low/long/soft/retrigger": 5.353611, "low/short/hard/legato": 3.5379956, "low/short/hard/retrigger": 3.5379956, "low/short/mid/legato": 3.802341, "low/short/mid/retrigger": 3.802341, "low/short/soft/legato": 3.2859862, "low/short/soft/retrigger": 3.2859862, "low/sustained/hard/legato": 5.819955, "low/sustained/hard/retrigger": 5.819955, "low/sustained/mid/legato": 5.7767434, "low/sustained/mid/retrigger": 5.7767434, "low/sustained/soft/legato": 5.8683524, "low/sustained/soft/retrigger": 5.8683524, "mid/long/hard/legato": 6.6498485, "mid/long/hard/retrigger": 6.6498485, "mid/long/mid/legato": 6.5586877, "mid/long/mid/retrigger": 6.5586877, "mid/long/soft/legato": 6.482523, "mid/long/soft/retrigger": 6.482523, "mid/short/hard/legato": 6.7442474, "mid/short/hard/retrigger": 6.7442474, "mid/short/mid/legato": 6.7439117, "mid/short/mid/retrigger": 6.7439117, "mid/short/soft/legato": 6.5651636, "mid/short/soft/retrigger": 6.5651636, "mid/sustained/hard/legato": 7.089391, "mid/sustained/hard/retrigger": 7.089391, "mid/sustained/mid/legato": 7.036127, "mid/sustained/mid/retrigger": 7.036127, "mid/sustained/soft/legato": 6.9898195, "mid/sustained/soft/retrigger": 6.9898195},
+          "cross_eval_matrix": {"high/long/hard/legato": 9.239188, "high/long/hard/retrigger": 9.239188, "high/long/mid/legato": 8.449871, "high/long/mid/retrigger": 8.449871, "high/long/soft/legato": 8.331032, "high/long/soft/retrigger": 8.331032, "high/short/hard/legato": 7.73855, "high/short/hard/retrigger": 7.73855, "high/short/mid/legato": 7.674228, "high/short/mid/retrigger": 7.674228, "high/short/soft/legato": 7.4141493, "high/short/soft/retrigger": 7.4141493, "high/sustained/hard/legato": 9.389137, "high/sustained/hard/retrigger": 9.389137, "high/sustained/mid/legato": 9.041386, "high/sustained/mid/retrigger": 9.041386, "high/sustained/soft/legato": 8.636633, "high/sustained/soft/retrigger": 8.636633, "low/long/hard/legato": 5.487781, "low/long/hard/retrigger": 5.487781, "low/long/mid/legato": 5.410646, "low/long/mid/retrigger": 5.410646, "low/long/soft/legato": 5.353611, "low/long/soft/retrigger": 5.353611, "low/short/hard/legato": 3.5379956, "low/short/hard/retrigger": 3.5379956, "low/short/mid/legato": 3.802341, "low/short/mid/retrigger": 3.802341, "low/short/soft/legato": 3.2859862, "low/short/soft/retrigger": 3.2859862, "low/sustained/hard/legato": 5.819955, "low/sustained/hard/retrigger": 5.819955, "low/sustained/mid/legato": 5.7767434, "low/sustained/mid/retrigger": 5.7767434, "low/sustained/soft/legato": 5.8683524, "low/sustained/soft/retrigger": 5.8683524, "mid/long/hard/legato": 6.6498485, "mid/long/hard/retrigger": 6.6498485, "mid/long/mid/legato": 6.5586877, "mid/long/mid/retrigger": 6.5586877, "mid/long/soft/legato": 6.482523, "mid/long/soft/retrigger": 6.482523, "mid/short/hard/legato": 6.744248, "mid/short/hard/retrigger": 6.744248, "mid/short/mid/legato": 6.7439117, "mid/short/mid/retrigger": 6.7439117, "mid/short/soft/legato": 6.5651636, "mid/short/soft/retrigger": 6.5651636, "mid/sustained/hard/legato": 7.089391, "mid/sustained/hard/retrigger": 7.089391, "mid/sustained/mid/legato": 7.036127, "mid/sustained/mid/retrigger": 7.036127, "mid/sustained/soft/legato": 6.9898195, "mid/sustained/soft/retrigger": 6.9898195},
+          "quality_profile": {
+            "attack_slope_err": 0.9966396,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.7272328,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.62219465,
+            "erb_release": 1.075707,
+            "roughness_excess": 0.13657852,
+            "dc_drift_excess": 0.0072354283,
+            "filter_resonance": 15,
+            "cross_eval_median": 3.5379956,
+            "cross_eval_p90": 3.802341
+          },
           "table_cost": {
             "wt_rows": 9,
             "pt_rows": 5,
@@ -3228,7 +3475,6 @@
       "velocity_band": "hard",
       "articulation": "retrigger",
       "loudness_db": -2.3,
-      "visual_id": 1311,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -3243,7 +3489,20 @@
           "loudness_db": -9.2,
           "spec_delta_db": 18.47,
           "spec_corr_2d": 0.753,
-          "cross_eval_matrix": {"high/long/hard/legato": 6.4983516, "high/long/hard/retrigger": 6.4983516, "high/long/mid/legato": 6.4983516, "high/long/mid/retrigger": 6.4983516, "high/long/soft/legato": 6.4983516, "high/long/soft/retrigger": 6.4983516, "high/short/hard/legato": 4.144781, "high/short/hard/retrigger": 4.144781, "high/short/mid/legato": 4.144253, "high/short/mid/retrigger": 4.144253, "high/short/soft/legato": 4.1022677, "high/short/soft/retrigger": 4.1022677, "high/sustained/hard/legato": 6.799234, "high/sustained/hard/retrigger": 6.799234, "high/sustained/mid/legato": 6.799234, "high/sustained/mid/retrigger": 6.799234, "high/sustained/soft/legato": 6.799234, "high/sustained/soft/retrigger": 6.799234, "low/long/hard/legato": 15.651769, "low/long/hard/retrigger": 15.651769, "low/long/mid/legato": 15.651769, "low/long/mid/retrigger": 15.651769, "low/long/soft/legato": 15.651769, "low/long/soft/retrigger": 15.651769, "low/short/hard/legato": 6.4353704, "low/short/hard/retrigger": 6.4353704, "low/short/mid/legato": 6.4329033, "low/short/mid/retrigger": 6.4329033, "low/short/soft/legato": 6.3817816, "low/short/soft/retrigger": 6.3817816, "low/sustained/hard/legato": 18.055567, "low/sustained/hard/retrigger": 18.055567, "low/sustained/mid/legato": 18.055567, "low/sustained/mid/retrigger": 18.055567, "low/sustained/soft/legato": 18.055567, "low/sustained/soft/retrigger": 18.055567, "mid/long/hard/legato": 8.370968, "mid/long/hard/retrigger": 8.370968, "mid/long/mid/legato": 8.370968, "mid/long/mid/retrigger": 8.370968, "mid/long/soft/legato": 8.370968, "mid/long/soft/retrigger": 8.370968, "mid/short/hard/legato": 9.478176, "mid/short/hard/retrigger": 9.478176, "mid/short/mid/legato": 9.475959, "mid/short/mid/retrigger": 9.475959, "mid/short/soft/legato": 9.466867, "mid/short/soft/retrigger": 9.466867, "mid/sustained/hard/legato": 8.718883, "mid/sustained/hard/retrigger": 8.718883, "mid/sustained/mid/legato": 8.7188835, "mid/sustained/mid/retrigger": 8.7188835, "mid/sustained/soft/legato": 8.718883, "mid/sustained/soft/retrigger": 8.718883},
+          "cross_eval_matrix": {"high/long/hard/legato": 6.4983506, "high/long/hard/retrigger": 6.4983506, "high/long/mid/legato": 6.4983506, "high/long/mid/retrigger": 6.4983506, "high/long/soft/legato": 6.4983506, "high/long/soft/retrigger": 6.4983506, "high/short/hard/legato": 4.144781, "high/short/hard/retrigger": 4.144781, "high/short/mid/legato": 4.144253, "high/short/mid/retrigger": 4.144253, "high/short/soft/legato": 4.1022673, "high/short/soft/retrigger": 4.1022673, "high/sustained/hard/legato": 6.7992334, "high/sustained/hard/retrigger": 6.7992334, "high/sustained/mid/legato": 6.799234, "high/sustained/mid/retrigger": 6.799234, "high/sustained/soft/legato": 6.799234, "high/sustained/soft/retrigger": 6.799234, "low/long/hard/legato": 15.651791, "low/long/hard/retrigger": 15.651791, "low/long/mid/legato": 15.651791, "low/long/mid/retrigger": 15.651791, "low/long/soft/legato": 15.651791, "low/long/soft/retrigger": 15.651791, "low/short/hard/legato": 6.4353704, "low/short/hard/retrigger": 6.4353704, "low/short/mid/legato": 6.4329033, "low/short/mid/retrigger": 6.4329033, "low/short/soft/legato": 6.3817816, "low/short/soft/retrigger": 6.3817816, "low/sustained/hard/legato": 18.055561, "low/sustained/hard/retrigger": 18.055561, "low/sustained/mid/legato": 18.055561, "low/sustained/mid/retrigger": 18.055561, "low/sustained/soft/legato": 18.055561, "low/sustained/soft/retrigger": 18.055561, "mid/long/hard/legato": 8.370967, "mid/long/hard/retrigger": 8.370967, "mid/long/mid/legato": 8.370967, "mid/long/mid/retrigger": 8.370967, "mid/long/soft/legato": 8.370967, "mid/long/soft/retrigger": 8.370967, "mid/short/hard/legato": 9.478176, "mid/short/hard/retrigger": 9.478176, "mid/short/mid/legato": 9.47596, "mid/short/mid/retrigger": 9.47596, "mid/short/soft/legato": 9.466867, "mid/short/soft/retrigger": 9.466867, "mid/sustained/hard/legato": 8.718883, "mid/sustained/hard/retrigger": 8.718883, "mid/sustained/mid/legato": 8.718883, "mid/sustained/mid/retrigger": 8.718883, "mid/sustained/soft/legato": 8.718882, "mid/sustained/soft/retrigger": 8.718882},
+          "quality_profile": {
+            "attack_slope_err": 0.9405774,
+            "sustain_dropout_frac": 0.0022619453,
+            "erb_attack": 0.8018855,
+            "erb_early_sustain": 0.72245115,
+            "erb_late_sustain": 0.71387357,
+            "erb_release": 1.2180828,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.025318163,
+            "filter_resonance": 0,
+            "cross_eval_median": 4.144253,
+            "cross_eval_p90": 4.144781
+          },
           "table_cost": {
             "wt_rows": 4,
             "pt_rows": 5,
@@ -3324,7 +3583,20 @@
           "loudness_db": -2.3,
           "spec_delta_db": 16.73,
           "spec_corr_2d": 0.8253,
-          "cross_eval_matrix": {"high/long/hard/legato": 7.6696677, "high/long/hard/retrigger": 7.6696677, "high/long/mid/legato": 7.5782094, "high/long/mid/retrigger": 7.5782094, "high/long/soft/legato": 7.5782094, "high/long/soft/retrigger": 7.5782094, "high/short/hard/legato": 2.8987029, "high/short/hard/retrigger": 2.8987029, "high/short/mid/legato": 2.8260872, "high/short/mid/retrigger": 2.8260872, "high/short/soft/legato": 2.7939153, "high/short/soft/retrigger": 2.7939153, "high/sustained/hard/legato": 41.326214, "high/sustained/hard/retrigger": 41.326214, "high/sustained/mid/legato": 40.82716, "high/sustained/mid/retrigger": 40.82716, "high/sustained/soft/legato": 15.721032, "high/sustained/soft/retrigger": 15.721032, "low/long/hard/legato": 4.789195, "low/long/hard/retrigger": 4.789195, "low/long/mid/legato": 4.699919, "low/long/mid/retrigger": 4.699919, "low/long/soft/legato": 4.6999187, "low/long/soft/retrigger": 4.6999187, "low/short/hard/legato": 4.358125, "low/short/hard/retrigger": 4.358125, "low/short/mid/legato": 4.279238, "low/short/mid/retrigger": 4.279238, "low/short/soft/legato": 4.231744, "low/short/soft/retrigger": 4.231744, "low/sustained/hard/legato": 5.1782427, "low/sustained/hard/retrigger": 5.1782427, "low/sustained/mid/legato": 5.1139097, "low/sustained/mid/retrigger": 5.1139097, "low/sustained/soft/legato": 5.080222, "low/sustained/soft/retrigger": 5.080222, "mid/long/hard/legato": 5.5209746, "mid/long/hard/retrigger": 5.5209746, "mid/long/mid/legato": 5.4305525, "mid/long/mid/retrigger": 5.4305525, "mid/long/soft/legato": 5.4305525, "mid/long/soft/retrigger": 5.4305525, "mid/short/hard/legato": 4.233636, "mid/short/hard/retrigger": 4.233636, "mid/short/mid/legato": 4.1748047, "mid/short/mid/retrigger": 4.1748047, "mid/short/soft/legato": 4.1715593, "mid/short/soft/retrigger": 4.1715593, "mid/sustained/hard/legato": 5.854269, "mid/sustained/hard/retrigger": 5.854269, "mid/sustained/mid/legato": 5.787498, "mid/sustained/mid/retrigger": 5.787498, "mid/sustained/soft/legato": 5.75375, "mid/sustained/soft/retrigger": 5.75375},
+          "cross_eval_matrix": {"high/long/hard/legato": 7.6696677, "high/long/hard/retrigger": 7.6696677, "high/long/mid/legato": 7.5782094, "high/long/mid/retrigger": 7.5782094, "high/long/soft/legato": 7.5782094, "high/long/soft/retrigger": 7.5782094, "high/short/hard/legato": 2.8987029, "high/short/hard/retrigger": 2.8987029, "high/short/mid/legato": 2.8260872, "high/short/mid/retrigger": 2.8260872, "high/short/soft/legato": 2.7939153, "high/short/soft/retrigger": 2.7939153, "high/sustained/hard/legato": 41.32623, "high/sustained/hard/retrigger": 41.32623, "high/sustained/mid/legato": 40.827187, "high/sustained/mid/retrigger": 40.827187, "high/sustained/soft/legato": 15.72105, "high/sustained/soft/retrigger": 15.72105, "low/long/hard/legato": 4.789195, "low/long/hard/retrigger": 4.789195, "low/long/mid/legato": 4.699919, "low/long/mid/retrigger": 4.699919, "low/long/soft/legato": 4.6999187, "low/long/soft/retrigger": 4.6999187, "low/short/hard/legato": 4.358125, "low/short/hard/retrigger": 4.358125, "low/short/mid/legato": 4.279238, "low/short/mid/retrigger": 4.279238, "low/short/soft/legato": 4.231744, "low/short/soft/retrigger": 4.231744, "low/sustained/hard/legato": 5.1782427, "low/sustained/hard/retrigger": 5.1782427, "low/sustained/mid/legato": 5.1139097, "low/sustained/mid/retrigger": 5.1139097, "low/sustained/soft/legato": 5.080222, "low/sustained/soft/retrigger": 5.080222, "mid/long/hard/legato": 5.5209746, "mid/long/hard/retrigger": 5.5209746, "mid/long/mid/legato": 5.4305525, "mid/long/mid/retrigger": 5.4305525, "mid/long/soft/legato": 5.4305525, "mid/long/soft/retrigger": 5.4305525, "mid/short/hard/legato": 4.233636, "mid/short/hard/retrigger": 4.233636, "mid/short/mid/legato": 4.1748047, "mid/short/mid/retrigger": 4.1748047, "mid/short/soft/legato": 4.1715593, "mid/short/soft/retrigger": 4.1715593, "mid/sustained/hard/legato": 5.854269, "mid/sustained/hard/retrigger": 5.854269, "mid/sustained/mid/legato": 5.787498, "mid/sustained/mid/retrigger": 5.787498, "mid/sustained/soft/legato": 5.75375, "mid/sustained/soft/retrigger": 5.75375},
+          "quality_profile": {
+            "attack_slope_err": 0.70540166,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.5967744,
+            "erb_early_sustain": 0.8085145,
+            "erb_late_sustain": 0.6974563,
+            "erb_release": 0.9395275,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.00012006471,
+            "filter_resonance": 15,
+            "cross_eval_median": 2.8260872,
+            "cross_eval_p90": 2.8987029
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -3392,7 +3664,6 @@
       "velocity_band": "hard",
       "articulation": "legato",
       "loudness_db": -2.1,
-      "visual_id": 1311,
       "total_restarts": 0,
       "effort": "studio",
       "tiers": [
@@ -3407,7 +3678,20 @@
           "loudness_db": -2.1,
           "spec_delta_db": 16.84,
           "spec_corr_2d": 0.8264,
-          "cross_eval_matrix": {"high/long/hard/legato": 7.588521, "high/long/hard/retrigger": 7.588521, "high/long/mid/legato": 7.534799, "high/long/mid/retrigger": 7.534799, "high/long/soft/legato": 7.534799, "high/long/soft/retrigger": 7.534799, "high/short/hard/legato": 2.9311118, "high/short/hard/retrigger": 2.9311118, "high/short/mid/legato": 2.8885722, "high/short/mid/retrigger": 2.8885722, "high/short/soft/legato": 2.8407784, "high/short/soft/retrigger": 2.8407784, "high/sustained/hard/legato": 43.696354, "high/sustained/hard/retrigger": 43.696354, "high/sustained/mid/legato": 40.878475, "high/sustained/mid/retrigger": 40.878475, "high/sustained/soft/legato": 15.772489, "high/sustained/soft/retrigger": 15.772489, "low/long/hard/legato": 4.7080274, "low/long/hard/retrigger": 4.7080274, "low/long/mid/legato": 4.6588254, "low/long/mid/retrigger": 4.6588254, "low/long/soft/legato": 4.658825, "low/long/soft/retrigger": 4.658825, "low/short/hard/legato": 4.5611324, "low/short/hard/retrigger": 4.5611324, "low/short/mid/legato": 4.5168157, "low/short/mid/retrigger": 4.5168157, "low/short/soft/legato": 4.467238, "low/short/soft/retrigger": 4.467238, "low/sustained/hard/legato": 5.1380477, "low/sustained/hard/retrigger": 5.1380477, "low/sustained/mid/legato": 5.103725, "low/sustained/mid/retrigger": 5.103725, "low/sustained/soft/legato": 5.072293, "low/sustained/soft/retrigger": 5.072293, "mid/long/hard/legato": 5.4392567, "mid/long/hard/retrigger": 5.4392567, "mid/long/mid/legato": 5.388237, "mid/long/mid/retrigger": 5.388237, "mid/long/soft/legato": 5.388237, "mid/long/soft/retrigger": 5.388237, "mid/short/hard/legato": 4.5655785, "mid/short/hard/retrigger": 4.5655785, "mid/short/mid/legato": 4.541296, "mid/short/mid/retrigger": 4.541296, "mid/short/soft/legato": 4.535152, "mid/short/soft/retrigger": 4.535152, "mid/sustained/hard/legato": 5.812693, "mid/sustained/hard/retrigger": 5.812693, "mid/sustained/mid/legato": 5.7709603, "mid/sustained/mid/retrigger": 5.7709603, "mid/sustained/soft/legato": 5.7397037, "mid/sustained/soft/retrigger": 5.7397037},
+          "cross_eval_matrix": {"high/long/hard/legato": 7.588521, "high/long/hard/retrigger": 7.588521, "high/long/mid/legato": 7.534799, "high/long/mid/retrigger": 7.534799, "high/long/soft/legato": 7.534799, "high/long/soft/retrigger": 7.534799, "high/short/hard/legato": 2.9311118, "high/short/hard/retrigger": 2.9311118, "high/short/mid/legato": 2.8885722, "high/short/mid/retrigger": 2.8885722, "high/short/soft/legato": 2.8407784, "high/short/soft/retrigger": 2.8407784, "high/sustained/hard/legato": 43.696384, "high/sustained/hard/retrigger": 43.696384, "high/sustained/mid/legato": 40.878437, "high/sustained/mid/retrigger": 40.878437, "high/sustained/soft/legato": 15.772452, "high/sustained/soft/retrigger": 15.772452, "low/long/hard/legato": 4.7080274, "low/long/hard/retrigger": 4.7080274, "low/long/mid/legato": 4.6588254, "low/long/mid/retrigger": 4.6588254, "low/long/soft/legato": 4.658825, "low/long/soft/retrigger": 4.658825, "low/short/hard/legato": 4.5611324, "low/short/hard/retrigger": 4.5611324, "low/short/mid/legato": 4.5168157, "low/short/mid/retrigger": 4.5168157, "low/short/soft/legato": 4.4672375, "low/short/soft/retrigger": 4.4672375, "low/sustained/hard/legato": 5.138048, "low/sustained/hard/retrigger": 5.138048, "low/sustained/mid/legato": 5.103725, "low/sustained/mid/retrigger": 5.103725, "low/sustained/soft/legato": 5.072293, "low/sustained/soft/retrigger": 5.072293, "mid/long/hard/legato": 5.4392567, "mid/long/hard/retrigger": 5.4392567, "mid/long/mid/legato": 5.388237, "mid/long/mid/retrigger": 5.388237, "mid/long/soft/legato": 5.388237, "mid/long/soft/retrigger": 5.388237, "mid/short/hard/legato": 4.5655785, "mid/short/hard/retrigger": 4.5655785, "mid/short/mid/legato": 4.541296, "mid/short/mid/retrigger": 4.541296, "mid/short/soft/legato": 4.5351515, "mid/short/soft/retrigger": 4.5351515, "mid/sustained/hard/legato": 5.812693, "mid/sustained/hard/retrigger": 5.812693, "mid/sustained/mid/legato": 5.770961, "mid/sustained/mid/retrigger": 5.770961, "mid/sustained/soft/legato": 5.7397037, "mid/sustained/soft/retrigger": 5.7397037},
+          "quality_profile": {
+            "attack_slope_err": 0.74723816,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.6165785,
+            "erb_early_sustain": 0.7823996,
+            "erb_late_sustain": 0.71276426,
+            "erb_release": 0.9046359,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0.00019587157,
+            "filter_resonance": 15,
+            "cross_eval_median": 2.8885722,
+            "cross_eval_p90": 2.9311118
+          },
           "table_cost": {
             "wt_rows": 2,
             "pt_rows": 0,
@@ -3710,11 +3994,11 @@
       "delta_loss": -0.042539597
     },
     "low/short/soft/retrigger": {
-      "target": "mid/short/soft/retrigger",
+      "target": "mid/short/mid/retrigger",
       "reason": "cross_eval_upgrade",
-      "eval_loss": 3.5453758,
-      "delta_loss": 0.059388638
+      "eval_loss": 3.8362226,
+      "delta_loss": 0.04505968
     }
   },
-  "updated_utc": "2026-12-19T02:19:11.6439933Z"
+  "updated_utc": "2026-12-21T08:36:15.7091439Z"
 }

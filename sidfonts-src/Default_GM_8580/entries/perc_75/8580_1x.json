@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -7.6,
-      "visual_id": 423,
+      "visual_id": 427,
       "total_restarts": 0,
       "effort": "exhaustive",
       "tiers": [
@@ -17,38 +17,42 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 4.7955713,
-          "loudness_db": -4.3,
-          "spec_delta_db": 12.66,
-          "spec_corr_2d": 0.6808,
+          "loss": 4.656242,
+          "quality_profile": {
+            "attack_slope_err": 0.019735837,
+            "sustain_dropout_frac": 0.1747942,
+            "erb_attack": 0.7958719,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0,
+            "erb_release": 0,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0
+          },
           "table_cost": {
-            "wt_rows": 3,
+            "wt_rows": 2,
             "pt_rows": 0,
             "ft_rows": 0
           },
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "020802ff020001020102ff0011f20000000000000000000000000000d53b0000000000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "020402ff020000030401ff0011000000000000000000000000000000d4000000000000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 2,
-                "sr": 8,
+                "sr": 4,
                 "gate_timer": 2,
                 "first_wave": 255,
                 "role_ch": 2,
                 "has_vib": 0,
-                "vib_delay": 1,
-                "vib_cmp": 2,
-                "vib_shift": 1,
+                "vib_delay": 0,
+                "vib_cmp": 3,
+                "vib_shift": 4,
                 "wt_loop": -1,
                 "wt_rows": [
                   {
                     "wave": 17,
-                    "note": 213
-                  },
-                  {
-                    "wave": 242,
-                    "note": 59
+                    "note": 212
                   }
                 ],
                 "pt_init": 1024,
@@ -66,7 +70,7 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-05T18:14:31.6772702Z"
+          "source_updated_utc": "2026-12-21T09:41:00.4068719Z"
         },
         {
           "kind": "filtered_1v",
@@ -169,5 +173,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-15T00:27:50.9981790Z"
+  "updated_utc": "2026-12-24T02:22:41.1771793Z"
 }

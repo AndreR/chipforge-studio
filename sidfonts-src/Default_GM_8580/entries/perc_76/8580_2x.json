@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 0.2,
-      "visual_id": 424,
+      "visual_id": 428,
       "total_restarts": 0,
       "effort": "exhaustive",
       "tiers": [
@@ -83,45 +83,73 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 6.4323215,
-          "loudness_db": -1.7,
-          "spec_delta_db": 14.25,
-          "spec_corr_2d": 0.7691,
+          "loss": 4.572289,
+          "quality_profile": {
+            "attack_slope_err": 0.037340794,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 1.2734125,
+            "erb_early_sustain": 1.222505,
+            "erb_late_sustain": 1.5476717,
+            "erb_release": 0,
+            "roughness_excess": 0,
+            "dc_drift_excess": 0,
+            "filter_resonance": 15
+          },
           "table_cost": {
-            "wt_rows": 4,
-            "pt_rows": 2,
+            "wt_rows": 9,
+            "pt_rows": 0,
             "ft_rows": 3
           },
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "03180409020000040403ff0041111100000000000000000000000000c2040200000000000000000000000000290600000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "121504ff020001020308000011110202f5f2f21100000000000000001302808003841f040000000000000000000500000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
-                "ad": 3,
-                "sr": 24,
+                "ad": 18,
+                "sr": 21,
                 "gate_timer": 4,
-                "first_wave": 9,
+                "first_wave": 255,
                 "role_ch": 2,
                 "has_vib": 0,
-                "vib_delay": 0,
-                "vib_cmp": 4,
-                "vib_shift": 4,
-                "wt_loop": -1,
+                "vib_delay": 1,
+                "vib_cmp": 2,
+                "vib_shift": 3,
+                "wt_loop": 0,
                 "wt_rows": [
                   {
-                    "wave": 65,
-                    "note": 194
-                  },
-                  {
                     "wave": 17,
-                    "note": 4
+                    "note": 19
                   },
                   {
                     "wave": 17,
                     "note": 2
+                  },
+                  {
+                    "wave": 2,
+                    "note": 128
+                  },
+                  {
+                    "wave": 2,
+                    "note": 128
+                  },
+                  {
+                    "wave": 245,
+                    "note": 3
+                  },
+                  {
+                    "wave": 242,
+                    "note": 132
+                  },
+                  {
+                    "wave": 242,
+                    "note": 31
+                  },
+                  {
+                    "wave": 17,
+                    "note": 4
                   }
                 ],
-                "pt_init": 1577,
+                "pt_init": 1280,
                 "pt_att_ticks": 0,
                 "pt_att_delta": 0,
                 "pt_lfo_ticks": 0,
@@ -133,7 +161,7 @@
               "filter": {
                 "enabled": 1,
                 "mode": 176,
-                "cutoff": 80,
+                "cutoff": 77,
                 "res": 15,
                 "voice_mask": 7,
                 "env_start": 0,
@@ -153,7 +181,7 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-05T18:14:32.4077922Z"
+          "source_updated_utc": "2026-12-21T09:46:51.3885524Z"
         },
         {
           "kind": "same_chip_2v",
@@ -398,5 +426,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-15T00:23:21.6201313Z"
+  "updated_utc": "2026-12-24T01:59:32.1212414Z"
 }

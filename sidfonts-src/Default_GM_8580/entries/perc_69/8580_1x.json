@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 4.7,
-      "visual_id": 417,
+      "visual_id": 421,
       "total_restarts": 0,
       "effort": "exhaustive",
       "tiers": [
@@ -86,46 +86,70 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 3.5783424,
-          "loudness_db": 4.7,
-          "spec_delta_db": 17.82,
-          "spec_corr_2d": 0.6989,
+          "loss": 3.3845108,
+          "quality_profile": {
+            "attack_slope_err": 0.33542094,
+            "sustain_dropout_frac": 0.077761516,
+            "erb_attack": 0.4075884,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0,
+            "erb_release": 0,
+            "roughness_excess": 0.14329223,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0
+          },
           "table_cost": {
-            "wt_rows": 5,
+            "wt_rows": 9,
             "pt_rows": 0,
-            "ft_rows": 5
+            "ft_rows": 3
           },
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "32f702ff020000040304ff0081f1f6f6000000000000000000000000db5d8135000000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "42c302ff020001010408040081f6f6028101f5f10000000000000000dc630480c0800c910000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
-                "ad": 50,
-                "sr": 247,
+                "ad": 66,
+                "sr": 195,
                 "gate_timer": 2,
                 "first_wave": 255,
                 "role_ch": 2,
                 "has_vib": 0,
-                "vib_delay": 0,
-                "vib_cmp": 4,
-                "vib_shift": 3,
-                "wt_loop": -1,
+                "vib_delay": 1,
+                "vib_cmp": 1,
+                "vib_shift": 4,
+                "wt_loop": 4,
                 "wt_rows": [
                   {
                     "wave": 129,
-                    "note": 219
+                    "note": 220
+                  },
+                  {
+                    "wave": 246,
+                    "note": 99
+                  },
+                  {
+                    "wave": 246,
+                    "note": 4
+                  },
+                  {
+                    "wave": 2,
+                    "note": 128
+                  },
+                  {
+                    "wave": 129,
+                    "note": 192
+                  },
+                  {
+                    "wave": 1,
+                    "note": 128
+                  },
+                  {
+                    "wave": 245,
+                    "note": 12
                   },
                   {
                     "wave": 241,
-                    "note": 93
-                  },
-                  {
-                    "wave": 246,
-                    "note": 129
-                  },
-                  {
-                    "wave": 246,
-                    "note": 53
+                    "note": 145
                   }
                 ],
                 "pt_init": 1024,
@@ -140,15 +164,15 @@
               "filter": {
                 "enabled": 1,
                 "mode": 192,
-                "cutoff": 184,
+                "cutoff": 237,
                 "res": 0,
                 "voice_mask": 7,
                 "env_start": 0,
                 "env_ticks": 0,
                 "env_step": 0,
                 "env_delta": 0,
-                "lfo_ticks": 1,
-                "lfo_speed": 16,
+                "lfo_ticks": 0,
+                "lfo_speed": 0,
                 "stage2_delay": 0,
                 "stage2_mode": 0,
                 "stage2_cutoff": 0,
@@ -160,7 +184,7 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-05T18:14:42.8000902Z"
+          "source_updated_utc": "2026-12-21T09:45:35.1012478Z"
         },
         {
           "kind": "cross_sid_2v",
@@ -286,5 +310,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-15T00:27:50.9981790Z"
+  "updated_utc": "2026-12-24T02:22:41.1771793Z"
 }

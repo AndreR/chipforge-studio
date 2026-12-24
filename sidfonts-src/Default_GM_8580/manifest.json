@@ -4,10 +4,10 @@
   "name": "ChipForge MuseScore_General (MOS 8580, 1x/2x/4x)",
   "author": "ChipForge",
   "version": "1.0.0",
-  "description": "Pre-tuned 128 melodic \u002B 47 drum \u002B 18 combo SidFont from MuseScore_General.sf2 (8580_1x/2x/4x)",
+  "description": "Pre-tuned 128 melodic \u002B 394 drum (8580_4x; 47 in 1x/2x) \u002B 18 combo SidFont from MuseScore_General.sf2 (8580_1x/2x/4x)",
   "license": "MIT",
   "created_utc": "2026-12-05T15:03:37.0873501Z",
-  "updated_utc": "2026-12-19T02:27:18.2517407Z",
+  "updated_utc": "2026-12-24T02:22:41.1771793Z",
   "multispeed": 4,
   "primary_chip": "8580",
   "default_profile": "8580_4x",
@@ -67,32 +67,32 @@
   },
   "coverage": {
     "melodic_entries": 128,
-    "percussion_entries": 47,
+    "percussion_entries": 394,
     "custom_entries": 18,
-    "median_loss_1v": 1.7789052,
-    "median_loss_best": 1.3790976
+    "median_loss_1v": 1.7269895,
+    "median_loss_best": 1.2987629
   },
   "profile_coverages": {
     "8580_1x": {
       "melodic_entries": 128,
-      "percussion_entries": 47,
+      "percussion_entries": 181,
       "custom_entries": 18,
-      "median_loss_1v": 2.3046849,
-      "median_loss_best": 1.8592463
+      "median_loss_1v": 2.3074434,
+      "median_loss_best": 1.8033497
     },
     "8580_2x": {
       "melodic_entries": 128,
-      "percussion_entries": 47,
+      "percussion_entries": 273,
       "custom_entries": 18,
-      "median_loss_1v": 2.0286407,
-      "median_loss_best": 1.6570313
+      "median_loss_1v": 2.0567713,
+      "median_loss_best": 1.6533116
     },
     "8580_4x": {
       "melodic_entries": 128,
-      "percussion_entries": 47,
+      "percussion_entries": 394,
       "custom_entries": 18,
-      "median_loss_1v": 1.7789052,
-      "median_loss_best": 1.3790976
+      "median_loss_1v": 1.7269895,
+      "median_loss_best": 1.2987629
     }
   }
 }

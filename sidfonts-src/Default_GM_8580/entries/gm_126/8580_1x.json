@@ -1571,11 +1571,18 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 1.4154801,
-          "loudness_db": 3.3,
-          "spec_delta_db": 10.86,
-          "spec_corr_2d": 0.5929,
-          "cross_eval_matrix": {"high/long/hard/legato": 5.0089726, "high/long/hard/retrigger": 5.0089726, "high/long/mid/legato": 4.757595, "high/long/mid/retrigger": 4.757595, "high/long/soft/legato": 6.962542, "high/long/soft/retrigger": 6.962542, "high/short/hard/legato": 6.3311253, "high/short/hard/retrigger": 6.3311253, "high/short/mid/legato": 6.0789404, "high/short/mid/retrigger": 6.0789404, "high/short/soft/legato": 4.804961, "high/short/soft/retrigger": 4.804961, "high/sustained/hard/legato": 7.110193, "high/sustained/hard/retrigger": 7.110193, "high/sustained/mid/legato": 6.7945356, "high/sustained/mid/retrigger": 6.7945356, "high/sustained/soft/legato": 7.5177703, "high/sustained/soft/retrigger": 7.5177703, "low/long/hard/legato": 2.2667994, "low/long/hard/retrigger": 2.2667994, "low/long/mid/legato": 1.9736612, "low/long/mid/retrigger": 1.9736612, "low/long/soft/legato": 1.7461487, "low/long/soft/retrigger": 1.7461487, "low/short/hard/legato": 1.5867805, "low/short/hard/retrigger": 1.5867805, "low/short/mid/legato": 1.3072833, "low/short/mid/retrigger": 1.3072833, "low/short/soft/legato": 1.5387415, "low/short/soft/retrigger": 1.5387415, "low/sustained/hard/legato": 2.6821601, "low/sustained/hard/retrigger": 2.6821601, "low/sustained/mid/legato": 2.342038, "low/sustained/mid/retrigger": 2.342038, "low/sustained/soft/legato": 1.9856291, "low/sustained/soft/retrigger": 1.9856291, "mid/long/hard/legato": 2.5119169, "mid/long/hard/retrigger": 2.5119169, "mid/long/mid/legato": 2.2311912, "mid/long/mid/retrigger": 2.2311912, "mid/long/soft/legato": 2.048135, "mid/long/soft/retrigger": 2.048135, "mid/short/hard/legato": 1.716277, "mid/short/hard/retrigger": 1.716277, "mid/short/mid/legato": 1.4154801, "mid/short/mid/retrigger": 1.4154801, "mid/short/soft/legato": 1.3386569, "mid/short/soft/retrigger": 1.3386569, "mid/sustained/hard/legato": 4.1431475, "mid/sustained/hard/retrigger": 4.1431475, "mid/sustained/mid/legato": 3.8101346, "mid/sustained/mid/retrigger": 3.8101346, "mid/sustained/soft/legato": 4.319065, "mid/sustained/soft/retrigger": 4.319065},
+          "loss": 1.3157859,
+          "quality_profile": {
+            "attack_slope_err": 0.32691196,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.8205354,
+            "erb_early_sustain": 0,
+            "erb_late_sustain": 0.79083794,
+            "erb_release": 0.6916027,
+            "roughness_excess": 0.2605783,
+            "dc_drift_excess": 0,
+            "filter_resonance": 15
+          },
           "table_cost": {
             "wt_rows": 4,
             "pt_rows": 5,
@@ -1683,7 +1690,7 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-09T16:06:45.2461663Z"
+          "source_updated_utc": "2026-12-21T08:31:09.5414860Z"
         },
         {
           "kind": "cross_sid_2v",
@@ -3252,12 +3259,6 @@
     }
   ],
   "aliases": {
-    "high/long/soft/retrigger": {
-      "target": "mid/short/soft/retrigger",
-      "reason": "cross_eval_upgrade",
-      "eval_loss": 3.695642,
-      "delta_loss": 2.3293676
-    },
     "low/short/soft/legato": {
       "target": "low/short/soft/retrigger",
       "reason": "cross_eval_fill",
@@ -3462,29 +3463,11 @@
       "eval_loss": 2.033383,
       "delta_loss": 0.66710854
     },
-    "high/short/hard/retrigger": {
-      "target": "mid/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 2.3986714,
-      "delta_loss": 1.032397
-    },
     "high/short/hard/legato": {
       "target": "mid/short/soft/retrigger",
       "reason": "cross_eval_fill",
       "eval_loss": 2.3986714,
       "delta_loss": 1.032397
-    },
-    "high/long/mid/retrigger": {
-      "target": "mid/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 4.302127,
-      "delta_loss": 2.9358525
-    },
-    "high/long/mid/legato": {
-      "target": "mid/short/soft/retrigger",
-      "reason": "cross_eval_fill",
-      "eval_loss": 4.302127,
-      "delta_loss": 2.9358525
     },
     "high/long/hard/retrigger": {
       "target": "mid/short/soft/retrigger",
@@ -3523,5 +3506,5 @@
       "delta_loss": 0.7180027
     }
   },
-  "updated_utc": "2026-12-15T00:27:50.9981790Z"
+  "updated_utc": "2026-12-24T02:22:41.1771793Z"
 }
