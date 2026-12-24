@@ -1,0 +1,135 @@
+{
+  "id": "episode_04_synth",
+  "badge": "Episode 04",
+  "series": "ChipForge Studio Tutorials",
+  "title": "ChipForge Studio: Synth Rack, ADSR, Filters, PWM & Tables",
+  "music_bed": "tools/tutorial_gen/out/audio/w04_clean_2sid.wav",
+  "youtube_description": "Full walkthrough of the Synth workspace in ChipForge Studio: Song Autotune, variant routing, ADSR envelope, Hard Restart/Legato, SID Filter (LP/BP/HP), Pulse/PWM, Vibrato, Wavetable & Arpeggio sequencer, and PTBL/FTBL/STBL tables.\n\nDemo track: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), source MIDI via Mutopia Project (SchopJ/ermuntre_dich), rendered as Dual-SID MOS 8580 with ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+  "scenes": [
+    {
+      "id": "intro",
+      "type": "title",
+      "chapter_title": "Intro: Synth Rack",
+      "headline": "Synth Editing: ADSR, Filters & Tables",
+      "subtitle": "Every control inside the Synth workspace, from variant routing to raw GT2 modulation tables.",
+      "pills": ["ADSR Curve", "SID Filter", "Pulse / PWM", "WT / PT / FT / ST"],
+      "preview_image": "tools/tutorial_gen/screenshots/synth_view.png",
+      "lead_s": 1.1,
+      "tail_s": 0.9,
+      "narration": "This episode walks through the Synth workspace. Here you edit the actual SID patches used by your song, shape envelopes and filters visually, or step down directly into wavetable and modulation tables."
+    },
+    {
+      "id": "synth_topbar",
+      "type": "screenshot",
+      "chapter_title": "Autotune, Rack Modes & Instrument List",
+      "chapter_label": "Step 1 / Overview",
+      "headline": "Instrument List, Variants & Song Autotune",
+      "image": "tools/tutorial_gen/screenshots/synth_view.png",
+      "bullet_times": [0.4, 7.2, 13.5, 19.2],
+      "actions": [
+        { "at": 1.8, "duration": 0.85, "to": [0.63, 0.068], "click": true, "highlight": [0.588, 0.052, 0.68, 0.084], "hold": 4.8, "callout": "Autotune All Instruments" },
+        { "at": 7.2, "duration": 0.85, "to": [0.11, 0.24], "click": true, "highlight": [0.038, 0.115, 0.185, 0.56], "hold": 5.5, "callout": "Instrument & Variant List" },
+        { "at": 13.5, "duration": 0.85, "to": [0.48, 0.17], "click": true, "highlight": [0.19, 0.135, 0.975, 0.205], "hold": 5.2, "callout": "On-Screen Audition Keyboard" },
+        { "at": 19.2, "duration": 0.85, "to": [0.35, 0.255], "click": true, "highlight": [0.19, 0.21, 0.975, 0.285], "hold": 4.8, "callout": "Variant Routing" }
+      ],
+      "bullets": [
+        "Top bar toggles Song Autotune, Rack/Spectrogram, and Mix opt.",
+        "Left list shows every patch plus its key/velocity variants.",
+        "On-screen keyboard plays notes directly via PC keys or MIDI-In.",
+        "Variant Routing scopes a patch by Keyzone, Velocity, and Length."
+      ],
+      "lower_third": "Here #01 SF Choir Aahs shows AD=$28 SR=$CA with a Mid / Mid / Sustained / Legato variant.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "At the top, you can toggle Song Autotune against an SF2 reference, switch between Synth Rack, Spectrogram, and From SidFont views, or trigger Autotune All Instruments and Optimize Mix and Filters. On the left sits the full instrument list showing exact register bytes like A-D 28 and S-R C-A. Click keys on the keyboard or use MIDI-In to audition any patch, and use Variant Routing to clone different settings for low, mid, or high ranges."
+    },
+    {
+      "id": "synth_adsr_filter",
+      "type": "screenshot",
+      "chapter_title": "ADSR Envelope, Filter, PWM & Vibrato",
+      "chapter_label": "Step 2 / Core Synth",
+      "headline": "Shape Tone with ADSR, Filter, PWM & Vibrato",
+      "image": "tools/tutorial_gen/screenshots/synth_view.png",
+      "bullet_times": [0.4, 8.2, 14.8, 20.5],
+      "actions": [
+        { "at": 2.0, "duration": 0.85, "to": [0.31, 0.42], "click": true, "highlight": [0.19, 0.295, 0.45, 0.56], "hold": 5.5, "callout": "ADSR & Gate Modes" },
+        { "at": 8.2, "duration": 0.85, "to": [0.54, 0.42], "click": true, "highlight": [0.455, 0.295, 0.635, 0.56], "hold": 5.8, "callout": "SID Filter (LP / BP / HP)" },
+        { "at": 14.8, "duration": 0.85, "to": [0.71, 0.42], "click": true, "highlight": [0.64, 0.295, 0.81, 0.56], "hold": 4.8, "callout": "Pulse / PWM" },
+        { "at": 20.5, "duration": 0.85, "to": [0.88, 0.42], "click": true, "highlight": [0.815, 0.295, 0.985, 0.56], "hold": 4.8, "callout": "Vibrato" }
+      ],
+      "bullets": [
+        "Drag ADSR nodes directly; toggle Hard Restart, Gate Off, or Legato.",
+        "SID Filter routes LP, BP, or HP onto V1, V2, V3, or Ext.",
+        "Pulse / PWM adjusts duty width (6%) and LFO modulation.",
+        "Vibrato controls delay, depth, and speed per patch."
+      ],
+      "lower_third": "Tip: Hard Restart prevents slow envelopes from cutting off punchy attacks in fast lines.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "The four central cards mirror the real SID chip. Drag Attack, Decay, Sustain, and Release nodes straight on the curve, and switch Hard Restart, Gate Off, or Legato right below. The SID Filter panel selects Lowpass, Bandpass, or Highpass and routes which voices enter the shared chip filter with Cutoff and Resonance knobs. Next to it sit Pulse Width and LFO modulation, followed by the Vibrato delay, depth, and speed controls."
+    },
+    {
+      "id": "synth_tables",
+      "type": "screenshot",
+      "chapter_title": "Wavetable & Modulation Tables",
+      "chapter_label": "Step 3 / Tables",
+      "headline": "Wavetable Sequencer & GT2 Modulation Tables",
+      "image": "tools/tutorial_gen/screenshots/synth_view.png",
+      "bullet_times": [0.4, 7.2, 13.0, 18.0],
+      "actions": [
+        { "at": 2.0, "duration": 0.85, "to": [0.38, 0.65], "click": true, "highlight": [0.19, 0.568, 0.612, 0.76], "hold": 6.2, "callout": "Wavetable & Arpeggio" },
+        { "at": 13.0, "duration": 0.85, "to": [0.78, 0.65], "click": true, "highlight": [0.618, 0.568, 0.985, 0.76], "hold": 6.5, "callout": "PTBL / FTBL / STBL" }
+      ],
+      "bullets": [
+        "Wavetable sequences waveforms, drums, and chord arpeggios.",
+        "One-click presets add Major, Minor, Octave, or Drum NOI→TRI.",
+        "PTBL, FTBL, and STBL edit pulse, filter, and speed tables.",
+        "Expand the Expert row at bottom for raw GT2 register hex."
+      ],
+      "lower_third": "Decoded human-readable hints appear right beside every hex byte in PTBL/FTBL.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "At the bottom you get direct access to GoatTracker 2 tables. The Wavetable sequencer builds arpeggios, waveform switches, and classic noise-to-triangle drum hits, with one-click presets along the top. Next to it, the P-table, F-table, and S-table tabs control pulse sweeps, filter sweeps, and speed changes, with decoded timing hints right beside every hex pair. If you need raw register inspection, expand the Expert row underneath."
+    },
+    {
+      "id": "synth_expert",
+      "type": "screenshot",
+      "chapter_title": "Expert: Raw GT2 Register Hex",
+      "chapter_label": "Step 4 / Expert Hex",
+      "headline": "Raw GoatTracker 2 Register & Pointer Inspection",
+      "image": "tools/tutorial_gen/screenshots/synth_expert_view.png",
+      "bullet_times": [0.4, 5.2, 9.8, 14.5],
+      "actions": [
+        { "at": 1.6, "duration": 0.8, "to": [0.32, 0.735], "click": true, "highlight": [0.192, 0.71, 0.448, 0.758], "hold": 3.4, "callout": "FirstWave (0xFF)" },
+        { "at": 5.2, "duration": 0.8, "to": [0.58, 0.735], "click": true, "highlight": [0.452, 0.71, 0.712, 0.758], "hold": 4.2, "callout": "GateTimer (0x02)" },
+        { "at": 9.8, "duration": 0.8, "to": [0.84, 0.735], "click": true, "highlight": [0.718, 0.71, 0.978, 0.758], "hold": 4.2, "callout": "VibDelay (0x10)" },
+        { "at": 14.5, "duration": 0.8, "to": [0.30, 0.775], "click": true, "highlight": [0.192, 0.758, 0.448, 0.795], "hold": 4.0, "callout": "WtPtr / PtPtr / FtPtr / StPtr" }
+      ],
+      "bullets": [
+        "FirstWave sets the raw initial waveform byte (0xFF = skip).",
+        "GateTimer controls exact gate-off ticks before retrigger.",
+        "VibDelay sets the raw vibrato startup delay in ticks.",
+        "Bottom line prints live table pointers: WT, PT, FT, and ST."
+      ],
+      "lower_third": "Shown here: #01 SF Choir Aahs — FirstWave 0xFF, GateTimer 0x02, VibDelay 0x10, WtPtr:1 PtPtr:1 FtPtr:33 StPtr:5.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Expanding the Expert panel reveals raw GoatTracker 2 register bytes for this instrument. FirstWave overrides the initial waveform byte, GateTimer sets how many ticks before retrigger the gate drops, and VibDelay holds vibrato entry in hex ticks. Underneath, you see the exact live table pointers for wavetable, pulse, filter, and speed tables."
+    },
+    {
+      "id": "outro",
+      "type": "outro",
+      "chapter_title": "Next Episode: SidFont Tester & Forge",
+      "headline": "Coming Up Next",
+      "bullets": [
+        "Episode 5 — SidFont Tester & Forge",
+        "Episode 6 — Timeline, GoatTracker 2 & Scope Stage",
+        "Episode 7 — Tools, Exports, MP4 & CLI Automation"
+      ],
+      "subtitle": "Downloads, docs, and issues: github.com/AndreR/chipforge-studio",
+      "lead_s": 0.5,
+      "tail_s": 1.6,
+      "narration": "That wraps up the Synth rack. Next up in Episode 5, we will look closely at the SidFont Tester, spectrogram loss readouts, pack stacking, and SidFont Forge. See you there."
+    }
+  ]
+}

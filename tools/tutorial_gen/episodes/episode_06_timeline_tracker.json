@@ -1,0 +1,136 @@
+{
+  "id": "episode_06_timeline_tracker",
+  "badge": "Episode 06",
+  "series": "ChipForge Studio Tutorials",
+  "title": "ChipForge Studio: Timeline, GoatTracker 2 Editor & Monitor Dock",
+  "music_bed": "tools/tutorial_gen/out/audio/w04_clean_2sid.wav",
+  "youtube_description": "Full walkthrough of the Timeline, GoatTracker 2 Tracker, and Monitor Dock in ChipForge Studio: piano roll editing, bar inspector, pattern/orderlist workflow, SONG-RAM, raster budget, tables, and live VFD scopes.\n\nDemo track: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), source MIDI via Mutopia Project (SchopJ/ermuntre_dich), rendered as Dual-SID MOS 8580 with ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+  "scenes": [
+    {
+      "id": "intro",
+      "type": "title",
+      "chapter_title": "Intro: Timeline & Tracker",
+      "headline": "Timeline, GT2 Tracker & Monitor Dock",
+      "subtitle": "From visual piano roll edits to row-by-row GoatTracker 2 patterns and live hardware telemetry.",
+      "pills": ["Timeline & Roll", "6-Voice Tracker", "SONG-RAM & Raster", "Monitor Dock"],
+      "preview_image": "tools/tutorial_gen/screenshots/tracker_view.png",
+      "lead_s": 1.1,
+      "tail_s": 0.9,
+      "narration": "This episode covers the editing core of ChipForge Studio: the Timeline piano roll, the GoatTracker 2 compatible pattern editor, and the Monitor Dock along the bottom."
+    },
+    {
+      "id": "timeline_detail",
+      "type": "screenshot",
+      "chapter_title": "Timeline & Piano Roll Controls",
+      "chapter_label": "Step 1 / Timeline",
+      "headline": "Navigate Bars & Edit Notes in the Piano Roll",
+      "image": "tools/tutorial_gen/screenshots/timeline_view.png",
+      "bullet_times": [0.4, 7.2, 13.8, 19.5],
+      "actions": [
+        { "at": 1.8, "duration": 0.85, "to": [0.76, 0.062], "click": true, "highlight": [0.585, 0.048, 0.985, 0.075], "hold": 5.0, "callout": "View & Edit Toggles" },
+        { "at": 7.2, "duration": 0.85, "to": [0.32, 0.16], "click": true, "highlight": [0.038, 0.095, 0.985, 0.22], "hold": 5.5, "callout": "Tracks / Bars Grid" },
+        { "at": 13.8, "duration": 0.85, "to": [0.44, 0.56], "click": true, "highlight": [0.125, 0.46, 0.985, 0.74], "hold": 5.5, "callout": "Color-Coded SID Voices" },
+        { "at": 19.5, "duration": 0.85, "to": [0.42, 0.785], "click": true, "highlight": [0.038, 0.768, 0.985, 0.802], "hold": 4.8, "callout": "Bar Inspector" }
+      ],
+      "bullets": [
+        "Top toggles control GT2 Patterns, Follow, Ghost Notes, and Automation.",
+        "Track grid lets you mute bars, select ranges, or loop sections.",
+        "Piano roll color-codes every physical voice across SID 1–3.",
+        "Bar inspector overrides Inst, Oct, Dyn, Orn, and Pan per bar."
+      ],
+      "keycaps": ["Space", "Ctrl+S"],
+      "lower_third": "Left-click paints/selects · Right-click mutes · Drag ruler right-button to loop a section.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Start in the Timeline. Along the top, toggles switch GoatTracker 2 Patterns, playback Follow, Roll Edit, Fullscreen, Ghost Notes, and Automation, plus a voice filter dropdown. The upper track grid lets you select ranges, mute individual bars, or right-drag the ruler to loop. Down in the piano roll, every color corresponds to one physical SID voice, and pitch glides show up clearly. The Bar Inspector below lets you tweak Instrument, Octave, Dynamics, Ornament, and Pan for any selected bar."
+    },
+    {
+      "id": "tracker_patterns",
+      "type": "screenshot",
+      "chapter_title": "GT2 Tracker: Order, Patterns & RAM",
+      "chapter_label": "Step 2 / Tracker",
+      "headline": "Edit Rows, Orderlists & Hardware Budgets",
+      "image": "tools/tutorial_gen/screenshots/tracker_view.png",
+      "bullet_times": [0.4, 7.6, 14.2, 20.5],
+      "actions": [
+        { "at": 1.8, "duration": 0.85, "to": [0.40, 0.105], "click": true, "highlight": [0.04, 0.092, 0.985, 0.12], "hold": 5.2, "callout": "SONG-RAM, Patterns & Raster" },
+        { "at": 7.6, "duration": 0.85, "to": [0.10, 0.34], "click": true, "highlight": [0.038, 0.125, 0.16, 0.72], "hold": 5.6, "callout": "Bar Blocks & Orderlist" },
+        { "at": 14.2, "duration": 0.85, "to": [0.42, 0.34], "click": true, "highlight": [0.195, 0.125, 0.835, 0.72], "hold": 5.6, "callout": "Dual-SID Patterns (V1–V6)" },
+        { "at": 20.5, "duration": 0.85, "to": [0.91, 0.34], "click": true, "highlight": [0.84, 0.125, 0.99, 0.72], "hold": 5.0, "callout": "SID Instruments & Tables" }
+      ],
+      "bullets": [
+        "Live readout tracks SONG-RAM, pattern dedup, tables, and raster %.",
+        "Left Orderlist arranges patterns for SID 1 (V1–V3) and SID 2 (V4–V6).",
+        "Center grid edits notes, instruments, and GT2 FX commands per row.",
+        "Right dock lists SID instruments with live WT/PT/FT table previews."
+      ],
+      "keycaps": ["Tab", "Ctrl+Z"],
+      "lower_third": "Shown here: 6.5 / 32.0 KB RAM, 95/208 patterns (44% dedup), ~49/312 raster lines (16%).",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Switch to Tracker for classic row-by-row GoatTracker 2 editing. The telemetry strip tracks song RAM, pattern deduplication, table counts, and exact raster time on a real C64 screen. On the left, Bar Blocks and the Orderlist control which pattern plays on each voice. The main grid shows all six Dual-SID voices side by side with inline FX like vibrato and filter commands, while the right dock previews every instrument and its wave, pulse, and filter tables."
+    },
+    {
+      "id": "tracker_note_entry",
+      "type": "screenshot",
+      "chapter_title": "Entering Notes, Instruments & FX Live",
+      "chapter_label": "Step 3 / Note Entry",
+      "headline": "Enter Notes, Instruments & FX Row by Row",
+      "image": "tools/tutorial_gen/screenshots/tracker_view.png",
+      "bullet_times": [0.4, 5.4, 10.6, 15.8],
+      "actions": [
+        { "at": 2.0, "duration": 0.75, "to": [0.22, 0.215], "click": true, "image": "tools/tutorial_gen/screenshots/tracker_entry_1.png", "highlight": [0.20, 0.198, 0.275, 0.232], "hold": 3.0, "callout": "Row 002: C-4  01" },
+        { "at": 6.4, "duration": 0.75, "to": [0.22, 0.252], "click": true, "image": "tools/tutorial_gen/screenshots/tracker_entry_2.png", "highlight": [0.20, 0.236, 0.275, 0.27], "hold": 3.6, "callout": "Row 004: E-4  01" },
+        { "at": 11.4, "duration": 0.75, "to": [0.24, 0.272], "click": true, "image": "tools/tutorial_gen/screenshots/tracker_entry_3.png", "highlight": [0.20, 0.255, 0.275, 0.29], "hold": 5.0, "callout": "Row 005: G-4  01  300 (TonePorta)" }
+      ],
+      "bullets": [
+        "Each row has three columns: Note, Instrument, and FX.",
+        "Move to an empty row and press a keyboard key to enter C-4.",
+        "Move down to add E-4 and build your phrase step by step.",
+        "Type a hex FX code like 300 for TonePorta pitch glides."
+      ],
+      "keycaps": ["Z–M", "0–F"],
+      "lower_third": "Tip: Use QWERTY keys (Z–M, Q–P) for notes and 0–F hex digits for instruments and FX commands.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Each tracker row holds three columns: note, instrument, and effect. Move onto an empty row and press a piano key on your computer keyboard to enter C-4 with instrument 01. Step down a couple of rows and add E-4 to shape the phrase. Finally, add G-4 and type 300 in the blue FX column for a smooth GoatTracker 2 portamento glide into the next note."
+    },
+    {
+      "id": "monitor_dock",
+      "type": "screenshot",
+      "chapter_title": "Transport Bar & Monitor Dock",
+      "chapter_label": "Step 4 / Monitor",
+      "headline": "Watch Every Voice Live in the Monitor Dock",
+      "image": "tools/tutorial_gen/screenshots/tracker_view.png",
+      "bullet_times": [0.4, 5.8, 10.8, 15.0],
+      "actions": [
+        { "at": 1.8, "duration": 0.85, "to": [0.45, 0.825], "click": true, "highlight": [0.01, 0.81, 0.99, 0.845], "hold": 4.8, "callout": "MIDI/SID A/B & Transport" },
+        { "at": 5.8, "duration": 0.85, "to": [0.40, 0.91], "click": true, "highlight": [0.01, 0.85, 0.99, 0.965], "hold": 9.0, "callout": "Live Scopes, Roll & Spectrum" }
+      ],
+      "bullets": [
+        "MIDI / SID toggle compares source and SID render instantly.",
+        "Speed buttons (0.5x, 0.75x, 1x) and A/B loop aid surgical edits.",
+        "Mini oscilloscopes display every voice, master out, and roll.",
+        "Click Stage on the right to expand the full-screen VFD Scope Stage."
+      ],
+      "keycaps": ["Space", "Esc"],
+      "lower_third": "Click V1–V6 pills in the Monitor header to toggle individual voice scopes on or off.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Across the bottom of every workspace sits the Transport Bar and Monitor Dock. Flip between MIDI and SID to compare your render against the original, slow playback down to half speed, or loop an A/B region while fixing a tricky bar. The mini scopes track every voice, the master bus, a scrolling roll, and a live spectrum, and clicking Stage jumps straight into the full-screen VFD oscilloscope view."
+    },
+    {
+      "id": "outro",
+      "type": "outro",
+      "chapter_title": "Next Episode: Tools, Exports & CLI",
+      "headline": "Coming Up Next",
+      "bullets": [
+        "Episode 7 — Tools, Exports, MP4 & CLI Automation"
+      ],
+      "subtitle": "Downloads, docs, and issues: github.com/AndreR/chipforge-studio",
+      "lead_s": 0.5,
+      "tail_s": 1.6,
+      "narration": "That wraps up the Timeline, Tracker, and Monitor Dock. In the final episode of this series, we will cover the Tools view, external C64 toolchains, MP4 Scope Stage export, and CLI automation. See you there."
+    }
+  ]
+}

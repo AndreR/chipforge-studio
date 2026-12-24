@@ -1,0 +1,111 @@
+{
+  "id": "episode_03_arrangement",
+  "badge": "Episode 03",
+  "series": "ChipForge Studio Tutorials",
+  "title": "ChipForge Studio: Arrangement, Stanzas & Accompaniment Styles",
+  "music_bed": "tools/tutorial_gen/out/audio/w04_clean_2sid.wav",
+  "youtube_description": "Full walkthrough of the Arrange workspace in ChipForge Studio: stanzas, Intimate/Chamber/Tutti/Interlude presets, generated accompaniment styles, octave shifts, dynamics, ornaments, and stereo panning.\n\nDemo track: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), source MIDI via Mutopia Project (SchopJ/ermuntre_dich), rendered as Dual-SID MOS 8580 with ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+  "scenes": [
+    {
+      "id": "intro",
+      "type": "title",
+      "chapter_title": "Intro: Arrange Workspace",
+      "headline": "Arrangement, Stanzas & Accompaniment",
+      "subtitle": "How to shape dynamics, split songs into stanzas, and add generated C64 accompaniment.",
+      "pills": ["Stanzas", "Accompaniment", "Octave & Dynamics", "Ornaments & Pan"],
+      "preview_image": "tools/tutorial_gen/screenshots/arrangement_view.png",
+      "lead_s": 1.1,
+      "tail_s": 0.9,
+      "narration": "This episode covers the Arrange view. It sits between raw MIDI mapping and the tracker, letting you split a song into stanzas, balance voice dynamics, add ornaments, and switch generated accompaniment styles on or off."
+    },
+    {
+      "id": "arrange_topbar",
+      "type": "screenshot",
+      "chapter_title": "Accompaniment & Stanza Controls",
+      "chapter_label": "Step 1 / Top Bar",
+      "headline": "Generated Accompaniment & Stanza Count",
+      "image": "tools/tutorial_gen/screenshots/arrangement_view.png",
+      "bullet_times": [0.4, 7.2, 13.5, 19.5],
+      "actions": [
+        { "at": 1.8, "duration": 0.85, "to": [0.57, 0.068], "click": true, "highlight": [0.538, 0.052, 0.605, 0.082], "hold": 4.8, "callout": "Accompaniment Mode" },
+        { "at": 7.2, "duration": 0.85, "to": [0.66, 0.068], "click": true, "highlight": [0.608, 0.052, 0.718, 0.082], "hold": 5.5, "callout": "Style Selector" },
+        { "at": 13.5, "duration": 0.85, "to": [0.80, 0.068], "click": true, "highlight": [0.745, 0.052, 0.902, 0.082], "hold": 5.5, "callout": "Stanzas & Auto-Fill" }
+      ],
+      "bullets": [
+        "Accompaniment toggles Auto, On, or Off globally.",
+        "Style dropdown picks Auto (Best Match) or a specific groove.",
+        "Stanzas controls how many sections the song is split into.",
+        "Auto-Fill Stanzas creates sections from musical structure."
+      ],
+      "lower_third": "Changes in Arrange apply immediately to both live preview and final .sng conversion.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Start with the top toolbar. Accompaniment switches between Auto, forced On, and Off. Next to it, the style selector defaults to Auto Best Match, or lets you pick a fixed arpeggio or bass pattern. Stanzas controls how many sections your track is divided into, and Auto-Fill Stanzas detects verse and chorus boundaries automatically, while the plus button adds a manual section."
+    },
+    {
+      "id": "stanzas_overview",
+      "type": "screenshot",
+      "chapter_title": "Stanzas Overview & Density Presets",
+      "chapter_label": "Step 2 / Stanzas",
+      "headline": "Switch Density Between Song Sections",
+      "image": "tools/tutorial_gen/screenshots/arrangement_view.png",
+      "bullet_times": [0.4, 6.0, 12.0, 17.5],
+      "actions": [
+        { "at": 1.8, "duration": 0.85, "to": [0.18, 0.18], "click": true, "highlight": [0.132, 0.132, 0.232, 0.238], "hold": 5.0, "callout": "Stanzas Overview" },
+        { "at": 12.0, "duration": 0.85, "to": [0.28, 0.268], "click": true, "highlight": [0.205, 0.252, 0.345, 0.282], "hold": 5.2, "callout": "Density Presets" },
+        { "at": 17.5, "duration": 0.85, "to": [0.81, 0.268], "click": true, "highlight": [0.738, 0.252, 0.896, 0.282], "hold": 4.8, "callout": "Duplicate / Add Layers" }
+      ],
+      "bullets": [
+        "Click any stanza card to edit its active voices and balance.",
+        "Here Stanza 1 uses 3 of 6 available Dual-SID voices.",
+        "Quick presets: Intimate, Chamber, Tutti, and Interlude.",
+        "Duplicate, add a new SID instrument, or add accompaniment."
+      ],
+      "lower_third": "Tip: Use Intimate for quiet intros and Tutti for dense chorus sections.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Below the toolbar sits the Stanzas Overview. Each card shows how many hardware voices are active in that section, here 3 out of 6 on our Dual-SID setup. Click any stanza to edit it below. Four one-click presets named Intimate, Chamber, Tutti, and Interlude quickly thin out or thicken a section. On the right you can duplicate a stanza, add an extra SID instrument, or add a generated accompaniment layer."
+    },
+    {
+      "id": "voice_controls",
+      "type": "screenshot",
+      "chapter_title": "Per-Voice Octave, Dynamics & Pan",
+      "chapter_label": "Step 3 / Voice Mix",
+      "headline": "Balance Octave, Dynamics, Ornaments & Pan",
+      "image": "tools/tutorial_gen/screenshots/arrangement_view.png",
+      "bullet_times": [0.4, 6.8, 12.5, 18.2],
+      "actions": [
+        { "at": 2.0, "duration": 0.85, "to": [0.44, 0.355], "click": true, "highlight": [0.135, 0.325, 0.675, 0.485], "hold": 4.6, "callout": "Voices & SID Instrument" },
+        { "at": 6.8, "duration": 0.85, "to": [0.72, 0.355], "click": true, "highlight": [0.692, 0.325, 0.748, 0.485], "hold": 4.8, "callout": "Octave Shift" },
+        { "at": 12.5, "duration": 0.85, "to": [0.78, 0.355], "click": true, "highlight": [0.752, 0.325, 0.82, 0.485], "hold": 4.8, "callout": "Dynamics (%)" },
+        { "at": 18.2, "duration": 0.85, "to": [0.85, 0.355], "click": true, "highlight": [0.822, 0.325, 0.88, 0.485], "hold": 4.5, "callout": "Ornament & Pan" }
+      ],
+      "bullets": [
+        "Each row controls M/S, solo play, and assigned SID instrument.",
+        "Octave shifts a voice up or down without touching source MIDI.",
+        "Dynamics scales per-voice velocity and filter emphasis.",
+        "Ornament adds trills or arpeggios; Pan places stereo image."
+      ],
+      "lower_third": "Every parameter is non-destructive and editable independently per stanza.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Each voice row has Mute, Solo, a quick audition button, and a dropdown to override its SID instrument just for this stanza. Next to the edit icon you get Octave shifting, a Dynamics slider to push a melody forward or tuck a pad back, an Ornament picker for subtle musical flourishes, and a Pan column for Dual-SID and Triple-SID stereo width."
+    },
+    {
+      "id": "outro",
+      "type": "outro",
+      "chapter_title": "Next Episode: Synth View",
+      "headline": "Coming Up Next",
+      "bullets": [
+        "Episode 4 — Synth View: ADSR, Filters, PWM & Tables",
+        "Episode 5 — SidFont Tester & Forge",
+        "Episode 6 — Timeline, GoatTracker 2 & Scope Stage",
+        "Episode 7 — Tools, Exports, MP4 & CLI Automation"
+      ],
+      "subtitle": "Downloads, docs, and issues: github.com/AndreR/chipforge-studio",
+      "lead_s": 0.5,
+      "tail_s": 1.6,
+      "narration": "That covers the Arrange workspace. In Episode 4 we will move into the Synth rack and walk through envelopes, SID filters, pulse width modulation, vibrato, and modulation tables. See you there."
+    }
+  ]
+}

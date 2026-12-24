@@ -240,7 +240,28 @@
     }
   }
 
+  function setupTutorials() {
+    const items = Array.from(document.querySelectorAll(".tutorial-item"));
+    const iframe = document.getElementById("tutorial-iframe");
+    const cap = document.getElementById("tutorial-caption-text");
+    const link = document.getElementById("tutorial-watch-link");
+    if (!items.length || !iframe) return;
+
+    items.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const vid = btn.dataset.videoId;
+        if (!vid) return;
+        items.forEach((el) => el.classList.toggle("active", el === btn));
+        iframe.src = `https://www.youtube-nocookie.com/embed/${vid}?rel=0`;
+        iframe.title = btn.dataset.title || "ChipForge Studio Tutorial";
+        if (cap && btn.dataset.caption) cap.textContent = btn.dataset.caption;
+        if (link) link.href = `https://youtu.be/${vid}`;
+      });
+    });
+  }
+
   setupTabs();
+  setupTutorials();
   setupCopyCli();
   hydrateReleases();
 })();

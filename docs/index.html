@@ -29,6 +29,7 @@
       <nav class="header-nav" aria-label="Primary navigation">
         <a class="nav-link" href="#workspace">Workspace</a>
         <a class="nav-link" href="#features">Architecture</a>
+        <a class="nav-link" href="#tutorials">Tutorials</a>
         <a class="nav-link" href="#downloads">Downloads</a>
         <a class="btn-graphite nav-gh" href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a class="btn-amber" href="#downloads">Download</a>
@@ -156,6 +157,97 @@
             <div class="feature-kicker">06 · Cross-Platform</div>
             <h3>5 Targets &amp; 10 UI Languages</h3>
             <p>Self-contained builds for Windows &amp; Linux (x64 / ARM64) and macOS Apple Silicon (ARM64), with live switching across 10 languages and an offline <code>F1</code> manual.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tutorials" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Video Tutorials</h2>
+          <a class="section-note" href="https://www.youtube.com/playlist?list=PLG_JnB-Sy5xo" target="_blank" rel="noopener noreferrer">Full YouTube Playlist (7 Episodes) →</a>
+        </div>
+
+        <div class="tutorials-grid">
+          <div class="panel-box tutorial-sidebar" role="list" aria-label="Tutorial episodes">
+            <div class="panel-title">
+              <span>Series · 1440p</span>
+              <span>EN / DE Subs</span>
+            </div>
+            <button class="tutorial-item active" type="button" data-video-id="8IHQE7Mj9jQ" data-title="Quick Start: Your First C64 SID Song in 5 Minutes" data-caption="Episode 1 — loading MIDI/SNG, live Scope Stage, Tracker overview, .sidfont packs, and CLI export.">
+              <span class="tutorial-num">01</span>
+              <span class="tutorial-meta">
+                <strong>Quick Start</strong>
+                <span>MIDI/SNG, Scope Stage &amp; first export</span>
+              </span>
+              <span class="tutorial-dur">2:51</span>
+            </button>
+            <button class="tutorial-item" type="button" data-video-id="BOnMoFXARXc" data-title="Project Setup, Hardware Targets & Track Mapping" data-caption="Episode 2 — MOS 6581/8580, PAL/NTSC, multispeed, C64 RAM budgets, GM overrides, and voice allocation.">
+              <span class="tutorial-num">02</span>
+              <span class="tutorial-meta">
+                <strong>Project &amp; Tracks</strong>
+                <span>Hardware targets, RAM &amp; roles</span>
+              </span>
+              <span class="tutorial-dur">3:06</span>
+            </button>
+            <button class="tutorial-item" type="button" data-video-id="O7fOgWtwSYU" data-title="Arrangement, Stanzas & Accompaniment Styles" data-caption="Episode 3 — stanzas, density presets, accompaniment styles, octave shifts, dynamics, and stereo pan.">
+              <span class="tutorial-num">03</span>
+              <span class="tutorial-meta">
+                <strong>Arrangement</strong>
+                <span>Stanzas, styles &amp; dynamics</span>
+              </span>
+              <span class="tutorial-dur">1:37</span>
+            </button>
+            <button class="tutorial-item" type="button" data-video-id="EHqr1bsd_XU" data-title="Synth Rack, ADSR, Filters, PWM & Tables" data-caption="Episode 4 — ADSR envelope, SID filter, PWM, vibrato, Wave/Pulse/Filter tables, and Expert hex bytes.">
+              <span class="tutorial-num">04</span>
+              <span class="tutorial-meta">
+                <strong>Synth Rack</strong>
+                <span>ADSR, filters, PWM &amp; tables</span>
+              </span>
+              <span class="tutorial-dur">2:12</span>
+            </button>
+            <button class="tutorial-item" type="button" data-video-id="hdVUEk3kbRU" data-title="SidFont Tester, Spectrograms & Forge" data-caption="Episode 5 — pack stacking, tier matrices, Detail View 24-band ERB spectrograms, and SidFont Forge.">
+              <span class="tutorial-num">05</span>
+              <span class="tutorial-meta">
+                <strong>SidFont &amp; Forge</strong>
+                <span>Tester, spectrograms &amp; builds</span>
+              </span>
+              <span class="tutorial-dur">2:17</span>
+            </button>
+            <button class="tutorial-item" type="button" data-video-id="UhljYZUI7K8" data-title="Timeline, GoatTracker 2 Editor & Monitor Dock" data-caption="Episode 6 — piano roll editing, live note entry in GT2 tracker, SONG-RAM, raster budget, and scopes.">
+              <span class="tutorial-num">06</span>
+              <span class="tutorial-meta">
+                <strong>Timeline &amp; Tracker</strong>
+                <span>Piano roll, GT2 note entry &amp; dock</span>
+              </span>
+              <span class="tutorial-dur">2:17</span>
+            </button>
+            <button class="tutorial-item" type="button" data-video-id="oqg5os0-FdQ" data-title="Tools, Exports, MP4 Videos & CLI Automation" data-caption="Episode 7 — DSP settings, external C64 tools, MP4 Scope Stage export, F1 help, and CLI batch recipes.">
+              <span class="tutorial-num">07</span>
+              <span class="tutorial-meta">
+                <strong>Tools, Exports &amp; CLI</strong>
+                <span>MP4 videos, toolchains &amp; batch</span>
+              </span>
+              <span class="tutorial-dur">1:45</span>
+            </button>
+          </div>
+
+          <div class="panel-box tutorial-stage">
+            <div class="tutorial-player-wrap">
+              <iframe
+                id="tutorial-iframe"
+                src="https://www.youtube-nocookie.com/embed/8IHQE7Mj9jQ?rel=0"
+                title="ChipForge Studio Quick Start: Your First C64 SID Song in 5 Minutes"
+                loading="lazy"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allowfullscreen></iframe>
+            </div>
+            <div class="stage-caption tutorial-caption">
+              <span id="tutorial-caption-text">Episode 1 — loading MIDI/SNG, live Scope Stage, Tracker overview, .sidfont packs, and CLI export.</span>
+              <a id="tutorial-watch-link" class="stage-caption-code" href="https://youtu.be/8IHQE7Mj9jQ" target="_blank" rel="noopener noreferrer">Open on YouTube →</a>
+            </div>
           </div>
         </div>
       </div>

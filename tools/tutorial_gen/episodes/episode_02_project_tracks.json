@@ -1,0 +1,156 @@
+{
+  "id": "episode_02_project_tracks",
+  "badge": "Episode 02",
+  "series": "ChipForge Studio Tutorials",
+  "title": "ChipForge Studio: Project Setup, Hardware Targets & Track Mapping",
+  "music_bed": "tools/tutorial_gen/out/audio/w04_clean_2sid.wav",
+  "youtube_description": "Full walkthrough of the Project and Tracks workspaces in ChipForge Studio: presets, MIDI/folder input, PAL vs. NTSC, MOS 8580 vs. 6581, multispeed, C64 RAM budgets, GM instrument overrides, roles, voice allocation, reverb, audibility, and Multi-SID layering.\n\nDemo track: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), source MIDI via Mutopia Project (SchopJ/ermuntre_dich), rendered as Dual-SID MOS 8580 with ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+  "scenes": [
+    {
+      "id": "intro",
+      "type": "title",
+      "chapter_title": "Intro: Project & Tracks Scope",
+      "headline": "Project Setup, Hardware & Track Mapping",
+      "subtitle": "Every setting in the Project and Tracks views, explained with real conversion numbers.",
+      "pills": ["Project View", "Tracks View", "1 / 2 / 3 SID", "C64 RAM Budget"],
+      "preview_image": "tools/tutorial_gen/screenshots/project_view.png",
+      "lead_s": 1.1,
+      "tail_s": 0.9,
+      "narration": "This episode covers two views in detail: Project and Tracks. Together they decide what target hardware your song compiles for, how tight the C64 memory budget is, and how each MIDI track maps onto actual SID voices."
+    },
+    {
+      "id": "project_io",
+      "type": "screenshot",
+      "chapter_title": "Project: Quick Start, Presets & I/O",
+      "chapter_label": "Step 1 / Project I/O",
+      "headline": "Inputs, Presets & Embedded Sources",
+      "image": "tools/tutorial_gen/screenshots/project_view.png",
+      "bullet_times": [0.4, 9.0, 17.0, 23.0],
+      "actions": [
+        { "at": 1.6, "duration": 0.85, "to": [0.28, 0.068], "click": true, "highlight": [0.125, 0.052, 0.65, 0.088], "hold": 6.4, "callout": "Quick Start & Examples" },
+        { "at": 9.0, "duration": 0.85, "to": [0.36, 0.13], "click": true, "highlight": [0.125, 0.114, 0.815, 0.146], "hold": 6.8, "callout": "One-Click Hardware Presets" },
+        { "at": 17.0, "duration": 0.85, "to": [0.26, 0.25], "click": true, "highlight": [0.125, 0.16, 0.405, 0.34], "hold": 10.0, "callout": "I/O & MIDI Summary" }
+      ],
+      "bullets": [
+        "Start a blank song, load MIDI/SNG, or open a .chipforge project.",
+        "Four hardware presets cover 1-SID, 2-SID, 3-SID, and 5120 B ROM.",
+        "Input accepts a single MIDI file or a folder for batch conversion.",
+        "Embed MIDI/SNG keeps the source inside your project file."
+      ],
+      "lower_third": "Loaded here: w06_stadtpfeifer_sonata.mid — 3 tracks, 863 notes, 180.0 BPM, 02:03.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "At the top of the Project view, Quick Start lets you create a blank song, browse a MIDI file, open a native SNG, or load a saved dot chipforge project. Directly below sit four presets for standard Single-SID, Dual-SID at D400 and D420, Triple-SID, and a 5120-byte ROM budget. In the Input and Output panel you can pick one file or a whole batch folder. Enabling Embed keeps the original MIDI or SNG right inside the project file, and the summary bar shows track count, total notes, tempo, time signature, and length."
+    },
+    {
+      "id": "project_hardware",
+      "type": "screenshot",
+      "chapter_title": "Project: Hardware, Multispeed & RAM",
+      "chapter_label": "Step 2 / Hardware",
+      "headline": "SID Count, Chip Model, PAL/NTSC & RAM Limit",
+      "image": "tools/tutorial_gen/screenshots/project_view.png",
+      "bullet_times": [0.4, 11.5, 20.8, 29.2],
+      "actions": [
+        { "at": 3.0, "duration": 0.85, "to": [0.48, 0.215], "click": true, "highlight": [0.41, 0.16, 0.688, 0.405], "hold": 16.0, "callout": "Hardware & Arrangement" },
+        { "at": 29.2, "duration": 0.85, "to": [0.615, 0.355], "click": true, "highlight": [0.548, 0.33, 0.686, 0.372], "hold": 5.2, "callout": "Max RAM (Bytes)" },
+        { "at": 35.0, "duration": 0.85, "to": [0.79, 0.25], "click": true, "highlight": [0.692, 0.16, 0.90, 0.34], "hold": 4.8, "callout": "Song Metadata" }
+      ],
+      "bullets": [
+        "Num SIDs chooses 1 (3 voices), 2 (6 voices), or 3 (9 voices).",
+        "MOS 8580 has clean, predictable filters; 6581 is darker and rougher.",
+        "Multispeed (1x, 2x, 4x) multiplies update rate per frame.",
+        "Max RAM caps output size, e.g. 5120 bytes for game/demo budgets."
+      ],
+      "lower_third": "Fidelity report compares the finished SID output against the MIDI + SoundFont reference.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "The middle panel configures your real target machine. Num SIDs sets three, six, or nine hardware voices. Under TV Standard, PAL runs at 50 Hertz and NTSC at 60. Below that you pick the chip model per SID: MOS 8580 gives tighter, more uniform filters, while 6581 sounds grittier and varies between physical units. Multispeed runs the player routine one, two, or four times per frame for sharper drums and envelopes, at the cost of more raster time. Max RAM enforces a hard byte ceiling for C64 games or intros, and the metadata fields on the right write Title, Author, and Copyright directly into the SID header."
+    },
+    {
+      "id": "tracks_mapping",
+      "type": "screenshot",
+      "chapter_title": "Tracks: Mapping, Mute/Solo & Overrides",
+      "chapter_label": "Step 3 / Track List",
+      "headline": "Inspect Ranges, Roles & Instrument Overrides",
+      "image": "tools/tutorial_gen/screenshots/tracks_view.png",
+      "bullet_times": [0.4, 9.8, 16.2, 21.5],
+      "actions": [
+        { "at": 2.5, "duration": 0.85, "to": [0.14, 0.19], "click": true, "highlight": [0.038, 0.11, 0.222, 0.28], "hold": 6.2, "callout": "Mute, Solo & Pitch Range" },
+        { "at": 9.8, "duration": 0.85, "to": [0.46, 0.19], "click": true, "highlight": [0.223, 0.11, 0.742, 0.28], "hold": 10.5, "callout": "GM Override & SidFont" },
+        { "at": 21.5, "duration": 0.85, "to": [0.79, 0.19], "click": true, "highlight": [0.758, 0.11, 0.835, 0.28], "hold": 6.8, "callout": "Musical Role" }
+      ],
+      "bullets": [
+        "Each row shows note count, pitch range, and Mute/Solo buttons.",
+        "GM Instrument Override replaces bad or missing MIDI program tags.",
+        "SidFont button jumps straight to that patch in the Tester.",
+        "Role tells the converter whether a track is Lead, Bass, or Chords."
+      ],
+      "lower_third": "Here Track 0 (B3–G5) is auto-assigned Lead, Track 1 discantus, and Track 2 (B1–B3) bass.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Switch to Tracks to see how every MIDI channel is interpreted. On the left, Mute and Solo isolate individual parts, and the range bar shows note count and lowest to highest pitch. In the middle you can override any General MIDI program if a source file picked the wrong sound, or click SidFont to inspect the exact patch being used. On the right, Role lets you lock a track as Lead, Bass, or accompaniment whenever auto-detection guesses wrong. You can also combine selected tracks into a Combo instrument from the top toolbar."
+    },
+    {
+      "id": "tracks_audio_panel",
+      "type": "screenshot",
+      "chapter_title": "Tracks: Voice Alloc, Reverb & Layering",
+      "chapter_label": "Step 4 / Audio Rules",
+      "headline": "Control Allocation, Reverb & Multi-SID Layering",
+      "image": "tools/tutorial_gen/screenshots/tracks_view.png",
+      "bullet_times": [0.4, 9.2, 15.0, 24.5],
+      "actions": [
+        { "at": 2.4, "duration": 0.85, "to": [0.91, 0.20], "click": true, "highlight": [0.84, 0.088, 0.99, 0.345], "hold": 24.0, "callout": "Global Audio & Mix Controls" }
+      ],
+      "bullets": [
+        "Voice Alloc controls how competing notes share limited voices.",
+        "Reverb (Auto / On / Off) adds subtle echo trails when voices are free.",
+        "Audibility toggles Conservative vs. Relaxed note-preservation rules.",
+        "Multi-SID Layering doubles key voices across extra SID chips."
+      ],
+      "lower_third": "Tip: Keep Audibility on Conservative for dense arrangements; try Relaxed for sparse solo pieces.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "The right-hand panel sets global conversion behavior for the whole song. Voice Alloc chooses the strategy when more notes sound at once than your SID chips have voices. Reverb can be forced on or off, or left on Auto to fill free voices only. Audibility switches between Conservative and Relaxed thresholds for keeping quiet or short notes. Tempo overrides automatic BPM detection between 3 and 127 GoatTracker ticks, and Multi-SID Layering lets rich patches span two chips instead of sitting strictly on one voice."
+    },
+    {
+      "id": "timeline_verify",
+      "type": "screenshot",
+      "chapter_title": "Verifying the Result in the Timeline",
+      "chapter_label": "Step 5 / Verify",
+      "headline": "Check the Resulting Voice Allocation",
+      "image": "docs/screenshots/timeline_pianoroll.png",
+      "bullet_times": [0.4, 4.8, 11.5, 14.8],
+      "actions": [
+        { "at": 4.6, "duration": 0.85, "to": [0.32, 0.56], "click": true, "highlight": [0.16, 0.48, 0.62, 0.69], "hold": 5.5, "callout": "Resulting SID Voices" },
+        { "at": 11.4, "duration": 0.85, "to": [0.44, 0.025], "click": true, "highlight": [0.415, 0.006, 0.468, 0.044], "hold": 4.2, "callout": "RAM Readout" }
+      ],
+      "bullets": [
+        "Open Timeline right after changing hardware or track roles.",
+        "Confirm no essential melody notes vanished during voice packing.",
+        "Check RAM readout in the top bar before exporting.",
+        "Jump back to Project to switch between 1-SID and 2-SID."
+      ],
+      "keycaps": ["Space", "Ctrl+S"],
+      "lower_third": "Whenever you switch 1-SID ↔ 2-SID, check the color-coded voice lanes in the Piano Roll.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "After adjusting hardware or roles, jump straight into the Timeline to verify the result. Every color lane corresponds to one physical SID voice, so dropped notes or crowded chords jump out immediately. Keep an eye on the RAM badge in the top toolbar if you are targeting a fixed C64 memory budget."
+    },
+    {
+      "id": "outro",
+      "type": "outro",
+      "chapter_title": "Next Episode: Arrangement & Stanzas",
+      "headline": "Coming Up Next",
+      "bullets": [
+        "Episode 3 — Arrangement, Stanzas & Accompaniment Styles",
+        "Episode 4 — Synth View: ADSR, Filters, PWM & Tables",
+        "Episode 5 — SidFont Tester & Forge",
+        "Episode 6 — Timeline, GoatTracker 2 & Scope Stage"
+      ],
+      "subtitle": "Downloads, docs, and issues: github.com/AndreR/chipforge-studio",
+      "lead_s": 0.5,
+      "tail_s": 1.6,
+      "narration": "That covers every control in Project and Tracks. In Episode 3 we will go through the Arrangement view, including stanzas, dynamics, octave shifts, and generated accompaniment styles. See you there."
+    }
+  ]
+}

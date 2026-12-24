@@ -1,0 +1,144 @@
+{
+  "episode_01_quickstart": {
+    "title": "ChipForge Studio Schnellstart: Dein erster C64-SID-Song in 5 Minuten",
+    "description": "Ein direkter Rundgang durch ChipForge Studio: MIDI- oder SNG-Datei laden, Stimmen auf der Scope Stage prüfen, Patterns im GoatTracker-2-Editor bearbeiten, .sidfont-Instrumente testen und per GUI oder CLI exportieren.\n\nDemo-Stück: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), Quell-MIDI via Mutopia Project (SchopJ/ermuntre_dich), gerendert als Dual-SID MOS 8580 mit ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+    "chapters": [
+      "Intro: Was ist ChipForge Studio?",
+      "Arbeitsbereich & Scope Stage",
+      "Timeline & Piano Roll im Überblick",
+      "Feintuning im GoatTracker-2-Editor",
+      "Sounds testen mit .sidfont-Packs",
+      "Eigene Instrumente in SidFont Forge",
+      "Export & schnelle CLI-Automatisierung",
+      "Fazit & nächste Episoden"
+    ],
+    "narrations": {
+      "intro": "Das ist ChipForge Studio – ein Commodore-64-MIDI-Konverter, Multi-SID-Arbeitsplatz und GoatTracker-2-Editor. Beim ersten Start sind viele Fenster zu sehen; deshalb gehen wir die Kernansichten der Reihe nach durch, bis am Ende ein spielbarer C64-Song fertig ist.",
+      "scope_stage": "Öffne eines der mitgelieferten Beispielprojekte oder zieh eine MIDI- oder SNG-Datei direkt ins Fenster. Mit Leertaste startest du die Wiedergabe. Die VFD-Scope-Stage zeichnet alle drei Hardware-Stimmen pro SID-Chip live, inklusive Pulsweite und Filteraktivität. Einzelne Stimmen lassen sich stumm- oder soloschalten, und F1 öffnet die Offline-Hilfe in zehn Sprachen. Hier ein kurzer Ausschnitt eines Dual-SID-Klavierstücks mit SidFont-Pack.",
+      "timeline": "Nach dem Laden zeigt die Timeline, wie jede Spur auf die verfügbaren SID-Stimmen verteilt wurde. Oben wählst du die Ziel-Hardware: MOS 8580 oder 6581, PAL oder NTSC sowie Single-, Dual- oder Triple-SID. Unten in der Piano Roll erkennst du sofort, wo dichte MIDI-Akkorde auf drei Stimmen pro Chip gekürzt wurden.",
+      "tracker": "Für volle Kontrolle auf Zeilenebene wechselst du in die Tracker-Ansicht – einen GoatTracker-2-kompatiblen Pattern- und Orderlist-Editor. Hier änderst du einzelne Noten, tauschst Instrumente rechts in der Liste, justierst Vibrato oder Filterfahrten und behältst oben das exakte C64-RAM-Budget im Blick.",
+      "sidfont_tester": "Die Instrumente stammen aus SidFont-Packs. Jedes Pack ordnet General-MIDI-Programme vorab abgestimmten SID-Patches für verschiedene Tonlagen, Notenlängen und Anschlagstärken zu. Im SidFont Tester vergleichst du das SF2-Referenzspektrogramm mit dem Live-SID-Render und hörst den Patch unten über SID-Note direkt an.",
+      "sidfont_forge": "In SidFont Forge entstehen eigene Packs. Der native Rust- und CUDA-reSID-fp-Optimierer passt Patches automatisch an jedes SoundFont an. Wenn du nur Songs konvertieren und im Tracker nachbearbeiten willst, kannst du Forge ignorieren und die Standard-Packs nutzen.",
+      "cli_export": "Ist der Song fertig, exportierst du ihn aus der GUI als SNG, SID, PRG, WAV oder als Scope-Stage-MP4-Video. Für Stapelverarbeitungen oder automatisierte Tests nutzt ChipForge Tools exakt dieselbe Engine auf der Kommandozeile.",
+      "outro": "Damit kennst du Aufbau und Grundworkflow von ChipForge Studio. Releases und Dokumentation sind auf GitHub in der Beschreibung verlinkt. In der nächsten Episode schauen wir uns Stimmenverteilung, Multi-SID-Setups und das C64-RAM-Budget im Detail an. Bis gleich!"
+    }
+  },
+  "episode_02_project_tracks": {
+    "title": "ChipForge Studio: Projekt-Setup, Hardware-Ziele & Spur-Zuordnung",
+    "description": "Ausführlicher Rundgang durch die Bereiche Project und Tracks in ChipForge Studio: Presets, MIDI-/Ordner-Eingabe, PAL vs. NTSC, MOS 8580 vs. 6581, Multispeed, C64-RAM-Budgets, GM-Overrides, Rollen, Voice Alloc, Reverb, Audibility und Multi-SID Layering.\n\nDemo-Stück: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), Quell-MIDI via Mutopia Project (SchopJ/ermuntre_dich), gerendert als Dual-SID MOS 8580 mit ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+    "chapters": [
+      "Intro: Project & Tracks",
+      "Project: Schnellstart, Presets & I/O",
+      "Project: Hardware, Multispeed & RAM",
+      "Tracks: Zuordnung, Mute/Solo & Overrides",
+      "Tracks: Voice Alloc, Reverb & Layering",
+      "Ergebnis in der Timeline prüfen",
+      "Nächste Episode: Arrangement & Stanzas"
+    ],
+    "narrations": {
+      "intro": "In dieser Episode schauen wir uns Project und Tracks genau an. Beide Ansichten legen fest, für welche Hardware dein Song kompiliert wird, wie knapp das C64-Speicherbudget ist und wie jede MIDI-Spur auf echte SID-Stimmen abgebildet wird.",
+      "project_io": "Ganz oben in Project legst du über Quick Start einen leeren Song an oder öffnest eine MIDI-, SNG- oder Punkt-chipforge-Projektdatei. Direkt darunter findest du vier Presets für Single-SID, Dual-SID auf D400 und D420, Triple-SID sowie ein 5120-Byte-ROM-Budget. Unter Input und Output wählst du eine einzelne Datei oder einen ganzen Ordner für Batch-Läufe. Mit Embed wird das Original direkt im Projekt gespeichert, und die Zusammenfassung zeigt Spuren, Noten, Tempo, Taktart und Länge.",
+      "project_hardware": "Der mittlere Block konfiguriert die Zielmaschine. Num SIDs stellt drei, sechs oder neun Hardware-Stimmen ein. Unter TV Standard läuft PAL mit 50 Hertz und NTSC mit 60 Hertz. Darunter wählst du das Chip-Modell pro SID: Der MOS 8580 bietet präzisere, einheitliche Filter, während der 6581 rauer klingt und je nach Exemplar streut. Multispeed taktet den Player ein-, zwei- oder vierfach pro Frame – schärfere Drums und Hüllkurven, aber mehr Rasterzeit. Max RAM erzwingt eine feste Byte-Obergrenze für C64-Spiele oder Intros, und rechts schreibst du Titel, Autor und Copyright direkt in den SID-Header.",
+      "tracks_mapping": "Wechsle zu Tracks, um jede MIDI-Spur zu prüfen. Links isolierst du einzelne Parts über Mute und Solo; der Range-Balken zeigt Notenzahl sowie tiefste und höchste Tonhöhe. In der Mitte überschreibst du bei Bedarf das General-MIDI-Programm oder springst über SidFont direkt zum verwendeten Patch. Rechts legst du unter Role fest, ob eine Spur Lead, Bass oder Begleitung ist, falls die Automatik danebenliegt. Über die obere Leiste kombinierst du ausgewählte Spuren zu einem Combo-Instrument.",
+      "tracks_audio_panel": "Das rechte Panel steuert die globale Konvertierung für den ganzen Song. Voice Alloc wählt die Strategie, wenn mehr Noten gleichzeitig erklingen als Stimmen vorhanden sind. Reverb lässt sich erzwingen, abschalten oder auf Auto setzen, sodass nur freie Stimmen genutzt werden. Audibility schaltet zwischen konservativer und entspannter Schwelle für leise oder kurze Noten. Tempo überschreibt die BPM-Erkennung zwischen 3 und 127 GoatTracker-Ticks, und Multi-SID Layering verteilt breite Patches auf zwei Chips statt auf nur eine Stimme.",
+      "timeline_verify": "Nach Änderungen an Hardware oder Rollen springst du direkt in die Timeline. Jede Farbspur entspricht einer physischen SID-Stimme – gestrichene Noten oder überfüllte Akkorde fallen sofort auf. Bei festem C64-Speicherbudget behältst du oben das RAM-Badge im Blick.",
+      "outro": "Damit kennst du alle Regler in Project und Tracks. In Episode 3 gehen wir durch die Arrangement-Ansicht mit Stanzas, Dynamik, Oktavverschiebung und generierten Begleitstilen. Bis gleich!"
+    }
+  },
+  "episode_03_arrangement": {
+    "title": "ChipForge Studio: Arrangement, Stanzas & Begleitstile",
+    "description": "Kompletter Rundgang durch den Arrange-Bereich in ChipForge Studio: Stanzas, Presets (Intimate/Chamber/Tutti/Interlude), generierte Begleitstile, Oktavverschiebung, Dynamik, Ornamente und Stereo-Panorama.\n\nDemo-Stück: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), Quell-MIDI via Mutopia Project (SchopJ/ermuntre_dich), gerendert als Dual-SID MOS 8580 mit ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+    "chapters": [
+      "Intro: Arrange-Arbeitsbereich",
+      "Begleitung & Stanza-Steuerung",
+      "Stanzas-Übersicht & Dichte-Presets",
+      "Oktave, Dynamik & Pan je Stimme",
+      "Nächste Episode: Synth-Ansicht"
+    ],
+    "narrations": {
+      "intro": "Diese Episode zeigt die Arrange-Ansicht. Sie liegt zwischen MIDI-Zuordnung und Tracker: Du teilst den Song in Stanzas, gleichst Lautstärken an, fügst Ornamente hinzu und schaltest generierte Begleitstile ein oder aus.",
+      "arrange_topbar": "Los geht es oben in der Werkzeugleiste. Accompaniment schaltet zwischen Auto, fest An und Aus. Daneben steht die Stilwahl standardmäßig auf Auto Best Match oder auf einem festen Arpeggio- beziehungsweise Bassmuster. Stanzas legt die Anzahl der Abschnitte fest; Auto-Fill Stanzas erkennt Strophen und Refrains automatisch, und das Plus fügt manuell einen Abschnitt hinzu.",
+      "stanzas_overview": "Darunter liegt die Stanzas-Übersicht. Jede Karte zeigt die aktiven Hardware-Stimmen im Abschnitt – hier drei von sechs auf unserem Dual-SID-Setup. Ein Klick öffnet die Bearbeitung darunter. Vier Presets namens Intimate, Chamber, Tutti und Interlude dichten oder lichten einen Abschnitt mit einem Klick aus. Rechts duplizierst du Stanzas oder ergänzt ein zusätzliches SID-Instrument oder eine Begleitspur.",
+      "voice_controls": "Jede Stimmenzeile bietet Mute, Solo, Vorhör-Button und ein Dropdown, um das SID-Instrument nur für diese Stanza zu tauschen. Hinter dem Bearbeiten-Symbol sitzen Oktavverschiebung, ein Dynamik-Regler zum Vorziehen der Melodie oder Zurücknehmen eines Pads, eine Ornament-Auswahl sowie die Pan-Spalte für breites Dual- oder Triple-SID-Stereo.",
+      "outro": "Damit ist der Arrange-Bereich abgedeckt. In Episode 4 geht es ins Synth-Rack: Hüllkurven, SID-Filter, Pulsweitenmodulation, Vibrato und Modulationstabellen. Bis gleich!"
+    }
+  },
+  "episode_04_synth": {
+    "title": "ChipForge Studio: Synth-Rack, ADSR, Filter, PWM & Tabellen",
+    "description": "Ausführlicher Rundgang durch den Synth-Bereich in ChipForge Studio: Song Autotune, Variant Routing, ADSR-Hüllkurve, Hard Restart/Legato, SID-Filter (LP/BP/HP), Pulse/PWM, Vibrato, Wavetable- & Arpeggio-Sequenzer sowie PTBL/FTBL/STBL-Tabellen.\n\nDemo-Stück: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), Quell-MIDI via Mutopia Project (SchopJ/ermuntre_dich), gerendert als Dual-SID MOS 8580 mit ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+    "chapters": [
+      "Intro: Synth-Rack",
+      "Autotune, Modi & Instrumentenliste",
+      "ADSR-Hüllkurve, Filter, PWM & Vibrato",
+      "Wavetable- & Modulationstabellen",
+      "Expert: Rohe GT2-Register in Hex",
+      "Nächste Episode: SidFont Tester & Forge"
+    ],
+    "narrations": {
+      "intro": "In dieser Episode erkunden wir den Synth-Bereich. Hier formst du die echten SID-Patches deines Songs, bearbeitest Hüllkurven und Filter visuell oder steigst direkt in Wavetable- und Modulationstabellen ein.",
+      "synth_topbar": "Oben schaltest du Song Autotune gegen eine SF2-Referenz ein, wechselst zwischen Synth Rack, Spectrogram und From SidFont oder startest Autotune All Instruments sowie Optimize Mix and Filters. Links steht die Instrumentenliste mit exakten Register-Bytes wie A-D 28 und S-R C-A. Per Mausklick auf die Tastatur oder MIDI-In hörst du jeden Patch an; mit Variant Routing klonst du eigene Einstellungen für tiefe, mittlere oder hohe Lagen.",
+      "synth_adsr_filter": "Die vier Karten in der Mitte bilden den echten SID-Chip ab. Zieh Attack, Decay, Sustain und Release direkt an der Kurve und wähle darunter Hard Restart, Gate Off oder Legato. Das Filter-Panel schaltet Tiefpass, Bandpass oder Hochpass und legt per Cutoff und Resonance fest, welche Stimmen durch den gemeinsamen Chip-Filter laufen. Daneben sitzen Pulsweite und LFO-Modulation sowie Delay, Tiefe und Tempo für das Vibrato.",
+      "synth_tables": "Unten greifst du direkt auf die GoatTracker-2-Tabellen zu. Der Wavetable-Sequenzer baut Arpeggios, Wellenform-Wechsel und klassische Noise-to-Triangle-Drums mit Ein-Klick-Presets oben. Daneben steuern P-Tabelle, F-Tabelle und S-Tabelle Puls-Sweeps, Filterfahrten und Tempoänderungen – mit entschlüsselten Zeitangaben neben jedem Hex-Paar. Für die reine Register-Ansicht klappst du unten Expert auf.",
+      "synth_expert": "Im aufgeklappten Expert-Panel siehst du die rohen GoatTracker-2-Register-Bytes für dieses Instrument. FirstWave überschreibt das Start-Wellenform-Byte, GateTimer legt fest, wie viele Ticks vor dem Retrigger das Gate fällt, und VibDelay verzögert den Vibrato-Einsatz in Hex-Ticks. Darunter stehen die exakten Tabellenzeiger für Wave-, Pulse-, Filter- und Speed-Tabellen.",
+      "outro": "Damit wäre das Synth-Rack komplett. In Episode 5 schauen wir uns den SidFont Tester, Spektrogramm-Verlustwerte, Pack-Stacking und SidFont Forge an. Bis gleich!"
+    }
+  },
+  "episode_05_sidfont_forge": {
+    "title": "ChipForge Studio: SidFont Tester, Spektrogramme & Forge",
+    "description": "Kompletter Rundgang durch den SidFont Tester und SidFont Forge in ChipForge Studio: Packs stapeln, .ins-Import/-Export, Tier-Matrizen, SF2- vs. Live-SID-Spektrogramme, Vorhören und Erstellen eigener .sidfont-Packs.\n\nDemo-Stück: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), Quell-MIDI via Mutopia Project (SchopJ/ermuntre_dich), gerendert als Dual-SID MOS 8580 mit ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+    "chapters": [
+      "Intro: .sidfont-Ökosystem",
+      "Pack-Verwaltung & Tier-Matrix",
+      "Spektrogramme, Hüllkurve & Vorhören",
+      "Detail View: Volle Spektrogramme & 24-Band-ERB",
+      "Eigene Packs in SidFont Forge bauen",
+      "Nächste Episode: Timeline & GT2-Tracker"
+    ],
+    "narrations": {
+      "intro": "Diese Episode widmet sich dem SidFont Tester und SidFont Forge. Ein SidFont-Pack ordnet General-MIDI-Instrumente vorab abgestimmten C64-Patches über Tonlagen, Dauern und Anschlagstärken zu, damit MIDI-Konvertierungen direkt musikalisch klingen.",
+      "sidfont_toolbar": "Die obere Leiste verwaltet Pack-Dateien: SidFont öffnen, weitere Packs darüberstapeln, klassische GoatTracker-Punkt-I-N-S-Instrumente importieren oder exportieren und direkt nach Forge springen. Wähle links ein Programm für seine Matrix. Jede Zelle kombiniert Lage und Anschlagstärke mit einem Wahrnehmungs-Loss-Wert; die Tier-Tabelle darunter vergleicht kompakte Einstimmen-Fits mit volleren Same-Chip- und Cross-SID-Stereolayern.",
+      "sidfont_spectrograms": "Rechts prüfen drei ERB-Spektrogramme die Klangfarbe visuell: die SoundFont-Referenz, der Live-reSID-fp-Render und deren Differenz-Heatmap. Darunter vergleicht die RMS-Hüllkurve den Lautstärkeverlauf von Attack bis Release, und das Layer-Panel listet die Hardware-Bytes. Unten wechselst du zwischen SID-Note, SF2 Ref und A/B, testest Akkorde und Melodien oder stellst Multispeed auf einfach, zweifach und vierfach.",
+      "sidfont_detail": "Über Detail View in der oberen Leiste vergrößerst du alles auf volle Breite. Oben wechselst du zwischen Minimal, Compact, Dry one-voice, Filtered one-voice und Multi-SID-Tiers; rechts wählst du Register, Dauer und Anschlagstärke. Die großen Heatmaps reichen von 30 Hertz bis 10,8 Kilohertz und zeigen fehlende Obertöne oder zusätzliches Zischen klar in Blau und Rot. Darunter vergleicht das 24-Band-ERB-Spektrum die gemittelte SoundFont-Energie direkt mit dem SID-Patch.",
+      "sidfont_forge": "Um ein eigenes Pack aus einem SoundFont zu bauen oder Ausreißer neu abzustimmen, öffnest du SidFont Forge. Wähle SF2-Datei, Chip-Revision, Multispeed-Profil und Aufwand und lass den parallelen Rust- und CUDA-Optimierer die gewünschten Programme oder Drums durchrechnen. Builds lassen sich jederzeit pausieren und fortsetzen.",
+      "outro": "Das deckt SidFont Tester und Forge ab. In Episode 6 gehen wir tief in Timeline, den vollständigen GoatTracker-2-Pattern-Editor sowie Monitor Dock und Scope Stage. Bis gleich!"
+    }
+  },
+  "episode_06_timeline_tracker": {
+    "title": "ChipForge Studio: Timeline, GoatTracker-2-Editor & Monitor Dock",
+    "description": "Ausführlicher Rundgang durch Timeline, GoatTracker-2-Tracker und Monitor Dock in ChipForge Studio: Piano-Roll-Bearbeitung, Bar Inspector, Pattern-/Orderlist-Workflow, SONG-RAM, Rasterzeit, Tabellen und Live-VFD-Scopes.\n\nDemo-Stück: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), Quell-MIDI via Mutopia Project (SchopJ/ermuntre_dich), gerendert als Dual-SID MOS 8580 mit ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+    "chapters": [
+      "Intro: Timeline & Tracker",
+      "Timeline & Piano-Roll-Steuerung",
+      "GT2-Tracker: Order, Patterns & RAM",
+      "Noten, Instrumente & FX live eingeben",
+      "Transportleiste & Monitor Dock",
+      "Nächste Episode: Tools, Export & CLI"
+    ],
+    "narrations": {
+      "intro": "Diese Episode zeigt den Bearbeitungskern von ChipForge Studio: die Timeline-Piano-Roll, den GoatTracker-2-kompatiblen Pattern-Editor und das Monitor Dock am unteren Rand.",
+      "timeline_detail": "Start in der Timeline. Oben schaltest du GoatTracker-2-Patterns, Follow, Roll Edit, Vollbild, Ghost Notes und Automation sowie den Stimmenfilter um. Im oberen Spurraster wählst du Bereiche, schaltest einzelne Takte stumm oder ziehst mit Rechtsklick über das Lineal einen Loop. In der Piano Roll steht jede Farbe für eine echte SID-Stimme, und Tonhöhen-Glides sind klar erkennbar. Der Bar Inspector unten passt Instrument, Oktave, Dynamik, Ornament und Pan je Takt an.",
+      "tracker_patterns": "Für klassisches zeilenweises Arbeiten wechselst du in den Tracker. Die Telemetrieleiste verfolgt Song-RAM, Pattern-Deduplizierung, Tabellenanzahl und die exakte Rasterzeit auf einem echten C64. Links steuern Bar Blocks und Orderlist, welches Pattern pro Stimme läuft. Das Hauptgitter zeigt alle sechs Dual-SID-Stimmen nebeneinander samt Inline-FX wie Vibrato und Filterbefehlen; rechts siehst du Instrumente samt Wave-, Pulse- und Filter-Tabellen.",
+      "tracker_note_entry": "Jede Tracker-Zeile hat drei Spalten: Note, Instrument und Effekt. Gehe auf eine leere Zeile und drücke eine Klaviertaste auf deiner Tastatur für C-4 mit Instrument 01. Zwei Zeilen tiefer setzt du E-4 für die Phrase. Zum Schluss gibst du G-4 ein und tippst 300 in die blaue FX-Spalte – das erzeugt ein weiches GoatTracker-2-Portamento zur nächsten Note.",
+      "monitor_dock": "Unten in jedem Arbeitsbereich sitzen Transportleiste und Monitor Dock. Wechsle zwischen MIDI und SID für den direkten Vergleich, verlangsame die Wiedergabe auf halbes Tempo oder loope einen A/B-Bereich für heikle Takte. Die Mini-Scopes zeigen jede Stimme, den Master-Bus, eine mitlaufende Roll und das Live-Spektrum; ein Klick auf Stage öffnet die Vollbild-VFD-Ansicht.",
+      "outro": "Damit wären Timeline, Tracker und Monitor Dock erledigt. In der letzten Episode dieser Reihe geht es um Tools, externe C64-Toolchains, MP4-Scope-Stage-Export und CLI-Automatisierung. Bis gleich!"
+    }
+  },
+  "episode_07_tools_cli": {
+    "title": "ChipForge Studio: Tools, Exporte, MP4-Videos & CLI-Automatisierung",
+    "description": "Abschlussfolge der ChipForge-Studio-Reihe: Autotune- & DSP-Einstellungen, externe C64-Toolchains (gt2reloc, zx02, vsid, GoatTracker 2, Ultimate 64), Export von .sng/.sid/.prg/WAV/MP4, eingebaute F1-Hilfe und CLI-Batch-Workflows.\n\nDemo-Stück: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), Quell-MIDI via Mutopia Project (SchopJ/ermuntre_dich), gerendert als Dual-SID MOS 8580 mit ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+    "chapters": [
+      "Intro: Tools, Exporte & CLI",
+      "Autotune, DSP & externe C64-Tools",
+      "Exporte & PowerShell-CLI-Beispiele",
+      "Integrierte Hilfe & finaler Dual-SID-Ausschnitt",
+      "Abschluss & Links"
+    ],
+    "narrations": {
+      "intro": "Willkommen zur letzten Episode der ChipForge-Studio-Reihe. Wir schauen uns die Tools-Ansicht, externe C64-Programme, den Audio- und Scope-Stage-Videoexport sowie die Nutzung derselben Engine per Kommandozeile an.",
+      "tools_dsp_external": "Die Tools-Ansicht hat drei Bereiche. Unter Autotune und DSP verweist du auf ein SF2-SoundFont, verschiebst die globale Helligkeit und wählst das Filter-Routing zwischen auto, separated und all. Rechts erkennt ChipForge Studio gt2reloc, zx02, vsid und GoatTracker 2 automatisch im Systempfad und nimmt eine Ultimate-64-IP für die direkte Hardware-Wiedergabe an. Darunter erzeugt CLI Preview die fertige Kommandozeile für deine aktuellen Einstellungen.",
+      "exports_cli": "Über das Export-Menü der GUI speicherst du native SNG-Dateien, spielbare SID- und PRG-Binaries, WAV-Audio oder renderst ein komplettes Scope-Stage-MP4-Video, optional mit NVENC-Hardwarebeschleunigung. Auf der Kommandozeile übernimmt ChipForge Tools Batch-Konvertierungen, Dual-SID-Setups, psychoakustische Audio-Prüfungen mit WAV-Export sowie die Analyse von SidFont-Packs.",
+      "help_wrap": "Wenn dir ein Shortcut oder FX-Code entfällt, öffnet F1 die Offline-Hilfe in zehn Sprachen. Bei Bugs oder Feature-Wünschen einfach ein Issue auf GitHub öffnen. Danke fürs Zuschauen – zum Abschluss noch ein paar Sekunden Dual-SID-Scope-Stage.",
+      "outro": "Alle sieben Episoden, Releases und Dokumentation sind auf GitHub verlinkt. Viel Spaß beim Komponieren auf dem C64 mit ChipForge Studio!"
+    }
+  }
+}
