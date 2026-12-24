@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Run an adversarial PR review using the verified Antigravity CLI (agy).
 
-Orchestrates:
-  1. Loading prior review state from the single rolling PR comment on GitHub.
-  2. Running agy in headless print mode (--output-format json --json-schema).
-  3. Deterministically merging/deduplicating work packages by fingerprint and
-     updating resolved/still_open status during delta re-audits.
-  4. Updating the single rolling PR comment (marked by HTML sentinel) and
-     appending a compact summary table to $GITHUB_STEP_SUMMARY.
+Two-stage deterministic orchestration (free-tier & Ultra friendly):
+  1. Loads prior review state from the single rolling PR comment on GitHub.
+  2. Executes risk-ordered, token-budgeted chunk workers from pr-manifest.json
+     with scoped suspect hunks, transient 429/503 retry+backoff, optional
+     pacing (--chunk-delay), and optional parallelism (--concurrency).
+  3. Runs a compact JSON-only Cross-Cutting Synthesis pass when multiple code
+     domains or asset-lock/CI files changed together (disable via --no-synthesis).
+  4. Merges/deduplicates work packages by fingerprint, preserves honest partial
+     coverage if any chunk fails or is deferred, updates the rolling PR comment,
+     and appends a summary table to $GITHUB_STEP_SUMMARY.
 
 Uses only the Python 3 standard library.
 """
@@ -16,12 +19,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,10 +37,19 @@ STATE_END = ":end-state -->"
 STATE_RE = re.compile(re.escape(STATE_BEGIN) + r"([A-Za-z0-9+/=]+)" + re.escape(STATE_END))
 PRIORITY_ORDER = {"P0-blocker": 0, "P1-high": 1, "P2-medium": 2, "P3-low": 3}
 MAX_EMBEDDED_STATE_BYTES = 20_000
-MAX_FILES_PER_SHARD = 25
+MAX_SUSPECTS_IN_CHUNK_PROMPT = 30
+TRANSIENT_ERROR_RE = re.compile(
+    r"(429|503|UNAVAILABLE|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|rate limit|high demand|overloaded|timed out)",
+    re.IGNORECASE,
+)
 
 
-def run_cmd(cmd: list[str], cwd: Path, input_text: str | None = None, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+def run_cmd(
+    cmd: list[str],
+    cwd: Path,
+    input_text: str | None = None,
+    timeout: int | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         cmd,
         cwd=str(cwd),
@@ -64,6 +79,21 @@ def find_agy_binary(explicit: str) -> str:
     )
 
 
+def log_available_models(agy_bin: str, repo_root: Path) -> None:
+    cmd = [agy_bin]
+    if os.environ.get("GEMINI_API_KEY"):
+        cmd.extend(["--settings", json.dumps({"modelProvider": "gemini"})])
+    cmd.append("models")
+    try:
+        proc = run_cmd(cmd, cwd=repo_root, timeout=30)
+        print("=== agy models (live provider list) ===")
+        output = (proc.stdout or proc.stderr or "").strip()
+        print(output[:3000] if output else f"(empty output, rc={proc.returncode})")
+        print("=== end agy models ===")
+    except Exception as exc:
+        print(f"[warn] could not list agy models: {exc}")
+
+
 def load_rolling_comment(repo: str, pr_number: int) -> tuple[int | None, dict[str, Any] | None]:
     proc = run_cmd(
         ["gh", "api", f"repos/{repo}/issues/{pr_number}/comments", "--paginate"],
@@ -87,40 +117,49 @@ def load_rolling_comment(repo: str, pr_number: int) -> tuple[int | None, dict[st
     return None, None
 
 
-def build_prompt(
+def build_chunk_prompt(
     manifest_path: str,
     agents_md: str,
     skill_md: str,
     reviewer_md: str,
-    shard_name: str,
-    shard_files: list[str],
+    chunk: dict[str, Any],
+    chunk_suspects: list[dict[str, Any]],
     open_packages: list[dict[str, Any]],
     last_reviewed_sha: str | None,
 ) -> str:
+    chunk_id = chunk["id"]
+    chunk_files = chunk["files"]
     mode_note = (
         f"DELTA-RE-AUDIT seit Commit {last_reviewed_sha}. "
-        "Pruefe (A) jedes offene Paket in `open_packages` und liefere in `re_audit_updates` genau "
-        "`resolved`, `still_open` oder `needs-verification` mit Beleg, und (B) pruefe den neuen Diff "
+        "Pruefe (A) jedes relevante offene Paket in `open_packages` und liefere in `re_audit_updates` genau "
+        "`resolved`, `still_open` oder `needs-verification` mit Beleg, und (B) pruefe den Diff "
         "auf neue P0/P1-Regressionen."
         if last_reviewed_sha and open_packages
         else "INITIAL-REVIEW. Setze `re_audit_updates` auf []."
     )
     lines = [
-        f"Du bist der Read-Only Adversarial Reviewer (Shard: `{shard_name}`).",
-        f"Lies zuerst `{agents_md}`, `{skill_md}`, `{reviewer_md}` und `{manifest_path}` mit `read_file`.",
+        f"Du bist der Read-Only Adversarial Reviewer (Chunk: `{chunk_id}`, Domain: `{chunk['domain']}`).",
+        f"Lies zuerst `{agents_md}`, `{skill_md}`, `{reviewer_md}` und bei Bedarf nur die betroffenen Stellen aus den Dateien dieses Chunks (Manifest-Referenz: `{manifest_path}`).",
         mode_note,
-        f"Dateien in diesem Shard ({len(shard_files)}): " + ", ".join(shard_files[:MAX_FILES_PER_SHARD]),
+        f"Dateien in diesem Chunk ({len(chunk_files)}, ~{chunk.get('changed_lines', 0)} geaenderte Zeilen, risk={chunk.get('risk_score', 0)}): "
+        + ", ".join(chunk_files),
     ]
-    if len(shard_files) > MAX_FILES_PER_SHARD:
-        extra = shard_files[MAX_FILES_PER_SHARD:]
-        lines.append(
-            f"ACHTUNG: {len(extra)} Dateien ueberschreiten das Shard-Limit; setze `coverage.status = \"partial\"` "
-            "und trage sie in `coverage.unreviewed_files` ein."
-        )
+    if chunk.get("related_tests"):
+        lines.append("Relevante Tests: " + ", ".join(chunk["related_tests"]))
+    if chunk_suspects:
+        lines.append("Deterministische Suspect-Hunks in diesem Chunk (JSON, maximal 30):")
+        lines.append(json.dumps(chunk_suspects[:MAX_SUSPECTS_IN_CHUNK_PROMPT], ensure_ascii=False))
     if open_packages:
-        lines.append("Offene Arbeitspakete aus dem letzten Run (JSON):")
-        lines.append(json.dumps(open_packages, ensure_ascii=False))
+        scoped_open = [
+            p for p in open_packages
+            if p.get("domain") == chunk["domain"]
+            or any(loc.get("file") in chunk_files for loc in (p.get("locations") or []))
+        ]
+        if scoped_open:
+            lines.append("Relevante offene Arbeitspakete aus dem letzten Run (JSON):")
+            lines.append(json.dumps(scoped_open, ensure_ascii=False))
     lines.append(
+        "Fokussiere dich ausschliesslich auf die Dateien dieses Chunks (nutze gezielt `git diff` / `read_file`). "
         "Meldepflicht fuer harte Invarianten aus AGENTS.md: bei Unsicherheit mit konkretem Diff-Beleg "
         "`status = \"needs-verification\"`, `fix_steps = []`, `verification_question` ausfuellen. "
         "Antworte ausschliesslich gemaess dem vorgegebenen JSON-Schema."
@@ -128,7 +167,58 @@ def build_prompt(
     return "\n".join(lines)
 
 
-def invoke_agy_shard(
+def build_synthesis_prompt(
+    manifest: dict[str, Any],
+    chunk_results: list[tuple[dict[str, Any], dict[str, Any]]],
+    open_packages: list[dict[str, Any]],
+) -> str:
+    compact_summaries = [
+        {
+            "chunk": chunk["id"],
+            "domain": chunk["domain"],
+            "files": chunk["files"][:12],
+            "verdict": res.get("verdict"),
+            "summary": (res.get("pr_summary") or "")[:400],
+            "flagged_invariants": [
+                inv for inv in (res.get("invariant_checks") or [])
+                if inv.get("result") in ("flagged", "needs_verification")
+            ],
+            "package_titles": [
+                {"id": p.get("id"), "priority": p.get("priority"), "domain": p.get("domain"), "title": p.get("title")}
+                for p in (res.get("work_packages") or [])
+            ],
+        }
+        for chunk, res in chunk_results
+    ]
+    data_summary = manifest.get("data_summary") or {}
+    lines = [
+        "Du bist der Cross-Cutting Synthesis Reviewer (Stage 2).",
+        "Keine Raw-Diff-Scans mehr: pruefe ausschliesslich uebergreifende Zusammenhaenge zwischen den Chunks.",
+        "Schwerpunkte: (1) CPU/GPU-Parity (loss.rs <-> resid_fp_loss.cu <-> cuda_backend.rs), "
+        "(2) Core/Tools <-> GUI API-Grenzen & Safe-Code-Regel, "
+        "(3) visuals.lock.json / manifest.json <-> .github/workflows/release.yml & pack-sidfonts.ps1, "
+        "(4) fehlende Tests/Regressionen ueber Modulgrenzen hinweg.",
+        f"Data-Summary (sidfonts-src): {json.dumps(data_summary, ensure_ascii=False)}",
+        "Chunk-Ergebnisse (JSON):",
+        json.dumps(compact_summaries, ensure_ascii=False),
+    ]
+    if open_packages:
+        lines.append("Bereits offene Arbeitspakete (nicht duplizieren):")
+        lines.append(
+            json.dumps(
+                [{"fingerprint": p.get("fingerprint"), "title": p.get("title"), "status": p.get("status")} for p in open_packages],
+                ensure_ascii=False,
+            )
+        )
+    lines.append(
+        "Melde nur echte domänenuebergreifende Probleme oder Luecken (setze `domain = \"cross-cutting\"` bei neuen Paketen). "
+        "Wenn nichts Uebergreifendes auffaellt, liefere `verdict = \"approve\"`, `work_packages = []`, `re_audit_updates = []`. "
+        "Antworte ausschliesslich gemaess dem vorgegebenen JSON-Schema."
+    )
+    return "\n".join(lines)
+
+
+def invoke_agy_once(
     agy_bin: str,
     repo_root: Path,
     prompt: str,
@@ -137,6 +227,8 @@ def invoke_agy_shard(
     effort: str,
     timeout_sec: int,
     sandbox: bool,
+    max_retries: int,
+    retry_base_sec: float,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     cmd = [
         agy_bin,
@@ -159,22 +251,37 @@ def invoke_agy_shard(
     if effort:
         cmd.extend(["--effort", effort])
 
-    proc = run_cmd(cmd, cwd=repo_root, timeout=timeout_sec + 30)
-    if proc.returncode != 0:
-        raise RuntimeError(f"agy failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()[:400]}")
+    last_err = ""
+    for attempt in range(max_retries + 1):
+        try:
+            proc = run_cmd(cmd, cwd=repo_root, timeout=timeout_sec + 30)
+            if proc.returncode == 0:
+                envelope = json.loads(proc.stdout)
+                structured = envelope.get("structured_output")
+                if not isinstance(structured, dict):
+                    raise RuntimeError(f"agy output missing structured_output: {str(envelope)[:400]}")
+                return structured, envelope.get("usage") or {}
+            last_err = f"agy failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()[:400]}"
+        except subprocess.TimeoutExpired:
+            last_err = f"agy timed out after {timeout_sec + 30}s"
+        except Exception as exc:
+            last_err = str(exc)
 
-    envelope = json.loads(proc.stdout)
-    structured = envelope.get("structured_output")
-    if not isinstance(structured, dict):
-        raise RuntimeError(f"agy output missing structured_output: {str(envelope)[:400]}")
-    usage = envelope.get("usage") or {}
-    return structured, usage
+        if attempt < max_retries and TRANSIENT_ERROR_RE.search(last_err):
+            delay = retry_base_sec * (2 ** attempt) + random.uniform(0.5, 2.5)
+            print(f"[retry {attempt + 1}/{max_retries}] transient error ({last_err[:120]}); sleeping {delay:.1f}s")
+            time.sleep(delay)
+            continue
+        break
+
+    raise RuntimeError(last_err)
 
 
 def merge_results(
     shard_results: list[dict[str, Any]],
     prior_state: dict[str, Any] | None,
     head_sha: str,
+    extra_unreviewed: list[str] | None = None,
 ) -> dict[str, Any]:
     prior_packages: dict[str, dict[str, Any]] = {}
     if prior_state:
@@ -185,7 +292,7 @@ def merge_results(
 
     merged_packages: dict[str, dict[str, Any]] = dict(prior_packages)
     invariant_map: dict[str, dict[str, Any]] = {}
-    unreviewed: list[str] = []
+    unreviewed: list[str] = list(extra_unreviewed or [])
     summaries: list[str] = []
     verdicts: list[str] = []
 
@@ -259,7 +366,12 @@ def merge_results(
     }
 
 
-def render_markdown_comment(state: dict[str, Any], usage_rows: list[dict[str, Any]]) -> str:
+def render_markdown_comment(
+    state: dict[str, Any],
+    usage_rows: list[dict[str, Any]],
+    data_summary: dict[str, Any] | None = None,
+    chunk_errors: list[str] | None = None,
+) -> str:
     sha_short = state["last_reviewed_sha"][:7]
     verdict = state["verdict"]
     cov = state["coverage"]
@@ -274,10 +386,23 @@ def render_markdown_comment(state: dict[str, Any], usage_rows: list[dict[str, An
     if state.get("pr_summary"):
         lines.extend([state["pr_summary"], ""])
 
+    if data_summary and data_summary.get("total_files", 0) > 0:
+        packs = ", ".join(f"`{k}`: {v}" for k, v in (data_summary.get("by_pack") or {}).items())
+        lines.append(f"**Ausgeklammerte Daten-Artefakte (`sidfonts-src/`):** {data_summary['total_files']} Dateien ({packs})")
+        lines.append("")
+
+    if chunk_errors:
+        lines.append("**Fehlgeschlagene / uebersprungene Chunks:**")
+        for err in chunk_errors[:15]:
+            lines.append(f"- {err}")
+        lines.append("")
+
     if cov.get("unreviewed_files"):
-        lines.append("**Nicht gepruefte Dateien (Coverage partial):**")
-        for f in cov["unreviewed_files"][:20]:
+        lines.append(f"**Nicht gepruefte Dateien ({len(cov['unreviewed_files'])}, Coverage partial):**")
+        for f in cov["unreviewed_files"][:25]:
             lines.append(f"- `{f}`")
+        if len(cov["unreviewed_files"]) > 25:
+            lines.append(f"- ... und {len(cov['unreviewed_files']) - 25} weitere (siehe Workflow-Artifact).")
         lines.append("")
 
     if state.get("invariant_checks"):
@@ -319,13 +444,20 @@ def render_markdown_comment(state: dict[str, Any], usage_rows: list[dict[str, An
         lines.append("")
 
     if usage_rows:
-        lines.extend(["<details><summary>Review-Telemetrie</summary>", "", "| Shard | Input | Output | Thinking | Total |", "|---|---:|---:|---:|---:|"])
+        lines.extend(["<details><summary>Review-Telemetrie</summary>", "", "| Chunk | Input | Output | Thinking | Total |", "|---|---:|---:|---:|---:|"])
+        total_in = total_out = total_think = total_all = 0
         for row in usage_rows:
             u = row["usage"]
-            lines.append(
-                f"| `{row['shard']}` | {u.get('input_tokens', 0)} | {u.get('output_tokens', 0)} | "
-                f"{u.get('thinking_tokens', 0)} | {u.get('total_tokens', 0)} |"
-            )
+            i_tok = int(u.get("input_tokens", 0) or 0)
+            o_tok = int(u.get("output_tokens", 0) or 0)
+            t_tok = int(u.get("thinking_tokens", 0) or 0)
+            a_tok = int(u.get("total_tokens", 0) or 0)
+            total_in += i_tok
+            total_out += o_tok
+            total_think += t_tok
+            total_all += a_tok
+            lines.append(f"| `{row['shard']}` | {i_tok} | {o_tok} | {t_tok} | {a_tok} |")
+        lines.append(f"| **Gesamt** | **{total_in}** | **{total_out}** | **{total_think}** | **{total_all}** |")
         lines.extend(["", "</details>", ""])
 
     state_json = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
@@ -362,13 +494,13 @@ def write_step_summary(state: dict[str, Any], usage_rows: list[dict[str, Any]]) 
     open_count = sum(1 for p in state["work_packages"] if p.get("status") == "open")
     verify_count = sum(1 for p in state["work_packages"] if p.get("status") == "needs-verification")
     resolved_count = sum(1 for p in state["work_packages"] if p.get("status") == "resolved")
-    total_tokens = sum(r["usage"].get("total_tokens", 0) for r in usage_rows)
+    total_tokens = sum(int(r["usage"].get("total_tokens", 0) or 0) for r in usage_rows)
     lines = [
         "### Adversarial PR Review Summary",
         "",
-        "| Verdict | Open | Needs Verification | Resolved | Shards | Total Tokens |",
-        "|---|---:|---:|---:|---:|---:|",
-        f"| `{state['verdict']}` | {open_count} | {verify_count} | {resolved_count} | {len(usage_rows)} | {total_tokens} |",
+        "| Verdict | Coverage | Open | Needs Verification | Resolved | Chunks | Total Tokens |",
+        "|---|---|---:|---:|---:|---:|---:|",
+        f"| `{state['verdict']}` | `{state['coverage']['status']}` | {open_count} | {verify_count} | {resolved_count} | {len(usage_rows)} | {total_tokens} |",
         "",
     ]
     with open(summary_file, "a", encoding="utf-8") as fh:
@@ -388,7 +520,14 @@ def main() -> int:
     parser.add_argument("--agy-bin", default="", help="Optional explicit path to agy executable.")
     parser.add_argument("--model", default="", help="Optional agy --model override.")
     parser.add_argument("--effort", default="", help="Optional agy --effort override.")
-    parser.add_argument("--timeout", type=int, default=300, help="Timeout per shard in seconds.")
+    parser.add_argument("--timeout", type=int, default=300, help="Timeout per chunk in seconds.")
+    parser.add_argument("--concurrency", type=int, default=1, help="Parallel worker calls (keep 1 on free-tier API).")
+    parser.add_argument("--chunk-delay", type=float, default=-1.0, help="Pause between sequential chunks (-1 = 3s with GEMINI_API_KEY else 0).")
+    parser.add_argument("--max-chunks", type=int, default=0, help="Optional cap on chunks reviewed (0 = all; skipped chunks mark coverage partial).")
+    parser.add_argument("--max-retries", type=int, default=2, help="Retries per chunk on transient 429/503/timeout errors.")
+    parser.add_argument("--retry-base-sec", type=float, default=15.0, help="Base exponential backoff delay in seconds.")
+    parser.add_argument("--no-synthesis", action="store_true", help="Skip Stage 2 cross-cutting synthesis pass.")
+    parser.add_argument("--list-models", action="store_true", help="Print live agy models before reviewing.")
     parser.add_argument("--sandbox", action="store_true", help="Pass --sandbox to agy.")
     parser.add_argument("--out", default=".review-artifacts/review-result.json")
     parser.add_argument("--comment-out", default=".review-artifacts/review-comment.md")
@@ -414,32 +553,54 @@ def main() -> int:
             if p.get("status") in ("open", "needs-verification")
         ]
 
-    # Route shards; skip pure 'locales' JSON shard because LocaleParityTests.cs covers it deterministically.
-    shards: dict[str, list[str]] = {
-        k: v for k, v in (manifest.get("shards") or {}).items()
-        if k != "locales" and v
-    }
-    if not shards:
-        merged = merge_results([], prior_state, head_sha)
-        merged["pr_summary"] = "Keine code-relevanten Shards ausser Locales/*.json geaendert (durch LocaleParityTests.cs abgedeckt)."
-        usage_rows: list[dict[str, Any]] = []
+    all_chunks: list[dict[str, Any]] = list(manifest.get("chunks") or [])
+    extra_unreviewed: list[str] = []
+    chunk_errors: list[str] = []
+
+    if args.max_chunks > 0 and len(all_chunks) > args.max_chunks:
+        active_chunks = all_chunks[:args.max_chunks]
+        deferred = all_chunks[args.max_chunks:]
+        for c in deferred:
+            extra_unreviewed.extend(c["files"])
+        chunk_errors.append(
+            f"{len(deferred)} Chunk(s) durch `--max-chunks {args.max_chunks}` zurueckgestellt "
+            f"(die risikoreichsten {len(active_chunks)} wurden zuerst geprueft)."
+        )
+    else:
+        active_chunks = all_chunks
+
+    chunk_delay = args.chunk_delay
+    if chunk_delay < 0:
+        chunk_delay = 3.0 if os.environ.get("GEMINI_API_KEY") else 0.0
+
+    usage_rows: list[dict[str, Any]] = []
+    successful_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    if not active_chunks:
+        merged = merge_results([], prior_state, head_sha, extra_unreviewed)
+        merged["pr_summary"] = "Keine code-relevanten Chunks ausser Locales/*.json und sidfonts-src/ geaendert."
     else:
         agy_bin = find_agy_binary(args.agy_bin)
+        if args.list_models or os.environ.get("GITHUB_ACTIONS") == "true":
+            log_available_models(agy_bin, repo_root)
+
         schema_path = Path(args.schema).resolve()
-        shard_results: list[dict[str, Any]] = []
-        usage_rows = []
-        for shard_name, shard_files in sorted(shards.items()):
-            prompt = build_prompt(
+        all_suspects = manifest.get("suspect_hunks") or []
+
+        def _run_chunk(chunk: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+            file_set = set(chunk["files"])
+            chunk_suspects = [s for s in all_suspects if s.get("file") in file_set]
+            prompt = build_chunk_prompt(
                 manifest_path=args.manifest,
                 agents_md=args.agents_md,
                 skill_md=args.skill,
                 reviewer_md=args.agent_profile,
-                shard_name=shard_name,
-                shard_files=shard_files,
+                chunk=chunk,
+                chunk_suspects=chunk_suspects,
                 open_packages=open_packages,
                 last_reviewed_sha=last_reviewed_sha,
             )
-            result, usage = invoke_agy_shard(
+            res, usage = invoke_agy_once(
                 agy_bin=agy_bin,
                 repo_root=repo_root,
                 prompt=prompt,
@@ -448,16 +609,75 @@ def main() -> int:
                 effort=args.effort,
                 timeout_sec=args.timeout,
                 sandbox=args.sandbox,
+                max_retries=args.max_retries,
+                retry_base_sec=args.retry_base_sec,
             )
-            shard_results.append(result)
-            usage_rows.append({"shard": shard_name, "usage": usage})
-        merged = merge_results(shard_results, prior_state, head_sha)
+            return chunk, res, usage
+
+        if args.concurrency > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
+                future_map = {pool.submit(_run_chunk, chunk): chunk for chunk in active_chunks}
+                for fut in concurrent.futures.as_completed(future_map):
+                    chunk = future_map[fut]
+                    try:
+                        c, res, usage = fut.result()
+                        successful_pairs.append((c, res))
+                        usage_rows.append({"shard": c["id"], "usage": usage})
+                        print(f"[ok] {c['id']} -> {res.get('verdict')} ({usage.get('total_tokens', 0)} tok)")
+                    except Exception as exc:
+                        chunk_errors.append(f"`{chunk['id']}` fehlgeschlagen: {str(exc)[:180]}")
+                        extra_unreviewed.extend(chunk["files"])
+                        print(f"[fail] {chunk['id']}: {exc}")
+        else:
+            for idx, chunk in enumerate(active_chunks):
+                if idx > 0 and chunk_delay > 0:
+                    time.sleep(chunk_delay)
+                try:
+                    c, res, usage = _run_chunk(chunk)
+                    successful_pairs.append((c, res))
+                    usage_rows.append({"shard": c["id"], "usage": usage})
+                    print(f"[ok] {c['id']} -> {res.get('verdict')} ({usage.get('total_tokens', 0)} tok)")
+                except Exception as exc:
+                    chunk_errors.append(f"`{chunk['id']}` fehlgeschlagen: {str(exc)[:180]}")
+                    extra_unreviewed.extend(chunk["files"])
+                    print(f"[fail] {chunk['id']}: {exc}")
+
+        if not successful_pairs:
+            raise RuntimeError(f"All {len(active_chunks)} review chunks failed: {chunk_errors}")
+
+        reviewed_domains = {c["domain"] for c, _ in successful_pairs}
+        if not args.no_synthesis and manifest.get("cross_cutting_needed") and len(reviewed_domains) >= 2:
+            if chunk_delay > 0:
+                time.sleep(chunk_delay)
+            synth_prompt = build_synthesis_prompt(manifest, successful_pairs, open_packages)
+            try:
+                synth_res, synth_usage = invoke_agy_once(
+                    agy_bin=agy_bin,
+                    repo_root=repo_root,
+                    prompt=synth_prompt,
+                    schema_path=schema_path,
+                    model=args.model,
+                    effort=args.effort,
+                    timeout_sec=args.timeout,
+                    sandbox=args.sandbox,
+                    max_retries=args.max_retries,
+                    retry_base_sec=args.retry_base_sec,
+                )
+                successful_pairs.append(({"id": "synthesis", "domain": "cross-cutting"}, synth_res))
+                usage_rows.append({"shard": "synthesis", "usage": synth_usage})
+                print(f"[ok] synthesis -> {synth_res.get('verdict')} ({synth_usage.get('total_tokens', 0)} tok)")
+            except Exception as exc:
+                chunk_errors.append(f"`synthesis` fehlgeschlagen: {str(exc)[:180]}")
+                print(f"[warn] synthesis failed: {exc}")
+
+        usage_rows.sort(key=lambda r: (1 if r["shard"] == "synthesis" else 0, r["shard"]))
+        merged = merge_results([res for _, res in successful_pairs], prior_state, head_sha, extra_unreviewed)
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    comment_body = render_markdown_comment(merged, usage_rows)
+    comment_body = render_markdown_comment(merged, usage_rows, manifest.get("data_summary"), chunk_errors)
     comment_path = Path(args.comment_out)
     comment_path.parent.mkdir(parents=True, exist_ok=True)
     comment_path.write_text(comment_body, encoding="utf-8")
@@ -466,9 +686,9 @@ def main() -> int:
 
     if not args.dry_run and args.repo and args.pr > 0:
         upsert_rolling_comment(args.repo, args.pr, comment_id, comment_body)
-        print(f"Updated rolling PR comment on {args.repo}#{args.pr} (verdict={merged['verdict']}).")
+        print(f"Updated rolling PR comment on {args.repo}#{args.pr} (verdict={merged['verdict']}, coverage={merged['coverage']['status']}).")
     else:
-        print(f"Dry run complete: wrote {out_path} and {comment_path} (verdict={merged['verdict']}).")
+        print(f"Dry run complete: wrote {out_path} and {comment_path} (verdict={merged['verdict']}, coverage={merged['coverage']['status']}).")
     return 0
 
 
