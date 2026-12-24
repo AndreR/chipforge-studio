@@ -36,6 +36,18 @@ You can stack multiple `.sidfont` packs in the SidFont workspace (`+ Stack Pack`
 | :---: | :---: |
 | ![SidFont Visualizer and Tester](docs/screenshots/sidfont_tester.png) | ![SidFont Forge Cluster Map](docs/screenshots/sidfont_forge.png) |
 
+## Video Tutorials
+
+Complete **7-episode tutorial series** (1440p, English narration, chapters, and English `.srt` captions — [YouTube Playlist](https://www.youtube.com/playlist?list=PLG_JnB-Sy5xo)):
+
+1. [Quick Start: Your First C64 SID Song in 5 Minutes](https://youtu.be/8IHQE7Mj9jQ) (`2:51`)
+2. [Project Setup, Hardware Targets & Track Mapping](https://youtu.be/BOnMoFXARXc) (`3:06`)
+3. [Arrangement, Stanzas & Accompaniment Styles](https://youtu.be/O7fOgWtwSYU) (`1:37`)
+4. [Synth Rack, ADSR, Filters, PWM & Tables](https://youtu.be/EHqr1bsd_XU) (`2:12`)
+5. [SidFont Tester, Spectrograms & Forge](https://youtu.be/hdVUEk3kbRU) (`2:17`)
+6. [Timeline, GoatTracker 2 Editor & Monitor Dock](https://youtu.be/UhljYZUI7K8) (`2:17`)
+7. [Tools, Exports, MP4 Videos & CLI Automation](https://youtu.be/oqg5os0-FdQ) (`1:45`)
+
 ## Build and Test from Source
 
 Requires **.NET 10 SDK** and **Rust (`cargo`)** (plus `libasound2-dev pkg-config` on Linux).
