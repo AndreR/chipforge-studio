@@ -1,0 +1,102 @@
+{
+  "id": "episode_07_tools_cli",
+  "badge": "Episode 07",
+  "series": "ChipForge Studio Tutorials",
+  "title": "ChipForge Studio: Tools, Exports, MP4 Videos & CLI Automation",
+  "music_bed": "tools/tutorial_gen/out/audio/w04_clean_2sid.wav",
+  "youtube_description": "Final episode of the ChipForge Studio series: Autotune & DSP settings, external C64 toolchains (gt2reloc, zx02, vsid, GoatTracker 2, Ultimate 64), exporting .sng/.sid/.prg/WAV/MP4, built-in F1 help, and CLI batch workflows.\n\nDemo track: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), source MIDI via Mutopia Project (SchopJ/ermuntre_dich), rendered as Dual-SID MOS 8580 with ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+  "scenes": [
+    {
+      "id": "intro",
+      "type": "title",
+      "chapter_title": "Intro: Tools, Exports & CLI",
+      "headline": "Tools, Exports, MP4 & CLI Automation",
+      "subtitle": "External C64 toolchains, Scope Stage MP4 export, F1 help, and reproducible command-line workflows.",
+      "pills": ["gt2reloc & zx02", "Ultimate 64", "MP4 Export", "ChipForge.Tools"],
+      "preview_image": "tools/tutorial_gen/screenshots/tools_view.png",
+      "lead_s": 1.1,
+      "tail_s": 0.9,
+      "narration": "Welcome to the final episode of the ChipForge Studio series. We will walk through the Tools view, external C64 utilities, exporting audio and Scope Stage videos, and running the exact same engine from the command line."
+    },
+    {
+      "id": "tools_dsp_external",
+      "type": "screenshot",
+      "chapter_title": "Autotune, DSP & External C64 Tools",
+      "chapter_label": "Step 1 / Tools",
+      "headline": "Configure Autotune & External Toolchains",
+      "image": "tools/tutorial_gen/screenshots/tools_view.png",
+      "bullet_times": [0.4, 7.2, 13.8, 20.0],
+      "actions": [
+        { "at": 1.8, "duration": 0.85, "to": [0.30, 0.20], "click": true, "highlight": [0.125, 0.085, 0.498, 0.295], "hold": 6.0, "callout": "Autotune & DSP" },
+        { "at": 13.8, "duration": 0.85, "to": [0.68, 0.19], "click": true, "highlight": [0.505, 0.085, 0.90, 0.295], "hold": 5.8, "callout": "External Tools & U64" },
+        { "at": 20.0, "duration": 0.85, "to": [0.45, 0.365], "click": true, "highlight": [0.125, 0.312, 0.90, 0.41], "hold": 5.5, "callout": "Live CLI Preview" }
+      ],
+      "bullets": [
+        "Autotune & DSP picks an SF2 reference, brightness, and filter routing.",
+        "Auto-detects gt2reloc, zx02, vsid, and GoatTracker 2 on PATH.",
+        "Enter an Ultimate 64 IP to stream tunes straight to real hardware.",
+        "Live CLI Preview updates as you tweak options — click Copy CLI."
+      ],
+      "lower_third": "Leave external tool fields blank to let ChipForge Studio auto-detect them from PATH.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "The Tools view has three panels. Under Autotune and DSP you can point at an SF2 SoundFont, shift global brightness, and choose filter routing between auto, separated, or all. On the right, ChipForge Studio auto-detects gt2reloc, zx02, vsid, and GoatTracker 2 from your system path, and accepts an Ultimate 64 IP address for direct hardware playback. Below that, CLI Preview generates the exact command line for your current settings, ready to copy in one click."
+    },
+    {
+      "id": "exports_cli",
+      "type": "cli",
+      "chapter_title": "Exports & PowerShell CLI Recipes",
+      "chapter_label": "Step 2 / CLI & Export",
+      "headline": "Batch Convert, Audit & Render from PowerShell",
+      "terminal_title": "PowerShell — ChipForge.Tools Common Workflows",
+      "commands": [
+        "# Single-SID conversion with a 5120-byte C64 RAM budget",
+        "> ChipForge.Tools convert song.mid -o song.sng --model 8580 --sids 1",
+        "",
+        "# Dual-SID (8580 + 6581) with stacked .sidfont packs",
+        "> ChipForge.Tools convert song.mid -o song_2sid.sng --sids 2 --sid-models 8580,6581",
+        "",
+        "# Psychoacoustic quality audit + WAV preview render",
+        "> ChipForge.Tools verify-audio song.sng --sid-model 8580 --sid-wav preview.wav",
+        "",
+        "# Inspect .sidfont coverage & median losses",
+        "> ChipForge.Tools sidfont-info Default_GM_8580.sidfont"
+      ],
+      "lower_third": "In the GUI, Export also produces .sng, .sid, .prg, WAV, and 1080p Scope Stage MP4 videos (NVENC).",
+      "lead_s": 0.4,
+      "tail_s": 0.8,
+      "narration": "From the GUI Export menu you can save native SNG files, playable SID and PRG binaries, WAV audio, or render a full Scope Stage MP4 video with optional NVENC hardware encoding. On the command line, ChipForge Tools covers batch MIDI conversion, Dual-SID setups, psychoacoustic audio verification with WAV rendering, and sidfont pack inspection."
+    },
+    {
+      "id": "help_wrap",
+      "type": "audio_demo",
+      "chapter_title": "In-App Help & Final Dual-SID Listen",
+      "chapter_label": "Step 3 / Wrap-Up",
+      "headline": "Press F1 Anywhere for Offline Studio Help",
+      "image": "docs/screenshots/stage_vfd.png",
+      "demo_video": "tools/tutorial_gen/out/audio/w04_clean_2sid_stage.mp4",
+      "keycaps": ["F1", "Space"],
+      "lower_third": "Scope Stage export: \"Ermuntre dich, mein schwacher Geist\" (Johann Schop, 1641) · Dual-SID MOS 8580.",
+      "lead_s": 0.4,
+      "demo_only_s": 10.0,
+      "tail_s": 0.6,
+      "narration": "Whenever you forget a shortcut or tracker FX code, press F1 to open the offline help in ten languages. If you hit a bug or want to suggest a feature, open an issue on GitHub. Thanks for following the series — here are a few more seconds of Dual-SID Scope Stage playback."
+    },
+    {
+      "id": "outro",
+      "type": "outro",
+      "chapter_title": "Series Complete & Links",
+      "headline": "Complete Tutorial Series",
+      "bullets": [
+        "Episodes 1–2 — Quick Start, Project & Tracks",
+        "Episodes 3–4 — Arrangement & Synth Rack",
+        "Episodes 5–6 — SidFont, Timeline & GT2 Tracker",
+        "Episode 7 — Tools, Exports & CLI Automation"
+      ],
+      "subtitle": "github.com/AndreR/chipforge-studio   ·   Releases, docs & issue tracker",
+      "lead_s": 0.5,
+      "tail_s": 1.8,
+      "narration": "All seven episodes, releases, and documentation are linked on GitHub. Enjoy making C64 music with ChipForge Studio."
+    }
+  ]
+}

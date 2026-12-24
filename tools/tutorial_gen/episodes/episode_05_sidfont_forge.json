@@ -1,0 +1,130 @@
+{
+  "id": "episode_05_sidfont_forge",
+  "badge": "Episode 05",
+  "series": "ChipForge Studio Tutorials",
+  "title": "ChipForge Studio: SidFont Tester, Spectrograms & Forge",
+  "music_bed": "tools/tutorial_gen/out/audio/w04_clean_2sid.wav",
+  "youtube_description": "Complete walkthrough of the SidFont Tester and SidFont Forge in ChipForge Studio: stacking packs, .ins import/export, tier matrices, SF2 vs. live SID spectrograms, auditioning, and building custom .sidfont packs.\n\nDemo track: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), source MIDI via Mutopia Project (SchopJ/ermuntre_dich), rendered as Dual-SID MOS 8580 with ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+  "scenes": [
+    {
+      "id": "intro",
+      "type": "title",
+      "chapter_title": "Intro: .sidfont Ecosystem",
+      "headline": "SidFont Tester & Forge",
+      "subtitle": "Inspect pre-tuned SID patches, read ERB spectrograms, stack packs, and build your own.",
+      "pills": [".sidfont v2", "ERB Spectrograms", "1x / 2x / 4x", "SidFont Forge"],
+      "preview_image": "tools/tutorial_gen/screenshots/sidfont_view.png",
+      "lead_s": 1.1,
+      "tail_s": 0.9,
+      "narration": "This episode covers the SidFont Tester and SidFont Forge. A sidfont pack maps General MIDI instruments to pre-tuned C64 patches across pitch registers, durations, and velocities so MIDI conversions stay musical out of the box."
+    },
+    {
+      "id": "sidfont_toolbar",
+      "type": "screenshot",
+      "chapter_title": "Pack Management & Tier Matrix",
+      "chapter_label": "Step 1 / Matrix",
+      "headline": "Load, Stack Packs & Read the Tier Matrix",
+      "image": "tools/tutorial_gen/screenshots/sidfont_view.png",
+      "bullet_times": [0.4, 7.2, 13.8, 20.0],
+      "actions": [
+        { "at": 1.8, "duration": 0.85, "to": [0.30, 0.068], "click": true, "highlight": [0.14, 0.052, 0.49, 0.082], "hold": 5.0, "callout": "Pack & .ins Actions" },
+        { "at": 7.2, "duration": 0.85, "to": [0.10, 0.30], "click": true, "highlight": [0.04, 0.125, 0.17, 0.72], "hold": 5.2, "callout": "GM Program Browser" },
+        { "at": 13.8, "duration": 0.85, "to": [0.36, 0.20], "click": true, "highlight": [0.19, 0.135, 0.565, 0.29], "hold": 5.5, "callout": "Register × Velocity Matrix" },
+        { "at": 20.0, "duration": 0.85, "to": [0.36, 0.44], "click": true, "highlight": [0.19, 0.31, 0.725, 0.595], "hold": 4.8, "callout": "1V / 2V / Multi-SID Tiers" }
+      ],
+      "bullets": [
+        "Open .sidfont, stack packs, import/export .ins, or send to Forge.",
+        "Search the left browser by GM program, name, or category.",
+        "Matrix maps Low/Mid/High × Soft/Mid/Hard with exact loss scores.",
+        "Rows compare 1V Mono, Same-Chip 2V/3V, and Cross-SID stereo."
+      ],
+      "lower_third": "Shown here: GM 000 Acoustic Grand Piano — Total Loss 1.342, 29 bytes (MOS 8580).",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "The top toolbar handles pack files: open a sidfont, stack extra packs on top, import or export classic GoatTracker dot ins instruments, or jump straight to Optimize in Forge. Pick any program in the browser on the left to inspect its matrix. Each cell pairs register and velocity with a perceptual loss score, and the tier table below lets you compare compact one-voice fits against richer same-chip and cross-SID stereo layers."
+    },
+    {
+      "id": "sidfont_spectrograms",
+      "type": "screenshot",
+      "chapter_title": "Spectrograms, Envelope & Auditioning",
+      "chapter_label": "Step 2 / Audit",
+      "headline": "Compare SF2 Reference vs. Live SID",
+      "image": "tools/tutorial_gen/screenshots/sidfont_view.png",
+      "bullet_times": [0.4, 7.8, 14.5, 20.2],
+      "actions": [
+        { "at": 2.0, "duration": 0.85, "to": [0.85, 0.21], "click": true, "highlight": [0.735, 0.13, 0.99, 0.295], "hold": 6.0, "callout": "SF2 Ref / Live SID / Diff" },
+        { "at": 7.8, "duration": 0.85, "to": [0.85, 0.345], "click": true, "highlight": [0.735, 0.30, 0.99, 0.39], "hold": 5.2, "callout": "RMS Envelope" },
+        { "at": 14.5, "duration": 0.85, "to": [0.85, 0.45], "click": true, "highlight": [0.735, 0.40, 0.99, 0.51], "hold": 4.8, "callout": "Register Breakdown" },
+        { "at": 20.2, "duration": 0.85, "to": [0.30, 0.775], "click": true, "highlight": [0.175, 0.758, 0.56, 0.792], "hold": 4.8, "callout": "Audition & A/B Bar" }
+      ],
+      "bullets": [
+        "Three ERB spectrograms show SF2 Ref, Live SID, and their Diff.",
+        "RMS Envelope compares attack, decay, and release contours.",
+        "Layer readout prints exact byte size, ADSR, PWM, and filter.",
+        "Bottom bar runs SID-Note, SF2 Ref, A/B, Chord, and Matrix Demo."
+      ],
+      "lower_third": "Speed A/B toggles (1x / 2x / 4x) let you hear how multispeed affects timbre immediately.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "On the right, three ERB spectrograms let you verify timbre visually: the SoundFont reference, the live reSID-fp render, and their difference heatmap. Below that, the RMS envelope checks loudness shape from attack through release, and the layer panel lists exact hardware bytes. At the bottom, click SID-Note, SF2 Ref, or A/B to listen side by side, test chords and melodies, or switch multispeed between 1x, 2x, and 4x."
+    },
+    {
+      "id": "sidfont_detail",
+      "type": "screenshot",
+      "chapter_title": "Detail View: Full Spectrograms & 24-Band ERB",
+      "chapter_label": "Step 3 / Detail View",
+      "headline": "Inspect Full-Size ERB Spectrograms & Spectrum",
+      "image": "tools/tutorial_gen/screenshots/sidfont_detail_view.png",
+      "bullet_times": [0.4, 5.8, 11.4, 16.5],
+      "actions": [
+        { "at": 1.8, "duration": 0.85, "to": [0.46, 0.068], "click": true, "highlight": [0.438, 0.052, 0.496, 0.082], "hold": 4.2, "callout": "Detail View Toggle" },
+        { "at": 5.8, "duration": 0.85, "to": [0.42, 0.14], "click": true, "highlight": [0.185, 0.125, 0.99, 0.156], "hold": 4.8, "callout": "Tier Tabs & Register/Dur/Vel" },
+        { "at": 11.4, "duration": 0.85, "to": [0.55, 0.28], "click": true, "highlight": [0.185, 0.165, 0.99, 0.39], "hold": 4.8, "callout": "Full ERB Heatmaps (30 Hz–10.8 kHz)" },
+        { "at": 16.5, "duration": 0.85, "to": [0.78, 0.48], "click": true, "highlight": [0.60, 0.395, 0.99, 0.565], "hold": 4.8, "callout": "24-Band ERB Spectrum" }
+      ],
+      "bullets": [
+        "Click Detail View to expand spectrograms to full width.",
+        "Switch tiers (Minimal to Cross-SID 6V) and mid/long/mid cells.",
+        "Inspect 30 Hz–10.8 kHz heatmaps and red/blue diff bands.",
+        "24-Band ERB Spectrum compares SF2 vs. SID averages."
+      ],
+      "lower_third": "Shown here: GM 000 Acoustic Grand Piano · Filtered 1V · Δ20.5 dB · r = 58% · Total Loss 1.342.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Click Detail View in the top toolbar to expand everything to full width. Along the top strip you switch between Minimal, Compact, Dry 1V, Filtered 1V, and multi-SID tiers, plus register, duration, and velocity selectors on the right. The larger heatmaps span 30 Hertz to 10.8 kilohertz, making missing harmonics or extra fizz easy to spot in blue and red. Underneath, the 24-band ERB spectrum compares the averaged SoundFont energy directly against the SID patch."
+    },
+    {
+      "id": "sidfont_forge",
+      "type": "screenshot",
+      "chapter_title": "Building Custom Packs in SidFont Forge",
+      "chapter_label": "Step 4 / Forge",
+      "headline": "Build & Re-Tune Custom .sidfont Packs",
+      "image": "docs/screenshots/sidfont_forge.png",
+      "bullet_times": [0.4, 5.8, 11.2, 16.5],
+      "bullets": [
+        "Point Forge at any SF2 SoundFont and choose 8580 or 6581.",
+        "Pick multispeed (1x, 2x, 4x) and quality effort tier.",
+        "Runs parallel workers on the native Rust + CUDA engine.",
+        "Resumable builds keep progress safely across long runs."
+      ],
+      "lower_third": "Most users can stay on default packs — open Forge when you want custom sound banks.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "When you want to build your own pack from a SoundFont or re-tune specific outliers, open SidFont Forge. Choose your SF2 file, chip revision, multispeed profile, and effort tier, then let the parallel Rust and CUDA optimizer work through selected programs or drums. Builds are fully resumable, so you can pause and continue anytime."
+    },
+    {
+      "id": "outro",
+      "type": "outro",
+      "chapter_title": "Next Episode: Timeline & GT2 Tracker",
+      "headline": "Coming Up Next",
+      "bullets": [
+        "Episode 6 — Timeline, GoatTracker 2 & Scope Stage",
+        "Episode 7 — Tools, Exports, MP4 & CLI Automation"
+      ],
+      "subtitle": "Downloads, docs, and issues: github.com/AndreR/chipforge-studio",
+      "lead_s": 0.5,
+      "tail_s": 1.6,
+      "narration": "That covers the SidFont Tester and Forge. In Episode 6 we will go deep into the Timeline, the full GoatTracker 2 pattern editor, and the Monitor Dock and Scope Stage. See you there."
+    }
+  ]
+}
