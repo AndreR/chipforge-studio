@@ -1,0 +1,171 @@
+{
+  "id": "episode_01_quickstart",
+  "badge": "Episode 01",
+  "series": "ChipForge Studio Tutorials",
+  "title": "ChipForge Studio Quick Start: Your First C64 SID Song in 5 Minutes",
+  "music_bed": "tools/tutorial_gen/out/audio/w04_clean_2sid.wav",
+  "youtube_description": "A direct walkthrough of ChipForge Studio: loading a MIDI or SNG file, inspecting voices on the Scope Stage, editing patterns in the GoatTracker 2 tracker, picking .sidfont instruments, and exporting from the GUI or CLI.\n\nDemo track: \"Ermuntre dich, mein schwacher Geist\" — Johann Schop (1641), source MIDI via Mutopia Project (SchopJ/ermuntre_dich), rendered as Dual-SID MOS 8580 with ChipForge Studio.\nGitHub: https://github.com/AndreR/chipforge-studio",
+  "scenes": [
+    {
+      "id": "intro",
+      "type": "title",
+      "chapter_title": "Intro: What is ChipForge Studio?",
+      "headline": "Your First C64 SID Song in 5 Minutes",
+      "subtitle": "MIDI-to-SID conversion, multi-SID mixing, and GoatTracker 2 editing in one desktop tool.",
+      "pills": ["Single / Dual / Triple SID", "MOS 8580 & 6581", ".sidfont v2", "GT2 Tracker"],
+      "preview_image": "docs/screenshots/stage_vfd.png",
+      "lead_s": 1.2,
+      "tail_s": 1.0,
+      "narration": "This is ChipForge Studio, a Commodore 64 MIDI converter, multi-SID workstation, and GoatTracker 2 editor. There are a lot of panels on screen at first launch, so in this video we will go through the core views in order and get a playable C64 tune out at the end."
+    },
+    {
+      "id": "scope_stage",
+      "type": "audio_demo",
+      "chapter_title": "Workspace Overview & Scope Stage",
+      "chapter_label": "Step 1 / Workspace",
+      "headline": "Hear & See Every SID Voice in Real Time",
+      "window_caption": "ChipForge Studio — VFD Scope Stage",
+      "image": "docs/screenshots/stage_vfd.png",
+      "demo_video": "tools/tutorial_gen/out/audio/w04_clean_2sid_stage.mp4",
+      "keycaps": ["Space", "F1"],
+      "lower_third": "Scope Stage export: \"Ermuntre dich, mein schwacher Geist\" (Johann Schop, 1641) · Dual-SID MOS 8580.",
+      "lead_s": 0.4,
+      "demo_only_s": 14.0,
+      "tail_s": 0.6,
+      "narration": "Open one of the built-in example projects, or drop a MIDI or SNG file straight into the window. Press Space to play. The VFD Scope Stage draws all three hardware voices per SID chip live, including pulse width and filter activity. You can solo or mute individual voices, and F1 opens the offline help in ten languages. Here is a quick listen to a dual-SID piano piece rendered with a sidfont pack."
+    },
+    {
+      "id": "timeline",
+      "type": "screenshot",
+      "chapter_title": "Timeline & Piano Roll Overview",
+      "chapter_label": "Step 2 / Timeline",
+      "headline": "Inspect Your Song Structure in the Timeline",
+      "window_caption": "ChipForge Studio — Timeline & Piano Roll",
+      "image": "docs/screenshots/timeline_pianoroll.png",
+      "bullet_times": [0.4, 14.2, 17.8, 7.5],
+      "actions": [
+        { "at": 7.4, "duration": 0.85, "to": [0.34, 0.025], "click": true, "highlight": [0.28, 0.006, 0.41, 0.044], "hold": 5.2, "callout": "Hardware & Timing" },
+        { "at": 14.0, "duration": 0.85, "to": [0.26, 0.56], "click": true, "highlight": [0.16, 0.48, 0.62, 0.69], "hold": 5.4, "callout": "Piano Roll Mapping" }
+      ],
+      "bullets": [
+        "All MIDI tracks mapped onto C64 SID channels.",
+        "Spot dense sections, overlaps, and drum hits fast.",
+        "Click any bar to audition changes immediately.",
+        "Switch between Single, Dual, or Triple SID and PAL or NTSC."
+      ],
+      "keycaps": ["Space", "Ctrl+S"],
+      "lower_third": "Tip: Start with Single-SID (8580) for classic C64 compatibility, or Dual-SID for stereo.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "After loading a file, the Timeline view shows how every track was laid out across the available SID voices. At the top you pick your target hardware: MOS 8580 or 6581, PAL or NTSC, and Single, Dual, or Triple SID. Down in the piano roll you can check where dense MIDI chords had to be trimmed to fit three voices per chip."
+    },
+    {
+      "id": "tracker",
+      "type": "screenshot",
+      "chapter_title": "Fine-Tuning in the GoatTracker 2 Editor",
+      "chapter_label": "Step 3 / Tracker",
+      "headline": "Edit Patterns & FX Like a Classic C64 Musician",
+      "window_caption": "ChipForge Studio — GT2 Tracker Editor",
+      "image": "docs/screenshots/tracker_editor.png",
+      "bullet_times": [0.4, 7.2, 12.8, 17.2],
+      "actions": [
+        { "at": 3.0, "duration": 0.85, "to": [0.38, 0.38], "click": true, "highlight": [0.21, 0.18, 0.65, 0.68], "hold": 4.8, "callout": "Pattern Editor (V1–V3)" },
+        { "at": 9.2, "duration": 0.85, "to": [0.88, 0.25], "click": true, "highlight": [0.79, 0.18, 0.99, 0.44], "hold": 4.2, "callout": "SID Instruments" }
+      ],
+      "bullets": [
+        "GoatTracker 2-compatible pattern and orderlist editor.",
+        "Adjust notes, instruments, vibrato, and filter commands.",
+        "Live C64 RAM usage readout for real hardware limits.",
+        "Saves native .sng files directly readable by GT2."
+      ],
+      "keycaps": ["Tab", "Ctrl+Z"],
+      "lower_third": "All edits stay GoatTracker 2 compatible — export .sng, .sid, or .prg directly.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "If you want row-level control, switch to the Tracker view. It is a GoatTracker 2 compatible pattern and orderlist editor. You can change individual notes, swap instruments from the list on the right, tune vibrato or filter sweeps, and watch the exact C64 RAM budget at the top so the song still fits on real hardware."
+    },
+    {
+      "id": "sidfont_tester",
+      "type": "screenshot",
+      "chapter_title": "Auditioning Sounds with .sidfont Packs",
+      "chapter_label": "Step 4 / .sidfont",
+      "headline": "Pick Authentic Instruments with the SidFont Tester",
+      "window_caption": "ChipForge Studio — SidFont Tester",
+      "image": "docs/screenshots/sidfont_tester.png",
+      "bullet_times": [0.4, 6.2, 11.4, 15.6],
+      "actions": [
+        { "at": 8.2, "duration": 0.85, "to": [0.14, 0.24], "click": true, "highlight": [0.05, 0.22, 0.22, 0.265], "hold": 3.2, "callout": "GM Instrument" },
+        { "at": 11.6, "duration": 0.85, "to": [0.78, 0.24], "click": true, "highlight": [0.65, 0.13, 0.985, 0.365], "hold": 3.8, "callout": "SF2 vs. Live SID Spectrograms" },
+        { "at": 15.8, "duration": 0.8, "to": [0.26, 0.74], "click": true, "highlight": [0.228, 0.718, 0.295, 0.765], "hold": 3.5, "callout": "Audition Patch" }
+      ],
+      "bullets": [
+        "Maps General MIDI programs to pre-tuned C64 SID patches.",
+        "Compare SF2 reference vs. live SID spectrograms per tier.",
+        "Stack packs or switch between 1x, 2x, and 4x multispeed.",
+        "Pre-built packs included for both 8580 and 6581."
+      ],
+      "lower_third": "Default .sidfont packs ship with every release — no patch programming required.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Instrument sounds come from sidfont packs. Each pack maps General MIDI programs to pre-tuned SID patches for different registers, durations, and velocities. In the SidFont Tester you can pick a program on the left, compare its SF2 reference spectrogram against the live SID render on the right, and click SID-Note at the bottom to audition the patch."
+    },
+    {
+      "id": "sidfont_forge",
+      "type": "screenshot",
+      "chapter_title": "Customizing Instruments in SidFont Forge",
+      "chapter_label": "Step 5 / Forge",
+      "headline": "Build or Tune Your Own .sidfont Packs",
+      "window_caption": "ChipForge Studio — SidFont Forge",
+      "image": "docs/screenshots/sidfont_forge.png",
+      "bullet_times": [0.4, 3.6, 6.8, 10.6],
+      "bullets": [
+        "Optional tool for building or re-tuning custom sound banks.",
+        "Optimizes selected patches against any SF2 SoundFont.",
+        "Backed by the native Rust and CUDA reSID-fp engine.",
+        "Not needed on day one — default packs cover General MIDI."
+      ],
+      "lower_third": "You can skip SidFont Forge until you want to tune custom instruments.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "SidFont Forge is where custom packs get built. It runs the native Rust and CUDA reSID-fp optimizer against any SoundFont you point it at. If you just want to convert songs and edit them in the tracker, you can ignore Forge completely and use the default packs."
+    },
+    {
+      "id": "cli_export",
+      "type": "cli",
+      "chapter_title": "Exporting & Fast CLI Automation",
+      "chapter_label": "Step 6 / Export & CLI",
+      "headline": "Export to C64 & Automate Conversions from the CLI",
+      "terminal_title": "PowerShell — ChipForge.Tools CLI Examples",
+      "commands": [
+        "# Convert a MIDI file to a Single-SID (MOS 8580) song",
+        "> ChipForge.Tools convert song.mid -o song.sng --model 8580 --sids 1",
+        "",
+        "# Dual-SID (8580 + 6581) with stacked .sidfont pack",
+        "> ChipForge.Tools convert song.mid -o song_dual.sng --sids 2 --sid-models 8580,6581 --sidfont Default_GM_8580.sidfont",
+        "",
+        "# Render a quick psychoacoustic quality check + WAV preview",
+        "> ChipForge.Tools verify-audio song.sng --sid-model 8580 --sid-wav preview.wav"
+      ],
+      "lower_third": "Prefer the GUI? Export .sng, .sid, .prg, WAV, or Scope Stage MP4 directly from the app.",
+      "lead_s": 0.4,
+      "tail_s": 0.8,
+      "narration": "When the song is ready, export it from the GUI as an SNG, SID, PRG, WAV, or a Scope Stage MP4 video. For batch conversions or automated checks, ChipForge Tools runs the same engine from the command line, using the flags shown here."
+    },
+    {
+      "id": "outro",
+      "type": "outro",
+      "chapter_title": "Wrap-Up & Next Episodes",
+      "headline": "Coming Up Next in This Series",
+      "bullets": [
+        "Episode 2 — MIDI Mapping, Voice Allocation & C64 RAM Budgets",
+        "Episode 3 — Arrangement, Arpeggios & Accompaniment Styles",
+        "Episode 4 — Synth Editing & Building .sidfont Packs",
+        "Episode 5 — Timeline & GoatTracker 2 Workflow"
+      ],
+      "subtitle": "Downloads, docs, and issues: github.com/AndreR/chipforge-studio",
+      "lead_s": 0.5,
+      "tail_s": 1.8,
+      "narration": "That covers the basic layout and workflow of ChipForge Studio. Releases and documentation are on GitHub, linked in the description below. In the next episode we will look closely at voice allocation, multi-SID setups, and fitting larger MIDI files into a C64 RAM budget. See you there."
+    }
+  ]
+}
