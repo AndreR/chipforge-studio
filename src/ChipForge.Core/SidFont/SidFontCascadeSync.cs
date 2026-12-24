@@ -160,8 +160,8 @@ public static class SidFontCascadeSync
         ArgumentNullException.ThrowIfNull(sourceFont);
         ArgumentNullException.ThrowIfNull(targetFont);
 
-        int sourceMs = sourceFont.Manifest.Multispeed;
-        int targetMs = targetFont.Manifest.Multispeed;
+        int sourceMs = sourceFont.GetActiveMultispeed();
+        int targetMs = targetFont.GetActiveMultispeed();
         int ratio = ValidateRatio(sourceMs, targetMs);
         if (ratio <= 1)
             throw new ArgumentException(
@@ -643,8 +643,8 @@ public static class SidFontCascadeSync
         ArgumentNullException.ThrowIfNull(targetFont);
         ArgumentNullException.ThrowIfNull(reevaluator);
 
-        int sourceMs = sourceFont.Manifest.Multispeed;
-        int targetMs = targetFont.Manifest.Multispeed;
+        int sourceMs = sourceFont.GetActiveMultispeed();
+        int targetMs = targetFont.GetActiveMultispeed();
         int ratio = ValidateDownscaleRatio(sourceMs, targetMs);
         if (ratio <= 1)
             throw new ArgumentException(

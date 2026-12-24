@@ -1009,15 +1009,20 @@ public sealed class SidFontWorkflowTests : IDisposable
             Assert.True(PreviewAudioService.GetStatus().IsPlaying);
 
             var tl = PreviewAudioService.LastPreviewTimeline;
+            var oboeL0Ids = PreviewAudioService.LastSidInstruments
+                .Where(i => i.Id == oboeId || i.BakedFromInstId == oboeId)
+                .Select(i => i.Id)
+                .ToHashSet();
+            oboeL0Ids.Add(oboeId);
             var oboeSubIds = PreviewAudioService.LastSidInstruments
                 .Where(i => i.Id == oboeSubId || i.BakedFromInstId == oboeSubId)
                 .Select(i => i.Id)
                 .ToHashSet();
             oboeSubIds.Add(oboeSubId);
-            int oboeL0 = tl.Count(n => n.SidInstId == oboeId);
+            int oboeL0 = tl.Count(n => oboeL0Ids.Contains(n.SidInstId));
             int oboeL1 = tl.Count(n => oboeSubIds.Contains(n.SidInstId));
             Assert.Contains(tl, n => n.SidInstId == violinId);
-            Assert.True(oboeL0 >= 30, $"Expected >=30 Oboe L0 (#{oboeId}) notes, got {oboeL0}");
+            Assert.True(oboeL0 >= 30, $"Expected >=30 Oboe L0 (#{oboeId}, incl. baked/dry variants) notes, got {oboeL0}");
             Assert.True(oboeL1 >= 30, $"Expected >=30 Oboe L1 (#{oboeSubId}) notes (including slurs), got {oboeL1}");
 
             // Step 6c: Deleting Oboe makes slot audition fail validation consistently with full Play

@@ -2179,15 +2179,18 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         ActiveProfile = SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs),
                     };
 
-                if (targetFont.Manifest.Multispeed <= baseFont.Manifest.Multispeed)
-                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeSyncMultispeedError", targetFont.Manifest.Multispeed, baseFont.Manifest.Multispeed));
+                int targetMs = targetFont.GetActiveMultispeed();
+                int baseMs = baseFont.GetActiveMultispeed();
+                string targetChip = SidFontManifest.ParseProfileKey(targetFont.ResolveActiveProfile()).Chip;
+                if (targetMs <= baseMs)
+                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeSyncMultispeedError", targetMs, baseMs));
 
                 Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator =
                     !string.IsNullOrWhiteSpace(sf2) && File.Exists(sf2)
                         ? SidFontBuilderService.CreateCascadeReevaluator(
                             sf2,
-                            targetFont.Manifest.PrimaryChip,
-                            targetFont.Manifest.Multispeed)
+                            targetChip,
+                            targetMs)
                         : null;
 
                 var syncResult = SidFontCascadeSync.SyncFromLowerMultispeed(
@@ -2311,14 +2314,16 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         ActiveProfile = SidFontManifest.BuildProfileKey(selectedChip, effectiveTargetMs),
                     };
 
-                if (sourceFont.Manifest.Multispeed <= targetFont.Manifest.Multispeed ||
-                    sourceFont.Manifest.Multispeed % targetFont.Manifest.Multispeed != 0)
-                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeBackportMultispeedError", sourceFont.Manifest.Multispeed, targetFont.Manifest.Multispeed));
+                int sourceMs = sourceFont.GetActiveMultispeed();
+                int targetMs = targetFont.GetActiveMultispeed();
+                string targetChip = SidFontManifest.ParseProfileKey(targetFont.ResolveActiveProfile()).Chip;
+                if (sourceMs <= targetMs || sourceMs % targetMs != 0)
+                    return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeBackportMultispeedError", sourceMs, targetMs));
 
                 var reevaluator = SidFontBuilderService.CreateCascadeReevaluator(
                     sf2,
-                    targetFont.Manifest.PrimaryChip,
-                    targetFont.Manifest.Multispeed);
+                    targetChip,
+                    targetMs);
 
                 var syncResult = SidFontCascadeSync.SyncFromHigherMultispeed(
                     sourceFont,

@@ -302,19 +302,28 @@ pub unsafe extern "C" fn chipforge_eval_quality_profile(
     gate_sec: f32,
     out_profile: *mut NativeQualityProfile,
 ) -> i32 {
-    if cand_ptr.is_null() || ref_ptr.is_null() || out_profile.is_null() {
-        return -1;
-    }
-    if len < 64 {
-        return -2;
-    }
-    let cand = std::slice::from_raw_parts(cand_ptr, len);
-    let ref_w = std::slice::from_raw_parts(ref_ptr, len);
-    let Some(profile) = eval_quality_profile(cand, ref_w, sample_rate, gate_sec) else {
-        return -2;
-    };
-    *out_profile = profile;
-    0
+    crate::ffi_guard(-99, std::panic::AssertUnwindSafe(|| {
+        if cand_ptr.is_null() || ref_ptr.is_null() || out_profile.is_null() {
+            return -1;
+        }
+        if len < 64 {
+            return -2;
+        }
+        let Some(cand) = crate::slice_from_raw_checked(cand_ptr, len) else {
+            return -1;
+        };
+        let Some(ref_w) = crate::slice_from_raw_checked(ref_ptr, len) else {
+            return -1;
+        };
+        let Some(out_slice) = crate::slice_from_raw_mut_checked(out_profile, 1) else {
+            return -1;
+        };
+        let Some(profile) = eval_quality_profile(cand, ref_w, sample_rate, gate_sec) else {
+            return -2;
+        };
+        out_slice[0] = profile;
+        0
+    }))
 }
 
 #[cfg(test)]

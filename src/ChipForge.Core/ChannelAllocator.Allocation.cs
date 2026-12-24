@@ -1769,9 +1769,9 @@ public static partial class ChannelAllocator
                             polySpillCount++;
                         ClearReleaseTail(tCh, r);
                         static bool IsLeadRole(int chIdx, int? prefCh) =>
-                            prefCh is { } pc ? pc is 0 or 3 : chIdx == 0;
+                            prefCh is { } pc ? pc is 0 or 3 or 6 : (chIdx % 3) == 0;
                         static bool IsBassRole(int chIdx, int? prefCh) =>
-                            prefCh is { } pc ? pc is 2 or 5 : chIdx == 2;
+                            prefCh is { } pc ? pc is 2 or 5 or 8 : (chIdx % 3) == 2;
                         bool isLeadVoice = IsLeadRole(tCh, ev.PrefCh);
                         bool isBassVoice = IsBassRole(tCh, ev.PrefCh);
 
@@ -1925,7 +1925,7 @@ public static partial class ChannelAllocator
                                 for (int kla = r + 1; kla < laEnd2; kla++)
                                 {
                                     var laActs = rowActive[kla];
-                                    var laLead = laActs.FirstOrDefault(e => e.PrefCh is 0 or 3);
+                                    var laLead = laActs.FirstOrDefault(e => e.PrefCh is 0 or 3 or 6);
                                     if (laLead is null)
                                         continue;
                                     int laFl = laActs.Count(e => e.Progs.Overlaps(GmPrograms.Flutes));

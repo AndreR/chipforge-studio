@@ -131,7 +131,7 @@ public partial class App : Application
                 {
                     if (!SingleInstanceCoordinator.LaunchNewWindow(fullPath))
                     {
-                        string msg = $"Failed to launch new window for '{Path.GetFileName(fullPath)}'.";
+                        string msg = Loc.Format("OpenExternalNewWindowError", Path.GetFileName(fullPath));
                         main.ViewModel.Log.Append($"ERROR: {msg}");
                         main.ViewModel.ShowToast(Loc.Format("ToastError", msg), 4000);
                     }
