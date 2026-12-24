@@ -233,15 +233,26 @@ def filter_chunks_for_delta(
     all_chunks: list[dict[str, Any]],
     delta_files: set[str],
     open_packages: list[dict[str, Any]],
+    prior_unreviewed: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Keep only chunks touching delta_files or files referenced by open/needs-verification packages."""
+    """Keep chunks touching delta_files, prior_unreviewed files, or open/needs-verification packages.
+
+    If an open package references only files that no longer appear in all_chunks
+    (e.g., deleted or reverted to origin/main), attach a synthetic re-audit chunk
+    so the package can still be evaluated and resolved instead of staying orphaned.
+    """
     open_files: set[str] = {
         str(loc.get("file", "")).replace("\\", "/")
         for pkg in open_packages
         for loc in (pkg.get("locations") or [])
         if loc.get("file")
     }
-    target_files = delta_files | open_files
+    target_files = delta_files | open_files | (prior_unreviewed or set())
+    all_chunk_files: set[str] = {
+        f.replace("\\", "/")
+        for chunk in all_chunks
+        for f in chunk.get("files", [])
+    }
     kept: list[dict[str, Any]] = []
     skipped = 0
     for chunk in all_chunks:
@@ -252,6 +263,31 @@ def filter_chunks_for_delta(
             kept.append(delta_chunk)
         else:
             skipped += 1
+
+    orphaned_packages: list[dict[str, Any]] = []
+    orphan_files: set[str] = set()
+    for pkg in open_packages:
+        pkg_files = [
+            str(loc.get("file", "")).replace("\\", "/")
+            for loc in (pkg.get("locations") or [])
+            if loc.get("file")
+        ]
+        if not pkg_files or not any(f in all_chunk_files for f in pkg_files):
+            orphaned_packages.append(pkg)
+            orphan_files.update(pkg_files)
+
+    if orphaned_packages:
+        kept.append(
+            {
+                "id": "orphaned-open-packages",
+                "domain": "cross-cutting",
+                "files": sorted(orphan_files),
+                "risk_score": 100,
+                "changed_lines": 0,
+                "related_tests": [],
+                "orphaned_packages": orphaned_packages,
+            }
+        )
     return kept, skipped
 
 
@@ -297,12 +333,21 @@ def build_chunk_prompt(
         lines.append("Deterministische Suspect-Hunks in diesem Chunk (JSON, maximal 30):")
         lines.append(json.dumps(chunk_suspects[:MAX_SUSPECTS_IN_CHUNK_PROMPT], ensure_ascii=False))
     if open_packages:
+        orphan_fps = {p.get("fingerprint") for p in (chunk.get("orphaned_packages") or []) if p.get("fingerprint")}
         scoped_open = [
             p for p in open_packages
             if p.get("domain") == chunk["domain"]
+            or p.get("fingerprint") in orphan_fps
             or any(loc.get("file") in chunk_files for loc in (p.get("locations") or []))
         ]
         if scoped_open:
+            if chunk.get("orphaned_packages"):
+                lines.append(
+                    "Hinweis: Die folgenden offenen Pakete verweisen auf Dateien, die nicht mehr im aktuellen "
+                    "PR-Diff-Manifest liegen (z. B. geloescht oder auf die Base-Branch zurueckgesetzt). "
+                    "Pruefe mit `git diff` / `git ls-files`, ob das Problem dadurch behoben ist (`resolved`) "
+                    "oder weiterhin besteht (`still_open` / `needs-verification`)."
+                )
             lines.append("Relevante offene Arbeitspakete aus dem letzten Run (JSON):")
             lines.append(json.dumps(scoped_open, ensure_ascii=False))
     lines.append(
@@ -577,12 +622,14 @@ def merge_results(
 
 def compact_state_for_embed(state: dict[str, Any]) -> dict[str, Any]:
     """Strip verbose prose from the embedded HTML comment state so delta re-audits stay compact."""
+    unreviewed_list = sorted(set(state["coverage"].get("unreviewed_files") or []))
     return {
         "last_reviewed_sha": state["last_reviewed_sha"],
         "verdict": state["verdict"],
         "coverage": {
             "status": state["coverage"]["status"],
-            "unreviewed_count": len(state["coverage"].get("unreviewed_files") or []),
+            "unreviewed_count": len(unreviewed_list),
+            "unreviewed_files": unreviewed_list,
         },
         "work_packages": [
             {
@@ -827,22 +874,36 @@ def main() -> int:
     skipped_unchanged_chunks = 0
 
     if not args.full and last_reviewed_sha:
-        delta_files = get_delta_changed_files(repo_root, last_reviewed_sha, head_sha)
-        if delta_files is not None:
-            delta_chunks, skipped_unchanged_chunks = filter_chunks_for_delta(
-                all_chunks, delta_files, open_packages
-            )
-            review_mode = "delta"
-            delta_mode = True
-            delta_base_sha = last_reviewed_sha
-            all_chunks = delta_chunks
+        prior_cov = (prior_state or {}).get("coverage") or {}
+        prior_cov_status = str(prior_cov.get("status") or "complete")
+        prior_unreviewed: set[str] = {
+            str(f).replace("\\", "/")
+            for f in (prior_cov.get("unreviewed_files") or [])
+            if f
+        }
+        if prior_cov_status != "complete" and not prior_unreviewed:
             print(
-                f"[mode] delta since {last_reviewed_sha[:7]}: "
-                f"{len(delta_files)} changed file(s), {len(open_packages)} open WP(s) -> "
-                f"{len(all_chunks)} active chunk(s), {skipped_unchanged_chunks} unchanged chunk(s) skipped"
+                f"[warn] prior coverage is '{prior_cov_status}' without unreviewed_files list; "
+                "falling back to full review"
             )
         else:
-            print(f"[warn] delta base {last_reviewed_sha[:7]} unavailable locally; falling back to full review")
+            delta_files = get_delta_changed_files(repo_root, last_reviewed_sha, head_sha)
+            if delta_files is not None:
+                delta_chunks, skipped_unchanged_chunks = filter_chunks_for_delta(
+                    all_chunks, delta_files, open_packages, prior_unreviewed
+                )
+                review_mode = "delta"
+                delta_mode = True
+                delta_base_sha = last_reviewed_sha
+                all_chunks = delta_chunks
+                print(
+                    f"[mode] delta since {last_reviewed_sha[:7]}: "
+                    f"{len(delta_files)} changed file(s), {len(prior_unreviewed)} prior unreviewed file(s), "
+                    f"{len(open_packages)} open WP(s) -> "
+                    f"{len(all_chunks)} active chunk(s), {skipped_unchanged_chunks} unchanged chunk(s) skipped"
+                )
+            else:
+                print(f"[warn] delta base {last_reviewed_sha[:7]} unavailable locally; falling back to full review")
     else:
         print(f"[mode] full review: {len(all_chunks)} chunk(s)")
 
