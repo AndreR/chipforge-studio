@@ -39,7 +39,7 @@ LicenseFile={#RepoRoot}\LICENSE
 OutputDir={#OutDir}
 OutputBaseFilename=ChipForgeStudio-Setup-{#MyAppVersion}-{#MyRid}
 SetupIconFile={#RepoRoot}\src\ChipForge.Gui\Assets\chipforge.ico
-UninstallDisplayIcon={app}\gui\{#MyAppExeName}
+UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -156,16 +156,20 @@ Name: "assoc_sng"; Description: "{cm:AssocSng}"; GroupDescription: "{cm:FileAsso
 Name: "assoc_mid"; Description: "{cm:AssocMid}"; GroupDescription: "{cm:FileAssocGroup}"; Flags: unchecked
 Name: "add_cli_path"; Description: "{cm:AddCliPath}"; GroupDescription: "{cm:CliGroup}"
 
+[InstallDelete]
+; Remove obsolete split layout directories left behind when upgrading from v0.1.0-beta
+Type: filesandordirs; Name: "{app}\gui"
+Type: filesandordirs; Name: "{app}\cli"
+
 [Files]
-Source: "{#DistDir}\gui\*"; DestDir: "{app}\gui"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#DistDir}\cli\*"; DestDir: "{app}\cli"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#DistDir}\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\gui\{#MyAppExeName}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\gui\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
 ; Register application in "Open With" for all supported formats
@@ -174,36 +178,36 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".sng"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".mid"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".midi"; ValueData: ""
-Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\gui\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey
 
 ; .chipforge
 Root: HKA; Subkey: "Software\Classes\.chipforge"; ValueType: string; ValueName: ""; ValueData: "ChipForgeStudio.Project"; Flags: uninsdeletevalue; Tasks: assoc_chipforge
 Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Project"; ValueType: string; ValueName: ""; ValueData: "ChipForge Studio Project"; Flags: uninsdeletekey; Tasks: assoc_chipforge
-Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\gui\{#MyAppExeName},0"; Tasks: assoc_chipforge
-Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\gui\{#MyAppExeName}"" ""%1"""; Tasks: assoc_chipforge
+Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: assoc_chipforge
+Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assoc_chipforge
 
 ; .sidfont
 Root: HKA; Subkey: "Software\Classes\.sidfont"; ValueType: string; ValueName: ""; ValueData: "ChipForgeStudio.SidFont"; Flags: uninsdeletevalue; Tasks: assoc_sidfont
 Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.SidFont"; ValueType: string; ValueName: ""; ValueData: "ChipForge SidFont Bank"; Flags: uninsdeletekey; Tasks: assoc_sidfont
-Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.SidFont\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\gui\{#MyAppExeName},0"; Tasks: assoc_sidfont
-Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.SidFont\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\gui\{#MyAppExeName}"" ""%1"""; Tasks: assoc_sidfont
+Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.SidFont\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: assoc_sidfont
+Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.SidFont\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assoc_sidfont
 
 ; .sng (GoatTracker 2)
 Root: HKA; Subkey: "Software\Classes\.sng"; ValueType: string; ValueName: ""; ValueData: "ChipForgeStudio.Sng"; Flags: uninsdeletevalue; Tasks: assoc_sng
 Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Sng"; ValueType: string; ValueName: ""; ValueData: "GoatTracker 2 Song"; Flags: uninsdeletekey; Tasks: assoc_sng
-Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Sng\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\gui\{#MyAppExeName},0"; Tasks: assoc_sng
-Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Sng\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\gui\{#MyAppExeName}"" ""%1"""; Tasks: assoc_sng
+Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Sng\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: assoc_sng
+Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Sng\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assoc_sng
 
 ; .mid / .midi
 Root: HKA; Subkey: "Software\Classes\.mid"; ValueType: string; ValueName: ""; ValueData: "ChipForgeStudio.Midi"; Flags: uninsdeletevalue; Tasks: assoc_mid
 Root: HKA; Subkey: "Software\Classes\.midi"; ValueType: string; ValueName: ""; ValueData: "ChipForgeStudio.Midi"; Flags: uninsdeletevalue; Tasks: assoc_mid
 Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Midi"; ValueType: string; ValueName: ""; ValueData: "MIDI Sequence"; Flags: uninsdeletekey; Tasks: assoc_mid
-Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Midi\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\gui\{#MyAppExeName},0"; Tasks: assoc_mid
-Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Midi\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\gui\{#MyAppExeName}"" ""%1"""; Tasks: assoc_mid
+Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Midi\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: assoc_mid
+Root: HKA; Subkey: "Software\Classes\ChipForgeStudio.Midi\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assoc_mid
 
 [Run]
-Filename: "{app}\gui\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\gui\{#MyAppExeName}"; Flags: nowait; Check: IsRelaunchRequested
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: IsRelaunchRequested
 
 [Code]
 function EnvPathRootKey(): Integer;
@@ -263,12 +267,17 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('add_cli_path') then
-    AddDirToPath(ExpandConstant('{app}\cli'));
+  if CurStep = ssPostInstall then
+  begin
+    // Remove obsolete v0.1.0-beta CLI PATH entry when upgrading to shared {app} layout
+    RemoveDirFromPath(ExpandConstant('{app}\cli'));
+    if WizardIsTaskSelected('add_cli_path') then
+      AddDirToPath(ExpandConstant('{app}'));
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
-    RemoveDirFromPath(ExpandConstant('{app}\cli'));
+    RemoveDirFromPath(ExpandConstant('{app}'));
 end;

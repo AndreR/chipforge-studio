@@ -142,30 +142,28 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Publish CLI & GUI
+      - name: Publish CLI & GUI (shared runtime directory)
         run: |
-          dotnet publish src/ChipForge.Cli/ChipForge.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:Version=${{ steps.meta.outputs.version }} -p:SkipSidFontPack=true -o dist/${{ matrix.rid }}/cli
-          dotnet publish src/ChipForge.Gui/ChipForge.Gui.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:Version=${{ steps.meta.outputs.version }} -p:SkipSidFontPack=true -o dist/${{ matrix.rid }}/gui
+          dotnet publish src/ChipForge.Cli/ChipForge.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:Version=${{ steps.meta.outputs.version }} -p:SkipSidFontPack=true -o dist/${{ matrix.rid }}/app
+          dotnet publish src/ChipForge.Gui/ChipForge.Gui.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:Version=${{ steps.meta.outputs.version }} -p:SkipSidFontPack=true -o dist/${{ matrix.rid }}/app
 
       - name: Bundle Native DSP, SidFonts & Docs
         shell: pwsh
         run: |
           $rustTarget = "${{ matrix.rust_target }}"
           $relPath = if ($rustTarget) { "native/chipforge_dsp/target/$rustTarget/release/${{ matrix.rust_lib }}" } else { "native/chipforge_dsp/target/release/${{ matrix.rust_lib }}" }
-          foreach ($sub in @("cli", "gui")) {
-            $dst = "dist/${{ matrix.rid }}/$sub"
-            Copy-Item $relPath "$dst/${{ matrix.rust_lib }}" -Force
-            if ("${{ matrix.rid }}" -eq "win-x64") {
-              Copy-Item "native/chipforge_dsp/target/release_v3/x86_64-pc-windows-msvc/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v3.dll" -Force
-              Copy-Item "native/chipforge_dsp/target/release_v4/x86_64-pc-windows-msvc/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v4.dll" -Force
-            } elseif ("${{ matrix.rid }}" -eq "linux-x64") {
-              Copy-Item "native/chipforge_dsp/target/release_v3/x86_64-unknown-linux-gnu/release/libchipforge_dsp.so" "$dst/libchipforge_dsp_v3.so" -Force
-              Copy-Item "native/chipforge_dsp/target/release_v4/x86_64-unknown-linux-gnu/release/libchipforge_dsp.so" "$dst/libchipforge_dsp_v4.so" -Force
-            }
-            if (Test-Path "sidfonts") {
-              New-Item -ItemType Directory -Force -Path "$dst/sidfonts" | Out-Null
-              Copy-Item "sidfonts/*.sidfont" "$dst/sidfonts/" -Force
-            }
+          $dst = "dist/${{ matrix.rid }}/app"
+          Copy-Item $relPath "$dst/${{ matrix.rust_lib }}" -Force
+          if ("${{ matrix.rid }}" -eq "win-x64") {
+            Copy-Item "native/chipforge_dsp/target/release_v3/x86_64-pc-windows-msvc/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v3.dll" -Force
+            Copy-Item "native/chipforge_dsp/target/release_v4/x86_64-pc-windows-msvc/release/chipforge_dsp.dll" "$dst/chipforge_dsp_v4.dll" -Force
+          } elseif ("${{ matrix.rid }}" -eq "linux-x64") {
+            Copy-Item "native/chipforge_dsp/target/release_v3/x86_64-unknown-linux-gnu/release/libchipforge_dsp.so" "$dst/libchipforge_dsp_v3.so" -Force
+            Copy-Item "native/chipforge_dsp/target/release_v4/x86_64-unknown-linux-gnu/release/libchipforge_dsp.so" "$dst/libchipforge_dsp_v4.so" -Force
+          }
+          if (Test-Path "sidfonts") {
+            New-Item -ItemType Directory -Force -Path "$dst/sidfonts" | Out-Null
+            Copy-Item "sidfonts/*.sidfont" "$dst/sidfonts/" -Force
           }
           Copy-Item "LICENSE" "dist/${{ matrix.rid }}/LICENSE" -Force
           Copy-Item "README.md" "dist/${{ matrix.rid }}/README.md" -Force
