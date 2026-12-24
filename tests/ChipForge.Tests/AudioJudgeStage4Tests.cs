@@ -34,15 +34,16 @@ public sealed class AudioJudgeStage4Tests
     private static string FindToolsExe()
     {
         string baseDir = AppContext.BaseDirectory;
+        string exeName = OperatingSystem.IsWindows() ? "ChipForge.Tools.exe" : "ChipForge.Tools";
         string? dir = baseDir;
         for (int i = 0; i < 8 && dir is not null; i++)
         {
-            string candidate = Path.Combine(dir, "tools", "ChipForge.Tools", "bin", "Release", "net10.0", "ChipForge.Tools.exe");
+            string candidate = Path.Combine(dir, "tools", "ChipForge.Tools", "bin", "Release", "net10.0", exeName);
             if (File.Exists(candidate))
                 return candidate;
             dir = Directory.GetParent(dir)?.FullName;
         }
-        throw new FileNotFoundException("Could not locate Release ChipForge.Tools.exe from " + baseDir);
+        throw new FileNotFoundException($"Could not locate Release {exeName} from {baseDir}");
     }
 
     private static (int ExitCode, string Stdout, string Stderr) RunTools(params string[] args)
@@ -55,7 +56,7 @@ public sealed class AudioJudgeStage4Tests
             CreateNoWindow = true,
         };
         foreach (string a in args) psi.ArgumentList.Add(a);
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ChipForge.Tools.exe");
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ChipForge.Tools");
         string stdout = proc.StandardOutput.ReadToEnd();
         string stderr = proc.StandardError.ReadToEnd();
         proc.WaitForExit();

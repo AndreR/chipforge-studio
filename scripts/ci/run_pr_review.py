@@ -52,6 +52,51 @@ PRINT_TIMEOUT_RE = re.compile(
     re.IGNORECASE,
 )
 MAX_TRANSIENT_RETRY_DELAY_SEC = 120
+READ_ONLY_PERMISSIONS: dict[str, list[str]] = {
+    "allow": [
+        "read_file(*)",
+        "command(git diff)",
+        "command(git show)",
+        "command(git log)",
+        "command(git status)",
+        "command(git grep)",
+        "command(git rev-parse)",
+        "command(git ls-files)",
+        "command(cat)",
+        "command(head)",
+        "command(tail)",
+        "command(sed)",
+        "command(nl)",
+        "command(wc)",
+        "command(ls)",
+        "command(find)",
+        "command(grep)",
+        "command(rg)",
+        "command(cut)",
+        "command(sort)",
+        "command(uniq)",
+        "command(diff)",
+    ],
+    "deny": [
+        "write_file(*)",
+        "edit_file(*)",
+        "command(rm)",
+        "command(sudo)",
+        "command(curl)",
+        "command(wget)",
+        "command(git push)",
+        "command(git commit)",
+        "command(git reset)",
+        "command(git checkout)",
+    ],
+}
+
+
+def build_agy_settings() -> dict[str, Any]:
+    settings: dict[str, Any] = {"permissions": READ_ONLY_PERMISSIONS}
+    if os.environ.get("GEMINI_API_KEY"):
+        settings["modelProvider"] = "gemini"
+    return settings
 
 
 class DailyQuotaExhaustedError(RuntimeError):
@@ -269,8 +314,7 @@ def invoke_agy_once(
     ]
     if sandbox:
         cmd.append("--sandbox")
-    if os.environ.get("GEMINI_API_KEY"):
-        cmd.extend(["--settings", json.dumps({"modelProvider": "gemini"})])
+    cmd.extend(["--settings", json.dumps(build_agy_settings())])
     if model:
         cmd.extend(["--model", model])
     if effort:
@@ -290,6 +334,7 @@ def invoke_agy_once(
                         "duration_seconds": envelope.get("duration_seconds"),
                         "num_turns": envelope.get("num_turns"),
                         "response_len": len(str(envelope.get("response") or "")),
+                        "denied_actions": envelope.get("denied_actions"),
                         "usage": envelope.get("usage"),
                     }
                     preview = str(envelope.get("response") or "")[:300]
@@ -575,7 +620,7 @@ def main() -> int:
     parser.add_argument("--agy-bin", default="", help="Optional explicit path to agy executable.")
     parser.add_argument("--model", default="", help="Optional agy --model override.")
     parser.add_argument("--effort", default="", help="Optional agy --effort override.")
-    parser.add_argument("--timeout", type=int, default=300, help="Timeout per chunk in seconds.")
+    parser.add_argument("--timeout", type=int, default=600, help="Timeout per chunk in seconds.")
     parser.add_argument("--concurrency", type=int, default=1, help="Parallel worker calls (keep 1 on free-tier API).")
     parser.add_argument("--chunk-delay", type=float, default=-1.0, help="Pause between sequential chunks (-1 = 3s with GEMINI_API_KEY else 0).")
     parser.add_argument("--max-chunks", type=int, default=0, help="Optional cap on chunks reviewed (0 = all; skipped chunks mark coverage partial).")

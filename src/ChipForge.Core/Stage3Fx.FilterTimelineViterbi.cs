@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 
 namespace ChipForge.Core;
@@ -303,9 +304,16 @@ public static partial class Stage3Fx
         Span<sbyte> currVoiceFiltState = stackalloc sbyte[S * 3];
         Span<double> prevVoiceGapTicks = stackalloc double[S * 3];
         Span<double> currVoiceGapTicks = stackalloc double[S * 3];
-        prevVoiceFiltState.Fill(-1);
-        prevVoiceGapTicks.Clear();
-        var back = new byte[n * S];
+        bool useDryFlip = dryFlipPenalty > 0.0;
+        bool useShortGapBonus = shortGapHoldBonus > 0.0;
+        if (useDryFlip)
+        {
+            prevVoiceFiltState.Fill(-1);
+            prevVoiceGapTicks.Clear();
+        }
+        byte[] back = ArrayPool<byte>.Shared.Rent(n * S);
+        try
+        {
 
         // Init t = 0
         var seg0 = segments[0];
@@ -315,7 +323,7 @@ public static partial class Stage3Fx
             prevMasks[s] = m;
             prevCost[s] = ComputeEmissionCost(in seg0, m, invRefDur);
             back[s] = 0;
-            if (dryFlipPenalty > 0.0 && m != 0xFF)
+            if (useDryFlip && m != 0xFF)
             {
                 for (int v = 0; v < 3; v++)
                 {
@@ -327,19 +335,24 @@ public static partial class Stage3Fx
         }
 
         // Forward DP
-        var prevLastNonBypass = new int[S];
-        var currLastNonBypass = new int[S];
-        var prevGapTicks = new double[S];
-        var currGapTicks = new double[S];
-        for (int s = 0; s < S; s++)
-            prevLastNonBypass[s] = s > 0 ? s : 0;
+        Span<int> prevLastNonBypass = stackalloc int[S];
+        Span<int> currLastNonBypass = stackalloc int[S];
+        Span<double> prevGapTicks = stackalloc double[S];
+        Span<double> currGapTicks = stackalloc double[S];
+        if (useShortGapBonus)
+        {
+            for (int s = 0; s < S; s++)
+                prevLastNonBypass[s] = s > 0 ? s : 0;
+        }
 
         var prevSeg = seg0;
         for (int t = 1; t < n; t++)
         {
             var curSeg = segments[t];
             int rowBase = t * S;
-            double segDur = Math.Max(1.0, Math.Max(curSeg.V0.DurationTicks, Math.Max(curSeg.V1.DurationTicks, curSeg.V2.DurationTicks)));
+            double segDur = (useShortGapBonus || useDryFlip)
+                ? Math.Max(1.0, Math.Max(curSeg.V0.DurationTicks, Math.Max(curSeg.V1.DurationTicks, curSeg.V2.DurationTicks)))
+                : 0.0;
             for (int s = 0; s < S; s++)
             {
                 byte curMask = ComputeRoutingMask(in curSeg, s, is6581);
@@ -348,8 +361,11 @@ public static partial class Stage3Fx
                 {
                     currCost[s] = double.PositiveInfinity;
                     back[rowBase + s] = 0;
-                    currLastNonBypass[s] = 0;
-                    currGapTicks[s] = 0.0;
+                    if (useShortGapBonus)
+                    {
+                        currLastNonBypass[s] = 0;
+                        currGapTicks[s] = 0.0;
+                    }
                     continue;
                 }
 
@@ -373,7 +389,7 @@ public static partial class Stage3Fx
                         noteOnSwitchPenalty,
                         modeJumpPenalty,
                         cutoffJumpPenalty);
-                    if (shortGapHoldBonus > 0.0 && s > 0)
+                    if (useShortGapBonus && s > 0)
                     {
                         int effPrevOwner = ps > 0 ? ps : prevLastNonBypass[ps];
                         if (effPrevOwner > 0 && effPrevOwner != s)
@@ -382,7 +398,7 @@ public static partial class Stage3Fx
                             tc += shortGapHoldBonus / (1.0 + gap * 0.25);
                         }
                     }
-                    if (dryFlipPenalty > 0.0)
+                    if (useDryFlip)
                     {
                         for (int v = 0; v < 3; v++)
                         {
@@ -404,28 +420,34 @@ public static partial class Stage3Fx
                             }
                         }
                     }
-                    double c = pc + tc + em;
+                    double c = pc + tc;
                     if (c < best)
                     {
                         best = c;
                         bestPrev = (byte)ps;
-                        if (s > 0)
+                        if (useShortGapBonus)
                         {
-                            bestLastOwner = s;
-                            bestGap = 0.0;
-                        }
-                        else
-                        {
-                            bestLastOwner = ps > 0 ? ps : prevLastNonBypass[ps];
-                            bestGap = (ps > 0 ? 0.0 : prevGapTicks[ps]) + segDur;
+                            if (s > 0)
+                            {
+                                bestLastOwner = s;
+                                bestGap = 0.0;
+                            }
+                            else
+                            {
+                                bestLastOwner = ps > 0 ? ps : prevLastNonBypass[ps];
+                                bestGap = (ps > 0 ? 0.0 : prevGapTicks[ps]) + segDur;
+                            }
                         }
                     }
                 }
-                currCost[s] = best;
+                currCost[s] = double.IsPositiveInfinity(best) ? best : best + em;
                 back[rowBase + s] = bestPrev;
-                currLastNonBypass[s] = bestLastOwner;
-                currGapTicks[s] = bestGap;
-                if (dryFlipPenalty > 0.0 && !double.IsPositiveInfinity(best))
+                if (useShortGapBonus)
+                {
+                    currLastNonBypass[s] = bestLastOwner;
+                    currGapTicks[s] = bestGap;
+                }
+                if (useDryFlip && !double.IsPositiveInfinity(best))
                 {
                     for (int v = 0; v < 3; v++)
                     {
@@ -449,9 +471,12 @@ public static partial class Stage3Fx
             }
             currCost.CopyTo(prevCost);
             currMasks.CopyTo(prevMasks);
-            currLastNonBypass.CopyTo(prevLastNonBypass);
-            currGapTicks.CopyTo(prevGapTicks);
-            if (dryFlipPenalty > 0.0)
+            if (useShortGapBonus)
+            {
+                currLastNonBypass.CopyTo(prevLastNonBypass);
+                currGapTicks.CopyTo(prevGapTicks);
+            }
+            if (useDryFlip)
             {
                 currVoiceFiltState.CopyTo(prevVoiceFiltState);
                 currVoiceGapTicks.CopyTo(prevVoiceGapTicks);
@@ -489,5 +514,10 @@ public static partial class Stage3Fx
         }
 
         return result;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(back);
+        }
     }
 }
