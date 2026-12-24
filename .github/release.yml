@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-release-notes.json
+changelog:
+  exclude:
+    labels:
+      - duplicate
+      - invalid
+      - wontfix
+  categories:
+    - title: "Features & Enhancements"
+      labels:
+        - enhancement
+    - title: "Bug Fixes"
+      labels:
+        - bug
+    - title: "Accessibility"
+      labels:
+        - accessibility
+    - title: "Documentation"
+      labels:
+        - documentation
+    - title: "Other Changes"
+      labels:
+        - "*"
