@@ -14,9 +14,8 @@ trap 'rm -rf "$STAGE"' EXIT
 APP_DIR="$STAGE/dmg/ChipForge Studio.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
-# Copy CLI and GUI publish outputs into Contents/MacOS so shared .NET/native runtime and all .deps.json/.runtimeconfig.json files are present
-cp -a "$DIST_DIR/cli/." "$APP_DIR/Contents/MacOS/"
-cp -a "$DIST_DIR/gui/." "$APP_DIR/Contents/MacOS/"
+# Copy shared CLI and GUI publish output into Contents/MacOS
+cp -a "$DIST_DIR/app/." "$APP_DIR/Contents/MacOS/"
 chmod +x "$APP_DIR/Contents/MacOS/ChipForge.Gui" "$APP_DIR/Contents/MacOS/ChipForge.Cli"
 
 # Generate chipforge.icns from 256px/512px PNG using sips + iconutil

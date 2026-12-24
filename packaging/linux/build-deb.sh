@@ -22,20 +22,18 @@ trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p \
   "$STAGE/DEBIAN" \
-  "$STAGE/opt/chipforge-studio/gui" \
-  "$STAGE/opt/chipforge-studio/cli" \
+  "$STAGE/opt/chipforge-studio" \
   "$STAGE/usr/bin" \
   "$STAGE/usr/share/applications" \
   "$STAGE/usr/share/mime/packages" \
   "$STAGE/usr/share/icons/hicolor/256x256/apps" \
   "$STAGE/usr/share/doc/chipforge-studio"
 
-cp -a "$DIST_DIR/gui/." "$STAGE/opt/chipforge-studio/gui/"
-cp -a "$DIST_DIR/cli/." "$STAGE/opt/chipforge-studio/cli/"
-chmod +x "$STAGE/opt/chipforge-studio/gui/ChipForge.Gui" "$STAGE/opt/chipforge-studio/cli/ChipForge.Cli"
+cp -a "$DIST_DIR/app/." "$STAGE/opt/chipforge-studio/"
+chmod +x "$STAGE/opt/chipforge-studio/ChipForge.Gui" "$STAGE/opt/chipforge-studio/ChipForge.Cli"
 
-ln -s /opt/chipforge-studio/gui/ChipForge.Gui "$STAGE/usr/bin/chipforge-studio"
-ln -s /opt/chipforge-studio/cli/ChipForge.Cli "$STAGE/usr/bin/chipforge"
+ln -s /opt/chipforge-studio/ChipForge.Gui "$STAGE/usr/bin/chipforge-studio"
+ln -s /opt/chipforge-studio/ChipForge.Cli "$STAGE/usr/bin/chipforge"
 
 cp "$REPO_ROOT/packaging/linux/chipforge-studio.desktop" "$STAGE/usr/share/applications/chipforge-studio.desktop"
 cp "$REPO_ROOT/packaging/linux/chipforge-studio.xml" "$STAGE/usr/share/mime/packages/chipforge-studio.xml"
