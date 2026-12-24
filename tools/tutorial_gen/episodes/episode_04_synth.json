@@ -92,6 +92,31 @@
       "narration": "At the bottom you get direct access to GoatTracker 2 tables. The Wavetable sequencer builds arpeggios, waveform switches, and classic noise-to-triangle drum hits, with one-click presets along the top. Next to it, the PTBL, FTBL, and STBL tabs control pulse sweeps, filter sweeps, and speed changes, with decoded timing hints right beside every hex pair. If you need raw register inspection, expand the Expert row underneath."
     },
     {
+      "id": "synth_expert",
+      "type": "screenshot",
+      "chapter_title": "Expert: Raw GT2 Register Hex",
+      "chapter_label": "Step 4 / Expert Hex",
+      "headline": "Raw GoatTracker 2 Register & Pointer Inspection",
+      "image": "tools/tutorial_gen/screenshots/synth_expert_view.png",
+      "bullet_times": [0.4, 5.2, 9.8, 14.5],
+      "actions": [
+        { "at": 1.6, "duration": 0.8, "to": [0.32, 0.735], "click": true, "highlight": [0.192, 0.71, 0.448, 0.758], "hold": 3.4, "callout": "FirstWave (0xFF)" },
+        { "at": 5.2, "duration": 0.8, "to": [0.58, 0.735], "click": true, "highlight": [0.452, 0.71, 0.712, 0.758], "hold": 4.2, "callout": "GateTimer (0x02)" },
+        { "at": 9.8, "duration": 0.8, "to": [0.84, 0.735], "click": true, "highlight": [0.718, 0.71, 0.978, 0.758], "hold": 4.2, "callout": "VibDelay (0x10)" },
+        { "at": 14.5, "duration": 0.8, "to": [0.30, 0.775], "click": true, "highlight": [0.192, 0.758, 0.448, 0.795], "hold": 4.0, "callout": "WtPtr / PtPtr / FtPtr / StPtr" }
+      ],
+      "bullets": [
+        "FirstWave sets the raw initial waveform byte (0xFF = skip).",
+        "GateTimer controls exact gate-off ticks before retrigger.",
+        "VibDelay sets the raw vibrato startup delay in ticks.",
+        "Bottom line prints live table pointers: WT, PT, FT, and ST."
+      ],
+      "lower_third": "Shown here: #01 SF Choir Aahs — FirstWave 0xFF, GateTimer 0x02, VibDelay 0x10, WtPtr:1 PtPtr:1 FtPtr:33 StPtr:5.",
+      "lead_s": 0.4,
+      "tail_s": 0.7,
+      "narration": "Expanding the Expert panel reveals raw GoatTracker 2 register bytes for this instrument. FirstWave overrides the initial waveform byte, GateTimer sets how many ticks before retrigger the gate drops, and VibDelay holds vibrato entry in hex ticks. Underneath, you see the exact live table pointers for wavetable, pulse, filter, and speed tables."
+    },
+    {
       "id": "outro",
       "type": "outro",
       "chapter_title": "Next Episode: SidFont Tester & Forge",
