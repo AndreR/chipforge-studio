@@ -483,7 +483,8 @@ public static partial class Stage3Fx
         {
             if (ftBypassFp is { } cached)
                 return cached;
-            for (int idxB = 0; idxB < ftLRef.Count - 1; idxB++)
+            int bypassLimit = Math.Min(ftLRef.Count - 1, Gt2Constants.MaxTableRows);
+            for (int idxB = 0; idxB < bypassLimit; idxB++)
             {
                 if (ftLRef[idxB] == Gt2Constants.FilterLp && ftRRef[idxB] == 0x00 &&
                     ftLRef[idxB + 1] == Gt2Constants.TableEndJump && ftRRef[idxB + 1] == 0x00)
@@ -799,7 +800,7 @@ public static partial class Stage3Fx
                             }
                         }
                     }
-                    else if (row.Inst == 0 && origCurInst[lc] > 0 && emittedCurInst[lc] != origCurInst[lc])
+                    else if (!isPortaSlur && row.Inst == 0 && origCurInst[lc] > 0 && emittedCurInst[lc] != origCurInst[lc])
                     {
                         // Restore the original filtered instrument if a prior phrase swapped this channel to Dry1v.
                         chRows[ch][r].Inst = (byte)origCurInst[lc];
@@ -1167,7 +1168,7 @@ public static partial class Stage3Fx
                         if (prevInfoTr is not null && curBC != prevInfoTr.SteadyCutoff)
                         {
                             int liveFadeFp = GetOrBuildFadeFp(prevBBase, baseFp, curBC);
-                            if (liveFadeFp > 0)
+                            if (liveFadeFp > 0 && liveFadeFp <= Gt2Constants.MaxTableRows)
                             {
                                 foreach (int cTr in chipChArr)
                                 {
@@ -1861,18 +1862,21 @@ public static partial class Stage3Fx
                             // Prefer channels executing at or after every conflicting FtPtr note-on
                             // in GT2 c0->c1->c2 tick order (a 0x0A on the conflicting channel overrides
                             // its own tick-0 FtPtr) so a non-owner voice cannot silently overwrite $D415-$D418.
-                            foreach (int cFp in chipRevTuple)
+                            if (placedFp > 0 && placedFp <= Gt2Constants.MaxTableRows)
                             {
-                                int lcFp = Array.IndexOf(chipChArr, cFp);
-                                if ((ownerPerNote || needsConflictOverride) && lcFp < maxTriggerLc)
-                                    continue;
-                                if (chRows[cFp][rStart].Cmd == Gt2Constants.CmdNone &&
-                                    (cFp == chipChArr[ownerIdx] || lcFp == maxTriggerLc || !StartsPerNoteFilter(cFp, rStart)))
+                                foreach (int cFp in chipRevTuple)
                                 {
-                                    chRows[cFp][rStart].Cmd = Gt2Constants.CmdSetFilterPtr;
-                                    chRows[cFp][rStart].Data = (byte)placedFp;
-                                    placed = true;
-                                    break;
+                                    int lcFp = Array.IndexOf(chipChArr, cFp);
+                                    if ((ownerPerNote || needsConflictOverride) && lcFp < maxTriggerLc)
+                                        continue;
+                                    if (chRows[cFp][rStart].Cmd == Gt2Constants.CmdNone &&
+                                        (cFp == chipChArr[ownerIdx] || lcFp == maxTriggerLc || !StartsPerNoteFilter(cFp, rStart)))
+                                    {
+                                        chRows[cFp][rStart].Cmd = Gt2Constants.CmdSetFilterPtr;
+                                        chRows[cFp][rStart].Data = (byte)placedFp;
+                                        placed = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -1945,7 +1949,7 @@ public static partial class Stage3Fx
                             if (emitFp == 0)
                                 emitFp = GetOrCreateBypassFp();
 
-                            if (emitFp > 0)
+                            if (emitFp > 0 && emitFp <= Gt2Constants.MaxTableRows)
                             {
                                 foreach (int cFp in chipRevTuple)
                                 {
@@ -2138,7 +2142,7 @@ public static partial class Stage3Fx
             hasAnyFp = rowDesiredFp.Any(fp => fp > 0);
             int r0Fp = initFp > 0 ? initFp : ((totalRows > 0 && hasAnyFp) ? GetOrCreateBypassFp() : 0);
 
-            if (r0Fp > 0)
+            if (r0Fp > 0 && r0Fp <= Gt2Constants.MaxTableRows)
             {
                 bool placedInit = false;
                 foreach (int cFp in chipRevTuple)
@@ -2192,7 +2196,7 @@ public static partial class Stage3Fx
             }
 
             Array.Fill(secFpByRow, initFp);
-            if (r0Fp > 0)
+            if (r0Fp > 0 && r0Fp <= Gt2Constants.MaxTableRows)
                 secTransRows.Add(0);
 
             if (hasAnyFp)
@@ -2238,7 +2242,7 @@ public static partial class Stage3Fx
                         if (onsetOk && stable16)
                         {
                             int fadeFp = GetOrBuildFadeFp(activeFp, candFp);
-                            if (fadeFp > 0)
+                            if (fadeFp > 0 && fadeFp <= Gt2Constants.MaxTableRows)
                             {
                                 bool placedFpSec = false;
                                 (int RTry, bool AllowStealSr)[] searchPlan =
@@ -2452,7 +2456,7 @@ public static partial class Stage3Fx
                     }
                     else
                     {
-                        if (actM != 0 && (actM & baseMask) != 0)
+                        if (actM != 0 && (actM & baseMask) != 0 && baseFp > 0 && baseFp <= Gt2Constants.MaxTableRows)
                         {
                             foreach (int cFp in chipRevTuple.OrderBy(ck => (chRows[ck][r].Note >= Gt2Constants.NoteMin && chRows[ck][r].Note <= Gt2Constants.NoteMax) ? 1 : 0))
                             {

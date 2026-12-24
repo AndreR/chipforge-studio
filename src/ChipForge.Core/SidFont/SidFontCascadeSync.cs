@@ -347,7 +347,7 @@ public static class SidFontCascadeSync
                     }
                     else if (existingTier.IsInherited)
                     {
-                        if (IsPlausibleNewBackport(srcTier, candidate) && candidate.Loss <= existingTier.Loss + 1e-4f)
+                        if (IsPlausibleNewBackport(srcTier, candidate) && SidFontQualityGate.ShouldReplaceTier(existingTier, candidate))
                         {
                             tierByKind[candidate.Kind] = candidate;
                             updatedInherited++;
@@ -424,6 +424,11 @@ public static class SidFontCascadeSync
         string activeProfile = targetFont.ResolveActiveProfile();
         var syncedBank = new SidFontBank { Entries = finalEntries };
         var syncedProfileBanks = PreserveSiblingProfileBanks(targetFont, activeProfile, syncedBank, finalVisuals, hashToIndex);
+        var activeCov = SidFontArchive.ComputeCoverage(finalEntries);
+        var updatedProfileCovs = targetFont.Manifest.ProfileCoverages is { } existingCovs
+            ? new Dictionary<string, SidFontCoverageInfo>(existingCovs, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
+        updatedProfileCovs[activeProfile] = activeCov;
 
         var syncedFile = new SidFontFile
         {
@@ -431,7 +436,8 @@ public static class SidFontCascadeSync
             {
                 FormatVersion = SidFontArchive.FormatVersion,
                 UpdatedUtc = nowUtc,
-                Coverage = SidFontArchive.ComputeCoverage(finalEntries),
+                Coverage = activeCov,
+                ProfileCoverages = updatedProfileCovs,
             },
             Bank = syncedBank,
             Visuals = finalVisuals,
@@ -870,6 +876,11 @@ public static class SidFontCascadeSync
         string activeProfile = targetFont.ResolveActiveProfile();
         var syncedBank = new SidFontBank { Entries = finalEntries };
         var syncedProfileBanks = PreserveSiblingProfileBanks(targetFont, activeProfile, syncedBank, finalVisuals, hashToIndex);
+        var activeCov = SidFontArchive.ComputeCoverage(finalEntries);
+        var updatedProfileCovs = targetFont.Manifest.ProfileCoverages is { } existingCovs
+            ? new Dictionary<string, SidFontCoverageInfo>(existingCovs, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
+        updatedProfileCovs[activeProfile] = activeCov;
 
         var syncedFile = new SidFontFile
         {
@@ -877,7 +888,8 @@ public static class SidFontCascadeSync
             {
                 FormatVersion = SidFontArchive.FormatVersion,
                 UpdatedUtc = nowUtc,
-                Coverage = SidFontArchive.ComputeCoverage(finalEntries),
+                Coverage = activeCov,
+                ProfileCoverages = updatedProfileCovs,
             },
             Bank = syncedBank,
             Visuals = finalVisuals,

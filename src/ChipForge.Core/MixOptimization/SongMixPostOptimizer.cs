@@ -3239,18 +3239,20 @@ public static class SongMixPostOptimizer
         if (dryTwinMap.TryGetValue(origId, out var origDryFb))
             dryTwinMap[clone.Id] = origDryFb;
 
+        bool origStillUsedInPhrase = false;
         foreach (var ev in phrase.Events)
         {
-            if (ev.Trk == trackIndex
-                && ev.R0 >= phrase.StartRow && ev.R0 < phrase.EndRow
-                && eventInstMap.TryGetValue(ev.Id, out int curEvInst)
-                && curEvInst == origId)
+            if (ev.R0 >= phrase.StartRow && ev.R0 < phrase.EndRow
+                && eventInstMap.TryGetValue(ev.Id, out int curEvInst))
             {
-                eventInstMap[ev.Id] = clone.Id;
+                if (ev.Trk == trackIndex && curEvInst == origId)
+                    eventInstMap[ev.Id] = clone.Id;
+                else if (curEvInst == origId)
+                    origStillUsedInPhrase = true;
             }
         }
 
-        if (instPhrases.TryGetValue(origId, out var usedSet))
+        if (!origStillUsedInPhrase && instPhrases.TryGetValue(origId, out var usedSet))
             usedSet.Remove(phrase.Index);
         instPhrases[clone.Id] = [phrase.Index];
         return clone.Id;
@@ -3343,22 +3345,25 @@ public static class SongMixPostOptimizer
                         instruments.Add(pClone);
                         instToTrack[pClone.Id] = v.TrackIndex;
                         instToChip[pClone.Id] = instToChip.GetValueOrDefault(dryParentId, chipIdx);
+                        bool parentStillUsedInPhrase = false;
                         foreach (var ev in phrase.Events)
                         {
-                            if (ev.Trk == v.TrackIndex
-                                && ev.R0 >= phrase.StartRow && ev.R0 < phrase.EndRow
-                                && eventInstMap.TryGetValue(ev.Id, out int curEvInst)
-                                && curEvInst == dryParentId)
+                            if (ev.R0 >= phrase.StartRow && ev.R0 < phrase.EndRow
+                                && eventInstMap.TryGetValue(ev.Id, out int curEvInst))
                             {
-                                eventInstMap[ev.Id] = pClone.Id;
+                                if (ev.Trk == v.TrackIndex && curEvInst == dryParentId)
+                                    eventInstMap[ev.Id] = pClone.Id;
+                                else if (curEvInst == dryParentId)
+                                    parentStillUsedInPhrase = true;
                             }
                         }
-                        parentSet!.Remove(phrase.Index);
+                        if (!parentStillUsedInPhrase)
+                            parentSet!.Remove(phrase.Index);
                         instPhrases[pClone.Id] = [phrase.Index];
                         targetParentId = pClone.Id;
                         foreach (var ov in voices)
                         {
-                            if (ov.InstId == dryParentId)
+                            if (ov.TrackIndex == v.TrackIndex && ov.InstId == dryParentId)
                             {
                                 ov.Inst = pClone;
                                 ov.InstId = pClone.Id;
@@ -3376,7 +3381,22 @@ public static class SongMixPostOptimizer
                     instToChip[dryClone.Id] = chipIdx;
                     dryTwinMap[targetParentId] = dryFb with { DryInstId = dryClone.Id };
 
-                    usedSet.Remove(phrase.Index);
+                    bool origDryStillUsedInPhrase = false;
+                    foreach (var ev in phrase.Events)
+                    {
+                        if (ev.R0 >= phrase.StartRow && ev.R0 < phrase.EndRow
+                            && eventInstMap.TryGetValue(ev.Id, out int curEvInst)
+                            && (curEvInst == origId
+                                || (curEvInst != targetParentId
+                                    && dryTwinMap.TryGetValue(curEvInst, out var otherDt)
+                                    && otherDt.DryInstId == origId)))
+                        {
+                            origDryStillUsedInPhrase = true;
+                            break;
+                        }
+                    }
+                    if (!origDryStillUsedInPhrase)
+                        usedSet.Remove(phrase.Index);
                     instPhrases[dryClone.Id] = [phrase.Index];
                     v.Inst = dryClone;
                     v.InstId = dryClone.Id;
@@ -3414,17 +3434,20 @@ public static class SongMixPostOptimizer
                             instToChip[pClone.Id] = instToChip.GetValueOrDefault(parentId, chipIdx);
                             if (dryTwinMap.TryGetValue(parentId, out var origParentDryFb))
                                 dryTwinMap[pClone.Id] = origParentDryFb;
+                            bool parentStillUsedInPhrase = false;
                             foreach (var ev in phrase.Events)
                             {
-                                if (ev.Trk == v.TrackIndex
-                                    && ev.R0 >= phrase.StartRow && ev.R0 < phrase.EndRow
-                                    && eventInstMap.TryGetValue(ev.Id, out int curEvInst)
-                                    && curEvInst == parentId)
+                                if (ev.R0 >= phrase.StartRow && ev.R0 < phrase.EndRow
+                                    && eventInstMap.TryGetValue(ev.Id, out int curEvInst))
                                 {
-                                    eventInstMap[ev.Id] = pClone.Id;
+                                    if (ev.Trk == v.TrackIndex && curEvInst == parentId)
+                                        eventInstMap[ev.Id] = pClone.Id;
+                                    else if (curEvInst == parentId)
+                                        parentStillUsedInPhrase = true;
                                 }
                             }
-                            parentSet!.Remove(phrase.Index);
+                            if (!parentStillUsedInPhrase)
+                                parentSet!.Remove(phrase.Index);
                             instPhrases[pClone.Id] = [phrase.Index];
                             foreach (var pv in voices)
                             {
@@ -3451,7 +3474,32 @@ public static class SongMixPostOptimizer
                         if (extraIdx == 0)
                             targetParent.DualLayerInstId = subClone.Id;
 
-                        usedSet.Remove(phrase.Index);
+                        bool origSubStillUsedInPhrase = false;
+                        foreach (var ev in phrase.Events)
+                        {
+                            if (ev.R0 >= phrase.StartRow && ev.R0 < phrase.EndRow
+                                && eventInstMap.TryGetValue(ev.Id, out int curEvInst))
+                            {
+                                if (curEvInst == origSub.Id)
+                                {
+                                    origSubStillUsedInPhrase = true;
+                                    break;
+                                }
+                                if (curEvInst >= 1 && curEvInst <= instruments.Count)
+                                {
+                                    var pDef = instruments[curEvInst - 1];
+                                    if (pDef.DrumLayerInstId == origSub.Id
+                                        || pDef.DualLayerInstId == origSub.Id
+                                        || (pDef.ExtraLayers is { Count: > 0 } pExtras && pExtras.Any(ex => ex.InstId == origSub.Id)))
+                                    {
+                                        origSubStillUsedInPhrase = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (!origSubStillUsedInPhrase)
+                            usedSet.Remove(phrase.Index);
                         instPhrases[subClone.Id] = [phrase.Index];
                         v.Inst = subClone;
                         v.InstId = subClone.Id;

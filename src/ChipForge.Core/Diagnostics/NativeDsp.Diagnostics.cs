@@ -143,25 +143,27 @@ public static class DiagVitalityFlags
 /// <summary>
 /// Blittable A/B comparison &amp; anti-reward-hacking vitality metrics matching Rust <c>NativeAbMetrics</c> (64 bytes, align 8).
 /// </summary>
-[StructLayout(LayoutKind.Sequential, Size = 64)]
+[StructLayout(LayoutKind.Explicit, Size = 64)]
 public struct NativeAbMetrics
 {
-    public float BrightnessRetention;
-    public float SidHighErbShare;
-    public float VoicedDutyCycle;
-    public float SidActiveVoiceSec;
-    public float TransientCrestRatio;
-    public float SidTransientCrest;
-    public float WindowedChromaCosineMean;
-    public float SalienceNoteRecall;
-    public float MacroDynamicsCorr;
-    public uint CeilingConstrainedFrames;
-    public uint TotalEvaluatedFrames;
-    public uint VitalityFlags;
-    public float RefHighErbShare;
-    public float RefActiveVoiceSec;
-    public float RefTransientCrest;
-    public uint Pad0;
+    [FieldOffset(0)] public float BrightnessRetention;
+    [FieldOffset(4)] public float SidHighErbShare;
+    [FieldOffset(8)] public float VoicedDutyCycle;
+    [FieldOffset(12)] public float SidActiveVoiceSec;
+    [FieldOffset(16)] public float TransientCrestRatio;
+    [FieldOffset(20)] public float SidTransientCrest;
+    [FieldOffset(24)] public float WindowedChromaCosineMean;
+    [FieldOffset(28)] public float SalienceNoteRecall;
+    [FieldOffset(32)] public float MacroDynamicsCorr;
+    [FieldOffset(36)] public uint CeilingConstrainedFrames;
+    [FieldOffset(40)] public uint TotalEvaluatedFrames;
+    [FieldOffset(44)] public uint VitalityFlags;
+    [FieldOffset(48)] public float RefHighErbShare;
+    [FieldOffset(52)] public float RefActiveVoiceSec;
+    [FieldOffset(56)] public float RefTransientCrest;
+    [FieldOffset(60)] public uint Pad0;
+    // Anchor 8-byte CLR alignment to match Rust #[repr(C, align(8))].
+    [FieldOffset(56)] private readonly ulong _align8Anchor;
 }
 
 public enum DiagSeverity : byte

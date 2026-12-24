@@ -2407,8 +2407,8 @@ public static partial class ChannelAllocator
                                 ? Math.Max(1, Math.Min(effBaseSCont, (int)(effBaseSCont * sEv.Dyn + 0.5)))
                                 : 0;
                             double curLufsS = MidiParser.GetInstLufs(instS, sEv.Pitch, profileDict: songLufsProfile);
-                            bool isLeadS = sEv.PrefCh is { } pCs ? pCs is 0 or 3 : ch == 0;
-                            bool isBassS = sEv.PrefCh is { } pCb ? pCb is 2 or 5 : ch == 2;
+                            bool isLeadS = sEv.PrefCh is { } pCs ? pCs is 0 or 3 or 6 : ch == 0;
+                            bool isBassS = sEv.PrefCh is { } pCb ? pCb is 2 or 5 or 8 : ch == 2;
                             if (isLeadS && instS > 0 && instS <= instruments.Count && !insDefS.IsChord && !insDefS.IsPercussion)
                             {
                                 lastLeadInstCh0 = instS;
@@ -2431,7 +2431,7 @@ public static partial class ChannelAllocator
                                 double vLs = MidiParser.GetInstLufs(ocInst, curEvObj[oc]!.Pitch, profileDict: songLufsProfile)
                                     + 20.0 * Math.Log10(Math.Clamp(curEvObj[oc]!.Dyn, 1.0 / 15.0, 1.0));
                                 otherLufsS.Add(vLs);
-                                bool ocIsLead = curEvObj[oc]!.PrefCh is { } oPc ? oPc is 0 or 3 : oc == 0;
+                                bool ocIsLead = curEvObj[oc]!.PrefCh is { } oPc ? oPc is 0 or 3 or 6 : oc == 0;
                                 if (ocIsLead)
                                     ch0LufsS = ch0LufsS is { } prevLs ? Math.Max(prevLs, vLs) : vLs;
                             }

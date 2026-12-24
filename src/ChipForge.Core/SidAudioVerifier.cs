@@ -183,9 +183,10 @@ public static class SidAudioVerifier
         if (dcOffset > 0.05)
             issues.Add($"Elevated DC offset: {dcOffset:F4}.");
 
-        // Section-wise 2.0s RMS balance & silence drop detection
+        // Section-wise 2.0s RMS balance, silence drop detection & spectral consistency
         int winSamples = Math.Max(1, (int)(sampleRate * 2));
         var activeSectionDbs = new List<double>();
+        var sectionSpectra = new List<double[]>();
         int silenceDrops = 0;
 
         for (int start = 0; start < sidMono.Length; start += winSamples)
@@ -208,6 +209,12 @@ public static class SidAudioVerifier
                 else
                     activeSectionDbs.Add(rmsDb);
             }
+
+            if (rmsDb > -45.0 && count >= 1024)
+            {
+                sectionSpectra.Add(MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(
+                    slice[..Math.Min(1024, count)], Math.Max(1e-5, rms), sampleRate));
+            }
         }
 
         if (silenceDrops > 0)
@@ -228,6 +235,56 @@ public static class SidAudioVerifier
                 issues.Add($"Section loudness imbalance: max deviation {maxDevDb:F1} dB from median ({medianDb:F1} dB).");
         }
 
+        double? spectralDrift = null;
+        if (!refMono.IsEmpty && refMono.Length >= 1024 && sidMono.Length >= 1024)
+        {
+            int cmpLen = Math.Min(sidMono.Length, refMono.Length);
+            int step = Math.Max(winSamples, cmpLen / 6);
+            double errSum = 0.0;
+            int cnt = 0;
+            for (int pos = 0; pos + 1024 <= cmpLen; pos += step)
+            {
+                var sidWin = sidMono.Slice(pos, 1024);
+                var refWin = refMono.Slice(pos, 1024);
+                double sidRms = MixOptimization.SongMixPostOptimizer.ComputeRms(sidWin);
+                double refRms = MixOptimization.SongMixPostOptimizer.ComputeRms(refWin);
+                if (refRms < 1e-4)
+                    continue;
+                double[] sb = MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(sidWin, Math.Max(1e-5, sidRms), sampleRate);
+                double[] rb = MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(refWin, Math.Max(1e-5, refRms), sampleRate);
+                double mae = 0.0;
+                for (int b = 0; b < sb.Length; b++)
+                    mae += Math.Abs(sb[b] - rb[b]);
+                errSum += mae / sb.Length;
+                cnt++;
+            }
+            if (cnt > 0)
+                spectralDrift = errSum / cnt;
+        }
+        else if (sectionSpectra.Count >= 2)
+        {
+            // Self-consistency spectral drift across sections
+            int bands = sectionSpectra[0].Length;
+            var meanSpec = new double[bands];
+            foreach (var sp in sectionSpectra)
+                for (int b = 0; b < bands; b++)
+                    meanSpec[b] += sp[b] / sectionSpectra.Count;
+
+            double maxSpecDev = 0.0;
+            foreach (var sp in sectionSpectra)
+            {
+                double mae = 0.0;
+                for (int b = 0; b < bands; b++)
+                    mae += Math.Abs(sp[b] - meanSpec[b]);
+                mae /= bands;
+                if (mae > maxSpecDev) maxSpecDev = mae;
+            }
+            spectralDrift = maxSpecDev;
+        }
+
+        if (spectralDrift is > 0.45)
+            issues.Add($"High spectral drift ({spectralDrift.Value:F3}).");
+
         return new SidAudioAuditReport
         {
             Passed = issues.Count == 0,
@@ -238,7 +295,7 @@ public static class SidAudioVerifier
             SilenceDropCount = silenceDrops,
             MedianRmsDb = medianDb,
             MaxSectionDeviationDb = maxDevDb,
-            SpectralDrift = refMono.IsEmpty ? null : 0.0,
+            SpectralDrift = spectralDrift,
             Issues = issues,
         };
     }

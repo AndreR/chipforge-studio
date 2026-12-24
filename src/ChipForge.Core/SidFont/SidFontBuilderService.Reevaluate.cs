@@ -752,6 +752,8 @@ public sealed partial class SidFontBuilderService
                 AaDecimation = true,
             };
 
+        string activeProfileKey = existing.ResolveActiveProfile();
+
         SidFontFile BuildReevalSnapshot()
         {
             var sortedEntries = entryMap.Values
@@ -759,20 +761,33 @@ public sealed partial class SidFontBuilderService
                 .ThenBy(e => e.Id, StringComparer.Ordinal)
                 .ToList();
 
+            var activeCov = SidFontArchive.ComputeCoverage(sortedEntries);
+            var updatedProfileCovs = existing.Manifest.ProfileCoverages is { } existingCovs
+                ? new Dictionary<string, SidFontCoverageInfo>(existingCovs, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
+            updatedProfileCovs[activeProfileKey] = activeCov;
+
+            var updatedProfileEngines = existing.Manifest.ProfileEngines is { } existingEngines
+                ? new Dictionary<string, SidFontEngineInfo>(existingEngines, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, SidFontEngineInfo>(StringComparer.OrdinalIgnoreCase);
+            updatedProfileEngines[activeProfileKey] = updatedEngine;
+
             var manifest = existing.Manifest with
             {
                 UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                 Multispeed = multispeed,
                 PrimaryChip = modelNorm,
                 Engine = updatedEngine,
-                Coverage = SidFontArchive.ComputeCoverage(sortedEntries),
+                Coverage = activeCov,
+                ProfileCoverages = updatedProfileCovs,
+                ProfileEngines = updatedProfileEngines,
             };
             return new SidFontFile
             {
                 Manifest = manifest,
                 Bank = new SidFontBank { Entries = sortedEntries },
                 Visuals = visuals.Select(v => v.Clone()).ToList(),
-                ActiveProfile = existing.ActiveProfile,
+                ActiveProfile = activeProfileKey,
                 ProfileBanks = existing.ProfileBanks,
                 IsPartialLoad = existing.IsPartialLoad,
             };

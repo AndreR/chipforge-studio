@@ -473,6 +473,21 @@ public static class TablePruner
             }
         }
 
+        var srMergeMap = new Dictionary<int, int>();
+        var mergeMap = new Dictionary<int, int>();
+
+        int ResolveCurrentInst(int rawId)
+        {
+            int cur = rawId;
+            while (exactDedupMap.TryGetValue(cur, out int next))
+                cur = next;
+            while (srMergeMap.TryGetValue(cur, out int next))
+                cur = next;
+            while (mergeMap.TryGetValue(cur, out int next))
+                cur = next;
+            return cur;
+        }
+
         HashSet<int> CollectReferencedSubLayerIds(IEnumerable<int> ids)
         {
             var refs = new HashSet<int>();
@@ -481,15 +496,15 @@ public static class TablePruner
                 if (!instById.TryGetValue(id, out var d))
                     continue;
                 if (d.DrumLayerInstId > 0)
-                    refs.Add(d.DrumLayerInstId);
+                    refs.Add(ResolveCurrentInst(d.DrumLayerInstId));
                 if (d.DualLayerInstId > 0)
-                    refs.Add(d.DualLayerInstId);
+                    refs.Add(ResolveCurrentInst(d.DualLayerInstId));
                 if (d.ExtraLayers is { Count: > 0 } extras)
                 {
                     foreach (var ex in extras)
                     {
                         if (ex.InstId > 0)
-                            refs.Add(ex.InstId);
+                            refs.Add(ResolveCurrentInst(ex.InstId));
                     }
                 }
             }
@@ -524,13 +539,17 @@ public static class TablePruner
         {
             if (!instById.TryGetValue(parentId, out var d))
                 return false;
-            if (d.DrumLayerInstId == targetId || d.DualLayerInstId == targetId)
+            int resolvedTarget = ResolveCurrentInst(targetId);
+            if ((d.DrumLayerInstId > 0 && ResolveCurrentInst(d.DrumLayerInstId) == resolvedTarget)
+                || (d.DualLayerInstId > 0 && ResolveCurrentInst(d.DualLayerInstId) == resolvedTarget))
+            {
                 return true;
+            }
             if (d.ExtraLayers is { Count: > 0 } extras)
             {
                 foreach (var ex in extras)
                 {
-                    if (ex.InstId == targetId)
+                    if (ex.InstId > 0 && ResolveCurrentInst(ex.InstId) == resolvedTarget)
                         return true;
                 }
             }
@@ -873,7 +892,6 @@ public static class TablePruner
                     srGroups.Add([id]);
             }
 
-            var srMergeMap = new Dictionary<int, int>();
             var srInjectBySrc = new Dictionary<int, byte>();
             var keptAfterP15 = new List<int>(usedInstIds.Count);
             bool checkPackedLimit = orderLists is { Count: > 0 };
@@ -1006,7 +1024,7 @@ public static class TablePruner
             }
         }
 
-        var mergeMap = new Dictionary<int, int>();
+        // Pass 2: mergeMap populated when > 63 instruments remain.
         if (usedInstIds.Count > 63)
         {
             var (rowOwnerP2, canPreserveP2, _, _) = AnalyzeInstSrRows(patterns);
@@ -1707,15 +1725,7 @@ public static class TablePruner
                 nWtR[idxW] = (byte)mapFt.GetValueOrDefault(rw, 0);
         }
 
-        int ResolveCollapsedInst(int id)
-        {
-            int cur = id;
-            while (exactDedupMap.TryGetValue(cur, out int next))
-                cur = next;
-            while (mergeMap.TryGetValue(cur, out int next))
-                cur = next;
-            return cur;
-        }
+        int ResolveCollapsedInst(int id) => ResolveCurrentInst(id);
 
         var oldToNewInst = new Dictionary<int, int>(usedInstIds.Count);
         for (int idx = 0; idx < usedInstIds.Count; idx++)
