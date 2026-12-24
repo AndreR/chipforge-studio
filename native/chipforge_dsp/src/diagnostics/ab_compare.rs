@@ -233,7 +233,7 @@ fn demux_logical_sid_stems(
     let mut primary_voice_per_hop = vec![-1_i8; n_frames.div_ceil(((0.010 * sr as f64).round() as usize).max(16)) * 16];
     let hop_frames = ((0.010 * sr as f64).round() as usize).max(16);
     let num_hops = n_frames.div_ceil(hop_frames);
-    let mut prev_voice_for_ch = [-1_i8; 16];
+    let mut prev_voice_mask_for_ch = [0u16; 16];
 
     for snap in &sid.tick_snapshots {
         let r = snap.row_idx;
@@ -247,6 +247,7 @@ fn demux_logical_sid_stems(
         }
 
         let mut active_v_for_ch = [-1_i8; 16];
+        let mut active_mask_for_ch = [0u16; 16];
         for v in 0..n_ch {
             let Some(a) = attrs.get(v * total_rows + r) else {
                 continue;
@@ -259,19 +260,43 @@ fn demux_logical_sid_stems(
             if active_v_for_ch[c_idx] < 0 {
                 active_v_for_ch[c_idx] = v as i8;
             }
+            if v < 16 {
+                active_mask_for_ch[c_idx] |= 1u16 << v;
+            }
+        }
+
+        for v in 0..n_ch {
+            let Some(a) = attrs.get(v * total_rows + r) else {
+                continue;
+            };
+            let mc = a.midi_channel;
+            if mc < 0 || (mc as usize) >= 16 {
+                continue;
+            }
+            let c_idx = mc as usize;
             let dst = &mut stems[c_idx];
             if dst.is_empty() {
                 continue;
             }
             let src = &sid.sid_post_solo[v];
-            let prev_v = prev_voice_for_ch[c_idx];
-            let switched = prev_v >= 0 && prev_v != v as i8;
-            let xf = if switched { xfade_len.min(f1 - f0) } else { 0 };
+            let prev_mask = prev_voice_mask_for_ch[c_idx];
+            let cur_mask = active_mask_for_ch[c_idx];
+            // Only apply the 3 ms cosine crossfade on clean single-voice handoffs;
+            // polyphonic/layered concurrent voices on the same MIDI channel must sum directly.
+            let is_clean_handoff = prev_mask.count_ones() == 1
+                && cur_mask.count_ones() == 1
+                && prev_mask != cur_mask;
+            let prev_v = prev_mask.trailing_zeros() as usize;
+            let xf = if is_clean_handoff && prev_v < n_ch {
+                xfade_len.min(f1 - f0)
+            } else {
+                0
+            };
             for i in 0..(f1 - f0) {
                 let f = f0 + i;
                 if i < xf {
                     let w = 0.5 - 0.5 * (std::f32::consts::PI * (i as f32) / (xf as f32)).cos();
-                    let old_s = sid.sid_post_solo[prev_v as usize][f];
+                    let old_s = sid.sid_post_solo[prev_v][f];
                     dst[f] += src[f] * w + old_s * (1.0 - w);
                 } else {
                     dst[f] += src[f];
@@ -283,7 +308,7 @@ fn demux_logical_sid_stems(
         let h1 = (f1.saturating_sub(1) / hop_frames).min(num_hops.saturating_sub(1));
         for c_idx in 0..16 {
             if active_v_for_ch[c_idx] >= 0 {
-                prev_voice_for_ch[c_idx] = active_v_for_ch[c_idx];
+                prev_voice_mask_for_ch[c_idx] = active_mask_for_ch[c_idx];
                 for h in h0..=h1 {
                     primary_voice_per_hop[h * 16 + c_idx] = active_v_for_ch[c_idx];
                 }
@@ -311,11 +336,12 @@ fn pearson_corr(a: &[f32], b: &[f32]) -> f32 {
         da += xa * xa;
         db += xb * xb;
     }
-    let denom = (da * db).sqrt();
-    if denom <= 1e-12 {
+    if da <= 1e-12 && db <= 1e-12 {
         1.0
+    } else if da <= 1e-12 || db <= 1e-12 {
+        0.0
     } else {
-        (num / denom).clamp(-1.0, 1.0) as f32
+        (num / (da * db).sqrt()).clamp(-1.0, 1.0) as f32
     }
 }
 
@@ -442,6 +468,11 @@ pub fn analyze_ab_diagnostics(
 
         let ref_peak_rms = ref_psy.frame_rms.iter().copied().fold(0.0_f32, f32::max);
         let ref_active_thresh = (ref_peak_rms * 0.08).max(1e-4);
+        let ref_max_s = ref_psy.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4);
+        let sid_max_s = sid_psy
+            .as_ref()
+            .map(|p| p.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4))
+            .unwrap_or(1e-4);
 
         let mut env_mismatch_streak = 0usize;
         let mut ref_sustain_streak = 0usize;
@@ -487,6 +518,9 @@ pub fn analyze_ab_diagnostics(
             let mut dom_masker_v = -1_i8;
             let mut dom_masker_e = 0.0_f32;
 
+            // Pass 1: accumulate complete L/R ear target and masker spectra on SID side
+            // so maskers with lower voice indices see the full target spectrum.
+            let mut voice_chs = Vec::with_capacity(n_ch);
             for v in 0..n_ch {
                 let chip = v / 3;
                 let (gl, gr) = sid.chip_pan[chip.min(2)];
@@ -499,6 +533,7 @@ pub fn analyze_ab_diagnostics(
                 } else {
                     -1
                 };
+                voice_chs.push(v_ch);
                 if v_ch == ch as i8 {
                     sid_tgt_present = true;
                     for b in 0..NUM_ERB_BANDS {
@@ -510,6 +545,18 @@ pub fn analyze_ab_diagnostics(
                         sid_msk_l[b] += v_pow[b] * gl * gl;
                         sid_msk_r[b] += v_pow[b] * gr * gr;
                     }
+                }
+            }
+
+            // Pass 2: attribute dominant masker against the completed target spectrum.
+            if sid_tgt_present {
+                for v in 0..n_ch {
+                    if voice_chs[v] == ch as i8 {
+                        continue;
+                    }
+                    let chip = v / 3;
+                    let (gl, gr) = sid.chip_pan[chip.min(2)];
+                    let v_pow = voice_erb[v][t];
                     let ov_l = masker_overlap_energy(&sid_tgt_l, &v_pow, &band_bark) * gl * gl;
                     let ov_r = masker_overlap_energy(&sid_tgt_r, &v_pow, &band_bark) * gr * gr;
                     let ov = ov_l + ov_r;
@@ -728,8 +775,6 @@ pub fn analyze_ab_diagnostics(
                 }
 
                 // Normalized sone envelope mismatch (premature decay / over-choked sustaining notes).
-                let ref_max_s = ref_psy.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4);
-                let sid_max_s = s_psy.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4);
                 let rn = ref_psy.total_loudness.get(t).copied().unwrap_or(0.0) / ref_max_s;
                 let sn = s_psy.total_loudness.get(t).copied().unwrap_or(0.0) / sid_max_s;
                 if rn > 0.35 {

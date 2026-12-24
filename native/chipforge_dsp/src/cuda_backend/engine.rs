@@ -576,6 +576,9 @@ impl CudaStreamSlot {
                 .masks
                 .lock()
                 .map_err(|_| "CUDA masks mutex poisoned".to_string())?;
+            if midi_pitches.is_empty() || gate_secs.is_empty() {
+                return Err("CUDA extract_features_to_device requires non-empty midi_pitches and gate_secs".to_string());
+            }
             let hs = &mut self.host_scratch;
             hs.mask_indices.clear();
             hs.mask_indices.reserve(batch_size);
@@ -611,6 +614,9 @@ impl CudaStreamSlot {
             .gate_sec
             .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
         let d_patch_flags: CUdeviceptr = if let Some(pf) = patch_flags {
+            if pf.is_empty() {
+                return Err("CUDA extract_features_to_device received empty patch_flags slice".to_string());
+            }
             let hs = &mut self.host_scratch;
             hs.patch_flags.resize(batch_size, RESID_PATCH_FLAG_IS_REF);
             for i in 0..batch_size {
@@ -1538,14 +1544,14 @@ fn analytic_mix_vib_penalty(
         let half_ticks = vib_cmp + 2.0;
         let rate_hz = tick_fps / (2.0 * half_ticks);
         let peak_cents = 50.0 * half_ticks / ((1u32 << vib_shift) as f64);
-        let rms_cents = (0.573 * peak_cents * active_frac.sqrt()).min(60.0);
-        let p95_dev = (0.95 * peak_cents * active_frac.sqrt()).min(60.0);
+        let rms_cents = (0.573 * peak_cents * active_frac.sqrt()).min(240.0);
+        let p95_dev = (0.95 * peak_cents * active_frac.sqrt()).min(240.0);
         if (1.8..=9.0).contains(&rate_hz) {
             let win_frac = (active_sec / 0.24).clamp(0.0, 1.0);
-            let max_win = (0.573 * peak_cents * win_frac.sqrt()).min(60.0).max(rms_cents);
+            let max_win = (0.573 * peak_cents * win_frac.sqrt()).min(240.0).max(rms_cents);
             let late_frac = ((span_sec - vib_delay_sec.max(span_sec * 0.5)) / (span_sec * 0.5).max(0.05))
                 .clamp(0.0, 1.0);
-            let late_vib = (0.573 * peak_cents * late_frac.sqrt()).min(60.0);
+            let late_vib = (0.573 * peak_cents * late_frac.sqrt()).min(240.0);
             (rms_cents, max_win, late_vib, 0.0, p95_dev, rate_hz)
         } else if rate_hz > 9.0 && rate_hz <= 24.0 {
             (0.0, 0.0, 0.0, rms_cents, p95_dev, rate_hz)
@@ -1557,14 +1563,12 @@ fn analytic_mix_vib_penalty(
     };
 
     let ref_sust = ref_f.sust_vib_cents as f64;
-    let vib_active = ref_sust >= 6.0
-        || cand_sust_vib >= 6.0
-        || ref_f.max_win_vib_cents >= 6.0
-        || cand_max_win_vib >= 6.0
-        || ref_f.p95_pitch_dev_cents >= 6.0
-        || cand_p95_dev >= 6.0
-        || ref_f.fast_vib_cents >= 6.0
-        || cand_fast_vib >= 6.0;
+    let vib_active = ref_sust > 0.0
+        || cand_sust_vib > 0.0
+        || ref_f.max_win_vib_cents > 0.0
+        || cand_max_win_vib > 0.0
+        || ref_f.p95_pitch_dev_cents > 0.0
+        || cand_p95_dev > 0.0;
     if !vib_active {
         return 0.0;
     }
@@ -2640,6 +2644,8 @@ impl CudaResidEngine {
         if dry_wavs.is_empty()
             || dry_indices.len() != batch_size
             || env_peaks.len() != batch_size
+            || midi_pitches.is_empty()
+            || gate_secs.is_empty()
             || n_out_samples == 0
         {
             return Err("Invalid arguments for multi-dry CUDA filter-grid features".to_string());
@@ -2752,7 +2758,12 @@ impl CudaResidEngine {
         if n_mixes == 0 {
             return Ok(Vec::new());
         }
-        if n_layers == 0 || fixed_wavs.is_empty() || fixed_peaks.len() < fixed_wavs.len() || n_out_samples == 0 {
+        if n_layers == 0
+            || fixed_wavs.is_empty()
+            || fixed_peaks.len() < fixed_wavs.len()
+            || n_out_samples == 0
+            || patch_flags.is_some_and(|pf| pf.len() < n_mixes)
+        {
             return Err("Invalid arguments for CUDA Cross-SID mix feature batch".to_string());
         }
         let fixed_len = fixed_wavs[0].len().min(n_out_samples);
@@ -3013,7 +3024,10 @@ impl CudaResidEngine {
         }
 
         let elem_bytes = std::mem::size_of::<GpuAudioFeatures>();
-        let total_bytes = ref_feats.len() * elem_bytes;
+        let total_bytes = ref_feats
+            .len()
+            .checked_mul(elem_bytes)
+            .ok_or_else(|| "CUDA ref features allocation size overflow".to_string())?;
         let mut flat = Vec::with_capacity(ref_feats.len());
         for g in gpu_refs {
             flat.push(*g);
@@ -3240,6 +3254,8 @@ impl CudaResidEngine {
             || batch_size != n_cands * n_samples
             || dry_indices.len() != batch_size
             || env_peaks.len() != batch_size
+            || midi_pitches.is_empty()
+            || gate_secs.is_empty()
             || n_out_samples == 0
         {
             return Err("Invalid arguments for GPU-native multi-dry filter-grid losses".to_string());
@@ -3354,6 +3370,7 @@ impl CudaResidEngine {
             || fixed_wavs.is_empty()
             || fixed_peaks.len() < fixed_wavs.len()
             || n_out_samples == 0
+            || patch_flags.is_some_and(|pf| pf.len() < n_mixes)
         {
             return Err("Invalid arguments for GPU-native Cross-SID mix losses".to_string());
         }
@@ -3418,11 +3435,13 @@ impl CudaResidEngine {
         )?;
 
         let n_fixed = fixed_wavs.len();
-        let total_fixed = n_fixed * fixed_len.max(1);
-        let d_fixed = slot
-            .dev_scratch
-            .dry
-            .ensure(&self.api, total_fixed * std::mem::size_of::<f32>())?;
+        let total_fixed = n_fixed
+            .checked_mul(fixed_len.max(1))
+            .ok_or_else(|| "CUDA fixed_wavs buffer size overflow".to_string())?;
+        let fixed_bytes = total_fixed
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| "CUDA fixed_wavs byte size overflow".to_string())?;
+        let d_fixed = slot.dev_scratch.dry.ensure(&self.api, fixed_bytes)?;
         let mix_t0 = cuda_prof_enabled().then(Instant::now);
         if fixed_len > 0 {
             let dp = &mut slot.host_scratch.dry_pad;
@@ -3450,7 +3469,10 @@ impl CudaResidEngine {
         let cands_per_chunk = (mix_chunk_cap / n_samples).max(1);
         let max_mix_chunk = cands_per_chunk * n_samples;
         let max_chunk_len = n_mixes.min(max_mix_chunk);
-        let mix_samples_bytes = max_chunk_len * n_out_samples * std::mem::size_of::<f32>();
+        let mix_samples_bytes = max_chunk_len
+            .checked_mul(n_out_samples)
+            .and_then(|v| v.checked_mul(std::mem::size_of::<f32>()))
+            .ok_or_else(|| "CUDA Cross-SID mix_out size overflow".to_string())?;
         let d_mix_out = slot.dev_scratch.mix_out.ensure(&self.api, mix_samples_bytes)?;
         let d_mix_ep = slot
             .dev_scratch
@@ -3626,7 +3648,9 @@ impl CudaResidEngine {
         let n_dry_samples = n_out_samples
             .checked_mul(os)
             .ok_or_else(|| "CUDA dry sample count overflow".to_string())?;
-        let total_frames = batch_size * max_frames;
+        let total_frames = batch_size
+            .checked_mul(max_frames)
+            .ok_or_else(|| "CUDA dry frame count overflow".to_string())?;
         let total_dry = batch_size
             .checked_mul(n_dry_samples)
             .ok_or_else(|| "CUDA dry buffer size overflow".to_string())?;
@@ -3813,7 +3837,9 @@ impl CudaResidEngine {
                 }
             }
         }
-        let total_out = batch_size * n_out_samples;
+        let total_out = batch_size
+            .checked_mul(n_out_samples)
+            .ok_or_else(|| "CUDA shared filter output size overflow".to_string())?;
         let mut slot = self.acquire_slot()?;
 
         let (d_out, _, _) = slot.run_shared_filter_to_device(
@@ -3989,8 +4015,12 @@ impl CudaResidEngine {
             // Pass 4x-oversampled dry through filter-bypass (extfilt + 4x Butterworth AA)
             let max_frames = n_frames.max(1);
             let spf = samples_per_frame.max(1);
-            let total_frames = batch_size * max_frames;
-            let total_out = batch_size * n_out_samples;
+            let total_frames = batch_size
+                .checked_mul(max_frames)
+                .ok_or_else(|| "CUDA STFT bypass frame count overflow".to_string())?;
+            let total_out = batch_size
+                .checked_mul(n_out_samples)
+                .ok_or_else(|| "CUDA STFT bypass output size overflow".to_string())?;
             {
                 let hs = &mut slot.host_scratch;
                 hs.dry_indices.clear();
@@ -4215,7 +4245,9 @@ impl CudaResidEngine {
         let sr = sample_rate.max(8000);
         let mut slot = self.acquire_slot()?;
 
-        let total = batch_size * n_out_samples;
+        let total = batch_size
+            .checked_mul(n_out_samples)
+            .ok_or_else(|| "CUDA fixed STFT buffer size overflow".to_string())?;
         {
             let dp = &mut slot.host_scratch.dry_pad;
             dp.resize_pinned_filled(&self.api, total, 0.0);
@@ -4368,8 +4400,12 @@ impl CudaResidEngine {
         };
         let d_masks = masks_buf.ptr;
 
-        let specs_bytes = n_mixes * std::mem::size_of::<MixStftSpecGpu>();
-        let f32_bytes = n_mixes * std::mem::size_of::<f32>();
+        let specs_bytes = n_mixes
+            .checked_mul(std::mem::size_of::<MixStftSpecGpu>())
+            .ok_or_else(|| "CUDA stft_specs byte size overflow".to_string())?;
+        let f32_bytes = n_mixes
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| "CUDA stft output byte size overflow".to_string())?;
         let d_specs = slot.dev_scratch.stft_specs.ensure(&self.api, specs_bytes)?;
         let d_out_losses = slot.dev_scratch.out_losses.ensure(&self.api, f32_bytes)?;
         let d_out_weights = slot.dev_scratch.out_weights.ensure(&self.api, f32_bytes)?;
@@ -4480,6 +4516,7 @@ impl CudaResidEngine {
         if n_samples == 0
             || n_jobs != n_cands * n_samples
             || dry_indices.len() != n_jobs
+            || midi_pitches.is_empty()
         {
             return Err("Invalid arguments for eval_analytic_8580_filter_grid_losses".to_string());
         }
@@ -4494,7 +4531,9 @@ impl CudaResidEngine {
             .ok_or_else(|| "CUDA PTX lacks resid_fp_analytic_filter_loss_batch".to_string())?;
         let sr = dry_bank.sample_rate;
         let max_filt_frames = n_frames.max(1);
-        let total_filt_frames = n_jobs * max_filt_frames;
+        let total_filt_frames = n_jobs
+            .checked_mul(max_filt_frames)
+            .ok_or_else(|| "CUDA analytic filter frame count overflow".to_string())?;
 
         let mut slot = self.acquire_slot()?;
 
@@ -4578,8 +4617,12 @@ impl CudaResidEngine {
         let d_cut = slot.dev_scratch.cut.ensure(&self.api, total_filt_frames)?;
         let d_res = slot.dev_scratch.res.ensure(&self.api, total_filt_frames)?;
         let d_fmode = slot.dev_scratch.fmode.ensure(&self.api, total_filt_frames)?;
-        let jobs_bytes = n_jobs * std::mem::size_of::<AnalyticFilterJobGpu>();
-        let f32_bytes = n_jobs * std::mem::size_of::<f32>();
+        let jobs_bytes = n_jobs
+            .checked_mul(std::mem::size_of::<AnalyticFilterJobGpu>())
+            .ok_or_else(|| "CUDA analytic_jobs byte size overflow".to_string())?;
+        let f32_bytes = n_jobs
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| "CUDA analytic output byte size overflow".to_string())?;
         let d_jobs = slot.dev_scratch.analytic_jobs.ensure(&self.api, jobs_bytes)?;
         let d_out_losses = slot.dev_scratch.out_losses.ensure(&self.api, f32_bytes)?;
         let d_out_weights = slot.dev_scratch.out_weights.ensure(&self.api, f32_bytes)?;
