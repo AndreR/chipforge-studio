@@ -670,12 +670,14 @@ def render_animated_clip(
         if bullets:
             n_b = len(bullets)
             if bullet_times and len(bullet_times) == n_b:
-                # Explicit timestamps locked 1:1 to Orus narration & cursor actions
-                raw_idx = 0
-                for bi, bt in enumerate(bullet_times):
-                    if t >= float(bt):
-                        raw_idx = bi
-                local_t = max(0.0, t - float(bullet_times[raw_idx]))
+                # Pick the bullet with the largest timestamp <= t (works even if timestamps are non-monotonic)
+                started = [(float(bt), bi) for bi, bt in enumerate(bullet_times) if t >= float(bt)]
+                if started:
+                    best_bt, raw_idx = max(started, key=lambda pair: pair[0])
+                    local_t = max(0.0, t - best_bt)
+                else:
+                    raw_idx = 0
+                    local_t = 0.0
             else:
                 progress = max(0.0, min(0.9999, (t - speech_start_s) / span_dur))
                 raw_idx = int(progress * n_b)

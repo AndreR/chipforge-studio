@@ -42,16 +42,16 @@
       "headline": "Inspect Your Song Structure in the Timeline",
       "window_caption": "ChipForge Studio — Timeline & Piano Roll",
       "image": "docs/screenshots/timeline_pianoroll.png",
-      "bullet_times": [0.4, 14.2, 17.8, 7.5],
+      "bullet_times": [0.4, 7.5, 14.2, 17.8],
       "actions": [
         { "at": 7.4, "duration": 0.85, "to": [0.34, 0.025], "click": true, "highlight": [0.28, 0.006, 0.41, 0.044], "hold": 5.2, "callout": "Hardware & Timing" },
         { "at": 14.0, "duration": 0.85, "to": [0.26, 0.56], "click": true, "highlight": [0.16, 0.48, 0.62, 0.69], "hold": 5.4, "callout": "Piano Roll Mapping" }
       ],
       "bullets": [
         "All MIDI tracks mapped onto C64 SID channels.",
+        "Switch between Single, Dual, or Triple SID and PAL or NTSC.",
         "Spot dense sections, overlaps, and drum hits fast.",
-        "Click any bar to audition changes immediately.",
-        "Switch between Single, Dual, or Triple SID and PAL or NTSC."
+        "Click any bar to audition changes immediately."
       ],
       "keycaps": ["Space", "Ctrl+S"],
       "lower_third": "Tip: Start with Single-SID (8580) for classic C64 compatibility, or Dual-SID for stereo.",
