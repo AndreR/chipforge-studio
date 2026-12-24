@@ -982,9 +982,18 @@ public static class SidFontArchive
             return [];
 
         bool hasHealthyWaveformTier = finiteCandidates.Any(t => !TierHasNoWaveform(t));
-        IEnumerable<SidFontTier> validCandidates = hasHealthyWaveformTier
-            ? finiteCandidates.Where(t => !TierHasNoWaveform(t))
+        var waveformValid = hasHealthyWaveformTier
+            ? finiteCandidates.Where(t => !TierHasNoWaveform(t)).ToList()
             : finiteCandidates;
+
+        // Drop tiers with a measured critical quality defect whenever at least one clean (or unprofiled) tier exists,
+        // preventing cheap defective tiers from surviving beside healthy higher-cost tiers.
+        static bool IsQualityDefective(SidFontTier t) =>
+            t.QualityProfile is { } qp && SidFontQualityGate.HasCriticalDefect(qp);
+        bool hasQualityCleanTier = waveformValid.Any(t => !IsQualityDefective(t));
+        IEnumerable<SidFontTier> validCandidates = hasQualityCleanTier
+            ? waveformValid.Where(t => !IsQualityDefective(t))
+            : waveformValid;
 
         // 1. Keep at most one tier per Kind: lowest composite quality score first, tie-breaking by lower WtRows/Voices.
         var bestByKind = validCandidates

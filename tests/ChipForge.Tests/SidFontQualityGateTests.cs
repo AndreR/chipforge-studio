@@ -775,4 +775,153 @@ public sealed class SidFontQualityGateTests
         Assert.Empty(res.EventInstMap ?? new Dictionary<int, int>());
         Assert.Empty(res.PercInstMap ?? new Dictionary<int, int>());
     }
+
+    [Fact]
+    public void ParetoPruneTiers_DropsCriticalDefectTierWhenCleanExists_AndRetainsWhenAllDefective()
+    {
+        var defectiveCompact = MakeTier(
+            SidFontTierKinds.Dry1v,
+            loss: 160.0f,
+            needsFilter: false,
+            voices: 1,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.64f,
+                SustainDropoutFrac = 0.0f,
+                RoughnessExcess = 0.49f,
+                DcDriftExcess = 0.02f,
+            });
+        var defectiveFiltered = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 12.0f,
+            needsFilter: true,
+            voices: 1,
+            filtRes: 0x05,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.50f,
+                SustainDropoutFrac = 0.0f,
+                RoughnessExcess = 0.05f,
+                DcDriftExcess = 0.02f,
+            });
+        var cleanFiltered = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 2.09f,
+            needsFilter: true,
+            voices: 1,
+            filtRes: 0x05,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.08f,
+                SustainDropoutFrac = 0.01f,
+                RoughnessExcess = 0.03f,
+                DcDriftExcess = 0.01f,
+            });
+
+        // Clean higher-cost tier must drop the cheaper critical-defect tier completely.
+        var mixed = SidFontArchive.ParetoPruneTiers([defectiveCompact, cleanFiltered]);
+        Assert.Single(mixed);
+        Assert.Equal(SidFontTierKinds.Filtered1v, mixed[0].Kind);
+        Assert.Equal(2.09f, mixed[0].Loss);
+
+        // When every tier is defective, retain the best available fallback instead of returning empty.
+        var allBad = SidFontArchive.ParetoPruneTiers([defectiveCompact, defectiveFiltered]);
+        Assert.NotEmpty(allBad);
+        Assert.Contains(allBad, t => t.Kind == SidFontTierKinds.Filtered1v);
+    }
+
+    [Fact]
+    public void MarkMutatedInheritedTiersPolished_TagsOnlyMutatedInheritedTiersWithTargetMultispeed()
+    {
+        var g = new NativeSidGenome { Ad = 0x18, Sr = 0x88, FirstWave = 0x81 };
+        var f = default(NativeFilterSpec);
+        var layerA = SidFontLayer.FromNative(in g, in f, "8580");
+        var layerB = layerA.WithSustain(1);
+
+        var untouchedInherited = new SidFontTier
+        {
+            Kind = SidFontTierKinds.Dry1v,
+            Voices = 1,
+            Loss = 2.0f,
+            Origin = SidFontTierOrigins.Inherited,
+            SourceMultispeed = 4,
+            Layers = [layerA],
+        };
+        var mutatedInherited = untouchedInherited with { Kind = SidFontTierKinds.Compact };
+        var mutatedNative = untouchedInherited with
+        {
+            Kind = SidFontTierKinds.Filtered1v,
+            Origin = SidFontTierOrigins.Native,
+            SourceMultispeed = 1,
+        };
+
+        var candidates = new List<SidFontTier> { untouchedInherited, mutatedInherited, mutatedNative };
+        var preLayers = candidates.Select(c => c.Layers).ToArray();
+
+        candidates[1] = mutatedInherited with { Layers = [layerB] };
+        candidates[2] = mutatedNative with { Layers = [layerB] };
+
+        SidFontBuilderService.MarkMutatedInheritedTiersPolished(candidates, preLayers, targetMultispeed: 1);
+
+        Assert.Equal(SidFontTierOrigins.Inherited, candidates[0].Origin);
+        Assert.Equal(4, candidates[0].SourceMultispeed);
+        Assert.Equal(SidFontTierOrigins.InheritedPolished, candidates[1].Origin);
+        Assert.Equal(1, candidates[1].SourceMultispeed);
+        Assert.Equal(SidFontTierOrigins.Native, candidates[2].Origin);
+        Assert.Equal(1, candidates[2].SourceMultispeed);
+    }
+
+    [Fact]
+    public void ApplyAliasAndPruneZombieCell_RemovesStaleCellOnlyWhenTargetExists()
+    {
+        var tier = MakeTier(SidFontTierKinds.Dry1v, loss: 66.0f, needsFilter: false);
+        var staleSust = new SidFontCell
+        {
+            Register = "low",
+            Duration = "sustained",
+            VelocityBand = "hard",
+            Articulation = "retrigger",
+            Tiers = [tier],
+        };
+        var longCell = new SidFontCell
+        {
+            Register = "low",
+            Duration = "long",
+            VelocityBand = "hard",
+            Articulation = "retrigger",
+            Tiers = [tier with { Loss = 1.5f }],
+        };
+        var entry = new SidFontEntry
+        {
+            Id = "gm:000",
+            Name = "Acoustic Grand Piano",
+            GmProgram = 0,
+            Cells = [staleSust, longCell],
+        };
+        string sustKey = SidFontCellKey.Format("low", "sustained", "hard", "retrigger");
+        var alias = new SidFontCellAlias
+        {
+            Target = SidFontCellKey.Format("low", "long", "hard", "retrigger"),
+            Reason = "percussive_decay",
+            EvalLoss = 1.9f,
+        };
+
+        // Without pruning permission (e.g. target absent), stale real cell stays intact.
+        var kept = SidFontBuilderService.ApplyAliasAndPruneZombieCell(
+            entry, sustKey, alias,
+            pruneExistingCell: false, null, null, "2026-12-24T00:00:00Z");
+        Assert.Equal(2, kept.Cells.Count);
+        Assert.True(kept.Aliases!.ContainsKey(sustKey));
+
+        // With pruning enabled (target verified present), zombie cell is removed so alias takes effect in LookupCellStatic.
+        var pruned = SidFontBuilderService.ApplyAliasAndPruneZombieCell(
+            entry, sustKey, alias,
+            pruneExistingCell: true, null, null, "2026-12-24T00:00:00Z");
+        Assert.Single(pruned.Cells);
+        Assert.Equal("long", pruned.Cells[0].Duration);
+        var lookup = SidFontStack.LookupCellStatic(pruned, "low", "sustained", "hard", "retrigger");
+        Assert.NotNull(lookup.Cell);
+        Assert.Equal("long", lookup.Cell!.Duration);
+        Assert.Equal("percussive_decay", lookup.ResolvedAlias?.Reason);
+    }
 }
