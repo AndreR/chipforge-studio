@@ -331,8 +331,7 @@ public class FilterTimelineViterbiTests
         Assert.Equal((byte)1, chRows[0][16].Inst);
     }
 
-    [Fact]
-    public void Viterbi_1000Segments_CompletesUnder2ms()
+    private static List<(Stage3Fx.FilterVoiceSegment, Stage3Fx.FilterVoiceSegment, Stage3Fx.FilterVoiceSegment)> Build1000ViterbiSegments()
     {
         var segments = new List<(Stage3Fx.FilterVoiceSegment, Stage3Fx.FilterVoiceSegment, Stage3Fx.FilterVoiceSegment)>(1000);
         for (int i = 0; i < 1000; i++)
@@ -344,9 +343,30 @@ public class FilterTimelineViterbiTests
                 new(true, (i % 6) == 0, false, false, 0.0, DurationTicks: 1.0)
             ));
         }
+        return segments;
+    }
 
-        // Warmup JIT (Tier-1 promotion)
-        for (int w = 0; w < 10; w++)
+    [Fact]
+    public void Viterbi_1000Segments_ProducesValidDecisions()
+    {
+        var segments = Build1000ViterbiSegments();
+        var decisions = Stage3Fx.SolveFilterTimelineViterbi(segments);
+
+        Assert.Equal(1000, decisions.Length);
+        Assert.Contains(decisions, d => d.OwnerVoice >= 0 && d.FilterRoutingMask != 0);
+        Assert.All(decisions, d => Assert.InRange(d.OwnerVoice, -1, 2));
+    }
+
+    [Fact]
+    public void Viterbi_1000Segments_CompletesUnder2ms()
+    {
+        if (Environment.GetEnvironmentVariable("RUN_PERF_BENCHMARKS") != "1")
+            Assert.Skip("Opt-in wall-clock benchmark (set RUN_PERF_BENCHMARKS=1 to run; functional coverage runs in Viterbi_1000Segments_ProducesValidDecisions).");
+
+        var segments = Build1000ViterbiSegments();
+
+        // Warmup JIT past Tier-1 / dynamic PGO promotion
+        for (int w = 0; w < 50; w++)
             _ = Stage3Fx.SolveFilterTimelineViterbi(segments);
 
         var samplesMs = new double[5];

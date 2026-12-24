@@ -244,13 +244,25 @@ internal static class FilterMaskAndCoherencePrimitives
     private static readonly float Resid6581Type3Steepness = -MathF.Log(1.0066634233403395f) / Resid6581FcToOsc;
     private const float Resid6581Type3MinFetR = 16125.154840564108f;
 
-    /// <summary>
-    /// Exact reSID-fp cutoff frequency in Hz for a GT2 8-bit cutoff byte (11-bit fc = byte * 8),
-    /// matching <c>native/chipforge_dsp/src/resid_fp.rs::FilterFp::cutoff_hz_for_fc</c> 1:1.
-    /// </summary>
-    internal static double CutoffByteToHzExact(int cutoffByte, bool is6581)
+    private static readonly (double[] Hz, double[] Log2Hz) CutoffLut8580 = BuildCutoffTables(is6581: false);
+    private static readonly (double[] Hz, double[] Log2Hz) CutoffLut6581 = BuildCutoffTables(is6581: true);
+
+    private static (double[] Hz, double[] Log2Hz) BuildCutoffTables(bool is6581)
     {
-        int fc = Math.Clamp(cutoffByte, 0, 255) * 8;
+        var hz = new double[256];
+        var log2Hz = new double[256];
+        for (int b = 0; b < 256; b++)
+        {
+            double f = ComputeCutoffByteToHzExact(b, is6581);
+            hz[b] = f;
+            log2Hz[b] = Math.Log2(Math.Max(1.0, f));
+        }
+        return (hz, log2Hz);
+    }
+
+    private static double ComputeCutoffByteToHzExact(int cutoffByte, bool is6581)
+    {
+        int fc = cutoffByte * 8;
         if (!is6581)
             return Math.Max(20.0, 5.5 * fc + 20.0);
 
@@ -259,6 +271,22 @@ internal static class FilterMaskAndCoherencePrimitives
         float dynR = Resid6581Type3MinFetR + fetR;
         float invR = (Resid6581Type3BaseR + dynR) / (Resid6581Type3BaseR * dynR);
         return (double)invR / (2.0 * Math.PI * Resid6581Caps);
+    }
+
+    /// <summary>
+    /// Exact reSID-fp cutoff frequency in Hz for a GT2 8-bit cutoff byte (11-bit fc = byte * 8),
+    /// matching <c>native/chipforge_dsp/src/resid_fp.rs::FilterFp::cutoff_hz_for_fc</c> 1:1.
+    /// </summary>
+    internal static double CutoffByteToHzExact(int cutoffByte, bool is6581)
+    {
+        int idx = Math.Clamp(cutoffByte, 0, 255);
+        return (is6581 ? CutoffLut6581.Hz : CutoffLut8580.Hz)[idx];
+    }
+
+    private static double CutoffByteToLog2Hz(int cutoffByte, bool is6581)
+    {
+        int idx = Math.Clamp(cutoffByte, 0, 255);
+        return (is6581 ? CutoffLut6581.Log2Hz : CutoffLut8580.Log2Hz)[idx];
     }
 
     private static float KinkedDac11(uint x, float nonlinearity)
@@ -300,11 +328,9 @@ internal static class FilterMaskAndCoherencePrimitives
             return false;
         if (Math.Abs((resA & 0x0F) - (resB & 0x0F)) > maxResDelta)
             return false;
-        double fA = CutoffByteToHzExact(cutoffA, is6581);
-        double fB = CutoffByteToHzExact(cutoffB, is6581);
-        double fLo = Math.Max(1.0, Math.Min(fA, fB));
-        double fHi = Math.Max(fA, fB);
-        return Math.Log2(fHi / fLo) <= maxCutoffOctaves;
+        double logA = CutoffByteToLog2Hz(cutoffA, is6581);
+        double logB = CutoffByteToLog2Hz(cutoffB, is6581);
+        return Math.Abs(logA - logB) <= maxCutoffOctaves;
     }
 
     internal static bool AreFilterPtrsCompatible(
