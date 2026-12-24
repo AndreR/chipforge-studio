@@ -38,9 +38,11 @@
 
   <Target Name="IncludePackedSidFonts" AfterTargets="PackSidFontsIfStale" BeforeTargets="AssignTargetPaths">
     <ItemGroup>
+      <_PackedSidFontFiles Remove="@(_PackedSidFontFiles)" />
+      <_PackedSidFontFiles Include="..\..\sidfonts\*.sidfont" Condition="Exists('..\..\sidfonts')" />
       <None Remove="..\..\sidfonts\*.sidfont" />
-      <None Include="..\..\sidfonts\*.sidfont" Condition="Exists('..\..\sidfonts')">
-        <Link>sidfonts\%(Filename)%(Extension)</Link>
+      <None Include="@(_PackedSidFontFiles)">
+        <Link>sidfonts\%(_PackedSidFontFiles.Filename)%(_PackedSidFontFiles.Extension)</Link>
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         <Visible>false</Visible>
       </None>
