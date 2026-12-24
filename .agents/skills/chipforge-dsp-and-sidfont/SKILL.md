@@ -2,7 +2,7 @@
 name: chipforge-dsp-and-sidfont
 description: >-
   Build, sync, and verify the native Rust+CUDA reSID-fp DSP engine and run or audit
-  .sidfont v1 SoundFont-for-SID builds in ChipForge Studio. Use when modifying native/chipforge_dsp,
+  .sidfont v2 multi-profile SoundFont-for-SID builds in ChipForge Studio. Use when modifying native/chipforge_dsp,
   rebuilding CUDA PTX or chipforge_dsp_native.dll, running sidfont-build / sidfont-info,
   or diagnosing autotune spectrogram/audio artifacts.
 ---
@@ -24,6 +24,7 @@ description: >-
   # Load the same vc15 PATH/INCLUDE/LIB env block from build.ps1 before cargo test (avoids link.exe not found):
   cargo +stable-x86_64-pc-windows-msvc test --release
   ```
+- **Global CUDA Ref-Cache Test Isolation:** `test_vram_ref_lru_eviction_and_idle_release` can fail under parallel `cargo test --release --lib` because sibling tests share the global CUDA engine ref cache. Re-verify it isolated with `--exact` (full module path) before diagnosing a real regression.
 - **CUDA Parity Test Setup (`firstwave: 0x09`):** `SidGenome::default()` sets `firstwave: 0x09`; when CPU uses `trim_test_f0 = true`, pass `trim_test_f0: vf.has_test_f0` in `GpuNoteJob` and `RESID_PATCH_FLAG_IS_REF` for `f_ref` (otherwise `sust_self` mismatches).
 - **GUI File-Lock Note:** If `ChipForge.Gui` is running, it locks `src/ChipForge.Gui/bin/Debug/net10.0/ChipForge.Core.dll` (`MSB3027`). Build `ChipForge.Tools.csproj` standalone or close the GUI before rebuilding it.
 - **Mandatory Sync Targets & SHA256 Check:** `build_cuda.ps1` emits `native/chipforge_dsp/cuda/build/resid_fp_batch.ptx` (not `cuda/resid_fp_batch.ptx`). Sync BOTH `chipforge_dsp.dll` and `chipforge_dsp_native.dll` to:
@@ -32,7 +33,7 @@ description: >-
   3. `tools/ChipForge.Tools/bin/Release/net10.0/` & `src/ChipForge.Gui/bin/Release/net10.0/` (plus `resid_fp_batch.ptx` to those dirs, `src/ChipForge.Cli/bin/Release/net10.0/`, and `tests/ChipForge.Tests/bin/Release/net10.0/` whenever CUDA changed)
   Confirm identical hashes with `Get-FileHash -Algorithm SHA256` to catch stale `chipforge_dsp.dll` copies.
 
-## 2. `.sidfont` v1 Build & Improve Recipes (RTX 4090 Sweet Spot)
+## 2. `.sidfont` v2 Multi-Profile Build & Improve Recipes (RTX 4090 Sweet Spot)
 - **Standard Thorough Build (`1.4 cells/min` on RTX 4090):**
   ```pwsh
   & "P:\GameDev\Dev\ChipForgeStudio\tools\ChipForge.Tools\bin\Release\net10.0\ChipForge.Tools.exe" sidfont-build `
@@ -46,12 +47,13 @@ description: >-
   - Execution waves: `Phase 1a (long/mid)` -> `Phase 1b (short/sustained)` -> `Phase 2 (soft/hard)`.
   - Auto-emitted aliases (`SidFontEntry.Aliases`): `percussive_decay` (`sustained -> long`), `velocity_invariant` (`soft/hard -> mid`), `legato_identical` (`legato -> retrigger`), `cross_cell_invariant` (register/duration forwarding when anchor `delta <= 0.04` & `<= 0.35`), each recording `eval_loss`, `delta_loss`, and `total_restarts`.
   - **1-SID `2V/3V` Opt-In & Targeted Pass:** `SameChip2v`/`SameChip3v` are opt-in (`--same-chip-mv`) or run via the targeted `2V/3V-Pass` (`--mv-only`).
-  - **`CrossEvalMatrix` (`cross_eval_matrix` in `bank.json`):** Stores cell-to-cell evaluation losses across all cells of a melodic entry; populated during build and refreshed on `--reevaluate`.
+  - **`CrossEvalMatrix` (`cross_eval_matrix` in `entries/<folder>/<profile>.json`):** Stores cell-to-cell evaluation losses across all cells of a melodic entry; populated during build and refreshed on `--reevaluate`.
+  - **Multi-Profile Text Sources:** Unpack/pack/sync via `sidfont-unpack`, `sidfont-pack`, and `sidfont-sync` (`sidfonts-src/<pack>/` + external `.sdfvb` visual bundles).
 - **Keep-Better-Only Refinement:**
   `--improve --improve-above 0.35 --max-restarts 20` uses cumulative `TotalRestarts` + deterministic SplitMix64 seed offsets so retries never repeat previous random sequences.
 
 ## 3. Quick Audit & SID Physics Reference
-- **Inspect Archive:** `ChipForge.Tools.exe sidfont-info "<pack>.sidfont"` or inspect `manifest.json` + `bank.json` inside the ZIP.
+- **Inspect Archive:** `ChipForge.Tools.exe sidfont-info "<pack>.sidfont"` or inspect `manifest.json` + `entries/<folder>/{meta,8580_1x,8580_2x,8580_4x}.json` inside the ZIP (not `bank.json`).
 - **Safe Single-Instrument Re-Eval (no live pack mutation):** Copy the `.sidfont` to `$env:TEMP\test.sidfont` and run:
   `ChipForge.Tools.exe sidfont-build --out $env:TEMP\test.sidfont --sf2 "C:\C64\SoundFonts\MuseScore_General.sf2" --programs <N> --drums none --reevaluate --workers 4`.
 - **HVSC / GT2 Classics Extraction:** `ChipForge.Tools.exe hvsc-extract --out sidfonts/HVSC_Classics_8580_1x.sidfont [--hvsc-dir C:\C64\C64Music\MUSICIANS] [--gt2-dir C:\C64\goattracker2] [--model 8580|6581] [--max-sids 14] [--max-instruments 200]`.
@@ -94,3 +96,5 @@ description: >-
 - **`.sidseeds` v5 `TrueLoss` & Real-Loss Pre-Evaluation:** Each entry carries `TrueLoss` (NaN = proxy only). Discover measures the real multi-pitch loss of a full bucket (`EvaluateBucketTrueLoss`) and keeps only the lower quartile (P25); the rest is marked consumed (hash only). `sidfont-discover --evaluate-only --effort studio ...` re-evaluates existing seeds; `GetUnconsumedSeeds` returns evaluated entries first by real loss. Migrate v4 once via `tools/migrate_sidseeds_v4_to_v5.py` (no v4 reader in code; old GUI builds see v5 as empty). The Discover proxy score barely correlates with real loss (Spearman ~0.08) - never rank seeds by it.
 - **Canonical Loss Settings & Ring/Sync Strip:** Every single-genome evaluation in the builder needs AA decimation + onset align enabled (`NativeDsp.EvalGenomeLoss` does; raw `chipforge_eval_loss` does not and gives e.g. 24.8 instead of 8.8). `WithoutModBits()` changes the sound: re-measure the tier loss after every strip (`EvalMelodicTierLossEx`) and run `--reevaluate` afterwards, otherwise records are unreachable and `--improve` finds nothing. Legato refinement must start from the stripped winner.
 - **PowerShell:** `[IO.File]::ReadAllText/WriteAllText` resolve relative paths against the process cwd, not `cd`; always pass absolute paths (otherwise empty files appear in the repo root).
+- **SidFont Hygiene (Alias Precedence, Critical Defects, Polished Origin):** `SidFontStack.LookupCellStatic` always resolves real cells before `Aliases`; whenever an alias is written (`TryHandleSustainedAlias`, `TryHandleVelocityInvariantAlias`), prune any stale real cell for `aliasKey` only after confirming `ResolveAliasTargetCell(...) is not null` under the same `lock (ctx.Sync)` (`ApplyAliasAndPruneZombieCell`). `SidFontArchive.ParetoPruneTiers` drops tiers with a measured `SidFontQualityGate.HasCriticalDefect(qp)` whenever at least one clean (or unprofiled) tier exists in the cell (retaining defective tiers only as fallback if all are defective). In `RefineShortBucketIdentifiability`, any `inherited` tier whose `Layers` are mutated must be updated to `Origin = inherited_polished` and `SourceMultispeed = ctx.Multispeed` (`MarkMutatedInheritedTiersPolished`).
+- **Rust↔C# `align(8)` Struct Parity:** When mirroring Rust `#[repr(C, align(8))]` structs in `ChipForge.Core` (e.g. `NativeAbMetrics`), use `[StructLayout(LayoutKind.Explicit, Size = N)]` with an explicit 8-byte anchor field rather than relying on `LayoutKind.Sequential` (which aligns to the largest field, e.g. 4 bytes for `float`).
