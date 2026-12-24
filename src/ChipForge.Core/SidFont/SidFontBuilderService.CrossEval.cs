@@ -276,6 +276,45 @@ public sealed partial class SidFontBuilderService
         return entry with { Aliases = aliasMap };
     }
 
+    internal static SidFontEntry ApplyAliasAndPruneZombieCell(
+        SidFontEntry entry,
+        string aliasKey,
+        SidFontCellAlias alias,
+        bool pruneExistingCell,
+        int[]? registerAnchors,
+        int[]? keyRange,
+        string updatedUtc)
+    {
+        var aliasMap = entry.Aliases is not null
+            ? new Dictionary<string, SidFontCellAlias>(entry.Aliases, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
+        aliasMap[aliasKey] = alias;
+
+        IReadOnlyList<SidFontCell> cells = entry.Cells;
+        if (pruneExistingCell
+            && entry.Cells.Count > 0
+            && SidFontCellKey.TryParse(aliasKey, out string reg, out string dur, out string vel, out string art))
+        {
+            var filtered = entry.Cells
+                .Where(c => !(string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(c.Articulation, art, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            if (filtered.Count != entry.Cells.Count)
+                cells = filtered;
+        }
+
+        return entry with
+        {
+            Cells = cells,
+            Aliases = aliasMap,
+            RegisterAnchors = entry.RegisterAnchors ?? registerAnchors,
+            KeyRange = entry.KeyRange ?? keyRange,
+            UpdatedUtc = updatedUtc,
+        };
+    }
+
     private static float[] ComputeFastSpectrumSig(float[] wav)
     {
         const int nBands = 12;
@@ -425,17 +464,11 @@ public sealed partial class SidFontBuilderService
                     }
                     else
                     {
-                        var aliasMap = existingEntry.Aliases is not null
-                            ? new Dictionary<string, SidFontCellAlias>(existingEntry.Aliases, StringComparer.OrdinalIgnoreCase)
-                            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
-                        aliasMap[sustKey] = decayAlias;
-                        existingEntry = existingEntry with
-                        {
-                            Aliases = aliasMap,
-                            RegisterAnchors = existingEntry.RegisterAnchors ?? item.RegisterAnchors,
-                            KeyRange = existingEntry.KeyRange ?? item.KeyRange,
-                            UpdatedUtc = entryUpdatedUtc,
-                        };
+                        bool canPruneZombie = ResolveAliasTargetCell(existingEntry, longKey, maxHops: 4) is not null;
+                        existingEntry = ApplyAliasAndPruneZombieCell(
+                            existingEntry, sustKey, decayAlias,
+                            pruneExistingCell: canPruneZombie,
+                            item.RegisterAnchors, item.KeyRange, entryUpdatedUtc);
                     }
 
                     if (ctx.Options.Legato)
@@ -596,17 +629,11 @@ public sealed partial class SidFontBuilderService
                     }
                     else
                     {
-                        var aliasMap = existingEntry.Aliases is not null
-                            ? new Dictionary<string, SidFontCellAlias>(existingEntry.Aliases, StringComparer.OrdinalIgnoreCase)
-                            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
-                        aliasMap[velKey] = velAlias;
-                        existingEntry = existingEntry with
-                        {
-                            Aliases = aliasMap,
-                            RegisterAnchors = existingEntry.RegisterAnchors ?? item.RegisterAnchors,
-                            KeyRange = existingEntry.KeyRange ?? item.KeyRange,
-                            UpdatedUtc = entryUpdatedUtc,
-                        };
+                        bool canPruneZombie = ResolveAliasTargetCell(existingEntry, midKey, maxHops: 4) is not null;
+                        existingEntry = ApplyAliasAndPruneZombieCell(
+                            existingEntry, velKey, velAlias,
+                            pruneExistingCell: canPruneZombie,
+                            item.RegisterAnchors, item.KeyRange, entryUpdatedUtc);
                     }
 
                     ctx.EntryMap[item.EntryId] = existingEntry;

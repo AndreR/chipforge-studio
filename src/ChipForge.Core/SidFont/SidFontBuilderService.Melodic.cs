@@ -122,10 +122,32 @@ public sealed partial class SidFontBuilderService
             tier, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
             ResolveTierVoicesMode(tier.Kind), enableAaDecimation: enableAa, enableOnsetAlign: 1);
 
+        var preLayers = candidates.Select(c => c.Layers).ToArray();
         if (anySustain)
             RefineShortSustainIdentifiabilityCore(candidates, item.GateSec, Eval);
         if (anyVibrato)
             RefineShortVibratoIdentifiabilityCore(candidates, item.GateSec, totalUpperSec, ctx.Multispeed, Eval);
+        MarkMutatedInheritedTiersPolished(candidates, preLayers, ctx.Multispeed);
+    }
+
+    internal static void MarkMutatedInheritedTiersPolished(
+        List<SidFontTier> candidates,
+        IReadOnlyList<IReadOnlyList<SidFontLayer>> preLayers,
+        int targetMultispeed)
+    {
+        int count = Math.Min(candidates.Count, preLayers.Count);
+        for (int ci = 0; ci < count; ci++)
+        {
+            var cand = candidates[ci];
+            if (!ReferenceEquals(cand.Layers, preLayers[ci]) && cand.IsInherited)
+            {
+                candidates[ci] = cand with
+                {
+                    Origin = SidFontTierOrigins.InheritedPolished,
+                    SourceMultispeed = targetMultispeed,
+                };
+            }
+        }
     }
 
     internal static void RefineShortVibratoIdentifiabilityCore(
