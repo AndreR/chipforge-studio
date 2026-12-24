@@ -214,6 +214,47 @@ def load_rolling_comment(repo: str, pr_number: int) -> tuple[int | None, dict[st
     return None, None
 
 
+def get_delta_changed_files(repo_root: Path, base_sha: str, head_sha: str) -> set[str] | None:
+    """Return paths changed between base_sha and head_sha, or None if base_sha is unavailable."""
+    check = run_cmd(["git", "cat-file", "-e", f"{base_sha}^{{commit}}"], cwd=repo_root)
+    if check.returncode != 0:
+        return None
+    diff = run_cmd(["git", "diff", "--name-only", f"{base_sha}..{head_sha}"], cwd=repo_root)
+    if diff.returncode != 0:
+        return None
+    return {
+        line.strip().replace("\\", "/")
+        for line in diff.stdout.splitlines()
+        if line.strip()
+    }
+
+
+def filter_chunks_for_delta(
+    all_chunks: list[dict[str, Any]],
+    delta_files: set[str],
+    open_packages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Keep only chunks touching delta_files or files referenced by open/needs-verification packages."""
+    open_files: set[str] = {
+        str(loc.get("file", "")).replace("\\", "/")
+        for pkg in open_packages
+        for loc in (pkg.get("locations") or [])
+        if loc.get("file")
+    }
+    target_files = delta_files | open_files
+    kept: list[dict[str, Any]] = []
+    skipped = 0
+    for chunk in all_chunks:
+        scoped_files = [f for f in chunk.get("files", []) if f.replace("\\", "/") in target_files]
+        if scoped_files:
+            delta_chunk = dict(chunk)
+            delta_chunk["files"] = scoped_files
+            kept.append(delta_chunk)
+        else:
+            skipped += 1
+    return kept, skipped
+
+
 def build_chunk_prompt(
     manifest_path: str,
     agents_md: str,
@@ -223,17 +264,26 @@ def build_chunk_prompt(
     chunk_suspects: list[dict[str, Any]],
     open_packages: list[dict[str, Any]],
     last_reviewed_sha: str | None,
+    delta_mode: bool = False,
 ) -> str:
     chunk_id = chunk["id"]
     chunk_files = chunk["files"]
-    mode_note = (
-        f"DELTA-RE-AUDIT seit Commit {last_reviewed_sha}. "
-        "Pruefe (A) jedes relevante offene Paket in `open_packages` und liefere in `re_audit_updates` genau "
-        "`resolved`, `still_open` oder `needs-verification` mit Beleg, und (B) pruefe den Diff "
-        "auf neue P0/P1-Regressionen."
-        if last_reviewed_sha and open_packages
-        else "INITIAL-REVIEW. Setze `re_audit_updates` auf []."
-    )
+    if last_reviewed_sha:
+        scope_hint = (
+            f"Nutze `git diff {last_reviewed_sha}..HEAD -- <datei>` fuer Aenderungen seit dem letzten Review "
+            "(bei unveraenderten Dateien mit offenen Paketen direkt die genannten Zeilen pruefen). "
+            if delta_mode
+            else ""
+        )
+        mode_note = (
+            f"DELTA-RE-AUDIT seit Commit {last_reviewed_sha}. "
+            f"{scope_hint}"
+            "Pruefe (A) jedes relevante offene Paket in `open_packages` und liefere in `re_audit_updates` genau "
+            "`resolved`, `still_open` oder `needs-verification` mit Beleg, und (B) pruefe den Diff "
+            "auf neue P0/P1-Regressionen."
+        )
+    else:
+        mode_note = "INITIAL-REVIEW. Setze `re_audit_updates` auf []."
     lines = [
         f"Du bist der Read-Only Adversarial Reviewer (Chunk: `{chunk_id}`, Domain: `{chunk['domain']}`).",
         f"Lies zuerst `{agents_md}`, `{skill_md}`, `{reviewer_md}` und bei Bedarf nur die betroffenen Stellen aus den Dateien dieses Chunks (Manifest-Referenz: `{manifest_path}`).",
@@ -557,6 +607,7 @@ def render_markdown_comment(
     chunk_errors: list[str] | None = None,
     progress_note: str | None = None,
     embed_state: bool = True,
+    fallback_state: dict[str, Any] | None = None,
 ) -> str:
     sha_short = state["last_reviewed_sha"][:7]
     verdict = state["verdict"]
@@ -571,6 +622,15 @@ def render_markdown_comment(
         lines.extend([f"**Status:** `in_progress` — {progress_note} | **Vorlaeufiges Verdict:** `{verdict}`", ""])
     else:
         lines.extend([f"**Verdict:** `{verdict}` | **Coverage:** `{cov['status']}`", ""])
+    if state.get("review_mode") == "delta" and state.get("delta_base_sha"):
+        skipped = int(state.get("skipped_unchanged_chunks", 0) or 0)
+        lines.extend([
+            f"**Modus:** `delta` seit `{state['delta_base_sha'][:7]}` "
+            f"({skipped} unveraenderte Chunk(s) uebersprungen)",
+            "",
+        ])
+    elif state.get("review_mode") == "full":
+        lines.extend(["**Modus:** `full`", ""])
     if state.get("pr_summary"):
         lines.extend([state["pr_summary"], ""])
 
@@ -648,16 +708,17 @@ def render_markdown_comment(
         lines.append(f"| **Gesamt** | **{total_in}** | **{total_out}** | **{total_think}** | **{total_all}** |")
         lines.extend(["", "</details>", ""])
 
-    if embed_state:
-        compact = compact_state_for_embed(state)
+    state_to_embed = state if embed_state else fallback_state
+    if state_to_embed is not None:
+        compact = compact_state_for_embed(state_to_embed)
         state_json = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
         encoded = base64.b64encode(state_json.encode("utf-8")).decode("ascii")
         if len(encoded) <= MAX_EMBEDDED_STATE_BYTES:
             lines.append(f"{STATE_BEGIN}{encoded}{STATE_END}")
         else:
             lines.append("<!-- adversarial-review:state-omitted-too-large (see workflow artifact) -->")
-    else:
-        lines.append("<!-- adversarial-review:in-progress (state written on completion) -->")
+    if not embed_state:
+        lines.append("<!-- adversarial-review:in-progress (prior state preserved until completion) -->")
     return "\n".join(lines) + "\n"
 
 
@@ -730,6 +791,7 @@ def main() -> int:
     parser.add_argument("--max-retries", type=int, default=2, help="Retries per chunk on transient 429/503/timeout errors.")
     parser.add_argument("--retry-base-sec", type=float, default=15.0, help="Base exponential backoff delay in seconds.")
     parser.add_argument("--no-synthesis", action="store_true", help="Skip Stage 2 cross-cutting synthesis pass.")
+    parser.add_argument("--full", action="store_true", help="Force full PR review even when prior_state has last_reviewed_sha.")
     parser.add_argument("--list-models", action="store_true", help="Print live agy models before reviewing.")
     parser.add_argument("--sandbox", action="store_true", help="Pass --sandbox to agy.")
     parser.add_argument("--out", default=".review-artifacts/review-result.json")
@@ -759,6 +821,30 @@ def main() -> int:
     all_chunks: list[dict[str, Any]] = list(manifest.get("chunks") or [])
     extra_unreviewed: list[str] = []
     chunk_errors: list[str] = []
+    review_mode = "full"
+    delta_mode = False
+    delta_base_sha: str | None = None
+    skipped_unchanged_chunks = 0
+
+    if not args.full and last_reviewed_sha:
+        delta_files = get_delta_changed_files(repo_root, last_reviewed_sha, head_sha)
+        if delta_files is not None:
+            delta_chunks, skipped_unchanged_chunks = filter_chunks_for_delta(
+                all_chunks, delta_files, open_packages
+            )
+            review_mode = "delta"
+            delta_mode = True
+            delta_base_sha = last_reviewed_sha
+            all_chunks = delta_chunks
+            print(
+                f"[mode] delta since {last_reviewed_sha[:7]}: "
+                f"{len(delta_files)} changed file(s), {len(open_packages)} open WP(s) -> "
+                f"{len(all_chunks)} active chunk(s), {skipped_unchanged_chunks} unchanged chunk(s) skipped"
+            )
+        else:
+            print(f"[warn] delta base {last_reviewed_sha[:7]} unavailable locally; falling back to full review")
+    else:
+        print(f"[mode] full review: {len(all_chunks)} chunk(s)")
 
     if args.max_chunks > 0 and len(all_chunks) > args.max_chunks:
         active_chunks = all_chunks[:args.max_chunks]
@@ -781,7 +867,13 @@ def main() -> int:
 
     if not active_chunks:
         merged = merge_results([], prior_state, head_sha, extra_unreviewed)
-        merged["pr_summary"] = "Keine code-relevanten Chunks ausser Locales/*.json und sidfonts-src/ geaendert."
+        if delta_mode:
+            merged["pr_summary"] = (
+                f"Delta-Re-Audit seit `{last_reviewed_sha[:7]}`: keine geaenderten Code-Dateien "
+                f"und keine offenen Arbeitspakete in aktiven Chunks."
+            )
+        else:
+            merged["pr_summary"] = "Keine code-relevanten Chunks ausser Locales/*.json und sidfonts-src/ geaendert."
     else:
         agy_bin = find_agy_binary(args.agy_bin)
         if args.list_models or os.environ.get("GITHUB_ACTIONS") == "true":
@@ -802,6 +894,7 @@ def main() -> int:
                 chunk_suspects=chunk_suspects,
                 open_packages=open_packages,
                 last_reviewed_sha=last_reviewed_sha,
+                delta_mode=delta_mode,
             )
             res, usage = invoke_agy_once(
                 agy_bin=agy_bin,
@@ -825,11 +918,17 @@ def main() -> int:
             nonlocal comment_id
             if args.dry_run or not args.repo or args.pr <= 0:
                 return
+            if not successful_pairs and prior_state:
+                return
             try:
                 prog_rows = sorted(usage_rows, key=lambda r: r["shard"])
                 prog_state = merge_results(
                     [res for _, res in successful_pairs], prior_state, head_sha, extra_unreviewed
                 )
+                prog_state["review_mode"] = review_mode
+                if delta_base_sha:
+                    prog_state["delta_base_sha"] = delta_base_sha
+                    prog_state["skipped_unchanged_chunks"] = skipped_unchanged_chunks
                 prog_body = render_markdown_comment(
                     prog_state,
                     prog_rows,
@@ -837,6 +936,7 @@ def main() -> int:
                     chunk_errors,
                     progress_note=f"Chunk {completed_chunks}/{total_chunks} abgeschlossen",
                     embed_state=False,
+                    fallback_state=prior_state,
                 )
                 comment_id = upsert_rolling_comment(args.repo, args.pr, comment_id, prog_body)
             except Exception as exc:
@@ -966,6 +1066,11 @@ def main() -> int:
                 encoding="utf-8",
             )
         merged = merge_results([res for _, res in successful_pairs], prior_state, head_sha, extra_unreviewed)
+
+    merged["review_mode"] = review_mode
+    if delta_base_sha:
+        merged["delta_base_sha"] = delta_base_sha
+        merged["skipped_unchanged_chunks"] = skipped_unchanged_chunks
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
