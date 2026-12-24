@@ -42,6 +42,31 @@ TRANSIENT_ERROR_RE = re.compile(
     r"(429|503|UNAVAILABLE|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|rate limit|high demand|overloaded|timed out)",
     re.IGNORECASE,
 )
+DAILY_QUOTA_ERROR_RE = re.compile(
+    r"(GenerateRequestsPerDay|requests per day limit exceeded|PerDayPerProject)",
+    re.IGNORECASE,
+)
+RETRY_DELAY_RE = re.compile(r'retryDelay["\']?\s*[:=]\s*["\']?(\d+)(?:\.\d+)?s', re.IGNORECASE)
+PRINT_TIMEOUT_RE = re.compile(
+    r"(print timeout|reason[\"']?\s*[:=]\s*[\"']?print_timeout|agy timed out after)",
+    re.IGNORECASE,
+)
+MAX_TRANSIENT_RETRY_DELAY_SEC = 120
+
+
+class DailyQuotaExhaustedError(RuntimeError):
+    """Raised when the provider reports a hard daily quota limit (fail-fast)."""
+
+
+def is_daily_quota_error(err: str) -> bool:
+    if DAILY_QUOTA_ERROR_RE.search(err):
+        return True
+    m = RETRY_DELAY_RE.search(err)
+    return bool(m and int(m.group(1)) > MAX_TRANSIENT_RETRY_DELAY_SEC)
+
+
+def is_print_timeout_error(err: str) -> bool:
+    return bool(PRINT_TIMEOUT_RE.search(err))
 
 
 def run_cmd(
@@ -259,7 +284,19 @@ def invoke_agy_once(
                 envelope = json.loads(proc.stdout)
                 structured = envelope.get("structured_output")
                 if not isinstance(structured, dict):
-                    raise RuntimeError(f"agy output missing structured_output: {str(envelope)[:400]}")
+                    meta = {
+                        "keys": sorted(envelope.keys()),
+                        "status": envelope.get("status"),
+                        "duration_seconds": envelope.get("duration_seconds"),
+                        "num_turns": envelope.get("num_turns"),
+                        "response_len": len(str(envelope.get("response") or "")),
+                        "usage": envelope.get("usage"),
+                    }
+                    preview = str(envelope.get("response") or "")[:300]
+                    raise RuntimeError(
+                        "agy output missing structured_output: "
+                        f"meta={json.dumps(meta, ensure_ascii=False)} response_preview={preview!r}"
+                    )
                 return structured, envelope.get("usage") or {}
             last_err = f"agy failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()[:400]}"
         except subprocess.TimeoutExpired:
@@ -267,6 +304,11 @@ def invoke_agy_once(
         except Exception as exc:
             last_err = str(exc)
 
+        if is_daily_quota_error(last_err):
+            raise DailyQuotaExhaustedError(last_err)
+        if is_print_timeout_error(last_err):
+            print(f"[abort-retry] print timeout reached ({last_err[:120]}); skipping retries")
+            break
         if attempt < max_retries and TRANSIENT_ERROR_RE.search(last_err):
             delay = retry_base_sec * (2 ** attempt) + random.uniform(0.5, 2.5)
             print(f"[retry {attempt + 1}/{max_retries}] transient error ({last_err[:120]}); sleeping {delay:.1f}s")
@@ -629,6 +671,7 @@ def main() -> int:
 
         completed_chunks = 0
         total_chunks = len(active_chunks)
+        quota_exhausted = False
 
         def _publish_progress() -> None:
             nonlocal comment_id
@@ -654,19 +697,39 @@ def main() -> int:
         if args.concurrency > 1:
             with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
                 future_map = {pool.submit(_run_chunk, chunk): chunk for chunk in active_chunks}
+                seen_ids: set[str] = set()
                 for fut in concurrent.futures.as_completed(future_map):
                     chunk = future_map[fut]
+                    seen_ids.add(chunk["id"])
                     completed_chunks += 1
                     try:
                         c, res, usage = fut.result()
                         successful_pairs.append((c, res))
                         usage_rows.append({"shard": c["id"], "usage": usage})
                         print(f"[ok] ({completed_chunks}/{total_chunks}) {c['id']} -> {res.get('verdict')} ({usage.get('total_tokens', 0)} tok)")
+                    except concurrent.futures.CancelledError:
+                        extra_unreviewed.extend(chunk["files"])
+                    except DailyQuotaExhaustedError as exc:
+                        chunk_errors.append(f"`{chunk['id']}` Tagesquota erschoepft: {str(exc)[:180]}")
+                        extra_unreviewed.extend(chunk["files"])
+                        print(f"[fail-fast] ({completed_chunks}/{total_chunks}) {chunk['id']}: daily quota exhausted")
+                        if not quota_exhausted:
+                            quota_exhausted = True
+                            for pending_fut in future_map:
+                                pending_fut.cancel()
                     except Exception as exc:
                         chunk_errors.append(f"`{chunk['id']}` fehlgeschlagen: {str(exc)[:180]}")
                         extra_unreviewed.extend(chunk["files"])
                         print(f"[fail] ({completed_chunks}/{total_chunks}) {chunk['id']}: {exc}")
                     _publish_progress()
+                if quota_exhausted:
+                    deferred = [c for c in active_chunks if c["id"] not in seen_ids]
+                    if deferred:
+                        for c in deferred:
+                            extra_unreviewed.extend(c["files"])
+                        chunk_errors.append(
+                            f"Tagesquota erschoepft — verbleibende {len(deferred)} Chunks uebersprungen."
+                        )
         else:
             for idx, chunk in enumerate(active_chunks):
                 if idx > 0 and chunk_delay > 0:
@@ -677,6 +740,23 @@ def main() -> int:
                     successful_pairs.append((c, res))
                     usage_rows.append({"shard": c["id"], "usage": usage})
                     print(f"[ok] ({completed_chunks}/{total_chunks}) {c['id']} -> {res.get('verdict')} ({usage.get('total_tokens', 0)} tok)")
+                except DailyQuotaExhaustedError as exc:
+                    quota_exhausted = True
+                    chunk_errors.append(f"`{chunk['id']}` Tagesquota erschoepft: {str(exc)[:180]}")
+                    extra_unreviewed.extend(chunk["files"])
+                    remaining = active_chunks[idx + 1 :]
+                    for rem in remaining:
+                        extra_unreviewed.extend(rem["files"])
+                    if remaining:
+                        chunk_errors.append(
+                            f"Tagesquota erschoepft — verbleibende {len(remaining)} Chunks uebersprungen."
+                        )
+                    print(
+                        f"[fail-fast] ({completed_chunks}/{total_chunks}) {chunk['id']}: "
+                        f"daily quota exhausted; skipping {len(remaining)} remaining chunk(s)"
+                    )
+                    _publish_progress()
+                    break
                 except Exception as exc:
                     chunk_errors.append(f"`{chunk['id']}` fehlgeschlagen: {str(exc)[:180]}")
                     extra_unreviewed.extend(chunk["files"])
@@ -687,7 +767,7 @@ def main() -> int:
             raise RuntimeError(f"All {len(active_chunks)} review chunks failed: {chunk_errors}")
 
         reviewed_domains = {c["domain"] for c, _ in successful_pairs}
-        if not args.no_synthesis and manifest.get("cross_cutting_needed") and len(reviewed_domains) >= 2:
+        if not quota_exhausted and not args.no_synthesis and manifest.get("cross_cutting_needed") and len(reviewed_domains) >= 2:
             if chunk_delay > 0:
                 time.sleep(chunk_delay)
             synth_prompt = build_synthesis_prompt(manifest, successful_pairs, open_packages)
