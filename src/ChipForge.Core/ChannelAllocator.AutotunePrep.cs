@@ -9,6 +9,7 @@ public static partial class ChannelAllocator
         List<(int R0, int R1)> AutotuneSecs,
         Dictionary<(int SecId, string ProgKey), int>? ChipAffinityMap,
         int PercReservedCh,
+        bool[]? Ch7DrumDemand,
         Dictionary<int, int> SecMaskById,
         Dictionary<int, Dictionary<int, int>> SecMaskByChipId
     );
@@ -130,6 +131,49 @@ public static partial class ChannelAllocator
         var autotuneSecs = autotuneRes?.Sections ?? [];
         var chipAffinityMap = (autotune && numSids >= 2) ? autotuneRes?.ChipAffinityMap : null;
         int percReservedCh = (numSids >= 3 && percEvents.Count >= 8) ? 8 : -1;
+        bool[]? ch7DrumDemand = null;
+        if (numSids >= 3 && percEvents.Count >= 8)
+        {
+            static int GetDrumSpanRows(int pr) =>
+                (GmPrograms.Timpani.Contains(pr) || pr == 118 || pr == GmPrograms.PercSnare
+                    || pr == GmPrograms.PercCymbal || GmPrograms.HighBells.Contains(pr)) ? 2 : 1;
+
+            int maxPercRow = 0;
+            foreach (var pev in percEvents)
+            {
+                if (pev.R0 < 0)
+                    continue;
+                int endR = pev.R0 + GetDrumSpanRows(pev.Prog);
+                if (endR > maxPercRow)
+                    maxPercRow = endR;
+            }
+            if (maxPercRow > 0)
+            {
+                var streamsByRow = new Dictionary<int, HashSet<int>>();
+                foreach (var pev in percEvents)
+                {
+                    if (pev.R0 < 0)
+                        continue;
+                    int streamKey = pev.RawDrumNote is { } dn ? (dn << 8) | (pev.DrumKit & 0xFF) : -(pev.Prog + 1);
+                    int endR = Math.Min(maxPercRow, pev.R0 + GetDrumSpanRows(pev.Prog));
+                    for (int rr = pev.R0; rr < endR; rr++)
+                    {
+                        if (!streamsByRow.TryGetValue(rr, out var set))
+                        {
+                            set = [];
+                            streamsByRow[rr] = set;
+                        }
+                        set.Add(streamKey);
+                    }
+                }
+                ch7DrumDemand = new bool[maxPercRow];
+                foreach (var (rr, set) in streamsByRow)
+                {
+                    if (set.Count >= 2)
+                        ch7DrumDemand[rr] = true;
+                }
+            }
+        }
         var secFtMapInit = autotune ? autotuneRes?.SectionFtPtrs : null;
         var secFtMapByChipInit = autotune ? autotuneRes?.SectionFtPtrsByChip : null;
         var secMaskById = new Dictionary<int, int>();
@@ -175,6 +219,7 @@ public static partial class ChannelAllocator
             autotuneSecs,
             chipAffinityMap,
             percReservedCh,
+            ch7DrumDemand,
             secMaskById,
             secMaskByChipId);
     }

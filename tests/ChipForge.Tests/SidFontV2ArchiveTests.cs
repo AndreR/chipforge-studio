@@ -415,4 +415,157 @@ public sealed class SidFontV2ArchiveTests : IDisposable
         SidFontArchive.Save(outPath, mixed);
         Assert.True(File.Exists(outPath));
     }
+
+    [Fact]
+    public void Save_BackfillsMissingOptionalMetadataFromSiblingProfile()
+    {
+        SidFontComboLayer[] layers =
+        [
+            new SidFontComboLayer { Bank = 0, Program = 0, Gain = 1f, Transpose = 0 },
+            new SidFontComboLayer { Bank = 0, Program = 48, Gain = 0.75f, Transpose = 12 },
+        ];
+        var sparse4x = new SidFontEntry
+        {
+            Id = "combo:gm_0+48",
+            Name = "Piano & Strings",
+            Category = "Combo",
+            ComboLayers = null, // simulates sparse metadata in default profile
+            Cells = MakeEntry("combo:gm_0+48", "Piano & Strings", null, null, 1.2f).Cells,
+        };
+        var rich1x = new SidFontEntry
+        {
+            Id = "combo:gm_0+48",
+            Name = "Piano & Strings",
+            Category = "Combo",
+            ComboLayers = layers,
+            PreviewPattern = "chord_arp",
+            RegisterAnchors = [32, 49, 66],
+            KeyRange = [24, 74],
+            Cells = MakeEntry("combo:gm_0+48", "Piano & Strings", null, null, 2.0f).Cells,
+        };
+        var file = new SidFontFile
+        {
+            Manifest = new SidFontManifest
+            {
+                Id = "meta_backfill",
+                Name = "Meta Backfill",
+                DefaultProfile = "8580_4x",
+                Profiles = ["8580_1x", "8580_4x"],
+                PrimaryChip = "8580",
+                Multispeed = 4,
+            },
+            Bank = new SidFontBank { Entries = [sparse4x] },
+            ActiveProfile = "8580_4x",
+            ProfileBanks = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["8580_1x"] = new SidFontBank { Entries = [rich1x] },
+                ["8580_4x"] = new SidFontBank { Entries = [sparse4x] },
+            },
+        };
+
+        string zipPath = Path.Combine(_tempDir, "meta_backfill.sidfont");
+        SidFontArchive.Save(zipPath, file);
+
+        var loaded = SidFontArchive.Load(zipPath, loadAllProfiles: true);
+        var entry = loaded.Bank.Entries.Single(e => e.Id == "combo:gm_0+48");
+        Assert.NotNull(entry.ComboLayers);
+        Assert.Equal(2, entry.ComboLayers!.Count);
+        Assert.Equal(48, entry.ComboLayers[1].Program);
+        Assert.Equal([32, 49, 66], entry.RegisterAnchors!);
+        Assert.Equal([24, 74], entry.KeyRange!);
+        Assert.Equal("chord_arp", entry.PreviewPattern);
+    }
+
+    [Fact]
+    public void CascadeSync_BackfillsOptionalMetadataEvenWithoutTierChanges()
+    {
+        SidFontComboLayer[] layers =
+        [
+            new SidFontComboLayer { Bank = 0, Program = 0, Gain = 1f, Transpose = 0 },
+            new SidFontComboLayer { Bank = 0, Program = 48, Gain = 0.75f, Transpose = 12 },
+        ];
+        SidFontCell[] MakeValidCell(float loss) =>
+        [
+            new SidFontCell
+            {
+                Register = "mid",
+                Duration = "short",
+                VelocityBand = "mid",
+                Articulation = "retrigger",
+                LoudnessDb = -6f,
+                Tiers =
+                [
+                    new SidFontTier
+                    {
+                        Kind = SidFontTierKinds.Dry1v,
+                        Voices = 1,
+                        Chips = ["8580"],
+                        Loss = loss,
+                        Layers =
+                        [
+                            new SidFontLayer
+                            {
+                                Chip = "8580",
+                                Genome = new SidFontGenomeData
+                                {
+                                    Ad = 0x09,
+                                    Sr = 0xA0,
+                                    WtRows = [new SidFontWtRow(0x21, 0)],
+                                },
+                            },
+                        ],
+                    },
+                ],
+            },
+        ];
+        var base1x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "b1", Name = "B1", PrimaryChip = "8580", Multispeed = 1, Profiles = ["8580_1x"], DefaultProfile = "8580_1x" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "combo:gm_0+48",
+                        Name = "Piano & Strings",
+                        Category = "Combo",
+                        ComboLayers = layers,
+                        PreviewPattern = "chord_arp",
+                        RegisterAnchors = [32, 49, 66],
+                        KeyRange = [24, 74],
+                        Cells = MakeValidCell(9.0f), // worse than target -> no tier change
+                    },
+                ],
+            },
+            ActiveProfile = "8580_1x",
+        };
+        var target4x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "t4", Name = "T4", PrimaryChip = "8580", Multispeed = 4, Profiles = ["8580_4x"], DefaultProfile = "8580_4x" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "combo:gm_0+48",
+                        Name = "Piano & Strings",
+                        Category = "Combo",
+                        ComboLayers = null,
+                        Cells = MakeValidCell(0.5f),
+                    },
+                ],
+            },
+            ActiveProfile = "8580_4x",
+        };
+
+        var res = SidFontCascadeSync.SyncFromLowerMultispeed(base1x, target4x, reevaluator: null);
+        var entry = res.File.Bank.Entries.Single();
+        Assert.NotNull(entry.ComboLayers);
+        Assert.Equal(2, entry.ComboLayers!.Count);
+        Assert.Equal("chord_arp", entry.PreviewPattern);
+        Assert.Equal([32, 49, 66], entry.RegisterAnchors!);
+        Assert.Equal([24, 74], entry.KeyRange!);
+    }
 }

@@ -317,6 +317,23 @@ public static partial class ChannelAllocator
         var autotuneSecs = prep.AutotuneSecs;
         var chipAffinityMap = prep.ChipAffinityMap;
         int percReservedCh = prep.PercReservedCh;
+        bool[]? ch7DrumDemand = prep.Ch7DrumDemand;
+        bool SpanHasCh7DrumDemand(int r0, int r1)
+        {
+            if (ch7DrumDemand is null || ch7DrumDemand.Length == 0)
+                return false;
+            int endR = Math.Max(r0 + 1, r1);
+            if (r0 >= ch7DrumDemand.Length || endR <= 0)
+                return false;
+            int lo = Math.Clamp(r0, 0, ch7DrumDemand.Length - 1);
+            int hi = Math.Clamp(endR, lo + 1, ch7DrumDemand.Length);
+            for (int rr = lo; rr < hi; rr++)
+            {
+                if (ch7DrumDemand[rr])
+                    return true;
+            }
+            return false;
+        }
         var secMaskById = prep.SecMaskById;
         var secMaskByChipId = prep.SecMaskByChipId;
         var quietDropSpansByChip = new List<(int R0, int R1)>[numSids];
@@ -1191,11 +1208,18 @@ public static partial class ChannelAllocator
 
                     // Step 1: Primary preferred channel(s) (filter-conflict-aware on multi-SID)
                     int? conflictFallbackCh = null;
+                    int? ch7YieldFallback = null;
                     int secIdStep1 = GetSecId(r);
+                    bool evHitsCh7Drum = numSids >= 3 && ev.LockCh is null && SpanHasCh7DrumDemand(r, ev.R1);
                     foreach (int c in primaryPref)
                     {
                         if (chBusy[c] || IsPitchDoubledOnOther(c))
                             continue;
+                        if (evHitsCh7Drum && c == 7)
+                        {
+                            ch7YieldFallback ??= c;
+                            continue;
+                        }
                         if (numSids >= 2 && ev.LockCh is null && ev.R0 == r)
                         {
                             var (bInstF, tInstF) = ResolveInstForEv(ev, c, secIdStep1, fluteCount, isSectionTutti);
@@ -1257,16 +1281,57 @@ public static partial class ChannelAllocator
                                         break;
                                     }
                                 }
-                                int rank = chipRank * 10 + busyOnAlt;
+                                int rank = chipRank * 10 + busyOnAlt + (evHitsCh7Drum && altC == 7 ? 100 : 0);
                                 if (rank < bestAltRank)
                                 {
                                     bestAltRank = rank;
                                     bestAltCh = altC;
                                 }
-                                break;
+                                if (!(evHitsCh7Drum && altC == 7))
+                                    break;
                             }
                         }
                         targetCh = bestAltCh ?? fbCh;
+                    }
+                    if (targetCh is null && ch7YieldFallback is { } ch7Fb)
+                    {
+                        bool hasFreeNonPercVoice = false;
+                        int spanLen = ev.R1 - r;
+                        bool canReachStep3b = spanLen >= 2 && !ev.IsChord && !GmPrograms.AllPercProgs.Contains(ev.Prog) && ev.R0 == r;
+                        for (int fc = 0; fc < numCh; fc++)
+                        {
+                            if (fc == 7 || fc == percReservedCh || chBusy[fc] || IsPitchDoubledOnOther(fc))
+                                continue;
+                            if (effVoiceAlloc == "poly" && chReleaseEnd[fc] > r)
+                                continue;
+                            if (!FilterRoutingOkForRow(prefCh, fc) || IsCrossBusForbidden(DualSid.SidChipOf(ch7Fb), DualSid.SidChipOf(fc), r, ev.R1))
+                                continue;
+                            bool reachable = ev.R0 == r && (spillPref.Contains(fc) || canReachStep3b);
+                            if (!reachable)
+                                continue;
+                            if (canReachStep3b && !spillPref.Contains(fc))
+                            {
+                                bool blockedNow = false;
+                                int checkHi = Math.Min(totalRows, r + 2);
+                                for (int kr = r; kr < checkHi && !blockedNow; kr++)
+                                {
+                                    foreach (var uKr in rowActive[kr])
+                                    {
+                                        if (!ReferenceEquals(uKr, ev) && uKr.R0 == kr && RowEventBlocksCand(uKr, fc, kr))
+                                        {
+                                            blockedNow = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (blockedNow)
+                                    continue;
+                            }
+                            hasFreeNonPercVoice = true;
+                            break;
+                        }
+                        if (!hasFreeNonPercVoice)
+                            targetCh = ch7Fb;
                     }
 
                     bool FilterRoutingOk(int? srcCN, int dstC) => FilterRoutingOkForRow(srcCN, dstC);
@@ -1512,7 +1577,7 @@ public static partial class ChannelAllocator
                             candShare = [.. shareList];
                         }
                         else if (numSids >= 3)
-                            candShare = [6, 7, 8, 4, 3, 5, 1, 2, 0];
+                            candShare = evHitsCh7Drum ? [4, 3, 5, 1, 2, 0, 6, 7] : [6, 7, 8, 4, 3, 5, 1, 2, 0];
                         else if (numSids >= 2)
                             candShare = [4, 3, 5, 1, 2, 0];
                         else if (effVoiceAlloc == "poly")
@@ -1568,13 +1633,14 @@ public static partial class ChannelAllocator
                                 continue;
 
                             bool noConflict = !HasShareFilterConflict(altC);
-                            if (freeUntil == spanLimit && noConflict)
+                            bool yieldsToDrums = evHitsCh7Drum && altC == 7;
+                            if (freeUntil == spanLimit && noConflict && !yieldsToDrums)
                             {
                                 targetCh = altC;
                                 break;
                             }
 
-                            double score = (freeRows / (double)fullSpanRows) * (noConflict ? 1.0 : 0.65);
+                            double score = (freeRows / (double)fullSpanRows) * (noConflict ? 1.0 : 0.65) * (yieldsToDrums ? 0.50 : 1.0);
                             if (score > bestShareScore + 1e-9
                                 || (Math.Abs(score - bestShareScore) <= 1e-9 && (freeRows > bestShareFreeRows || (freeRows == bestShareFreeRows && noConflict && !bestShareNoConflict))))
                             {

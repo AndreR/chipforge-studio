@@ -192,8 +192,23 @@ public static class SidFontArchive
             ProfileCoverages = profileCoverages,
         };
 
-        // Union of entry metadata across all profiles, preferring defaultProfile then alphabetical profile order.
+        // Union of entry metadata across all profiles, preferring defaultProfile then alphabetical profile order,
+        // while backfilling missing optional metadata fields from sibling profiles so sparse metadata never shadows complete entries.
         var metaMap = new Dictionary<string, SidFontEntryMeta>(StringComparer.Ordinal);
+        static SidFontEntryMeta BackfillMeta(SidFontEntryMeta primary, SidFontEntryMeta fallback) => primary with
+        {
+            Tags = primary.Tags is { Count: > 0 } ? primary.Tags : fallback.Tags,
+            GmProgram = primary.GmProgram ?? fallback.GmProgram,
+            GmPercNote = primary.GmPercNote ?? fallback.GmPercNote,
+            GmDrumKit = primary.GmPercNote is not null
+                ? primary.GmDrumKit
+                : (fallback.GmDrumKit is > 0 ? fallback.GmDrumKit : null),
+            ComboLayers = primary.ComboLayers is { Count: > 0 } ? primary.ComboLayers : fallback.ComboLayers,
+            PreviewPattern = !string.IsNullOrWhiteSpace(primary.PreviewPattern) ? primary.PreviewPattern : fallback.PreviewPattern,
+            SimilarIds = primary.SimilarIds is { Count: > 0 } ? primary.SimilarIds : fallback.SimilarIds,
+            RegisterAnchors = primary.RegisterAnchors is { Length: > 0 } ? primary.RegisterAnchors : fallback.RegisterAnchors,
+            KeyRange = primary.KeyRange is { Length: > 0 } ? primary.KeyRange : fallback.KeyRange,
+        };
         if (compactedBanks.TryGetValue(defaultProfile, out var defBank))
         {
             foreach (var e in defBank.Entries)
@@ -203,8 +218,10 @@ public static class SidFontArchive
         {
             foreach (var e in compactedBanks[p].Entries)
             {
-                if (!metaMap.ContainsKey(e.Id))
-                    metaMap[e.Id] = SidFontEntryMeta.FromEntry(e);
+                var candidate = SidFontEntryMeta.FromEntry(e);
+                metaMap[e.Id] = metaMap.TryGetValue(e.Id, out var existing)
+                    ? BackfillMeta(existing, candidate)
+                    : candidate;
             }
         }
         var orderedMetas = metaMap.Values.OrderBy(m => m.Id, StringComparer.Ordinal).ToList();

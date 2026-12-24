@@ -2149,6 +2149,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         try
         {
             int effectiveTargetMs = selectedMs;
+#if DEBUG
+            string? devUnpackWarn = null;
+#endif
             var result = await Task.Run(() =>
             {
                 SidFontFile baseFont = SidFontArchive.Load(basePath);
@@ -2179,7 +2182,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 if (targetFont.Manifest.Multispeed <= baseFont.Manifest.Multispeed)
                     return (SyncResult: (SidFontCascadeSyncResult?)null, Error: Loc.Format("ForgeSyncMultispeedError", targetFont.Manifest.Multispeed, baseFont.Manifest.Multispeed));
 
-                Func<SidFontEntry, SidFontCell, SidFontTier, (float Loss, SidFontLossBreakdown? Breakdown)?>? reevaluator =
+                Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator =
                     !string.IsNullOrWhiteSpace(sf2) && File.Exists(sf2)
                         ? SidFontBuilderService.CreateCascadeReevaluator(
                             sf2,
@@ -2200,6 +2203,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         LastLogLine = $"{done}/{total} · {entryName}";
                     }));
                 SidFontArchive.Save(outPath, syncResult.File);
+#if DEBUG
+                devUnpackWarn = TryAutoUnpackDevSidFont(outPath, syncResult.File);
+#endif
                 return (SyncResult: (SidFontCascadeSyncResult?)syncResult, Error: (string?)null);
             });
 
@@ -2209,6 +2215,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 LastLogLine = result.Error ?? "";
                 return;
             }
+#if DEBUG
+            if (!string.IsNullOrWhiteSpace(devUnpackWarn))
+                LastLogLine = devUnpackWarn;
+#endif
 
             int targetMsIdx = MultispeedToIndex(result.SyncResult.Stats.TargetMultispeed);
             if (MultispeedIndex != targetMsIdx)
@@ -2271,6 +2281,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         try
         {
             int effectiveTargetMs = selectedMs;
+#if DEBUG
+            string? devUnpackWarn = null;
+#endif
             var result = await Task.Run(() =>
             {
                 SidFontFile sourceFont = SidFontArchive.Load(sourcePath);
@@ -2320,6 +2333,9 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         LastLogLine = $"{done}/{total} · {entryName}";
                     }));
                 SidFontArchive.Save(outPath, syncResult.File);
+#if DEBUG
+                devUnpackWarn = TryAutoUnpackDevSidFont(outPath, syncResult.File);
+#endif
                 return (SyncResult: (SidFontCascadeSyncResult?)syncResult, Error: (string?)null);
             });
 
@@ -2329,6 +2345,10 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 LastLogLine = result.Error ?? "";
                 return;
             }
+#if DEBUG
+            if (!string.IsNullOrWhiteSpace(devUnpackWarn))
+                LastLogLine = devUnpackWarn;
+#endif
 
             int targetMsIdx = MultispeedToIndex(result.SyncResult.Stats.TargetMultispeed);
             if (MultispeedIndex != targetMsIdx)
@@ -3829,6 +3849,54 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         if (!_disposed && stereo is { Length: >= 2 })
             PreviewAudioService.LoadStereoPcmAndPlay(stereo, SidFontAuditionService.SampleRate, stereoMode);
     }
+
+#if DEBUG
+    private static string? TryAutoUnpackDevSidFont(string outPath, SidFontFile file)
+    {
+        try
+        {
+            if (file.IsPartialLoad || string.IsNullOrWhiteSpace(outPath))
+                return null;
+            string fullOut = Path.GetFullPath(outPath);
+            string? packDir = Path.GetDirectoryName(fullOut);
+            if (string.IsNullOrEmpty(packDir) || !string.Equals(Path.GetFileName(packDir), "sidfonts", StringComparison.OrdinalIgnoreCase))
+                return null;
+            string? repoRoot = Path.GetDirectoryName(packDir);
+            if (string.IsNullOrEmpty(repoRoot))
+                return null;
+            string packName = Path.GetFileNameWithoutExtension(fullOut);
+            string srcDir = Path.Combine(repoRoot, "sidfonts-src", packName);
+            if (!File.Exists(Path.Combine(srcDir, SidFontArchive.ManifestEntryName)))
+                return null;
+
+            string releaseTag = "sidfont-assets-v1";
+            string? bundleFile = null;
+            string? bundleSha256 = null;
+            if (File.Exists(Path.Combine(srcDir, SidFontArchive.VisualsLockFileName)))
+            {
+                var prev = SidFontArchive.ReadVisualLock(srcDir);
+                if (!string.IsNullOrWhiteSpace(prev.ReleaseTag))
+                    releaseTag = prev.ReleaseTag;
+                var (_, _, nextHashes) = SidFontArchive.CompactVisualsMultiProfile(file.GetAllProfileBanksSnapshot(), file.Visuals);
+                if (prev.VisualHashes.SequenceEqual(nextHashes, StringComparer.Ordinal))
+                {
+                    bundleFile = prev.BundleFile;
+                    bundleSha256 = prev.BundleSha256;
+                }
+            }
+            string visualStore = Path.Combine(repoRoot, ".cache", "sidfont-visuals");
+            SidFontArchive.SaveDirectory(srcDir, file, visualStore, releaseTag, bundleFile, bundleSha256);
+            return bundleSha256 is null
+                ? $"[DEBUG] Unpacked '{packName}' -> sidfonts-src (new visuals require publish-sidfont-assets.ps1)."
+                : null;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[AutoUnpackDevSidFont] Failed for '{outPath}': {ex.Message}");
+            return $"[DEBUG] Auto-unpack skipped for '{Path.GetFileName(outPath)}': {ex.Message}";
+        }
+    }
+#endif
 
     public void Dispose()
     {

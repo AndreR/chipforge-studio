@@ -1033,4 +1033,150 @@ public sealed class Stage6QualityAndSovereigntyTests
         Assert.Equal(melPitches.Length, ocEvents.Count);
         Assert.Equal(melPitches, ocEvents.Select(e => e.Pitch).ToArray());
     }
+
+    [Fact]
+    public void Stage2Percussion_DensePhrase_PrefersUniformOffBeatThinningOverDroppingWholePhrase()
+    {
+        // 3-SID song where ch0..ch7 are occupied by melody so only ch8 is free for drums.
+        // Kick/Snare occupy every even 8th-note beat (0,2,4,6), leaving off-beats (1,3,5,7)
+        // free on 100% of bars. Full 8th-note Pedal Hi-Hat scores 50% (< 70% continuity), so
+        // phrase-uniform off-beat thinning should keep 100% of bars playing the off-beats cleanly.
+        const int numCh = 9;
+        const int numBars = 6;
+        const int barRows = 8;
+        const int totalRows = numBars * barRows;
+        var chRows = new TrackerRow[numCh][];
+        var chActiveEv = new QuantizedEvent?[numCh][];
+        var chPitchAt = new int[numCh][];
+        var chR0At = new int[numCh][];
+        var chInstAt = new int[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            chPitchAt[c] = new int[totalRows];
+            chR0At[c] = new int[totalRows];
+            chInstAt[c] = new int[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+        }
+        for (int c = 0; c <= 7; c++)
+        {
+            for (int r = 0; r < totalRows; r++)
+            {
+                chRows[c][r] = new TrackerRow { Note = 0x70, Inst = 1 };
+                chActiveEv[c][r] = new QuantizedEvent { Id = 2000 + c * 100 + r, R0 = r, R1 = r + 1, Pitch = 60, Vel = 90, Dyn = 0.7, Prog = 26, Progs = [26] };
+            }
+        }
+
+        var instruments = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Mel", Ad = 0x09, Sr = 0x80, FirstWave = Gt2Constants.FirstWaveTestGate },
+            new() { Id = 2, Name = "Kick", Ad = 0x08, Sr = 0x05, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true },
+            new() { Id = 3, Name = "PdHat", Ad = 0x07, Sr = 0x01, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true },
+        };
+
+        var percEvents = new List<QuantizedEvent>();
+        int nextId = 1;
+        for (int b = 0; b < numBars; b++)
+        {
+            int r0 = b * barRows;
+            for (int ph = 0; ph < barRows; ph++)
+            {
+                if (ph % 2 == 0)
+                    percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + ph, R1 = r0 + ph + 1, Pitch = 36, RawDrumNote = 36, Vel = 100, Dyn = 0.85, Prog = GmPrograms.PercTimpani, Progs = [GmPrograms.PercTimpani], IsDrum = true, ForcedInst = 2 });
+                percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + ph, R1 = r0 + ph + 1, Pitch = 60, RawDrumNote = 44, Vel = 80, Dyn = 0.6, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 3 });
+            }
+        }
+
+        var meta = new Dictionary<(int Ch, int Row), PercPlacedMeta>();
+        Stage2Percussion.MultiplexStage2Percussion(
+            percEvents, totalRows, barRows, chRows, chActiveEv, chPitchAt, chR0At, chInstAt,
+            instruments, new Dictionary<int, int> { [1] = 0, [2] = 0, [3] = 0 },
+            new Dictionary<string, LoudnessProfileEntry>(), meta, percInstMap: null, tables: null,
+            multispeed: 4, secFtMapByChip: null, getSecIdFn: _ => 0, allowClassicFallback: false);
+
+        int[] hatPerBar = new int[numBars];
+        for (int r = 0; r < totalRows; r++)
+        {
+            if (chRows[8][r].Inst == 3 && chRows[8][r].Note is >= 0x60 and <= 0xBC)
+            {
+                Assert.Equal(1, (r % barRows) % 2); // uniformly off-beats only
+                hatPerBar[r / barRows]++;
+            }
+        }
+        Assert.All(hatPerBar, count => Assert.Equal(4, count)); // zero missing bars!
+    }
+
+    [Fact]
+    public void Stage2Percussion_ShiftedOffBeatGroove_DetectsStrideFromPhaseDifferences()
+    {
+        // Shifted 8th-note groove on phases {1,3,5,7}: old Gcd(activePhases) gave 1 instead of 2!
+        // Kick collides on phases {1,5}, leaving {3,7} free on 100% of bars.
+        const int numCh = 9;
+        const int numBars = 6;
+        const int barRows = 8;
+        const int totalRows = numBars * barRows;
+        var chRows = new TrackerRow[numCh][];
+        var chActiveEv = new QuantizedEvent?[numCh][];
+        var chPitchAt = new int[numCh][];
+        var chR0At = new int[numCh][];
+        var chInstAt = new int[numCh][];
+        for (int c = 0; c < numCh; c++)
+        {
+            chRows[c] = new TrackerRow[totalRows];
+            chActiveEv[c] = new QuantizedEvent?[totalRows];
+            chPitchAt[c] = new int[totalRows];
+            chR0At[c] = new int[totalRows];
+            chInstAt[c] = new int[totalRows];
+            for (int r = 0; r < totalRows; r++)
+                chRows[c][r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+        }
+        for (int c = 0; c <= 7; c++)
+        {
+            for (int r = 0; r < totalRows; r++)
+            {
+                chRows[c][r] = new TrackerRow { Note = 0x70, Inst = 1 };
+                chActiveEv[c][r] = new QuantizedEvent { Id = 3000 + c * 100 + r, R0 = r, R1 = r + 1, Pitch = 60, Vel = 90, Dyn = 0.7, Prog = 26, Progs = [26] };
+            }
+        }
+
+        var instruments = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "Mel", Ad = 0x09, Sr = 0x80, FirstWave = Gt2Constants.FirstWaveTestGate },
+            new() { Id = 2, Name = "Kick", Ad = 0x08, Sr = 0x05, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true },
+            new() { Id = 3, Name = "PdHat", Ad = 0x07, Sr = 0x01, FirstWave = Gt2Constants.FirstWaveTestGate, IsAutotunedPerc = true },
+        };
+
+        var percEvents = new List<QuantizedEvent>();
+        int nextId = 1;
+        for (int b = 0; b < numBars; b++)
+        {
+            int r0 = b * barRows;
+            foreach (int ph in new[] { 1, 3, 5, 7 })
+            {
+                if (ph is 1 or 5)
+                    percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + ph, R1 = r0 + ph + 1, Pitch = 36, RawDrumNote = 36, Vel = 100, Dyn = 0.85, Prog = GmPrograms.PercTimpani, Progs = [GmPrograms.PercTimpani], IsDrum = true, ForcedInst = 2 });
+                percEvents.Add(new QuantizedEvent { Id = nextId++, R0 = r0 + ph, R1 = r0 + ph + 1, Pitch = 60, RawDrumNote = 44, Vel = 80, Dyn = 0.6, Prog = GmPrograms.PercShaker, Progs = [GmPrograms.PercShaker], IsDrum = true, ForcedInst = 3 });
+            }
+        }
+
+        var meta = new Dictionary<(int Ch, int Row), PercPlacedMeta>();
+        Stage2Percussion.MultiplexStage2Percussion(
+            percEvents, totalRows, barRows, chRows, chActiveEv, chPitchAt, chR0At, chInstAt,
+            instruments, new Dictionary<int, int> { [1] = 0, [2] = 0, [3] = 0 },
+            new Dictionary<string, LoudnessProfileEntry>(), meta, percInstMap: null, tables: null,
+            multispeed: 4, secFtMapByChip: null, getSecIdFn: _ => 0, allowClassicFallback: false);
+
+        int[] hatPerBar = new int[numBars];
+        for (int r = 0; r < totalRows; r++)
+        {
+            if (chRows[8][r].Inst == 3 && chRows[8][r].Note is >= 0x60 and <= 0xBC)
+            {
+                Assert.True((r % barRows) is 3 or 7);
+                hatPerBar[r / barRows]++;
+            }
+        }
+        Assert.All(hatPerBar, count => Assert.Equal(2, count));
+    }
 }

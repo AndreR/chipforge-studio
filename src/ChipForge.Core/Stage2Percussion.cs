@@ -925,28 +925,194 @@ public static class Stage2Percussion
                             prefCh = domC;
                     }
 
+                    static bool[] BuildKeepWithRunFilter(
+                        List<(int BIdx, double Ratio, List<(int C, int R, int Pr, int PInst, int EffPPitch, int PNote, int PDur, int PevVel)> Plan, int? DomC)> sims,
+                        int minRunLen)
+                    {
+                        int n = sims.Count;
+                        var k = sims.Select(bs => bs.Plan.Count > 0 && bs.Ratio >= 0.85).ToArray();
+                        if (n >= 2)
+                        {
+                            for (int ki = 1; ki < n - 1; ki++)
+                            {
+                                if (!k[ki] && sims[ki].Ratio >= 0.75 && k[ki - 1] && k[ki + 1])
+                                    k[ki] = true;
+                            }
+                            if (minRunLen > 1)
+                            {
+                                int ri = 0;
+                                while (ri < n)
+                                {
+                                    if (!k[ri]) { ri++; continue; }
+                                    int rEnd = ri;
+                                    while (rEnd < n && k[rEnd]) rEnd++;
+                                    if (rEnd - ri < minRunLen)
+                                    {
+                                        for (int z = ri; z < rEnd; z++)
+                                            k[z] = false;
+                                    }
+                                    ri = rEnd;
+                                }
+                            }
+                        }
+                        return k;
+                    }
+
+                    static int CountInteriorGaps(bool[] k)
+                    {
+                        int first = Array.IndexOf(k, true);
+                        int last = Array.LastIndexOf(k, true);
+                        if (first < 0 || last <= first) return 0;
+                        int gaps = 0;
+                        for (int gi = first; gi <= last; gi++)
+                            if (!k[gi]) gaps++;
+                        return gaps;
+                    }
+
+                    static int Gcd(int a, int b)
+                    {
+                        while (b != 0) { int t = a % b; a = b; b = t; }
+                        return Math.Abs(a);
+                    }
+
                     int nPb = barSims.Count;
-                    var keep = barSims.Select(bs => bs.Plan.Count > 0 && bs.Ratio >= 0.85).ToArray();
+                    var chosenSims = barSims;
+                    var keep = BuildKeepWithRunFilter(barSims, minRunLen: 1);
                     if (nPb >= 2)
                     {
-                        for (int ki = 1; ki < nPb - 1; ki++)
+                        if (keep.Count(x => x) / (double)nPb >= 0.70)
                         {
-                            if (!keep[ki] && barSims[ki].Ratio >= 0.75 && keep[ki - 1] && keep[ki + 1])
-                                keep[ki] = true;
+                            if (nPb >= 3)
+                                keep = BuildKeepWithRunFilter(barSims, minRunLen: 2);
                         }
-                        if (keep.Count(x => x) / (double)nPb < 0.70)
-                            continue;
-                        if (nPb >= 3)
+                        else
                         {
-                            for (int ki = 0; ki < nPb; ki++)
+                            // Full groove fell below phrase continuity (< 70% passing bars).
+                            // Evaluate meter-aware, phrase-uniform rhythmic thinnings (e.g. off-beats,
+                            // quarters, or triple subdivisions) before falling back to contiguous runs
+                            // so single bars never drop out mid-groove.
+                            int fullHitCount = 0;
+                            double fullVelSum = 0.0;
+                            var activePhases = new SortedSet<int>();
+                            foreach (int bI in phBars)
                             {
-                                if (keep[ki])
+                                foreach (var evP in barsDict[bI])
                                 {
-                                    bool leftOk = ki > 0 && keep[ki - 1];
-                                    bool rightOk = ki + 1 < nPb && keep[ki + 1];
-                                    if (!leftOk && !rightOk)
-                                        keep[ki] = false;
+                                    fullHitCount++;
+                                    fullVelSum += evP.Vel;
+                                    activePhases.Add(MusicMath.Mod(evP.R0, effBarRows));
                                 }
+                            }
+
+                            var phArr = activePhases.ToArray();
+                            int firstPhase = phArr.Length > 0 ? phArr[0] : 0;
+                            int baseStep = 0;
+                            for (int pi = 1; pi < phArr.Length; pi++)
+                                baseStep = baseStep == 0 ? (phArr[pi] - phArr[pi - 1]) : Gcd(baseStep, phArr[pi] - phArr[pi - 1]);
+                            if (baseStep <= 0 && phArr.Length == 1)
+                                baseStep = Math.Max(1, effBarRows);
+                            if (baseStep <= 0)
+                                baseStep = 1;
+
+                            var candidatePreds = new List<Func<int, bool>>();
+                            int fp = firstPhase;
+                            int twoStep = baseStep * 2;
+                            if (twoStep <= effBarRows)
+                            {
+                                int ts = twoStep;
+                                int bs = baseStep;
+                                candidatePreds.Add(ph => MusicMath.Mod(ph - fp, ts) == bs); // off-phase half (often dodges Kick/Snare)
+                                candidatePreds.Add(ph => MusicMath.Mod(ph - fp, ts) == 0);  // even-phase half (e.g. 8ths -> quarters)
+                            }
+                            if (effBarRows >= 6 && (effBarRows % 3) == 0)
+                            {
+                                int third = effBarRows / 3;
+                                if (third > baseStep)
+                                {
+                                    int th = third;
+                                    candidatePreds.Add(ph => MusicMath.Mod(ph - fp, th) == 0);
+                                }
+                            }
+                            int fourStep = baseStep * 4;
+                            if (fourStep <= effBarRows)
+                            {
+                                int fs = fourStep;
+                                int ts = twoStep;
+                                candidatePreds.Add(ph => MusicMath.Mod(ph - fp, fs) == ts);
+                                candidatePreds.Add(ph => MusicMath.Mod(ph - fp, fs) == 0);
+                            }
+
+                            double bestThinScore = double.NegativeInfinity;
+                            List<(int BIdx, double Ratio, List<(int C, int R, int Pr, int PInst, int EffPPitch, int PNote, int PDur, int PevVel)> Plan, int? DomC)>? bestThinSims = null;
+                            bool[]? bestThinKeep = null;
+
+                            int minRetainedHits = Math.Max(nPb, (int)Math.Ceiling(fullHitCount * 0.25));
+                            foreach (var pred in candidatePreds)
+                            {
+                                int candHits = 0;
+                                double candVel = 0.0;
+                                var filteredByBar = new Dictionary<int, List<QuantizedEvent>>(phBars.Count);
+                                foreach (int bI in phBars)
+                                {
+                                    var sub = new List<QuantizedEvent>();
+                                    foreach (var evP in barsDict[bI])
+                                    {
+                                        if (pred(MusicMath.Mod(evP.R0, effBarRows)))
+                                        {
+                                            sub.Add(evP);
+                                            candHits++;
+                                            candVel += evP.Vel;
+                                        }
+                                    }
+                                    filteredByBar[bI] = sub;
+                                }
+                                if (candHits == 0 || candHits < minRetainedHits || candHits >= fullHitCount)
+                                    continue;
+
+                                var tSims = new List<(int BIdx, double Ratio, List<(int C, int R, int Pr, int PInst, int EffPPitch, int PNote, int PDur, int PevVel)> Plan, int? DomC)>(phBars.Count);
+                                int? tPrefCh = null;
+                                foreach (int bI in phBars)
+                                {
+                                    var subEvs = filteredByBar[bI];
+                                    if (subEvs.Count == 0)
+                                    {
+                                        tSims.Add((bI, 0.0, [], tPrefCh));
+                                        continue;
+                                    }
+                                    var (ratioB, planB, domC) = SimulateBarHits(bI, subEvs, tPrefCh);
+                                    tSims.Add((bI, ratioB, planB, domC));
+                                    if (ratioB >= 0.85 && domC is not null)
+                                        tPrefCh = domC;
+                                }
+                                var tKeep = BuildKeepWithRunFilter(tSims, nPb >= 3 ? 2 : 1);
+                                double coverage = tKeep.Count(x => x) / (double)nPb;
+                                if (coverage < 0.70)
+                                    continue;
+
+                                double velShare = fullVelSum > 0.0 ? candVel / fullVelSum : 0.0;
+                                double hitRatio = fullHitCount > 0 ? candHits / (double)fullHitCount : 0.0;
+                                double gapPenalty = CountInteriorGaps(tKeep) / (double)nPb;
+                                double score = coverage + 0.35 * velShare + 0.15 * hitRatio - 0.50 * gapPenalty;
+                                if (score > bestThinScore)
+                                {
+                                    bestThinScore = score;
+                                    bestThinSims = tSims;
+                                    bestThinKeep = tKeep;
+                                }
+                            }
+
+                            if (bestThinSims is not null && bestThinKeep is not null)
+                            {
+                                chosenSims = bestThinSims;
+                                keep = bestThinKeep;
+                            }
+                            else
+                            {
+                                // Last resort: keep only sustained contiguous runs (>= 4 consecutive bars)
+                                // so stable multi-bar sections survive without flickering single bars.
+                                keep = BuildKeepWithRunFilter(barSims, minRunLen: 4);
+                                if (!keep.Any(x => x))
+                                    continue;
                             }
                         }
                     }
@@ -955,7 +1121,7 @@ public static class Stage2Percussion
                     {
                         if (keep[idxK])
                         {
-                            foreach (var (c, r, pr, pInst, effPPitch, pNote, pDur, pevVel) in barSims[idxK].Plan)
+                            foreach (var (c, r, pr, pInst, effPPitch, pNote, pDur, pevVel) in chosenSims[idxK].Plan)
                                 CommitHitMulti(c, r, pr, pInst, effPPitch, pNote, pDur, pevVel);
                         }
                     }

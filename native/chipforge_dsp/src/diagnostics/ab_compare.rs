@@ -907,11 +907,24 @@ pub fn analyze_ab_diagnostics(
         let row = row_per_hop[t];
         let mut active_sid_voices = 0usize;
         let mut attr_pitches_cur = Vec::with_capacity(n_ch);
-        let mut attr_pitches_near = Vec::with_capacity(n_ch * 3);
+        let mut attr_pitches_near = Vec::with_capacity(n_ch * 4);
         let mut has_inline_arp = false;
         if row >= 0 && (row as usize) < total_rows {
-            let r_lo = row.saturating_sub(1) as usize;
-            let r_hi = ((row as usize) + 1).min(total_rows - 1);
+            // Fixed physical time window (±10 hops = ±100 ms at 10 ms hop) so SalienceRecall
+            // does not depend on tracker grid row duration (e.g. Multi-Rate Grid collapse).
+            // Collect exact rows visited in [t_lo..=t_hi] so order jumps/loops never bridge unrelated rows.
+            let t_lo = t.saturating_sub(10);
+            let t_hi = (t + 10).min(num_hops.saturating_sub(1));
+            let mut near_rows: Vec<usize> = Vec::with_capacity(8);
+            for tn in t_lo..=t_hi {
+                let rn = row_per_hop[tn];
+                if rn >= 0 && (rn as usize) < total_rows {
+                    let rnu = rn as usize;
+                    if !near_rows.contains(&rnu) {
+                        near_rows.push(rnu);
+                    }
+                }
+            }
             for v in 0..n_ch {
                 if let Some(a) = attrs.get(v * total_rows + (row as usize)) {
                     if a.midi_note >= 0 {
@@ -922,7 +935,7 @@ pub fn analyze_ab_diagnostics(
                         }
                     }
                 }
-                for rn in r_lo..=r_hi {
+                for &rn in &near_rows {
                     if let Some(an) = attrs.get(v * total_rows + rn) {
                         if an.midi_note >= 0 && !attr_pitches_near.contains(&(an.midi_note as i32)) {
                             attr_pitches_near.push(an.midi_note as i32);

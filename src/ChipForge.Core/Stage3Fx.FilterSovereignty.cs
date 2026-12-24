@@ -3463,6 +3463,8 @@ public static partial class Stage3Fx
 
         var activeInst = new int[3];
         var activeSustaining = new bool[3];
+        var voiceSwappedDry = new bool[3];
+        var swappedDryInstIds = new HashSet<int>();
         var noteOnPtrs = new List<(int Lc, int Channel, int Ptr, int EffInst)>(3);
         var cmdPtrs = new List<(int Lc, int Channel, int Ptr)>(3);
 
@@ -3477,7 +3479,10 @@ public static partial class Stage3Fx
                 if (updateActiveInst)
                 {
                     if (cell.Inst > 0)
+                    {
                         activeInst[lc] = cell.Inst;
+                        voiceSwappedDry[lc] = swappedDryInstIds.Contains(cell.Inst);
+                    }
                     if (cell.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax)
                         activeSustaining[lc] = activeInst[lc] > 0;
                     else if (cell.Note == Gt2Constants.NoteKeyOff)
@@ -3506,6 +3511,27 @@ public static partial class Stage3Fx
         for (int r = 0; r < effRows; r++)
         {
             ScanRowFilterTriggers(r, updateActiveInst: true);
+
+            // 0. Strip orphan 0x0A commands whose target mask points exclusively to voices
+            //    that were swapped to a DryTwin (FtPtr == 0) on an earlier row.
+            int swappedDryMask = (voiceSwappedDry[0] ? 1 : 0) | (voiceSwappedDry[1] ? 2 : 0) | (voiceSwappedDry[2] ? 4 : 0);
+            if (swappedDryMask != 0 && cmdPtrs.Count > 0)
+            {
+                bool clearedOrphanCmd = false;
+                for (int i = 0; i < cmdPtrs.Count; i++)
+                {
+                    var cmdInfo = ParseFtProgFromTables(tables.FtL, tables.FtR, cmdPtrs[i].Ptr, tables.FtJumpTargets);
+                    int mask = cmdInfo is not null ? (cmdInfo.ResMask & 0x07) : 0;
+                    if (mask != 0 && (mask & ~swappedDryMask) == 0)
+                    {
+                        chRows[cmdPtrs[i].Channel][r].Cmd = Gt2Constants.CmdNone;
+                        chRows[cmdPtrs[i].Channel][r].Data = 0;
+                        clearedOrphanCmd = true;
+                    }
+                }
+                if (clearedOrphanCmd)
+                    ScanRowFilterTriggers(r, updateActiveInst: false);
+            }
 
             // 1. Resolve multiple distinct 0x0A commands on the same chip row (keep the highest-channel command).
             if (cmdPtrs.Count >= 2)
@@ -3609,6 +3635,7 @@ public static partial class Stage3Fx
                     && (dryMap.TryGetValue(effInst, out fb)
                         || (FindInst(effInst) is { BakedFromInstId: > 0 } effDef && dryMap.TryGetValue(effDef.BakedFromInstId, out fb)))
                     && FindInst(fb.DryInstId) is { FtPtr: 0 };
+                bool fellBackToDry = hasDryTwin;
                 if (hasDryTwin)
                 {
                     chRows[ch][r].Inst = (byte)fb.DryInstId;
@@ -3640,10 +3667,21 @@ public static partial class Stage3Fx
                 else
                 {
                     newInstId = GetOrCreateSectionManagedClone(effInst, r, ch);
+                    fellBackToDry = dryMap is not null
+                        && FindInst(effInst) is { FtPtr: > 0 }
+                        && FindInst(newInstId) is { FtPtr: 0 }
+                        && newInstId != effInst
+                        && dryMap.TryGetValue(effInst, out var fbCheck)
+                        && fbCheck.DryInstId == newInstId;
                 }
                 chRows[ch][r].Inst = (byte)newInstId;
                 activeUsedInstIds.Add(newInstId);
                 activeInst[lc] = newInstId;
+                if (fellBackToDry)
+                {
+                    voiceSwappedDry[lc] = true;
+                    swappedDryInstIds.Add(newInstId);
+                }
             }
         }
     }

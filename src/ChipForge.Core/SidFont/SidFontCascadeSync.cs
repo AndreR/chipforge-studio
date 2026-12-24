@@ -384,10 +384,11 @@ public static class SidFontCascadeSync
                 }
             }
 
-            if (entryChanged)
+            var metaFilled = BackfillOptionalMetadata(dstEntry, srcEntry, out bool metaChanged);
+            if (entryChanged || metaChanged)
             {
-                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = dstEntry.Aliases;
-                if (cleanedAliases is { Count: > 0 })
+                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = metaFilled.Aliases;
+                if (entryChanged && cleanedAliases is { Count: > 0 })
                 {
                     var dstRealKeys = new HashSet<string>(
                         dstCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
@@ -401,11 +402,11 @@ public static class SidFontCascadeSync
                     }
                 }
                 workingEntries[dstEntry.Id] = (
-                    dstEntry with
+                    metaFilled with
                     {
-                        Cells = dstCells,
+                        Cells = entryChanged ? dstCells : metaFilled.Cells,
                         Aliases = cleanedAliases,
-                        UpdatedUtc = nowUtc,
+                        UpdatedUtc = entryChanged ? nowUtc : metaFilled.UpdatedUtc,
                     },
                     targetPair.VisualSource);
             }
@@ -829,10 +830,11 @@ public static class SidFontCascadeSync
                 }
             }
 
-            if (entryChanged)
+            var metaFilled = BackfillOptionalMetadata(dstEntry, srcEntry, out bool metaChanged);
+            if (entryChanged || metaChanged)
             {
-                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = dstEntry.Aliases;
-                if (cleanedAliases is { Count: > 0 })
+                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = metaFilled.Aliases;
+                if (entryChanged && cleanedAliases is { Count: > 0 })
                 {
                     var dstRealKeys = new HashSet<string>(
                         dstCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
@@ -846,11 +848,11 @@ public static class SidFontCascadeSync
                     }
                 }
                 workingEntries[dstEntry.Id] = (
-                    dstEntry with
+                    metaFilled with
                     {
-                        Cells = dstCells,
+                        Cells = entryChanged ? dstCells : metaFilled.Cells,
                         Aliases = cleanedAliases,
-                        UpdatedUtc = nowUtc,
+                        UpdatedUtc = entryChanged ? nowUtc : metaFilled.UpdatedUtc,
                     },
                     targetPair.VisualSource);
             }
@@ -1215,6 +1217,47 @@ public static class SidFontCascadeSync
         }
 
         return string.Equals(srcUpdatedUtc, recordedSourceUtc, StringComparison.Ordinal);
+    }
+
+    private static SidFontEntry BackfillOptionalMetadata(SidFontEntry dst, SidFontEntry src, out bool changed)
+    {
+        var tags = dst.Tags is { Count: > 0 } ? dst.Tags : src.Tags;
+        var gmProg = dst.GmProgram ?? src.GmProgram;
+        var gmPerc = dst.GmPercNote ?? src.GmPercNote;
+        var gmKit = dst.GmPercNote is not null
+            ? dst.GmDrumKit
+            : (src.GmDrumKit is > 0 ? src.GmDrumKit : null);
+        var combos = dst.ComboLayers is { Count: > 0 } ? dst.ComboLayers : src.ComboLayers;
+        var preview = !string.IsNullOrWhiteSpace(dst.PreviewPattern) ? dst.PreviewPattern : src.PreviewPattern;
+        var similar = dst.SimilarIds is { Count: > 0 } ? dst.SimilarIds : src.SimilarIds;
+        var anchors = dst.RegisterAnchors is { Length: > 0 } ? dst.RegisterAnchors : src.RegisterAnchors;
+        var keyRange = dst.KeyRange is { Length: > 0 } ? dst.KeyRange : src.KeyRange;
+
+        changed = !ReferenceEquals(tags, dst.Tags)
+            || gmProg != dst.GmProgram
+            || gmPerc != dst.GmPercNote
+            || gmKit != dst.GmDrumKit
+            || !ReferenceEquals(combos, dst.ComboLayers)
+            || !string.Equals(preview, dst.PreviewPattern, StringComparison.Ordinal)
+            || !ReferenceEquals(similar, dst.SimilarIds)
+            || !ReferenceEquals(anchors, dst.RegisterAnchors)
+            || !ReferenceEquals(keyRange, dst.KeyRange);
+
+        if (!changed)
+            return dst;
+
+        return dst with
+        {
+            Tags = tags,
+            GmProgram = gmProg,
+            GmPercNote = gmPerc,
+            GmDrumKit = gmKit,
+            ComboLayers = combos,
+            PreviewPattern = preview,
+            SimilarIds = similar,
+            RegisterAnchors = anchors,
+            KeyRange = keyRange,
+        };
     }
 
     private static Dictionary<string, SidFontBank> PreserveSiblingProfileBanks(

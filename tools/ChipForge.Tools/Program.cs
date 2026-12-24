@@ -114,8 +114,8 @@ public static class Program
                             Options: --out <bundle.sdfvb> [--src-root sidfonts-src] [--visual-store .cache/sidfont-visuals] [--release-tag <tag>] [--update-locks]
               sidfont-merge-profiles Combine single-profile .sidfont v2 packs into one multi-profile pack with shared visuals (enforces matching source_sf2)
                             Options: --in <a.sidfont> --in <b.sidfont> ... --out <merged.sidfont> [--id <id>] [--name <name>] [--default-profile <key>] [--allow-override]
-              sidfont-sync  Incrementally import & tick-rescale tiers from a lower-speed .sidfont into a higher-speed pack
-                            Options: --base <1x.sidfont> --target <2x.sidfont> [--out <out.sidfont>] [--sf2 <path>] [--force] [--no-eval]
+              sidfont-sync  Incrementally import & tick-rescale tiers between multispeed .sidfont profiles (lower->higher or higher->lower)
+                            Options: --base <src.sidfont> --target <dst.sidfont> [--base-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--sf2 <path>] [--force] [--no-eval]
               hvsc-extract  Extract classic C64 SID instruments from HVSC (.sid) & GoatTracker2 (.sng/.ins) into a .sidfont pack
                             Options: [--out <file.sidfont>] [--hvsc-dir <dir>] [--gt2-dir <dir>] [--model 8580|6581] [--max-sids N] [--max-instruments N]
               convert       Convert MIDI to .sng/.sid using stacked .sidfont packs (and optional Rust fallback)
