@@ -36,8 +36,16 @@ STATE_BEGIN = "<!-- adversarial-review:state:"
 STATE_END = ":end-state -->"
 STATE_RE = re.compile(re.escape(STATE_BEGIN) + r"([A-Za-z0-9+/=]+)" + re.escape(STATE_END))
 PRIORITY_ORDER = {"P0-blocker": 0, "P1-high": 1, "P2-medium": 2, "P3-low": 3}
-MAX_EMBEDDED_STATE_BYTES = 20_000
+MAX_EMBEDDED_STATE_BYTES = 40_000
 MAX_SUSPECTS_IN_CHUNK_PROMPT = 30
+DOMAIN_ID_PREFIX = {
+    "core": "CORE",
+    "rust-cuda-dsp": "DSP",
+    "csharp-gui": "GUI",
+    "tests": "TEST",
+    "build-ci": "CI",
+    "cross-cutting": "ARCH",
+}
 TRANSIENT_ERROR_RE = re.compile(
     r"(429|503|UNAVAILABLE|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|rate limit|high demand|overloaded|timed out)",
     re.IGNORECASE,
@@ -55,17 +63,12 @@ MAX_TRANSIENT_RETRY_DELAY_SEC = 120
 READ_ONLY_PERMISSIONS: dict[str, list[str]] = {
     "allow": [
         "read_file(*)",
-        "command(git diff)",
-        "command(git show)",
-        "command(git log)",
-        "command(git status)",
-        "command(git grep)",
-        "command(git rev-parse)",
-        "command(git ls-files)",
+        "command(git)",
         "command(cat)",
         "command(head)",
         "command(tail)",
         "command(sed)",
+        "command(awk)",
         "command(nl)",
         "command(wc)",
         "command(ls)",
@@ -76,11 +79,24 @@ READ_ONLY_PERMISSIONS: dict[str, list[str]] = {
         "command(sort)",
         "command(uniq)",
         "command(diff)",
+        "command(tr)",
+        "command(echo)",
+        "command(printf)",
+        "command(pwd)",
+        "command(dirname)",
+        "command(basename)",
+        "command(test)",
+        "command(true)",
+        "command(python3)",
     ],
     "deny": [
         "write_file(*)",
         "edit_file(*)",
         "command(rm)",
+        "command(mv)",
+        "command(cp)",
+        "command(chmod)",
+        "command(chown)",
         "command(sudo)",
         "command(curl)",
         "command(wget)",
@@ -88,6 +104,8 @@ READ_ONLY_PERMISSIONS: dict[str, list[str]] = {
         "command(git commit)",
         "command(git reset)",
         "command(git checkout)",
+        "command(git clean)",
+        "command(git restore)",
     ],
 }
 
@@ -97,6 +115,15 @@ def build_agy_settings() -> dict[str, Any]:
     if os.environ.get("GEMINI_API_KEY"):
         settings["modelProvider"] = "gemini"
     return settings
+
+
+class MissingStructuredOutputError(RuntimeError):
+    """Raised when agy returned exit 0 without structured_output; preserves usage & summary."""
+
+    def __init__(self, message: str, short_reason: str, usage: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.short_reason = short_reason
+        self.usage = usage
 
 
 class DailyQuotaExhaustedError(RuntimeError):
@@ -229,7 +256,7 @@ def build_chunk_prompt(
             lines.append("Relevante offene Arbeitspakete aus dem letzten Run (JSON):")
             lines.append(json.dumps(scoped_open, ensure_ascii=False))
     lines.append(
-        "Fokussiere dich ausschliesslich auf die Dateien dieses Chunks (nutze gezielt `git diff` / `read_file`). "
+        "Fokussiere dich ausschliesslich auf die Dateien dieses Chunks (nutze einzelne, einfache `git diff` / `read_file`-Aufrufe ohne Shell-Pipelines oder verkettete Befehle). "
         "Meldepflicht fuer harte Invarianten aus AGENTS.md: bei Unsicherheit mit konkretem Diff-Beleg "
         "`status = \"needs-verification\"`, `fix_steps = []`, `verification_question` ausfuellen. "
         "Antworte ausschliesslich gemaess dem vorgegebenen JSON-Schema."
@@ -283,6 +310,7 @@ def build_synthesis_prompt(
     lines.append(
         "Melde nur echte domänenuebergreifende Probleme oder Luecken (setze `domain = \"cross-cutting\"` bei neuen Paketen). "
         "Wenn nichts Uebergreifendes auffaellt, liefere `verdict = \"approve\"`, `work_packages = []`, `re_audit_updates = []`. "
+        "WICHTIG: Nutze KEINE Tools und KEINE Shell-Befehle (`run_command`, `read_file`) — alle Daten stehen vollstaendig in diesem Prompt. "
         "Antworte ausschliesslich gemaess dem vorgegebenen JSON-Schema."
     )
     return "\n".join(lines)
@@ -328,22 +356,38 @@ def invoke_agy_once(
                 envelope = json.loads(proc.stdout)
                 structured = envelope.get("structured_output")
                 if not isinstance(structured, dict):
+                    usage = envelope.get("usage") or {}
+                    denied = envelope.get("denied_actions") or []
+                    denied_names = ",".join(
+                        str(d.get("display_name") or d.get("action") or d) if isinstance(d, dict) else str(d)
+                        for d in denied
+                    )
                     meta = {
                         "keys": sorted(envelope.keys()),
                         "status": envelope.get("status"),
                         "duration_seconds": envelope.get("duration_seconds"),
                         "num_turns": envelope.get("num_turns"),
                         "response_len": len(str(envelope.get("response") or "")),
-                        "denied_actions": envelope.get("denied_actions"),
-                        "usage": envelope.get("usage"),
+                        "denied_actions": denied,
+                        "usage": usage,
                     }
                     preview = str(envelope.get("response") or "")[:300]
-                    raise RuntimeError(
+                    tok = int(usage.get("total_tokens", 0) or 0)
+                    short_reason = (
+                        f"kein `structured_output`"
+                        + (f", denied: `{denied_names}`" if denied_names else "")
+                        + (f", {tok} tok" if tok else "")
+                    )
+                    raise MissingStructuredOutputError(
                         "agy output missing structured_output: "
-                        f"meta={json.dumps(meta, ensure_ascii=False)} response_preview={preview!r}"
+                        f"meta={json.dumps(meta, ensure_ascii=False)} response_preview={preview!r}",
+                        short_reason=short_reason,
+                        usage=usage,
                     )
                 return structured, envelope.get("usage") or {}
             last_err = f"agy failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()[:400]}"
+        except MissingStructuredOutputError:
+            raise
         except subprocess.TimeoutExpired:
             last_err = f"agy timed out after {timeout_sec + 30}s"
         except Exception as exc:
@@ -430,6 +474,29 @@ def merge_results(
         ),
     )
 
+    # Keep prior IDs stable across delta re-audits; disambiguate duplicate new IDs across parallel chunks.
+    used_ids: set[str] = set()
+    domain_counters: dict[str, int] = {}
+    for p in sorted_packages:
+        fp = p.get("fingerprint")
+        cur_id = str(p.get("id") or "")
+        if fp in prior_packages and prior_packages[fp].get("id"):
+            kept = str(prior_packages[fp]["id"])
+            p["id"] = kept
+            used_ids.add(kept)
+            continue
+        if cur_id and cur_id not in used_ids:
+            used_ids.add(cur_id)
+            continue
+        prefix = DOMAIN_ID_PREFIX.get(str(p.get("domain") or ""), "WP")
+        n = domain_counters.get(prefix, 1)
+        while f"WP-{prefix}-{n:03d}" in used_ids:
+            n += 1
+        new_id = f"WP-{prefix}-{n:03d}"
+        domain_counters[prefix] = n + 1
+        p["id"] = new_id
+        used_ids.add(new_id)
+
     open_pkgs = [p for p in sorted_packages if p.get("status") == "open"]
     verify_pkgs = [p for p in sorted_packages if p.get("status") == "needs-verification"]
     if open_pkgs:
@@ -440,9 +507,14 @@ def merge_results(
         final_verdict = max(verdicts, key=lambda v: rank_verdict.get(v, 0)) if verdicts else "approve"
 
     dedup_unreviewed = sorted(set(unreviewed))
+    # Prefer synthesis summary if provided (last shard in list when synthesis succeeded).
+    combined_summary = " ".join(reversed(summaries))
+    if len(combined_summary) > 1200:
+        cut = combined_summary[:1200].rsplit(". ", 1)[0].rstrip()
+        combined_summary = (cut + ".") if len(cut) >= 300 else combined_summary[:1200].rstrip() + "..."
     return {
         "last_reviewed_sha": head_sha,
-        "pr_summary": " ".join(summaries)[:1200],
+        "pr_summary": combined_summary,
         "verdict": final_verdict,
         "coverage": {
             "status": "partial" if dedup_unreviewed else "complete",
@@ -450,6 +522,31 @@ def merge_results(
         },
         "invariant_checks": list(invariant_map.values()),
         "work_packages": sorted_packages,
+    }
+
+
+def compact_state_for_embed(state: dict[str, Any]) -> dict[str, Any]:
+    """Strip verbose prose from the embedded HTML comment state so delta re-audits stay compact."""
+    return {
+        "last_reviewed_sha": state["last_reviewed_sha"],
+        "verdict": state["verdict"],
+        "coverage": {
+            "status": state["coverage"]["status"],
+            "unreviewed_count": len(state["coverage"].get("unreviewed_files") or []),
+        },
+        "work_packages": [
+            {
+                "id": p.get("id"),
+                "fingerprint": p.get("fingerprint"),
+                "title": p.get("title"),
+                "priority": p.get("priority"),
+                "domain": p.get("domain"),
+                "status": p.get("status"),
+                "resolved_in": p.get("resolved_in"),
+                "locations": p.get("locations") or [],
+            }
+            for p in (state.get("work_packages") or [])
+        ],
     }
 
 
@@ -552,7 +649,8 @@ def render_markdown_comment(
         lines.extend(["", "</details>", ""])
 
     if embed_state:
-        state_json = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+        compact = compact_state_for_embed(state)
+        state_json = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
         encoded = base64.b64encode(state_json.encode("utf-8")).decode("ascii")
         if len(encoded) <= MAX_EMBEDDED_STATE_BYTES:
             lines.append(f"{STATE_BEGIN}{encoded}{STATE_END}")
@@ -621,7 +719,12 @@ def main() -> int:
     parser.add_argument("--model", default="", help="Optional agy --model override.")
     parser.add_argument("--effort", default="", help="Optional agy --effort override.")
     parser.add_argument("--timeout", type=int, default=600, help="Timeout per chunk in seconds.")
-    parser.add_argument("--concurrency", type=int, default=1, help="Parallel worker calls (keep 1 on free-tier API).")
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=max(1, int(os.environ.get("AGY_REVIEW_CONCURRENCY", "1") or "1")),
+        help="Parallel worker calls (or set AGY_REVIEW_CONCURRENCY env; keep 1 on free-tier API).",
+    )
     parser.add_argument("--chunk-delay", type=float, default=-1.0, help="Pause between sequential chunks (-1 = 3s with GEMINI_API_KEY else 0).")
     parser.add_argument("--max-chunks", type=int, default=0, help="Optional cap on chunks reviewed (0 = all; skipped chunks mark coverage partial).")
     parser.add_argument("--max-retries", type=int, default=2, help="Retries per chunk on transient 429/503/timeout errors.")
@@ -762,6 +865,12 @@ def main() -> int:
                             quota_exhausted = True
                             for pending_fut in future_map:
                                 pending_fut.cancel()
+                    except MissingStructuredOutputError as exc:
+                        chunk_errors.append(f"`{chunk['id']}` abgebrochen ({exc.short_reason})")
+                        if exc.usage:
+                            usage_rows.append({"shard": f"{chunk['id']} (aborted)", "usage": exc.usage})
+                        extra_unreviewed.extend(chunk["files"])
+                        print(f"[fail] ({completed_chunks}/{total_chunks}) {chunk['id']}: {exc}")
                     except Exception as exc:
                         chunk_errors.append(f"`{chunk['id']}` fehlgeschlagen: {str(exc)[:180]}")
                         extra_unreviewed.extend(chunk["files"])
@@ -802,6 +911,12 @@ def main() -> int:
                     )
                     _publish_progress()
                     break
+                except MissingStructuredOutputError as exc:
+                    chunk_errors.append(f"`{chunk['id']}` abgebrochen ({exc.short_reason})")
+                    if exc.usage:
+                        usage_rows.append({"shard": f"{chunk['id']} (aborted)", "usage": exc.usage})
+                    extra_unreviewed.extend(chunk["files"])
+                    print(f"[fail] ({completed_chunks}/{total_chunks}) {chunk['id']}: {exc}")
                 except Exception as exc:
                     chunk_errors.append(f"`{chunk['id']}` fehlgeschlagen: {str(exc)[:180]}")
                     extra_unreviewed.extend(chunk["files"])
@@ -832,6 +947,11 @@ def main() -> int:
                 successful_pairs.append(({"id": "synthesis", "domain": "cross-cutting"}, synth_res))
                 usage_rows.append({"shard": "synthesis", "usage": synth_usage})
                 print(f"[ok] synthesis -> {synth_res.get('verdict')} ({synth_usage.get('total_tokens', 0)} tok)")
+            except MissingStructuredOutputError as exc:
+                chunk_errors.append(f"`synthesis` abgebrochen ({exc.short_reason})")
+                if exc.usage:
+                    usage_rows.append({"shard": "synthesis (aborted)", "usage": exc.usage})
+                print(f"[warn] synthesis aborted: {exc}")
             except Exception as exc:
                 chunk_errors.append(f"`synthesis` fehlgeschlagen: {str(exc)[:180]}")
                 print(f"[warn] synthesis failed: {exc}")
