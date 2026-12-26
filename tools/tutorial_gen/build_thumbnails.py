@@ -6,10 +6,11 @@ each episode by compositing:
   - Reusable dark C64 hardware PCB backdrop (assets/thumb_backdrop_chip.png)
   - Authentic ChipForge Studio icon + wordmark
   - Vertical Amber (#FF9F2E) accent rule + Cyan kicker + crisp headline + subtitle
+  - Optional Louise-style spec pill via spec[lang]["chip"] or --chip (omitted by default)
   - Real high-res app screenshot on the right, smoothly blended into #0F1115
 
 Usage:
-  python tools/tutorial_gen/build_thumbnails.py [--upload-en] [--episode episode_01_quickstart]
+  python tools/tutorial_gen/build_thumbnails.py [--upload-en] [--episode episode_01_quickstart] [--chip "SID 8580 · PAL 4x"]
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ W, H = 1280, 720
 # Exact Studio Dark & VFD palette (matching docs/styles.css & Louise thumbnail)
 BG_BASE = (15, 17, 21)      # #0F1115
 BG_DARK = (9, 11, 14)       # #090B0E
+CARD_BG = (22, 26, 33)      # #161A21
+LINE_STRONG = (62, 70, 84)  # #3E4654
 TEXT_MAIN = (242, 244, 248)
 TEXT_SEC = (176, 184, 198)
 AMBER = (255, 159, 46)      # #FF9F2E
@@ -123,8 +126,9 @@ def cover_crop(img: Image.Image, tw: int, th: int, bias: tuple[float, float] = (
     return resized.crop((ox, oy, ox + tw, oy + th))
 
 
-def render_thumbnail(spec: dict[str, Any], lang: str, out_path: Path) -> None:
+def render_thumbnail(spec: dict[str, Any], lang: str, out_path: Path, chip_override: str | None = None) -> None:
     meta = spec[lang]
+    chip_text = chip_override if chip_override is not None else meta.get("chip", "")
 
     # 1. Base canvas from reusable dark hardware chip backdrop (fallback to pure gradient)
     if BACKDROP_PATH.exists():
@@ -197,7 +201,7 @@ def render_thumbnail(spec: dict[str, Any], lang: str, out_path: Path) -> None:
 
     # Measure block height to center vertically in the left column
     kx = 74
-    top_y = 225 if len(title_lines) == 2 else 255
+    top_y = (205 if chip_text else 225) if len(title_lines) == 2 else (235 if chip_text else 255)
     cur_y = top_y
 
     # Kicker (Cyan)
@@ -218,6 +222,22 @@ def render_thumbnail(spec: dict[str, Any], lang: str, out_path: Path) -> None:
 
     # Vertical Amber accent bar (matching Louise thumbnail)
     draw.rounded_rectangle([48, top_y + 2, 55, bar_bottom], radius=3, fill=AMBER + (255,))
+
+    # Optional spec pill (e.g. "SID 8580 · PAL 4x" for SID cover videos)
+    if chip_text:
+        f_chip = load_font(19, bold=True, mono=True)
+        chip_y = bar_bottom + 24
+        cb = draw.textbbox((0, 0), chip_text, font=f_chip)
+        cw, ch = cb[2] - cb[0], cb[3] - cb[1]
+        pad_x, pad_y = 14, 8
+        draw.rounded_rectangle(
+            [48, chip_y, 48 + cw + pad_x * 2, chip_y + ch + pad_y * 2],
+            radius=6,
+            fill=CARD_BG + (232,),
+            outline=LINE_STRONG + (255,),
+            width=1,
+        )
+        draw.text((48 + pad_x, chip_y + pad_y - cb[1]), chip_text, font=f_chip, fill=(226, 232, 240, 255))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     bg.convert("RGB").save(out_path, "PNG", optimize=True)
@@ -250,6 +270,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default=str(SCRIPT_DIR / "out"))
     ap.add_argument("--episode", help="Optional single episode id")
+    ap.add_argument("--chip", default=None, help="Optional spec pill text below the bar (e.g. 'SID 8580 · PAL 4x')")
     ap.add_argument("--upload-en", action="store_true", help="Upload EN thumbnails via YouTube API")
     args = ap.parse_args()
 
@@ -260,7 +281,7 @@ def main() -> None:
             continue
         for lang in ("en", "de"):
             out_png = out_root / eid / f"thumb_{lang}.png"
-            render_thumbnail(spec, lang, out_png)
+            render_thumbnail(spec, lang, out_png, chip_override=args.chip)
             print(f"[ok] {out_png}")
 
     if args.upload_en:
