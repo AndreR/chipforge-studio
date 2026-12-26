@@ -47,8 +47,8 @@ THUMB_SPECS: list[dict[str, Any]] = [
         "num": "01",
         "screenshot": "docs/screenshots/stage_vfd.png",
         "crop_bias": (0.50, 0.45),
-        "en": {"kicker": "TUTORIAL 01", "title": "QUICK START", "sub": "First C64 SID Song in 5 Min"},
-        "de": {"kicker": "FOLGE 01", "title": "SCHNELLSTART", "sub": "Erster C64-SID-Song in 5 Min"},
+        "en": {"kicker": "TUTORIAL 01", "title": "QUICK\nSTART", "sub": "First C64 SID Song in 5 Min"},
+        "de": {"kicker": "FOLGE 01", "title": "SCHNELL-\nSTART", "sub": "Erster C64-SID-Song in 5 Min"},
     },
     {
         "id": "episode_02_project_tracks",
@@ -71,8 +71,8 @@ THUMB_SPECS: list[dict[str, Any]] = [
         "num": "04",
         "screenshot": "tools/tutorial_gen/screenshots/synth_view.png",
         "crop_bias": (0.48, 0.38),
-        "en": {"kicker": "TUTORIAL 04", "title": "SYNTH RACK", "sub": "ADSR · Filter · PWM · Tables"},
-        "de": {"kicker": "FOLGE 04", "title": "SYNTH-RACK", "sub": "ADSR · Filter · PWM · Tabellen"},
+        "en": {"kicker": "TUTORIAL 04", "title": "SYNTH\nRACK", "sub": "ADSR · Filter · PWM · Tables"},
+        "de": {"kicker": "FOLGE 04", "title": "SYNTH-\nRACK", "sub": "ADSR · Filter · PWM · Tabellen"},
     },
     {
         "id": "episode_05_sidfont_forge",
@@ -193,35 +193,42 @@ def render_thumbnail(spec: dict[str, Any], lang: str, out_path: Path, chip_overr
     draw.text((120, 52), "ChipForge Studio", font=f_brand, fill=(230, 234, 242, 255))
 
     # 4. Left-center typography block with signature Amber vertical bar
-    f_kicker = load_font(27, bold=True)
+    f_kicker = load_font(34, bold=True)
     title_lines = meta["title"].split("\n")
-    f_title_size = 64 if len(title_lines) == 1 and len(meta["title"]) <= 11 else (54 if len(title_lines) == 1 else 58)
+    max_title_w = 405
+    f_title_size = 94
+    while f_title_size > 56:
+        f_title = load_font(f_title_size, bold=True)
+        widest = max(draw.textbbox((0, 0), ln, font=f_title)[2] - draw.textbbox((0, 0), ln, font=f_title)[0] for ln in title_lines)
+        if widest <= max_title_w:
+            break
+        f_title_size -= 2
     f_title = load_font(f_title_size, bold=True)
-    f_sub = load_font(24, bold=False)
+    f_sub = load_font(26, bold=False)
 
-    # Measure block height to center vertically in the left column
+    # Measure block height to sit boldly above the CSG 8580R5 chip
     kx = 74
-    top_y = (205 if chip_text else 225) if len(title_lines) == 2 else (235 if chip_text else 255)
+    top_y = (138 if chip_text else 150) if len(title_lines) == 2 else (195 if chip_text else 215)
     cur_y = top_y
 
     # Kicker (Cyan)
     draw.text((kx, cur_y), meta["kicker"], font=f_kicker, fill=CYAN + (255,))
-    cur_y += 42
+    cur_y += 48
 
-    # Headline (Crisp white, multi-line safe)
+    # Headline (Crisp white, multi-line safe, tight leading for maximum card impact)
     for line in title_lines:
         bbox = draw.textbbox((0, 0), line, font=f_title)
         lh = bbox[3] - bbox[1]
         draw.text((kx, cur_y - bbox[1]), line, font=f_title, fill=TEXT_MAIN + (255,))
         cur_y += lh + 10
-    cur_y += 8
+    cur_y += 10
 
     # Subtitle
     draw.text((kx, cur_y), meta["sub"], font=f_sub, fill=TEXT_SEC + (255,))
-    bar_bottom = cur_y + 32
+    bar_bottom = cur_y + 34
 
     # Vertical Amber accent bar (matching Louise thumbnail)
-    draw.rounded_rectangle([48, top_y + 2, 55, bar_bottom], radius=3, fill=AMBER + (255,))
+    draw.rounded_rectangle([48, top_y + 2, 56, bar_bottom], radius=3, fill=AMBER + (255,))
 
     # Optional spec pill (e.g. "SID 8580 · PAL 4x" for SID cover videos)
     if chip_text:
