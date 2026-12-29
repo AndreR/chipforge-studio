@@ -10,12 +10,8 @@ namespace ChipForge.Tests;
 /// <summary>Song-header author / copyright come from the MIDI metadata only, never from the file name.</summary>
 public sealed class MidiAuthorshipTests
 {
-    private static readonly byte[] MinimalSmf =
-    [
-        (byte)'M', (byte)'T', (byte)'h', (byte)'d', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0,
-        (byte)'M', (byte)'T', (byte)'r', (byte)'k', 0, 0, 0, 12,
-        0x00, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00,
-    ];
+    private static readonly byte[] MinimalSmf = TestMidiBuilder.BuildSingleTrackSmf(
+        [0x00, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00]);
 
     private static byte[] BuildSmfWithMeta(string? composerText, string? copyrightText)
     {
@@ -34,13 +30,7 @@ public sealed class MidiAuthorshipTests
         }
         body.AddRange([0x00, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00]);
 
-        var file = new List<byte>("MThd"u8.ToArray());
-        file.AddRange([0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0]);
-        file.AddRange("MTrk"u8.ToArray());
-        int len = body.Count;
-        file.AddRange([(byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len]);
-        file.AddRange(body);
-        return [.. file];
+        return TestMidiBuilder.BuildSingleTrackSmf([.. body]);
     }
 
     [Theory]
@@ -95,7 +85,8 @@ public sealed class MidiAuthorshipTests
     [Fact]
     public void MissingFileYieldsEmptyAuthorship()
     {
-        var (author, copyright) = MidiParser.ExtractMidiAuthorship(Path.Combine(Path.GetTempPath(), "cf_no_such_file.mid"));
+        var (author, copyright) = MidiParser.ExtractMidiAuthorship(
+            Path.Combine(Path.GetTempPath(), $"cf_no_such_file_{Guid.NewGuid():N}.mid"));
         Assert.Equal(string.Empty, author);
         Assert.Equal(string.Empty, copyright);
     }

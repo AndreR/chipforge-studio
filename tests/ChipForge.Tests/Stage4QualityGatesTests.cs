@@ -548,30 +548,6 @@ public sealed class Stage4QualityGatesTests
     private static byte[] BuildRealisticMultiTrackMidi()
     {
         // SMF Format 1, 4 tracks (melody + bass + chords + Ch9 drums), division 480, 8 bars @ 120 BPM (4/4).
-        static void WriteVarLen(List<byte> dst, int val)
-        {
-            uint v = (uint)val;
-            var stack = new Stack<byte>();
-            stack.Push((byte)(v & 0x7F));
-            while ((v >>= 7) > 0)
-                stack.Push((byte)((v & 0x7F) | 0x80));
-            while (stack.Count > 0)
-                dst.Add(stack.Pop());
-        }
-
-        static byte[] WrapTrack(List<byte> trk)
-        {
-            var chunk = new List<byte>(trk.Count + 8);
-            chunk.AddRange("MTrk"u8);
-            int len = trk.Count;
-            chunk.Add((byte)((len >> 24) & 0xFF));
-            chunk.Add((byte)((len >> 16) & 0xFF));
-            chunk.Add((byte)((len >> 8) & 0xFF));
-            chunk.Add((byte)(len & 0xFF));
-            chunk.AddRange(trk);
-            return chunk.ToArray();
-        }
-
         // Track 0: Tempo + TimeSig + Melody (Ch0, Prog 73 Flute)
         var t0 = new List<byte>();
         t0.AddRange([0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]); // 120 BPM
@@ -582,10 +558,10 @@ public sealed class Stage4QualityGatesTests
         {
             byte p = melBar[bar];
             byte p2 = (byte)(p + 2);
-            WriteVarLen(t0, 0); t0.AddRange([0x90, p, 100]);
-            WriteVarLen(t0, 960); t0.AddRange([0x80, p, 0]);
-            WriteVarLen(t0, 0); t0.AddRange([0x90, p2, 96]);
-            WriteVarLen(t0, 960); t0.AddRange([0x80, p2, 0]);
+            TestMidiBuilder.WriteVarLen(t0, 0); t0.AddRange([0x90, p, 100]);
+            TestMidiBuilder.WriteVarLen(t0, 960); t0.AddRange([0x80, p, 0]);
+            TestMidiBuilder.WriteVarLen(t0, 0); t0.AddRange([0x90, p2, 96]);
+            TestMidiBuilder.WriteVarLen(t0, 960); t0.AddRange([0x80, p2, 0]);
         }
         t0.AddRange([0x00, 0xFF, 0x2F, 0x00]);
 
@@ -599,8 +575,8 @@ public sealed class Stage4QualityGatesTests
             for (int beat = 0; beat < 4; beat++)
             {
                 int delta = (bar == 0 && beat == 0) ? 0 : 60;
-                WriteVarLen(t1, delta); t1.AddRange([0x91, r, 104]);
-                WriteVarLen(t1, 420); t1.AddRange([0x81, r, 0]);
+                TestMidiBuilder.WriteVarLen(t1, delta); t1.AddRange([0x91, r, 104]);
+                TestMidiBuilder.WriteVarLen(t1, 420); t1.AddRange([0x81, r, 0]);
             }
         }
         t1.AddRange([0x00, 0xFF, 0x2F, 0x00]);
@@ -614,12 +590,12 @@ public sealed class Stage4QualityGatesTests
             byte r = chordRoots[bar];
             byte third = (byte)(r + 4);
             byte fifth = (byte)(r + 7);
-            WriteVarLen(t2, 0); t2.AddRange([0x92, r, 78]);
-            WriteVarLen(t2, 0); t2.AddRange([0x92, third, 76]);
-            WriteVarLen(t2, 0); t2.AddRange([0x92, fifth, 76]);
-            WriteVarLen(t2, 1920); t2.AddRange([0x82, r, 0]);
-            WriteVarLen(t2, 0); t2.AddRange([0x82, third, 0]);
-            WriteVarLen(t2, 0); t2.AddRange([0x82, fifth, 0]);
+            TestMidiBuilder.WriteVarLen(t2, 0); t2.AddRange([0x92, r, 78]);
+            TestMidiBuilder.WriteVarLen(t2, 0); t2.AddRange([0x92, third, 76]);
+            TestMidiBuilder.WriteVarLen(t2, 0); t2.AddRange([0x92, fifth, 76]);
+            TestMidiBuilder.WriteVarLen(t2, 1920); t2.AddRange([0x82, r, 0]);
+            TestMidiBuilder.WriteVarLen(t2, 0); t2.AddRange([0x82, third, 0]);
+            TestMidiBuilder.WriteVarLen(t2, 0); t2.AddRange([0x82, fifth, 0]);
         }
         t2.AddRange([0x00, 0xFF, 0x2F, 0x00]);
 
@@ -628,34 +604,27 @@ public sealed class Stage4QualityGatesTests
         for (int bar = 0; bar < 8; bar++)
         {
             // Beat 1: Kick + Hat
-            WriteVarLen(t3, 0); t3.AddRange([0x99, 36, 112]);
-            WriteVarLen(t3, 0); t3.AddRange([0x99, 42, 84]);
-            WriteVarLen(t3, 240); t3.AddRange([0x89, 36, 0]);
-            WriteVarLen(t3, 0); t3.AddRange([0x89, 42, 0]);
+            TestMidiBuilder.WriteVarLen(t3, 0); t3.AddRange([0x99, 36, 112]);
+            TestMidiBuilder.WriteVarLen(t3, 0); t3.AddRange([0x99, 42, 84]);
+            TestMidiBuilder.WriteVarLen(t3, 240); t3.AddRange([0x89, 36, 0]);
+            TestMidiBuilder.WriteVarLen(t3, 0); t3.AddRange([0x89, 42, 0]);
             // Beat 2: Snare
-            WriteVarLen(t3, 240); t3.AddRange([0x99, 38, 104]);
-            WriteVarLen(t3, 240); t3.AddRange([0x89, 38, 0]);
+            TestMidiBuilder.WriteVarLen(t3, 240); t3.AddRange([0x99, 38, 104]);
+            TestMidiBuilder.WriteVarLen(t3, 240); t3.AddRange([0x89, 38, 0]);
             // Beat 3: Kick
-            WriteVarLen(t3, 240); t3.AddRange([0x99, 36, 108]);
-            WriteVarLen(t3, 240); t3.AddRange([0x89, 36, 0]);
+            TestMidiBuilder.WriteVarLen(t3, 240); t3.AddRange([0x99, 36, 108]);
+            TestMidiBuilder.WriteVarLen(t3, 240); t3.AddRange([0x89, 36, 0]);
             // Beat 4: Snare + Hat
-            WriteVarLen(t3, 240); t3.AddRange([0x99, 38, 102]);
-            WriteVarLen(t3, 0); t3.AddRange([0x99, 42, 84]);
-            WriteVarLen(t3, 240); t3.AddRange([0x89, 38, 0]);
-            WriteVarLen(t3, 0); t3.AddRange([0x89, 42, 0]);
-            WriteVarLen(t3, 240);
+            TestMidiBuilder.WriteVarLen(t3, 240); t3.AddRange([0x99, 38, 102]);
+            TestMidiBuilder.WriteVarLen(t3, 0); t3.AddRange([0x99, 42, 84]);
+            TestMidiBuilder.WriteVarLen(t3, 240); t3.AddRange([0x89, 38, 0]);
+            TestMidiBuilder.WriteVarLen(t3, 0); t3.AddRange([0x89, 42, 0]);
+            TestMidiBuilder.WriteVarLen(t3, 240);
             t3.AddRange([0xB9, 0x07, 100]); // align bar boundary at 1920 ticks
         }
         t3.AddRange([0x00, 0xFF, 0x2F, 0x00]);
 
-        var midi = new List<byte>();
-        midi.AddRange("MThd"u8);
-        midi.AddRange([0x00, 0x00, 0x00, 0x06, 0x00, 0x01, 0x00, 0x04, 0x01, 0xE0]); // Format 1, 4 tracks, div 480
-        midi.AddRange(WrapTrack(t0));
-        midi.AddRange(WrapTrack(t1));
-        midi.AddRange(WrapTrack(t2));
-        midi.AddRange(WrapTrack(t3));
-        return midi.ToArray();
+        return TestMidiBuilder.BuildSmf(format: 1, division: 480, [.. t0], [.. t1], [.. t2], [.. t3]);
     }
 
     private static SidFontFile BuildCleanSyntheticSidFont(int multispeed)

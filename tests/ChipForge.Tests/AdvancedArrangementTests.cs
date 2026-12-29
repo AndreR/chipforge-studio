@@ -156,15 +156,37 @@ public sealed class AdvancedArrangementTests
             psid[8] = 0x10; psid[9] = 0x00;   // loadAddr = $1000
             psid[10] = 0x10; psid[11] = 0x00; // initAddr = $1000
             psid[12] = 0x10; psid[13] = 0x03; // playAddr = $1003
-            psid[0x7C] = 0x60; // RTS
+            byte[] payload = [0x60, 0xEA, 0xEA, 0x60, 0xA9, 0x01, 0x8D, 0x18, 0xD4, 0x60, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+            payload.CopyTo(psid, 0x7C);
 
             File.WriteAllBytes(tmpSid, psid);
             SidToPrgExporter.ExportPrgFromSid(tmpSid, tmpPrg);
 
             byte[] prg = File.ReadAllBytes(tmpPrg);
-            Assert.True(prg.Length > 0x60);
-            Assert.Equal(0x01, prg[0]); // $0801 lo
-            Assert.Equal(0x08, prg[1]); // $0801 hi
+            const int payloadOffsetInPrg = 2 + (0x0880 - 0x0801); // 0x81
+            Assert.Equal(payloadOffsetInPrg + payload.Length, prg.Length);
+
+            // BASIC header: $0801 load address + "10 SYS 2061" ($080D)
+            byte[] expectedBasicStub =
+            [
+                0x01, 0x08,
+                0x0B, 0x08,
+                0x0A, 0x00,
+                0x9E,
+                (byte)'2', (byte)'0', (byte)'6', (byte)'1',
+                0x00, 0x00, 0x00,
+            ];
+            Assert.Equal(expectedBasicStub, prg[..expectedBasicStub.Length]);
+
+            // Machine-code player stub at $080D starts with SEI (0x78) and invokes JSR $1000 (init) and JSR $1003 (play)
+            int stubOffset = 2 + (0x080D - 0x0801);
+            Assert.Equal(0x78, prg[stubOffset]);
+            byte[] stubSlice = prg[stubOffset..payloadOffsetInPrg];
+            Assert.True(stubSlice.AsSpan().IndexOf<byte>([0x20, 0x00, 0x10]) >= 0, "Expected JSR $1000 (initAddr) in player stub.");
+            Assert.True(stubSlice.AsSpan().IndexOf<byte>([0x20, 0x03, 0x10]) >= 0, "Expected JSR $1003 (playAddr) in player stub.");
+
+            // Embedded PSID payload placed verbatim at $0880
+            Assert.Equal(payload, prg[payloadOffsetInPrg..]);
         }
         finally
         {

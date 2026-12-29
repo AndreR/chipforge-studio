@@ -2032,68 +2032,41 @@ public sealed class SidFontTests : IDisposable
         Assert.Equal("reeval_unit_8580", updated.Manifest.Id);
         Assert.Equal(SidFontBuilderService.CurrentLossVersion, updated.Manifest.Engine?.LossVersion);
         Assert.Equal("exhaustive", updated.Manifest.Engine?.Effort);
-        Assert.NotNull(updated.Manifest.Coverage);
-        Assert.True(updated.Manifest.Coverage!.MedianLoss1v < 50.0f, $"Expected re-scored MedianLoss1v < 50, got {updated.Manifest.Coverage.MedianLoss1v}");
-        Assert.True(updated.Manifest.Coverage.MedianLossBest < 50.0f, $"Expected re-scored MedianLossBest < 50, got {updated.Manifest.Coverage.MedianLossBest}");
-
         SidFontEntry piano = updated.Bank.Entries.Single(e => e.Id == "gm:000");
         SidFontCell pianoCell = piano.Cells[0];
-        Assert.Equal(7, pianoCell.TotalRestarts);
-        Assert.Equal("exhaustive", pianoCell.Effort);
-        Assert.All(pianoCell.Tiers, t => Assert.True(t.Loss < 50.0f && t.LoudnessDb.HasValue, $"Tier {t.Kind} was not re-scored cleanly: loss={t.Loss}"));
-
         SidFontCellAlias alias = piano.Aliases!["mid/long/soft/retrigger"];
-        Assert.Equal(2, alias.TotalRestarts);
-        Assert.True(alias.EvalLoss.HasValue && alias.EvalLoss.Value < 50.0f, $"Alias was not re-scored: eval={alias.EvalLoss}");
-        Assert.NotNull(alias.DeltaLoss);
-
         SidFontEntry drum = updated.Bank.Entries.Single(e => e.Id == "perc:36");
         SidFontCell drumCell = drum.Cells[0];
+
+        Assert.NotNull(updated.Manifest.Coverage);
+        Assert.InRange(updated.Manifest.Coverage!.MedianLoss1v!.Value, 0.01f, 30.0f);
+        Assert.InRange(updated.Manifest.Coverage.MedianLossBest!.Value, 0.01f, 30.0f);
+        Assert.True(updated.Manifest.Coverage.MedianLossBest.Value <= updated.Manifest.Coverage.MedianLoss1v.Value,
+            $"Expected MedianLossBest ({updated.Manifest.Coverage.MedianLossBest}) <= MedianLoss1v ({updated.Manifest.Coverage.MedianLoss1v})");
+
+        Assert.Equal(7, pianoCell.TotalRestarts);
+        Assert.Equal("exhaustive", pianoCell.Effort);
+        Assert.True(pianoCell.Tiers.All(t =>
+        {
+            float staleSeed = t.Kind == SidFontTierKinds.Dry1v ? 99.0f : 95.0f;
+            return t.Loss > 0.0f && t.Loss < 36.0f && t.Loss < staleSeed && t.LoudnessDb is { } ldb && float.IsFinite(ldb);
+        }), "One or more piano tiers were not re-scored cleanly.");
+
+        Assert.Equal(2, alias.TotalRestarts);
+        Assert.True(alias.EvalLoss is { } aliasEval && aliasEval > 0.0f && aliasEval < 35.0f && aliasEval < 92.0f,
+            $"Alias was not re-scored: eval={alias.EvalLoss}");
+        Assert.True(alias.DeltaLoss is { } aliasDelta && float.IsFinite(aliasDelta),
+            $"Expected finite Alias DeltaLoss, got {alias.DeltaLoss}");
+
         Assert.Equal(5, drumCell.TotalRestarts);
         Assert.Equal("thorough", drumCell.Effort);
-        Assert.True(drumCell.Tiers[0].Loss < 50.0f && drumCell.Tiers[0].LoudnessDb.HasValue);
+        Assert.True(drumCell.Tiers[0].Loss > 0.0f && drumCell.Tiers[0].Loss < 20.0f && drumCell.Tiers[0].Loss < 88.0f
+            && drumCell.Tiers[0].LoudnessDb is { } drumLdb && float.IsFinite(drumLdb),
+            $"Drum tier was not re-scored cleanly: loss={drumCell.Tiers[0].Loss}, loudness={drumCell.Tiers[0].LoudnessDb}");
     }
 
-    private static void WriteMinimalPianoMidi(string path)
-    {
-        // Standard SMF Format 0, 1 track, division 480, 120 BPM, Program 0 + 4 quarter notes (C4, E4, G4, C5)
-        var trk = new List<byte>();
-        static void WriteVarLen(List<byte> dst, int val)
-        {
-            uint v = (uint)val;
-            var bytes = new Stack<byte>();
-            bytes.Push((byte)(v & 0x7F));
-            while ((v >>= 7) > 0)
-                bytes.Push((byte)((v & 0x7F) | 0x80));
-            while (bytes.Count > 0)
-                dst.Add(bytes.Pop());
-        }
-
-        // Tempo 500000 us (120 BPM) at tick 0
-        trk.AddRange([0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]);
-        // Program Change ch 0 -> 0 (Acoustic Grand Piano)
-        trk.AddRange([0x00, 0xC0, 0x00]);
-        foreach (byte note in new byte[] { 60, 64, 67, 72 })
-        {
-            WriteVarLen(trk, 0);
-            trk.AddRange([0x90, note, 96]);
-            WriteVarLen(trk, 480);
-            trk.AddRange([0x80, note, 0]);
-        }
-        // End of track
-        trk.AddRange([0x00, 0xFF, 0x2F, 0x00]);
-
-        using var fs = File.Create(path);
-        using var bw = new BinaryWriter(fs);
-        // Header MThd (6 bytes): format 0, 1 track, div 480
-        bw.Write("MThd"u8);
-        bw.Write([0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x01, 0xE0]);
-        // Track MTrk
-        bw.Write("MTrk"u8);
-        int len = trk.Count;
-        bw.Write([(byte)((len >> 24) & 0xFF), (byte)((len >> 16) & 0xFF), (byte)((len >> 8) & 0xFF), (byte)(len & 0xFF)]);
-        bw.Write(trk.ToArray());
-    }
+    private static void WriteMinimalPianoMidi(string path) =>
+        File.WriteAllBytes(path, TestMidiBuilder.BuildSimpleMelody([60, 64, 67, 72], program: 0, velocity: 96, noteDurTicks: 480));
 
     [Fact]
     public unsafe void CascadeSync_ScaleLayerForMultispeed_ScalesTicksAndPreservesWaveform()

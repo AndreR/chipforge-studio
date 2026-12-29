@@ -291,9 +291,4 @@ public class DualSidTests
         Assert.Contains(placed, s => s.Ch >= 3);
         Assert.All(placed.Take(3), s => Assert.True(s.R1 >= 8, $"Expected note pitch {s.Pitch} not to be truncated before row 8 (actual R1={s.R1})."));
     }
-
-    private sealed class StubAutotuneHook(AutotuneResult result) : IAutotuneHook
-    {
-        public AutotuneResult AutotuneSongInstruments(AutotuneRequest request) => result;
-    }
 }

@@ -8,38 +8,11 @@ namespace ChipForge.Tests;
 
 public sealed class Stage7PitchBendAndPortamentoTests
 {
-    private static string WriteTempSmf(byte[] trackBody, int division = 480)
-    {
-        var bytes = new List<byte>();
-        bytes.AddRange("MThd"u8.ToArray());
-        bytes.AddRange([0x00, 0x00, 0x00, 0x06]);
-        bytes.AddRange([0x00, 0x00, 0x00, 0x01]);
-        bytes.Add((byte)((division >> 8) & 0xFF));
-        bytes.Add((byte)(division & 0xFF));
-        bytes.AddRange("MTrk"u8.ToArray());
-        int len = trackBody.Length;
-        bytes.Add((byte)((len >> 24) & 0xFF));
-        bytes.Add((byte)((len >> 16) & 0xFF));
-        bytes.Add((byte)((len >> 8) & 0xFF));
-        bytes.Add((byte)(len & 0xFF));
-        bytes.AddRange(trackBody);
-        string path = Path.Combine(Path.GetTempPath(), $"cf_s7_{Guid.NewGuid():N}.mid");
-        File.WriteAllBytes(path, bytes.ToArray());
-        return path;
-    }
+    private static string WriteTempSmf(byte[] trackBody, int division = 480) =>
+        TestMidiBuilder.WriteTempSmf(trackBody, (ushort)division, prefix: "cf_s7");
 
-    private static void AddVlq(List<byte> buf, int val)
-    {
-        var stack = new Stack<byte>();
-        stack.Push((byte)(val & 0x7F));
-        val >>= 7;
-        while (val > 0)
-        {
-            stack.Push((byte)((val & 0x7F) | 0x80));
-            val >>= 7;
-        }
-        buf.AddRange(stack);
-    }
+    private static void AddVlq(List<byte> buf, int val) =>
+        TestMidiBuilder.WriteVarLen(buf, val);
 
     [Fact]
     public void SmfReader_ParsesRpnBendRange_FullPitchBendCurve_AndPortamentoCcs()

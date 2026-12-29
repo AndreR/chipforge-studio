@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using ChipForge.Core;
 using ChipForge.Core.Diagnostics;
@@ -378,80 +377,36 @@ public sealed class AudioJudgeStage1Tests
 
     private static byte[] BuildTwoTrackMelodicMidi()
     {
-        static void WriteVlq(List<byte> dst, int value)
-        {
-            uint v = (uint)Math.Max(0, value);
-            var buf = new byte[4];
-            int count = 0;
-            buf[count++] = (byte)(v & 0x7F);
-            while ((v >>= 7) > 0)
-                buf[count++] = (byte)((v & 0x7F) | 0x80);
-            for (int i = count - 1; i >= 0; i--)
-                dst.Add(buf[i]);
-        }
-
-        static byte[] MakeChunk(string id, byte[] payload)
-        {
-            var outBytes = new byte[8 + payload.Length];
-            for (int i = 0; i < 4; i++) outBytes[i] = (byte)id[i];
-            BinaryPrimitives.WriteInt32BigEndian(outBytes.AsSpan(4, 4), payload.Length);
-            payload.CopyTo(outBytes, 8);
-            return outBytes;
-        }
-
-        static byte[] BuildTrack(byte channel, byte program, int[] notes, int durTicks)
+        static byte[] BuildTrackBody(byte channel, byte program, int[] notes, int durTicks)
         {
             var t = new List<byte>();
             t.AddRange([0x00, (byte)(0xC0 | channel), program]);
             foreach (int p in notes)
             {
                 t.AddRange([0x00, (byte)(0x90 | channel), (byte)p, 100]);
-                WriteVlq(t, durTicks);
+                TestMidiBuilder.WriteVarLen(t, durTicks);
                 t.AddRange([(byte)(0x80 | channel), (byte)p, 0]);
             }
             t.AddRange([0x00, 0xFF, 0x2F, 0x00]);
-            return MakeChunk("MTrk", t.ToArray());
+            return [.. t];
         }
 
-        var header = new byte[6];
-        BinaryPrimitives.WriteInt16BigEndian(header.AsSpan(0, 2), 1); // format 1
-        BinaryPrimitives.WriteInt16BigEndian(header.AsSpan(2, 2), 3); // tempo + 2 melodic tracks
-        BinaryPrimitives.WriteInt16BigEndian(header.AsSpan(4, 2), 480);
-
         // Tempo track: 120 BPM (500_000 us/quarter)
-        var tempoTrack = MakeChunk("MTrk", [
+        byte[] tempoTrack =
+        [
             0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
             0x00, 0xFF, 0x2F, 0x00,
-        ]);
-        var leadTrack = BuildTrack(0, 73, [72, 74, 76, 79], 480); // Flute
-        var bassTrack = BuildTrack(1, 33, [36, 36, 43, 43], 480); // Finger Bass
+        ];
+        byte[] leadTrack = BuildTrackBody(0, 73, [72, 74, 76, 79], 480); // Flute
+        byte[] bassTrack = BuildTrackBody(1, 33, [36, 36, 43, 43], 480); // Finger Bass
 
-        var full = new List<byte>();
-        full.AddRange(MakeChunk("MThd", header));
-        full.AddRange(tempoTrack);
-        full.AddRange(leadTrack);
-        full.AddRange(bassTrack);
-        return full.ToArray();
+        return TestMidiBuilder.BuildSmf(format: 1, division: 480, tempoTrack, leadTrack, bassTrack);
     }
 
     [Fact]
     public void ExtractDryMidiEvents_TrimsLeadingSilenceToZero_WhilePinningLeadInControls()
     {
-        static byte[] MakeChunk(string id, byte[] data)
-        {
-            var buf = new byte[8 + data.Length];
-            System.Text.Encoding.ASCII.GetBytes(id, buf.AsSpan(0, 4));
-            BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(4, 4), data.Length);
-            data.CopyTo(buf, 8);
-            return buf;
-        }
-
         // Format 0, 480 ppq, 120 BPM (500_000 us/quarter): ProgramChange at tick 0, CC7 at tick 240, first note at tick 960 (1.0s).
-        var header = new byte[6];
-        BinaryPrimitives.WriteInt16BigEndian(header.AsSpan(0, 2), 0);
-        BinaryPrimitives.WriteInt16BigEndian(header.AsSpan(2, 2), 1);
-        BinaryPrimitives.WriteInt16BigEndian(header.AsSpan(4, 2), 480);
-
         byte[] trackData =
         [
             0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, // tick 0: 120 BPM
@@ -465,10 +420,7 @@ public sealed class AudioJudgeStage1Tests
         string tmpMid = Path.Combine(Path.GetTempPath(), $"cf_leadin_{Guid.NewGuid():N}.mid");
         try
         {
-            var full = new List<byte>();
-            full.AddRange(MakeChunk("MThd", header));
-            full.AddRange(MakeChunk("MTrk", trackData));
-            File.WriteAllBytes(tmpMid, [.. full]);
+            File.WriteAllBytes(tmpMid, TestMidiBuilder.BuildSingleTrackSmf(trackData, division: 480));
 
             var (notes, ctrls) = AudioJudgeCaptureService.ExtractDryMidiEvents(tmpMid);
             Assert.Single(notes);
