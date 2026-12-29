@@ -186,18 +186,128 @@ public sealed partial class SidFontBuilderService
         return result;
     }
 
+    internal const float DefaultDrumGateSec = 0.14f;
+    internal const float MaxDynamicDrumGateSec = 1.80f;
+    private const float DrumProbeTailMarginSec = 0.25f;
+    private const float DrumProbeMaxTotalSec = MaxDynamicDrumGateSec + DrumProbeTailMarginSec;
+    private const float MinDynamicDrumProbeSec = 0.32f;
+    private const float BaseMaxDrumProbeSec = 1.25f;
+
+    /// <summary>
+    /// Resolves a universal, signal-proportional percussion gate duration in <c>[0.14s, 1.80s]</c>
+    /// from an SF2 probe up to <c>2.05 s</c>. Returns exactly <c>0.14f</c> whenever active 25 ms RMS
+    /// energy (<c>&gt;= 5%</c> of peak RMS) ends at or before <c>0.14 s</c>, guaranteeing zero shift
+    /// on standard kicks/snares/hi-hats/clicks while preserving long/delayed swells (e.g. Bell Tree).
+    /// </summary>
+    internal static float ResolveDynamicDrumGateSec(
+        string sf2Path,
+        int note,
+        uint sampleRate,
+        int drumKit = 0) =>
+        ResolveDynamicDrumGateSec(sf2Path, note, sampleRate, drumKit, probeCache: null);
+
+    private static float ResolveDynamicDrumGateSec(
+        string sf2Path,
+        int note,
+        uint sampleRate,
+        int drumKit,
+        Sf2ProbeCache? probeCache)
+    {
+        if (sampleRate == 0)
+            return DefaultDrumGateSec;
+
+        float[] probe = RenderSf2Probe(
+            sf2Path,
+            [Math.Clamp(drumKit, 0, 127)],
+            note,
+            MaxDynamicDrumGateSec,
+            DrumProbeMaxTotalSec,
+            sampleRate,
+            isPerc: true,
+            probeCache: probeCache);
+        return ComputeDynamicDrumGateSec(probe, sampleRate);
+    }
+
+    /// <summary>
+    /// Computes the dynamic percussion gate duration from a rendered SF2 probe waveform using
+    /// overlapping 25 ms RMS windows (12.5 ms hop) thresholded at 5% of peak window RMS.
+    /// Returns exact <c>0.14f</c> for silence, short signals, or sounds ending at or before 0.14 s.
+    /// </summary>
+    internal static float ComputeDynamicDrumGateSec(ReadOnlySpan<float> probeWav, uint sampleRate)
+    {
+        if (probeWav.Length == 0 || sampleRate == 0)
+            return DefaultDrumGateSec;
+
+        int win = Math.Max(64, (int)MathF.Round(sampleRate * 0.025f));
+        int hop = Math.Max(32, win / 2);
+        int n = probeWav.Length;
+        if (n <= win)
+            return DefaultDrumGateSec;
+
+        int winCount = ((n - win) / hop) + 1;
+        bool hasTailWin = ((winCount - 1) * hop + win) < n;
+        int totalWins = hasTailWin ? winCount + 1 : winCount;
+
+        float[]? rented = totalWins > 512 ? new float[totalWins] : null;
+        Span<float> rmsVals = rented is not null ? rented.AsSpan() : stackalloc float[totalWins];
+        Span<int> endSamples = totalWins <= 512 ? stackalloc int[totalWins] : new int[totalWins];
+
+        float peakRms = 0f;
+        for (int wi = 0; wi < totalWins; wi++)
+        {
+            int start = wi == totalWins - 1 && hasTailWin ? Math.Max(0, n - win) : wi * hop;
+            int end = Math.Min(n, start + win);
+            double sumSq = 0.0;
+            int valid = 0;
+            for (int i = start; i < end; i++)
+            {
+                float v = probeWav[i];
+                if (!float.IsFinite(v))
+                    continue;
+                double d = v;
+                sumSq += d * d;
+                valid++;
+            }
+            float rms = valid > 0 ? (float)Math.Sqrt(sumSq / valid) : 0f;
+            rmsVals[wi] = rms;
+            endSamples[wi] = end;
+            if (rms > peakRms)
+                peakRms = rms;
+        }
+
+        if (peakRms <= 1e-5f)
+            return DefaultDrumGateSec;
+
+        float thresh = MathF.Max(1e-5f, peakRms * 0.05f);
+        int lastActiveEndSample = 0;
+        for (int wi = totalWins - 1; wi >= 0; wi--)
+        {
+            if (rmsVals[wi] >= thresh)
+            {
+                lastActiveEndSample = endSamples[wi];
+                break;
+            }
+        }
+
+        float lastActiveSec = lastActiveEndSample / (float)sampleRate;
+        if (lastActiveSec <= DefaultDrumGateSec)
+            return DefaultDrumGateSec;
+
+        // Quantize up to 50 ms steps for cache stability while staying strictly in [0.14 s, 1.80 s].
+        return Math.Clamp(MathF.Ceiling(lastActiveSec * 20f) / 20f, DefaultDrumGateSec, MaxDynamicDrumGateSec);
+    }
+
     /// <summary>
     /// Renders an SF2 percussion probe whose total duration scales dynamically with the instrument's
-    /// real acoustic decay tail in <c>[0.32s, 1.25s]</c> (strictly <c>&lt;= 1.28s</c> so GPU
-    /// <c>RESID_DRUM_MAX_CHAT_FRAMES = 128</c> and CPU stay 1:1). Short kicks/snares stay fast at
-    /// ~0.32–0.45 s while long cymbals/open hi-hats expand to &gt;= 0.80 s so <c>far_tail_curve</c>
-    /// activates and prevents 24-second <c>SR=FF</c> release tails.
+    /// real acoustic decay tail. Standard <c>0.14 s</c> drums stay in <c>[0.32s, 1.25s]</c> (zero shift,
+    /// matching GPU <c>RESID_DRUM_MAX_CHAT_FRAMES = 128</c>), while extended dynamic gates expand up to
+    /// <c>max(1.25s, gateSec + 0.25s)</c> (up to <c>2.05 s</c>) to preserve delayed/long swells.
     /// </summary>
     internal static float[] RenderDynamicDrumProbe(
         string sf2,
         int note,
         uint sampleRate,
-        float gateSec = 0.14f,
+        float gateSec = DefaultDrumGateSec,
         int drumKit = 0) =>
         RenderDynamicDrumProbe(sf2, note, sampleRate, gateSec, drumKit, probeCache: null);
 
@@ -209,21 +319,36 @@ public sealed partial class SidFontBuilderService
         int drumKit,
         Sf2ProbeCache? probeCache)
     {
-        const float MaxDrumSec = 1.25f;
-        float[] full = RenderSf2Probe(sf2, [Math.Clamp(drumKit, 0, 127)], note, gateSec, MaxDrumSec, sampleRate, isPerc: true, probeCache: probeCache);
+        if (sampleRate == 0)
+            return [];
+
+        float effGateSec = float.IsFinite(gateSec)
+            ? Math.Clamp(gateSec, DefaultDrumGateSec, MaxDynamicDrumGateSec)
+            : DefaultDrumGateSec;
+        bool extendedGate = effGateSec > DefaultDrumGateSec + 1e-4f;
+        float totalSec = extendedGate
+            ? MathF.Max(BaseMaxDrumProbeSec, effGateSec + DrumProbeTailMarginSec)
+            : BaseMaxDrumProbeSec;
+        float[] full = RenderSf2Probe(sf2, [Math.Clamp(drumKit, 0, 127)], note, effGateSec, totalSec, sampleRate, isPerc: true, probeCache: probeCache);
         if (full.Length == 0)
             return full;
 
-        int targetLen = ComputeDynamicDrumProbeLength(full, sampleRate);
+        float minDrumSec = extendedGate ? MathF.Max(MinDynamicDrumProbeSec, effGateSec) : MinDynamicDrumProbeSec;
+        int targetLen = ComputeDynamicDrumProbeLength(full, sampleRate, maxDrumSec: totalSec, minDrumSec: minDrumSec);
         return targetLen == full.Length ? full : full[..targetLen];
     }
 
-    internal static int ComputeDynamicDrumProbeLength(ReadOnlySpan<float> full, uint sampleRate)
+    internal static int ComputeDynamicDrumProbeLength(
+        ReadOnlySpan<float> full,
+        uint sampleRate,
+        float maxDrumSec = BaseMaxDrumProbeSec,
+        float minDrumSec = MinDynamicDrumProbeSec)
     {
-        const float MinDrumSec = 0.32f;
-        const float MaxDrumSec = 1.25f;
         if (full.Length == 0)
             return 0;
+
+        float effMaxSec = MathF.Max(MinDynamicDrumProbeSec, maxDrumSec);
+        float effMinSec = Math.Clamp(minDrumSec, MinDynamicDrumProbeSec, effMaxSec);
 
         float peak = 0f;
         for (int i = 0; i < full.Length; i++)
@@ -233,12 +358,12 @@ public sealed partial class SidFontBuilderService
                 peak = a;
         }
         if (peak <= 1e-6f)
-            return Math.Min(full.Length, Math.Max(256, (int)MathF.Ceiling(MinDrumSec * sampleRate)));
+            return Math.Min(full.Length, Math.Max(256, (int)MathF.Ceiling(effMinSec * sampleRate)));
 
         // Scan backwards in 20 ms blocks for the last audible block (>= max(1e-4, peak * 0.015) ≈ -36.5 dB).
         float thresh = MathF.Max(1e-4f, peak * 0.015f);
         int block = Math.Max(64, (int)(sampleRate * 0.02f));
-        int lastAudibleSample = Math.Min(full.Length, (int)(MinDrumSec * sampleRate));
+        int lastAudibleSample = Math.Min(full.Length, (int)(effMinSec * sampleRate));
         for (int end = full.Length; end > lastAudibleSample; end -= block)
         {
             int start = Math.Max(0, end - block);
@@ -257,8 +382,8 @@ public sealed partial class SidFontBuilderService
         }
 
         float audibleSec = lastAudibleSample / (float)sampleRate;
-        // Quantize to 50 ms steps (+80 ms release margin) for cache stability while staying <= 1.25 s.
-        float targetSec = Math.Clamp(MathF.Ceiling((audibleSec + 0.08f) * 20f) / 20f, MinDrumSec, MaxDrumSec);
+        // Quantize to 50 ms steps (+80 ms release margin) for cache stability while staying <= effMaxSec.
+        float targetSec = Math.Clamp(MathF.Ceiling((audibleSec + 0.08f) * 20f) / 20f, effMinSec, effMaxSec);
         int minClamp = Math.Min(256, full.Length);
         return Math.Clamp((int)MathF.Ceiling(targetSec * sampleRate), minClamp, full.Length);
     }
@@ -905,6 +1030,37 @@ public sealed partial class SidFontBuilderService
                     handles[i].Free();
             }
         }
+    }
+
+    private static bool HasMatchingDrumMaxGateSec(SidFontTier tier, float maxGateSec)
+    {
+        foreach (var layer in tier.Layers)
+        {
+            var g = layer.ResolveGenome();
+            if (MathF.Abs(g.MaxGateSec - maxGateSec) > 1e-4f)
+                return false;
+        }
+        return true;
+    }
+
+    private static SidFontTier WithTierMaxGateSec(SidFontTier tier, float maxGateSec)
+    {
+        bool anyChanged = false;
+        var updatedLayers = new List<SidFontLayer>(tier.Layers.Count);
+        foreach (var layer in tier.Layers)
+        {
+            var g = layer.ResolveGenome();
+            if (MathF.Abs(g.MaxGateSec - maxGateSec) <= 1e-4f)
+            {
+                updatedLayers.Add(layer);
+                continue;
+            }
+            g.MaxGateSec = maxGateSec;
+            var f = layer.ResolveFilter();
+            updatedLayers.Add(SidFontLayer.FromNative(in g, in f, layer.Chip, layer.DetuneCents, layer.LayerVol));
+            anyChanged = true;
+        }
+        return anyChanged ? tier with { Layers = updatedLayers } : tier;
     }
 
     private static unsafe float EvalDrumTierLossEx(

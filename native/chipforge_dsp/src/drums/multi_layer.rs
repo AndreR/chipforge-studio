@@ -52,7 +52,11 @@ pub(super) fn render_drum_wav_for_gate(
     render_drum_wav_for_gate_detuned(g, filter, eff_pitch, gate_sec, 0.0, n_target, renderer)
 }
 
-fn detect_drum_signal_delay_frames(ref_wav: &[f32], sr: u32, multispeed: i32) -> Vec<u8> {
+/// Exact GT2/engine ceiling for `sid_model::with_silent_delay`:
+/// 1 leading `0xE0` gate-off row + up to 3 wait rows (`0x0F` = 16 frames each) = `49` frames.
+const MAX_SILENT_DELAY_FRAMES: u8 = 49;
+
+pub(super) fn detect_drum_signal_delay_frames(ref_wav: &[f32], sr: u32, multispeed: i32) -> Vec<u8> {
     let mut delays: Vec<u8> = vec![1, 2, 3];
     if ref_wav.is_empty() || sr < 4000 {
         return delays;
@@ -62,14 +66,25 @@ fn detect_drum_signal_delay_frames(ref_wav: &[f32], sr: u32, multispeed: i32) ->
     if n_frames < 10 {
         return delays;
     }
-    let mut rms = Vec::with_capacity(n_frames);
-    for f in 0..n_frames {
+    let scan_frames = n_frames.min(120);
+    let mut rms = Vec::with_capacity(scan_frames);
+    let mut global_peak = 0.0f32;
+    let mut global_peak_idx = 0usize;
+    for f in 0..scan_frames {
         let start = f * hop;
         let end = (start + hop).min(ref_wav.len());
         let sum_sq: f64 = ref_wav[start..end].iter().map(|&v| (v as f64) * (v as f64)).sum();
-        rms.push((sum_sq / ((end - start).max(1) as f64)).sqrt() as f32);
+        let val = (sum_sq / ((end - start).max(1) as f64)).sqrt() as f32;
+        if val > global_peak {
+            global_peak = val;
+            global_peak_idx = f;
+        }
+        rms.push(val);
     }
-    let early_end = n_frames.min(5);
+    if global_peak <= 1e-5 {
+        return delays;
+    }
+    let early_end = scan_frames.min(5);
     let mut peak_idx = 0usize;
     let mut early_peak = 0.0f32;
     for (f, &v) in rms[..early_end].iter().enumerate() {
@@ -78,32 +93,66 @@ fn detect_drum_signal_delay_frames(ref_wav: &[f32], sr: u32, multispeed: i32) ->
             peak_idx = f;
         }
     }
-    if early_peak <= 1e-5 {
+    // Expand search up to ~800 ms (80 x 10 ms hops), clamped cleanly to GT2 MAX_SILENT_DELAY_FRAMES.
+    let search_end = (scan_frames - 1).min(81);
+    if search_end <= 6 {
         return delays;
-    }
-    let search_start = (peak_idx + 2).max(6);
-    let search_end = (n_frames - 1).min(24);
-    if search_start >= search_end {
-        return delays;
-    }
-    let mut pre_dip = rms[peak_idx];
-    for &v in &rms[(peak_idx + 1)..search_start] {
-        pre_dip = pre_dip.min(v);
     }
     // Multispeed 0 encodes 0.5x (25 Hz) in FastGt2SidRenderer.
     let ms = if multispeed <= 0 { 0.5f32 } else { multispeed as f32 };
-    for f in search_start..search_end {
-        pre_dip = pre_dip.min(rms[f - 1]);
-        let cur = rms[f];
-        if cur >= rms[f - 1]
-            && cur >= rms[f + 1]
-            && cur >= 0.25 * early_peak
-            && cur >= 1.35 * pre_dip.max(1e-6)
-        {
-            // Each rms frame is 10 ms (= 0.5 ticks at 1x 50 Hz, 2.0 ticks at 4x 200 Hz).
-            let df = ((f as f32) * 0.5 * ms).round().clamp(1.0, 49.0) as u8;
-            if !delays.contains(&df) {
-                delays.push(df);
+    let to_df = |f: usize| -> u8 {
+        ((f as f32) * 0.5 * ms)
+            .round()
+            .clamp(1.0, MAX_SILENT_DELAY_FRAMES as f32) as u8
+    };
+
+    let mut cands: Vec<(f32, u8)> = Vec::new();
+
+    // A. Delayed swell onset & peak (quiet early lead-in, e.g. Bell Tree / Reverse Swell)
+    if early_peak < 0.40 * global_peak {
+        if let Some(onset_f) = (6..=search_end).find(|&f| rms[f] >= 0.25 * global_peak) {
+            cands.push((global_peak * 0.95, to_df(onset_f)));
+        }
+        if (6..=search_end).contains(&global_peak_idx) {
+            cands.push((global_peak, to_df(global_peak_idx)));
+        }
+        for f in 6..search_end {
+            let cur = rms[f];
+            if cur >= rms[f - 1] && cur >= rms[f + 1] && cur >= 0.25 * global_peak {
+                cands.push((cur, to_df(f)));
+            }
+        }
+    }
+
+    // B. Secondary re-attack peaks after an initial attack (flams / double-strikes / chime bursts)
+    let search_start = (peak_idx + 2).max(6);
+    if search_start < search_end {
+        let ref_peak = early_peak.max(global_peak * 0.25);
+        let mut pre_dip = rms[peak_idx];
+        for &v in &rms[(peak_idx + 1)..search_start] {
+            pre_dip = pre_dip.min(v);
+        }
+        for f in search_start..search_end {
+            pre_dip = pre_dip.min(rms[f - 1]);
+            let cur = rms[f];
+            if cur >= rms[f - 1]
+                && cur >= rms[f + 1]
+                && cur >= 0.25 * ref_peak
+                && cur >= 1.35 * pre_dip.max(1e-6)
+            {
+                cands.push((cur, to_df(f)));
+            }
+        }
+    }
+
+    cands.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut added = 0usize;
+    for (_, df) in cands {
+        if !delays.contains(&df) {
+            delays.push(df);
+            added += 1;
+            if added >= 6 {
+                break;
             }
         }
     }
@@ -261,7 +310,7 @@ fn polish_drum_layer_filter_dry_cached(
 type DrumL2SeedGroup = (SidGenome, f32, Vec<FilterSpec>);
 
 #[allow(clippy::too_many_arguments)]
-fn build_drum_l2_seed_groups(
+pub(super) fn build_drum_l2_seed_groups(
     g1: &SidGenome,
     ref_wav: &[f32],
     y1_long: &[f32],
@@ -490,6 +539,93 @@ fn build_drum_l2_seed_groups(
     }
 
 
+    // Seed Group E: Top-3 Inharmonic Partial Decomposition (PERC81 / metallic bells & triangles)
+    let partials = super::seeds::extract_top_inharmonic_partials(ref_wav, sr, 3);
+    let cut_floor_p: u8 = if is_6581 { 0x34 } else { 0x04 };
+    for p in &partials {
+        let (pn, pc) = hz_to_gt2_note_and_cents(p.freq_hz as f32);
+        let p_note = 0x80 | (pn & 0x7F).clamp(6, 95);
+        let p_cut = hz_to_gt2_cutoff_byte(p.freq_hz as f32, is_6581);
+        let p_filters = vec![
+            FilterSpec::default(),
+            FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: p_cut, filt_res: 8, filt_voice_mask: 0x07, ..Default::default() },
+            FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: p_cut, filt_res: 12, filt_voice_mask: 0x07, ..Default::default() },
+            FilterSpec { filt_enabled: 1, filt_mode: 0xC0, filt_cutoff: ((p_cut as i32) - 8).clamp(cut_floor_p as i32, 0xFF) as u8, filt_res: 7, filt_voice_mask: 0x07, ..Default::default() },
+        ];
+        if !tonal_notes.contains(&p_note) {
+            tonal_notes.push(p_note);
+        }
+        // Strictly NO RingMod/Sync bits on CrossSid Layer 2!
+        for &(w_p, pw_p) in &[(0x11u8, 0x0400u16), (0x41, 0x0038), (0x51, 0x0048)] {
+            for &(ad_v, sr_v) in &[(0x06u8, 0x06u8), (0x09, 0x49)] {
+                add_g2_group_detuned(
+                    make_drum_genome(&[(w_p, p_note)], pw_p, -1, ad_v, sr_v, gt_hr, 1.498, eff_pitch, ms),
+                    pc,
+                    p_filters.clone(),
+                );
+            }
+        }
+        if p.freq_hz > 3800.0 {
+            // Above PAL GT2 B-7 (~3849 Hz): narrow needle-pulse harmonics + high-Q BP/HP filtered noise
+            for &pw_hi in &[0x0024u16, 0x0038] {
+                add_g2_group_detuned(
+                    make_drum_genome(&[(0x41, 0xDF)], pw_hi, -1, 0x08, 0x38, gt_hr, 1.498, eff_pitch, ms),
+                    0.0,
+                    p_filters.clone(),
+                );
+            }
+            add_g2_group_detuned(
+                make_drum_genome(&[(0x81, 0xDF)], 0x0400, -1, 0x08, 0x38, gt_hr, 1.498, eff_pitch, ms),
+                0.0,
+                p_filters,
+            );
+        }
+    }
+
+    // Seed Group F: Delayed / Sustained High Chime Swells (PERC84 class: active_dur > 0.35 s, >= 2 HF peaks)
+    let (active_dur_s, onset_s, _crest_s) = super::seeds::compute_drum_active_span_and_crest(ref_wav, sr);
+    let hi_partials: Vec<&super::seeds::SpectralPartial> =
+        partials.iter().filter(|p| p.freq_hz >= 1200.0).collect();
+    if active_dur_s > 0.35 && hi_partials.len() >= 2 {
+        let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+        let d_retrig = ((2.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+        let swell_df = if onset_s > 0.06 {
+            ((onset_s * 50.0 * ms_scale).round() as i32).clamp(4, MAX_SILENT_DELAY_FRAMES as i32) as u8
+        } else {
+            0
+        };
+        let (hn1, hc1) = hz_to_gt2_note_and_cents(hi_partials[0].freq_hz as f32);
+        let (hn2, _hc2) = hz_to_gt2_note_and_cents(hi_partials[1].freq_hz as f32);
+        let nh1 = 0x80 | (hn1 & 0x7F).clamp(6, 95);
+        let nh2 = 0x80 | (hn2 & 0x7F).clamp(6, 95);
+        let ch_cut = hz_to_gt2_cutoff_byte(hi_partials[0].freq_hz as f32, is_6581);
+        let ch_filters = vec![
+            FilterSpec::default(),
+            FilterSpec { filt_enabled: 1, filt_mode: 0xC0, filt_cutoff: ((ch_cut as i32) - 10).clamp(cut_floor_p as i32, 0xFF) as u8, filt_res: 5, filt_voice_mask: 0x07, ..Default::default() },
+            FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: ch_cut, filt_res: 7, filt_voice_mask: 0x07, ..Default::default() },
+        ];
+        // Sustained chime envelopes + 0xF5/0xF6 ADSR re-triggers (CrossSid: NO mod bits!)
+        let chime_specs: Vec<SidGenome> = vec![
+            make_drum_genome(&[(0x11, nh1)], 0x0400, -1, 0x38, 0x39, gt_hr, 1.498, eff_pitch, ms),
+            make_drum_genome(&[(0x41, nh1)], 0x0048, -1, 0x58, 0x69, gt_hr, 1.498, eff_pitch, ms),
+            make_drum_genome(&[(0x11, nh1), (d_retrig, 0x80), (0xF5, 0x07), (0xF6, 0x58), (0x11, nh2)], 0x0400, -1, 0x09, 0xB9, gt_hr, 1.498, eff_pitch, ms),
+            make_drum_genome(&[(0x41, nh1), (d_retrig, 0x80), (0xF6, 0x49), (d_retrig, 0x80), (0xF5, 0x06), (0xF6, 0x38)], 0x0090, -1, 0x08, 0x88, gt_hr, 1.498, eff_pitch, ms),
+        ];
+        for cg in chime_specs {
+            add_g2_group_detuned(cg, hc1, ch_filters.clone());
+            if swell_df > 0 {
+                let mut dg = crate::sid_model::with_silent_delay(&cg, swell_df);
+                sanitize_drum_genome(&mut dg, eff_pitch, ms);
+                add_g2_group_detuned(dg, hc1, ch_filters.clone());
+            }
+        }
+    }
+
+    // Seed Group G: Ultra-short 1-2 frame early-GateOff click seeds (PERC33 class)
+    for cg in super::seeds::build_early_gateoff_click_seeds(ref_wav, sr, eff_pitch, ms, gt_hr) {
+        add_g2_group_detuned(cg, 0.0, click_filters.clone());
+    }
+
     (g2_pool, tonal_notes)
 }
 
@@ -533,7 +669,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
 
     let n_target = ref_wav.len().max(256);
     let dur_sec = (n_target as f64 / sr as f64).max(0.25);
-    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
+    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 2.20);
     let gate_long = gate_sec.min(dur_sec).max(0.04);
     let gate_short = gate_sec.min(0.08);
     let aa_decim = renderer.sr >= 44100;
@@ -1670,7 +1806,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
     let use_par = should_use_rayon(0);
     let n_target = ref_wav.len().max(256);
     let dur_sec = (n_target as f64 / sr as f64).max(0.25);
-    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
+    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 2.20);
     let gate_long = gate_sec.min(dur_sec).max(0.04);
     let gate_short = gate_sec.min(0.08);
     let aa_decim = renderer.sr >= 44100;
@@ -1746,6 +1882,65 @@ fn optimize_drum_cross_sid_3v_with_feat(
             }
         }
     }
+    // Top-3 inharmonic partials & delayed high chime swells for Layer 3 (CrossSid: NO mod bits!)
+    let partials_3v = super::seeds::extract_top_inharmonic_partials(ref_wav, sr, 3);
+    for (pi, p) in partials_3v.iter().enumerate() {
+        if pi == 0 && p.freq_hz <= 3800.0 {
+            continue;
+        }
+        let (pn, pc) = hz_to_gt2_note_and_cents(p.freq_hz as f32);
+        let nb = 0x80 | (pn & 0x7F).clamp(6, 95);
+        let p_cut = hz_to_gt2_cutoff_byte(p.freq_hz as f32, is_6581);
+        let p_filt = vec![
+            FilterSpec::default(),
+            FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: p_cut, filt_res: 9, filt_voice_mask: 0x07, ..Default::default() },
+            FilterSpec { filt_enabled: 1, filt_mode: 0xC0, filt_cutoff: p_cut, filt_res: 7, filt_voice_mask: 0x07, ..Default::default() },
+        ];
+        for &(w, pw) in &[(0x11u8, 0x0400u16), (0x41, 0x0024), (0x51, 0x0048)] {
+            push_g3(
+                make_drum_genome(&[(w, nb)], pw, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, ms),
+                pc,
+                p_filt.clone(),
+            );
+        }
+        if p.freq_hz > 3800.0 {
+            push_g3(
+                make_drum_genome(&[(0x81, 0xDF)], 0x0400, -1, 0x08, 0x28, gt_hr, 1.498, eff_pitch, ms),
+                0.0,
+                p_filt,
+            );
+        }
+    }
+    let (active_dur_3v, onset_3v, _crest_3v) = super::seeds::compute_drum_active_span_and_crest(ref_wav, sr);
+    let hi_p3: Vec<&super::seeds::SpectralPartial> = partials_3v.iter().filter(|p| p.freq_hz >= 1200.0).collect();
+    if active_dur_3v > 0.35 && hi_p3.len() >= 2 {
+        let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+        let d_retrig = ((2.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+        let swell_df = if onset_3v > 0.06 {
+            ((onset_3v * 50.0 * ms_scale).round() as i32).clamp(4, MAX_SILENT_DELAY_FRAMES as i32) as u8
+        } else {
+            0
+        };
+        let (hn1, hc1) = hz_to_gt2_note_and_cents(hi_p3[0].freq_hz as f32);
+        let (hn2, _) = hz_to_gt2_note_and_cents(hi_p3[1].freq_hz as f32);
+        let nh1 = 0x80 | (hn1 & 0x7F).clamp(6, 95);
+        let nh2 = 0x80 | (hn2 & 0x7F).clamp(6, 95);
+        for cg in [
+            make_drum_genome(&[(0x11, nh1), (d_retrig, 0x80), (0xF5, 0x07), (0xF6, 0x58), (0x11, nh2)], 0x0400, -1, 0x38, 0x59, gt_hr, 1.498, eff_pitch, ms),
+            make_drum_genome(&[(0x41, nh1), (d_retrig, 0x80), (0xF6, 0x49)], 0x0048, -1, 0x58, 0x69, gt_hr, 1.498, eff_pitch, ms),
+        ] {
+            push_g3(cg, hc1, res_filters.clone());
+            if swell_df > 0 {
+                let mut dg = crate::sid_model::with_silent_delay(&cg, swell_df);
+                sanitize_drum_genome(&mut dg, eff_pitch, ms);
+                push_g3(dg, hc1, res_filters.clone());
+            }
+        }
+    }
+    for cg in super::seeds::build_early_gateoff_click_seeds(ref_wav, sr, eff_pitch, ms, gt_hr) {
+        push_g3(cg, 0.0, vec![FilterSpec::default()]);
+    }
+
     // Crisp transient / click + combined-wave + Noise shimmer layer 3 candidates
     for &(w, n, rm) in &[
         (0x81u8, 0xD8u8, 1.498f32),
@@ -2101,21 +2296,24 @@ fn optimize_drum_cross_sid_3v_with_feat(
         let steps_b = (iterations as usize / 2).clamp(60, 100);
         let init_a = (out.g1, out.f1, out.detune1_cents, out.vol1, out.g2, out.f2, out.detune2_cents, out.vol2, bg3, bf3, bdet3, bv3);
 
-        // Path B prep: True 3-Mode Spectral Start Triple from top-3 log48 spectral peaks
-        let mut peaks48: Vec<(f32, f64)> = Vec::new();
-        for bi in 1..(FINE_SPEC_BINS - 1) {
-            let v = ref_feat.fine_spec_db[bi];
-            if v >= ref_feat.fine_spec_db[bi - 1] && v >= ref_feat.fine_spec_db[bi + 1] && v > -36.0 {
-                peaks48.push((v, log48_bin_bounds(bi).1));
+        // Path B prep: True 3-Mode Spectral Start Triple from 4096-pt FFT inharmonic partials
+        // (falling back to log48 fine_spec_db peaks if fewer than 2 partials are extracted).
+        let mut sel_hz: Vec<f64> = partials_3v.iter().map(|p| p.freq_hz).take(3).collect();
+        if sel_hz.len() < 2 {
+            let mut peaks48: Vec<(f32, f64)> = Vec::new();
+            for bi in 1..(FINE_SPEC_BINS - 1) {
+                let v = ref_feat.fine_spec_db[bi];
+                if v >= ref_feat.fine_spec_db[bi - 1] && v >= ref_feat.fine_spec_db[bi + 1] && v > -36.0 {
+                    peaks48.push((v, log48_bin_bounds(bi).1));
+                }
             }
-        }
-        peaks48.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut sel_hz: Vec<f64> = Vec::with_capacity(3);
-        for &(_, hz) in &peaks48 {
-            if sel_hz.iter().all(|&p| (hz / p).max(p / hz) > 1.18) {
-                sel_hz.push(hz);
-                if sel_hz.len() == 3 {
-                    break;
+            peaks48.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for &(_, hz) in &peaks48 {
+                if sel_hz.iter().all(|&p| (hz / p).max(p / hz) > 1.18) {
+                    sel_hz.push(hz);
+                    if sel_hz.len() == 3 {
+                        break;
+                    }
                 }
             }
         }
@@ -2275,7 +2473,7 @@ fn optimize_drum_same_chip_2v_with_feat(
     let use_par = should_use_rayon(0);
     let n_target = ref_wav.len().max(256);
     let dur_sec = (n_target as f64 / sr as f64).max(0.25);
-    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
+    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 2.20);
     let gate_long = gate_sec.min(dur_sec).max(0.04);
     let gate_short = gate_sec.min(0.08);
 
@@ -2304,6 +2502,7 @@ fn optimize_drum_same_chip_2v_with_feat(
         let mut gf = init_gf;
         let mut ff = init_ff;
         let mut gd = init_gd;
+        strip_drum_mod_bits(&mut gd);
         let mut det = init_det.clamp(-50.0, 50.0);
         let mut vol = init_vol.clamp(1, 15);
         let aa_sc = renderer.sr >= 44100;
@@ -2482,6 +2681,8 @@ fn optimize_drum_same_chip_2v_with_feat(
                     _ => mutate_drum_wt_structural(&mut nxt.0, &mut rng_sc, eff_pitch, ms),
                 }
             }
+            // Layer 1 (gd) in SameChip2v must never carry RingMod/HardSync bits.
+            strip_drum_mod_bits(&mut nxt.2);
             sanitize_drum_genome(&mut nxt.0, eff_pitch, ms);
             sanitize_drum_genome(&mut nxt.2, eff_pitch, ms);
             let ch1 = nxt.0 != cur_s.0;
@@ -2692,7 +2893,7 @@ fn optimize_drum_same_chip_3v_with_feat(
     let use_par = should_use_rayon(0);
     let n_target = ref_wav.len().max(256);
     let dur_sec = (n_target as f64 / sr as f64).max(0.25);
-    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
+    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 2.20);
     let gate_long = gate_sec.min(dur_sec).max(0.04);
     let gate_short = gate_sec.min(0.08);
     let aa_sc = renderer.sr >= 44100;
@@ -2701,6 +2902,8 @@ fn optimize_drum_same_chip_3v_with_feat(
     let sc_modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
     let (gt_hr, _) = compute_physical_gatetimers(ms);
     let c_note = (eff_pitch - 12).clamp(0, 95);
+    let partials_sc3 = super::seeds::extract_top_inharmonic_partials(ref_wav, sr, 3);
+    let (active_dur_sc3, _onset_sc3, _crest_sc3) = super::seeds::compute_drum_active_span_and_crest(ref_wav, sr);
 
     type DryPair = (Vec<f32>, usize, Option<(Vec<f32>, usize)>);
     let synth_dry_pair = |g: &SidGenome, d_cents: f32| -> DryPair {
@@ -2835,12 +3038,29 @@ fn optimize_drum_same_chip_3v_with_feat(
 
     // --- Branch A: 3 independent voices on 1 SID (zero RingMod/HardSync bits on all 3 layers) ---
     let run_branch_a = || -> Option<Drum3SidResult> {
-        if res3.has_3sid == 0 {
+        let (mut init_gs, init_fs, init_ds) = if res3.has_3sid != 0 {
+            (
+                [res3.g1, res3.g2, res3.g3],
+                [res3.f1, res3.f2, res3.f3],
+                [0.0f32, res3.detune2_cents.clamp(-50.0, 50.0), res3.detune3_cents.clamp(-50.0, 50.0)],
+            )
+        } else if partials_sc3.len() >= 2 {
+            // Seed 3-partial inharmonic triple directly even when CrossSid3v had no winner (PERC81 class).
+            let p0 = partials_sc3[0].freq_hz;
+            let p1 = partials_sc3[1].freq_hz;
+            let p2 = partials_sc3.get(2).map_or((p1 * 1.618).min(12000.0), |p| p.freq_hz);
+            let (n0, _) = hz_to_gt2_note_and_cents(p0 as f32);
+            let (n1, d1c) = hz_to_gt2_note_and_cents(p1 as f32);
+            let (n2, d2c) = hz_to_gt2_note_and_cents(p2 as f32);
+            let g0 = make_drum_genome(&[(0x11, 0x80 | (n0 & 0x7F).clamp(6, 95))], 0x0400, -1, 0x06, 0x06, gt_hr, 1.498, eff_pitch, ms);
+            let g1 = make_drum_genome(&[(0x51, 0x80 | (n1 & 0x7F).clamp(6, 95))], 0x0048, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, ms);
+            let g2 = make_drum_genome(&[(if p2 > 3800.0 { 0x41 } else { 0x11 }, 0x80 | (n2 & 0x7F).clamp(6, 95))], if p2 > 3800.0 { 0x0024 } else { 0x0400 }, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, ms);
+            let f_hi = FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: hz_to_gt2_cutoff_byte(p2 as f32, is_6581), filt_res: 9, filt_voice_mask: 0x07, ..Default::default() };
+            let f_mid = FilterSpec { filt_enabled: 1, filt_mode: 0xA0, filt_cutoff: hz_to_gt2_cutoff_byte(p1 as f32, is_6581), filt_res: 7, filt_voice_mask: 0x07, ..Default::default() };
+            ([g0, g1, g2], [dry_f, f_mid, f_hi], [0.0f32, d1c, d2c])
+        } else {
             return None;
-        }
-        let mut init_gs = [res3.g1, res3.g2, res3.g3];
-        let init_fs = [res3.f1, res3.f2, res3.f3];
-        let init_ds = [0.0f32, res3.detune2_cents.clamp(-50.0, 50.0), res3.detune3_cents.clamp(-50.0, 50.0)];
+        };
         for g in &mut init_gs {
             strip_drum_mod_bits(g);
             sanitize_drum_genome(g, eff_pitch, ms);
@@ -3058,6 +3278,51 @@ fn optimize_drum_same_chip_3v_with_feat(
                 }
             }
         }
+        // Hardware-legal Triangle RingMod sum-frequency seeds (f_c + f_m ≈ f_peak) strictly on Layer 0
+        // for narrowband high-frequency modal peaks above ~3.5 kHz (PERC34 class).
+        for p in &partials_sc3 {
+            if p.freq_hz >= 3500.0 && (p.energy_frac >= 0.08 || p.mag_ratio >= 0.25) {
+                for rm_seed in super::seeds::compute_ring_mod_sum_pairs(p.freq_hz) {
+                    for &w in &[0x15u8, 0x55, 0x35] {
+                        for &(ad, sr_v) in &[base_adsr, (0x04, 0x04), (0x07, 0x07)] {
+                            push_l0(make_drum_genome(
+                                &[(w, rm_seed.carrier_note_byte)],
+                                0x0400,
+                                -1,
+                                ad,
+                                sr_v,
+                                gt_hr,
+                                rm_seed.ring_mod_ratio,
+                                eff_pitch,
+                                ms,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        // Delayed high chime RingMod + 0xF5/0xF6 ADSR re-trigger strictly on Layer 0 (PERC84 class).
+        let hi_sc3: Vec<&super::seeds::SpectralPartial> =
+            partials_sc3.iter().filter(|p| p.freq_hz >= 1200.0).collect();
+        if active_dur_sc3 > 0.35 && !hi_sc3.is_empty() {
+            let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+            let d_retrig = ((2.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+            let (hn1, _) = hz_to_gt2_note_and_cents(hi_sc3[0].freq_hz as f32);
+            let nh1 = 0x80 | (hn1 & 0x7F).clamp(6, 95);
+            for &ratio in &[1.414f32, 1.618, 2.414] {
+                push_l0(make_drum_genome(
+                    &[(0x15, nh1), (d_retrig, 0x80), (0xF5, 0x06), (0xF6, 0x58)],
+                    0x0400,
+                    -1,
+                    0x38,
+                    0x59,
+                    gt_hr,
+                    ratio,
+                    eff_pitch,
+                    ms,
+                ));
+            }
+        }
 
         // 2. Build independent Layer 1 seed pool (strictly NO mod bits!).
         let mut l1_pool: Vec<(SidGenome, f32)> = Vec::with_capacity(16);
@@ -3095,6 +3360,14 @@ fn optimize_drum_same_chip_3v_with_feat(
             make_drum_genome(&[(0x11, base_note_byte)], 0x0400, -1, 0x06, 0x06, gt_hr, 1.498, eff_pitch, ms),
             0.0,
         );
+        for p in &partials_sc3 {
+            let (pn, pc) = hz_to_gt2_note_and_cents(p.freq_hz as f32);
+            let nb = 0x80 | (pn & 0x7F).clamp(6, 95);
+            push_l1(
+                make_drum_genome(&[(0x11, nb)], 0x0400, -1, 0x06, 0x06, gt_hr, 1.498, eff_pitch, ms),
+                pc,
+            );
+        }
 
         let mut shared_cands: Vec<FilterSpec> = Vec::with_capacity(4);
         if res2.f1.filt_enabled != 0 {
@@ -3399,7 +3672,7 @@ pub fn eval_drum_cross_sid_loss(
     let eff_pitch = sample.midi_pitch;
     let n_target = ref_wav.len().max(256);
     let dur_sec = (n_target as f64 / sr as f64).max(0.25);
-    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
+    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 2.20);
     let gate_long = gate_sec.min(dur_sec).max(0.04);
     let gate_short = gate_sec.min(0.08);
     let target_sec = n_target as f64 / (renderer.sr as f64);
@@ -3525,7 +3798,7 @@ pub fn optimize_drum_all_tiers_ex(
     let sr = sample_rate.max(8000);
     let ms = multispeed.max(0);
     let eff_gate = if gate_sec.is_finite() && gate_sec > 0.0 {
-        gate_sec.clamp(0.04, 1.50)
+        gate_sec.clamp(0.04, 2.20)
     } else {
         0.14
     };

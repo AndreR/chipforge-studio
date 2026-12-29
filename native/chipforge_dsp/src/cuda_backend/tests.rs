@@ -3350,7 +3350,6 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
                     false,
                     FusedBatchConfig {
                         n_frames: dry_nf,
-                        peak_norm: false,
                         ..cfg_filt
                     },
                 )
@@ -5016,7 +5015,7 @@ fn test_cuda_microbatch_config_and_batch_feature_apis() {
 
     // RefFeaturesHandle::as_features
     let sr = 48_000_u32;
-    let renderer = FastGt2SidRenderer::new(sr, true, 1);
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
     let gate_sec = 0.20;
     let (g, job, nf) = build_simple_genome_and_job(SimpleJobSpec {
         wave: 0x41,
