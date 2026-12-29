@@ -10,19 +10,22 @@
 //!   23-bit LFSR noise, kinked DACs, reSID-fp combined wavetables, cycle-exact ADSR,
 //!   Type 3 / Type 4 filter at 492.6 kHz, and C64 ExternalFilter).
 
-use crate::audio_player::{
-    calc_gt2_stbl_speed, calc_gt2_vibrato_speed, step_gt2_vibrato_freq, SidPreviewNote,
-};
+use crate::audio_player::SidPreviewNote;
 use crate::resid_fp::{EnvState, SidFpSingleVoice};
+use crate::sid_model::gt2_stepper::{
+    build_ftbl_into, build_ptbl_into, Gt2FilterState, Gt2TableStepper, Gt2VoiceState,
+    MAX_MOD_TBL_LEN,
+};
+#[cfg(test)]
+use crate::sid_model::gt2_stepper::calc_gt2_stbl_speed;
 use crate::sid_model::{
-    apply_filter_keytrack, filter_keytrack_factor, genome_has_stbl, genome_runs_pulse_exec,
-    gt2_note_to_freq_word, initial_pulse_width, FilterSpec, SidGenome, PAL_FPS,
+    apply_filter_keytrack, genome_has_stbl, genome_runs_pulse_exec, gt2_note_to_freq_word,
+    initial_pulse_width, FilterSpec, SidGenome, PAL_FPS,
 };
 #[cfg(test)]
 use crate::sid_model::FastGt2SidRenderer;
 
 const MAX_VOICES: usize = 6;
-const MAX_MOD_TBL_LEN: usize = 17;
 const MAX_STBL_LEN: usize = 256;
 
 #[repr(C)]
@@ -31,164 +34,6 @@ pub struct SidSynthPatch {
     pub genome: SidGenome,
     pub filter: FilterSpec,
     pub has_filter: u8,
-}
-
-fn build_ptbl_into(genome: &SidGenome, pt_l: &mut [u8; MAX_MOD_TBL_LEN], pt_r: &mut [u8; MAX_MOD_TBL_LEN]) -> usize {
-    if genome.pt_len > 0 {
-        let len = (genome.pt_len as usize).min(16);
-        pt_l[..len].copy_from_slice(&genome.pt_l[..len]);
-        pt_r[..len].copy_from_slice(&genome.pt_r[..len]);
-        let loop_target = if genome.pt_loop >= 0 && (genome.pt_loop as usize) < len {
-            (genome.pt_loop as u8) + 1
-        } else {
-            0
-        };
-        pt_l[len] = 0xFF;
-        pt_r[len] = loop_target;
-        return len + 1;
-    }
-
-    let mut len = 0usize;
-    let pw_init = genome.pt_init & 0x0FFF;
-    pt_l[len] = 0x80 | (((pw_init >> 8) & 0x0F) as u8);
-    pt_r[len] = (pw_init & 0xFF) as u8;
-    len += 1;
-
-    let mut loop_target: u8 = 2;
-    if genome.pt_att_ticks > 0 && genome.pt_att_delta != 0 {
-        pt_l[len] = genome.pt_att_ticks.clamp(1, 127);
-        pt_r[len] = (genome.pt_att_delta as i32 & 0xFF) as u8;
-        len += 1;
-        loop_target = 3;
-    }
-
-    let lfo_s = genome.pt_lfo_speed.min(127);
-    let lfo_t = genome.pt_lfo_ticks.min(127);
-    if lfo_s > 0 && lfo_t >= 2 {
-        pt_l[len] = lfo_t;
-        pt_r[len] = lfo_s;
-        len += 1;
-        pt_l[len] = lfo_t;
-        pt_r[len] = ((256 - lfo_s as i32) & 0xFF) as u8;
-        len += 1;
-        pt_l[len] = 0xFF;
-        pt_r[len] = loop_target;
-        len += 1;
-    } else {
-        pt_l[len] = 0xFF;
-        pt_r[len] = 0x00;
-        len += 1;
-    }
-    len
-}
-
-fn build_ftbl_into(
-    fs: &FilterSpec,
-    is_6581: bool,
-    midi_pitch: i32,
-    ft_l: &mut [u8; MAX_MOD_TBL_LEN],
-    ft_r: &mut [u8; MAX_MOD_TBL_LEN],
-) -> usize {
-    if fs.filt_enabled == 0 {
-        return 0;
-    }
-    let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
-    if fs.ft_len > 0 {
-        let len = (fs.ft_len as usize).min(16);
-        let apply_kt = filter_keytrack_factor(fs.filt_res) != 0.0 && midi_pitch != 60;
-        for i in 0..len {
-            ft_l[i] = fs.ft_l[i];
-            ft_r[i] = if ft_l[i] == 0x00 && apply_kt {
-                apply_filter_keytrack(
-                    fs.ft_r[i].clamp(cut_floor, 0xFF),
-                    midi_pitch,
-                    fs.filt_res,
-                    is_6581,
-                )
-                .clamp(cut_floor, 0xFF)
-            } else {
-                fs.ft_r[i]
-            };
-        }
-        let loop_target = if fs.ft_loop >= 0 && (fs.ft_loop as usize) < len {
-            (fs.ft_loop as u8) + 1
-        } else {
-            0
-        };
-        ft_l[len] = 0xFF;
-        ft_r[len] = loop_target;
-        return len + 1;
-    }
-
-    let mut f_mode = fs.filt_mode & 0xF0;
-    if (f_mode & 0x70) == 0 {
-        f_mode = 0x90;
-    } else {
-        f_mode |= 0x80;
-    }
-    let f_res = fs.filt_res & 0x0F;
-    let f_mask = fs.filt_voice_mask & 0x0F;
-    let f_cut = apply_filter_keytrack(
-        fs.filt_cutoff.clamp(cut_floor, 0xFF),
-        midi_pitch,
-        fs.filt_res,
-        is_6581,
-    )
-    .clamp(cut_floor, 0xFF);
-
-    if fs.filt_env_ticks > 0 && fs.filt_env_step != 0 {
-        let env_start = apply_filter_keytrack(
-            fs.filt_env_start.clamp(cut_floor, 0xFF),
-            midi_pitch,
-            fs.filt_res,
-            is_6581,
-        )
-        .clamp(cut_floor, 0xFF);
-        ft_l[0] = 0x80 | (f_mode & 0x70);
-        ft_r[0] = ((f_res & 0x0F) << 4) | f_mask;
-        ft_l[1] = 0x00;
-        ft_r[1] = env_start;
-        ft_l[2] = fs.filt_env_ticks.clamp(1, 127) & 0x7F;
-        ft_r[2] = fs.filt_env_step as u8;
-        ft_l[3] = 0x00;
-        ft_r[3] = f_cut;
-        ft_l[4] = 0xFF;
-        ft_r[4] = 0x00;
-        return 5;
-    }
-
-    let mut len = 0usize;
-    ft_l[len] = f_mode;
-    ft_r[len] = (f_res << 4) | f_mask;
-    len += 1;
-    ft_l[len] = 0x00;
-    ft_r[len] = f_cut;
-    len += 1;
-
-    if fs.filt_env_ticks > 0 && fs.filt_env_delta != 0 {
-        ft_l[len] = fs.filt_env_ticks.clamp(1, 127);
-        ft_r[len] = fs.filt_env_delta as u8;
-        len += 1;
-    }
-    if fs.filt_lfo_ticks > 0 && fs.filt_lfo_speed > 0 {
-        let loop_target = (len + 1) as u8;
-        let t_clamped = fs.filt_lfo_ticks.clamp(4, 127);
-        let s_clamped = fs.filt_lfo_speed.clamp(1, 8);
-        ft_l[len] = t_clamped;
-        ft_r[len] = s_clamped;
-        len += 1;
-        ft_l[len] = t_clamped;
-        ft_r[len] = ((256 - s_clamped as i32) & 0xFF) as u8;
-        len += 1;
-        ft_l[len] = 0xFF;
-        ft_r[len] = loop_target;
-        len += 1;
-    } else {
-        ft_l[len] = 0xFF;
-        ft_r[len] = 0x00;
-        len += 1;
-    }
-    len
 }
 
 struct LiveVoice {
@@ -707,266 +552,92 @@ impl LiveVoice {
             }
         }
 
+        let mut fstate = Gt2FilterState {
+            ft_ptr: self.ft_ptr,
+            filttime: self.ft_time,
+            filt_cutoff: self.cur_filt_cutoff,
+            filt_res: self.cur_filt_res,
+            filt_mode: self.cur_filt_mode,
+            filt_mask: self.cur_filt_mask,
+            master_vol: self.cur_master_vol,
+            has_filter: self.has_filter,
+        };
+
         if run_body {
-            // --- WAVEEXEC (exact gplay.c:518-726) ---
-            let mut skip_tickn_effects = false;
-            if self.wt_ptr >= 1 && self.wt_ptr <= self.wt_len {
-                let mut wave_b = self.genome.wt_wave[self.wt_ptr - 1];
-                let note_b = self.genome.wt_note[self.wt_ptr - 1];
-                if wave_b >= 0xF0 {
-                    let cmd_num = wave_b & 0x0F;
-                    match cmd_num {
-                        0x01 => {
-                            self.porta_speed = if self.st_len > 0 {
-                                calc_gt2_stbl_speed(
-                                    note_b,
-                                    self.last_note,
-                                    &self.st_l[..self.st_len],
-                                    &self.st_r[..self.st_len],
-                                )
-                            } else {
-                                note_b as i32
-                            };
-                        }
-                        0x02 => {
-                            self.porta_speed = if self.st_len > 0 {
-                                -calc_gt2_stbl_speed(
-                                    note_b,
-                                    self.last_note,
-                                    &self.st_l[..self.st_len],
-                                    &self.st_r[..self.st_len],
-                                )
-                            } else {
-                                -(note_b as i32)
-                            };
-                        }
-                        0x03 if note_b > 0 => {
-                            let spd = if self.st_len > 0 {
-                                calc_gt2_stbl_speed(
-                                    note_b,
-                                    self.last_note,
-                                    &self.st_l[..self.st_len],
-                                    &self.st_r[..self.st_len],
-                                )
-                            } else {
-                                note_b as i32
-                            };
-                            if self.cur_freq_word < self.target_freq_word {
-                                self.cur_freq_word = (self.cur_freq_word + spd)
-                                    .min(self.target_freq_word)
-                                    .clamp(0, 0xFFFF);
-                            } else if self.cur_freq_word > self.target_freq_word {
-                                self.cur_freq_word = (self.cur_freq_word - spd)
-                                    .max(self.target_freq_word)
-                                    .clamp(0, 0xFFFF);
-                            }
-                        }
-                        0x04 => {
-                            if note_b == 0 {
-                                self.has_stbl = false;
-                                self.vib_time = 0;
-                                self.vib_delay = 0;
-                            } else if self.st_len > 0 {
-                                let idx = (note_b as usize) - 1;
-                                if idx < self.st_len {
-                                    let (vib_cmp, speed) = calc_gt2_vibrato_speed(
-                                        self.last_note,
-                                        self.st_l[idx],
-                                        self.st_r[idx],
-                                    );
-                                    self.cur_freq_word = step_gt2_vibrato_freq(
-                                        self.cur_freq_word,
-                                        &mut self.vib_time,
-                                        vib_cmp,
-                                        speed,
-                                    );
-                                    skip_tickn_effects = true;
-                                }
-                            } else {
-                                self.has_stbl = true;
-                            }
-                        }
-                        0x05 => self.cur_ad = note_b,
-                        0x06 => self.cur_sr = note_b,
-                        0x07 => self.cur_wave = note_b,
-                        0x08 => {
-                            let target = note_b as usize;
-                            self.wt_ptr = if target >= 1 && target <= self.wt_len {
-                                target
-                            } else {
-                                0
-                            };
-                            self.wt_wavetime = 0;
-                        }
-                        0x09 => {
-                            let target = note_b as usize;
-                            self.pt_ptr = if target >= 1 && target <= self.pt_len {
-                                target
-                            } else {
-                                0
-                            };
-                            self.pt_time = 0;
-                            self.run_pulse_exec = self.pt_ptr > 0;
-                        }
-                        0x0A => {
-                            let target = note_b as usize;
-                            self.ft_ptr = if target >= 1 && target <= self.ft_len {
-                                target
-                            } else {
-                                0
-                            };
-                            self.ft_time = 0;
-                            if self.ft_ptr > 0 {
-                                self.has_filter = true;
-                            }
-                        }
-                        0x0B => {
-                            if note_b == 0 {
-                                self.ft_ptr = 0;
-                                self.ft_time = 0;
-                                self.has_filter = false;
-                                self.cur_filt_res = 0;
-                                self.cur_filt_mask = 0;
-                            } else {
-                                self.cur_filt_res = (note_b >> 4) & 0x0F;
-                                self.cur_filt_mask = note_b & 0x0F;
-                                self.has_filter = (note_b & 0x0F) != 0;
-                            }
-                        }
-                        0x0C => {
-                            self.cur_filt_cutoff = note_b;
-                        }
-                        0x0D => {
-                            self.cur_master_vol = note_b & 0x0F;
-                        }
-                        0x0E => {
-                            self.wt_ptr = 0;
-                        }
-                        _ => {}
-                    }
-                    if cmd_num != 0x08 && cmd_num != 0x0E && self.wt_ptr > 0 {
-                        self.wt_ptr += 1;
-                        if self.wt_ptr > self.wt_len {
-                            self.wt_ptr = self.wt_loop.map_or(0, |l| l + 1);
-                        }
-                    }
-                } else {
-                    if wave_b > 0x0F {
-                        if wave_b < 0xE0 {
-                            self.cur_wave = wave_b;
-                        } else {
-                            self.cur_wave = wave_b & 0x0F;
-                        }
-                    } else if self.wt_wavetime != wave_b {
-                        self.wt_wavetime = self.wt_wavetime.wrapping_add(1);
-                        wave_b = 0xFF;
-                    }
-
-                    if wave_b != 0xFF {
-                        self.wt_wavetime = 0;
-                        self.wt_ptr += 1;
-                        if self.wt_ptr > self.wt_len {
-                            self.wt_ptr = self.wt_loop.map_or(0, |l| l + 1);
-                        }
-                        if note_b != 0x80 {
-                            let eff_n = if note_b < 0x80 {
-                                ((self.base_c_note + note_b as i32) & 0x7F).min(95)
-                            } else {
-                                ((note_b as i32) & 0x7F).min(95)
-                            };
-                            self.cur_freq_word = gt2_note_to_freq_word(eff_n) as i32;
-                            self.vib_time = 0;
-                            self.last_note = eff_n;
-                            skip_tickn_effects = true;
-                        }
-                    }
-                }
+            let mut vstate = Gt2VoiceState {
+                note: self.base_c_note,
+                last_note: self.last_note,
+                freq: self.cur_freq_word.clamp(0, 0xFFFF) as u16,
+                target_freq: self.target_freq_word.clamp(0, 0xFFFF) as u16,
+                wave: self.cur_wave,
+                ad: self.cur_ad,
+                sr: self.cur_sr,
+                pulse: (self.cur_pulse & 0x0FFF) as u16,
+                wt_ptr: self.wt_ptr,
+                wavetime: self.wt_wavetime,
+                pt_ptr: self.pt_ptr,
+                pulsetime: self.pt_time,
+                st_ptr: 0,
+                porta_speed: self.porta_speed,
+                vibtime: self.vib_time,
+                vibdelay: self.vib_delay,
+                vib_cmp: self.vib_cmp,
+                vib_shift: self.vib_shift,
+                has_stbl: self.has_stbl,
+                arp_offset: 0,
+            };
+            let stbl = if self.st_len > 0 {
+                Some((&self.st_l[..self.st_len], &self.st_r[..self.st_len]))
+            } else {
+                None
+            };
+            let res = Gt2TableStepper::step_voice_frame(
+                &mut vstate,
+                Some(&mut fstate),
+                &self.genome.wt_wave[..self.wt_len],
+                &self.genome.wt_note[..self.wt_len],
+                self.wt_loop,
+                stbl,
+                &self.pt_l[..self.pt_len],
+                &self.pt_r[..self.pt_len],
+                self.ft_len,
+                self.run_pulse_exec,
+            );
+            if let Some(active) = res.ptbl_active {
+                self.run_pulse_exec = active;
             }
-
-            // --- TICKNEFFECTS (exact gplay.c:729-803) ---
-            if !skip_tickn_effects {
-                if self.porta_speed != 0 {
-                    self.cur_freq_word = (self.cur_freq_word + self.porta_speed).clamp(0, 0xFFFF);
-                } else if self.has_stbl {
-                    if self.vib_delay > 1 {
-                        self.vib_delay -= 1;
-                    } else {
-                        let (_, speed) = calc_gt2_vibrato_speed(
-                            self.last_note,
-                            0x80 | self.vib_cmp,
-                            self.vib_shift,
-                        );
-                        self.cur_freq_word = step_gt2_vibrato_freq(
-                            self.cur_freq_word,
-                            &mut self.vib_time,
-                            self.vib_cmp,
-                            speed,
-                        );
-                    }
-                }
-            }
-
-            // --- PULSEEXEC (exact gplay.c:847-900) ---
-            if self.run_pulse_exec && self.pt_ptr >= 1 && self.pt_ptr <= self.pt_len {
-                if self.pt_l[self.pt_ptr - 1] == 0xFF {
-                    self.pt_ptr = self.pt_r[self.pt_ptr - 1] as usize;
-                }
-                if self.pt_ptr >= 1 && self.pt_ptr <= self.pt_len {
-                    if self.pt_time == 0 {
-                        if self.pt_l[self.pt_ptr - 1] >= 0x80 {
-                            self.cur_pulse = (((self.pt_l[self.pt_ptr - 1] & 0x0F) as i32) << 8)
-                                | (self.pt_r[self.pt_ptr - 1] as i32);
-                            self.pt_ptr += 1;
-                        } else {
-                            self.pt_time = self.pt_l[self.pt_ptr - 1];
-                        }
-                    }
-                    if self.pt_time > 0 && self.pt_ptr >= 1 && self.pt_ptr <= self.pt_len {
-                        let spd = self.pt_r[self.pt_ptr - 1] as i32;
-                        let delta = if spd < 0x80 { spd } else { spd - 0x100 };
-                        self.cur_pulse = (self.cur_pulse + delta) & 0x0FFF;
-                        self.pt_time -= 1;
-                        if self.pt_time == 0 {
-                            self.pt_ptr += 1;
-                        }
-                    }
-                }
-            }
+            self.last_note = vstate.last_note;
+            self.cur_freq_word = vstate.freq as i32;
+            self.cur_wave = vstate.wave;
+            self.cur_ad = vstate.ad;
+            self.cur_sr = vstate.sr;
+            self.cur_pulse = vstate.pulse as i32;
+            self.wt_ptr = vstate.wt_ptr;
+            self.wt_wavetime = vstate.wavetime;
+            self.pt_ptr = vstate.pt_ptr;
+            self.pt_time = vstate.pulsetime;
+            self.porta_speed = vstate.porta_speed;
+            self.vib_time = vstate.vibtime;
+            self.vib_delay = vstate.vibdelay;
+            self.has_stbl = vstate.has_stbl;
         }
 
         // --- FILTEREXEC (after WAVEEXEC, matching audio_player.rs & GT2 gplay.c) ---
-        if self.has_filter && self.ft_ptr >= 1 && self.ft_ptr <= self.ft_len {
-            if self.ft_l[self.ft_ptr - 1] == 0xFF {
-                self.ft_ptr = self.ft_r[self.ft_ptr - 1] as usize;
-            }
-            if self.ft_ptr >= 1 && self.ft_ptr <= self.ft_len {
-                if self.ft_time == 0 {
-                    let b_l = self.ft_l[self.ft_ptr - 1];
-                    if b_l >= 0x80 && b_l != 0xFF {
-                        self.cur_filt_mode = b_l & 0xF0;
-                        self.cur_filt_res = (self.ft_r[self.ft_ptr - 1] >> 4) & 0x0F;
-                        self.cur_filt_mask = self.ft_r[self.ft_ptr - 1] & 0x0F;
-                        self.ft_ptr += 1;
-                        if self.ft_ptr <= self.ft_len && self.ft_l[self.ft_ptr - 1] == 0x00 {
-                            self.cur_filt_cutoff = self.ft_r[self.ft_ptr - 1];
-                            self.ft_ptr += 1;
-                        }
-                    } else if b_l == 0x00 {
-                        self.cur_filt_cutoff = self.ft_r[self.ft_ptr - 1];
-                        self.ft_ptr += 1;
-                    } else if b_l < 0x80 {
-                        self.ft_time = b_l;
-                    }
-                }
-                if self.ft_time > 0 && self.ft_ptr >= 1 && self.ft_ptr <= self.ft_len {
-                    self.cur_filt_cutoff = self.cur_filt_cutoff.wrapping_add(self.ft_r[self.ft_ptr - 1]);
-                    self.ft_time -= 1;
-                    if self.ft_time == 0 {
-                        self.ft_ptr += 1;
-                    }
-                }
-            }
+        if fstate.has_filter {
+            Gt2TableStepper::exec_ftbl(
+                &mut fstate,
+                &self.ft_l[..self.ft_len],
+                &self.ft_r[..self.ft_len],
+            );
         }
+        self.ft_ptr = fstate.ft_ptr;
+        self.ft_time = fstate.filttime;
+        self.cur_filt_cutoff = fstate.filt_cutoff;
+        self.cur_filt_res = fstate.filt_res;
+        self.cur_filt_mode = fstate.filt_mode;
+        self.cur_filt_mask = fstate.filt_mask;
+        self.cur_master_vol = fstate.master_vol;
+        self.has_filter = fstate.has_filter;
 
         self.write_sid_registers();
         self.frame_idx += 1;

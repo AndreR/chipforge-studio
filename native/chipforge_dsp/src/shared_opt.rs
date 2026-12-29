@@ -60,7 +60,8 @@ pub fn sanitize_filter_spec(f: &mut FilterSpec) {
     if f.filt_enabled == 0 {
         return;
     }
-    f.filt_res = f.filt_res.min(15);
+    let kt = f.filt_res & 0xF0;
+    f.filt_res = kt | (f.filt_res & 0x0F).min(15);
     f.filt_cutoff = f.filt_cutoff.clamp(0x04, 0xFF);
     if f.filt_env_ticks > 0 && f.filt_env_step != 0 {
         let ticks = (f.filt_env_ticks as i32).clamp(1, 32);
@@ -153,7 +154,7 @@ mod tests {
             filt_enabled: 1,
             filt_mode: 0x90,
             filt_cutoff: 0x10,
-            filt_res: 20,
+            filt_res: 0x45, // keytracking = 4 (0x40), resonance = 5
             filt_voice_mask: 0x07,
             filt_env_start: 0xD0,
             filt_env_ticks: 10,
@@ -161,7 +162,7 @@ mod tests {
             ..Default::default()
         };
         sanitize_filter_spec(&mut f);
-        assert_eq!(f.filt_res, 15);
+        assert_eq!(f.filt_res, 0x45);
         assert_eq!(f.filt_cutoff, (0xD0i32 + 10 * (-8)) as u8);
     }
 }

@@ -962,7 +962,17 @@ pub(crate) fn physical_vibrato_to_gt2(
     let steps = (fps / (4.0 * hz)).round().clamp(2.0, 64.0) as i32;
     let vib_cmp = ((2 * (steps - 1)) & 0xFE).clamp(2, 0x7E) as u8;
     let actual_steps = ((vib_cmp as i32) / 2) + 1;
-    let vib_shift = (((actual_steps as f32) * 100.0 / depth).log2().round() as i32).clamp(2, 7) as u8;
+    let ideal_shift = ((actual_steps as f32) * 100.0 / depth).log2();
+    let s_floor = (ideal_shift.floor() as i32).clamp(2, 7) as u8;
+    let s_ceil = (ideal_shift.ceil() as i32).clamp(2, 7) as u8;
+    let depth_for = |s: u8| -> f32 { (actual_steps as f32) * 100.0 / (1u32 << s) as f32 };
+    let d_floor = depth_for(s_floor);
+    let d_ceil = depth_for(s_ceil);
+    let vib_shift = if d_floor <= 95.0 && (d_floor - depth).abs() <= (d_ceil - depth).abs() {
+        s_floor
+    } else {
+        s_ceil
+    };
     (vib_cmp, vib_shift)
 }
 
@@ -2909,6 +2919,52 @@ pub(super) fn eval_filter_list_against_fixed(
         filters.par_iter().map(eval_one).collect()
     } else {
         filters.iter().map(eval_one).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physical_vibrato_to_gt2_never_exceeds_95_cents_across_all_multispeeds() {
+        for ms in [0i32, 1, 2, 4] {
+            for hz_step in 0..=42 {
+                let hz = 1.5f32 + (hz_step as f32) * 0.25f32;
+                for d_step in 0..=178 {
+                    let depth = 6.0f32 + (d_step as f32) * 0.5f32;
+                    let (vc, vs) = physical_vibrato_to_gt2(hz, depth, ms);
+                    assert_eq!(vc & 1, 0, "vib_cmp must be even: ms={ms} hz={hz} depth={depth} vc={vc}");
+                    assert!((2..=0x7E).contains(&vc), "vib_cmp out of range: {vc}");
+                    assert!((2..=7).contains(&vs), "vib_shift out of range: {vs}");
+                    let (_actual_hz, actual_depth) = gt2_to_physical_vibrato(vc, vs, ms);
+                    assert!(
+                        actual_depth <= 95.0,
+                        "vibrato depth cap 95.0 ct violated: ms={ms} hz={hz} depth={depth} -> vc={vc} vs={vs} actual_depth={actual_depth:.2} ct"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn physical_vibrato_to_gt2_4x_regression_cases_respect_cap() {
+        // Specific 4x frequencies & requested depths near 85..95 ct that previously rounded
+        // vib_shift down by 1 and overshot to 112.5..131.2 ct (Issue #57).
+        for &(hz, req_depth, expected_cmp) in &[
+            (5.01f32, 90.0f32, 18u8),
+            (2.39f32, 92.0f32, 40u8),
+            (2.64f32, 86.0f32, 36u8),
+            (5.56f32, 85.0f32, 16u8),
+        ] {
+            let (vc, vs) = physical_vibrato_to_gt2(hz, req_depth, 4);
+            assert_eq!(vc, expected_cmp);
+            let (_, actual_depth) = gt2_to_physical_vibrato(vc, vs, 4);
+            assert!(
+                actual_depth <= 95.0,
+                "4x regression hz={hz} req={req_depth} -> vc={vc} vs={vs} actual_depth={actual_depth:.2}"
+            );
+        }
     }
 }
 
