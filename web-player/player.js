@@ -418,7 +418,6 @@ let rollNotes = new Float32Array(0);
 let rollMinMidi = 36;
 let rollMaxMidi = 84;
 let rollGrid = null;
-let rollMask = null;
 let rollHeadLine = null;
 let smoothPlaySec = 0;
 let lastFrameNow = 0;
@@ -1085,10 +1084,10 @@ const ROLL_WINDOW_SEC = 6.0;
 const ROLL_HEAD_FRAC = 0.35;
 
 /**
- * Desktop-parity VFD 4x3 discrete phosphor-dot Piano Roll:
- * - Runs at full rAF smoothness (60/120/240 FPS) with a monotonic phase-locked playhead
- * - Continuous sub-pixel horizontal scrolling with invariant bar widths (zero +/-1 cell breathing or 4px hopping)
- * - Cached offscreen unlit dot matrix + aperture-grille mask preserves the authentic 4x3 VFD phosphor dots
+ * Hardware-authentic VFD 4x3 discrete phosphor-dot Piano Roll:
+ * - Single shared integer shift-register column `scrollCol = floor(winStart * colsPerSec)` so ALL rows
+ *   and notes shift left in exact lockstep by 1 discrete 4x3 cell at a time (no out-of-phase row jitter)
+ * - Static `noteCol` and `spanCols` per note so bar lengths never breathe +/-1 cell while scrolling
  */
 function drawPianoRoll(playSec) {
   const c = el.pianoRoll;
@@ -1106,7 +1105,7 @@ function drawPianoRoll(playSec) {
   const maxRows = Math.max(1, Math.floor(bodyH / cellH));
   const dpr = c._dpr || 1;
 
-  // Cached offscreen unlit 4x3 dot matrix + dark aperture-grille overlay (rebuilt only on resize)
+  // Cached offscreen unlit 4x3 dot matrix (rebuilt only on resize)
   const gKey = `${w}|${h}|${dpr}`;
   if (!rollGrid || rollGrid.key !== gKey) {
     const gc = document.createElement("canvas");
@@ -1124,28 +1123,14 @@ function drawPianoRoll(playSec) {
     gctx.fillStyle = "rgba(72, 108, 102, 0.15)";
     gctx.fill(mesh);
     rollGrid = { key: gKey, canvas: gc };
-
-    const mc = document.createElement("canvas");
-    mc.width = Math.round(w * dpr);
-    mc.height = Math.round(h * dpr);
-    const mctx = mc.getContext("2d");
-    mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const grille = new Path2D();
-    for (let col = 0; col <= maxCols; col++) {
-      grille.rect(padX + col * cellW, padY, 1, bodyH);
-    }
-    for (let r = 0; r <= maxRows; r++) {
-      grille.rect(padX, padY + r * cellH, bodyW, 1);
-    }
-    mctx.fillStyle = "#05090D";
-    mctx.fill(grille);
-    rollMask = { key: gKey, canvas: mc };
   }
   ctx.drawImage(rollGrid.canvas, 0, 0, w, h);
 
-  const winStart = playSec - ROLL_WINDOW_SEC * ROLL_HEAD_FRAC;
-  const winEnd = winStart + ROLL_WINDOW_SEC;
-  const pxPerSec = bodyW / ROLL_WINDOW_SEC;
+  const colsPerSec = maxCols / ROLL_WINDOW_SEC;
+  const headCol = clamp(Math.round(maxCols * ROLL_HEAD_FRAC), 0, maxCols - 1);
+  const scrollCol = Math.floor(playSec * colsPerSec) - headCol;
+  const winStart = scrollCol / colsPerSec;
+  const winEnd = (scrollCol + maxCols) / colsPerSec;
   const pitchSpan = Math.max(1, rollMaxMidi - rollMinMidi);
   const singleSid = (currentMeta?.numSids || 1) === 1;
 
@@ -1166,11 +1151,6 @@ function drawPianoRoll(playSec) {
       else hi = mid;
     }
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(padX, padY, bodyW, bodyH);
-    ctx.clip();
-
     for (let i = lo; i < count; i++) {
       const base = i * 4;
       const s = rollNotes[base];
@@ -1183,15 +1163,24 @@ function drawPianoRoll(playSec) {
       const midi = rollNotes[base + 2];
       const normY = clamp((rollMaxMidi - midi) / pitchSpan, 0, 1);
       const row = clamp(Math.floor(normY * (maxRows - 1)), 0, maxRows - 1);
-      const x0 = padX + (s - winStart) * pxPerSec;
-      const barW = Math.max(3, (e - s) * pxPerSec);
+      const noteCol = Math.round(s * colsPerSec);
+      const spanCols = Math.max(1, Math.round((e - s) * colsPerSec));
+      const c0Raw = noteCol - scrollCol;
+      const c1Raw = c0Raw + spanCols - 1;
+      if (c1Raw < 0 || c0Raw >= maxCols) continue;
+      const c0 = Math.max(0, c0Raw);
+      const c1 = Math.min(maxCols - 1, c1Raw);
+
       const ci = singleSid ? (vIdx % 3) : (Math.floor(vIdx / 3) % 3);
       const isPlaying = playSec >= s && playSec <= e;
       const dst = isPlaying ? litPaths[ci] : dimPaths[ci];
       if (isPlaying) hasLit[ci] = true;
       else hasDim[ci] = true;
 
-      dst.rect(x0, padY + 1 + row * cellH, barW, 2);
+      const py = padY + 1 + row * cellH;
+      for (let col = c0; col <= c1; col++) {
+        dst.rect(padX + 1 + col * cellW, py, 3, 2);
+      }
     }
 
     const cols = [VFD_CYAN, VFD_AMBER, "#78FF9C"];
@@ -1202,7 +1191,7 @@ function drawPianoRoll(playSec) {
         ctx.fill(dimPaths[ci]);
       }
       if (hasLit[ci]) {
-        ctx.globalAlpha = 0.32;
+        ctx.globalAlpha = 0.34;
         ctx.strokeStyle = cols[ci];
         ctx.lineWidth = 2.4;
         ctx.stroke(litPaths[ci]);
@@ -1212,15 +1201,11 @@ function drawPianoRoll(playSec) {
       }
     }
     ctx.globalAlpha = 1;
-    // Apply discrete 4x3 VFD dot aperture grille cleanly over smooth-scrolling note bars
-    ctx.drawImage(rollMask.canvas, 0, 0, w, h);
-    ctx.restore();
   }
 
-  // Crisp VFD Amber playhead line
-  const headX = padX + Math.round(bodyW * ROLL_HEAD_FRAC);
+  // Quantized VFD Amber playhead column aligned to the discrete 4x3 grid
   ctx.fillStyle = "rgba(255, 170, 59, 0.88)";
-  ctx.fillRect(headX, padY, 2, bodyH);
+  ctx.fillRect(padX + 1 + headCol * cellW, padY, 2.5, bodyH);
   rollDirty = false;
 }
 
