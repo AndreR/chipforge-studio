@@ -92,8 +92,8 @@ pub fn optimize_melodic_same_chip_ex(
         }
         trace_gpu_dispatch(&GPU_SHARED_DISPATCH_COUNT, "shared_filter_eval", k_len, nf_common, nf_common);
         let mut vmask = 0u8;
-        for i in 0..k_len {
-            if filt_mask[i] {
+        for (i, &is_f) in filt_mask.iter().enumerate().take(k_len) {
+            if is_f {
                 vmask |= 1u8 << i;
             }
         }
@@ -200,8 +200,8 @@ pub fn optimize_melodic_same_chip_ex(
      -> f32 {
         let k_len = layers.len().min(3);
         let mut vmask = 0u8;
-        for i in 0..k_len {
-            if filt_mask[i] {
+        for (i, &is_f) in filt_mask.iter().enumerate().take(k_len) {
+            if is_f {
                 vmask |= 1u8 << i;
             }
         }
@@ -215,8 +215,8 @@ pub fn optimize_melodic_same_chip_ex(
             let mut voice_refs: Vec<(&[f32], f32)> = Vec::with_capacity(k_len);
             let mut max_nf = 1usize;
             let mut peak = 0.0f32;
-            for i in 0..k_len {
-                let (ref buf, nf, ep) = dry_cache[i][si];
+            for voice_samples in dry_cache.iter().take(k_len) {
+                let (ref buf, nf, ep) = voice_samples[si];
                 if nf > max_nf {
                     max_nf = nf;
                 }
@@ -256,6 +256,7 @@ pub fn optimize_melodic_same_chip_ex(
           + crate::loss::compute_extra_layers_pitch_penalty(ref_feats, &extra_gs)
     };
 
+    type VoiceDrySampleCache = Vec<Vec<(Vec<f32>, usize, f32)>>;
     // Generic Single-SID Joint-SA preserving the $D417 shared-filter invariant (at most 1 shared filter)
     // and caching pre-filter dry buffers per voice (in VRAM on CUDA, or host fallback).
     let run_same_chip_sa = |mut layers: Vec<CrossSidLayerSpec>,
@@ -263,7 +264,7 @@ pub fn optimize_melodic_same_chip_ex(
                             shared_f: FilterSpec,
                             mut best_l: f32,
                             mut cur_vram_opt: Option<(Vec<crate::cuda_backend::VramDryBuffer>, usize)>,
-                            mut cur_dry_opt: Option<Vec<Vec<(Vec<f32>, usize, f32)>>>,
+                            mut cur_dry_opt: Option<VoiceDrySampleCache>,
                             n_steps: usize,
                             seed: u64,
                             layer0_locked: bool|
@@ -556,7 +557,7 @@ pub fn optimize_melodic_same_chip_ex(
             } else {
                 eval_k_dry_shared(dry2_opt.as_ref().unwrap(), &rl, &rm, &sf)
             };
-            if best_init.as_ref().map_or(true, |b| lv < b.0) {
+            if best_init.as_ref().is_none_or(|b| lv < b.0) {
                 best_init = Some((lv, rl, rm, sf));
             }
         }
@@ -681,7 +682,7 @@ pub fn optimize_melodic_same_chip_ex(
                 } else {
                     eval_k_dry_shared(dry3_opt.as_ref().unwrap(), &rl, &m, &sf)
                 };
-                if best_init3.as_ref().map_or(true, |b| lv < b.0) {
+                if best_init3.as_ref().is_none_or(|b| lv < b.0) {
                     best_init3 = Some((lv, rl, m.to_vec(), sf));
                 }
             }
@@ -742,12 +743,14 @@ pub fn optimize_melodic_same_chip_ex(
                 (0x41u8, 0x00u8, 0x07u8, 0xA4u8, 0x0800u16),
                 (0x81u8, 0x80u8 | 58u8, 0x03u8, 0x03u8, 0x0800u16),
             ] {
-                let mut g = SidGenome::default();
-                g.ad = ad;
-                g.sr = sr;
-                g.gatetimer = base_l0.genome.gatetimer;
-                g.firstwave = 0xFF;
-                g.pt_init = pw;
+                let mut g = SidGenome {
+                    ad,
+                    sr,
+                    gatetimer: base_l0.genome.gatetimer,
+                    firstwave: 0xFF,
+                    pt_init: pw,
+                    ..Default::default()
+                };
                 set_wt_rows_with_loop(&mut g, &[(w, n_off)], -1);
                 sanitize_pulsetable(&mut g);
                 enforce_nohr_noise_invariant(&mut g, ms);
@@ -755,7 +758,14 @@ pub fn optimize_melodic_same_chip_ex(
                 push_l1_cand(g, dry_f, 0.0);
             }
 
-            let mut best_rm3_init: Option<(f32, Vec<CrossSidLayerSpec>, Vec<bool>, FilterSpec, Vec<Vec<(Vec<f32>, usize, f32)>>)> = None;
+            type Rm3InitCandidate = (
+                f32,
+                Vec<CrossSidLayerSpec>,
+                Vec<bool>,
+                FilterSpec,
+                VoiceDrySampleCache,
+            );
+            let mut best_rm3_init: Option<Rm3InitCandidate> = None;
             for (c_g, c_f, c_det) in l1_cands {
                 let dry_l1 = render_dry_voice(&c_g, c_det);
                 let dry_pair = vec![dry_l0.clone(), dry_l1];
@@ -788,7 +798,7 @@ pub fn optimize_melodic_same_chip_ex(
                 }
                 for (rl, rm_mask, sf) in routings {
                     let lv = eval_k_dry_shared(&dry_pair, &rl, &rm_mask, &sf);
-                    if best_rm3_init.as_ref().map_or(true, |b| lv < b.0) {
+                    if best_rm3_init.as_ref().is_none_or(|b| lv < b.0) {
                         best_rm3_init = Some((lv, rl, rm_mask, sf, dry_pair.clone()));
                     }
                 }
@@ -837,20 +847,24 @@ mod tests {
             gate_sec: 0.35,
             velocity_dyn: 0.85,
         };
-        let mut rm_g = SidGenome::default();
-        rm_g.ad = 0x06;
-        rm_g.sr = 0x44;
-        rm_g.gatetimer = 0x02;
-        rm_g.firstwave = 0xFF;
-        rm_g.ring_mod_ratio = 1.498;
+        let mut rm_g = SidGenome {
+            ad: 0x06,
+            sr: 0x44,
+            gatetimer: 0x02,
+            firstwave: 0xFF,
+            ring_mod_ratio: 1.498,
+            ..Default::default()
+        };
         set_wt_rows_with_loop(&mut rm_g, &[(0x15, 0x00)], -1);
         let rm_f = FilterSpec::default();
 
-        let mut body_g = SidGenome::default();
-        body_g.ad = 0x08;
-        body_g.sr = 0xC4;
-        body_g.gatetimer = 0x02;
-        body_g.firstwave = 0xFF;
+        let mut body_g = SidGenome {
+            ad: 0x08,
+            sr: 0xC4,
+            gatetimer: 0x02,
+            firstwave: 0xFF,
+            ..Default::default()
+        };
         set_wt_rows_with_loop(&mut body_g, &[(0x11, 0x00)], -1);
         let body_f = FilterSpec::default();
 
@@ -881,8 +895,10 @@ mod tests {
             false,
         );
 
-        let mut cross = CrossSidVariantsResult::default();
-        cross.has_cross_2v = 1;
+        let mut cross = CrossSidVariantsResult {
+            has_cross_2v: 1,
+            ..Default::default()
+        };
         cross.cross_2v_genomes[0] = body_g;
         cross.cross_2v_genomes[1] = body_g;
         let opts = SearchOptions::default();

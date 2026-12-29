@@ -743,7 +743,7 @@ pub(crate) fn build_minimal_test_sf2_bytes() -> Vec<u8> {
         dst.extend_from_slice(id);
         dst.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         dst.extend_from_slice(payload);
-        if payload.len() % 2 != 0 {
+        if !payload.len().is_multiple_of(2) {
             dst.push(0);
         }
     }

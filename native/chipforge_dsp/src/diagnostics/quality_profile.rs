@@ -79,16 +79,24 @@ fn find_threshold_crossing(env: &[f32], end: usize, thresh: f32) -> usize {
     lim.saturating_sub(1)
 }
 
-fn mean_erb_window(
-    cand_erb: &[[f32; NUM_ERB_BANDS]],
-    ref_erb: &[[f32; NUM_ERB_BANDS]],
+struct ErbWindowComparison<'a> {
+    cand_erb: &'a [[f32; NUM_ERB_BANDS]],
+    ref_erb: &'a [[f32; NUM_ERB_BANDS]],
     cand_shift: f32,
     ref_shift: f32,
-    s0: usize,
-    s1: usize,
-    cand_env: &[f32],
-    ref_env: &[f32],
-) -> f32 {
+    cand_env: &'a [f32],
+    ref_env: &'a [f32],
+}
+
+fn mean_erb_window(cmp: &ErbWindowComparison<'_>, s0: usize, s1: usize) -> f32 {
+    let ErbWindowComparison {
+        cand_erb,
+        ref_erb,
+        cand_shift,
+        ref_shift,
+        cand_env,
+        ref_env,
+    } = *cmp;
     let lo = s0.min(cand_erb.len()).min(ref_erb.len());
     let hi = s1.min(cand_erb.len()).min(ref_erb.len());
     if hi <= lo {
@@ -124,8 +132,8 @@ fn mean_active_erb_level(erb: &[[f32; NUM_ERB_BANDS]], env: &[f32]) -> f32 {
         if env[t] < 0.05 {
             continue;
         }
-        for b in 0..NUM_ERB_BANDS {
-            sum += erb[t][b] as f64;
+        for &val in &erb[t] {
+            sum += val as f64;
         }
         cnt += NUM_ERB_BANDS;
     }
@@ -238,10 +246,18 @@ pub fn eval_quality_profile(
     let r_shift = mean_active_erb_level(&r_psy.erb_db[..hops], &r_env);
     let sus_mid = att_end_hops + gate_hops.saturating_sub(att_end_hops) / 2;
 
-    let erb_attack = mean_erb_window(&c_psy.erb_db, &r_psy.erb_db, c_shift, r_shift, 0, att_end_hops, &c_env, &r_env);
-    let erb_early_sustain = mean_erb_window(&c_psy.erb_db, &r_psy.erb_db, c_shift, r_shift, att_end_hops, sus_mid, &c_env, &r_env);
-    let erb_late_sustain = mean_erb_window(&c_psy.erb_db, &r_psy.erb_db, c_shift, r_shift, sus_mid, gate_hops, &c_env, &r_env);
-    let erb_release = mean_erb_window(&c_psy.erb_db, &r_psy.erb_db, c_shift, r_shift, gate_hops, hops, &c_env, &r_env);
+    let erb_cmp = ErbWindowComparison {
+        cand_erb: &c_psy.erb_db,
+        ref_erb: &r_psy.erb_db,
+        cand_shift: c_shift,
+        ref_shift: r_shift,
+        cand_env: &c_env,
+        ref_env: &r_env,
+    };
+    let erb_attack = mean_erb_window(&erb_cmp, 0, att_end_hops);
+    let erb_early_sustain = mean_erb_window(&erb_cmp, att_end_hops, sus_mid);
+    let erb_late_sustain = mean_erb_window(&erb_cmp, sus_mid, gate_hops);
+    let erb_release = mean_erb_window(&erb_cmp, gate_hops, hops);
 
     // 4. Pitch-period-smoothed roughness excess over active frames.
     let mut r_ex_sum = 0.0_f64;

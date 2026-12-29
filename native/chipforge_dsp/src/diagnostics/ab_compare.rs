@@ -78,17 +78,31 @@ fn compute_erb_power_grid(mono: &[f32], sr: u32, hop_frames: usize) -> Vec<[f32;
     out
 }
 
+pub struct Chroma75msScratch<'a> {
+    pub sr: u32,
+    pub fft_n: usize,
+    pub r2c: &'a dyn realfft::RealToComplex<f32>,
+    pub hann_75ms: &'a [f32],
+    pub in_buf: &'a mut [f32],
+    pub spec: &'a mut [realfft::num_complex::Complex<f32>],
+}
+
 /// Computes 75 ms sliding-window 12-bin chroma vector at a given sample center.
 pub fn compute_chroma_75ms_at(
     mono: &[f32],
     center: usize,
-    sr: u32,
-    fft_n: usize,
-    r2c: &dyn realfft::RealToComplex<f32>,
-    hann_75ms: &[f32],
-    in_buf: &mut [f32],
-    spec: &mut [realfft::num_complex::Complex<f32>],
+    scratch: &mut Chroma75msScratch<'_>,
 ) -> [f32; 12] {
+    let Chroma75msScratch {
+        sr,
+        fft_n,
+        r2c,
+        hann_75ms,
+        in_buf,
+        spec,
+    } = scratch;
+    let sr = *sr;
+    let fft_n = *fft_n;
     let win_len = hann_75ms.len();
     let half = win_len / 2;
     in_buf.fill(0.0);
@@ -402,13 +416,13 @@ fn analyze_channel_masking(
             .unwrap_or(-1);
 
         let mut ref_masker = [0.0_f32; NUM_ERB_BANDS];
-        for m in 0..16 {
+        for (m, mg_opt) in ctx.ref_erb.iter().enumerate() {
             if m == ch {
                 continue;
             }
-            if let Some(ref mg) = ctx.ref_erb[m] {
-                for b in 0..NUM_ERB_BANDS {
-                    ref_masker[b] += mg[t][b];
+            if let Some(ref mg) = mg_opt {
+                for (dst, &val) in ref_masker.iter_mut().zip(&mg[t]) {
+                    *dst += val;
                 }
             }
         }
@@ -613,12 +627,14 @@ fn analyze_pitched_channel_ab(
             let c_ref = compute_chroma_75ms_at(
                 ref_mono,
                 center,
-                ctx.sr,
-                chroma_ws.chroma_fft_n,
-                chroma_ws.r2c,
-                chroma_ws.tukey_75,
-                &mut chroma_ws.in_buf,
-                &mut chroma_ws.spec,
+                &mut Chroma75msScratch {
+                    sr: ctx.sr,
+                    fft_n: chroma_ws.chroma_fft_n,
+                    r2c: chroma_ws.r2c,
+                    hann_75ms: chroma_ws.tukey_75,
+                    in_buf: &mut chroma_ws.in_buf,
+                    spec: &mut chroma_ws.spec,
+                },
             );
             let is_arp = s_psy.is_valid_arpeggio.get(t).copied().unwrap_or(false);
             let c_sid = if is_arp {
@@ -629,24 +645,28 @@ fn analyze_pitched_channel_ab(
                     compute_chroma_75ms_at(
                         &sid_mono[..ctx.n_frames],
                         center,
-                        ctx.sr,
-                        chroma_ws.chroma_fft_n,
-                        chroma_ws.r2c,
-                        chroma_ws.tukey_75,
-                        &mut chroma_ws.in_buf,
-                        &mut chroma_ws.spec,
+                        &mut Chroma75msScratch {
+                            sr: ctx.sr,
+                            fft_n: chroma_ws.chroma_fft_n,
+                            r2c: chroma_ws.r2c,
+                            hann_75ms: chroma_ws.tukey_75,
+                            in_buf: &mut chroma_ws.in_buf,
+                            spec: &mut chroma_ws.spec,
+                        },
                     )
                 }
             } else {
                 compute_chroma_75ms_at(
                     &sid_mono[..ctx.n_frames],
                     center,
-                    ctx.sr,
-                    chroma_ws.chroma_fft_n,
-                    chroma_ws.r2c,
-                    chroma_ws.tukey_75,
-                    &mut chroma_ws.in_buf,
-                    &mut chroma_ws.spec,
+                    &mut Chroma75msScratch {
+                        sr: ctx.sr,
+                        fft_n: chroma_ws.chroma_fft_n,
+                        r2c: chroma_ws.r2c,
+                        hann_75ms: chroma_ws.tukey_75,
+                        in_buf: &mut chroma_ws.in_buf,
+                        spec: &mut chroma_ws.spec,
+                    },
                 )
             };
             let cos = chroma_cosine(&c_ref, &c_sid);
@@ -910,24 +930,28 @@ fn analyze_salience_recall(
         let sid_chroma = compute_chroma_75ms_at(
             &ctx.sid.sid_master_mono[..ctx.n_frames],
             center,
-            ctx.sr,
-            chroma_ws.chroma_fft_n,
-            chroma_ws.r2c,
-            chroma_ws.tukey_75,
-            &mut chroma_ws.in_buf,
-            &mut chroma_ws.spec,
+            &mut Chroma75msScratch {
+                sr: ctx.sr,
+                fft_n: chroma_ws.chroma_fft_n,
+                r2c: chroma_ws.r2c,
+                hann_75ms: chroma_ws.tukey_75,
+                in_buf: &mut chroma_ws.in_buf,
+                spec: &mut chroma_ws.spec,
+            },
         );
         let max_c = sid_chroma.iter().copied().fold(0.0_f32, f32::max);
         let chroma_audible = max_c > 0.05;
         let _ = compute_chroma_75ms_at(
             &ctx.sid.sid_master_mono[..ctx.n_frames],
             center,
-            ctx.sr,
-            chroma_ws.chroma_fft_n,
-            chroma_ws.r2c,
-            &hann_75,
-            &mut chroma_ws.in_buf,
-            &mut chroma_ws.spec,
+            &mut Chroma75msScratch {
+                sr: ctx.sr,
+                fft_n: chroma_ws.chroma_fft_n,
+                r2c: chroma_ws.r2c,
+                hann_75ms: &hann_75,
+                in_buf: &mut chroma_ws.in_buf,
+                spec: &mut chroma_ws.spec,
+            },
         );
         let bin_hz = (ctx.sr as f32) / (chroma_ws.chroma_fft_n as f32);
         let min_spec_k = ((65.0 / bin_hz).ceil() as usize).max(1);
@@ -1107,8 +1131,8 @@ fn compute_vitality_guardrails(
             if psy.total_loudness[t] < 0.2 {
                 continue;
             }
-            for b in 0..NUM_ERB_BANDS {
-                let v = psy.specific_loudness[t][b] as f64;
+            for (b, &sl) in psy.specific_loudness[t].iter().enumerate() {
+                let v = sl as f64;
                 tot += v;
                 if b >= high_band_start {
                     hi += v;
@@ -1160,11 +1184,9 @@ fn compute_vitality_guardrails(
     for t in 0..ctx.num_hops {
         let mut cnt = 0usize;
         if ctx.midi_notes.is_empty() {
-            for ch in 0..16 {
-                if let Some(ref g) = ctx.ref_erb[ch] {
-                    if g[t].iter().sum::<f32>() > DUTY_ERB_FLOOR {
-                        cnt += 1;
-                    }
+            for g in ctx.ref_erb.iter().flatten() {
+                if g[t].iter().sum::<f32>() > DUTY_ERB_FLOOR {
+                    cnt += 1;
                 }
             }
         } else {
@@ -1350,9 +1372,9 @@ pub fn analyze_ab_diagnostics(
         .collect();
 
     let mut row_per_hop = vec![-1_i32; num_hops];
-    for t in 0..num_hops {
+    for (t, dst) in row_per_hop.iter_mut().enumerate() {
         if let Some(s) = find_tick_snapshot(&sid.tick_snapshots, t * hop_frames) {
-            row_per_hop[t] = s.row_idx as i32;
+            *dst = s.row_idx as i32;
         }
     }
 
@@ -1493,16 +1515,23 @@ mod tests {
     use crate::diagnostics::capture::DiagTickSnapshot;
     use crate::diagnostics::lufs::SignalHygiene;
 
+    struct SynthAbAttrs<'a> {
+        ch: &'a [i8],
+        midi_note: &'a [i8],
+        accomp: &'a [u8],
+    }
+
     fn make_synth_ab_fixture(
         sid_voices: Vec<Vec<f32>>,
         chip_pan: [(f32, f32); 3],
         stereo_mode: u8,
         ref_ch0: Vec<f32>,
         ref_ch1: Vec<f32>,
-        attr_ch_per_voice: &[i8],
-        attr_midi_note_per_voice: &[i8],
-        attr_accomp_per_voice: &[u8],
+        attr: SynthAbAttrs<'_>,
     ) -> (DiagSidBundle, DiagRefBundle, Vec<NativeTickAttribution>, usize) {
+        let attr_ch_per_voice = attr.ch;
+        let attr_midi_note_per_voice = attr.midi_note;
+        let attr_accomp_per_voice = attr.accomp;
         let sr = 48_000_u32;
         let n_frames = ref_ch0.len();
         let n_ch = sid_voices.len();
@@ -1636,9 +1665,7 @@ mod tests {
             0,
             ref_melody.clone(),
             ref_bass_quiet.clone(),
-            &[0, -1, -1],
-            &[84, -1, 48],
-            &[0, 0, 1],
+            SynthAbAttrs { ch: &[0, -1, -1], midi_note: &[84, -1, 48], accomp: &[0, 0, 1] },
         );
         let notes = [MidiPreviewNote {
             start_sec: 0.0,
@@ -1668,9 +1695,7 @@ mod tests {
             1,
             ref_melody,
             ref_bass_quiet,
-            &[0, -1, -1, -1, -1, -1],
-            &[84, -1, -1, 48, -1, -1],
-            &[0, 0, 0, 1, 0, 0],
+            SynthAbAttrs { ch: &[0, -1, -1, -1, -1, -1], midi_note: &[84, -1, -1, 48, -1, -1], accomp: &[0, 0, 0, 1, 0, 0] },
         );
         let (_m2, spans_st) = analyze_ab_diagnostics(&sid_st, &ref_st, &attrs_st, rows_st, &notes);
         assert!(
@@ -1711,9 +1736,7 @@ mod tests {
             0,
             triad,
             vec![0.0; len],
-            &[0, -1, -1],
-            &[60, -1, -1],
-            &[0, 0, 0],
+            SynthAbAttrs { ch: &[0, -1, -1], midi_note: &[60, -1, -1], accomp: &[0, 0, 0] },
         );
         let (m_arp, s_arp) = analyze_ab_diagnostics(&sid_arp, &ref_tri, &attrs_arp, rows, &[]);
         assert!(
@@ -1735,9 +1758,7 @@ mod tests {
             0,
             ref_c4,
             vec![0.0; len],
-            &[0, -1, -1],
-            &[72, -1, -1],
-            &[0, 0, 0],
+            SynthAbAttrs { ch: &[0, -1, -1], midi_note: &[72, -1, -1], accomp: &[0, 0, 0] },
         );
         let (_m_oct, s_oct) = analyze_ab_diagnostics(&sid_oct, &ref_oct, &attrs_oct, rows_o, &[]);
         assert!(
@@ -1768,9 +1789,7 @@ mod tests {
             0,
             ref_ch.clone(),
             vec![0.0; len],
-            &[0, 0, 0],
-            &[72, 67, 48],
-            &[0, 0, 0],
+            SynthAbAttrs { ch: &[0, 0, 0], midi_note: &[72, 67, 48], accomp: &[0, 0, 0] },
         );
         let (m_ceil, s_ceil) = analyze_ab_diagnostics(&sid_ceil, &ref_ceil, &attrs_ceil, rows_c, &notes_4v);
         assert!(m_ceil.ceiling_constrained_frames > 0);
@@ -1787,9 +1806,7 @@ mod tests {
             0,
             ref_ch,
             vec![0.0; len],
-            &[0, -1, -1],
-            &[60, -1, -1],
-            &[0, 0, 0],
+            SynthAbAttrs { ch: &[0, -1, -1], midi_note: &[60, -1, -1], accomp: &[0, 0, 0] },
         );
         let notes_drop = [
             MidiPreviewNote { start_sec: 0.0, dur_sec: 1.0, channel: 0, pitch: 84, vel: 120, prog: 73 }, // top melody dropped!
@@ -1820,9 +1837,7 @@ mod tests {
             0,
             ref_ch0,
             ref_ch1,
-            &[0, 1, -1],
-            &[84, 48, -1],
-            &[0, 1, 0],
+            SynthAbAttrs { ch: &[0, 1, -1], midi_note: &[84, 48, -1], accomp: &[0, 1, 0] },
         );
         let notes_op = [
             MidiPreviewNote { start_sec: 0.0, dur_sec: 1.0, channel: 0, pitch: 84, vel: 100, prog: 73 },
@@ -1847,9 +1862,7 @@ mod tests {
             0,
             ref_sus.clone(),
             vec![0.0; len],
-            &[0, -1, -1],
-            &[69, -1, -1],
-            &[0, 0, 0],
+            SynthAbAttrs { ch: &[0, -1, -1], midi_note: &[69, -1, -1], accomp: &[0, 0, 0] },
         );
         let notes_env = [MidiPreviewNote { start_sec: 0.0, dur_sec: 1.0, channel: 0, pitch: 69, vel: 100, prog: 0 }];
         let (_m_env, s_env) = analyze_ab_diagnostics(&sid_env, &ref_env, &attrs_env, rows_env, &notes_env);
@@ -1865,9 +1878,7 @@ mod tests {
             0,
             ref_sus,
             vec![0.0; len],
-            &[0, -1, -1],
-            &[69, -1, -1],
-            &[0, 0, 0],
+            SynthAbAttrs { ch: &[0, -1, -1], midi_note: &[69, -1, -1], accomp: &[0, 0, 0] },
         );
         let (_m_ok, s_ok) = analyze_ab_diagnostics(&sid_ok, &ref_ok, &attrs_ok, rows_ok, &notes_env);
         for code in [
@@ -1901,9 +1912,7 @@ mod tests {
             0,
             ref_warm,
             vec![0.0; len],
-            &[0, -1, -1],
-            &[48, -1, -1],
-            &[0, 0, 0],
+            SynthAbAttrs { ch: &[0, -1, -1], midi_note: &[48, -1, -1], accomp: &[0, 0, 0] },
         );
         let notes_tc = [MidiPreviewNote { start_sec: 0.0, dur_sec: 1.0, channel: 0, pitch: 48, vel: 100, prog: 0 }];
         let (_m_tc, s_tc) = analyze_ab_diagnostics(&sid_tc, &ref_tc, &attrs_tc, rows_tc, &notes_tc);
@@ -1928,9 +1937,7 @@ mod tests {
             1,
             tone,
             vec![0.0; len],
-            &[0, -1, -1, 0, -1, -1],
-            &[69, -1, -1, 69, -1, -1],
-            &[0, 0, 0, 0, 0, 0],
+            SynthAbAttrs { ch: &[0, -1, -1, 0, -1, -1], midi_note: &[69, -1, -1, 69, -1, -1], accomp: &[0, 0, 0, 0, 0, 0] },
         );
         let (_m_ph, s_ph) = analyze_ab_diagnostics(&sid_ph, &ref_ph, &attrs_ph, rows_ph, &notes_env);
         assert!(

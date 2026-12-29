@@ -89,13 +89,13 @@ fn build_chip_tables(is_6581: bool) -> ChipTables {
     let voice_dc = if is_6581 { (0x800 * 0xFF) as f32 } else { 0.0f32 };
 
     let mut dac = [0.0f32; 12];
-    for i in 0..12 {
-        dac[i] = kinked_dac(1u32 << i, nonlinearity, 12);
+    for (i, slot) in dac.iter_mut().enumerate() {
+        *slot = kinked_dac(1u32 << i, nonlinearity, 12);
     }
 
     let mut env_dac = [0.0f32; 256];
-    for i in 0..256 {
-        env_dac[i] = kinked_dac(i as u32, nonlinearity, 8);
+    for (i, slot) in env_dac.iter_mut().enumerate() {
+        *slot = kinked_dac(i as u32, nonlinearity, 8);
     }
 
     let mut wftable = Box::new([[0.0f32; 4096]; 11]);
@@ -128,9 +128,9 @@ fn build_chip_tables(is_6581: bool) -> ChipTables {
             let to_dac = |b: u8| -> f32 {
                 let v12 = (b as u32) << 4;
                 let mut acc = 0.0f32;
-                for bit in 4..12 {
+                for (bit, &d_val) in dac.iter().enumerate().skip(4) {
                     if (v12 & (1 << bit)) != 0 {
-                        acc += dac[bit];
+                        acc += d_val;
                     }
                 }
                 acc + wave_zero
@@ -162,8 +162,8 @@ fn build_chip_tables(is_6581: bool) -> ChipTables {
 #[inline]
 fn make_dac_sample(o: &[f32; 12], dac: &[f32; 12]) -> f32 {
     let mut out = 0.0f32;
-    for i in 0..12 {
-        out += o[i] * dac[i];
+    for (&ov, &dv) in o.iter().zip(dac.iter()) {
+        out += ov * dv;
     }
     out
 }
@@ -171,8 +171,8 @@ fn make_dac_sample(o: &[f32; 12], dac: &[f32; 12]) -> f32 {
 #[inline]
 fn populate_bits(v: u32, o: &mut [f32; 12]) {
     let mut j = 1u32;
-    for i in 0..12 {
-        o[i] = if (v & j) != 0 { 1.0 } else { 0.0 };
+    for slot in o.iter_mut() {
+        *slot = if (v & j) != 0 { 1.0 } else { 0.0 };
         j <<= 1;
     }
 }
@@ -242,9 +242,9 @@ fn calc_waveform_sample(is_6581: bool, waveform: u8, accumulator: u32, pw: u32, 
     }
 
     const SHARPNESS: f32 = 512.0;
-    for i in 0..12 {
-        let v = (o[i] - config.bias) * SHARPNESS + 0.5;
-        o[i] = v.clamp(0.0, 1.0);
+    for v in o.iter_mut() {
+        let scaled = (*v - config.bias) * SHARPNESS + 0.5;
+        *v = scaled.clamp(0.0, 1.0);
     }
 }
 

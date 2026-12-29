@@ -13,6 +13,13 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::panic::AssertUnwindSafe;
 
+/// Renders a MIDI preview from `notes`/`ctrls` (optionally using `sf2_path`) and loads it into the audio player.
+///
+/// # Safety
+///
+/// - `sf2_path`, if non-null, must point to a valid NUL-terminated C string.
+/// - `notes` must be valid for reading `num_notes` `MidiPreviewNote` items.
+/// - `ctrls`, when `num_ctrls > 0`, must be valid for reading `num_ctrls` `MidiPreviewCtrl` items.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_load_midi_preview(
     sf2_path: *const c_char,
@@ -48,6 +55,11 @@ pub unsafe extern "C" fn chipforge_audio_load_midi_preview(
     )
 }
 
+/// Loads and progressively renders a `NativeTrackerPreviewSong` into the audio player.
+///
+/// # Safety
+///
+/// - `song` must be non-null, aligned, and valid for reading one `NativeTrackerPreviewSong` (including its inner pointers).
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_load_sid_preview_chips_progressive(
     song: *const NativeTrackerPreviewSong,
@@ -63,6 +75,11 @@ pub unsafe extern "C" fn chipforge_audio_load_sid_preview_chips_progressive(
     )
 }
 
+/// Copies the current oscilloscope buffer for `voice_idx` into `out_scope[..scope_len]`.
+///
+/// # Safety
+///
+/// - `out_scope` must be non-null, aligned, and valid for writing `scope_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_voice_scope(
     voice_idx: u32,
@@ -92,6 +109,11 @@ pub extern "C" fn chipforge_audio_get_voice_ctrl(voice_idx: u32) -> i32 {
     )
 }
 
+/// Copies the current oscilloscope buffer for `chip_idx` into `out_scope[..scope_len]`.
+///
+/// # Safety
+///
+/// - `out_scope` must be non-null, aligned, and valid for writing `scope_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_chip_scope(
     chip_idx: u32,
@@ -113,6 +135,11 @@ pub unsafe extern "C" fn chipforge_audio_get_chip_scope(
     )
 }
 
+/// Copies the oscilloscope buffer for `voice_idx` at `frame_pos` into `out_scope[..scope_len]`.
+///
+/// # Safety
+///
+/// - `out_scope` must be non-null, aligned, and valid for writing `scope_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_voice_scope_at(
     voice_idx: u32,
@@ -143,6 +170,11 @@ pub extern "C" fn chipforge_audio_get_voice_ctrl_at(voice_idx: u32, frame_pos: u
     )
 }
 
+/// Copies the oscilloscope buffer for `chip_idx` at `frame_pos` into `out_scope[..scope_len]`.
+///
+/// # Safety
+///
+/// - `out_scope` must be non-null, aligned, and valid for writing `scope_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_chip_scope_at(
     chip_idx: u32,
@@ -165,6 +197,11 @@ pub unsafe extern "C" fn chipforge_audio_get_chip_scope_at(
     )
 }
 
+/// Reads the current 25 SID register bytes for `chip_idx` into `out_regs[..len]`.
+///
+/// # Safety
+///
+/// - `out_regs` must be non-null and valid for writing `len` `u8` bytes (at least 25 bytes).
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_chip_regs(
     chip_idx: u32,
@@ -190,6 +227,11 @@ pub unsafe extern "C" fn chipforge_audio_get_chip_regs(
     )
 }
 
+/// Reads the 25 SID register bytes for `chip_idx` at `frame_idx` into `out_regs[..len]`.
+///
+/// # Safety
+///
+/// - `out_regs` must be non-null and valid for writing `len` `u8` bytes (at least 25 bytes).
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_chip_regs_at(
     frame_idx: usize,
@@ -236,6 +278,12 @@ pub extern "C" fn chipforge_audio_set_live_voice_mute_mask(mask: u16) {
     );
 }
 
+/// Triggers live SID preview notes across `count` voice layers.
+///
+/// # Safety
+///
+/// - `notes` must be valid for reading `count` `SidPreviewNote` values.
+/// - `inst_ids`, if non-null, must be valid for reading `count` `u16` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_live_notes_on(
     notes: *const SidPreviewNote,
@@ -267,6 +315,11 @@ pub unsafe extern "C" fn chipforge_audio_live_notes_on(
     );
 }
 
+/// Updates live synthesizer parameters for active instrument `inst_id`.
+///
+/// # Safety
+///
+/// - `patch` must be non-null, aligned, and valid for reading one `SidSynthPatch`.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_live_update_params(
     inst_id: u16,
@@ -283,6 +336,11 @@ pub unsafe extern "C" fn chipforge_audio_live_update_params(
     );
 }
 
+/// Sets the live synthesizer speed table slices (`st_l`, `st_r`) of length `len`.
+///
+/// # Safety
+///
+/// - `st_l` and `st_r`, when non-null, must each be valid for reading `len` `u8` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_live_set_speed_table(
     st_l: *const u8,
@@ -319,6 +377,11 @@ pub extern "C" fn chipforge_audio_live_all_notes_off() {
     );
 }
 
+/// Loads an interleaved stereo `f32` PCM buffer (`frames * 2` samples) into the audio player.
+///
+/// # Safety
+///
+/// - `pcm` must be valid for reading `frames * 2` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_load_stereo_pcm(
     pcm: *const f32,
@@ -348,12 +411,12 @@ pub extern "C" fn chipforge_audio_play() -> u8 {
 
 #[no_mangle]
 pub extern "C" fn chipforge_audio_pause() {
-    ffi_guard((), AssertUnwindSafe(|| pause_audio()));
+    ffi_guard((), AssertUnwindSafe(pause_audio));
 }
 
 #[no_mangle]
 pub extern "C" fn chipforge_audio_stop() {
-    ffi_guard((), AssertUnwindSafe(|| stop_audio()));
+    ffi_guard((), AssertUnwindSafe(stop_audio));
 }
 
 #[no_mangle]
@@ -361,6 +424,13 @@ pub extern "C" fn chipforge_audio_seek(frame_index: usize) {
     ffi_guard((), AssertUnwindSafe(|| seek_audio(frame_index)));
 }
 
+/// Writes current audio player playback status into any non-null output pointers.
+///
+/// # Safety
+///
+/// - Every non-null output pointer (`out_frame`, `out_total_frames`, `out_sample_rate`,
+///   `out_is_playing`, `out_buffered_frames`, `out_is_rendering`) must be aligned and valid
+///   for writing a single value of its pointee type.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_status(
     out_frame: *mut usize,
@@ -401,6 +471,12 @@ pub extern "C" fn chipforge_audio_buffered_frames() -> usize {
     ffi_guard(0, AssertUnwindSafe(audio_player::buffered_audio_frames))
 }
 
+/// Copies the current master oscilloscope and FFT spectrum bins into `out_scope` and `out_bins`.
+///
+/// # Safety
+///
+/// - `out_scope`, if non-null and `scope_len > 0`, must be valid for writing `scope_len` `f32` samples.
+/// - `out_bins`, if non-null and `num_bins > 0`, must be valid for writing `num_bins` `f32` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_scope(
     out_scope: *mut f32,
@@ -417,6 +493,12 @@ pub unsafe extern "C" fn chipforge_audio_get_scope(
     );
 }
 
+/// Copies the master oscilloscope and FFT spectrum bins at `frame_pos` into `out_scope` and `out_bins`.
+///
+/// # Safety
+///
+/// - `out_scope`, if non-null and `scope_len > 0`, must be valid for writing `scope_len` `f32` samples.
+/// - `out_bins`, if non-null and `num_bins > 0`, must be valid for writing `num_bins` `f32` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_get_scope_at(
     frame_pos: usize,
@@ -447,6 +529,11 @@ pub extern "C" fn chipforge_audio_set_speed(speed_pct: u32) {
     ffi_guard((), AssertUnwindSafe(|| set_audio_speed(speed_pct)));
 }
 
+/// Exports the currently loaded audio buffer as a WAV file at `path`.
+///
+/// # Safety
+///
+/// - `path`, if non-null, must point to a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_audio_export_wav(path: *const c_char) -> u8 {
     ffi_guard(

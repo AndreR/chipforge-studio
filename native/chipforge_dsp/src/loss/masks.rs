@@ -1,11 +1,14 @@
 use super::*;
 
+type TlsFftCache = (
+    RealFftPlanner<f32>,
+    HashMap<usize, Arc<dyn RealToComplex<f32>>>,
+    HashMap<usize, Vec<f32>>,
+);
+
 thread_local! {
-    static TLS_REAL_FFT_CACHE: RefCell<(
-        RealFftPlanner<f32>,
-        HashMap<usize, Arc<dyn RealToComplex<f32>>>,
-        HashMap<usize, Vec<f32>>,
-    )> = RefCell::new((RealFftPlanner::<f32>::new(), HashMap::new(), HashMap::new()));
+    static TLS_REAL_FFT_CACHE: RefCell<TlsFftCache> =
+        RefCell::new((RealFftPlanner::<f32>::new(), HashMap::new(), HashMap::new()));
 }
 
 #[inline]
@@ -82,7 +85,7 @@ pub(super) fn next_5_smooth_even(n: usize) -> usize {
     loop {
         let mut x = val;
         for &p in &[2usize, 3, 5] {
-            while x % p == 0 {
+            while x.is_multiple_of(p) {
                 x /= p;
             }
         }
@@ -149,7 +152,9 @@ pub struct FeatureMasks {
     pub fft_tick_flux: Arc<dyn RealToComplex<f32>>,
 }
 
-static FEAT_MASK_CACHE: LazyLock<Mutex<HashMap<(u32, usize, i32), Arc<FeatureMasks>>>> =
+type FeatureMaskKey = (u32, usize, i32);
+
+static FEAT_MASK_CACHE: LazyLock<Mutex<HashMap<FeatureMaskKey, Arc<FeatureMasks>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(crate) fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMasks> {
@@ -200,9 +205,9 @@ pub(crate) fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc
 
     let mut harm_weights = [0.0f32; 16];
     let mut sum_hw = 0.0f32;
-    for i in 0..16 {
+    for (i, slot) in harm_weights.iter_mut().enumerate() {
         let w = 1.0 / ((i + 1) as f32).sqrt();
-        harm_weights[i] = w;
+        *slot = w;
         sum_hw += w;
     }
     let mean_hw = sum_hw / 16.0;

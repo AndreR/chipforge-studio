@@ -178,7 +178,7 @@ pub(super) struct CudaDriverApi {
 
 impl CudaDriverApi {
     pub(super) unsafe fn load() -> Option<Self> {
-        let hmodule = LoadLibraryA(b"nvcuda.dll\0".as_ptr());
+        let hmodule = LoadLibraryA(c"nvcuda.dll".as_ptr().cast::<u8>());
         if hmodule.is_null() {
             return None;
         }

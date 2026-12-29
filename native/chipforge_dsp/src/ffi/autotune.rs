@@ -9,7 +9,8 @@ use crate::autotune::{
     optimize_melodic_same_chip_ex, polish_ringmod_seeds_ex, refine_cross_sid_mod_variants_ex,
     refine_cross_sid_variants_with_buckets_and_48k_polish, refine_filtered_1v_with_48k_polish,
     refine_instrument_variants_with_48k_polish, refine_legato_retrigger, CrossSidVariantsResult,
-    DiscoverMultiHit, InstrumentVariantsResult, NoteSample, SearchOptions,
+    DiscoverMultiHit, InstrumentSaConfig, InstrumentVariantsResult, LegatoRetriggerConfig,
+    NoteSample, SearchOptions,
 };
 use crate::loss::AudioFeatures;
 use crate::sid_model::{apply_filter_keytrack, FastGt2SidRenderer, FilterSpec, SidGenome};
@@ -18,6 +19,14 @@ use std::panic::AssertUnwindSafe;
 
 /// Optimizes an instrument `SidGenome` using coarse sweep + multi-restart Simulated Annealing + polish.
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wavs`, `ref_lens`, and `samples` must be valid for reading `num_samples` items, with each
+///   `ref_wavs[i]` valid for reading `ref_lens[i]` `f32` samples.
+/// - `seed_genome` and `out_best_genome` must be non-null, aligned, and valid for reads/writes.
+/// - Optional pointers (`section_filter`, `out_init_loss`, `out_best_loss`), if non-null, must be
+///   aligned and valid for reading/writing one value.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_optimize_instrument(
     ref_wavs: *const *const f32,
@@ -63,11 +72,13 @@ pub unsafe extern "C" fn chipforge_optimize_instrument(
                 &ref_feats,
                 seed_g,
                 f_opt,
-                iterations as usize,
-                task_seed,
-                voices_mode,
-                multispeed,
-                brightness,
+                InstrumentSaConfig {
+                    iterations: iterations as usize,
+                    task_seed,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                },
                 &renderer,
             );
             *out_g = best_g;
@@ -84,6 +95,14 @@ pub unsafe extern "C" fn chipforge_optimize_instrument(
 
 /// Extended version of `chipforge_optimize_instrument` accepting `SearchOptions` (null => defaults).
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wavs`, `ref_lens`, and `samples` must be valid for reading `num_samples` items, with each
+///   `ref_wavs[i]` valid for reading `ref_lens[i]` `f32` samples.
+/// - `seed_genome` and `out_best_genome` must be non-null, aligned, and valid for reads/writes.
+/// - Optional pointers (`section_filter`, `out_init_loss`, `out_best_loss`, `opts`), if non-null,
+///   must be aligned and valid for reading/writing one value.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_optimize_instrument_ex(
     ref_wavs: *const *const f32,
@@ -161,6 +180,15 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_ex(
 /// Evaluates `seed_genomes[0..num_seeds.min(8)]` in a single search pass and optionally outputs
 /// 1-shot All-Axis polished `compact2` (`wt_len <= 2`) and `compact4` (`wt_len <= 4`) genomes.
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wavs`, `ref_lens`, and `samples` must be valid for reading `num_samples` items, with each
+///   `ref_wavs[i]` valid for reading `ref_lens[i]` `f32` samples.
+/// - `seed_genomes` must be valid for reading `num_seeds.min(8)` `SidGenome` values.
+/// - `out_best_genome` must be non-null, aligned, and valid for writing one `SidGenome`.
+/// - Any non-null optional pointer (`section_filter`, `opts`, `out_init_loss`, `out_best_loss`,
+///   `out_compact2_*`, `out_compact4_*`) must be aligned and valid for reading/writing one value.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_ex(
     ref_wavs: *const *const f32,
@@ -268,6 +296,14 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_ex(
 /// Evaluates `seed_genomes[0..num_seeds]` paired with `seed_filters[0..num_seeds]` in a single
 /// lockstep SA funnel and polishes the winning pair against its winning `FilterSpec`.
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wavs`, `ref_lens`, and `samples` must be valid for reading `num_samples` items, with each
+///   `ref_wavs[i]` valid for reading `ref_lens[i]` `f32` samples.
+/// - `seed_genomes` and `seed_filters` must each be valid for reading `num_seeds` elements.
+/// - `out_best_genome` and `out_best_filter` must be non-null and valid for writing one value.
+/// - Optional `opts` and `out_best_loss`, if non-null, must be valid for reading/writing one value.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_pairs_ex(
     ref_wavs: *const *const f32,
@@ -371,6 +407,16 @@ pub unsafe extern "C" fn chipforge_optimize_instrument_multi_seed_pairs_ex(
     )
 }
 
+/// Polishes candidate RingMod/Hard-Sync `(SidGenome, FilterSpec)` seed pairs.
+/// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wavs`, `ref_lens`, and `samples` must be valid for reading `num_samples` items, with each
+///   `ref_wavs[i]` valid for reading `ref_lens[i]` `f32` samples.
+/// - `seed_genomes` and `seed_filters` must each be valid for reading `num_seeds` elements.
+/// - `out_best_genome` and `out_best_filter` must be non-null and valid for writing one value.
+/// - Optional `opts` and `out_best_loss`, if non-null, must be valid for reading/writing one value.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_polish_ringmod_seeds_ex(
     ref_wavs: *const *const f32,
@@ -476,6 +522,13 @@ pub unsafe extern "C" fn chipforge_polish_ringmod_seeds_ex(
 /// Evaluates and co-tunes per-instrument `preferred_filter` + optional `2v`/`3v` multi-voice
 /// variants (including 2-voice Ringmod/Sync `0x15`/`0x55`/`0x13`/`0x53` and 2v/3v detuned ensemble)
 /// starting from an already-tuned `dry_winner` genome. Returns `0` on success, `-1` on invalid args.
+///
+/// # Safety
+///
+/// - `ref_wavs`, `ref_lens`, and `samples` must be valid for reading `num_samples` items, with each
+///   `ref_wavs[i]` valid for reading `ref_lens[i]` `f32` samples.
+/// - `dry_winner` and `out_result` must be non-null, aligned, and valid for reading/writing one value.
+/// - `opts`, if non-null, must be aligned and valid for reading one `SearchOptions`.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
     ref_wavs: *const *const f32,
@@ -532,8 +585,16 @@ pub unsafe extern "C" fn chipforge_refine_instrument_variants_ex(
 }
 
 /// Fast Filtered-1V refinement FFI (runs ONLY Filtered-1V filter-grid screening + Top-2 polish
-/// + joint SA at 24 kHz half-rate when enabled, then re-scores at full `sample_rate` with 4x AA).
+/// and joint SA at 24 kHz half-rate when enabled, then re-scores at full `sample_rate` with 4x AA).
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `base_g1`, `out_filt_genome`, `out_filt_spec`, `out_filt_loss`, and `out_has_filtered` must
+///   be non-null, aligned, and valid for reading/writing one value.
+/// - `ref_wav_ptrs`, `ref_wav_lens`, and `samples` must be valid for reading `num_samples` items,
+///   with each `ref_wav_ptrs[i]` valid for reading `ref_wav_lens[i]` `f32` samples.
+/// - `opts`, if non-null, must be aligned and valid for reading one `SearchOptions`.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_refine_filtered_1v_ex(
     base_g1: *const SidGenome,
@@ -614,6 +675,14 @@ pub unsafe extern "C" fn chipforge_refine_filtered_1v_ex(
 
 /// Optimizes `CrossSid4v` (2 SIDs, RingMod/Sync + 1V) and `CrossSid6v` (3 SIDs) melodic tiers.
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `in_cross`, `rm_2v_genome`, `rm_2v_filter`, and `out_res` must be non-null and valid for
+///   reading/writing one value.
+/// - `ref_wav_ptrs`, `ref_wav_lens`, and `samples` must be valid for reading `num_samples` items,
+///   with each `ref_wav_ptrs[i]` valid for reading `ref_wav_lens[i]` `f32` samples.
+/// - `opts`, if non-null, must be aligned and valid for reading one `SearchOptions`.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_refine_cross_sid_mod_variants_ex(
     in_cross: *const CrossSidVariantsResult,
@@ -684,6 +753,14 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_mod_variants_ex(
 /// Optimizes independent Single-SID `SameChip2v` & `SameChip3v` melodic tiers (#16)
 /// with per-Voice `$D417` filter routing on top of a `CrossSidVariantsResult`.
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `in_cross` and `out_res` must be non-null, aligned, and valid for reading/writing one value.
+/// - When `has_rm_2v != 0`, non-null `rm_2v_genome`/`rm_2v_filter` must be valid to read.
+/// - `ref_wav_ptrs`, `ref_wav_lens`, and `samples` must be valid for reading `num_samples` items,
+///   with each `ref_wav_ptrs[i]` valid for reading `ref_wav_lens[i]` `f32` samples.
+/// - `opts`, if non-null, must be aligned and valid for reading one `SearchOptions`.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_optimize_melodic_same_chip_ex(
     in_cross: *const CrossSidVariantsResult,
@@ -752,6 +829,18 @@ pub unsafe extern "C" fn chipforge_optimize_melodic_same_chip_ex(
     )
 }
 
+/// Refines Cross-SID 2V/3V variants seeded with extra discovered 1V and multi-voice bucket hits.
+/// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `base_g1` and `out_res` must be non-null, aligned, and valid for reading/writing one value.
+/// - `ref_wav_ptrs`, `ref_wav_lens`, and `samples` must be valid for reading `num_samples` items,
+///   with each `ref_wav_ptrs[i]` valid for reading `ref_wav_lens[i]` `f32` samples.
+/// - When `extra_1v_count > 0`, `extra_1v_genomes` and `extra_1v_filters` must be valid for reading
+///   `extra_1v_count` items; when `extra_multi_count > 0`, `extra_multi_hits` must be valid for
+///   reading `extra_multi_count` items.
+/// - Optional `base_f1` and `opts`, if non-null, must be valid for reading one value.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_with_buckets_ex(
     base_g1: *const SidGenome,
@@ -856,6 +945,16 @@ pub unsafe extern "C" fn chipforge_refine_cross_sid_variants_with_buckets_ex(
 /// GPU-native scalar loss batching for 1-layer 1V tiers and Rayon parallelism for multi-layer/ensemble tiers.
 /// Output `out_losses` has row-major length `num_tiers * num_targets` (`out_losses[tier * num_targets + target]`),
 /// with `-1.0` marking any invalid tier/target entry. Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `target_num_samples` and optional `target_brightness` must be valid for reading `num_targets` items.
+/// - `target_ref_wavs`, `target_ref_lens`, and `target_samples` must be valid for reading the summed
+///   `total_target_samples` entries, with each `target_ref_wavs[i]` valid for `target_ref_lens[i]` `f32`s.
+/// - `tier_layer_counts` and optional `tier_voices_modes` must be valid for reading `num_tiers` items.
+/// - `tier_genomes` and optional `tier_filters`, `tier_detunes_cents`, `tier_layer_vols` must be valid
+///   for reading `num_tiers * 3` items.
+/// - `out_losses` must be valid for writing `num_tiers * num_targets` `f32` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_eval_cross_matrix_batch_ex(
     target_ref_wavs: *const *const f32,
@@ -928,7 +1027,8 @@ pub unsafe extern "C" fn chipforge_eval_cross_matrix_batch_ex(
             };
             out_slice.fill(-1.0);
 
-            let mut target_slices: Vec<Option<(&[NoteSample], Vec<&[f32]>, f32)>> =
+            type TargetSampleSlice<'a> = (&'a [NoteSample], Vec<&'a [f32]>, f32);
+            let mut target_slices: Vec<Option<TargetSampleSlice<'_>>> =
                 Vec::with_capacity(num_targets);
             let mut offset = 0usize;
             for (m_idx, &cnt) in t_counts.iter().enumerate() {
@@ -959,7 +1059,8 @@ pub unsafe extern "C" fn chipforge_eval_cross_matrix_batch_ex(
             }
 
             let align = enable_onset_align != 0;
-            let prepared_targets: Vec<Option<(&[NoteSample], Vec<AudioFeatures>, f32)>> =
+            type PreparedTarget<'a> = (&'a [NoteSample], Vec<AudioFeatures>, f32);
+            let prepared_targets: Vec<Option<PreparedTarget<'_>>> =
                 target_slices
                     .into_par_iter()
                     .map(|opt| {
@@ -978,8 +1079,8 @@ pub unsafe extern "C" fn chipforge_eval_cross_matrix_batch_ex(
             let aa_decim = enable_aa_decimation != 0;
             let use_par = autotune::use_rayon_parallel();
 
-            let all_tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> = (0
-                ..num_tiers)
+            type TierSpec<'a> = (Vec<super::LayerTuple<'a>>, i32);
+            let all_tier_specs: Vec<TierSpec<'_>> = (0..num_tiers)
                 .map(|n_idx| {
                     let lc = l_counts[n_idx] as usize;
                     if lc == 0 || lc > 3 {
@@ -1027,6 +1128,13 @@ pub unsafe extern "C" fn chipforge_eval_cross_matrix_batch_ex(
 /// Evaluates a grid of `FilterSpec` candidates in parallel using `rayon`.
 /// `genomes` may have length `1` (shared across all samples) or `num_samples`.
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wavs`, `ref_lens`, and `samples` must be valid for reading `num_samples` items, with each
+///   `ref_wavs[i]` valid for reading `ref_lens[i]` `f32` samples.
+/// - `genomes` must be valid for reading `num_genomes` items; `filters` for `num_filters` items.
+/// - `out_losses` must be valid for writing `num_filters` `f32` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_eval_filter_grid(
     ref_wavs: *const *const f32,
@@ -1089,6 +1197,12 @@ pub unsafe extern "C" fn chipforge_eval_filter_grid(
 
 /// Refines legato retrigger behavior (No-HR `0x81`/`0x82` LFSR-safe `D <= R <= A` vs HR `0x02`)
 /// using stateful 3-note sequence synthesis. Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wav` must be valid for reading `ref_len` `f32` samples.
+/// - `sample`, `genome`, and `out_genome` must be non-null, aligned, and valid for reading/writing
+///   one value; optional `filter`, if non-null, must be valid for reading one `FilterSpec`.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_refine_legato_retrigger(
     ref_wav: *const f32,
@@ -1124,10 +1238,12 @@ pub unsafe extern "C" fn chipforge_refine_legato_retrigger(
                 samp,
                 g,
                 f_opt,
-                sample_rate,
-                is_6581 != 0,
-                multispeed,
-                brightness,
+                LegatoRetriggerConfig {
+                    sample_rate,
+                    is_6581: is_6581 != 0,
+                    multispeed,
+                    brightness,
+                },
             );
             0
         }),
@@ -1135,6 +1251,10 @@ pub unsafe extern "C" fn chipforge_refine_legato_retrigger(
 }
 
 /// Applies pitch-relative filter keytracking to a GT2 cutoff byte using cached 8580/6581 LUTs.
+///
+/// # Safety
+///
+/// - Pure value computation; no pointer preconditions.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_apply_filter_keytrack(
     cutoff: u8,

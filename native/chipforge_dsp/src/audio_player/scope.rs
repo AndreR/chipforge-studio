@@ -408,8 +408,8 @@ fn compute_windowed_log_spectrum_bins(
                 let k0 = (fk0.floor() as usize).clamp(1, max_k);
                 let k1 = (fk1.ceil() as usize).clamp(k0 + 1, s.spectrum.len());
                 let mut peak = 0.0_f32;
-                for k in k0..k1 {
-                    let m = s.spectrum[k].norm() / norm_div;
+                for &c in &s.spectrum[k0..k1] {
+                    let m = c.norm() / norm_div;
                     if m > peak {
                         peak = m;
                     }

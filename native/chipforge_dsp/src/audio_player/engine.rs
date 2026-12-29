@@ -478,9 +478,9 @@ impl AudioData {
                 let mut yl = 0.0_f32;
                 let mut yr = 0.0_f32;
                 let mut has_any = false;
-                for v in 0..max_v {
-                    if (mute_mask & (1 << v)) == 0 && !p.voice_mix_mono[v].is_empty() {
-                        let s = p.voice_mix_mono[v]
+                for (v, voice_buf) in p.voice_mix_mono.iter().take(max_v).enumerate() {
+                    if (mute_mask & (1 << v)) == 0 && !voice_buf.is_empty() {
+                        let s = voice_buf
                             .get(frame_idx)
                             .map(|a| a.load(Ordering::Relaxed))
                             .unwrap_or(0) as f32
@@ -504,7 +504,7 @@ impl AudioData {
                 if active_voices == 0 {
                     return (0.0, 0.0);
                 }
-                let n_sids = (active_voices.clamp(1, MAX_SCOPE_VOICES) + 2) / 3;
+                let n_sids = active_voices.clamp(1, MAX_SCOPE_VOICES).div_ceil(3);
                 let chip_scale = compute_chip_scale(n_sids, stereo_mode);
                 let mut yl = 0.0_f32;
                 let mut yr = 0.0_f32;
@@ -659,17 +659,19 @@ pub(super) struct LiveRing {
     pub(super) active: bool,
 }
 
+pub(super) struct LiveNotesOnCmd {
+    pub(super) notes: [SidPreviewNote; 6],
+    pub(super) inst_ids: [u16; 6],
+    pub(super) count: usize,
+    pub(super) key_pitch: i32,
+    pub(super) velocity: f32,
+    pub(super) is_6581: bool,
+    pub(super) multispeed: i32,
+    pub(super) auto_release_sec: f32,
+}
+
 pub(super) enum LiveSynthCmd {
-    NotesOn {
-        notes: [SidPreviewNote; 6],
-        inst_ids: [u16; 6],
-        count: usize,
-        key_pitch: i32,
-        velocity: f32,
-        is_6581: bool,
-        multispeed: i32,
-        auto_release_sec: f32,
-    },
+    NotesOn(Box<LiveNotesOnCmd>),
     UpdateParams {
         inst_id: u16,
         patch: SidSynthPatch,
@@ -686,25 +688,18 @@ pub(super) enum LiveSynthCmd {
 
 pub(super) fn apply_live_synth_cmd(live_synth: &mut LiveSidSynth, cmd: LiveSynthCmd) {
     match cmd {
-        LiveSynthCmd::NotesOn {
-            notes,
-            inst_ids,
-            count,
-            key_pitch,
-            velocity,
-            is_6581,
-            multispeed,
-            auto_release_sec,
-        } => {
-            let n = count.min(notes.len());
+        LiveSynthCmd::NotesOn(cmd) => {
+            let n = cmd.count.min(cmd.notes.len());
             live_synth.notes_on(
-                &notes[..n],
-                &inst_ids[..n],
-                key_pitch,
-                velocity,
-                is_6581,
-                multispeed,
-                auto_release_sec,
+                &cmd.notes[..n],
+                &cmd.inst_ids[..n],
+                crate::live_synth::LiveNotesOnConfig {
+                    key_pitch: cmd.key_pitch,
+                    velocity: cmd.velocity,
+                    is_6581: cmd.is_6581,
+                    multispeed: cmd.multispeed,
+                    auto_release_sec: cmd.auto_release_sec,
+                },
             );
         }
         LiveSynthCmd::UpdateParams { inst_id, patch } => {
@@ -722,10 +717,12 @@ pub(super) fn apply_live_synth_cmd(live_synth: &mut LiveSidSynth, cmd: LiveSynth
     }
 }
 
-static LIVE_CMD_CH: LazyLock<(
+type LiveCmdChannel = (
     std::sync::mpsc::SyncSender<LiveSynthCmd>,
     Mutex<Option<std::sync::mpsc::Receiver<LiveSynthCmd>>>,
-)> = LazyLock::new(|| {
+);
+
+static LIVE_CMD_CH: LazyLock<LiveCmdChannel> = LazyLock::new(|| {
     let (tx, rx) = std::sync::mpsc::sync_channel(LIVE_CMD_CAP);
     (tx, Mutex::new(Some(rx)))
 });
@@ -770,7 +767,7 @@ pub fn live_notes_on(
     let mut id_buf = [0u16; 6];
     let id_count = count.min(inst_ids.len());
     id_buf[..id_count].copy_from_slice(&inst_ids[..id_count]);
-    let _ = LIVE_CMD_CH.0.try_send(LiveSynthCmd::NotesOn {
+    let _ = LIVE_CMD_CH.0.try_send(LiveSynthCmd::NotesOn(Box::new(LiveNotesOnCmd {
         notes: buf,
         inst_ids: id_buf,
         count,
@@ -779,7 +776,7 @@ pub fn live_notes_on(
         is_6581,
         multispeed,
         auto_release_sec,
-    });
+    })));
 }
 
 pub fn live_update_params(inst_id: u16, patch: &SidSynthPatch) {
@@ -1686,10 +1683,6 @@ pub fn audio_status() -> AudioStatus {
     }
 }
 
-/// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins around the current playhead
-/// (or from the live keyboard synth ring buffer when auditioning).
-
-/// Exports the currently loaded stereo PCM buffer as a 16-bit PCM WAV file.
 /// Exports the currently loaded stereo PCM buffer as a 16-bit PCM WAV file.
 pub fn export_current_wav(path: &str) -> Result<(), String> {
     let data = PLAYER

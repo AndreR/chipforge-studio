@@ -72,7 +72,7 @@ pub(super) fn optimize_drum_patch_core(
         gate_long,
         gate_short,
         n_target,
-        &ref_feat,
+        ref_feat,
         &renderer,
     );
 
@@ -95,14 +95,14 @@ pub(super) fn optimize_drum_patch_core(
         gate_long,
         gate_short,
         n_target,
-        &ref_feat,
+        ref_feat,
         &renderer,
         use_par,
     );
 
     let mut scored: Vec<(f32, usize, SidGenome)> = coarse_losses
         .into_iter()
-        .zip(coarse_cands.into_iter())
+        .zip(coarse_cands)
         .enumerate()
         .map(|(idx, (lv, g))| (lv, idx, g))
         .collect();
@@ -136,10 +136,10 @@ pub(super) fn optimize_drum_patch_core(
             })
             .collect();
         for (lv, tg) in eval_drum_cands(
-            &d_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+            &d_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
         )
         .into_iter()
-        .zip(d_cands.into_iter())
+        .zip(d_cands)
         {
             if lv < cur_loss {
                 cur_loss = lv;
@@ -158,10 +158,10 @@ pub(super) fn optimize_drum_patch_core(
             })
             .collect();
         for (lv, tg) in eval_drum_cands(
-            &s_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+            &s_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
         )
         .into_iter()
-        .zip(s_cands.into_iter())
+        .zip(s_cands)
         {
             if lv < cur_loss {
                 cur_loss = lv;
@@ -180,10 +180,10 @@ pub(super) fn optimize_drum_patch_core(
             })
             .collect();
         for (lv, tg) in eval_drum_cands(
-            &r_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+            &r_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
         )
         .into_iter()
-        .zip(r_cands.into_iter())
+        .zip(r_cands)
         {
             if lv < cur_loss {
                 cur_loss = lv;
@@ -210,10 +210,10 @@ pub(super) fn optimize_drum_patch_core(
                         }
                     }
                     for (lv, tg) in eval_drum_cands(
-                        &p_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                        &p_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
                     )
                     .into_iter()
-                    .zip(p_cands.into_iter())
+                    .zip(p_cands)
                     {
                         if lv < cur_loss {
                             cur_loss = lv;
@@ -240,10 +240,10 @@ pub(super) fn optimize_drum_patch_core(
                 n_cands.push(tg);
             }
             for (lv, tg) in eval_drum_cands(
-                &n_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                &n_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
             )
             .into_iter()
-            .zip(n_cands.into_iter())
+            .zip(n_cands)
             {
                 if lv < cur_loss {
                     cur_loss = lv;
@@ -279,10 +279,10 @@ pub(super) fn optimize_drum_patch_core(
                 w_cands.push(tg);
             }
             for (lv, tg) in eval_drum_cands(
-                &w_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                &w_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
             )
             .into_iter()
-            .zip(w_cands.into_iter())
+            .zip(w_cands)
             {
                 if lv < cur_loss {
                     cur_loss = lv;
@@ -317,10 +317,10 @@ pub(super) fn optimize_drum_patch_core(
                 pw_cands.push(tg);
             }
             for (lv, tg) in eval_drum_cands(
-                &pw_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                &pw_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
             )
             .into_iter()
-            .zip(pw_cands.into_iter())
+            .zip(pw_cands)
             {
                 if lv < cur_loss {
                     cur_loss = lv;
@@ -358,10 +358,10 @@ pub(super) fn optimize_drum_patch_core(
             }
             if !ins_cands.is_empty() {
                 for (lv, tg) in eval_drum_cands(
-                    &ins_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                    &ins_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
                 )
                 .into_iter()
-                .zip(ins_cands.into_iter())
+                .zip(ins_cands)
                 {
                     if lv < cur_loss {
                         cur_loss = lv;
@@ -388,10 +388,10 @@ pub(super) fn optimize_drum_patch_core(
                     .collect();
                 if !d_cands.is_empty() {
                     for (lv, tg) in eval_drum_cands(
-                        &d_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                        &d_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
                     )
                     .into_iter()
-                    .zip(d_cands.into_iter())
+                    .zip(d_cands)
                     {
                         if lv < cur_loss {
                             cur_loss = lv;
@@ -428,10 +428,10 @@ pub(super) fn optimize_drum_patch_core(
                     .collect();
                 if !shim_cands.is_empty() {
                     for (lv, tg) in eval_drum_cands(
-                        &shim_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                        &shim_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
                     )
                     .into_iter()
-                    .zip(shim_cands.into_iter())
+                    .zip(shim_cands)
                     {
                         if lv < cur_loss {
                             cur_loss = lv;
@@ -459,10 +459,10 @@ pub(super) fn optimize_drum_patch_core(
                 }
             }
             for (lv, tg) in eval_drum_cands(
-                &nudge_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                &nudge_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
             )
             .into_iter()
-            .zip(nudge_cands.into_iter())
+            .zip(nudge_cands)
             {
                 if lv < cur_loss {
                     cur_loss = lv;
@@ -505,10 +505,10 @@ pub(super) fn optimize_drum_patch_core(
                 f6_cands.push(tg);
             }
             for (lv, tg) in eval_drum_cands(
-                &f6_cands, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                &f6_cands, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
             )
             .into_iter()
-            .zip(f6_cands.into_iter())
+            .zip(f6_cands)
             {
                 if lv < cur_loss {
                     cur_loss = lv;
@@ -581,7 +581,7 @@ pub(super) fn optimize_drum_patch_core(
                 continue;
             }
             let lv = eval_drum_dual_gate(
-                &tg, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
+                &tg, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer,
             );
             let temp = (0.12 * (1.0 - (step as f32) / (max_steps.max(1) as f32))).max(0.01);
             let delta = lv - cur_sa_l;
@@ -708,7 +708,7 @@ pub(super) fn optimize_drum_patch_core(
         gate_long,
         gate_short,
         n_target,
-        &ref_feat,
+        ref_feat,
         &renderer,
         use_par,
     );
@@ -724,7 +724,7 @@ pub(super) fn optimize_drum_patch_core(
             gate_long,
             gate_short,
             n_target,
-            &ref_feat,
+            ref_feat,
             &renderer,
             use_par,
             false,
@@ -756,10 +756,10 @@ pub(super) fn optimize_drum_patch_core(
             })
             .collect();
         for (lv, tg) in eval_drum_cands(
-            &r_cands, f_snap.as_ref(), eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+            &r_cands, f_snap.as_ref(), eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
         )
         .into_iter()
-        .zip(r_cands.into_iter())
+        .zip(r_cands)
         {
             if lv < cur_loss {
                 cur_loss = lv;
@@ -788,10 +788,10 @@ pub(super) fn optimize_drum_patch_core(
         }
         if !sr_cands.is_empty() {
             for (lv, tg) in eval_drum_cands(
-                &sr_cands, f_snap.as_ref(), eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                &sr_cands, f_snap.as_ref(), eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
             )
             .into_iter()
-            .zip(sr_cands.into_iter())
+            .zip(sr_cands)
             {
                 if lv < cur_loss {
                     cur_loss = lv;
@@ -811,10 +811,10 @@ pub(super) fn optimize_drum_patch_core(
             })
             .collect();
         for (lv, tg) in eval_drum_cands(
-            &r_cands2, f_snap.as_ref(), eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+            &r_cands2, f_snap.as_ref(), eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
         )
         .into_iter()
-        .zip(r_cands2.into_iter())
+        .zip(r_cands2)
         {
             if lv < cur_loss {
                 cur_loss = lv;
@@ -851,7 +851,7 @@ pub(super) fn optimize_drum_patch_core(
         }
         if !oct_cands.is_empty() {
             for (lv, tg) in eval_drum_cands(
-                &oct_cands, f_snap.as_ref(), eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+                &oct_cands, f_snap.as_ref(), eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
             )
             .into_iter()
             .zip(oct_cands.iter().copied())
@@ -871,7 +871,7 @@ pub(super) fn optimize_drum_patch_core(
                 gate_long,
                 gate_short,
                 n_target,
-                &ref_feat,
+                ref_feat,
                 &renderer,
                 use_par,
             );
@@ -888,7 +888,7 @@ pub(super) fn optimize_drum_patch_core(
                     gate_long,
                     gate_short,
                     n_target,
-                    &ref_feat,
+                    ref_feat,
                     &renderer,
                     use_par,
                     true,
@@ -898,7 +898,7 @@ pub(super) fn optimize_drum_patch_core(
 
         refine_drum_soft_attack_and_arcs(
             &mut cur_g, &mut cur_f, &mut cur_loss, &filter_grid, eff_pitch, ms, gt_hr,
-            gate_long, gate_short, n_target, &ref_feat, &renderer, use_par,
+            gate_long, gate_short, n_target, ref_feat, &renderer, use_par,
         );
 
         // R4. Joint (Genome, FilterSpec) Simulated Annealing with structural WT mutations
@@ -1052,7 +1052,7 @@ pub(super) fn optimize_drum_patch_core(
             }
             let rf_opt = if rf.filt_enabled != 0 { Some(&rf) } else { None };
             let r_loss = eval_drum_dual_gate(
-                &rg, rf_opt, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
+                &rg, rf_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer,
             );
             let mut local_best_loss = init_r4_loss;
             let mut local_best_g = init_r4_g;
@@ -1127,7 +1127,7 @@ pub(super) fn optimize_drum_patch_core(
                         sanitize_drum_filter(&mut new_f);
                         let nf_opt = if new_f.filt_enabled != 0 { Some(&new_f) } else { None };
                         let new_l = eval_drum_dual_gate(
-                            &new_g, nf_opt, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
+                            &new_g, nf_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer,
                         );
                         st.rg = new_g;
                         st.rf = new_f;
@@ -1308,7 +1308,7 @@ pub(super) fn optimize_drum_patch_core(
                     } else {
                         let tf_opt = if tf.filt_enabled != 0 { Some(&tf) } else { None };
                         let lv = eval_drum_dual_gate(
-                            &tg, tf_opt, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
+                            &tg, tf_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer,
                         );
                         let frac = (step_idx as f32) / (sa_steps.max(1) as f32);
                         let temp_start = (st.local_best_loss * 0.08).clamp(0.14, 0.28);
@@ -1399,7 +1399,7 @@ pub(super) fn optimize_drum_patch_core(
         // Verify filter still improves over dry on final rescued winner by >= 0.02
         if cur_f.filt_enabled != 0 {
             let dry_check = eval_drum_dual_gate(
-                &cur_g, None, eff_pitch, gate_long, gate_short, n_target, &ref_feat, &renderer,
+                &cur_g, None, eff_pitch, gate_long, gate_short, n_target, ref_feat, &renderer,
             );
             if cur_loss > dry_check - 0.02 {
                 cur_f = FilterSpec::default();
@@ -1421,7 +1421,7 @@ pub(super) fn optimize_drum_patch_core(
         gate_long,
         gate_short,
         n_target,
-        &ref_feat,
+        ref_feat,
         &renderer,
         use_par,
     );
@@ -1732,7 +1732,7 @@ fn compass_guided_polish_drum(
         if cands.is_empty() {
             break;
         }
-        let eval_pair = |&(ref tg, ref tf): &(SidGenome, FilterSpec)| {
+        let eval_pair = |(tg, tf): &(SidGenome, FilterSpec)| {
             let tf_opt = (tf.filt_enabled != 0).then_some(tf);
             eval_drum_dual_gate(
                 tg, tf_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer,
@@ -1745,7 +1745,7 @@ fn compass_guided_polish_drum(
         };
         let mut iter_best = *cur_loss;
         let mut best_pair: Option<(SidGenome, FilterSpec)> = None;
-        for (lv, pair) in losses.into_iter().zip(cands.into_iter()) {
+        for (lv, pair) in losses.into_iter().zip(cands) {
             if lv < iter_best - 1e-4 {
                 iter_best = lv;
                 best_pair = Some(pair);
@@ -1790,7 +1790,6 @@ fn compass_guided_polish_drum(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn refine_drum_soft_attack_and_arcs(
     cur_g: &mut SidGenome,
     cur_f: &mut FilterSpec,
@@ -1827,7 +1826,7 @@ fn refine_drum_soft_attack_and_arcs(
                 &a_cands, f_snap_r3.as_ref(), eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer, use_par,
             )
             .into_iter()
-            .zip(a_cands.into_iter())
+            .zip(a_cands)
             {
                 if lv < cur_loss_val {
                     cur_loss_val = lv;
@@ -1945,7 +1944,7 @@ fn refine_drum_soft_attack_and_arcs(
         );
         let mut swell_ranked: Vec<(f32, usize, SidGenome)> = swell_losses
             .into_iter()
-            .zip(swell_cands.into_iter())
+            .zip(swell_cands)
             .enumerate()
             .map(|(i, (l, g))| (l, i, g))
             .collect();
@@ -2015,10 +2014,7 @@ fn polish_drum_filter_spec_dry_cached(
         let same_gate = drum_dual_gate_identical(best_fg, gate_long, gate_short);
         let (dry_long, nf_long, t0_long, _) = renderer.synthesize_prefilter_dry_with_len_ex(
             best_fg,
-            eff_pitch,
-            gate_long,
-            1.0,
-            1,
+            crate::sid_model::SynthNoteParams::new(eff_pitch, gate_long, 1.0, 1),
             true,
             aa_decim,
             Some(target_sec + 0.025),
@@ -2028,10 +2024,7 @@ fn polish_drum_filter_spec_dry_cached(
         } else {
             renderer.synthesize_prefilter_dry_with_len_ex(
                 best_fg,
-                eff_pitch,
-                gate_short,
-                1.0,
-                1,
+                crate::sid_model::SynthNoteParams::new(eff_pitch, gate_short, 1.0, 1),
                 true,
                 aa_decim,
                 Some(target_sec + 0.025),
@@ -2109,7 +2102,7 @@ fn polish_drum_filter_spec_dry_cached(
             if !cut_cands.is_empty() {
                 for (lv, fspec) in eval_filter_batch(&cut_cands)
                     .into_iter()
-                    .zip(cut_cands.into_iter())
+                    .zip(cut_cands)
                 {
                     if lv < *best_fl {
                         *best_fl = lv;
@@ -2132,7 +2125,7 @@ fn polish_drum_filter_spec_dry_cached(
         if !res_cands.is_empty() {
             for (lv, fspec) in eval_filter_batch(&res_cands)
                 .into_iter()
-                .zip(res_cands.into_iter())
+                .zip(res_cands)
             {
                 if lv < *best_fl {
                     *best_fl = lv;
@@ -2156,7 +2149,7 @@ fn polish_drum_filter_spec_dry_cached(
                 if !env_start_cands.is_empty() {
                     for (lv, fspec) in eval_filter_batch(&env_start_cands)
                         .into_iter()
-                        .zip(env_start_cands.into_iter())
+                        .zip(env_start_cands)
                     {
                         if lv < *best_fl {
                             *best_fl = lv;
@@ -2182,7 +2175,7 @@ fn polish_drum_filter_spec_dry_cached(
             if !step_cands.is_empty() {
                 for (lv, fspec) in eval_filter_batch(&step_cands)
                     .into_iter()
-                    .zip(step_cands.into_iter())
+                    .zip(step_cands)
                 {
                     if lv < *best_fl {
                         *best_fl = lv;
@@ -2206,7 +2199,7 @@ fn polish_drum_filter_spec_dry_cached(
             if !tick_cands.is_empty() {
                 for (lv, fspec) in eval_filter_batch(&tick_cands)
                     .into_iter()
-                    .zip(tick_cands.into_iter())
+                    .zip(tick_cands)
                 {
                     if lv < *best_fl {
                         *best_fl = lv;
@@ -2249,7 +2242,7 @@ fn polish_drum_genome_adsr_and_pw(
                 &a_cands, f_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer, use_par,
             )
             .into_iter()
-            .zip(a_cands.into_iter())
+            .zip(a_cands)
             {
                 if lv < *best_fl {
                     *best_fl = lv;
@@ -2274,7 +2267,7 @@ fn polish_drum_genome_adsr_and_pw(
             &d_cands, f_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer, use_par,
         )
         .into_iter()
-        .zip(d_cands.into_iter())
+        .zip(d_cands)
         {
             if lv < *best_fl {
                 *best_fl = lv;
@@ -2298,7 +2291,7 @@ fn polish_drum_genome_adsr_and_pw(
             &s_cands, f_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer, use_par,
         )
         .into_iter()
-        .zip(s_cands.into_iter())
+        .zip(s_cands)
         {
             if lv < *best_fl {
                 *best_fl = lv;
@@ -2322,7 +2315,7 @@ fn polish_drum_genome_adsr_and_pw(
             &r_cands, f_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer, use_par,
         )
         .into_iter()
-        .zip(r_cands.into_iter())
+        .zip(r_cands)
         {
             if lv < *best_fl {
                 *best_fl = lv;
@@ -2347,7 +2340,7 @@ fn polish_drum_genome_adsr_and_pw(
                     &pw_cands, f_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer, use_par,
                 )
                 .into_iter()
-                .zip(pw_cands.into_iter())
+                .zip(pw_cands)
                 {
                     if lv < *best_fl {
                         *best_fl = lv;
@@ -2402,7 +2395,7 @@ fn polish_drum_genome_wt_and_mode(
                         &note_cands, f_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer, use_par,
                     )
                     .into_iter()
-                    .zip(note_cands.into_iter())
+                    .zip(note_cands)
                     {
                         if lv < *best_fl {
                             *best_fl = lv;
@@ -2425,7 +2418,7 @@ fn polish_drum_genome_wt_and_mode(
                 &wave_cands, f_opt, eff_pitch, gate_long, gate_short, n_target, ref_feat, renderer, use_par,
             )
             .into_iter()
-            .zip(wave_cands.into_iter())
+            .zip(wave_cands)
             {
                 if lv < *best_fl {
                     *best_fl = lv;
@@ -2449,10 +2442,7 @@ fn polish_drum_genome_wt_and_mode(
             let same_gate = drum_dual_gate_identical(best_fg, gate_long, gate_short);
             let (dry_long, nf_long, t0_long, _) = renderer.synthesize_prefilter_dry_with_len_ex(
                 best_fg,
-                eff_pitch,
-                gate_long,
-                1.0,
-                1,
+                crate::sid_model::SynthNoteParams::new(eff_pitch, gate_long, 1.0, 1),
                 true,
                 aa_decim,
                 Some(target_sec + 0.025),
@@ -2462,10 +2452,7 @@ fn polish_drum_genome_wt_and_mode(
             } else {
                 renderer.synthesize_prefilter_dry_with_len_ex(
                     best_fg,
-                    eff_pitch,
-                    gate_short,
-                    1.0,
-                    1,
+                    crate::sid_model::SynthNoteParams::new(eff_pitch, gate_short, 1.0, 1),
                     true,
                     aa_decim,
                     Some(target_sec + 0.025),
@@ -2522,7 +2509,7 @@ fn polish_drum_genome_wt_and_mode(
             } else {
                 mode_cands.iter().map(eval_mode).collect()
             };
-            for (lv, f) in mode_losses.into_iter().zip(mode_cands.into_iter()) {
+            for (lv, f) in mode_losses.into_iter().zip(mode_cands) {
                 if lv < *best_fl {
                     *best_fl = lv;
                     *best_ff = f;

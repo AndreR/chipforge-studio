@@ -29,12 +29,13 @@ pub(super) fn select_low_res_filter_candidate_idx(cands: &[(f32, FilterSpec)]) -
 /// optionally falling back to `secondary` (unverified screening candidates) only when `primary`
 /// contains no low-resonance/inactive candidate.
 /// Preserves:
+///
 /// 1. best overall seed at index 0,
 /// 2. distinct complementary roles,
 /// 3. at least one detuned seed (`|detune_cents| > 0.5`) when `limit >= 2`,
 /// 4. at least one low-resonance/inactive filter seed when `limit >= 3` without evicting the sole detuned seed.
+///
 /// Returns `(seeds, used_secondary_ranked_idx)`.
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_ranked_and_polish_cross_sid_layer(
     library: &[CrossSidCandGroup],
@@ -386,8 +387,7 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
     for (a_idx, &(_, _, _, fixed_gain_sum, primary_g1, grp_limit, _)) in anchors.iter().enumerate() {
         let task_lim = prefix_task_ends[grp_limit.min(library.len())];
         let mut ranges = Vec::with_capacity(task_lim);
-        for t_idx in 0..task_lim {
-            let (g_idx, _) = tasks[t_idx];
+        for (t_idx, &(g_idx, _)) in tasks.iter().take(task_lim).enumerate() {
             let vols = library[g_idx].cand_vols;
             let cand_start = mix_genomes.len();
             for &v in vols {
@@ -522,7 +522,7 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
         use_par,
         false,
     ) {
-        for ((a_idx, c_idx), fl) in verify_coords.into_iter().zip(f2_losses.into_iter()) {
+        for ((a_idx, c_idx), fl) in verify_coords.into_iter().zip(f2_losses) {
             top6_per_anchor[a_idx][c_idx].0 = fl;
         }
     } else {
@@ -570,8 +570,8 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
         .unwrap_or(f32::INFINITY);
     let mut best_sec_idx: Option<usize> = None;
     let mut best_sec_l = f32::INFINITY;
-    for a_idx in 1..top6_per_anchor.len() {
-        if let Some(first) = top6_per_anchor[a_idx].first() {
+    for (a_idx, top6) in top6_per_anchor.iter().enumerate().skip(1) {
+        if let Some(first) = top6.first() {
             if first.0 <= primary_best_l + 0.10 && first.0 < best_sec_l {
                 best_sec_l = first.0;
                 best_sec_idx = Some(a_idx);
@@ -583,8 +583,7 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
         (f32::INFINITY, SidGenome::default(), FilterSpec::default(), 0.0f32, 15u8);
         anchors.len()
     ];
-    let mut polish_groups: Vec<(&[Vec<f32>], &[f32], &[f32], f32, &SidGenome, Option<(u8, u8, u8)>)> =
-        Vec::new();
+    let mut polish_groups: Vec<CrossSidPolishGroup<'_>> = Vec::new();
     let mut polish_seeds_by_group: Vec<Vec<(f32, SidGenome, FilterSpec, f32, u8)>> = Vec::new();
     let mut polish_anchor_indices: Vec<usize> = Vec::new();
 
@@ -621,28 +620,52 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
             renderer,
             opts,
         );
-        for (a_idx, res) in polish_anchor_indices.into_iter().zip(polished.into_iter()) {
+        for (a_idx, res) in polish_anchor_indices.into_iter().zip(polished) {
             results[a_idx] = res;
         }
     }
     Some(results)
 }
 
+pub(super) struct CrossSidFixedAnchor<'a> {
+    pub(super) fixed_sum_wavs: &'a [Vec<f32>],
+    pub(super) fixed_peaks: &'a [f32],
+    pub(super) fixed_raw_peaks: &'a [f32],
+    pub(super) fixed_gain_sum: f32,
+}
+
+pub(super) struct CrossSidEvalEnv<'a> {
+    pub(super) samples: &'a [NoteSample],
+    pub(super) ref_feats: &'a [AudioFeatures],
+    pub(super) multispeed: i32,
+    pub(super) brightness: f32,
+    pub(super) renderer: &'a FastGt2SidRenderer,
+    pub(super) opts: &'a SearchOptions,
+}
+
+type DryCacheSample = (Vec<f32>, usize, bool, f32);
+
 pub(super) fn screen_and_polish_cross_sid_layer(
     library: &[CrossSidCandGroup],
-    fixed_sum_wavs: &[Vec<f32>],
-    fixed_peaks: &[f32],
-    fixed_raw_peaks: &[f32],
-    fixed_gain_sum: f32,
+    anchor: &CrossSidFixedAnchor<'_>,
     primary_g1: &SidGenome,
-    samples: &[NoteSample],
-    ref_feats: &[AudioFeatures],
-    multispeed: i32,
-    brightness: f32,
-    renderer: &FastGt2SidRenderer,
-    opts: &SearchOptions,
+    env: &CrossSidEvalEnv<'_>,
     subprog: Option<(u8, u8, u8)>,
 ) -> (f32, SidGenome, FilterSpec, f32, u8) {
+    let CrossSidFixedAnchor {
+        fixed_sum_wavs,
+        fixed_peaks,
+        fixed_raw_peaks,
+        fixed_gain_sum,
+    } = *anchor;
+    let CrossSidEvalEnv {
+        samples,
+        ref_feats,
+        multispeed,
+        brightness,
+        renderer,
+        opts,
+    } = *env;
     // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
     // final cross-layer evaluation still uses full AA when enabled.
     let aa_decim = false;
@@ -837,7 +860,7 @@ pub(super) fn screen_and_polish_cross_sid_layer(
                     })
                     .collect()
             };
-        let dry_caches: Vec<Vec<(Vec<f32>, usize, bool, f32)>> = if use_par {
+        let dry_caches: Vec<Vec<DryCacheSample>> = if use_par {
             library.par_iter().map(render_dry).collect()
         } else {
             library.iter().map(render_dry).collect()

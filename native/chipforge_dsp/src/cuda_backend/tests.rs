@@ -87,7 +87,7 @@ fn build_static_filter_frames(
     )
 }
 
-fn build_simple_genome_and_job(
+struct SimpleJobSpec<'a> {
     wave: u8,
     firstwave: u8,
     ad: u8,
@@ -96,28 +96,45 @@ fn build_simple_genome_and_job(
     midi_pitch: i32,
     gate_sec: f64,
     ring_mod_ratio: f32,
-    filter: Option<&FilterSpec>,
+    filter: Option<&'a FilterSpec>,
     is_6581: bool,
     trim_test_f0: bool,
-) -> (SidGenome, GpuNoteJob, usize) {
-    let mut g = SidGenome::default();
-    g.ad = ad;
-    g.sr = sr_adsr;
-    g.gatetimer = 0x02;
-    g.firstwave = firstwave;
-    g.role_ch = 0;
-    g.has_vib = 0;
-    g.vibdelay = 0;
-    g.wt_len = 1;
-    g.wt_loop = -1;
+}
+
+fn build_simple_genome_and_job(spec: SimpleJobSpec<'_>) -> (SidGenome, GpuNoteJob, usize) {
+    let SimpleJobSpec {
+        wave,
+        firstwave,
+        ad,
+        sr_adsr,
+        pw,
+        midi_pitch,
+        gate_sec,
+        ring_mod_ratio,
+        filter,
+        is_6581,
+        trim_test_f0,
+    } = spec;
+    let mut g = SidGenome {
+        ad,
+        sr: sr_adsr,
+        gatetimer: 0x02,
+        firstwave,
+        role_ch: 0,
+        has_vib: 0,
+        vibdelay: 0,
+        wt_len: 1,
+        wt_loop: -1,
+        pt_init: pw & 0x0FFF,
+        pt_att_ticks: 0,
+        pt_att_delta: 0,
+        pt_lfo_ticks: 0,
+        pt_lfo_speed: 0,
+        ring_mod_ratio,
+        ..SidGenome::default()
+    };
     g.wt_wave[0] = wave;
     g.wt_note[0] = 0x00;
-    g.pt_init = pw & 0x0FFF;
-    g.pt_att_ticks = 0;
-    g.pt_att_delta = 0;
-    g.pt_lfo_ticks = 0;
-    g.pt_lfo_speed = 0;
-    g.ring_mod_ratio = ring_mod_ratio;
 
     let total_sec = gate_sec + 0.45;
     let n_frames = ((total_sec * PAL_FPS).round() as usize).max(6);
@@ -136,12 +153,12 @@ fn build_simple_genome_and_job(
     let frame_ad = vec![ad; n_frames];
     let frame_sr = vec![sr_adsr; n_frames];
 
-    for f in 0..n_frames {
+    for (f, ctrl) in frame_ctrl.iter_mut().enumerate() {
         let gate_mask = if f >= gate_frames { 0xFEu8 } else { 0xFFu8 };
         if f == 0 && firstwave < 0xFE && firstwave > 0 {
-            frame_ctrl[f] = firstwave & gate_mask;
+            *ctrl = firstwave & gate_mask;
         } else {
-            frame_ctrl[f] = wave & gate_mask;
+            *ctrl = wave & gate_mask;
         }
     }
 
@@ -239,30 +256,26 @@ fn test_render_fused_batch_parity_8580_6581_sync_ringmod_aa() {
     let mut n_frames_common = 0usize;
 
     for &(_label, wave, fw, ad, sr_a, pw, pitch, rm, filt, trim_f0) in &cases_8580 {
-        let (g, job, nf) = build_simple_genome_and_job(
+        let (g, job, nf) = build_simple_genome_and_job(SimpleJobSpec {
             wave,
-            fw,
+            firstwave: fw,
             ad,
-            sr_a,
+            sr_adsr: sr_a,
             pw,
-            pitch,
+            midi_pitch: pitch,
             gate_sec,
-            rm,
-            filt.as_ref(),
-            false,
-            trim_f0,
-        );
+            ring_mod_ratio: rm,
+            filter: filt.as_ref(),
+            is_6581: false,
+            trim_test_f0: trim_f0,
+        });
         n_frames_common = nf;
         let (cpu_w, _) = cpu_8580.synthesize_genome_ex(
             &g,
-            pitch,
-            gate_sec,
-            1.0,
-            1,
+            crate::sid_model::SynthNoteParams::new(pitch, gate_sec, 1.0, 1),
             filt.as_ref(),
             trim_f0,
-            true,
-        );
+            true,);
         jobs_8580.push(job);
         cpu_wavs_8580.push(cpu_w);
     }
@@ -319,30 +332,26 @@ fn test_render_fused_batch_parity_8580_6581_sync_ringmod_aa() {
     let mut cpu_wavs_6581 = Vec::new();
 
     for &(_label, wave, fw, ad, sr_a, pw, pitch, rm, filt, trim_f0) in &cases_6581 {
-        let (g, job, nf) = build_simple_genome_and_job(
+        let (g, job, nf) = build_simple_genome_and_job(SimpleJobSpec {
             wave,
-            fw,
+            firstwave: fw,
             ad,
-            sr_a,
+            sr_adsr: sr_a,
             pw,
-            pitch,
+            midi_pitch: pitch,
             gate_sec,
-            rm,
-            filt.as_ref(),
-            true,
-            trim_f0,
-        );
+            ring_mod_ratio: rm,
+            filter: filt.as_ref(),
+            is_6581: true,
+            trim_test_f0: trim_f0,
+        });
         assert_eq!(nf, n_frames_common);
         let (cpu_w, _) = cpu_6581.synthesize_genome_ex(
             &g,
-            pitch,
-            gate_sec,
-            1.0,
-            1,
+            crate::sid_model::SynthNoteParams::new(pitch, gate_sec, 1.0, 1),
             filt.as_ref(),
             trim_f0,
-            true,
-        );
+            true,);
         jobs_6581.push(job);
         cpu_wavs_6581.push(cpu_w);
     }
@@ -373,29 +382,25 @@ fn test_render_fused_batch_parity_8580_6581_sync_ringmod_aa() {
     // 3. Non-AA mode (22050 Hz, aa_decimation = false)
     let cpu_22k = FastGt2SidRenderer::new(22_050, false, 1);
     let n_out_22k = n_frames_common * cpu_22k.samples_per_frame;
-    let (g_22k, job_22k, _) = build_simple_genome_and_job(
-        0x57,
-        0xFF,
-        0x0A,
-        0x48,
-        0x0480,
-        60,
+    let (g_22k, job_22k, _) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x57,
+        firstwave: 0xFF,
+        ad: 0x0A,
+        sr_adsr: 0x48,
+        pw: 0x0480,
+        midi_pitch: 60,
         gate_sec,
-        1.498,
-        Some(&f_bp_lp),
-        false,
-        false,
-    );
+        ring_mod_ratio: 1.498,
+        filter: Some(&f_bp_lp),
+        is_6581: false,
+        trim_test_f0: false,
+    });
     let (cpu_w_22k, _) = cpu_22k.synthesize_genome_ex(
         &g_22k,
-        60,
-        gate_sec,
-        1.0,
-        1,
+        crate::sid_model::SynthNoteParams::new(60, gate_sec, 1.0, 1),
         Some(&f_bp_lp),
         false,
-        false,
-    );
+        false,);
     let (gpu_w_22k, _, _) = eng
         .render_fused_batch(
             &[job_22k],
@@ -425,8 +430,10 @@ fn test_render_multistage_pt_ft_parity_cpu_gpu() {
     let sample_rate = 48_000u32;
     let renderer = FastGt2SidRenderer::new(sample_rate, false, 1);
 
-    let mut g = SidGenome::default();
-    g.wt_len = 1;
+    let mut g = SidGenome {
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     g.wt_wave[0] = 0x41;
     g.firstwave = 0xFF;
     g.pt_len = 4;
@@ -437,10 +444,12 @@ fn test_render_multistage_pt_ft_parity_cpu_gpu() {
     g.pt_l[2] = 0x82; g.pt_r[2] = 0x00;
     g.pt_l[3] = 6;    g.pt_r[3] = (-12i8) as u8;
 
-    let mut fs = FilterSpec::default();
-    fs.filt_enabled = 1;
-    fs.ft_len = 5;
-    fs.ft_loop = -1;
+    let mut fs = FilterSpec {
+        filt_enabled: 1,
+        ft_len: 5,
+        ft_loop: -1,
+        ..FilterSpec::default()
+    };
     // LP(res=4) cutoff 0x90 -> sweep down 5 ticks -> switch to BP(res=12) cutoff 0x30
     fs.ft_l[0] = 0x90; fs.ft_r[0] = 0x41;
     fs.ft_l[1] = 0x00; fs.ft_r[1] = 0x90;
@@ -465,7 +474,7 @@ fn test_render_multistage_pt_ft_parity_cpu_gpu() {
         trim_test_f0: false,
         ring_mod_ratio: g.ring_mod_ratio,
     };
-    let (cpu_wav, _) = renderer.synthesize_genome_ex(&g, 60, gate_sec, 1.0, 1, Some(&fs), false, true);
+    let (cpu_wav, _) = renderer.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(60, gate_sec, 1.0, 1), Some(&fs), false, true);
     let n_out = n_frames * renderer.samples_per_frame;
     let (gpu_wavs, _, _) = eng
         .render_fused_batch(
@@ -493,8 +502,10 @@ fn test_apply_filter_grid_batch_parity_64_specs() {
     let sample_rate = 48_000u32;
     let renderer = FastGt2SidRenderer::new(sample_rate, false, 1);
 
-    let mut genome = SidGenome::default();
-    genome.wt_len = 1;
+    let mut genome = SidGenome {
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     genome.wt_wave[0] = 0x57;
     genome.ring_mod_ratio = 1.498;
     genome.pt_init = 0x0480;
@@ -502,7 +513,7 @@ fn test_apply_filter_grid_batch_parity_64_specs() {
     genome.sr = 0x68;
 
     let (dry_wav, n_frames, _has_t0, _env_peak) =
-        renderer.synthesize_prefilter_dry_ex(&genome, 60, 0.70, 1.0, 1, false, true);
+        renderer.synthesize_prefilter_dry_ex(&genome, crate::sid_model::SynthNoteParams::new(60, 0.70, 1.0, 1), false, true);
     let n_out_samples = dry_wav.len() / 4;
 
     let mut specs: Vec<FilterSpec> = Vec::with_capacity(64);
@@ -525,7 +536,8 @@ fn test_apply_filter_grid_batch_parity_64_specs() {
         }
     }
 
-    let filter_frames: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = specs
+    type FilterFramesTuple = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
+    let filter_frames: Vec<FilterFramesTuple> = specs
         .iter()
         .map(|fs| build_static_filter_frames(Some(fs), false, n_frames, 60))
         .collect();
@@ -574,7 +586,7 @@ fn test_apply_filter_grid_batch_parity_64_specs() {
     // Also verify 6581 filter grid path (uses resid_fp_apply_filter_batch)
     let renderer_6581 = FastGt2SidRenderer::new(sample_rate, true, 1);
     let (dry_6581, nf_6581, _, _) =
-        renderer_6581.synthesize_prefilter_dry_ex(&genome, 60, 0.55, 1.0, 1, false, true);
+        renderer_6581.synthesize_prefilter_dry_ex(&genome, crate::sid_model::SynthNoteParams::new(60, 0.55, 1.0, 1), false, true);
     let n_out_6581 = dry_6581.len() / 4;
     let specs_6581: Vec<FilterSpec> = (0..8)
         .map(|i| FilterSpec {
@@ -586,7 +598,8 @@ fn test_apply_filter_grid_batch_parity_64_specs() {
             ..FilterSpec::default()
         })
         .collect();
-    let ff_6581: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = specs_6581
+    type FilterFramesTuple6581 = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
+    let ff_6581: Vec<FilterFramesTuple6581> = specs_6581
         .iter()
         .map(|fs| build_static_filter_frames(Some(fs), true, nf_6581, 60))
         .collect();
@@ -639,22 +652,22 @@ fn test_multithreaded_cuda_context_safety() {
         filt_voice_mask: 0x01,
         ..FilterSpec::default()
     };
-    let (g, job, nf) = build_simple_genome_and_job(
-        0x21,
-        0xFF,
-        0x09,
-        0x88,
-        0x0580,
-        60,
-        0.40,
-        1.498,
-        Some(&f_lp),
-        false,
-        false,
-    );
+    let (g, job, nf) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x21,
+        firstwave: 0xFF,
+        ad: 0x09,
+        sr_adsr: 0x88,
+        pw: 0x0580,
+        midi_pitch: 60,
+        gate_sec: 0.40,
+        ring_mod_ratio: 1.498,
+        filter: Some(&f_lp),
+        is_6581: false,
+        trim_test_f0: false,
+    });
     let cpu = FastGt2SidRenderer::new(48_000, false, 1);
     let n_out = nf * cpu.samples_per_frame;
-    let (cpu_ref, _) = cpu.synthesize_genome_ex(&g, 60, 0.40, 1.0, 1, Some(&f_lp), false, true);
+    let (cpu_ref, _) = cpu.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(60, 0.40, 1.0, 1), Some(&f_lp), false, true);
 
     std::thread::scope(|s| {
         for _ in 0..4 {
@@ -747,9 +760,19 @@ fn test_stage2b_gpu_features_and_loss_parity() {
     let mut nf_common = 0usize;
 
     for &(_lbl, wave, fw, ad, sr_a, pw, pitch, rm, filt, trim_f0) in &cases_8580 {
-        let (g, job, nf) = build_simple_genome_and_job(
-            wave, fw, ad, sr_a, pw, pitch, gate_sec, rm, filt.as_ref(), false, trim_f0,
-        );
+        let (g, job, nf) = build_simple_genome_and_job(SimpleJobSpec {
+            wave,
+            firstwave: fw,
+            ad,
+            sr_adsr: sr_a,
+            pw,
+            midi_pitch: pitch,
+            gate_sec,
+            ring_mod_ratio: rm,
+            filter: filt.as_ref(),
+            is_6581: false,
+            trim_test_f0: trim_f0,
+        });
         nf_common = nf;
         let (cpu_w, cpu_ep, cpu_rp) = cpu_8580.synthesize_genome_with_len_exact_ex_with_peak(
             &g, pitch, gate_sec, 1.0, 1, filt.as_ref(), trim_f0, true, None, None,
@@ -829,11 +852,13 @@ fn test_stage2b_gpu_features_and_loss_parity() {
     // Short-note (0.18s) release-tail vibrato GPU parity check
     {
         let short_gate = 0.18f64;
-        let mut g_vib = SidGenome::default();
-        g_vib.ad = 0x08;
-        g_vib.sr = 0x6A;
-        g_vib.firstwave = 0xFF;
-        g_vib.wt_len = 1;
+        let mut g_vib = SidGenome {
+            ad: 0x08,
+            sr: 0x6A,
+            firstwave: 0xFF,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_vib.wt_wave[0] = 0x21;
         g_vib.pt_init = 0x0800;
         g_vib.has_vib = 1;
@@ -855,7 +880,7 @@ fn test_stage2b_gpu_features_and_loss_parity() {
             trim_test_f0: false,
             ring_mod_ratio: g_vib.ring_mod_ratio,
         };
-        let (cw_v, ep_v) = cpu_8580.synthesize_genome_ex(&g_vib, 64, short_gate, 1.0, 1, None, false, true);
+        let (cw_v, ep_v) = cpu_8580.synthesize_genome_ex(&g_vib, crate::sid_model::SynthNoteParams::new(64, short_gate, 1.0, 1), None, false, true);
         let cf_v = compute_audio_features(&cw_v, sr, 64, Some(short_gate), ep_v);
         let gf_v = eng
             .render_fused_features_batch(
@@ -895,12 +920,14 @@ fn test_stage2b_gpu_features_and_loss_parity() {
     // Regression test for early_pitch_dev_st frames 7..9 GPU/CPU parity
     {
         let pitch_gate = 0.50f64;
-        let mut g_ep = SidGenome::default();
-        g_ep.ad = 0x08;
-        g_ep.sr = 0xAA;
-        g_ep.firstwave = 0xFF;
-        g_ep.wt_len = 11;
-        g_ep.wt_loop = 10;
+        let mut g_ep = SidGenome {
+            ad: 0x08,
+            sr: 0xAA,
+            firstwave: 0xFF,
+            wt_len: 11,
+            wt_loop: 10,
+            ..SidGenome::default()
+        };
         for t in 0..11 {
             g_ep.wt_wave[t] = 0x21;
             g_ep.wt_note[t] = if (7..10).contains(&t) { 5 } else { 0 };
@@ -920,7 +947,7 @@ fn test_stage2b_gpu_features_and_loss_parity() {
             trim_test_f0: false,
             ring_mod_ratio: g_ep.ring_mod_ratio,
         };
-        let (cw_ep, ep_ep) = cpu_8580.synthesize_genome_ex(&g_ep, 64, pitch_gate, 1.0, 1, None, false, true);
+        let (cw_ep, ep_ep) = cpu_8580.synthesize_genome_ex(&g_ep, crate::sid_model::SynthNoteParams::new(64, pitch_gate, 1.0, 1), None, false, true);
         let cf_ep = compute_audio_features(&cw_ep, sr, 64, Some(pitch_gate), ep_ep);
         let gf_ep = eng
             .render_fused_features_batch(
@@ -953,7 +980,7 @@ fn test_stage2b_gpu_features_and_loss_parity() {
     }
 
     // Also verify 6581 & filter-grid 32-spec correlation + loss parity
-    let (dry_w, nf_d, _, ep_d) = cpu_8580.synthesize_prefilter_dry_ex(&genomes[2], 64, gate_sec, 1.0, 1, false, true);
+    let (dry_w, nf_d, _, ep_d) = cpu_8580.synthesize_prefilter_dry_ex(&genomes[2], crate::sid_model::SynthNoteParams::new(64, gate_sec, 1.0, 1), false, true);
     let specs: Vec<FilterSpec> = (0..32)
         .map(|i| FilterSpec {
             filt_enabled: 1,
@@ -964,7 +991,8 @@ fn test_stage2b_gpu_features_and_loss_parity() {
             ..FilterSpec::default()
         })
         .collect();
-    let ff: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = specs
+    type FilterFramesTuple32 = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
+    let ff: Vec<FilterFramesTuple32> = specs
         .iter()
         .map(|fs| build_static_filter_frames(Some(fs), false, nf_d, 64))
         .collect();
@@ -1006,9 +1034,19 @@ fn test_stage2b_gpu_features_and_loss_parity() {
 
     // 6581 parity
     let cpu_6581 = FastGt2SidRenderer::new(sr, true, 1);
-    let (g6, job6, nf6) = build_simple_genome_and_job(
-        0x41, 0xFF, 0x07, 0x96, 0x0400, 58, gate_sec, 1.498, Some(&f_lp), true, false,
-    );
+    let (g6, job6, nf6) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x41,
+        firstwave: 0xFF,
+        ad: 0x07,
+        sr_adsr: 0x96,
+        pw: 0x0400,
+        midi_pitch: 58,
+        gate_sec,
+        ring_mod_ratio: 1.498,
+        filter: Some(&f_lp),
+        is_6581: true,
+        trim_test_f0: false,
+    });
     let (cw6, ep6, rp6) = cpu_6581.synthesize_genome_with_len_exact_ex_with_peak(
         &g6, 58, gate_sec, 1.0, 1, Some(&f_lp), false, true, None, None,
     );
@@ -1054,8 +1092,10 @@ fn test_stage2b_filter_grid_multi_dry_parity_subset() {
     ];
     let mut bases = Vec::with_capacity(2);
     for &w in &[0x21u8, 0x57] {
-        let mut g = SidGenome::default();
-        g.wt_len = 1;
+        let mut g = SidGenome {
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = w;
         g.ad = 0x09;
         g.sr = 0x88;
@@ -1071,8 +1111,7 @@ fn test_stage2b_filter_grid_multi_dry_parity_subset() {
         .iter()
         .map(|s| {
             let (w, ep) = renderer.synthesize_genome_ex(
-                &bases[0], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, Some(&grid[1]), true, true,
-            );
+                &bases[0], crate::sid_model::SynthNoteParams::new(s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1), Some(&grid[1]), true, true,);
             compute_audio_features(&w, sr, s.midi_pitch, Some(s.gate_sec as f64), ep)
         })
         .collect();
@@ -1140,8 +1179,7 @@ fn test_stage2b_filter_grid_multi_dry_parity_subset() {
             let si = idx % n_s;
             let s = &samples[si];
             renderer.synthesize_prefilter_dry_ex(
-                &bases[bi], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, true,
-            )
+                &bases[bi], crate::sid_model::SynthNoteParams::new(s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1), true, true,)
         })
         .collect();
     let dry_refs: Vec<&[f32]> = dry_2b.iter().map(|d| d.0.as_slice()).collect();
@@ -1151,11 +1189,11 @@ fn test_stage2b_filter_grid_multi_dry_parity_subset() {
     let mut fg_trim = Vec::with_capacity(total_jobs);
     for bi in 0..n_b {
         for fs in &grid {
-            for si in 0..n_s {
+            for (si, samp) in samples.iter().enumerate() {
                 let d_idx = bi * n_s + si;
                 let is_filt = fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0;
                 let frames = if is_filt {
-                    let (cut, res, fmode) = renderer.compute_filter_frames_raw(Some(fs), nf_common, samples[si].midi_pitch);
+                    let (cut, res, fmode) = renderer.compute_filter_frames_raw(Some(fs), nf_common, samp.midi_pitch);
                     (cut, res, fmode, true)
                 } else {
                     (vec![0xFF; nf_common], vec![0; nf_common], vec![0x90; nf_common], false)
@@ -1231,8 +1269,10 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
     ];
     let mut bases = Vec::with_capacity(4);
     for &w in &[0x11u8, 0x21, 0x41, 0x57] {
-        let mut g = SidGenome::default();
-        g.wt_len = 1;
+        let mut g = SidGenome {
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = w;
         g.ad = 0x09;
         g.sr = 0x88;
@@ -1249,8 +1289,7 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
         .iter()
         .map(|s| {
             let (w, ep) = renderer.synthesize_genome_ex(
-                &bases[1], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, Some(&grid[10]), true, true,
-            );
+                &bases[1], crate::sid_model::SynthNoteParams::new(s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1), Some(&grid[10]), true, true,);
             compute_audio_features(&w, sr, s.midi_pitch, Some(s.gate_sec as f64), ep)
         })
         .collect();
@@ -1333,8 +1372,7 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
             let si = idx % n_s;
             let s = &samples[si];
             renderer.synthesize_prefilter_dry_ex(
-                &bases[bi], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, true,
-            )
+                &bases[bi], crate::sid_model::SynthNoteParams::new(s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1), true, true,)
         })
         .collect();
     let ms_2b_fg_dry = t2b_fg.elapsed().as_secs_f64() * 1000.0;
@@ -1343,7 +1381,8 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
     let mut fg_dry_idx = Vec::with_capacity(total_jobs);
     let mut fg_ep = Vec::with_capacity(total_jobs);
     let mut fg_trim = Vec::with_capacity(total_jobs);
-    let filter_frame_cache: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = grid
+    type CachedFilterFrames = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
+    let filter_frame_cache: Vec<CachedFilterFrames> = grid
         .iter()
         .map(|fs| {
             let is_filt = fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0;
@@ -1356,10 +1395,10 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
         })
         .collect();
     for bi in 0..n_b {
-        for f_idx in 0..n_f {
+        for cached_frames in filter_frame_cache.iter().take(n_f) {
             for si in 0..n_s {
                 let d_idx = bi * n_s + si;
-                fg_frames.push(filter_frame_cache[f_idx].clone());
+                fg_frames.push(cached_frames.clone());
                 fg_dry_idx.push(d_idx as i32);
                 fg_ep.push(dry_2b[d_idx].3);
                 fg_trim.push(dry_2b[d_idx].2);
@@ -1413,10 +1452,11 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
 
     // CPU 32-thread benchmark (dry-cached filter grid)
     let t_cpu = Instant::now();
-    let dry_caches: Vec<Vec<(Vec<f32>, usize, bool, f32)>> = bases
+    type DryCacheItem = (Vec<f32>, usize, bool, f32);
+    let dry_caches: Vec<Vec<DryCacheItem>> = bases
         .par_iter()
         .map(|g| {
-            samples.iter().map(|s| renderer.synthesize_prefilter_dry_ex(g, s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, true)).collect()
+            samples.iter().map(|s| renderer.synthesize_prefilter_dry_ex(g, crate::sid_model::SynthNoteParams::new(s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1), true, true)).collect()
         })
         .collect();
     let losses_cpu: Vec<f32> = (0..(n_b * n_f))
@@ -1490,9 +1530,19 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
     let mut nf_common = 0usize;
     for (idx, &p) in pitches.iter().enumerate() {
         let wave = [0x41u8, 0x21, 0x61, 0x51][idx];
-        let (_, job, nf) = build_simple_genome_and_job(
-            wave, 0xFF, 0x18, 0xA6, 0x0580, p, gate_sec, 1.498, None, false, false,
-        );
+        let (_, job, nf) = build_simple_genome_and_job(SimpleJobSpec {
+            wave,
+            firstwave: 0xFF,
+            ad: 0x18,
+            sr_adsr: 0xA6,
+            pw: 0x0580,
+            midi_pitch: p,
+            gate_sec,
+            ring_mod_ratio: 1.498,
+            filter: None,
+            is_6581: false,
+            trim_test_f0: false,
+        });
         nf_common = nf;
         base_jobs.push(job);
     }
@@ -1555,9 +1605,9 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
                         .unwrap();
                     assert_eq!(out.len(), jobs_per_iter);
                     if iter_i == 0 {
-                        for j in 0..jobs_per_iter {
+                        for (j, item) in out.iter().enumerate().take(jobs_per_iter) {
                             let tpl_idx = (w_id + iter_i + j) & 3;
-                            let diff = (out[j].raw_rms - ref_rms[tpl_idx]).abs();
+                            let diff = (item.raw_rms - ref_rms[tpl_idx]).abs();
                             assert!(
                                 diff < 1e-6,
                                 "worker {w_id} slot {j} raw_rms diff {diff} >= 1e-6"
@@ -1630,8 +1680,10 @@ fn test_phase2_gpu_native_loss_parity() {
     let spf = cpu_8580.samples_per_frame;
 
     // Reference features for 3 pitches (cached once in VRAM via RefFeaturesHandle)
-    let mut ref_g = SidGenome::default();
-    ref_g.wt_len = 1;
+    let mut ref_g = SidGenome {
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     ref_g.wt_wave[0] = 0x21;
     ref_g.ad = 0x18;
     ref_g.sr = 0xA6;
@@ -1640,8 +1692,7 @@ fn test_phase2_gpu_native_loss_parity() {
         .iter()
         .map(|&p| {
             let (w, ep) = cpu_8580.synthesize_genome_ex(
-                &ref_g, p, gate_sec, 1.0, 1, Some(&f_lp), false, true,
-            );
+                &ref_g, crate::sid_model::SynthNoteParams::new(p, gate_sec, 1.0, 1), Some(&f_lp), false, true,);
             compute_audio_features(&w, sr, p, Some(gate_sec), ep)
         })
         .collect();
@@ -1672,9 +1723,19 @@ fn test_phase2_gpu_native_loss_parity() {
     for &(wave, fw, ad, sr_a, pw, rm, filt, trim_f0, gt) in &configs {
         let mut g_base = SidGenome::default();
         for (pi, &pitch) in pitches_multi.iter().enumerate() {
-            let (mut g, _, _) = build_simple_genome_and_job(
-                wave, fw, ad, sr_a, pw, pitch, gate_sec, rm, filt.as_ref(), false, trim_f0,
-            );
+            let (mut g, _, _) = build_simple_genome_and_job(SimpleJobSpec {
+                wave,
+                firstwave: fw,
+                ad,
+                sr_adsr: sr_a,
+                pw,
+                midi_pitch: pitch,
+                gate_sec,
+                ring_mod_ratio: rm,
+                filter: filt.as_ref(),
+                is_6581: false,
+                trim_test_f0: trim_f0,
+            });
             g.gatetimer = gt;
             if pi == 0 {
                 g_base = g;
@@ -1684,7 +1745,7 @@ fn test_phase2_gpu_native_loss_parity() {
                 cpu_8580.compute_filter_frames_raw(filt.as_ref(), vf.n_frames, pitch);
             let voice_is_filtered = filt
                 .as_ref()
-                .map_or(false, |f| f.filt_enabled != 0 && (f.filt_voice_mask & 0x01) != 0);
+                .is_some_and(|f| f.filt_enabled != 0 && (f.filt_voice_mask & 0x01) != 0);
             let job = GpuNoteJob {
                 frame_ctrl: vf.frame_ctrl,
                 frame_freq: vf.frame_freq,
@@ -1848,10 +1909,12 @@ fn test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity() {
     ];
     let mut cand_genomes = Vec::new();
     for &(w, pw) in &[(0x21u8, 0x0800u16), (0x41u8, 0x0280u16)] {
-        let mut g = SidGenome::default();
-        g.ad = 0x16;
-        g.sr = 0x94;
-        g.wt_len = 1;
+        let mut g = SidGenome {
+            ad: 0x16,
+            sr: 0x94,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = w;
         g.pt_init = pw;
         cand_genomes.push(g);
@@ -1860,10 +1923,12 @@ fn test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity() {
     let mut worker_data = Vec::new();
     let mut nf_common = 0usize;
     for &(rw, rpw, ref pitches, ref dyns) in &ref_specs {
-        let mut rg = SidGenome::default();
-        rg.ad = 0x0C;
-        rg.sr = 0xA4;
-        rg.wt_len = 1;
+        let mut rg = SidGenome {
+            ad: 0x0C,
+            sr: 0xA4,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         rg.wt_wave[0] = rw;
         rg.pt_init = rpw;
         for &p in pitches {
@@ -2033,9 +2098,19 @@ fn test_phase2_shared_filter_parity() {
         let mut genomes = Vec::new();
         let mut nf_common = 0usize;
         for &(wave, fw, ad, sr_a, pw, pitch, rm) in &specs_3v {
-            let (g, _, _) = build_simple_genome_and_job(
-                wave, fw, ad, sr_a, pw, pitch, gate_sec, rm, None, is_6581, false,
-            );
+            let (g, _, _) = build_simple_genome_and_job(SimpleJobSpec {
+                wave,
+                firstwave: fw,
+                ad,
+                sr_adsr: sr_a,
+                pw,
+                midi_pitch: pitch,
+                gate_sec,
+                ring_mod_ratio: rm,
+                filter: None,
+                is_6581,
+                trim_test_f0: false,
+            });
             let vf = renderer.build_voice_frames(&g, pitch, gate_sec, 1.0, 1, false, None, 0.0);
             nf_common = vf.n_frames;
             let job = GpuNoteJob {
@@ -2220,18 +2295,38 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
     };
 
     // Reference wave
-    let (mut ref_g, _, _) = build_simple_genome_and_job(
-        0x21, 0xFF, 0x09, 0xA6, 0x0800, pitch, gate_sec, 1.0, Some(&f_lp), false, false,
-    );
+    let (mut ref_g, _, _) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x21,
+        firstwave: 0xFF,
+        ad: 0x09,
+        sr_adsr: 0xA6,
+        pw: 0x0800,
+        midi_pitch: pitch,
+        gate_sec,
+        ring_mod_ratio: 1.0,
+        filter: Some(&f_lp),
+        is_6581: false,
+        trim_test_f0: false,
+    });
     ref_g.gatetimer = 0x02;
-    let (ref_wav, ref_ep) = cpu_8580.synthesize_genome_ex(&ref_g, pitch, gate_sec, 1.0, 1, Some(&f_lp), false, true);
+    let (ref_wav, ref_ep) = cpu_8580.synthesize_genome_ex(&ref_g, crate::sid_model::SynthNoteParams::new(pitch, gate_sec, 1.0, 1), Some(&f_lp), false, true);
     let ref_feat = compute_audio_features(&ref_wav, sr, pitch, Some(gate_sec), ref_ep);
     let ref_h = eng.upload_ref_features(&[ref_feat]).unwrap();
 
     // 1. Test STFT Mix Loss against full Time-Domain Cross-SID Mix Loss across varying layer configs & vols
-    let (fg, f_job, nf) = build_simple_genome_and_job(
-        0x41, 0xFF, 0x08, 0x98, 0x0580, pitch, gate_sec, 1.0, None, false, false,
-    );
+    let (fg, f_job, nf) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x41,
+        firstwave: 0xFF,
+        ad: 0x08,
+        sr_adsr: 0x98,
+        pw: 0x0580,
+        midi_pitch: pitch,
+        gate_sec,
+        ring_mod_ratio: 1.0,
+        filter: None,
+        is_6581: false,
+        trim_test_f0: false,
+    });
     let n_out = nf * spf;
     let (fixed_wav, fixed_ep, fixed_rp) =
         cpu_8580.synthesize_genome_with_len_exact_ex_with_peak(&fg, pitch, gate_sec, 1.0, 1, None, false, false, None, None);
@@ -2248,9 +2343,19 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
     let mut lib_jobs = Vec::new();
     let mut lib_genomes = Vec::new();
     for &(w, ad, sra, pw, fs) in &lib_specs {
-        let (g, job, _) = build_simple_genome_and_job(
-            w, 0xFF, ad, sra, pw, pitch, gate_sec, 1.0, fs.as_ref(), false, false,
-        );
+        let (g, job, _) = build_simple_genome_and_job(SimpleJobSpec {
+            wave: w,
+            firstwave: 0xFF,
+            ad,
+            sr_adsr: sra,
+            pw,
+            midi_pitch: pitch,
+            gate_sec,
+            ring_mod_ratio: 1.0,
+            filter: fs.as_ref(),
+            is_6581: false,
+            trim_test_f0: false,
+        });
         lib_jobs.push(job);
         lib_genomes.push(g);
     }
@@ -2374,7 +2479,7 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
     // 2. Test 8580 Analytic Filter Grid vs full time-domain filter grid across LP/BP/HP sweeps
     let dry_vram = eng
         .render_dry_batch_to_vram(
-            &[f_job.clone()],
+            std::slice::from_ref(&f_job),
             FusedBatchConfig {
                 sample_rate: sr,
                 is_6581: false,
@@ -2518,8 +2623,10 @@ fn test_phase5b_gpu_drum_loss_parity() {
     let spf = cpu_8580.samples_per_frame;
 
     // Reference kick+snare hybrid drum
-    let mut ref_g = SidGenome::default();
-    ref_g.wt_len = 3;
+    let mut ref_g = SidGenome {
+        wt_len: 3,
+        ..SidGenome::default()
+    };
     ref_g.wt_wave[0] = 0x81; ref_g.wt_note[0] = 0x00;
     ref_g.wt_wave[1] = 0x11; ref_g.wt_note[1] = 0x0C;
     ref_g.wt_wave[2] = 0x81; ref_g.wt_note[2] = 0x00;
@@ -2533,10 +2640,10 @@ fn test_phase5b_gpu_drum_loss_parity() {
         filt_voice_mask: 0x01,
         ..FilterSpec::default()
     };
-    let (ref_wav, _) = cpu_8580.synthesize_genome_ex(&ref_g, 48, gate_sec, 1.0, 1, Some(&ref_filt), false, true);
+    let (ref_wav, _) = cpu_8580.synthesize_genome_ex(&ref_g, crate::sid_model::SynthNoteParams::new(48, gate_sec, 1.0, 1), Some(&ref_filt), false, true);
     let n_out = ref_wav.len();
     let ref_df = compute_drum_audio_features(&ref_wav, sr);
-    let ref_h = eng.upload_drum_ref_features(&[ref_df.clone()], sr, n_out).unwrap();
+    let ref_h = eng.upload_drum_ref_features(std::slice::from_ref(&ref_df), sr, n_out).unwrap();
 
     let configs = [
         (0x81u8, 0x07u8, 0x45u8, 48i32, Some(ref_filt)),
@@ -2550,11 +2657,23 @@ fn test_phase5b_gpu_drum_loss_parity() {
     let mut cpu_losses = Vec::new();
     let mut nf_common = 0usize;
     for &(wave, ad, sra, pitch, fs) in &configs {
-        let (g, _, _) = build_simple_genome_and_job(wave, 0xFF, ad, sra, 0x0600, pitch, gate_sec, 1.0, fs.as_ref(), false, false);
+        let (g, _, _) = build_simple_genome_and_job(SimpleJobSpec {
+            wave,
+            firstwave: 0xFF,
+            ad,
+            sr_adsr: sra,
+            pw: 0x0600,
+            midi_pitch: pitch,
+            gate_sec,
+            ring_mod_ratio: 1.0,
+            filter: fs.as_ref(),
+            is_6581: false,
+            trim_test_f0: false,
+        });
         let vf = cpu_8580.build_voice_frames(&g, pitch, gate_sec, 1.0, 1, false, None, 0.0);
         nf_common = vf.n_frames;
         let (frame_cut, frame_res, frame_fmode) = cpu_8580.compute_filter_frames_raw(fs.as_ref(), vf.n_frames, pitch);
-        let voice_is_filtered = fs.as_ref().map_or(false, |f| f.filt_enabled != 0 && (f.filt_voice_mask & 0x01) != 0);
+        let voice_is_filtered = fs.as_ref().is_some_and(|f| f.filt_enabled != 0 && (f.filt_voice_mask & 0x01) != 0);
         jobs.push(GpuNoteJob {
             frame_ctrl: vf.frame_ctrl,
             frame_freq: vf.frame_freq,
@@ -2568,7 +2687,7 @@ fn test_phase5b_gpu_drum_loss_parity() {
             trim_test_f0: false,
             ring_mod_ratio: 1.0,
         });
-        let (cw, _) = cpu_8580.synthesize_genome_ex(&g, pitch, gate_sec, 1.0, 1, fs.as_ref(), false, true);
+        let (cw, _) = cpu_8580.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(pitch, gate_sec, 1.0, 1), fs.as_ref(), false, true);
         assert_eq!(cw.len(), n_out);
         let cdf = compute_drum_audio_features(&cw, sr);
         cpu_losses.push(compute_drum_patch_loss(&ref_df, &cdf, Some(&g)));
@@ -2615,7 +2734,19 @@ fn test_phase5b_gpu_drum_loss_parity() {
     }
 
     // Also verify Multi-Dry Drum Filter Grid parity
-    let (dry_g, _, _) = build_simple_genome_and_job(0x81, 0xFF, 0x07, 0x45, 0x0600, 48, gate_sec, 1.0, None, false, false);
+    let (dry_g, _, _) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x81,
+        firstwave: 0xFF,
+        ad: 0x07,
+        sr_adsr: 0x45,
+        pw: 0x0600,
+        midi_pitch: 48,
+        gate_sec,
+        ring_mod_ratio: 1.0,
+        filter: None,
+        is_6581: false,
+        trim_test_f0: false,
+    });
     let (dry_wav, _, _, _) = cpu_8580.synthesize_prefilter_dry_with_len_detuned_ex(&dry_g, 48, gate_sec, 1.0, 1, false, 0.0, true, None);
     let fg_specs = vec![
         (vec![0x38u8; nf_common], vec![6u8; nf_common], vec![0x90u8; nf_common], true),
@@ -2714,7 +2845,8 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
         let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
         let cpu_6581 = FastGt2SidRenderer::new(sr, true, 1);
         let spf = cpu_8580.samples_per_frame;
-        let cases: &[(&str, u8, u8, u16, i32, Option<&FilterSpec>)] = &[
+        type ParityCase<'a> = (&'a str, u8, u8, u16, i32, Option<&'a FilterSpec>);
+        let cases: &[ParityCase<'_>] = &[
             ("8580 1x Tri unfilt",    0x11, 0xFF, 0x0800, 60, None),
             ("8580 1x Saw unfilt",    0x21, 0xFF, 0x0800, 52, None),
             ("8580 1x Pulse unfilt",  0x41, 0xFF, 0x0380, 57, None),
@@ -2738,12 +2870,32 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
         let mut n_out = 0usize;
         let mut nf = 0usize;
         for &(name, w, fw, pw, pitch, fs) in cases {
-            let (g, mut job, _) = build_simple_genome_and_job(
-                w, fw, 0x16, 0x94, pw, pitch, gate_sec, 1.0, fs, false, false,
-            );
-            let (_, mut job_6581, _) = build_simple_genome_and_job(
-                w, fw, 0x16, 0x94, pw, pitch, gate_sec, 1.0, fs, true, false,
-            );
+            let (g, mut job, _) = build_simple_genome_and_job(SimpleJobSpec {
+                wave: w,
+                firstwave: fw,
+                ad: 0x16,
+                sr_adsr: 0x94,
+                pw,
+                midi_pitch: pitch,
+                gate_sec,
+                ring_mod_ratio: 1.0,
+                filter: fs,
+                is_6581: false,
+                trim_test_f0: false,
+            });
+            let (_, mut job_6581, _) = build_simple_genome_and_job(SimpleJobSpec {
+                wave: w,
+                firstwave: fw,
+                ad: 0x16,
+                sr_adsr: 0x94,
+                pw,
+                midi_pitch: pitch,
+                gate_sec,
+                ring_mod_ratio: 1.0,
+                filter: fs,
+                is_6581: true,
+                trim_test_f0: false,
+            });
             if let Some(fspec) = fs {
                 if fspec.filt_env_ticks > 0 && fspec.filt_env_step != 0 {
                     let (fc, fr, fm) = cpu_8580.compute_filter_frames_raw(Some(fspec), job.frame_ctrl.len(), pitch);
@@ -2756,8 +2908,8 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
                     job_6581.frame_fmode = fm6;
                 }
             }
-            let (cw, _) = cpu_8580.synthesize_genome_ex(&g, pitch, gate_sec, 1.0, 1, fs, false, false);
-            let (cw6, _) = cpu_6581.synthesize_genome_ex(&g, pitch, gate_sec, 1.0, 1, fs, false, false);
+            let (cw, _) = cpu_8580.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(pitch, gate_sec, 1.0, 1), fs, false, false);
+            let (cw6, _) = cpu_6581.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(pitch, gate_sec, 1.0, 1), fs, false, false);
             nf = nf.max(job.frame_ctrl.len());
             n_out = cw.len();
             cpu_wavs.push((name, cw));
@@ -2803,13 +2955,25 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
         }
 
         // Also verify 1x apply_filter_grid (unfiltered clock_ramp_n)
-        let (dry_g, _, _) = build_simple_genome_and_job(0x41, 0xFF, 0x16, 0x94, 0x0400, 57, gate_sec, 1.0, None, false, false);
+        let (dry_g, _, _) = build_simple_genome_and_job(SimpleJobSpec {
+            wave: 0x41,
+            firstwave: 0xFF,
+            ad: 0x16,
+            sr_adsr: 0x94,
+            pw: 0x0400,
+            midi_pitch: 57,
+            gate_sec,
+            ring_mod_ratio: 1.0,
+            filter: None,
+            is_6581: false,
+            trim_test_f0: false,
+        });
         let (dry_cpu, _, _, _) = cpu_8580.synthesize_prefilter_dry_with_len_detuned_ex(&dry_g, 57, gate_sec, 1.0, 1, false, 0.0, false, None);
         let unfilt_frames = build_static_filter_frames(None, false, nf, 57);
         let (fg_gpu, _) = eng
             .apply_filter_grid_batch(&dry_cpu, &[unfilt_frames], false, cfg_1x)
             .unwrap();
-        let fg_cpu = cpu_8580.synthesize_genome_ex(&dry_g, 57, gate_sec, 1.0, 1, None, false, false).0;
+        let fg_cpu = cpu_8580.synthesize_genome_ex(&dry_g, crate::sid_model::SynthNoteParams::new(57, gate_sec, 1.0, 1), None, false, false).0;
         let fg_err = max_abs_diff(&fg_cpu, &fg_gpu[0]);
         assert!(fg_err <= 2e-5, "8580 1x apply_filter unfilt mismatch: {fg_err:.3e}");
 
@@ -2835,9 +2999,21 @@ fn bench_8580_1x_24khz_1024_note_throughput() {
     let cpu_24k = FastGt2SidRenderer::new(sr, false, 1);
     let spf = cpu_24k.samples_per_frame;
     let gate_sec = 0.25;
-    let (g, base_job, _) = build_simple_genome_and_job(0x41, 0xFF, 0x16, 0x94, 0x0400, 60, gate_sec, 1.0, None, false, false);
+    let (g, base_job, _) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x41,
+        firstwave: 0xFF,
+        ad: 0x16,
+        sr_adsr: 0x94,
+        pw: 0x0400,
+        midi_pitch: 60,
+        gate_sec,
+        ring_mod_ratio: 1.0,
+        filter: None,
+        is_6581: false,
+        trim_test_f0: false,
+    });
     let nf = base_job.frame_ctrl.len();
-    let n_out = cpu_24k.synthesize_genome_ex(&g, 60, gate_sec, 1.0, 1, None, false, false).0.len();
+    let n_out = cpu_24k.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(60, gate_sec, 1.0, 1), None, false, false).0.len();
     let cfg_24k = FusedBatchConfig {
         sample_rate: sr,
         is_6581: false,
@@ -2854,7 +3030,19 @@ fn bench_8580_1x_24khz_1024_note_throughput() {
     let dt_ms = t0.elapsed().as_secs_f64() * 1e3;
     assert_eq!(wavs.len(), 1024);
 
-    let (_, filt_job, _) = build_simple_genome_and_job(0x41, 0xFF, 0x16, 0x94, 0x0400, 60, gate_sec, 1.0, Some(&lp_hq), false, false);
+    let (_, filt_job, _) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x41,
+        firstwave: 0xFF,
+        ad: 0x16,
+        sr_adsr: 0x94,
+        pw: 0x0400,
+        midi_pitch: 60,
+        gate_sec,
+        ring_mod_ratio: 1.0,
+        filter: Some(&lp_hq),
+        is_6581: false,
+        trim_test_f0: false,
+    });
     let filt_batch: Vec<GpuNoteJob> = (0..1024).map(|_| filt_job.clone()).collect();
     let _ = eng.render_fused_batch(&filt_batch[..64], cfg_24k).unwrap();
     let t1 = std::time::Instant::now();
@@ -2879,12 +3067,24 @@ fn test_four_stream_concurrent_loss_and_wav_parity() {
     let pitches = [48i32, 60, 67];
     let mut ref_feats = Vec::with_capacity(pitches.len());
     for &p in &pitches {
-        let (rg, _, _) = build_simple_genome_and_job(0x41, 0xFF, 0x17, 0x94, 0x0500, p, gate_sec, 1.0, None, false, false);
-        let (rw, _) = cpu_8580.synthesize_genome_ex(&rg, p, gate_sec, 1.0, 1, None, false, true);
+        let (rg, _, _) = build_simple_genome_and_job(SimpleJobSpec {
+            wave: 0x41,
+            firstwave: 0xFF,
+            ad: 0x17,
+            sr_adsr: 0x94,
+            pw: 0x0500,
+            midi_pitch: p,
+            gate_sec,
+            ring_mod_ratio: 1.0,
+            filter: None,
+            is_6581: false,
+            trim_test_f0: false,
+        });
+        let (rw, _) = cpu_8580.synthesize_genome_ex(&rg, crate::sid_model::SynthNoteParams::new(p, gate_sec, 1.0, 1), None, false, true);
         ref_feats.push(compute_audio_features(&rw, sr, p, Some(gate_sec), 0.0));
     }
     let n_out = cpu_8580
-        .synthesize_genome_ex(&SidGenome::default(), 60, gate_sec, 1.0, 1, None, false, false)
+        .synthesize_genome_ex(&SidGenome::default(), crate::sid_model::SynthNoteParams::new(60, gate_sec, 1.0, 1), None, false, false)
         .0
         .len();
     let ref_h = eng.upload_ref_features(&ref_feats).unwrap();
@@ -2900,7 +3100,19 @@ fn test_four_stream_concurrent_loss_and_wav_parity() {
         let wave = if c % 3 == 0 { 0x41 } else if c % 3 == 1 { 0x21 } else { 0x11 };
         let mut g_base = None;
         for &p in &pitches {
-            let (g, job, _) = build_simple_genome_and_job(wave, 0xFF, 0x17, 0x94, pw, p, gate_sec, 1.0, None, false, false);
+            let (g, job, _) = build_simple_genome_and_job(SimpleJobSpec {
+                wave,
+                firstwave: 0xFF,
+                ad: 0x17,
+                sr_adsr: 0x94,
+                pw,
+                midi_pitch: p,
+                gate_sec,
+                ring_mod_ratio: 1.0,
+                filter: None,
+                is_6581: false,
+                trim_test_f0: false,
+            });
             nf = nf.max(job.frame_ctrl.len());
             jobs.push(job);
             job_pitches.push(p);
@@ -3000,10 +3212,12 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
     let sr = 48_000u32;
     let gate_sec = 0.30;
 
-    let mut g_ch0 = SidGenome::default();
-    g_ch0.role_ch = 0;
-    g_ch0.firstwave = 0x21;
-    g_ch0.wt_len = 1;
+    let mut g_ch0 = SidGenome {
+        role_ch: 0,
+        firstwave: 0x21,
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     g_ch0.wt_wave[0] = 0x21;
     g_ch0.ad = 0x09;
     g_ch0.sr = 0xA6;
@@ -3086,7 +3300,7 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
                 ring_mod_ratio: g.ring_mod_ratio,
             };
             let (cpu_wav, _) =
-                renderer.synthesize_genome_ex(g, 60, gate_sec, 1.0, 1, Some(fs), false, true);
+                renderer.synthesize_genome_ex(g, crate::sid_model::SynthNoteParams::new(60, gate_sec, 1.0, 1), Some(fs), false, true);
             let cfg_filt = FusedBatchConfig {
                 sample_rate: sr,
                 is_6581,
@@ -3106,7 +3320,7 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
             );
 
             let (dry, dry_nf, _, _) =
-                renderer.synthesize_prefilter_dry_ex(g, 60, gate_sec, 1.0, 1, false, true);
+                renderer.synthesize_prefilter_dry_ex(g, crate::sid_model::SynthNoteParams::new(60, gate_sec, 1.0, 1), false, true);
             let (grid_outs, _) = eng
                 .apply_filter_grid_batch(
                     &dry,
@@ -3130,12 +3344,14 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
 
 #[test]
 fn test_stage2_no_wf_cold_start_and_invariants() {
-    let mut g = SidGenome::default();
-    g.ad = 0x59;
-    g.sr = 0xA8;
-    g.gatetimer = 0x82;
-    g.firstwave = 0xFF;
-    g.wt_len = 2;
+    let mut g = SidGenome {
+        ad: 0x59,
+        sr: 0xA8,
+        gatetimer: 0x82,
+        firstwave: 0xFF,
+        wt_len: 2,
+        ..SidGenome::default()
+    };
     g.wt_wave[0] = 0x81;
     g.wt_note[0] = 0xD8;
     g.wt_wave[1] = 0xF5;
@@ -3149,16 +3365,18 @@ fn test_stage2_no_wf_cold_start_and_invariants() {
     );
 
     // Cold-start parity: an explicitly NO_WF genome ([0xF5:5C], FW=0xFF) must produce zero signal (no invented 0x41!)
-    let mut no_wf = SidGenome::default();
-    no_wf.ad = 0x09;
-    no_wf.sr = 0xF8;
-    no_wf.firstwave = 0xFF;
-    no_wf.wt_len = 1;
+    let mut no_wf = SidGenome {
+        ad: 0x09,
+        sr: 0xF8,
+        firstwave: 0xFF,
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     no_wf.wt_wave[0] = 0xF5;
     no_wf.wt_note[0] = 0x5C;
     assert!(!crate::sid_model::genome_has_explicit_waveform(&no_wf));
     let renderer = FastGt2SidRenderer::new(24_000, false, 1);
-    let (wav, _) = renderer.synthesize_genome_ex(&no_wf, 60, 0.30, 1.0, 1, None, false, true);
+    let (wav, _) = renderer.synthesize_genome_ex(&no_wf, crate::sid_model::SynthNoteParams::new(60, 0.30, 1.0, 1), None, false, true);
     let peak = wav.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
     assert!(
         peak < 1e-4,
@@ -3182,26 +3400,32 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
     let gate_sec = 0.40f64;
 
     // 1. High-DC-offset narrow pulse vs clean sawtooth at low bass E2 (MIDI 40 = 82.4 Hz)
-    let mut g_dc = SidGenome::default();
-    g_dc.ad = 0x08;
-    g_dc.sr = 0xF6;
-    g_dc.firstwave = 0xFF;
-    g_dc.wt_len = 1;
+    let mut g_dc = SidGenome {
+        ad: 0x08,
+        sr: 0xF6,
+        firstwave: 0xFF,
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     g_dc.wt_wave[0] = 0x41;
     g_dc.pt_init = 0x0040; // extreme asymmetric pulse -> strong time-domain DC offset
 
-    let mut g_saw = SidGenome::default();
-    g_saw.ad = 0x08;
-    g_saw.sr = 0xF6;
-    g_saw.firstwave = 0xFF;
-    g_saw.wt_len = 1;
+    let mut g_saw = SidGenome {
+        ad: 0x08,
+        sr: 0xF6,
+        firstwave: 0xFF,
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     g_saw.wt_wave[0] = 0x21;
 
-    let mut g_noise = SidGenome::default();
-    g_noise.ad = 0x08;
-    g_noise.sr = 0xF6;
-    g_noise.firstwave = 0xFF;
-    g_noise.wt_len = 1;
+    let mut g_noise = SidGenome {
+        ad: 0x08,
+        sr: 0xF6,
+        firstwave: 0xFF,
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     g_noise.wt_wave[0] = 0x81;
     g_noise.wt_note[0] = 0xD8;
 
@@ -3215,7 +3439,7 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
     for i in 0..genomes.len() {
         let vf = renderer.build_voice_frames(&genomes[i], pitches[i], gate_sec, 1.0, 1, false, None, 0.0);
         nf_common = vf.n_frames;
-        let (cw, ep) = renderer.synthesize_genome_ex(&genomes[i], pitches[i], gate_sec, 1.0, 1, None, false, true);
+        let (cw, ep) = renderer.synthesize_genome_ex(&genomes[i], crate::sid_model::SynthNoteParams::new(pitches[i], gate_sec, 1.0, 1), None, false, true);
         cpu_feats.push(compute_audio_features(&cw, sr, pitches[i], gates[i], ep));
         jobs.push(GpuNoteJob {
             frame_ctrl: vf.frame_ctrl,
@@ -3299,14 +3523,14 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
     // S.s_mean_pow clobber, DC scaling bias, or broken Wiener-Khinchin ACF.
     let gate_long = 0.60f64;
     let pitch_mid = 60i32;
-    let (ref_wav_l, ref_ep_l) = renderer.synthesize_genome_ex(&g_saw, pitch_mid, gate_long, 1.0, 1, None, false, true);
+    let (ref_wav_l, ref_ep_l) = renderer.synthesize_genome_ex(&g_saw, crate::sid_model::SynthNoteParams::new(pitch_mid, gate_long, 1.0, 1), None, false, true);
     let mut ref_feat_l = compute_audio_features(&ref_wav_l, sr, pitch_mid, Some(gate_long), ref_ep_l);
     ref_feat_l.tonal_strength = 0.90;
     let ref_h = eng.upload_ref_features(&[ref_feat_l.clone()]).expect("upload_ref_features failed");
 
-    let (dry_saw, nf_l, _, ep_saw) = renderer.synthesize_prefilter_dry_ex(&g_saw, pitch_mid, gate_long, 1.0, 1, false, true);
-    let (dry_dc, _, _, ep_dc) = renderer.synthesize_prefilter_dry_ex(&g_dc, pitch_mid, gate_long, 1.0, 1, false, true);
-    let (dry_noise, _, _, ep_noise) = renderer.synthesize_prefilter_dry_ex(&g_noise, pitch_mid, gate_long, 1.0, 1, false, true);
+    let (dry_saw, nf_l, _, ep_saw) = renderer.synthesize_prefilter_dry_ex(&g_saw, crate::sid_model::SynthNoteParams::new(pitch_mid, gate_long, 1.0, 1), false, true);
+    let (dry_dc, _, _, ep_dc) = renderer.synthesize_prefilter_dry_ex(&g_dc, crate::sid_model::SynthNoteParams::new(pitch_mid, gate_long, 1.0, 1), false, true);
+    let (dry_noise, _, _, ep_noise) = renderer.synthesize_prefilter_dry_ex(&g_noise, crate::sid_model::SynthNoteParams::new(pitch_mid, gate_long, 1.0, 1), false, true);
     let n_out_l = nf_l * spf;
 
     let mut stft_jobs = Vec::with_capacity(3);
@@ -3507,12 +3731,32 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
         filt_voice_mask: 0x01,
         ..FilterSpec::default()
     };
-    let (g_clean, job_clean, nf) = build_simple_genome_and_job(
-        0x41, 0xFF, 0x08, 0xA6, 0x0800, pitch, gate_sec, 1.0, None, false, false,
-    );
-    let (g_boom, job_boom, _) = build_simple_genome_and_job(
-        0x41, 0xFF, 0x08, 0xA6, 0x0580, pitch, gate_sec, 1.0, Some(&f_res15), false, false,
-    );
+    let (g_clean, job_clean, nf) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x41,
+        firstwave: 0xFF,
+        ad: 0x08,
+        sr_adsr: 0xA6,
+        pw: 0x0800,
+        midi_pitch: pitch,
+        gate_sec,
+        ring_mod_ratio: 1.0,
+        filter: None,
+        is_6581: false,
+        trim_test_f0: false,
+    });
+    let (g_boom, job_boom, _) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x41,
+        firstwave: 0xFF,
+        ad: 0x08,
+        sr_adsr: 0xA6,
+        pw: 0x0580,
+        midi_pitch: pitch,
+        gate_sec,
+        ring_mod_ratio: 1.0,
+        filter: Some(&f_res15),
+        is_6581: false,
+        trim_test_f0: false,
+    });
     let n_out = nf * spf;
 
     let (w_clean, ep_clean, rp_clean) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
@@ -3595,8 +3839,32 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
         CrossSidMixSpec { layer_job_idx: 1, fixed_idx: 0, layer_vol: 15, fixed_gain_sum: fq_gain, midi_pitch: pitch, gate_sec: Some(gate_sec) },
     ];
     let (job_clean_m, job_boom_m) = {
-        let (_, jc, _) = build_simple_genome_and_job(0x41, 0xFF, 0x08, 0xA6, 0x0800, pitch, gate_sec, 1.0, None, false, false);
-        let (_, jb, _) = build_simple_genome_and_job(0x41, 0xFF, 0x08, 0xA6, 0x0580, pitch, gate_sec, 1.0, Some(&f_res15), false, false);
+        let (_, jc, _) = build_simple_genome_and_job(SimpleJobSpec {
+            wave: 0x41,
+            firstwave: 0xFF,
+            ad: 0x08,
+            sr_adsr: 0xA6,
+            pw: 0x0800,
+            midi_pitch: pitch,
+            gate_sec,
+            ring_mod_ratio: 1.0,
+            filter: None,
+            is_6581: false,
+            trim_test_f0: false,
+        });
+        let (_, jb, _) = build_simple_genome_and_job(SimpleJobSpec {
+            wave: 0x41,
+            firstwave: 0xFF,
+            ad: 0x08,
+            sr_adsr: 0xA6,
+            pw: 0x0580,
+            midi_pitch: pitch,
+            gate_sec,
+            ring_mod_ratio: 1.0,
+            filter: Some(&f_res15),
+            is_6581: false,
+            trim_test_f0: false,
+        });
         (jc, jb)
     };
     let expected_boom_mix_rp = rp_boom * (1.0 / (fq_gain + 1.0));
@@ -3677,12 +3945,32 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
     let self_drum_l = compute_drum_patch_loss(&ref_drum_f, &ref_drum_f, None);
     assert!(self_drum_l.abs() < 1e-5, "Drum self_loss(x, x) must be 0, got {self_drum_l}");
 
-    let (g_noise_hh, job_noise_hh, nf_d) = build_simple_genome_and_job(
-        0x81, 0xFF, 0x05, 0x05, 0x0800, 84, drum_gate, 1.0, None, false, false,
-    );
-    let (g_beep_hh, job_beep_hh, _) = build_simple_genome_and_job(
-        0x11, 0xFF, 0x05, 0x05, 0x0800, 84, drum_gate, 1.0, None, false, false,
-    );
+    let (g_noise_hh, job_noise_hh, nf_d) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x81,
+        firstwave: 0xFF,
+        ad: 0x05,
+        sr_adsr: 0x05,
+        pw: 0x0800,
+        midi_pitch: 84,
+        gate_sec: drum_gate,
+        ring_mod_ratio: 1.0,
+        filter: None,
+        is_6581: false,
+        trim_test_f0: false,
+    });
+    let (g_beep_hh, job_beep_hh, _) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x11,
+        firstwave: 0xFF,
+        ad: 0x05,
+        sr_adsr: 0x05,
+        pw: 0x0800,
+        midi_pitch: 84,
+        gate_sec: drum_gate,
+        ring_mod_ratio: 1.0,
+        filter: None,
+        is_6581: false,
+        trim_test_f0: false,
+    });
     let (w_d_noise, _) = renderer.synthesize_genome_with_len_exact_ex(&g_noise_hh, 84, drum_gate, 1.0, 1, None, false, true, None, Some(0.40));
     let (w_d_beep, _) = renderer.synthesize_genome_with_len_exact_ex(&g_beep_hh, 84, drum_gate, 1.0, 1, None, false, true, None, Some(0.40));
     let n_common_d = w_d_noise.len().min(w_d_beep.len()).min(drum_n_out);
@@ -3727,10 +4015,12 @@ fn test_sustained_tail_collapse_gpu_parity() {
     let spf = renderer.samples_per_frame;
 
     let make_g = |ad: u8, sr_b: u8| -> SidGenome {
-        let mut g = SidGenome::default();
-        g.ad = ad;
-        g.sr = sr_b;
-        g.wt_len = 1;
+        let mut g = SidGenome {
+            ad,
+            sr: sr_b,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = 0x21;
         g
     };
@@ -3755,7 +4045,7 @@ fn test_sustained_tail_collapse_gpu_parity() {
             g, pitch, gate_sec, 1.0, 1, None, true, true, None, None,
         );
         let f = compute_audio_features_with_peak(&w, sr, pitch, Some(gate_sec), ep, Some(rp), 0);
-        cpu_losses.push(compute_patch_loss(&[f_ref.clone()], &[f], g, &[1.0], 0.0));
+        cpu_losses.push(compute_patch_loss(std::slice::from_ref(&f_ref), &[f], g, &[1.0], 0.0));
         jobs.push(GpuNoteJob {
             frame_ctrl: vf.frame_ctrl,
             frame_freq: vf.frame_freq,
@@ -3876,10 +4166,12 @@ fn test_spread_pen_multi_sample_gpu_parity() {
     let gate_secs: [Option<f64>; 3] = [Some(gate_sec), Some(0.28), Some(0.45)];
     let weights = [0.6f32, 1.0, 0.8];
 
-    let mut g_ref = SidGenome::default();
-    g_ref.ad = 0x0C;
-    g_ref.sr = 0x94;
-    g_ref.wt_len = 1;
+    let mut g_ref = SidGenome {
+        ad: 0x0C,
+        sr: 0x94,
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     g_ref.wt_wave[0] = 0x21; // clean sawtooth
 
     let mut g_bad = g_ref;
@@ -4009,13 +4301,15 @@ fn test_tri_rm_ring_mod_ratio_gpu_cpu_parity() {
     let mut cpu_feats = Vec::with_capacity(ratios.len());
     let mut max_nf = 0usize;
     for &ratio in &ratios {
-        let mut g = SidGenome::default();
-        g.ad = 0x05;
-        g.sr = 0xA6;
-        g.gatetimer = 2;
-        g.firstwave = 0xFF;
-        g.pt_init = 0x0400;
-        g.wt_len = 1;
+        let mut g = SidGenome {
+            ad: 0x05,
+            sr: 0xA6,
+            gatetimer: 2,
+            firstwave: 0xFF,
+            pt_init: 0x0400,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = 0x15;
         g.wt_note[0] = 0x00;
         g.ring_mod_ratio = ratio;
@@ -4151,10 +4445,12 @@ fn test_vram_ref_lru_eviction_and_idle_release() {
     let pitch = 60i32;
     let gate_sec = 0.20f64;
 
-    let mut g = SidGenome::default();
-    g.ad = 0x19;
-    g.sr = 0xA8;
-    g.wt_len = 1;
+    let mut g = SidGenome {
+        ad: 0x19,
+        sr: 0xA8,
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     g.wt_wave[0] = 0x21;
     let vf = renderer.build_voice_frames(&g, pitch, gate_sec, 1.0, 1, true, Some(gate_sec + 0.30), 0.0);
     let nf = vf.n_frames;
@@ -4228,12 +4524,12 @@ fn test_vram_ref_lru_eviction_and_idle_release() {
     };
     let loss_h0 = eng
         .render_fused_losses_batch(
-            &[job.clone()],
+            std::slice::from_ref(&job),
             &[pitch],
             &[Some(gate_sec)],
             &MelodicLossInputs {
                 ref_handle: &h0,
-                genomes: &[g.clone()],
+                genomes: std::slice::from_ref(&g),
                 sample_dyns: &[1.0],
                 patch_flags: None,
                 loss_cfg: LossEvalConfig {
@@ -4297,10 +4593,12 @@ fn test_sustained_decay_extrapolation_and_gpu_parity() {
     let gate_sec = 2.50f64;
 
     // Steady bowed-like reference (sustained sawtooth S=15).
-    let mut g_ref = SidGenome::default();
-    g_ref.ad = 0x9F;
-    g_ref.sr = 0xF8;
-    g_ref.wt_len = 1;
+    let mut g_ref = SidGenome {
+        ad: 0x9F,
+        sr: 0xF8,
+        wt_len: 1,
+        ..SidGenome::default()
+    };
     g_ref.wt_wave[0] = 0x21;
     let (wr, epr, rpr) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
         &g_ref, pitch, gate_sec, 1.0, 1, None, true, true, Some(gate_sec + 0.30), None,
@@ -4351,7 +4649,7 @@ fn test_sustained_decay_extrapolation_and_gpu_parity() {
     let Some(eng) = require_cuda_engine_or_skip("test_sustained_decay_extrapolation_and_gpu_parity") else {
         return;
     };
-    let ref_h = eng.upload_ref_features(&[ref_steady.clone()]).expect("upload ref failed");
+    let ref_h = eng.upload_ref_features(std::slice::from_ref(&ref_steady)).expect("upload ref failed");
     let genomes = [g_ref, g_s0_d14, g_f6_s0];
     let mut jobs = Vec::with_capacity(genomes.len());
     let mut max_nf = 0usize;
@@ -4500,19 +4798,19 @@ fn test_cuda_microbatch_config_and_batch_feature_apis() {
     let sr = 48_000_u32;
     let renderer = FastGt2SidRenderer::new(sr, true, 1);
     let gate_sec = 0.20;
-    let (g, job, nf) = build_simple_genome_and_job(
-        0x41,
-        0xFF,
-        0x08,
-        0xF0,
-        0x0600,
-        60,
+    let (g, job, nf) = build_simple_genome_and_job(SimpleJobSpec {
+        wave: 0x41,
+        firstwave: 0xFF,
+        ad: 0x08,
+        sr_adsr: 0xF0,
+        pw: 0x0600,
+        midi_pitch: 60,
         gate_sec,
-        1.498,
-        None,
-        false,
-        false,
-    );
+        ring_mod_ratio: 1.498,
+        filter: None,
+        is_6581: false,
+        trim_test_f0: false,
+    });
     let (cpu_wav, cpu_ep, cpu_pk) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
         &g, 60, gate_sec, 1.0, 1, None, false, true, None, None,
     );
@@ -4578,7 +4876,7 @@ fn test_cuda_microbatch_config_and_batch_feature_apis() {
     assert!((mb_eps[0] - cpu_ep).abs() < 1e-4);
 
     // 3. apply_multi_dry_filter_grid_features_batch
-    let (dry_w, dry_ep) = renderer.synthesize_genome_ex(&g, 60, gate_sec, 1.0, 1, None, false, true);
+    let (dry_w, dry_ep) = renderer.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(60, gate_sec, 1.0, 1), None, false, true);
     let filt = FilterSpec {
         filt_enabled: 1,
         filt_mode: 0x90,

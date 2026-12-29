@@ -338,7 +338,7 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
         layer_wavs: [Vec<Vec<f32>>; K],
         layer_peaks: [Vec<f32>; K],
         layer_raw_peaks: [Vec<f32>; K],
-        fixed_for_layer: [(Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32); K],
+        fixed_for_layer: [FixedLayerSum; K],
         cur_loss: f32,
         best_loss: f32,
         plateau_best_loss: f32,
@@ -358,17 +358,17 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
         Vec::with_capacity(n_seeds * K * n_s);
     let mut init_layers_vec: Vec<[CrossSidLayerSpec; K]> = Vec::with_capacity(n_seeds);
     for (s_i, &(mut cur_layers, _)) in starts.iter().enumerate() {
-        for k in 1..K {
-            strip_ringmod_sync_bits(&mut cur_layers[k].genome);
-            cur_layers[k].vol = cur_layers[k].vol.clamp(1, 15);
+        for layer in cur_layers.iter_mut().skip(1) {
+            strip_ringmod_sync_bits(&mut layer.genome);
+            layer.vol = layer.vol.clamp(1, 15);
         }
         cur_layers[0].vol = cur_layers[0].vol.clamp(1, 15);
         let exact_sec = uniform_exact_total_sec(samples, ref_feats);
-        for k in 0..K {
-            let f_opt = active_filter_opt(&cur_layers[k].filter);
+        for (k, layer) in cur_layers.iter().enumerate() {
+            let f_opt = active_filter_opt(&layer.filter);
             for (samp_i, s) in samples.iter().enumerate() {
                 let vf = renderer.build_voice_frames_ex(
-                    &cur_layers[k].genome,
+                    &layer.genome,
                     s.midi_pitch,
                     s.gate_sec as f64,
                     s.velocity_dyn as f64,
@@ -376,12 +376,12 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                     true,
                     None,
                     exact_sec,
-                    cur_layers[k].detune_cents,
+                    layer.detune_cents,
                 );
                 let job_i = (s_i * K + k) * n_s + samp_i;
                 init_jobs_with_idx.push((
                     job_i,
-                    build_gpu_note_job_with_filter(&vf, &cur_layers[k].genome, f_opt, renderer, true, s.midi_pitch),
+                    build_gpu_note_job_with_filter(&vf, &layer.genome, f_opt, renderer, true, s.midi_pitch),
                 ));
             }
         }
@@ -512,9 +512,9 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                             sync_vibrato_from_primary(&mut new_layers[j].genome, &mc.genome);
                         }
                     }
-                    for k in 1..K {
-                        strip_ringmod_sync_bits(&mut new_layers[k].genome);
-                        new_layers[k].vol = new_layers[k].vol.clamp(1, 15);
+                    for layer in new_layers.iter_mut().skip(1) {
+                        strip_ringmod_sync_bits(&mut layer.genome);
+                        layer.vol = layer.vol.clamp(1, 15);
                     }
                     let mut nw_arr: [Vec<Vec<f32>>; K] = std::array::from_fn(|_| Vec::new());
                     let mut np_arr: [Vec<f32>; K] = std::array::from_fn(|_| Vec::new());
@@ -678,7 +678,7 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                         multispeed,
                         brightness,
                     );
-                    if per_seed_best[s_i].as_ref().map_or(true, |b| l < b.loss) {
+                    if per_seed_best[s_i].as_ref().is_none_or(|b| l < b.loss) {
                         per_seed_best[s_i] = Some(PropResult {
                             seed_idx: s_i,
                             k,
@@ -749,11 +749,10 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
         }
 
         if !gpu_cands.is_empty() {
-            let mut fixed_groups: Vec<(&[Vec<f32>], &[f32], &[f32], f32)> = Vec::with_capacity(n_seeds * K);
+            let mut fixed_groups: Vec<super::super::eval::FixedLayerAudioGroup<'_>> = Vec::with_capacity(n_seeds * K);
             for st in &states {
-                for k in 0..K {
-                    let (ref fw, ref fp, ref frp, fg) = st.fixed_for_layer[k];
-                    fixed_groups.push((fw.as_slice(), fp.as_slice(), frp.as_slice(), fg));
+                for (fw, fp, frp, fg) in &st.fixed_for_layer {
+                    fixed_groups.push((fw.as_slice(), fp.as_slice(), frp.as_slice(), *fg));
                 }
             }
             let mix_cands: Vec<(usize, usize, u8, &SidGenome)> = gpu_cands
@@ -784,8 +783,8 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                 false,
             );
             if let Some(losses) = gpu_losses {
-                for ((s_i, k, cand, _, _, sc), l) in gpu_cands.into_iter().zip(losses.into_iter()) {
-                    if per_seed_best[s_i].as_ref().map_or(true, |b| l < b.loss) {
+                for ((s_i, k, cand, _, _, sc), l) in gpu_cands.into_iter().zip(losses) {
+                    if per_seed_best[s_i].as_ref().is_none_or(|b| l < b.loss) {
                         per_seed_best[s_i] = Some(PropResult {
                             seed_idx: s_i,
                             k,
@@ -815,7 +814,7 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                             brightness,
                         )
                     } else {
-                        let (ref fw, ref fp, ref frp, fg) = fixed_groups[fg_idx];
+                        let (fw, fp, frp, fg) = fixed_groups[fg_idx];
                         let primary_opt = if k == 0 { None } else { Some(&states[s_i].cur_layers[0].genome) };
                         eval_layer_against_fixed(
                             &cand.genome,
@@ -836,7 +835,7 @@ pub(super) fn joint_multi_chip_sa_lockstep_cuda<const K: usize>(
                             false,
                         )
                     };
-                    if per_seed_best[s_i].as_ref().map_or(true, |b| l < b.loss) {
+                    if per_seed_best[s_i].as_ref().is_none_or(|b| l < b.loss) {
                         per_seed_best[s_i] = Some(PropResult {
                             seed_idx: s_i,
                             k,
@@ -1028,9 +1027,9 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
     let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
 
     let mut cur_layers = init_layers;
-    for k in 1..K {
-        strip_ringmod_sync_bits(&mut cur_layers[k].genome);
-        cur_layers[k].vol = cur_layers[k].vol.clamp(1, 15);
+    for layer in cur_layers.iter_mut().skip(1) {
+        strip_ringmod_sync_bits(&mut layer.genome);
+        layer.vol = layer.vol.clamp(1, 15);
     }
     cur_layers[0].vol = cur_layers[0].vol.clamp(1, 15);
 
@@ -1132,8 +1131,9 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
         let orig = cur_layers[k];
 
         if !synced_followers.is_empty() {
+            type IndexedLayerRender = (usize, Vec<Vec<f32>>, Vec<f32>, Vec<f32>);
             let saved_layers = cur_layers;
-            let mut follower_renders: Vec<(usize, Vec<Vec<f32>>, Vec<f32>, Vec<f32>)> =
+            let mut follower_renders: Vec<IndexedLayerRender> =
                 Vec::with_capacity(synced_followers.len() + 1);
             let (nw0, np0, nrp0) = render_layer_wavs_with_peak(
                 &cand.genome,
@@ -1159,7 +1159,7 @@ pub(super) fn joint_multi_chip_sa<const K: usize>(
                 );
                 follower_renders.push((j, nwj, npj, nrpj));
             }
-            let saved_wavs: Vec<(usize, Vec<Vec<f32>>, Vec<f32>, Vec<f32>)> = follower_renders
+            let saved_wavs: Vec<IndexedLayerRender> = follower_renders
                 .iter()
                 .map(|&(j, _, _, _)| (j, layer_wavs[j].clone(), layer_peaks[j].clone(), layer_raw_peaks[j].clone()))
                 .collect();

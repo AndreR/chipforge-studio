@@ -142,30 +142,52 @@ fn pbt_temp_for_step(step_i: usize, steps_per_restart: usize) -> f64 {
     (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.25)
 }
 
+pub(super) struct SaRestartContext<'a> {
+    pub(super) seed_genome: &'a SidGenome,
+    pub(super) steps_per_restart: usize,
+    pub(super) plateau_patience: usize,
+    pub(super) pop: usize,
+    pub(super) p_wild: f64,
+    pub(super) samples: &'a [NoteSample],
+    pub(super) ref_feats: &'a [AudioFeatures],
+    pub(super) fast_samples: &'a [NoteSample],
+    pub(super) fast_ref_feats: &'a [AudioFeatures],
+    pub(super) section_filter: Option<&'a FilterSpec>,
+    pub(super) voices_mode: i32,
+    pub(super) multispeed: i32,
+    pub(super) brightness: f32,
+    pub(super) renderer: &'a FastGt2SidRenderer,
+    pub(super) opts: &'a SearchOptions,
+    pub(super) aa_decimation: bool,
+}
+
 pub(super) fn run_sa_restart(
     r_seed_loss: f32,
     r_seed: SidGenome,
-    seed_genome: &SidGenome,
-    steps_per_restart: usize,
-    plateau_patience: usize,
-    pop: usize,
-    p_wild: f64,
     rng: &mut SmallRng,
     eval_cache: &mut HashMap<GenomeCacheKey, f32>,
     mut new_entries: Option<&mut Vec<(GenomeCacheKey, f32)>>,
-    samples: &[NoteSample],
-    ref_feats: &[AudioFeatures],
-    fast_samples: &[NoteSample],
-    fast_ref_feats: &[AudioFeatures],
-    section_filter: Option<&FilterSpec>,
-    voices_mode: i32,
-    multispeed: i32,
-    brightness: f32,
-    renderer: &FastGt2SidRenderer,
-    opts: &SearchOptions,
-    aa_decimation: bool,
     mut top_local: Option<&mut Vec<(f32, SidGenome)>>,
+    ctx: &SaRestartContext<'_>,
 ) -> (f32, SidGenome) {
+    let SaRestartContext {
+        seed_genome,
+        steps_per_restart,
+        plateau_patience,
+        pop,
+        p_wild,
+        samples,
+        ref_feats,
+        fast_samples,
+        fast_ref_feats,
+        section_filter,
+        voices_mode,
+        multispeed,
+        brightness,
+        renderer,
+        opts,
+        aa_decimation,
+    } = *ctx;
     let mut cur_genome = r_seed;
     let mut cur_loss = r_seed_loss;
     let mut cur_f1_loss: Option<f32> = None;
@@ -209,7 +231,7 @@ pub(super) fn run_sa_restart(
 
     let mut step_i = 0usize;
     while step_i < steps_per_restart {
-        let is_f2_step = ref_has_vib || (step_i % 6 == 0) || (step_i + step_advance >= steps_per_restart);
+        let is_f2_step = ref_has_vib || step_i.is_multiple_of(6) || (step_i + step_advance >= steps_per_restart);
         let temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.20);
         if is_f2_step {
             let f1_win_g = best_f1_window.take().map(|(_, g)| g);
@@ -426,9 +448,9 @@ pub(super) fn run_sa_restart(
             };
 
             let had_f1_best = best_f1_window.is_some();
-            let f1_improved = best_f1_window.as_ref().map_or(false, |&(bl, _)| f1_loss < bl - 1e-4);
-            let f1_sig = best_f1_window.as_ref().map_or(false, |&(bl, _)| f1_loss < bl - 0.002);
-            if best_f1_window.as_ref().map_or(true, |&(bl, _)| f1_loss < bl) {
+            let f1_improved = best_f1_window.as_ref().is_some_and(|&(bl, _)| f1_loss < bl - 1e-4);
+            let f1_sig = best_f1_window.as_ref().is_some_and(|&(bl, _)| f1_loss < bl - 0.002);
+            if best_f1_window.as_ref().is_none_or(|&(bl, _)| f1_loss < bl) {
                 best_f1_window = Some((f1_loss, cand_genome));
             }
             let diff = ((f1_loss - cur_f1_l) as f64).max(0.0);
@@ -578,6 +600,8 @@ pub(super) fn report_worker_top_losses(
     report_worker_detail(step, total_steps, temp, &top_buf[..top_n]);
 }
 
+type LockstepRestartResult = Vec<(f32, SidGenome, Vec<(f32, SidGenome)>)>;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_sa_restarts_lockstep_cuda(
     starts: Vec<(f32, SidGenome, SmallRng)>,
@@ -600,7 +624,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
     aa_decimation: bool,
     use_par: bool,
     collect_top_k: bool,
-) -> Vec<(f32, SidGenome, Vec<(f32, SidGenome)>)> {
+) -> LockstepRestartResult {
     struct RestartState {
         cur_genome: SidGenome,
         cur_loss: f32,
@@ -801,7 +825,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
         let (cands_per_r, step_advance) =
             cuda_sa_batch_params(n_active, pop, samples.len(), plateau_patience);
         let is_f2_step = ref_has_vib
-            || (step_i % 6 == 0)
+            || step_i.is_multiple_of(6)
             || hit_cp
             || (step_i + step_advance >= steps_per_restart);
 
@@ -972,9 +996,9 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                     .cur_f1_loss
                     .unwrap_or_else(|| step_cache[&genome_cache_key(&st.cur_genome, voices_mode, multispeed)]);
                 let had_f1_best = st.best_f1_cand.is_some();
-                let f1_improved = st.best_f1_cand.as_ref().map_or(false, |&(bl, _)| loss < bl - 1e-4);
-                let f1_sig = st.best_f1_cand.as_ref().map_or(false, |&(bl, _)| loss < bl - 0.002);
-                if st.best_f1_cand.as_ref().map_or(true, |&(bl, _)| loss < bl) {
+                let f1_improved = st.best_f1_cand.as_ref().is_some_and(|&(bl, _)| loss < bl - 1e-4);
+                let f1_sig = st.best_f1_cand.as_ref().is_some_and(|&(bl, _)| loss < bl - 0.002);
+                if st.best_f1_cand.as_ref().is_none_or(|&(bl, _)| loss < bl) {
                     st.best_f1_cand = Some((loss, cand_genome));
                 }
                 let diff = ((loss - cur_f1_l) as f64).max(0.0);
@@ -1094,16 +1118,21 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
         .collect()
 }
 
+#[derive(Clone, Copy)]
+pub struct InstrumentSaConfig {
+    pub iterations: usize,
+    pub task_seed: u64,
+    pub voices_mode: i32,
+    pub multispeed: i32,
+    pub brightness: f32,
+}
+
 pub fn optimize_instrument_sa(
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
     seed_genome: &SidGenome,
     section_filter: Option<&FilterSpec>,
-    iterations: usize,
-    task_seed: u64,
-    voices_mode: i32,
-    multispeed: i32,
-    brightness: f32,
+    cfg: InstrumentSaConfig,
     renderer: &FastGt2SidRenderer,
 ) -> (f32, f32, SidGenome) {
     optimize_instrument_sa_ex(
@@ -1111,11 +1140,11 @@ pub fn optimize_instrument_sa(
         ref_feats,
         seed_genome,
         section_filter,
-        iterations,
-        task_seed,
-        voices_mode,
-        multispeed,
-        brightness,
+        cfg.iterations,
+        cfg.task_seed,
+        cfg.voices_mode,
+        cfg.multispeed,
+        cfg.brightness,
         renderer,
         &SearchOptions::default(),
     )
@@ -1336,7 +1365,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
     }
     let base_sweep_len = sweep_candidates.len();
     if opts.wildcard_pct > 0 {
-        let n_wild = ((opts.wildcard_pct as usize) * base_sweep_len + 99) / 100;
+        let n_wild = ((opts.wildcard_pct as usize) * base_sweep_len).div_ceil(100);
         let mut seen: HashSet<GenomeCacheKey> = sweep_candidates
             .iter()
             .map(|c| genome_cache_key(c, voices_mode, multispeed))
@@ -1499,7 +1528,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
     // For >= 8 restarts under the CUDA 3-stage Successive-Halving funnel, divide budget by
     // effective weighted active restarts (~50% of n_restarts) so finalists keep deep cooling.
     let budget_restarts = if opts.parallel_restarts != 0 && lockstep_cuda && n_restarts >= 8 {
-        ((n_restarts + 1) / 2).max(4)
+        n_restarts.div_ceil(2).max(4)
     } else {
         n_restarts.max(1)
     };
@@ -1572,6 +1601,24 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             n_restarts.min(255) as u8,
             global_best_loss,
         );
+        let sa_ctx = SaRestartContext {
+            seed_genome,
+            steps_per_restart,
+            plateau_patience,
+            pop,
+            p_wild,
+            samples,
+            ref_feats,
+            fast_samples: screen_samples,
+            fast_ref_feats: screen_ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            opts,
+            aa_decimation: search_aa_decimation,
+        };
         let run_restart = |r_i: usize| {
             let (r_loss, _, r_seed) = scored_seeds[r_i];
             let mut local_cache = base_cache.clone();
@@ -1583,26 +1630,11 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             let (best_l, best_g) = run_sa_restart(
                 r_loss,
                 r_seed,
-                seed_genome,
-                steps_per_restart,
-                plateau_patience,
-                pop,
-                p_wild,
                 &mut r_rng,
                 &mut local_cache,
                 Some(&mut new_entries),
-                samples,
-                ref_feats,
-                screen_samples,
-                screen_ref_feats,
-                section_filter,
-                voices_mode,
-                multispeed,
-                brightness,
-                renderer,
-                opts,
-                search_aa_decimation,
                 top_local.as_mut(),
+                &sa_ctx,
             );
             let done = sa_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let mut cur_bits = sa_best_bits.load(std::sync::atomic::Ordering::Relaxed);
@@ -1628,8 +1660,9 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             );
             (best_l, r_i, best_g, new_entries, top_local.unwrap_or_default())
         };
+        type ParallelRestartResult = (f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>);
         let first_batch_end = n_restarts.min(2);
-        let first_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
+        let first_results: Vec<ParallelRestartResult> =
             if use_par {
                 (0..first_batch_end).into_par_iter().map(run_restart).collect()
             } else {
@@ -1657,7 +1690,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                 || (opts.target_loss > 0.0 && global_best_loss.is_finite() && global_best_loss <= opts.target_loss));
 
         if !skip_remaining && n_restarts > first_batch_end {
-            let restart_results: Vec<(f32, usize, SidGenome, Vec<(GenomeCacheKey, f32)>, Vec<(f32, SidGenome)>)> =
+            let restart_results: Vec<ParallelRestartResult> =
                 if use_par {
                     (first_batch_end..n_restarts).into_par_iter().map(run_restart).collect()
                 } else {
@@ -1688,33 +1721,35 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             n_restarts.min(255) as u8,
             global_best_loss,
         );
+        let sa_ctx = SaRestartContext {
+            seed_genome,
+            steps_per_restart,
+            plateau_patience,
+            pop,
+            p_wild,
+            samples,
+            ref_feats,
+            fast_samples: screen_samples,
+            fast_ref_feats: screen_ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            opts,
+            aa_decimation: search_aa_decimation,
+        };
         let mut restart_losses: Vec<f32> = Vec::with_capacity(n_restarts);
-        for r_i in 0..n_restarts {
-            let (r_loss, _, r_seed) = scored_seeds[r_i];
+        for (r_i, &(r_loss, _, r_seed)) in scored_seeds.iter().take(n_restarts).enumerate() {
             let mut top_local = if collect_top_k { Some(Vec::with_capacity(6)) } else { None };
             let (best_l, best_g) = run_sa_restart(
                 r_loss,
                 r_seed,
-                seed_genome,
-                steps_per_restart,
-                plateau_patience,
-                pop,
-                p_wild,
                 &mut rng,
                 &mut eval_cache,
                 None,
-                samples,
-                ref_feats,
-                screen_samples,
-                screen_ref_feats,
-                section_filter,
-                voices_mode,
-                multispeed,
-                brightness,
-                renderer,
-                opts,
-                search_aa_decimation,
                 top_local.as_mut(),
+                &sa_ctx,
             );
             restart_losses.push(best_l);
             if collect_top_k {
@@ -1888,7 +1923,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
         let rescue_count = 3usize;
         let rescue_steps = steps_per_restart.max(80);
         let rescue_patience = (rescue_steps / 2).max(16);
-        let rescue_p_wild = (p_wild * 2.5).max(0.20).min(0.60);
+        let rescue_p_wild = (p_wild * 2.5).clamp(0.20, 0.60);
         let lockstep_rescue_cuda = voices_mode == 1
             && !samples.is_empty()
             && crate::cuda_backend::cuda_microbatch_enabled()
@@ -1936,7 +1971,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             );
             let starts: Vec<(f32, SidGenome, SmallRng)> = rescue_inits
                 .into_iter()
-                .zip(rescue_rngs.into_iter())
+                .zip(rescue_rngs)
                 .map(|(init_g, r_rng)| {
                     let init_l = eval_cache[&genome_cache_key(&init_g, voices_mode, multispeed)];
                     (init_l, init_g, r_rng)
@@ -1977,6 +2012,24 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             }
         } else {
         let base_cache = &eval_cache;
+        let rescue_ctx = SaRestartContext {
+            seed_genome,
+            steps_per_restart: rescue_steps,
+            plateau_patience: rescue_patience,
+            pop,
+            p_wild: rescue_p_wild,
+            samples,
+            ref_feats,
+            fast_samples: screen_samples,
+            fast_ref_feats: screen_ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            opts,
+            aa_decimation: search_aa_decimation,
+        };
         let run_rescue = |r_k: usize| {
             let r_seed_u64 = task_seed
                 ^ 0xA5A5_5A5A_1364_0001u64.wrapping_add((r_k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -2015,26 +2068,11 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             let (rl, rg) = run_sa_restart(
                 r_init_loss,
                 rescue_init,
-                seed_genome,
-                rescue_steps,
-                rescue_patience,
-                pop,
-                rescue_p_wild,
                 &mut r_rng,
                 &mut local_cache,
                 Some(&mut new_entries),
-                samples,
-                ref_feats,
-                screen_samples,
-                screen_ref_feats,
-                section_filter,
-                voices_mode,
-                multispeed,
-                brightness,
-                renderer,
-                opts,
-                search_aa_decimation,
                 top_local.as_mut(),
+                &rescue_ctx,
             );
             (rl, r_k, rg, new_entries, top_local.unwrap_or_default())
         };
@@ -2099,12 +2137,13 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
         }
     }
 
+    type CompactPairResult = (Option<(f32, SidGenome)>, Option<(f32, SidGenome)>);
     let finalize_compact = |best_l: f32,
                             best_g: SidGenome,
                             pool: &[(f32, SidGenome)],
                             seeds: &[(f32, usize, SidGenome)],
                             cache: &mut HashMap<GenomeCacheKey, f32>|
-     -> (Option<(f32, SidGenome)>, Option<(f32, SidGenome)>) {
+     -> CompactPairResult {
         if !compute_compact {
             return (None, None);
         }
@@ -2268,14 +2307,14 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
             }
         });
         if let Some((l2, g2)) = out_c2 {
-            if out_c4.map_or(true, |(l4, _)| l2 <= l4) {
+            if out_c4.is_none_or(|(l4, _)| l2 <= l4) {
                 out_c4 = Some((l2, g2));
             }
         }
-        if (best_g.wt_len as usize) <= 2 && out_c2.map_or(true, |(l2, _)| best_l <= l2) {
+        if (best_g.wt_len as usize) <= 2 && out_c2.is_none_or(|(l2, _)| best_l <= l2) {
             out_c2 = Some((best_l, best_g));
         }
-        if (best_g.wt_len as usize) <= 4 && out_c4.map_or(true, |(l4, _)| best_l <= l4) {
+        if (best_g.wt_len as usize) <= 4 && out_c4.is_none_or(|(l4, _)| best_l <= l4) {
             out_c4 = Some((best_l, best_g));
         }
         (out_c2, out_c4)
@@ -2326,7 +2365,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_ex(
                 let mut job_flags = Vec::with_capacity(total_fine_jobs);
                 let mut fine_genomes = Vec::with_capacity(fine_cands.len());
                 let exact_sec = uniform_exact_total_sec(samples, ref_feats);
-                for (g_idx, &(_, ref g)) in fine_cands.iter().enumerate() {
+                for (g_idx, (_, g)) in fine_cands.iter().enumerate() {
                     fine_genomes.push(*g);
                     for (s_idx, s) in samples.iter().enumerate() {
                         let vf = renderer.build_voice_frames_ex(
@@ -2762,7 +2801,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
     let polish_budget = (rem_budget * polish_pct / 100).max(12);
     let anneal_budget = rem_budget.saturating_sub(polish_budget).max(12);
     let budget_restarts = if lockstep_cuda && n_r >= 8 {
-        ((n_r + 1) / 2).max(4)
+        n_r.div_ceil(2).max(4)
     } else {
         n_r.max(1)
     };
@@ -3001,7 +3040,7 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
             (pop.max(1), 1usize)
         };
         let is_f2_step = ref_has_vib
-            || (step_i % 6 == 0)
+            || step_i.is_multiple_of(6)
             || hit_cp
             || (step_i + step_advance >= steps_per_restart);
 
@@ -3181,12 +3220,12 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                 let f1_improved = st
                     .best_f1_cand
                     .as_ref()
-                    .map_or(true, |&(bl, _)| loss < bl - 1e-4);
+                    .is_none_or(|&(bl, _)| loss < bl - 1e-4);
                 let f1_sig = st
                     .best_f1_cand
                     .as_ref()
-                    .map_or(true, |&(bl, _)| loss < bl - 0.002);
-                if st.best_f1_cand.as_ref().map_or(true, |&(bl, _)| loss < bl) {
+                    .is_none_or(|&(bl, _)| loss < bl - 0.002);
+                if st.best_f1_cand.as_ref().is_none_or(|&(bl, _)| loss < bl) {
                     st.best_f1_cand = Some((loss, cand_genome));
                 }
                 let accept_f1 = !cur_f1_l.is_finite()
@@ -4442,16 +4481,27 @@ pub fn compute_2note_boundary_stats(
     )
 }
 
+#[derive(Clone, Copy)]
+pub struct LegatoRetriggerConfig {
+    pub sample_rate: u32,
+    pub is_6581: bool,
+    pub multispeed: i32,
+    pub brightness: f32,
+}
+
 pub fn refine_legato_retrigger(
     ref_wav: &[f32],
     sample: &NoteSample,
     genome: &SidGenome,
     filter: Option<&FilterSpec>,
-    sample_rate: u32,
-    is_6581: bool,
-    multispeed: i32,
-    brightness: f32,
+    cfg: LegatoRetriggerConfig,
 ) -> SidGenome {
+    let LegatoRetriggerConfig {
+        sample_rate,
+        is_6581,
+        multispeed,
+        brightness,
+    } = cfg;
     if ref_wav.is_empty() {
         return *genome;
     }
@@ -4555,7 +4605,7 @@ pub fn refine_legato_retrigger(
     for wt_v in &wt_variants {
         for &a_c in &a_cands {
             let s_cands: Vec<u8> = if a_cur >= 9 && a_c < a_cur {
-                let mut s_set = vec![s_cur, (s_cur + 4).max(8).min(15), 14u8];
+                let mut s_set = vec![s_cur, (s_cur + 4).clamp(8, 15), 14u8];
                 s_set.sort();
                 s_set.dedup();
                 s_set
@@ -4804,6 +4854,14 @@ pub(crate) fn optimize_instrument_sa_with_48k_polish(
     }
 }
 
+pub(crate) type MultiSeedSaPolishResult = (
+    f32,
+    f32,
+    SidGenome,
+    Option<(f32, SidGenome)>,
+    Option<(f32, SidGenome)>,
+);
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn optimize_instrument_sa_multi_seed_with_48k_polish(
     trimmed_refs: &[(&[f32], f64)],
@@ -4820,7 +4878,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_with_48k_polish(
     brightness: f32,
     search_opts: &SearchOptions,
     want_compact: bool,
-) -> (f32, f32, SidGenome, Option<(f32, SidGenome)>, Option<(f32, SidGenome)>) {
+) -> MultiSeedSaPolishResult {
     if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
         let (half_sr, ref_feats_half) =
             prepare_half_rate_refs(trimmed_refs, samp_slice, sample_rate);
@@ -4942,17 +5000,17 @@ pub(crate) fn optimize_instrument_sa_multi_seed_with_48k_polish(
         };
         if want_compact {
             if (polished_g.wt_len as usize) <= 2
-                && c2_full.map_or(true, |(l2, _)| polished_l <= l2)
+                && c2_full.is_none_or(|(l2, _)| polished_l <= l2)
             {
                 c2_full = Some((polished_l, polished_g));
             }
             if let Some((l2, g2)) = c2_full {
-                if c4_full.map_or(true, |(l4, _)| l2 <= l4) {
+                if c4_full.is_none_or(|(l4, _)| l2 <= l4) {
                     c4_full = Some((l2, g2));
                 }
             }
             if (polished_g.wt_len as usize) <= 4
-                && c4_full.map_or(true, |(l4, _)| polished_l <= l4)
+                && c4_full.is_none_or(|(l4, _)| polished_l <= l4)
             {
                 c4_full = Some((polished_l, polished_g));
             }

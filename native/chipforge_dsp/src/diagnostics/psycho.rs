@@ -375,7 +375,7 @@ fn detect_valid_chip_arpeggio(pitch: &[PitchEstimate], hop_ms: f64) -> Vec<bool>
             let delta_st = 12.0 * (p1.f0_hz / p0.f0_hz).log2();
             let abs_st = delta_st.abs();
             let frac = (abs_st - abs_st.round()).abs();
-            if abs_st >= 1.0 && abs_st <= 16.0 && frac < 0.28 {
+            if (1.0..=16.0).contains(&abs_st) && frac < 0.28 {
                 quant_jump[i] = true;
             }
         }

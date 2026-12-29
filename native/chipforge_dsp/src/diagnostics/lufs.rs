@@ -131,8 +131,8 @@ fn build_true_peak_polyphase() -> [[f64; TP_TAPS_PER_PHASE]; TP_PHASES] {
         }
         if p_sum.abs() > 1e-12 {
             let inv = 1.0 / p_sum;
-            for t in 0..TP_TAPS_PER_PHASE {
-                phases[p][t] *= inv;
+            for v in &mut phases[p] {
+                *v *= inv;
             }
         }
     }

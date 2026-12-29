@@ -120,7 +120,7 @@ fn read_f32_vec(r: &mut impl Read, len: usize) -> Result<Vec<f32>, String> {
     r.read_exact(&mut raw)
         .map_err(|e| format!("cfnn read f32[{len}] failed: {e}"))?;
     let mut out = Vec::with_capacity(len);
-    for (idx, chunk) in raw.chunks_exact(4).enumerate() {
+    for (idx, chunk) in raw.as_chunks::<4>().0.iter().enumerate() {
         let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         if !v.is_finite() {
             return Err(format!("cfnn non-finite f32 value at index {idx}: {v}"));
@@ -138,7 +138,7 @@ fn read_f16_as_f32_vec(r: &mut impl Read, len: usize) -> Result<Vec<f32>, String
     r.read_exact(&mut raw)
         .map_err(|e| format!("cfnn read f16[{len}] failed: {e}"))?;
     let mut out = Vec::with_capacity(len);
-    for (idx, chunk) in raw.chunks_exact(2).enumerate() {
+    for (idx, chunk) in raw.as_chunks::<2>().0.iter().enumerate() {
         let v = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
         if !v.is_finite() {
             return Err(format!("cfnn non-finite f16 value at index {idx}: {v}"));
@@ -213,7 +213,7 @@ impl SeedPredictorV3 {
         let feat_mean = read_f32_vec(&mut r, n_feat)?;
         let feat_std = read_f32_vec(&mut r, n_feat)?;
         for (i, &s) in feat_std.iter().enumerate() {
-            if !(s > 1e-8) {
+            if s.is_nan() || s <= 1e-8 {
                 return Err(format!(
                     "Invalid CFNN feat_std[{i}]={s} (must be finite and > 1e-8)"
                 ));
@@ -370,13 +370,13 @@ impl SeedPredictorV3 {
     fn conv2d_3x3_silu(
         inp: &[f32],
         c_in: usize,
-        h_in: usize,
-        w_in: usize,
+        hw_in: (usize, usize),
         weight: &[f32],
         bias: &[f32],
         c_out: usize,
         stride: usize,
     ) -> (Vec<f32>, usize, usize) {
+        let (h_in, w_in) = hw_in;
         let h_out = (h_in + 2 - 3) / stride + 1;
         let w_out = (w_in + 2 - 3) / stride + 1;
         let hw_in = h_in * w_in;
@@ -454,9 +454,9 @@ impl SeedPredictorV3 {
         }
 
         // CNN branch over z[0..384] -> [1, 16, 24]
-        let (c0, h0, w0) = Self::conv2d_3x3_silu(&z[0..384], 1, 16, 24, &self.cnn0_w, &self.cnn0_b, 32, 1);
-        let (c1, h1, w1) = Self::conv2d_3x3_silu(&c0, 32, h0, w0, &self.cnn2_w, &self.cnn2_b, 64, 2);
-        let (c2, h2, w2) = Self::conv2d_3x3_silu(&c1, 64, h1, w1, &self.cnn4_w, &self.cnn4_b, 128, 2);
+        let (c0, h0, w0) = Self::conv2d_3x3_silu(&z[0..384], 1, (16, 24), &self.cnn0_w, &self.cnn0_b, 32, 1);
+        let (c1, h1, w1) = Self::conv2d_3x3_silu(&c0, 32, (h0, w0), &self.cnn2_w, &self.cnn2_b, 64, 2);
+        let (c2, h2, w2) = Self::conv2d_3x3_silu(&c1, 64, (h1, w1), &self.cnn4_w, &self.cnn4_b, 128, 2);
         let c_feat = Self::avg_pool2d_2x2(&c2, 128, h2, w2); // 128 * 2 * 3 = 768
 
         // Spec MLP branch over z[384..500]
@@ -627,32 +627,35 @@ fn decode_target(tgt: &[f32; N_TGT], dry_only: bool, multispeed: u8) -> (SidGeno
     let mid_ticks = ((mid_ticks_raw as u16) * ms_scale).min(15) as u8;
     let wt_loop_flag = tgt[19] >= 0.5;
 
-    let mut g = SidGenome::default();
-    g.ad = ad;
-    g.sr = sr;
-    g.gatetimer = crate::sid_model::compute_physical_gatetimers(multispeed as i32).0;
-    g.firstwave = 0xFF;
-    g.pt_init = pt_init;
-    if pt_att_delta_i != 0 {
-        g.pt_att_ticks = 4;
-        g.pt_att_delta = pt_att_delta_i as i8;
+    let (pt_att_ticks, pt_att_delta) = if pt_att_delta_i != 0 {
+        (4, pt_att_delta_i as i8)
     } else {
-        g.pt_att_ticks = 0;
-        g.pt_att_delta = 0;
-    }
-    g.has_vib = has_vib;
-    if has_vib != 0 {
-        g.vibdelay = 14;
-        g.vib_cmp = 4;
-        g.vib_shift = 4;
+        (0, 0)
+    };
+    let (vibdelay, vib_cmp, vib_shift) = if has_vib != 0 {
+        (14, 4, 4)
     } else {
-        g.vibdelay = 0;
-    }
-    g.ring_mod_ratio = ring_mod_ratio;
-    g.max_gate_sec = -1.0;
-    g.dur_rows = -1;
-    g.wt_wave = [0u8; 16];
-    g.wt_note = [0u8; 16];
+        (0, 0, 0)
+    };
+    let mut g = SidGenome {
+        ad,
+        sr,
+        gatetimer: crate::sid_model::compute_physical_gatetimers(multispeed as i32).0,
+        firstwave: 0xFF,
+        pt_init,
+        pt_att_ticks,
+        pt_att_delta,
+        has_vib,
+        vibdelay,
+        vib_cmp,
+        vib_shift,
+        ring_mod_ratio,
+        max_gate_sec: -1.0,
+        dur_rows: -1,
+        wt_wave: [0u8; 16],
+        wt_note: [0u8; 16],
+        ..Default::default()
+    };
 
     let has_att = att_ticks > 0 && (att_wave_cls != wave_cls || mid_ticks > 0);
     let has_mid = mid_ticks > 0;
@@ -1124,16 +1127,15 @@ mod tests {
 
         // If no model was auto-loaded (e.g. tools/ml/seed_predictor.cfnn absent), load a synthetic one;
         // otherwise use the auto-loaded model directly without disturbing sibling tests.
-        let _tmp_guard;
-        if get_model().is_none() {
+        let _tmp_guard = if get_model().is_none() {
             let synth = unique_tmp_cfnn_path("pub_api");
             write_synthetic_cfnn(&synth.0, 4, 16);
             let k = load_neural_seed_model(synth.0.to_str().unwrap(), 4).expect("load synthetic");
             assert_eq!(k, 4);
-            _tmp_guard = Some(synth);
+            Some(synth)
         } else {
-            _tmp_guard = None;
-        }
+            None
+        };
 
         let zero_feat = [0.0_f32; N_FEAT];
         let decoded_dry = decode_neural_seeds(&zero_feat, 3, true, 1);

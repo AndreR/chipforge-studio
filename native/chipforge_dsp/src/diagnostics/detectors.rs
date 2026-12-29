@@ -43,10 +43,10 @@ pub(crate) fn min_dur_ms_for(code: FactorCode) -> f64 {
     }
 }
 
-pub(crate) fn find_tick_snapshot<'a>(
-    snapshots: &'a [DiagTickSnapshot],
+pub(crate) fn find_tick_snapshot(
+    snapshots: &[DiagTickSnapshot],
     frame: usize,
-) -> Option<&'a DiagTickSnapshot> {
+) -> Option<&DiagTickSnapshot> {
     if snapshots.is_empty() {
         return None;
     }
@@ -87,11 +87,7 @@ fn is_silent_modulator(snap: &DiagTickSnapshot, voice_idx: usize, raw_pre_rms: f
     let next_v = (v + 1) % 3;
     let next_ctrl = regs[next_v * 7 + 4];
     let next_needs_mod = (next_ctrl & 0x02) != 0 || (next_ctrl & 0xB4) == 0x14;
-    if next_needs_mod && ((ctrl & 0x01) == 0 || (ad == 0 && sr_reg == 0) || raw_pre_rms < 1e-4) {
-        return true;
-    }
-
-    false
+    next_needs_mod && ((ctrl & 0x01) == 0 || (ad == 0 && sr_reg == 0) || raw_pre_rms < 1e-4)
 }
 
 /// Computes optional automatic global concert-pitch tuning offset in `.wav` mode.
@@ -137,18 +133,48 @@ fn maybe_global_tuning_offset_cents(grid: &PsychoGrid, active_mask: &[bool]) -> 
     }
 }
 
-fn scan_pitch_and_vibrato(
-    grid: &PsychoGrid,
-    active_mask: &[bool],
+#[derive(Clone, Copy)]
+struct VoiceScanTarget {
     target_voice: i8,
     chip_idx: i8,
     domain: FaultDomain,
+}
+
+struct PitchScanCallbacks<FSkip, FMidi, FRegs> {
+    skip_frame: FSkip,
+    target_midi_at: FMidi,
+    regs_at: FRegs,
+}
+
+struct SpectralScanCallbacks<FArp, FPerc, FBound, FRegs> {
+    is_arp_frame: FArp,
+    is_perc_frame: FPerc,
+    is_boundary_frame: FBound,
+    regs_at: FRegs,
+}
+
+fn scan_pitch_and_vibrato<FSkip, FMidi, FRegs>(
+    grid: &PsychoGrid,
+    active_mask: &[bool],
+    target: VoiceScanTarget,
     tuning_offset_cents: f32,
-    skip_frame: impl Fn(usize) -> bool,
-    target_midi_at: impl Fn(usize) -> Option<i32>,
-    regs_at: impl Fn(usize) -> ([u8; 7], [u8; 4], i32),
+    cb: PitchScanCallbacks<FSkip, FMidi, FRegs>,
     hits: &mut Vec<RawDefectHit>,
-) {
+) where
+    FSkip: Fn(usize) -> bool,
+    FMidi: Fn(usize) -> Option<i32>,
+    FRegs: Fn(usize) -> ([u8; 7], [u8; 4], i32),
+{
+    let VoiceScanTarget {
+        target_voice,
+        chip_idx,
+        domain,
+    } = target;
+    let PitchScanCallbacks {
+        skip_frame,
+        target_midi_at,
+        regs_at,
+    } = cb;
     let n = grid.num_frames;
     if n < 6 {
         return;
@@ -323,13 +349,16 @@ fn scan_pitch_and_vibrato(
 fn scan_clicks_ungated(
     signal: &[f32],
     sample_rate: u32,
-    target_voice: i8,
-    chip_idx: i8,
-    domain: FaultDomain,
+    target: VoiceScanTarget,
     is_quiescent: bool,
     snap_at: impl Fn(usize) -> Option<([u8; 7], [u8; 4], i32)>,
     hits: &mut Vec<RawDefectHit>,
 ) {
+    let VoiceScanTarget {
+        target_voice,
+        chip_idx,
+        domain,
+    } = target;
     let n = signal.len();
     if n < 8 {
         return;
@@ -414,18 +443,29 @@ fn scan_clicks_ungated(
     }
 }
 
-fn scan_spectral_and_roughness(
+fn scan_spectral_and_roughness<FArp, FPerc, FBound, FRegs>(
     grid: &PsychoGrid,
     active_mask: &[bool],
-    target_voice: i8,
-    chip_idx: i8,
-    domain: FaultDomain,
-    is_arp_frame: impl Fn(usize) -> bool,
-    is_perc_frame: impl Fn(usize) -> bool,
-    is_boundary_frame: impl Fn(usize) -> bool,
-    regs_at: impl Fn(usize) -> ([u8; 7], [u8; 4], i32),
+    target: VoiceScanTarget,
+    cb: SpectralScanCallbacks<FArp, FPerc, FBound, FRegs>,
     hits: &mut Vec<RawDefectHit>,
-) {
+) where
+    FArp: Fn(usize) -> bool,
+    FPerc: Fn(usize) -> bool,
+    FBound: Fn(usize) -> bool,
+    FRegs: Fn(usize) -> ([u8; 7], [u8; 4], i32),
+{
+    let VoiceScanTarget {
+        target_voice,
+        chip_idx,
+        domain,
+    } = target;
+    let SpectralScanCallbacks {
+        is_arp_frame,
+        is_perc_frame,
+        is_boundary_frame,
+        regs_at,
+    } = cb;
     let n = grid.num_frames;
     let hop_f = grid.hop_frames as u64;
 
@@ -660,21 +700,27 @@ pub fn analyze_wav_diagnostics(
     let mut hits = Vec::new();
     let domain = FaultDomain::UnknownExternalWav;
 
+    let target = VoiceScanTarget {
+        target_voice: -1,
+        chip_idx: -1,
+        domain,
+    };
+
     // Domain 3: Ungated click scan on full signal.
-    scan_clicks_ungated(&mono, sr, -1, -1, domain, false, |_| None, &mut hits);
+    scan_clicks_ungated(&mono, sr, target, false, |_| None, &mut hits);
 
     // Domain 1: Pitch / Vibrato (strict global tuning guard for >= 5 pitch classes).
     let tuning_off = maybe_global_tuning_offset_cents(&grid, &active_mask);
     scan_pitch_and_vibrato(
         &grid,
         &active_mask,
-        -1,
-        -1,
-        domain,
+        target,
         tuning_off,
-        |_| false,
-        |_| None,
-        |_| ([0; 7], [0; 4], -1),
+        PitchScanCallbacks {
+            skip_frame: |_| false,
+            target_midi_at: |_| None,
+            regs_at: |_| ([0; 7], [0; 4], -1),
+        },
         &mut hits,
     );
 
@@ -682,13 +728,13 @@ pub fn analyze_wav_diagnostics(
     scan_spectral_and_roughness(
         &grid,
         &active_mask,
-        -1,
-        -1,
-        domain,
-        |_| false,
-        |_| false,
-        |_| false,
-        |_| ([0; 7], [0; 4], -1),
+        target,
+        SpectralScanCallbacks {
+            is_arp_frame: |_| false,
+            is_perc_frame: |_| false,
+            is_boundary_frame: |_| false,
+            regs_at: |_| ([0; 7], [0; 4], -1),
+        },
         &mut hits,
     );
 
@@ -705,8 +751,8 @@ pub fn analyze_wav_diagnostics(
         let share = max_b / sum_b;
         if share > 0.65 && grid.spectral_flatness[t] < 0.20 {
             let mut b_idx = 0usize;
-            for b in 0..grid.specific_loudness[t].len() {
-                if grid.specific_loudness[t][b] >= max_b {
+            for (b, &val) in grid.specific_loudness[t].iter().enumerate() {
+                if val >= max_b {
                     b_idx = b;
                     break;
                 }
@@ -766,9 +812,11 @@ fn scan_chip_quiescent_and_imd(
         scan_clicks_ungated(
             &sid.quiescent_out[c_idx],
             sr,
-            -1,
-            c_idx as i8,
-            FaultDomain::EngineTimingOrFilter,
+            VoiceScanTarget {
+                target_voice: -1,
+                chip_idx: c_idx as i8,
+                domain: FaultDomain::EngineTimingOrFilter,
+            },
             true,
             |f| {
                 let s = find_tick_snapshot(&sid.tick_snapshots, f)?;
@@ -1400,15 +1448,14 @@ fn scan_intrusive_dominance(
     num_hops: usize,
     hits: &mut Vec<RawDefectHit>,
 ) {
-    let n_ch = voice_grids.len();
     let n_frames = sid.total_frames;
     for t in 0..num_hops {
         let mut tot = 0.0_f32;
         let mut active_cnt = 0usize;
         let mut dom_v = 0usize;
         let mut dom_l = 0.0_f32;
-        for v in 0..n_ch {
-            let l = voice_grids[v].total_loudness.get(t).copied().unwrap_or(0.0);
+        for (v, vg) in voice_grids.iter().enumerate() {
+            let l = vg.total_loudness.get(t).copied().unwrap_or(0.0);
             if l > 0.25 {
                 active_cnt += 1;
             }
@@ -1481,51 +1528,56 @@ pub fn analyze_sng_diagnostics(
             .map(|&r| peak_rms > 1e-4 && r >= peak_rms * 0.04)
             .collect();
         let chip_idx = (v / 3) as i8;
+        let voice_target = VoiceScanTarget {
+            target_voice: v as i8,
+            chip_idx,
+            domain: FaultDomain::SidFontPatchDesign,
+        };
 
         scan_pitch_and_vibrato(
             grid,
             &active,
-            v as i8,
-            chip_idx,
-            FaultDomain::SidFontPatchDesign,
+            voice_target,
             0.0,
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
-                    return false;
-                };
-                let (vr, _, row) = voice_regs(Some(s), v);
-                let ctrl = vr[4];
-                if (ctrl & 0x80) != 0 && (ctrl & 0x70) == 0 {
-                    return true;
-                }
-                if let Some(a) = lookup_sng_attr(attrs, total_rows, v, row) {
-                    if (a.flags & DIAG_ATTR_FLAG_COMBO_DRUM) != 0 {
-                        let tick_in_row_ms = s.tick_in_row as f64 * 20.0;
-                        let combo_ms = a.combo_drum_ticks as f64 * 20.0;
-                        if tick_in_row_ms <= combo_ms {
+            PitchScanCallbacks {
+                skip_frame: |t| {
+                    let f = t * grid.hop_frames + grid.hop_frames / 2;
+                    let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
+                        return false;
+                    };
+                    let (vr, _, row) = voice_regs(Some(s), v);
+                    let ctrl = vr[4];
+                    if (ctrl & 0x80) != 0 && (ctrl & 0x70) == 0 {
+                        return true;
+                    }
+                    if let Some(a) = lookup_sng_attr(attrs, total_rows, v, row) {
+                        if (a.flags & DIAG_ATTR_FLAG_COMBO_DRUM) != 0 {
+                            let tick_in_row_ms = s.tick_in_row as f64 * 20.0;
+                            let combo_ms = a.combo_drum_ticks as f64 * 20.0;
+                            if tick_in_row_ms <= combo_ms {
+                                return true;
+                            }
+                        }
+                        if (a.flags & DIAG_ATTR_FLAG_INLINE_ARP) != 0 {
                             return true;
                         }
                     }
-                    if (a.flags & DIAG_ATTR_FLAG_INLINE_ARP) != 0 {
-                        return true;
+                    false
+                },
+                target_midi_at: |t| {
+                    let f = t * grid.hop_frames + grid.hop_frames / 2;
+                    let s = find_tick_snapshot(&sid.tick_snapshots, f)?;
+                    let a = lookup_sng_attr(attrs, total_rows, v, s.row_idx as i32)?;
+                    if a.midi_note >= 0 {
+                        Some(a.midi_note as i32)
+                    } else {
+                        None
                     }
-                }
-                false
-            },
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                let s = find_tick_snapshot(&sid.tick_snapshots, f)?;
-                let a = lookup_sng_attr(attrs, total_rows, v, s.row_idx as i32)?;
-                if a.midi_note >= 0 {
-                    Some(a.midi_note as i32)
-                } else {
-                    None
-                }
-            },
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                voice_regs(find_tick_snapshot(&sid.tick_snapshots, f), v)
+                },
+                regs_at: |t| {
+                    let f = t * grid.hop_frames + grid.hop_frames / 2;
+                    voice_regs(find_tick_snapshot(&sid.tick_snapshots, f), v)
+                },
             },
             &mut hits,
         );
@@ -1534,30 +1586,30 @@ pub fn analyze_sng_diagnostics(
         scan_spectral_and_roughness(
             grid,
             &active,
-            v as i8,
-            chip_idx,
-            FaultDomain::SidFontPatchDesign,
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
-                    return false;
-                };
-                lookup_sng_attr(attrs, total_rows, v, s.row_idx as i32)
-                    .map(|a| (a.flags & DIAG_ATTR_FLAG_INLINE_ARP) != 0)
-                    .unwrap_or(false)
-            },
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
-                    return false;
-                };
-                let (vr, _, _) = voice_regs(Some(s), v);
-                (vr[4] & 0x80) != 0 && (vr[4] & 0x70) == 0
-            },
-            |t| is_gate_transient.get(t).copied().unwrap_or(false),
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                voice_regs(find_tick_snapshot(&sid.tick_snapshots, f), v)
+            voice_target,
+            SpectralScanCallbacks {
+                is_arp_frame: |t| {
+                    let f = t * grid.hop_frames + grid.hop_frames / 2;
+                    let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
+                        return false;
+                    };
+                    lookup_sng_attr(attrs, total_rows, v, s.row_idx as i32)
+                        .map(|a| (a.flags & DIAG_ATTR_FLAG_INLINE_ARP) != 0)
+                        .unwrap_or(false)
+                },
+                is_perc_frame: |t| {
+                    let f = t * grid.hop_frames + grid.hop_frames / 2;
+                    let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
+                        return false;
+                    };
+                    let (vr, _, _) = voice_regs(Some(s), v);
+                    (vr[4] & 0x80) != 0 && (vr[4] & 0x70) == 0
+                },
+                is_boundary_frame: |t| is_gate_transient.get(t).copied().unwrap_or(false),
+                regs_at: |t| {
+                    let f = t * grid.hop_frames + grid.hop_frames / 2;
+                    voice_regs(find_tick_snapshot(&sid.tick_snapshots, f), v)
+                },
             },
             &mut hits,
         );
@@ -1569,9 +1621,7 @@ pub fn analyze_sng_diagnostics(
         scan_clicks_ungated(
             post,
             sr,
-            v as i8,
-            chip_idx,
-            FaultDomain::SidFontPatchDesign,
+            voice_target,
             false,
             |f| {
                 let s = find_tick_snapshot(&sid.tick_snapshots, f)?;

@@ -17,11 +17,24 @@ use seeds::{
     build_analytical_2band_seed, build_analytical_3band_seed,
     build_sf2_inharmonic_peak_seeds, make_clean_cross_genome_synced,
 };
-use screen::{screen_and_polish_cross_sid_layer, try_screen_cross_sid_anchors_stft};
+use screen::{
+    screen_and_polish_cross_sid_layer, try_screen_cross_sid_anchors_stft,
+    CrossSidEvalEnv, CrossSidFixedAnchor,
+};
 use polish::{
-    polish_cross_sid_layer, polish_joint_layers_vol_cutoff_res,
+    polish_cross_sid_layer, polish_joint_layers_vol_cutoff_res, CrossSidLayerPolishCfg,
 };
 use joint_sa::{joint_multi_chip_sa, joint_multi_chip_sa_lockstep_cuda};
+
+pub(super) type FixedLayerSum = (Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32);
+pub(super) type FixedLayerOverride<'a> = (usize, &'a [Vec<f32>], &'a [f32], &'a [f32]);
+pub(super) type CrossSidPolishGroup<'a> =
+    (&'a [Vec<f32>], &'a [f32], &'a [f32], f32, &'a SidGenome, Option<(u8, u8, u8)>);
+pub(super) type AnchorScreenSpec =
+    (SidGenome, FilterSpec, f32, Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32);
+pub(crate) type CrossSid3vSeedTuple =
+    (SidGenome, FilterSpec, SidGenome, FilterSpec, SidGenome, FilterSpec, u8, u8);
+use super::eval::CrossSidLayerTuple;
 
 // Cross-SID 2-Voice and 3-Voice Multi-Filter Optimizer
 // (Sequential Residual Layering + Alternating Block-Coordinate Polish)
@@ -94,7 +107,7 @@ pub(super) fn eval_joint_layers_slice(
     layer_peaks: &[Vec<f32>],
     layer_raw_peaks: &[Vec<f32>],
     layers: &[CrossSidLayerSpec],
-    override_idx: Option<(usize, &[Vec<f32>], &[f32], &[f32])>,
+    override_idx: Option<FixedLayerOverride<'_>>,
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
     dyns: &[f32],
@@ -182,7 +195,7 @@ pub(super) fn eval_joint_layers_with_cache<const K: usize>(
     layer_peaks: &[Vec<f32>; K],
     layer_raw_peaks: &[Vec<f32>; K],
     layers: &[CrossSidLayerSpec; K],
-    override_idx: Option<(usize, &[Vec<f32>], &[f32], &[f32])>,
+    override_idx: Option<FixedLayerOverride<'_>>,
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
     dyns: &[f32],
@@ -258,7 +271,7 @@ pub(super) fn build_fixed_sums_for_layers<const K: usize>(
     layer_peaks: &[Vec<f32>; K],
     layer_raw_peaks: &[Vec<f32>; K],
     n_s: usize,
-) -> [(Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32); K] {
+) -> [FixedLayerSum; K] {
     std::array::from_fn(|k| {
         let mut fixed_sum: Vec<Vec<f32>> = (0..n_s)
             .map(|i| {
@@ -421,7 +434,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     opts: &SearchOptions,
     extra_1v_seeds: &[(SidGenome, FilterSpec)],
     extra_2v_seeds: &[(SidGenome, FilterSpec, SidGenome, FilterSpec, u8)],
-    extra_3v_seeds: &[(SidGenome, FilterSpec, SidGenome, FilterSpec, SidGenome, FilterSpec, u8, u8)],
+    extra_3v_seeds: &[CrossSid3vSeedTuple],
 ) -> CrossSidVariantsResult {
     // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
     // final cross-layer evaluation still uses full AA when enabled.
@@ -541,7 +554,7 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
 
     // --- Stage A: Layer 2 Residual Screening (fixed = y1 * g(15)) + Multi-Anchor (shared STFT bank!) ---
     report_subprogress(SUBSTAGE_CROSS_2V, 5, 1, 1, base_1v_loss);
-    let mut ranked_anchors: Vec<(SidGenome, FilterSpec, f32, Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32)> = Vec::new();
+    let mut ranked_anchors: Vec<AnchorScreenSpec> = Vec::new();
     if opts.restarts >= 2 {
         let base_w0 = if base_g1.wt_len > 0 { base_g1.wt_wave[0] } else { 0x11 };
         let avg_pitch_st = ref_feats.iter().map(|f| f.tonal_pitch_st).sum::<f32>()
@@ -661,36 +674,40 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         ) {
             stft_res
         } else {
-            let mut v = Vec::with_capacity(stage_a_anchors.len());
-            v.push(screen_and_polish_cross_sid_layer(
-                &lib_2v,
-                &fixed_1_base,
-                &peaks_1_base,
-                &raw_peaks_1_base,
-                gain_1_base,
-                base_g1,
+            let eval_env = CrossSidEvalEnv {
                 samples,
                 ref_feats,
                 multispeed,
                 brightness,
                 renderer,
                 opts,
+            };
+            let mut v = Vec::with_capacity(stage_a_anchors.len());
+            let base_anchor = CrossSidFixedAnchor {
+                fixed_sum_wavs: &fixed_1_base,
+                fixed_peaks: &peaks_1_base,
+                fixed_raw_peaks: &raw_peaks_1_base,
+                fixed_gain_sum: gain_1_base,
+            };
+            v.push(screen_and_polish_cross_sid_layer(
+                &lib_2v,
+                &base_anchor,
+                base_g1,
+                &eval_env,
                 Some((SUBSTAGE_CROSS_2V, 6, 13)),
             ));
             for (alt_g1, _, _, fixed_1_alt, peaks_1_alt, raw_peaks_1_alt, gain_1_alt) in &ranked_anchors {
+                let alt_anchor = CrossSidFixedAnchor {
+                    fixed_sum_wavs: fixed_1_alt,
+                    fixed_peaks: peaks_1_alt,
+                    fixed_raw_peaks: raw_peaks_1_alt,
+                    fixed_gain_sum: *gain_1_alt,
+                };
                 v.push(screen_and_polish_cross_sid_layer(
                     &lib_2v,
-                    fixed_1_alt,
-                    peaks_1_alt,
-                    raw_peaks_1_alt,
-                    *gain_1_alt,
+                    &alt_anchor,
                     alt_g1,
-                    samples,
-                    ref_feats,
-                    multispeed,
-                    brightness,
-                    renderer,
-                    opts,
+                    &eval_env,
                     None,
                 ));
             }
@@ -784,50 +801,58 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
         aa_decim,
         false,
     );
-    let (loss_b1, g1_2v_g, f1_2v_g, d1_2v_g, v1_2v_g) = polish_cross_sid_layer(
-        best_anchor_g1,
-        best_anchor_f1,
-        best_anchor_d1,
-        15,
-        init_b1_loss,
-        &fixed_2_a,
-        &peaks_2_a,
-        &raw_peaks_2_a,
-        gain_2_a,
-        None,
-        true,
-        false,
+    let eval_env = CrossSidEvalEnv {
         samples,
         ref_feats,
         multispeed,
         brightness,
         renderer,
         opts,
+    };
+    let anchor_b1 = CrossSidFixedAnchor {
+        fixed_sum_wavs: &fixed_2_a,
+        fixed_peaks: &peaks_2_a,
+        fixed_raw_peaks: &raw_peaks_2_a,
+        fixed_gain_sum: gain_2_a,
+    };
+    let (loss_b1, g1_2v_g, f1_2v_g, d1_2v_g, v1_2v_g) = polish_cross_sid_layer(
+        CrossSidLayerPolishCfg {
+            init_g: best_anchor_g1,
+            init_f: best_anchor_f1,
+            init_detune: best_anchor_d1,
+            init_vol: 15,
+            init_l: init_b1_loss,
+            allow_ringmod_sync: true,
+            allow_detune: false,
+        },
+        &anchor_b1,
+        None,
+        &eval_env,
     );
 
     let (y1_2v_g, ep1_2v_g, rp1_2v_g) =
         render_layer_wavs_with_peak(&g1_2v_g, &f1_2v_g, d1_2v_g, samples, ref_feats, renderer, aa_decim);
     let (fixed_1_b, peaks_1_b, raw_peaks_1_b, gain_1_b) =
         scale_layer_wavs(&y1_2v_g, &ep1_2v_g, &rp1_2v_g, v1_2v_g);
+    let anchor_b2 = CrossSidFixedAnchor {
+        fixed_sum_wavs: &fixed_1_b,
+        fixed_peaks: &peaks_1_b,
+        fixed_raw_peaks: &raw_peaks_1_b,
+        fixed_gain_sum: gain_1_b,
+    };
     let (greedy_2v_loss, mut g2_2v_g, f2_2v_g, d2_2v_g, v2_2v_g) = polish_cross_sid_layer(
-        g2_2v_a,
-        f2_2v_a,
-        d2_2v_a,
-        v2_2v_a,
-        loss_b1,
-        &fixed_1_b,
-        &peaks_1_b,
-        &raw_peaks_1_b,
-        gain_1_b,
+        CrossSidLayerPolishCfg {
+            init_g: g2_2v_a,
+            init_f: f2_2v_a,
+            init_detune: d2_2v_a,
+            init_vol: v2_2v_a,
+            init_l: loss_b1,
+            allow_ringmod_sync: false,
+            allow_detune: true,
+        },
+        &anchor_b2,
         Some(&g1_2v_g),
-        false,
-        true,
-        samples,
-        ref_feats,
-        multispeed,
-        brightness,
-        renderer,
-        opts,
+        &eval_env,
     );
     strip_ringmod_sync_bits(&mut g2_2v_g);
 
@@ -1060,50 +1085,50 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
             aa_decim,
             false,
         );
+        let anchor_c1 = CrossSidFixedAnchor {
+            fixed_sum_wavs: &fixed_23,
+            fixed_peaks: &peaks_23,
+            fixed_raw_peaks: &raw_peaks_23,
+            fixed_gain_sum: gain_23,
+        };
         let (loss_c1, g1_3v_g, f1_3v_g, d1_3v_g, v1_3v_g) = polish_cross_sid_layer(
-            l1_2.genome,
-            l1_2.filter,
-            l1_2.detune_cents,
-            l1_2.vol,
-            init_c1_loss,
-            &fixed_23,
-            &peaks_23,
-            &raw_peaks_23,
-            gain_23,
+            CrossSidLayerPolishCfg {
+                init_g: l1_2.genome,
+                init_f: l1_2.filter,
+                init_detune: l1_2.detune_cents,
+                init_vol: l1_2.vol,
+                init_l: init_c1_loss,
+                allow_ringmod_sync: true,
+                allow_detune: false,
+            },
+            &anchor_c1,
             None,
-            true,
-            false,
-            samples,
-            ref_feats,
-            multispeed,
-            brightness,
-            renderer,
-            opts,
+            &eval_env,
         );
 
         let (y1_3v_g, ep1_3v_g, rp1_3v_g) =
             render_layer_wavs_with_peak(&g1_3v_g, &f1_3v_g, d1_3v_g, samples, ref_feats, renderer, aa_decim);
         let (fixed_13, peaks_13, raw_peaks_13, gain_13) =
             sum_two_weighted_layer_wavs(&y1_3v_g, &ep1_3v_g, &rp1_3v_g, v1_3v_g, &y3_c, &ep3_c, &rp3_c, v3_3v_g);
+        let anchor_c2 = CrossSidFixedAnchor {
+            fixed_sum_wavs: &fixed_13,
+            fixed_peaks: &peaks_13,
+            fixed_raw_peaks: &raw_peaks_13,
+            fixed_gain_sum: gain_13,
+        };
         let (loss_c2, mut g2_3v_g, f2_3v_g, d2_3v_g, v2_3v_g) = polish_cross_sid_layer(
-            l2_2.genome,
-            l2_2.filter,
-            l2_2.detune_cents,
-            l2_2.vol,
-            loss_c1,
-            &fixed_13,
-            &peaks_13,
-            &raw_peaks_13,
-            gain_13,
+            CrossSidLayerPolishCfg {
+                init_g: l2_2.genome,
+                init_f: l2_2.filter,
+                init_detune: l2_2.detune_cents,
+                init_vol: l2_2.vol,
+                init_l: loss_c1,
+                allow_ringmod_sync: false,
+                allow_detune: true,
+            },
+            &anchor_c2,
             Some(&g1_3v_g),
-            false,
-            true,
-            samples,
-            ref_feats,
-            multispeed,
-            brightness,
-            renderer,
-            opts,
+            &eval_env,
         );
         strip_ringmod_sync_bits(&mut g2_3v_g);
 
@@ -1112,25 +1137,25 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
                 render_layer_wavs_with_peak(&g2_3v_g, &f2_3v_g, d2_3v_g, samples, ref_feats, renderer, aa_decim);
             let (fixed_12, peaks_12, raw_peaks_12, gain_12) =
                 sum_two_weighted_layer_wavs(&y1_3v_g, &ep1_3v_g, &rp1_3v_g, v1_3v_g, &y2_3v_g, &ep2_3v_g, &rp2_3v_g, v2_3v_g);
+            let anchor_c3 = CrossSidFixedAnchor {
+                fixed_sum_wavs: &fixed_12,
+                fixed_peaks: &peaks_12,
+                fixed_raw_peaks: &raw_peaks_12,
+                fixed_gain_sum: gain_12,
+            };
             polish_cross_sid_layer(
-                g3_3v_g,
-                f3_3v_g,
-                d3_3v_g,
-                v3_3v_g,
-                loss_c2,
-                &fixed_12,
-                &peaks_12,
-                &raw_peaks_12,
-                gain_12,
+                CrossSidLayerPolishCfg {
+                    init_g: g3_3v_g,
+                    init_f: f3_3v_g,
+                    init_detune: d3_3v_g,
+                    init_vol: v3_3v_g,
+                    init_l: loss_c2,
+                    allow_ringmod_sync: false,
+                    allow_detune: true,
+                },
+                &anchor_c3,
                 Some(&g1_3v_g),
-                false,
-                true,
-                samples,
-                ref_feats,
-                multispeed,
-                brightness,
-                renderer,
-                opts,
+                &eval_env,
             )
         } else {
             (loss_c2, g3_3v_g, f3_3v_g, d3_3v_g, v3_3v_g)
@@ -1210,35 +1235,31 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
             stft_res
         } else {
             let mut v = Vec::with_capacity(stage_c_anchors.len());
+            let post_anchor = CrossSidFixedAnchor {
+                fixed_sum_wavs: &fixed_12_post,
+                fixed_peaks: &peaks_12_post,
+                fixed_raw_peaks: &raw_peaks_12_post,
+                fixed_gain_sum: gain_12_post,
+            };
             v.push(screen_and_polish_cross_sid_layer(
                 &lib_3v,
-                &fixed_12_post,
-                &peaks_12_post,
-                &raw_peaks_12_post,
-                gain_12_post,
+                &post_anchor,
                 &final_2v[0].genome,
-                samples,
-                ref_feats,
-                multispeed,
-                brightness,
-                renderer,
-                opts,
+                &eval_env,
                 Some((SUBSTAGE_CROSS_3V, 6, 11)),
             ));
             if let Some((_, _, _, ref f12, ref p12, ref rp12, g12)) = pre_2v_opt {
+                let pre_anchor = CrossSidFixedAnchor {
+                    fixed_sum_wavs: f12,
+                    fixed_peaks: p12,
+                    fixed_raw_peaks: rp12,
+                    fixed_gain_sum: g12,
+                };
                 v.push(screen_and_polish_cross_sid_layer(
                     &lib_3v,
-                    f12,
-                    p12,
-                    rp12,
-                    g12,
+                    &pre_anchor,
                     &greedy_2v[0].genome,
-                    samples,
-                    ref_feats,
-                    multispeed,
-                    brightness,
-                    renderer,
-                    opts,
+                    &eval_env,
                     Some((SUBSTAGE_CROSS_3V, 12, 15)),
                 ));
             }
@@ -1653,7 +1674,7 @@ pub fn refine_cross_sid_mod_variants_ex(
         for idx in idxs.into_iter().take(3) {
             let pair = pairs[idx];
             let lv = eval_layers(&pair);
-            if lv.is_finite() && best.as_ref().map_or(true, |b| lv < b.0) {
+            if lv.is_finite() && best.as_ref().is_none_or(|b| lv < b.0) {
                 best = Some((lv, pair));
             }
         }
@@ -1669,11 +1690,11 @@ pub fn refine_cross_sid_mod_variants_ex(
             &rm_l0.genome, &rm_l0.filter, rm_l0.detune_cents, samples, ref_feats, renderer, final_aa,
         );
         let v0_levels = [15u8, 10u8, 6u8];
-        let fg_owned: Vec<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32)> = v0_levels
+        let fg_owned: Vec<FixedLayerSum> = v0_levels
             .iter()
             .map(|&v0| scale_layer_wavs(&rm_wavs, &rm_peaks, &rm_raws, v0))
             .collect();
-        let fg_refs: Vec<(&[Vec<f32>], &[f32], &[f32], f32)> = fg_owned
+        let fg_refs: Vec<super::eval::FixedLayerAudioGroup<'_>> = fg_owned
             .iter()
             .map(|t| (t.0.as_slice(), t.1.as_slice(), t.2.as_slice(), t.3))
             .collect();
@@ -1710,7 +1731,7 @@ pub fn refine_cross_sid_mod_variants_ex(
                 l0.vol = v0;
                 l1.vol = v1;
                 let lv = eval_layers(&[l0, l1]);
-                if lv.is_finite() && best_4v.as_ref().map_or(true, |b| lv < b.0) {
+                if lv.is_finite() && best_4v.as_ref().is_none_or(|b| lv < b.0) {
                     best_4v = Some((lv, [l0, l1]));
                 }
             }
@@ -1724,13 +1745,15 @@ pub fn refine_cross_sid_mod_variants_ex(
     let mut tri_l0_list: Vec<CrossSidLayerSpec> = Vec::with_capacity(24);
     for &wt_n in &[0x00u8, 0x0Cu8, 0x18u8] {
         for &ratio in &[1.414f32, 1.5, 2.0, 2.756] {
-            let mut tri_rm = SidGenome::default();
-            tri_rm.ad = eff_ad;
-            tri_rm.sr = eff_sr;
-            tri_rm.gatetimer = rm_2v_g.gatetimer;
-            tri_rm.firstwave = 0xFF;
-            tri_rm.pt_init = base_pt;
-            tri_rm.ring_mod_ratio = ratio;
+            let mut tri_rm = SidGenome {
+                ad: eff_ad,
+                sr: eff_sr,
+                gatetimer: rm_2v_g.gatetimer,
+                firstwave: 0xFF,
+                pt_init: base_pt,
+                ring_mod_ratio: ratio,
+                ..SidGenome::default()
+            };
             set_wt_rows_with_loop(&mut tri_rm, &[(0x15, wt_n)], -1);
             enforce_nohr_noise_invariant(&mut tri_rm, ms);
             clamp_cmd_setsr_invariant(&mut tri_rm);
@@ -1742,7 +1765,7 @@ pub fn refine_cross_sid_mod_variants_ex(
     let v_pairs_tri = [(10u8, 15u8), (6, 15), (15, 10)];
     let mut ran_tri_gpu = false;
     if has_cs_cuda && top_c1_count > 0 && !tri_l0_list.is_empty() {
-        let mut fg_owned: Vec<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>, f32)> =
+        let mut fg_owned: Vec<FixedLayerSum> =
             Vec::with_capacity(top_c1_count * 2);
         for c1 in cand_pool.iter().take(top_c1_count) {
             let (cw, cp, crp) = render_layer_wavs_with_peak(
@@ -1751,7 +1774,7 @@ pub fn refine_cross_sid_mod_variants_ex(
             fg_owned.push(scale_layer_wavs(&cw, &cp, &crp, 15));
             fg_owned.push(scale_layer_wavs(&cw, &cp, &crp, 10));
         }
-        let fg_refs: Vec<(&[Vec<f32>], &[f32], &[f32], f32)> = fg_owned
+        let fg_refs: Vec<super::eval::FixedLayerAudioGroup<'_>> = fg_owned
             .iter()
             .map(|t| (t.0.as_slice(), t.1.as_slice(), t.2.as_slice(), t.3))
             .collect();
@@ -1780,7 +1803,7 @@ pub fn refine_cross_sid_mod_variants_ex(
         ) {
             ran_tri_gpu = true;
             if let Some(tri_best) = verify_top3_4v(&losses, &pairs_tri) {
-                if best_4v.as_ref().map_or(true, |b| tri_best.0 < b.0) {
+                if best_4v.as_ref().is_none_or(|b| tri_best.0 < b.0) {
                     best_4v = Some(tri_best);
                 }
             }
@@ -1795,7 +1818,7 @@ pub fn refine_cross_sid_mod_variants_ex(
                     l0.vol = v0;
                     l1.vol = v1;
                     let lv = eval_layers(&[l0, l1]);
-                    if lv.is_finite() && best_4v.as_ref().map_or(true, |b| lv < b.0) {
+                    if lv.is_finite() && best_4v.as_ref().is_none_or(|b| lv < b.0) {
                         best_4v = Some((lv, [l0, l1]));
                     }
                 }
@@ -1829,7 +1852,7 @@ pub fn refine_cross_sid_mod_variants_ex(
                            lw: &[Vec<Vec<f32>>],
                            lp: &[Vec<f32>],
                            lrp: &[Vec<f32>],
-                           override_k: Option<(usize, &[Vec<f32>], &[f32], &[f32])>|
+                           override_k: Option<FixedLayerOverride<'_>>|
          -> f32 {
             if n_s == 0 || layers.is_empty() {
                 return eval_layers(layers);
@@ -2034,7 +2057,7 @@ pub fn refine_cross_sid_mod_variants_ex(
                 for idx in idxs.into_iter().take(3) {
                     let triple = triples_6v[idx];
                     let lv = eval_layers(&triple);
-                    if lv.is_finite() && best_6v.as_ref().map_or(true, |b| lv < b.0) {
+                    if lv.is_finite() && best_6v.as_ref().is_none_or(|b| lv < b.0) {
                         best_6v = Some((lv, triple));
                     }
                 }
@@ -2046,7 +2069,7 @@ pub fn refine_cross_sid_mod_variants_ex(
                     let mut l2 = *c2;
                     l2.vol = v2;
                     let lv = eval_layers(&[base4[0], base4[1], l2]);
-                    if lv.is_finite() && best_6v.as_ref().map_or(true, |b| lv < b.0) {
+                    if lv.is_finite() && best_6v.as_ref().is_none_or(|b| lv < b.0) {
                         best_6v = Some((lv, [base4[0], base4[1], l2]));
                     }
                 }
@@ -2103,12 +2126,14 @@ fn rescore_cross_sid_48k_volumes(
         samp_slice,
         ref_feats_full,
         active_filter_opt(f1),
-        1,
-        multispeed,
-        brightness,
         &renderer_full,
-        aa_full,
-        false,
+        crate::autotune::eval::EvalGenomeMsConfig {
+            voices_mode: 1,
+            multispeed,
+            brightness,
+            aa_decimation: aa_full,
+            fast_f1: false,
+        },
     );
     if res.has_cross_2v != 0 {
         let cur_v1 = res.cross_2v_layer_vol[1].clamp(1, 15);
@@ -2124,7 +2149,7 @@ fn rescore_cross_sid_48k_volumes(
                 cand_v1s.push(v);
             }
         }
-        let tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> = cand_v1s
+        let tier_specs: Vec<(Vec<super::eval::CrossSidLayerTuple<'_>>, i32)> = cand_v1s
             .iter()
             .map(|&v1| {
                 (
@@ -2158,7 +2183,7 @@ fn rescore_cross_sid_48k_volumes(
         );
         let mut best_l2 = f32::INFINITY;
         let mut best_v1 = cur_v1;
-        for (&v1, l) in cand_v1s.iter().zip(losses2.into_iter()) {
+        for (&v1, l) in cand_v1s.iter().zip(losses2) {
             if l.is_finite() && l >= 0.0 && l < best_l2 {
                 best_l2 = l;
                 best_v1 = v1;
@@ -2200,7 +2225,7 @@ fn rescore_cross_sid_48k_volumes(
                 vol_pairs.push((v1, cur_v2));
             }
         }
-        let tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> = vol_pairs
+        let tier_specs: Vec<(Vec<super::eval::CrossSidLayerTuple<'_>>, i32)> = vol_pairs
             .iter()
             .map(|&(v1, v2)| {
                 (
@@ -2240,7 +2265,7 @@ fn rescore_cross_sid_48k_volumes(
         );
         let mut best_l3 = f32::INFINITY;
         let mut best_vp = (cur_v1, cur_v2);
-        for (&vp, l) in vol_pairs.iter().zip(losses3.into_iter()) {
+        for (&vp, l) in vol_pairs.iter().zip(losses3) {
             if l.is_finite() && l >= 0.0 && l < best_l3 {
                 best_l3 = l;
                 best_vp = vp;
@@ -2272,7 +2297,7 @@ pub(crate) fn refine_cross_sid_variants_with_buckets_and_48k_polish(
     search_opts: &SearchOptions,
     extra_1v: &[(SidGenome, FilterSpec)],
     extra_2v: &[(SidGenome, FilterSpec, SidGenome, FilterSpec, u8)],
-    extra_3v: &[(SidGenome, FilterSpec, SidGenome, FilterSpec, SidGenome, FilterSpec, u8, u8)],
+    extra_3v: &[CrossSid3vSeedTuple],
 ) -> CrossSidVariantsResult {
     if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
         let (half_sr, ref_feats_half) =
@@ -2337,28 +2362,34 @@ mod mod_variant_tests {
             gate_sec: 0.35,
             velocity_dyn: 0.85,
         };
-        let mut rm_g = SidGenome::default();
-        rm_g.ad = 0x06;
-        rm_g.sr = 0x44;
-        rm_g.gatetimer = 0x02;
-        rm_g.firstwave = 0xFF;
-        rm_g.ring_mod_ratio = 1.498;
+        let mut rm_g = SidGenome {
+            ad: 0x06,
+            sr: 0x44,
+            gatetimer: 0x02,
+            firstwave: 0xFF,
+            ring_mod_ratio: 1.498,
+            ..SidGenome::default()
+        };
         set_wt_rows_with_loop(&mut rm_g, &[(0x15, 0x00)], -1);
         let rm_f = FilterSpec::default();
 
-        let mut body_g = SidGenome::default();
-        body_g.ad = 0x08;
-        body_g.sr = 0xC4;
-        body_g.gatetimer = 0x02;
-        body_g.firstwave = 0xFF;
+        let mut body_g = SidGenome {
+            ad: 0x08,
+            sr: 0xC4,
+            gatetimer: 0x02,
+            firstwave: 0xFF,
+            ..SidGenome::default()
+        };
         set_wt_rows_with_loop(&mut body_g, &[(0x11, 0x00)], -1);
         let body_f = FilterSpec::default();
 
-        let mut sub_g = SidGenome::default();
-        sub_g.ad = 0x08;
-        sub_g.sr = 0xC4;
-        sub_g.gatetimer = 0x02;
-        sub_g.firstwave = 0xFF;
+        let mut sub_g = SidGenome {
+            ad: 0x08,
+            sr: 0xC4,
+            gatetimer: 0x02,
+            firstwave: 0xFF,
+            ..SidGenome::default()
+        };
         set_wt_rows_with_loop(&mut sub_g, &[(0x11, 0x00)], -1);
 
         let (ref_mix, ep_max) = eval::render_cross_sid_mix(
@@ -2392,12 +2423,13 @@ mod mod_variant_tests {
             false,
         );
 
-        let mut cross = CrossSidVariantsResult::default();
-        cross.has_cross_2v = 1;
-        cross.cross_2v_loss = rm_only_loss + 0.5;
-        cross.cross_2v_genomes[0] = body_g;
-        cross.cross_2v_genomes[1] = body_g;
-        cross.cross_2v_layer_vol = [15, 15];
+        let cross = CrossSidVariantsResult {
+            has_cross_2v: 1,
+            cross_2v_loss: rm_only_loss + 0.5,
+            cross_2v_genomes: [body_g, body_g],
+            cross_2v_layer_vol: [15, 15],
+            ..CrossSidVariantsResult::default()
+        };
         let opts = SearchOptions::default();
 
         let res = refine_cross_sid_mod_variants_ex(

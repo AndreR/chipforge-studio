@@ -131,7 +131,7 @@ mod win_mb {
 
     struct PendingWavReq {
         jobs: Vec<GpuNoteJob>,
-        slot: Arc<MicroBatchSlot<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>)>>,
+        slot: Arc<MicroBatchSlot<FusedBatchWavs>>,
     }
 
     struct PendingLossReq {
@@ -292,13 +292,12 @@ mod win_mb {
         let flags = (if loss_cfg.include_fine_am { 0x01u8 } else { 0u8 })
             | (if loss_cfg.fast_f1_loss { 0x02u8 } else { 0u8 });
         dst.reserve(n_cands * n_samples);
-        for c in 0..n_cands {
-            let g = &genomes[c];
-            for s in 0..n_samples {
+        for (c, g) in genomes.iter().enumerate() {
+            for (s, rf) in ref_feats.iter().enumerate() {
                 let orig_idx = c * n_samples + s;
                 let feat_idx = inv_perm.map_or(orig_idx, |ip| ip[orig_idx]) as u32;
-                let static_pitch_loss = (compute_genome_pitch_penalty(&ref_feats[s], g)
-                    + compute_sustained_decay_extrapolation_penalty(&ref_feats[s], g)) as f32;
+                let static_pitch_loss = (compute_genome_pitch_penalty(rf, g)
+                    + compute_sustained_decay_extrapolation_penalty(rf, g)) as f32;
                 let vel_dyn = sample_dyns.get(s).copied().unwrap_or(1.0);
                 dst.push(PatchLossJobGpu {
                     feat_idx,
@@ -650,7 +649,7 @@ mod win_mb {
 
                     match exec_res {
                         Ok(parts) => {
-                            for ((slot, _, _), part) in slots.into_iter().zip(parts.into_iter()) {
+                            for ((slot, _, _), part) in slots.into_iter().zip(parts) {
                                 slot.resolve(Ok(part));
                             }
                         }
@@ -857,7 +856,7 @@ mod win_mb {
             &self,
             jobs: Vec<GpuNoteJob>,
             cfg: FusedBatchConfig,
-        ) -> Result<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>), String> {
+        ) -> Result<FusedBatchWavs, String> {
             let n = jobs.len();
             if n == 0 {
                 return Ok((Vec::new(), Vec::new(), Vec::new()));

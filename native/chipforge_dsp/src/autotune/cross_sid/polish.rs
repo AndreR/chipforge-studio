@@ -6,35 +6,26 @@ use crate::autotune::eval::{
 };
 use crate::autotune::seeds::clamp_cmd_setsr_invariant;
 use super::*;
-use super::seeds::detect_signal_delay_frames_from_features;
+use super::seeds::{detect_signal_delay_frames_from_features, SelectedSeedTuple};
+use super::screen::{CrossSidEvalEnv, CrossSidFixedAnchor};
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct CrossSidLayerPolishCfg {
+    pub(super) init_g: SidGenome,
+    pub(super) init_f: FilterSpec,
+    pub(super) init_detune: f32,
+    pub(super) init_vol: u8,
+    pub(super) init_l: f32,
+    pub(super) allow_ringmod_sync: bool,
+    pub(super) allow_detune: bool,
+}
+
 pub(super) fn polish_cross_sid_layer(
-    init_g: SidGenome,
-    init_f: FilterSpec,
-    init_detune: f32,
-    init_vol: u8,
-    init_l: f32,
-    fixed_sum_wavs: &[Vec<f32>],
-    fixed_peaks: &[f32],
-    fixed_raw_peaks: &[f32],
-    fixed_gain_sum: f32,
+    cfg: CrossSidLayerPolishCfg,
+    anchor: &CrossSidFixedAnchor<'_>,
     primary_g1_if_fixed: Option<&SidGenome>,
-    allow_ringmod_sync: bool,
-    allow_detune: bool,
-    samples: &[NoteSample],
-    ref_feats: &[AudioFeatures],
-    multispeed: i32,
-    brightness: f32,
-    renderer: &FastGt2SidRenderer,
-    opts: &SearchOptions,
+    env: &CrossSidEvalEnv<'_>,
 ) -> (f32, SidGenome, FilterSpec, f32, u8) {
-    polish_cross_sid_layer_capped(
-        init_g, init_f, init_detune, init_vol, init_l,
-        fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum,
-        primary_g1_if_fixed, allow_ringmod_sync, allow_detune,
-        samples, ref_feats, multispeed, brightness, renderer, opts, None,
-    )
+    polish_cross_sid_layer_capped(cfg, anchor, primary_g1_if_fixed, env, None)
 }
 
 fn push_cross_sid_filter_mode_cands(
@@ -440,20 +431,20 @@ fn dedup_cross_sid_gd_cands(
 /// Batches each coordinate phase (`Phase F`, `Phase V`, `Phase G`, `G follow-up`, final `polish_vol`)
 /// across all active seeds into single `try_eval_cross_sid_mix_batches_cuda` calls while preserving
 /// per-seed convergence and the `best_l * 1.35 + 0.05` relative pruning cap.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn polish_cross_sid_seeds_multi_anchor_lockstep(
-    groups: &[(&[Vec<f32>], &[f32], &[f32], f32, &SidGenome, Option<(u8, u8, u8)>)],
-    seeds_by_group: Vec<Vec<(f32, SidGenome, FilterSpec, f32, u8)>>,
+    groups: &[CrossSidPolishGroup<'_>],
+    seeds_by_group: Vec<Vec<SelectedSeedTuple>>,
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
     multispeed: i32,
     brightness: f32,
     renderer: &FastGt2SidRenderer,
     opts: &SearchOptions,
-) -> Vec<(f32, SidGenome, FilterSpec, f32, u8)> {
+) -> Vec<SelectedSeedTuple> {
     debug_assert_eq!(groups.len(), seeds_by_group.len());
     let run_sequential_group = |group_idx: usize,
-                                seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)>,
+                                seeds: Vec<SelectedSeedTuple>,
                                 init_best_l: f32| {
         let (fixed_sum_wavs, fixed_peaks, fixed_raw_peaks, fixed_gain_sum, primary_g1, subprog) =
             groups[group_idx];
@@ -470,25 +461,33 @@ pub(super) fn polish_cross_sid_seeds_multi_anchor_lockstep(
                 report_subprogress(st, pct, 1, 1, best_l);
             }
             let cap_opt = if best_l.is_finite() { Some(best_l * 1.35 + 0.05) } else { None };
-            let (pl, pg, pf, pdet, pvol) = polish_cross_sid_layer_capped(
-                init_g,
-                init_f,
-                init_det,
-                init_vol,
-                init_l,
+            let anchor = CrossSidFixedAnchor {
                 fixed_sum_wavs,
                 fixed_peaks,
                 fixed_raw_peaks,
                 fixed_gain_sum,
-                Some(primary_g1),
-                false,
-                true,
+            };
+            let eval_env = CrossSidEvalEnv {
                 samples,
                 ref_feats,
                 multispeed,
                 brightness,
                 renderer,
                 opts,
+            };
+            let (pl, pg, pf, pdet, pvol) = polish_cross_sid_layer_capped(
+                CrossSidLayerPolishCfg {
+                    init_g,
+                    init_f,
+                    init_detune: init_det,
+                    init_vol,
+                    init_l,
+                    allow_ringmod_sync: false,
+                    allow_detune: true,
+                },
+                &anchor,
+                Some(primary_g1),
+                &eval_env,
                 cap_opt,
             );
             if pl < best_l {
@@ -527,7 +526,7 @@ pub(super) fn polish_cross_sid_seeds_multi_anchor_lockstep(
             .collect();
     }
 
-    let fixed_groups: Vec<(&[Vec<f32>], &[f32], &[f32], f32)> = groups
+    let fixed_groups: Vec<super::super::eval::FixedLayerAudioGroup<'_>> = groups
         .iter()
         .map(|&(fw, fp, frp, fg, _, _)| (fw, fp, frp, fg))
         .collect();
@@ -679,9 +678,10 @@ pub(super) fn polish_cross_sid_seeds_multi_anchor_lockstep(
         // Phase F: single batched GPU launch across all active seeds (cache VFs for Phase V reuse)
         let mut round_vf_cache: Vec<Option<Vec<crate::sid_model::VoiceFrameSequence>>> =
             (0..states.len()).map(|_| None).collect();
+        type LockstepFilterBatchMeta = (usize, Vec<(usize, FilterSpec)>, usize, usize);
         let mut f_jobs: Vec<crate::cuda_backend::GpuNoteJob> = Vec::new();
         let mut f_mix_cands: Vec<(usize, usize, u8, &SidGenome)> = Vec::new();
-        let mut f_meta: Vec<(usize, Vec<(usize, FilterSpec)>, usize, usize)> = Vec::new();
+        let mut f_meta: Vec<LockstepFilterBatchMeta> = Vec::new();
         let mut f_group_base = 0usize;
         for (si, st) in states.iter().enumerate() {
             if !st.active {
@@ -785,9 +785,10 @@ pub(super) fn polish_cross_sid_seeds_multi_anchor_lockstep(
 
         // Phase V (round 0 only): single batched GPU launch across all active seeds
         if round == 0 {
+            type LockstepVolBatchMeta = (usize, Vec<u8>, Option<FilterSpec>, Vec<u8>, usize, usize, usize, FilterSpec);
             let mut v_jobs: Vec<crate::cuda_backend::GpuNoteJob> = Vec::new();
             let mut v_mix_cands: Vec<(usize, usize, u8, &SidGenome)> = Vec::new();
-            let mut v_meta: Vec<(usize, Vec<u8>, Option<FilterSpec>, Vec<u8>, usize, usize, usize, FilterSpec)> = Vec::new();
+            let mut v_meta: Vec<LockstepVolBatchMeta> = Vec::new();
             let mut v_group_base = 0usize;
             for (si, st) in states.iter().enumerate() {
                 if !st.active {
@@ -892,9 +893,10 @@ pub(super) fn polish_cross_sid_seeds_multi_anchor_lockstep(
         }
 
         // Phase G: single batched GPU launch across all active seeds
+        type LockstepGenomeBatchMeta = (usize, Vec<(usize, SidGenome, f32)>, usize, usize);
         let mut g_jobs: Vec<crate::cuda_backend::GpuNoteJob> = Vec::new();
         let mut g_mix_cands: Vec<(usize, usize, u8, &SidGenome)> = Vec::new();
-        let mut g_meta: Vec<(usize, Vec<(usize, SidGenome, f32)>, usize, usize)> = Vec::new();
+        let mut g_meta: Vec<LockstepGenomeBatchMeta> = Vec::new();
         let mut g_group_base = 0usize;
         for (si, st) in states.iter().enumerate() {
             if !st.active {
@@ -935,7 +937,7 @@ pub(super) fn polish_cross_sid_seeds_multi_anchor_lockstep(
             .collect();
         let mut follow_jobs: Vec<crate::cuda_backend::GpuNoteJob> = Vec::new();
         let mut follow_mix_cands: Vec<(usize, usize, u8, &SidGenome)> = Vec::new();
-        let mut follow_meta: Vec<(usize, Vec<(usize, SidGenome, f32)>, usize, usize)> = Vec::new();
+        let mut follow_meta: Vec<LockstepGenomeBatchMeta> = Vec::new();
         let mut follow_group_base = 0usize;
 
         if !g_mix_cands.is_empty() {
@@ -1221,26 +1223,35 @@ pub(super) fn polish_cross_sid_seeds_lockstep(
 }
 
 pub(super) fn polish_cross_sid_layer_capped(
-    init_g: SidGenome,
-    init_f: FilterSpec,
-    init_detune: f32,
-    init_vol: u8,
-    init_l: f32,
-    fixed_sum_wavs: &[Vec<f32>],
-    fixed_peaks: &[f32],
-    fixed_raw_peaks: &[f32],
-    fixed_gain_sum: f32,
+    cfg: CrossSidLayerPolishCfg,
+    anchor: &CrossSidFixedAnchor<'_>,
     primary_g1_if_fixed: Option<&SidGenome>,
-    allow_ringmod_sync: bool,
-    allow_detune: bool,
-    samples: &[NoteSample],
-    ref_feats: &[AudioFeatures],
-    multispeed: i32,
-    brightness: f32,
-    renderer: &FastGt2SidRenderer,
-    opts: &SearchOptions,
+    env: &CrossSidEvalEnv<'_>,
     abort_above: Option<f32>,
 ) -> (f32, SidGenome, FilterSpec, f32, u8) {
+    let CrossSidLayerPolishCfg {
+        init_g,
+        init_f,
+        init_detune,
+        init_vol,
+        init_l,
+        allow_ringmod_sync,
+        allow_detune,
+    } = cfg;
+    let CrossSidFixedAnchor {
+        fixed_sum_wavs,
+        fixed_peaks,
+        fixed_raw_peaks,
+        fixed_gain_sum,
+    } = *anchor;
+    let CrossSidEvalEnv {
+        samples,
+        ref_feats,
+        multispeed,
+        brightness,
+        renderer,
+        opts,
+    } = *env;
     // Run inner Cross-SID coordinate sweeps without expensive AA decimation;
     // final cross-layer evaluation still uses full AA when enabled.
     let aa_decim = false;
@@ -1306,7 +1317,7 @@ pub(super) fn polish_cross_sid_layer_capped(
                     use_par,
                     false,
                 ) {
-                    for (&v, vl) in v_cands.iter().zip(losses.into_iter()) {
+                    for (&v, vl) in v_cands.iter().zip(losses) {
                         if vl < *cur_l {
                             *cur_l = vl;
                             *cur_vol = v;
@@ -1425,7 +1436,7 @@ pub(super) fn polish_cross_sid_layer_capped(
             aa_decim,
             opts.max_inner_threads,
         );
-        for (fl, fspec) in losses.into_iter().zip(f_cands.into_iter()) {
+        for (fl, fspec) in losses.into_iter().zip(f_cands) {
             if fl < *cur_l {
                 *cur_l = fl;
                 *cur_f = fspec;
@@ -1569,7 +1580,7 @@ pub(super) fn polish_cross_sid_layer_capped(
                 g_cands.iter().map(run_one).collect()
             }
         };
-        for (gl, gcand) in losses.into_iter().zip(g_cands.into_iter()) {
+        for (gl, gcand) in losses.into_iter().zip(g_cands) {
             if gl < *cur_l {
                 *cur_l = gl;
                 *cur_g = gcand;
@@ -1635,7 +1646,7 @@ pub(super) fn polish_cross_sid_layer_capped(
             Some(
                 clean
                     .into_iter()
-                    .zip(losses.into_iter())
+                    .zip(losses)
                     .map(|((ax, cg, det), l)| (ax, cg, det, l))
                     .collect(),
             )
@@ -1671,7 +1682,7 @@ pub(super) fn polish_cross_sid_layer_capped(
                 let mut axis_f: [(f32, Option<FilterSpec>); 4] = [(best_l, None); 4];
                 let mut f_best_l = best_l;
                 let mut f_best = best_f;
-                for (&(ax, fs), fl) in f_tagged.iter().zip(f_losses.into_iter()) {
+                for (&(ax, fs), fl) in f_tagged.iter().zip(f_losses) {
                     if fl < f_best_l {
                         f_best_l = fl;
                         f_best = fs;
@@ -2013,7 +2024,7 @@ pub(super) fn polish_cross_sid_layer_capped(
             } else {
                 detune_cands.iter().map(run_one).collect()
             };
-            for (dl, d) in losses.into_iter().zip(detune_cands.into_iter()) {
+            for (dl, d) in losses.into_iter().zip(detune_cands) {
                 if dl < best_l {
                     best_l = dl;
                     best_detune = d;
@@ -2023,7 +2034,7 @@ pub(super) fn polish_cross_sid_layer_capped(
     }
 
     // 4c. Signal-driven Layer Start Delay (1..=3 fine flams + signal secondary attacks up to 49 frames)
-    if primary_g1_if_fixed.is_some() {
+    if let Some(primary_g1) = primary_g1_if_fixed {
         let prev_l = best_l;
         let signal_delays = detect_signal_delay_frames_from_features(ref_feats, multispeed);
         let delay_cands: Vec<SidGenome> = signal_delays
@@ -2055,7 +2066,7 @@ pub(super) fn polish_cross_sid_layer_capped(
                 fixed_peaks,
                 fixed_raw_peaks,
                 fixed_gain_sum,
-                primary_g1_if_fixed.unwrap(),
+                primary_g1,
                 samples,
                 ref_feats,
                 &dyns,
@@ -2126,11 +2137,11 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
     {
         let mut jobs = Vec::with_capacity(K * n_s);
         let exact_sec = uniform_exact_total_sec(samples, ref_feats);
-        for k in 0..K {
-            let f_opt = active_filter_opt(&layers[k].filter);
+        for (k, layer) in layers.iter().enumerate() {
+            let f_opt = active_filter_opt(&layer.filter);
             for (s_idx, s) in samples.iter().enumerate() {
                 let vf = renderer.build_voice_frames_ex(
-                    &layers[k].genome,
+                    &layer.genome,
                     s.midi_pitch,
                     s.gate_sec as f64,
                     s.velocity_dyn as f64,
@@ -2138,11 +2149,11 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
                     true,
                     None,
                     exact_sec,
-                    layers[k].detune_cents,
+                    layer.detune_cents,
                 );
                 jobs.push((
                     k * n_s + s_idx,
-                    build_gpu_note_job_with_filter(&vf, &layers[k].genome, f_opt, renderer, true, s.midi_pitch),
+                    build_gpu_note_job_with_filter(&vf, &layer.genome, f_opt, renderer, true, s.midi_pitch),
                 ));
             }
         }
@@ -2259,14 +2270,14 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
                 );
                 let mut best_cut: Option<(f32, u8)> = None;
                 let mut best_res: Option<(f32, u8)> = None;
-                for (&(ax, fspec), fl) in f_tagged.iter().zip(losses.into_iter()) {
+                for (&(ax, fspec), fl) in f_tagged.iter().zip(losses) {
                     if fl < cur_loss {
                         cur_loss = fl;
                         layers[k].filter = fspec;
                     }
-                    if ax == 0 && best_cut.map_or(true, |(bl, _)| fl < bl) {
+                    if ax == 0 && best_cut.is_none_or(|(bl, _)| fl < bl) {
                         best_cut = Some((fl, fspec.filt_cutoff));
-                    } else if ax == 1 && best_res.map_or(true, |(bl, _)| fl < bl) {
+                    } else if ax == 1 && best_res.is_none_or(|(bl, _)| fl < bl) {
                         best_res = Some((fl, fspec.filt_res));
                     }
                 }

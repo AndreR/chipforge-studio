@@ -107,6 +107,26 @@ struct LiveVoice {
     sid: SidFpSingleVoice,
 }
 
+pub struct LiveNotesOnConfig {
+    pub key_pitch: i32,
+    pub velocity: f32,
+    pub is_6581: bool,
+    pub multispeed: i32,
+    pub auto_release_sec: f32,
+}
+
+struct LiveVoiceTrigger<'a> {
+    note: &'a SidPreviewNote,
+    inst_id: u16,
+    velocity: f32,
+    key_pitch: i32,
+    is_6581: bool,
+    multispeed: i32,
+    auto_release_sec: f32,
+    sample_rate: u32,
+    age: u64,
+}
+
 impl LiveVoice {
     fn new() -> Self {
         Self {
@@ -169,18 +189,18 @@ impl LiveVoice {
         }
     }
 
-    fn trigger(
-        &mut self,
-        note: &SidPreviewNote,
-        inst_id: u16,
-        velocity: f32,
-        key_pitch: i32,
-        is_6581: bool,
-        multispeed: i32,
-        auto_release_sec: f32,
-        sample_rate: u32,
-        age: u64,
-    ) {
+    fn trigger(&mut self, args: LiveVoiceTrigger<'_>) {
+        let LiveVoiceTrigger {
+            note,
+            inst_id,
+            velocity,
+            key_pitch,
+            is_6581,
+            multispeed,
+            auto_release_sec,
+            sample_rate,
+            age,
+        } = args;
         let sr = sample_rate.max(8000) as f64;
         let ms_scale = if multispeed <= 0 {
             0.5
@@ -727,11 +747,13 @@ impl LiveSidSynth {
         self.notes_on(
             std::slice::from_ref(note),
             &[inst_id],
-            note.pitch,
-            velocity,
-            is_6581,
-            multispeed,
-            auto_release_sec,
+            LiveNotesOnConfig {
+                key_pitch: note.pitch,
+                velocity,
+                is_6581,
+                multispeed,
+                auto_release_sec,
+            },
         );
     }
 
@@ -739,16 +761,12 @@ impl LiveSidSynth {
         &mut self,
         notes: &[SidPreviewNote],
         inst_ids: &[u16],
-        key_pitch: i32,
-        velocity: f32,
-        is_6581: bool,
-        multispeed: i32,
-        auto_release_sec: f32,
+        cfg: LiveNotesOnConfig,
     ) {
         if notes.is_empty() {
             return;
         }
-        let key_pitch = key_pitch.clamp(12, 108);
+        let key_pitch = cfg.key_pitch.clamp(12, 108);
         for v in &mut self.voices {
             if v.active && v.gate_held && v.key_pitch == key_pitch {
                 v.release();
@@ -781,17 +799,17 @@ impl LiveSidSynth {
 
             let inst_id = inst_ids.get(idx).copied().unwrap_or(0);
             self.voices[slot].set_speed_table(&self.st_l[..self.st_len], &self.st_r[..self.st_len]);
-            self.voices[slot].trigger(
+            self.voices[slot].trigger(LiveVoiceTrigger {
                 note,
                 inst_id,
-                velocity,
+                velocity: cfg.velocity,
                 key_pitch,
-                is_6581,
-                multispeed,
-                auto_release_sec,
-                self.sample_rate,
+                is_6581: cfg.is_6581,
+                multispeed: cfg.multispeed,
+                auto_release_sec: cfg.auto_release_sec,
+                sample_rate: self.sample_rate,
                 age,
-            );
+            });
         }
     }
 
@@ -839,20 +857,30 @@ impl LiveSidSynth {
     }
 }
 
+impl Default for LiveSidSynth {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn make_test_note(ad: u8, sr: u8, wave: u8) -> SidPreviewNote {
-        let mut g = SidGenome::default();
-        g.ad = ad;
-        g.sr = sr;
-        g.firstwave = 0xFF;
-        g.wt_len = 1;
-        g.wt_wave[0] = wave;
-        g.wt_note[0] = 0;
-        g.wt_loop = -1;
-        g.pt_init = 0x800;
+        let mut wt_wave = [0u8; 16];
+        wt_wave[0] = wave;
+        let g = SidGenome {
+            ad,
+            sr,
+            firstwave: 0xFF,
+            wt_len: 1,
+            wt_wave,
+            wt_note: [0u8; 16],
+            wt_loop: -1,
+            pt_init: 0x800,
+            ..Default::default()
+        };
         SidPreviewNote {
             start_sec: 0.0,
             dur_sec: 1.0,
@@ -962,32 +990,43 @@ mod tests {
 
     #[test]
     fn live_synth_and_offline_renderer_match_on_same_genome() {
-        let mut g = SidGenome::default();
-        g.ad = 0x16;
-        g.sr = 0x85;
-        g.gatetimer = 0x40; // no gateoff subtraction
-        g.firstwave = 0xFF;
-        g.wt_len = 1;
-        g.wt_wave[0] = 0x41;
-        g.wt_note[0] = 0;
-        g.wt_loop = -1;
-        g.pt_init = 0x0500;
-        g.pt_lfo_ticks = 12;
-        g.pt_lfo_speed = 8;
-        g.has_vib = 1;
-        g.vibdelay = 4;
-        g.vib_cmp = 0x84;
-        g.vib_shift = 5;
+        let mut wt_wave = [0u8; 16];
+        wt_wave[0] = 0x41;
+        let g = SidGenome {
+            ad: 0x16,
+            sr: 0x85,
+            gatetimer: 0x40, // no gateoff subtraction
+            firstwave: 0xFF,
+            wt_len: 1,
+            wt_wave,
+            wt_note: [0u8; 16],
+            wt_loop: -1,
+            pt_init: 0x0500,
+            pt_lfo_ticks: 12,
+            pt_lfo_speed: 8,
+            has_vib: 1,
+            vibdelay: 4,
+            vib_cmp: 0x84,
+            vib_shift: 5,
+            ..Default::default()
+        };
 
-        let mut fs = FilterSpec::default();
-        fs.filt_enabled = 1;
-        fs.filt_mode = 0x90;
-        fs.filt_cutoff = 0x58;
-        fs.filt_res = 6;
-        fs.filt_voice_mask = 0x01;
+        let fs = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x58,
+            filt_res: 6,
+            filt_voice_mask: 0x01,
+            ..Default::default()
+        };
 
         let renderer = FastGt2SidRenderer::new(44100, false, 1);
-        let (off_wav, _) = renderer.synthesize_genome(&g, 60, 0.30, 1.0, 1, Some(&fs), false);
+        let (off_wav, _) = renderer.synthesize_genome(
+            &g,
+            crate::sid_model::SynthNoteParams::new(60, 0.30, 1.0, 1),
+            Some(&fs),
+            false,
+        );
 
         let mut live = LiveSidSynth::new();
         live.set_sample_rate(44100);
@@ -1031,8 +1070,28 @@ mod tests {
         let note_high = make_test_note(0x06, 0xA6, 0x21);
         let note_low = make_test_note(0x06, 0xA6, 0x41);
 
-        synth.notes_on(std::slice::from_ref(&note_high), &[1], 120, 1.0, false, 1, 0.0);
-        synth.notes_on(std::slice::from_ref(&note_low), &[1], 5, 1.0, false, 1, 0.0);
+        synth.notes_on(
+            std::slice::from_ref(&note_high),
+            &[1],
+            LiveNotesOnConfig {
+                key_pitch: 120,
+                velocity: 1.0,
+                is_6581: false,
+                multispeed: 1,
+                auto_release_sec: 0.0,
+            },
+        );
+        synth.notes_on(
+            std::slice::from_ref(&note_low),
+            &[1],
+            LiveNotesOnConfig {
+                key_pitch: 5,
+                velocity: 1.0,
+                is_6581: false,
+                multispeed: 1,
+                auto_release_sec: 0.0,
+            },
+        );
         assert!(synth.voices.iter().any(|v| v.active && v.gate_held && v.key_pitch == 108));
         assert!(synth.voices.iter().any(|v| v.active && v.gate_held && v.key_pitch == 12));
 
@@ -1363,7 +1422,17 @@ mod tests {
         legato_note.pitch = 64;
         legato_note.genome.firstwave = 0xFF;
         let acc_before = synth.voices[0].sid.wave.accumulator;
-        synth.voices[0].trigger(&legato_note, 1, 1.0, 64, false, 1, 0.0, 44100, 2);
+        synth.voices[0].trigger(LiveVoiceTrigger {
+            note: &legato_note,
+            inst_id: 1,
+            velocity: 1.0,
+            key_pitch: 64,
+            is_6581: false,
+            multispeed: 1,
+            auto_release_sec: 0.0,
+            sample_rate: 44100,
+            age: 2,
+        });
         assert!(synth.voices[0].initialized);
         assert_eq!(synth.voices[0].sid.wave.accumulator, acc_before);
     }
@@ -1391,7 +1460,17 @@ mod tests {
         // 2. Active retrigger with gatetimer = 0x00 (hr_ticks == 0) does zero forced HR (envelope stays high)
         let env_active_before = synth.voices[0].sid.env.envelope_counter;
         assert!(env_active_before > 200);
-        synth.voices[0].trigger(&note, 1, 1.0, 60, false, 1, 0.0, 44100, 2);
+        synth.voices[0].trigger(LiveVoiceTrigger {
+            note: &note,
+            inst_id: 1,
+            velocity: 1.0,
+            key_pitch: 60,
+            is_6581: false,
+            multispeed: 1,
+            auto_release_sec: 0.0,
+            sample_rate: 44100,
+            age: 2,
+        });
         assert!(
             synth.voices[0].sid.env.envelope_counter > 200,
             "hr_ticks == 0 must not discharge envelope via forced HR (got {})",
@@ -1401,7 +1480,17 @@ mod tests {
         // 3. Active retrigger with gatetimer = 0x40 (hr_ticks == 0, no_gate_off) renders 0 samples
         note.genome.gatetimer = 0x40;
         let acc_before_no_gate = synth.voices[0].sid.wave.accumulator;
-        synth.voices[0].trigger(&note, 1, 1.0, 60, false, 1, 0.0, 44100, 3);
+        synth.voices[0].trigger(LiveVoiceTrigger {
+            note: &note,
+            inst_id: 1,
+            velocity: 1.0,
+            key_pitch: 60,
+            is_6581: false,
+            multispeed: 1,
+            auto_release_sec: 0.0,
+            sample_rate: 44100,
+            age: 3,
+        });
         assert_eq!(
             synth.voices[0].sid.wave.accumulator, acc_before_no_gate,
             "hr_ticks == 0 with no_gate_off must render zero samples"
@@ -1411,7 +1500,17 @@ mod tests {
         note.genome.gatetimer = 0x02;
         synth.voices[0].active = false;
         let acc_inactive_before = synth.voices[0].sid.wave.accumulator;
-        synth.voices[0].trigger(&note, 1, 1.0, 60, false, 1, 0.0, 44100, 4);
+        synth.voices[0].trigger(LiveVoiceTrigger {
+            note: &note,
+            inst_id: 1,
+            velocity: 1.0,
+            key_pitch: 60,
+            is_6581: false,
+            multispeed: 1,
+            auto_release_sec: 0.0,
+            sample_rate: 44100,
+            age: 4,
+        });
         assert_eq!(
             synth.voices[0].sid.wave.accumulator, acc_inactive_before,
             "inactive voice trigger must not render/discard dummy HR samples"

@@ -160,18 +160,18 @@ pub fn optimize_drum_cross_sid_2v(
     optimize_drum_cross_sid_2v_from_1v(
         ref_wav,
         sample,
-        g1,
-        f1,
-        iterations,
-        task_seed,
-        sr,
-        is_6581,
-        multispeed,
+        (g1, f1),
+        DrumCrossSidSearchCfg {
+            iterations,
+            task_seed,
+            sample_rate: sr,
+            is_6581,
+            multispeed,
+        },
         Some(&ref_feat),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn polish_drum_layer_filter_dry_cached(
     g: &SidGenome,
@@ -258,6 +258,8 @@ fn polish_drum_layer_filter_dry_cached(
     }
 }
 
+type DrumL2SeedGroup = (SidGenome, f32, Vec<FilterSpec>);
+
 #[allow(clippy::too_many_arguments)]
 fn build_drum_l2_seed_groups(
     g1: &SidGenome,
@@ -270,7 +272,7 @@ fn build_drum_l2_seed_groups(
     gt_hr: u8,
     c_note: i32,
     is_6581: bool,
-) -> (Vec<(SidGenome, f32, Vec<FilterSpec>)>, Vec<u8>) {
+) -> (Vec<DrumL2SeedGroup>, Vec<u8>) {
     let mut g2_pool: Vec<(SidGenome, f32, Vec<FilterSpec>)> = Vec::new();
     let mut seen_g2: HashSet<(DrumBaseKey, i32)> = HashSet::new();
 
@@ -403,7 +405,7 @@ fn build_drum_l2_seed_groups(
     );
 
     // Seed Group D (v2.3+): Targeted Blue-Island Layer 2 synthesis with 16-bit ±50c micro-detune
-    let compass_l1 = compute_drum_diff_compass(ref_wav, &y1_long, sr);
+    let compass_l1 = compute_drum_diff_compass(ref_wav, y1_long, sr);
     let bi = &compass_l1.blue_island;
     if bi.deficit_db > 3.0 {
         let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
@@ -491,18 +493,30 @@ fn build_drum_l2_seed_groups(
     (g2_pool, tonal_notes)
 }
 
-fn optimize_drum_cross_sid_2v_from_1v(
-    ref_wav: &[f32],
-    sample: &NoteSample,
-    g1: SidGenome,
-    f1: FilterSpec,
+#[derive(Clone, Copy)]
+struct DrumCrossSidSearchCfg {
     iterations: u32,
     task_seed: u64,
     sample_rate: u32,
     is_6581: bool,
     multispeed: i32,
+}
+
+fn optimize_drum_cross_sid_2v_from_1v(
+    ref_wav: &[f32],
+    sample: &NoteSample,
+    layer1: (SidGenome, FilterSpec),
+    cfg: DrumCrossSidSearchCfg,
     precomputed_ref_feat: Option<&DrumAudioFeatures>,
 ) -> Drum2SidResult {
+    let (g1, f1) = layer1;
+    let DrumCrossSidSearchCfg {
+        iterations,
+        task_seed,
+        sample_rate,
+        is_6581,
+        multispeed,
+    } = cfg;
     let sr = sample_rate.max(8000);
     let ms = multispeed.max(0);
     let renderer = FastGt2SidRenderer::new(sr, is_6581, ms);
@@ -535,11 +549,11 @@ fn optimize_drum_cross_sid_2v_from_1v(
     };
     let loss_1v_audio = if let Some(ref y1s) = y1_short_opt {
         DRUM_GATE_LONG_W
-            * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
+            * compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
             + DRUM_GATE_SHORT_W
-                * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(y1s, sr), None)
+                * compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(y1s, sr), None)
     } else {
-        compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
+        compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
     };
     report_subprogress(SUBSTAGE_CROSS_2V, 5, 1, 1, loss_1v_audio);
 
@@ -609,7 +623,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                     &y2_l,
                     y2_s_opt.as_deref(),
                     v2,
-                    &ref_feat,
+                    ref_feat,
                     sr,
                 );
                 if lv < best_l {
@@ -650,7 +664,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             &y2_l,
             y2_s_opt.as_deref(),
             vol2,
-            &ref_feat,
+            ref_feat,
             sr,
         )
     };
@@ -678,7 +692,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                             &y2_l,
                             y2_s_opt.as_deref(),
                             v,
-                            &ref_feat,
+                            ref_feat,
                             sr,
                         ),
                         v,
@@ -695,7 +709,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                             &y2_l,
                             y2_s_opt.as_deref(),
                             v,
-                            &ref_feat,
+                            ref_feat,
                             sr,
                         ),
                         v,
@@ -748,7 +762,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
         } else {
             a_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         };
-        for (lv, tg) in a_losses.into_iter().zip(a_cands.into_iter()) {
+        for (lv, tg) in a_losses.into_iter().zip(a_cands) {
             if lv < cl {
                 cl = lv;
                 cg2 = tg;
@@ -770,7 +784,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
         } else {
             d_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         };
-        for (lv, tg) in d_losses.into_iter().zip(d_cands.into_iter()) {
+        for (lv, tg) in d_losses.into_iter().zip(d_cands) {
             if lv < cl {
                 cl = lv;
                 cg2 = tg;
@@ -792,7 +806,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
         } else {
             s_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         };
-        for (lv, tg) in s_losses.into_iter().zip(s_cands.into_iter()) {
+        for (lv, tg) in s_losses.into_iter().zip(s_cands) {
             if lv < cl {
                 cl = lv;
                 cg2 = tg;
@@ -814,7 +828,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
         } else {
             r_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         };
-        for (lv, tg) in r_losses.into_iter().zip(r_cands.into_iter()) {
+        for (lv, tg) in r_losses.into_iter().zip(r_cands) {
             if lv < cl {
                 cl = lv;
                 cg2 = tg;
@@ -839,7 +853,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             } else {
                 n_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
             };
-            for (lv, tg) in n_losses.into_iter().zip(n_cands.into_iter()) {
+            for (lv, tg) in n_losses.into_iter().zip(n_cands) {
                 if lv < cl {
                     cl = lv;
                     cg2 = tg;
@@ -871,7 +885,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                 } else {
                     det_cands.iter().map(|&d| eval_pair_2v(&cg2, d, &cf2, cv2)).collect()
                 };
-                for (lv, d) in det_losses.into_iter().zip(det_cands.into_iter()) {
+                for (lv, d) in det_losses.into_iter().zip(det_cands) {
                     if lv < cl {
                         cl = lv;
                         cdet2 = d;
@@ -895,7 +909,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
         } else {
             delay_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
         };
-        for (lv, tg) in delay_losses.into_iter().zip(delay_cands.into_iter()) {
+        for (lv, tg) in delay_losses.into_iter().zip(delay_cands) {
             if lv < cl {
                 cl = lv;
                 cg2 = tg;
@@ -919,7 +933,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             } else {
                 pw_cands.iter().map(|g| eval_pair_2v(g, cdet2, &cf2, cv2)).collect()
             };
-            for (lv, tg) in pw_losses.into_iter().zip(pw_cands.into_iter()) {
+            for (lv, tg) in pw_losses.into_iter().zip(pw_cands) {
                 if lv < cl {
                     cl = lv;
                     cg2 = tg;
@@ -960,7 +974,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                     &y2_l,
                     y2_s_opt.as_deref(),
                     cv2,
-                    &ref_feat,
+                    ref_feat,
                     sr,
                 )
             };
@@ -979,7 +993,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                     } else {
                         cut_cands.iter().map(eval_f2).collect()
                     };
-                    for (lv, fspec) in f_losses.into_iter().zip(cut_cands.into_iter()) {
+                    for (lv, fspec) in f_losses.into_iter().zip(cut_cands) {
                         if lv < cl {
                             cl = lv;
                             cf2 = fspec;
@@ -1001,7 +1015,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             } else {
                 res_cands.iter().map(eval_f2).collect()
             };
-            for (lv, fspec) in res_losses.into_iter().zip(res_cands.into_iter()) {
+            for (lv, fspec) in res_losses.into_iter().zip(res_cands) {
                 if lv < cl {
                     cl = lv;
                     cf2 = fspec;
@@ -1022,7 +1036,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             } else {
                 mode_cands.iter().map(eval_f2).collect()
             };
-            for (lv, fspec) in mode_losses.into_iter().zip(mode_cands.into_iter()) {
+            for (lv, fspec) in mode_losses.into_iter().zip(mode_cands) {
                 if lv < cl {
                     cl = lv;
                     cf2 = fspec;
@@ -1083,7 +1097,8 @@ fn optimize_drum_cross_sid_2v_from_1v(
             (make_drum_genome(&[(0x81, 0xD8)], 0x0400, -1, 0x0A, 0x3A, gt_hr, 1.498, eff_pitch, ms),
              FilterSpec { filt_enabled: 1, filt_mode: 0xE0, filt_cutoff: 0x80, filt_res: 6, filt_voice_mask: 0x07, ..Default::default() }),
         ];
-        let l2_rendered: Vec<(SidGenome, FilterSpec, Vec<f32>, Option<Vec<f32>>)> = l2_noise_cands
+        type DrumL2RenderedCand = (SidGenome, FilterSpec, Vec<f32>, Option<Vec<f32>>);
+        let l2_rendered: Vec<DrumL2RenderedCand> = l2_noise_cands
             .into_iter()
             .map(|(gn, fn_s)| {
                 let mut yl = render_drum_wav_for_gate_detuned(&gn, active_filter_opt(&fn_s), eff_pitch, gate_long, 0.0, n_target, &renderer);
@@ -1117,7 +1132,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                         y2l,
                         y2s_opt.as_deref(),
                         v,
-                        &ref_feat,
+                        ref_feat,
                         sr,
                     );
                     if lv < bl {
@@ -1181,7 +1196,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                     &y2_l,
                     y2_s_opt.as_deref(),
                     p_vol2,
-                    &ref_feat,
+                    ref_feat,
                     sr,
                 )
             };
@@ -1242,7 +1257,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             polish_drum_layer_filter_dry_cached(
                 &p_g1, &mut p_f1, &mut p_loss, 0.0, eff_pitch, gate_long, gate_short, n_target,
                 &renderer, renderer.sr >= 44100, use_par, None,
-                |y1_l, y1_s_opt| eval_2sid_layer2_loss_opt(y1_l, y1_s_opt, &y2_l, y2_s_opt.as_deref(), p_vol2, &ref_feat, sr),
+                |y1_l, y1_s_opt| eval_2sid_layer2_loss_opt(y1_l, y1_s_opt, &y2_l, y2_s_opt.as_deref(), p_vol2, ref_feat, sr),
             );
 
             // --- Phase B: Re-polish L2 against the UPDATED L1 (true L1 <-> L2 alternating!) ---
@@ -1263,7 +1278,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                     if ys.len() > n_target { ys.truncate(n_target); } else if ys.len() < n_target { ys.resize(n_target, 0.0); }
                     Some(ys)
                 };
-                eval_2sid_layer2_loss_opt(&y1_l_new, y1_s_new_opt.as_deref(), &yl, ys_opt.as_deref(), cv2, &ref_feat, sr)
+                eval_2sid_layer2_loss_opt(&y1_l_new, y1_s_new_opt.as_deref(), &yl, ys_opt.as_deref(), cv2, ref_feat, sr)
             };
             let eval_cands_l2 = |cands: &[SidGenome], cf2: &FilterSpec| -> Vec<f32> {
                 if use_par {
@@ -1300,7 +1315,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
             polish_drum_layer_filter_dry_cached(
                 &p_g2, &mut p_f2, &mut p_loss, p_det2, eff_pitch, gate_long, gate_short, n_target,
                 &renderer, renderer.sr >= 44100, use_par, None,
-                |yl, ys_opt| eval_2sid_layer2_loss_opt(&y1_l_new, y1_s_new_opt.as_deref(), yl, ys_opt, p_vol2, &ref_feat, sr),
+                |yl, ys_opt| eval_2sid_layer2_loss_opt(&y1_l_new, y1_s_new_opt.as_deref(), yl, ys_opt, p_vol2, ref_feat, sr),
             );
             // Re-polish vol balance against updated L1 & L2 (both L1=15/L2=v AND L2=15/L1=v via swap, Lever 3)
             let mut y2_l_new = render_drum_wav_for_gate_detuned(&p_g2, active_filter_opt(&p_f2), eff_pitch, gate_long, p_det2, n_target, &renderer);
@@ -1315,10 +1330,10 @@ fn optimize_drum_cross_sid_2v_from_1v(
             let vols_sw: [u8; 15] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
             let eval_v_pair = |&v: &u8| -> (u8, f32, f32) {
                 let lv = eval_2sid_layer2_loss_opt(
-                    &y1_l_new, y1_s_new_opt.as_deref(), &y2_l_new, y2_s_new_opt.as_deref(), v, &ref_feat, sr,
+                    &y1_l_new, y1_s_new_opt.as_deref(), &y2_l_new, y2_s_new_opt.as_deref(), v, ref_feat, sr,
                 );
                 let lv_sw = eval_2sid_layer2_loss_opt(
-                    &y2_l_new, y2_s_new_opt.as_deref(), &y1_l_new, y1_s_new_opt.as_deref(), v, &ref_feat, sr,
+                    &y2_l_new, y2_s_new_opt.as_deref(), &y1_l_new, y1_s_new_opt.as_deref(), v, ref_feat, sr,
                 );
                 (v, lv, lv_sw)
             };
@@ -1473,7 +1488,7 @@ fn optimize_drum_cross_sid_2v_from_1v(
                 Some((l, s_opt)) => (l.as_slice(), s_opt.as_deref()),
                 None => (cur_y2_l.as_slice(), cur_y2_s_opt.as_deref()),
             };
-            let lv = eval_2sid_layer2_loss_opt(y1_l_ref, y1_s_opt, y2_l_ref, y2_s_opt, nxt.5, &ref_feat, sr);
+            let lv = eval_2sid_layer2_loss_opt(y1_l_ref, y1_s_opt, y2_l_ref, y2_s_opt, nxt.5, ref_feat, sr);
             let temp = (0.12 * (1.0 - (s_idx as f32) / (j_steps as f32))).max(0.01);
             let delta = lv - cur_j_l;
             if delta < -1e-4 || (delta > 0.0 && rng_j.random::<f32>() < (-delta / temp).exp()) {
@@ -1749,7 +1764,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
 
     let eval_3v_mix_opt = |y3_l: &[f32], y3_s_opt: Option<&[f32]>, v3: u8| -> f32 {
         let mix_l = mix_fixed_and_layer_vol(&y12_l, v12_sum, y3_l, v3);
-        let l_long = compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_l, sr), None);
+        let l_long = compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&mix_l, sr), None);
         if y12_s_opt.is_none() && y3_s_opt.is_none() {
             return l_long;
         }
@@ -1758,7 +1773,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
         let mix_s = mix_fixed_and_layer_vol(y12_s, v12_sum, y3_s, v3);
         DRUM_GATE_LONG_W * l_long
             + DRUM_GATE_SHORT_W
-                * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_s, sr), None)
+                * compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&mix_s, sr), None)
     };
 
     let eval_g3_group = |&(ref g3, det3, ref flist): &(SidGenome, f32, Vec<FilterSpec>)| {
@@ -1914,12 +1929,26 @@ fn optimize_drum_cross_sid_3v_with_feat(
             &renderer, aa_decim, use_par, Some(&[0u8, 3, 6, 10, 14]),
             |y3_l, y3_s_opt| eval_3v_mix_opt(y3_l, y3_s_opt, bv3),
         );
+        type Drum3vLayerState = (
+            SidGenome,
+            FilterSpec,
+            f32,
+            u8,
+            SidGenome,
+            FilterSpec,
+            f32,
+            u8,
+            SidGenome,
+            FilterSpec,
+            f32,
+            u8,
+        );
         // Helper: Joint-SA across all 3 layers (L1, L2, L3) with per-layer WAV caching (A1) & D7 dual-gate skip
-        let run_3v_joint_sa = |init_state: (SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8),
+        let run_3v_joint_sa = |init_state: Drum3vLayerState,
                                init_loss: f32,
                                n_steps: usize,
                                seed: u64|
-         -> (f32, (SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8)) {
+         -> (f32, Drum3vLayerState) {
             let mut rng_3 = SmallRng::seed_from_u64(seed);
             let mut cur_3_l = init_loss;
             let mut best_3_l = init_loss;
@@ -2039,7 +2068,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
                 let mix12_l = mix_fixed_and_layer_vol(l1_l, layer_vol_to_gain(nxt.3), l2_l, nxt.7);
                 let v12 = layer_vol_to_gain(nxt.3) + layer_vol_to_gain(nxt.7);
                 let mix_l = mix_fixed_and_layer_vol(&mix12_l, v12, l3_l, nxt.11);
-                let l_long = compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_l, sr), None);
+                let l_long = compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&mix_l, sr), None);
                 let lv = if l1_s_opt.is_none() && l2_s_opt.is_none() && l3_s_opt.is_none() {
                     l_long
                 } else {
@@ -2049,7 +2078,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
                     let mix12_s = mix_fixed_and_layer_vol(l1_s, layer_vol_to_gain(nxt.3), l2_s, nxt.7);
                     let mix_s = mix_fixed_and_layer_vol(&mix12_s, v12, l3_s, nxt.11);
                     DRUM_GATE_LONG_W * l_long
-                        + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_s, sr), None)
+                        + DRUM_GATE_SHORT_W * compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&mix_s, sr), None)
                 };
                 let temp = (0.14 * (1.0 - (s_idx as f32) / (n_steps.max(1) as f32))).max(0.01);
                 let delta = lv - cur_3_l;
@@ -2091,7 +2120,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
             }
         }
 
-        let run_path_b = || -> Option<(f32, (SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8))> {
+        let run_path_b = || -> Option<(f32, Drum3vLayerState)> {
             if sel_hz.len() < 2 {
                 return None;
             }
@@ -2114,7 +2143,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
                 (m_g1, m_f1, c1, 15u8, m_g2, m_f2, c2, 11u8, m_g3_tonal, m_f3_tonal, c3, 9u8),
                 (m_g1, m_f1, c1, 15u8, m_g2, m_f2, c2, 10u8, m_g3_noise, m_f3_noise, 0.0f32, 11u8),
             ];
-            let mut best_modal_init: Option<(f32, (SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8))> = None;
+            let mut best_modal_init: Option<(f32, Drum3vLayerState)> = None;
             for tc in triple_cands {
                 let l1_l = render_drum_wav_for_gate_detuned(&tc.0, active_filter_opt(&tc.1), eff_pitch, gate_long, tc.2, n_target, &renderer);
                 let l2_l = render_drum_wav_for_gate_detuned(&tc.4, active_filter_opt(&tc.5), eff_pitch, gate_long, tc.6, n_target, &renderer);
@@ -2122,7 +2151,7 @@ fn optimize_drum_cross_sid_3v_with_feat(
                 let m12_l = mix_fixed_and_layer_vol(&l1_l, layer_vol_to_gain(tc.3), &l2_l, tc.7);
                 let v12 = layer_vol_to_gain(tc.3) + layer_vol_to_gain(tc.7);
                 let ml = mix_fixed_and_layer_vol(&m12_l, v12, &l3_l, tc.11);
-                let l_long = compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&ml, sr), None);
+                let l_long = compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&ml, sr), None);
                 let lv = if drum_dual_gate_identical(&tc.0, gate_long, gate_short)
                     && drum_dual_gate_identical(&tc.4, gate_long, gate_short)
                     && drum_dual_gate_identical(&tc.8, gate_long, gate_short)
@@ -2135,9 +2164,9 @@ fn optimize_drum_cross_sid_3v_with_feat(
                     let m12_s = mix_fixed_and_layer_vol(&l1_s, layer_vol_to_gain(tc.3), &l2_s, tc.7);
                     let ms_w = mix_fixed_and_layer_vol(&m12_s, v12, &l3_s, tc.11);
                     DRUM_GATE_LONG_W * l_long
-                        + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&ms_w, sr), None)
+                        + DRUM_GATE_SHORT_W * compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&ms_w, sr), None)
                 };
-                if best_modal_init.as_ref().map_or(true, |b| lv < b.0) {
+                if best_modal_init.as_ref().is_none_or(|b| lv < b.0) {
                     best_modal_init = Some((lv, tc));
                 }
             }
@@ -2302,7 +2331,7 @@ fn optimize_drum_same_chip_2v_with_feat(
             let vmask = if f_opt.is_some() { 0x01u8 } else { 0x00u8 };
             let mut mix_l = renderer.apply_shared_single_sid_filter_ex(&[(&d1.0, 1.0f32), (&d2.0, 1.0f32)], d1.1.max(d2.1), f_opt, vmask, aa_sc, eff_pitch);
             if mix_l.len() > n_target { mix_l.truncate(n_target); } else if mix_l.len() < n_target { mix_l.resize(n_target, 0.0); }
-            let l_long = compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_l, sr), None);
+            let l_long = compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&mix_l, sr), None);
             if d1.2.is_none() && d2.2.is_none() {
                 return l_long;
             }
@@ -2311,7 +2340,7 @@ fn optimize_drum_same_chip_2v_with_feat(
             let mut mix_s = renderer.apply_shared_single_sid_filter_ex(&[(d1_s, 1.0f32), (d2_s, 1.0f32)], n1_s.max(n2_s), f_opt, vmask, aa_sc, eff_pitch);
             if mix_s.len() > n_target { mix_s.truncate(n_target); } else if mix_s.len() < n_target { mix_s.resize(n_target, 0.0); }
             DRUM_GATE_LONG_W * l_long
-                + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&mix_s, sr), None)
+                + DRUM_GATE_SHORT_W * compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&mix_s, sr), None)
         };
 
         let mut d1_cur = synth_dry_pair(&gf, 0.0);
@@ -2675,13 +2704,14 @@ pub fn optimize_drum_all_tiers_ex(
         optimize_drum_cross_sid_2v_from_1v(
             ref_wav,
             &sample,
-            g1,
-            f1,
-            iterations,
-            task_seed,
-            sr,
-            is_6581,
-            ms,
+            (g1, f1),
+            DrumCrossSidSearchCfg {
+                iterations,
+                task_seed,
+                sample_rate: sr,
+                is_6581,
+                multispeed: ms,
+            },
             Some(&ref_feat),
         )
     } else {

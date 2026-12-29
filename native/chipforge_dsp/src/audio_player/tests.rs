@@ -912,8 +912,28 @@ use std::sync::Arc;
     fn silent_or_muted_modulator_exposes_oscillator_scope_and_live_ctrl_tracks_wtbl() {
         // 1. Direct StatefulSidChip HW-modulator tap test: V0 silent/muted while V1 uses TRI+RM (0x15)
         let mut sid = StatefulSidChip::new(false, 44100, false);
-        sid.write_hw_voice(0, 0x10, 0x1800, 0x800, 0x00, 0xF0, 0.0); // muted TRI modulator, gate=0
-        sid.write_hw_voice(1, 0x15, 0x2200, 0x800, 0x00, 0xF0, 1.0); // audible TRI+RM carrier on V1
+        sid.write_hw_voice(
+            0,
+            crate::sid_model::SidVoiceRegs {
+                ctrl: 0x10,
+                freq: 0x1800,
+                pw: 0x800,
+                ad: 0x00,
+                sr: 0xF0,
+            },
+            0.0,
+        ); // muted TRI modulator, gate=0
+        sid.write_hw_voice(
+            1,
+            crate::sid_model::SidVoiceRegs {
+                ctrl: 0x15,
+                freq: 0x2200,
+                pw: 0x800,
+                ad: 0x00,
+                sr: 0xF0,
+            },
+            1.0,
+        ); // audible TRI+RM carrier on V1
         let mut min_v0 = f32::MAX;
         let mut max_v0 = f32::MIN;
         for _ in 0..256 {
@@ -1256,10 +1276,10 @@ use std::sync::Arc;
 
         // 3. Unmuted V1 (bypassed) + muted V0 must restore V1 HF energy
         let mut v1_in = vec![0.0_f32; FFT_N];
-        for i in 0..FFT_N {
+        for (i, dst) in v1_in.iter_mut().enumerate() {
             let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
             let (l, r) = data.sample_lr_with_mute(start_f + i, 0b101, 0);
-            v1_in[i] = 0.5 * (l + r) * win;
+            *dst = 0.5 * (l + r) * win;
         }
         let mut spec_v1 = r2c.make_output_vec();
         r2c.process(&mut v1_in, &mut spec_v1).unwrap();
@@ -1406,9 +1426,9 @@ use std::sync::Arc;
         // Continuous clocking of voice_filters + voice_extfilts keeps solo V0 parity with
         // real chip filter across bypass -> LP -> bypass transitions (no -voice_dc step mismatch)
         let mut max_diff = 0.0_f32;
-        for f in 0..total {
+        for (f, &ref_s) in ref_samples.iter().enumerate().take(total) {
             let solo = data.sample_lr_with_mute(f, 0b110, 0).0;
-            max_diff = max_diff.max((solo - ref_samples[f]).abs());
+            max_diff = max_diff.max((solo - ref_s).abs());
         }
         assert!(
             max_diff < 0.03,
@@ -1690,22 +1710,28 @@ use std::sync::Arc;
 
     #[test]
     fn live_synth_cmd_note_on_velocity_and_update_params_roundtrip() {
-        let mut g = SidGenome::default();
-        g.ad = 0x00;
-        g.sr = 0xF0;
-        g.firstwave = 0x41;
-        g.wt_len = 1;
-        g.wt_wave[0] = 0x41;
-        g.wt_note[0] = 0x00;
-        g.wt_loop = -1;
-        g.pt_init = 0x0800;
+        let mut wt_wave = [0u8; 16];
+        wt_wave[0] = 0x41;
+        let mut g = SidGenome {
+            ad: 0x00,
+            sr: 0xF0,
+            firstwave: 0x41,
+            wt_len: 1,
+            wt_wave,
+            wt_note: [0u8; 16],
+            wt_loop: -1,
+            pt_init: 0x0800,
+            ..Default::default()
+        };
 
-        let mut fs = FilterSpec::default();
-        fs.filt_enabled = 1;
-        fs.filt_mode = 0x90;
-        fs.filt_cutoff = 0x38;
-        fs.filt_res = 3;
-        fs.filt_voice_mask = 0x01;
+        let mut fs = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x38,
+            filt_res: 3,
+            filt_voice_mask: 0x01,
+            ..Default::default()
+        };
 
         let note = SidPreviewNote {
             start_sec: 0.0,
@@ -1721,7 +1747,7 @@ use std::sync::Arc;
         synth.set_sample_rate(44100);
         apply_live_synth_cmd(
             &mut synth,
-            LiveSynthCmd::NotesOn {
+            LiveSynthCmd::NotesOn(Box::new(LiveNotesOnCmd {
                 notes: [note; 6],
                 inst_ids: [4; 6],
                 count: 1,
@@ -1730,7 +1756,7 @@ use std::sync::Arc;
                 is_6581: false,
                 multispeed: 1,
                 auto_release_sec: 0.0,
-            },
+            })),
         );
         assert!(synth.is_any_active());
 
@@ -2156,7 +2182,9 @@ use std::sync::Arc;
             let bytes = std::fs::read(path).expect("read exported wav");
             assert!(bytes.len() > 44);
             bytes[44..]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| i16::from_le_bytes([c[0], c[1]]).saturating_abs())
                 .max()
                 .unwrap_or(0)

@@ -120,29 +120,28 @@ pub(super) fn make_drum_genome(
     eff_pitch: i32,
     ms: i32,
 ) -> SidGenome {
-    let mut g = SidGenome::default();
-    g.role_ch = 2;
-    g.ad = ad_v;
-    g.sr = sr_v;
-    g.wt_len = wt_rows.len().min(16) as u8;
-    g.wt_loop = wt_loop;
-    g.wt_wave = [0; 16];
-    g.wt_note = [0; 16];
+    let mut wt_wave = [0; 16];
+    let mut wt_note = [0; 16];
     for (i, &(w, n)) in wt_rows.iter().take(16).enumerate() {
-        g.wt_wave[i] = w;
-        g.wt_note[i] = n;
+        wt_wave[i] = w;
+        wt_note[i] = n;
     }
-    g.pt_init = pw_val;
-    g.pt_att_ticks = 0;
-    g.pt_att_delta = 0;
-    g.pt_lfo_ticks = 0;
-    g.pt_lfo_speed = 0;
-    g.vibdelay = 0;
-    g.vib_cmp = 4;
-    g.vib_shift = 4;
-    g.gatetimer = gt_hr;
-    g.firstwave = 0x09;
-    g.ring_mod_ratio = ring_mod_ratio;
+    let mut g = SidGenome {
+        role_ch: 2,
+        ad: ad_v,
+        sr: sr_v,
+        wt_len: wt_rows.len().min(16) as u8,
+        wt_loop,
+        wt_wave,
+        wt_note,
+        pt_init: pw_val,
+        vib_cmp: 4,
+        vib_shift: 4,
+        gatetimer: gt_hr,
+        firstwave: 0x09,
+        ring_mod_ratio,
+        ..Default::default()
+    };
     sanitize_drum_genome(&mut g, eff_pitch, ms);
     g
 }
@@ -158,7 +157,8 @@ pub fn build_drum_candidate_genomes(eff_pitch: i32, multispeed: i32) -> Vec<SidG
     let d_shim = ((0.75 * ms_scale).round() as i32).clamp(1, 15) as u8;
     let p_spd = |base: i32| ((base as f64 / ms_scale).round() as i32).clamp(2, 240) as u8;
 
-    let mut archetypes: Vec<(Vec<(u8, u8)>, u16, i8)> = vec![
+    type DrumArchetypeSpec = (Vec<(u8, u8)>, u16, i8);
+    let mut archetypes: Vec<DrumArchetypeSpec> = vec![
         // 1. Bass Drum / Kick (stepped + smooth 0xF2 pitch-slide)
         (vec![(0x81, 0xB8), (0x11, 0x98), (0x11, 0x90), (0x11, 0x8A)], 0x0400, -1),
         (vec![(0x81, 0xC2), (0x41, 0x9E), (0x11, 0x96), (0x11, 0x8F), (0x11, 0x8A), (0x11, 0x86)], 0x0600, -1),
@@ -320,7 +320,8 @@ pub(super) fn build_drum_candidate_genomes_no_mod(eff_pitch: i32, multispeed: i3
     let d_shim = ((0.75 * ms_scale).round() as i32).clamp(1, 15) as u8;
     let p_spd = |base: i32| ((base as f64 / ms_scale).round() as i32).clamp(2, 240) as u8;
 
-    let mut archetypes: Vec<(Vec<(u8, u8)>, u16, i8)> = vec![
+    type DrumArchetypeSpec = (Vec<(u8, u8)>, u16, i8);
+    let mut archetypes: Vec<DrumArchetypeSpec> = vec![
         // 1. Bass Drum / Kick (stepped + smooth 0xF2 pitch-slide)
         (vec![(0x81, 0xB8), (0x11, 0x98), (0x11, 0x90), (0x11, 0x8A)], 0x0400, -1),
         (vec![(0x81, 0xC2), (0x41, 0x9E), (0x11, 0x96), (0x11, 0x8F), (0x11, 0x8A), (0x11, 0x86)], 0x0600, -1),
@@ -845,11 +846,11 @@ pub(super) fn analyze_drum_reference_seeds(
     let half_hop = env_rms[peak_hop..]
         .iter()
         .position(|&v| v <= peak_rms * 0.5)
-        .map_or(n_hops - peak_hop, |p| p);
+        .unwrap_or(n_hops - peak_hop);
     let tenth_hop = env_rms[peak_hop..]
         .iter()
         .position(|&v| v <= peak_rms * 0.1)
-        .map_or(n_hops - peak_hop, |p| p);
+        .unwrap_or(n_hops - peak_hop);
     let t_half_ms = (half_hop as f32) * 2.0;
     let t_10_ms = (tenth_hop as f32) * 2.0;
 
@@ -985,7 +986,7 @@ pub(super) fn analyze_drum_reference_seeds(
     // 3. Multi-peak modal + RingMod/Sync + 1-tick microtuning seeds
     if let Some(&(f1, _)) = peaks_t.first().or_else(|| peaks_b.first()) {
         let (n1, cents1) = hz_to_gt2_note_and_cents(f1 as f32);
-        let note1 = 0x80 | (n1.clamp(6, 95) as u8);
+        let note1 = 0x80 | n1.clamp(6, 95);
 
         for &w in &[0x11u8, 0x51, 0x31, 0x71, 0x41] {
             seeds.push(make_drum_genome(
@@ -1024,7 +1025,7 @@ pub(super) fn analyze_drum_reference_seeds(
             let (n_e, _) = hz_to_gt2_note_and_cents(f_e as f32);
             let semis = (12.0 * (f_e / f_l).log2()).clamp(1.0, 24.0);
             let spd = ((semis * 7.5).round() as i32).clamp(8, 180) as u8;
-            let n_byte = 0x80 | (n_e.clamp(12, 95) as u8);
+            let n_byte = 0x80 | n_e.clamp(12, 95);
             seeds.push(make_drum_genome(
                 &[(0x11, n_byte), (0xF2, spd), (d1, 0x80), (0xF1, 0x00)],
                 0x0400,
@@ -1051,7 +1052,7 @@ pub(super) fn analyze_drum_reference_seeds(
             let (n_e, _) = hz_to_gt2_note_and_cents(f_e as f32);
             let semis = (12.0 * (f_l / f_e).log2()).clamp(1.0, 18.0);
             let spd = ((semis * 6.5).round() as i32).clamp(6, 140) as u8;
-            let n_byte = 0x80 | (n_e.clamp(6, 90) as u8);
+            let n_byte = 0x80 | n_e.clamp(6, 90);
             seeds.push(make_drum_genome(
                 &[(0x11, n_byte), (0xF1, spd), (d1, 0x80), (0xF1, 0x00)],
                 0x0400,
@@ -1071,7 +1072,7 @@ pub(super) fn analyze_drum_reference_seeds(
         let base_n = peaks_b
             .first()
             .or_else(|| peaks_t.first())
-            .map_or(0xBAu8, |&(hz, _)| 0x80 | (hz_to_gt2_note_and_cents(hz as f32).0.clamp(6, 95) as u8));
+            .map_or(0xBAu8, |&(hz, _)| 0x80 | hz_to_gt2_note_and_cents(hz as f32).0.clamp(6, 95));
         let slow_r = (r_nib + 2).min(12);
         seeds.push(make_drum_genome(
             &[(0x11, base_n), (d1, 0x80), (0xF6, (2 << 4) | slow_r)],
@@ -1090,7 +1091,7 @@ pub(super) fn analyze_drum_reference_seeds(
     if f_hi_t > 2400.0 {
         let hi_pn = peaks_t
             .first()
-            .map_or(0xD2u8, |&(hz, _)| 0x80 | (hz_to_gt2_note_and_cents(hz as f32).0.clamp(36, 95) as u8));
+            .map_or(0xD2u8, |&(hz, _)| 0x80 | hz_to_gt2_note_and_cents(hz as f32).0.clamp(36, 95));
         for &pw_needle in &[0x0024u16, 0x0048] {
             seeds.push(make_drum_genome(
                 &[(0x41, hi_pn)],
@@ -1257,10 +1258,7 @@ pub(super) fn screen_filter_grid_for_bases(
                 let same_gate = drum_dual_gate_identical(bg, gate_long, gate_short);
                 let (dry_long, nf_long, t0_long, _) = renderer.synthesize_prefilter_dry_with_len_ex(
                     bg,
-                    eff_pitch,
-                    gate_long,
-                    1.0,
-                    1,
+                    crate::sid_model::SynthNoteParams::new(eff_pitch, gate_long, 1.0, 1),
                     true,
                     aa_decim,
                     Some(target_sec + 0.025),
@@ -1270,10 +1268,7 @@ pub(super) fn screen_filter_grid_for_bases(
                 } else {
                     renderer.synthesize_prefilter_dry_with_len_ex(
                         bg,
-                        eff_pitch,
-                        gate_short,
-                        1.0,
-                        1,
+                        crate::sid_model::SynthNoteParams::new(eff_pitch, gate_short, 1.0, 1),
                         true,
                         aa_decim,
                         Some(target_sec + 0.025),
@@ -1281,7 +1276,8 @@ pub(super) fn screen_filter_grid_for_bases(
                 };
                 (dry_long, nf_long, t0_long, same_gate, dry_short, nf_short, t0_short)
             };
-            let dry_items: Vec<(Vec<f32>, usize, bool, bool, Vec<f32>, usize, bool)> = if use_par {
+            type DrumDryDualGateItem = (Vec<f32>, usize, bool, bool, Vec<f32>, usize, bool);
+            let dry_items: Vec<DrumDryDualGateItem> = if use_par {
                 bases.par_iter().map(synth_base).collect()
             } else {
                 bases.iter().map(synth_base).collect()
@@ -1298,7 +1294,8 @@ pub(super) fn screen_filter_grid_for_bases(
                     let n_bases = bases.len();
                     let n_fg = filter_grid.len();
                     let n_total = n_bases * n_fg;
-                    let base_ff_l: Vec<Option<(Vec<u8>, Vec<u8>, Vec<u8>)>> = filter_grid
+                    type FilterFramesRaw = (Vec<u8>, Vec<u8>, Vec<u8>);
+                    let base_ff_l: Vec<Option<FilterFramesRaw>> = filter_grid
                         .iter()
                         .map(|fspec| {
                             (fspec.filt_enabled != 0 && (fspec.filt_voice_mask & 0x07) != 0)
@@ -1375,7 +1372,7 @@ pub(super) fn screen_filter_grid_for_bases(
                             let uniform_s = min_out_s >= n_target;
                             if uniform_s {
                                 let n_eval_s = (n_target + renderer.samples_per_frame).min(min_out_s);
-                                let base_ff_s: Vec<Option<(Vec<u8>, Vec<u8>, Vec<u8>)>> = filter_grid
+                                let base_ff_s: Vec<Option<FilterFramesRaw>> = filter_grid
                                     .iter()
                                     .map(|fspec| {
                                         (fspec.filt_enabled != 0
@@ -1453,13 +1450,13 @@ pub(super) fn screen_filter_grid_for_bases(
                         }
 
                         if short_ok {
-                            for bi in 0..n_bases {
+                            for (bi, &bg) in bases.iter().enumerate() {
                                 let off = bi * n_fg;
                                 for fi in 0..n_fg {
                                     let lv = losses_l[off + fi];
                                     if lv < best_fl {
                                         best_fl = lv;
-                                        best_fg = bases[bi];
+                                        best_fg = bg;
                                         best_ff = filter_grid[fi];
                                     }
                                 }
@@ -1482,10 +1479,7 @@ pub(super) fn screen_filter_grid_for_bases(
         let same_gate = drum_dual_gate_identical(bg, gate_long, gate_short);
         let (dry_long, nf_long, t0_long, _) = renderer.synthesize_prefilter_dry_with_len_ex(
             bg,
-            eff_pitch,
-            gate_long,
-            1.0,
-            1,
+            crate::sid_model::SynthNoteParams::new(eff_pitch, gate_long, 1.0, 1),
             true,
             aa_decim,
             Some(target_sec + 0.025),
@@ -1495,10 +1489,7 @@ pub(super) fn screen_filter_grid_for_bases(
         } else {
             renderer.synthesize_prefilter_dry_with_len_ex(
                 bg,
-                eff_pitch,
-                gate_short,
-                1.0,
-                1,
+                crate::sid_model::SynthNoteParams::new(eff_pitch, gate_short, 1.0, 1),
                 true,
                 aa_decim,
                 Some(target_sec + 0.025),
@@ -1509,7 +1500,7 @@ pub(super) fn screen_filter_grid_for_bases(
         let mut cuda_losses: Option<Vec<f32>> = None;
         if let Some(cuda) = cuda_eng_fg {
             let voice_bit = 1u8 << (bg.role_ch & 0x07);
-            let build_ff = |nf: usize| -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> {
+            let build_ff = |nf: usize| -> Vec<crate::cuda_backend::FilterFrameTuple> {
                 filter_grid
                     .iter()
                     .map(|fspec| {
@@ -1573,7 +1564,7 @@ pub(super) fn screen_filter_grid_for_bases(
                         if use_par {
                             wavs_l.into_par_iter().zip(wavs_s.into_par_iter()).map(score_pair).collect()
                         } else {
-                            wavs_l.into_iter().zip(wavs_s.into_iter()).map(score_pair).collect()
+                            wavs_l.into_iter().zip(wavs_s).map(score_pair).collect()
                         }
                     };
                     cuda_losses = Some(scored);

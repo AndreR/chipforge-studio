@@ -556,6 +556,8 @@ fn genome_filter_cache_key(
     }
 }
 
+type PulsetableCacheKey = (u16, u8, i8, u8, u8, u8, i8, [u8; 16], [u8; 16]);
+
 #[derive(Hash, Eq, PartialEq, Clone)]
 struct GenomeCacheKey {
     voices_mode: i32,
@@ -568,7 +570,7 @@ struct GenomeCacheKey {
     wt_loop: i8,
     wt_wave: [u8; 16],
     wt_note: [u8; 16],
-    pt_key: Option<(u16, u8, i8, u8, u8, u8, i8, [u8; 16], [u8; 16])>,
+    pt_key: Option<PulsetableCacheKey>,
     vib_key: (u8, u8, u8),
     ring_mod_ratio_q: u32,
     mod_ratio_end_q: u32,
@@ -665,7 +667,7 @@ pub use eval::{
 pub(crate) use eval::{
     eval_cross_matrix_buckets_ms_ex, eval_cross_sid_layers_ms_ex, eval_cross_sid_tiers_batch_ms_ex,
     eval_genome_filter_pairs_ms_ex, eval_single_genome_ms_ex,
-    eval_single_genome_ms_ex_with_fine_am,
+    eval_single_genome_ms_ex_with_fine_am, EvalGenomeMsConfig,
 };
 pub use seeds::{
     generate_analytical_seeds, generate_coarse_sweep_candidates_ex, generate_random_genome,
@@ -674,6 +676,7 @@ pub use seeds::{
 pub use search_1v::{
     compute_2note_boundary_stats, focused_48k_coord_polish, optimize_instrument_sa,
     optimize_instrument_sa_ex, optimize_instrument_sa_top_k, refine_legato_retrigger,
+    InstrumentSaConfig, LegatoRetriggerConfig,
 };
 pub(crate) use search_1v::{
     optimize_instrument_multi_seed_pairs_with_48k_polish,
@@ -720,5 +723,5 @@ pub(crate) use cross_sid::refine_cross_sid_variants_with_buckets_and_48k_polish;
 pub use same_chip::optimize_melodic_same_chip_ex;
 pub use greenfield_2v::{
     discover_drum_score_batch, discover_greenfield_2v3v_batch, discover_score_batch,
-    pack_erb_sig444, DiscoverHit, DiscoverMultiHit,
+    pack_erb_sig444, DiscoverBatchConfig, DiscoverHit, DiscoverMultiHit, DiscoverTargets,
 };

@@ -502,7 +502,7 @@ impl Gt2TableStepper {
                     }
                 }
                 0x0D => {
-                    if let Some(f) = filt.as_deref_mut() {
+                    if let Some(f) = filt {
                         f.master_vol = note_b & 0x0F;
                     }
                 }

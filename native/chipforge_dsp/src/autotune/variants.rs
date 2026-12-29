@@ -85,7 +85,7 @@ fn build_filter_frame_cache(
     filters: &[FilterSpec],
     nf: usize,
     renderer: &FastGt2SidRenderer,
-) -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> {
+) -> Vec<crate::cuda_backend::FilterFrameTuple> {
     filters
         .iter()
         .map(|fspec| {
@@ -142,8 +142,8 @@ fn try_eval_filter_grid_fused_cuda(
     let mut job_pitches = Vec::with_capacity(total_fused_jobs);
     let mut job_gates = Vec::with_capacity(total_fused_jobs);
     let mut job_flags = Vec::with_capacity(total_fused_jobs);
-    for f_idx in 0..n_f {
-        let f_opt = active_filter_opt(&filters[f_idx]);
+    for (f_idx, fspec) in filters.iter().enumerate() {
+        let f_opt = active_filter_opt(fspec);
         for s_idx in 0..n_s {
             let job_i = f_idx * n_s + s_idx;
             let g = if genomes.len() == 1 { &genomes[0] } else { &genomes[s_idx] };
@@ -383,8 +383,8 @@ fn try_eval_filter_grid_dry_cuda(
             if let Some(psf) = per_sample_feats.into_iter().collect::<Option<Vec<_>>>() {
                 let score_filter = |f_idx: usize| -> f32 {
                     let mut cand_feats = Vec::with_capacity(samples.len());
-                    for i in 0..samples.len() {
-                        cand_feats.push(psf[i][f_idx].clone());
+                    for sample_feats in &psf {
+                        cand_feats.push(sample_feats[f_idx].clone());
                     }
                     compute_patch_loss_ms(ref_feats, &cand_feats, dry_cache[0].4, dyns, brightness, ms_val)
                 };
@@ -403,7 +403,7 @@ fn try_eval_filter_grid_dry_cuda(
     let mut cuda_ok = true;
     for (s_idx, (ref dry, n_frames, has_t0, env_peak, g)) in dry_cache.iter().enumerate() {
         let voice_bit = 1u8 << (g.role_ch & 0x07);
-        let filter_frames: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = filters
+        let filter_frames: Vec<crate::cuda_backend::FilterFrameTuple> = filters
             .iter()
             .map(|fspec| {
                 let voice_filtered =
@@ -453,8 +453,8 @@ fn try_eval_filter_grid_dry_cuda(
     if cuda_ok && per_sample_feats.len() == samples.len() {
         let score_filter = |f_idx: usize| -> f32 {
             let mut cand_feats = Vec::with_capacity(samples.len());
-            for i in 0..samples.len() {
-                cand_feats.push(per_sample_feats[i][f_idx].clone());
+            for sample_feats in &per_sample_feats {
+                cand_feats.push(sample_feats[f_idx].clone());
             }
             compute_patch_loss_ms(ref_feats, &cand_feats, dry_cache[0].4, dyns, brightness, ms_val)
         };
@@ -939,6 +939,9 @@ fn build_preferred_filter_grid_for_refs(
     grid
 }
 
+type FilterGridPairLoss = (usize, usize, f32);
+type AnalyticFilterGridEval = (Vec<FilterGridPairLoss>, Vec<FilterGridPairLoss>);
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_eval_analytic_8580_filter_grid(
     cuda: &crate::cuda_backend::CudaResidEngine,
@@ -952,7 +955,7 @@ pub(super) fn try_eval_analytic_8580_filter_grid(
     aa_decim: bool,
     use_par: bool,
     fast_f1: bool,
-) -> Option<(Vec<(usize, usize, f32)>, Vec<(usize, usize, f32)>)> {
+) -> Option<AnalyticFilterGridEval> {
     let n_b = filter_bases.len();
     let n_f = filters.len();
     let n_s = samples.len();
@@ -1038,7 +1041,7 @@ pub(super) fn try_eval_analytic_8580_filter_grid(
     let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
     let ms_val = ms_u8(multispeed);
 
-    let filter_frame_cache: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, bool)> = filters
+    let filter_frame_cache: Vec<crate::cuda_backend::FilterFrameTuple> = filters
         .iter()
         .map(|fs| {
             if fs.filt_enabled != 0 {
@@ -1055,23 +1058,23 @@ pub(super) fn try_eval_analytic_8580_filter_grid(
     let mut pitches = Vec::with_capacity(total_jobs);
     let mut gates = Vec::with_capacity(total_jobs);
     let mut pair_genomes = Vec::with_capacity(total_pairs);
-    for b_idx in 0..n_b {
-        let voice_bit = 1u8 << (filter_bases[b_idx].role_ch & 0x07);
+    for (b_idx, base_g) in filter_bases.iter().enumerate() {
+        let voice_bit = 1u8 << (base_g.role_ch & 0x07);
         for f_idx in 0..n_f {
-            pair_genomes.push(filter_bases[b_idx]);
+            pair_genomes.push(*base_g);
             let base_ff = &filter_frame_cache[f_idx];
-            for s_idx in 0..n_s {
+            for (s_idx, s) in samples.iter().enumerate() {
                 dry_indices.push((b_idx * n_s + s_idx) as i32);
                 filter_frames.push(resolve_filter_frames_for_sample(
                     base_ff,
                     &filters[f_idx],
                     voice_bit,
                     nf_common,
-                    samples[s_idx].midi_pitch,
+                    s.midi_pitch,
                     renderer,
                 ));
-                pitches.push(samples[s_idx].midi_pitch);
-                gates.push(Some(samples[s_idx].gate_sec as f64));
+                pitches.push(s.midi_pitch);
+                gates.push(Some(s.gate_sec as f64));
             }
         }
     }
@@ -1351,9 +1354,9 @@ fn try_eval_multi_genome_grid_dry_cuda(
                     dry_caches.iter().map(|dc| dc.0.as_slice()).collect();
                 let filter_frame_cache = build_filter_frame_cache(filters, nf, renderer);
                 let mut grid_genomes = Vec::with_capacity(total_pairs);
-                for b_idx in 0..n_b {
+                for &base_g in filter_bases {
                     for _ in 0..n_f {
-                        grid_genomes.push(filter_bases[b_idx]);
+                        grid_genomes.push(base_g);
                     }
                 }
                 let batch_fast_f1 = gate_batch_fast_f1(fast_f1, &grid_genomes, ref_feats);
@@ -1364,8 +1367,8 @@ fn try_eval_multi_genome_grid_dry_cuda(
                 let mut b_pitches = Vec::with_capacity(total_note_jobs);
                 let mut b_gates = Vec::with_capacity(total_note_jobs);
                 let mut b_flags = Vec::with_capacity(total_note_jobs);
-                for b_idx in 0..n_b {
-                    let voice_bit = 1u8 << (filter_bases[b_idx].role_ch & 0x07);
+                for (b_idx, base_g) in filter_bases.iter().enumerate() {
+                    let voice_bit = 1u8 << (base_g.role_ch & 0x07);
                     for f_idx in 0..n_f {
                         let f_opt = active_filter_opt(&filters[f_idx]);
                         for (s_idx, s) in samples.iter().enumerate() {
@@ -1732,7 +1735,7 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
     aa_decim: bool,
     max_inner_threads: u8,
     fast_f1: bool,
-) -> (Vec<(usize, usize, f32)>, Option<Vec<(usize, usize, f32)>>) {
+) -> (Vec<FilterGridPairLoss>, Option<Vec<FilterGridPairLoss>>) {
     let n_b = filter_bases.len();
     let n_f = filters.len();
     let n_s = samples.len();
@@ -1833,7 +1836,7 @@ fn sweep_filter_keytrack(
             use_par,
             false,
         );
-        for (fl, (_, fspec)) in losses.into_iter().zip(uncached_pairs.into_iter()) {
+        for (fl, (_, fspec)) in losses.into_iter().zip(uncached_pairs) {
             let key = genome_filter_cache_key(best_fg, active_filter_opt(&fspec), voices_mode, multispeed);
             gf_cache.insert(key, fl);
             if fl.is_finite() && fl < best_fl {
@@ -2044,7 +2047,7 @@ pub(super) fn polish_filtered_pair(
             opts.max_inner_threads,
             false,
         );
-        for (fl, fspec) in losses.into_iter().zip(uncached_f.into_iter()) {
+        for (fl, fspec) in losses.into_iter().zip(uncached_f) {
             let key = genome_filter_cache_key(cur_g, active_filter_opt(&fspec), voices_mode, multispeed);
             cache.insert(key, fl);
             if fl < *cur_l {
@@ -2129,7 +2132,7 @@ pub(super) fn polish_filtered_pair(
                     use_par,
                     false,
                 );
-                for (fl, (cg, cf)) in losses.into_iter().zip(uncached_pairs.into_iter()) {
+                for (fl, (cg, cf)) in losses.into_iter().zip(uncached_pairs) {
                     let key =
                         genome_filter_cache_key(&cg, active_filter_opt(&cf), voices_mode, multispeed);
                     gf_cache.insert(key, fl);
@@ -2252,7 +2255,7 @@ pub(super) fn polish_filtered_pair(
             use_par,
             false,
         );
-        for (gl, gcand) in losses.into_iter().zip(uncached_g.into_iter()) {
+        for (gl, gcand) in losses.into_iter().zip(uncached_g) {
             let key = genome_filter_cache_key(&gcand, f_opt, voices_mode, multispeed);
             cache.insert(key, gl);
             if gl < *cur_l {
@@ -2401,9 +2404,9 @@ pub(super) fn compute_tonal_diff_compass(
 
     let mut missing_h = 1usize;
     let mut best_h_def = f32::NEG_INFINITY;
-    for h in 1..8 {
-        if harm_def[h] > best_h_def {
-            best_h_def = harm_def[h];
+    for (h, &def) in harm_def.iter().enumerate().take(8).skip(1) {
+        if def > best_h_def {
+            best_h_def = def;
             missing_h = h;
         }
     }
@@ -2676,7 +2679,7 @@ pub(super) fn compass_guided_polish_1v(
                 use_par,
                 false,
             );
-            for (fl, (cg, cf)) in losses.into_iter().zip(uncached_cands.into_iter()) {
+            for (fl, (cg, cf)) in losses.into_iter().zip(uncached_cands) {
                 let key = genome_filter_cache_key(&cg, active_filter_opt(&cf), 1, multispeed);
                 gf_cache.insert(key, fl);
                 if fl < best_l {
@@ -2847,7 +2850,7 @@ pub(crate) fn refine_filtered_1v_ex(
                 use_par,
                 false,
             );
-            for (fl, (bg, fspec)) in nn_losses.into_iter().zip(nn_uncached.into_iter()) {
+            for (fl, (bg, fspec)) in nn_losses.into_iter().zip(nn_uncached) {
                 let key = genome_filter_cache_key(&bg, active_filter_opt(&fspec), 1, multispeed);
                 gf_cache.insert(key, fl);
                 record_candidate(bg, fspec, fl);
@@ -3045,7 +3048,7 @@ pub(crate) fn refine_filtered_1v_ex(
                     use_par,
                     false,
                 );
-                for (lv, (tg, tf)) in losses.into_iter().zip(uncached_pairs.into_iter()) {
+                for (lv, (tg, tf)) in losses.into_iter().zip(uncached_pairs) {
                     let key = genome_filter_cache_key(&tg, active_filter_opt(&tf), 1, multispeed);
                     gf_cache.insert(key, lv);
                 }
@@ -3054,7 +3057,7 @@ pub(crate) fn refine_filtered_1v_ex(
             for (tg, tf) in batch_pairs {
                 let key = genome_filter_cache_key(&tg, active_filter_opt(&tf), 1, multispeed);
                 let lv = gf_cache[&key];
-                if best_batch.as_ref().map_or(true, |b| lv < b.0) {
+                if best_batch.as_ref().is_none_or(|b| lv < b.0) {
                     best_batch = Some((lv, tg, tf));
                 }
             }
@@ -3150,7 +3153,7 @@ fn refine_ringmod_sync_variant(
         let rm_ratios: [f32; 18] = [
             0.55,
             0.667,
-            0.7071068,
+            std::f32::consts::FRAC_1_SQRT_2,
             0.85,
             2.0f32.powf(5.0 / 12.0),
             2.0f32.powf(6.0 / 12.0),
@@ -3161,11 +3164,11 @@ fn refine_ringmod_sync_variant(
             2.0f32.powf(14.0 / 12.0),
             2.0f32.powf(17.0 / 12.0),
             2.0f32.powf(19.0 / 12.0),
-            1.4142135,
+            std::f32::consts::SQRT_2,
             1.5,
             1.5874011,
             2.756,
-            3.1415927,
+            std::f32::consts::PI,
         ];
         let mut rm_envs: Vec<(u8, u8)> = vec![dry_env];
         let filt_env = effective_adsr(&filtered_1v_g);
@@ -3194,13 +3197,15 @@ fn refine_ringmod_sync_variant(
         }
         let make_rm_cand =
             |w: u8, wt_n: u8, ratio: f32, ad_v: u8, sr_v: u8, atk: Option<(u8, u8)>| -> SidGenome {
-                let mut g_rm = SidGenome::default();
-                g_rm.ad = ad_v;
-                g_rm.sr = sr_v;
-                g_rm.gatetimer = dry_winner.gatetimer;
-                g_rm.firstwave = 0xFF;
-                g_rm.pt_init = rm_base_pt;
-                g_rm.ring_mod_ratio = ratio;
+                let mut g_rm = SidGenome {
+                    ad: ad_v,
+                    sr: sr_v,
+                    gatetimer: dry_winner.gatetimer,
+                    firstwave: 0xFF,
+                    pt_init: rm_base_pt,
+                    ring_mod_ratio: ratio,
+                    ..Default::default()
+                };
                 match atk {
                     None => set_wt_rows_with_loop(&mut g_rm, &[(w, wt_n)], -1),
                     Some((d, bw)) => set_wt_rows_with_loop(
@@ -3459,7 +3464,7 @@ fn refine_ringmod_sync_variant(
                 samples,
                 ref_feats,
                 &rm_fg_bases,
-                &grid,
+                grid,
                 multispeed,
                 brightness,
                 renderer,
@@ -3545,7 +3550,7 @@ fn refine_ringmod_sync_variant(
             use_par,
             false,
         );
-        for (rl, (rg, rf)) in rm_ref_losses.into_iter().zip(rm_refined_cands.into_iter()) {
+        for (rl, (rg, rf)) in rm_ref_losses.into_iter().zip(rm_refined_cands) {
             if rl < best_rm_l {
                 best_rm_l = rl;
                 best_rm_g = rg;
@@ -3918,7 +3923,7 @@ pub fn refine_instrument_variants_ex(
                     use_par,
                     false,
                 );
-                for (lv, (tg, tf)) in losses.into_iter().zip(uncached_pairs.into_iter()) {
+                for (lv, (tg, tf)) in losses.into_iter().zip(uncached_pairs) {
                     let key = genome_filter_cache_key(&tg, active_filter_opt(&tf), 1, multispeed);
                     gf_cache.insert(key, lv);
                 }
@@ -3927,7 +3932,7 @@ pub fn refine_instrument_variants_ex(
             for (tg, tf) in batch_pairs {
                 let key = genome_filter_cache_key(&tg, active_filter_opt(&tf), 1, multispeed);
                 let lv = gf_cache[&key];
-                if best_batch.as_ref().map_or(true, |b| lv < b.0) {
+                if best_batch.as_ref().is_none_or(|b| lv < b.0) {
                     best_batch = Some((lv, tg, tf));
                 }
             }
@@ -4175,7 +4180,7 @@ pub fn polish_ringmod_seeds_ex(
 
     let mut ranked: Vec<(f32, SidGenome, FilterSpec)> = init_losses
         .into_iter()
-        .zip(valid_seeds.into_iter())
+        .zip(valid_seeds)
         .filter(|(l, _)| l.is_finite())
         .map(|(l, (g, f))| (l, g, f))
         .collect();
@@ -4244,7 +4249,7 @@ pub fn polish_ringmod_seeds_ex(
             use_par,
             false,
         );
-        for (sl, (sg, sf)) in sweep_losses.into_iter().zip(sweep_cands.into_iter()) {
+        for (sl, (sg, sf)) in sweep_losses.into_iter().zip(sweep_cands) {
             if sl.is_finite() {
                 gf_cache
                     .entry(genome_filter_cache_key(&sg, active_filter_opt(&sf), 1, multispeed))

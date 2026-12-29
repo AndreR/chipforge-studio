@@ -564,7 +564,7 @@ fn eval_harmonics_and_fine_loss(ref_f: &AudioFeatures, cand_f: &AudioFeatures) -
             let def_f = (rf_s - cf_s - 0.12).max(0.0);
             sust_fine_deficit_sq_sum += def_f * def_f;
         }
-        if b >= 1 && b < 47 {
+        if (1..47).contains(&b) {
             let r_base = 0.5 * (ref_f.sust_fine_spec[b - 1] as f64 + ref_f.sust_fine_spec[b + 1] as f64);
             let c_base = 0.5 * (cand_f.sust_fine_spec[b - 1] as f64 + cand_f.sust_fine_spec[b + 1] as f64);
             let r_prom = (rf_s - r_base).max(0.0);

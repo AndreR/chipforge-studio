@@ -1,7 +1,7 @@
 use super::{ffi_guard, slice_from_raw_checked, slice_from_raw_mut_checked};
 use crate::autotune::{
     discover_drum_score_batch, discover_greenfield_2v3v_batch, discover_score_batch,
-    pack_erb_sig444, trim_preroll_silence, DiscoverMultiHit,
+    pack_erb_sig444, trim_preroll_silence, DiscoverBatchConfig, DiscoverMultiHit, DiscoverTargets,
 };
 use crate::loss::compute_audio_features;
 use crate::nn_seed::load_neural_seed_model;
@@ -21,6 +21,11 @@ pub struct NativeDiscoverHit {
     pub is_ringmod_or_sync: u8,
 }
 
+/// Loads a trained neural seed ONNX/binary model from `path_ptr`, capping loaded seeds at `max_seeds`.
+///
+/// # Safety
+///
+/// - `path_ptr`, if non-null, must point to a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_load_neural_seed_model(
     path_ptr: *const c_char,
@@ -43,6 +48,12 @@ pub unsafe extern "C" fn chipforge_load_neural_seed_model(
     )
 }
 
+/// Extracts a 444-float ERB/temporal signature from `wav_ptr[..wav_len]` into `out_sig444`.
+///
+/// # Safety
+///
+/// - `wav_ptr` must be valid for reading `wav_len` `f32` samples when `wav_len > 0`.
+/// - `out_sig444` must be non-null, aligned, and valid for writing `444` `f32` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_extract_ref_erb_sig(
     wav_ptr: *const f32,
@@ -77,6 +88,12 @@ pub unsafe extern "C" fn chipforge_extract_ref_erb_sig(
     )
 }
 
+/// Scores a batch of random melodic SID genomes against `num_targets` 444-float signatures.
+///
+/// # Safety
+///
+/// - `target_sigs_ptr` must be valid for reading `num_targets * 444` `f32` elements.
+/// - `out_hits` must be valid for writing `max_hits` `NativeDiscoverHit` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_discover_score_batch(
     seed_base: u64,
@@ -118,18 +135,23 @@ pub unsafe extern "C" fn chipforge_discover_score_batch(
                 return -1;
             };
             let hits = discover_score_batch(
-                seed_base,
-                batch_count as usize,
-                anchor_pitch,
-                gate_sec as f64,
-                total_sec as f64,
-                sr,
-                is_6581 != 0,
-                multispeed,
-                sig_slice,
-                num_targets as usize,
-                score_threshold,
-                out_slice.len(),
+                DiscoverBatchConfig {
+                    seed_base,
+                    batch_count: batch_count as usize,
+                    anchor_pitch,
+                    is_drum: false,
+                    gate_sec: gate_sec as f64,
+                    total_sec: total_sec as f64,
+                    sr,
+                    is_6581: is_6581 != 0,
+                    multispeed,
+                },
+                DiscoverTargets {
+                    sigs_444: sig_slice,
+                    num_targets: num_targets as usize,
+                    score_threshold,
+                    max_hits: out_slice.len(),
+                },
             );
             let n = hits.len().min(out_slice.len());
             for (dst, h) in out_slice[..n].iter_mut().zip(hits.into_iter().take(n)) {
@@ -147,6 +169,12 @@ pub unsafe extern "C" fn chipforge_discover_score_batch(
     )
 }
 
+/// Scores a batch of random drum SID genomes against `num_targets` 444-float signatures.
+///
+/// # Safety
+///
+/// - `target_sigs_ptr` must be valid for reading `num_targets * 444` `f32` elements.
+/// - `out_hits` must be valid for writing `max_hits` `NativeDiscoverHit` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_discover_drum_score_batch(
     seed_base: u64,
@@ -183,15 +211,23 @@ pub unsafe extern "C" fn chipforge_discover_drum_score_batch(
                 return -1;
             };
             let hits = discover_drum_score_batch(
-                seed_base,
-                batch_count as usize,
-                sr,
-                is_6581 != 0,
-                multispeed,
-                sig_slice,
-                num_targets as usize,
-                score_threshold,
-                out_slice.len(),
+                DiscoverBatchConfig {
+                    seed_base,
+                    batch_count: batch_count as usize,
+                    anchor_pitch: 48,
+                    is_drum: true,
+                    gate_sec: 0.14,
+                    total_sec: 0.32,
+                    sr,
+                    is_6581: is_6581 != 0,
+                    multispeed,
+                },
+                DiscoverTargets {
+                    sigs_444: sig_slice,
+                    num_targets: num_targets as usize,
+                    score_threshold,
+                    max_hits: out_slice.len(),
+                },
             );
             let n = hits.len().min(out_slice.len());
             for (dst, h) in out_slice[..n].iter_mut().zip(hits.into_iter().take(n)) {
@@ -209,6 +245,14 @@ pub unsafe extern "C" fn chipforge_discover_drum_score_batch(
     )
 }
 
+/// Explores 2V/3V greenfield SID combinations seeded from `seed_genomes`/`seed_filters`.
+///
+/// # Safety
+///
+/// - When `seed_count > 0`, `seed_genomes` and `seed_filters` must each be valid for reading
+///   `seed_count` elements.
+/// - `target_sigs_ptr` must be valid for reading `num_targets * 444` `f32` elements.
+/// - `out_hits` must be valid for writing `max_hits` `DiscoverMultiHit` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_discover_greenfield_2v3v_batch(
     seed_genomes: *const SidGenome,
@@ -266,17 +310,23 @@ pub unsafe extern "C" fn chipforge_discover_greenfield_2v3v_batch(
             }
             let hits = discover_greenfield_2v3v_batch(
                 &seeds,
-                anchor_pitch,
-                is_drum != 0,
-                gate_sec as f64,
-                total_sec as f64,
-                sr,
-                is_6581 != 0,
-                multispeed,
-                sig_slice,
-                num_targets as usize,
-                score_threshold,
-                out_slice.len(),
+                DiscoverBatchConfig {
+                    seed_base: 0,
+                    batch_count: 0,
+                    anchor_pitch,
+                    is_drum: is_drum != 0,
+                    gate_sec: gate_sec as f64,
+                    total_sec: total_sec as f64,
+                    sr,
+                    is_6581: is_6581 != 0,
+                    multispeed,
+                },
+                DiscoverTargets {
+                    sigs_444: sig_slice,
+                    num_targets: num_targets as usize,
+                    score_threshold,
+                    max_hits: out_slice.len(),
+                },
             );
             let n = hits.len().min(out_slice.len());
             out_slice[..n].copy_from_slice(&hits[..n]);

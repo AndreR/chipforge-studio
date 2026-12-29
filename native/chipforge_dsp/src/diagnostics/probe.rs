@@ -1,5 +1,5 @@
 use crate::audio_player::{MidiPreviewCtrl, MidiPreviewNote, TrackerSongSlices};
-use crate::diagnostics::ab_compare::{chroma_cosine, compute_chroma_75ms_at};
+use crate::diagnostics::ab_compare::{chroma_cosine, compute_chroma_75ms_at, Chroma75msScratch};
 use crate::diagnostics::capture::{
     capture_ab_bundle, capture_sng_bundle, DiagCaptureConfig, DiagRefBundle, DiagSidBundle,
 };
@@ -365,12 +365,15 @@ pub fn build_sid_or_ab_slice_probe(
     reference: Option<&DiagRefBundle>,
     attrs: &[NativeTickAttribution],
     total_rows: usize,
-    start_sec: f32,
-    end_sec: f32,
-    num_cols: usize,
-    target_voice: i8,
-    target_channel: i8,
+    window: SliceProbeWindow,
 ) -> SliceProbeResult {
+    let SliceProbeWindow {
+        start_sec,
+        end_sec,
+        num_cols,
+        target_voice,
+        target_channel,
+    } = window;
     let sr = sid.sample_rate;
     let n = sid.total_frames;
     let n_ch = sid.num_sids * 3;
@@ -403,8 +406,8 @@ pub fn build_sid_or_ab_slice_probe(
             pre_mix.copy_from_slice(&sid.sid_pre[target_voice as usize][..n]);
         } else {
             let inv = 1.0 / (n_ch as f32);
-            for v in 0..n_ch {
-                for (dst, &src) in pre_mix.iter_mut().zip(sid.sid_pre[v][..n].iter()) {
+            for pre_ch in sid.sid_pre.iter().take(n_ch) {
+                for (dst, &src) in pre_mix.iter_mut().zip(pre_ch[..n].iter()) {
                     *dst += src * inv;
                 }
             }
@@ -508,12 +511,30 @@ pub fn build_sid_or_ab_slice_probe(
         }
         fr.active_voice_mask = mask;
 
-        if let Some(ref r) = reference {
+        if let Some(r) = reference {
             let c_ref = compute_chroma_75ms_at(
-                &r.ref_master_mono, f_center, sr, chroma_fft_n, c_r2c.as_ref(), &tukey_75, &mut c_in, &mut c_spec,
+                &r.ref_master_mono,
+                f_center,
+                &mut Chroma75msScratch {
+                    sr,
+                    fft_n: chroma_fft_n,
+                    r2c: c_r2c.as_ref(),
+                    hann_75ms: &tukey_75,
+                    in_buf: &mut c_in,
+                    spec: &mut c_spec,
+                },
             );
             let c_sid = compute_chroma_75ms_at(
-                &sid.sid_master_mono, f_center, sr, chroma_fft_n, c_r2c.as_ref(), &tukey_75, &mut c_in, &mut c_spec,
+                &sid.sid_master_mono,
+                f_center,
+                &mut Chroma75msScratch {
+                    sr,
+                    fft_n: chroma_fft_n,
+                    r2c: c_r2c.as_ref(),
+                    hann_75ms: &tukey_75,
+                    in_buf: &mut c_in,
+                    spec: &mut c_spec,
+                },
             );
             fr.chroma_cos = chroma_cosine(&c_ref, &c_sid);
 
@@ -567,8 +588,8 @@ pub fn build_sid_or_ab_slice_probe(
             let mut sid_msk = [0.0_f32; NUM_ERB_BANDS];
             let mut dom_v = -1_i8;
             let mut dom_e = 0.0_f32;
-            for v in 0..n_ch {
-                if let Some(row) = voice_psy[v].specific_loudness.get(t) {
+            for (v, vp) in voice_psy.iter().enumerate().take(n_ch) {
+                if let Some(row) = vp.specific_loudness.get(t) {
                     let v_pow_sum: f32 = row.iter().map(|&x| x * x).sum();
                     if v == tv {
                         for b in 0..NUM_ERB_BANDS {
@@ -651,6 +672,8 @@ pub fn build_sid_or_ab_slice_probe(
     }
 }
 
+pub type CalibrationStatTriplet = ([f32; 4], [f32; 4], [f32; 4]);
+
 /// Renders a traced 25-byte `$D400..$D418` register stream (e.g. from `PsidRegisterTracer` on HVSC `.sid`
 /// files) through `StatefulSidChip` @ `48 kHz` and returns P50/P95 distributions of
 /// `Sharpness (acum)`, `Prominence (dB)`, and `Non-Arp Roughness (asper)` for HVSC calibration.
@@ -659,7 +682,7 @@ pub fn compute_reg_frames_calibration_stats(
     num_frames: usize,
     frame_hz: f64,
     is_6581: bool,
-) -> Result<([f32; 4], [f32; 4], [f32; 4]), String> {
+) -> Result<CalibrationStatTriplet, String> {
     if num_frames == 0 || reg_frames.len() < num_frames * 25 {
         return Err("Invalid reg_frames buffer".to_string());
     }
@@ -677,7 +700,17 @@ pub fn compute_reg_frames_calibration_stats(
             let b = v * 7;
             let freq = u16::from_le_bytes([r[b], r[b + 1]]);
             let pw = u16::from_le_bytes([r[b + 2], r[b + 3]]);
-            sid.write_hw_voice(v, r[b + 4], freq, pw, r[b + 5], r[b + 6], 1.0);
+            sid.write_hw_voice(
+                v,
+                crate::sid_model::SidVoiceRegs {
+                    ctrl: r[b + 4],
+                    freq,
+                    pw,
+                    ad: r[b + 5],
+                    sr: r[b + 6],
+                },
+                1.0,
+            );
         }
         sid.write_hw_filter_d418(r[23] & 0x07, r[21], r[22], (r[23] >> 4) & 0x0F, r[24]);
         for _ in 0..samples_per_frame {
@@ -712,7 +745,7 @@ pub fn compute_reg_frames_calibration_stats(
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct SliceProbeWindow {
+pub struct SliceProbeWindow {
     pub start_sec: f32,
     pub end_sec: f32,
     pub num_cols: usize,
@@ -736,11 +769,7 @@ pub(crate) fn run_sng_or_ab_slice_probe(
             bundle.reference.as_ref(),
             attrs,
             song.total_rows,
-            window.start_sec,
-            window.end_sec,
-            window.num_cols,
-            window.target_voice,
-            window.target_channel,
+            window,
         ))
     } else {
         let sid = capture_sng_bundle(song, cfg)?;
@@ -749,11 +778,7 @@ pub(crate) fn run_sng_or_ab_slice_probe(
             None,
             attrs,
             song.total_rows,
-            window.start_sec,
-            window.end_sec,
-            window.num_cols,
-            window.target_voice,
-            window.target_channel,
+            window,
         ))
     }
 }
@@ -916,11 +941,13 @@ mod tests {
             Some(&ref_bundle),
             &[],
             total_rows,
-            0.05,
-            0.40,
-            12,
-            0,
-            0,
+            SliceProbeWindow {
+                start_sec: 0.05,
+                end_sec: 0.40,
+                num_cols: 12,
+                target_voice: 0,
+                target_channel: 0,
+            },
         );
         assert!(!ab_res.frames.is_empty());
         assert_eq!(ab_res.mid_erb32.len(), 12 * NUM_ERB_BANDS);

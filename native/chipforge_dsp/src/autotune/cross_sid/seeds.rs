@@ -38,13 +38,15 @@ pub(in crate::autotune) fn build_cross_sid_candidate_library(
                 &[0x00, 0x0C]
             };
             for &wt_n in note_opts {
-                let mut g = SidGenome::default();
-                g.ad = ad;
-                g.sr = sr; // S == 0
-                g.gatetimer = base_g1.gatetimer;
-                g.firstwave = 0xFF;
-                g.role_ch = 0;
-                g.pt_init = base_pt;
+                let mut g = SidGenome {
+                    ad,
+                    sr, // S == 0
+                    gatetimer: base_g1.gatetimer,
+                    firstwave: 0xFF,
+                    role_ch: 0,
+                    pt_init: base_pt,
+                    ..Default::default()
+                };
                 set_wt_rows_with_loop(&mut g, &[(w, wt_n)], -1);
                 sanitize_pulsetable(&mut g);
                 enforce_nohr_noise_invariant(&mut g, ms);
@@ -74,13 +76,15 @@ pub(in crate::autotune) fn build_cross_sid_candidate_library(
     }
     for &(ad, sr) in &[(0x29u8, 0xC8u8), (0x08, 0xA8)] {
         for &wt_n in &[0x00u8, 0x80 | 48, 0x80 | 68] {
-            let mut g = SidGenome::default();
-            g.ad = ad;
-            g.sr = sr;
-            g.gatetimer = base_g1.gatetimer;
-            g.firstwave = 0xFF;
-            g.role_ch = 0;
-            g.pt_init = base_pt;
+            let mut g = SidGenome {
+                ad,
+                sr,
+                gatetimer: base_g1.gatetimer,
+                firstwave: 0xFF,
+                role_ch: 0,
+                pt_init: base_pt,
+                ..Default::default()
+            };
             set_wt_rows_with_loop(&mut g, &[(0x81, wt_n)], -1);
             sanitize_pulsetable(&mut g);
             enforce_nohr_noise_invariant(&mut g, ms);
@@ -115,13 +119,15 @@ pub(in crate::autotune) fn build_cross_sid_candidate_library(
             let det_opts: &[f32] = if wt_n <= 0x0C { &[0.0f32, 6.0] } else { &[0.0f32] };
             for &(ad, sr) in &role_b_adsrs {
                 for &det in det_opts {
-                    let mut g = SidGenome::default();
-                    g.ad = ad;
-                    g.sr = sr;
-                    g.gatetimer = base_g1.gatetimer;
-                    g.firstwave = 0xFF;
-                    g.role_ch = 0;
-                    g.pt_init = base_pt;
+                    let mut g = SidGenome {
+                        ad,
+                        sr,
+                        gatetimer: base_g1.gatetimer,
+                        firstwave: 0xFF,
+                        role_ch: 0,
+                        pt_init: base_pt,
+                        ..Default::default()
+                    };
                     set_wt_rows_with_loop(&mut g, &[(w, wt_n)], -1);
                     sanitize_pulsetable(&mut g);
                     enforce_nohr_noise_invariant(&mut g, ms);
@@ -174,15 +180,17 @@ pub(in crate::autotune) fn build_cross_sid_candidate_library(
         role_c_base_genomes.push(g);
     }
     for &(w, pw) in &[(0x41u8, 0x0320u16), (0x41, 0x0680), (0x21, base_pt), (0x11, base_pt)] {
-        let mut g = SidGenome::default();
-        g.ad = base_g1.ad;
-        g.sr = base_g1.sr;
-        g.gatetimer = base_g1.gatetimer;
-        g.firstwave = 0xFF;
-        g.role_ch = 0;
-        g.pt_init = pw;
-        g.pt_lfo_speed = if w == 0x41 { 4 } else { 0 };
-        g.pt_lfo_ticks = if w == 0x41 { 28 } else { 0 };
+        let mut g = SidGenome {
+            ad: base_g1.ad,
+            sr: base_g1.sr,
+            gatetimer: base_g1.gatetimer,
+            firstwave: 0xFF,
+            role_ch: 0,
+            pt_init: pw,
+            pt_lfo_speed: if w == 0x41 { 4 } else { 0 },
+            pt_lfo_ticks: if w == 0x41 { 28 } else { 0 },
+            ..Default::default()
+        };
         set_wt_rows_with_loop(&mut g, &[(w, 0x00)], -1);
         sanitize_pulsetable(&mut g);
         enforce_nohr_noise_invariant(&mut g, ms);
@@ -217,13 +225,15 @@ pub(in crate::autotune) fn build_cross_sid_candidate_library(
         for &w in &[0x11u8, 0x41, 0x51] {
             // Generic non-octave / inharmonic relative semitone offsets (`wt_note` in GT2, not MIDI program numbers)
             for &wt_n in &[7u8, 10, 14, 17, 22, 27] {
-                let mut g = SidGenome::default();
-                g.ad = ad;
-                g.sr = sr;
-                g.gatetimer = base_g1.gatetimer;
-                g.firstwave = 0xFF;
-                g.role_ch = 0;
-                g.pt_init = 0x0400;
+                let mut g = SidGenome {
+                    ad,
+                    sr,
+                    gatetimer: base_g1.gatetimer,
+                    firstwave: 0xFF,
+                    role_ch: 0,
+                    pt_init: 0x0400,
+                    ..Default::default()
+                };
                 set_wt_rows_with_loop(&mut g, &[(w, wt_n)], -1);
                 sanitize_pulsetable(&mut g);
                 enforce_nohr_noise_invariant(&mut g, ms);
@@ -246,12 +256,14 @@ pub(in crate::autotune) fn build_cross_sid_candidate_library(
         role_e_filters.push(make_cross_filter(0xA0, cut, 14));
         role_e_filters.push(make_cross_filter(0xB0, cut, 8));
     }
-    let mut g_sweep_up = SidGenome::default();
-    g_sweep_up.ad = 0x04;
-    g_sweep_up.sr = 0x86;
-    g_sweep_up.gatetimer = base_g1.gatetimer;
-    g_sweep_up.firstwave = 0xFF;
-    g_sweep_up.pt_init = base_pt;
+    let mut g_sweep_up = SidGenome {
+        ad: 0x04,
+        sr: 0x86,
+        gatetimer: base_g1.gatetimer,
+        firstwave: 0xFF,
+        pt_init: base_pt,
+        ..Default::default()
+    };
     set_wt_rows_with_loop(&mut g_sweep_up, &[(0x11, 0x00), (0xF1, 0x0A), (0x00, 0x80)], 2);
     sanitize_pulsetable(&mut g_sweep_up);
     enforce_nohr_noise_invariant(&mut g_sweep_up, ms);
@@ -293,9 +305,9 @@ pub(super) fn detect_signal_delay_frames_from_features(ref_feats: &[AudioFeature
         let early_end = rf.rms.len().min(4);
         let mut peak_idx = 0usize;
         let mut early_peak = 0.0f32;
-        for f in 0..early_end {
-            if rf.rms[f] > early_peak {
-                early_peak = rf.rms[f];
+        for (f, &rms_val) in rf.rms.iter().enumerate().take(early_end) {
+            if rms_val > early_peak {
+                early_peak = rms_val;
                 peak_idx = f;
             }
         }
@@ -308,8 +320,8 @@ pub(super) fn detect_signal_delay_frames_from_features(ref_feats: &[AudioFeature
             continue;
         }
         let mut pre_dip = rf.rms[peak_idx];
-        for f in (peak_idx + 1)..search_start {
-            pre_dip = pre_dip.min(rf.rms[f]);
+        for &rms_val in &rf.rms[(peak_idx + 1)..search_start] {
+            pre_dip = pre_dip.min(rms_val);
         }
         for f in search_start..search_end {
             pre_dip = pre_dip.min(rf.rms[f - 1]);
@@ -329,12 +341,15 @@ pub(super) fn detect_signal_delay_frames_from_features(ref_feats: &[AudioFeature
     delays
 }
 
+pub(super) type ScoredSeedEntry = (f32, usize, FilterSpec, u8, usize);
+pub(super) type SelectedSeedTuple = (f32, SidGenome, FilterSpec, f32, u8);
+
 pub(super) fn select_diverse_cross_sid_seeds(
     library: &[CrossSidCandGroup],
-    primary: &[(f32, usize, FilterSpec, u8, usize)],
-    secondary: &[(f32, usize, FilterSpec, u8, usize)],
+    primary: &[ScoredSeedEntry],
+    secondary: &[ScoredSeedEntry],
     limit: usize,
-) -> (Vec<(f32, SidGenome, FilterSpec, f32, u8)>, Option<usize>) {
+) -> (Vec<SelectedSeedTuple>, Option<usize>) {
     let mut top_seeds: Vec<(f32, SidGenome, FilterSpec, f32, u8)> = Vec::with_capacity(limit);
     let Some(&(l0, gi0, f0, v0, _)) = primary.first() else {
         return (top_seeds, None);
@@ -402,11 +417,7 @@ pub(super) fn select_diverse_cross_sid_seeds(
 
         let chosen = if let Some(pi) = pick_lr(primary) {
             Some((primary[pi], None))
-        } else if let Some(si) = pick_lr(secondary) {
-            Some((secondary[si], Some(si)))
-        } else {
-            None
-        };
+        } else { pick_lr(secondary).map(|si| (secondary[si], Some(si))) };
 
         if let Some(((l, gi, f, v, _), sec_idx)) = chosen {
             let grp = &library[gi];
@@ -452,8 +463,8 @@ pub(super) fn analyze_ref_erb_band_cutoffs(ref_feats: &[AudioFeatures], is_6581:
     // Low-body rolloff (0x14..0x28): weighted centroid of low/mid ERB bands 0..10
     let mut low_w_sum = 0.0f64;
     let mut low_hz_sum = 0.0f64;
-    for b in 0..10 {
-        let w = (mean_sust[b].max(0.0) as f64).powi(2);
+    for (b, &sust_v) in mean_sust.iter().enumerate().take(10) {
+        let w = (sust_v.max(0.0) as f64).powi(2);
         low_w_sum += w;
         low_hz_sum += w * erb_center(b);
     }
@@ -467,10 +478,10 @@ pub(super) fn analyze_ref_erb_band_cutoffs(ref_feats: &[AudioFeatures], is_6581:
     // Mid formant peak (500..2200 Hz)
     let mut mid_best_hz = 1050.0f64;
     let mut mid_best_val = -1.0f32;
-    for b in 0..24 {
+    for (b, &sust_v) in mean_sust.iter().enumerate() {
         let c = erb_center(b);
-        if (500.0..=2200.0).contains(&c) && mean_sust[b] > mid_best_val {
-            mid_best_val = mean_sust[b];
+        if (500.0..=2200.0).contains(&c) && sust_v > mid_best_val {
+            mid_best_val = sust_v;
             mid_best_hz = c;
         }
     }
@@ -504,13 +515,15 @@ pub(super) fn make_clean_cross_genome(
     wt_note: u8,
     multispeed: i32,
 ) -> SidGenome {
-    let mut g = SidGenome::default();
-    g.ad = ad;
-    g.sr = sr;
-    g.gatetimer = gatetimer;
-    g.firstwave = 0xFF;
-    g.role_ch = 0;
-    g.pt_init = if pt_init != 0 { pt_init } else { 0x0580 };
+    let mut g = SidGenome {
+        ad,
+        sr,
+        gatetimer,
+        firstwave: 0xFF,
+        role_ch: 0,
+        pt_init: if pt_init != 0 { pt_init } else { 0x0580 },
+        ..Default::default()
+    };
     set_wt_rows_with_loop(&mut g, &[(wave, wt_note)], -1);
     sanitize_pulsetable(&mut g);
     enforce_nohr_noise_invariant(&mut g, multispeed.max(0));
@@ -646,7 +659,7 @@ pub(super) fn build_analytical_2band_seed(
     if crate::cuda_backend::global_cuda_engine()
         .is_some_and(|c| c.has_cross_sid_mix_gpu() && c.has_gpu_loss_eval())
     {
-        let tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> = pairs
+        let tier_specs: Vec<(Vec<CrossSidLayerTuple<'_>>, i32)> = pairs
             .iter()
             .map(|&(i0, i1)| {
                 let c0 = &chip0_cands[i0];
@@ -672,7 +685,7 @@ pub(super) fn build_analytical_2band_seed(
         );
         let mut best_loss = f32::INFINITY;
         let mut best_pair = [chip0_cands[0], chip1_cands[0]];
-        for (&(i0, i1), l) in pairs.iter().zip(losses.into_iter()) {
+        for (&(i0, i1), l) in pairs.iter().zip(losses) {
             if l < best_loss {
                 best_loss = l;
                 best_pair = [chip0_cands[i0], chip1_cands[i1]];
@@ -955,7 +968,7 @@ pub(super) fn build_analytical_3band_seed(
     if crate::cuda_backend::global_cuda_engine()
         .is_some_and(|c| c.has_cross_sid_mix_gpu() && c.has_gpu_loss_eval())
     {
-        let tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> = triplets
+        let tier_specs: Vec<(Vec<CrossSidLayerTuple<'_>>, i32)> = triplets
             .iter()
             .map(|&(i0, i1, i2)| {
                 let c0 = &chip0_cands[i0];
@@ -983,7 +996,7 @@ pub(super) fn build_analytical_3band_seed(
         );
         let mut best_loss = f32::INFINITY;
         let mut best_triplet = [chip0_cands[0], chip1_cands[0], chip2_cands[0]];
-        for (&(i0, i1, i2), l) in triplets.iter().zip(losses.into_iter()) {
+        for (&(i0, i1, i2), l) in triplets.iter().zip(losses) {
             if l < best_loss {
                 best_loss = l;
                 best_triplet = [chip0_cands[i0], chip1_cands[i1], chip2_cands[i2]];

@@ -4,11 +4,16 @@ use super::*;
     fn filter_mask_zero_preserved_in_compute_and_apply_resid_fp() {
         for is_6581 in [false, true] {
             let renderer = FastGt2SidRenderer::new(44100, is_6581, 1);
-            let mut g = SidGenome::default();
-            g.firstwave = 0x21;
-            g.wt_len = 1;
-            g.wt_wave[0] = 0x21;
-            g.wt_note[0] = 0x00;
+            let g = SidGenome {
+                firstwave: 0x21,
+                wt_len: 1,
+                wt_wave: {
+                    let mut w = [0u8; 16];
+                    w[0] = 0x21;
+                    w
+                },
+                ..Default::default()
+            };
 
             let (dry, n_frames, has_t0, _) =
                 renderer.synthesize_prefilter_dry_with_len_detuned_exact_ex(
@@ -168,12 +173,17 @@ use super::*;
 
     #[test]
     fn sequence_render_respects_per_voice_ftbl_mask() {
-        let mut g = SidGenome::default();
-        g.role_ch = 0; // voice_bit = 0x01
-        g.firstwave = 0x21;
-        g.wt_len = 1;
-        g.wt_wave[0] = 0x21;
-        g.wt_note[0] = 0x00;
+        let g = SidGenome {
+            role_ch: 0, // voice_bit = 0x01
+            firstwave: 0x21,
+            wt_len: 1,
+            wt_wave: {
+                let mut w = [0u8; 16];
+                w[0] = 0x21;
+                w
+            },
+            ..Default::default()
+        };
 
         let mut fs_other_voice = FilterSpec {
             filt_enabled: 1,
@@ -217,7 +227,16 @@ use super::*;
                 vol: 15,
             };
             render_sidfont_sequence_stereo_with_voices(
-                &[tier], &[layer], &[note], 0.30, false, 1, false, 44100,
+                &[tier],
+                &[layer],
+                &[note],
+                SidSequenceRenderConfig {
+                    total_sec: 0.30,
+                    is_6581: false,
+                    multispeed: 1,
+                    aa_decimation: false,
+                    sample_rate: 44100,
+                },
             )
             .0
         };
