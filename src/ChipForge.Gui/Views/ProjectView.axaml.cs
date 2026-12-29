@@ -158,31 +158,34 @@ public partial class ProjectView : UserControl
     private void OnPresetMulti3Click(object? sender, RoutedEventArgs e) => _vm?.Session.ApplyPreset(ProjectSession.PresetMulti3);
     private void OnPresetRomClick(object? sender, RoutedEventArgs e) => _vm?.Session.ApplyPreset(ProjectSession.PresetRomBudget);
 
-    private async void OnNewSongClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.NewStandaloneSongAsync(); }
-    private async void OnOpenSngClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.OpenSngAsync(); }
-    private async void OnLoadProjectClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.LoadProjectAsync(); }
-    private async void OnOpenExampleClick(object? sender, RoutedEventArgs e)
+    private void OnNewSongClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.NewStandaloneSongAsync(), "NewSong", showToast: true);
+    private void OnOpenSngClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenSngAsync(), "OpenSng", showToast: true);
+    private void OnLoadProjectClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.LoadProjectAsync(), "LoadProject", showToast: true);
+    private void OnOpenExampleClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is not null && sender is Button { Tag: string path })
-            await _vm.Actions.OpenExampleAsync(path);
+        if (sender is Button { Tag: string path })
+            _vm.RunSafe(vm => vm.Actions.OpenExampleAsync(path), "OpenExample", showToast: true);
     }
-    private async void OnBrowseMidiClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.OpenMidiAsync(); }
-    private async void OnBrowseBatchClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.OpenBatchFolderAsync(); }
-    private async void OnBrowseOutputClick(object? sender, RoutedEventArgs e) { if (_vm is not null) await _vm.Actions.BrowseOutputAsync(); }
+    private void OnBrowseMidiClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenMidiAsync(), "OpenMidi", showToast: true);
+    private void OnBrowseBatchClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenBatchFolderAsync(), "OpenBatch", showToast: true);
+    private void OnBrowseOutputClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.BrowseOutputAsync(), "BrowseOutput", showToast: true);
 
-    private async void OnRamAdviceClick(object? sender, RoutedEventArgs e)
+    private void OnRamAdviceClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is not null && sender is Button { Tag: RamAdvice adv })
-            await _vm.Conversion.ApplyRamAdviceAsync(adv);
+        if (sender is Button { Tag: RamAdvice adv })
+            _vm.RunSafe(vm => vm.Conversion.ApplyRamAdviceAsync(adv), "RamAdvice", showToast: true);
     }
 
-    private async void OnBatchRowClick(object? sender, RoutedEventArgs e)
+    private void OnBatchRowClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null || sender is not Button { Tag: BatchResultRow row }) return;
-        if (!await _vm.Actions.ConfirmReplaceActiveAsync()) return;
-        _vm.Session.SetMidiInput(row.MidiPath);
-        _vm.Session.OutputPath = row.Result.SngPath;
-        _vm.Session.ClearDirty();
-        _vm.ActiveWorkspace = Workspace.Tracks;
+        if (sender is not Button { Tag: BatchResultRow row }) return;
+        _vm.RunSafe(async vm =>
+        {
+            if (!await vm.Actions.ConfirmReplaceActiveAsync()) return;
+            vm.Session.SetMidiInput(row.MidiPath);
+            vm.Session.OutputPath = row.Result.SngPath;
+            vm.Session.ClearDirty();
+            vm.ActiveWorkspace = Workspace.Tracks;
+        }, "OpenBatchRow", showToast: true);
     }
 }

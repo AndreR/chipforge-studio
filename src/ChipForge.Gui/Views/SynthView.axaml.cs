@@ -230,10 +230,8 @@ public partial class SynthView : UserControl
         e.Handled = true;
     }
 
-    private async void OnBrowseSf2Click(object? sender, RoutedEventArgs e)
-    {
-        if (Vm is not null) await Vm.Actions.BrowseSoundFontAsync();
-    }
+    private void OnBrowseSf2Click(object? sender, RoutedEventArgs e)
+        => Vm.RunSafe(vm => vm.Actions.BrowseSoundFontAsync(), "BrowseSf2", showToast: true);
 
     private async void OnAutotuneAllClick(object? sender, RoutedEventArgs e)
     {
@@ -447,11 +445,13 @@ public partial class SynthView : UserControl
         }
     }
 
-    private async void OnBuildFromSf2Click(object? sender, RoutedEventArgs e)
+    private void OnBuildFromSf2Click(object? sender, RoutedEventArgs e)
     {
-        if (Vm is null) return;
-        await Vm.Synth.BuildFromSf2Async();
-        Sf2BuilderToggle.IsChecked = false;
+        Vm.RunSafe(async vm =>
+        {
+            await vm.Synth.BuildFromSf2Async();
+            Sf2BuilderToggle.IsChecked = false;
+        }, "BuildFromSf2", showToast: true);
     }
 
     private void OnNameLostFocus(object? sender, RoutedEventArgs e)

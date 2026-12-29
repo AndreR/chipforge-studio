@@ -1644,8 +1644,15 @@ public sealed partial class ProjectSession : ObservableObject
 
     private static List<MidiTrackSummary> SafeInspect(string path)
     {
-        try { return PreviewAudioService.InspectTracks(path); }
-        catch { return []; }
+        try
+        {
+            return PreviewAudioService.InspectTracks(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException or ArgumentException)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Session] SafeInspect failed for '{path}': {ex.Message}");
+            return [];
+        }
     }
 
     /// <summary>(Re)builds the automatic strophe plan in the background.</summary>

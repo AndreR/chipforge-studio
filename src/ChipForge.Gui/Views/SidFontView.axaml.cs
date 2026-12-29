@@ -47,8 +47,10 @@ public partial class SidFontView : UserControl
         ExpandedSpecControl.SidVisual = _vm.SidFont.LiveSidVisual;
     }
 
-    private async void OnOpenPackClick(object? sender, RoutedEventArgs e) => await PickAndLoadPackAsync(append: false);
-    private async void OnStackPackClick(object? sender, RoutedEventArgs e) => await PickAndLoadPackAsync(append: true);
+    private void OnOpenPackClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(_ => PickAndLoadPackAsync(append: false), "OpenSidFontPack", showToast: true);
+    private void OnStackPackClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(_ => PickAndLoadPackAsync(append: true), "StackSidFontPack", showToast: true);
 
     private void OnMovePackUpClick(object? sender, RoutedEventArgs e)
     {
@@ -99,10 +101,20 @@ public partial class SidFontView : UserControl
         _draggedPack = item;
         _dragCandidate = null;
         _dragPressArgs = null;
-        var data = new DataTransfer();
-        data.Add(DataTransferItem.CreateText(item.Path));
-        await DragDrop.DoDragDropAsync(pressArgs, data, DragDropEffects.Move);
-        _draggedPack = null;
+        try
+        {
+            var data = new DataTransfer();
+            data.Add(DataTransferItem.CreateText(item.Path));
+            await DragDrop.DoDragDropAsync(pressArgs, data, DragDropEffects.Move);
+        }
+        catch (Exception ex)
+        {
+            _vm?.Log.Append($"[SidFontDrag] ERROR: {ex.Message}");
+        }
+        finally
+        {
+            _draggedPack = null;
+        }
     }
 
     private void OnPackCardPointerReleased(object? sender, PointerReleasedEventArgs e)
@@ -184,38 +196,44 @@ public partial class SidFontView : UserControl
         };
     }
 
-    private async void OnImportInsClick(object? sender, RoutedEventArgs e)
+    private void OnImportInsClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null || TopLevel.GetTopLevel(this) is not { } top) return;
-        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        if (TopLevel.GetTopLevel(this) is not { } top) return;
+        _vm.RunSafe(async vm =>
         {
-            Title = Loc.Instance["SidFontImportInsBtn"],
-            AllowMultiple = false,
-            FileTypeFilter =
-            [
-                new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] },
-                FilePickerFileTypes.All,
-            ],
-        });
-        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
-            _vm.SidFont.ImportInsIntoUserOverlay(path);
+            var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = Loc.Instance["SidFontImportInsBtn"],
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] },
+                    FilePickerFileTypes.All,
+                ],
+            });
+            var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+            if (!string.IsNullOrWhiteSpace(path))
+                vm.SidFont.ImportInsIntoUserOverlay(path);
+        }, "SidFontImportIns", showToast: true);
     }
 
-    private async void OnExportInsClick(object? sender, RoutedEventArgs e)
+    private void OnExportInsClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null || !_vm.SidFont.HasActiveTier || TopLevel.GetTopLevel(this) is not { } top) return;
-        string suggested = $"{_vm.SidFont.SelectedEntry?.Id ?? "instrument"}_{_vm.SidFont.SelectedTierKind}.ins";
-        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        _vm.RunSafe(async vm =>
         {
-            Title = Loc.Instance["SidFontExportInsBtn"],
-            SuggestedFileName = suggested,
-            DefaultExtension = "ins",
-            FileTypeChoices = [new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] }],
-        });
-        var path = file?.TryGetLocalPath();
-        if (!string.IsNullOrWhiteSpace(path))
-            _vm.SidFont.ExportLayerToIns(path, layerIndex: 0);
+            string suggested = $"{vm.SidFont.SelectedEntry?.Id ?? "instrument"}_{vm.SidFont.SelectedTierKind}.ins";
+            var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = Loc.Instance["SidFontExportInsBtn"],
+                SuggestedFileName = suggested,
+                DefaultExtension = "ins",
+                FileTypeChoices = [new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] }],
+            });
+            var path = file?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(path))
+                vm.SidFont.ExportLayerToIns(path, layerIndex: 0);
+        }, "SidFontExportIns", showToast: true);
     }
 
     private void OnSelectEntryClick(object? sender, RoutedEventArgs e)
@@ -266,8 +284,10 @@ public partial class SidFontView : UserControl
     private void OnAuditionSf2Click(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionSf2Reference();
     private void OnAuditionAbClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionAbCompare();
     private void OnAuditionChordClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionChordOrPattern();
-    private void OnAuditionMelodyClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionTestMelody();
-    private void OnAuditionShowcaseClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionFullMatrixShowcase();
+    private void OnAuditionMelodyClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.SidFont.AuditionTestMelody(), "SidFontAuditionMelody");
+    private void OnAuditionShowcaseClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.SidFont.AuditionFullMatrixShowcase(), "SidFontAuditionShowcase");
     private void OnStopAuditionClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.StopAudition();
 
     private void OnQuickAbClick(object? sender, RoutedEventArgs e)
@@ -282,7 +302,8 @@ public partial class SidFontView : UserControl
             _vm.SidFont.SelectSpeedVariant(ms);
     }
 
-    private void OnAuditionSpeedCompareClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.AuditionSpeedCompare();
+    private void OnAuditionSpeedCompareClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.SidFont.AuditionSpeedCompare(), "SidFontSpeedCompare");
 
     private void OnOptimizeInForgeClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.RequestOptimizeInForge();
 
@@ -301,19 +322,8 @@ public partial class SidFontView : UserControl
             _vm.SidFont.RemoveComboLayer(layer);
     }
 
-    private async void OnAuditionComboMixClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is null)
-            return;
-        try
-        {
-            await _vm.SidFont.AuditionComboSf2Mix();
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine(ex);
-        }
-    }
+    private void OnAuditionComboMixClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.SidFont.AuditionComboSf2Mix(), "SidFontComboMix");
 
     private void OnForgeComboClick(object? sender, RoutedEventArgs e) => _vm?.SidFont.RequestForgeCombo();
 

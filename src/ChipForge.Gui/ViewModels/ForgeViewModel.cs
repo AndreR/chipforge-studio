@@ -938,7 +938,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 IsTargetArchiveExisting = true;
                 OnPropertyChanged(nameof(CanEditMultispeed));
                 RefreshTargetPackOptions();
-                if (IsDiscoverMode) RefreshDiscoverBucketsFromDisk();
+                if (IsDiscoverMode) RefreshDiscoverBucketsFromDiskAsync().FireAndForget(msg => LastLogLine = msg, "DiscoverBuckets");
                 return;
             }
             catch
@@ -949,7 +949,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         IsTargetArchiveExisting = false;
         OnPropertyChanged(nameof(CanEditMultispeed));
         RefreshTargetPackOptions();
-        if (IsDiscoverMode) RefreshDiscoverBucketsFromDisk();
+        if (IsDiscoverMode) RefreshDiscoverBucketsFromDiskAsync().FireAndForget(msg => LastLogLine = msg, "DiscoverBuckets");
     }
 
     private void RefreshTargetPackOptions()
@@ -1125,11 +1125,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowClusterMap));
         OnPropertyChanged(nameof(ShowAuditView));
         OnPropertyChanged(nameof(ShowDiscoverOverview));
-        if (value) RefreshDiscoverBucketsFromDisk();
+        if (value) RefreshDiscoverBucketsFromDiskAsync().FireAndForget(msg => LastLogLine = msg, "DiscoverBuckets");
         UpdateFilterPreview();
     }
 
-    private async void RefreshDiscoverBucketsFromDisk()
+    private async Task RefreshDiscoverBucketsFromDiskAsync()
     {
         long seq = ++_discoverDiskSeq;
         if (string.IsNullOrWhiteSpace(OutputPath))

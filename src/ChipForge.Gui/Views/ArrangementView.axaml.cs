@@ -21,10 +21,8 @@ public partial class ArrangementView : UserControl
             stepper.Formatter = ValueStepper.OctaveFormatter;
     }
 
-    private async void OnOpenMidiClick(object? sender, RoutedEventArgs e)
-    {
-        if (Vm is not null) await Vm.Actions.OpenMidiAsync();
-    }
+    private void OnOpenMidiClick(object? sender, RoutedEventArgs e)
+        => Vm.RunSafe(vm => vm.Actions.OpenMidiAsync(), "OpenMidi", showToast: true);
 
     private void OnSelectStropheClick(object? sender, RoutedEventArgs e)
     {
@@ -32,13 +30,16 @@ public partial class ArrangementView : UserControl
             Vm.Arrangement.Selected = st;
     }
 
-    private async void OnPlayStropheClick(object? sender, RoutedEventArgs e)
+    private void OnPlayStropheClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (Vm is not null && sender is Button { Tag: StropheVm st })
+        if (sender is Button { Tag: StropheVm st })
         {
-            Vm.Arrangement.Selected = st;
-            await Vm.Preview.JumpToStropheAsync(st.Position, loopStrophe: false);
+            Vm.RunSafe(vm =>
+            {
+                vm.Arrangement.Selected = st;
+                return vm.Preview.JumpToStropheAsync(st.Position, loopStrophe: false);
+            }, "PlayStrophe");
         }
     }
 
@@ -49,13 +50,16 @@ public partial class ArrangementView : UserControl
             Vm.Arrangement.RequestComboForStrophe(st);
     }
 
-    private async void OnLoopStropheClick(object? sender, RoutedEventArgs e)
+    private void OnLoopStropheClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (Vm is not null && sender is Button { Tag: StropheVm st })
+        if (sender is Button { Tag: StropheVm st })
         {
-            Vm.Arrangement.Selected = st;
-            await Vm.Preview.JumpToStropheAsync(st.Position, loopStrophe: true);
+            Vm.RunSafe(vm =>
+            {
+                vm.Arrangement.Selected = st;
+                return vm.Preview.JumpToStropheAsync(st.Position, loopStrophe: true);
+            }, "LoopStrophe");
         }
     }
 
@@ -64,7 +68,7 @@ public partial class ArrangementView : UserControl
     private void OnMoveLeftClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.MoveSelectedStrophe(-1);
     private void OnMoveRightClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.MoveSelectedStrophe(1);
     private void OnDeleteStropheClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.DeleteSelectedStrophe();
-    private void OnRegenerateClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.RegenerateAutoPlan();
+    private void OnRegenerateClick(object? sender, RoutedEventArgs e) => Vm.RunSafe(vm => vm.Arrangement.RegenerateAutoPlan(), "RegeneratePlan");
     private void OnAddSlotClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.AddSlot();
     private void OnCreateInstClick(object? sender, RoutedEventArgs e) => Vm?.Arrangement.CreateInstrumentAndEdit();
 
@@ -74,10 +78,10 @@ public partial class ArrangementView : UserControl
             Vm.Arrangement.ApplyStrophePreset(preset);
     }
 
-    private async void OnAuditionTrackClick(object? sender, RoutedEventArgs e)
+    private void OnAuditionTrackClick(object? sender, RoutedEventArgs e)
     {
-        if (Vm is not null && sender is Button { Tag: TrackVm track })
-            await Vm.Preview.ToggleTrackAuditionAsync(track.TrackIndex);
+        if (sender is Button { Tag: TrackVm track })
+            Vm.RunSafe(vm => vm.Preview.ToggleTrackAuditionAsync(track.TrackIndex), "AuditionTrack");
     }
 
     private void OnEditMidiVoiceInstClick(object? sender, RoutedEventArgs e)
@@ -86,10 +90,10 @@ public partial class ArrangementView : UserControl
             Vm.Arrangement.RequestEditInstrument(mv.SidInstrumentId);
     }
 
-    private async void OnAuditionMidiVoiceClick(object? sender, RoutedEventArgs e)
+    private void OnAuditionMidiVoiceClick(object? sender, RoutedEventArgs e)
     {
         if (Vm?.Arrangement.Selected is { } sel && sender is Button { Tag: MidiVoiceVm mv })
-            await Vm.Preview.ToggleSlotAuditionAsync(sel.Position, mv.Slot);
+            Vm.RunSafe(vm => vm.Preview.ToggleSlotAuditionAsync(sel.Position, mv.Slot), "AuditionMidiVoice");
     }
 
     private void OnCycleMidiVoiceOrnClick(object? sender, RoutedEventArgs e)
@@ -122,10 +126,10 @@ public partial class ArrangementView : UserControl
             slot.CycleOrnament();
     }
 
-    private async void OnAuditionSlotClick(object? sender, RoutedEventArgs e)
+    private void OnAuditionSlotClick(object? sender, RoutedEventArgs e)
     {
         if (Vm?.Arrangement.Selected is { } sel && sender is Button { Tag: SlotVm slot })
-            await Vm.Preview.ToggleSlotAuditionAsync(sel.Position, slot.Slot);
+            Vm.RunSafe(vm => vm.Preview.ToggleSlotAuditionAsync(sel.Position, slot.Slot), "AuditionSlot");
     }
 
     private void OnCycleLeadPanClick(object? sender, RoutedEventArgs e)

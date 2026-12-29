@@ -49,11 +49,8 @@ public partial class ConsoleDrawer : UserControl
             LogScroller.ScrollToEnd();
     }
 
-    private async void OnCopyClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null)
-            await _vm.Actions.CopyTextAsync(_vm.Log.ExportText(visibleOnly: true));
-    }
+    private void OnCopyClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.Actions.CopyTextAsync(vm.Log.ExportText(visibleOnly: true)), "CopyConsole");
 
     private void OnClearClick(object? sender, RoutedEventArgs e) => _vm?.Log.Clear();
 

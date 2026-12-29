@@ -260,7 +260,10 @@ public sealed partial class TimelineViewModel : ObservableObject
                 Meta = PreviewAudioService.EstimateTimelineMeta(opts);
                 return;
             }
-            catch { /* fall back to default meta */ }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Timeline] EstimateTimelineMeta failed: {ex.Message}");
+            }
         }
         Meta = new PreviewTimelineMeta(8, stropheCount, 8 * stropheCount, 16.0 * stropheCount, 2.0, 4, 4);
     }

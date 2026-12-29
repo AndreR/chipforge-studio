@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 
@@ -118,9 +119,10 @@ internal static class SettingsStore
                     return null;
                 return JsonSerializer.Deserialize<GuiToolSettings>(File.ReadAllText(SettingsFilePath));
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
             {
-                return null; // ignore malformed settings
+                Debug.WriteLine($"[SettingsStore] Failed to load settings from '{SettingsFilePath}': {ex.Message}");
+                return null;
             }
         }
     }
@@ -139,9 +141,9 @@ internal static class SettingsStore
                 File.WriteAllText(tmpPath, json);
                 File.Move(tmpPath, SettingsFilePath, overwrite: true);
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or JsonException)
             {
-                // best effort
+                Debug.WriteLine($"[SettingsStore] Failed to save settings to '{SettingsFilePath}': {ex.Message}");
             }
         }
     }

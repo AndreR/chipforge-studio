@@ -126,15 +126,12 @@ public partial class StatusBar : UserControl
         }
     }
 
-    private async void OnUpdatePillClick(object? sender, RoutedEventArgs e)
+    private void OnUpdatePillClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is not null && TopLevel.GetTopLevel(this) is Window owner)
-            await new AboutDialog(_vm).ShowDialog(owner);
+            TaskExtensions.RunUiSafe(() => new AboutDialog(_vm).ShowDialog(owner), "OpenAbout", _vm);
     }
 
-    private async void OnCopyCliClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null)
-            await _vm.Actions.CopyTextAsync(_vm.CliPreview, "[UI] CLI command copied to clipboard.");
-    }
+    private void OnCopyCliClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.Actions.CopyTextAsync(vm.CliPreview, "[UI] CLI command copied to clipboard."), "CopyCli");
 }

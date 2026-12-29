@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -37,7 +38,7 @@ public sealed record RamAdvice(string Title, RamSuggestionAction? Action, bool I
 /// Runs single-file and batch conversions, tracks the last result (fidelity report, RAM, output files),
 /// the RAM-budget assistant and the external player/export actions.
 /// </summary>
-public sealed partial class ConversionController : ObservableObject
+public sealed partial class ConversionController : ObservableObject, IDisposable
 {
     private readonly ProjectSession _session;
     private readonly LogService _log;
@@ -53,22 +54,35 @@ public sealed partial class ConversionController : ObservableObject
         _session = session;
         _log = log;
         _appProgress = progress ?? new AppProgressService();
-        _session.PropertyChanged += (_, e) =>
+        _session.PropertyChanged += OnSessionPropertyChanged;
+        _session.MidiLoaded += OnSessionMidiLoaded;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+    }
+
+    private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ProjectSession.VsidPath) or nameof(ProjectSession.Gt2ExePath) or nameof(ProjectSession.Ultimate64Host))
+            RefreshActionStates();
+        else if (e.PropertyName == nameof(ProjectSession.InputPath))
+            _sessionOwnedOutputs.Clear();
+    }
+
+    private void OnSessionMidiLoaded() => _sessionOwnedOutputs.Clear();
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(Loc.CurrentCulture))
         {
-            if (e.PropertyName is nameof(ProjectSession.VsidPath) or nameof(ProjectSession.Gt2ExePath) or nameof(ProjectSession.Ultimate64Host))
-                RefreshActionStates();
-            else if (e.PropertyName == nameof(ProjectSession.InputPath))
-                _sessionOwnedOutputs.Clear();
-        };
-        _session.MidiLoaded += () => _sessionOwnedOutputs.Clear();
-        Loc.Instance.PropertyChanged += (_, e) =>
-        {
-            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(Loc.CurrentCulture))
-            {
-                foreach (var row in BatchResults)
-                    row.RefreshLocale();
-            }
-        };
+            foreach (var row in BatchResults)
+                row.RefreshLocale();
+        }
+    }
+
+    public void Dispose()
+    {
+        _session.PropertyChanged -= OnSessionPropertyChanged;
+        _session.MidiLoaded -= OnSessionMidiLoaded;
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
     }
 
     [ObservableProperty] private bool _isConverting;

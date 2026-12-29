@@ -113,16 +113,15 @@ public partial class AboutDialog : Window
         _syncingCheck = false;
     }
 
-    private async void OnCheckUpdatesClick(object? sender, RoutedEventArgs e)
+    private void OnCheckUpdatesClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is not null)
-            await _vm.CheckForUpdatesAsync(manual: true);
+        _vm.RunSafe(vm => vm.CheckForUpdatesAsync(manual: true), "CheckUpdates");
     }
 
-    private async void OnInstallUpdateClick(object? sender, RoutedEventArgs e)
+    private void OnInstallUpdateClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        await _vm.InstallOrOpenUpdateAsync(exePath =>
+        _vm.RunSafe(vm => vm.InstallOrOpenUpdateAsync(exePath =>
         {
             if (Owner is Window mainWin)
             {
@@ -148,7 +147,7 @@ public partial class AboutDialog : Window
                 Close();
                 UpdateCheckService.LaunchWindowsInstaller(exePath);
             }
-        });
+        }), "InstallUpdate");
     }
 
     private void OnAutoCheckUpdatesChanged(object? sender, RoutedEventArgs e)
@@ -163,7 +162,11 @@ public partial class AboutDialog : Window
         {
             Process.Start(new ProcessStartInfo("https://www.twitch.tv/von_blankenburg") { UseShellExecute = true });
         }
-        catch { }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or PlatformNotSupportedException)
+        {
+            _vm?.Log.Append($"[About] Failed to open Twitch URL: {ex.Message}");
+            Debug.WriteLine($"[About] Failed to open Twitch URL: {ex.Message}");
+        }
     }
 
     private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();

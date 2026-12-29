@@ -77,12 +77,22 @@ public partial class ForgeWindow : Window
             BeginMoveDrag(e);
     }
 
-    private async void OnStartClick(object? sender, RoutedEventArgs e)
+    private void LogForgeError(string msg)
+    {
+        if (_vm is not null)
+            _vm.LastLogLine = msg;
+        System.Diagnostics.Debug.WriteLine(msg);
+    }
+
+    private void OnStartClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        if (string.IsNullOrWhiteSpace(_vm.Sf2Path) || !System.IO.File.Exists(_vm.Sf2Path))
-            await BrowseSf2Async();
-        await _vm.StartAsync();
+        TaskExtensions.RunUiSafe(async () =>
+        {
+            if (string.IsNullOrWhiteSpace(_vm.Sf2Path) || !System.IO.File.Exists(_vm.Sf2Path))
+                await BrowseSf2Async();
+            await _vm.StartAsync();
+        }, "ForgeStart", LogForgeError);
     }
     private void OnPauseClick(object? sender, RoutedEventArgs e) => _vm?.TogglePause();
     private void OnCancelClick(object? sender, RoutedEventArgs e) => _vm?.Cancel();
@@ -100,7 +110,8 @@ public partial class ForgeWindow : Window
             _vm?.ToggleGmPickerItem(item);
     }
 
-    private async void OnBrowseSf2Click(object? sender, RoutedEventArgs e) => await BrowseSf2Async();
+    private void OnBrowseSf2Click(object? sender, RoutedEventArgs e)
+        => TaskExtensions.RunUiSafe(() => BrowseSf2Async(), "ForgeBrowseSf2", LogForgeError);
 
     private async System.Threading.Tasks.Task<bool> BrowseSf2Async()
     {
@@ -124,55 +135,64 @@ public partial class ForgeWindow : Window
         return false;
     }
 
-    private async void OnBrowseOutputClick(object? sender, RoutedEventArgs e)
+    private void OnBrowseOutputClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        TaskExtensions.RunUiSafe(async () =>
         {
-            Title = Loc.Instance["ForgePickOutputTitle"],
-            DefaultExtension = "sidfont",
-            SuggestedFileName = "Default_GM_8580.sidfont",
-            FileTypeChoices = [new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] }],
-        });
-        var path = file?.TryGetLocalPath();
-        if (!string.IsNullOrWhiteSpace(path))
-            _vm.OutputPath = path;
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = Loc.Instance["ForgePickOutputTitle"],
+                DefaultExtension = "sidfont",
+                SuggestedFileName = "Default_GM_8580.sidfont",
+                FileTypeChoices = [new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] }],
+            });
+            var path = file?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(path))
+                _vm.OutputPath = path;
+        }, "ForgeBrowseOutput", LogForgeError);
     }
 
-    private async void OnSyncFromBaseClick(object? sender, RoutedEventArgs e)
+    private void OnSyncFromBaseClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null || !_vm.CanStart) return;
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        TaskExtensions.RunUiSafe(async () =>
         {
-            Title = Loc.Instance["ForgePickSyncBaseTitle"],
-            AllowMultiple = false,
-            FileTypeFilter =
-            [
-                new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
-                FilePickerFileTypes.All,
-            ],
-        });
-        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
-            await _vm.SyncFromBaseAsync(path);
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = Loc.Instance["ForgePickSyncBaseTitle"],
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
+                    FilePickerFileTypes.All,
+                ],
+            });
+            var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+            if (!string.IsNullOrWhiteSpace(path))
+                await _vm.SyncFromBaseAsync(path);
+        }, "ForgeSyncFromBase", LogForgeError);
     }
 
-    private async void OnBackportFromHigherClick(object? sender, RoutedEventArgs e)
+    private void OnBackportFromHigherClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is null || !_vm.CanStart) return;
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        TaskExtensions.RunUiSafe(async () =>
         {
-            Title = Loc.Instance["ForgePickBackportSourceTitle"],
-            AllowMultiple = false,
-            FileTypeFilter =
-            [
-                new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
-                FilePickerFileTypes.All,
-            ],
-        });
-        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path))
-            await _vm.BackportFromHigherAsync(path);
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = Loc.Instance["ForgePickBackportSourceTitle"],
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
+                    FilePickerFileTypes.All,
+                ],
+            });
+            var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+            if (!string.IsNullOrWhiteSpace(path))
+                await _vm.BackportFromHigherAsync(path);
+        }, "ForgeBackportFromHigher", LogForgeError);
     }
 
     private void OnClearPendingComboClick(object? sender, RoutedEventArgs e) => _vm?.ClearPendingCombo();

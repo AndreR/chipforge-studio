@@ -60,16 +60,23 @@ public partial class MainWindow : Window
 
         RestoreWindowBounds();
         AddHandler(DragDrop.DragOverEvent, (_, e) => ShellActions.OnDragOver(e));
-        AddHandler(DragDrop.DropEvent, (_, e) => _vm.Actions.OnDrop(e));
+        AddHandler(DragDrop.DropEvent, (_, e) => _vm.RunSafe(vm => vm.Actions.OnDropAsync(e), "Drop", showToast: true));
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
 
         Opened += async (_, _) =>
         {
-            _vm.Preview.Start();
-            _mediaTransport.Initialize(this);
-            SyncMediaTransportLabels();
-            SyncMediaTransportState();
-            await PromptAutoSaveRecoveryAsync();
+            try
+            {
+                _vm.Preview.Start();
+                _mediaTransport.Initialize(this);
+                SyncMediaTransportLabels();
+                SyncMediaTransportState();
+                await PromptAutoSaveRecoveryAsync();
+            }
+            catch (Exception ex)
+            {
+                _vm.Log.Append($"[WindowOpened] ERROR: {ex.Message}");
+            }
         };
         Closing += OnWindowClosing;
     }
@@ -144,6 +151,9 @@ public partial class MainWindow : Window
         _mediaTransport.PlayPauseRequested -= OnMediaPlayPauseRequested;
         _mediaTransport.StopRequested -= OnMediaStopRequested;
         _mediaTransport.PreviousRequested -= OnMediaPreviousRequested;
+        _vm.Forge.OpenWindowRequested -= OpenOrFocusForgeWindow;
+        _vm.Forge.PropertyChanged -= OnForgePropertyChanged;
+        _vm.Progress.PropertyChanged -= OnGlobalProgressPropertyChanged;
         _vm.Preview.PropertyChanged -= OnPreviewPropertyChanged;
         Loc.Instance.PropertyChanged -= OnLocalePropertyChanged;
         _mediaTransport.Dispose();
@@ -360,6 +370,8 @@ public partial class MainWindow : Window
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         bool inText = FocusManager?.GetFocusedElement() is TextBox;
 
+        try
+        {
         switch (e.Key)
         {
             case Key.N when ctrl && !alt && !shift:
@@ -473,6 +485,12 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 await _vm.Preview.TogglePlayAsync();
                 break;
+        }
+        }
+        catch (Exception ex)
+        {
+            _vm.Log.Append($"[KeyDown] ERROR: {ex.Message}");
+            _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
         }
     }
 }

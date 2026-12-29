@@ -1110,7 +1110,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
         PlayAudition(ab);
     }
 
-    public async void AuditionSpeedCompare()
+    public async Task AuditionSpeedCompare()
     {
         if (SelectedEntry is not { } item) return;
 
@@ -1231,7 +1231,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             centerChipIndex: _session.NumSids >= 3 ? 2 : 0);
     }
 
-    public async void AuditionTestMelody()
+    public async Task AuditionTestMelody()
     {
         if (ActiveTier is not { } tier) return;
         try
@@ -1365,7 +1365,7 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     /// <see cref="SidFontAuditionService.RenderMultiTierStereoSequence"/> and highlights the active
     /// cell(s) live in the Sampler-Map.
     /// </summary>
-    public async void AuditionFullMatrixShowcase()
+    public async Task AuditionFullMatrixShowcase()
     {
         if (SelectedEntry is not { } item || ActiveTier is not { } fallbackTier) return;
         try
@@ -3020,20 +3020,26 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
     private long _packMutationSeq;
 
-    public bool IsPackLoaded(string? path)
+    private static string? TryGetFullPath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
-            return false;
+            return null;
         try
         {
-            string full = Path.GetFullPath(path);
-            return _loadedPaths.Any(p =>
-            {
-                try { return string.Equals(Path.GetFullPath(p), full, StringComparison.OrdinalIgnoreCase); }
-                catch { return false; }
-            });
+            return Path.GetFullPath(path);
         }
-        catch { return false; }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or System.Security.SecurityException)
+        {
+            System.Diagnostics.Debug.WriteLine($"[SidFont] Invalid path '{path}': {ex.Message}");
+            return null;
+        }
+    }
+
+    public bool IsPackLoaded(string? path)
+    {
+        if (TryGetFullPath(path) is not { } full)
+            return false;
+        return _loadedPaths.Any(p => string.Equals(TryGetFullPath(p), full, StringComparison.OrdinalIgnoreCase));
     }
 
     public void ApplyLiveEntryUpdate(
@@ -3046,22 +3052,17 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 
         _packMutationSeq++;
 
-        string targetFull;
-        try { targetFull = Path.GetFullPath(outputPath); }
-        catch { return; }
+        if (TryGetFullPath(outputPath) is not { } targetFull)
+            return;
 
         int matchIdx = -1;
         for (int i = 0; i < _loadedPaths.Count; i++)
         {
-            try
+            if (string.Equals(TryGetFullPath(_loadedPaths[i]), targetFull, StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(Path.GetFullPath(_loadedPaths[i]), targetFull, StringComparison.OrdinalIgnoreCase))
-                {
-                    matchIdx = i;
-                    break;
-                }
+                matchIdx = i;
+                break;
             }
-            catch { }
         }
         if (matchIdx < 0)
             return;
@@ -3136,15 +3137,11 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             int existingIdx = -1;
             for (int i = 0; i < _loadedPaths.Count; i++)
             {
-                try
+                if (string.Equals(TryGetFullPath(_loadedPaths[i]), fullPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (string.Equals(Path.GetFullPath(_loadedPaths[i]), fullPath, StringComparison.OrdinalIgnoreCase))
-                    {
-                        existingIdx = i;
-                        break;
-                    }
+                    existingIdx = i;
+                    break;
                 }
-                catch { }
             }
             if (existingIdx >= 0)
             {
