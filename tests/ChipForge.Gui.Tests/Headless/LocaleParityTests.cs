@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 
 namespace ChipForge.Gui.Tests.Headless;
 
+[Collection("PreviewAudioService")]
 public sealed partial class LocaleParityTests
 {
     private static readonly string[] ExpectedLanguages =
