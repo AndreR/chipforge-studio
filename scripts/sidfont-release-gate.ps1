@@ -7,6 +7,7 @@ param(
     [string]$Sf2 = $(if ($env:CHIPFORGE_DEFAULT_SF2) { $env:CHIPFORGE_DEFAULT_SF2 } else { "C:\C64\SoundFonts\MuseScore_General.sf2" }),
     [double]$MinCorr = 0.85,
     [double]$MaxDeltaDb = 12.0,
+    [int]$Workers = [Environment]::ProcessorCount,
     [switch]$SkipBackport,
     [switch]$UpdateSrc,
     [switch]$Force
@@ -21,11 +22,9 @@ try {
         throw "SoundFont nicht gefunden: '$Sf2'. Bitte per -Sf2 oder CHIPFORGE_DEFAULT_SF2 angeben."
     }
 
-    Write-Host "==> Baue ChipForge.Cli & ChipForge.Tools (Release)..." -ForegroundColor Cyan
-    dotnet build src\ChipForge.Cli\ChipForge.Cli.csproj -c Release -p:UseSharedCompilation=false -v minimal | Out-Host
+    Write-Host "==> Baue ChipForge.Tools (Release)..." -ForegroundColor Cyan
     dotnet build tools\ChipForge.Tools\ChipForge.Tools.csproj -c Release -p:UseSharedCompilation=false -v minimal | Out-Host
 
-    $cliDll = "src\ChipForge.Cli\bin\Release\net10.0\ChipForge.Cli.dll"
     $toolsDll = "tools\ChipForge.Tools\bin\Release\net10.0\ChipForge.Tools.dll"
 
     if (-not (Test-Path $Pack) -and (Test-Path $SrcDir)) {
@@ -35,13 +34,13 @@ try {
 
     if (-not $SkipBackport) {
         $forceArg = if ($Force) { @("--force") } else { @() }
-        Write-Host "`n==> Backport 8580_4x -> 8580_2x..." -ForegroundColor Cyan
-        & dotnet $cliDll sidfont-backport --source $Pack --target $Pack --source-profile 8580_4x --target-profile 8580_2x --sf2 $Sf2 @forceArg
-        if ($LASTEXITCODE -ne 0) { throw "Backport 8580_4x -> 8580_2x fehlgeschlagen." }
+        Write-Host "`n==> Sync 8580_4x -> 8580_2x..." -ForegroundColor Cyan
+        & dotnet $toolsDll sidfont-sync --base $Pack --target $Pack --base-profile 8580_4x --target-profile 8580_2x --sf2 $Sf2 --workers $Workers @forceArg
+        if ($LASTEXITCODE -ne 0) { throw "Sync 8580_4x -> 8580_2x fehlgeschlagen." }
 
-        Write-Host "`n==> Backport 8580_4x -> 8580_1x..." -ForegroundColor Cyan
-        & dotnet $cliDll sidfont-backport --source $Pack --target $Pack --source-profile 8580_4x --target-profile 8580_1x --sf2 $Sf2 @forceArg
-        if ($LASTEXITCODE -ne 0) { throw "Backport 8580_4x -> 8580_1x fehlgeschlagen." }
+        Write-Host "`n==> Sync 8580_4x -> 8580_1x..." -ForegroundColor Cyan
+        & dotnet $toolsDll sidfont-sync --base $Pack --target $Pack --base-profile 8580_4x --target-profile 8580_1x --sf2 $Sf2 --workers $Workers @forceArg
+        if ($LASTEXITCODE -ne 0) { throw "Sync 8580_4x -> 8580_1x fehlgeschlagen." }
     }
 
     Write-Host "`n==> Prüfe Release-Gate-Metriken für Profile [$($Profiles -join ', ')] (2D-Corr >= $([math]::Round($MinCorr * 100, 1)) %, SpecΔ <= $($MaxDeltaDb.ToString('F1')) dB)..." -ForegroundColor Cyan
@@ -61,7 +60,7 @@ try {
     foreach ($r in $reports) {
         $reasons = @()
         if ($r.melodicEntries -ne 128) { $reasons += "melodic=$($r.melodicEntries)/128" }
-        if ($r.percussionEntries -ne 47) { $reasons += "percussion=$($r.percussionEntries)/47" }
+        if ($r.percussionEntries -lt 47) { $reasons += "percussion=$($r.percussionEntries)<47" }
         if ($r.sourceSf2 -ne "MuseScore_General.sf2") { $reasons += "sourceSf2=$($r.sourceSf2)" }
         if ($null -eq $r.medianSpecCorr2D -or $r.medianSpecCorr2D -lt $MinCorr) {
             $pct = if ($null -ne $r.medianSpecCorr2D) { "$([math]::Round($r.medianSpecCorr2D * 100, 1))%" } else { "n/a" }

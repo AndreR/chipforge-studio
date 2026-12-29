@@ -573,6 +573,7 @@ public sealed class Stage2CascadeSyncTests
         Assert.Equal(1, result.Stats.ReplacedNativeWithBetterTiers);
         Assert.Equal(1, result.Stats.UpdatedInheritedTiers);
         Assert.Equal(0, result.Stats.KeptBetterExistingTiers);
+        Assert.Equal(1, result.Stats.SkippedImplausibleTiers);
     }
 
     [Fact]
@@ -781,6 +782,7 @@ public sealed class Stage2CascadeSyncTests
         Assert.Equal(1, result.Stats.ReplacedNativeWithBetterTiers);
         Assert.Equal(1, result.Stats.UpdatedInheritedTiers);
         Assert.Equal(1, result.Stats.KeptBetterExistingTiers);
+        Assert.Equal(2, result.Stats.SkippedImplausibleTiers);
     }
 
     [Fact]
@@ -907,6 +909,96 @@ public sealed class Stage2CascadeSyncTests
             Assert.Equal(tSeq.Origin, tPar.Origin);
             Assert.Equal(tSeq.SourceMultispeed, tPar.SourceMultispeed);
         }
+    }
+
+    [Fact]
+    public void SyncFromHigherMultispeed_CountsSkippedImplausibleTiersAcrossAllImportPaths()
+    {
+        var layer = MakeWtLayer(firstWave: 0x09, (0x81, 0x00), (0x41, 0x00));
+        SidFontTier MakeTier(string kind, float loss) => new()
+        {
+            Kind = kind,
+            Voices = 1,
+            Chips = ["8580"],
+            Loss = loss,
+            Origin = SidFontTierOrigins.Native,
+            Layers = [layer],
+        };
+
+        var source4x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "src4x", Name = "Src 4x", Multispeed = 4, PrimaryChip = "8580" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    // 1. Brand new entry whose downscaled loss exceeds 0.20 * 2.5 + 1.0 = 1.50
+                    new SidFontEntry
+                    {
+                        Id = "perc:90",
+                        Name = "Implausible New Drum",
+                        Category = "Percussion",
+                        GmPercNote = 90,
+                        Cells = [new SidFontCell { Register = "mid", Duration = "short", Tiers = [MakeTier(SidFontTierKinds.Dry1v, 0.20f)] }],
+                    },
+                    // 2. Existing entry with missing cell + missing tier + existing tier
+                    new SidFontEntry
+                    {
+                        Id = "gm:020",
+                        Name = "Mixed Paths",
+                        Category = "Organ",
+                        GmProgram = 20,
+                        Cells =
+                        [
+                            new SidFontCell { Register = "low", Duration = "long", Tiers = [MakeTier(SidFontTierKinds.Dry1v, 0.20f)] },
+                            new SidFontCell
+                            {
+                                Register = "mid",
+                                Duration = "long",
+                                Tiers =
+                                [
+                                    MakeTier(SidFontTierKinds.Dry1v, 0.20f),
+                                    MakeTier(SidFontTierKinds.Filtered1v, 0.20f),
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var target2x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "dst2x", Name = "Dst 2x", Multispeed = 2, PrimaryChip = "8580" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    new SidFontEntry
+                    {
+                        Id = "gm:020",
+                        Name = "Mixed Paths",
+                        Category = "Organ",
+                        GmProgram = 20,
+                        Cells =
+                        [
+                            new SidFontCell { Register = "mid", Duration = "long", Tiers = [MakeTier(SidFontTierKinds.Dry1v, 0.45f)] },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        var result = SidFontCascadeSync.SyncFromHigherMultispeed(
+            source4x,
+            target2x,
+            (_, _, _) => new SidFontCascadeEvalResult(2.10f, null, cleanQpStatic));
+
+        Assert.Single(result.File.Bank.Entries);
+        Assert.DoesNotContain(result.File.Bank.Entries, e => e.Id == "perc:90");
+        Assert.Equal(0, result.Stats.ImportedNewTiers);
+        Assert.Equal(1, result.Stats.KeptBetterExistingTiers);
+        Assert.Equal(4, result.Stats.SkippedImplausibleTiers);
     }
 
     private static readonly SidFontQualityProfile cleanQpStatic = new() { FilterResonance = 0f };

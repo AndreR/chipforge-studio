@@ -1568,6 +1568,71 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
+    public void PruneAliasZombieCells_PrunesChainedSustainedVelocityZombieAndKeepsDanglingFallback()
+    {
+        var g = MakeSampleGenome(0x09, 0xF5, 0x0580, 0x41, 0x00, 0x41, 0x00);
+        g.WtLen = 1;
+        g.FirstWave = 0xFF;
+        NativeFilterSpec f = default;
+        var layer = SidFontLayer.FromNative(in g, in f, "8580", 0f, 15);
+        SidFontCell MakeCell(string reg, string dur, string vel, string art, float loss) => new()
+        {
+            Register = reg,
+            Duration = dur,
+            VelocityBand = vel,
+            Articulation = art,
+            Tiers =
+            [
+                new SidFontTier
+                {
+                    Kind = SidFontTierKinds.Dry1v,
+                    Voices = 1,
+                    Chips = ["8580"],
+                    Loss = loss,
+                    TableCost = layer.ComputeTableCost(),
+                    Layers = [layer],
+                },
+            ],
+        };
+
+        var entry = new SidFontEntry
+        {
+            Id = "gm:034",
+            Name = "Electric Bass (pick)",
+            Category = "Bass",
+            GmProgram = 34,
+            Cells =
+            [
+                MakeCell("low", "long", "mid", "retrigger", 0.30f),
+                // Stale zombie real cells where aliases were later recorded:
+                MakeCell("low", "long", "soft", "retrigger", 0.85f),
+                MakeCell("low", "sustained", "soft", "retrigger", 1.30f),
+                // Real cell whose skip-alias points to a missing/dangling target must NOT be pruned:
+                MakeCell("high", "sustained", "hard", "retrigger", 0.90f),
+            ],
+            Aliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["low/long/soft/retrigger"] = new() { Target = "low/long/mid/retrigger", Reason = "velocity_invariant" },
+                ["low/sustained/soft/retrigger"] = new() { Target = "low/long/soft/retrigger", Reason = "percussive_decay" },
+                ["high/sustained/hard/retrigger"] = new() { Target = "high/long/hard/retrigger", Reason = "percussive_decay" },
+            },
+        };
+
+        SidFontEntry pruned = SidFontBuilderService.PruneAliasZombieCells(entry, out bool changed);
+        Assert.True(changed);
+        Assert.Equal(2, pruned.Cells.Count);
+        Assert.Contains(pruned.Cells, c => c.Register == "low" && c.Duration == "long" && c.VelocityBand == "mid");
+        Assert.Contains(pruned.Cells, c => c.Register == "high" && c.Duration == "sustained" && c.VelocityBand == "hard");
+        Assert.DoesNotContain(pruned.Cells, c => c.Register == "low" && c.Duration == "sustained" && c.VelocityBand == "soft");
+        Assert.DoesNotContain(pruned.Cells, c => c.Register == "low" && c.Duration == "long" && c.VelocityBand == "soft");
+
+        SidFontCell? resolved = SidFontBuilderService.ResolveAliasTargetCell(pruned, "low/sustained/soft/retrigger", maxHops: 6);
+        Assert.NotNull(resolved);
+        Assert.Equal("mid", resolved!.VelocityBand);
+        Assert.Equal("long", resolved.Duration);
+    }
+
+    [Fact]
     public void RenderTierStereoSequence_RendersChordAndChannelSteal()
     {
         var g = MakeSampleGenome(0x09, 0xF5, 0x0580, 0x41, 0x00, 0x41, 0x00);

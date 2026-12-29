@@ -276,6 +276,77 @@ public sealed partial class SidFontBuilderService
         return entry with { Aliases = aliasMap };
     }
 
+    internal static bool IsSkipAliasReason(string? reason) =>
+        string.Equals(reason, "percussive_decay", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(reason, "velocity_invariant", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(reason, "cross_cell_invariant", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Removes stale zombie cells when a cell key already has a silent probe or skip/invariant alias
+    /// (<c>percussive_decay</c>, <c>velocity_invariant</c>, <c>cross_cell_invariant</c>) whose target
+    /// resolves to an existing non-pruned cell (including chained aliases).
+    /// </summary>
+    internal static SidFontEntry PruneAliasZombieCells(SidFontEntry entry, out bool changed)
+    {
+        changed = false;
+        if (entry.Cells.Count == 0 || entry.Aliases is not { Count: > 0 })
+            return entry;
+
+        var workingCells = new List<SidFontCell>(entry.Cells);
+        bool passChanged;
+        do
+        {
+            passChanged = false;
+            for (int i = workingCells.Count - 1; i >= 0; i--)
+            {
+                var c = workingCells[i];
+                string ck = SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation);
+                if (!entry.Aliases.TryGetValue(ck, out var alias))
+                {
+                    foreach (var kv in entry.Aliases)
+                    {
+                        if (string.Equals(kv.Key, ck, StringComparison.OrdinalIgnoreCase))
+                        {
+                            alias = kv.Value;
+                            break;
+                        }
+                    }
+                }
+                if (alias is null)
+                    continue;
+                if (!alias.IsSilentProbe && !IsSkipAliasReason(alias.Reason))
+                    continue;
+
+                if (alias.IsSilentProbe)
+                {
+                    workingCells.RemoveAt(i);
+                    passChanged = true;
+                    changed = true;
+                    continue;
+                }
+
+                // Resolve against the remaining cells (excluding this candidate zombie cell itself)
+                // so chained aliases (e.g. sustained/soft -> long/soft -> long/mid) resolve reliably.
+                var cellsWithoutCurrent = new List<SidFontCell>(workingCells.Count - 1);
+                for (int j = 0; j < workingCells.Count; j++)
+                {
+                    if (j != i)
+                        cellsWithoutCurrent.Add(workingCells[j]);
+                }
+                var probeEntry = entry with { Cells = cellsWithoutCurrent };
+                if (ResolveAliasTargetCell(probeEntry, alias.Target, maxHops: 6) is not null)
+                {
+                    workingCells.RemoveAt(i);
+                    passChanged = true;
+                    changed = true;
+                }
+            }
+        }
+        while (passChanged && workingCells.Count > 0);
+
+        return changed ? entry with { Cells = workingCells } : entry;
+    }
+
     internal static SidFontEntry ApplyAliasAndPruneZombieCell(
         SidFontEntry entry,
         string aliasKey,
@@ -388,7 +459,7 @@ public sealed partial class SidFontBuilderService
                 {
                     if (ctx.EntryMap.TryGetValue(item.EntryId, out var curEntry))
                     {
-                        longCell = ResolveAliasTargetCell(curEntry, longKey, maxHops: 4);
+                        longCell = ResolveAliasTargetCell(curEntry, longKey, maxHops: 6);
                         if (curEntry.Aliases is not null && curEntry.Aliases.TryGetValue(sustKey, out var curAlias))
                             prevAliasRestarts = curAlias.TotalRestarts;
                     }
@@ -464,7 +535,7 @@ public sealed partial class SidFontBuilderService
                     }
                     else
                     {
-                        bool canPruneZombie = ResolveAliasTargetCell(existingEntry, longKey, maxHops: 4) is not null;
+                        bool canPruneZombie = ResolveAliasTargetCell(existingEntry, longKey, maxHops: 6) is not null;
                         existingEntry = ApplyAliasAndPruneZombieCell(
                             existingEntry, sustKey, decayAlias,
                             pruneExistingCell: canPruneZombie,
@@ -551,12 +622,7 @@ public sealed partial class SidFontBuilderService
                 {
                     if (ctx.EntryMap.TryGetValue(item.EntryId, out var curEntry))
                     {
-                        midCell = curEntry.Cells.FirstOrDefault(c =>
-                            string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(c.Duration, item.Dur, StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(c.VelocityBand, "mid", StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
-                            && c.Tiers.Count > 0);
+                        midCell = ResolveAliasTargetCell(curEntry, midKey, maxHops: 6);
                         if (curEntry.Aliases is not null && curEntry.Aliases.TryGetValue(velKey, out var curAlias))
                             prevVelAliasRestarts = curAlias.TotalRestarts;
                     }
@@ -629,7 +695,7 @@ public sealed partial class SidFontBuilderService
                     }
                     else
                     {
-                        bool canPruneZombie = ResolveAliasTargetCell(existingEntry, midKey, maxHops: 4) is not null;
+                        bool canPruneZombie = ResolveAliasTargetCell(existingEntry, midKey, maxHops: 6) is not null;
                         existingEntry = ApplyAliasAndPruneZombieCell(
                             existingEntry, velKey, velAlias,
                             pruneExistingCell: canPruneZombie,
@@ -799,17 +865,12 @@ public sealed partial class SidFontBuilderService
                     lock (ctx.Sync)
                     {
                         var exEntry = ctx.EntryMap[item.EntryId];
-                        var aliasMap = exEntry.Aliases is not null
-                            ? new Dictionary<string, SidFontCellAlias>(exEntry.Aliases, StringComparer.OrdinalIgnoreCase)
-                            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
-                        aliasMap[item.CellKey] = crossAlias;
-                        exEntry = exEntry with
-                        {
-                            Aliases = aliasMap,
-                            RegisterAnchors = exEntry.RegisterAnchors ?? item.RegisterAnchors,
-                            KeyRange = exEntry.KeyRange ?? item.KeyRange,
-                            UpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                        };
+                        bool canPruneZombie = ResolveAliasTargetCell(exEntry, anchorKey, maxHops: 6) is not null;
+                        exEntry = ApplyAliasAndPruneZombieCell(
+                            exEntry, item.CellKey, crossAlias,
+                            pruneExistingCell: canPruneZombie,
+                            item.RegisterAnchors, item.KeyRange,
+                            DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
                         ctx.EntryMap[item.EntryId] = exEntry;
                         ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
                         ccNameSnap = exEntry.Name;
@@ -873,10 +934,10 @@ public sealed partial class SidFontBuilderService
             return null;
         int prog = snap.GmProgram ?? Math.Clamp(snap.ComboLayers![0].Program, 0, 127);
 
-        SidFontEntry working = ensureCompanionLegato
-            ? EnsureCompanionPercussiveLegatoAliases(snap)
-            : snap;
-        bool changed = !ReferenceEquals(working, snap);
+        SidFontEntry working = PruneAliasZombieCells(snap, out bool zombiePruned);
+        if (ensureCompanionLegato)
+            working = EnsureCompanionPercussiveLegatoAliases(working);
+        bool changed = zombiePruned || !ReferenceEquals(working, snap);
 
         var probeCache = new Dictionary<(string Reg, string Dur, string Vel), float[]>();
         List<CrossEvalTarget>? activeTargets = cachedTargets;
@@ -1553,8 +1614,10 @@ public sealed partial class SidFontBuilderService
         if (entry.Cells.Count == 0)
             return null;
 
+        SidFontEntry cleanedEntry = PruneAliasZombieCells(entry, out bool anyChange);
+
         var realCells = new Dictionary<string, SidFontCell>(StringComparer.OrdinalIgnoreCase);
-        foreach (var c in entry.Cells)
+        foreach (var c in cleanedEntry.Cells)
         {
             if (c.Tiers.Count == 0)
                 continue;
@@ -1562,14 +1625,13 @@ public sealed partial class SidFontBuilderService
             realCells[ck] = c;
         }
         if (realCells.Count == 0)
-            return null;
+            return anyChange ? cleanedEntry : null;
 
-        var aliasMap = entry.Aliases is not null
-            ? new Dictionary<string, SidFontCellAlias>(entry.Aliases, StringComparer.OrdinalIgnoreCase)
+        var aliasMap = cleanedEntry.Aliases is not null
+            ? new Dictionary<string, SidFontCellAlias>(cleanedEntry.Aliases, StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
 
-        bool anyChange = false;
-        // Invariant: a key in realCells must never also have an alias entry
+        // Invariant: a key in realCells must never also have an alias entry (after zombie cells with valid skip-aliases were pruned)
         foreach (var rk in realCells.Keys)
         {
             if (aliasMap.Remove(rk))
@@ -1587,7 +1649,15 @@ public sealed partial class SidFontBuilderService
             .ToList();
 
         if (orderedSources.Count == 0)
-            return null;
+        {
+            if (!anyChange)
+                return null;
+            return cleanedEntry with
+            {
+                Cells = realCells.Values.ToList(),
+                Aliases = aliasMap.Count > 0 ? aliasMap : null,
+            };
+        }
 
         List<CrossEvalTarget>? baseTargets = null;
         Dictionary<string, CrossEvalTarget>? targetByKey = null;
