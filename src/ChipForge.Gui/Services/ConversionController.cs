@@ -194,7 +194,7 @@ public sealed partial class ConversionController : ObservableObject, IDisposable
 
             bool willWriteSid = baseOptions.NumSids >= 2
                 ? DualSid.FindGtUltraReloc() is not null
-                : File.Exists(ExternalTools.ResolveExecutable(baseOptions.Gt2RelocPath, "GT2RELOC", "gt2reloc", MidiParser.Gt2RelocExe));
+                : File.Exists(ExternalTools.ResolveExecutable(baseOptions.Gt2RelocPath, "GT2RELOC", "gt2reloc", ExternalTools.DefaultGt2RelocExe));
 
             var seenCollisions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (midi, sng) in jobs)

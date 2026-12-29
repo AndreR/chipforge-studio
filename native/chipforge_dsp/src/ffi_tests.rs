@@ -5573,10 +5573,14 @@ mod tests {
         let mut total = 0usize;
         let mut out_sr = 0u32;
         let mut playing = 0u8;
+        let mut buffered = 0usize;
+        let mut is_rendering = 0u8;
         unsafe {
-            chipforge_audio_status(&mut pos, &mut total, &mut out_sr, &mut playing);
+            chipforge_audio_status(&mut pos, &mut total, &mut out_sr, &mut playing, &mut buffered, &mut is_rendering);
         }
         assert_eq!(total, frames);
+        assert_eq!(buffered, frames);
+        assert_eq!(is_rendering, 0);
         assert_eq!(out_sr, sr);
         assert_eq!(playing, 1);
 
@@ -5589,7 +5593,7 @@ mod tests {
         assert!(scope.iter().any(|&v| v.abs() > 0.05));
         chipforge_audio_pause();
         unsafe {
-            chipforge_audio_status(&mut pos, &mut total, &mut out_sr, &mut playing);
+            chipforge_audio_status(&mut pos, &mut total, &mut out_sr, &mut playing, &mut buffered, &mut is_rendering);
         }
         assert_eq!(playing, 0);
 

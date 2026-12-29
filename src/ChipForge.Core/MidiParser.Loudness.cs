@@ -23,8 +23,6 @@ public sealed class LoudnessProfileEntry
 
 public static partial class MidiParser
 {
-    public static string Gt2RelocExe => ExternalTools.DefaultGt2RelocExe;
-
     private static readonly Lazy<Dictionary<string, LoudnessProfileEntry>> LazyLoudnessProfile8580 =
         new(() => LoadLoudnessProfile("8580"));
 
