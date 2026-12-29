@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 // Note flags bitmask for per-note control
@@ -202,6 +203,22 @@ struct GpuAudioFeatures {
     float fine_am_pk_mid;
     float fine_am_pk_hi;
 };
+
+// Per-note RingMod/HardSync frequency-ratio sweep parameters (12 bytes POD).
+struct ModParamsGpu {
+    float   ring_mod_ratio;
+    float   mod_ratio_end;
+    uint8_t mod_sweep_ticks;
+    uint8_t _pad[3];
+};
+
+#ifdef __cplusplus
+static_assert(sizeof(ModParamsGpu) == 12, "ModParamsGpu size mismatch");
+static_assert(alignof(ModParamsGpu) == 4, "ModParamsGpu align mismatch");
+static_assert(offsetof(ModParamsGpu, ring_mod_ratio) == 0, "ModParamsGpu.ring_mod_ratio offset");
+static_assert(offsetof(ModParamsGpu, mod_ratio_end) == 4, "ModParamsGpu.mod_ratio_end offset");
+static_assert(offsetof(ModParamsGpu, mod_sweep_ticks) == 8, "ModParamsGpu.mod_sweep_ticks offset");
+#endif
 
 // Per-note scalar loss evaluation descriptor for resid_fp_eval_loss_batch (24 bytes POD)
 struct PatchLossJobGpu {

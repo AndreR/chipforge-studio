@@ -64,7 +64,8 @@ impl CudaStreamSlot {
             hs.res.resize_pinned(&engine.api, total_frames, 0);
             hs.fmode.resize_pinned(&engine.api, total_frames, 0x90);
             hs.flags.resize_pinned(&engine.api, batch_size, 0);
-            hs.rm.resize_pinned(&engine.api, batch_size, 1.0);
+            hs.mod_params
+                .resize_pinned(&engine.api, batch_size, ModParamsGpu::default());
             hs.n_frames.resize_pinned(&engine.api, batch_size, max_frames as i32);
 
             for i in 0..batch_size {
@@ -94,7 +95,12 @@ impl CudaStreamSlot {
                     fl |= RESID_FLAG_PEAK_NORM;
                 }
                 hs.flags[i] = fl;
-                hs.rm[i] = job.ring_mod_ratio;
+                hs.mod_params[i] = ModParamsGpu {
+                    ring_mod_ratio: job.ring_mod_ratio,
+                    mod_ratio_end: job.mod_ratio_end,
+                    mod_sweep_ticks: job.mod_sweep_ticks,
+                    _pad: [0; 3],
+                };
 
                 let job_nf = job
                     .frame_ctrl
@@ -127,10 +133,10 @@ impl CudaStreamSlot {
         let d_res = self.dev_scratch.res.ensure(&engine.api, total_frames)?;
         let d_fmode = self.dev_scratch.fmode.ensure(&engine.api, total_frames)?;
         let d_flags = self.dev_scratch.flags.ensure(&engine.api, batch_size)?;
-        let d_rm = self
-            .dev_scratch
-            .rm
-            .ensure(&engine.api, batch_size * std::mem::size_of::<f32>())?;
+        let d_mod_params = self.dev_scratch.mod_params.ensure(
+            &engine.api,
+            batch_size * std::mem::size_of::<ModParamsGpu>(),
+        )?;
         let d_n_frames = self
             .dev_scratch
             .n_frames
@@ -161,7 +167,13 @@ impl CudaStreamSlot {
             engine.htod_async(d_res, hs.res.as_ptr() as *const c_void, total_frames, stream, "htod(res)")?;
             engine.htod_async(d_fmode, hs.fmode.as_ptr() as *const c_void, total_frames, stream, "htod(fmode)")?;
             engine.htod_async(d_flags, hs.flags.as_ptr() as *const c_void, batch_size, stream, "htod(flags)")?;
-            engine.htod_async(d_rm, hs.rm.as_ptr() as *const c_void, batch_size * 4, stream, "htod(rm)")?;
+            engine.htod_async(
+                d_mod_params,
+                hs.mod_params.as_ptr() as *const c_void,
+                batch_size * std::mem::size_of::<ModParamsGpu>(),
+                stream,
+                "htod(mod_params)",
+            )?;
             engine.htod_async(d_n_frames, hs.n_frames.as_ptr() as *const c_void, batch_size * 4, stream, "htod(n_frames)")?;
 
             let block_dim = optimal_fused_block_dim(batch_size);
@@ -194,7 +206,7 @@ impl CudaStreamSlot {
             let mut arg_res = d_res;
             let mut arg_fmode = d_fmode;
             let mut arg_flags = d_flags;
-            let mut arg_rm = d_rm;
+            let mut arg_mod_params = d_mod_params;
             let mut arg_n_frames = d_n_frames;
             let mut arg_out = d_out;
             let mut arg_ep = d_ep;
@@ -220,7 +232,7 @@ impl CudaStreamSlot {
                 (&mut arg_res) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_fmode) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
-                (&mut arg_rm) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_mod_params) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_n_frames) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_out) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ep) as *mut CUdeviceptr as *mut c_void,

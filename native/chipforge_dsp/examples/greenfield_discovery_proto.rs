@@ -92,6 +92,8 @@ fn build_gpu_job(
         voice_is_filtered,
         trim_test_f0: vf.has_test_f0,
         ring_mod_ratio: gg.ring_mod_ratio,
+        mod_ratio_end: gg.mod_ratio_end,
+        mod_sweep_ticks: gg.mod_sweep_ticks,
     }
 }
 

@@ -177,6 +177,8 @@ fn build_simple_genome_and_job(spec: SimpleJobSpec<'_>) -> (SidGenome, GpuNoteJo
         voice_is_filtered,
         trim_test_f0: trim_test_f0 && has_test_f0,
         ring_mod_ratio,
+        mod_ratio_end: 0.0,
+        mod_sweep_ticks: 0,
     };
     (g, job, n_frames)
 }
@@ -473,6 +475,8 @@ fn test_render_multistage_pt_ft_parity_cpu_gpu() {
         voice_is_filtered: true,
         trim_test_f0: false,
         ring_mod_ratio: g.ring_mod_ratio,
+        mod_ratio_end: g.mod_ratio_end,
+        mod_sweep_ticks: g.mod_sweep_ticks,
     };
     let (cpu_wav, _) = renderer.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(60, gate_sec, 1.0, 1), Some(&fs), false, true);
     let n_out = n_frames * renderer.samples_per_frame;
@@ -879,6 +883,8 @@ fn test_stage2b_gpu_features_and_loss_parity() {
             voice_is_filtered: false,
             trim_test_f0: false,
             ring_mod_ratio: g_vib.ring_mod_ratio,
+            mod_ratio_end: g_vib.mod_ratio_end,
+            mod_sweep_ticks: g_vib.mod_sweep_ticks,
         };
         let (cw_v, ep_v) = cpu_8580.synthesize_genome_ex(&g_vib, crate::sid_model::SynthNoteParams::new(64, short_gate, 1.0, 1), None, false, true);
         let cf_v = compute_audio_features(&cw_v, sr, 64, Some(short_gate), ep_v);
@@ -946,6 +952,8 @@ fn test_stage2b_gpu_features_and_loss_parity() {
             voice_is_filtered: false,
             trim_test_f0: false,
             ring_mod_ratio: g_ep.ring_mod_ratio,
+            mod_ratio_end: g_ep.mod_ratio_end,
+            mod_sweep_ticks: g_ep.mod_sweep_ticks,
         };
         let (cw_ep, ep_ep) = cpu_8580.synthesize_genome_ex(&g_ep, crate::sid_model::SynthNoteParams::new(64, pitch_gate, 1.0, 1), None, false, true);
         let cf_ep = compute_audio_features(&cw_ep, sr, 64, Some(pitch_gate), ep_ep);
@@ -1145,6 +1153,8 @@ fn test_stage2b_filter_grid_multi_dry_parity_subset() {
                     voice_is_filtered: fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0,
                     trim_test_f0: vf.has_test_f0,
                     ring_mod_ratio: g.ring_mod_ratio,
+                    mod_ratio_end: g.mod_ratio_end,
+                    mod_sweep_ticks: g.mod_sweep_ticks,
                 });
                 pitches.push(s.midi_pitch);
                 gates.push(Some(s.gate_sec as f64));
@@ -1323,6 +1333,8 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
                     voice_is_filtered: fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0,
                     trim_test_f0: vf.has_test_f0,
                     ring_mod_ratio: g.ring_mod_ratio,
+                    mod_ratio_end: g.mod_ratio_end,
+                    mod_sweep_ticks: g.mod_sweep_ticks,
                 });
                 pitches.push(s.midi_pitch);
                 gates.push(Some(s.gate_sec as f64));
@@ -1758,6 +1770,8 @@ fn test_phase2_gpu_native_loss_parity() {
                 voice_is_filtered,
                 trim_test_f0: trim_f0 && vf.has_test_f0,
                 ring_mod_ratio: g.ring_mod_ratio,
+                mod_ratio_end: g.mod_ratio_end,
+                mod_sweep_ticks: g.mod_sweep_ticks,
             };
             nf_common = vf.n_frames;
             let (w, ep, rp) = cpu_8580.synthesize_genome_with_len_exact_ex_with_peak(
@@ -1983,6 +1997,8 @@ fn test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity() {
                     voice_is_filtered: false,
                     trim_test_f0: vf.has_test_f0,
                     ring_mod_ratio: cg.ring_mod_ratio,
+                    mod_ratio_end: cg.mod_ratio_end,
+                    mod_sweep_ticks: cg.mod_sweep_ticks,
                 });
                 job_pitches.push(p);
                 job_gates.push(Some(gate_sec));
@@ -2125,6 +2141,8 @@ fn test_phase2_shared_filter_parity() {
                 voice_is_filtered: false,
                 trim_test_f0: vf.has_test_f0,
                 ring_mod_ratio: g.ring_mod_ratio,
+                mod_ratio_end: g.mod_ratio_end,
+                mod_sweep_ticks: g.mod_sweep_ticks,
             };
             jobs.push(job);
             genomes.push(g);
@@ -2686,6 +2704,8 @@ fn test_phase5b_gpu_drum_loss_parity() {
             voice_is_filtered,
             trim_test_f0: false,
             ring_mod_ratio: 1.0,
+            mod_ratio_end: 0.0,
+            mod_sweep_ticks: 0,
         });
         let (cw, _) = cpu_8580.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(pitch, gate_sec, 1.0, 1), fs.as_ref(), false, true);
         assert_eq!(cw.len(), n_out);
@@ -3298,6 +3318,8 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
                 voice_is_filtered,
                 trim_test_f0: false,
                 ring_mod_ratio: g.ring_mod_ratio,
+                mod_ratio_end: g.mod_ratio_end,
+                mod_sweep_ticks: g.mod_sweep_ticks,
             };
             let (cpu_wav, _) =
                 renderer.synthesize_genome_ex(g, crate::sid_model::SynthNoteParams::new(60, gate_sec, 1.0, 1), Some(fs), false, true);
@@ -3453,6 +3475,8 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
             voice_is_filtered: false,
             trim_test_f0: false,
             ring_mod_ratio: genomes[i].ring_mod_ratio,
+            mod_ratio_end: genomes[i].mod_ratio_end,
+            mod_sweep_ticks: genomes[i].mod_sweep_ticks,
         });
     }
 
@@ -3548,6 +3572,8 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
             voice_is_filtered: false,
             trim_test_f0: false,
             ring_mod_ratio: g.ring_mod_ratio,
+            mod_ratio_end: g.mod_ratio_end,
+            mod_sweep_ticks: g.mod_sweep_ticks,
         });
     }
     let dry_vram = eng
@@ -4058,6 +4084,8 @@ fn test_sustained_tail_collapse_gpu_parity() {
             voice_is_filtered: false,
             trim_test_f0: vf.has_test_f0,
             ring_mod_ratio: g.ring_mod_ratio,
+            mod_ratio_end: g.mod_ratio_end,
+            mod_sweep_ticks: g.mod_sweep_ticks,
         });
     }
 
@@ -4224,6 +4252,8 @@ fn test_spread_pen_multi_sample_gpu_parity() {
             voice_is_filtered: false,
             trim_test_f0: vf.has_test_f0,
             ring_mod_ratio: g_bad.ring_mod_ratio,
+            mod_ratio_end: g_bad.mod_ratio_end,
+            mod_sweep_ticks: g_bad.mod_sweep_ticks,
         });
     }
 
@@ -4332,6 +4362,8 @@ fn test_tri_rm_ring_mod_ratio_gpu_cpu_parity() {
             voice_is_filtered: false,
             trim_test_f0: vf.has_test_f0,
             ring_mod_ratio: ratio,
+            mod_ratio_end: 0.0,
+            mod_sweep_ticks: 0,
         });
         genomes.push(g);
     }
@@ -4395,6 +4427,190 @@ fn test_tri_rm_ring_mod_ratio_gpu_cpu_parity() {
         gpu_losses[1..].iter().any(|&l| (l - gpu_losses[0]).abs() > 1e-2),
         "Expected ring_mod_ratio to audibly change 0x15 Triangle-RingMod loss: {gpu_losses:?}"
     );
+}
+
+#[test]
+fn test_mod_sweep_ringmod_and_hardsync_gpu_cpu_parity() {
+    use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
+    let Some(eng) = require_cuda_engine_or_skip("test_mod_sweep_ringmod_and_hardsync_gpu_cpu_parity") else {
+        return;
+    };
+    let sr = 24000u32;
+    let renderer = crate::sid_model::FastGt2SidRenderer::new(sr, false, 1);
+    let spf = renderer.samples_per_frame;
+    let pitch = 60i32;
+    let gate_sec = 0.35f64;
+
+    // (label, wave, ring_mod_ratio, mod_ratio_end, mod_sweep_ticks)
+    let cases: [(&str, u8, f32, f32, u8); 7] = [
+        ("rm_static", 0x15, 2.0, 0.0, 0),
+        ("rm_swept_down", 0x15, 2.0, 0.75, 10),
+        ("rm_ticks0_fallback", 0x15, 2.0, 0.75, 0),
+        ("rm_end0_fallback", 0x15, 2.0, 0.005, 10),
+        ("rm_start0_swept", 0x15, 0.0, 2.5, 12),
+        ("sync_static", 0x53, 1.5, 0.0, 0),
+        ("sync_swept_up", 0x53, 1.5, 3.25, 14),
+    ];
+
+    let mut genomes = Vec::with_capacity(cases.len());
+    let mut jobs = Vec::with_capacity(cases.len());
+    let mut cpu_wavs = Vec::with_capacity(cases.len());
+    let mut cpu_feats = Vec::with_capacity(cases.len());
+    let mut max_nf = 0usize;
+    for &(_label, wave, rm_start, rm_end, sweep_ticks) in &cases {
+        let mut g = SidGenome {
+            ad: 0x05,
+            sr: 0xA6,
+            gatetimer: 2,
+            firstwave: 0xFF,
+            pt_init: 0x0400,
+            wt_len: 1,
+            ring_mod_ratio: rm_start,
+            mod_ratio_end: rm_end,
+            mod_sweep_ticks: sweep_ticks,
+            ..SidGenome::default()
+        };
+        g.wt_wave[0] = wave;
+        g.wt_note[0] = 0x00;
+        let vf = renderer.build_voice_frames_ex(&g, pitch, gate_sec, 1.0, 1, true, None, None, 0.0);
+        let (wav, ep, rp) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &g, pitch, gate_sec, 1.0, 1, None, true, false, None, None,
+        );
+        let nf = vf.n_frames.max(1);
+        max_nf = max_nf.max(nf);
+        cpu_feats.push(compute_audio_features_with_peak(&wav, sr, pitch, Some(gate_sec), ep, Some(rp), 0));
+        cpu_wavs.push(wav);
+        jobs.push(GpuNoteJob {
+            frame_ctrl: vf.frame_ctrl,
+            frame_freq: vf.frame_freq,
+            frame_pw: vf.frame_pw,
+            frame_ad: vf.frame_ad,
+            frame_sr: vf.frame_sr,
+            frame_cut: vec![0xFF; nf],
+            frame_res: vec![0; nf],
+            frame_fmode: vec![0x90; nf],
+            voice_is_filtered: false,
+            trim_test_f0: vf.has_test_f0,
+            ring_mod_ratio: g.ring_mod_ratio,
+            mod_ratio_end: g.mod_ratio_end,
+            mod_sweep_ticks: g.mod_sweep_ticks,
+        });
+        genomes.push(g);
+    }
+
+    let n_out = max_nf * spf;
+    let cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: false,
+        n_frames: max_nf,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
+    let (gpu_wavs, gpu_eps, gpu_rps) = eng
+        .render_fused_batch(&jobs, cfg)
+        .expect("render_fused_batch (mod_sweep) failed");
+
+    let ref_h = eng.upload_ref_features(&cpu_feats[..1]).expect("upload_ref_features failed");
+    let gpu_losses = eng
+        .render_fused_losses_batch(
+            &jobs,
+            &vec![pitch; cases.len()],
+            &vec![Some(gate_sec); cases.len()],
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &genomes,
+                sample_dyns: &[1.0f32],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
+            cfg,
+        )
+        .expect("render_fused_losses_batch (mod_sweep) failed");
+
+    let pearson = |a: &[f32], b: &[f32]| -> f64 {
+        let n = a.len().min(b.len());
+        let ma = a[..n].iter().map(|&x| x as f64).sum::<f64>() / n as f64;
+        let mb = b[..n].iter().map(|&x| x as f64).sum::<f64>() / n as f64;
+        let (mut num, mut da, mut db) = (0.0, 0.0, 0.0);
+        for i in 0..n {
+            let xa = a[i] as f64 - ma;
+            let xb = b[i] as f64 - mb;
+            num += xa * xb;
+            da += xa * xa;
+            db += xb * xb;
+        }
+        if da <= 0.0 || db <= 0.0 { 0.0 } else { num / (da * db).sqrt() }
+    };
+
+    for (i, &(label, ..)) in cases.iter().enumerate() {
+        let r = pearson(&gpu_wavs[i], &cpu_wavs[i]);
+        let max_err = max_abs_diff(&gpu_wavs[i], &cpu_wavs[i]);
+        let g_feat = compute_audio_features_with_peak(
+            &gpu_wavs[i], sr, pitch, Some(gate_sec), gpu_eps[i], Some(gpu_rps[i]), 0,
+        );
+        let cpu_l = compute_patch_loss(&cpu_feats[..1], &[cpu_feats[i].clone()], &genomes[i], &[1.0], 0.0);
+        let g_cpu_l = compute_patch_loss(&cpu_feats[..1], &[g_feat], &genomes[i], &[1.0], 0.0);
+        let wav_loss_diff = (g_cpu_l - cpu_l).abs();
+        let gpu_loss_diff = (gpu_losses[i] - cpu_l).abs();
+        let tol = 1e-3 * cpu_l.abs().max(1.0);
+        println!(
+            "mod_sweep[{label}]: r={r:.6} max_err={max_err:.2e} cpu_l={cpu_l:.5} gpu_wav_l={g_cpu_l:.5} gpu_l={:.5} diff_w={wav_loss_diff:.2e} diff_l={gpu_loss_diff:.2e}",
+            gpu_losses[i]
+        );
+        assert!(r >= 0.9999, "mod_sweep[{label}] waveform pearson_r={r:.6} < 0.9999");
+        assert!(max_err < 1e-4, "mod_sweep[{label}] waveform max_err={max_err:.2e} >= 1e-4");
+        assert!(wav_loss_diff < 1e-3, "mod_sweep[{label}] gpu_wav loss diff={wav_loss_diff:.2e} >= 1e-3");
+        assert!(gpu_loss_diff < tol, "mod_sweep[{label}] gpu loss diff={gpu_loss_diff:.2e} >= {tol:.2e}");
+    }
+
+    // Swept patches must differ from their static counterparts, while fallback cases must match static.
+    assert!(pearson(&gpu_wavs[0], &gpu_wavs[1]) < 0.99, "rm_swept_down must differ from rm_static");
+    assert!(pearson(&gpu_wavs[0], &gpu_wavs[2]) >= 0.999999, "rm_ticks0_fallback must match rm_static");
+    assert!(pearson(&gpu_wavs[0], &gpu_wavs[3]) >= 0.999999, "rm_end0_fallback must match rm_static");
+    assert!(pearson(&gpu_wavs[5], &gpu_wavs[6]) < 0.99, "sync_swept_up must differ from sync_static");
+
+    // Also verify dry VRAM batch path (used by same_chip / variants) executes the sweep identically.
+    let dry_buf = eng
+        .render_dry_batch_to_vram(
+            &jobs,
+            FusedBatchConfig {
+                peak_norm: false,
+                ..cfg
+            },
+        )
+        .expect("render_dry_batch_to_vram (mod_sweep) failed");
+    let mut gpu_dry_all = vec![0.0f32; cases.len() * dry_buf.n_dry_samples];
+    unsafe {
+        eng.api
+            .check("cuCtxSetCurrent", (eng.api.cu_ctx_set_current)(eng.ctx))
+            .expect("cuCtxSetCurrent failed");
+        eng.api
+            .check(
+                "cuMemcpyDtoH(dry_buf)",
+                (eng.api.cu_memcpy_dtoh)(
+                    gpu_dry_all.as_mut_ptr() as *mut std::ffi::c_void,
+                    dry_buf.d_dry,
+                    gpu_dry_all.len() * std::mem::size_of::<f32>(),
+                ),
+            )
+            .expect("cuMemcpyDtoH(dry_buf) failed");
+    }
+    let nd = dry_buf.n_dry_samples;
+    for (i, &(label, ..)) in cases.iter().enumerate() {
+        let (cpu_dry, _, _, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+            &genomes[i], pitch, gate_sec, 1.0, 1, false, 0.0, false, None,
+        );
+        let g_slice = &gpu_dry_all[i * nd..(i + 1) * nd];
+        let r = pearson(g_slice, &cpu_dry);
+        assert!(r >= 0.9999, "dry_vram mod_sweep[{label}] pearson_r={r:.6} < 0.9999");
+    }
 }
 
 #[test]
@@ -4512,6 +4728,8 @@ fn test_vram_ref_lru_eviction_and_idle_release() {
         voice_is_filtered: false,
         trim_test_f0: vf.has_test_f0,
         ring_mod_ratio: g.ring_mod_ratio,
+        mod_ratio_end: g.mod_ratio_end,
+        mod_sweep_ticks: g.mod_sweep_ticks,
     };
     let vram_cfg = FusedBatchConfig {
         sample_rate: sr,
@@ -4675,6 +4893,8 @@ fn test_sustained_decay_extrapolation_and_gpu_parity() {
             voice_is_filtered: false,
             trim_test_f0: vf.has_test_f0,
             ring_mod_ratio: g.ring_mod_ratio,
+            mod_ratio_end: g.mod_ratio_end,
+            mod_sweep_ticks: g.mod_sweep_ticks,
         });
     }
     let gpu_losses = eng

@@ -5,7 +5,7 @@ use crate::diagnostics::psycho::{analyze_psycho, NUM_ERB_BANDS};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NativeQualityProfile {
-    /// Relative `t10 -> t90` rise-time error plus normalized envelope MAE over `0..min(gate_sec, max(0.08, t90_ref))`.
+    /// Relative `t10 -> t90` rise-time error plus normalized envelope MAE over the pure attack span `0..min(gate_hops, max(2, t90_ref + 1))`.
     pub attack_slope_err: f32,
     /// Continuous loudness-weighted dB shortfall inside the active gated span over the reference.
     pub sustain_dropout_frac: f32,
@@ -194,7 +194,9 @@ pub fn eval_quality_profile(
     let c_env: Vec<f32> = c_psy.frame_rms[..hops].iter().map(|&v| v * inv_c_peak).collect();
     let r_env: Vec<f32> = r_psy.frame_rms[..hops].iter().map(|&v| v * inv_r_peak).collect();
 
-    // 1. Relative t10 -> t90 attack rise-time & envelope MAE over 0..min(gate_sec, max(0.08, t90_ref)).
+    // 1. Relative t10 -> t90 attack rise-time & pure-attack envelope MAE over 0..max(2, r_t90 + 1).
+    // Keep the ERB attack window (>= 80 ms) separate below so fast plucks don't pollute attack_slope_err
+    // with post-attack decay while leaving erb_attack / erb_early_sustain unchanged.
     let r_t10 = find_threshold_crossing(&r_env, gate_hops, 0.10);
     let r_t90 = find_threshold_crossing(&r_env, gate_hops, 0.90).max(r_t10);
     let c_t10 = find_threshold_crossing(&c_env, gate_hops, 0.10);
@@ -204,13 +206,15 @@ pub fn eval_quality_profile(
     let c_rise_sec = ((c_t90 - c_t10) as f32 * hop_sec).max(0.0);
     let rise_err = (c_rise_sec - r_rise_sec).abs() / r_rise_sec.max(0.020);
 
-    let att_end_sec = eff_gate_sec.min(((r_t90 as f32) * hop_sec).max(0.080));
-    let att_end_hops = ((att_end_sec / hop_sec).round() as usize).clamp(1, gate_hops);
-    let att_mae: f32 = (0..att_end_hops)
+    let pure_att_end_hops = gate_hops.min((r_t90 + 1).max(2));
+    let att_mae: f32 = (0..pure_att_end_hops)
         .map(|t| (c_env[t] - r_env[t]).abs())
         .sum::<f32>()
-        / (att_end_hops as f32);
+        / (pure_att_end_hops as f32);
     let attack_slope_err = 0.5 * rise_err + att_mae;
+
+    let att_end_sec = eff_gate_sec.min(((r_t90 as f32) * hop_sec).max(0.080));
+    let att_end_hops = ((att_end_sec / hop_sec).round() as usize).clamp(1, gate_hops);
 
     // 2. Continuous loudness-weighted sustain dropout shortfall inside gated span (after reference t10 onset).
     // Replaces any hard RMS cliff so steep audible collapses (e.g. -20 dB or -33 -> -50 dB) register smoothly.
@@ -396,6 +400,60 @@ mod tests {
             p_dc.dc_drift_excess > 0.35,
             "DC offset + 2 Hz drift must flag dc_drift_excess > 0.35, got {}",
             p_dc.dc_drift_excess
+        );
+    }
+
+    #[test]
+    fn quality_profile_separates_fast_pluck_attack_from_early_decay_mae() {
+        let sr = 24_000_u32;
+
+        // Optimal fast attack (2 ms) pluck with fast decay (25 ms) vs matched 2 ms attack with slow decay (300 ms).
+        // Under the old 80 ms MAE floor, post-attack decay alone pushed attack_slope_err > 0.45.
+        let ref_pluck = gen_sine_env(sr, 0.5, 440.0, 0.002, 0.025);
+        let cand_same_att_slow_decay = gen_sine_env(sr, 0.5, 440.0, 0.002, 0.300);
+        let p_decay_only = eval_quality_profile(&cand_same_att_slow_decay, &ref_pluck, sr, 0.40)
+            .expect("valid fast pluck decay mismatch profile");
+        assert!(
+            p_decay_only.attack_slope_err < 0.30,
+            "Fast pluck with identical 2 ms attack and slow decay must not blow up attack_slope_err, got {}",
+            p_decay_only.attack_slope_err
+        );
+
+        // Genuine attack mismatch (2 ms fast ref vs 80 ms slow cand) MUST still exceed 0.45.
+        let cand_slow = gen_sine_env(sr, 0.5, 440.0, 0.080, 0.300);
+        let p_slow = eval_quality_profile(&cand_slow, &ref_pluck, sr, 0.40)
+            .expect("valid fast-vs-slow profile");
+        assert!(
+            p_slow.attack_slope_err > 0.45,
+            "2 ms pluck vs 80 ms slow attack must still flag attack_slope_err > 0.45, got {}",
+            p_slow.attack_slope_err
+        );
+
+        // Reverse genuine attack mismatch (250 ms slow ref vs 2 ms fast cand) MUST still exceed 0.45.
+        let ref_slow = gen_sine_env(sr, 0.6, 440.0, 0.250, 0.0);
+        let cand_fast = gen_sine_env(sr, 0.6, 440.0, 0.002, 0.0);
+        let p_fast = eval_quality_profile(&cand_fast, &ref_slow, sr, 0.50)
+            .expect("valid slow-vs-fast profile");
+        assert!(
+            p_fast.attack_slope_err > 0.45,
+            "250 ms slow attack vs 2 ms fast attack must still flag attack_slope_err > 0.45, got {}",
+            p_fast.attack_slope_err
+        );
+    }
+
+    #[test]
+    fn quality_profile_handles_single_hop_without_panic() {
+        let sr = 24_000_u32;
+        // 300 samples at 24 kHz is ~12.5 ms (1 hop -> gate_hops == 1), which previously panicked on clamp(2, 1).
+        let ref_short = gen_sine_env(sr, 0.0125, 440.0, 0.002, 0.0);
+        let cand_short = gen_sine_env(sr, 0.0125, 440.0, 0.002, 0.0);
+        let p = eval_quality_profile(&cand_short, &ref_short, sr, 0.01)
+            .expect("single-hop buffer must return Some without panicking");
+        assert!(p.attack_slope_err.is_finite());
+        assert!(
+            p.attack_slope_err < 1e-4,
+            "identical single-hop signals must have ~0 attack_slope_err, got {}",
+            p.attack_slope_err
         );
     }
 }

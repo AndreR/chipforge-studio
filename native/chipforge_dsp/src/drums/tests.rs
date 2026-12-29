@@ -510,6 +510,8 @@ fn test_drum_gpu_vs_cpu_snare_parity() {
             voice_is_filtered: false,
             trim_test_f0: vf.has_test_f0,
             ring_mod_ratio: g.ring_mod_ratio,
+            mod_ratio_end: g.mod_ratio_end,
+            mod_sweep_ticks: g.mod_sweep_ticks,
         };
         let n_eval = (n_target + renderer.samples_per_frame).min(nf * renderer.samples_per_frame);
         let cfg = crate::cuda_backend::FusedBatchConfig {
@@ -870,6 +872,8 @@ fn test_stage6_drum_fine_mod_ring_and_wt_loop_tonal_noise_parity() {
                         voice_is_filtered: false,
                         trim_test_f0: vf.has_test_f0,
                         ring_mod_ratio: g.ring_mod_ratio,
+                        mod_ratio_end: g.mod_ratio_end,
+                        mod_sweep_ticks: g.mod_sweep_ticks,
                     }
                 })
                 .collect();
@@ -1115,6 +1119,8 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
             voice_is_filtered,
             trim_test_f0: vf.has_test_f0,
             ring_mod_ratio: g_tmp.ring_mod_ratio,
+            mod_ratio_end: g_tmp.mod_ratio_end,
+            mod_sweep_ticks: g_tmp.mod_sweep_ticks,
         };
         (job, nf)
     }

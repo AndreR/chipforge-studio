@@ -971,6 +971,33 @@ impl ChipTablesGpu {
     }
 }
 
+/// Per-note RingMod/HardSync frequency-ratio sweep parameters matching `ModParamsGpu` (12 bytes POD).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ModParamsGpu {
+    pub ring_mod_ratio: f32,
+    pub mod_ratio_end: f32,
+    pub mod_sweep_ticks: u8,
+    pub _pad: [u8; 3],
+}
+
+impl Default for ModParamsGpu {
+    fn default() -> Self {
+        Self {
+            ring_mod_ratio: 1.0,
+            mod_ratio_end: 0.0,
+            mod_sweep_ticks: 0,
+            _pad: [0; 3],
+        }
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<ModParamsGpu>() == 12);
+const _: () = assert!(std::mem::align_of::<ModParamsGpu>() == 4);
+const _: () = assert!(std::mem::offset_of!(ModParamsGpu, ring_mod_ratio) == 0);
+const _: () = assert!(std::mem::offset_of!(ModParamsGpu, mod_ratio_end) == 4);
+const _: () = assert!(std::mem::offset_of!(ModParamsGpu, mod_sweep_ticks) == 8);
+
 /// Per-note input descriptor for `CudaResidEngine::render_fused_batch`.
 #[derive(Clone, Debug)]
 pub struct GpuNoteJob {
@@ -985,6 +1012,8 @@ pub struct GpuNoteJob {
     pub voice_is_filtered: bool,
     pub trim_test_f0: bool,
     pub ring_mod_ratio: f32,
+    pub mod_ratio_end: f32,
+    pub mod_sweep_ticks: u8,
 }
 
 /// Mix specification for GPU Cross-SID layer screening and joint SA:
@@ -1197,7 +1226,7 @@ mod win_types {
         pub(in crate::cuda_backend) res: PinnedHostBuf<u8>,
         pub(in crate::cuda_backend) fmode: PinnedHostBuf<u8>,
         pub(in crate::cuda_backend) flags: PinnedHostBuf<u8>,
-        pub(in crate::cuda_backend) rm: PinnedHostBuf<f32>,
+        pub(in crate::cuda_backend) mod_params: PinnedHostBuf<ModParamsGpu>,
         pub(in crate::cuda_backend) n_frames: PinnedHostBuf<i32>,
         pub(in crate::cuda_backend) dry_pad: PinnedHostBuf<f32>,
         pub(in crate::cuda_backend) out_flat: Vec<f32>,
@@ -1235,7 +1264,7 @@ mod win_types {
             self.res.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.fmode.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.flags.trim_if_oversized(api, MAX_PINNED_BYTES);
-            self.rm.trim_if_oversized(api, MAX_PINNED_BYTES);
+            self.mod_params.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.n_frames.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.ep.trim_if_oversized(api, MAX_PINNED_BYTES);
             self.raw_pk.trim_if_oversized(api, MAX_PINNED_BYTES);
@@ -1256,7 +1285,7 @@ mod win_types {
             self.res.free(api);
             self.fmode.free(api);
             self.flags.free(api);
-            self.rm.free(api);
+            self.mod_params.free(api);
             self.n_frames.free(api);
             self.ep.free(api);
             self.raw_pk.free(api);
@@ -1277,7 +1306,7 @@ mod win_types {
         pub(in crate::cuda_backend) res: GpuBuffer,
         pub(in crate::cuda_backend) fmode: GpuBuffer,
         pub(in crate::cuda_backend) flags: GpuBuffer,
-        pub(in crate::cuda_backend) rm: GpuBuffer,
+        pub(in crate::cuda_backend) mod_params: GpuBuffer,
         pub(in crate::cuda_backend) n_frames: GpuBuffer,
         pub(in crate::cuda_backend) dry: GpuBuffer,
         pub(in crate::cuda_backend) out: GpuBuffer,
@@ -1320,7 +1349,7 @@ mod win_types {
                 res: mk(),
                 fmode: mk(),
                 flags: mk(),
-                rm: mk(),
+                mod_params: mk(),
                 n_frames: mk(),
                 dry: mk(),
                 out: mk(),
@@ -1359,7 +1388,7 @@ mod win_types {
             freed += self.res.free_sync(api);
             freed += self.fmode.free_sync(api);
             freed += self.flags.free_sync(api);
-            freed += self.rm.free_sync(api);
+            freed += self.mod_params.free_sync(api);
             freed += self.n_frames.free_sync(api);
             freed += self.dry.free_sync(api);
             freed += self.out.free_sync(api);
