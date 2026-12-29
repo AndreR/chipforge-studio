@@ -23,6 +23,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\ChipForge.Core\ChipForge.Core.csproj" />
     <ProjectReference Include="..\..\src\ChipForge.Cli\ChipForge.Cli.csproj" />
+    <ProjectReference Include="..\..\tools\ChipForge.Tools\ChipForge.Tools.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json.Serialization;
 
 namespace ChipForge.Core.SidFont;
@@ -57,6 +56,7 @@ public sealed class SidFontProgressTracker
     private readonly int _totalItems;
     private readonly IProgress<SidFontProgressSnapshot>? _sink;
     private readonly Func<int, SidFontWorkerSubProgress?>? _subProgressReader;
+    private readonly TimeProvider _timeProvider;
     private readonly long _startTimestamp;
     private readonly Dictionary<int, WorkerState> _workers;
 
@@ -69,12 +69,14 @@ public sealed class SidFontProgressTracker
         int totalItems,
         int workerCount,
         IProgress<SidFontProgressSnapshot>? sink = null,
-        Func<int, SidFontWorkerSubProgress?>? subProgressReader = null)
+        Func<int, SidFontWorkerSubProgress?>? subProgressReader = null,
+        TimeProvider? timeProvider = null)
     {
         _totalItems = Math.Max(0, totalItems);
         _sink = sink;
         _subProgressReader = subProgressReader;
-        _startTimestamp = Stopwatch.GetTimestamp();
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _startTimestamp = _timeProvider.GetTimestamp();
         int cap = Math.Max(1, workerCount);
         _workers = new Dictionary<int, WorkerState>(cap);
         for (int i = 0; i < cap; i++)
@@ -86,7 +88,7 @@ public sealed class SidFontProgressTracker
     public void UpdateWorker(int workerId, string label, SidFontBuildStage stage, float? loss = null)
     {
         SidFontProgressSnapshot? snap = null;
-        long now = Stopwatch.GetTimestamp();
+        long now = _timeProvider.GetTimestamp();
 
         lock (_lock)
         {
@@ -116,7 +118,7 @@ public sealed class SidFontProgressTracker
     public SidFontProgressSnapshot MarkCompleted(int workerId, string label, float bestLoss)
     {
         SidFontProgressSnapshot snap;
-        long now = Stopwatch.GetTimestamp();
+        long now = _timeProvider.GetTimestamp();
 
         lock (_lock)
         {
@@ -137,7 +139,7 @@ public sealed class SidFontProgressTracker
             return;
 
         SidFontProgressSnapshot? snap = null;
-        long now = Stopwatch.GetTimestamp();
+        long now = _timeProvider.GetTimestamp();
 
         lock (_lock)
         {
@@ -152,7 +154,7 @@ public sealed class SidFontProgressTracker
 
     public SidFontProgressSnapshot GetSnapshot()
     {
-        long now = Stopwatch.GetTimestamp();
+        long now = _timeProvider.GetTimestamp();
         lock (_lock)
         {
             return BuildSnapshotLocked(now);
@@ -161,7 +163,7 @@ public sealed class SidFontProgressTracker
 
     private SidFontProgressSnapshot BuildSnapshotLocked(long now)
     {
-        double elapsedSec = Math.Max(0.0, Stopwatch.GetElapsedTime(_startTimestamp, now).TotalSeconds);
+        double elapsedSec = Math.Max(0.0, _timeProvider.GetElapsedTime(_startTimestamp, now).TotalSeconds);
         double itemsPerMin = _completedItems > 0 && elapsedSec > 0.001
             ? _completedItems / (elapsedSec / 60.0)
             : 0.0;
@@ -178,7 +180,7 @@ public sealed class SidFontProgressTracker
             if (w.Stage is SidFontBuildStage.Queued or SidFontBuildStage.Done or SidFontBuildStage.Skipped)
                 continue;
 
-            double stageSec = Math.Max(0.0, Stopwatch.GetElapsedTime(w.StageStartTimestamp, now).TotalSeconds);
+            double stageSec = Math.Max(0.0, _timeProvider.GetElapsedTime(w.StageStartTimestamp, now).TotalSeconds);
             SidFontWorkerSubProgress? sub = _subProgressReader?.Invoke(w.WorkerId);
             float? loss = sub is { BestLoss: { } sl } && float.IsFinite(sl) ? sl : w.CurrentLoss;
             active.Add(new SidFontWorkerStatus(

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using ChipForge.Core;
 using ChipForge.Core.Diagnostics;
@@ -8,37 +7,6 @@ namespace ChipForge.Tests;
 
 public sealed class AudioJudgeStage3Tests
 {
-    private static string FindToolsExe()
-    {
-        string exeName = OperatingSystem.IsWindows() ? "ChipForge.Tools.exe" : "ChipForge.Tools";
-        string? dir = AppContext.BaseDirectory;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            string candidate = Path.Combine(dir, "tools", "ChipForge.Tools", "bin", "Release", "net10.0", exeName);
-            if (File.Exists(candidate))
-                return candidate;
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-        throw new FileNotFoundException($"Could not locate Release {exeName}.");
-    }
-
-    private static (int ExitCode, string Stdout, string Stderr) RunTools(params string[] args)
-    {
-        var psi = new ProcessStartInfo(FindToolsExe())
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        foreach (string a in args) psi.ArgumentList.Add(a);
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ChipForge.Tools");
-        string stdout = proc.StandardOutput.ReadToEnd();
-        string stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
-        return (proc.ExitCode, stdout, stderr);
-    }
-
     private static AudioJudgeReport MakeReport(
         string name,
         float highErbShare,
@@ -138,7 +106,7 @@ public sealed class AudioJudgeStage3Tests
             baseline.Save(beforePath);
             hacked.Save(afterPath);
 
-            var (rc, stdout, stderr) = RunTools("audio-judge", "diff", beforePath, afterPath);
+            var (rc, stdout, stderr) = TestToolsRunner.RunTools("audio-judge", "diff", beforePath, afterPath);
             Assert.True(rc == 3, $"Expected exit code 3 on vitality breach, got {rc}. stderr={stderr}\nstdout={stdout}");
             Assert.Contains("VITALITY_GUARDRAIL_BREACH", stdout);
 

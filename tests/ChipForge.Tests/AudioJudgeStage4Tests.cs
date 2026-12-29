@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using ChipForge.Core;
 using ChipForge.Core.Diagnostics;
@@ -29,38 +28,6 @@ public sealed class AudioJudgeStage4Tests
         for (int i = 0; i < samples.Length; i++)
             BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(44 + i * 4, 4), samples[i]);
         File.WriteAllBytes(path, buf);
-    }
-
-    private static string FindToolsExe()
-    {
-        string baseDir = AppContext.BaseDirectory;
-        string exeName = OperatingSystem.IsWindows() ? "ChipForge.Tools.exe" : "ChipForge.Tools";
-        string? dir = baseDir;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            string candidate = Path.Combine(dir, "tools", "ChipForge.Tools", "bin", "Release", "net10.0", exeName);
-            if (File.Exists(candidate))
-                return candidate;
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-        throw new FileNotFoundException($"Could not locate Release {exeName} from {baseDir}");
-    }
-
-    private static (int ExitCode, string Stdout, string Stderr) RunTools(params string[] args)
-    {
-        var psi = new ProcessStartInfo(FindToolsExe())
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        foreach (string a in args) psi.ArgumentList.Add(a);
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ChipForge.Tools");
-        string stdout = proc.StandardOutput.ReadToEnd();
-        string stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
-        return (proc.ExitCode, stdout, stderr);
     }
 
     private static byte[] BuildMinimalPsidV2(ushort freqWord, byte ctrl, byte ad, byte sr, byte vol)
@@ -181,7 +148,7 @@ public sealed class AudioJudgeStage4Tests
             }
             WriteFloatWav(wavPath, samples, sr);
 
-            var (ec, stdout, stderr) = RunTools(
+            var (ec, stdout, stderr) = TestToolsRunner.RunTools(
                 "audio-judge", "slice", wavPath,
                 "--at", "0.5..2.5",
                 "--probe", probeDir,
@@ -310,7 +277,7 @@ public sealed class AudioJudgeStage4Tests
             }
             WriteFloatWav(wavPath, samples, sr);
 
-            var (ecBase, outBase, _) = RunTools("audio-judge", "wav", wavPath);
+            var (ecBase, outBase, _) = TestToolsRunner.RunTools("audio-judge", "wav", wavPath);
             Assert.Equal(2, ecBase);
             Assert.Contains("PITCH_DETUNE", outBase);
 
@@ -331,7 +298,7 @@ public sealed class AudioJudgeStage4Tests
                 ]
             }.Save(sidecar);
 
-            var (ecApp, outApp, _) = RunTools("audio-judge", "wav", wavPath);
+            var (ecApp, outApp, _) = TestToolsRunner.RunTools("audio-judge", "wav", wavPath);
             Assert.Equal(0, ecApp);
             Assert.Contains("# APPROVED_STYLE: 1 span(s) marked intentional", outApp);
             Assert.DoesNotContain("PITCH_DETUNE", outApp);
@@ -356,7 +323,7 @@ public sealed class AudioJudgeStage4Tests
                 ]
             }.Save(AudioJudgeAnnotationsFile.DefaultSidecarPath(cleanWav));
 
-            var (ecUsr, outUsr, _) = RunTools("audio-judge", "wav", cleanWav);
+            var (ecUsr, outUsr, _) = TestToolsRunner.RunTools("audio-judge", "wav", cleanWav);
             Assert.Equal(2, ecUsr);
             Assert.Contains("USER_REPORTED_DEFECT", outUsr);
             Assert.Contains("Subtle buzz heard on monitors", outUsr);
@@ -379,7 +346,7 @@ public sealed class AudioJudgeStage4Tests
             BuildMinimalDetunedSng(Path.Combine(tmp, "clean_tri.sng"));
             string outJson = Path.Combine(tmp, "cal.json");
 
-            var (ec, stdout, stderr) = RunTools(
+            var (ec, stdout, stderr) = TestToolsRunner.RunTools(
                 "audio-judge", "calibrate-hvsc",
                 "--dir", tmp,
                 "--max-files", "5",

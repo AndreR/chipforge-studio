@@ -65,6 +65,7 @@ public sealed class AdvancedArrangementTests
 
         Assert.NotNull(stride);
         var s1Lead = outEvs.Where(e => e.R0 < stride!.Value && e.Trk == 0).ToList();
+        Assert.NotEmpty(s1Lead);
         Assert.All(s1Lead, e =>
         {
             Assert.Equal(56, e.Prog);
@@ -509,8 +510,12 @@ public sealed class AdvancedArrangementTests
         var plan = MedievalTheory.BuildDefaultStrophePlan(evs, 48, forcedStrophes: 1);
         var (res, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 48, forcedStrophes: 1, strophePlan: plan);
 
-        Assert.All(res.Where(e => e.Trk == 0), e => Assert.Equal(0, e.PrefCh));
-        Assert.All(res.Where(e => e.Trk == 1), e => Assert.Equal(1, e.PrefCh));
+        var trk0 = res.Where(e => e.Trk == 0).ToList();
+        var trk1 = res.Where(e => e.Trk == 1).ToList();
+        Assert.NotEmpty(trk0);
+        Assert.NotEmpty(trk1);
+        Assert.All(trk0, e => Assert.Equal(0, e.PrefCh));
+        Assert.All(trk1, e => Assert.Equal(1, e.PrefCh));
     }
 
     [Fact]
@@ -538,9 +543,15 @@ public sealed class AdvancedArrangementTests
 
         var (res, _, _) = MedievalTheory.ExpandShortPieceStrophes(evs, 16, numSids: 3, forcedStrophes: 1, strophePlan: plan);
 
-        Assert.All(res.Where(e => e.Trk == 0),  e => { Assert.Equal(6, e.PrefCh); Assert.Equal(6, e.LockCh); });
-        Assert.All(res.Where(e => e.Trk == 95), e => { Assert.Equal(4, e.PrefCh); Assert.Equal(4, e.LockCh); });
-        Assert.All(res.Where(e => e.Trk == 99), e => { Assert.Equal(2, e.PrefCh); Assert.Equal(2, e.LockCh); });
+        var trk0 = res.Where(e => e.Trk == 0).ToList();
+        var trk95 = res.Where(e => e.Trk == 95).ToList();
+        var trk99 = res.Where(e => e.Trk == 99).ToList();
+        Assert.NotEmpty(trk0);
+        Assert.NotEmpty(trk95);
+        Assert.NotEmpty(trk99);
+        Assert.All(trk0,  e => { Assert.Equal(6, e.PrefCh); Assert.Equal(6, e.LockCh); });
+        Assert.All(trk95, e => { Assert.Equal(4, e.PrefCh); Assert.Equal(4, e.LockCh); });
+        Assert.All(trk99, e => { Assert.Equal(2, e.PrefCh); Assert.Equal(2, e.LockCh); });
     }
 
     [Fact]

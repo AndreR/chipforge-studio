@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
-using System.Runtime.InteropServices;
 using System.Text;
 using ChipForge.Core;
+using ChipForge.Core.Diagnostics;
 using ChipForge.Core.MixOptimization;
 using ChipForge.Core.SidFont;
 
@@ -189,7 +189,7 @@ public sealed class Stage4QualityGatesTests
 
                 ParsedSngSong sng = SngReader.ReadFile(res.SngPath);
                 double[] rowTimes = SidAudioVerifier.BuildRowTimesFromSng(sng);
-                float[] pcm = RenderSngToMonoPcm(sng, rowTimes, sidModel: "8580", out uint sampleRate);
+                float[] pcm = RenderSngToMonoPcm(sng, sidModel: "8580", out uint sampleRate);
 
                 Assert.True(pcm.Length > sampleRate, $"Rendered audio buffer too short for {numSids}-SID: {pcm.Length} samples.");
 
@@ -819,95 +819,41 @@ public sealed class Stage4QualityGatesTests
 
     private static float[] RenderSngToMonoPcm(
         ParsedSngSong sng,
-        double[] rowTimes,
         string sidModel,
         out uint sampleRate)
     {
         sampleRate = 44100;
         int numSids = Math.Clamp(sng.NumSids, 1, 3);
-        int numCh = numSids * 3;
-        var flatRows = new NativeTrackerPreviewRow[numCh * sng.TotalRows];
-        for (int c = 0; c < numCh && c < sng.ExpandedRows.Length; c++)
+        var model = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase)
+            ? SidChipModel.Mos6581
+            : SidChipModel.Mos8580;
+        var chipModels = new SidChipModel[numSids];
+        Array.Fill(chipModels, model);
+
+        var opts = new DiagnosticCaptureOptions
         {
-            for (int r = 0; r < sng.TotalRows; r++)
-            {
-                TrackerRow cell = sng.ExpandedRows[c][r];
-                flatRows[c * sng.TotalRows + r] = new NativeTrackerPreviewRow
-                {
-                    Note = cell.Note,
-                    Inst = cell.Inst,
-                    Cmd = cell.Cmd,
-                    Data = cell.Data,
-                };
-            }
-        }
-
-        var insts = new NativeTrackerPreviewInst[sng.Instruments.Count];
-        for (int i = 0; i < sng.Instruments.Count; i++)
-        {
-            InstrumentDef ins = sng.Instruments[i];
-            insts[i] = new NativeTrackerPreviewInst
-            {
-                Ad = ins.Ad,
-                Sr = ins.Sr,
-                GateTimer = ins.GateTimer,
-                FirstWave = ins.FirstWave,
-                WtPtr = (ushort)Math.Clamp(ins.WtPtr, 0, ushort.MaxValue),
-                PtPtr = (ushort)Math.Clamp(ins.PtPtr, 0, ushort.MaxValue),
-                FtPtr = (ushort)Math.Clamp(ins.FtPtr, 0, ushort.MaxValue),
-                StPtr = (ushort)Math.Clamp(ins.StPtr, 0, ushort.MaxValue),
-            };
-        }
-
-        byte[] chipIs6581 = new byte[numSids];
-        if (sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase))
-            Array.Fill(chipIs6581, (byte)1);
-
-        NativeDsp.chipforge_audio_stop();
-        NativeDsp.chipforge_audio_set_vice_stereo((byte)(numSids > 1 ? 1 : 0));
-        ulong totalFrames = NativeDsp.LoadSidPreviewChipsProgressive(
-            (uint)numSids,
-            Math.Max(0, sng.DetectedMultispeed),
-            sampleRate,
-            0,
-            chipIs6581,
-            sng.TotalRows,
-            rowTimes,
-            flatRows,
-            insts,
-            CollectionsMarshal.AsSpan(sng.Tables.WtL),
-            CollectionsMarshal.AsSpan(sng.Tables.WtR),
-            CollectionsMarshal.AsSpan(sng.Tables.PtL),
-            CollectionsMarshal.AsSpan(sng.Tables.PtR),
-            CollectionsMarshal.AsSpan(sng.Tables.FtL),
-            CollectionsMarshal.AsSpan(sng.Tables.FtR),
-            CollectionsMarshal.AsSpan(sng.Tables.StL),
-            CollectionsMarshal.AsSpan(sng.Tables.StR),
-            sng.IsNtsc);
-
-        if (totalFrames == 0)
-            return [];
-
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        while (sw.ElapsedMilliseconds < 30000)
-        {
-            NativeDsp.chipforge_audio_status(out _, out nuint tot, out _, out _);
-            nuint buffered = NativeDsp.chipforge_audio_buffered_frames();
-            if (tot > 0 && buffered >= tot)
-                break;
-            Thread.Sleep(25);
-        }
+            SampleRate = sampleRate,
+            StereoMode = (byte)(numSids > 1 ? 1 : 0),
+            NormalizeLufs = false,
+            PrerollMs = 0,
+            LoopWrapMs = 0,
+            ChipModels = chipModels,
+        };
 
         string tmpWav = Path.Combine(Path.GetTempPath(), $"cf_s4_render_{Guid.NewGuid():N}.wav");
         try
         {
-            if (NativeDsp.chipforge_audio_export_wav(tmpWav) == 0 || !File.Exists(tmpWav))
-                return [];
-            return ReadWavMono(tmpWav);
+            AudioJudgeAnalyzer.RenderAbWavs(
+                sng,
+                opts,
+                sidWavPath: tmpWav,
+                refWavPath: null,
+                midiPath: null,
+                sf2Path: null);
+            return File.Exists(tmpWav) ? ReadWavMono(tmpWav) : [];
         }
         finally
         {
-            NativeDsp.chipforge_audio_stop();
             try { if (File.Exists(tmpWav)) File.Delete(tmpWav); } catch { }
         }
     }

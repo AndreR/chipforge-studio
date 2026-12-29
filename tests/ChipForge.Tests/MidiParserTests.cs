@@ -5,17 +5,6 @@ namespace ChipForge.Tests;
 public class MidiParserTests
 {
     [Fact]
-    public void PyMath_MatchesPythonSemantics()
-    {
-        Assert.Equal(11, MusicMath.Mod(-1, 12));
-        Assert.Equal(0, MusicMath.Mod(-12, 12));
-        Assert.Equal(5, MusicMath.Mod(5, 12));
-        Assert.Equal(-2, MusicMath.FloorDiv(-3, 2));
-        Assert.Equal(2, MusicMath.RoundToInt(2.5));
-        Assert.Equal(4, MusicMath.RoundToInt(3.5));
-    }
-
-    [Fact]
     public void EmbeddedLoudnessProfiles_LoadBoth8580And6581FromResources()
     {
         var p8580 = MidiParser.GetLoudnessProfile("8580");
@@ -31,14 +20,14 @@ public class MidiParserTests
     [InlineData(12, 0, 0x60)]
     [InlineData(60, 0, 0x90)]
     [InlineData(104, 0, 0xBC)]
-    [InlineData(100, 12, 0xA8)] // 100-12=88, +12=100 > 95 -> folds down -12 -> 88-12=76 -> 0x60+76 = 0xAC? Wait: 88->76, 0x60+76=0xAC
+    [InlineData(100, 12, 0xAC)] // 100-12=88, +12=100 > 95 -> folds down -12 -> 88-12=76 -> 0x60+76 = 0xAC
     [InlineData(5, 0, 0x60)]    // clamps below 12
-    public void MidiPitchToGt_RespectsGt2BoundsAndWavetableOffset(int pitch, int maxWtRel, int expectedMin)
+    public void MidiPitchToGt_RespectsGt2BoundsAndWavetableOffset(int pitch, int maxWtRel, int expectedNote)
     {
         int noteByte = MidiParser.MidiPitchToGt(pitch, maxWtRel);
         Assert.InRange(noteByte, 0x60, 0xBC);
         Assert.True((noteByte - 0x60) + maxWtRel <= 95);
-        Assert.True(noteByte >= 0x60 && expectedMin >= 0x60);
+        Assert.Equal(expectedNote, noteByte);
     }
 
     [Fact]

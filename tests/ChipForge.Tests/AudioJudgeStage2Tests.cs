@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using ChipForge.Core;
 using ChipForge.Core.Diagnostics;
@@ -29,38 +28,6 @@ public sealed class AudioJudgeStage2Tests
         for (int i = 0; i < samples.Length; i++)
             BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(44 + i * 4, 4), samples[i]);
         File.WriteAllBytes(path, buf);
-    }
-
-    private static string FindToolsExe()
-    {
-        string baseDir = AppContext.BaseDirectory;
-        string exeName = OperatingSystem.IsWindows() ? "ChipForge.Tools.exe" : "ChipForge.Tools";
-        string? dir = baseDir;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            string candidate = Path.Combine(dir, "tools", "ChipForge.Tools", "bin", "Release", "net10.0", exeName);
-            if (File.Exists(candidate))
-                return candidate;
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-        throw new FileNotFoundException($"Could not locate Release {exeName} from {baseDir}");
-    }
-
-    private static (int ExitCode, string Stdout, string Stderr) RunTools(params string[] args)
-    {
-        var psi = new ProcessStartInfo(FindToolsExe())
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        foreach (string a in args) psi.ArgumentList.Add(a);
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ChipForge.Tools");
-        string stdout = proc.StandardOutput.ReadToEnd();
-        string stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
-        return (proc.ExitCode, stdout, stderr);
     }
 
     [Fact]
@@ -134,7 +101,7 @@ public sealed class AudioJudgeStage2Tests
             string cleanWav = Path.Combine(tmpDir, "clean_vib.wav");
             WriteFloatWav(cleanWav, clean, sr);
 
-            var (rcClean, outClean, errClean) = RunTools("audio-judge", "wav", cleanWav);
+            var (rcClean, outClean, errClean) = TestToolsRunner.RunTools("audio-judge", "wav", cleanWav);
             Assert.True(rcClean == 0, $"Expected exit code 0 for clean vibrato WAV, got {rcClean}. stderr={errClean}\nstdout={outClean}");
             Assert.Contains("# CCF-1 | MODE=WAV", outClean);
             Assert.Contains("STATUS: CLEAN", outClean);
@@ -152,7 +119,7 @@ public sealed class AudioJudgeStage2Tests
             string harshJson = Path.Combine(tmpDir, "harsh_report.json");
             WriteFloatWav(harshWav, harsh, sr);
 
-            var (rcHarsh, outHarsh, errHarsh) = RunTools("audio-judge", "wav", harshWav, "--json", harshJson);
+            var (rcHarsh, outHarsh, errHarsh) = TestToolsRunner.RunTools("audio-judge", "wav", harshWav, "--json", harshJson);
             Assert.True(rcHarsh == 2, $"Expected exit code 2 for harsh pulse WAV, got {rcHarsh}. stderr={errHarsh}\nstdout={outHarsh}");
             Assert.Contains("HARSH_SHARPNESS", outHarsh);
             Assert.True(File.Exists(harshJson));

@@ -923,7 +923,8 @@ public sealed class SidFontTests : IDisposable
                 sinkSnapshots.Add(snap);
         });
 
-        var tracker = new SidFontProgressTracker(totalItems: 20, workerCount: 4, sink: sink);
+        var clock = new ManualTimeProvider();
+        var tracker = new SidFontProgressTracker(totalItems: 20, workerCount: 4, sink: sink, timeProvider: clock);
         tracker.MarkSkipped(4);
 
         var initialSnap = tracker.GetSnapshot();
@@ -940,9 +941,9 @@ public sealed class SidFontTests : IDisposable
             {
                 string label = $"GM{workerId * 2 + k:D3}[mid/long]";
                 tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
-                Thread.Sleep(10);
+                clock.Advance(TimeSpan.FromMilliseconds(10));
                 tracker.UpdateWorker(workerId, label, SidFontBuildStage.Search1v, 0.32f);
-                Thread.Sleep(10);
+                clock.Advance(TimeSpan.FromMilliseconds(10));
                 tracker.UpdateWorker(workerId, label, SidFontBuildStage.CrossSid, 0.24f);
                 tracker.MarkCompleted(workerId, label, 0.24f);
             }
@@ -1880,10 +1881,10 @@ public sealed class SidFontTests : IDisposable
     [Fact]
     public async Task Reevaluate_UpdatesTierLossesAndCoverage_WithoutIncrementingTotalRestarts()
     {
+        Assert.SkipWhen(!NativeDsp.IsAvailable(), "NativeDsp unavailable.");
         var service = new SidFontBuilderService();
-        string sf2Path = @"C:\C64\SoundFonts\FluidR3_GM.sf2";
-        if (!File.Exists(sf2Path))
-            return;
+        using var sf2Fixture = TestSf2Fixture.ResolveOrCreate([0], includeDrumBank: true);
+        string sf2Path = sf2Fixture.Path;
 
         // 1. Missing output archive -> FileNotFoundException
         string missingArchive = Path.Combine(_tempDir, "does_not_exist.sidfont");
@@ -2703,66 +2704,6 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
-    public void VirtualComboInstrument_ImportCloneAndVariantRouting_WorksEndToEnd()
-    {
-        PreviewAudioService.ClearSidInstruments();
-        var tier = new SidFontTier
-        {
-            Kind = SidFontTierKinds.Filtered1v,
-            Voices = 1,
-            Chips = ["8580"],
-            NeedsFilter = true,
-            Loss = 0.14f,
-            Layers =
-            [
-                new SidFontLayer
-                {
-                    Chip = "8580",
-                    Genome = new SidFontGenomeData
-                    {
-                        Ad = 0x1A,
-                        Sr = 0x86,
-                        FirstWave = 0x09,
-                        GateTimer = 0x02,
-                        WtRows = [new SidFontWtRow(0x41, 0x00)],
-                    },
-                    Filter = new SidFontFilterData { Enabled = 1, Mode = 0x90, Cutoff = 0x42, Res = 6 },
-                },
-            ],
-        };
-
-        var soft = PreviewAudioService.ImportOrReplaceFromSidFontTier(
-            tier,
-            "Piano",
-            variantRule: new InstrumentVariantRule { MinVelocity = 1, MaxVelocity = 63 });
-        Assert.NotNull(soft);
-
-        var hard = PreviewAudioService.CloneAsVariant(
-            soft!.Id,
-            new InstrumentVariantRule { MinVelocity = 100, MaxVelocity = 127 });
-        Assert.NotNull(hard);
-
-        var high = PreviewAudioService.ImportOrReplaceFromSidFontTier(
-            tier,
-            "Piano",
-            variantRule: new InstrumentVariantRule { MinPitch = 73, MaxPitch = 127 },
-            attachToGroupId: soft.Id);
-        Assert.NotNull(high);
-
-        Assert.Equal(soft.Id, PreviewAudioService.ResolveVariantInstrumentId(soft.Id, 60, 40, 0.5f, false));
-        Assert.Equal(hard!.Id, PreviewAudioService.ResolveVariantInstrumentId(soft.Id, 60, 115, 0.5f, false));
-        Assert.Equal(high!.Id, PreviewAudioService.ResolveVariantInstrumentId(soft.Id, 80, 80, 0.5f, false));
-
-        var snapshot = PreviewAudioService.GetAllVariantRules();
-        PreviewAudioService.ClearSidInstruments();
-        Assert.Empty(PreviewAudioService.GetAllVariantRules());
-        PreviewAudioService.RestoreVariantRules(snapshot);
-        Assert.Equal(3, PreviewAudioService.GetAllVariantRules().Count);
-
-        PreviewAudioService.ClearSidInstruments();
-    }
-
-    [Fact]
     public void SidFontMode_NeverPreallocatesClassicSlots_AndWarnsAndSkipsMissingEntries()
     {
         var gPiano = MakeSampleGenome(ad: 0x19, sr: 0x94, ptInit: 0x0500, wtWave0: 0x41, wtNote0: 0x00, wtWave1: 0x40, wtNote1: 0x00);
@@ -3000,5 +2941,85 @@ public sealed class SidFontTests : IDisposable
         Assert.Contains(logs, l => l.Contains("WARN [SidFont]: Missing in loaded pack(s)", StringComparison.Ordinal)
             && l.Contains("GM programs [73]", StringComparison.Ordinal)
             && l.Contains("unkeyed percussion (1 events)", StringComparison.Ordinal));
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks = TimeSpan.TicksPerSecond;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
+    }
+}
+
+[Collection("PreviewAudioService")]
+public sealed class SidFontPreviewAudioTests
+{
+    [Fact]
+    public void VirtualComboInstrument_ImportCloneAndVariantRouting_WorksEndToEnd()
+    {
+        PreviewAudioService.ClearSidInstruments();
+        try
+        {
+            var tier = new SidFontTier
+            {
+                Kind = SidFontTierKinds.Filtered1v,
+                Voices = 1,
+                Chips = ["8580"],
+                NeedsFilter = true,
+                Loss = 0.14f,
+                Layers =
+                [
+                    new SidFontLayer
+                    {
+                        Chip = "8580",
+                        Genome = new SidFontGenomeData
+                        {
+                            Ad = 0x1A,
+                            Sr = 0x86,
+                            FirstWave = 0x09,
+                            GateTimer = 0x02,
+                            WtRows = [new SidFontWtRow(0x41, 0x00)],
+                        },
+                        Filter = new SidFontFilterData { Enabled = 1, Mode = 0x90, Cutoff = 0x42, Res = 6 },
+                    },
+                ],
+            };
+
+            var soft = PreviewAudioService.ImportOrReplaceFromSidFontTier(
+                tier,
+                "Piano",
+                variantRule: new InstrumentVariantRule { MinVelocity = 1, MaxVelocity = 63 });
+            Assert.NotNull(soft);
+
+            var hard = PreviewAudioService.CloneAsVariant(
+                soft!.Id,
+                new InstrumentVariantRule { MinVelocity = 100, MaxVelocity = 127 });
+            Assert.NotNull(hard);
+
+            var high = PreviewAudioService.ImportOrReplaceFromSidFontTier(
+                tier,
+                "Piano",
+                variantRule: new InstrumentVariantRule { MinPitch = 73, MaxPitch = 127 },
+                attachToGroupId: soft.Id);
+            Assert.NotNull(high);
+
+            Assert.Equal(soft.Id, PreviewAudioService.ResolveVariantInstrumentId(soft.Id, 60, 40, 0.5f, false));
+            Assert.Equal(hard!.Id, PreviewAudioService.ResolveVariantInstrumentId(soft.Id, 60, 115, 0.5f, false));
+            Assert.Equal(high!.Id, PreviewAudioService.ResolveVariantInstrumentId(soft.Id, 80, 80, 0.5f, false));
+
+            var snapshot = PreviewAudioService.GetAllVariantRules();
+            PreviewAudioService.ClearSidInstruments();
+            Assert.Empty(PreviewAudioService.GetAllVariantRules());
+            PreviewAudioService.RestoreVariantRules(snapshot);
+            Assert.Equal(3, PreviewAudioService.GetAllVariantRules().Count);
+        }
+        finally
+        {
+            PreviewAudioService.ClearSidInstruments();
+        }
     }
 }

@@ -708,9 +708,9 @@ public sealed class Stage6QualityAndSovereigntyTests
     [Fact]
     public void CalibrateTrackLoudness_SoloChipResidualMasterVol_Lowers8580OnlyWhenAdsrHitsFloor_AndHonorsNoMasterVolAnd6581()
     {
-        string sf2 = @"C:\C64\SoundFonts\MuseScore_General.sf2";
-        if (!File.Exists(sf2))
-            Assert.Skip($"Missing local SF2 fixture: {sf2}");
+        Assert.SkipWhen(!NativeDsp.IsAvailable(), "NativeDsp unavailable.");
+        using var sf2Fixture = TestSf2Fixture.ResolveOrCreate([33, 48, 50, 87]);
+        string sf2 = sf2Fixture.Path;
 
         var tables = new SongTables();
         // Simple sawtooth wavetable at WT(1)
