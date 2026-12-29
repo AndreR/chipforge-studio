@@ -148,7 +148,7 @@ public sealed class Audio2SidTests : IDisposable
             Accompany = AccompanimentMode.Off,
             Strophes = 1,
             Layering = false,
-        }, logs.Add);
+        }, logs.Add, ct: TestContext.Current.CancellationToken);
 
         Assert.True(File.Exists(res.SngPath));
         Assert.Contains(logs, l => l.Contains("AudioRefs=1m+0d", StringComparison.Ordinal));

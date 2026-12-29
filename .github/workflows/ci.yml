@@ -1,17 +1,72 @@
 name: CI
 
 on:
-  push:
-    branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code_changed: ${{ steps.filter.outputs.code_changed }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+
+      - name: Detect code changes
+        id: filter
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          base_ref="${{ github.base_ref }}"
+          if ! git fetch --no-tags origin "$base_ref"; then
+            echo "Failed to fetch origin/$base_ref; running full CI matrix as safety fallback."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! files=$(git diff --name-only "origin/${base_ref}...HEAD"); then
+            echo "Failed to compute diff against origin/$base_ref; running full CI matrix as safety fallback."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$files" ]; then
+            echo "Empty diff detected; running full CI matrix as safety fallback."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          code_changed=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              *.md|docs/*|.agents/*|.github/ISSUE_TEMPLATE/*|.github/release.yml|LICENSE)
+                ;;
+              *)
+                echo "Code-relevant file changed: $f"
+                code_changed=true
+                break
+                ;;
+            esac
+          done <<< "$files"
+
+          echo "code_changed=${code_changed}" >> "$GITHUB_OUTPUT"
+
   build-and-test:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     strategy:
       fail-fast: false
       matrix:

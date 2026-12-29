@@ -172,8 +172,8 @@
     }
 
     try {
-      // /releases?per_page=10 returns pre-releases too (unlike /releases/latest which returns 404 when only pre-releases exist)
-      const resp = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=10`, {
+      // /releases?per_page=25 returns pre-releases too (unlike /releases/latest which returns 404 when only pre-releases exist)
+      const resp = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=25`, {
         headers: { Accept: "application/vnd.github+json" }
       });
       if (!resp.ok) return;
@@ -181,7 +181,7 @@
       const releases = await resp.json();
       if (!Array.isArray(releases)) return;
 
-      const published = releases.filter((r) => r && !r.draft && r.tag_name);
+      const published = releases.filter((r) => r && !r.draft && r.tag_name && !/^sidfont-assets-/i.test(r.tag_name));
       const data = published.find((r) => !r.prerelease) || published[0];
       if (!data) return;
 

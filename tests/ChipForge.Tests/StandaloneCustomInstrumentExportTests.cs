@@ -440,10 +440,12 @@ public sealed class StandaloneCustomInstrumentExportTests
 
             var opts = new ConversionOptions();
             ProjectArchive.ApplyToOptions(loaded, opts);
-            Assert.NotNull(opts.CustomInstruments);
-            var entry = Assert.Single(opts.CustomInstruments!.Entries);
+            var customIns = opts.CustomInstruments;
+            Assert.NotNull(customIns);
+            var entry = Assert.Single(customIns.Entries);
+            Assert.NotNull(imported);
             Assert.Equal(imported.Id, entry.Id);
-            Assert.Equal("ArchiveLead", entry.Effective.Def.Name);
+            Assert.Equal("ArchiveLead", entry.Effective!.Def.Name);
         }
         finally
         {
@@ -659,6 +661,7 @@ public sealed class StandaloneCustomInstrumentExportTests
                 genome: new SidFontGenomeData { Ad = 0x19, Sr = 0xA6, GateTimer = 0x02, FirstWave = 0x41 },
                 filter: new SidFontFilterData());
 
+            Assert.NotNull(imported);
             var standaloneOpts = new ConversionOptions
             {
                 NumSids = 1,
@@ -733,7 +736,7 @@ public sealed class StandaloneCustomInstrumentExportTests
                 customFilt.FtL[1] = 0x00;
                 customFilt.FtR[1] = 0x6A;
             }
-            PreviewAudioService.SetInstrumentFilter(imported.Id, customFilt);
+            PreviewAudioService.SetInstrumentFilter(imported!.Id, customFilt);
 
             var exported = PreviewAudioService.ExportProjectInstruments();
             PreviewAudioService.ResetInstrumentCustomizations();
@@ -757,6 +760,7 @@ public sealed class StandaloneCustomInstrumentExportTests
             PreviewAudioService.ClearSidInstruments();
             PreviewAudioService.RestoreProjectInstruments(exportedWithUntouched);
 
+            Assert.NotNull(untouched);
             var untouchedFilt = PreviewAudioService.GetInstrumentFilter(untouched.Id);
             Assert.Equal((byte)0, untouchedFilt.FiltEnabled);
             Assert.Equal(Gt2Constants.FilterLp, untouchedFilt.FiltMode);

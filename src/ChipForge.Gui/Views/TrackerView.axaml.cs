@@ -178,11 +178,7 @@ public partial class TrackerView : UserControl
         TrackerGrid.CommandPaletteRequested += OpenCommandPaletteFromUi;
         TrackerGrid.FindReplaceRequested += OpenFindReplaceFromUi;
         TrackerGrid.ShortcutsHelpRequested += () => _vm?.Tracker.ToggleShortcutsHelp();
-        TrackerGrid.PlayFromCursorRequested += async () =>
-        {
-            if (_vm is not null)
-                await RunSafeAsync(() => _vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
-        };
+        TrackerGrid.PlayFromCursorRequested += () => _vm.RunSafe(vm => vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
         TrackerGrid.LoopFocusedPatternRequested += () => _vm?.Tracker.LoopFocusedPattern();
 
         TrackerGrid.RowSeekRequested += row =>
@@ -195,17 +191,9 @@ public partial class TrackerView : UserControl
             _vm?.Tracker.OpenInstrumentInSynth(instId);
         };
 
-        TrackerGrid.VoiceMuteToggled += async ch =>
-        {
-            if (_vm is not null)
-                await RunSafeAsync(() => _vm.Tracker.ToggleVoiceMuteAsync(ch), "VoiceMute");
-        };
+        TrackerGrid.VoiceMuteToggled += ch => _vm.RunSafe(vm => vm.Tracker.ToggleVoiceMuteAsync(ch), "VoiceMute");
 
-        TrackerGrid.VoiceSoloToggled += async ch =>
-        {
-            if (_vm is not null)
-                await RunSafeAsync(() => _vm.Tracker.SoloVoiceAsync(ch), "VoiceSolo");
-        };
+        TrackerGrid.VoiceSoloToggled += ch => _vm.RunSafe(vm => vm.Tracker.SoloVoiceAsync(ch), "VoiceSolo");
 
         OrderMatrix.OrderCellClicked += (ch, entry) =>
         {
@@ -465,32 +453,16 @@ public partial class TrackerView : UserControl
         }
     }
 
-    private async Task RunSafeAsync(Func<Task> action, string context)
-    {
-        try
-        {
-            await action();
-        }
-        catch (Exception ex)
-        {
-            _vm?.Log.Append($"ERROR ({context}): {ex.Message}");
-        }
-    }
+    private void OnRenderSnapshotClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.Tracker.EnsureSnapshotAsync(), "RenderSnapshot");
 
-    private async void OnRenderSnapshotClick(object? sender, RoutedEventArgs e)
+    private void OnNewStandaloneSongClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is not null)
-            await RunSafeAsync(() => _vm.Tracker.EnsureSnapshotAsync(), "RenderSnapshot");
-    }
-
-    private async void OnNewStandaloneSongClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is null) return;
-        await RunSafeAsync(async () =>
+        _vm.RunSafe(async vm =>
         {
-            if (!await _vm.Actions.ConfirmReplaceActiveAsync()) return;
-            await _vm.Tracker.CreateNewStandaloneSongAsync();
-            _vm.Session.ClearDirty();
+            if (!await vm.Actions.ConfirmReplaceActiveAsync()) return;
+            await vm.Tracker.CreateNewStandaloneSongAsync();
+            vm.Session.ClearDirty();
             TrackerGrid.Focus();
         }, "NewStandaloneSong");
     }
@@ -502,11 +474,11 @@ public partial class TrackerView : UserControl
         _subtuneOpInFlight = true;
         try
         {
-            await RunSafeAsync(async () =>
+            await TaskExtensions.RunSafeAsync(async () =>
             {
                 await action();
                 TrackerGrid.Focus();
-            }, context);
+            }, context, _vm);
         }
         finally
         {
@@ -514,9 +486,9 @@ public partial class TrackerView : UserControl
         }
     }
 
-    private async void OnAddSubtuneClick(object? sender, RoutedEventArgs e)
+    private void OnAddSubtuneClick(object? sender, RoutedEventArgs e)
     {
-        await RunSubtuneOpAsync(() => _vm!.Tracker.AddNewSubtuneAsync(), "AddSubtune");
+        TaskExtensions.RunUiSafe(() => RunSubtuneOpAsync(() => _vm!.Tracker.AddNewSubtuneAsync(), "AddSubtune"), "AddSubtune", _vm);
     }
 
     private void BeginRenameSubtuneFromUi()
@@ -564,86 +536,68 @@ public partial class TrackerView : UserControl
         _vm.Tracker.CommitRenameSubtune(SubtuneRenameBox.Text);
     }
 
-    private async void OnCloneSubtuneClick(object? sender, RoutedEventArgs e)
-    {
-        await RunSubtuneOpAsync(() => _vm!.Tracker.CloneCurrentSubtuneAsync(), "CloneSubtune");
-    }
+    private void OnCloneSubtuneClick(object? sender, RoutedEventArgs e)
+        => TaskExtensions.RunUiSafe(() => RunSubtuneOpAsync(() => _vm!.Tracker.CloneCurrentSubtuneAsync(), "CloneSubtune"), "CloneSubtune", _vm);
 
-    private async void OnDeleteSubtuneClick(object? sender, RoutedEventArgs e)
-    {
-        await RunSubtuneOpAsync(() => _vm!.Tracker.DeleteCurrentSubtuneAsync(), "DeleteSubtune");
-    }
+    private void OnDeleteSubtuneClick(object? sender, RoutedEventArgs e)
+        => TaskExtensions.RunUiSafe(() => RunSubtuneOpAsync(() => _vm!.Tracker.DeleteCurrentSubtuneAsync(), "DeleteSubtune"), "DeleteSubtune", _vm);
 
-    private async void OnMoveSubtuneUpClick(object? sender, RoutedEventArgs e)
-    {
-        await RunSubtuneOpAsync(() => _vm!.Tracker.MoveCurrentSubtuneAsync(-1), "MoveSubtuneUp");
-    }
+    private void OnMoveSubtuneUpClick(object? sender, RoutedEventArgs e)
+        => TaskExtensions.RunUiSafe(() => RunSubtuneOpAsync(() => _vm!.Tracker.MoveCurrentSubtuneAsync(-1), "MoveSubtuneUp"), "MoveSubtuneUp", _vm);
 
-    private async void OnMoveSubtuneDownClick(object? sender, RoutedEventArgs e)
-    {
-        await RunSubtuneOpAsync(() => _vm!.Tracker.MoveCurrentSubtuneAsync(+1), "MoveSubtuneDown");
-    }
+    private void OnMoveSubtuneDownClick(object? sender, RoutedEventArgs e)
+        => TaskExtensions.RunUiSafe(() => RunSubtuneOpAsync(() => _vm!.Tracker.MoveCurrentSubtuneAsync(+1), "MoveSubtuneDown"), "MoveSubtuneDown", _vm);
 
-    private async void OnSongTemplateClick(object? sender, RoutedEventArgs e)
+    private void OnSongTemplateClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null || sender is not MenuItem { Tag: string tpl }) return;
-        await RunSafeAsync(async () =>
+        if (sender is not MenuItem { Tag: string tpl }) return;
+        _vm.RunSafe(async vm =>
         {
-            if (!await _vm.Actions.ConfirmReplaceActiveAsync()) return;
-            await _vm.Tracker.ApplySongTemplateAsync(tpl);
+            if (!await vm.Actions.ConfirmReplaceActiveAsync()) return;
+            await vm.Tracker.ApplySongTemplateAsync(tpl);
             TrackerGrid.Focus();
         }, "ApplyTemplate");
     }
 
-    private async void OnRestoreAutoSaveClick(object? sender, RoutedEventArgs e)
+    private void OnRestoreAutoSaveClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null) return;
-        await RunSafeAsync(async () =>
+        _vm.RunSafe(async vm =>
         {
-            if (!_vm.Session.HasAutoSaveRecovery)
+            if (!vm.Session.HasAutoSaveRecovery)
             {
-                _vm.Log.Append(Loc.Instance["TrackerNoAutoSave"]);
+                vm.Log.Append(Loc.Instance["TrackerNoAutoSave"]);
                 TrackerGrid.Focus();
                 return;
             }
-            if (!await _vm.Actions.ConfirmReplaceActiveAsync()) return;
-            if (_vm.Session.TryRestoreAutoSave())
+            if (!await vm.Actions.ConfirmReplaceActiveAsync()) return;
+            if (vm.Session.TryRestoreAutoSave())
             {
-                _vm.Session.MarkDirty();
-                if (!_vm.Preview.IsSidPreview && _vm.Session.HasActiveSong)
-                    await _vm.Preview.SetSourceAsync(true, triggerRender: false);
-                await _vm.Preview.RenderAndLoadAsync(0, false);
-                _vm.Tracker.RefreshFromPreview();
-                _vm.Log.Append(Loc.Instance["TrackerAutoSaveRestored"]);
-                _vm.ShowToast(Loc.Instance["TrackerAutoSaveRestored"]);
+                vm.Session.MarkDirty();
+                if (!vm.Preview.IsSidPreview && vm.Session.HasActiveSong)
+                    await vm.Preview.SetSourceAsync(true, triggerRender: false);
+                await vm.Preview.RenderAndLoadAsync(0, false);
+                vm.Tracker.RefreshFromPreview();
+                vm.Log.Append(Loc.Instance["TrackerAutoSaveRestored"]);
+                vm.ShowToast(Loc.Instance["TrackerAutoSaveRestored"]);
             }
             else
             {
-                _vm.Log.Append(Loc.Instance["TrackerNoAutoSave"]);
+                vm.Log.Append(Loc.Instance["TrackerNoAutoSave"]);
             }
             TrackerGrid.Focus();
         }, "RestoreAutoSave");
     }
 
-    private async void OnBpmDownClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null)
-            await RunSafeAsync(() => _vm.Tracker.AdjustStandaloneBpmAsync(-5.0), "BpmDown");
-    }
+    private void OnBpmDownClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.Tracker.AdjustStandaloneBpmAsync(-5.0), "BpmDown");
 
-    private async void OnBpmUpClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null)
-            await RunSafeAsync(() => _vm.Tracker.AdjustStandaloneBpmAsync(+5.0), "BpmUp");
-    }
+    private void OnBpmUpClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.Tracker.AdjustStandaloneBpmAsync(+5.0), "BpmUp");
 
-    private async void OnAddBarsClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null)
-            await RunSafeAsync(() => _vm.Tracker.AddStandaloneBarsAsync(4), "AddBars");
-    }
+    private void OnAddBarsClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.Tracker.AddStandaloneBarsAsync(4), "AddBars");
 
-    private async void OnCycleMeterClick(object? sender, RoutedEventArgs e)
+    private void OnCycleMeterClick(object? sender, RoutedEventArgs e)
     {
         if (_vm?.Session.StandaloneSong is not { } s) return;
         var (n, d) = (s.TsNum, s.TsDen) switch
@@ -652,11 +606,11 @@ public partial class TrackerView : UserControl
             (3, 4) => (6, 8),
             _ => (4, 4),
         };
-        await RunSafeAsync(() => _vm.Tracker.SetStandaloneMeterAsync(n, d), "CycleMeter");
+        _vm.RunSafe(vm => vm.Tracker.SetStandaloneMeterAsync(n, d), "CycleMeter");
     }
 
-    private async void OnImportSngClick(object? sender, RoutedEventArgs e)
-        => await RunSafeAsync(ImportSngInteractiveAsync, "ImportSng");
+    private void OnImportSngClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(_ => ImportSngInteractiveAsync(), "ImportSng");
 
     private async Task ImportSngInteractiveAsync()
     {
@@ -665,11 +619,8 @@ public partial class TrackerView : UserControl
         TrackerGrid.Focus();
     }
 
-    private async void OnPlayFromCursorClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null)
-            await RunSafeAsync(() => _vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
-    }
+    private void OnPlayFromCursorClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
 
     private void OnFxPresetClick(object? sender, RoutedEventArgs e)
     {
@@ -772,11 +723,8 @@ public partial class TrackerView : UserControl
         OrderMatrix.Focus();
     }
 
-    private async void OnOptimizePatternsClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null)
-            await RunSafeAsync(() => _vm.Tracker.OptimizeAndDeduplicatePatternsAsync(), "OptimizePatterns");
-    }
+    private void OnOptimizePatternsClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(vm => vm.Tracker.OptimizeAndDeduplicatePatternsAsync(), "OptimizePatterns");
 
     private void OnAuditionInstClick(object? sender, RoutedEventArgs e)
     {
@@ -802,10 +750,9 @@ public partial class TrackerView : UserControl
         TrackerGrid.Focus();
     }
 
-    private async void OnExportBankClick(object? sender, RoutedEventArgs e)
+    private void OnExportBankClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null) return;
-        await RunSafeAsync(async () =>
+        _vm.RunSafe(async vm =>
         {
             var top = TopLevel.GetTopLevel(this);
             if (top is null) return;
@@ -819,16 +766,15 @@ public partial class TrackerView : UserControl
             var path = file?.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path))
             {
-                _vm.Tracker.ExportInstrumentBank(path);
-                _vm.Log.Append(Loc.Format("TrackerExportBankOk", path));
+                vm.Tracker.ExportInstrumentBank(path);
+                vm.Log.Append(Loc.Format("TrackerExportBankOk", path));
             }
         }, "ExportBank");
     }
 
-    private async void OnImportBankClick(object? sender, RoutedEventArgs e)
+    private void OnImportBankClick(object? sender, RoutedEventArgs e)
     {
-        if (_vm is null) return;
-        await RunSafeAsync(async () =>
+        _vm.RunSafe(async vm =>
         {
             var top = TopLevel.GetTopLevel(this);
             if (top is null) return;
@@ -841,14 +787,14 @@ public partial class TrackerView : UserControl
             var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
             if (!string.IsNullOrWhiteSpace(path))
             {
-                int count = _vm.Tracker.ImportInstrumentBank(path);
-                _vm.Log.Append(Loc.Format("TrackerImportBankOk", count));
+                int count = vm.Tracker.ImportInstrumentBank(path);
+                vm.Log.Append(Loc.Format("TrackerImportBankOk", count));
             }
         }, "ImportBank");
     }
 
-    private async void OnStreamU64Click(object? sender, RoutedEventArgs e)
-        => await RunSafeAsync(StreamU64InteractiveAsync, "StreamU64");
+    private void OnStreamU64Click(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(_ => StreamU64InteractiveAsync(), "StreamU64");
 
     private async Task StreamU64InteractiveAsync()
     {
@@ -857,8 +803,8 @@ public partial class TrackerView : UserControl
         _vm.Log.Append($"[U64] {msg}");
     }
 
-    private async void OnExportMidiClick(object? sender, RoutedEventArgs e)
-        => await RunSafeAsync(ExportMidiInteractiveAsync, "ExportMidi");
+    private void OnExportMidiClick(object? sender, RoutedEventArgs e)
+        => _vm.RunSafe(_ => ExportMidiInteractiveAsync(), "ExportMidi");
 
     private async Task ExportMidiInteractiveAsync()
     {
@@ -1025,7 +971,7 @@ public partial class TrackerView : UserControl
         if (e.Key is Key.F6 or Key.F7 && !ctrl && !alt)
         {
             e.Handled = true;
-            _ = RunSafeAsync(() => _vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
+            _vm.RunSafe(vm => vm.Tracker.PlayFromCursorAsync(), "PlayFromCursor");
             return;
         }
         if (e.Key == Key.F8 && !ctrl && !alt)
@@ -1094,7 +1040,7 @@ public partial class TrackerView : UserControl
         TrackerGrid.Focus();
     }
 
-    private async void OnCommandSearchBoxKeyDown(object? sender, KeyEventArgs e)
+    private void OnCommandSearchBoxKeyDown(object? sender, KeyEventArgs e)
     {
         if (_vm is null) return;
         if (e.Key == Key.Escape)
@@ -1109,15 +1055,15 @@ public partial class TrackerView : UserControl
             if (_vm.Tracker.FilteredCommands.Count > 0)
             {
                 string id = _vm.Tracker.FilteredCommands[0].Id;
-                await RunSafeAsync(() => ExecutePaletteCommandAsync(id), "CommandPalette");
+                _vm.RunSafe(_ => ExecutePaletteCommandAsync(id), "CommandPalette");
             }
         }
     }
 
-    private async void OnCommandPaletteItemClick(object? sender, RoutedEventArgs e)
+    private void OnCommandPaletteItemClick(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string id })
-            await RunSafeAsync(() => ExecutePaletteCommandAsync(id), "CommandPalette");
+            _vm.RunSafe(_ => ExecutePaletteCommandAsync(id), "CommandPalette");
     }
 
     private async Task ExecutePaletteCommandAsync(string id)

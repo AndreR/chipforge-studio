@@ -94,9 +94,10 @@ public static class SidFontSyncCommand
         };
 
         bool force = ap.HasFlag("force");
+        int workers = Math.Clamp(ap.GetInt("workers", Math.Max(1, Environment.ProcessorCount)), 1, Math.Max(1, Environment.ProcessorCount));
         Console.WriteLine(
             $"Syncing '{resolvedBaseProfile}' ({sourceMs}x) -> '{resolvedTargetProfile}' ({targetMs}x) " +
-            $"[mode={(isDownscale ? "higher->lower" : "lower->higher")}, force={force}, eval={(reevaluator is not null)}]...");
+            $"[mode={(isDownscale ? "higher->lower" : "lower->higher")}, force={force}, eval={(reevaluator is not null)}, workers={workers}]...");
 
         SidFontCascadeSyncResult result = isDownscale
             ? SidFontCascadeSync.SyncFromHigherMultispeed(
@@ -104,13 +105,15 @@ public static class SidFontSyncCommand
                 targetFont,
                 reevaluator!,
                 forceReimport: force,
-                onProgress: onProgress)
+                onProgress: onProgress,
+                maxDegreeOfParallelism: workers)
             : SidFontCascadeSync.SyncFromLowerMultispeed(
                 baseFont,
                 targetFont,
                 reevaluator,
                 forceReimport: force,
-                onProgress: onProgress);
+                onProgress: onProgress,
+                maxDegreeOfParallelism: workers);
 
         SidFontArchive.Save(outPath!, result.File);
 

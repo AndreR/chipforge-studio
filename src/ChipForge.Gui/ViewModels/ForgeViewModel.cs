@@ -938,7 +938,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                 IsTargetArchiveExisting = true;
                 OnPropertyChanged(nameof(CanEditMultispeed));
                 RefreshTargetPackOptions();
-                if (IsDiscoverMode) RefreshDiscoverBucketsFromDisk();
+                if (IsDiscoverMode) RefreshDiscoverBucketsFromDiskAsync().FireAndForget(msg => LastLogLine = msg, "DiscoverBuckets");
                 return;
             }
             catch
@@ -949,7 +949,7 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         IsTargetArchiveExisting = false;
         OnPropertyChanged(nameof(CanEditMultispeed));
         RefreshTargetPackOptions();
-        if (IsDiscoverMode) RefreshDiscoverBucketsFromDisk();
+        if (IsDiscoverMode) RefreshDiscoverBucketsFromDiskAsync().FireAndForget(msg => LastLogLine = msg, "DiscoverBuckets");
     }
 
     private void RefreshTargetPackOptions()
@@ -1125,11 +1125,11 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowClusterMap));
         OnPropertyChanged(nameof(ShowAuditView));
         OnPropertyChanged(nameof(ShowDiscoverOverview));
-        if (value) RefreshDiscoverBucketsFromDisk();
+        if (value) RefreshDiscoverBucketsFromDiskAsync().FireAndForget(msg => LastLogLine = msg, "DiscoverBuckets");
         UpdateFilterPreview();
     }
 
-    private async void RefreshDiscoverBucketsFromDisk()
+    private async Task RefreshDiscoverBucketsFromDiskAsync()
     {
         long seq = ++_discoverDiskSeq;
         if (string.IsNullOrWhiteSpace(OutputPath))
@@ -2068,6 +2068,19 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     : Loc.Format("ForgeRunDoneSummary", summary.ComputedCells, summary.SkippedCells, summary.ElapsedSec);
                 LastRunSummary = BuildRunSummary(summary);
                 ShowRunSummary = true;
+#if DEBUG
+                if (!summary.Cancelled && !string.IsNullOrWhiteSpace(options.OutputPath) && File.Exists(options.OutputPath))
+                {
+                    string builtOutPath = options.OutputPath;
+                    string? devUnpackWarn = await Task.Run(() =>
+                    {
+                        var builtFile = SidFontArchive.Load(builtOutPath, loadAllProfiles: true);
+                        return TryAutoUnpackDevSidFont(builtOutPath, builtFile);
+                    });
+                    if (!string.IsNullOrWhiteSpace(devUnpackWarn))
+                        LastLogLine = devUnpackWarn;
+                }
+#endif
             }
         }
         catch (OperationCanceledException)
@@ -2204,7 +2217,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         CompletedCount = done;
                         ProgressPercent = total > 0 ? 100.0 * done / total : 0.0;
                         LastLogLine = $"{done}/{total} · {entryName}";
-                    }));
+                    }),
+                    maxDegreeOfParallelism: Math.Max(1, Workers));
                 SidFontArchive.Save(outPath, syncResult.File);
 #if DEBUG
                 devUnpackWarn = TryAutoUnpackDevSidFont(outPath, syncResult.File);
@@ -2336,7 +2350,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         CompletedCount = done;
                         ProgressPercent = total > 0 ? 100.0 * done / total : 0.0;
                         LastLogLine = $"{done}/{total} · {entryName}";
-                    }));
+                    }),
+                    maxDegreeOfParallelism: Math.Max(1, Workers));
                 SidFontArchive.Save(outPath, syncResult.File);
 #if DEBUG
                 devUnpackWarn = TryAutoUnpackDevSidFont(outPath, syncResult.File);

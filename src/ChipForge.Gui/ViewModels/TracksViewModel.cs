@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
@@ -126,7 +128,7 @@ public sealed partial class TrackVm : ObservableObject
 }
 
 /// <summary>View model of the "Tracks" workspace.</summary>
-public sealed partial class TracksViewModel : ObservableObject
+public sealed partial class TracksViewModel : ObservableObject, IDisposable
 {
     private readonly ProjectSession _session;
     private readonly PreviewController _preview;
@@ -135,41 +137,63 @@ public sealed partial class TracksViewModel : ObservableObject
     {
         _session = session;
         _preview = preview;
-        _session.MidiLoaded += () => Rebuild();
-        _session.OptionsChanged += () => { foreach (var t in Tracks) t.RefreshState(); };
-        _session.TracksChanged += () =>
-        {
-            if (!_editing) Rebuild();
-        };
-        _preview.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(PreviewController.PlayingTrackIndex))
-                foreach (var t in Tracks) t.IsAuditioning = _preview.PlayingTrackIndex == t.TrackIndex;
-        };
-        Loc.Instance.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName is not (null or "" or "Item[]"))
-                return;
-            string[] nextRoles =
-            [
-                Loc.Instance["RoleAuto"], Loc.Instance["RoleLead"], Loc.Instance["RoleBass"],
-                Loc.Instance["RoleAccompaniment"], Loc.Instance["RolePercussion"],
-            ];
-            for (int i = 0; i < nextRoles.Length && i < RoleNames.Count; i++)
-            {
-                if (RoleNames[i] != nextRoles[i])
-                    RoleNames[i] = nextRoles[i];
-            }
-            foreach (var t in Tracks) t.RefreshState();
-            OnPropertyChanged(nameof(Summary));
-            OnPropertyChanged(nameof(ComboFromSelectionButtonText));
-            if (IsPickingSidFont)
-            {
-                OnPropertyChanged(nameof(PickerTitle));
-                OnPropertyChanged(nameof(AssignButtonText));
-            }
-        };
+        _session.MidiLoaded += OnSessionMidiLoaded;
+        _session.OptionsChanged += OnSessionOptionsChanged;
+        _session.TracksChanged += OnSessionTracksChanged;
+        _preview.PropertyChanged += OnPreviewPropertyChanged;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
         Rebuild();
+    }
+
+    private void OnSessionMidiLoaded() => Rebuild();
+
+    private void OnSessionOptionsChanged()
+    {
+        foreach (var t in Tracks) t.RefreshState();
+    }
+
+    private void OnSessionTracksChanged()
+    {
+        if (!_editing) Rebuild();
+    }
+
+    private void OnPreviewPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(PreviewController.PlayingTrackIndex))
+            foreach (var t in Tracks) t.IsAuditioning = _preview.PlayingTrackIndex == t.TrackIndex;
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+        string[] nextRoles =
+        [
+            Loc.Instance["RoleAuto"], Loc.Instance["RoleLead"], Loc.Instance["RoleBass"],
+            Loc.Instance["RoleAccompaniment"], Loc.Instance["RolePercussion"],
+        ];
+        for (int i = 0; i < nextRoles.Length && i < RoleNames.Count; i++)
+        {
+            if (RoleNames[i] != nextRoles[i])
+                RoleNames[i] = nextRoles[i];
+        }
+        foreach (var t in Tracks) t.RefreshState();
+        OnPropertyChanged(nameof(Summary));
+        OnPropertyChanged(nameof(ComboFromSelectionButtonText));
+        if (IsPickingSidFont)
+        {
+            OnPropertyChanged(nameof(PickerTitle));
+            OnPropertyChanged(nameof(AssignButtonText));
+        }
+    }
+
+    public void Dispose()
+    {
+        _session.MidiLoaded -= OnSessionMidiLoaded;
+        _session.OptionsChanged -= OnSessionOptionsChanged;
+        _session.TracksChanged -= OnSessionTracksChanged;
+        _preview.PropertyChanged -= OnPreviewPropertyChanged;
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
     }
 
     private bool _editing;
@@ -484,7 +508,7 @@ public sealed partial class TracksViewModel : ObservableObject
         });
     }
 
-    public async void Audition(TrackVm track)
+    public async Task Audition(TrackVm track)
     {
         try { await _preview.ToggleTrackAuditionAsync(track.TrackIndex); }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Track audition failed: {ex.Message}"); }

@@ -453,8 +453,10 @@ public sealed class RegressionWp7Tests : IDisposable
         Assert.Single(entry.Cells[0].Tiers);
         var tier = entry.Cells[0].Tiers[0];
         Assert.Equal(2, tier.Layers.Count);
-        Assert.Equal((byte)0x09, tier.Layers[0].Genome.Ad);
-        Assert.Equal((byte)0x0A, tier.Layers[1].Genome.Ad);
+        Assert.NotNull(tier.Layers[0].Genome);
+        Assert.NotNull(tier.Layers[1].Genome);
+        Assert.Equal((byte)0x09, tier.Layers[0].Genome!.Ad);
+        Assert.Equal((byte)0x0A, tier.Layers[1].Genome!.Ad);
         Assert.Equal(7f, tier.Layers[1].DetuneCents);
         Assert.Equal((byte)12, tier.Layers[1].LayerVol);
     }

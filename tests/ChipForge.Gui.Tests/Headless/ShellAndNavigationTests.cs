@@ -948,4 +948,109 @@ public sealed class ShellAndNavigationTests
             Dispatcher.UIThread.RunJobs();
         }
     }
+
+    [AvaloniaFact]
+    public void Lifecycle_HeaderBarAndMainWindow_UnsubscribeLocForgeAndProgressOnClose()
+    {
+        using var _ = new SettingsBackupScope();
+        static Delegate[] GetEventTargets(object target, string fieldName)
+        {
+            System.Reflection.FieldInfo? field = null;
+            for (var t = target.GetType(); t is not null; t = t.BaseType)
+            {
+                field = t.GetField(
+                    fieldName,
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly);
+                if (field is not null)
+                    break;
+            }
+            Assert.NotNull(field);
+            return (field.GetValue(target) as MulticastDelegate)?.GetInvocationList() ?? [];
+        }
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            var headerBar = win.GetVisualDescendants().OfType<HeaderBar>().Single();
+
+            int countBeforeRebind = GetEventTargets(Loc.Instance, "PropertyChanged").Length;
+            for (int i = 0; i < 4; i++)
+            {
+                headerBar.DataContext = null;
+                headerBar.DataContext = vm;
+            }
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(countBeforeRebind, GetEventTargets(Loc.Instance, "PropertyChanged").Length);
+
+            Assert.Contains(win, GetEventTargets(vm.Forge, "PropertyChanged").Select(d => d.Target));
+            Assert.Contains(win, GetEventTargets(vm.Forge, "OpenWindowRequested").Select(d => d.Target));
+            Assert.Contains(win, GetEventTargets(vm.Progress, "PropertyChanged").Select(d => d.Target));
+            Assert.Contains(win, GetEventTargets(vm.Preview, "PropertyChanged").Select(d => d.Target));
+
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+
+            object[] leakedTargets =
+            [
+                win,
+                headerBar,
+                vm,
+                vm.Conversion,
+                vm.Tracks,
+                vm.Arrangement,
+                vm.Forge,
+                vm.SidFont,
+                vm.Synth,
+                vm.Tracker,
+                vm.Session,
+            ];
+            var remainingLocTargets = GetEventTargets(Loc.Instance, "PropertyChanged")
+                .Select(d => d.Target)
+                .Where(t => t is not null)
+                .ToArray();
+            foreach (object obj in leakedTargets)
+                Assert.DoesNotContain(obj, remainingLocTargets);
+
+            Assert.DoesNotContain(win, GetEventTargets(vm.Forge, "PropertyChanged").Select(d => d.Target));
+            Assert.DoesNotContain(win, GetEventTargets(vm.Forge, "OpenWindowRequested").Select(d => d.Target));
+            Assert.DoesNotContain(win, GetEventTargets(vm.Progress, "PropertyChanged").Select(d => d.Target));
+            Assert.DoesNotContain(win, GetEventTargets(vm.Preview, "PropertyChanged").Select(d => d.Target));
+        }
+        finally
+        {
+            PreviewAudioService.Stop();
+            PreviewAudioService.ResetInstrumentCustomizations();
+            PreviewAudioService.ClearSidInstruments();
+            if (win.IsVisible)
+            {
+                win.ViewModel.Session.ClearDirty();
+                win.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public void TaskExtensions_RunSafe_CatchesAsyncExceptionsAndLogsError()
+    {
+        using var _ = new SettingsBackupScope();
+        var vm = new MainViewModel();
+        try
+        {
+            vm.RunSafe(_ => Task.FromException(new InvalidOperationException("boom")), "TestOp", showToast: true);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Contains(vm.Log.Visible, line => line.Text.Contains("[TestOp] ERROR: boom", StringComparison.Ordinal));
+            Assert.True(vm.IsToastVisible);
+        }
+        finally
+        {
+            vm.Shutdown();
+        }
+    }
 }

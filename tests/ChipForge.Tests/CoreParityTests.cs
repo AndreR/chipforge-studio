@@ -101,7 +101,7 @@ public class CoreParityTests
                     Accompany = style == "none" ? AccompanimentMode.Off : AccompanimentMode.On,
                     AccompanyStyle = style,
                     FidelityReport = true,
-                });
+                }, ct: TestContext.Current.CancellationToken);
 
                 Assert.True(File.Exists(res.SngPath));
                 byte[] bytes = File.ReadAllBytes(res.SngPath);
@@ -122,7 +122,7 @@ public class CoreParityTests
                     SidModel = SidChipModel.Mos8580,
                     Accompany = AccompanimentMode.On,
                     AccompanyStyle = "discantus",
-                });
+                }, ct: TestContext.Current.CancellationToken);
                 Assert.True(File.Exists(resM.SngPath));
                 Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(resM.SngPath), 0, 4));
             }

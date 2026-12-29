@@ -492,3 +492,64 @@ fn test_canonicalize_dead_vibrato_and_max_rendered_frames() {
     canonicalize_dead_vibrato(&mut g_leftover, max_nf);
     assert_eq!((g_leftover.has_vib, g_leftover.vibdelay, g_leftover.vib_cmp, g_leftover.vib_shift), (0, 0, 0, 0));
 }
+
+#[test]
+fn test_physical_vibrato_to_gt2_invariants() {
+    for ms in [0i32, 1, 2, 4] {
+        for &hz in &[1.5f32, 2.5, 4.0, 5.5, 7.0, 9.0, 12.0] {
+            for &depth in &[6.0f32, 15.0, 30.0, 50.0, 75.0, 95.0] {
+                let (vc, vs) = super::eval::physical_vibrato_to_gt2(hz, depth, ms);
+                assert_eq!(vc & 1, 0, "vib_cmp must be even (ms={ms}, hz={hz}, depth={depth}, vc={vc})");
+                assert!((2..=0x7E).contains(&vc), "vib_cmp out of range: {vc}");
+                assert!((2..=7).contains(&vs), "vib_shift out of range: {vs}");
+                let (_rec_hz, rec_depth) = super::eval::gt2_to_physical_vibrato(vc, vs, ms);
+                assert!(
+                    rec_depth <= 135.0,
+                    "4x/2x/1x depth blowup detected: ms={ms}, hz={hz}, depth={depth} -> vc={vc}, vs={vs}, rec_depth={rec_depth:.1}ct"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_full_span_roughness_detects_release_tail_flicker() {
+    let sr = 24000u32;
+    let gate_sec = 0.18f64;
+    let total_sec = 0.55f64;
+    let renderer = FastGt2SidRenderer::new(sr, false, 4);
+
+    let mut clean = SidGenome::default();
+    clean.ad = 0x18;
+    clean.sr = 0x8A;
+    clean.firstwave = 0x41;
+    clean.wt_len = 1;
+    clean.wt_wave[0] = 0x41;
+    clean.wt_note[0] = 0x00;
+    clean.wt_loop = 0;
+
+    let mut flicker = clean;
+    flicker.wt_len = 2;
+    flicker.wt_wave[0] = 0x41;
+    flicker.wt_note[0] = 0x00;
+    flicker.wt_wave[1] = 0x71;
+    flicker.wt_note[1] = 0x00;
+    flicker.wt_loop = 0;
+
+    let (w_clean, _) = renderer.synthesize_genome_with_len_exact_ex(
+        &clean, 60, gate_sec, 1.0, 1, None, true, false, None, Some(total_sec),
+    );
+    let (w_flicker, _) = renderer.synthesize_genome_with_len_exact_ex(
+        &flicker, 60, gate_sec, 1.0, 1, None, true, false, None, Some(total_sec),
+    );
+
+    let f_clean = compute_audio_features(&w_clean, sr, 60, Some(gate_sec), 1.0);
+    let f_flicker = compute_audio_features(&w_flicker, sr, 60, Some(gate_sec), 1.0);
+
+    assert!(
+        f_flicker.spec_roughness > f_clean.spec_roughness,
+        "Expected 0x41<->0x71 flicker loop to increase full-span spec_roughness (clean={:.4}, flicker={:.4})",
+        f_clean.spec_roughness,
+        f_flicker.spec_roughness
+    );
+}

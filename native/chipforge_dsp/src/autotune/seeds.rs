@@ -920,12 +920,12 @@ pub fn generate_random_genome(
                 let d_t = ((rng.random_range(1..=8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
                 wt.push((d_t, 0x80));
             }
-            if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() + 1 <= max_wt_cap && rng.random_bool(0.45) {
+            if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() < max_wt_cap && rng.random_bool(0.45) {
                 let safe_max_s = safe_setsr_max_s(s);
                 let s_low = rng.random_range(1u8..=safe_max_s.max(1u8));
                 let r_cmd = rng.random_range(0u8..=15u8);
                 wt.push((0xF6, (s_low << 4) | r_cmd));
-            } else if wt.len() + 1 <= max_wt_cap {
+            } else if wt.len() < max_wt_cap {
                 let w = wave_pool[rng.random_range(0..wave_pool.len())];
                 wt.push((w, 0x00));
             }
@@ -955,10 +955,13 @@ pub fn generate_random_genome(
     if can_long_fx && rng.random_bool(0.45) {
         g.has_vib = 1;
         g.vibdelay = ((rng.random_range(8..=24) as f64 * ms_scale).round() as i32).clamp(2, 220) as u8;
-        let base_cmp = [2u8, 4, 6, 8][rng.random_range(0..4)];
-        g.vib_cmp = (((base_cmp as f64 * ms_scale).round() as i32) & 0xFE).clamp(2, 0x7E) as u8;
-        let shift_add = (ms_scale.max(1.0).log2().round() as i32).max(0);
-        g.vib_shift = (rng.random_range(4i32..=6i32) + shift_add).clamp(2, 7) as u8;
+        let (vc, vs) = super::eval::physical_vibrato_to_gt2(
+            rng.random_range(2.5f32..=8.5f32),
+            rng.random_range(8.0f32..=65.0f32),
+            ms,
+        );
+        g.vib_cmp = vc;
+        g.vib_shift = vs;
     } else {
         g.has_vib = 0;
         g.vibdelay = 0;
@@ -1585,18 +1588,17 @@ pub fn mutate_genome_ex(
         sanitize_pulsetable(&mut g);
     } else {
         let cur_vd = g.vibdelay as i32;
-        let shift_add = (ms_scale.max(1.0).log2().round() as i32).max(0);
-        let cmp_pool: Vec<u8> = [2u8, 4, 6, 8, 10, 12]
-            .iter()
-            .map(|&base_c| (((base_c as f64 * ms_scale).round() as i32) & 0xFE).clamp(2, 0x7E) as u8)
-            .collect();
-        let s_opts = [3 + shift_add, 4 + shift_add, 5 + shift_add, 6 + shift_add];
 
         if cur_vd == 0 || g.has_vib == 0 {
             g.has_vib = 1;
             g.vibdelay = ((rng.random_range(1..20) as f64 * ms_scale).round() as i32).clamp(1, 220) as u8;
-            g.vib_cmp = cmp_pool[rng.random_range(0..cmp_pool.len())];
-            g.vib_shift = s_opts[rng.random_range(0..s_opts.len())].min(7) as u8;
+            let (vc, vs) = super::eval::physical_vibrato_to_gt2(
+                rng.random_range(2.5f32..=8.5f32),
+                rng.random_range(8.0f32..=65.0f32),
+                ms,
+            );
+            g.vib_cmp = (g.vib_cmp & 0x80) | vc;
+            g.vib_shift = vs;
         } else if rng.random::<f64>() < 0.30 {
             g.vibdelay = 0;
             g.has_vib = 0;
@@ -1610,8 +1612,9 @@ pub fn mutate_genome_ex(
             let min_vd = ((1.0 * ms_scale).round() as i32).clamp(1, 200);
             let max_vd = ((28.0 * ms_scale).round() as i32).clamp(8, 220);
             g.vibdelay = (cur_vd + vstep).clamp(min_vd, max_vd) as u8;
-            g.vib_cmp = cmp_pool[rng.random_range(0..cmp_pool.len())];
-            g.vib_shift = s_opts[rng.random_range(0..s_opts.len())].min(7) as u8;
+            let (vc, vs) = super::eval::perturb_physical_vibrato(rng, g.vib_cmp, g.vib_shift, ms);
+            g.vib_cmp = vc;
+            g.vib_shift = vs;
         }
     }
     sanitize_pulsetable(&mut g);

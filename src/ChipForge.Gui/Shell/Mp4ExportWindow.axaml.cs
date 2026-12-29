@@ -181,6 +181,8 @@ public partial class Mp4ExportWindow : Window
     {
         if (_isExporting) return;
 
+        try
+        {
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = Loc.Instance["DlgExportMp4"],
@@ -251,11 +253,6 @@ public partial class Mp4ExportWindow : Window
                 StatusText.Foreground = SolidColorBrush.Parse("#FFB257");
             }
         }
-        catch (Exception ex)
-        {
-            StatusText.Text = ex.Message;
-            StatusText.Foreground = SolidColorBrush.Parse("#FF5252");
-        }
         finally
         {
             _isExporting = false;
@@ -263,6 +260,12 @@ public partial class Mp4ExportWindow : Window
             _exportCts = null;
             CancelBtn.IsEnabled = true;
             SetControlsEnabled(true);
+        }
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = ex.Message;
+            StatusText.Foreground = SolidColorBrush.Parse("#FF5252");
         }
     }
 }

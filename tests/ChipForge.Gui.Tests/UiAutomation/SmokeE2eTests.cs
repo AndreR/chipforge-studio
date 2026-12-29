@@ -11,6 +11,7 @@ using FlaUI.UIA3;
 
 namespace ChipForge.Gui.Tests.UiAutomation;
 
+[Collection("PreviewAudioService")]
 public sealed class SmokeE2eTests
 {
     private readonly ITestOutputHelper _output;

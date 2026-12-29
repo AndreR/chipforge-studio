@@ -580,8 +580,11 @@ public sealed class SidFontWorkflowTests : IDisposable
         {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
             Dispatcher.UIThread.RunJobs();
             win.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 
@@ -800,8 +803,11 @@ public sealed class SidFontWorkflowTests : IDisposable
         {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
             Dispatcher.UIThread.RunJobs();
             win.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 
@@ -910,8 +916,11 @@ public sealed class SidFontWorkflowTests : IDisposable
         {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
             Dispatcher.UIThread.RunJobs();
             win.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 
@@ -1037,8 +1046,11 @@ public sealed class SidFontWorkflowTests : IDisposable
         {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
             Dispatcher.UIThread.RunJobs();
             win.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 
@@ -1175,8 +1187,11 @@ public sealed class SidFontWorkflowTests : IDisposable
         {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
             Dispatcher.UIThread.RunJobs();
             win.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 
@@ -1250,8 +1265,11 @@ public sealed class SidFontWorkflowTests : IDisposable
         {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
             Dispatcher.UIThread.RunJobs();
             win.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 
@@ -1311,8 +1329,11 @@ public sealed class SidFontWorkflowTests : IDisposable
         {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
             Dispatcher.UIThread.RunJobs();
             win.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 
@@ -1373,8 +1394,11 @@ public sealed class SidFontWorkflowTests : IDisposable
         {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.SidFont.StopAudition();
+            win.ViewModel.Session.ClearDirty();
             Dispatcher.UIThread.RunJobs();
             win.Close();
+            Dispatcher.UIThread.RunJobs();
         }
     }
 

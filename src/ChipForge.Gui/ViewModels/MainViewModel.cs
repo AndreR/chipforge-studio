@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -154,11 +155,7 @@ public sealed partial class MainViewModel : ObservableObject
             ActiveWorkspace = Workspace.Tracker;
         };
         Log.ErrorLogged += _ => { if (AutoOpenConsoleOnError) ConsoleOpen = true; };
-        Loc.Instance.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName is null or "" or "Item[]")
-                RaiseLocalizedTexts();
-        };
+        Loc.Instance.PropertyChanged += OnLocalePropertyChanged;
 
         _settingsSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         _settingsSaveTimer.Tick += (_, _) => { _settingsSaveTimer.Stop(); SaveSettings(); };
@@ -461,7 +458,10 @@ public sealed partial class MainViewModel : ObservableObject
                     UseShellExecute = true
                 });
             }
-            catch { }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or PlatformNotSupportedException)
+            {
+                Log.Append($"[Update] Failed to open release URL: {ex.Message}");
+            }
         }
     }
     [ObservableProperty] private string _themeMode = "System";
@@ -834,13 +834,23 @@ public sealed partial class MainViewModel : ObservableObject
         SettingsStore.Save(_settings);
     }
 
+    private void OnLocalePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is null or "" or "Item[]")
+            RaiseLocalizedTexts();
+    }
+
     public void Shutdown()
     {
+        Loc.Instance.PropertyChanged -= OnLocalePropertyChanged;
         _toastTimer.Stop();
         _settingsSaveTimer.Stop();
         SaveSettings();
         Conversion.Cancel();
+        Conversion.Dispose();
         Preview.Shutdown();
+        Tracks.Dispose();
+        Arrangement.Dispose();
         Synth.Shutdown();
         (Tracker as IDisposable)?.Dispose();
         MidiInput.Dispose();

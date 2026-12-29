@@ -3450,11 +3450,6 @@ pub(super) fn coordinate_descent_polish(
 ) -> (f32, SidGenome) {
     let ms = multispeed.max(0);
     let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
-    let mut cmp_pool: Vec<u8> = [2u8, 4, 6, 8, 10, 12]
-        .iter()
-        .map(|&base_c| (((base_c as f64 * ms_scale).round() as i32) & 0xFE).clamp(2, 0x7E) as u8)
-        .collect();
-    cmp_pool.dedup();
     let mut best = init_genome;
     let mut best_loss = init_loss;
     report_subprogress(SUBSTAGE_COORD_POLISH, 0, 1, 1, best_loss);
@@ -3641,18 +3636,13 @@ pub(super) fn coordinate_descent_polish(
                     }
                 }
                 if (best.vibdelay as i32) <= max_note_frames {
-                    for sh in 2u8..=7u8 {
+                    let bit7 = best.vib_cmp & 0x80;
+                    for (cmp, sh) in super::eval::physical_vibrato_grid(ms, bit7) {
                         let mut c = best;
+                        c.vib_cmp = cmp;
                         c.vib_shift = sh;
                         if c != best {
                             tagged.push((11, c));
-                        }
-                    }
-                    for &cmp in &cmp_pool {
-                        let mut c = best;
-                        c.vib_cmp = cmp;
-                        if c != best {
-                            tagged.push((12, c));
                         }
                     }
                 }
@@ -3675,7 +3665,7 @@ pub(super) fn coordinate_descent_polish(
                 aa_decimation,
                 use_par,
             );
-            let mut axis_best: [(f32, Option<SidGenome>); 13] = [(best_loss, None); 13];
+            let mut axis_best: [(f32, Option<SidGenome>); 12] = [(best_loss, None); 12];
             for &(ax, cg) in &tagged {
                 let l = eval_cache
                     .get(&genome_cache_key(&cg, voices_mode, multispeed))
@@ -3733,10 +3723,8 @@ pub(super) fn coordinate_descent_polish(
                 }
                 if combo_mod.has_vib != 0 || combo_mod.vibdelay > 0 {
                     if let Some(g) = axis_best[11].1 {
-                        combo_mod.vib_shift = g.vib_shift;
-                    }
-                    if let Some(g) = axis_best[12].1 {
                         combo_mod.vib_cmp = g.vib_cmp;
+                        combo_mod.vib_shift = g.vib_shift;
                     }
                 }
                 sanitize_pulsetable(&mut combo_mod);
@@ -3960,24 +3948,17 @@ pub(super) fn coordinate_descent_polish(
         eval_axis(vd_cands, &mut best, &mut best_loss);
 
         if (best.vibdelay > 0 || best.has_vib != 0) && (best.vibdelay as i32) <= max_note_frames {
-            let vs_cands: Vec<SidGenome> = (2u8..=7u8)
-                .map(|sh| {
+            let bit7 = best.vib_cmp & 0x80;
+            let vib_cands: Vec<SidGenome> = super::eval::physical_vibrato_grid(ms, bit7)
+                .into_iter()
+                .map(|(cmp, sh)| {
                     let mut c = best;
+                    c.vib_cmp = cmp;
                     c.vib_shift = sh;
                     c
                 })
                 .collect();
-            eval_axis(vs_cands, &mut best, &mut best_loss);
-
-            let vc_cands: Vec<SidGenome> = cmp_pool
-                .iter()
-                .map(|&cmp| {
-                    let mut c = best;
-                    c.vib_cmp = cmp;
-                    c
-                })
-                .collect();
-            eval_axis(vc_cands, &mut best, &mut best_loss);
+            eval_axis(vib_cands, &mut best, &mut best_loss);
         }
     }
 

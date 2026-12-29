@@ -354,7 +354,7 @@ public static class Program
         Console.WriteLine("         --filter-routing auto|separate|all, --audibility-mode <mode>, --sf2 <path>, --audio-refs <audio_refs.json>,");
         Console.WriteLine("         --sidfont <pack.sidfont>, --strophes auto|1..8, --video-standard pal|ntsc, --arrangement <file.chipforge>,");
         Console.WriteLine("         --gt2reloc <path>, --zx02 <path>, --copyright <text>, --fidelity");
-        Console.WriteLine("         sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--source-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--force]");
+        Console.WriteLine("         sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--source-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--workers N] [--force]");
     }
 
     private static int RunSidFontBackport(string[] args)
@@ -362,6 +362,7 @@ public static class Program
         string? sourcePath = null, targetPath = null, sf2Path = null, outPath = null;
         string? sourceProfile = null, targetProfile = null;
         bool force = false;
+        int workers = Math.Max(1, Environment.ProcessorCount);
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -372,6 +373,15 @@ public static class Program
                 case "--target-profile" when i + 1 < args.Length: targetProfile = args[++i]; break;
                 case "--sf2" when i + 1 < args.Length: sf2Path = args[++i]; break;
                 case "--out" when i + 1 < args.Length: outPath = args[++i]; break;
+                case "--workers" when i + 1 < args.Length:
+                    string workersArg = args[++i];
+                    if (!int.TryParse(workersArg, out int w) || w < 1)
+                    {
+                        Console.Error.WriteLine($"Invalid value for --workers: '{workersArg}' (expected positive integer).");
+                        return 1;
+                    }
+                    workers = w;
+                    break;
                 case "--force": force = true; break;
                 default:
                     Console.Error.WriteLine($"Unknown or incomplete option: {args[i]}");
@@ -381,7 +391,7 @@ public static class Program
 
         if (string.IsNullOrWhiteSpace(sourcePath) || string.IsNullOrWhiteSpace(targetPath) || string.IsNullOrWhiteSpace(sf2Path))
         {
-            Console.Error.WriteLine("Usage: ChipForge.Cli sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--source-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--force]");
+            Console.Error.WriteLine("Usage: ChipForge.Cli sidfont-backport --source <high.sidfont> --target <low.sidfont> --sf2 <file.sf2> [--source-profile <key>] [--target-profile <key>] [--out <out.sidfont>] [--workers N] [--force]");
             return 1;
         }
 
@@ -408,7 +418,8 @@ public static class Program
             {
                 if (done % 25 == 0 || done == total)
                     Console.WriteLine($"[backport] {done}/{total}: {name}");
-            });
+            },
+            maxDegreeOfParallelism: workers);
         sw.Stop();
 
         SidFontArchive.Save(outPath, res.File);

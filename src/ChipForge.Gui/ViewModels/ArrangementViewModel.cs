@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
@@ -656,7 +658,7 @@ public sealed record StropheLane(string Role, string Instrument, IBrush Brush, b
 }
 
 /// <summary>View model of the "Arrangement" workspace (strophes & accompaniment).</summary>
-public sealed partial class ArrangementViewModel : ObservableObject
+public sealed partial class ArrangementViewModel : ObservableObject, IDisposable
 {
     private readonly ProjectSession _session;
     private readonly PreviewController? _preview;
@@ -721,45 +723,62 @@ public sealed partial class ArrangementViewModel : ObservableObject
         _session = session;
         _preview = preview;
         _session.StrophePlanReplaced += Rebuild;
-        _session.MidiLoaded += () =>
-        {
-            RefreshSources();
-            OnPropertyChanged(nameof(ShowMidiLoadedNoPlan));
-        };
-        _session.TracksChanged += () =>
-        {
-            RefreshLeadSourceSummary();
-            _suppressInstrumentIndexSet = true;
-            try { PopulateSelectedStropheLists(Selected); }
-            finally { _suppressInstrumentIndexSet = false; }
-        };
-        _session.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName is nameof(ProjectSession.NumSidsIndex) or nameof(ProjectSession.VoiceCount))
-            {
-                OnPropertyChanged(nameof(SidVoiceLimit));
-                foreach (var s in Strophes) s.RefreshSummary();
-            }
-        };
-        Loc.Instance.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName is not (null or "" or "Item[]"))
-                return;
-            string offText = Loc.Instance["StrophesOff"];
-            if (StrophesItems[1] != offText)
-            {
-                StrophesItems[1] = offText;
-                _session.RefreshStrophesIndexBinding();
-            }
-            OrnamentLevelItems = BuildOrnamentLevelItems();
-            RefreshInstrumentItems();
-            RefreshSources();
-            foreach (var s in Strophes) s.RefreshSummary();
-            foreach (var mv in MidiVoices) mv.RefreshLists();
-            foreach (var s in Slots) s.RefreshLists();
-        };
+        _session.MidiLoaded += OnSessionMidiLoaded;
+        _session.TracksChanged += OnSessionTracksChanged;
+        _session.PropertyChanged += OnSessionPropertyChanged;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
         OrnamentLevelItems = BuildOrnamentLevelItems();
         Rebuild();
+    }
+
+    private void OnSessionMidiLoaded()
+    {
+        RefreshSources();
+        OnPropertyChanged(nameof(ShowMidiLoadedNoPlan));
+    }
+
+    private void OnSessionTracksChanged()
+    {
+        RefreshLeadSourceSummary();
+        _suppressInstrumentIndexSet = true;
+        try { PopulateSelectedStropheLists(Selected); }
+        finally { _suppressInstrumentIndexSet = false; }
+    }
+
+    private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ProjectSession.NumSidsIndex) or nameof(ProjectSession.VoiceCount))
+        {
+            OnPropertyChanged(nameof(SidVoiceLimit));
+            foreach (var s in Strophes) s.RefreshSummary();
+        }
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (null or "" or "Item[]"))
+            return;
+        string offText = Loc.Instance["StrophesOff"];
+        if (StrophesItems[1] != offText)
+        {
+            StrophesItems[1] = offText;
+            _session.RefreshStrophesIndexBinding();
+        }
+        OrnamentLevelItems = BuildOrnamentLevelItems();
+        RefreshInstrumentItems();
+        RefreshSources();
+        foreach (var s in Strophes) s.RefreshSummary();
+        foreach (var mv in MidiVoices) mv.RefreshLists();
+        foreach (var s in Slots) s.RefreshLists();
+    }
+
+    public void Dispose()
+    {
+        _session.StrophePlanReplaced -= Rebuild;
+        _session.MidiLoaded -= OnSessionMidiLoaded;
+        _session.TracksChanged -= OnSessionTracksChanged;
+        _session.PropertyChanged -= OnSessionPropertyChanged;
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
     }
 
     public ObservableCollection<StropheVm> Strophes { get; } = [];
@@ -1330,7 +1349,7 @@ public sealed partial class ArrangementViewModel : ObservableObject
         });
     }
 
-    public async void RegenerateAutoPlan()
+    public async Task RegenerateAutoPlan()
     {
         try
         {

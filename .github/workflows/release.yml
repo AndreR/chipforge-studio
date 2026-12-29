@@ -225,8 +225,47 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
-          generate_release_notes: true
+          generate_release_notes: false
           files: release-assets/*
+
+  release-notes:
+    needs: [plan, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.rid == '') }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Generate and set release notes once
+        shell: bash
+        run: |
+          set -euo pipefail
+          prev_tag=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq -rs --arg tag "$TAG" '
+            [.[][] | select(.draft == false and (.tag_name | test("^v")) and (.tag_name | test("^sidfont-assets-") | not))] as $rels
+            | ($rels | map(select(.tag_name == $tag)) | first | .published_at // .created_at // null) as $curr_ts
+            | [ $rels[]
+                | select(.tag_name != $tag)
+                | select($curr_ts == null or ((.published_at // .created_at) < $curr_ts))
+              ]
+            | sort_by(.published_at // .created_at)
+            | last
+            | .tag_name // empty
+          ')
+
+          if [ -n "$prev_tag" ]; then
+            echo "Generating release notes for $TAG (previous app tag: $prev_tag)"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="$TAG" \
+              -f previous_tag_name="$prev_tag" \
+              --jq '.body' > release-notes.md
+          else
+            echo "Generating release notes for $TAG (no previous app tag found)"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="$TAG" \
+              --jq '.body' > release-notes.md
+          fi
+
+          gh release edit "$TAG" --notes-file release-notes.md
 
   winget:
     needs: package

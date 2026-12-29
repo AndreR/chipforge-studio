@@ -663,13 +663,13 @@ code, pre, .mono {
 .release-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .release-table th,
 .release-table td {
   text-align: left;
-  padding: 10px 14px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--line-subtle);
 }
 
@@ -727,6 +727,26 @@ code, pre, .mono {
   width: 1%;
   white-space: nowrap;
   padding-right: 4px;
+}
+
+.release-table th.col-type,
+.release-table td.col-type {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.release-table th.col-pkg,
+.release-table td.col-pkg,
+.release-table td.col-pkg a {
+  white-space: nowrap;
+}
+
+.release-table th.col-size,
+.release-table td.col-size {
+  width: 1%;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .arch-pill {

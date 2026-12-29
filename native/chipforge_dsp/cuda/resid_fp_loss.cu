@@ -1433,10 +1433,12 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_extract_features_b
 
     // Thread 0 computes ERB roughness, interior spec jumps, dc_thump, centroid, sub/inter, RMS segments
     if (tid == 0) {
-        // Roughness
-        const int rough_s0 = (gate_f >= 3) ? 1 : ((gate_f >= 2) ? 0 : 0);
-        const int r_s0 = (gate_f > rough_s0 + 1) ? rough_s0 : 0;
-        const int r_s1 = gate_f;
+        // Roughness (full audible span including release tail)
+        const int r_end_raw = (last_aud_f > gate_f) ? last_aud_f : gate_f;
+        const int r_end = (r_end_raw < n_frames) ? r_end_raw : n_frames;
+        const int rough_s0 = (r_end >= 3) ? 1 : 0;
+        const int r_s0 = (r_end > rough_s0 + 1) ? rough_s0 : 0;
+        const int r_s1 = r_end;
         float spec_roughness = 0.0f;
         if (r_s1 > r_s0 + 2) {
             float sum_d = 0.0f, max_d = 0.0f;
@@ -3895,9 +3897,12 @@ __device__ void stft_eval_process_frame(
     const float f0_f32 = m->f0;
     const float f0_floor = f0_f32 * 0.8f;
     const float dc_max_hz = m->dc_max_hz;
-    const int rough_s0 = (gate_f >= 3) ? 1 : 0;
-    const int r_s0 = (gate_f > rough_s0 + 1) ? rough_s0 : 0;
-    const int r_s1 = gate_f;
+    const int last_aud_f_r = S.s_i[9];
+    const int r_end_raw = (last_aud_f_r > gate_f) ? last_aud_f_r : gate_f;
+    const int r_end = (r_end_raw < n_frames) ? r_end_raw : n_frames;
+    const int rough_s0 = (r_end >= 3) ? 1 : 0;
+    const int r_s0 = (r_end > rough_s0 + 1) ? rough_s0 : 0;
+    const int r_s1 = r_end;
     const int spec_f0 = (gate_f > 0) ? 1 : 0;
 
     // 1. Harmonics (Warp 0) + 24-Band ERB (Warp 1)
@@ -4866,14 +4871,17 @@ __device__ float stft_eval_finalize_loss(
     const float spec_rough = (S.s_i[13] > 0) ? (S.s_f[15] / (float)S.s_i[13] + 0.65f * S.s_f[16]) : 0.0f;
     float amp_rough = 0.0f;
     {
-        const int r_s0 = (gate_f >= 3 && gate_f > 2) ? 1 : 0;
-        if (gate_f > r_s0 + 2) {
-            const int nd = gate_f - 1 - r_s0;
+        const int r_end_raw = (last_aud_f > gate_f) ? last_aud_f : gate_f;
+        const int r_end = (r_end_raw < n_frames) ? r_end_raw : n_frames;
+        const int rough_s0 = (r_end >= 3) ? 1 : 0;
+        const int r_s0 = (r_end > rough_s0 + 1) ? rough_s0 : 0;
+        if (r_end > r_s0 + 2) {
+            const int nd = r_end - 1 - r_s0;
             float mean_d = 0.0f;
-            for (int f = r_s0; f < gate_f - 1; ++f) mean_d += (S.s_norm_rms[f + 1] - S.s_norm_rms[f]);
+            for (int f = r_s0; f < r_end - 1; ++f) mean_d += (S.s_norm_rms[f + 1] - S.s_norm_rms[f]);
             mean_d /= (float)nd;
             float var = 0.0f;
-            for (int f = r_s0; f < gate_f - 1; ++f) {
+            for (int f = r_s0; f < r_end - 1; ++f) {
                 const float d = (S.s_norm_rms[f + 1] - S.s_norm_rms[f]) - mean_d;
                 var += d * d;
             }

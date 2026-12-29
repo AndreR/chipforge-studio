@@ -841,7 +841,7 @@ public sealed partial class SidFontBuilderService
         return false;
     }
 
-    private static SidFontEntry? FinalizeEntryAliasesCore(
+    internal static SidFontEntry? FinalizeEntryAliasesCore(
         SidFontEntry snap,
         string sf2Path,
         uint sampleRate,

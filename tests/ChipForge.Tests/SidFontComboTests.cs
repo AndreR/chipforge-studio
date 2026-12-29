@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.Json;
 using ChipForge.Core;
 using ChipForge.Core.Autotune;
@@ -310,8 +309,7 @@ public sealed class SidFontComboTests
     [Fact]
     public void FinalizeEntryAliasesCore_HandlesComboEntries_AndCrossEvalMatrix()
     {
-        if (!NativeDsp.IsAvailable())
-            return;
+        Assert.SkipWhen(!NativeDsp.IsAvailable(), "NativeDsp unavailable.");
 
         var layer = MakeTestSidLayer(ad: 0x1A);
         var comboEntry = new SidFontEntry
@@ -356,14 +354,15 @@ public sealed class SidFontComboTests
             },
         };
 
-        var method = typeof(SidFontBuilderService).GetMethod(
-            "FinalizeEntryAliasesCore",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.NotNull(method);
-
-        var updated = (SidFontEntry?)method!.Invoke(
-            null,
-            [comboEntry, "", 22050u, false, 1, true, false, true]);
+        var updated = SidFontBuilderService.FinalizeEntryAliasesCore(
+            comboEntry,
+            sf2Path: "",
+            sampleRate: 22050u,
+            is6581: false,
+            multispeed: 1,
+            ensureCompanionLegato: true,
+            forceReevalAliases: false,
+            useExtendedEval: true);
 
         Assert.NotNull(updated);
         Assert.NotNull(updated!.Aliases);
@@ -377,8 +376,7 @@ public sealed class SidFontComboTests
     [Fact]
     public void RenderSf2ComboReferenceMono_Fallback_ProducesAudibleFiniteAudio()
     {
-        if (!NativeDsp.IsAvailable())
-            return;
+        Assert.SkipWhen(!NativeDsp.IsAvailable(), "NativeDsp unavailable.");
 
         var layers = new List<SidFontComboLayer>
         {

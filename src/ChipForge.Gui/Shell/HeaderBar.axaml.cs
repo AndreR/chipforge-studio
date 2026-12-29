@@ -24,6 +24,20 @@ public partial class HeaderBar : UserControl
 
     private MainViewModel Vm => _vm!;
 
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        Loc.Instance.PropertyChanged += OnLocaleChanged;
+        Refresh();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        Loc.Instance.PropertyChanged -= OnLocaleChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
     protected override void OnDataContextChanged(System.EventArgs e)
     {
         base.OnDataContextChanged(e);
@@ -36,8 +50,13 @@ public partial class HeaderBar : UserControl
         if (_vm is null) return;
         _vm.Session.PropertyChanged += OnStateChanged;
         _vm.Conversion.PropertyChanged += OnStateChanged;
-        Loc.Instance.PropertyChanged += (_, _) => Refresh();
         Refresh();
+    }
+
+    private void OnLocaleChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is null or "" or "Item[]")
+            Refresh();
     }
 
     private void OnStateChanged(object? sender, PropertyChangedEventArgs e) => Refresh();
@@ -100,16 +119,16 @@ public partial class HeaderBar : UserControl
     }
 
     // ── actions ──
-    private async void OnAboutClick(object? sender, RoutedEventArgs e)
+    private void OnAboutClick(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is Window owner)
-            await new AboutDialog(_vm).ShowDialog(owner);
+            TaskExtensions.RunUiSafe(() => new AboutDialog(_vm).ShowDialog(owner), "About", _vm, showToast: true);
     }
 
-    private async void OnHelpClick(object? sender, RoutedEventArgs e)
+    private void OnHelpClick(object? sender, RoutedEventArgs e)
     {
         if (_vm is not null && TopLevel.GetTopLevel(this) is Window owner)
-            await new HelpWindow(_vm.ActiveWorkspace).ShowDialog(owner);
+            TaskExtensions.RunUiSafe(() => new HelpWindow(_vm.ActiveWorkspace).ShowDialog(owner), "Help", _vm, showToast: true);
     }
 
     private void OnProjectMenuOpening(object? sender, System.EventArgs e)
@@ -126,7 +145,7 @@ public partial class HeaderBar : UserControl
                 string p = path;
                 var mi = new MenuItem { Header = System.IO.Path.GetFileName(p) };
                 ToolTip.SetTip(mi, p);
-                mi.Click += (_, _) => RunSafe(() => Vm.Actions.OpenRecentFileAsync(p), "OpenRecent");
+                mi.Click += (_, _) => _vm.RunSafe(vm => vm.Actions.OpenRecentFileAsync(p), "OpenRecent", showToast: true);
                 RecentFilesMenu.Items.Add(mi);
             }
         }
@@ -144,43 +163,30 @@ public partial class HeaderBar : UserControl
                 string p = exPath;
                 var mi = new MenuItem { Header = State.ProjectSession.FormatExampleDisplayName(p) };
                 ToolTip.SetTip(mi, System.IO.Path.GetFileName(p));
-                mi.Click += (_, _) => RunSafe(() => Vm.Actions.OpenExampleAsync(p), "OpenExample");
+                mi.Click += (_, _) => _vm.RunSafe(vm => vm.Actions.OpenExampleAsync(p), "OpenExample", showToast: true);
                 ExamplesMenu.Items.Add(mi);
             }
         }
     }
 
-    private async void RunSafe(Func<Task> action, string op)
-    {
-        try
-        {
-            await action();
-        }
-        catch (Exception ex)
-        {
-            Vm.Log.Append($"[{op}] ERROR: {ex.Message}");
-            Vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
-        }
-    }
-
-    private void OnNewSongClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.NewStandaloneSongAsync, "NewSong");
-    private void OnOpenMidiClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenMidiAsync, "OpenMidi");
-    private void OnOpenBatchClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenBatchFolderAsync, "OpenBatch");
-    private void OnOpenSngClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.OpenSngAsync, "OpenSng");
-    private void OnLoadProjectClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.LoadProjectAsync, "LoadProject");
-    private void OnSaveProjectClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.SaveProjectAsync, "SaveProject");
-    private void OnSaveProjectAsClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.SaveProjectAsAsync, "SaveProjectAs");
+    private void OnNewSongClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.NewStandaloneSongAsync(), "NewSong", showToast: true);
+    private void OnOpenMidiClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenMidiAsync(), "OpenMidi", showToast: true);
+    private void OnOpenBatchClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenBatchFolderAsync(), "OpenBatch", showToast: true);
+    private void OnOpenSngClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenSngAsync(), "OpenSng", showToast: true);
+    private void OnLoadProjectClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.LoadProjectAsync(), "LoadProject", showToast: true);
+    private void OnSaveProjectClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.SaveProjectAsync(), "SaveProject", showToast: true);
+    private void OnSaveProjectAsClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.SaveProjectAsAsync(), "SaveProjectAs", showToast: true);
     private void OnUndoClick(object? sender, RoutedEventArgs e) => Vm.Undo();
     private void OnRedoClick(object? sender, RoutedEventArgs e) => Vm.Redo();
-    private void OnConvertClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Conversion.ConvertAsync, "Convert");
+    private void OnConvertClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Conversion.ConvertAsync(), "Convert", showToast: true);
     private void OnCancelClick(object? sender, RoutedEventArgs e) => Vm.Conversion.Cancel();
     private void OnPlayVsidClick(object? sender, RoutedEventArgs e) => Vm.Conversion.PlayInVsid();
     private void OnOpenGt2Click(object? sender, RoutedEventArgs e) => Vm.Conversion.OpenInGt2();
-    private void OnPlayU64Click(object? sender, RoutedEventArgs e) => RunSafe(Vm.Conversion.PlayOnU64Async, "PlayU64");
-    private void OnExportPrgClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.ExportPrgAsync, "ExportPrg");
+    private void OnPlayU64Click(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Conversion.PlayOnU64Async(), "PlayU64", showToast: true);
+    private void OnExportPrgClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.ExportPrgAsync(), "ExportPrg", showToast: true);
     private void OnOpenFolderClick(object? sender, RoutedEventArgs e) => Vm.Conversion.OpenOutputFolder();
-    private void OnExportWavClick(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.ExportWavAsync, "ExportWav");
-    private void OnExportStemsClick(object? sender, RoutedEventArgs e) => RunSafe(async () =>
+    private void OnExportWavClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.ExportWavAsync(), "ExportWav", showToast: true);
+    private void OnExportStemsClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(async vm =>
     {
         var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
         if (storage is null) return;
@@ -191,7 +197,7 @@ public partial class HeaderBar : UserControl
         });
         var folderPath = folders.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(folderPath)) return;
-        await Vm.Preview.ExportStemsAsync(folderPath);
-    }, "ExportStems");
-    private void OnExportMp4Click(object? sender, RoutedEventArgs e) => RunSafe(Vm.Actions.ExportMp4Async, "ExportMp4");
+        await vm.Preview.ExportStemsAsync(folderPath);
+    }, "ExportStems", showToast: true);
+    private void OnExportMp4Click(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.ExportMp4Async(), "ExportMp4", showToast: true);
 }

@@ -79,9 +79,6 @@ pub struct MicroBatchMeta {
     pub peak_norm: bool,
 }
 
-/// Mix specification for GPU Cross-SID layer screening and joint SA:
-/// mixes `fixed_wavs[fixed_idx]` + `(layer_vol/15.0) * d_layer_wavs[layer_job_idx]`.
-
 #[cfg(windows)]
 mod win_mb {
     use super::*;

@@ -46,6 +46,7 @@ public sealed class Mp4ExportTests
         {
             win.Close();
             Dispatcher.UIThread.RunJobs();
+            vm.Shutdown();
         }
     }
 
@@ -133,6 +134,7 @@ public sealed class Mp4ExportTests
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
             Dispatcher.UIThread.RunJobs();
+            vm.Shutdown();
             try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
         }
     }

@@ -668,10 +668,9 @@ public sealed class SidFontQualityGateTests
             };
             SidFontArchive.Save(tmp, file);
 
-            var sf2 = File.Exists(@"C:\C64\SoundFonts\FluidR3_GM.sf2")
-                ? @"C:\C64\SoundFonts\FluidR3_GM.sf2"
-                : @"C:\C64\SoundFonts\MuseScore_General.sf2";
-            Assert.SkipWhen(!File.Exists(sf2) || !NativeDsp.IsAvailable(), "SF2 SoundFont or native DSP not available.");
+            Assert.SkipWhen(!NativeDsp.IsAvailable(), "NativeDsp unavailable.");
+            using var sf2Fixture = TestSf2Fixture.ResolveOrCreate([0, 5]);
+            string sf2 = sf2Fixture.Path;
 
             var svc = new SidFontBuilderService();
             await svc.RunAsync(

@@ -521,7 +521,7 @@ public sealed class ShellActions
     private static bool IsProjectFile(string path) =>
         Path.GetExtension(path).Equals(".chipforge", StringComparison.OrdinalIgnoreCase);
 
-    public async void OnDrop(DragEventArgs e)
+    public async Task OnDropAsync(DragEventArgs e)
     {
         try
         {

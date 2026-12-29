@@ -1413,6 +1413,32 @@ public static partial class Stage3Fx
                     double dep = baseDep * prioScale;
                     bool prevActive = t > 0 && rowActive[boundaries[t - 1], lc];
                     bool gateHeld = prevActive && (!noteOn || legato);
+                    bool isPercVoice = ins.IsPercussion || activeEv?.IsDrum == true;
+                    if (isPercVoice)
+                    {
+                        bool contestedByMelodic = false;
+                        for (int olc = 0; olc < 3; olc++)
+                        {
+                            if (olc == lc || !rowActive[rStart, olc])
+                                continue;
+                            int oId = rowInst[rStart, olc];
+                            if (oId < 1 || oId > instruments.Count)
+                                continue;
+                            var oIns = instruments[oId - 1];
+                            var oEv = chActiveEv[chipChArr[olc]][rStart];
+                            if (!oIns.IsPercussion && oEv?.IsDrum != true)
+                            {
+                                contestedByMelodic = true;
+                                break;
+                            }
+                        }
+                        if (contestedByMelodic)
+                            dep *= 0.45;
+                    }
+                    else if (gateHeld)
+                    {
+                        dep *= 1.15;
+                    }
 
                     vs[lc] = new FilterVoiceSegment(
                         IsActive: true,
@@ -1525,6 +1551,8 @@ public static partial class Stage3Fx
                 {
                     var filtDurBySecTrk = new Dictionary<(int SecId, int Trk, int FamId), double>();
                     var dryDurBySecTrk = new Dictionary<(int SecId, int Trk, int FamId), double>();
+                    var repFilterBySecTrk = new Dictionary<(int SecId, int Trk, int FamId), (byte Mode, int Cutoff)>();
+                    var overlappingPairs = new HashSet<((int SecId, int Trk, int FamId) A, (int SecId, int Trk, int FamId) B)>();
                     for (int t = 0; t < segCount; t++)
                     {
                         int rStartVote = boundaries[t];
@@ -1536,16 +1564,31 @@ public static partial class Stage3Fx
                         }
                         double segDurVote = Math.Max(1, boundaries[t + 1] - rStartVote);
                         var decVote = decisions[t];
+                        var activeKeys = new (int SecId, int Trk, int FamId)?[3];
                         for (int lc = 0; lc < 3; lc++)
                         {
-                            if (!rowActive[rStartVote, lc] || !segIsNoteOn[t, lc])
+                            if (!rowActive[rStartVote, lc])
                                 continue;
-                            int origIdVote = chRows[chipChArr[lc]][rStartVote].Inst > 0
+                            int origIdAny = chRows[chipChArr[lc]][rStartVote].Inst > 0
                                 ? chRows[chipChArr[lc]][rStartVote].Inst
                                 : segOrigInst[t, lc];
+                            var evAny = chActiveEv[chipChArr[lc]][rStartVote];
+                            if (origIdAny > 0 && evAny is not null && dryMap.ContainsKey(origIdAny))
+                            {
+                                var kAny = (secVote, evAny.Trk, ResolveLockFamilyId(origIdAny));
+                                activeKeys[lc] = kAny;
+                                if (!repFilterBySecTrk.ContainsKey(kAny) && segOrigFp[t, lc] > 0 &&
+                                    TryGetFilterHardwareProps(segOrigFp[t, lc], out byte repMode, out int repCut, out _, out _))
+                                {
+                                    repFilterBySecTrk[kAny] = (repMode, repCut);
+                                }
+                            }
+                            if (!segIsNoteOn[t, lc])
+                                continue;
+                            int origIdVote = origIdAny;
                             if (origIdVote <= 0 || !dryMap.ContainsKey(origIdVote))
                                 continue;
-                            var evVote = chActiveEv[chipChArr[lc]][rStartVote];
+                            var evVote = evAny;
                             if (evVote is null)
                                 continue;
                             // Measure actual sounding duration on this chip voice (stopping at key-off/retrigger).
@@ -1563,6 +1606,15 @@ public static partial class Stage3Fx
                             else
                                 filtDurBySecTrk[keyVote] = filtDurBySecTrk.GetValueOrDefault(keyVote) + noteDurVote;
                         }
+                        for (int a = 0; a < 3; a++)
+                        {
+                            if (activeKeys[a] is not { } ka) continue;
+                            for (int b = a + 1; b < 3; b++)
+                            {
+                                if (activeKeys[b] is not { } kb || ka.Equals(kb)) continue;
+                                overlappingPairs.Add(Comparer<(int, int, int)>.Default.Compare(ka, kb) <= 0 ? (ka, kb) : (kb, ka));
+                            }
+                        }
                     }
                     foreach (var kv in dryDurBySecTrk)
                     {
@@ -1570,6 +1622,19 @@ public static partial class Stage3Fx
                         // Only lock the section when one mode holds a strict majority; exact ties preserve Viterbi's per-segment resolution.
                         if (fDur > 0.0 && Math.Abs(kv.Value - fDur) > 1e-6)
                             autoSecDryLocks[kv.Key] = kv.Value > fDur;
+                    }
+                    foreach (var (keyA, keyB) in overlappingPairs)
+                    {
+                        if (!autoSecDryLocks.TryGetValue(keyA, out bool dryA) || dryA) continue;
+                        if (!autoSecDryLocks.TryGetValue(keyB, out bool dryB) || dryB) continue;
+                        if (!repFilterBySecTrk.TryGetValue(keyA, out var specA) || !repFilterBySecTrk.TryGetValue(keyB, out var specB))
+                            continue;
+                        if (specA.Mode != specB.Mode || Math.Abs(specA.Cutoff - specB.Cutoff) > 24)
+                        {
+                            double durA = filtDurBySecTrk.GetValueOrDefault(keyA);
+                            double durB = filtDurBySecTrk.GetValueOrDefault(keyB);
+                            autoSecDryLocks.Remove(durA >= durB ? keyB : keyA);
+                        }
                     }
                 }
                 int prevPlacedFp = 0;
@@ -2879,6 +2944,7 @@ public static partial class Stage3Fx
                     int fxFp = GetOrCreateMaskedFp(baseFp, desiredMask);
                     if (fxFp >= 1 && fxFp <= Gt2Constants.MaxTableRows && fxFp != baseFp)
                     {
+                        bool emittedFx = false;
                         foreach (int cFp in chipRevTuple)
                         {
                             int lcFp = Array.IndexOf(chipChArr, cFp);
@@ -2888,7 +2954,23 @@ public static partial class Stage3Fx
                             {
                                 chRows[cFp][r].Cmd = Gt2Constants.CmdSetFilterPtr;
                                 chRows[cFp][r].Data = (byte)fxFp;
+                                emittedFx = true;
                                 break;
+                            }
+                        }
+                        if (!emittedFx)
+                        {
+                            foreach (int cFp in chipRevTuple)
+                            {
+                                int lcFp = Array.IndexOf(chipChArr, cFp);
+                                if (lcFp < lc)
+                                    continue;
+                                if (chRows[cFp][r].Cmd == Gt2Constants.CmdSetSr && (cFp == ch || !StartsPerNoteFilter(cFp, r)))
+                                {
+                                    chRows[cFp][r].Cmd = Gt2Constants.CmdSetFilterPtr;
+                                    chRows[cFp][r].Data = (byte)fxFp;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -3580,19 +3662,41 @@ public static partial class Stage3Fx
 
             bool noteOverwritesCmd = cmdWinFp > 0 && noteOnPtrs.Any(n => n.Lc > cmdMaxLc && n.Ptr != cmdWinFp);
             int sustainingMelFp = 0;
-            if (cmdWinFp == 0 && noteOnPtrs.Count == 1 && IsDrumSubCompanion(noteOnPtrs[0].EffInst))
+            if (cmdWinFp == 0 && noteOnPtrs.Count == 1)
             {
-                int subLc = noteOnPtrs[0].Lc;
-                int subFp = noteOnPtrs[0].Ptr;
+                var cand = noteOnPtrs[0];
+                bool candIsSub = IsDrumSubCompanion(cand.EffInst);
+                bool candIsPerc = candIsSub
+                    || (FindInst(cand.EffInst) is { IsPercussion: true })
+                    || (chActiveEv is not null && cand.Channel < chActiveEv.Length && r < chActiveEv[cand.Channel].Length && chActiveEv[cand.Channel][r]?.IsDrum == true);
+                bool candHasDryTwin = dryMap is not null
+                    && (dryMap.ContainsKey(cand.EffInst)
+                        || (FindInst(cand.EffInst) is { BakedFromInstId: > 0 } cDef && dryMap.ContainsKey(cDef.BakedFromInstId)));
+                var candFtInfo = (!candIsPerc && candHasDryTwin)
+                    ? ParseFtProgFromTables(tables.FtL, tables.FtR, cand.Ptr, tables.FtJumpTargets)
+                    : null;
+
                 for (int ol = 0; ol < 3; ol++)
                 {
-                    if (ol == subLc || !activeSustaining[ol])
+                    if (ol == cand.Lc || !activeSustaining[ol])
                         continue;
                     int oInst = activeInst[ol];
-                    if (oInst > 0 && !IsDrumSubCompanion(oInst) && FindInst(oInst) is { FtPtr: > 0 } oIns && oIns.FtPtr != subFp)
+                    if (oInst <= 0 || IsDrumSubCompanion(oInst) || FindInst(oInst) is not { FtPtr: > 0 } oIns || oIns.FtPtr == cand.Ptr)
+                        continue;
+
+                    if (candIsPerc)
                     {
                         sustainingMelFp = oIns.FtPtr;
                         break;
+                    }
+                    if (!oIns.IsPercussion && candHasDryTwin && candFtInfo is not null)
+                    {
+                        var oFtInfo = ParseFtProgFromTables(tables.FtL, tables.FtR, oIns.FtPtr, tables.FtJumpTargets);
+                        if (oFtInfo is not null && (oFtInfo.Mode != candFtInfo.Mode || Math.Abs(oFtInfo.Cutoff - candFtInfo.Cutoff) > 16))
+                        {
+                            sustainingMelFp = oIns.FtPtr;
+                            break;
+                        }
                     }
                 }
             }
