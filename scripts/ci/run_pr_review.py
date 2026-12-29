@@ -759,10 +759,14 @@ def render_markdown_comment(
             locs = ", ".join(f"`{l['file']}:{l['start_line']}-{l['end_line']}`" for l in pkg.get("locations", []))
             lines.append("  <details><summary>Details & Verifikation</summary>")
             lines.append("")
-            lines.append(f"  - **Orte:** {locs}")
-            lines.append(f"  - **Invariant:** `{pkg.get('violated_invariant', 'none')}`")
-            lines.append(f"  - **Risiko:** {pkg.get('risk', '')}")
-            lines.append(f"  - **Beleg:** {pkg.get('evidence', '')}")
+            if locs:
+                lines.append(f"  - **Orte:** {locs}")
+            if pkg.get("violated_invariant"):
+                lines.append(f"  - **Invariant:** `{pkg['violated_invariant']}`")
+            if pkg.get("risk"):
+                lines.append(f"  - **Risiko:** {pkg['risk']}")
+            if pkg.get("evidence"):
+                lines.append(f"  - **Beleg:** {pkg['evidence']}")
             if pkg.get("fix_steps"):
                 lines.append("  - **Fix-Schritte:**")
                 for step in pkg["fix_steps"]:

@@ -217,6 +217,32 @@ class RunPrReviewSynthesisIntegrationTests(unittest.TestCase):
         prompt = rpr.build_synthesis_prompt(manifest_multi, [], [])
         self.assertNotIn("Verknuepfte GitHub-Issues", prompt)
 
+    def test_render_markdown_comment_omits_empty_compacted_fields(self) -> None:
+        state = {
+            "last_reviewed_sha": "44f8c5a000000000000000000000000000000000",
+            "verdict": "approve",
+            "coverage": {"status": "complete", "unreviewed_files": []},
+            "review_mode": "delta",
+            "delta_base_sha": "df5cf21000000000000000000000000000000000",
+            "skipped_unchanged_chunks": 2,
+            "work_packages": [
+                {
+                    "id": "WP-CORE-001",
+                    "priority": "P2-medium",
+                    "domain": "core",
+                    "title": "Resolved compacted item",
+                    "status": "resolved",
+                    "resolved_in": "44f8c5a",
+                    "locations": [{"file": "src/A.cs", "start_line": 1, "end_line": 2}],
+                }
+            ],
+        }
+        md = rpr.render_markdown_comment(state, [], embed_state=False)
+        self.assertIn("- **Orte:** `src/A.cs:1-2`", md)
+        self.assertNotIn("**Invariant:**", md)
+        self.assertNotIn("**Risiko:**", md)
+        self.assertNotIn("**Beleg:**", md)
+
 
 if __name__ == "__main__":
     unittest.main()
