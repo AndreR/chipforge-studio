@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ChipForge.Core;
@@ -96,7 +97,17 @@ public sealed partial class ForgeViewModel
             _mutTierImproved, _mutImproved, _mutNoGain, _mutSilent);
     }
 
-    private void HandleMutation(SidFontMutationEvent ev)
+    private static readonly IImmutableSolidColorBrush MutImprovedBrush = new ImmutableSolidColorBrush(Color.Parse("#10B981"));
+    private static readonly IImmutableSolidColorBrush MutTierImprovedBrush = new ImmutableSolidColorBrush(Color.Parse("#84CC16"));
+    private static readonly IImmutableSolidColorBrush MutSkyBrush = new ImmutableSolidColorBrush(Color.Parse("#38BDF8"));
+    private static readonly IImmutableSolidColorBrush MutVioletBrush = new ImmutableSolidColorBrush(Color.Parse("#A78BFA"));
+    private static readonly IImmutableSolidColorBrush MutBlueBrush = new ImmutableSolidColorBrush(Color.Parse("#60A5FA"));
+    private static readonly IImmutableSolidColorBrush MutAmberBrush = new ImmutableSolidColorBrush(Color.Parse("#F59E0B"));
+    private static readonly IImmutableSolidColorBrush MutInheritedBrush = new ImmutableSolidColorBrush(Color.Parse("#2DD4BF"));
+    private static readonly IImmutableSolidColorBrush MutMutedBrush = new ImmutableSolidColorBrush(Color.Parse("#64748B"));
+    private static readonly IImmutableSolidColorBrush MutKeptBrush = new ImmutableSolidColorBrush(Color.Parse("#94A3B8"));
+
+    internal void HandleMutation(SidFontMutationEvent ev)
     {
         switch (ev.Kind)
         {
@@ -126,22 +137,22 @@ public sealed partial class ForgeViewModel
             }
         }
 
-        var (kindLabel, kindHex) = ev.Kind switch
+        var (kindLabel, kindBrush) = ev.Kind switch
         {
-            SidFontMutationKind.CellImproved => ("Best+", "#10B981"),
-            SidFontMutationKind.TierImproved => ("Tier+", "#84CC16"),
-            SidFontMutationKind.AliasBreak => ("Alias-Break", "#38BDF8"),
-            SidFontMutationKind.CrossEvalTierSplit => ("Tier-Split", "#A78BFA"),
-            SidFontMutationKind.CrossEvalAlias => ("Cross-Alias", "#60A5FA"),
-            SidFontMutationKind.CrossEvalRelocation => ("Relocation", "#F59E0B"),
-            SidFontMutationKind.CrossEntryInherited => ("Cross-Entry", "#2DD4BF"),
-            SidFontMutationKind.SilentSkipped => ("n/a", "#64748B"),
-            _ => ("No-Gain", "#64748B"),
+            SidFontMutationKind.CellImproved => ("Best+", MutImprovedBrush),
+            SidFontMutationKind.TierImproved => ("Tier+", MutTierImprovedBrush),
+            SidFontMutationKind.AliasBreak => ("Alias-Break", MutSkyBrush),
+            SidFontMutationKind.CrossEvalTierSplit => ("Tier-Split", MutVioletBrush),
+            SidFontMutationKind.CrossEvalAlias => ("Cross-Alias", MutBlueBrush),
+            SidFontMutationKind.CrossEvalRelocation => ("Relocation", MutAmberBrush),
+            SidFontMutationKind.CrossEntryInherited => ("Cross-Entry", MutInheritedBrush),
+            SidFontMutationKind.SilentSkipped => ("n/a", MutMutedBrush),
+            _ => ("No-Gain", MutMutedBrush),
         };
 
         var culture = Loc.Instance.CurrentCulture;
         string deltaTxt = "—";
-        IBrush deltaBrush = new SolidColorBrush(Color.Parse("#64748B"));
+        IBrush deltaBrush = MutMutedBrush;
         if (ev.BeforeLoss is { } bl && ev.AfterLoss is { } al)
         {
             float d = al - bl;
@@ -153,27 +164,27 @@ public sealed partial class ForgeViewModel
             {
                 deltaTxt = d.ToString("+0.000;-0.000;0.000", culture);
                 deltaBrush = d < -1e-4f
-                    ? new SolidColorBrush(Color.Parse("#10B981"))
-                    : (d > 1e-4f ? new SolidColorBrush(Color.Parse("#F59E0B")) : new SolidColorBrush(Color.Parse("#64748B")));
+                    ? MutImprovedBrush
+                    : (d > 1e-4f ? MutAmberBrush : MutMutedBrush);
             }
         }
         else if (ev.AfterLoss is { } alOnly)
         {
             deltaTxt = alOnly.ToString("F3", culture);
-            deltaBrush = new SolidColorBrush(Color.Parse("#38BDF8"));
+            deltaBrush = MutSkyBrush;
         }
 
         var diffVms = new List<ForgeMutationTierDiffVm>(ev.TierDiffs.Count);
-        var tierShortParts = new List<string>(ev.TierDiffs.Count);
+        List<string>? tierShortParts = null;
         foreach (var td in ev.TierDiffs)
         {
             IBrush aBrush = td.Action switch
             {
-                "improved" => new SolidColorBrush(Color.Parse("#10B981")),
-                "inherited" => new SolidColorBrush(Color.Parse("#2DD4BF")),
-                "new" => new SolidColorBrush(Color.Parse("#38BDF8")),
-                "pruned" => new SolidColorBrush(Color.Parse("#F59E0B")),
-                _ => new SolidColorBrush(Color.Parse("#94A3B8")),
+                "improved" => MutImprovedBrush,
+                "inherited" => MutInheritedBrush,
+                "new" => MutSkyBrush,
+                "pruned" => MutAmberBrush,
+                _ => MutKeptBrush,
             };
             diffVms.Add(new ForgeMutationTierDiffVm(
                 td.Kind,
@@ -182,7 +193,7 @@ public sealed partial class ForgeViewModel
                 td.Action,
                 aBrush));
             if (td.Action is not "kept")
-                tierShortParts.Add($"{td.Kind}:{td.Action}");
+                (tierShortParts ??= new List<string>(ev.TierDiffs.Count)).Add($"{td.Kind}:{td.Action}");
         }
 
         var row = new ForgeMutationRowVm(
@@ -192,12 +203,12 @@ public sealed partial class ForgeViewModel
             ev.CellKey,
             ev.Kind,
             kindLabel,
-            new SolidColorBrush(Color.Parse(kindHex)),
+            kindBrush,
             ev.SourceKey ?? "—",
             deltaTxt,
             deltaBrush,
             ev.Summary,
-            tierShortParts.Count > 0 ? string.Join(" · ", tierShortParts) : ev.Summary,
+            tierShortParts is { Count: > 0 } ? string.Join(" · ", tierShortParts) : ev.Summary,
             diffVms,
             ev.WorkerId);
 

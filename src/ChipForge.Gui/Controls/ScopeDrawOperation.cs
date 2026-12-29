@@ -1364,12 +1364,42 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
         (byte)(a.A + (b.A - a.A) * t), (byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
 
     // --------------------------------------------------------------------------- Fallback path
+    [ThreadStatic] private static Dictionary<uint, ImmutableSolidColorBrush>? t_fbBrushes;
+    [ThreadStatic] private static Dictionary<(uint Argb, double Thickness, PenLineCap Cap), ImmutablePen>? t_fbPens;
+
+    private static ImmutableSolidColorBrush FallbackBrush(Color c)
+    {
+        var map = t_fbBrushes ??= new Dictionary<uint, ImmutableSolidColorBrush>();
+        uint key = ((uint)c.A << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+        if (!map.TryGetValue(key, out var brush))
+        {
+            if (map.Count > 512) map.Clear();
+            brush = new ImmutableSolidColorBrush(c);
+            map[key] = brush;
+        }
+        return brush;
+    }
+
+    private static ImmutablePen FallbackPen(Color c, double thickness, PenLineCap cap = PenLineCap.Flat)
+    {
+        var map = t_fbPens ??= new Dictionary<(uint, double, PenLineCap), ImmutablePen>();
+        uint argb = ((uint)c.A << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+        var key = (argb, thickness, cap);
+        if (!map.TryGetValue(key, out var pen))
+        {
+            if (map.Count > 256) map.Clear();
+            pen = new ImmutablePen(FallbackBrush(c), thickness, lineCap: cap);
+            map[key] = pen;
+        }
+        return pen;
+    }
+
     private void RenderFallback(ImmediateDrawingContext ctx)
     {
-        ctx.DrawRectangle(new ImmutableSolidColorBrush(_f.Background), null, _f.Bounds, 6, 6);
-        var cellBg = new ImmutableSolidColorBrush(_f.CellBackground);
-        var framePen = new ImmutablePen(new ImmutableSolidColorBrush(_f.Frame), 1);
-        var gridPen = new ImmutablePen(new ImmutableSolidColorBrush(_f.Grid), 1);
+        ctx.DrawRectangle(FallbackBrush(_f.Background), null, _f.Bounds, 6, 6);
+        var cellBg = FallbackBrush(_f.CellBackground);
+        var framePen = FallbackPen(_f.Frame, 1);
+        var gridPen = FallbackPen(_f.Grid, 1);
         foreach (var c in _f.Cells)
         {
             ctx.DrawRectangle(cellBg, framePen, c.Frame, 4, 4);
@@ -1383,8 +1413,8 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             double dim = c.Muted ? 0.35 : 1.0;
             if (c.Samples is { Length: > 1 } s)
             {
-                var glowPen = new ImmutablePen(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(c.Color, 0.25 * dim)), 4, lineCap: PenLineCap.Round);
-                var pen = new ImmutablePen(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(c.Color, dim)), 1.4, lineCap: PenLineCap.Round);
+                var glowPen = FallbackPen(WidgetBase.WithAlpha(c.Color, 0.25 * dim), 4, PenLineCap.Round);
+                var pen = FallbackPen(WidgetBase.WithAlpha(c.Color, dim), 1.4, PenLineCap.Round);
                 double amp = b.Height * 0.42;
                 Point prev = default;
                 for (int i = 0; i < s.Length; i++)
@@ -1400,12 +1430,12 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             }
             else
             {
-                ctx.DrawLine(new ImmutablePen(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(c.Color, 0.28 * dim)), 1.2), new Point(b.X + 2, cy), new Point(b.Right - 2, cy));
+                ctx.DrawLine(FallbackPen(WidgetBase.WithAlpha(c.Color, 0.28 * dim), 1.2), new Point(b.X + 2, cy), new Point(b.Right - 2, cy));
             }
             if (c.LedPos != default)
             {
                 var ledCol = c.Led > 0.01f && !c.Muted ? WidgetBase.WithAlpha(c.Color, 0.35 + 0.65 * c.Led) : _f.Frame;
-                ctx.DrawEllipse(new ImmutableSolidColorBrush(ledCol), null, c.LedPos, 2.6, 2.6);
+                ctx.DrawEllipse(FallbackBrush(ledCol), null, c.LedPos, 2.6, 2.6);
             }
         }
         if (_f.RollNotes is not null) ctx.DrawRectangle(cellBg, null, _f.RollRect, 4, 4);
@@ -1418,19 +1448,19 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 {
                     if (n.PitchPts is { Length: >= 2 } pts)
                     {
-                        var pen = new ImmutablePen(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(n.Color, n.Playing ? 1 : 0.7)), 2.0, lineCap: PenLineCap.Round);
-                        ctx.DrawRectangle(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(n.Color, 0.16)), null,
+                        var pen = FallbackPen(WidgetBase.WithAlpha(n.Color, n.Playing ? 1 : 0.7), 2.0, PenLineCap.Round);
+                        ctx.DrawRectangle(FallbackBrush(WidgetBase.WithAlpha(n.Color, 0.16)), null,
                             new Rect(n.X0, n.Y - 1.5, Math.Max(2.5, n.X1 - n.X0), 3), 1, 1);
                         for (int pi = 1; pi < pts.Length; pi++)
                             ctx.DrawLine(pen, new Point(pts[pi - 1].X, pts[pi - 1].Y), new Point(pts[pi].X, pts[pi].Y));
                     }
                     else
                     {
-                        ctx.DrawRectangle(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(n.Color, n.Playing ? 1 : 0.6)), null,
+                        ctx.DrawRectangle(FallbackBrush(WidgetBase.WithAlpha(n.Color, n.Playing ? 1 : 0.6)), null,
                             new Rect(n.X0, n.Y - 2, Math.Max(2.5, n.X1 - n.X0), 4), 1.5, 1.5);
                     }
                 }
-                ctx.DrawLine(new ImmutablePen(new ImmutableSolidColorBrush(_f.Accent), 1.2),
+                ctx.DrawLine(FallbackPen(_f.Accent, 1.2),
                     new Point(_f.PlayheadX, _f.RollRect.Y + 15), new Point(_f.PlayheadX, _f.RollRect.Bottom - 2));
             }
         }
@@ -1445,7 +1475,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 double bh = Math.Max(1.5, Math.Clamp(bins[i], 0, 1) * (bottom - top));
                 double x = sr.X + 4 + i * (barW + gap);
                 var col = Lerp(_f.SpecLow, _f.SpecHigh, i / (double)Math.Max(1, n - 1));
-                ctx.DrawRectangle(new ImmutableSolidColorBrush(WidgetBase.WithAlpha(col, 0.9)), null, new Rect(x, bottom - bh, barW, bh), 1.5, 1.5);
+                ctx.DrawRectangle(FallbackBrush(WidgetBase.WithAlpha(col, 0.9)), null, new Rect(x, bottom - bh, barW, bh), 1.5, 1.5);
             }
         }
     }

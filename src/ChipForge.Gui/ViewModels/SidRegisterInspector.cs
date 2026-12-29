@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using ChipForge.Core;
@@ -32,6 +31,73 @@ public sealed partial class SidVoiceRegisterVm : ObservableObject
 /// <summary>Formatting helpers for live SID hardware registers ($D400–$D418).</summary>
 internal static class SidRegisterFormatter
 {
+    private static readonly string[] CtrlFlagsTable = BuildCtrlFlagsTable();
+
+    private static readonly string[] FilterVoiceMaskTable =
+    [
+        "OFF",
+        "V1",
+        "V2",
+        "V1+V2",
+        "V3",
+        "V1+V3",
+        "V2+V3",
+        "V1+V2+V3",
+        "EXT",
+        "V1+EXT",
+        "V2+EXT",
+        "V1+V2+EXT",
+        "V3+EXT",
+        "V1+V3+EXT",
+        "V2+V3+EXT",
+        "V1+V2+V3+EXT",
+    ];
+
+    private static readonly string[] FilterModeWith3OffTable =
+    [
+        "OFF",
+        "LP",
+        "BP",
+        "LP+BP",
+        "HP",
+        "LP+HP",
+        "BP+HP",
+        "LP+BP+HP",
+        "3OFF",
+        "LP+3OFF",
+        "BP+3OFF",
+        "LP+BP+3OFF",
+        "HP+3OFF",
+        "LP+HP+3OFF",
+        "BP+HP+3OFF",
+        "LP+BP+HP+3OFF",
+    ];
+
+    private static string[] BuildCtrlFlagsTable()
+    {
+        var table = new string[256];
+        table[0] = "—";
+        var sb = new System.Text.StringBuilder(32);
+        for (int i = 1; i < 256; i++)
+        {
+            sb.Clear();
+            bool hasWave = false;
+            if ((i & 0x10) != 0) { sb.Append("TRI"); hasWave = true; }
+            if ((i & 0x20) != 0) { if (hasWave) sb.Append('+'); sb.Append("SAW"); hasWave = true; }
+            if ((i & 0x40) != 0) { if (hasWave) sb.Append('+'); sb.Append("PUL"); hasWave = true; }
+            if ((i & 0x80) != 0) { if (hasWave) sb.Append('+'); sb.Append("NOI"); hasWave = true; }
+
+            bool hasFlag = hasWave;
+            if ((i & 0x08) != 0) { if (hasFlag) sb.Append(" · "); sb.Append("TEST"); hasFlag = true; }
+            if ((i & 0x04) != 0) { if (hasFlag) sb.Append(" · "); sb.Append("RING"); hasFlag = true; }
+            if ((i & 0x02) != 0) { if (hasFlag) sb.Append(" · "); sb.Append("SYNC"); hasFlag = true; }
+            if ((i & 0x01) != 0) { if (hasFlag) sb.Append(" · "); sb.Append("GATE"); }
+
+            table[i] = sb.ToString();
+        }
+        return table;
+    }
+
     public static string FormatChipBaseAddress(int chipIndex, string? sid2Address) => chipIndex switch
     {
         0 => "$D400",
@@ -41,56 +107,21 @@ internal static class SidRegisterFormatter
 
     public static ushort ParseChipBaseAddress(int chipIndex, string? sid2Address)
     {
-        string addr = FormatChipBaseAddress(chipIndex, sid2Address).Trim().TrimStart('$');
+        if (chipIndex == 0)
+            return 0xD400;
+        if (chipIndex != 1)
+            return 0xD440;
+        ReadOnlySpan<char> addr = FormatChipBaseAddress(1, sid2Address).AsSpan().Trim().TrimStart('$');
         if (ushort.TryParse(addr, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort parsed))
             return parsed;
-        return (ushort)(0xD400 + Math.Clamp(chipIndex, 0, 2) * 0x20);
+        return 0xD420;
     }
 
-    public static string FormatCtrlFlags(byte ctrl)
-    {
-        if (ctrl == 0)
-            return "—";
+    public static string FormatCtrlFlags(byte ctrl) => CtrlFlagsTable[ctrl];
 
-        var waves = new List<string>(4);
-        if ((ctrl & 0x10) != 0) waves.Add("TRI");
-        if ((ctrl & 0x20) != 0) waves.Add("SAW");
-        if ((ctrl & 0x40) != 0) waves.Add("PUL");
-        if ((ctrl & 0x80) != 0) waves.Add("NOI");
+    public static string FormatFilterVoiceMask(byte resFilt) => FilterVoiceMaskTable[resFilt & 0x0F];
 
-        var flags = new List<string>(5);
-        if (waves.Count > 0)
-            flags.Add(string.Join('+', waves));
-        if ((ctrl & 0x08) != 0) flags.Add("TEST");
-        if ((ctrl & 0x04) != 0) flags.Add("RING");
-        if ((ctrl & 0x02) != 0) flags.Add("SYNC");
-        if ((ctrl & 0x01) != 0) flags.Add("GATE");
-
-        return flags.Count > 0 ? string.Join(" · ", flags) : $"${ctrl:X2}";
-    }
-
-    public static string FormatFilterVoiceMask(byte resFilt)
-    {
-        byte mask = (byte)(resFilt & 0x0F);
-        if (mask == 0)
-            return "OFF";
-        var parts = new List<string>(4);
-        if ((mask & 0x01) != 0) parts.Add("V1");
-        if ((mask & 0x02) != 0) parts.Add("V2");
-        if ((mask & 0x04) != 0) parts.Add("V3");
-        if ((mask & 0x08) != 0) parts.Add("EXT");
-        return string.Join('+', parts);
-    }
-
-    public static string FormatFilterModeWith3Off(byte modeVol)
-    {
-        var parts = new List<string>(4);
-        if ((modeVol & 0x10) != 0) parts.Add("LP");
-        if ((modeVol & 0x20) != 0) parts.Add("BP");
-        if ((modeVol & 0x40) != 0) parts.Add("HP");
-        if ((modeVol & 0x80) != 0) parts.Add("3OFF");
-        return parts.Count > 0 ? string.Join('+', parts) : "OFF";
-    }
+    public static string FormatFilterModeWith3Off(byte modeVol) => FilterModeWith3OffTable[(modeVol >> 4) & 0x0F];
 
     public static string FormatVfdWave7(byte ctrl) => ((ctrl >> 4) & 0x0F) switch
     {
