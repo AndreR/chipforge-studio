@@ -206,7 +206,7 @@ pub fn eval_quality_profile(
     let c_rise_sec = ((c_t90 - c_t10) as f32 * hop_sec).max(0.0);
     let rise_err = (c_rise_sec - r_rise_sec).abs() / r_rise_sec.max(0.020);
 
-    let pure_att_end_hops = (r_t90 + 1).clamp(2, gate_hops);
+    let pure_att_end_hops = gate_hops.min((r_t90 + 1).max(2));
     let att_mae: f32 = (0..pure_att_end_hops)
         .map(|t| (c_env[t] - r_env[t]).abs())
         .sum::<f32>()
@@ -438,6 +438,22 @@ mod tests {
             p_fast.attack_slope_err > 0.45,
             "250 ms slow attack vs 2 ms fast attack must still flag attack_slope_err > 0.45, got {}",
             p_fast.attack_slope_err
+        );
+    }
+
+    #[test]
+    fn quality_profile_handles_single_hop_without_panic() {
+        let sr = 24_000_u32;
+        // 300 samples at 24 kHz is ~12.5 ms (1 hop -> gate_hops == 1), which previously panicked on clamp(2, 1).
+        let ref_short = gen_sine_env(sr, 0.0125, 440.0, 0.002, 0.0);
+        let cand_short = gen_sine_env(sr, 0.0125, 440.0, 0.002, 0.0);
+        let p = eval_quality_profile(&cand_short, &ref_short, sr, 0.01)
+            .expect("single-hop buffer must return Some without panicking");
+        assert!(p.attack_slope_err.is_finite());
+        assert!(
+            p.attack_slope_err < 1e-4,
+            "identical single-hop signals must have ~0 attack_slope_err, got {}",
+            p.attack_slope_err
         );
     }
 }
