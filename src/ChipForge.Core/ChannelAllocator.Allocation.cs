@@ -1371,14 +1371,61 @@ public static partial class ChannelAllocator
                             return false;
                         if (prefCh != sc && unassigned.Any(u => u.R0 == r && u.PrefCh == sc && !evAssignedCh.ContainsKey(u.Id)))
                             return false;
-                        if (sc == 1 && chBusy[2] && curEvObj[2] is not null && ev.Pitch < curEvObj[2]!.Pitch)
+                        if (numSids < 2 && sc == 1 && chBusy[2] && curEvObj[2] is not null && ev.Pitch < curEvObj[2]!.Pitch)
                             return false;
-                        if (sc == 2 && chBusy[1] && curEvObj[1] is not null && ev.Pitch > curEvObj[1]!.Pitch)
+                        if (numSids < 2 && sc == 2 && chBusy[1] && curEvObj[1] is not null && ev.Pitch > curEvObj[1]!.Pitch)
                             return false;
                         return true;
                     }
 
                     bool HasIdleSpillCandidate() => spillPref.Any(CanIdleSpillTo);
+
+                    bool hasIdleCrossChipForStep3b = false;
+                    if (targetCh is null &&
+                        ev.R0 == r &&
+                        numSids >= 2 &&
+                        effVoiceAlloc == "poly" &&
+                        ev.LockCh is null &&
+                        (ev.R1 - r) >= 2 &&
+                        !GmPrograms.AllPercProgs.Contains(ev.Prog) &&
+                        !ev.IsChord)
+                    {
+                        int? affSh3a = null;
+                        if (chipAffinityMap is not null &&
+                            chipAffinityMap.TryGetValue((GetSecId(r), SidFont.SidFontPostOptimizer.BuildProgKey(ev)), out int affVal3a) &&
+                            affVal3a >= 0 && affVal3a < numSids)
+                        {
+                            affSh3a = affVal3a;
+                        }
+                        int checkEnd3a = Math.Min(totalRows, Math.Min(ev.R1, r + 2));
+                        for (int altC = 0; altC < numCh; altC++)
+                        {
+                            if (primaryPref.Contains(altC) || spillPref.Contains(altC))
+                                continue;
+                            if (altC == percReservedCh || chBusy[altC] || chReleaseEnd[altC] > r
+                                || IsPitchDoubledOnOther(altC) || !FilterRoutingOk(prefCh, altC))
+                                continue;
+                            if (affSh3a is { } a3a && IsCrossBusForbidden(a3a, DualSid.SidChipOf(altC), r, ev.R1))
+                                continue;
+                            bool blocked3a = false;
+                            for (int kla = r; kla < checkEnd3a && !blocked3a; kla++)
+                            {
+                                foreach (var uLa in rowActive[kla])
+                                {
+                                    if (!ReferenceEquals(uLa, ev) && uLa.R0 == kla && RowEventBlocksCand(uLa, altC, kla))
+                                    {
+                                        blocked3a = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!blocked3a)
+                            {
+                                hasIdleCrossChipForStep3b = true;
+                                break;
+                            }
+                        }
+                    }
 
                     // Step 2: Self-Channel Pre-Emption
                     if (targetCh is null && ev.R0 == r)
@@ -1404,6 +1451,7 @@ public static partial class ChannelAllocator
                         }
 
                         bool idleSpillAvail = HasIdleSpillCandidate();
+                        bool hasAnyIdlePolyTarget = idleSpillAvail || hasIdleCrossChipForStep3b;
                         foreach (int c in stealCandidates)
                         {
                             var curObj = curEvObj[c];
@@ -1413,8 +1461,9 @@ public static partial class ChannelAllocator
                             {
                                 if (curObj is not null)
                                 {
-                                    // Equal-or-lower priority: prefer an idle compatible spill voice (Step 3) over cutting off another track.
-                                    if (ev.Trk != curObj.Trk && ev.Prio <= curObj.Prio && idleSpillAvail)
+                                    if (idleSpillAvail && ev.Trk != curObj.Trk && ev.Prio <= curObj.Prio)
+                                        continue;
+                                    if (hasAnyIdlePolyTarget && effVoiceAlloc == "poly" && curObj.R1 > r && ev.Pitch != curObj.Pitch)
                                         continue;
                                     if (IsCrossTrackStealBlocked(ev, curObj, c))
                                         continue;
@@ -1463,6 +1512,8 @@ public static partial class ChannelAllocator
                             var curObj = curEvObj[c];
                             if (curObj is not null)
                             {
+                                if (hasIdleCrossChipForStep3b && curObj.R1 > r && ev.Pitch != curObj.Pitch)
+                                    continue;
                                 if (IsCrossTrackStealBlocked(ev, curObj, c))
                                     continue;
                                 if (c == 2 && barPrimaryBassTrk.TryGetValue(MusicMath.FloorDiv(r, barRows), out int pbTrk3) &&
