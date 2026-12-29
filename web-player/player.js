@@ -1991,6 +1991,9 @@ function handleWorkletMessage(msg) {
       break;
     case "state":
       if (msg.seq >= discardBeforeSeq) {
+        if (msg.ended || !msg.playing) {
+          while (telemetryQueue.length) recycleTelemetry(telemetryQueue.shift());
+        }
         syncTransportState(msg);
         setVfd(el.tmRow, `${String(msg.row).padStart(3, "0")}/${String(msg.totalRows).padStart(3, "0")}`);
         ensureFrame();
