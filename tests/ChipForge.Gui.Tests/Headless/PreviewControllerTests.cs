@@ -81,7 +81,7 @@ public sealed class PreviewControllerTests : IDisposable
             vm.Session.SetMidiInput(midiPath);
             Dispatcher.UIThread.RunJobs();
 
-            Assert.True(await preview.EnsureRenderedAsync());
+            Assert.True(await preview.RenderAndLoadAsync(0.0, autoPlay: false));
             var st = PreviewAudioService.GetStatus();
             Assert.True(st.TotalFrames > 0);
             var bufferDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
