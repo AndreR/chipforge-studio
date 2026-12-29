@@ -248,7 +248,9 @@ fn eval_headroom_loss(
         (((genome.gatetimer & 0x3F) as f64) * tick_ms).min(35.0)
     };
     let eff_gate_ms = (raw_gate_ms - gt_cut_ms).max(25.0);
-    let att_lag_ex = ((cand_att_ms / eff_gate_ms) - 0.30).max(0.0);
+    let ref_att_frac = ((ref_f.onset_rise_ms as f64) / eff_gate_ms).clamp(0.0, 0.90);
+    let max_att_frac = 0.30_f64.max(ref_att_frac);
+    let att_lag_ex = ((cand_att_ms / eff_gate_ms) - max_att_frac).max(0.0);
     let att_lag_w = 4.5;
     let peak_deficit = (0.25 / (cand_f.raw_peak as f64).max(1e-4)).ln().max(0.0);
     // Gentle continuous reference-relative headroom penalty above max(ref.raw_peak, 1.65)
@@ -1424,5 +1426,63 @@ mod tests {
         assert_eq!(resolve_effective_sustained_adsr(&g, Some(6)), (0x28, 0xF5));
         // max_ticks = Some(15): reaches 0xFE -> AD=0x99, SR=0xF5
         assert_eq!(resolve_effective_sustained_adsr(&g, Some(15)), (0x99, 0xF5));
+    }
+
+    #[test]
+    fn headroom_att_lag_respects_slow_reference_attack() {
+        let dummy = vec![0.25_f32; 4096];
+        let mut rf_fast = compute_audio_features(&dummy, 24_000, 60, Some(0.18), 1.0);
+        rf_fast.gate_frames = 9; // 180 ms short gate
+        rf_fast.onset_rise_ms = 5.0;
+        rf_fast.raw_peak = 0.5;
+        rf_fast.raw_rms = 0.2;
+
+        let mut rf_slow = rf_fast.clone();
+        rf_slow.onset_rise_ms = 122.5; // warm pad on short gate (gm_089)
+
+        let mut cf = rf_fast.clone();
+        cf.env_peak = 1.0;
+        cf.raw_peak = 0.5;
+        cf.raw_rms = 0.2;
+
+        // gatetimer = 0x40 disables gate-timer cut -> eff_gate_ms = 180 ms
+        let g_a8 = SidGenome {
+            ad: 0x8D, // 100 ms
+            gatetimer: 0x40,
+            ..Default::default()
+        };
+        let g_a9 = SidGenome {
+            ad: 0x9D, // 250 ms
+            gatetimer: 0x40,
+            ..Default::default()
+        };
+
+        // Fast ref keeps the exact 0.30 threshold penalty for A=8 (100/180 = 0.556).
+        let fast_a8 = eval_headroom_loss(&rf_fast, &cf, &g_a8, 0.4, 5.0);
+        assert!(
+            fast_a8 > 0.25,
+            "Fast reference must keep att_lag penalty at A=8 on short gate, got {fast_a8}"
+        );
+
+        // Slow-attack ref (122.5/180 = 0.681) must NOT penalize A=8 (100/180 = 0.556).
+        let slow_a8 = eval_headroom_loss(&rf_slow, &cf, &g_a8, 0.4, 5.0);
+        assert!(
+            slow_a8.abs() < 1e-6,
+            "Slow pad reference must not penalize matching A=8 attack, got {slow_a8}"
+        );
+
+        // A=9 (250 ms) still exceeds even a slow short-gate reference and stays penalized.
+        let slow_a9 = eval_headroom_loss(&rf_slow, &cf, &g_a9, 0.4, 5.0);
+        assert!(
+            slow_a9 > 1.5,
+            "A=9 (250 ms) must still be penalized on 180 ms short gate, got {slow_a9}"
+        );
+
+        // Long gate (1.0 s): max_att_frac stays 0.30 for both fast and slow refs (zero scale shift).
+        rf_fast.gate_frames = 50;
+        rf_slow.gate_frames = 50;
+        let long_fast = eval_headroom_loss(&rf_fast, &cf, &g_a8, 0.4, 5.0);
+        let long_slow = eval_headroom_loss(&rf_slow, &cf, &g_a8, 0.4, 5.0);
+        assert!((long_fast - long_slow).abs() < 1e-12);
     }
 }
