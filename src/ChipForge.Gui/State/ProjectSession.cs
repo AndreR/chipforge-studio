@@ -21,7 +21,6 @@ public sealed record AccompanimentStyleOption(string Id, string DisplayName, str
 /// Single source of truth for the whole project: conversion options, hardware setup, metadata,
 /// MIDI track overrides and the strophe/accompaniment plan. Every view binds to this object,
 /// so edits take effect immediately (no "apply" step between windows anymore).
-/// Combo-backed options are stored as indices to stay compatible with the persisted settings format.
 /// </summary>
 public sealed partial class ProjectSession : ObservableObject
 {
@@ -1891,7 +1890,7 @@ public sealed partial class ProjectSession : ObservableObject
             if (m.Hardware.SidModels.Count > 2)
                 Sid3ModelIndex = string.Equals(m.Hardware.SidModels[2], "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             // GTUltra's gt2reloc CLI only assembles SID2BASE=$D420; clamp any legacy address on load.
-            Sid2Address = "$D420";
+            Sid2Address = $"${DualSid.DefaultSid2Address:X4}";
             VideoStandardIndex = m.Hardware.VideoStandard == VideoStandard.Ntsc ? 1 : 0;
             Multispeed = Math.Clamp(m.Hardware.Multispeed, 0, 16);
             ViceStereoModeIndex = Math.Clamp(m.Hardware.ViceStereoPreviewMode, 0, 2);

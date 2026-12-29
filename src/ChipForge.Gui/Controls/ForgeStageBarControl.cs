@@ -45,24 +45,6 @@ public sealed class ForgeStageBarControl : Control
         set => SetValue(IsActiveProperty, value);
     }
 
-    private static readonly IBrush[] DarkPhaseBrushes =
-    [
-        new SolidColorBrush(Color.Parse("#38BDF8")), // 0: Sweep (Cyan)
-        new SolidColorBrush(Color.Parse("#A78BFA")), // 1: Funnel (Violet)
-        new SolidColorBrush(Color.Parse("#F59E0B")), // 2: Polish (Amber)
-        new SolidColorBrush(Color.Parse("#10B981")), // 3: Multi-V / Stereo (Emerald)
-    ];
-
-    private static readonly IBrush[] LightPhaseBrushes =
-    [
-        new SolidColorBrush(Color.Parse("#0284C7")), // 0: Sweep
-        new SolidColorBrush(Color.Parse("#7C3AED")), // 1: Funnel
-        new SolidColorBrush(Color.Parse("#D97706")), // 2: Polish
-        new SolidColorBrush(Color.Parse("#059669")), // 3: Multi-V / Stereo
-    ];
-
-    private static readonly IBrush DarkTrackBrush = new SolidColorBrush(Color.Parse("#1E2533"));
-    private static readonly IBrush LightTrackBrush = new SolidColorBrush(Color.Parse("#DCE2EC"));
     private static readonly IBrush TipHighlightBrush = new SolidColorBrush(Color.FromArgb(215, 255, 255, 255));
 
     // Proportional weights for the 4 pipeline stages: Sweep (15%), Funnel (35%), Polish (28%), Multi-V (22%)
@@ -97,9 +79,9 @@ public sealed class ForgeStageBarControl : Control
         double h = Bounds.Height;
         if (w <= 8 || h <= 2) return;
 
-        bool isLight = ActualThemeVariant == ThemeVariant.Light;
-        var track = isLight ? LightTrackBrush : DarkTrackBrush;
-        var fills = isLight ? LightPhaseBrushes : DarkPhaseBrushes;
+        var pal = CanvasThemePalette.For(ActualThemeVariant);
+        var track = pal.TrackBg;
+        IBrush[] fills = [pal.Cyan, pal.Violet, pal.Accent, pal.Emerald];
 
         const double gap = 3.0;
         double usableW = Math.Max(4.0, w - gap * (SegmentWeights.Length - 1));

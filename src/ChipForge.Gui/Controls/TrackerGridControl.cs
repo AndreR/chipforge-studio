@@ -29,13 +29,9 @@ public sealed class TrackerGridControl : Control
     private static readonly Typeface UiFont = new("Inter, Segoe UI, sans-serif");
     private static readonly Typeface UiBoldFont = new(UiFont.FontFamily, FontStyle.Normal, FontWeight.SemiBold);
 
-    private bool IsLight => ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
+    private CanvasThemePalette Palette => CanvasThemePalette.For(ActualThemeVariant);
+    private bool IsLight => Palette.IsLight;
 
-    private static readonly IBrush DkBgBrush = new ImmutableSolidColorBrush(Color.Parse("#0B0E14"));
-    private static readonly IBrush DkHeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#131822"));
-    private static readonly IBrush DkGutterBgBrush = new ImmutableSolidColorBrush(Color.Parse("#10141D"));
-    private static readonly IBrush DkBeatRowBrush = new ImmutableSolidColorBrush(Color.Parse("#111723"));
-    private static readonly IBrush DkBarRowBrush = new ImmutableSolidColorBrush(Color.Parse("#161D2C"));
     private static readonly IBrush DkPlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(52, 240, 180, 90));
     private static readonly IBrush DkSelectedCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(62, 90, 165, 255));
     private static readonly IBrush DkBlockSelBrush = new ImmutableSolidColorBrush(Color.FromArgb(46, 56, 189, 248));
@@ -52,11 +48,6 @@ public sealed class TrackerGridControl : Control
     private static readonly IBrush DkWarnTriangleBrush = new ImmutableSolidColorBrush(Color.Parse("#F59E0B"));
     private static readonly IPen DkWarnExclPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#131822")), 1.3);
 
-    private static readonly IBrush LtBgBrush = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
-    private static readonly IBrush LtHeaderBgBrush = new ImmutableSolidColorBrush(Color.Parse("#EAEEF4"));
-    private static readonly IBrush LtGutterBgBrush = new ImmutableSolidColorBrush(Color.Parse("#F3F5F9"));
-    private static readonly IBrush LtBeatRowBrush = new ImmutableSolidColorBrush(Color.Parse("#F7F9FC"));
-    private static readonly IBrush LtBarRowBrush = new ImmutableSolidColorBrush(Color.Parse("#EDF1F7"));
     private static readonly IBrush LtPlayRowBrush = new ImmutableSolidColorBrush(Color.FromArgb(46, 217, 119, 6));
     private static readonly IBrush LtSelectedCellBrush = new ImmutableSolidColorBrush(Color.FromArgb(42, 31, 122, 224));
     private static readonly IBrush LtBlockSelBrush = new ImmutableSolidColorBrush(Color.FromArgb(38, 14, 165, 233));
@@ -73,11 +64,11 @@ public sealed class TrackerGridControl : Control
     private static readonly IBrush LtWarnTriangleBrush = new ImmutableSolidColorBrush(Color.Parse("#D97706"));
     private static readonly IPen LtWarnExclPen = new Pen(new ImmutableSolidColorBrush(Color.Parse("#FFFFFF")), 1.3);
 
-    private IBrush BgBrush => IsLight ? LtBgBrush : DkBgBrush;
-    private IBrush HeaderBgBrush => IsLight ? LtHeaderBgBrush : DkHeaderBgBrush;
-    private IBrush GutterBgBrush => IsLight ? LtGutterBgBrush : DkGutterBgBrush;
-    private IBrush BeatRowBrush => IsLight ? LtBeatRowBrush : DkBeatRowBrush;
-    private IBrush BarRowBrush => IsLight ? LtBarRowBrush : DkBarRowBrush;
+    private IBrush BgBrush => Palette.TrackerBg;
+    private IBrush HeaderBgBrush => Palette.HeaderBg;
+    private IBrush GutterBgBrush => Palette.GutterBg;
+    private IBrush BeatRowBrush => Palette.RowBeat;
+    private IBrush BarRowBrush => Palette.RowBar;
     private IBrush PlayRowBrush => IsLight ? LtPlayRowBrush : DkPlayRowBrush;
     private IBrush SelectedCellBrush => IsLight ? LtSelectedCellBrush : DkSelectedCellBrush;
     private IBrush BlockSelBrush => IsLight ? LtBlockSelBrush : DkBlockSelBrush;
@@ -94,15 +85,15 @@ public sealed class TrackerGridControl : Control
     private IBrush WarnTriangleBrush => IsLight ? LtWarnTriangleBrush : DkWarnTriangleBrush;
     private IPen WarnExclPen => IsLight ? LtWarnExclPen : DkWarnExclPen;
     private static readonly StreamGeometry WarningTriangleGeo = BuildWarningTriangle();
-    private static readonly IBrush[] ChipAccentBrushes = CreateVoiceAlphaBrushes(180);
+    private static readonly IBrush[] ChipAccentBrushes = CanvasThemePalette.VoiceHeaderAlphaBrushes;
 
-    private Color BookmarkColor => IsLight ? Color.Parse("#0284C7") : Color.Parse("#38BDF8");
+    private Color BookmarkColor => Palette.CyanColor;
     private Color ChordColor => IsLight ? Color.Parse("#7C3AED") : Color.Parse("#C084FC");
     private Color PatTagColor => IsLight ? Color.Parse("#475569") : Color.Parse("#8FA4C7");
     private Color NoteRestColor => IsLight ? Color.Parse("#CBD5E1") : Color.Parse("#2A3346");
     private Color NoteKeyOffColor => IsLight ? Color.Parse("#DC2626") : Color.Parse("#E57373");
     private Color NoteKeyOnColor => IsLight ? Color.Parse("#15803D") : Color.Parse("#4ADE80");
-    private Color NoteDefaultColor => IsLight ? Color.Parse("#181C23") : Color.Parse("#E6EDF7");
+    private Color NoteDefaultColor => Palette.TextPrimaryColor;
     private Color EmptyCellColor => IsLight ? Color.Parse("#CBD5E1") : Color.Parse("#263042");
     private Color FxSpecialColor => IsLight ? Color.Parse("#C26D06") : Color.Parse("#F0B45A");
     private Color FxNormalColor => IsLight ? Color.Parse("#1D6FD8") : Color.Parse("#6CB6FF");
@@ -159,17 +150,6 @@ public sealed class TrackerGridControl : Control
 
     private readonly Dictionary<(string Text, uint Color, bool Bold, int SizeKey), FormattedText> _textCache = [];
     private readonly Dictionary<uint, IBrush> _colorBrushCache = [];
-
-    private static IBrush[] CreateVoiceAlphaBrushes(byte alpha)
-    {
-        var arr = new IBrush[9];
-        for (int i = 0; i < arr.Length; i++)
-        {
-            var c = Catalog.TraceColor(i);
-            arr[i] = new ImmutableSolidColorBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
-        }
-        return arr;
-    }
 
     private static int VoiceColorIdx(int ch) => ((ch % 9) + 9) % 9;
 

@@ -37,8 +37,8 @@ internal sealed class SettingsBackupScope : IDisposable
         {
             Language = "en",
             Theme = "Dark",
-            SidModelIndex = 0,
-            NumSidsIndex = 0,
+            SidModel = "8580",
+            NumSids = 1,
             Multispeed = 1,
             Autotune = false,
             UseSidFont = true,

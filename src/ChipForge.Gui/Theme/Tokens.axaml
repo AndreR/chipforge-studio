@@ -45,7 +45,6 @@
       <Color x:Key="OkSoftColor">#263DD68C</Color>
       <Color x:Key="WarnSoftColor">#26F5B841</Color>
       <Color x:Key="ErrorSoftColor">#26F2555A</Color>
-      <Color x:Key="SoloSoftColor">#264DA3FF</Color>
 
       <Color x:Key="ShadowColor">#99000000</Color>
     </ResourceDictionary>
@@ -87,7 +86,6 @@
       <Color x:Key="OkSoftColor">#2216A36A</Color>
       <Color x:Key="WarnSoftColor">#22C98A06</Color>
       <Color x:Key="ErrorSoftColor">#22D63A3F</Color>
-      <Color x:Key="SoloSoftColor">#221F7AE0</Color>
 
       <Color x:Key="ShadowColor">#33000000</Color>
     </ResourceDictionary>
@@ -126,7 +124,6 @@
   <SolidColorBrush x:Key="OkSoftBrush" Color="{DynamicResource OkSoftColor}" />
   <SolidColorBrush x:Key="WarnSoftBrush" Color="{DynamicResource WarnSoftColor}" />
   <SolidColorBrush x:Key="ErrorSoftBrush" Color="{DynamicResource ErrorSoftColor}" />
-  <SolidColorBrush x:Key="SoloSoftBrush" Color="{DynamicResource SoloSoftColor}" />
 
   <!-- Instrument displays (scopes, LCDs) stay dark in both themes -->
   <Color x:Key="ScopeBgColor">#0A0C10</Color>
@@ -137,30 +134,14 @@
   <SolidColorBrush x:Key="ScopeLineBrush" Color="#262D38" />
   <SolidColorBrush x:Key="LcdTextBrush" Color="#FFB257" />
 
-  <!-- Trace palette: equal luminance, grouped in triplets per SID chip -->
-  <Color x:Key="Trace1Color">#3DD6C6</Color>
-  <Color x:Key="Trace2Color">#FF7A90</Color>
-  <Color x:Key="Trace3Color">#B6E35A</Color>
-  <Color x:Key="Trace4Color">#8F8CFF</Color>
-  <Color x:Key="Trace5Color">#FFB25B</Color>
-  <Color x:Key="Trace6Color">#5CC8FF</Color>
-  <Color x:Key="Trace7Color">#F07CE8</Color>
-  <Color x:Key="Trace8Color">#7BE0A0</Color>
-  <Color x:Key="Trace9Color">#FFD866</Color>
-
   <!-- Typography -->
   <FontFamily x:Key="UiFont">fonts:Inter#Inter, Segoe UI, sans-serif</FontFamily>
   <FontFamily x:Key="MonoFont">Cascadia Mono, JetBrains Mono, Consolas, Menlo, monospace</FontFamily>
-  <x:Double x:Key="FontSizeTitle">14</x:Double>
-  <x:Double x:Key="FontSizeBody">12</x:Double>
   <x:Double x:Key="FontSizeControl">11.5</x:Double>
   <x:Double x:Key="FontSizeSmall">11</x:Double>
   <x:Double x:Key="FontSizeCaption">10</x:Double>
 
   <!-- Geometry -->
-  <CornerRadius x:Key="RadiusSm">4</CornerRadius>
-  <CornerRadius x:Key="RadiusMd">6</CornerRadius>
-  <CornerRadius x:Key="RadiusLg">8</CornerRadius>
   <x:Double x:Key="ControlHeight">28</x:Double>
   <x:Double x:Key="ControlHeightDense">24</x:Double>
 

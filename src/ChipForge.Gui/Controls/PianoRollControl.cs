@@ -25,75 +25,20 @@ public sealed class PianoRollControl : WidgetBase
     public int MaxPitch { get; private set; } = 96; // dynamic, defaults to C7
     public int PitchCount => Math.Max(1, MaxPitch - MinPitch + 1);
 
-    private static readonly IImmutableSolidColorBrush BgDark = new ImmutableSolidColorBrush(Color.Parse("#0E1218"));
-    private static readonly IImmutableSolidColorBrush RowWhiteKey = new ImmutableSolidColorBrush(Color.Parse("#141923"));
-    private static readonly IImmutableSolidColorBrush RowBlackKey = new ImmutableSolidColorBrush(Color.Parse("#10141C"));
-    private static readonly IImmutableSolidColorBrush KeyWhite = new ImmutableSolidColorBrush(Color.Parse("#232A36"));
-    private static readonly IImmutableSolidColorBrush KeyBlack = new ImmutableSolidColorBrush(Color.Parse("#0E1218"));
-    private static readonly IImmutableSolidColorBrush GridWeak = new ImmutableSolidColorBrush(Color.Parse("#1C222E"));
-    private static readonly IImmutableSolidColorBrush GridOctave = new ImmutableSolidColorBrush(Color.Parse("#2D3648"));
-    private static readonly IImmutableSolidColorBrush GridStrophe = new ImmutableSolidColorBrush(Color.Parse("#4B5568"));
-    private static readonly IImmutableSolidColorBrush LoopFill = new ImmutableSolidColorBrush(Color.FromArgb(44, 0xFF, 0x9F, 0x2E));
-    private static readonly IImmutableSolidColorBrush PlayheadBrush = new ImmutableSolidColorBrush(Color.Parse("#FF9F2E"));
-    private static readonly IImmutableSolidColorBrush NoteTextDark = new ImmutableSolidColorBrush(Color.Parse("#0B0E14"));
-    private static readonly IImmutableSolidColorBrush RulerBg = new ImmutableSolidColorBrush(Color.Parse("#161B24"));
-    private static readonly IImmutableSolidColorBrush LegendBg = new ImmutableSolidColorBrush(Color.Parse("#131720"));
-    private static readonly IImmutableSolidColorBrush CanvasTextFg = new ImmutableSolidColorBrush(Color.Parse("#E6E9EF"));
-    private static readonly IImmutableSolidColorBrush CanvasLabelFg = new ImmutableSolidColorBrush(Color.Parse("#9AA6BA"));
-
-    // Studio Light palette
-    private static readonly IImmutableSolidColorBrush LtBgDark = new ImmutableSolidColorBrush(Color.Parse("#F5F7FA"));
-    private static readonly IImmutableSolidColorBrush LtRowWhiteKey = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
-    private static readonly IImmutableSolidColorBrush LtRowBlackKey = new ImmutableSolidColorBrush(Color.Parse("#F0F3F8"));
-    private static readonly IImmutableSolidColorBrush LtKeyWhite = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
+    private static readonly IImmutableSolidColorBrush DkKeyWhite = new ImmutableSolidColorBrush(Color.Parse("#232A36"));
     private static readonly IImmutableSolidColorBrush LtKeyBlack = new ImmutableSolidColorBrush(Color.Parse("#2E3543"));
-    private static readonly IImmutableSolidColorBrush LtGridWeak = new ImmutableSolidColorBrush(Color.Parse("#E4E9F1"));
-    private static readonly IImmutableSolidColorBrush LtGridOctave = new ImmutableSolidColorBrush(Color.Parse("#C5CEDC"));
-    private static readonly IImmutableSolidColorBrush LtGridStrophe = new ImmutableSolidColorBrush(Color.Parse("#94A3B8"));
-    private static readonly IImmutableSolidColorBrush LtRulerBg = new ImmutableSolidColorBrush(Color.Parse("#EAEEF4"));
-    private static readonly IImmutableSolidColorBrush LtLegendBg = new ImmutableSolidColorBrush(Color.Parse("#F3F5F9"));
-    private static readonly IImmutableSolidColorBrush LtTextFg = new ImmutableSolidColorBrush(Color.Parse("#181C23"));
-    private static readonly IImmutableSolidColorBrush LtLabelFg = new ImmutableSolidColorBrush(Color.Parse("#475062"));
-    private static readonly IImmutableSolidColorBrush LtNoteText = new ImmutableSolidColorBrush(Color.Parse("#FFFFFF"));
 
-    private static readonly IImmutableSolidColorBrush[] VoiceGhostBrushes = CreateVoiceBrushes(48);
-    private static readonly IImmutableSolidColorBrush[] VoiceNormalBrushes = CreateVoiceBrushes(215);
-    private static readonly IImmutableSolidColorBrush[] VoiceSoundingBrushes = CreateVoiceBrushes(255);
-    private static readonly IImmutableSolidColorBrush[] VoiceLegendHiddenBrushes = CreateVoiceBrushes(28);
-    private static readonly IImmutableSolidColorBrush[] VoiceLegendDimBrushes = CreateVoiceBrushes(75);
-    private static readonly IImmutableSolidColorBrush[] VoiceLegendActiveBrushes = CreateVoiceBrushes(230);
-    private static readonly IImmutableSolidColorBrush[] VoiceLegendFocusBgBrushes = CreateVoiceBrushes(40);
-    private static readonly IImmutableSolidColorBrush[] LtVoiceGhostBrushes = CreateVoiceBrushes(64, darken: true);
-    private static readonly IImmutableSolidColorBrush[] LtVoiceNormalBrushes = CreateVoiceBrushes(230, darken: true);
-    private static readonly IImmutableSolidColorBrush[] LtVoiceSoundingBrushes = CreateVoiceBrushes(255, darken: true);
-    private static readonly IImmutableSolidColorBrush[] LtVoiceLegendActiveBrushes = CreateVoiceBrushes(240, darken: true);
-
-    private static readonly string[] NoteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     private static readonly string[] MidiNoteLabels = CreateMidiNoteLabels();
     private static readonly string[] OctaveLabels = ["C-1", "C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9"];
     private static readonly string[] LegendVoiceLabels = CreateLegendLabels(hidden: false);
     private static readonly string[] LegendVoiceHiddenLabels = CreateLegendLabels(hidden: true);
     private static readonly string[] FocusVoiceTags = ["PIANO ROLL · V1", "PIANO ROLL · V2", "PIANO ROLL · V3", "PIANO ROLL · V4", "PIANO ROLL · V5", "PIANO ROLL · V6", "PIANO ROLL · V7", "PIANO ROLL · V8", "PIANO ROLL · V9"];
 
-    private static IImmutableSolidColorBrush[] CreateVoiceBrushes(byte alpha, bool darken = false)
-    {
-        var arr = new IImmutableSolidColorBrush[9];
-        for (int i = 0; i < arr.Length; i++)
-        {
-            var c = Catalog.TraceColor(i);
-            byte r = darken ? (byte)(c.R * 0.72) : c.R;
-            byte g = darken ? (byte)(c.G * 0.72) : c.G;
-            byte b = darken ? (byte)(c.B * 0.72) : c.B;
-            arr[i] = new ImmutableSolidColorBrush(Color.FromArgb(alpha, r, g, b));
-        }
-        return arr;
-    }
-
     private static string[] CreateMidiNoteLabels()
     {
         var arr = new string[128];
         for (int p = 0; p < 128; p++)
-            arr[p] = $"{NoteNames[p % 12]}{(p / 12) - 1}";
+            arr[p] = FormatNote(p);
         return arr;
     }
 
@@ -282,24 +227,25 @@ public sealed class PianoRollControl : WidgetBase
         double height = Bounds.Height;
         if (width <= 0 || height <= 0) return;
 
-        bool isLight = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
-        var bgDark = isLight ? LtBgDark : BgDark;
-        var rowWhiteKey = isLight ? LtRowWhiteKey : RowWhiteKey;
-        var rowBlackKey = isLight ? LtRowBlackKey : RowBlackKey;
-        var keyWhite = isLight ? LtKeyWhite : KeyWhite;
-        var keyBlack = isLight ? LtKeyBlack : KeyBlack;
-        var gridWeak = isLight ? LtGridWeak : GridWeak;
-        var gridOctave = isLight ? LtGridOctave : GridOctave;
-        var gridStrophe = isLight ? LtGridStrophe : GridStrophe;
-        var rulerBg = isLight ? LtRulerBg : RulerBg;
-        var legendBg = isLight ? LtLegendBg : LegendBg;
-        var textFg = isLight ? LtTextFg : CanvasTextFg;
-        var labelFg = isLight ? LtLabelFg : CanvasLabelFg;
-        var noteTextBrush = isLight ? LtNoteText : NoteTextDark;
-        var ghostBrushes = isLight ? LtVoiceGhostBrushes : VoiceGhostBrushes;
-        var normalBrushes = isLight ? LtVoiceNormalBrushes : VoiceNormalBrushes;
-        var soundingBrushes = isLight ? LtVoiceSoundingBrushes : VoiceSoundingBrushes;
-        var legendActiveBrushes = isLight ? LtVoiceLegendActiveBrushes : VoiceLegendActiveBrushes;
+        var pal = Palette;
+        bool isLight = pal.IsLight;
+        var bgDark = pal.Bg;
+        var rowWhiteKey = pal.RowEven;
+        var rowBlackKey = pal.RowOdd;
+        var keyWhite = isLight ? pal.RowEven : DkKeyWhite;
+        var keyBlack = isLight ? LtKeyBlack : pal.Bg;
+        var gridWeak = pal.GridWeak;
+        var gridOctave = pal.GridStrong;
+        var gridStrophe = pal.GridStrophe;
+        var rulerBg = pal.HeaderBg;
+        var legendBg = pal.SurfaceBg;
+        var textFg = pal.TextPrimary;
+        var labelFg = pal.TextSecondary;
+        var noteTextBrush = pal.TextOnAccent;
+        var ghostBrushes = pal.VoiceGhostBrushes;
+        var normalBrushes = pal.VoiceNormalBrushes;
+        var soundingBrushes = pal.VoiceSoundingBrushes;
+        var legendActiveBrushes = pal.VoiceLegendActiveBrushes;
 
         ctx.FillRectangle(bgDark, new Rect(0, 0, width, height));
 
@@ -462,8 +408,8 @@ public sealed class PianoRollControl : WidgetBase
         {
             double lx0 = LeftGutterWidth + (_loopStartSec / _totalSec) * gridW;
             double lx1 = LeftGutterWidth + (_loopEndSec / _totalSec) * gridW;
-            ctx.FillRectangle(LoopFill, new Rect(lx0, syPin, Math.Max(2, lx1 - lx0), RulerHeight));
-            ctx.DrawLine(Pen(PlayheadBrush, 2), new Point(lx0, syPin + 1), new Point(lx1, syPin + 1));
+            ctx.FillRectangle(pal.AccentSoft, new Rect(lx0, syPin, Math.Max(2, lx1 - lx0), RulerHeight));
+            ctx.DrawLine(Pen(pal.Accent, 2), new Point(lx0, syPin + 1), new Point(lx1, syPin + 1));
         }
 
         // Playhead
@@ -471,7 +417,7 @@ public sealed class PianoRollControl : WidgetBase
         {
             double px = LeftGutterWidth + Math.Clamp(_positionSec / _totalSec, 0.0, 1.0) * gridW;
             if (px >= sxPin + LeftGutterWidth)
-                ctx.DrawLine(Pen(PlayheadBrush, 1.8), new Point(px, syPin), new Point(px, height));
+                ctx.DrawLine(Pen(pal.Accent, 1.8), new Point(px, syPin), new Point(px, height));
         }
 
         // 5. Sticky Left Gutter (SID-STIMMEN Legend + Piano Keyboard, pinned horizontally at sxPin)
@@ -508,10 +454,10 @@ public sealed class PianoRollControl : WidgetBase
             bool hidden = _hiddenVoices.Contains(v);
             bool activeV = !hidden && (_focusedVoice < 0 || _focusedVoice == v);
             var dotBrush = hidden
-                ? VoiceLegendHiddenBrushes[v]
-                : (activeV ? legendActiveBrushes[v] : VoiceLegendDimBrushes[v]);
+                ? CanvasThemePalette.VoiceLegendHiddenBrushes[v]
+                : (activeV ? legendActiveBrushes[v] : CanvasThemePalette.VoiceLegendDimBrushes[v]);
             if (_focusedVoice == v)
-                ctx.FillRectangle(VoiceLegendFocusBgBrushes[v], new Rect(sxPin + 6, legY - 1, Math.Max(0, KeyStartX - 12), 16), 3);
+                ctx.FillRectangle(CanvasThemePalette.VoiceLegendFocusBgBrushes[v], new Rect(sxPin + 6, legY - 1, Math.Max(0, KeyStartX - 12), 16), 3);
             ctx.FillRectangle(dotBrush, new Rect(sxPin + 10, legY + 3, 8, 8), 2);
             string label = hidden ? LegendVoiceHiddenLabels[v] : LegendVoiceLabels[v];
             var vTxt = GetText(label, hidden ? gridStrophe : (activeV ? textFg : labelFg), 9.5, mono: true, bold: _focusedVoice == v);

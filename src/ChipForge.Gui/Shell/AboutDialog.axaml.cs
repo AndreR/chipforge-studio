@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using ChipForge.Core;
+using ChipForge.Core.SidFont;
 using ChipForge.Gui.Services;
 using ChipForge.Gui.ViewModels;
 
@@ -25,11 +26,14 @@ public partial class AboutDialog : Window
     {
         _vm = vm;
         InitializeComponent();
-        var infoVer = Assembly.GetExecutingAssembly()
+        var asm = Assembly.GetExecutingAssembly();
+        var infoVer = asm
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        VersionText.Text = !string.IsNullOrWhiteSpace(infoVer)
-            ? $"v{infoVer.Split('+')[0]}"
-            : "v0.2.0-beta";
+        string ver = !string.IsNullOrWhiteSpace(infoVer)
+            ? infoVer.Split('+')[0]
+            : asm.GetName().Version?.ToString(3) ?? "0.0.0";
+        VersionText.Text = $"v{ver}";
+        SidFontFormatText.Text = $".sidfont v{SidFontArchive.FormatVersion} · GTS5";
         _hasDsp = NativeDsp.IsAvailable();
         _hasCuda = _hasDsp && NativeDsp.chipforge_cuda_available() != 0;
 

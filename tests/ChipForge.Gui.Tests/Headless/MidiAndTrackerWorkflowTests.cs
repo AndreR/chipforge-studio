@@ -1631,7 +1631,7 @@ public sealed class MidiAndTrackerWorkflowTests : IDisposable
 
             var vm = win.ViewModel;
 
-            // 1. Sid2Address is clamped to $D420 cleanly on TryBuildOptions without mutating session
+            // 1. Sid2Address is clamped to $D420 cleanly on TryBuildOptions
             await vm.Tracker.CreateNewStandaloneSongAsync(bpm: 120.0, bars: 2, tsNum: 4);
             Dispatcher.UIThread.RunJobs();
             vm.Session.NumSidsIndex = 1;

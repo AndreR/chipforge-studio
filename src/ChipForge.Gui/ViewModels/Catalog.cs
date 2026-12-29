@@ -82,12 +82,7 @@ public static class Catalog
     public static string GmShortName(int prog) =>
         prog >= 0 && prog < GmNames.Length && GmNames[prog].Length > 4 ? GmNames[prog][4..] : $"P{prog}";
 
-    public static string NoteName(int midi)
-    {
-        string[] names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-        int p = Math.Clamp(midi, 0, 127);
-        return $"{names[p % 12]}{p / 12 - 1}";
-    }
+    public static string NoteName(int midi) => Controls.WidgetBase.FormatNote(midi);
 
     public static string OctaveLabel(int shift) => shift switch
     {

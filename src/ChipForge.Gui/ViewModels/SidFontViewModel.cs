@@ -166,19 +166,8 @@ public sealed record SidFontLayerInspectorItem(
     public IBrush FilterBrush => HasActiveFilter ? VfdCyanBrushCached : MutedValueBrushCached;
     public IBrush WaveformBrush => HasWavetableSteps ? VfdCyanBrushCached : MutedValueBrushCached;
 
-    private static IBrush VfdCyanBrushCached =>
-        Avalonia.Application.Current is { } app
-        && Avalonia.Controls.ResourceNodeExtensions.TryFindResource(app, "VfdCyanTextBrush", out var res)
-        && res is IBrush b
-            ? b
-            : Brushes.Cyan;
-
-    private static IBrush MutedValueBrushCached =>
-        Avalonia.Application.Current is { } app
-        && Avalonia.Controls.ResourceNodeExtensions.TryFindResource(app, "TextMutedBrush", out var res)
-        && res is IBrush b
-            ? b
-            : Brushes.Gray;
+    private static IBrush VfdCyanBrushCached => ThemeHelper.ResolveBrush("VfdCyanTextBrush", "#00FFFF");
+    private static IBrush MutedValueBrushCached => ThemeHelper.ResolveBrush("TextMutedBrush", "#808080");
 }
 
 public sealed partial class SidFontQuadCell(int registerIndex, int velocityIndex, int durationIndex, int articulationIndex) : ObservableObject
@@ -392,23 +381,14 @@ public sealed partial class ComboLayerVm : ObservableObject
 public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 {
     private readonly ProjectSession _session;
-    private static IBrush ResolveThemeBrush(string key, string fallbackHex)
-        => Avalonia.Application.Current is { } app
-           && Avalonia.Controls.ResourceNodeExtensions.TryFindResource(app, key, out var res)
-           && res is IBrush b
-            ? b
-            : new SolidColorBrush(Color.Parse(fallbackHex));
 
-    private static IBrush LossVeryClose => new SolidColorBrush(Color.Parse(IsLightTheme ? "#059669" : "#10B981"));
-    private static IBrush LossGood => new SolidColorBrush(Color.Parse(IsLightTheme ? "#65A30D" : "#84CC16"));
-    private static IBrush LossAmber => new SolidColorBrush(Color.Parse(IsLightTheme ? "#CA8A04" : "#FACC15"));
-    private static IBrush LossRed => ResolveThemeBrush("ErrorBrush", "#D63A3F");
-    private static IBrush MutedBorder => ResolveThemeBrush("LineStrongBrush", "#BFC6D2");
-    private static IBrush SelectedBorder => ResolveThemeBrush("AccentBrush", "#D97706");
-    private static IBrush PrunedBrush => ResolveThemeBrush("TextMutedBrush", "#7B8494");
-
-    private static bool IsLightTheme =>
-        Avalonia.Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
+    private static IBrush LossVeryClose => new SolidColorBrush(Color.Parse(ThemeHelper.IsLightTheme ? "#059669" : "#10B981"));
+    private static IBrush LossGood => new SolidColorBrush(Color.Parse(ThemeHelper.IsLightTheme ? "#65A30D" : "#84CC16"));
+    private static IBrush LossAmber => new SolidColorBrush(Color.Parse(ThemeHelper.IsLightTheme ? "#CA8A04" : "#FACC15"));
+    private static IBrush LossRed => ThemeHelper.ResolveBrush("ErrorBrush", "#D63A3F");
+    private static IBrush MutedBorder => ThemeHelper.ResolveBrush("LineStrongBrush", "#BFC6D2");
+    private static IBrush SelectedBorder => ThemeHelper.ResolveBrush("AccentBrush", "#D97706");
+    private static IBrush PrunedBrush => ThemeHelper.ResolveBrush("TextMutedBrush", "#7B8494");
 
     private static bool IsPercussionEntry(SidFontEntryItem entry) =>
         entry.Entry.GmPercNote is not null || string.Equals(entry.Category, "Drums", StringComparison.OrdinalIgnoreCase);
@@ -2076,8 +2056,8 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
     {
         EnsureMatrixInitialized(SamplerMatrixCells);
         var culture = Loc.Instance.CurrentCulture;
-        IBrush primaryText = ResolveThemeBrush("TextPrimaryBrush", "#E6E9EF");
-        IBrush soloBrush = ResolveThemeBrush("SoloBrush", "#4DA3FF");
+        IBrush primaryText = ThemeHelper.ResolveBrush("TextPrimaryBrush", "#E6E9EF");
+        IBrush soloBrush = ThemeHelper.ResolveBrush("SoloBrush", "#4DA3FF");
 
         // Update all 54 quadrant ViewModels in-place so Avalonia never destroys clicked buttons or breaks DoubleTapped
         foreach (var outer in SamplerMatrixCells)
@@ -2246,9 +2226,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
             }
         }
         float span = maxLoss > minLoss ? Math.Max(0.25f, maxLoss - minLoss) : 0.25f;
-        byte tintAlpha = IsLightTheme ? (byte)0x42 : (byte)0x4A;
+        byte tintAlpha = ThemeHelper.IsLightTheme ? (byte)0x42 : (byte)0x4A;
         var culture = Loc.Instance.CurrentCulture;
-        IBrush primaryText = ResolveThemeBrush("TextPrimaryBrush", "#E6E9EF");
+        IBrush primaryText = ThemeHelper.ResolveBrush("TextPrimaryBrush", "#E6E9EF");
 
         foreach (var outer in CrossEvalMatrixCells)
         {
