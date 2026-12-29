@@ -56,7 +56,7 @@ pub(super) fn optimize_drum_patch_core(
 
     let n_target = ref_wav.len().max(256);
     let dur_sec = (n_target as f64 / sr as f64).max(0.25);
-    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
+    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 2.20);
     let gate_long = gate_sec.min(dur_sec).max(0.04);
     let gate_short = gate_sec.min(0.08);
 

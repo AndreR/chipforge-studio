@@ -628,7 +628,10 @@ public sealed partial class SidFontBuilderService
         {
             var first = reevalWork[0];
             if (first.IsDrum)
-                _ = RenderDynamicDrumProbe(sf2Path, first.ProgramOrNote, sampleRate, gateSec: 0.14f, drumKit: first.DrumKit, probeCache: probeCache);
+            {
+                float firstDrumGateSec = ResolveDynamicDrumGateSec(sf2Path, first.ProgramOrNote, sampleRate, first.DrumKit, probeCache);
+                _ = RenderDynamicDrumProbe(sf2Path, first.ProgramOrNote, sampleRate, gateSec: firstDrumGateSec, drumKit: first.DrumKit, probeCache: probeCache);
+            }
             else if (first.Pitches is { Length: > 0 }
                      && SidFontDurationSpecs.Specs.TryGetValue(first.Cell.Duration, out var dSpec))
                 _ = RenderSf2Probe(sf2Path, [first.ProgramOrNote], first.Pitches[0], dSpec.GateSec, dSpec.GateSec + 0.25f, sampleRate, isPerc: false, probeCache: probeCache);
@@ -740,8 +743,9 @@ public sealed partial class SidFontBuilderService
 
                         if (item.IsDrum)
                         {
-                            float[] wav = RenderDynamicDrumProbe(sf2Path, item.ProgramOrNote, sampleRate, gateSec: 0.14f, drumKit: item.DrumKit, probeCache: probeCache);
-                            var sample = new NativeNoteSample { MidiPitch = item.ProgramOrNote, GateSec = 0.14f, VelocityDyn = 1.0f };
+                            float drumGateSec = ResolveDynamicDrumGateSec(sf2Path, item.ProgramOrNote, sampleRate, item.DrumKit, probeCache);
+                            float[] wav = RenderDynamicDrumProbe(sf2Path, item.ProgramOrNote, sampleRate, gateSec: drumGateSec, drumKit: item.DrumKit, probeCache: probeCache);
+                            var sample = new NativeNoteSample { MidiPitch = item.ProgramOrNote, GateSec = drumGateSec, VelocityDyn = 1.0f };
                             cellRefVisual = SidFontVisuals.ComputeVisualRecord(wav, (int)sampleRate);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.DrumOptimize, oldBestLoss);
 
@@ -771,13 +775,16 @@ public sealed partial class SidFontBuilderService
                                     continue;
                                 }
                                 float[] tierMonoWav = RenderTierMonoForLoudness(
-                                    tier, item.ProgramOrNote, 0.14f, 1.0f, multispeed, sampleRate, is6581, aaDecimation: true,
+                                    tier, item.ProgramOrNote, drumGateSec, 1.0f, multispeed, sampleRate, is6581, aaDecimation: true,
                                     totalSecOverride: wav.Length / (float)sampleRate);
                                 float gainDb = SidFontVisuals.ComputeGainDb(wav, tierMonoWav);
                                 var sidVis = SidFontVisuals.ComputeVisualRecord(tierMonoWav, (int)sampleRate);
                                 var metrics = SidFontVisuals.ComputeSpectrogramMetrics(cellRefVisual, sidVis);
-                                var qp = SidFontQualityGate.EvaluateProfile(tierMonoWav, wav, sampleRate, 0.14f, tier);
-                                var upd = tier with
+                                var qp = SidFontQualityGate.EvaluateProfile(tierMonoWav, wav, sampleRate, drumGateSec, tier);
+                                SidFontTier baseTier = drumGateSec > DefaultDrumGateSec + 1e-4f
+                                    ? WithTierMaxGateSec(tier, drumGateSec)
+                                    : tier;
+                                var upd = baseTier with
                                 {
                                     Loss = evalLoss,
                                     LoudnessDb = gainDb,
@@ -1212,6 +1219,7 @@ public sealed partial class SidFontBuilderService
         bool is6581 = string.Equals(chip, "6581", StringComparison.OrdinalIgnoreCase);
         var drumCache = new ConcurrentDictionary<string, Lazy<(float[] Wav, NativeNoteSample Sample)>>(StringComparer.Ordinal);
         var melodicCache = new ConcurrentDictionary<string, Lazy<(float[][] Refs, NativeNoteSample[] Samples)>>(StringComparer.Ordinal);
+        var probeCache = new Sf2ProbeCache(Sf2ProbeCacheMaxEntries);
 
         var progRegCache = new ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange)>();
         return (entry, cell, tier) =>
@@ -1229,8 +1237,9 @@ public sealed partial class SidFontBuilderService
                     _ => new Lazy<(float[] Wav, NativeNoteSample Sample)>(
                         () =>
                         {
-                            float[] wav = RenderDynamicDrumProbe(sf2Path, percNote, sampleRate, gateSec: 0.14f, drumKit: drumKit);
-                            var sample = new NativeNoteSample { MidiPitch = percNote, GateSec = 0.14f, VelocityDyn = 1.0f };
+                            float drumGateSec = ResolveDynamicDrumGateSec(sf2Path, percNote, sampleRate, drumKit, probeCache);
+                            float[] wav = RenderDynamicDrumProbe(sf2Path, percNote, sampleRate, gateSec: drumGateSec, drumKit: drumKit, probeCache: probeCache);
+                            var sample = new NativeNoteSample { MidiPitch = percNote, GateSec = drumGateSec, VelocityDyn = 1.0f };
                             return (wav, sample);
                         },
                         LazyThreadSafetyMode.ExecutionAndPublication)).Value;
@@ -1240,9 +1249,9 @@ public sealed partial class SidFontBuilderService
                 if (!float.IsFinite(loss) || loss <= 0f)
                     return null;
                 float[] tierMonoWav = RenderTierMonoForLoudness(
-                    tier, percNote, 0.14f, 1.0f, targetMultispeed, sampleRate, is6581, aaDecimation: true,
+                    tier, percNote, cached.Sample.GateSec, 1.0f, targetMultispeed, sampleRate, is6581, aaDecimation: true,
                     totalSecOverride: cached.Wav.Length / (float)sampleRate);
-                var qp = SidFontQualityGate.EvaluateProfile(tierMonoWav, cached.Wav, sampleRate, 0.14f, tier);
+                var qp = SidFontQualityGate.EvaluateProfile(tierMonoWav, cached.Wav, sampleRate, cached.Sample.GateSec, tier);
                 return qp is null ? null : new SidFontCascadeEvalResult(loss, null, qp);
             }
 

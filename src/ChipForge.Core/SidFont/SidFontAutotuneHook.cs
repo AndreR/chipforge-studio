@@ -1786,11 +1786,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         // enables AA decimation only at sr >= 44100) so repriced losses compare apples-to-apples.
         uint sampleRate = packSampleRate >= 22050 ? packSampleRate : 48000;
         byte enableAa = sampleRate >= 44100 ? (byte)1 : (byte)0;
-        const float GateSec = 0.14f;
+        float drumGateSec;
         float[] refWav;
         try
         {
-            refWav = SidFontBuilderService.RenderDynamicDrumProbe(sf2Path, drumNote, sampleRate, GateSec, drumKit);
+            drumGateSec = SidFontBuilderService.ResolveDynamicDrumGateSec(sf2Path, drumNote, sampleRate, drumKit);
+            refWav = SidFontBuilderService.RenderDynamicDrumProbe(sf2Path, drumNote, sampleRate, drumGateSec, drumKit);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
         {
@@ -1805,7 +1806,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         var sample = new NativeNoteSample
         {
             MidiPitch = drumNote,
-            GateSec = GateSec,
+            GateSec = drumGateSec,
             VelocityDyn = 1.0f,
         };
 

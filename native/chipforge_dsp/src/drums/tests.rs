@@ -1929,3 +1929,235 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
             assert!(!super::multi_layer::drum_genome_has_mod_bits(&sc3.g2));
         }
     }
+
+    #[test]
+    fn test_issue85_delayed_swell_delay_frames_and_long_gate() {
+        let sr = 22_050_u32;
+        let dur_sec = 2.0_f64;
+        let n = (dur_sec * sr as f64) as usize;
+        let mut wav = vec![0.0f32; n];
+        // Silent lead-in 0..280 ms, bell-tree chime swell peaking at ~480 ms and ringing past 1.8 s
+        for (i, s) in wav.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            if t < 0.28 {
+                continue;
+            }
+            let dt = t - 0.28;
+            let env = (1.0 - (-dt * 8.0).exp()) * (-((t - 0.48).max(0.0)) * 1.4).exp();
+            let sig = 0.65 * (std::f64::consts::TAU * 2100.0 * dt).sin()
+                + 0.45 * (std::f64::consts::TAU * 3450.0 * dt).sin();
+            *s = (env * sig) as f32;
+        }
+
+        let df_1x = super::multi_layer::detect_drum_signal_delay_frames(&wav, sr, 1);
+        let df_4x = super::multi_layer::detect_drum_signal_delay_frames(&wav, sr, 4);
+        assert!(
+            df_1x.iter().any(|&d| d > 12),
+            "expected delayed swell delay > 12 frames (>240 ms) at 1x, got {:?}",
+            df_1x
+        );
+        assert!(df_1x.iter().all(|&d| (1..=49).contains(&d)));
+        assert!(df_4x.iter().all(|&d| (1..=49).contains(&d)));
+
+        let max_df = *df_1x.iter().max().unwrap();
+        let base_g = make_drum_genome(&[(0x11, 0xC8)], 0x0400, -1, 0x08, 0x99, 2, 1.498, 72, 1);
+        let delayed_g = crate::sid_model::with_silent_delay(&base_g, max_df);
+        assert_eq!(delayed_g.wt_wave[0], 0xE0);
+        assert!(delayed_g.wt_len <= 16);
+
+        // Gate > 1.50 s must NOT be clamped to 1.50 s on long sustained chimes
+        let sust_g = make_drum_genome(&[(0x11, 0xC8)], 0x0400, -1, 0x04, 0xF2, 2, 1.498, 72, 1);
+        let s_150 = NoteSample { midi_pitch: 72, gate_sec: 1.50, velocity_dyn: 1.0 };
+        let s_200 = NoteSample { midi_pitch: 72, gate_sec: 2.00, velocity_dyn: 1.0 };
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let (ref_long, _) = renderer.synthesize_genome_with_len_ex(
+            &sust_g, 72, 2.00, 1.0, 1, None, true, false, Some(2.20),
+        );
+        let l_150 = eval_drum_cross_sid_loss(&ref_long, &s_150, &[(&sust_g, None, 0.0, 15)], sr, false, 1, false);
+        let l_200 = eval_drum_cross_sid_loss(&ref_long, &s_200, &[(&sust_g, None, 0.0, 15)], sr, false, 1, false);
+        assert!(
+            l_200 < l_150,
+            "gate_sec=2.00 (loss={:.4}) must outperform clamped gate_sec=1.50 (loss={:.4}) on a 2.0 s reference",
+            l_200,
+            l_150
+        );
+
+        // CrossSid L2 pool must include 0xF5/0xF6 ADSR re-trigger chime seeds without mod bits
+        let y1_empty = vec![0.0f32; n];
+        let (g2_pool, _) = super::multi_layer::build_drum_l2_seed_groups(
+            &base_g, &wav, &y1_empty, sr, dur_sec, 72, 1, 2, 60, false,
+        );
+        assert!(
+            g2_pool.iter().any(|(g, _, _)| (0..(g.wt_len as usize)).any(|i| g.wt_wave[i] == 0xF5 || g.wt_wave[i] == 0xF6)),
+            "delayed high chime swell must emit 0xF5/0xF6 re-trigger seeds"
+        );
+        assert!(
+            g2_pool.iter().all(|(g, _, _)| !super::multi_layer::drum_genome_has_mod_bits(g)),
+            "CrossSid L2 seeds must never carry RingMod/HardSync bits"
+        );
+    }
+
+    #[test]
+    fn test_issue85_top3_inharmonic_partial_extraction_and_l2_seeds() {
+        let sr = 44_100_u32;
+        let n = (0.45 * sr as f64) as usize;
+        let mut wav = vec![0.0f32; n];
+        // PERC81 Open Triangle class: 3 strongly inharmonic partials
+        let freqs = [2167.0_f64, 4750.0_f64, 10_533.0_f64];
+        let amps = [0.55_f64, 0.38_f64, 0.25_f64];
+        for (i, s) in wav.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            let env = (-t * 5.0).exp();
+            let v: f64 = freqs
+                .iter()
+                .zip(amps.iter())
+                .map(|(&f, &a)| a * (std::f64::consts::TAU * f * t).sin())
+                .sum();
+            *s = (env * v) as f32;
+        }
+
+        let partials = super::seeds::extract_top_inharmonic_partials(&wav, sr, 3);
+        assert_eq!(partials.len(), 3, "expected 3 partials, got {:?}", partials);
+        for target in freqs {
+            assert!(
+                partials.iter().any(|p| (p.freq_hz - target).abs() <= 25.0),
+                "missing partial near {:.1} Hz in {:?}",
+                target,
+                partials
+            );
+        }
+
+        let g1 = make_drum_genome(&[(0x11, 0xD2)], 0x0400, -1, 0x06, 0x06, 2, 1.498, 84, 1);
+        let y1 = vec![0.0f32; n];
+        let (g2_pool, _) = super::multi_layer::build_drum_l2_seed_groups(
+            &g1, &wav, &y1, sr, 0.45, 84, 1, 2, 72, false,
+        );
+        assert!(
+            g2_pool.iter().any(|(g, _, flist)| {
+                g.wt_wave[0] == 0x41 && g.pt_init <= 0x0048 && flist.iter().any(|f| f.filt_mode == 0xA0)
+            }),
+            "expected narrow needle-pulse + bandpass filter seeds for >3.8 kHz inharmonic partials"
+        );
+        assert!(
+            g2_pool.iter().all(|(g, _, _)| !super::multi_layer::drum_genome_has_mod_bits(g)),
+            "CrossSid L2 seeds must never carry RingMod/HardSync bits"
+        );
+    }
+
+    #[test]
+    fn test_issue85_ringmod_sum_frequency_seed_for_5567hz_peak() {
+        let target_hz = 5567.0_f64;
+        let pairs = super::seeds::compute_ring_mod_sum_pairs(target_hz);
+        assert!(!pairs.is_empty(), "expected RingMod sum pairs for 5567 Hz");
+        let scale = crate::sid_model::PAL_SID_FREQ_SCALE;
+        for p in &pairs {
+            let note_idx = p.carrier_note_byte & 0x7F;
+            assert!((6..=95).contains(&note_idx));
+            assert!((0.35..=14.0).contains(&p.ring_mod_ratio));
+            let c_word = crate::sid_model::gt2_note_to_freq_word(note_idx as i32) as f64;
+            let mod_word = (c_word * (p.ring_mod_ratio as f64)).round() as i64;
+            assert!((1..=65535).contains(&mod_word));
+            let f_c = c_word * scale;
+            let f_m = (mod_word as f64) * scale;
+            assert!(
+                ((f_c + f_m) - target_hz).abs() <= 80.0,
+                "sum {:.1} Hz deviates too far from {:.1} Hz",
+                f_c + f_m,
+                target_hz
+            );
+        }
+
+        // Synthesize narrowband 5567 Hz metronome bell (PERC34 class) at 44.1 kHz
+        let sr = 44_100_u32;
+        let n = (0.28 * sr as f64) as usize;
+        let mut wav = vec![0.0f32; n];
+        for (i, s) in wav.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            *s = (0.85 * (-t * 14.0).exp() * (std::f64::consts::TAU * target_hz * t).sin()) as f32;
+        }
+        let sample = NoteSample { midi_pitch: 95, gate_sec: 0.14, velocity_dyn: 1.0 };
+        let g_1v = make_drum_genome(&[(0x11, 0xDF)], 0x0400, -1, 0x06, 0x06, 2, 1.498, 95, 1);
+        let res2_dry = Drum2SidResult {
+            g1: g_1v,
+            f1: FilterSpec::default(),
+            loss_1v: 99.0,
+            has_2sid: 0,
+            vol2: 0,
+            _pad0: 0,
+            g2: SidGenome::default(),
+            f2: FilterSpec::default(),
+            loss_2sid: 99.0,
+            detune2_cents: 0.0,
+        };
+        let r3_empty = Drum3SidResult {
+            g1: g_1v,
+            f1: FilterSpec::default(),
+            loss_2sid: 99.0,
+            loss_3sid: 99.0,
+            vol1: 15,
+            vol2: 0,
+            vol3: 0,
+            has_3sid: 0,
+            ..Drum3SidResult::default()
+        };
+        let sc2_empty = optimize_drum_same_chip_2v(&wav, &sample, &res2_dry, sr, false, 1);
+        assert_eq!(
+            sc2_empty.has_2sid, 0,
+            "SameChip2v (Voices=2) must never pack a 3-voice RingMod+L1 patch"
+        );
+        let sc3 = optimize_drum_same_chip_3v(
+            &wav, &sample, &res2_dry, &sc2_empty, &r3_empty, sr, false, 1,
+        );
+        assert_eq!(sc3.has_3sid, 1, "SameChip3v Branch B must engage for narrowband 5567 Hz bell");
+        assert_eq!(sc3.vol3, 0, "PERC34 RingMod+L1 must run as 2-layer Branch B (vol3==0, Voices=3)");
+        assert!(
+            super::multi_layer::drum_genome_has_mod_bits(&sc3.g1),
+            "RingMod must live strictly on Layer 0 of SameChip3v"
+        );
+        assert!(
+            !super::multi_layer::drum_genome_has_mod_bits(&sc3.g2),
+            "Layer 1 of SameChip3v must never carry RingMod/HardSync bits"
+        );
+    }
+
+    #[test]
+    fn test_issue85_early_gateoff_click_seed_for_short_1000hz_impulse() {
+        let sr = 44_100_u32;
+        let n = (0.25 * sr as f64) as usize;
+        let mut click_wav = vec![0.0f32; n];
+        // PERC33 class: < 25 ms resonant impulse at 1000 Hz (high crest factor)
+        for (i, s) in click_wav.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            if t < 0.022 {
+                let env = (-t * 145.0).exp();
+                *s = (0.95 * env * (std::f64::consts::TAU * 1000.0 * t).sin()) as f32;
+            }
+        }
+        for ms in [0, 1, 2, 4] {
+            let (gt_hr, _) = compute_physical_gatetimers(ms);
+            let seeds = super::seeds::build_early_gateoff_click_seeds(&click_wav, sr, 60, ms, gt_hr);
+            assert!(!seeds.is_empty(), "expected early-GateOff seeds at ms={}", ms);
+            for g in &seeds {
+                assert_eq!(g.wt_loop, -1);
+                assert!((2..=16).contains(&g.wt_len));
+                assert_eq!((g.ad >> 4) & 0x0F, 0, "click seed must have A=0");
+                assert!((g.sr & 0x0F) <= 3, "click seed must have R<=3");
+                let wt_len = g.wt_len as usize;
+                let has_gate_on = (0..wt_len).any(|i| (0x10..0xF0).contains(&g.wt_wave[i]) && (g.wt_wave[i] & 1) == 1);
+                let has_gate_off = (0..wt_len).any(|i| (0x10..0xF0).contains(&g.wt_wave[i]) && (g.wt_wave[i] & 1) == 0);
+                assert!(has_gate_on && has_gate_off, "expected GateOn->GateOff pair in {:?}", &g.wt_wave[..wt_len]);
+            }
+        }
+
+        // Long sustained 1000 Hz tone must NOT trigger ultra-short click seeds
+        let mut long_wav = vec![0.0f32; n];
+        for (i, s) in long_wav.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            *s = (0.5 * (std::f64::consts::TAU * 1000.0 * t).sin()) as f32;
+        }
+        let (gt_hr, _) = compute_physical_gatetimers(1);
+        assert!(
+            super::seeds::build_early_gateoff_click_seeds(&long_wav, sr, 60, 1, gt_hr).is_empty(),
+            "long sustained tone must not emit early-GateOff click seeds"
+        );
+    }

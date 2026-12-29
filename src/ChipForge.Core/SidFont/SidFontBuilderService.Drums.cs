@@ -21,7 +21,7 @@ public sealed partial class SidFontBuilderService
         return Math.Min(clampedRestarts, remainingCap);
     }
 
-    private static unsafe NativeSidGenome CreateDrumSeedGenome()
+    private static unsafe NativeSidGenome CreateDrumSeedGenome(float maxGateSec = DefaultDrumGateSec)
     {
         var seedP = new NativeSidGenome
         {
@@ -33,7 +33,7 @@ public sealed partial class SidFontBuilderService
             WtLoop = -1,
             PtInit = 0x0400,
             RingModRatio = 1.498f,
-            MaxGateSec = 0.14f,
+            MaxGateSec = maxGateSec,
             DurRows = 2,
         };
         seedP.WtWave[0] = 0x81;
@@ -107,12 +107,13 @@ public sealed partial class SidFontBuilderService
             OnCellStarted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey);
             ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Sf2Probe);
 
-            float[] wav = RenderDynamicDrumProbe(ctx.Sf2Path, item.Note, ctx.SampleRate, gateSec: 0.14f, drumKit: item.DrumKit, probeCache: ctx.Sf2ProbeCache);
+            float drumGateSec = ResolveDynamicDrumGateSec(ctx.Sf2Path, item.Note, ctx.SampleRate, item.DrumKit, ctx.Sf2ProbeCache);
+            float[] wav = RenderDynamicDrumProbe(ctx.Sf2Path, item.Note, ctx.SampleRate, gateSec: drumGateSec, drumKit: item.DrumKit, probeCache: ctx.Sf2ProbeCache);
             SidFontVisualRecord? visualRec = ctx.Options.IncludeVisuals
                 ? SidFontVisuals.ComputeVisualRecord(wav, (int)ctx.SampleRate)
                 : null;
 
-            var (defaultDrumSeed, drumTopSeeds) = PrepareDrumBucketSeeds(ctx, item, wav);
+            var (defaultDrumSeed, drumTopSeeds) = PrepareDrumBucketSeeds(ctx, item, wav, drumGateSec);
 
             if (ctx.Ct.IsCancellationRequested)
                 return;
@@ -125,9 +126,9 @@ public sealed partial class SidFontBuilderService
             ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.DrumOptimize, null);
 
             var (drumCandidates, executedPasses) = OptimizeDrumTiersAndSeeds(
-                ctx, item, wav, defaultDrumSeed, drumTopSeeds, drumPasses, passSeed);
+                ctx, item, wav, drumGateSec, defaultDrumSeed, drumTopSeeds, drumPasses, passSeed);
 
-            List<SidFontTier> drumPruned = EnrichAndPruneDrumCandidates(ctx, item, wav, visualRec, drumCandidates);
+            List<SidFontTier> drumPruned = EnrichAndPruneDrumCandidates(ctx, item, wav, drumGateSec, visualRec, drumCandidates);
 
             if (drumPruned.Count == 0)
             {
@@ -203,9 +204,9 @@ public sealed partial class SidFontBuilderService
     }
 
     private (NativeSidGenome DefaultSeed, List<(float Loss, NativeSidGenome Genome, NativeFilterSpec Filter)> TopSeeds)
-        PrepareDrumBucketSeeds(BuildRunContext ctx, DrumWorkItem item, float[] wav)
+        PrepareDrumBucketSeeds(BuildRunContext ctx, DrumWorkItem item, float[] wav, float drumGateSec)
     {
-        NativeSidGenome defaultDrumSeed = CreateDrumSeedGenome();
+        NativeSidGenome defaultDrumSeed = CreateDrumSeedGenome(drumGateSec);
         var drumTopSeeds = new List<(float Loss, NativeSidGenome Genome, NativeFilterSpec Filter)>(4);
         if (ctx.BucketStore is { } drumBucketStore)
         {
@@ -213,7 +214,7 @@ public sealed partial class SidFontBuilderService
             int dMax = ctx.Options.BucketDrainOnly ? 16 : 6;
             var dSeeds = drumBucketStore.GetUnconsumedSeeds(dBucketKey, maxCount: dMax);
             float bestSeedLoss = float.PositiveInfinity;
-            var dSample1v = new NativeNoteSample { MidiPitch = item.Note, GateSec = 0.14f, VelocityDyn = 1.0f };
+            var dSample1v = new NativeNoteSample { MidiPitch = item.Note, GateSec = drumGateSec, VelocityDyn = 1.0f };
             foreach (var (dG, dF, dHash, _, _) in dSeeds)
             {
                 var dLayer = SidFontLayer.FromNative(in dG, in dF, ctx.ModelNorm).WithoutModBits();
@@ -251,6 +252,7 @@ public sealed partial class SidFontBuilderService
         BuildRunContext ctx,
         DrumWorkItem item,
         float[] wav,
+        float drumGateSec,
         NativeSidGenome defaultDrumSeed,
         List<(float Loss, NativeSidGenome Genome, NativeFilterSpec Filter)> drumTopSeeds,
         int drumPasses,
@@ -316,7 +318,7 @@ public sealed partial class SidFontBuilderService
                     int rcAll = NativeDsp.chipforge_optimize_drum_all_tiers_ex(
                         pWav,
                         (nuint)wav.Length,
-                        0.14f,
+                        drumGateSec,
                         item.Note,
                         ctx.SampleRate,
                         chip6581Flag,
@@ -464,10 +466,10 @@ public sealed partial class SidFontBuilderService
             };
         }
 
-        EvaluateDrumMultiBucketSeeds(ctx, item, wav, dMultiKey, dMultiSeeds, ref bestCross2vTier, ref bestCross3vTier);
+        EvaluateDrumMultiBucketSeeds(ctx, item, wav, drumGateSec, dMultiKey, dMultiSeeds, ref bestCross2vTier, ref bestCross3vTier);
 
         // Preserve any filtered 1V bucket seed that beats the native 1V filtered result
-        var dSampleFilt = new NativeNoteSample { MidiPitch = item.Note, GateSec = 0.14f, VelocityDyn = 1.0f };
+        var dSampleFilt = new NativeNoteSample { MidiPitch = item.Note, GateSec = drumGateSec, VelocityDyn = 1.0f };
         foreach (var (_, bG, bF) in drumTopSeeds)
         {
             if (bF.FiltEnabled == 0)
@@ -489,12 +491,12 @@ public sealed partial class SidFontBuilderService
         }
 
         var drumCandidates = new List<SidFontTier>(7);
-        if (bestDryTier is not null) drumCandidates.Add(bestDryTier);
-        if (bestFiltTier is not null) drumCandidates.Add(bestFiltTier);
-        if (bestSameChip2vTier is not null) drumCandidates.Add(bestSameChip2vTier);
-        if (bestSameChip3vTier is not null) drumCandidates.Add(bestSameChip3vTier);
-        if (bestCross2vTier is not null) drumCandidates.Add(bestCross2vTier);
-        if (bestCross3vTier is not null) drumCandidates.Add(bestCross3vTier);
+        if (bestDryTier is not null) drumCandidates.Add(WithTierMaxGateSec(bestDryTier, drumGateSec));
+        if (bestFiltTier is not null) drumCandidates.Add(WithTierMaxGateSec(bestFiltTier, drumGateSec));
+        if (bestSameChip2vTier is not null) drumCandidates.Add(WithTierMaxGateSec(bestSameChip2vTier, drumGateSec));
+        if (bestSameChip3vTier is not null) drumCandidates.Add(WithTierMaxGateSec(bestSameChip3vTier, drumGateSec));
+        if (bestCross2vTier is not null) drumCandidates.Add(WithTierMaxGateSec(bestCross2vTier, drumGateSec));
+        if (bestCross3vTier is not null) drumCandidates.Add(WithTierMaxGateSec(bestCross3vTier, drumGateSec));
         if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
             drumCandidates.AddRange(item.ExistingCell.Tiers);
 
@@ -544,6 +546,7 @@ public sealed partial class SidFontBuilderService
         BuildRunContext ctx,
         DrumWorkItem item,
         float[] wav,
+        float drumGateSec,
         string dMultiKey,
         List<NativeDsp.NativeDiscoverMultiHit>? dMultiSeeds,
         ref SidFontTier? bestCross2vTier,
@@ -552,7 +555,7 @@ public sealed partial class SidFontBuilderService
         if (!ctx.Options.CrossSid || ctx.BucketStore is not { } drumMultiStore || dMultiSeeds is not { Count: > 0 })
             return;
 
-        var dSample = new NativeNoteSample { MidiPitch = item.Note, GateSec = 0.14f, VelocityDyn = 1.0f };
+        var dSample = new NativeNoteSample { MidiPitch = item.Note, GateSec = drumGateSec, VelocityDyn = 1.0f };
         foreach (var mh in dMultiSeeds)
         {
             if (mh.Voices == 2)
@@ -600,6 +603,7 @@ public sealed partial class SidFontBuilderService
         BuildRunContext ctx,
         DrumWorkItem item,
         float[] wav,
+        float drumGateSec,
         SidFontVisualRecord? visualRec,
         List<SidFontTier> drumCandidates)
     {
@@ -607,7 +611,7 @@ public sealed partial class SidFontBuilderService
         var drumEvalSample = new NativeNoteSample
         {
             MidiPitch = item.Note,
-            GateSec = 0.14f,
+            GateSec = drumGateSec,
             VelocityDyn = 1.0f,
         };
         for (int ci = 0; ci < drumCandidates.Count; ci++)
@@ -622,11 +626,18 @@ public sealed partial class SidFontBuilderService
             bool illegalSecondaryRm = cand.Kind == SidFontTierKinds.SameChip3v
                 && cand.Layers.Count == 2
                 && cand.Layers[1].HasModBits();
-            if (illegalMod || illegalSecondaryRm)
+            bool staleLongGate = drumGateSec > DefaultDrumGateSec + 1e-4f
+                && !HasMatchingDrumMaxGateSec(cand, drumGateSec);
+            if (illegalMod || illegalSecondaryRm || staleLongGate)
             {
-                cand = illegalSecondaryRm
-                    ? cand with { Layers = [cand.Layers[0], cand.Layers[1].WithoutModBits()] }
-                    : cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
+                if (illegalMod || illegalSecondaryRm)
+                {
+                    cand = illegalSecondaryRm
+                        ? cand with { Layers = [cand.Layers[0], cand.Layers[1].WithoutModBits()] }
+                        : cand with { Layers = [.. cand.Layers.Select(l => l.WithoutModBits())] };
+                }
+                if (staleLongGate)
+                    cand = WithTierMaxGateSec(cand, drumGateSec);
                 float strippedLoss = EvalDrumTierLossEx(
                     wav, in drumEvalSample, cand, ctx.SampleRate, ctx.Is6581, ctx.Multispeed,
                     enableAaDecimation: drumAaDecimation ? (byte)1 : (byte)0);
@@ -664,11 +675,11 @@ public sealed partial class SidFontBuilderService
             if (t.QualityProfile is not null && t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
                 continue;
             float[] tWav = RenderTierMonoForLoudness(
-                t, item.Note, 0.14f, 1.0f,
+                t, item.Note, drumGateSec, 1.0f,
                 ctx.Multispeed, ctx.SampleRate, ctx.Is6581, drumAaDecimation,
                 totalSecOverride: drumTotalSec);
             SidFontQualityProfile? qp = SidFontQualityGate.EvaluateProfile(
-                tWav, wav, ctx.SampleRate, 0.14f, t);
+                tWav, wav, ctx.SampleRate, drumGateSec, t);
             if (t.LoudnessDb.HasValue && t.SpecDeltaDb.HasValue && t.SpecCorr2D.HasValue)
             {
                 drumCandidates[ci] = t with { QualityProfile = qp };

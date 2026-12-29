@@ -800,6 +800,327 @@ pub(super) fn mutate_drum_wt_structural(g: &mut SidGenome, rng: &mut SmallRng, e
     sanitize_drum_genome(g, eff_pitch, ms);
 }
 
+/// Spectral peak extracted from the peak-energy window of a drum reference waveform.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SpectralPartial {
+    pub freq_hz: f64,
+    pub mag_ratio: f32,
+    pub energy_frac: f32,
+}
+
+/// Hardware-legal Triangle RingMod sum-frequency pair (`f_carrier + f_mod ≈ target_hz`),
+/// strictly for Layer 0 of `SameChip2v` / `SameChip3v` (never Layer 1/2 or `CrossSid`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RingModSumSeed {
+    pub carrier_note_byte: u8,
+    pub ring_mod_ratio: f32,
+    pub f_sum_hz: f64,
+}
+
+/// Extracts up to `max_partials` dominant (potentially inharmonic) spectral peaks from the
+/// peak-energy window of `ref_wav` using a 4096-pt Hann FFT with parabolic frequency refinement,
+/// minimum log-frequency spacing (`>= 1.18x`), and relative energy/amplitude gates.
+pub(super) fn extract_top_inharmonic_partials(
+    ref_wav: &[f32],
+    sr: u32,
+    max_partials: usize,
+) -> Vec<SpectralPartial> {
+    if ref_wav.len() < 64 || sr < 4000 || max_partials == 0 {
+        return Vec::new();
+    }
+    let fft_n = 4096usize;
+    let win_len = ref_wav.len().min(fft_n);
+    // Select the highest-RMS window so delayed swells (e.g. Bell Tree) analyze their body, not lead-in silence.
+    let mut best_start = 0usize;
+    if ref_wav.len() > fft_n {
+        let step = (fft_n / 4).max(256);
+        let mut best_e = -1.0f64;
+        let mut pos = 0usize;
+        while pos + win_len <= ref_wav.len() {
+            let e: f64 = ref_wav[pos..pos + win_len]
+                .iter()
+                .map(|&x| (x as f64) * (x as f64))
+                .sum();
+            if e > best_e {
+                best_e = e;
+                best_start = pos;
+            }
+            pos += step;
+        }
+        let tail_start = ref_wav.len() - win_len;
+        if tail_start > 0 {
+            let e: f64 = ref_wav[tail_start..]
+                .iter()
+                .map(|&x| (x as f64) * (x as f64))
+                .sum();
+            if e > best_e {
+                best_start = tail_start;
+            }
+        }
+    }
+    let seg = &ref_wav[best_start..best_start + win_len];
+    let pow: Vec<f32> = DRUM_TLS.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let plans = &mut guard.plans;
+        let n_bins = plans.run_hann_fft_pow(seg, fft_n);
+        plans.spec_pow[..n_bins].to_vec()
+    });
+    let sr_f = sr as f64;
+    let df = sr_f / (fft_n as f64);
+    let min_bin = ((45.0 / df).floor() as usize).max(2);
+    let max_hz = (0.48 * sr_f).min(15000.0);
+    let max_bin = ((max_hz / df).ceil() as usize).min(pow.len().saturating_sub(2));
+    if min_bin >= max_bin {
+        return Vec::new();
+    }
+    let tot_e: f32 = pow[min_bin..=max_bin].iter().sum();
+    if tot_e <= 1e-12 {
+        return Vec::new();
+    }
+
+    let mut raw_peaks: Vec<(f64, f32, f32)> = Vec::new();
+    for b in min_bin..=max_bin {
+        let p_c = pow[b];
+        if p_c > pow[b - 1] && p_c >= pow[b + 1] && p_c > 0.0 {
+            let m_l = pow[b - 1].max(1e-24).sqrt().ln();
+            let m_c = p_c.max(1e-24).sqrt().ln();
+            let m_r = pow[b + 1].max(1e-24).sqrt().ln();
+            let denom = m_l - 2.0 * m_c + m_r;
+            let delta = if denom.abs() > 1e-6 {
+                (0.5 * (m_l - m_r) / denom).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            };
+            let hz = ((b as f64) + (delta as f64)) * df;
+            let lo = b.saturating_sub(2).max(min_bin);
+            let hi = (b + 2).min(max_bin);
+            let local_e: f32 = pow[lo..=hi].iter().sum();
+            let e_frac = (local_e / tot_e).clamp(0.0, 1.0);
+            raw_peaks.push((hz, local_e.sqrt(), e_frac));
+        }
+    }
+    if raw_peaks.is_empty() {
+        return Vec::new();
+    }
+    raw_peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let top_mag = raw_peaks[0].1.max(1e-12);
+
+    let mut selected: Vec<SpectralPartial> = Vec::with_capacity(max_partials);
+    for (hz, mag, e_frac) in raw_peaks {
+        let mag_ratio = (mag / top_mag).clamp(0.0, 1.0);
+        if e_frac < 0.025 || mag_ratio < 0.12 {
+            continue;
+        }
+        if selected
+            .iter()
+            .all(|p| (hz / p.freq_hz).max(p.freq_hz / hz) >= 1.18)
+        {
+            selected.push(SpectralPartial {
+                freq_hz: hz,
+                mag_ratio,
+                energy_frac: e_frac,
+            });
+            if selected.len() == max_partials {
+                break;
+            }
+        }
+    }
+    selected
+}
+
+/// Computes hardware-legal Triangle RingMod sum-frequency pairs (`f_c + f_m ≈ target_hz`)
+/// where both carrier note byte (`0x80 | note_idx`, `note_idx in 6..=95`) and quantized
+/// 16-bit modulator frequency word (`1..=65535`) stay strictly within PAL GT2 limits.
+/// Returns candidates sorted by smallest `|f_sum_hz - target_hz|` error.
+pub(super) fn compute_ring_mod_sum_pairs(target_hz: f64) -> Vec<RingModSumSeed> {
+    let mut out = Vec::new();
+    if !target_hz.is_finite() || target_hz < 3500.0 {
+        return out;
+    }
+    let scale = crate::sid_model::PAL_SID_FREQ_SCALE;
+    let max_hz = (crate::sid_model::gt2_note_to_freq_word(95) as f64) * scale;
+    if target_hz > 2.0 * max_hz * 1.02 {
+        return out;
+    }
+    let mut seen: HashSet<(u8, i32)> = HashSet::new();
+    // Anchor at symmetric split (0.50 -> diff sideband near DC) plus mild offsets for metallic shimmer.
+    for &frac in &[0.50f64, 0.45, 0.55, 0.40, 0.60, 0.35] {
+        let f_c_target = (target_hz * frac).clamp(60.0, max_hz);
+        let (note_byte, _) = hz_to_gt2_note_and_cents(f_c_target as f32);
+        let note_idx = (note_byte & 0x7F).clamp(6, 95);
+        let c_word = crate::sid_model::gt2_note_to_freq_word(note_idx as i32) as f64;
+        if c_word < 1.0 {
+            continue;
+        }
+        let f_c = c_word * scale;
+        let f_m_target = target_hz - f_c;
+        if f_m_target < 60.0 || f_m_target > max_hz * 1.005 {
+            continue;
+        }
+        let rm_raw = f_m_target / f_c;
+        if !(0.35..=14.0).contains(&rm_raw) {
+            continue;
+        }
+        let mod_word = (c_word * rm_raw).round() as i64;
+        if !(1..=65535).contains(&mod_word) {
+            continue;
+        }
+        let f_m = (mod_word as f64) * scale;
+        let rm_q = (mod_word as f64) / c_word;
+        if !(0.35..=14.0).contains(&rm_q) {
+            continue;
+        }
+        let f_sum = f_c + f_m;
+        if (f_sum - target_hz).abs() / target_hz > 0.03 {
+            continue;
+        }
+        let key_note = 0x80 | note_idx;
+        let key_ratio = (rm_q * 1000.0).round() as i32;
+        if seen.insert((key_note, key_ratio)) {
+            out.push(RingModSumSeed {
+                carrier_note_byte: key_note,
+                ring_mod_ratio: rm_q as f32,
+                f_sum_hz: f_sum,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        (a.f_sum_hz - target_hz)
+            .abs()
+            .total_cmp(&(b.f_sum_hz - target_hz).abs())
+    });
+    out
+}
+
+/// Computes continuous signal envelope span `(active_dur_sec, onset_sec, crest_factor)` using
+/// 2 ms RMS hops against a signal-proportional 5% peak-RMS threshold.
+pub(super) fn compute_drum_active_span_and_crest(ref_wav: &[f32], sr: u32) -> (f64, f64, f32) {
+    if ref_wav.is_empty() || sr < 4000 {
+        return (0.0, 0.0, 0.0);
+    }
+    let sr_f = sr as f64;
+    let hop = ((0.002 * sr_f).round() as usize).max(8);
+    let n_hops = ref_wav.len().div_ceil(hop);
+    let mut rms_hops = Vec::with_capacity(n_hops);
+    let mut peak_rms = 0.0f32;
+    let mut peak_abs = 0.0f32;
+    let mut total_sq = 0.0f64;
+    for chunk in ref_wav.chunks(hop) {
+        let mut s_sq = 0.0f64;
+        for &v in chunk {
+            let av = v.abs();
+            if av > peak_abs {
+                peak_abs = av;
+            }
+            let sq = (v as f64) * (v as f64);
+            s_sq += sq;
+            total_sq += sq;
+        }
+        let r = (s_sq / (chunk.len().max(1) as f64)).sqrt() as f32;
+        if r > peak_rms {
+            peak_rms = r;
+        }
+        rms_hops.push(r);
+    }
+    if peak_rms <= 1e-6 {
+        return (0.0, 0.0, 0.0);
+    }
+    let total_rms = (total_sq / (ref_wav.len().max(1) as f64)).sqrt() as f32;
+    let crest = if total_rms > 1e-8 {
+        peak_abs / total_rms
+    } else {
+        0.0
+    };
+    let thr = 0.05 * peak_rms;
+    let first = rms_hops.iter().position(|&r| r >= thr).unwrap_or(0);
+    let last = rms_hops.iter().rposition(|&r| r >= thr).unwrap_or(first);
+    let hop_sec = hop as f64 / sr_f;
+    let onset_sec = (first as f64) * hop_sec;
+    let active_dur_sec = ((last + 1).saturating_sub(first) as f64) * hop_sec;
+    (active_dur_sec, onset_sec, crest)
+}
+
+/// Builds compact `1-2`-frame GT2 early-GateOff (`wave & 0xFE`) drum seeds for ultra-short
+/// click/impulse signals (`active_dur < 35 ms`, high crest factor), scaled by `ms_scale`.
+/// Keeps `wt_loop = -1`, `wt_len <= 16`, `A = 0`, and `R = 0..=3`.
+pub(super) fn build_early_gateoff_click_seeds(
+    ref_wav: &[f32],
+    sr: u32,
+    eff_pitch: i32,
+    ms: i32,
+    gt_hr: u8,
+) -> Vec<SidGenome> {
+    let mut seeds = Vec::new();
+    let (active_dur, _onset, crest) = compute_drum_active_span_and_crest(ref_wav, sr);
+    if active_dur <= 0.0 || active_dur >= 0.035 || crest < 3.0 {
+        return seeds;
+    }
+    let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+    let d_hold = ((0.5 * ms_scale).round() as i32).clamp(1, 15) as u8;
+    let partials = extract_top_inharmonic_partials(ref_wav, sr, 2);
+    let peak_note = partials
+        .first()
+        .map_or(0xBAu8, |p| 0x80 | (hz_to_gt2_note_and_cents(p.freq_hz as f32).0 & 0x7F).clamp(6, 95));
+    let adsrs: [(u8, u8); 4] = [(0x00, 0x00), (0x01, 0x41), (0x02, 0x82), (0x03, 0x43)];
+    let waves: [u8; 5] = [0x11, 0x41, 0x51, 0x21, 0x81];
+
+    for &w in &waves {
+        let w_off = w & 0xFE;
+        let note_b = if w == 0x81 { 0xD4 } else { peak_note };
+        let pw = if w == 0x41 { 0x0200 } else { 0x0400 };
+        for &(ad_v, sr_v) in &adsrs {
+            // Exact 1-frame GateOn -> GateOff (wave, note) -> (wave & 0xFE, 0x80)
+            seeds.push(make_drum_genome(
+                &[(w, note_b), (w_off, 0x80)],
+                pw,
+                -1,
+                ad_v,
+                sr_v,
+                gt_hr,
+                1.498,
+                eff_pitch,
+                ms,
+            ));
+        }
+        // Scaled short-hold variant (wave, note) -> (d_hold, 0x80) -> (wave & 0xFE, 0x80)
+        seeds.push(make_drum_genome(
+            &[(w, note_b), (d_hold, 0x80), (w_off, 0x80)],
+            pw,
+            -1,
+            0x01,
+            0x42,
+            gt_hr,
+            1.498,
+            eff_pitch,
+            ms,
+        ));
+    }
+    // Relative-pitch anchor (wave, 0x00) -> (wave & 0xFE, 0x80) matching Issue #82 pattern
+    seeds.push(make_drum_genome(
+        &[(0x11, 0x00), (0x10, 0x80)],
+        0x0400,
+        -1,
+        0x00,
+        0x01,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        ms,
+    ));
+    seeds.push(make_drum_genome(
+        &[(0x41, 0x00), (d_hold, 0x80), (0x40, 0x80)],
+        0x0200,
+        -1,
+        0x01,
+        0x02,
+        gt_hr,
+        1.498,
+        eff_pitch,
+        ms,
+    ));
+    seeds
+}
+
 /// Computes analytical drum seeds (`SidGenome` + `FilterSpec`) directly from `ref_wav`:
 /// - Multi-peak modal analysis (transient 0..45ms & body 35..165ms) -> tonal + 1-tick portamento microtuning
 /// - Early->late pitch trajectory -> `0xF2`/`0xF1` portamento speed + stop
@@ -1106,6 +1427,58 @@ pub(super) fn analyze_drum_reference_seeds(
             ));
         }
     }
+
+    // 5b2. Top-3 inharmonic partial seeds from peak-energy FFT window (PERC81 / metallic bells)
+    let top_partials = extract_top_inharmonic_partials(ref_wav, sr, 3);
+    for (pi, p) in top_partials.iter().enumerate() {
+        let (pn, pc) = hz_to_gt2_note_and_cents(p.freq_hz as f32);
+        let p_note = 0x80 | (pn & 0x7F).clamp(6, 95);
+        if pi >= 1 {
+            for &w in &[0x11u8, 0x41, 0x51] {
+                let pw = if w == 0x41 { 0x0038 } else { 0x0400 };
+                seeds.push(make_drum_genome(
+                    &[(w, p_note)],
+                    pw,
+                    -1,
+                    ad_est,
+                    sr_est,
+                    gt_hr,
+                    1.498,
+                    eff_pitch,
+                    ms,
+                ));
+                if pc.abs() > 12.0 {
+                    let cmd = if pc > 0.0 { 0xF1u8 } else { 0xF2u8 };
+                    let nudge = ((pc.abs() * 0.45).round() as i32).clamp(2, 40) as u8;
+                    seeds.push(make_drum_genome(
+                        &[(w, p_note), (cmd, nudge), (0xF1, 0x00)],
+                        pw,
+                        -1,
+                        ad_est,
+                        sr_est,
+                        gt_hr,
+                        1.498,
+                        eff_pitch,
+                        ms,
+                    ));
+                }
+            }
+        }
+        if p.freq_hz >= 1200.0 {
+            let p_cut = hz_to_gt2_cutoff_byte(p.freq_hz as f32, is_6581);
+            filters.push(FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0xA0,
+                filt_cutoff: p_cut,
+                filt_res: 8,
+                filt_voice_mask: 0x07,
+                ..FilterSpec::default()
+            });
+        }
+    }
+
+    // 5b3. Ultra-short 1-2 frame early-GateOff click seeds (PERC33 class: < 35 ms, high crest)
+    seeds.extend(build_early_gateoff_click_seeds(ref_wav, sr, eff_pitch, ms, gt_hr));
 
     // 5c. Multi-Hit / Rattle Re-Gate WT seeds (Vibraslap, Tambourine, Cabasa, Guiro, Pedal HH)
     let r_d = (d1 + 1).clamp(1, 6);
