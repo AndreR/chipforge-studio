@@ -688,3 +688,278 @@ fn test_full_span_roughness_detects_release_tail_flicker() {
         f_flicker.spec_roughness
     );
 }
+
+#[test]
+fn test_autotune_eval_helpers_and_cross_matrix_buckets() {
+    let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
+    let sr = 24_000_u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    let mut g1 = SidGenome {
+        ad: 0x08,
+        sr: 0xF0,
+        firstwave: 0x09,
+        wt_len: 1,
+        ..Default::default()
+    };
+    g1.wt_wave[0] = 0x21;
+    let mut g2 = g1;
+    g2.wt_wave[0] = 0x41;
+    g2.pt_init = 0x0600;
+
+    let f1 = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x78,
+        filt_res: 0x03,
+        filt_voice_mask: 0x01,
+        ..Default::default()
+    };
+    let sample = NoteSample {
+        midi_pitch: 60,
+        gate_sec: 0.20,
+        velocity_dyn: 1.0,
+    };
+    let (w_ref, ep_ref) = renderer.synthesize_genome_with_len_exact_ex(
+        &g1, 60, 0.20, 1.0, 1, Some(&f1), true, false, None, Some(0.32),
+    );
+    let rf = compute_audio_features(&w_ref, sr, 60, Some(0.20), ep_ref);
+
+    // 1. eval_single_genome_ms_ex_with_fine_am
+    let l_self = super::eval::eval_single_genome_ms_ex_with_fine_am(
+        &g1, &[sample], std::slice::from_ref(&rf), Some(&f1), 1, 1, 0.5, &renderer, false, false,
+    );
+    let l_other = super::eval::eval_single_genome_ms_ex_with_fine_am(
+        &g2, &[sample], std::slice::from_ref(&rf), None, 1, 1, 0.5, &renderer, false, false,
+    );
+    assert!(l_self.is_finite() && l_self < 0.05, "self loss must be ~0, got {l_self}");
+    assert!(l_other > l_self + 0.1, "different waveform loss must exceed self loss: {l_other} vs {l_self}");
+
+    // 2. eval_genome_filter_pairs_ms_ex
+    let pair_losses = super::eval::eval_genome_filter_pairs_ms_ex(
+        &[(g1, f1), (g2, FilterSpec::default())],
+        &[sample],
+        std::slice::from_ref(&rf),
+        1,
+        1,
+        0.5,
+        &renderer,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(pair_losses.len(), 2);
+    assert!(pair_losses[0] < 0.05);
+    assert!(pair_losses[1] > pair_losses[0]);
+
+    // 3. render_cross_sid_mix_exact
+    let (mix_wav, mix_ep) = super::eval::render_cross_sid_mix_exact(
+        &[(&g1, Some(&f1), 0.0, 12), (&g2, None, 5.0, 8)],
+        &sample,
+        &renderer,
+        false,
+        Some(0.32),
+    );
+    assert!(!mix_wav.is_empty() && mix_ep > 0.0);
+    assert!(mix_wav.iter().any(|&v| v.abs() > 0.05));
+
+    // 4. eval_cross_matrix_buckets_ms_ex
+    let samples_arr = [sample];
+    let feats_arr = [rf];
+    let targets = vec![(0usize, &samples_arr[..], &feats_arr[..], 0.5f32)];
+    let tiers = vec![
+        (vec![(&g1, Some(&f1), 0.0f32, 15u8)], 1i32),
+        (vec![(&g1, Some(&f1), 0.0f32, 12u8), (&g2, None, 4.0f32, 8u8)], 1i32),
+    ];
+    let mut out = vec![f32::NAN; tiers.len() * targets.len()];
+    super::eval::eval_cross_matrix_buckets_ms_ex(
+        &targets,
+        targets.len(),
+        &tiers,
+        1,
+        &renderer,
+        false,
+        false,
+        &mut out,
+    );
+    assert!(out.iter().all(|v| v.is_finite() && *v >= 0.0), "cross matrix outputs must be finite: {out:?}");
+    assert!(out[0] < 0.05, "matching 1V tier must have near-zero matrix loss: {}", out[0]);
+}
+
+#[test]
+fn test_search_1v_top_k_coord_polish_boundary_stats_and_seeds() {
+    use rand::rngs::SmallRng;
+    use rand::SeedableRng;
+
+    let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
+    let sr = 24_000_u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    let mut g_target = SidGenome {
+        ad: 0x09,
+        sr: 0xC6,
+        firstwave: 0x09,
+        wt_len: 1,
+        ..Default::default()
+    };
+    g_target.wt_wave[0] = 0x41;
+    g_target.pt_init = 0x0600;
+
+    let (w_ref, ep_ref) = renderer.synthesize_genome_with_len_exact_ex(
+        &g_target, 60, 0.22, 1.0, 1, None, true, false, None, Some(0.35),
+    );
+    let rf = compute_audio_features(&w_ref, sr, 60, Some(0.22), ep_ref);
+    let sample = NoteSample {
+        midi_pitch: 60,
+        gate_sec: 0.22,
+        velocity_dyn: 1.0,
+    };
+
+    // 1. mutate_genome & generate_random_genome
+    let mut rng = SmallRng::seed_from_u64(42);
+    let opts = SearchOptions {
+        enable_aa_decimation: 0,
+        max_inner_threads: 1,
+        ..Default::default()
+    };
+    let rand_g = generate_random_genome(&mut rng, &g_target, 1, &opts);
+    assert!(rand_g.wt_len >= 1 && rand_g.wt_len <= 16);
+    let mut_g = mutate_genome(&g_target, &mut rng, 0.6, 1);
+    assert!(mut_g.wt_len >= 1 && mut_g.wt_len <= 16);
+
+    // 2. optimize_instrument_sa_top_k
+    let (init_l, best_l, best_g, top_k) = optimize_instrument_sa_top_k(
+        &[sample],
+        std::slice::from_ref(&rf),
+        &rand_g,
+        None,
+        10,
+        0xCAFE_1234,
+        1,
+        1,
+        0.5,
+        &renderer,
+        &opts,
+        3,
+    );
+    assert!(init_l.is_finite() && best_l.is_finite());
+    assert!(best_l <= init_l + 1e-6);
+    assert!(!top_k.is_empty() && top_k.len() <= 3);
+
+    // 3. focused_48k_coord_polish preserves/improves loss monotonically
+    let renderer_48k = FastGt2SidRenderer::new(48_000, false, 1);
+    let (w_ref48, ep_ref48) = renderer_48k.synthesize_genome_with_len_exact_ex(
+        &g_target, 60, 0.22, 1.0, 1, None, true, true, None, Some(0.35),
+    );
+    let rf48 = compute_audio_features(&w_ref48, 48_000, 60, Some(0.22), ep_ref48);
+    let mut g_perturbed = best_g;
+    g_perturbed.ad = 0x55;
+    let init_48 = eval_single_genome_ms_ex(
+        &g_perturbed, &[sample], std::slice::from_ref(&rf48), None, 1, 1, 0.5, &renderer_48k, true, false,
+    );
+    let opts_48 = SearchOptions {
+        enable_aa_decimation: 1,
+        max_inner_threads: 1,
+        ..Default::default()
+    };
+    let (polished_l, polished_g) = focused_48k_coord_polish(
+        g_perturbed,
+        init_48,
+        &[sample],
+        &[rf48],
+        None,
+        1,
+        1,
+        0.5,
+        &renderer_48k,
+        &opts_48,
+    );
+    assert!(polished_l.is_finite() && polished_l <= init_48 + 1e-6);
+    assert!(polished_g.wt_len >= 1);
+
+    // 4. compute_2note_boundary_stats detects clean continuous vs sharp dip boundary
+    let n48 = 48_000_usize; // 1.0 s total, dur_sec = 0.50 s boundary
+    let cont_wav: Vec<f32> = (0..n48)
+        .map(|i| 0.4 * (std::f32::consts::TAU * 440.0 * (i as f32) / 48_000.0).sin())
+        .collect();
+    let mut dipped_wav = cont_wav.clone();
+    for s in &mut dipped_wav[(n48 / 2 - 720)..(n48 / 2 + 720)] {
+        *s *= 0.02;
+    }
+    let s_cont = compute_2note_boundary_stats(&cont_wav, 48_000, 0.50, Some(69), None);
+    let s_dip = compute_2note_boundary_stats(&dipped_wav, 48_000, 0.50, Some(69), None);
+    assert!(s_cont.0.is_finite() && s_dip.0.is_finite());
+    assert!(
+        s_dip.0 < s_cont.0 * 0.25,
+        "dip_rms at boundary must drop sharply vs continuous signal: dip={}, cont={}",
+        s_dip.0,
+        s_cont.0
+    );
+}
+
+#[test]
+fn test_discover_greenfield_2v3v_batch_returns_valid_multi_hits() {
+    let sr = 24_000_u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+    let mut g1 = SidGenome {
+        ad: 0x08,
+        sr: 0xF0,
+        firstwave: 0x09,
+        wt_len: 1,
+        ..Default::default()
+    };
+    g1.wt_wave[0] = 0x21;
+    let mut g2 = g1;
+    g2.wt_wave[0] = 0x41;
+    g2.pt_init = 0x0500;
+    let extra_seeds = vec![
+        (g1, FilterSpec::default()),
+        (g2, FilterSpec::default()),
+    ];
+
+    let (w_mix, ep_mix) = render_cross_sid_mix_exact(
+        &[(&g1, None, 0.0, 12), (&g2, None, 0.0, 9)],
+        &NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.22,
+            velocity_dyn: 1.0,
+        },
+        &renderer,
+        false,
+        Some(0.35),
+    );
+    let feat = compute_audio_features(&w_mix, sr, 60, Some(0.22), ep_mix);
+    let sig444 = pack_erb_sig444(&feat);
+
+    // Empty / invalid guard
+    assert!(discover_greenfield_2v3v_batch(
+        &extra_seeds, 60, false, 0.22, 0.35, sr, false, 1, &sig444, 0, 100.0, 4
+    ).is_empty());
+
+    let hits = discover_greenfield_2v3v_batch(
+        &extra_seeds,
+        60,
+        false,
+        0.22,
+        0.35,
+        sr,
+        false,
+        1,
+        &sig444,
+        1,
+        100.0,
+        6,
+    );
+    assert!(!hits.is_empty(), "expected at least one DiscoverMultiHit for 2-layer mix target");
+    for h in &hits {
+        assert_eq!(h.target_idx, 0);
+        assert!(h.score.is_finite() && h.score <= 100.0);
+        assert!(h.voices == 2 || h.voices == 3);
+        assert!((1..=15).contains(&h.vol2));
+        if h.voices == 3 {
+            assert!((1..=15).contains(&h.vol3));
+        }
+        assert_ne!(h.combo_hash, 0);
+    }
+}

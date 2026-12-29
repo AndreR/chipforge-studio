@@ -1259,3 +1259,170 @@ pub fn analytic_mix_vib_penalty(
     };
     (0.22 * (base_v + base_ex + win_ex + win_diff + late_ex + pdev_ex + fast_ex + fast_sym + rate_match)) as f32
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sid_model::SidGenome;
+
+    fn gen_fm_vibrato(sr: u32, dur_sec: f64, f0_hz: f64, vib_rate_hz: f64, depth_cents: f64) -> Vec<f32> {
+        let n = (sr as f64 * dur_sec).round() as usize;
+        let mut out = Vec::with_capacity(n);
+        let mut phase = 0.0_f64;
+        for i in 0..n {
+            let t = i as f64 / sr as f64;
+            let ct = depth_cents * (std::f64::consts::TAU * vib_rate_hz * t).sin();
+            let f = f0_hz * 2.0_f64.powf(ct / 1200.0);
+            phase += std::f64::consts::TAU * f / sr as f64;
+            out.push(0.45 * phase.sin() as f32);
+        }
+        out
+    }
+
+    #[test]
+    fn audio_features_flags_gate_pitch_tick_flux_and_fast_f1_cleanly() {
+        let sr = 48_000_u32;
+        // Signal with 6 Hz FM vibrato + alternating harmonic timbre on alternate 20 ms ticks
+        let hop = (sr as f64 / PAL_FPS).round() as usize;
+        let mut wav = gen_fm_vibrato(sr, 1.0, 440.0, 6.0, 35.0);
+        for (i, s) in wav.iter_mut().enumerate() {
+            let tick = i / hop;
+            if tick % 2 == 1 {
+                let t = i as f64 / sr as f64;
+                *s = 0.7 * *s + 0.35 * (std::f64::consts::TAU * 1320.0 * t).sin() as f32;
+            }
+        }
+
+        let f_full = compute_audio_features_with_flags(&wav, sr, 69, Some(0.90), 1.0, RESID_PATCH_FLAG_IS_REF);
+        assert!(f_full.sust_vib_cents > 12.0, "full features must measure vibrato: {}", f_full.sust_vib_cents);
+        assert!(f_full.vib_rate_hz > 3.0, "full features must measure vib_rate_hz: {}", f_full.vib_rate_hz);
+        assert!(f_full.tick_spec_flux > 0.05, "full features must measure tick_spec_flux: {}", f_full.tick_spec_flux);
+        assert!(f_full.sust_acf > 0.5, "full features must measure sust_acf: {}", f_full.sust_acf);
+
+        let f_pitch_static = compute_audio_features_with_flags(
+            &wav,
+            sr,
+            69,
+            Some(0.90),
+            1.0,
+            RESID_PATCH_FLAG_PITCH_STATIC,
+        );
+        assert_eq!(f_pitch_static.sust_vib_cents, 0.0);
+        assert_eq!(f_pitch_static.vib_rate_hz, 0.0);
+        assert_eq!(f_pitch_static.max_win_vib_cents, 0.0);
+        assert_eq!(f_pitch_static.tonal_strength, 0.0);
+        assert!(f_pitch_static.tick_spec_flux > 0.05, "PITCH_STATIC alone must still compute tick_spec_flux");
+
+        let f_skip_flux = compute_audio_features_with_flags(
+            &wav,
+            sr,
+            69,
+            Some(0.90),
+            1.0,
+            RESID_PATCH_FLAG_SKIP_TICK_FLUX,
+        );
+        assert_eq!(f_skip_flux.tick_spec_flux, 0.0);
+        assert!(f_skip_flux.sust_vib_cents > 12.0, "SKIP_TICK_FLUX must still compute vibrato");
+
+        let f_fast_f1 = compute_audio_features_with_flags(
+            &wav,
+            sr,
+            69,
+            Some(0.90),
+            1.0,
+            RESID_PATCH_FLAG_FAST_F1,
+        );
+        assert_eq!(f_fast_f1.sust_vib_cents, 0.0);
+        assert_eq!(f_fast_f1.tick_spec_flux, 0.0);
+        assert_eq!(f_fast_f1.early_acf, 0.0);
+        assert_eq!(f_fast_f1.sust_acf, 0.0);
+    }
+
+    #[test]
+    fn roughness_and_vib_rate_metrics_scale_with_am_beating_and_drive_patch_loss() {
+        let sr = 48_000_u32;
+        let len = sr as usize;
+
+        // Clean steady 440 Hz tone vs heavy 22 Hz AM modulated / beating tone
+        let clean: Vec<f32> = (0..len)
+            .map(|i| 0.45 * (std::f64::consts::TAU * 440.0 * (i as f64) / (sr as f64)).sin() as f32)
+            .collect();
+        let rough_am: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = i as f64 / sr as f64;
+                let env = 0.55 + 0.45 * (std::f64::consts::TAU * 22.0 * t).sin();
+                (0.45 * env * (std::f64::consts::TAU * 440.0 * t).sin()) as f32
+            })
+            .collect();
+        let rough_beat: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = i as f64 / sr as f64;
+                0.28 * ((std::f64::consts::TAU * 440.0 * t).sin() + (std::f64::consts::TAU * 468.0 * t).sin()) as f32
+            })
+            .collect();
+
+        let fc = compute_audio_features(&clean, sr, 69, Some(0.90), 1.0);
+        let fa = compute_audio_features(&rough_am, sr, 69, Some(0.90), 1.0);
+        let fb = compute_audio_features(&rough_beat, sr, 69, Some(0.90), 1.0);
+
+        assert!(fa.amp_roughness > fc.amp_roughness * 3.0, "AM modulation must raise amp_roughness: am={}, clean={}", fa.amp_roughness, fc.amp_roughness);
+        assert!(fb.spec_roughness > fc.spec_roughness * 20.0 + 0.02, "440+468 Hz beating must raise spec_roughness: beat={}, clean={}", fb.spec_roughness, fc.spec_roughness);
+        assert!(fb.amp_roughness > fc.amp_roughness * 2.0, "beating must raise amp_roughness: beat={}, clean={}", fb.amp_roughness, fc.amp_roughness);
+
+        // Self-loss is ~0, while rough candidate against clean reference has substantial loss
+        let g = SidGenome {
+            ad: 0x08,
+            sr: 0xF0,
+            wt_len: 1,
+            wt_wave: [0x11; 16],
+            ..Default::default()
+        };
+        let loss_self = compute_patch_loss(std::slice::from_ref(&fc), std::slice::from_ref(&fc), &g, &[1.0], 1.0);
+        let loss_am = compute_patch_loss(std::slice::from_ref(&fc), &[fa], &g, &[1.0], 1.0);
+        let loss_beat = compute_patch_loss(std::slice::from_ref(&fc), &[fb], &g, &[1.0], 1.0);
+        assert!(loss_self < 0.05, "identical features must have near-zero patch loss, got {loss_self}");
+        assert!(loss_am > loss_self + 0.5, "excess amp_roughness must raise patch loss: am={loss_am}, self={loss_self}");
+        assert!(loss_beat > loss_self + 0.5, "excess spec/amp roughness must raise patch loss: beat={loss_beat}, self={loss_self}");
+
+        // Vib-rate accuracy on 5.5 Hz FM vibrato
+        let vib55 = gen_fm_vibrato(sr, 1.2, 440.0, 5.5, 32.0);
+        let fv = compute_audio_features(&vib55, sr, 69, Some(1.10), 1.0);
+        assert!((fv.vib_rate_hz - 5.5).abs() < 1.2, "expected vib_rate_hz ~5.5 Hz, got {}", fv.vib_rate_hz);
+        assert!(fv.sust_vib_cents > 15.0);
+    }
+
+    #[test]
+    fn resolve_effective_sustained_adsr_respects_f5_f6_max_ticks_and_fe_stop() {
+        let mut g = SidGenome {
+            ad: 0x14,
+            sr: 0xA4,
+            wt_len: 7,
+            ..Default::default()
+        };
+        // Tick 0: 0xF5 sets AD=0x28, wait 0x03 (4 ticks total) -> ticks=4
+        // Then 0xF6 sets SR=0xF5 -> at tick 4
+        // Wait 0x05 (6 ticks total) -> ticks=10
+        // Then 0xF5 sets AD=0x99 -> at tick 10
+        // Then 0xFE stop, followed by 0xF6 SR=0x00 (must be ignored after 0xFE)
+        g.wt_wave[0] = 0xF5;
+        g.wt_note[0] = 0x28;
+        g.wt_wave[1] = 0x03; // +4 ticks
+        g.wt_wave[2] = 0xF6;
+        g.wt_note[2] = 0xF5;
+        g.wt_wave[3] = 0x05; // +6 ticks (total 10)
+        g.wt_wave[4] = 0xF5;
+        g.wt_note[4] = 0x99;
+        g.wt_wave[5] = 0xFE;
+        g.wt_wave[6] = 0xF6;
+        g.wt_note[6] = 0x00;
+
+        // No max_ticks: executes up to 0xFE -> AD=0x99, SR=0xF5
+        assert_eq!(resolve_effective_sustained_adsr(&g, None), (0x99, 0xF5));
+        // max_ticks = Some(4): stops once ticks >= 4 (before index 2 0xF6) -> AD=0x28, SR=0xA4
+        assert_eq!(resolve_effective_sustained_adsr(&g, Some(4)), (0x28, 0xA4));
+        // max_ticks = Some(6): processes index 2 (ticks=4 < 6), stops at index 4 (ticks=10 >= 6) -> AD=0x28, SR=0xF5
+        assert_eq!(resolve_effective_sustained_adsr(&g, Some(6)), (0x28, 0xF5));
+        // max_ticks = Some(15): reaches 0xFE -> AD=0x99, SR=0xF5
+        assert_eq!(resolve_effective_sustained_adsr(&g, Some(15)), (0x99, 0xF5));
+    }
+}

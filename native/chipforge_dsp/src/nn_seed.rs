@@ -1096,4 +1096,57 @@ mod tests {
         assert_eq!(g4.wt_wave[1], 8);
         assert_eq!(g4.wt_wave[3], 12);
     }
+
+    #[test]
+    fn public_predict_decode_and_env_off_api_behave_consistently() {
+        // Ensure GLOBAL_SLOT auto-init has settled before inspecting CHIPFORGE_NN_SEED_MODEL="off"
+        // so we never race with another thread's ensure_auto_init().
+        let _initial = get_model();
+
+        struct EnvGuard(Option<String>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var("CHIPFORGE_NN_SEED_MODEL", v),
+                    None => std::env::remove_var("CHIPFORGE_NN_SEED_MODEL"),
+                }
+            }
+        }
+        let _env_guard = EnvGuard(std::env::var("CHIPFORGE_NN_SEED_MODEL").ok());
+        for off_val in ["off", "0", "false", "none"] {
+            std::env::set_var("CHIPFORGE_NN_SEED_MODEL", off_val);
+            assert!(auto_load_model().is_none(), "CHIPFORGE_NN_SEED_MODEL={off_val} must disable auto-load");
+        }
+
+        // Invalid path on load_neural_seed_model must return Err without clearing or panicking
+        let missing_err = load_neural_seed_model("nonexistent_model_path_12345.cfnn", 8);
+        assert!(missing_err.is_err());
+
+        // If no model was auto-loaded (e.g. tools/ml/seed_predictor.cfnn absent), load a synthetic one;
+        // otherwise use the auto-loaded model directly without disturbing sibling tests.
+        let _tmp_guard;
+        if get_model().is_none() {
+            let synth = unique_tmp_cfnn_path("pub_api");
+            write_synthetic_cfnn(&synth.0, 4, 16);
+            let k = load_neural_seed_model(synth.0.to_str().unwrap(), 4).expect("load synthetic");
+            assert_eq!(k, 4);
+            _tmp_guard = Some(synth);
+        } else {
+            _tmp_guard = None;
+        }
+
+        let zero_feat = [0.0_f32; N_FEAT];
+        let decoded_dry = decode_neural_seeds(&zero_feat, 3, true, 1);
+        assert_eq!(decoded_dry.len(), 3);
+        assert!(decoded_dry.iter().all(|(_, f)| f.filt_enabled == 0));
+
+        let af = crate::loss::compute_audio_features(&[0.0_f32; 4096], 44_100, 60, None, 1.0);
+        let pairs = predict_seed_pairs_for_features(&af, 60, 1);
+        assert!(!pairs.is_empty());
+
+        let seeds_no_filt = predict_seeds_for_features(&af, 60, false, 1);
+        let seeds_with_filt = predict_seeds_for_features(&af, 60, true, 1);
+        assert!(!seeds_no_filt.is_empty());
+        assert_eq!(seeds_no_filt.len(), seeds_with_filt.len());
+    }
 }

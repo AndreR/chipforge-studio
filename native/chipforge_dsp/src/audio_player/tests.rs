@@ -2158,3 +2158,75 @@ use std::sync::Arc;
             }
         }
     }
+
+    #[test]
+    fn song_cursor_step_frame_covers_loop_crossfade_fractional_speed_and_stereo_modes() {
+        // 1. Loop wrap-around + crossfade (has_loop = true, xfade_len = 4)
+        let n = 16usize;
+        let mut samples = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            // Frame i: L = i * 0.05, R = -(i * 0.05) so loop end (0.45) differs starkly from loop start (0.10)
+            let v = i as f32 * 0.05;
+            samples.push(v);
+            samples.push(-v);
+        }
+        let data = AudioData::Static {
+            samples: Arc::new(samples),
+            voice_mono: Arc::new(Vec::new()),
+            total_frames: n,
+            sample_rate: 48_000,
+        };
+
+        let mut cur = SongCursorState::new();
+        // Step through frames 0..10 with loop [2..10), ramp_up = 1.0 (instant full env_gain > 0.05)
+        for _ in 0..10 {
+            let (_l, _r, done) = cur.step_frame(&data, n, n, true, true, 2, 10, 1.0, 4, 1.0, 0.1, 0, 0);
+            assert!(!done);
+        }
+        // Now frac_cursor == 10.0 >= l_end (10); next step must wrap to l_start (2) and crossfade from frame 9 (0.45) to frame 2 (0.10)
+        let (l_xf0, r_xf0, done0) = cur.step_frame(&data, n, n, true, true, 2, 10, 1.0, 4, 1.0, 0.1, 0, 0);
+        assert!(!done0);
+        // At xfade step 0: alpha = 1.0 - 4/4 = 0.0 -> output equals xfade_from (frame 9: +0.45, -0.45)
+        assert!((l_xf0 - 0.45).abs() < 1e-5, "expected xfade start L=0.45, got {l_xf0}");
+        assert!((r_xf0 - (-0.45)).abs() < 1e-5, "expected xfade start R=-0.45, got {r_xf0}");
+        assert!((cur.frac_cursor - 3.0).abs() < 1e-9, "expected cursor at l_start+1=3.0, got {}", cur.frac_cursor);
+
+        // Subsequent crossfade steps blend linearly toward loop body (frame 3..5)
+        let (l_xf1, _, _) = cur.step_frame(&data, n, n, true, true, 2, 10, 1.0, 4, 1.0, 0.1, 0, 0);
+        // At step 1: alpha = 0.25, target frame 3 is 0.15, from is 0.45 -> 0.45 + 0.25*(0.15 - 0.45) = 0.375
+        assert!((l_xf1 - 0.375).abs() < 1e-5, "expected blended L=0.375, got {l_xf1}");
+
+        // 2. Fractional speed resampling: step = 0.5 and step = 1.5
+        let mut cur_half = SongCursorState::new();
+        let (l0, _, _) = cur_half.step_frame(&data, n, n, true, false, 0, n, 0.5, 4, 1.0, 0.1, 0, 0);
+        let (l_half, _, _) = cur_half.step_frame(&data, n, n, true, false, 0, n, 0.5, 4, 1.0, 0.1, 0, 0);
+        assert!((l0 - 0.0).abs() < 1e-6);
+        // Halfway between frame 0 (0.0) and frame 1 (0.05) -> 0.025
+        assert!((l_half - 0.025).abs() < 1e-5, "expected 0.5x interpolated L=0.025, got {l_half}");
+        assert!((cur_half.frac_cursor - 1.0).abs() < 1e-9);
+
+        let mut cur_fast = SongCursorState::new();
+        let _ = cur_fast.step_frame(&data, n, n, true, false, 0, n, 1.5, 4, 1.0, 0.1, 0, 0);
+        let (l_1p5, _, _) = cur_fast.step_frame(&data, n, n, true, false, 0, n, 1.5, 4, 1.0, 0.1, 0, 0);
+        // At cursor 1.5: halfway between frame 1 (0.05) and frame 2 (0.10) -> 0.075
+        assert!((l_1p5 - 0.075).abs() < 1e-5, "expected 1.5x interpolated L=0.075, got {l_1p5}");
+        assert!((cur_fast.frac_cursor - 3.0).abs() < 1e-9);
+
+        // 3. Stereo modes 1 and 2 on 2-SID voice_mono (chip 0 active, chip 1 muted via mute_mask = 0b111_000)
+        let mut voice_mono = vec![vec![0i16; n]; 6];
+        voice_mono[0] = vec![16384i16; n]; // Chip 0 Voice 0 active
+        voice_mono[3] = vec![16384i16; n]; // Chip 1 Voice 3 muted by mask
+        let data_2sid = AudioData::Static {
+            samples: Arc::new(vec![0.0; n * 2]),
+            voice_mono: Arc::new(voice_mono),
+            total_frames: n,
+            sample_rate: 48_000,
+        };
+        let mut cur_m1 = SongCursorState::new();
+        let (l_m1, r_m1, _) = cur_m1.step_frame(&data_2sid, n, n, true, false, 0, n, 1.0, 4, 1.0, 0.1, 0b111_000, 1);
+        assert!(l_m1 > 0.05 && r_m1.abs() < 1e-5, "stereo_mode 1 must hard-pan Chip 0 left: L={l_m1}, R={r_m1}");
+
+        let mut cur_m2 = SongCursorState::new();
+        let (l_m2, r_m2, _) = cur_m2.step_frame(&data_2sid, n, n, true, false, 0, n, 1.0, 4, 1.0, 0.1, 0b111_000, 2);
+        assert!(l_m2 > r_m2 * 2.5 && r_m2 > 0.01, "stereo_mode 2 must pan Chip 0 left with headphone crossfeed: L={l_m2}, R={r_m2}");
+    }

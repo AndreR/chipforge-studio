@@ -1802,4 +1802,140 @@ mod tests {
             "Dropped top melody with idle SID voices must fire actionable SALIENCE_NOTE_DROP, got: {s_drop:?}"
         );
     }
+
+    #[test]
+    fn poisoned_overpowering_in_mix_envelope_mismatch_timbre_clash_and_stereo_phase_cancel() {
+        let sr = 48_000_u32;
+        let len = sr as usize; // 1.0 s
+
+        // 1. OverpoweringInMix: in Ref, ch0 (1046.5 Hz) is soft (0.04) under loud ch1 (130.8 Hz saw, 0.55)
+        // -> negative ref SMR. In SID, ch0 is loud (0.55) while ch1 is quiet (0.04) -> huge positive delta_smr!
+        let ref_ch0 = gen_sine(len, sr, 1046.5, 0.04);
+        let ref_ch1 = gen_saw(len, sr, 130.8, 0.55);
+        let sid_v0_loud = gen_sine(len, sr, 1046.5, 0.55);
+        let sid_v1_quiet = gen_saw(len, sr, 130.8, 0.04);
+        let (sid_op, ref_op, attrs_op, rows_op) = make_synth_ab_fixture(
+            vec![sid_v0_loud, sid_v1_quiet, vec![0.0; len]],
+            [(1.0, 1.0); 3],
+            0,
+            ref_ch0,
+            ref_ch1,
+            &[0, 1, -1],
+            &[84, 48, -1],
+            &[0, 1, 0],
+        );
+        let notes_op = [
+            MidiPreviewNote { start_sec: 0.0, dur_sec: 1.0, channel: 0, pitch: 84, vel: 100, prog: 73 },
+            MidiPreviewNote { start_sec: 0.0, dur_sec: 1.0, channel: 1, pitch: 48, vel: 100, prog: 33 },
+        ];
+        let (_m_op, s_op) = analyze_ab_diagnostics(&sid_op, &ref_op, &attrs_op, rows_op, &notes_op);
+        assert!(
+            s_op.iter().any(|s| s.factor_code == FactorCode::OverpoweringInMix as u16),
+            "SID voice far louder than masked ref must fire OVERPOWERING_IN_MIX, got: {s_op:?}"
+        );
+
+        // 2. EnvelopeMismatch: Ref sustains 440 Hz across full 1.0 s, SID chokes to 0.01 after 0.15 s.
+        let ref_sus = gen_sine(len, sr, 440.0, 0.40);
+        let mut sid_choked = gen_sine(len, sr, 440.0, 0.40);
+        let choke_at = (sr as usize * 15) / 100;
+        for s in &mut sid_choked[choke_at..] {
+            *s *= 0.02;
+        }
+        let (sid_env, ref_env, attrs_env, rows_env) = make_synth_ab_fixture(
+            vec![sid_choked, vec![0.0; len], vec![0.0; len]],
+            [(1.0, 1.0); 3],
+            0,
+            ref_sus.clone(),
+            vec![0.0; len],
+            &[0, -1, -1],
+            &[69, -1, -1],
+            &[0, 0, 0],
+        );
+        let notes_env = [MidiPreviewNote { start_sec: 0.0, dur_sec: 1.0, channel: 0, pitch: 69, vel: 100, prog: 0 }];
+        let (_m_env, s_env) = analyze_ab_diagnostics(&sid_env, &ref_env, &attrs_env, rows_env, &notes_env);
+        assert!(
+            s_env.iter().any(|s| s.factor_code == FactorCode::EnvelopeMismatch as u16),
+            "Premature SID sustain choke vs sustained ref must fire ENVELOPE_MISMATCH, got: {s_env:?}"
+        );
+
+        // Negative control for EnvelopeMismatch & TimbreClash & StereoPhaseCancel: identical sine
+        let (sid_ok, ref_ok, attrs_ok, rows_ok) = make_synth_ab_fixture(
+            vec![ref_sus.clone(), vec![0.0; len], vec![0.0; len]],
+            [(1.0, 1.0); 3],
+            0,
+            ref_sus,
+            vec![0.0; len],
+            &[0, -1, -1],
+            &[69, -1, -1],
+            &[0, 0, 0],
+        );
+        let (_m_ok, s_ok) = analyze_ab_diagnostics(&sid_ok, &ref_ok, &attrs_ok, rows_ok, &notes_env);
+        for code in [
+            FactorCode::OverpoweringInMix,
+            FactorCode::EnvelopeMismatch,
+            FactorCode::TimbreClash,
+            FactorCode::StereoPhaseCancel,
+        ] {
+            assert!(
+                !s_ok.iter().any(|s| s.factor_code == code as u16),
+                "Clean matching A/B fixture must not fire {code:?}, got: {s_ok:?}"
+            );
+        }
+
+        // 3. TimbreClash: Ref is warm 130.8 Hz sine (centroid/f0 ~ 1.0 < 2.2),
+        // SID is 130.8 Hz fundamental + strong high harmonics (centroid/f0 > 6.5).
+        let ref_warm = gen_sine(len, sr, 130.81, 0.35);
+        let sid_harsh_hf: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = i as f64 / sr as f64;
+                let base = 0.25 * (std::f64::consts::TAU * 130.81 * t).sin();
+                let h10 = 0.22 * (std::f64::consts::TAU * 1308.1 * t).sin();
+                let h14 = 0.22 * (std::f64::consts::TAU * 1831.3 * t).sin();
+                let h18 = 0.22 * (std::f64::consts::TAU * 2354.6 * t).sin();
+                (base + h10 + h14 + h18) as f32
+            })
+            .collect();
+        let (sid_tc, ref_tc, attrs_tc, rows_tc) = make_synth_ab_fixture(
+            vec![sid_harsh_hf, vec![0.0; len], vec![0.0; len]],
+            [(1.0, 1.0); 3],
+            0,
+            ref_warm,
+            vec![0.0; len],
+            &[0, -1, -1],
+            &[48, -1, -1],
+            &[0, 0, 0],
+        );
+        let notes_tc = [MidiPreviewNote { start_sec: 0.0, dur_sec: 1.0, channel: 0, pitch: 48, vel: 100, prog: 0 }];
+        let (_m_tc, s_tc) = analyze_ab_diagnostics(&sid_tc, &ref_tc, &attrs_tc, rows_tc, &notes_tc);
+        assert!(
+            s_tc.iter().any(|s| s.factor_code == FactorCode::TimbreClash as u16),
+            "Bright HF-heavy SID vs warm sine ref must fire TIMBRE_CLASH, got: {s_tc:?}"
+        );
+
+        // 4. StereoPhaseCancel: 2-SID stereo mix with inverted L/R phase yields > 6 dB mono sum cancellation.
+        let tone = gen_sine(len, sr, 440.0, 0.35);
+        let tone_inv: Vec<f32> = tone.iter().map(|&x| -x).collect();
+        let (sid_ph, ref_ph, attrs_ph, rows_ph) = make_synth_ab_fixture(
+            vec![
+                tone.clone(),
+                vec![0.0; len],
+                vec![0.0; len],
+                tone_inv,
+                vec![0.0; len],
+                vec![0.0; len],
+            ],
+            [(1.0, 0.0), (0.0, 1.0), (0.5, 0.5)],
+            1,
+            tone,
+            vec![0.0; len],
+            &[0, -1, -1, 0, -1, -1],
+            &[69, -1, -1, 69, -1, -1],
+            &[0, 0, 0, 0, 0, 0],
+        );
+        let (_m_ph, s_ph) = analyze_ab_diagnostics(&sid_ph, &ref_ph, &attrs_ph, rows_ph, &notes_env);
+        assert!(
+            s_ph.iter().any(|s| s.factor_code == FactorCode::StereoPhaseCancel as u16),
+            "2-SID inverted L/R stereo channels must fire STEREO_PHASE_CANCEL, got: {s_ph:?}"
+        );
+    }
 }

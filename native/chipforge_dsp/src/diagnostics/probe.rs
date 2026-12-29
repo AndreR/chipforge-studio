@@ -800,4 +800,161 @@ mod tests {
         assert_eq!(std::mem::size_of::<NativeTimeSliceFrame>(), 256);
         assert_eq!(std::mem::align_of::<NativeTimeSliceFrame>(), 4);
     }
+
+    #[test]
+    fn wav_slice_probe_clamps_buffer_edges_and_bounds_micro_wav() {
+        let sr = 48_000_u32;
+        let len = sr as usize; // 1.0 s
+        let mono: Vec<f32> = (0..len)
+            .map(|i| 0.4 * (std::f32::consts::TAU * 440.0 * (i as f32) / (sr as f32)).sin())
+            .collect();
+
+        // Request an out-of-bounds window [-0.2 .. 3.0] -> must clamp cleanly to [0 .. len]
+        let res = build_wav_slice_probe(&mono, &mono, sr, -0.2, 3.0, 24);
+        assert!(!res.frames.is_empty());
+        assert_eq!(res.top_erb32.len(), 24 * NUM_ERB_BANDS);
+        assert_eq!(res.mid_erb32.len(), 24 * NUM_ERB_BANDS);
+        assert_eq!(res.mid_lin96.len(), 24 * 96);
+        // 1.0 s @ 48k -> ~24_000 samples @ 24k
+        assert!(res.probe_wav_24k.len() > 20_000 && res.probe_wav_24k.len() <= 24_500);
+        // Verify pitch detection around 440 Hz on a mid-window frame
+        let mid_f0 = res.frames[res.frames.len() / 2].voice_f0_hz[0];
+        assert!((mid_f0 - 440.0).abs() < 15.0, "expected ~440 Hz, got {mid_f0}");
+
+        // Verify > 2.0 s signal clamps micro-WAV to <= 2.0 s (<= 48_000 samples @ 24k)
+        let long_sig = vec![0.25_f32; sr as usize * 3];
+        let res_long = build_wav_slice_probe(&long_sig, &long_sig, sr, 0.0, 3.0, 8);
+        assert!(res_long.probe_wav_24k.len() <= 48_500);
+    }
+
+    #[test]
+    fn sid_and_ab_slice_probe_and_run_sng_probe_produce_aligned_outputs() {
+        use crate::audio_player::{NativeTrackerPreviewInst, NativeTrackerPreviewRow};
+
+        let total_rows = 4usize;
+        let row_times: Vec<f64> = (0..=total_rows).map(|r| r as f64 * 0.12).collect();
+        let wt_l = [0x21_u8, 0xFF];
+        let wt_r = [0x00_u8, 0x00];
+        let insts = [NativeTrackerPreviewInst {
+            ad: 0x08,
+            sr: 0xF0,
+            gate_timer: 0x02,
+            first_wave: 0x09,
+            wt_ptr: 1,
+            ..Default::default()
+        }];
+        let mut rows = vec![
+            NativeTrackerPreviewRow {
+                note: 0xBD,
+                inst: 0,
+                cmd: 0,
+                data: 0,
+            };
+            3 * total_rows
+        ];
+        rows[0] = NativeTrackerPreviewRow {
+            note: 0x60 + 48,
+            inst: 1,
+            cmd: 0,
+            data: 0,
+        };
+        let song = TrackerSongSlices {
+            total_rows,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            wt_l: &wt_l,
+            wt_r: &wt_r,
+            ..Default::default()
+        };
+        let cfg = DiagCaptureConfig {
+            sample_rate: 48_000,
+            normalize_lufs: false,
+            preroll_ms: 100,
+            ..Default::default()
+        };
+
+        // 1. SNG slice probe runner
+        let sng_res = run_sng_or_ab_slice_probe(
+            &song,
+            &cfg,
+            &[],
+            "",
+            &[],
+            &[],
+            SliceProbeWindow {
+                start_sec: 0.0,
+                end_sec: 0.4,
+                num_cols: 16,
+                target_voice: 0,
+                target_channel: -1,
+            },
+        )
+        .expect("run_sng_or_ab_slice_probe should succeed");
+        assert!(!sng_res.frames.is_empty());
+        assert_eq!(sng_res.top_erb32.len(), 16 * NUM_ERB_BANDS);
+        assert!(!sng_res.probe_wav_24k.is_empty());
+
+        // 2. Direct A/B slice probe with synthetic DiagRefBundle
+        let sid_bundle = capture_sng_bundle(&song, &cfg).expect("capture_sng_bundle");
+        let n = sid_bundle.total_frames;
+        let mut ref_ch: [Vec<f32>; 16] = std::array::from_fn(|_| Vec::new());
+        ref_ch[0] = vec![0.2_f32; n];
+        let ref_bundle = DiagRefBundle {
+            sample_rate: sid_bundle.sample_rate,
+            total_frames: n,
+            active_channel_mask: 1,
+            ref_ch,
+            ref_master_l: vec![0.2_f32; n],
+            ref_master_r: vec![0.2_f32; n],
+            ref_master_mono: vec![0.2_f32; n],
+            raw_hygiene: Default::default(),
+            norm_gain: 1.0,
+        };
+        let ab_res = build_sid_or_ab_slice_probe(
+            &sid_bundle,
+            Some(&ref_bundle),
+            &[],
+            total_rows,
+            0.05,
+            0.40,
+            12,
+            0,
+            0,
+        );
+        assert!(!ab_res.frames.is_empty());
+        assert_eq!(ab_res.mid_erb32.len(), 12 * NUM_ERB_BANDS);
+        assert_eq!(ab_res.mid_lin96.len(), 12 * 96);
+    }
+
+    #[test]
+    fn compute_reg_frames_calibration_stats_rejects_invalid_and_aggregates_valid_stream() {
+        assert!(compute_reg_frames_calibration_stats(&[], 0, 50.0, false).is_err());
+        assert!(compute_reg_frames_calibration_stats(&[0u8; 10], 1, 50.0, false).is_err());
+
+        // 15 frames @ 50 Hz PAL (0.3 s) of sawtooth on Voice 0, C-4 (~261.6 Hz -> freq word ~0x1125)
+        let num_frames = 15usize;
+        let mut regs = vec![0u8; num_frames * 25];
+        for fi in 0..num_frames {
+            let base = fi * 25;
+            regs[base] = 0x25; // freq lo
+            regs[base + 1] = 0x11; // freq hi
+            regs[base + 2] = 0x00;
+            regs[base + 3] = 0x08; // pw
+            regs[base + 4] = 0x21; // saw + gate
+            regs[base + 5] = 0x08; // AD
+            regs[base + 6] = 0xF0; // SR
+            regs[base + 22] = 0xFF; // cutoff hi
+            regs[base + 24] = 0x0F; // master vol 15
+        }
+        let (sharp, prom, rough) =
+            compute_reg_frames_calibration_stats(&regs, num_frames, 50.0, false)
+                .expect("valid reg stream");
+        // Percentiles [P50, P90, P95, P98] must be monotonically non-decreasing and finite
+        for arr in [&sharp, &prom, &rough] {
+            assert!(arr.iter().all(|v| v.is_finite()));
+            assert!(arr[0] <= arr[1] && arr[1] <= arr[2] && arr[2] <= arr[3]);
+        }
+        assert!(sharp[0] > 0.1, "sawtooth should have non-zero sharpness, got {:?}", sharp);
+    }
 }

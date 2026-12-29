@@ -1381,4 +1381,59 @@ mod tests {
         }
         assert!(max_abs < 1e-3, "expected zero 6581 cold-start pop, got {max_abs}");
     }
+
+    #[test]
+    fn downsample_2x_butterworth_preserves_dc_passband_and_attenuates_stopband() {
+        // Short buffer edge cases
+        assert_eq!(downsample_2x_butterworth(&[0.5], 48_000), vec![0.5]);
+        assert_eq!(downsample_2x_butterworth(&[], 48_000), Vec::<f32>::new());
+
+        let sr = 48_000_u32;
+        let len = 4800_usize;
+        // DC unity gain
+        let dc_in = vec![0.75_f32; len];
+        let dc_out = downsample_2x_butterworth(&dc_in, sr);
+        assert_eq!(dc_out.len(), len / 2);
+        let tail_dc = dc_out[dc_out.len() - 1];
+        assert!((tail_dc - 0.75).abs() < 1e-4, "expected DC gain ~1.0, got {tail_dc}");
+
+        // 1 kHz passband vs 18 kHz stopband (src_sr=48k -> target_sr=24k, cutoff ~0.43*12k = 5.16k)
+        let measure_rms = |freq_hz: f64| -> f64 {
+            let wav: Vec<f32> = (0..len)
+                .map(|i| 0.5 * (std::f64::consts::TAU * freq_hz * (i as f64) / (sr as f64)).sin() as f32)
+                .collect();
+            let ds = downsample_2x_butterworth(&wav, sr);
+            let sl = &ds[200..ds.len() - 50];
+            (sl.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / sl.len() as f64).sqrt()
+        };
+        let rms_1k = measure_rms(1000.0);
+        let rms_18k = measure_rms(18_000.0);
+        let atten_db = 20.0 * (rms_18k.max(1e-12) / rms_1k.max(1e-12)).log10();
+        assert!(rms_1k > 0.30, "1 kHz passband must pass unattenuated: {rms_1k}");
+        assert!(atten_db < -35.0, "18 kHz stopband must be heavily attenuated: {atten_db:.2} dB");
+    }
+
+    #[test]
+    fn set_aa_decimation_toggles_flag_and_resets_filter_state() {
+        let mut sid = SidFpSingleVoice::new_ex(false, 48_000, false);
+        assert!(!sid.aa_decimation);
+        sid.wave.write_freq(0x2000);
+        sid.env.write_attack_decay(0x00);
+        sid.env.write_sustain_release(0xF0);
+        sid.write_control(0x21);
+        for _ in 0..200 {
+            let _ = sid.render_sample_dry(false);
+        }
+        // Enable aa_decimation -> state updates & aa_filter resets cleanly
+        sid.set_aa_decimation(true);
+        assert!(sid.aa_decimation);
+        let (s_aa, _) = sid.render_sample_dry(false);
+        assert!(s_aa.is_finite());
+
+        // Calling with same value is a no-op; toggling back to false resets aa_filter
+        sid.set_aa_decimation(false);
+        assert!(!sid.aa_decimation);
+        let (s_raw, _) = sid.render_sample_dry(false);
+        assert!(s_raw.is_finite());
+    }
 }

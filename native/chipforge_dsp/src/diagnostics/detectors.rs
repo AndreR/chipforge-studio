@@ -2316,4 +2316,215 @@ mod tests {
             "Keyoff row with FX 0685 (R=5) must NOT fire HARD_CUT_RELEASE, got: {spans_hc_fx:?}"
         );
     }
+
+    #[test]
+    fn poisoned_vibrato_drift_click_glitch_resonance_spike_and_wav_intrusive_dominance() {
+        let sr = 48_000_u32;
+
+        // 1. VibratoDrift: 6 Hz vibrato with asymmetric upward drift (+42/-6 cents, mean > +18 cents)
+        // vs clean 440 Hz sine negative control.
+        let len_vib = sr as usize; // 1.0 s
+        let mut drifted_vib = Vec::with_capacity(len_vib);
+        let mut clean_sine = Vec::with_capacity(len_vib);
+        let mut ph_d = 0.0_f64;
+        let mut ph_c = 0.0_f64;
+        for i in 0..len_vib {
+            let t = i as f64 / sr as f64;
+            let s = (std::f64::consts::TAU * 6.0 * t).sin();
+            let ct = if s >= 0.0 { 48.0 * s } else { 6.0 * s }; // strongly asymmetric + shifted mean
+            let f_d = 440.0 * 2.0_f64.powf(ct / 1200.0);
+            ph_d += std::f64::consts::TAU * f_d / sr as f64;
+            drifted_vib.push(0.4 * ph_d.sin() as f32);
+
+            ph_c += std::f64::consts::TAU * 440.0 / sr as f64;
+            clean_sine.push(0.4 * ph_c.sin() as f32);
+        }
+        let (_h, vib_drift_spans) = analyze_wav_diagnostics(&drifted_vib, &drifted_vib, sr);
+        assert!(
+            vib_drift_spans.iter().any(|s| s.factor_code == FactorCode::VibratoDrift as u16),
+            "Asymmetric drifted 6 Hz vibrato must trigger VIBRATO_DRIFT, got: {vib_drift_spans:?}"
+        );
+        let (_h, clean_spans) = analyze_wav_diagnostics(&clean_sine, &clean_sine, sr);
+        assert!(
+            !clean_spans.iter().any(|s| s.factor_code == FactorCode::VibratoDrift as u16
+                || s.factor_code == FactorCode::ClickGlitch as u16
+                || s.factor_code == FactorCode::ResonanceSpike as u16),
+            "Clean 440 Hz sine must not fire VibratoDrift/ClickGlitch/ResonanceSpike, got: {clean_spans:?}"
+        );
+
+        // 2. ClickGlitch: isolated step/impulse glitch in smooth 440 Hz sine wave.
+        let mut clicked = clean_sine.clone();
+        let glitch_idx = sr as usize / 2;
+        clicked[glitch_idx] += 0.65;
+        clicked[glitch_idx + 1] -= 0.65;
+        let (_h, click_spans) = analyze_wav_diagnostics(&clicked, &clicked, sr);
+        assert!(
+            click_spans.iter().any(|s| s.factor_code == FactorCode::ClickGlitch as u16),
+            "Isolated large discontinuity in smooth sine must trigger CLICK_GLITCH, got: {click_spans:?}"
+        );
+
+        // 3. ResonanceSpike: broadband sawtooth context + strong 1500 Hz narrowband resonant peak
+        // vs plain sawtooth negative control.
+        let mut saw_plain = Vec::with_capacity(len_vib);
+        let mut p = 0.0_f64;
+        for _ in 0..len_vib {
+            p += 110.0 / sr as f64;
+            p -= p.floor();
+            saw_plain.push(0.20 * (2.0 * p - 1.0) as f32);
+        }
+        let (_h, saw_spans) = analyze_wav_diagnostics(&saw_plain, &saw_plain, sr);
+        assert!(
+            !saw_spans.iter().any(|s| s.factor_code == FactorCode::ResonanceSpike as u16),
+            "Plain unfiltered sawtooth must NOT trigger RESONANCE_SPIKE, got: {saw_spans:?}"
+        );
+        let mut saw_res = saw_plain;
+        for (i, s) in saw_res.iter_mut().enumerate() {
+            let t = i as f64 / sr as f64;
+            *s += 0.35 * (std::f64::consts::TAU * 1500.0 * t).sin() as f32;
+        }
+        let (_h, res_spans) = analyze_wav_diagnostics(&saw_res, &saw_res, sr);
+        assert!(
+            res_spans.iter().any(|s| s.factor_code == FactorCode::ResonanceSpike as u16),
+            "Broadband saw + +15 dB narrowband 1500 Hz resonance must trigger RESONANCE_SPIKE, got: {res_spans:?}"
+        );
+
+        // 4. IntrusiveDominance (standalone WAV path): sustained (>= 2.0s) narrowband 2156.25 Hz tone
+        // where adjacent Bark bands stay quiet while tot_sone >= 0.5.
+        let len_long = sr as usize * 3;
+        let long_sine: Vec<f32> = (0..len_long)
+            .map(|i| 0.0022 * (std::f64::consts::TAU * 2156.25 * (i as f64) / (sr as f64)).sin() as f32)
+            .collect();
+        let (_h, dom_spans) = analyze_wav_diagnostics(&long_sine, &long_sine, sr);
+        if !dom_spans.iter().any(|s| s.factor_code == FactorCode::IntrusiveDominance as u16) {
+            let g = crate::diagnostics::psycho::analyze_psycho(&long_sine, sr);
+            let t = 50usize;
+            let max_b = g.specific_loudness[t].iter().copied().fold(0.0_f32, f32::max);
+            let sum_b = g.specific_loudness[t].iter().sum::<f32>().max(1e-6);
+            panic!(
+                "Sustained >=2s narrowband pure carrier must trigger WAV INTRUSIVE_DOMINANCE, got: {:?} (tot_l={}, share={}, flat={})",
+                dom_spans, g.total_loudness[t], max_b / sum_b, g.spectral_flatness[t]
+            );
+        }
+    }
+
+    #[test]
+    fn poisoned_sng_intrusive_dominance_filter_imd_and_sustain_chop() {
+        use crate::diagnostics::capture::DiagTickSnapshot;
+        use crate::diagnostics::lufs::SignalHygiene;
+
+        let sr = 48_000_u32;
+        let len = sr as usize * 3; // 3.0 s so IntrusiveDominance min_dur_ms (2000ms) fires easily
+        let total_rows = 12usize;
+        let frames_per_row = len / total_rows;
+
+        let make_sine = |freq: f64, amp: f32| -> Vec<f32> {
+            (0..len)
+                .map(|i| amp * (std::f64::consts::TAU * freq * (i as f64) / (sr as f64)).sin() as f32)
+                .collect()
+        };
+
+        // Voice 0 loud (0.65), Voice 1 quiet (0.045 -> still >0.25 sone so active_cnt >= 2, share > 0.58)
+        // Voice 0 drops > 24 dB mid-gate at 2.4s..2.65s so [0..2.4s] remains unbroken >= 2.0s for IntrusiveDominance!
+        let mut v0 = make_sine(440.0, 0.65);
+        let chop_start = (sr as usize * 24) / 10;
+        let chop_end = (sr as usize * 265) / 100;
+        for s in &mut v0[chop_start..chop_end] {
+            *s *= 0.01; // -40 dB mid-gate chop
+        }
+        let v1 = make_sine(660.0, 0.045);
+        let v2 = vec![0.0_f32; len];
+
+        let mut master = vec![0.0_f32; len];
+        for i in 0..len {
+            master[i] = v0[i] + v1[i];
+        }
+        // Chip IMD residual > -18 dB relative to chip_out when filt_mask has >= 2 voices active (0x03)
+        let imd = make_sine(220.0, 0.25);
+
+        let mut snaps = Vec::with_capacity(total_rows);
+        for r in 0..total_rows {
+            let mut regs = [[0u8; 25]; 3];
+            regs[0][4] = 0x11; // V0 gate ON
+            regs[0][6] = 0xF0;
+            regs[0][11] = 0x11; // V1 gate ON
+            regs[0][13] = 0xF0;
+            regs[0][23] = 0x03; // V0+V1 filtered -> >= 2 voices in filter for IMD check
+            regs[0][24] = 0x1F;
+            snaps.push(DiagTickSnapshot {
+                start_frame: r * frames_per_row,
+                end_frame: (r + 1) * frames_per_row,
+                row_idx: r,
+                tick_in_row: 0,
+                chip_regs: regs,
+            });
+        }
+
+        let sid = DiagSidBundle {
+            sample_rate: sr,
+            num_sids: 1,
+            total_frames: len,
+            stereo_mode: 0,
+            chip_is_6581: [true, false, false],
+            chip_scale: 1.0,
+            loop_seam_frame: None,
+            loop_seam_max_step: 0.0,
+            chip_pan: [(1.0, 1.0); 3],
+            sid_master_l: master.clone(),
+            sid_master_r: master.clone(),
+            sid_master_mono: master.clone(),
+            chip_out: vec![master.clone()],
+            quiescent_out: vec![vec![0.0_f32; len]],
+            imd_residual: vec![imd],
+            sid_pre: vec![v0.clone(), v1.clone(), v2.clone()],
+            sid_post_solo: vec![v0, v1, v2],
+            tick_snapshots: snaps,
+            raw_hygiene: SignalHygiene::default(),
+            norm_gain: 1.0,
+            chip_max_imd_residual: [0.25, 0.0, 0.0],
+            chip_rms_imd_residual: [0.18, 0.0, 0.0],
+            chip_max_quiescent_pop: [0.0; 3],
+            voice_pre_rms: [0.0; 9],
+            voice_post_rms: [0.0; 9],
+        };
+
+        let spans = analyze_sng_diagnostics(&sid, &[], total_rows);
+        assert!(
+            spans.iter().any(|s| s.factor_code == FactorCode::IntrusiveDominance as u16 && s.target_voice == 0),
+            "Dominant Voice 0 (>58% loudness) must trigger SNG INTRUSIVE_DOMINANCE, got: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|s| s.factor_code == FactorCode::Filter6581Imd as u16),
+            "Large IMD residual with >=2 filtered voices must trigger FILTER_6581_IMD, got: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|s| s.factor_code == FactorCode::SustainChop as u16 && s.target_voice == 0),
+            "Sudden -40 dB mid-gate drop must trigger SUSTAIN_CHOP, got: {spans:?}"
+        );
+
+        // Negative control: balanced V0/V1 (equal amplitude), zero IMD, no sustain drop -> none of the 3 fire!
+        let bal_v0 = make_sine(440.0, 0.30);
+        let bal_v1 = make_sine(660.0, 0.30);
+        let bal_master: Vec<f32> = bal_v0.iter().zip(bal_v1.iter()).map(|(a, b)| a + b).collect();
+        let mut sid_clean = sid;
+        sid_clean.sid_master_l = bal_master.clone();
+        sid_clean.sid_master_r = bal_master.clone();
+        sid_clean.sid_master_mono = bal_master.clone();
+        sid_clean.chip_out = vec![bal_master];
+        sid_clean.imd_residual = vec![vec![0.0_f32; len]];
+        sid_clean.sid_pre[0] = bal_v0.clone();
+        sid_clean.sid_pre[1] = bal_v1.clone();
+        sid_clean.sid_post_solo[0] = bal_v0;
+        sid_clean.sid_post_solo[1] = bal_v1;
+        let clean_spans = analyze_sng_diagnostics(&sid_clean, &[], total_rows);
+        for code in [
+            FactorCode::IntrusiveDominance,
+            FactorCode::Filter6581Imd,
+            FactorCode::SustainChop,
+        ] {
+            assert!(
+                !clean_spans.iter().any(|s| s.factor_code == code as u16),
+                "Balanced clean SNG must not fire {code:?}, got: {clean_spans:?}"
+            );
+        }
+    }
 }

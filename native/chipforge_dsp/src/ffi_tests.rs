@@ -4861,4 +4861,850 @@ mod tests {
         assert!(init_l.is_finite() && init_l < 1e-4, "expected ~0.0 self loss, got {init_l}");
         assert!(best_l.is_finite() && best_l < 1e-4, "expected ~0.0 best loss (not INF), got {best_l}");
     }
+
+    #[test]
+    fn test_ffi_greenfield_discover_and_nn_seed_roundtrips() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
+        let sr = 24_000_u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // 1. chipforge_load_neural_seed_model null/missing path guard
+        unsafe {
+            assert_eq!(chipforge_load_neural_seed_model(std::ptr::null(), 8), -1);
+            let bad = std::ffi::CString::new("missing_cfnn_model_12345.cfnn").unwrap();
+            assert_eq!(chipforge_load_neural_seed_model(bad.as_ptr(), 8), -1);
+        }
+
+        // 2. chipforge_extract_ref_erb_sig positive roundtrip
+        let mut g1 = SidGenome {
+            ad: 0x08,
+            sr: 0xF0,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..Default::default()
+        };
+        g1.wt_wave[0] = 0x21;
+        let (wav, _ep) = renderer.synthesize_genome_with_len_exact_ex(
+            &g1, 60, 0.25, 1.0, 1, None, true, false, None, Some(0.38),
+        );
+        let mut sig = [0.0_f32; 444];
+        let rc_sig = unsafe {
+            chipforge_extract_ref_erb_sig(
+                wav.as_ptr(),
+                wav.len() as i32,
+                sr,
+                60,
+                0.25,
+                sig.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_sig, 0);
+        assert!(sig.iter().all(|v| v.is_finite()));
+        assert!(sig.iter().any(|&v| v > 0.0));
+
+        // 3. chipforge_discover_score_batch positive roundtrip
+        let mut hits = vec![
+            NativeDiscoverHit {
+                target_idx: 0,
+                score: 0.0,
+                patch_hash: 0,
+                genome: SidGenome::default(),
+                filter: FilterSpec::default(),
+                is_ringmod_or_sync: 0,
+            };
+            4
+        ];
+        let n_mel = unsafe {
+            chipforge_discover_score_batch(
+                100,
+                12,
+                60,
+                0.25,
+                0.38,
+                sr,
+                0,
+                1,
+                sig.as_ptr(),
+                1,
+                500.0,
+                hits.as_mut_ptr(),
+                hits.len() as i32,
+            )
+        };
+        assert!(n_mel >= 0, "discover_score_batch failed: {n_mel}");
+        for h in &hits[..(n_mel as usize)] {
+            assert_eq!(h.target_idx, 0);
+            assert!(h.score.is_finite() && h.score <= 500.0);
+        }
+
+        // 4. chipforge_discover_drum_score_batch invalid guard + positive roundtrip
+        unsafe {
+            assert_eq!(
+                chipforge_discover_drum_score_batch(
+                    1, 12, 0, 0, 1, sig.as_ptr(), 1, 100.0, hits.as_mut_ptr(), 4
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_discover_drum_score_batch(
+                    1, 12, sr, 0, 1, std::ptr::null(), 1, 100.0, hits.as_mut_ptr(), 4
+                ),
+                -1
+            );
+        }
+        let n_drum = unsafe {
+            chipforge_discover_drum_score_batch(
+                200,
+                12,
+                sr,
+                0,
+                1,
+                sig.as_ptr(),
+                1,
+                500.0,
+                hits.as_mut_ptr(),
+                hits.len() as i32,
+            )
+        };
+        assert!(n_drum >= 0, "discover_drum_score_batch failed: {n_drum}");
+
+        // 5. chipforge_discover_greenfield_2v3v_batch invalid guard + positive roundtrip
+        let mut g2 = g1;
+        g2.wt_wave[0] = 0x41;
+        g2.pt_init = 0x0580;
+        let seed_gs = [g1, g2];
+        let seed_fs = [FilterSpec::default(), FilterSpec::default()];
+        let mut multi_hits = vec![
+            autotune::DiscoverMultiHit {
+                target_idx: 0,
+                voices: 0,
+                vol2: 0,
+                vol3: 0,
+                _pad: 0,
+                score: 0.0,
+                combo_hash: 0,
+                g1: SidGenome::default(),
+                f1: FilterSpec::default(),
+                g2: SidGenome::default(),
+                f2: FilterSpec::default(),
+                g3: SidGenome::default(),
+                f3: FilterSpec::default(),
+            };
+            4
+        ];
+        unsafe {
+            assert_eq!(
+                chipforge_discover_greenfield_2v3v_batch(
+                    seed_gs.as_ptr(),
+                    seed_fs.as_ptr(),
+                    2,
+                    60,
+                    0,
+                    0.25,
+                    0.38,
+                    0,
+                    0,
+                    1,
+                    sig.as_ptr(),
+                    1,
+                    100.0,
+                    multi_hits.as_mut_ptr(),
+                    4,
+                ),
+                -1
+            );
+        }
+        let n_multi = unsafe {
+            chipforge_discover_greenfield_2v3v_batch(
+                seed_gs.as_ptr(),
+                seed_fs.as_ptr(),
+                2,
+                60,
+                0,
+                0.25,
+                0.38,
+                sr,
+                0,
+                1,
+                sig.as_ptr(),
+                1,
+                100.0,
+                multi_hits.as_mut_ptr(),
+                multi_hits.len() as i32,
+            )
+        };
+        assert!(n_multi > 0, "expected >= 1 greenfield multi hit, got {n_multi}");
+        for h in &multi_hits[..(n_multi as usize)] {
+            assert_eq!(h.target_idx, 0);
+            assert!(h.voices == 2 || h.voices == 3);
+            assert!((1..=15).contains(&h.vol2));
+            assert!(h.score.is_finite());
+        }
+    }
+
+    #[test]
+    fn test_ffi_drum_all_tiers_and_autotune_batch_exports() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
+        let sr = 22_050_u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_seed = SidGenome {
+            ad: 0x06,
+            sr: 0x86,
+            firstwave: 0x09,
+            wt_len: 2,
+            ..Default::default()
+        };
+        g_seed.wt_wave[0] = 0x81;
+        g_seed.wt_note[0] = 0xD0;
+        g_seed.wt_wave[1] = 0x11;
+        g_seed.wt_note[1] = 0x94;
+
+        // 1. chipforge_optimize_drum_all_tiers_ex
+        let (mut drum_ref, _) = renderer.synthesize_genome_with_len_ex(
+            &g_seed, 38, 0.14, 1.0, 1, None, true, false, Some(0.24),
+        );
+        drum_ref.truncate((0.24 * sr as f64) as usize);
+        let mut dry_g = SidGenome::default();
+        let mut dry_loss = f32::NAN;
+        let mut r2 = Drum2SidResult::default();
+        let mut r_sc = Drum2SidResult::default();
+        let mut r3 = crate::drums::Drum3SidResult::default();
+        unsafe {
+            assert_eq!(
+                chipforge_optimize_drum_all_tiers_ex(
+                    std::ptr::null(),
+                    100,
+                    0.14,
+                    38,
+                    sr,
+                    0,
+                    1,
+                    2,
+                    1,
+                    1,
+                    1,
+                    1,
+                    &g_seed,
+                    &mut dry_g,
+                    &mut dry_loss,
+                    &mut r2,
+                    &mut r_sc,
+                    &mut r3,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_drum_all_tiers_ex(
+                    drum_ref.as_ptr(),
+                    drum_ref.len(),
+                    0.14,
+                    38,
+                    sr,
+                    0,
+                    1,
+                    2,
+                    0x1234,
+                    1,
+                    1,
+                    1,
+                    &g_seed,
+                    &mut dry_g,
+                    &mut dry_loss,
+                    &mut r2,
+                    &mut r_sc,
+                    &mut r3,
+                ),
+                0
+            );
+        }
+        assert!(dry_loss.is_finite() && dry_loss >= 0.0);
+        assert!(r2.loss_2sid.is_finite() && r_sc.loss_2sid.is_finite() && r3.loss_3sid.is_finite());
+
+        // 2. chipforge_apply_filter_keytrack
+        unsafe {
+            assert_eq!(
+                chipforge_apply_filter_keytrack(0x50, 72, 0x45, 0),
+                crate::sid_model::apply_filter_keytrack(0x50, 72, 0x45, false)
+            );
+            assert_eq!(
+                chipforge_apply_filter_keytrack(0x50, 48, 0x45, 1),
+                crate::sid_model::apply_filter_keytrack(0x50, 48, 0x45, true)
+            );
+        }
+
+        // 3. Melodic autotune FFI exports
+        let mut g_mel = SidGenome {
+            ad: 0x08,
+            sr: 0xF0,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..Default::default()
+        };
+        g_mel.wt_wave[0] = 0x21;
+        let mut g_mel2 = g_mel;
+        g_mel2.wt_wave[0] = 0x41;
+        g_mel2.pt_init = 0x0600;
+
+        let sample = NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.22,
+            velocity_dyn: 1.0,
+        };
+        let (mel_wav, _) = renderer.synthesize_genome_with_len_exact_ex(
+            &g_mel, 60, 0.22, 1.0, 1, None, true, false, None, Some(0.32),
+        );
+        let wav_ptrs = [mel_wav.as_ptr()];
+        let wav_lens = [mel_wav.len()];
+        let samples = [sample];
+        let mut opts = SearchOptions {
+            enable_aa_decimation: 0,
+            enable_48k_polish: 0,
+            enable_coord_polish: 0,
+            enable_greenfield: 0,
+            max_inner_threads: 1,
+            ..Default::default()
+        };
+
+        // 3a. chipforge_eval_filter_grid
+        let filts = [
+            FilterSpec::default(),
+            FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0x90,
+                filt_cutoff: 0x70,
+                filt_res: 0x03,
+                filt_voice_mask: 0x01,
+                ..Default::default()
+            },
+        ];
+        let mut grid_losses = [f32::NAN; 2];
+        unsafe {
+            assert_eq!(
+                chipforge_eval_filter_grid(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    &g_mel,
+                    3, // invalid num_genomes != 1 && != num_samples
+                    filts.as_ptr(),
+                    2,
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.5,
+                    grid_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_filter_grid(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    &g_mel,
+                    1,
+                    filts.as_ptr(),
+                    2,
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.5,
+                    grid_losses.as_mut_ptr(),
+                ),
+                0
+            );
+        }
+        assert!(grid_losses[0].is_finite() && grid_losses[0] < 0.05);
+        assert!(grid_losses[1].is_finite());
+
+        // 3b. chipforge_eval_cross_matrix_batch_ex
+        let t_counts = [1usize];
+        let t_bright = [0.5f32];
+        let tier_lc = [1u8, 2u8];
+        let tier_gs = [
+            g_mel,
+            SidGenome::default(),
+            SidGenome::default(),
+            g_mel,
+            g_mel2,
+            SidGenome::default(),
+        ];
+        let tier_fs = [FilterSpec::default(); 6];
+        let tier_det = [0.0f32; 6];
+        let tier_vols = [15u8, 15, 15, 12, 8, 15];
+        let tier_vms = [1i32, 1i32];
+        let mut mat_losses = [f32::NAN; 2];
+        unsafe {
+            assert_eq!(
+                chipforge_eval_cross_matrix_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    t_counts.as_ptr(),
+                    t_bright.as_ptr(),
+                    0,
+                    tier_lc.as_ptr(),
+                    tier_gs.as_ptr(),
+                    tier_fs.as_ptr(),
+                    tier_det.as_ptr(),
+                    tier_vols.as_ptr(),
+                    tier_vms.as_ptr(),
+                    2,
+                    sr,
+                    0,
+                    1,
+                    0,
+                    1,
+                    mat_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_cross_matrix_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    t_counts.as_ptr(),
+                    t_bright.as_ptr(),
+                    1,
+                    tier_lc.as_ptr(),
+                    tier_gs.as_ptr(),
+                    tier_fs.as_ptr(),
+                    tier_det.as_ptr(),
+                    tier_vols.as_ptr(),
+                    tier_vms.as_ptr(),
+                    2,
+                    sr,
+                    0,
+                    1,
+                    0,
+                    1,
+                    mat_losses.as_mut_ptr(),
+                ),
+                0
+            );
+        }
+        assert!(mat_losses.iter().all(|v| v.is_finite() && *v >= 0.0));
+        assert!(mat_losses[0] < 0.05);
+
+        // 3c. chipforge_optimize_instrument_multi_seed_ex
+        let seeds = [g_mel, g_mel2];
+        let mut out_g = SidGenome::default();
+        let mut init_l = f32::NAN;
+        let mut best_l = f32::NAN;
+        let mut c2_g = SidGenome::default();
+        let mut c2_l = f32::NAN;
+        let mut c4_g = SidGenome::default();
+        let mut c4_l = f32::NAN;
+        unsafe {
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    seeds.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    4,
+                    7,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_g,
+                    &mut init_l,
+                    &mut best_l,
+                    &mut c2_g,
+                    &mut c2_l,
+                    &mut c4_g,
+                    &mut c4_l,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    seeds.as_ptr(),
+                    2,
+                    std::ptr::null(),
+                    4,
+                    7,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_g,
+                    &mut init_l,
+                    &mut best_l,
+                    &mut c2_g,
+                    &mut c2_l,
+                    &mut c4_g,
+                    &mut c4_l,
+                ),
+                0
+            );
+        }
+        assert!(init_l.is_finite() && best_l.is_finite() && c2_l.is_finite() && c4_l.is_finite());
+        assert!(best_l <= init_l + 1e-6);
+
+        // 3d. chipforge_refine_instrument_variants_ex
+        opts.skip_coarse_sweep = 1;
+        let mut var_res = InstrumentVariantsResult::default();
+        unsafe {
+            assert_eq!(
+                chipforge_refine_instrument_variants_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    std::ptr::null(),
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut var_res,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_refine_instrument_variants_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    &g_mel,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut var_res,
+                ),
+                0
+            );
+        }
+        assert!(var_res.dry_1v_loss.is_finite());
+
+        // 3e. chipforge_refine_cross_sid_mod_variants_ex & chipforge_optimize_melodic_same_chip_ex
+        let in_cross = CrossSidVariantsResult {
+            has_cross_2v: 1,
+            cross_2v_loss: 0.25,
+            cross_2v_genomes: [g_mel, g_mel2],
+            cross_2v_filters: [FilterSpec::default(), FilterSpec::default()],
+            cross_2v_layer_vol: [15, 10],
+            ..Default::default()
+        };
+        let rm_f = FilterSpec::default();
+        let mut out_mod_cross = CrossSidVariantsResult::default();
+        let mut out_sc_cross = CrossSidVariantsResult::default();
+        unsafe {
+            assert_eq!(
+                chipforge_refine_cross_sid_mod_variants_ex(
+                    std::ptr::null(),
+                    0.1,
+                    &g_mel2,
+                    &rm_f,
+                    0.2,
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_mod_cross,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_refine_cross_sid_mod_variants_ex(
+                    &in_cross,
+                    0.1,
+                    &g_mel2,
+                    &rm_f,
+                    0.2,
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_mod_cross,
+                ),
+                0
+            );
+            assert_eq!(
+                chipforge_optimize_melodic_same_chip_ex(
+                    std::ptr::null(),
+                    0.1,
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0.0,
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_sc_cross,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_melodic_same_chip_ex(
+                    &in_cross,
+                    0.1,
+                    1,
+                    &g_mel2,
+                    &rm_f,
+                    0.2,
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_sc_cross,
+                ),
+                0
+            );
+        }
+        assert!(out_mod_cross.cross_2v_loss.is_finite());
+        assert!(out_sc_cross.cross_2v_loss.is_finite());
+    }
+
+    #[test]
+    fn test_ffi_worker_progress_and_sf2_metadata_guards() {
+        // Worker slot + progress + detail + hint
+        chipforge_set_active_workers_hint(2);
+        chipforge_set_worker_slot(0);
+        let sub = chipforge_get_worker_subprogress(0);
+        let _ = sub; // packed u64, must not panic
+        let mut step_temp = 0u64;
+        let mut top_losses = [0.0f32; 8];
+        let cnt = unsafe { chipforge_get_worker_detail(0, &mut step_temp, top_losses.as_mut_ptr(), 8) };
+        assert!((0..=8).contains(&cnt));
+        assert_eq!(
+            unsafe { chipforge_get_worker_detail(-1, std::ptr::null_mut(), std::ptr::null_mut(), 0) },
+            0
+        );
+        chipforge_set_worker_slot(-1);
+
+        // SF2 metadata FFI null & missing-file guards (no external .sf2 needed)
+        unsafe {
+            assert_eq!(chipforge_get_sf2_drum_note_hash(std::ptr::null(), 0, 36), 0);
+            let bad_sf2 = std::ffi::CString::new("nonexistent_sf2_for_test.sf2").unwrap();
+            assert_eq!(chipforge_get_sf2_drum_note_hash(bad_sf2.as_ptr(), 0, 36), 0);
+
+            let mut min_k = -1i32;
+            let mut max_k = -1i32;
+            assert_eq!(
+                chipforge_get_sf2_program_keyrange(std::ptr::null(), 0, &mut min_k, &mut max_k),
+                0
+            );
+            assert_eq!(
+                chipforge_get_sf2_program_keyrange(bad_sf2.as_ptr(), 0, std::ptr::null_mut(), &mut max_k),
+                0
+            );
+            assert_eq!(
+                chipforge_get_sf2_program_keyrange(bad_sf2.as_ptr(), 0, &mut min_k, &mut max_k),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn test_ffi_audio_controls_live_synth_scopes_and_sequence_play() {
+        struct AudioCleanup;
+        impl Drop for AudioCleanup {
+            fn drop(&mut self) {
+                chipforge_audio_live_all_notes_off();
+                chipforge_audio_stop();
+            }
+        }
+        let _guard = audio_player::AudioTestGuard::new(false);
+        let _cleanup = AudioCleanup;
+
+        // 1. PCM load + loop/speed/play/pause/status + scope getters
+        chipforge_audio_set_vice_stereo(1);
+        let sr = 44_100_u32;
+        let frames = 4096_usize;
+        let mut stereo_pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = 0.35 * (std::f32::consts::TAU * 440.0 * (i as f32) / (sr as f32)).sin();
+            stereo_pcm.push(v);
+            stereo_pcm.push(v);
+        }
+        assert_eq!(unsafe { chipforge_audio_load_stereo_pcm(std::ptr::null(), frames, sr) }, 0);
+        assert_eq!(unsafe { chipforge_audio_load_stereo_pcm(stereo_pcm.as_ptr(), usize::MAX, sr) }, 0);
+        let loaded = unsafe { chipforge_audio_load_stereo_pcm(stereo_pcm.as_ptr(), frames, sr) };
+        assert_eq!(loaded, frames);
+
+        chipforge_audio_set_loop(100, 2000);
+        chipforge_audio_set_speed(125);
+        assert_eq!(chipforge_audio_play(), 1);
+        let mut pos = 0usize;
+        let mut total = 0usize;
+        let mut out_sr = 0u32;
+        let mut playing = 0u8;
+        unsafe {
+            chipforge_audio_status(&mut pos, &mut total, &mut out_sr, &mut playing);
+        }
+        assert_eq!(total, frames);
+        assert_eq!(out_sr, sr);
+        assert_eq!(playing, 1);
+
+        let mut scope = [0.0f32; 128];
+        let mut bins = [0.0f32; 64];
+        unsafe {
+            chipforge_audio_get_scope(scope.as_mut_ptr(), scope.len(), bins.as_mut_ptr(), bins.len());
+            chipforge_audio_get_scope_at(1024, scope.as_mut_ptr(), scope.len(), bins.as_mut_ptr(), bins.len());
+        }
+        assert!(scope.iter().any(|&v| v.abs() > 0.05));
+        chipforge_audio_pause();
+        unsafe {
+            chipforge_audio_status(&mut pos, &mut total, &mut out_sr, &mut playing);
+        }
+        assert_eq!(playing, 0);
+
+        // 2. chipforge_render_and_play_sidfont_sequence + voice/chip scope & ctrl/regs FFI
+        let mut g = SidGenome {
+            ad: 0x08,
+            sr: 0xF0,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..Default::default()
+        };
+        g.wt_wave[0] = 0x21;
+        let tier = crate::sid_model::SidSequenceTier {
+            layer_offset: 0,
+            layer_count: 1,
+            voices_per_chip: 1,
+            target_chip: 0,
+            is_same_chip: 1,
+            _pad: 0,
+        };
+        let filt = FilterSpec::default();
+        let det = [0.0f32];
+        let vol = [15u8];
+        let note = crate::sid_model::SidSequenceNote {
+            start_sec: 0.0,
+            gate_sec: 0.20,
+            midi_pitch: 60,
+            velocity_dyn: 1.0,
+            channel: 0,
+            tier_index: 0,
+        };
+        unsafe {
+            assert_eq!(
+                chipforge_render_and_play_sidfont_sequence(
+                    std::ptr::null(),
+                    1,
+                    &g,
+                    &filt,
+                    det.as_ptr(),
+                    vol.as_ptr(),
+                    1,
+                    &note,
+                    1,
+                    0.25,
+                    0,
+                    1,
+                    0,
+                    44_100,
+                    0,
+                ),
+                0
+            );
+        }
+        let seq_frames = unsafe {
+            chipforge_render_and_play_sidfont_sequence(
+                &tier,
+                1,
+                &g,
+                &filt,
+                det.as_ptr(),
+                vol.as_ptr(),
+                1,
+                &note,
+                1,
+                0.25,
+                0,
+                1,
+                0,
+                44_100,
+                1,
+            )
+        };
+        assert!(seq_frames > 4000);
+        let mut v_scope = [0.0f32; 128];
+        let mut c_scope = [0.0f32; 128];
+        unsafe {
+            assert_eq!(chipforge_audio_get_voice_scope(0, v_scope.as_mut_ptr(), v_scope.len()), 1);
+            assert_eq!(chipforge_audio_get_voice_scope_at(0, 2000, v_scope.as_mut_ptr(), v_scope.len()), 1);
+            assert_eq!(chipforge_audio_get_chip_scope(0, c_scope.as_mut_ptr(), c_scope.len()), 1);
+            assert_eq!(chipforge_audio_get_chip_scope_at(0, 2000, c_scope.as_mut_ptr(), c_scope.len()), 1);
+            let _ = chipforge_audio_get_voice_ctrl(0);
+            let _ = chipforge_audio_get_voice_ctrl_at(0, 2000);
+            let mut regs = [0u8; 25];
+            let _ = chipforge_audio_get_chip_regs(0, regs.as_mut_ptr(), 25);
+            let _ = chipforge_audio_get_chip_regs_at(2000, 0, regs.as_mut_ptr(), 25);
+        }
+        assert!(v_scope.iter().any(|&v| v.abs() > 0.01));
+        assert!(c_scope.iter().any(|&v| v.abs() > 0.01));
+
+        // 3. Live synth FFI controls (null guards + normal calls)
+        let live_note = audio_player::SidPreviewNote {
+            start_sec: 0.0,
+            dur_sec: 0.25,
+            pitch: 60,
+            dyn_val: 1.0,
+            genome: g,
+            filter: filt,
+            has_filter: 0,
+        };
+        let inst_id = [1u16];
+        let patch = crate::live_synth::SidSynthPatch {
+            genome: g,
+            filter: filt,
+            has_filter: 0,
+        };
+        let st_l = [0x01u8, 0x02];
+        let st_r = [0x04u8, 0x08];
+        unsafe {
+            chipforge_audio_live_notes_on(std::ptr::null(), inst_id.as_ptr(), 1, 60, 1.0, 0, 1, 0.25);
+            chipforge_audio_live_notes_on(&live_note, inst_id.as_ptr(), 1, 60, 1.0, 0, 1, 0.25);
+            chipforge_audio_live_update_params(1, std::ptr::null());
+            chipforge_audio_live_update_params(1, &patch);
+            chipforge_audio_live_set_speed_table(st_l.as_ptr(), st_r.as_ptr(), 2);
+        }
+        chipforge_audio_live_note_off(60);
+        chipforge_audio_live_all_notes_off();
+    }
 }

@@ -937,3 +937,39 @@ pub fn plomp_levelt_pair(f1: f32, f2: f32, a1: f32, a2: f32) -> f32 {
     let d = ((-3.5 * x).exp() - (-5.75 * x).exp()).max(0.0) / 0.1786_f32;
     a1.min(a2) * d
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erb_rate_roundtrip_and_bark_monotonicity() {
+        for &f in &[45.0, 100.0, 440.0, 1000.0, 3300.0, 8000.0, 13_500.0] {
+            let erb = hz_to_erb_rate(f);
+            let back = erb_rate_to_hz(erb);
+            assert!(
+                (back - f).abs() < 1e-6,
+                "ERB roundtrip error for {f} Hz: got {back}"
+            );
+        }
+        assert_eq!(hz_to_erb_rate(-50.0), 0.0);
+
+        let freqs = [50.0, 200.0, 500.0, 1000.0, 2500.0, 5000.0, 10_000.0, 15_000.0];
+        let barks: Vec<f64> = freqs.iter().map(|&f| hz_to_bark(f)).collect();
+        for w in barks.windows(2) {
+            assert!(w[1] > w[0], "hz_to_bark must be strictly monotonic: {:?}", barks);
+        }
+    }
+
+    #[test]
+    fn terhardt_ear_weight_peaks_in_ear_canal_resonance_and_rolls_off_at_extremes() {
+        let w_50 = terhardt_ear_weight_db(50.0);
+        let w_1k = terhardt_ear_weight_db(1000.0);
+        let w_3k3 = terhardt_ear_weight_db(3300.0);
+        let w_16k = terhardt_ear_weight_db(16_000.0);
+
+        assert!(w_3k3 > w_1k && w_3k3 > 2.0, "3.3 kHz ear resonance peak must exceed 1 kHz: 3.3k={w_3k3}, 1k={w_1k}");
+        assert!(w_50 < w_1k - 10.0, "50 Hz bass roll-off expected: 50Hz={w_50}, 1k={w_1k}");
+        assert!(w_16k < w_3k3 - 20.0, "16 kHz ultrasonic roll-off expected: 16k={w_16k}, 3.3k={w_3k3}");
+    }
+}

@@ -1318,3 +1318,212 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         );
     }
 }
+
+    #[test]
+    fn build_drum_candidate_genomes_scales_multispeed_and_stays_clean() {
+        let c0 = crate::drums::build_drum_candidate_genomes(42, 0);
+        let c1 = crate::drums::build_drum_candidate_genomes(42, 1);
+        let c4 = crate::drums::build_drum_candidate_genomes(42, 4);
+        assert!(!c0.is_empty() && !c1.is_empty());
+        assert!(
+            c4.len() > c1.len(),
+            "4x multispeed ({}) must emit extra sub-tick archetypes over 1x ({})",
+            c4.len(),
+            c1.len()
+        );
+        for cands in [&c0, &c1, &c4] {
+            assert!(cands.iter().all(|g| g.wt_len >= 1 && g.wt_len <= 16));
+            assert!(cands.iter().any(|g| (0..(g.wt_len as usize)).any(|i| g.wt_wave[i] == 0xF5 || g.wt_wave[i] == 0xF6)));
+            assert!(cands.iter().any(|g| (0..(g.wt_len as usize)).any(|i| g.wt_wave[i] == 0xF1 || g.wt_wave[i] == 0xF2)));
+        }
+        let no_mod = crate::drums::build_drum_candidate_genomes_no_mod(42, 1);
+        assert_eq!(c1.len(), no_mod.len());
+    }
+
+    #[test]
+    fn eval_drum_cross_sid_loss_handles_edge_inputs_and_1_2_3_layers() {
+        let sr = 22_050_u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let g1 = make_drum_genome(
+            &[(0x81, 0xC4), (0x11, 0x98), (0x11, 0x8C)],
+            0x0400,
+            -1,
+            0x06,
+            0x05,
+            2,
+            1.498,
+            36,
+            1,
+        );
+        let g2 = make_drum_genome(
+            &[(0x81, 0xD2), (0x41, 0xA8)],
+            0x0500,
+            -1,
+            0x08,
+            0x06,
+            2,
+            1.498,
+            36,
+            1,
+        );
+        let g3 = make_drum_genome(&[(0x11, 0x92)], 0x0400, -1, 0x04, 0x08, 2, 1.498, 36, 1);
+        let f1 = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x68,
+            filt_res: 0x04,
+            filt_voice_mask: 0x01,
+            ..Default::default()
+        };
+        let (mut ref_wav, _) = renderer.synthesize_genome_with_len_ex(
+            &g1,
+            36,
+            0.14,
+            1.0,
+            1,
+            Some(&f1),
+            true,
+            false,
+            Some(0.25),
+        );
+        ref_wav.truncate((0.25 * sr as f64) as usize);
+        let sample = NoteSample {
+            midi_pitch: 36,
+            gate_sec: 0.14,
+            velocity_dyn: 1.0,
+        };
+
+        // Edge cases
+        assert_eq!(eval_drum_cross_sid_loss(&[], &sample, &[(&g1, None, 0.0, 15)], sr, false, 1, false), -1.0);
+        assert_eq!(eval_drum_cross_sid_loss(&ref_wav, &sample, &[], sr, false, 1, false), -1.0);
+
+        // 1-layer self-eval (with gate_sec=0.08 so dual-gate doesn't compare 80ms vs 140ms)
+        let sample_short = NoteSample {
+            midi_pitch: 36,
+            gate_sec: 0.08,
+            velocity_dyn: 1.0,
+        };
+        let (mut ref_wav_short, _) = renderer.synthesize_genome_with_len_ex(
+            &g1,
+            36,
+            0.08,
+            1.0,
+            1,
+            Some(&f1),
+            true,
+            false,
+            Some(0.25),
+        );
+        ref_wav_short.truncate((0.25 * sr as f64) as usize);
+        let l1 = eval_drum_cross_sid_loss(&ref_wav_short, &sample_short, &[(&g1, Some(&f1), 0.0, 15)], sr, false, 1, false);
+        assert!(l1.is_finite() && l1 < 0.05, "1-layer self loss should be near 0, got {l1}");
+
+        // 2-layer & 3-layer finite positive evaluation
+        let l2 = eval_drum_cross_sid_loss(
+            &ref_wav_short,
+            &sample_short,
+            &[(&g1, Some(&f1), 0.0, 15), (&g2, None, 0.0, 8)],
+            sr,
+            false,
+            1,
+            false,
+        );
+        let l3 = eval_drum_cross_sid_loss(
+            &ref_wav_short,
+            &sample_short,
+            &[(&g1, Some(&f1), 0.0, 12), (&g2, None, 0.0, 8), (&g3, None, 5.0, 6)],
+            sr,
+            false,
+            1,
+            false,
+        );
+        assert!(l2.is_finite() && l2 > l1);
+        assert!(l3.is_finite() && l3 > l1);
+    }
+
+    #[test]
+    fn optimize_drum_all_tiers_same_chip_2v_and_cross_sid_3v_invariants() {
+        let sr = 22_050_u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let g_seed = make_drum_genome(
+            &[(0x81, 0xC6), (0x41, 0xA8), (0x11, 0x94)],
+            0x0500,
+            -1,
+            0x06,
+            0x06,
+            2,
+            1.498,
+            38,
+            1,
+        );
+        let f_ref = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xB0,
+            filt_cutoff: 0x70,
+            filt_res: 0x05,
+            filt_voice_mask: 0x01,
+            ..Default::default()
+        };
+        let (mut ref_wav, _) = renderer.synthesize_genome_with_len_ex(
+            &g_seed,
+            38,
+            0.14,
+            1.0,
+            1,
+            Some(&f_ref),
+            true,
+            true,
+            Some(0.24),
+        );
+        ref_wav.truncate((0.24 * sr as f64) as usize);
+
+        let (dry_g, dry_loss, res2, res_sc2, res3) = optimize_drum_all_tiers_ex(
+            &ref_wav,
+            0.14,
+            38,
+            sr,
+            false,
+            1,
+            2,
+            0xDEAD_BEEF,
+            true,
+            true,
+            true,
+            &g_seed,
+        );
+        assert!(dry_g.wt_len >= 1);
+        assert!(dry_loss.is_finite() && dry_loss >= 0.0);
+        assert!(res2.loss_1v.is_finite() && res2.loss_2sid.is_finite());
+        assert!(res_sc2.loss_2sid.is_finite());
+        assert!(res3.loss_3sid.is_finite());
+        if res_sc2.has_2sid != 0 {
+            assert_eq!(res_sc2.f2.filt_enabled, 0, "same-chip 2V secondary layer must be unfiltered");
+        }
+
+        // Also test direct optimize_drum_same_chip_2v & optimize_drum_cross_sid_3v(_ex)
+        let sample = NoteSample {
+            midi_pitch: 38,
+            gate_sec: 0.14,
+            velocity_dyn: 1.0,
+        };
+        // Force a 2SID candidate so direct 2V/3V polishers exercise their full pipeline
+        let mut res2_forced = res2;
+        if res2_forced.has_2sid == 0 {
+            res2_forced.has_2sid = 1;
+            res2_forced.vol2 = 8;
+            res2_forced.g2 = g_seed;
+        }
+        let sc2_direct = optimize_drum_same_chip_2v(&ref_wav, &sample, &res2_forced, sr, false, 1);
+        assert!(sc2_direct.loss_2sid.is_finite());
+        assert_eq!(sc2_direct.f2.filt_enabled, 0);
+
+        let r3_default = optimize_drum_cross_sid_3v(&ref_wav, &sample, &res2_forced, sr, false, 1);
+        let r3_ex = optimize_drum_cross_sid_3v_ex(&ref_wav, &sample, &res2_forced, 12, sr, false, 1);
+        assert!(r3_default.loss_3sid.is_finite());
+        assert!(r3_ex.loss_3sid.is_finite());
+        if r3_ex.has_3sid != 0 {
+            assert!((1..=15).contains(&r3_ex.vol1));
+            assert!((1..=15).contains(&r3_ex.vol2));
+            assert!((1..=15).contains(&r3_ex.vol3));
+        }
+    }

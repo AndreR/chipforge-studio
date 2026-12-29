@@ -246,3 +246,78 @@ use super::*;
             "sequence render with FTBL mask 0x02 must differ from active HP mask 0x01 (diff={max_diff_filt})"
         );
     }
+
+    #[test]
+    fn apply_filter_keytrack_clamps_6581_8580_floors_and_scales_with_pitch_slope() {
+        // kt_idx = 0 (bits 4..6 == 0) or midi_pitch == 60 -> exact identity
+        assert_eq!(apply_filter_keytrack(0x40, 84, 0x05, false), 0x40);
+        assert_eq!(apply_filter_keytrack(0x40, 60, 0x45, false), 0x40);
+        assert_eq!(apply_filter_keytrack(0x50, 60, 0x45, true), 0x50);
+
+        // 8580 kt=100% (0x40) tracks upward with higher pitch and downward to >= 0x04 floor
+        let c_up_8580 = apply_filter_keytrack(0x40, 72, 0x45, false);
+        let c_half_8580 = apply_filter_keytrack(0x40, 72, 0x25, false); // 50%
+        let c_dn_8580 = apply_filter_keytrack(0x10, 24, 0x45, false);
+        assert!(c_up_8580 > 0x40, "higher pitch must raise cutoff on 8580: {c_up_8580:#x}");
+        assert!(c_half_8580 > 0x40 && c_half_8580 < c_up_8580, "50% keytrack must lie between 0% and 100%: {c_half_8580:#x} vs {c_up_8580:#x}");
+        assert!(c_dn_8580 >= 0x04, "8580 cutoff must respect 0x04 floor: {c_dn_8580:#x}");
+        assert_eq!(apply_filter_keytrack(0xFF, 108, 0x45, false), 0xFF);
+
+        // 6581 respects 0x34 floor and tracks upward on higher pitch
+        let c_dn_6581 = apply_filter_keytrack(0x40, 20, 0x45, true);
+        let c_up_6581 = apply_filter_keytrack(0x60, 84, 0x45, true);
+        assert!(c_dn_6581 >= 0x34, "6581 cutoff must respect 0x34 floor: {c_dn_6581:#x}");
+        assert!(c_up_6581 > 0x60, "6581 keytrack must raise cutoff for higher pitch: {c_up_6581:#x}");
+    }
+
+    #[test]
+    fn sanitize_pulsetable_clamps_bounds_for_plain_and_comb_pulse_waves() {
+        // Plain pulse wave: clamps pt_init to [0x0018, 0x08C0], attack end to [0x0018, 0x0A00], lfo to <= 0x0E40
+        let mut g_plain = SidGenome {
+            wt_len: 1,
+            wt_wave: [0x41; 16],
+            pt_init: 0x0FFF,
+            pt_att_ticks: 200,
+            pt_att_delta: 80,
+            pt_lfo_ticks: 200,
+            pt_lfo_speed: 60,
+            ..Default::default()
+        };
+        sanitize_pulsetable(&mut g_plain);
+        assert!((0x0018..=0x08C0).contains(&g_plain.pt_init));
+        assert!(g_plain.pt_att_ticks <= 127);
+        assert!(g_plain.pt_att_delta <= 32 && g_plain.pt_att_delta >= -32);
+        let base_pw = g_plain.pt_init as i32 + (g_plain.pt_att_ticks as i32) * (g_plain.pt_att_delta as i32);
+        assert!((0x0018..=0x0A00).contains(&base_pw));
+        assert!(base_pw + (g_plain.pt_lfo_ticks as i32) * (g_plain.pt_lfo_speed as i32) <= 0x0E40);
+
+        // Combined pulse wave (0x51/0x61/0x71): tighter bounds [0x0200, 0x0760], lfo <= 0x07E0
+        let mut g_comb = SidGenome {
+            wt_len: 1,
+            wt_wave: [0x61; 16],
+            pt_init: 0x0005,
+            pt_att_ticks: 100,
+            pt_att_delta: -20,
+            pt_lfo_ticks: 100,
+            pt_lfo_speed: 25,
+            ..Default::default()
+        };
+        sanitize_pulsetable(&mut g_comb);
+        assert!((0x0200..=0x0760).contains(&g_comb.pt_init));
+        let comb_base = g_comb.pt_init as i32 + (g_comb.pt_att_ticks as i32) * (g_comb.pt_att_delta as i32);
+        assert!((0x01C0..=0x07A0).contains(&comb_base));
+        assert!(comb_base + (g_comb.pt_lfo_ticks as i32) * (g_comb.pt_lfo_speed as i32) <= 0x07E0);
+
+        // Zero lfo speed zeroes both lfo fields
+        let mut g_nolfo = SidGenome {
+            wt_len: 1,
+            wt_wave: [0x41; 16],
+            pt_init: 0x0400,
+            pt_lfo_ticks: 50,
+            pt_lfo_speed: 0,
+            ..Default::default()
+        };
+        sanitize_pulsetable(&mut g_nolfo);
+        assert_eq!(g_nolfo.pt_lfo_ticks, 0);
+        assert_eq!(g_nolfo.pt_lfo_speed, 0);
+    }

@@ -106,3 +106,79 @@ pub fn masker_overlap_energy(
     }
     sum
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::psycho::build_erb_bands;
+
+    #[test]
+    fn masking_threshold_silent_masker_is_zero_and_slopes_match_bark_model() {
+        let (_centers, _barks, _dz, _) = build_erb_bands();
+        // Uniform 1 Bark spacing makes exact slope verification straightforward.
+        let mut band_bark = [0.0_f32; NUM_ERB_BANDS];
+        for (i, b) in band_bark.iter_mut().enumerate() {
+            *b = i as f32;
+        }
+        let silent = [0.0_f32; NUM_ERB_BANDS];
+        assert_eq!(compute_masking_threshold(&silent, &band_bark), [0.0_f32; NUM_ERB_BANDS]);
+
+        // Moderate masker at band 12: level_db = 10*log10(1e-3) + 90 = 60 dB -> upper_slope = -24 + 0.22*60 = -10.8 dB/Bark
+        let mut masker = [0.0_f32; NUM_ERB_BANDS];
+        masker[12] = 1e-3;
+        let thresh = compute_masking_threshold(&masker, &band_bark);
+
+        let base = masker[12] * 0.501_187_2;
+        assert!((thresh[12] - base).abs() < 1e-7);
+
+        let lower_ratio_db = 10.0 * (thresh[11] / thresh[12]).log10();
+        let upper_ratio_db = 10.0 * (thresh[13] / thresh[12]).log10();
+        assert!((lower_ratio_db - (-27.0)).abs() < 0.05, "expected -27 dB/Bark lower slope, got {lower_ratio_db}");
+        assert!((upper_ratio_db - (-10.8)).abs() < 0.05, "expected -10.8 dB/Bark upper slope, got {upper_ratio_db}");
+
+        // Higher masker level (0.1 -> 80 dB SPL -> upper_slope = -6.4 dB/Bark, clamped to [-18, -6]) spreads further upward.
+        let mut loud_masker = [0.0_f32; NUM_ERB_BANDS];
+        loud_masker[12] = 0.1;
+        let loud_thresh = compute_masking_threshold(&loud_masker, &band_bark);
+        let loud_upper_db = 10.0 * (loud_thresh[13] / loud_thresh[12]).log10();
+        assert!(loud_upper_db > upper_ratio_db, "loud masker upper slope must be shallower than moderate masker");
+        assert!((loud_upper_db - (-6.4)).abs() < 0.05, "expected -6.4 dB/Bark, got {loud_upper_db}");
+    }
+
+    #[test]
+    fn compute_smr_db_handles_silent_masker_silent_target_and_active_masking() {
+        let (centers, barks, _dz, _) = build_erb_bands();
+        let zero = [0.0_f32; NUM_ERB_BANDS];
+        assert_eq!(compute_smr_db(&zero, &zero, &barks, &centers), (0.0, 0.0, 0.0));
+
+        let mut target = [0.0_f32; NUM_ERB_BANDS];
+        target[15] = 0.05;
+        assert_eq!(
+            compute_smr_db(&target, &zero, &barks, &centers),
+            (30.0, 0.0, 0.0),
+            "silent masker must yield (+30.0, 0.0, 0.0)"
+        );
+
+        let mut masker = [0.0_f32; NUM_ERB_BANDS];
+        masker[15] = 1.0; // 20x stronger than target in the same band -> heavily masked
+        let (smr, lo_hz, hi_hz) = compute_smr_db(&target, &masker, &barks, &centers);
+        assert!(smr < 0.0, "heavily masked target must have negative SMR, got {smr}");
+        assert!(lo_hz > 0.0 && hi_hz > lo_hz);
+        assert!(lo_hz <= centers[15] && centers[15] <= hi_hz);
+    }
+
+    #[test]
+    fn masker_overlap_energy_scales_with_masker_and_respects_silent_target() {
+        let (_centers, barks, _dz, _) = build_erb_bands();
+        let zero = [0.0_f32; NUM_ERB_BANDS];
+        let mut masker = [0.0_f32; NUM_ERB_BANDS];
+        masker[10] = 0.2;
+        assert_eq!(masker_overlap_energy(&zero, &masker, &barks), 0.0);
+
+        let mut target = [0.0_f32; NUM_ERB_BANDS];
+        target[10] = 0.1;
+        assert_eq!(masker_overlap_energy(&target, &zero, &barks), 0.0);
+        let overlap = masker_overlap_energy(&target, &masker, &barks);
+        assert!(overlap > 0.05, "expected substantial overlap energy in active band, got {overlap}");
+    }
+}

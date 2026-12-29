@@ -4413,4 +4413,222 @@ fn test_sustained_decay_extrapolation_and_gpu_parity() {
         assert!(diff < 1e-3, "CPU/GPU mismatch [{label}]: cpu={} gpu={} diff={diff}", cpu_losses[i], gpu_losses[i]);
     }
 }
+
+#[test]
+fn test_cuda_types_roundtrips_clamping_and_tables() {
+    use crate::loss::{compute_audio_features, AudioFeatures};
+    use crate::resid_fp::chip_tables;
+
+    // 1. GpuAudioFeatures roundtrip + clamping on oversized vectors & negative fields
+    let wav: Vec<f32> = (0..4800)
+        .map(|i| 0.4 * (std::f32::consts::TAU * 440.0 * (i as f32) / 48_000.0).sin())
+        .collect();
+    let af = compute_audio_features(&wav, 48_000, 69, Some(0.08), 1.0);
+    let mut gpu_af = GpuAudioFeatures::from_audio_features(&af);
+    let rt = gpu_af.to_audio_features();
+    assert_eq!(rt.n_frames, af.n_frames);
+    assert_eq!(rt.gate_frames, af.gate_frames);
+    assert!((rt.raw_rms - af.raw_rms).abs() < 1e-6);
+    assert_eq!(rt.att_harm, af.att_harm);
+    assert_eq!(rt.sust_fine_spec, af.sust_fine_spec);
+
+    // Truncation / negative clamp checks
+    gpu_af.n_frames = (RESID_FEAT_MAX_FRAMES as i32) + 500;
+    gpu_af.gate_frames = -10;
+    gpu_af.rise_frame = -5;
+    gpu_af.early_decay_len = 99;
+    let clamped = gpu_af.to_audio_features();
+    assert_eq!(clamped.n_frames, RESID_FEAT_MAX_FRAMES);
+    assert_eq!(clamped.gate_frames, 0);
+    assert_eq!(clamped.rise_frame, 0);
+    assert_eq!(clamped.early_decay_len, 15);
+
+    // NaN preservation/finite handling in from_audio_features -> to_audio_features
+    let mut af_huge = AudioFeatures {
+        rms: vec![0.25; RESID_FEAT_MAX_FRAMES + 32],
+        n_frames: RESID_FEAT_MAX_FRAMES + 32,
+        gate_frames: 12,
+        raw_rms: f32::NAN,
+        ..af
+    };
+    let gpu_huge = GpuAudioFeatures::from_audio_features(&af_huge);
+    assert_eq!(gpu_huge.n_frames, RESID_FEAT_MAX_FRAMES as i32);
+    assert!(gpu_huge.to_audio_features().raw_rms.is_nan());
+    af_huge.rms.clear();
+
+    // 2. DrumRefFeaturesGpu::from_drum_features (None vs Some far_tail_curve)
+    let mut daf = crate::drums::compute_drum_audio_features(&wav, 48_000);
+    daf.far_tail_curve = None;
+    let d_gpu_none = DrumRefFeaturesGpu::from_drum_features(&daf, 48_000, 12_000);
+    assert_eq!(d_gpu_none.has_far_tail, 0);
+    assert_eq!(d_gpu_none.far_tail_curve, [0.0; 6]);
+    assert_eq!(d_gpu_none.sr, 48_000);
+    assert_eq!(d_gpu_none.n_samples, 12_000);
+
+    daf.far_tail_curve = Some([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    let d_gpu_some = DrumRefFeaturesGpu::from_drum_features(&daf, 48_000, 48_000);
+    assert_eq!(d_gpu_some.has_far_tail, 1);
+    assert_eq!(d_gpu_some.far_tail_curve, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+
+    // 3. ChipTablesGpu::from_chip_tables (8580 + 6581)
+    for &is_6581 in &[false, true] {
+        let src = chip_tables(is_6581);
+        let dst = ChipTablesGpu::from_chip_tables(src);
+        assert_eq!(dst.is_6581, if is_6581 { 1 } else { 0 });
+        assert_eq!(dst.dac, src.dac);
+        assert_eq!(dst.env_dac, src.env_dac);
+        assert_eq!(dst.voice_dc, src.voice_dc);
+        assert_eq!(&dst.wftable[0..4096], &src.wftable[0]);
+        assert_eq!(&dst.wftable[10 * 4096..11 * 4096], &src.wftable[10]);
+    }
+}
+
+#[test]
+fn test_cuda_microbatch_config_and_batch_feature_apis() {
+    use crate::loss::{compute_audio_features_with_peak, RESID_PATCH_FLAG_PITCH_STATIC};
+
+    // Config helpers return sane bounded defaults
+    assert!(gpu_batch_wait_ms() >= 1);
+    assert!(gpu_target_batch() >= 1);
+    assert!(cuda_microbatch_min_jobs() >= 1);
+
+    let Some(eng) = require_cuda_engine_or_skip("test_cuda_microbatch_config_and_batch_feature_apis") else {
+        return;
+    };
+
+    // RefFeaturesHandle::as_features
+    let sr = 48_000_u32;
+    let renderer = FastGt2SidRenderer::new(sr, true, 1);
+    let gate_sec = 0.20;
+    let (g, job, nf) = build_simple_genome_and_job(
+        0x41,
+        0xFF,
+        0x08,
+        0xF0,
+        0x0600,
+        60,
+        gate_sec,
+        1.498,
+        None,
+        false,
+        false,
+    );
+    let (cpu_wav, cpu_ep, cpu_pk) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+        &g, 60, gate_sec, 1.0, 1, None, false, true, None, None,
+    );
+    let cpu_feat_static = compute_audio_features_with_peak(
+        &cpu_wav,
+        sr,
+        60,
+        Some(gate_sec),
+        cpu_ep,
+        Some(cpu_pk),
+        RESID_PATCH_FLAG_PITCH_STATIC,
+    );
+    let ref_h = eng.upload_ref_features(std::slice::from_ref(&cpu_feat_static)).expect("upload_ref_features");
+    assert_eq!(ref_h.len(), 1);
+    assert!(!ref_h.is_empty());
+    assert_eq!(ref_h.as_features().len(), 1);
+
+    let cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf,
+        samples_per_frame: renderer.samples_per_frame,
+        n_out_samples: nf * renderer.samples_per_frame,
+        peak_norm: true,
+    };
+
+    // 1. render_fused_features_batch with patch_flags = PITCH_STATIC
+    let gpu_feats = eng
+        .render_fused_features_batch(
+            std::slice::from_ref(&job),
+            &[60],
+            &[Some(gate_sec)],
+            Some(&[RESID_PATCH_FLAG_PITCH_STATIC]),
+            cfg,
+        )
+        .expect("render_fused_features_batch");
+    assert_eq!(gpu_feats.len(), 1);
+    assert_eq!(gpu_feats[0].sust_vib_cents, 0.0);
+    assert!((gpu_feats[0].raw_rms - cpu_feat_static.raw_rms).abs() < 1e-3);
+
+    // 2. submit_fused_features_microbatch & submit_fused_waveforms_microbatch
+    assert!(eng
+        .submit_fused_features_microbatch(vec![job.clone()], vec![], vec![Some(gate_sec)], None, cfg)
+        .is_err());
+    let mb_feats = eng
+        .submit_fused_features_microbatch(
+            vec![job.clone()],
+            vec![60],
+            vec![Some(gate_sec)],
+            Some(vec![RESID_PATCH_FLAG_PITCH_STATIC]),
+            cfg,
+        )
+        .expect("submit_fused_features_microbatch");
+    assert_eq!(mb_feats.len(), 1);
+    assert!((mb_feats[0].raw_rms - gpu_feats[0].raw_rms).abs() < 1e-6);
+
+    let (mb_wavs, mb_eps, _mb_pks) = eng
+        .submit_fused_waveforms_microbatch(vec![job.clone()], cfg)
+        .expect("submit_fused_waveforms_microbatch");
+    assert_eq!(mb_wavs.len(), 1);
+    assert!(max_abs_diff(&mb_wavs[0], &cpu_wav) < 2e-5);
+    assert!((mb_eps[0] - cpu_ep).abs() < 1e-4);
+
+    // 3. apply_multi_dry_filter_grid_features_batch
+    let (dry_w, dry_ep) = renderer.synthesize_genome_ex(&g, 60, gate_sec, 1.0, 1, None, false, true);
+    let filt = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x60,
+        filt_res: 0x04,
+        filt_voice_mask: 0x01,
+        ..Default::default()
+    };
+    let (fc, fr, fm, _) = build_static_filter_frames(Some(&filt), false, nf, 60);
+    let md_feats = eng
+        .apply_multi_dry_filter_grid_features_batch(
+            &MultiDryFilterInputs {
+                dry_wavs: &[&dry_w],
+                dry_indices: &[0],
+                env_peaks: &[dry_ep],
+                trim_f0_per_job: &[false],
+                filter_frames: &[(fc, fr, fm, true)],
+                midi_pitches: &[60],
+                gate_secs: &[Some(gate_sec)],
+            },
+            Some(&[RESID_PATCH_FLAG_PITCH_STATIC]),
+            cfg,
+        )
+        .expect("apply_multi_dry_filter_grid_features_batch");
+    assert_eq!(md_feats.len(), 1);
+    assert!(md_feats[0].raw_rms > 0.0);
+
+    // 4. render_cross_sid_layer_mix_features
+    let fixed_wav = vec![0.2_f32; cfg.n_out_samples];
+    let cs_feats = eng
+        .render_cross_sid_layer_mix_features(
+            &CrossSidMixInputs {
+                layer_jobs: &[job],
+                fixed_wavs: &[&fixed_wav],
+                fixed_peaks: &[0.2],
+                fixed_raw_peaks: &[0.2],
+                mixes: &[CrossSidMixSpec {
+                    layer_job_idx: 0,
+                    fixed_idx: 0,
+                    fixed_gain_sum: 1.0,
+                    layer_vol: 10,
+                    midi_pitch: 60,
+                    gate_sec: Some(gate_sec),
+                }],
+            },
+            Some(&[RESID_PATCH_FLAG_PITCH_STATIC]),
+            cfg,
+        )
+        .expect("render_cross_sid_layer_mix_features");
+    assert_eq!(cs_feats.len(), 1);
+    assert!(cs_feats[0].raw_rms > 0.0);
+}
 }
