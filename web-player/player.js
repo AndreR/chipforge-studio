@@ -597,13 +597,14 @@ const mobileMq = window.matchMedia("(max-width: 760px)");
 const activeMobileTab = () => (mobileMq.matches ? mobileTab : null);
 
 function applyStagePanelVisibility() {
-  el.busGrid.hidden = !showBusPanel;
-  el.panelRoll.hidden = !showRollPanel;
-  el.panelSpectrum.hidden = !showRtaPanel;
-  el.panelRegs.hidden = !showRegsPanel;
-  const vis = 1 + (showRollPanel ? 1 : 0) + (showRtaPanel ? 1 : 0) + (showRegsPanel ? 1 : 0);
+  const desk = !activeMobileTab();
+  el.busGrid.hidden = desk && !showBusPanel;
+  el.panelRoll.hidden = desk && !showRollPanel;
+  el.panelSpectrum.hidden = desk && !showRtaPanel;
+  el.panelRegs.hidden = desk && !showRegsPanel;
+  const vis = desk ? (1 + (showRollPanel ? 1 : 0) + (showRtaPanel ? 1 : 0) + (showRegsPanel ? 1 : 0)) : 4;
   el.bottomGrid.dataset.vis = String(vis);
-  el.live.dataset.swap23 = String(swapSid23 && (currentMeta?.numSids || 0) === 3);
+  el.live.dataset.swap23 = String(desk && swapSid23 && (currentMeta?.numSids || 0) === 3);
   const syncBtn = (btn, on) => {
     btn.classList.toggle("active", on);
     btn.setAttribute("aria-pressed", String(on));
@@ -1907,7 +1908,10 @@ function drawAnalyser() {
     const i0 = Math.max(1, Math.floor(f0 / binHz));
     const i1 = Math.max(i0, Math.min(anaFreq.length - 1, Math.ceil(f1 / binHz)));
     let m = -140;
-    for (let i = i0; i <= i1; i++) m = Math.max(m, anaFreq[i]);
+    for (let i = i0; i <= i1; i++) {
+      const v = anaFreq[i];
+      if (Number.isFinite(v) && v > m) m = v;
+    }
     const norm = clamp((m + 80) / 52, 0, 1);
     spectrumBands[ci] = Math.max(norm, spectrumBands[ci] - 0.055);
     spectrumPeaks[ci] = Math.max(spectrumBands[ci], spectrumPeaks[ci] - 0.013);
@@ -3025,10 +3029,7 @@ el.mobileTabs.addEventListener("click", (e) => {
   if (btn?.dataset.tab) setMobileTab(btn.dataset.tab);
 });
 mobileMq.addEventListener("change", () => {
-  needsRedraw = true;
-  rollDirty = true;
-  analyserTail = Math.max(analyserTail, 2);
-  ensureFrame();
+  applyStagePanelVisibility();
 });
 el.tmTempoBtn.onclick = toggleTempoDisplayMode;
 el.tmTempoBtn.addEventListener("keydown", (e) => {
@@ -3064,14 +3065,14 @@ function bindLoopHandle(handle, isStart) {
     const r = el.timeline.getBoundingClientRect();
     const dur = durationSec();
     if (!(dur > 0) || r.width < 10) return;
-    const sec = clamp((clientX - r.left) / r.width, 0, 1) * dur;
+    const frac = clamp((clientX - r.left) / r.width, 0, 1);
     const total = currentMeta.totalRows || 1;
-    const row = clamp(rowAtSec(sec), 0, total);
     if (isStart) {
       const end = loopEndRow();
-      loopA = clamp(row, 0, Math.max(0, end - 1));
+      loopA = clamp(rowAtSec(frac * dur), 0, Math.max(0, end - 1));
     } else {
-      loopB = clamp(Math.max(row, loopA + 1), loopA + 1, total);
+      const row = frac >= 0.995 ? total : rowAtSec(frac * dur) + 1;
+      loopB = clamp(row, loopA + 1, total);
     }
     loopEnabled = true;
     trackOnce("/player/event/hw_used/loop_ab");
