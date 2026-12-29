@@ -1332,7 +1332,12 @@ function renderTelemetry(t) {
     const outMod = voiceOutMod[v];
     const inMod = voiceInMod[v];
     const isModDriver = outMod !== 0;
-    const inaudible = (ctrl & 0xF0) === 0 || (vInChip === 2 && (modeVol & 0x80) !== 0);
+    const ad = regs[o + 5];
+    const sr = regs[o + 6];
+    const inaudible =
+      (ctrl & 0xF0) === 0 ||
+      (!gate && ad === 0 && sr === 0) ||
+      (vInChip === 2 && (modeVol & 0x80) !== 0);
     const isModOnly = isModDriver && inaudible && !ui.muted;
     let modText = "";
     if (isModOnly) {
