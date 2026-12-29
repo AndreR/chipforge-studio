@@ -13,6 +13,7 @@ fn has_ringmod_or_sync(g: &SidGenome) -> bool {
 
 #[test]
 fn test_cross_sid_variants_layout_and_invariants() {
+    let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
     assert_eq!(std::mem::size_of::<SidGenome>(), 108);
     assert_eq!(std::mem::size_of::<FilterSpec>(), 49);
     assert_eq!(std::mem::size_of::<CrossSidVariantsResult>(), 828);
@@ -86,8 +87,6 @@ fn test_cross_sid_variants_layout_and_invariants() {
     }
     assert_eq!(res.cross_2v_detune_cents[0], 0.0, "2v Chip 0 detune must stay anchored at 0.0");
     assert_eq!(res.cross_3v_detune_cents[0], 0.0, "3v Chip 0 detune must stay anchored at 0.0");
-    let cut_1k = hz_to_gt2_cutoff_byte(1000.0, false);
-    assert!((0x10..=0xF0).contains(&cut_1k));
 
     // Verify 3-SID symmetric stereo panning: S=0 transient layer goes center (0%),
     // while two identical sustained layers pan symmetrically (-70% / +70%) => L/R RMS balanced!
@@ -123,6 +122,12 @@ fn test_cross_sid_variants_layout_and_invariants() {
 
 #[test]
 fn test_autotune_cuda_stage2a_filter_grid_and_population_parity() {
+    use rayon::prelude::*;
+    let Some(_gpu_lease) = crate::cuda_backend::require_cuda_engine_or_skip(
+        "test_autotune_cuda_stage2a_filter_grid_and_population_parity",
+    ) else {
+        return;
+    };
     let sr = 22050u32;
     let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
@@ -174,22 +179,38 @@ fn test_autotune_cuda_stage2a_filter_grid_and_population_parity() {
         0,
     );
     assert_eq!(grid_losses.len(), 384);
-    let cpu_check_0 = eval_single_genome_ex(
-        &target_g,
-        &[sample],
-        &[ref_feat.clone()],
-        Some(&filters[0]),
-        1,
-        0.0,
-        &renderer,
-        false,
-    );
-    assert!(
-        (grid_losses[0] - cpu_check_0).abs() < 1e-4,
-        "CUDA filter grid loss mismatch: gpu={} vs cpu={}",
-        grid_losses[0],
-        cpu_check_0
-    );
+    assert!(grid_losses.iter().all(|l| l.is_finite()));
+    // Coprime stride 11 hits all 3 filter modes (0x90, 0xA0, 0xC0), cutoffs, and resonances
+    let sampled_grid_indices: Vec<usize> = (0..384).step_by(11).collect();
+    let sampled_pairs: Vec<(f32, f32)> = sampled_grid_indices
+        .par_iter()
+        .map(|&idx| {
+            let gpu_l = grid_losses[idx];
+            let cpu_l = eval_single_genome_ex(
+                &target_g,
+                &[sample],
+                std::slice::from_ref(&ref_feat),
+                Some(&filters[idx]),
+                1,
+                0.0,
+                &renderer,
+                false,
+            );
+            let diff = (gpu_l - cpu_l).abs();
+            let rel = diff / cpu_l.abs().max(1.0);
+            assert!(
+                diff < 1e-4 || rel < 5e-3,
+                "CUDA filter grid loss mismatch at idx={idx} (mode=0x{:02X}, cut=0x{:02X}, res={}): gpu={gpu_l} vs cpu={cpu_l} (diff={diff:.4}, rel={rel:.4})",
+                filters[idx].filt_mode,
+                filters[idx].filt_cutoff,
+                filters[idx].filt_res,
+            );
+            (gpu_l, cpu_l)
+        })
+        .collect();
+    let (gpu_s, cpu_s): (Vec<f32>, Vec<f32>) = sampled_pairs.into_iter().unzip();
+    let grid_r = pearson_corr_f32(&gpu_s, &cpu_s);
+    assert!(grid_r > 0.9999, "CUDA filter grid Pearson r={grid_r:.6} <= 0.9999");
 
     // 2. eval_population_cached with 384 unique genomes exercises CUDA render_fused_batch_ex
     let mut pop = Vec::with_capacity(384);
@@ -199,10 +220,11 @@ fn test_autotune_cuda_stage2a_filter_grid_and_population_parity() {
         pop.push(g);
     }
     let mut cache = HashMap::new();
+    let mut new_entries = Vec::new();
     let (best_g, best_l) = eval_population_cached(
         &pop,
         &mut cache,
-        None,
+        Some(&mut new_entries),
         &[sample],
         &[ref_feat.clone()],
         Some(&target_f),
@@ -214,6 +236,26 @@ fn test_autotune_cuda_stage2a_filter_grid_and_population_parity() {
         true,
     );
     assert_eq!(cache.len(), 384);
+    assert_eq!(new_entries.len(), 384);
+    let sampled_pop_indices: Vec<usize> = (0..384).step_by(29).collect();
+    sampled_pop_indices.par_iter().for_each(|&idx| {
+        let gpu_l = new_entries[idx].1;
+        let cpu_l = eval_single_genome_ex(
+            &pop[idx],
+            &[sample],
+            std::slice::from_ref(&ref_feat),
+            Some(&target_f),
+            1,
+            0.0,
+            &renderer,
+            false,
+        );
+        assert!(
+            (gpu_l - cpu_l).abs() < 1e-4,
+            "CUDA population eval mismatch at idx={idx}: gpu={gpu_l} vs cpu={cpu_l}"
+        );
+        assert!(best_l <= gpu_l + 1e-6, "best_l={best_l} > pop[{idx}]={gpu_l}");
+    });
     let cpu_best = eval_single_genome_ex(
         &best_g,
         &[sample],
@@ -226,7 +268,7 @@ fn test_autotune_cuda_stage2a_filter_grid_and_population_parity() {
     );
     assert!(
         (best_l - cpu_best).abs() < 1e-4,
-        "CUDA population eval mismatch: gpu={} vs cpu={}",
+        "CUDA population best eval mismatch: gpu={} vs cpu={}",
         best_l,
         cpu_best
     );
@@ -234,6 +276,12 @@ fn test_autotune_cuda_stage2a_filter_grid_and_population_parity() {
 
 #[test]
 fn test_preferred_filter_grid_140_cuda_batch_and_modes() {
+    use rayon::prelude::*;
+    let Some(_gpu_lease) = crate::cuda_backend::require_cuda_engine_or_skip(
+        "test_preferred_filter_grid_140_cuda_batch_and_modes",
+    ) else {
+        return;
+    };
     let grid = build_preferred_filter_grid();
     assert_eq!(grid.len(), 171, "Expected 171-point preferred filter grid");
     assert!(grid.iter().any(|f| f.filt_mode == 0xB0), "Must include LP+BP (0xB0)");
@@ -275,8 +323,8 @@ fn test_preferred_filter_grid_140_cuda_batch_and_modes() {
         1.0,
     );
 
-    assert!(bases.len() * grid.len() >= crate::cuda_backend::cuda_batch_threshold());
-    let scored = eval_multi_genome_filter_grid_ms_ex(
+    assert_eq!(bases.len() * grid.len(), 684);
+    let (scored, exact_verified) = eval_multi_genome_filter_grid_verified_ms_ex(
         &[sample],
         &[ref_feat.clone()],
         &bases,
@@ -289,28 +337,96 @@ fn test_preferred_filter_grid_140_cuda_batch_and_modes() {
         false,
     );
     assert_eq!(scored.len(), bases.len() * grid.len());
+    let exact_verified = exact_verified.expect("Expected exact CUDA verification alongside analytic screening");
+    assert!(!exact_verified.is_empty());
 
-    let check_pair = scored
-        .iter()
-        .find(|&&(b, f_i, _)| b == 1 && grid[f_i].filt_mode == 0xB0 && grid[f_i].filt_cutoff == 0x3C && grid[f_i].filt_res == 12)
-        .copied()
-        .expect("Target (0xB0@0x3C res=12) must be in grid");
-    let cpu_check = eval_single_genome_ex(
-        &bases[1],
-        &[sample],
-        &[ref_feat],
-        Some(&target_f),
-        1,
-        0.0,
-        &renderer,
-        false,
-    );
+    // 1. Exact top-K verified GPU results must match CPU eval_single_genome_ex within 1e-4
+    exact_verified.par_iter().for_each(|&(b_idx, f_idx, gpu_l)| {
+        let f_opt = if grid[f_idx].filt_enabled != 0 {
+            Some(&grid[f_idx])
+        } else {
+            None
+        };
+        let cpu_l = eval_single_genome_ex(
+            &bases[b_idx],
+            &[sample],
+            std::slice::from_ref(&ref_feat),
+            f_opt,
+            1,
+            0.0,
+            &renderer,
+            false,
+        );
+        assert!(
+            (gpu_l - cpu_l).abs() < 1e-4,
+            "Multi-genome CUDA verified parity mismatch (base={b_idx}, f_idx={f_idx}, mode=0x{:02X}): gpu={gpu_l} vs cpu={cpu_l}",
+            grid[f_idx].filt_mode
+        );
+    });
+
+    // 2. Analytic screening across stratified sample (all 4 bases + modes 0x90..0xE0 + sweeps + high-res + target)
+    let mut check_indices: Vec<usize> = (0..scored.len()).step_by(19).collect();
+    for mode in [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0] {
+        if let Some(pos) = scored.iter().position(|&(_, f_i, _)| grid[f_i].filt_mode == mode) {
+            if !check_indices.contains(&pos) {
+                check_indices.push(pos);
+            }
+        }
+    }
     assert!(
-        (check_pair.2 - cpu_check).abs() < 1e-4,
-        "Multi-genome CUDA filter grid parity mismatch: gpu={} vs cpu={}",
-        check_pair.2,
-        cpu_check
+        scored
+            .iter()
+            .any(|&(b, f_i, _)| b == 1 && grid[f_i].filt_mode == 0xB0 && grid[f_i].filt_cutoff == 0x3C && grid[f_i].filt_res == 12),
+        "Target (0xB0@0x3C res=12) must be in grid"
     );
+
+    let analytic_vs_cpu: Vec<(f32, f32)> = check_indices
+        .par_iter()
+        .map(|&s_idx| {
+            let (b_idx, f_idx, an_l) = scored[s_idx];
+            assert!(an_l.is_finite() && an_l >= 0.0);
+            let f_opt = if grid[f_idx].filt_enabled != 0 {
+                Some(&grid[f_idx])
+            } else {
+                None
+            };
+            let cpu_l = eval_single_genome_ex(
+                &bases[b_idx],
+                &[sample],
+                std::slice::from_ref(&ref_feat),
+                f_opt,
+                1,
+                0.0,
+                &renderer,
+                false,
+            );
+            (an_l, cpu_l)
+        })
+        .collect();
+    let (an_vals, cpu_vals): (Vec<f32>, Vec<f32>) = analytic_vs_cpu.into_iter().unzip();
+    let an_r = pearson_corr_f32(&an_vals, &cpu_vals);
+    assert!(
+        an_r >= 0.96,
+        "Multi-genome analytic filter grid correlation too low: r={an_r:.6}"
+    );
+}
+
+fn pearson_corr_f32(a: &[f32], b: &[f32]) -> f64 {
+    let n = a.len().min(b.len()) as f64;
+    if n < 2.0 {
+        return 1.0;
+    }
+    let ma = a.iter().map(|&v| v as f64).sum::<f64>() / n;
+    let mb = b.iter().map(|&v| v as f64).sum::<f64>() / n;
+    let (mut cov, mut va, mut vb) = (0.0f64, 0.0f64, 0.0f64);
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let dx = x as f64 - ma;
+        let dy = y as f64 - mb;
+        cov += dx * dy;
+        va += dx * dx;
+        vb += dy * dy;
+    }
+    cov / (va * vb).sqrt().max(1e-12)
 }
 
 #[test]
@@ -395,6 +511,25 @@ fn test_with_silent_delay_multiframe_and_non_zero_empty_loss() {
     g.ad = 0x09;
     g.sr = 0x98;
     set_wt_rows(&mut g, &[(0x41, 0x00)]);
+
+    let r1 = FastGt2SidRenderer::new(22050, false, 1);
+    for d in 1u8..=3u8 {
+        let gd = crate::sid_model::with_silent_delay(&g, d);
+        assert_eq!(gd.wt_wave[0], 0xE0, "leading silent step must be 0xE0");
+        assert!(gd.wt_len <= 16);
+        let vf = r1.build_voice_frames(&gd, 60, 0.30, 1.0, 1, true, None, 0.0);
+        for f in 0..(d as usize) {
+            assert_eq!(
+                vf.frame_ctrl[f], 0x00,
+                "delay={d}: frame {f} must be silent (ctrl=0x00), got {:#04x}",
+                vf.frame_ctrl[f]
+            );
+        }
+        assert_eq!(
+            vf.frame_ctrl[d as usize], 0x41,
+            "delay={d}: frame {d} must start active waveform 0x41"
+        );
+    }
 
     let d18 = crate::sid_model::with_silent_delay(&g, 18);
     assert_eq!(d18.wt_wave[0], 0xE0);

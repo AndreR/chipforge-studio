@@ -809,7 +809,102 @@ pub fn predict_seeds_for_features(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
+
+    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempFileGuard(PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn unique_tmp_cfnn_path(tag: &str) -> TempFileGuard {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        TempFileGuard(std::env::temp_dir().join(format!("cf_test_{tag}_{pid}_{seq}.cfnn")))
+    }
+
+    fn require_cfnn_model_or_skip(test_name: &str) -> Option<&'static Path> {
+        let cfnn_path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/ml/seed_predictor.cfnn"
+        ));
+        if cfnn_path.exists() {
+            return Some(cfnn_path);
+        }
+        if std::env::var("CHIPFORGE_REQUIRE_ML_MODEL").ok().as_deref() == Some("1") {
+            panic!(
+                "{test_name}: CHIPFORGE_REQUIRE_ML_MODEL=1 is set, but {} is missing",
+                cfnn_path.display()
+            );
+        }
+        eprintln!(
+            "SKIPPED ({test_name}): {} not found (set CHIPFORGE_REQUIRE_ML_MODEL=1 to fail instead)",
+            cfnn_path.display()
+        );
+        None
+    }
+
+    fn write_synthetic_cfnn(path: &Path, k: usize, dim: usize) {
+        use std::io::{BufWriter, Write};
+        let mut w = BufWriter::new(File::create(path).expect("create synthetic cfnn"));
+        let write_f32s = |out: &mut BufWriter<File>, count: usize, val: f32| {
+            let bytes = val.to_le_bytes();
+            for _ in 0..count {
+                out.write_all(&bytes).unwrap();
+            }
+        };
+        let write_f16s = |out: &mut BufWriter<File>, count: usize, bits: u16| {
+            let bytes = bits.to_le_bytes();
+            for _ in 0..count {
+                out.write_all(&bytes).unwrap();
+            }
+        };
+
+        w.write_all(&CFNN_MAGIC.to_le_bytes()).unwrap();
+        w.write_all(&CFNN_VERSION.to_le_bytes()).unwrap();
+        w.write_all(&(k as u32).to_le_bytes()).unwrap();
+        w.write_all(&(N_FEAT as u32).to_le_bytes()).unwrap();
+        w.write_all(&(dim as u32).to_le_bytes()).unwrap();
+
+        write_f32s(&mut w, N_FEAT, 0.0); // feat_mean
+        write_f32s(&mut w, N_FEAT, 1.0); // feat_std
+
+        write_f16s(&mut w, 32 * 3 * 3, 0x3400); // 0.25
+        write_f32s(&mut w, 32, 0.0);
+        write_f16s(&mut w, 64 * 32 * 3 * 3, 0x2C00); // 0.0625
+        write_f32s(&mut w, 64, 0.0);
+        write_f16s(&mut w, 128 * 64 * 3 * 3, 0x2C00);
+        write_f32s(&mut w, 128, 0.0);
+
+        write_f16s(&mut w, 256 * (N_FEAT - 384), 0x2C00);
+        write_f32s(&mut w, 256, 0.0);
+        write_f32s(&mut w, 256, 1.0);
+        write_f32s(&mut w, 256, 0.0);
+
+        write_f16s(&mut w, dim * (128 * 6 + 256), 0x2C00);
+        write_f32s(&mut w, dim, 0.0);
+        write_f32s(&mut w, dim, 1.0);
+        write_f32s(&mut w, dim, 0.0);
+
+        for _ in 0..3 {
+            write_f32s(&mut w, dim, 1.0); // norm_w
+            write_f32s(&mut w, dim, 0.0); // norm_b
+            write_f16s(&mut w, dim * dim, 0x2C00); // fc1_w
+            write_f32s(&mut w, dim, 0.0); // fc1_b
+            write_f16s(&mut w, dim * dim, 0x2C00); // fc2_w
+            write_f32s(&mut w, dim, 0.0); // fc2_b
+        }
+
+        write_f32s(&mut w, dim, 1.0); // out_norm_w
+        write_f32s(&mut w, dim, 0.0); // out_norm_b
+        write_f16s(&mut w, k * RAW_PER_HEAD * dim, 0x2C00);
+        write_f32s(&mut w, k * RAW_PER_HEAD, 0.0);
+        w.flush().unwrap();
+    }
 
     #[test]
     fn test_f16_to_f32_special_cases() {
@@ -823,13 +918,9 @@ mod tests {
 
     #[test]
     fn test_cfnn_forward_and_decode() {
-        let cfnn_path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tools/ml/seed_predictor.cfnn"
-        ));
-        if !cfnn_path.exists() {
+        let Some(cfnn_path) = require_cfnn_model_or_skip("test_cfnn_forward_and_decode") else {
             return;
-        }
+        };
         let model = SeedPredictorV3::load(cfnn_path).expect("load cfnn");
         assert_eq!(model.k, 24);
         assert_eq!(model.n_feat, 500);
@@ -876,13 +967,9 @@ mod tests {
     #[test]
     #[ignore = "hardware latency benchmark; run with -- --ignored --test-threads=1"]
     fn bench_cfnn_forward_latency() {
-        let cfnn_path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tools/ml/seed_predictor.cfnn"
-        ));
-        if !cfnn_path.exists() {
+        let Some(cfnn_path) = require_cfnn_model_or_skip("bench_cfnn_forward_latency") else {
             return;
-        }
+        };
         let model = SeedPredictorV3::load(cfnn_path).expect("load cfnn");
         let mut feat = [0.0f32; N_FEAT];
         for (i, slot) in feat.iter_mut().enumerate() {
@@ -907,21 +994,19 @@ mod tests {
 
     #[test]
     fn test_n1_rwlock_reload_after_none() {
-        let cfnn_path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tools/ml/seed_predictor.cfnn"
-        ));
-        if !cfnn_path.exists() {
-            return;
-        }
+        let cfnn_guard = unique_tmp_cfnn_path("n1_reload");
+        write_synthetic_cfnn(&cfnn_guard.0, 4, 16);
+
         let slot = ModelSlot::new();
         // Simulate auto_load_model() having completed with None (e.g. CHIPFORGE_NN_SEED_MODEL=off)
         slot.auto_init_done.store(true, Ordering::Release);
         assert!(slot.get_model().is_none());
 
         // Reloading explicitly must update MODEL even after AUTO_INIT_DONE is true
-        let k = slot.load_model(cfnn_path.to_str().unwrap(), 12).expect("reload cfnn");
-        assert_eq!(k, 24);
+        let k = slot
+            .load_model(cfnn_guard.0.to_str().unwrap(), 12)
+            .expect("reload synthetic cfnn");
+        assert_eq!(k, 4);
         assert!(slot.get_model().is_some());
         assert_eq!(slot.max_seeds.load(Ordering::Relaxed), 12);
     }
@@ -929,26 +1014,24 @@ mod tests {
     #[test]
     fn test_n2_cfnn_validation_and_nan_safety() {
         use std::io::Write;
-        let tmp_dir = std::env::temp_dir();
 
         // 1. Out-of-bounds k (> MAX_CFNN_K) must be rejected without OOM
-        let bad_dims_path = tmp_dir.join("cf_test_bad_dims.cfnn");
+        let bad_dims_guard = unique_tmp_cfnn_path("bad_dims");
         {
-            let mut f = File::create(&bad_dims_path).unwrap();
+            let mut f = File::create(&bad_dims_guard.0).unwrap();
             f.write_all(&CFNN_MAGIC.to_le_bytes()).unwrap();
             f.write_all(&CFNN_VERSION.to_le_bytes()).unwrap();
             f.write_all(&1_000_000u32.to_le_bytes()).unwrap(); // k
             f.write_all(&(N_FEAT as u32).to_le_bytes()).unwrap();
             f.write_all(&512u32.to_le_bytes()).unwrap(); // dim
         }
-        let err = SeedPredictorV3::load(&bad_dims_path).err().unwrap();
+        let err = SeedPredictorV3::load(&bad_dims_guard.0).err().unwrap();
         assert!(err.contains("Invalid CFNN dimensions"), "unexpected err: {err}");
-        let _ = std::fs::remove_file(&bad_dims_path);
 
         // 2. Zero feat_std must be rejected
-        let zero_std_path = tmp_dir.join("cf_test_zero_std.cfnn");
+        let zero_std_guard = unique_tmp_cfnn_path("zero_std");
         {
-            let mut f = File::create(&zero_std_path).unwrap();
+            let mut f = File::create(&zero_std_guard.0).unwrap();
             f.write_all(&CFNN_MAGIC.to_le_bytes()).unwrap();
             f.write_all(&CFNN_VERSION.to_le_bytes()).unwrap();
             f.write_all(&1u32.to_le_bytes()).unwrap();
@@ -962,9 +1045,8 @@ mod tests {
                 f.write_all(&s.to_le_bytes()).unwrap(); // feat_std
             }
         }
-        let err = SeedPredictorV3::load(&zero_std_path).err().unwrap();
+        let err = SeedPredictorV3::load(&zero_std_guard.0).err().unwrap();
         assert!(err.contains("feat_std[10]"), "unexpected err: {err}");
-        let _ = std::fs::remove_file(&zero_std_path);
 
         // 3. NaN in tgt must never leak into SidGenome (e.g. ring_mod_ratio)
         let nan_tgt = [f32::NAN; N_TGT];
@@ -972,19 +1054,16 @@ mod tests {
         assert!(g.ring_mod_ratio.is_finite(), "ring_mod_ratio was NaN");
         assert_eq!(f.filt_enabled, 0);
 
-        // 4. NaN in forward() input features must produce finite predictions
-        let cfnn_path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tools/ml/seed_predictor.cfnn"
-        ));
-        if cfnn_path.exists() {
-            let model = SeedPredictorV3::load(cfnn_path).unwrap();
-            let mut nan_feat = [0.0f32; N_FEAT];
-            nan_feat[0] = f32::NAN;
-            nan_feat[499] = f32::INFINITY;
-            let preds = model.forward(&nan_feat);
-            assert!(preds.iter().flatten().all(|v| v.is_finite()));
-        }
+        // 4. NaN / Inf in forward() input features must produce finite predictions
+        let synth_guard = unique_tmp_cfnn_path("nan_fwd");
+        write_synthetic_cfnn(&synth_guard.0, 4, 16);
+        let model = SeedPredictorV3::load(&synth_guard.0).expect("load synthetic cfnn");
+        let mut nan_feat = [0.0f32; N_FEAT];
+        nan_feat[0] = f32::NAN;
+        nan_feat[499] = f32::INFINITY;
+        let preds = model.forward(&nan_feat);
+        assert_eq!(preds.len(), 4);
+        assert!(preds.iter().flatten().all(|v| v.is_finite()));
     }
 
     #[test]

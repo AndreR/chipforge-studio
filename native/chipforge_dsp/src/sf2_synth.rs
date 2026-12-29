@@ -692,6 +692,176 @@ pub fn render_fallback_probe(
 }
 
 #[cfg(test)]
+pub(crate) struct TempSf2File {
+    pub(crate) path: std::path::PathBuf,
+}
+
+#[cfg(test)]
+impl TempSf2File {
+    pub(crate) fn new(tag: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "cf_test_{tag}_{}_{}.sf2",
+            std::process::id(),
+            id
+        ));
+        std::fs::write(&path, build_minimal_test_sf2_bytes()).expect("write minimal test SF2");
+        Self { path }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        self.path.to_str().expect("temp SF2 path must be valid UTF-8")
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempSf2File {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn build_minimal_test_sf2_bytes() -> Vec<u8> {
+    fn push_chunk(dst: &mut Vec<u8>, id: &[u8; 4], payload: &[u8]) {
+        dst.extend_from_slice(id);
+        dst.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        dst.extend_from_slice(payload);
+        if payload.len() % 2 != 0 {
+            dst.push(0);
+        }
+    }
+    fn push_list(dst: &mut Vec<u8>, list_type: &[u8; 4], body: &[u8]) {
+        let mut payload = Vec::with_capacity(4 + body.len());
+        payload.extend_from_slice(list_type);
+        payload.extend_from_slice(body);
+        push_chunk(dst, b"LIST", &payload);
+    }
+    fn fixed_name(s: &str) -> [u8; 20] {
+        let mut out = [0u8; 20];
+        let b = s.as_bytes();
+        let n = b.len().min(19);
+        out[..n].copy_from_slice(&b[..n]);
+        out
+    }
+
+    // INFO list
+    let mut info = Vec::new();
+    push_chunk(&mut info, b"ifil", &[2, 0, 1, 0]);
+    push_chunk(&mut info, b"isng", b"EMU8000\0");
+    push_chunk(&mut info, b"INAM", b"TestSF2\0");
+
+    // sdta list: 200-sample 440 Hz sine wave at ~22050 Hz (50 samples/period -> 4 exact periods)
+    let n_samp = 200usize;
+    let mut smpl = Vec::with_capacity((n_samp + 46) * 2);
+    for i in 0..n_samp {
+        let v = ((i as f64 / 50.0) * std::f64::consts::TAU).sin();
+        let s16 = (v * 16000.0).round() as i16;
+        smpl.extend_from_slice(&s16.to_le_bytes());
+    }
+    for _ in 0..46 {
+        smpl.extend_from_slice(&0i16.to_le_bytes());
+    }
+    let mut sdta = Vec::new();
+    push_chunk(&mut sdta, b"smpl", &smpl);
+
+    // pdta list: bank 0 presets 0 (Piano, full range), 40 (Violin, 55..=96), 42 (Cello, 36..=76)
+    let mut phdr = Vec::new();
+    let push_phdr = |dst: &mut Vec<u8>, name: &str, preset: u16, bank: u16, bag: u16| {
+        dst.extend_from_slice(&fixed_name(name));
+        dst.extend_from_slice(&preset.to_le_bytes());
+        dst.extend_from_slice(&bank.to_le_bytes());
+        dst.extend_from_slice(&bag.to_le_bytes());
+        dst.extend_from_slice(&[0u8; 12]);
+    };
+    push_phdr(&mut phdr, "TestPiano", 0, 0, 0);
+    push_phdr(&mut phdr, "TestViolin", 40, 0, 1);
+    push_phdr(&mut phdr, "TestCello", 42, 0, 2);
+    push_phdr(&mut phdr, "EOP", 0, 0, 3);
+
+    let mut pbag = Vec::new();
+    for gen_idx in [0u16, 1, 3, 5] {
+        pbag.extend_from_slice(&gen_idx.to_le_bytes());
+        pbag.extend_from_slice(&0u16.to_le_bytes());
+    }
+
+    let pmod = [0u8; 10];
+
+    let mut pgen = Vec::new();
+    let push_gen = |dst: &mut Vec<u8>, oper: u16, amount: u16| {
+        dst.extend_from_slice(&oper.to_le_bytes());
+        dst.extend_from_slice(&amount.to_le_bytes());
+    };
+    // Preset 0: instrument 0
+    push_gen(&mut pgen, 41, 0);
+    // Preset 40: keyRange 55..=96 + instrument 0
+    push_gen(&mut pgen, 43, 55u16 | (96u16 << 8));
+    push_gen(&mut pgen, 41, 0);
+    // Preset 42: keyRange 36..=76 + instrument 0
+    push_gen(&mut pgen, 43, 36u16 | (76u16 << 8));
+    push_gen(&mut pgen, 41, 0);
+    // Terminal pgen
+    pgen.extend_from_slice(&[0u8; 4]);
+
+    let mut inst = Vec::new();
+    inst.extend_from_slice(&fixed_name("TestInst"));
+    inst.extend_from_slice(&0u16.to_le_bytes());
+    inst.extend_from_slice(&fixed_name("EOI"));
+    inst.extend_from_slice(&1u16.to_le_bytes());
+
+    let mut ibag = Vec::new();
+    ibag.extend_from_slice(&0u16.to_le_bytes());
+    ibag.extend_from_slice(&0u16.to_le_bytes());
+    ibag.extend_from_slice(&3u16.to_le_bytes());
+    ibag.extend_from_slice(&0u16.to_le_bytes());
+
+    let imod = [0u8; 10];
+
+    let mut igen = Vec::new();
+    push_gen(&mut igen, 54, 1); // sampleModes = loop continuously
+    push_gen(&mut igen, 58, 69); // overridingRootKey = 69
+    push_gen(&mut igen, 53, 0); // sampleID = 0
+    igen.extend_from_slice(&[0u8; 4]);
+
+    let mut shdr = Vec::new();
+    shdr.extend_from_slice(&fixed_name("Sine"));
+    shdr.extend_from_slice(&0u32.to_le_bytes()); // start
+    shdr.extend_from_slice(&(n_samp as u32).to_le_bytes()); // end
+    shdr.extend_from_slice(&0u32.to_le_bytes()); // startLoop
+    shdr.extend_from_slice(&(n_samp as u32).to_le_bytes()); // endLoop
+    shdr.extend_from_slice(&22050u32.to_le_bytes()); // sampleRate
+    shdr.push(69u8); // origPitch
+    shdr.push(0u8); // pitchCorrection
+    shdr.extend_from_slice(&0u16.to_le_bytes()); // sampleLink
+    shdr.extend_from_slice(&1u16.to_le_bytes()); // monoSample
+    shdr.extend_from_slice(&[0u8; 46]); // EOS
+
+    let mut pdta = Vec::new();
+    push_chunk(&mut pdta, b"phdr", &phdr);
+    push_chunk(&mut pdta, b"pbag", &pbag);
+    push_chunk(&mut pdta, b"pmod", &pmod);
+    push_chunk(&mut pdta, b"pgen", &pgen);
+    push_chunk(&mut pdta, b"inst", &inst);
+    push_chunk(&mut pdta, b"ibag", &ibag);
+    push_chunk(&mut pdta, b"imod", &imod);
+    push_chunk(&mut pdta, b"igen", &igen);
+    push_chunk(&mut pdta, b"shdr", &shdr);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(b"sfbk");
+    push_list(&mut body, b"INFO", &info);
+    push_list(&mut body, b"sdta", &sdta);
+    push_list(&mut body, b"pdta", &pdta);
+
+    let mut riff = Vec::with_capacity(8 + body.len());
+    riff.extend_from_slice(b"RIFF");
+    riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    riff.extend_from_slice(&body);
+    riff
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -787,20 +957,20 @@ mod tests {
     fn get_sf2_program_keyrange_handles_missing_and_musescore_presets() {
         assert!(get_sf2_program_keyrange("nonexistent_font_12345.sf2", 40).is_err());
 
-        let ms_path = r"C:\C64\SoundFonts\MuseScore_General.sf2";
-        if Path::new(ms_path).exists() {
-            let (v_min, v_max) =
-                get_sf2_program_keyrange(ms_path, 40).expect("Violin GM 40 keyrange");
-            assert!(v_min >= 50, "Expected Violin min_key >= 50, got {}", v_min);
-            assert!(v_max >= v_min + 12 && v_max <= 103);
+        let tmp_sf2 = TempSf2File::new("keyrange");
+        let sf2_path = tmp_sf2.as_str();
 
-            let (c_min, c_max) =
-                get_sf2_program_keyrange(ms_path, 42).expect("Cello GM 42 keyrange");
-            assert!(c_min <= 42, "Expected Cello min_key <= 42, got {}", c_min);
-            assert!(c_max >= c_min + 12 && c_max <= 103);
+        let (v_min, v_max) =
+            get_sf2_program_keyrange(sf2_path, 40).expect("Violin GM 40 keyrange");
+        assert!(v_min >= 50, "Expected Violin min_key >= 50, got {}", v_min);
+        assert!(v_max >= v_min + 12 && v_max <= 103);
 
-            let fallback = get_sf2_program_keyrange(ms_path, 999).expect("Fallback keyrange");
-            assert_eq!(fallback, (36, 84));
-        }
+        let (c_min, c_max) =
+            get_sf2_program_keyrange(sf2_path, 42).expect("Cello GM 42 keyrange");
+        assert!(c_min <= 42, "Expected Cello min_key <= 42, got {}", c_min);
+        assert!(c_max >= c_min + 12 && c_max <= 103);
+
+        let fallback = get_sf2_program_keyrange(sf2_path, 999).expect("Fallback keyrange");
+        assert_eq!(fallback, (36, 84));
     }
 }

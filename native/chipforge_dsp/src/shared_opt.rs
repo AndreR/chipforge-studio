@@ -135,6 +135,19 @@ mod tests {
     }
 
     #[test]
+    fn test_hz_to_gt2_cutoff_byte_range_and_roundtrip() {
+        let cut_1k = hz_to_gt2_cutoff_byte(1000.0, false);
+        assert!((0x10..=0xF0).contains(&cut_1k));
+
+        let c_2200 = hz_to_gt2_cutoff_byte(2200.0, false);
+        let rt_hz = crate::sid_model::gt2_cutoff_byte_to_hz(c_2200 as f64, false);
+        assert!(
+            (rt_hz / 2200.0 - 1.0).abs() < 0.08,
+            "hz_to_gt2_cutoff_byte roundtrip off: 2200 vs {rt_hz}"
+        );
+    }
+
+    #[test]
     fn test_sanitize_filter_spec_ramp_continuity() {
         let mut f = FilterSpec {
             filt_enabled: 1,

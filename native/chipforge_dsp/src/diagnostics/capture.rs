@@ -856,15 +856,8 @@ mod tests {
 
     #[test]
     fn dry_sf2_parallel_channel_render_matches_sum_and_has_no_reverb_tail() {
-        let sf2_candidates = [
-            r"p:\GameDev\Dev\ChipForgeStudio-AudioJudge\assets\SoundFonts\FluidR3_GM.sf2",
-            r"p:\GameDev\Dev\ChipForgeStudio-AudioJudge\tests\assets\FluidR3_GM.sf2",
-            r"C:\SoundFonts\MuseScore_General.sf2",
-            r"C:\SoundFonts\FluidR3_GM.sf2",
-        ];
-        let Some(sf2_path) = sf2_candidates.iter().find(|p| std::path::Path::new(p).exists()) else {
-            return; // skip cleanly if no SF2 present on runner
-        };
+        let tmp_sf2 = crate::sf2_synth::TempSf2File::new("dry_capture");
+        let sf2_path = tmp_sf2.as_str();
 
         let sr = 48_000_u32;
         let total_frames = sr as usize * 3;

@@ -8215,6 +8215,7 @@ mod mod_variant_tests {
 
     #[test]
     fn test_refine_cross_sid_mod_variants_4v_and_6v() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
         let renderer = FastGt2SidRenderer::new(48000, false, 4);
         let sample = NoteSample {
             midi_pitch: 60,
@@ -8238,8 +8239,19 @@ mod mod_variant_tests {
         set_wt_rows_with_loop(&mut body_g, &[(0x11, 0x00)], -1);
         let body_f = FilterSpec::default();
 
+        let mut sub_g = SidGenome::default();
+        sub_g.ad = 0x08;
+        sub_g.sr = 0xC4;
+        sub_g.gatetimer = 0x02;
+        sub_g.firstwave = 0xFF;
+        set_wt_rows_with_loop(&mut sub_g, &[(0x11, 0x00)], -1);
+
         let (ref_mix, ep_max) = eval::render_cross_sid_mix(
-            &[(&rm_g, Some(&rm_f), 0.0, 6), (&body_g, Some(&body_f), 0.0, 15)],
+            &[
+                (&rm_g, Some(&rm_f), 0.0, 6),
+                (&body_g, Some(&body_f), 0.0, 15),
+                (&sub_g, None, -1200.0, 15),
+            ],
             &sample,
             &renderer,
             true,
@@ -8296,6 +8308,17 @@ mod mod_variant_tests {
             "expected CrossSid4v ({:.4}) to beat 2V RingMod alone ({:.4})",
             res.cross_2v_loss,
             rm_only_loss
+        );
+        assert_eq!(res.has_cross_3v, 1, "expected CrossSid6v result for 3-layer target");
+        assert!(
+            super::super::variants::genome_has_mod_bits(&res.cross_3v_genomes[0]),
+            "layer 0 of CrossSid6v should preserve RingMod/Sync bits"
+        );
+        assert!(
+            res.cross_3v_loss < res.cross_2v_loss,
+            "expected CrossSid6v ({:.4}) to beat CrossSid4v ({:.4})",
+            res.cross_3v_loss,
+            res.cross_2v_loss
         );
     }
 

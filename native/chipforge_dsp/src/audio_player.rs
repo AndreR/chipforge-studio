@@ -3802,6 +3802,32 @@ pub fn export_current_wav(path: &str) -> Result<(), String> {
 pub(crate) static AUDIO_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 #[cfg(test)]
+pub(crate) struct AudioTestGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl AudioTestGuard {
+    pub(crate) fn new(stream_started: bool) -> Self {
+        let lock = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        stop_audio();
+        set_vice_stereo_mode(0);
+        if stream_started {
+            PLAYER.stream_started.store(true, Ordering::SeqCst);
+        }
+        Self { _lock: lock }
+    }
+}
+
+#[cfg(test)]
+impl Drop for AudioTestGuard {
+    fn drop(&mut self) {
+        set_vice_stereo_mode(0);
+        stop_audio();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3847,12 +3873,14 @@ mod tests {
     fn midi_preview_without_soundfont_ignores_controllers_but_still_renders() {
         let notes = [note(0.0, 0.25, 0, 60)];
         let ctrls = [MidiPreviewCtrl { time_sec: 0.0, channel: 0, kind: MIDI_CTRL_KIND_CC, number: 7, value: 10 }];
-        let pcm = render_midi_preview_pcm(None, &notes, &ctrls, 44100);
-        assert!(pcm.iter().any(|&v| v.abs() > 0.01));
+        let pcm_with_ctrls = render_midi_preview_pcm(None, &notes, &ctrls, 44100);
+        let pcm_no_ctrls = render_midi_preview_pcm(None, &notes, &[], 44100);
+        assert!(pcm_with_ctrls.iter().any(|&v| v.abs() > 0.01));
+        assert_eq!(pcm_with_ctrls, pcm_no_ctrls);
     }
 
 
-    use super::AUDIO_TEST_LOCK;
+    use super::AudioTestGuard;
 
     fn make_test_sid_note(start_sec: f32, dur_sec: f32, pitch: i32) -> SidPreviewNote {
         SidPreviewNote {
@@ -3876,8 +3904,7 @@ mod tests {
 
     #[test]
     fn progressive_load_renders_initial_chunk_and_completes_in_background() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
 
         let sr = 22050_u32;
         // 6 seconds of notes (spanning 3 chunks of 2s each)
@@ -3975,8 +4002,7 @@ mod tests {
 
     #[test]
     fn stop_and_reload_cancel_background_render_cleanly() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
 
         let sr = 22050_u32;
         let long_notes: Vec<SidPreviewNote> = (0..40)
@@ -4197,8 +4223,7 @@ mod tests {
 
     #[test]
     fn test_chip_stateful_tracker_preview_vol_and_filter() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
 
         assert_eq!(std::mem::size_of::<NativeTrackerPreviewRow>(), 4);
         assert_eq!(std::mem::align_of::<NativeTrackerPreviewRow>(), 1);
@@ -4311,8 +4336,7 @@ mod tests {
 
     #[test]
     fn test_chip_stateful_tracker_preview_progressive_chunks_and_commands() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
 
         let sr = 22050_u32;
         let total_rows = 40_usize; // 4.8s -> spans 3 chunks
@@ -4615,8 +4639,7 @@ mod tests {
         assert!(max_v0 - min_v0 > 0.25, "Expected active modulator oscillator scope when V1 uses RM, span={}", max_v0 - min_v0);
 
         // 2. Progressive GT2 tracker buffer captures muted modulator scope AND live per-tick ctrl
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100_u32;
         let row_times = [0.0_f64, 0.20, 0.40];
         let chip_is_6581 = [false];
@@ -4704,8 +4727,7 @@ mod tests {
 
     #[test]
     fn pattern_cmd_0x07_set_wave_updates_live_voice_ctrl() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false];
         let row_times = [0.0f64, 0.12, 0.24];
@@ -4744,8 +4766,7 @@ mod tests {
 
     #[test]
     fn live_voice_mute_mask_mutes_mix_and_scope_without_rerender() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false];
         let row_times = [0.0f64, 0.25];
@@ -4853,8 +4874,7 @@ mod tests {
 
     #[test]
     fn live_mute_and_solo_preserve_sid_filter_and_boundary_fades() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
 
         let sr = 22050_u32;
         let total_rows = 8_usize;
@@ -4961,8 +4981,7 @@ mod tests {
         assert_eq!(pal_sched[0].n_ticks, 10);
         assert_eq!(ntsc_sched[0].n_ticks, 12);
 
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 22050_u32;
         let chip_is_6581 = [0_u8];
         let rows = [
@@ -5020,8 +5039,7 @@ mod tests {
 
     #[test]
     fn mos6581_filter_toggle_during_live_solo_matches_chip_filter_without_dc_mismatch() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [true];
         let row_times = [0.0f64, 0.10, 0.25, 0.40];
@@ -5090,8 +5108,7 @@ mod tests {
 
     #[test]
     fn get_chip_regs_and_at_expose_d400_d418_across_multi_sid() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false, true, false];
         let row_times = [0.0f64, 0.16, 0.32];
@@ -5206,8 +5223,7 @@ mod tests {
 
     #[test]
     fn inline_arpeggio_0xy_cycles_pitch_per_tick_and_restores_base_note() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false];
         // PAL 50Hz, multispeed 1 => 0.02s/tick (882 samples/tick).
@@ -5248,8 +5264,7 @@ mod tests {
 
     #[test]
     fn note_delay_gxx_defers_gate_until_delay_tick_and_skips_over_tempo() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false];
         // PAL 50Hz => 0.02s/tick; 6 ticks per row (0.12s/row)
@@ -5299,8 +5314,7 @@ mod tests {
 
     #[test]
     fn note_cut_sxx_clears_gate_bit_at_exact_tick_across_multispeed() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false];
         // PAL 50Hz with multispeed = 2 => 100 Hz ticks (0.01s/tick = 441 samples/tick), 0.06s = 6 ticks/row
@@ -5412,8 +5426,7 @@ mod tests {
 
     #[test]
     fn note_delay_g01_after_held_note_triggers_full_hard_restart() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false];
         // PAL 50Hz => 0.02s/tick; 6 ticks/row (0.12s/row)
@@ -5492,8 +5505,7 @@ mod tests {
 
     #[test]
     fn inline_arp_0xy_before_tone_porta_3xx_starts_from_base_note_and_preserves_wtbl_pitch() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false];
         // PAL 50Hz => 0.02s/tick. Row 0 = 5 ticks (0.10s, ends on tick 4 = +3), Row 1 = 4 ticks (0.08s)
@@ -5607,8 +5619,7 @@ mod tests {
 
     #[test]
     fn pattern_cmd_0x07_set_wave_not_clobbered_by_tick0_exec_wtbl() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false];
         let row_times = [0.0f64, 0.12];
@@ -5657,8 +5668,7 @@ mod tests {
 
     #[test]
     fn wtbl_fa_runs_filterexec_same_tick_and_f4_vibrato_parity() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 44100u32;
         let chip_is_6581 = [false];
         // PAL 50Hz => 0.02s/tick; 6 ticks/row (0.12s/row)
@@ -5744,8 +5754,7 @@ mod tests {
 
     #[test]
     fn export_current_wav_respects_live_voice_mute_mask() {
-        let _guard = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PLAYER.stream_started.store(true, Ordering::SeqCst);
+        let _guard = AudioTestGuard::new(true);
         let sr = 22050_u32;
         let row_times = [0.0_f64, 0.25, 0.50];
         let chip_is_6581 = [false];
@@ -5785,7 +5794,6 @@ mod tests {
         struct StemTestCleanup(std::path::PathBuf, std::path::PathBuf);
         impl Drop for StemTestCleanup {
             fn drop(&mut self) {
-                crate::chipforge_audio_stop();
                 let _ = std::fs::remove_file(&self.0);
                 let _ = std::fs::remove_file(&self.1);
             }
