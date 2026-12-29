@@ -161,7 +161,7 @@ impl CudaResidEngine {
         let n_refs = ref_handle.len();
         if n_refs == 0
             || ref_handle.sample_rate != cfg.sample_rate
-            || ref_handle.n_samples != cfg.n_out_samples
+            || ref_handle.n_samples > cfg.n_out_samples
             || (!genomes.is_empty()
                 && genomes.len() != batch_size
                 && genomes.len() * n_refs != batch_size)
@@ -204,7 +204,7 @@ impl CudaResidEngine {
             || inputs.trim_f0_per_job.len() != batch_size
             || n_refs == 0
             || ref_handle.sample_rate != cfg.sample_rate
-            || ref_handle.n_samples != cfg.n_out_samples
+            || ref_handle.n_samples > cfg.n_out_samples
             || (!genomes.is_empty()
                 && genomes.len() != batch_size
                 && genomes.len() * n_refs != batch_size)
