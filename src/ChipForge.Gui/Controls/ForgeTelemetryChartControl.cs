@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -47,23 +49,79 @@ public sealed class ForgeTelemetryChartControl : Control
         var bounds = new Rect(Bounds.Size);
         if (bounds.Width <= 4 || bounds.Height <= 4) return;
 
-        var cpuCopy = new float[_count];
-        var gpuCopy = new float[_count];
-        int start = (_head - _count + Capacity) % Capacity;
-        for (int i = 0; i < _count; i++)
+        int count = _count;
+        bool hasGpu = _hasGpu;
+        float[] cpuCopy;
+        float[] gpuCopy;
+        if (count >= 2)
         {
-            int idx = (start + i) % Capacity;
-            cpuCopy[i] = _cpuHistory[idx];
-            gpuCopy[i] = _gpuHistory[idx];
+            cpuCopy = ArrayPool<float>.Shared.Rent(count);
+            gpuCopy = hasGpu ? ArrayPool<float>.Shared.Rent(count) : Array.Empty<float>();
+            int start = (_head - count + Capacity) % Capacity;
+            for (int i = 0; i < count; i++)
+            {
+                int idx = (start + i) % Capacity;
+                cpuCopy[i] = _cpuHistory[idx];
+                if (hasGpu)
+                    gpuCopy[i] = _gpuHistory[idx];
+            }
+        }
+        else
+        {
+            count = 0;
+            cpuCopy = Array.Empty<float>();
+            gpuCopy = Array.Empty<float>();
         }
 
-        context.Custom(new ChartDrawOp(bounds, cpuCopy, gpuCopy, _hasGpu, _headerText));
+        context.Custom(new ChartDrawOp(bounds, cpuCopy, gpuCopy, count, hasGpu, _headerText));
     }
 
-    private sealed class ChartDrawOp(Rect bounds, float[] cpu, float[] gpu, bool hasGpu, string header) : ICustomDrawOperation
+    private sealed class ChartDrawOp(Rect bounds, float[] cpu, float[] gpu, int count, bool hasGpu, string header) : ICustomDrawOperation
     {
+        private static readonly SKTypeface SharedHeaderTypeface = SKTypeface.FromFamilyName("Cascadia Mono", SKFontStyle.Normal);
+        private static readonly SKColor BgColor = new(0x0B, 0x0E, 0x14);
+        private static readonly SKColor BorderColor = new(0x23, 0x2B, 0x3B);
+        private static readonly SKColor GridColor = new(0x1B, 0x22, 0x30);
+        private static readonly SKColor HeaderTextColor = new(0xC8, 0xD6, 0xEA);
+        private static readonly SKColor CpuColor = new(0xFF, 0x9F, 0x2E);
+        private static readonly SKColor GpuColor = new(0x3D, 0xD6, 0xC6);
+
+        [ThreadStatic] private static SKPaint? t_fillPaint;
+        [ThreadStatic] private static SKPaint? t_strokePaint;
+        [ThreadStatic] private static SKPaint? t_textPaint;
+        [ThreadStatic] private static SKFont? t_headerFont;
+        [ThreadStatic] private static SKPath? t_strokePath;
+        [ThreadStatic] private static SKPath? t_fillPath;
+
+        private float[]? _cpu = cpu;
+        private float[]? _gpu = gpu;
+        private int _disposed;
+
+        private static (SKPaint Fill, SKPaint Stroke, SKPaint Text, SKFont Font, SKPath StrokePath, SKPath FillPath) GetThreadResources()
+        {
+            t_fillPaint ??= new SKPaint { Style = SKPaintStyle.Fill };
+            t_strokePaint ??= new SKPaint { Style = SKPaintStyle.Stroke };
+            t_textPaint ??= new SKPaint { Color = HeaderTextColor, IsAntialias = true };
+            t_headerFont ??= new SKFont(SharedHeaderTypeface, 10f);
+            t_strokePath ??= new SKPath();
+            t_fillPath ??= new SKPath();
+            return (t_fillPaint, t_strokePaint, t_textPaint, t_headerFont, t_strokePath, t_fillPath);
+        }
+
         public Rect Bounds => bounds;
-        public void Dispose() { }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            var cpuBuf = Interlocked.Exchange(ref _cpu, null);
+            if (cpuBuf is { Length: > 0 })
+                ArrayPool<float>.Shared.Return(cpuBuf);
+            var gpuBuf = Interlocked.Exchange(ref _gpu, null);
+            if (gpuBuf is { Length: > 0 })
+                ArrayPool<float>.Shared.Return(gpuBuf);
+        }
+
         public bool Equals(ICustomDrawOperation? other) => false;
         public bool HitTest(Point p) => bounds.Contains(p);
 
@@ -74,15 +132,20 @@ public sealed class ForgeTelemetryChartControl : Control
             using var lease = leaseFeature.Lease();
             var canvas = lease.SkCanvas;
 
+            var (fillPaint, strokePaint, textPaint, textFont, strokePath, fillPath) = GetThreadResources();
+
             float w = (float)bounds.Width;
             float h = (float)bounds.Height;
 
             // Dark instrument display background
-            using var bgPaint = new SKPaint { Color = new SKColor(0x0B, 0x0E, 0x14), Style = SKPaintStyle.Fill };
-            canvas.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, w, h), 5, 5), bgPaint);
+            fillPaint.IsAntialias = false;
+            fillPaint.Color = BgColor;
+            canvas.DrawRoundRect(new SKRect(0, 0, w, h), 5f, 5f, fillPaint);
 
-            using var borderPaint = new SKPaint { Color = new SKColor(0x23, 0x2B, 0x3B), Style = SKPaintStyle.Stroke, StrokeWidth = 1 };
-            canvas.DrawRoundRect(new SKRoundRect(new SKRect(0.5f, 0.5f, w - 0.5f, h - 0.5f), 5, 5), borderPaint);
+            strokePaint.IsAntialias = false;
+            strokePaint.Color = BorderColor;
+            strokePaint.StrokeWidth = 1f;
+            canvas.DrawRoundRect(new SKRect(0.5f, 0.5f, w - 0.5f, h - 0.5f), 5f, 5f, strokePaint);
 
             float topPad = 18f;
             float botPad = 5f;
@@ -92,30 +155,42 @@ public sealed class ForgeTelemetryChartControl : Control
             float plotH = MathF.Max(10, h - topPad - botPad);
 
             // Horizontal 25/50/75% grid lines
-            using var gridPaint = new SKPaint { Color = new SKColor(0x1B, 0x22, 0x30), StrokeWidth = 1 };
+            strokePaint.Color = GridColor;
+            strokePaint.StrokeWidth = 1f;
             for (int g = 1; g <= 3; g++)
             {
                 float gy = topPad + plotH * (1f - g * 0.25f);
-                canvas.DrawLine(leftPad, gy, leftPad + plotW, gy, gridPaint);
+                canvas.DrawLine(leftPad, gy, leftPad + plotW, gy, strokePaint);
             }
 
             // Header telemetry readout
-            using var textFont = new SKFont(SKTypeface.FromFamilyName("Cascadia Mono", SKFontStyle.Normal), 10f);
-            using var textPaint = new SKPaint { Color = new SKColor(0xC8, 0xD6, 0xEA), IsAntialias = true };
             canvas.DrawText(header, leftPad + 2, 13f, SKTextAlign.Left, textFont, textPaint);
 
-            if (cpu.Length >= 2)
+            var cpuArr = _cpu;
+            var gpuArr = _gpu;
+            if (count >= 2 && cpuArr is not null && cpuArr.Length >= count)
             {
-                DrawSeries(canvas, cpu, leftPad, topPad, plotW, plotH, new SKColor(0xFF, 0x9F, 0x2E));
-                if (hasGpu)
-                    DrawSeries(canvas, gpu, leftPad, topPad, plotW, plotH, new SKColor(0x3D, 0xD6, 0xC6));
+                DrawSeries(canvas, cpuArr.AsSpan(0, count), leftPad, topPad, plotW, plotH, CpuColor, fillPaint, strokePaint, strokePath, fillPath);
+                if (hasGpu && gpuArr is not null && gpuArr.Length >= count)
+                    DrawSeries(canvas, gpuArr.AsSpan(0, count), leftPad, topPad, plotW, plotH, GpuColor, fillPaint, strokePaint, strokePath, fillPath);
             }
         }
 
-        private static void DrawSeries(SKCanvas canvas, float[] data, float x0, float y0, float w, float h, SKColor color)
+        private static void DrawSeries(
+            SKCanvas canvas,
+            ReadOnlySpan<float> data,
+            float x0,
+            float y0,
+            float w,
+            float h,
+            SKColor color,
+            SKPaint fillPaint,
+            SKPaint strokePaint,
+            SKPath path,
+            SKPath fillPath)
         {
-            using var path = new SKPath();
-            using var fillPath = new SKPath();
+            path.Rewind();
+            fillPath.Rewind();
             float stepX = w / MathF.Max(1, Capacity - 1);
             float offsetX = x0 + (Capacity - data.Length) * stepX;
 
@@ -138,21 +213,13 @@ public sealed class ForgeTelemetryChartControl : Control
             fillPath.LineTo(offsetX + (data.Length - 1) * stepX, y0 + h);
             fillPath.Close();
 
-            using var fillPaint = new SKPaint
-            {
-                Color = color.WithAlpha(36),
-                Style = SKPaintStyle.Fill,
-                IsAntialias = true,
-            };
+            fillPaint.IsAntialias = true;
+            fillPaint.Color = color.WithAlpha(36);
             canvas.DrawPath(fillPath, fillPaint);
 
-            using var strokePaint = new SKPaint
-            {
-                Color = color,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1.6f,
-                IsAntialias = true,
-            };
+            strokePaint.IsAntialias = true;
+            strokePaint.Color = color;
+            strokePaint.StrokeWidth = 1.6f;
             canvas.DrawPath(path, strokePaint);
         }
     }

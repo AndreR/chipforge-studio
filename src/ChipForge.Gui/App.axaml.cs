@@ -31,72 +31,79 @@ public partial class App : Application
             desktop.MainWindow = splash;
             splash.Show();
 
-            Dispatcher.UIThread.Post(async () =>
-            {
-                bool hasArg = HasValidStartupArg(desktop.Args);
-                bool isSecondary = SingleInstanceCoordinator.HasNewWindowFlag(desktop.Args);
-                MainWindow? main = null;
-                MainViewModel? vm = null;
-                try
-                {
-                    await splash.SetStatusAndRenderAsync(Loc.Instance["SplashInitUi"], 20);
-                    vm = new MainViewModel();
-
-                    await splash.SetStatusAndRenderAsync(Loc.Instance["SplashInitUi"], 45);
-                    main = new MainWindow(vm)
-                    {
-                        SkipAutoSaveRecoveryPrompt = hasArg || isSecondary,
-                    };
-                    main.ViewModel.Session.IsSecondaryInstance = isSecondary;
-
-                    await splash.SetStatusAndRenderAsync(Loc.Instance["SplashLoadSidFontDsp"], 70);
-                    await main.ViewModel.SidFont.AutoLoadKnownSidFontsAsync();
-
-                    await splash.SetStatusAndRenderAsync(Loc.Instance["StatusReady"], 100);
-                }
-                catch (Exception ex)
-                {
-                    if (main is null)
-                    {
-                        vm?.Shutdown();
-                        main = new MainWindow
-                        {
-                            SkipAutoSaveRecoveryPrompt = hasArg || isSecondary,
-                        };
-                    }
-                    main.ViewModel.Session.IsSecondaryInstance = isSecondary;
-                    main.ViewModel.Log.Append($"WARNING during startup initialization: {ex.Message}");
-                }
-
-                try
-                {
-                    desktop.MainWindow = main;
-                    main.Show();
-                    splash.Close();
-
-                    bool openedSong = await OpenStartupArgAsync(main, desktop.Args);
-                    if (!openedSong && !main.ViewModel.Session.HasActiveSong && !main.ViewModel.Session.HasAutoSaveRecovery)
-                        await main.ViewModel.InitializeDefaultPlayableLaunchAsync();
-
-                    // Attach IPC handler AFTER initial startup loading completes so buffered
-                    // launches during splash/load see the settled HasActiveSong state.
-                    if (SingleInstance is { } coordinator)
-                    {
-                        MainWindow primaryWindow = main;
-                        coordinator.AttachHandler(filePath =>
-                            Dispatcher.UIThread.Post(async () => await HandleForwardedLaunchAsync(primaryWindow, filePath)));
-                    }
-
-                    _ = main.ViewModel.CheckForUpdatesIfDueAsync();
-                }
-                catch (Exception ex)
-                {
-                    main.ViewModel.Log.Append($"ERROR completing startup sequence: {ex.Message}");
-                }
-            }, DispatcherPriority.Background);
+            Dispatcher.UIThread.Post(
+                () => RunStartupSequenceAsync(desktop, splash).FireAndForget(context: "AppStartup"),
+                DispatcherPriority.Background);
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static async Task RunStartupSequenceAsync(IClassicDesktopStyleApplicationLifetime desktop, SplashWindow splash)
+    {
+        bool hasArg = HasValidStartupArg(desktop.Args);
+        bool isSecondary = SingleInstanceCoordinator.HasNewWindowFlag(desktop.Args);
+        MainWindow? main = null;
+        MainViewModel? vm = null;
+        try
+        {
+            await splash.SetStatusAndRenderAsync(Loc.Instance["SplashInitUi"], 20);
+            vm = new MainViewModel();
+
+            await splash.SetStatusAndRenderAsync(Loc.Instance["SplashInitUi"], 45);
+            main = new MainWindow(vm)
+            {
+                SkipAutoSaveRecoveryPrompt = hasArg || isSecondary,
+            };
+            main.ViewModel.Session.IsSecondaryInstance = isSecondary;
+
+            await splash.SetStatusAndRenderAsync(Loc.Instance["SplashLoadSidFontDsp"], 70);
+            await main.ViewModel.SidFont.AutoLoadKnownSidFontsAsync();
+
+            await splash.SetStatusAndRenderAsync(Loc.Instance["StatusReady"], 100);
+        }
+        catch (Exception ex)
+        {
+            if (main is null)
+            {
+                vm?.Shutdown();
+                main = new MainWindow
+                {
+                    SkipAutoSaveRecoveryPrompt = hasArg || isSecondary,
+                };
+            }
+            main.ViewModel.Session.IsSecondaryInstance = isSecondary;
+            main.ViewModel.Log.Append($"WARNING during startup initialization: {ex.Message}");
+        }
+
+        try
+        {
+            desktop.MainWindow = main;
+            main.Show();
+            splash.Close();
+
+            bool openedSong = await OpenStartupArgAsync(main, desktop.Args);
+            if (!openedSong && !main.ViewModel.Session.HasActiveSong && !main.ViewModel.Session.HasAutoSaveRecovery)
+                await main.ViewModel.InitializeDefaultPlayableLaunchAsync();
+
+            // Attach IPC handler AFTER initial startup loading completes so buffered
+            // launches during splash/load see the settled HasActiveSong state.
+            if (SingleInstance is { } coordinator)
+            {
+                MainWindow primaryWindow = main;
+                coordinator.AttachHandler(filePath =>
+                    Dispatcher.UIThread.Post(() =>
+                        HandleForwardedLaunchAsync(primaryWindow, filePath)
+                            .FireAndForget(primaryWindow.ViewModel.Log.Post, "ForwardedLaunch")));
+            }
+
+            main.ViewModel.CheckForUpdatesIfDueAsync()
+                .FireAndForget(main.ViewModel.Log.Post, "UpdateCheck");
+        }
+        catch (Exception ex)
+        {
+            main.ViewModel.Log.Append($"ERROR completing startup sequence: {ex.Message}");
+        }
     }
 
     private static async Task HandleForwardedLaunchAsync(MainWindow main, string? filePath)

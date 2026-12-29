@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
@@ -67,15 +68,14 @@ public static class SidVideoExporter
             psi.ArgumentList.Add("-");
             using var proc = Process.Start(psi);
             if (proc is null) return false;
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-            var stderrTask = proc.StandardError.ReadToEndAsync();
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
             if (!proc.WaitForExit(5000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 return false;
             }
-            stdoutTask.GetAwaiter().GetResult();
-            stderrTask.GetAwaiter().GetResult();
+            proc.WaitForExit();
             return proc.ExitCode == 0;
         }
         catch
@@ -175,7 +175,16 @@ public static class SidVideoExporter
 
             using var proc = Process.Start(psi)
                 ?? throw new InvalidOperationException("Could not start ffmpeg. Ensure ffmpeg is on PATH.");
-            var stderrTask = proc.StandardError.ReadToEndAsync();
+            var stderrLines = new StringBuilder();
+            proc.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data is not null)
+                {
+                    lock (stderrLines)
+                        stderrLines.AppendLine(e.Data);
+                }
+            };
+            proc.BeginErrorReadLine();
 
             double totalSec = st.TotalSec;
             int totalVideoFrames = Math.Max(1, (int)Math.Ceiling(totalSec * fps));
@@ -276,10 +285,14 @@ public static class SidVideoExporter
                 handle.Free();
             }
 
-            string stderr = stderrTask.GetAwaiter().GetResult();
             proc.WaitForExit();
             if (proc.ExitCode != 0)
+            {
+                string stderr;
+                lock (stderrLines)
+                    stderr = stderrLines.ToString();
                 throw new InvalidOperationException($"ffmpeg failed (exit {proc.ExitCode}): {stderr}");
+            }
             completed = true;
         }
         finally
