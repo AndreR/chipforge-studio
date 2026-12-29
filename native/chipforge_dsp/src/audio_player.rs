@@ -1,11 +1,10 @@
 use crate::live_synth::{LiveSidSynth, SidSynthPatch};
 use crate::sf2_synth::load_soundfont_cached;
 use crate::sid_model::{
-    gt2_note_to_freq_word, FastGt2SidRenderer, FilterSpec, SidGenome, StatefulSidChip, PAL_FPS,
+    gt2_note_to_freq_word, FilterSpec, SidGenome, StatefulSidChip, PAL_FPS,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use once_cell::sync::Lazy;
-use rayon::prelude::*;
 use realfft::RealFftPlanner;
 use rustysynth::{Synthesizer, SynthesizerSettings};
 use std::f32::consts::TAU;
@@ -349,61 +348,6 @@ pub fn render_midi_preview_pcm(
     pcm
 }
 
-/// Renders a list of `SidPreviewNote` into interleaved stereo PCM (`f32`, 2 channels).
-pub fn render_sid_preview_pcm(
-    notes: &[SidPreviewNote],
-    sample_rate: u32,
-    is_6581: bool,
-    multispeed: i32,
-) -> Vec<f32> {
-    let sr = sample_rate.max(22050);
-    if notes.is_empty() {
-        return Vec::new();
-    }
-
-    let rendered: Vec<(usize, Vec<f32>)> = notes
-        .par_iter()
-        .map(|n| {
-            let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
-            let f_opt = if n.has_filter != 0 {
-                Some(&n.filter)
-            } else {
-                None
-            };
-            let (wav, _) = renderer.synthesize_genome(
-                &n.genome,
-                n.pitch,
-                n.dur_sec.max(0.02) as f64,
-                n.dyn_val.clamp(0.05, 1.0) as f64,
-                1,
-                f_opt,
-                false,
-            );
-            let start_frame = ((n.start_sec.max(0.0) as f64) * sr as f64).round() as usize;
-            (start_frame, wav)
-        })
-        .collect();
-
-    let total_frames = rendered
-        .iter()
-        .map(|(st, w)| st + w.len())
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let mut pcm = vec![0.0_f32; total_frames * 2];
-    for (start, wav) in rendered {
-        for (i, &s) in wav.iter().enumerate() {
-            let idx = (start + i) * 2;
-            if idx + 1 < pcm.len() {
-                pcm[idx] += s * 0.45;
-                pcm[idx + 1] += s * 0.45;
-            }
-        }
-    }
-    normalize_stereo_peak(&mut pcm, 0.90);
-    pcm
-}
-
 pub const MAX_SCOPE_VOICES: usize = 9;
 
 /// 0 = Mono, 1 = VICE Hardware Stereo (100/0, 0/100, 100/100), 2 = Headphone Crossfeed (85/25, 25/85, 80/80).
@@ -450,122 +394,6 @@ pub(crate) fn vice_chip_gains(voice_idx: usize, stereo_mode: u8) -> (f32, f32) {
         },
         _ => (1.0, 1.0),
     }
-}
-
-/// Renders a list of `SidPreviewNote` into interleaved stereo PCM plus per-voice `i16` mono tracks
-/// (only allocated for voices that actually contain notes) for real hardware-faithful oscilloscopes.
-pub fn render_sid_preview_pcm_with_voices(
-    notes: &[SidPreviewNote],
-    voice_indices: &[u8],
-    sample_rate: u32,
-    is_6581: bool,
-    multispeed: i32,
-) -> (Vec<f32>, Vec<Vec<i16>>) {
-    let sr = sample_rate.max(22050);
-    if notes.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-
-    let rendered: Vec<(usize, usize, Vec<f32>)> = notes
-        .par_iter()
-        .enumerate()
-        .map(|(idx, n)| {
-            let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
-            let f_opt = if n.has_filter != 0 {
-                Some(&n.filter)
-            } else {
-                None
-            };
-            let (wav, _) = renderer.synthesize_genome(
-                &n.genome,
-                n.pitch,
-                n.dur_sec.max(0.02) as f64,
-                n.dyn_val.clamp(0.05, 1.0) as f64,
-                1,
-                f_opt,
-                false,
-            );
-            let start_frame = ((n.start_sec.max(0.0) as f64) * sr as f64).round() as usize;
-            let v_idx = voice_indices.get(idx).copied().unwrap_or(0) as usize;
-            (v_idx, start_frame, wav)
-        })
-        .collect();
-
-    let total_frames = rendered
-        .iter()
-        .map(|(_, st, w)| st + w.len())
-        .max()
-        .unwrap_or(1)
-        .max(1);
-
-    let mut used_voices = [false; MAX_SCOPE_VOICES];
-    for &(v_idx, _, _) in &rendered {
-        if v_idx < MAX_SCOPE_VOICES {
-            used_voices[v_idx] = true;
-        }
-    }
-
-    let mut pcm = vec![0.0_f32; total_frames * 2];
-    let mut voice_f32: Vec<Vec<f32>> = (0..MAX_SCOPE_VOICES)
-        .map(|v| {
-            if used_voices[v] {
-                vec![0.0_f32; total_frames]
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
-
-    let stereo_mode = VICE_STEREO_MODE.load(Ordering::Relaxed);
-    for (v_idx, start, wav) in rendered {
-        let has_v = v_idx < MAX_SCOPE_VOICES && !voice_f32[v_idx].is_empty();
-        let (gl, gr) = vice_chip_gains(v_idx, stereo_mode);
-        for (i, &s) in wav.iter().enumerate() {
-            let f = start + i;
-            let idx = f * 2;
-            if idx + 1 < pcm.len() {
-                let scaled = s * 0.45;
-                pcm[idx] += scaled * gl;
-                pcm[idx + 1] += scaled * gr;
-                if has_v && f < voice_f32[v_idx].len() {
-                    voice_f32[v_idx][f] += s;
-                }
-            }
-        }
-    }
-
-    normalize_stereo_peak(&mut pcm, 0.90);
-
-    // DC-block and normalize each active voice buffer into compact i16 for real-time oscilloscope display.
-    let r_dc = 0.9985_f32;
-    let voice_i16: Vec<Vec<i16>> = voice_f32
-        .into_iter()
-        .map(|mut buf| {
-            if buf.is_empty() {
-                return Vec::new();
-            }
-            let mut x1 = 0.0_f32;
-            let mut y1 = 0.0_f32;
-            let mut peak = 0.0_f32;
-            for s in buf.iter_mut() {
-                let x = *s;
-                let y = x - x1 + r_dc * y1;
-                x1 = x;
-                y1 = y;
-                *s = y;
-                let a = y.abs();
-                if a > peak {
-                    peak = a;
-                }
-            }
-            let gain = if peak > 1.0 { 1.0 / peak } else { 1.0 };
-            buf.into_iter()
-                .map(|s| ((s * gain).clamp(-1.0, 1.0) * 32767.0).round() as i16)
-                .collect()
-        })
-        .collect();
-
-    (pcm, voice_i16)
 }
 
 fn normalize_stereo_peak(pcm: &mut [f32], target_peak: f32) {
@@ -890,14 +718,6 @@ struct LiveRing {
 }
 
 enum LiveSynthCmd {
-    NoteOn {
-        note: SidPreviewNote,
-        inst_id: u16,
-        velocity: f32,
-        is_6581: bool,
-        multispeed: i32,
-        auto_release_sec: f32,
-    },
     NotesOn {
         notes: [SidPreviewNote; 6],
         inst_ids: [u16; 6],
@@ -924,16 +744,6 @@ enum LiveSynthCmd {
 
 fn apply_live_synth_cmd(live_synth: &mut LiveSidSynth, cmd: LiveSynthCmd) {
     match cmd {
-        LiveSynthCmd::NoteOn {
-            note,
-            inst_id,
-            velocity,
-            is_6581,
-            multispeed,
-            auto_release_sec,
-        } => {
-            live_synth.note_on(&note, inst_id, velocity, is_6581, multispeed, auto_release_sec);
-        }
         LiveSynthCmd::NotesOn {
             notes,
             inst_ids,
@@ -998,25 +808,6 @@ static LIVE_RING: Lazy<Mutex<LiveRing>> = Lazy::new(|| {
         active: false,
     })
 });
-
-pub fn live_note_on(
-    note: &SidPreviewNote,
-    inst_id: u16,
-    velocity: f32,
-    is_6581: bool,
-    multispeed: i32,
-    auto_release_sec: f32,
-) {
-    ensure_audio_thread_started();
-    let _ = LIVE_CMD_CH.0.try_send(LiveSynthCmd::NoteOn {
-        note: *note,
-        inst_id,
-        velocity,
-        is_6581,
-        multispeed,
-        auto_release_sec,
-    });
-}
 
 pub fn live_notes_on(
     notes: &[SidPreviewNote],
@@ -1509,20 +1300,6 @@ pub fn load_pcm_buffer_with_voices(
 
 const PROGRESSIVE_CHUNK_SECONDS: usize = 2;
 
-#[derive(Clone)]
-struct PlannedSidNote {
-    note: SidPreviewNote,
-    voice_idx: usize,
-    start_frame: usize,
-}
-
-struct ActiveSidNote {
-    voice_idx: usize,
-    start_frame: usize,
-    end_frame: usize,
-    wav: Vec<f32>,
-}
-
 struct ProgressiveOutputState {
     total_frames: usize,
     fade_in: usize,
@@ -1672,17 +1449,6 @@ impl ProgressiveOutputState {
     }
 }
 
-struct SidChunkRenderState {
-    planned: Vec<PlannedSidNote>,
-    next_note_idx: usize,
-    active: Vec<ActiveSidNote>,
-    sr: u32,
-    is_6581: bool,
-    multispeed: i32,
-    stereo_mode: u8,
-    out: ProgressiveOutputState,
-}
-
 #[inline]
 fn soft_limit_sample(x: f32) -> f32 {
     let ax = x.abs();
@@ -1692,126 +1458,6 @@ fn soft_limit_sample(x: f32) -> f32 {
         let over = (ax - 0.90) / 0.10;
         let shaped = 0.90 + 0.10 * over.tanh();
         x.signum() * shaped
-    }
-}
-
-impl SidChunkRenderState {
-    fn render_chunk(
-        &mut self,
-        buf: &ProgressiveAudioBuffer,
-        chunk_start: usize,
-        chunk_end: usize,
-        cancel: &AtomicBool,
-    ) -> bool {
-        if cancel.load(Ordering::Acquire) {
-            return false;
-        }
-        let len = chunk_end.saturating_sub(chunk_start);
-        if len == 0 {
-            return true;
-        }
-
-        let start_idx = self.next_note_idx;
-        let mut end_idx = start_idx;
-        while end_idx < self.planned.len() && self.planned[end_idx].start_frame < chunk_end {
-            end_idx += 1;
-        }
-        self.next_note_idx = end_idx;
-
-        if end_idx > start_idx {
-            let sr = self.sr;
-            let is_6581 = self.is_6581;
-            let multispeed = self.multispeed;
-            let total_frames = self.out.total_frames;
-            let new_notes: Vec<ActiveSidNote> = self.planned[start_idx..end_idx]
-                .par_iter()
-                .filter_map(|pn| {
-                    if cancel.load(Ordering::Relaxed) {
-                        return None;
-                    }
-                    let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
-                    let f_opt = if pn.note.has_filter != 0 {
-                        Some(&pn.note.filter)
-                    } else {
-                        None
-                    };
-                    let dur = if pn.note.dur_sec.is_finite() {
-                        pn.note.dur_sec.max(0.02) as f64
-                    } else {
-                        0.02
-                    };
-                    let dyn_v = if pn.note.dyn_val.is_finite() {
-                        pn.note.dyn_val.clamp(0.05, 1.0) as f64
-                    } else {
-                        0.5
-                    };
-                    let (wav, _) = renderer.synthesize_genome(
-                        &pn.note.genome,
-                        pn.note.pitch,
-                        dur,
-                        dyn_v,
-                        1,
-                        f_opt,
-                        false,
-                    );
-                    let actual_end = pn.start_frame.saturating_add(wav.len()).min(total_frames);
-                    Some(ActiveSidNote {
-                        voice_idx: pn.voice_idx,
-                        start_frame: pn.start_frame,
-                        end_frame: actual_end,
-                        wav,
-                    })
-                })
-                .collect();
-            if cancel.load(Ordering::Acquire) {
-                return false;
-            }
-            self.active.extend(new_notes);
-        }
-
-        let mut chunk_pcm = vec![0.0_f32; len * 2];
-        let mut chunk_voice = self.out.alloc_voice_chunk(len);
-        let mut chunk_voice_mix = self.out.alloc_voice_chunk(len);
-
-        let active_voices = self
-            .out
-            .used_voices
-            .iter()
-            .rposition(|&u| u)
-            .map_or(0, |last| last + 1);
-        let n_sids = (active_voices.clamp(1, MAX_SCOPE_VOICES) + 2) / 3;
-        let preview_chip_scale = compute_chip_scale(n_sids, self.stereo_mode);
-        for an in &self.active {
-            let ov_start = an.start_frame.max(chunk_start);
-            let ov_end = an.end_frame.min(chunk_end);
-            if ov_start >= ov_end {
-                continue;
-            }
-            let (gl, gr) = vice_chip_gains(an.voice_idx, self.stereo_mode);
-            let has_v = an.voice_idx < MAX_SCOPE_VOICES && self.out.used_voices[an.voice_idx];
-            for f in ov_start..ov_end {
-                let s = an.wav[f - an.start_frame];
-                let local = f - chunk_start;
-                let scaled = s * preview_chip_scale;
-                chunk_pcm[local * 2] += scaled * gl;
-                chunk_pcm[local * 2 + 1] += scaled * gr;
-                if has_v {
-                    chunk_voice[an.voice_idx][local] += s;
-                    chunk_voice_mix[an.voice_idx][local] += scaled;
-                }
-            }
-        }
-
-        self.active.retain(|an| an.end_frame > chunk_end);
-        self.out.finalize_chunk(
-            buf,
-            chunk_start,
-            chunk_end,
-            &chunk_pcm,
-            &chunk_voice,
-            &chunk_voice_mix,
-            cancel,
-        )
     }
 }
 
@@ -1961,78 +1607,6 @@ where
 
     ensure_audio_thread_started();
     total_frames
-}
-
-/// Progressively renders a SID preview: renders the first ~2 seconds synchronously so playback
-/// can start immediately, then renders remaining ~2s chunks sequentially on a background thread
-/// while updating `buffered_frames`. Returns `total_frames`.
-pub fn load_sid_preview_voices_progressive(
-    notes: &[SidPreviewNote],
-    voice_indices: &[u8],
-    sample_rate: u32,
-    is_6581: bool,
-    multispeed: i32,
-) -> usize {
-    let sr = sample_rate.max(22050);
-    if notes.is_empty() {
-        return load_pcm_buffer(Vec::new(), sr);
-    }
-
-    let my_epoch = begin_progressive_player_session();
-    PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
-    let renderer = FastGt2SidRenderer::new(sr, is_6581, multispeed);
-    let mut planned = Vec::with_capacity(notes.len());
-    let mut used_voices = [false; MAX_SCOPE_VOICES];
-    let mut total_frames = 1usize;
-
-    for (idx, &n) in notes.iter().enumerate() {
-        let start_sec = if n.start_sec.is_finite() {
-            n.start_sec.max(0.0) as f64
-        } else {
-            0.0
-        };
-        let dur_sec = if n.dur_sec.is_finite() {
-            n.dur_sec.max(0.02) as f64
-        } else {
-            0.02
-        };
-        let start_frame = (start_sec * sr as f64).round() as usize;
-        let total_sec = dur_sec + 0.45;
-        let n_frames = ((total_sec * renderer.eff_fps).round() as usize).max(6);
-        let wav_len = n_frames * renderer.samples_per_frame;
-        let end_frame = start_frame.saturating_add(wav_len);
-        let v_idx = voice_indices.get(idx).copied().unwrap_or(0) as usize;
-        if v_idx < MAX_SCOPE_VOICES {
-            used_voices[v_idx] = true;
-        }
-        total_frames = total_frames.max(end_frame);
-        planned.push(PlannedSidNote {
-            note: n,
-            voice_idx: v_idx,
-            start_frame,
-        });
-    }
-
-    let Some(prog_buf) = alloc_progressive_buffer(sr, total_frames, used_voices, false) else {
-        return load_pcm_buffer(Vec::new(), sr);
-    };
-
-    planned.sort_by_key(|p| p.start_frame);
-
-    let mut state = SidChunkRenderState {
-        planned,
-        next_note_idx: 0,
-        active: Vec::new(),
-        sr,
-        is_6581,
-        multispeed,
-        stereo_mode: VICE_STEREO_MODE.load(Ordering::Relaxed),
-        out: ProgressiveOutputState::new(sr, total_frames, used_voices),
-    };
-
-    launch_progressive_render(sr, total_frames, my_epoch, prog_buf, move |buf, s, e, c| {
-        state.render_chunk(buf, s, e, c)
-    })
 }
 
 const GT2_NOTE_MIN: u8 = 0x60;
@@ -3122,34 +2696,51 @@ pub unsafe fn load_sid_preview_chips_progressive(song: &NativeTrackerPreviewSong
 
     let mut chip_6581 = [false; 3];
     if !song.chip_is_6581.is_null() {
-        let s = std::slice::from_raw_parts(song.chip_is_6581, n_sids);
+        let Some(s) = crate::slice_from_raw_checked(song.chip_is_6581, n_sids) else {
+            return load_pcm_buffer(Vec::new(), sr);
+        };
         for c in 0..n_sids {
             chip_6581[c] = s[c] != 0;
         }
     }
 
-    let row_times = std::slice::from_raw_parts(song.row_times, time_len);
-    let rows = std::slice::from_raw_parts(song.rows, total_cells);
+    let Some(row_times) = crate::slice_from_raw_checked(song.row_times, time_len) else {
+        return load_pcm_buffer(Vec::new(), sr);
+    };
+    let Some(rows) = crate::slice_from_raw_checked(song.rows, total_cells) else {
+        return load_pcm_buffer(Vec::new(), sr);
+    };
     let insts = if !song.insts.is_null() && song.num_insts > 0 {
-        std::slice::from_raw_parts(song.insts, song.num_insts)
+        let Some(s) = crate::slice_from_raw_checked(song.insts, song.num_insts) else {
+            return load_pcm_buffer(Vec::new(), sr);
+        };
+        s
     } else {
         &[]
     };
 
-    let table_pair = |l: *const u8, r: *const u8, len: usize| -> (&[u8], &[u8]) {
+    let table_pair = |l: *const u8, r: *const u8, len: usize| -> Option<(&[u8], &[u8])> {
         if !l.is_null() && !r.is_null() && len > 0 {
-            (
-                std::slice::from_raw_parts(l, len),
-                std::slice::from_raw_parts(r, len),
-            )
+            Some((
+                crate::slice_from_raw_checked(l, len)?,
+                crate::slice_from_raw_checked(r, len)?,
+            ))
         } else {
-            (&[], &[])
+            Some((&[], &[]))
         }
     };
-    let (wt_l, wt_r) = table_pair(song.wt_l, song.wt_r, song.wt_len);
-    let (pt_l, pt_r) = table_pair(song.pt_l, song.pt_r, song.pt_len);
-    let (ft_l, ft_r) = table_pair(song.ft_l, song.ft_r, song.ft_len);
-    let (st_l, st_r) = table_pair(song.st_l, song.st_r, song.st_len);
+    let Some((wt_l, wt_r)) = table_pair(song.wt_l, song.wt_r, song.wt_len) else {
+        return load_pcm_buffer(Vec::new(), sr);
+    };
+    let Some((pt_l, pt_r)) = table_pair(song.pt_l, song.pt_r, song.pt_len) else {
+        return load_pcm_buffer(Vec::new(), sr);
+    };
+    let Some((ft_l, ft_r)) = table_pair(song.ft_l, song.ft_r, song.ft_len) else {
+        return load_pcm_buffer(Vec::new(), sr);
+    };
+    let Some((st_l, st_r)) = table_pair(song.st_l, song.st_r, song.st_len) else {
+        return load_pcm_buffer(Vec::new(), sr);
+    };
 
     load_sid_preview_chips_progressive_slices(
         song.num_sids,
@@ -3882,23 +3473,84 @@ mod tests {
 
     use super::AudioTestGuard;
 
-    fn make_test_sid_note(start_sec: f32, dur_sec: f32, pitch: i32) -> SidPreviewNote {
-        SidPreviewNote {
-            start_sec,
-            dur_sec,
-            pitch,
-            dyn_val: 0.85,
-            genome: SidGenome {
+    struct TestChipSong {
+        chip_is_6581: [u8; 1],
+        row_times: Vec<f64>,
+        rows: Vec<NativeTrackerPreviewRow>,
+        insts: Vec<NativeTrackerPreviewInst>,
+        wt_l: Vec<u8>,
+        wt_r: Vec<u8>,
+        sr: u32,
+    }
+
+    impl TestChipSong {
+        fn new(sr: u32, total_rows: usize) -> Self {
+            let row_times: Vec<f64> = (0..=total_rows).map(|r| r as f64 * 0.5).collect();
+            let mut rows = vec![
+                NativeTrackerPreviewRow {
+                    note: 0,
+                    inst: 0,
+                    cmd: 0,
+                    data: 0,
+                };
+                3 * total_rows
+            ];
+            for r in 0..total_rows {
+                let ch = r % 3;
+                rows[ch * total_rows + r] = NativeTrackerPreviewRow {
+                    note: 0x60 + 48 + (r % 12) as u8,
+                    inst: 1,
+                    cmd: 0,
+                    data: 0,
+                };
+            }
+            let insts = vec![NativeTrackerPreviewInst {
                 ad: 0x18,
                 sr: 0xA6,
-                firstwave: 0x09,
-                gatetimer: 0x02,
-                wt_len: 1,
-                wt_wave: [0x21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                first_wave: 0x09,
+                gate_timer: 0x02,
+                wt_ptr: 1,
                 ..Default::default()
-            },
-            filter: FilterSpec::default(),
-            has_filter: 0,
+            }];
+            Self {
+                chip_is_6581: [0],
+                row_times,
+                rows,
+                insts,
+                wt_l: vec![0x21, 0xFF],
+                wt_r: vec![0x00, 0x00],
+                sr,
+            }
+        }
+
+        fn as_native(&self) -> NativeTrackerPreviewSong {
+            let total_rows = self.row_times.len() - 1;
+            NativeTrackerPreviewSong {
+                num_sids: 1,
+                multispeed: 1,
+                sample_rate: self.sr,
+                muted_voice_mask: 0,
+                is_ntsc: 0,
+                _pad0: 0,
+                chip_is_6581: self.chip_is_6581.as_ptr(),
+                total_rows,
+                row_times: self.row_times.as_ptr(),
+                rows: self.rows.as_ptr(),
+                insts: self.insts.as_ptr(),
+                num_insts: self.insts.len(),
+                wt_l: self.wt_l.as_ptr(),
+                wt_r: self.wt_r.as_ptr(),
+                wt_len: self.wt_l.len(),
+                pt_l: std::ptr::null(),
+                pt_r: std::ptr::null(),
+                pt_len: 0,
+                ft_l: std::ptr::null(),
+                ft_r: std::ptr::null(),
+                ft_len: 0,
+                st_l: std::ptr::null(),
+                st_r: std::ptr::null(),
+                st_len: 0,
+            }
         }
     }
 
@@ -3908,21 +3560,10 @@ mod tests {
 
         let sr = 22050_u32;
         // 6 seconds of notes (spanning 3 chunks of 2s each)
-        let notes: Vec<SidPreviewNote> = (0..12)
-            .map(|i| make_test_sid_note(i as f32 * 0.5, 0.4, 48 + (i % 12)))
-            .collect();
-        let voices: Vec<u8> = (0..notes.len()).map(|i| (i % 3) as u8).collect();
-
-        let total_frames = unsafe {
-            crate::chipforge_audio_load_sid_preview_voices_progressive(
-                notes.as_ptr(),
-                voices.as_ptr(),
-                notes.len(),
-                sr,
-                0,
-                1,
-            )
-        };
+        let test_song = TestChipSong::new(sr, 12);
+        let song = test_song.as_native();
+        let total_frames =
+            unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
         assert!(total_frames > (sr as usize) * 5, "expected >5s song, got {total_frames}");
 
         let initial_buffered = crate::chipforge_audio_buffered_frames();
@@ -4005,21 +3646,11 @@ mod tests {
         let _guard = AudioTestGuard::new(true);
 
         let sr = 22050_u32;
-        let long_notes: Vec<SidPreviewNote> = (0..40)
-            .map(|i| make_test_sid_note(i as f32 * 0.5, 0.45, 48 + (i % 12)))
-            .collect();
-        let voices: Vec<u8> = vec![0; long_notes.len()];
+        let test_song = TestChipSong::new(sr, 40);
+        let song = test_song.as_native();
 
-        let total1 = unsafe {
-            crate::chipforge_audio_load_sid_preview_voices_progressive(
-                long_notes.as_ptr(),
-                voices.as_ptr(),
-                long_notes.len(),
-                sr,
-                0,
-                1,
-            )
-        };
+        let total1 =
+            unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
         assert!(total1 > (sr as usize) * 10);
 
         // Stop immediately cancels & joins background render thread
@@ -4029,16 +3660,8 @@ mod tests {
         assert!(data_after_stop.is_render_done());
 
         // Reloading immediately cancels previous background job cleanly
-        let total2 = unsafe {
-            crate::chipforge_audio_load_sid_preview_voices_progressive(
-                long_notes.as_ptr(),
-                voices.as_ptr(),
-                long_notes.len(),
-                sr,
-                0,
-                1,
-            )
-        };
+        let total2 =
+            unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
         assert_eq!(total2, total1);
         // Static non-progressive load cancels background job and reports buffered_frames == total_frames
         let static_pcm = vec![0.1_f32; 2000 * 2];
@@ -5384,9 +5007,11 @@ mod tests {
         synth.set_sample_rate(44100);
         apply_live_synth_cmd(
             &mut synth,
-            LiveSynthCmd::NoteOn {
-                note,
-                inst_id: 4,
+            LiveSynthCmd::NotesOn {
+                notes: [note; 6],
+                inst_ids: [4; 6],
+                count: 1,
+                key_pitch: note.pitch,
                 velocity: 0.5,
                 is_6581: false,
                 multispeed: 1,

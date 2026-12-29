@@ -1,8 +1,18 @@
 #[cfg(test)]
 mod tests {
-    use crate::*;
-    use crate::loss::compute_patch_loss;
+    use crate::audio_player::{
+        self, render_midi_preview_pcm, stop_audio, MidiPreviewCtrl, MidiPreviewNote,
+    };
+    use crate::autotune::{
+        eval_filter_grid_parallel, optimize_instrument_sa, optimize_instrument_sa_ex,
+        refine_instrument_variants_ex, render_cross_sid_mix, trim_preroll_silence,
+        CrossSidVariantsResult, InstrumentVariantsResult, NoteSample, SearchOptions,
+    };
+    use crate::drums::Drum2SidResult;
+    use crate::loss::{compute_audio_features, compute_patch_loss, compute_patch_loss_ms, AudioFeatures};
+    use crate::sf2_synth::render_fallback_probe;
     use crate::sid_model::RESID_WAVETABLES;
+    use crate::*;
 
     #[test]
     fn test_version_and_wavetables() {
@@ -317,11 +327,15 @@ mod tests {
         assert!(midi_pcm.len() > 20000);
         assert!(midi_pcm.iter().any(|&v| v.abs() > 0.01));
 
-        let sid_notes = [SidPreviewNote {
-            start_sec: 0.0,
-            dur_sec: 0.25,
-            pitch: 60,
-            dyn_val: 0.9,
+        let tier = SidSequenceTier {
+            layer_offset: 0,
+            layer_count: 1,
+            voices_per_chip: 1,
+            target_chip: 0,
+            is_same_chip: 0,
+            _pad: 0,
+        };
+        let layer = SequenceLayerSpec {
             genome: SidGenome {
                 ad: 0x18,
                 sr: 0xA6,
@@ -332,18 +346,33 @@ mod tests {
                 ..Default::default()
             },
             filter: FilterSpec::default(),
-            has_filter: 0,
-        }];
-        let sid_pcm = render_sid_preview_pcm(&sid_notes, 44100, false, 1);
+            detune_cents: 0.0,
+            vol: 15,
+        };
+        let seq_note = SidSequenceNote {
+            start_sec: 0.0,
+            gate_sec: 0.25,
+            midi_pitch: 60,
+            velocity_dyn: 0.9,
+            channel: 0,
+            tier_index: 0,
+        };
+        let (sid_pcm, voices) = crate::sid_model::render_sidfont_sequence_stereo_with_voices(
+            &[tier],
+            &[layer],
+            &[seq_note],
+            0.70,
+            false,
+            1,
+            false,
+            44100,
+        );
         assert!(sid_pcm.len() > 20000);
         assert!(sid_pcm.iter().any(|&v| v.abs() > 0.01));
-
-        let (v_pcm, voices) = audio_player::render_sid_preview_pcm_with_voices(&sid_notes, &[2], 44100, false, 1);
-        assert_eq!(v_pcm.len(), sid_pcm.len());
-        assert_eq!(voices.len(), audio_player::MAX_SCOPE_VOICES);
-        assert!(voices[0].is_empty(), "unused voice 0 should not allocate");
-        assert!(!voices[2].is_empty(), "active voice 2 should have real samples");
-        assert!(voices[2].iter().any(|&s| s.abs() > 500), "voice 2 should contain audible waveform");
+        assert_eq!(voices.len(), 3);
+        assert!(!voices[0].is_empty(), "active voice 0 should have real samples");
+        assert!(voices[0].iter().any(|&s| s.abs() > 500), "voice 0 should contain audible waveform");
+        assert!(voices[1].iter().all(|&s| s == 0), "unused voice 1 should be silent");
     }
 
     #[test]
@@ -812,6 +841,143 @@ mod tests {
         assert_eq!(init1.to_bits(), init16.to_bits());
         assert_eq!(best1.to_bits(), best16.to_bits());
         assert_eq!(genome_to_hex(&g1), genome_to_hex(&g16));
+    }
+
+    #[test]
+    fn test_search_options_rejects_mismatched_struct_size() {
+        #[repr(C)]
+        struct OldSearchOptions16 {
+            struct_size: u32,
+            max_wt_rows: u8,
+            allow_wt_loop: u8,
+            allow_noise_chiff_crisp: u8,
+            enable_cmd_setad_setsr: u8,
+            enable_cmd_porta: u8,
+            enable_wave_alternation: u8,
+            wildcard_pct: u8,
+            restarts: u8,
+            population: u8,
+            parallel_restarts: u8,
+            sweep_counts_in_budget: u8,
+            polish_pct: u8,
+        }
+        #[repr(C)]
+        struct OldSearchOptions20 {
+            struct_size: u32,
+            max_wt_rows: u8,
+            allow_wt_loop: u8,
+            allow_noise_chiff_crisp: u8,
+            enable_cmd_setad_setsr: u8,
+            enable_cmd_porta: u8,
+            enable_wave_alternation: u8,
+            wildcard_pct: u8,
+            restarts: u8,
+            population: u8,
+            parallel_restarts: u8,
+            sweep_counts_in_budget: u8,
+            polish_pct: u8,
+            enable_onset_align: u8,
+            enable_analytical_seeds: u8,
+            enable_coord_polish: u8,
+            _trailing_pad_poison: u8,
+        }
+        assert_eq!(std::mem::size_of::<OldSearchOptions16>(), 16);
+        assert_eq!(std::mem::size_of::<OldSearchOptions20>(), 20);
+        assert_eq!(std::mem::size_of::<SearchOptions>(), 32);
+
+        let sr = 22050u32;
+        let gate = 0.70f32;
+        let wav = render_fallback_probe(&[0], 60, gate, gate + 0.25, sr, false);
+        let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 0.8 };
+        let seed_g = SidGenome {
+            ad: 0x19,
+            sr: 0xA8,
+            wt_len: 2,
+            wt_wave: [0x41, 0x21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ..SidGenome::default()
+        };
+        let old_opts = OldSearchOptions16 {
+            struct_size: 16,
+            max_wt_rows: 5,
+            allow_wt_loop: 0,
+            allow_noise_chiff_crisp: 0,
+            enable_cmd_setad_setsr: 0,
+            enable_cmd_porta: 0,
+            enable_wave_alternation: 0,
+            wildcard_pct: 0,
+            restarts: 3,
+            population: 1,
+            parallel_restarts: 0,
+            sweep_counts_in_budget: 1,
+            polish_pct: 25,
+        };
+        let old_opts_20 = OldSearchOptions20 {
+            struct_size: 20,
+            max_wt_rows: 5,
+            allow_wt_loop: 0,
+            allow_noise_chiff_crisp: 0,
+            enable_cmd_setad_setsr: 0,
+            enable_cmd_porta: 0,
+            enable_wave_alternation: 0,
+            wildcard_pct: 0,
+            restarts: 3,
+            population: 1,
+            parallel_restarts: 0,
+            sweep_counts_in_budget: 1,
+            polish_pct: 25,
+            enable_onset_align: 0,
+            enable_analytical_seeds: 0,
+            enable_coord_polish: 0,
+            _trailing_pad_poison: 0xA5,
+        };
+        let exact_opts = SearchOptions::default();
+
+        let ptrs = [wav.as_ptr()];
+        let lens = [wav.len()];
+        let mut g_null = SidGenome::default();
+        let mut g_exact = SidGenome::default();
+        let mut g_bad = SidGenome::default();
+        let mut init_null = 0.0f32;
+        let mut best_null = 0.0f32;
+        let mut init_exact = 0.0f32;
+        let mut best_exact = 0.0f32;
+
+        unsafe {
+            assert_eq!(
+                chipforge_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_null, &mut init_null, &mut best_null, std::ptr::null()
+                ),
+                0
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_exact, &mut init_exact, &mut best_exact,
+                    &exact_opts
+                ),
+                0
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_bad, std::ptr::null_mut(), std::ptr::null_mut(),
+                    &old_opts as *const OldSearchOptions16 as *const SearchOptions
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_bad, std::ptr::null_mut(), std::ptr::null_mut(),
+                    &old_opts_20 as *const OldSearchOptions20 as *const SearchOptions
+                ),
+                -1
+            );
+        }
+        assert_eq!(init_null.to_bits(), init_exact.to_bits());
+        assert_eq!(best_null.to_bits(), best_exact.to_bits());
+        assert_eq!(genome_to_hex(&g_null), genome_to_hex(&g_exact));
     }
 
     #[test]
@@ -2027,7 +2193,7 @@ mod tests {
         let detunes_in = [0.0f32, 6.0f32];
         let vols_in = [15u8, 6u8];
         let req_len = unsafe {
-            chipforge_render_cross_sid_note(
+            chipforge_render_cross_sid_note_exact(
                 genomes_in.as_ptr(),
                 filters_in.as_ptr(),
                 detunes_in.as_ptr(),
@@ -2035,6 +2201,7 @@ mod tests {
                 2,
                 sample.midi_pitch,
                 sample.gate_sec,
+                0.0,
                 sample.velocity_dyn,
                 sr,
                 0,
@@ -2047,7 +2214,7 @@ mod tests {
         assert!(req_len > 0);
         let mut ref_wav = vec![0.0f32; req_len];
         let written = unsafe {
-            chipforge_render_cross_sid_note(
+            chipforge_render_cross_sid_note_exact(
                 genomes_in.as_ptr(),
                 filters_in.as_ptr(),
                 detunes_in.as_ptr(),
@@ -2055,6 +2222,7 @@ mod tests {
                 2,
                 sample.midi_pitch,
                 sample.gate_sec,
+                0.0,
                 sample.velocity_dyn,
                 sr,
                 0,

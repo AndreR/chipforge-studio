@@ -8209,6 +8209,246 @@ pub fn refine_cross_sid_mod_variants_ex(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
+fn rescore_cross_sid_48k_volumes(
+    res: &mut CrossSidVariantsResult,
+    base_g1: &SidGenome,
+    f1: &FilterSpec,
+    samp_slice: &[NoteSample],
+    ref_feats_full: &[AudioFeatures],
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    brightness: f32,
+    search_opts: &SearchOptions,
+) {
+    let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+    let aa_full = search_opts.enable_aa_decimation != 0;
+    let use_par_full = should_use_rayon(search_opts.max_inner_threads);
+    let base_1v_full = eval_single_genome_ms_ex_with_fine_am(
+        base_g1,
+        samp_slice,
+        ref_feats_full,
+        active_filter_opt(f1),
+        1,
+        multispeed,
+        brightness,
+        &renderer_full,
+        aa_full,
+        false,
+    );
+    if res.has_cross_2v != 0 {
+        let cur_v1 = res.cross_2v_layer_vol[1].clamp(1, 15);
+        let mut cand_v1s = Vec::with_capacity(5);
+        for v in [
+            cur_v1,
+            (cur_v1 as i32 - 3).clamp(1, 15) as u8,
+            (cur_v1 as i32 + 3).clamp(1, 15) as u8,
+            15u8,
+            8u8,
+        ] {
+            if !cand_v1s.contains(&v) {
+                cand_v1s.push(v);
+            }
+        }
+        let tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> = cand_v1s
+            .iter()
+            .map(|&v1| {
+                (
+                    vec![
+                        (
+                            &res.cross_2v_genomes[0],
+                            active_filter_opt(&res.cross_2v_filters[0]),
+                            res.cross_2v_detune_cents[0],
+                            res.cross_2v_layer_vol[0],
+                        ),
+                        (
+                            &res.cross_2v_genomes[1],
+                            active_filter_opt(&res.cross_2v_filters[1]),
+                            res.cross_2v_detune_cents[1],
+                            v1,
+                        ),
+                    ],
+                    1,
+                )
+            })
+            .collect();
+        let losses2 = eval_cross_sid_tiers_batch_ms_ex(
+            &tier_specs,
+            samp_slice,
+            ref_feats_full,
+            multispeed,
+            brightness,
+            &renderer_full,
+            aa_full,
+            use_par_full,
+        );
+        let mut best_l2 = f32::INFINITY;
+        let mut best_v1 = cur_v1;
+        for (&v1, l) in cand_v1s.iter().zip(losses2.into_iter()) {
+            if l.is_finite() && l > 0.0 && l < best_l2 {
+                best_l2 = l;
+                best_v1 = v1;
+            }
+        }
+        res.cross_2v_loss = best_l2;
+        res.cross_2v_layer_vol[1] = best_v1;
+        if res.cross_2v_loss >= base_1v_full {
+            res.has_cross_2v = 0;
+            res.cross_2v_loss = base_1v_full;
+        }
+    } else {
+        res.cross_2v_loss = base_1v_full;
+    }
+
+    let best_pre3_full = base_1v_full.min(res.cross_2v_loss);
+    if res.has_cross_3v != 0 {
+        let cur_v1 = res.cross_3v_layer_vol[1].clamp(1, 15);
+        let cur_v2 = res.cross_3v_layer_vol[2].clamp(1, 15);
+        let mut vol_pairs: Vec<(u8, u8)> = Vec::with_capacity(9);
+        for v2 in [
+            cur_v2,
+            (cur_v2 as i32 - 3).clamp(1, 15) as u8,
+            (cur_v2 as i32 + 3).clamp(1, 15) as u8,
+            15u8,
+            8u8,
+        ] {
+            if !vol_pairs.contains(&(cur_v1, v2)) {
+                vol_pairs.push((cur_v1, v2));
+            }
+        }
+        for v1 in [
+            (cur_v1 as i32 - 3).clamp(1, 15) as u8,
+            (cur_v1 as i32 + 3).clamp(1, 15) as u8,
+            15u8,
+            8u8,
+        ] {
+            if !vol_pairs.contains(&(v1, cur_v2)) {
+                vol_pairs.push((v1, cur_v2));
+            }
+        }
+        let tier_specs: Vec<(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)> = vol_pairs
+            .iter()
+            .map(|&(v1, v2)| {
+                (
+                    vec![
+                        (
+                            &res.cross_3v_genomes[0],
+                            active_filter_opt(&res.cross_3v_filters[0]),
+                            res.cross_3v_detune_cents[0],
+                            res.cross_3v_layer_vol[0],
+                        ),
+                        (
+                            &res.cross_3v_genomes[1],
+                            active_filter_opt(&res.cross_3v_filters[1]),
+                            res.cross_3v_detune_cents[1],
+                            v1,
+                        ),
+                        (
+                            &res.cross_3v_genomes[2],
+                            active_filter_opt(&res.cross_3v_filters[2]),
+                            res.cross_3v_detune_cents[2],
+                            v2,
+                        ),
+                    ],
+                    1,
+                )
+            })
+            .collect();
+        let losses3 = eval_cross_sid_tiers_batch_ms_ex(
+            &tier_specs,
+            samp_slice,
+            ref_feats_full,
+            multispeed,
+            brightness,
+            &renderer_full,
+            aa_full,
+            use_par_full,
+        );
+        let mut best_l3 = f32::INFINITY;
+        let mut best_vp = (cur_v1, cur_v2);
+        for (&vp, l) in vol_pairs.iter().zip(losses3.into_iter()) {
+            if l.is_finite() && l > 0.0 && l < best_l3 {
+                best_l3 = l;
+                best_vp = vp;
+            }
+        }
+        res.cross_3v_loss = best_l3;
+        res.cross_3v_layer_vol[1] = best_vp.0;
+        res.cross_3v_layer_vol[2] = best_vp.1;
+        if res.cross_3v_loss >= best_pre3_full {
+            res.has_cross_3v = 0;
+            res.cross_3v_loss = best_pre3_full;
+        }
+    } else {
+        res.cross_3v_loss = best_pre3_full;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refine_cross_sid_variants_with_buckets_and_48k_polish(
+    base_g1: &SidGenome,
+    f1: &FilterSpec,
+    trimmed_refs: &[(&[f32], f64)],
+    samp_slice: &[NoteSample],
+    ref_feats_full: &[AudioFeatures],
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    brightness: f32,
+    search_opts: &SearchOptions,
+    extra_1v: &[(SidGenome, FilterSpec)],
+    extra_2v: &[(SidGenome, FilterSpec, SidGenome, FilterSpec, u8)],
+    extra_3v: &[(SidGenome, FilterSpec, SidGenome, FilterSpec, SidGenome, FilterSpec, u8, u8)],
+) -> CrossSidVariantsResult {
+    if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+        let (half_sr, ref_feats_half) =
+            prepare_half_rate_refs(trimmed_refs, samp_slice, sample_rate);
+        let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581, multispeed);
+        let mut res = refine_cross_sid_variants_with_buckets_ex(
+            base_g1,
+            f1,
+            samp_slice,
+            &ref_feats_half,
+            multispeed,
+            brightness,
+            &renderer_half,
+            search_opts,
+            extra_1v,
+            extra_2v,
+            extra_3v,
+        );
+        rescore_cross_sid_48k_volumes(
+            &mut res,
+            base_g1,
+            f1,
+            samp_slice,
+            ref_feats_full,
+            sample_rate,
+            is_6581,
+            multispeed,
+            brightness,
+            search_opts,
+        );
+        res
+    } else {
+        let renderer = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+        refine_cross_sid_variants_with_buckets_ex(
+            base_g1,
+            f1,
+            samp_slice,
+            ref_feats_full,
+            multispeed,
+            brightness,
+            &renderer,
+            search_opts,
+            extra_1v,
+            extra_2v,
+            extra_3v,
+        )
+    }
+}
+
 #[cfg(test)]
 mod mod_variant_tests {
     use super::*;

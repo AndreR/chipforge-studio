@@ -4404,3 +4404,168 @@ pub fn polish_ringmod_seeds_ex(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refine_instrument_variants_with_48k_polish(
+    dry_g: &SidGenome,
+    trimmed_refs: &[(&[f32], f64)],
+    samp_slice: &[NoteSample],
+    ref_feats_full: &[AudioFeatures],
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    brightness: f32,
+    search_opts: &SearchOptions,
+) -> InstrumentVariantsResult {
+    if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+        let (half_sr, ref_feats_half) =
+            prepare_half_rate_refs(trimmed_refs, samp_slice, sample_rate);
+        let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581, multispeed);
+        let mut res = refine_instrument_variants_ex(
+            dry_g,
+            samp_slice,
+            &ref_feats_half,
+            multispeed,
+            brightness,
+            &renderer_half,
+            search_opts,
+        );
+
+        let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+        let aa_full = search_opts.enable_aa_decimation != 0;
+        let rescore = |g: &SidGenome, f_opt: Option<&FilterSpec>, vm: i32| -> f32 {
+            eval_single_genome_ms_ex(
+                g,
+                samp_slice,
+                ref_feats_full,
+                f_opt,
+                vm,
+                multispeed,
+                brightness,
+                &renderer_full,
+                aa_full,
+                false,
+            )
+        };
+        let raw_dry_l = rescore(dry_g, None, 1);
+        res.dry_1v_loss = if raw_dry_l.is_finite() && raw_dry_l > 0.0 {
+            raw_dry_l
+        } else {
+            f32::INFINITY
+        };
+        if res.has_filtered_1v != 0 {
+            res.filtered_1v_loss = rescore(
+                &res.filtered_1v_genome,
+                active_filter_opt(&res.filtered_1v_filter),
+                1,
+            );
+            if !res.filtered_1v_loss.is_finite()
+                || res.filtered_1v_loss <= 0.0
+                || res.filtered_1v_loss >= res.dry_1v_loss
+            {
+                res.has_filtered_1v = 0;
+                res.filtered_1v_loss = res.dry_1v_loss;
+                res.filtered_1v_genome = *dry_g;
+                res.filtered_1v_filter = FilterSpec::default();
+            }
+        } else {
+            res.filtered_1v_loss = res.dry_1v_loss;
+        }
+        let best_1v_full = res.dry_1v_loss.min(res.filtered_1v_loss);
+        if res.has_rm_cand != 0 {
+            res.rm_cand_loss =
+                rescore(&res.rm_cand_genome, active_filter_opt(&res.rm_cand_filter), 1);
+        }
+        if res.has_2v != 0 {
+            let vm2 = if res.v2_is_ringmod != 0 { 1 } else { 2 };
+            res.v2_loss = rescore(&res.v2_genome, active_filter_opt(&res.v2_filter), vm2);
+            if !res.v2_loss.is_finite() || res.v2_loss <= 0.0 || res.v2_loss >= best_1v_full {
+                res.has_2v = 0;
+                res.v2_loss = best_1v_full;
+            }
+        } else {
+            res.v2_loss = best_1v_full;
+        }
+        let best_2v_full = best_1v_full.min(res.v2_loss);
+        if res.has_3v != 0 {
+            res.v3_loss = rescore(&res.v3_genome, active_filter_opt(&res.v3_filter), 3);
+            if !res.v3_loss.is_finite() || res.v3_loss <= 0.0 || res.v3_loss >= best_2v_full {
+                res.has_3v = 0;
+                res.v3_loss = best_2v_full;
+            }
+        } else {
+            res.v3_loss = best_2v_full;
+        }
+        res
+    } else {
+        let renderer = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+        refine_instrument_variants_ex(
+            dry_g,
+            samp_slice,
+            ref_feats_full,
+            multispeed,
+            brightness,
+            &renderer,
+            search_opts,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refine_filtered_1v_with_48k_polish(
+    dry_g: &SidGenome,
+    trimmed_refs: &[(&[f32], f64)],
+    samp_slice: &[NoteSample],
+    ref_feats_full: &[AudioFeatures],
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    brightness: f32,
+    search_opts: &SearchOptions,
+) -> (bool, SidGenome, FilterSpec, f32) {
+    let (has_f, fg, ff, fl) = if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+        let (half_sr, ref_feats_half) =
+            prepare_half_rate_refs(trimmed_refs, samp_slice, sample_rate);
+        let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581, multispeed);
+        let (has_half, best_fg, best_ff, _half_loss) = refine_filtered_1v_ex(
+            dry_g,
+            samp_slice,
+            &ref_feats_half,
+            multispeed,
+            brightness,
+            &renderer_half,
+            search_opts,
+        );
+        if has_half && best_ff.filt_enabled != 0 {
+            let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+            let aa_full = search_opts.enable_aa_decimation != 0;
+            let full_loss = eval_single_genome_ms_ex(
+                &best_fg,
+                samp_slice,
+                ref_feats_full,
+                active_filter_opt(&best_ff),
+                1,
+                multispeed,
+                brightness,
+                &renderer_full,
+                aa_full,
+                false,
+            );
+            (full_loss.is_finite(), best_fg, best_ff, full_loss)
+        } else {
+            (false, *dry_g, FilterSpec::default(), f32::INFINITY)
+        }
+    } else {
+        let renderer = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+        refine_filtered_1v_ex(
+            dry_g,
+            samp_slice,
+            ref_feats_full,
+            multispeed,
+            brightness,
+            &renderer,
+            search_opts,
+        )
+    };
+    (has_f && fl.is_finite() && fl > 0.0, fg, ff, fl)
+}
+

@@ -109,41 +109,14 @@ public static class BenchP2Command
         return cache;
     }
 
-    private static unsafe float EvalLossAtRate(
+    private static float EvalLossAtRate(
         float[][] refs,
         NativeNoteSample[] samples,
         NativeSidGenome genome,
         NativeFilterSpec filter,
         uint sampleRate,
-        bool is6581)
-    {
-        int n = refs.Length;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
-        {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refs[i].Length;
-            }
-            fixed (float** pp = ptrs)
-            fixed (nuint* pl = lens)
-            fixed (NativeNoteSample* ps = samples)
-            {
-                return NativeDsp.chipforge_eval_loss(
-                    pp, pl, ps, (nuint)n, in genome, in filter,
-                    sampleRate, is6581 ? (byte)1 : (byte)0, 1, 1, 0f);
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-                if (handles[i].IsAllocated) handles[i].Free();
-        }
-    }
+        bool is6581) =>
+        EvalLossExAtRate(refs, samples, genome, filter, sampleRate, is6581, false, false);
 
     private static unsafe float EvalLossExAtRate(
         float[][] refs,
