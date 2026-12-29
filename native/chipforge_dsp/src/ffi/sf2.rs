@@ -8,7 +8,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::panic::AssertUnwindSafe;
 
-unsafe fn render_sf2_probe_internal(
+struct Sf2ProbeInternalArgs {
     sf2_path: *const c_char,
     progs: *const i32,
     num_progs: usize,
@@ -20,7 +20,22 @@ unsafe fn render_sf2_probe_internal(
     velocity: u8,
     out_buf: *mut f32,
     out_len: usize,
-) -> usize {
+}
+
+unsafe fn render_sf2_probe_internal(args: Sf2ProbeInternalArgs) -> usize {
+    let Sf2ProbeInternalArgs {
+        sf2_path,
+        progs,
+        num_progs,
+        midi_pitch,
+        gate_sec,
+        total_sec,
+        sample_rate,
+        is_perc,
+        velocity,
+        out_buf,
+        out_len,
+    } = args;
     if out_buf.is_null() || out_len == 0 {
         return sanitize_probe_durations(gate_sec, total_sec, sample_rate.max(8000)).0;
     }
@@ -89,6 +104,12 @@ unsafe fn render_sf2_probe_internal(
 /// Renders a probe note via `rustysynth` from `sf2_path`, or falls back to a deterministic
 /// synthetic probe if `sf2_path` is null/empty or fails to load (velocity 96 melodic / 100 perc).
 /// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+///
+/// # Safety
+///
+/// - `sf2_path`, if non-null, must point to a valid NUL-terminated C string.
+/// - `progs`, if `num_progs > 0`, must be valid for reading `num_progs` `i32` program numbers.
+/// - `out_buf`, if non-null and `out_len > 0`, must be valid for writing `out_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_render_sf2_probe(
     sf2_path: *const c_char,
@@ -106,7 +127,7 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe(
         0,
         AssertUnwindSafe(|| {
             let vel = if is_perc != 0 { 100 } else { 96 };
-            render_sf2_probe_internal(
+            render_sf2_probe_internal(Sf2ProbeInternalArgs {
                 sf2_path,
                 progs,
                 num_progs,
@@ -115,15 +136,21 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe(
                 total_sec,
                 sample_rate,
                 is_perc,
-                vel,
+                velocity: vel,
                 out_buf,
                 out_len,
-            )
+            })
         }),
     )
 }
 
 /// Velocity-aware variant of `chipforge_render_sf2_probe` taking an explicit MIDI velocity (`1..=127`).
+///
+/// # Safety
+///
+/// - `sf2_path`, if non-null, must point to a valid NUL-terminated C string.
+/// - `progs`, if `num_progs > 0`, must be valid for reading `num_progs` `i32` program numbers.
+/// - `out_buf`, if non-null and `out_len > 0`, must be valid for writing `out_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_render_sf2_probe_vel(
     sf2_path: *const c_char,
@@ -141,7 +168,7 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe_vel(
     ffi_guard(
         0,
         AssertUnwindSafe(|| {
-            render_sf2_probe_internal(
+            render_sf2_probe_internal(Sf2ProbeInternalArgs {
                 sf2_path,
                 progs,
                 num_progs,
@@ -153,7 +180,7 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe_vel(
                 velocity,
                 out_buf,
                 out_len,
-            )
+            })
         }),
     )
 }
@@ -161,6 +188,12 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe_vel(
 /// Unnormalized SF2 probe with explicit MIDI velocity (`1..=127`), CC7 (`0..=127`), and CC11 (`0..=127`).
 /// Preserves intrinsic SoundFont preset gain for song-level loudness calibration.
 /// Returns `0` when `sf2_path` is null/empty or fails to load (never fabricates a synthetic fallback).
+///
+/// # Safety
+///
+/// - `sf2_path`, if non-null, must point to a valid NUL-terminated C string.
+/// - `progs`, if `num_progs > 0`, must be valid for reading `num_progs` `i32` program numbers.
+/// - `out_buf`, if non-null and `out_len > 0`, must be valid for writing `out_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_render_sf2_probe_raw(
     sf2_path: *const c_char,
@@ -227,6 +260,12 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe_raw(
 /// isolated synthesizer instance, sums with layer weights, and peak-normalizes. Falls back to a
 /// weighted deterministic synthetic probe if `sf2_path` is null/empty or fails to load.
 /// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+///
+/// # Safety
+///
+/// - `sf2_path`, if non-null, must point to a valid NUL-terminated C string.
+/// - `layers`, if `num_layers > 0`, must be valid for reading `num_layers` `Sf2MixLayer` values.
+/// - `out_buf`, if non-null and `out_len > 0`, must be valid for writing `out_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_render_sf2_combo_probe(
     sf2_path: *const c_char,
@@ -354,6 +393,10 @@ pub unsafe extern "C" fn chipforge_render_sf2_combo_probe(
 
 /// Queries a deterministic FNV-1a hash of a bank-128 percussion kit note's SF2 sample/zone data.
 /// Returns `0` when the preset/note is missing or `sf2_path` cannot be loaded.
+///
+/// # Safety
+///
+/// - `sf2_path`, if non-null, must point to a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_get_sf2_drum_note_hash(
     sf2_path: *const c_char,
@@ -376,6 +419,11 @@ pub unsafe extern "C" fn chipforge_get_sf2_drum_note_hash(
 
 /// Queries the playable MIDI key range `(min_key, max_key)` for a bank-0 GM program in `sf2_path`.
 /// Returns `1` on success (writing `*out_min_key` and `*out_max_key`), or `0` on failure.
+///
+/// # Safety
+///
+/// - `sf2_path`, if non-null, must point to a valid NUL-terminated C string.
+/// - `out_min_key` and `out_max_key` must be non-null, aligned, and valid for writing one `i32`.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_get_sf2_program_keyrange(
     sf2_path: *const c_char,

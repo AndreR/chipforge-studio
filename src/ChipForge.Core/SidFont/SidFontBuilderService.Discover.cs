@@ -44,6 +44,7 @@ public sealed partial class SidFontBuilderService
             options.OutputPath,
             options.DiscoverBucketCapacity,
             options.DiscoverBucketTarget);
+        var probeCache = new Sf2ProbeCache(Sf2ProbeCacheMaxEntries);
 
         // Build target signatures grouped by (anchorPitchBucket, duration) so each program is discovered
         // at its own playable register pitch while still sharing GPU synthesis batches in 3-semitone buckets.
@@ -119,7 +120,7 @@ public sealed partial class SidFontBuilderService
                             "hard" => 127,
                             _ => 96,
                         };
-                        float[] wav = RenderSf2Probe(options.Sf2Path, [prog], anchorPitch, gateSec, totalSec, sampleRate, isPerc: false, midiVel);
+                        float[] wav = RenderSf2Probe(options.Sf2Path, [prog], anchorPitch, gateSec, totalSec, sampleRate, isPerc: false, midiVel, probeCache);
                         if (IsWavSilent(wav))
                         {
                             silentSkipped++;
@@ -187,7 +188,7 @@ public sealed partial class SidFontBuilderService
                             "hard" => 127,
                             _ => 96,
                         };
-                        float[] wav = RenderSf2ComboProbe(options.Sf2Path, comboLayers, anchorPitch, gateSec, totalSec, sampleRate, midiVel);
+                        float[] wav = RenderSf2ComboProbe(options.Sf2Path, comboLayers, anchorPitch, gateSec, totalSec, sampleRate, midiVel, probeCache);
                         if (IsWavSilent(wav))
                         {
                             silentSkipped++;
@@ -236,7 +237,7 @@ public sealed partial class SidFontBuilderService
             // Extract proxy ERB signature over the same fixed 0.32s window used by
             // DiscoverDrumScoreBatch / DiscoverGreenfield2v3vBatch; EvaluateBucketTrueLoss
             // switches to RenderDynamicDrumProbe (0.32..1.25s) for true loss evaluation.
-            float[] wav = RenderSf2Probe(options.Sf2Path, [0], note, 0.14f, 0.32f, sampleRate, isPerc: true);
+            float[] wav = RenderSf2Probe(options.Sf2Path, [0], note, 0.14f, 0.32f, sampleRate, isPerc: true, probeCache: probeCache);
             if (IsWavSilent(wav))
             {
                 silentSkipped++;
@@ -378,7 +379,7 @@ public sealed partial class SidFontBuilderService
                 foreach (var slot in slots)
                 {
                     if (store.IsBucketFull(slot.BucketKey))
-                        EvaluateBucketTrueLoss(store, slot, trueEvalRate, is6581, multispeed, options.Sf2Path);
+                        EvaluateBucketTrueLoss(store, slot, trueEvalRate, is6581, multispeed, options.Sf2Path, probeCache);
                 }
 
                 // Throttle UI updates to every ~2.0 seconds so GPU throughput isn't slowed down
@@ -469,7 +470,7 @@ public sealed partial class SidFontBuilderService
                 foreach (var slot in drumSlots)
                 {
                     if (store.IsBucketFull(slot.BucketKey))
-                        EvaluateBucketTrueLoss(store, slot, trueEvalRate, is6581, multispeed, options.Sf2Path);
+                        EvaluateBucketTrueLoss(store, slot, trueEvalRate, is6581, multispeed, options.Sf2Path, probeCache);
                 }
 
                 if (round % 16 == 0 || round == maxBatchesPerReg - 1)
@@ -508,7 +509,7 @@ public sealed partial class SidFontBuilderService
             if (ct.IsCancellationRequested)
                 break;
             if (slotByBucket.TryGetValue(pk, out var pslot))
-                EvaluateBucketTrueLoss(store, pslot, trueEvalRate, is6581, multispeed, options.Sf2Path);
+                EvaluateBucketTrueLoss(store, pslot, trueEvalRate, is6581, multispeed, options.Sf2Path, probeCache);
             else
                 OnLog?.Invoke($"[sidfont-discover] Bucket {pk}: no target slot in this run, true-loss skipped (bucket {evalDone + 1}/{pendingKeys.Count}).");
             if (++evalDone % 50 == 0)
@@ -555,7 +556,8 @@ public sealed partial class SidFontBuilderService
         uint sampleRate,
         bool is6581,
         int multispeed,
-        string sf2Path)
+        string sf2Path,
+        Sf2ProbeCache probeCache)
     {
         if (slot.Pitches is not { Length: > 0 } pitches)
         {
@@ -576,10 +578,10 @@ public sealed partial class SidFontBuilderService
         {
             samples[k] = new NativeNoteSample { MidiPitch = pitches[k], GateSec = slot.GateSec, VelocityDyn = dyn };
             refs[k] = slot.IsPerc
-                ? RenderDynamicDrumProbe(sf2Path, pitches[k], sampleRate, gateSec: slot.GateSec)
+                ? RenderDynamicDrumProbe(sf2Path, pitches[k], sampleRate, gateSec: slot.GateSec, drumKit: 0, probeCache: probeCache)
                 : slot.ComboLayers is { Count: >= 2 } layers
-                    ? RenderSf2ComboProbe(sf2Path, layers, pitches[k], slot.GateSec, melodicTotalSec, sampleRate, slot.MidiVel)
-                    : RenderSf2Probe(sf2Path, [slot.Program], pitches[k], slot.GateSec, melodicTotalSec, sampleRate, isPerc: false, slot.MidiVel);
+                    ? RenderSf2ComboProbe(sf2Path, layers, pitches[k], slot.GateSec, melodicTotalSec, sampleRate, slot.MidiVel, probeCache)
+                    : RenderSf2Probe(sf2Path, [slot.Program], pitches[k], slot.GateSec, melodicTotalSec, sampleRate, isPerc: false, slot.MidiVel, probeCache);
             if (!IsWavSilent(refs[k]))
                 anyAudible = true;
         }

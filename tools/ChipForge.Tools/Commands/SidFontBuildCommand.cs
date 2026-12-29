@@ -16,6 +16,40 @@ public static class SidFontBuildCommand
 
     public static int Run(string[] args)
     {
+        SidFontBuildOptions? options = TryParseOptions(args, out int errorExitCode);
+        if (options is null)
+            return errorExitCode;
+
+        var service = new SidFontBuilderService();
+        var consoleSync = new Lock();
+        var activeTimer = Stopwatch.StartNew();
+        var activeInterval = TimeSpan.FromSeconds(15);
+
+        service.OnLog += msg =>
+        {
+            lock (consoleSync)
+                Console.WriteLine(msg);
+        };
+        service.OnProgress += snap =>
+        {
+            lock (consoleSync)
+            {
+                if (activeTimer.Elapsed >= activeInterval && snap.ActiveWorkers.Count > 0)
+                {
+                    string summary = string.Join(" ", snap.ActiveWorkers.Select(SidFontBuilderService.FormatActiveWorker));
+                    Console.WriteLine($"Active({snap.ActiveWorkers.Count}): {summary}");
+                    activeTimer.Restart();
+                }
+            }
+        };
+
+        SidFontBuildSummary result = service.RunAsync(options).GetAwaiter().GetResult();
+        return result.Cancelled ? 1 : 0;
+    }
+
+    internal static SidFontBuildOptions? TryParseOptions(string[] args, out int errorExitCode)
+    {
+        errorExitCode = 0;
         var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "resume", "cross-sid", "same-chip-mv", "mv-only", "compact", "improve", "legato", "reevaluate",
@@ -26,7 +60,8 @@ public static class SidFontBuildCommand
         if (string.IsNullOrWhiteSpace(outPath))
         {
             Console.Error.WriteLine("Error: --out <file.sidfont> is required.");
-            return 1;
+            errorExitCode = 1;
+            return null;
         }
 
         string sf2Path = ap.GetString("sf2", GmBankCommand.DefaultSf2)!;
@@ -35,15 +70,34 @@ public static class SidFontBuildCommand
             Console.Error.WriteLine(string.IsNullOrWhiteSpace(sf2Path)
                 ? "Error: --sf2 <file.sf2> is required."
                 : $"Error: SoundFont not found: '{sf2Path}'");
-            return 1;
+            errorExitCode = 1;
+            return null;
         }
 
-        string modelArg = ap.GetString("model", "8580")!;
-        string modelNorm = string.Equals(modelArg, "6581", StringComparison.OrdinalIgnoreCase) ? "6581" : "8580";
+        string? profileArg = ap.GetString("profile");
+        string? modelOpt = ap.GetString("model");
+        string? msOpt = ap.GetString("multispeed");
 
-        int multispeed = ap.GetInt("multispeed", 1);
+        string modelNorm = string.Equals(modelOpt ?? "8580", "6581", StringComparison.OrdinalIgnoreCase) ? "6581" : "8580";
+        int multispeed = msOpt is not null ? ap.GetInt("multispeed", 1) : 1;
         if (multispeed is not (1 or 2 or 4))
             throw new ArgumentException($"Invalid --multispeed '{multispeed}'. Expected 1|2|4.");
+
+        if (!string.IsNullOrWhiteSpace(profileArg))
+        {
+            profileArg = profileArg.Trim().ToLowerInvariant();
+            if (!SidFontManifest.IsValidProfileKey(profileArg))
+                throw new ArgumentException($"Invalid --profile '{profileArg}'.");
+            var (profChip, profMs) = SidFontManifest.ParseProfileKey(profileArg);
+            if (profMs is not (1 or 2 or 4))
+                throw new ArgumentException($"Invalid multispeed '{profMs}' in --profile '{profileArg}'. Expected 1|2|4.");
+            if (modelOpt is not null && !string.Equals(modelNorm, profChip, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"Conflicting --model '{modelNorm}' and --profile '{profileArg}'.");
+            if (msOpt is not null && multispeed != profMs)
+                throw new ArgumentException($"Conflicting --multispeed '{multispeed}' and --profile '{profileArg}'.");
+            modelNorm = string.Equals(profChip, "6581", StringComparison.OrdinalIgnoreCase) ? "6581" : "8580";
+            multispeed = profMs;
+        }
 
         string? effortArg = ap.GetString("effort");
         AutotuneEffort effort = effortArg is not null ? SearchOptionsPresets.Parse(effortArg) : AutotuneEffort.Normal;
@@ -103,7 +157,35 @@ public static class SidFontBuildCommand
                 File.ReadAllText(combosJsonPath),
                 new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         }
-        bool includeCombos = combos is { Count: > 0 } || (progsArg is null && drumsArg is null);
+
+        string? combosArg = ap.GetString("combos");
+        IReadOnlyList<string>? comboIds = null;
+        bool includeCombos;
+        if (!string.IsNullOrWhiteSpace(combosArg))
+        {
+            string trimmedCombos = combosArg.Trim();
+            if (string.Equals(trimmedCombos, "none", StringComparison.OrdinalIgnoreCase))
+            {
+                includeCombos = false;
+            }
+            else if (string.Equals(trimmedCombos, "all", StringComparison.OrdinalIgnoreCase))
+            {
+                includeCombos = true;
+            }
+            else
+            {
+                comboIds = trimmedCombos
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                includeCombos = comboIds.Count > 0;
+            }
+        }
+        else
+        {
+            includeCombos = string.IsNullOrWhiteSpace(combosJsonPath) && progsArg is null && drumsArg is null;
+        }
+
         string seedModeArg = (ap.GetString("seed-mode", "best")!).ToLowerInvariant();
         if (seedModeArg is not ("mapped" or "best" or "both"))
             throw new ArgumentException($"Invalid --seed-mode '{seedModeArg}'. Expected mapped|best|both.");
@@ -134,8 +216,7 @@ public static class SidFontBuildCommand
         {
             Sf2Path = sf2Path,
             OutputPath = outPath,
-            Chip = modelNorm,
-            Multispeed = multispeed,
+            Profile = profileArg,
             Programs = programs,
             IncludeMelodic = includeMelodic,
             Drums = drumNotes,
@@ -143,6 +224,7 @@ public static class SidFontBuildCommand
             IncludeDrums = includeDrums,
             IncludeCombos = includeCombos,
             Combos = combos,
+            ComboIds = comboIds,
             Registers = regs ?? SidFontBuildOptions.DefaultRegisters,
             Durations = durs ?? SidFontBuildOptions.DefaultDurations,
             Velocities = vels ?? SidFontBuildOptions.DefaultVelocities,
@@ -176,40 +258,21 @@ public static class SidFontBuildCommand
             IncludeVisuals = true,
             PackId = ap.GetString("id"),
             PackName = ap.GetString("name"),
-            PackAuthor = ap.GetString("author", "ChipForge"),
+            PackAuthor = ap.GetString("author"),
             PackDescription = ap.GetString("description"),
-            PackLicense = ap.GetString("license", "MIT"),
+            PackLicense = ap.GetString("license"),
             LimitMinutes = ap.GetDouble("limit-minutes", 0.0),
             BucketDrainOnly = ap.HasFlag("bucket-drain"),
             UseNeuralSeeds = useNeuralSeeds,
             NoCrossEval = ap.HasFlag("no-crosseval"),
         };
 
-        var service = new SidFontBuilderService();
-        var consoleSync = new Lock();
-        var activeTimer = Stopwatch.StartNew();
-        var activeInterval = TimeSpan.FromSeconds(15);
+        if (modelOpt is not null || profileArg is not null)
+            options = options with { Chip = modelNorm };
+        if (msOpt is not null || profileArg is not null)
+            options = options with { Multispeed = multispeed };
 
-        service.OnLog += msg =>
-        {
-            lock (consoleSync)
-                Console.WriteLine(msg);
-        };
-        service.OnProgress += snap =>
-        {
-            lock (consoleSync)
-            {
-                if (activeTimer.Elapsed >= activeInterval && snap.ActiveWorkers.Count > 0)
-                {
-                    string summary = string.Join(" ", snap.ActiveWorkers.Select(SidFontBuilderService.FormatActiveWorker));
-                    Console.WriteLine($"Active({snap.ActiveWorkers.Count}): {summary}");
-                    activeTimer.Restart();
-                }
-            }
-        };
-
-        SidFontBuildSummary result = service.RunAsync(options).GetAwaiter().GetResult();
-        return result.Cancelled ? 1 : 0;
+        return options;
     }
 
     public static int RunInfo(string[] args)

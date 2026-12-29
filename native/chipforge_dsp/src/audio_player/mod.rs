@@ -9,8 +9,8 @@ pub use scope::*;
 pub use tracker_player::*;
 
 #[cfg(test)]
-pub(crate) static AUDIO_TEST_LOCK: once_cell::sync::Lazy<std::sync::Mutex<()>> =
-    once_cell::sync::Lazy::new(|| std::sync::Mutex::new(()));
+pub(crate) static AUDIO_TEST_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
 
 #[cfg(test)]
 pub(crate) struct AudioTestGuard {

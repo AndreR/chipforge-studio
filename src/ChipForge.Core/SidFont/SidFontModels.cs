@@ -919,6 +919,16 @@ public sealed record SidFontTier
         return total;
     }
 
+    public int EstimateWtRows()
+    {
+        if (TableCost is { } tc)
+            return tc.WtRows;
+        int max = 0;
+        foreach (var l in Layers)
+            max = Math.Max(max, l.ComputeTableCost().WtRows);
+        return max;
+    }
+
     [JsonPropertyName("loudness_db")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public float? LoudnessDb { get; init; }
@@ -1237,7 +1247,7 @@ public sealed record SidFontLayer
         var f = ResolveFilter();
         var tables = new SongTables();
         var emitter = new TableEmitter();
-        bool is6581 = string.Equals(Chip, "6581", StringComparison.OrdinalIgnoreCase);
+        bool is6581 = DualSid.Is6581(Chip);
 
         emitter.AppendWavetable(tables, in g);
         if (GenomeTables.GenomeUsesPulse(in g))

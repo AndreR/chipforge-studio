@@ -469,70 +469,7 @@ public sealed partial class SidFontBuilderService
                 }
                 if (allSilent)
                 {
-                    var silentAlias = new SidFontCellAlias
-                    {
-                        Target = "",
-                        Reason = SidFontCellAlias.SilentProbeReason,
-                    };
-                    string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-                    string silentName = item.EntryName;
-                    float silentLoss = float.PositiveInfinity;
-                    int silentCells = 0;
-                    lock (ctx.Sync)
-                    {
-                        if (!ctx.EntryMap.TryGetValue(item.EntryId, out var existingEntry))
-                        {
-                            existingEntry = new SidFontEntry
-                            {
-                                Id = item.EntryId,
-                                Name = item.EntryName,
-                                Category = item.ComboLayers is { Count: >= 2 }
-                                    ? SidFontCategories.Combo
-                                    : SidFontCategories.ForGmProgram(item.Program),
-                                GmProgram = item.ComboLayers is { Count: >= 2 } ? null : item.Program,
-                                ComboLayers = item.ComboLayers,
-                                RegisterAnchors = item.RegisterAnchors,
-                                KeyRange = item.KeyRange,
-                                Cells = [],
-                            };
-                        }
-                        var aliasMap = existingEntry.Aliases is not null
-                            ? new Dictionary<string, SidFontCellAlias>(existingEntry.Aliases, StringComparer.OrdinalIgnoreCase)
-                            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
-                        aliasMap[item.CellKey] = silentAlias;
-                        existingEntry = existingEntry with
-                        {
-                            Aliases = aliasMap,
-                            RegisterAnchors = existingEntry.RegisterAnchors ?? item.RegisterAnchors,
-                            KeyRange = existingEntry.KeyRange ?? item.KeyRange,
-                            Cells = existingEntry.Cells
-                                .Where(c => !string.Equals(SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation), item.CellKey, StringComparison.OrdinalIgnoreCase))
-                                .ToList(),
-                            UpdatedUtc = entryUpdatedUtc,
-                        };
-                        ctx.EntryMap[item.EntryId] = existingEntry;
-                        ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
-                        silentName = existingEntry.Name;
-                        silentCells = existingEntry.Cells.Count;
-                        if (existingEntry.Cells.Count > 0)
-                            silentLoss = existingEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(float.PositiveInfinity).Min();
-                        Interlocked.Increment(ref ctx.Skipped);
-                        ctx.CheckpointWriter.RequestSave();
-                    }
-                    bool silentEntryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
-                    if (silentEntryDone)
-                    {
-                        FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref silentName, ref silentLoss, ref silentCells, true);
-                        OnInstrumentCompleted?.Invoke(item.EntryId, silentName, silentLoss, silentCells, ctx.OutPath);
-                    }
-                    ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
-                    ctx.Tracker.MarkSkipped(1);
-                    ctx.EmitProgress(ctx.Tracker.GetSnapshot());
-                    OnCellCompleted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey, SidFontClusterState.Skipped, null, SidFontCellAlias.SilentProbeReason, false, 0);
-                    OnMutation?.Invoke(new SidFontMutationEvent(
-                        DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
-                        SidFontMutationKind.SilentSkipped, null, null, null,
-                        "SF2-Probe stumm (n/a)", [], workerId));
+                    HandleSilentMelodicProbe(ctx, item, workerId, label);
                     return;
                 }
 
@@ -589,34 +526,7 @@ public sealed partial class SidFontBuilderService
                     bool hasMv = item.ExistingCell.Tiers.Any(t => t.Kind is SidFontTierKinds.SameChip2v or SidFontTierKinds.SameChip3v);
                     if (exBest < 0.22f || hasMv)
                     {
-                        Interlocked.Increment(ref ctx.Skipped);
-                        bool mvEntryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
-                        if (mvEntryDone)
-                        {
-                            string mvName = item.EntryName;
-                            float mvLoss = exBest;
-                            int mvCells = 0;
-                            lock (ctx.Sync)
-                            {
-                                if (ctx.EntryMap.TryGetValue(item.EntryId, out var exE))
-                                {
-                                    mvName = exE.Name;
-                                    mvCells = exE.Cells.Count;
-                                }
-                            }
-                            FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref mvName, ref mvLoss, ref mvCells, true);
-                            OnInstrumentCompleted?.Invoke(item.EntryId, mvName, mvLoss, mvCells, ctx.OutPath);
-                        }
-                        ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
-                        ctx.Tracker.MarkSkipped(1);
-                        ctx.EmitProgress(ctx.Tracker.GetSnapshot());
-                        OnCellCompleted?.Invoke(
-                            item.SlotIndex, workerId, item.EntryId, item.CellKey,
-                            SidFontClusterState.Skipped, exBest, "mv_not_needed", false, item.ExistingCell.TotalRestarts);
-                        OnMutation?.Invoke(new SidFontMutationEvent(
-                            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
-                            SidFontMutationKind.NoImprovement, null, exBest, exBest,
-                            $"MV nicht nötig (1V bereits {exBest:F3})", [], workerId));
+                        HandleMvNotNeededSkip(ctx, item, workerId, label, exBest);
                         return;
                     }
                 }
@@ -2080,40 +1990,7 @@ public sealed partial class SidFontBuilderService
 
                 if (pruned.Count == 0)
                 {
-                    float? fallbackLoss = item.ExistingCell is { Tiers.Count: > 0 } ? item.ExistingCell.Tiers.Min(t => t.Loss) : null;
-                    string skipEntryName = item.EntryName;
-                    float skipEntryBest = fallbackLoss ?? float.PositiveInfinity;
-                    int skipEntryCells = 0;
-                    bool entryDoneSkip;
-                    lock (ctx.Sync)
-                    {
-                        if (ctx.EntryMap.TryGetValue(item.EntryId, out var curE))
-                        {
-                            skipEntryName = curE.Name;
-                            skipEntryCells = curE.Cells.Count;
-                            if (curE.Cells.Count > 0)
-                            {
-                                skipEntryBest = curE.Cells
-                                    .Where(c => c.Tiers.Count > 0)
-                                    .Select(c => c.Tiers.Min(t => t.Loss))
-                                    .DefaultIfEmpty(skipEntryBest)
-                                    .Min();
-                            }
-                        }
-                        entryDoneSkip = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
-                        if (!entryDoneSkip)
-                            ctx.CheckpointWriter.RequestSave();
-                    }
-                    FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref skipEntryName, ref skipEntryBest, ref skipEntryCells, entryDoneSkip);
-                    var skipSnap = ctx.Tracker.MarkCompleted(workerId, label, fallbackLoss ?? float.NaN);
-                    ctx.EmitProgress(skipSnap);
-                    OnCellCompleted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey, SidFontClusterState.Skipped, fallbackLoss, item.ExistingAlias?.Reason, false, item.ExistingCell?.TotalRestarts ?? 0);
-                    OnMutation?.Invoke(new SidFontMutationEvent(
-                        DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
-                        SidFontMutationKind.NoImprovement, item.ExistingAlias?.Target, fallbackLoss, fallbackLoss,
-                        "Kein gültiger Kandidat (Bestand behalten)", [], workerId));
-                    if (entryDoneSkip)
-                        OnInstrumentCompleted?.Invoke(item.EntryId, skipEntryName, skipEntryBest, skipEntryCells, ctx.OutPath);
+                    HandleNoValidMelodicCandidate(ctx, item, workerId, label);
                     return;
                 }
 
@@ -2281,45 +2158,7 @@ public sealed partial class SidFontBuilderService
                         if (newlyComputedBestTier is not null)
                             TryPlaceBestHitCandidateOnBetterTarget(ctx, item, newlyComputedBestTier, out bestHitTarget, out bestHitLoss);
 
-                        int aliasRestarts = item.ExistingAlias.TotalRestarts + effectiveRestarts;
-                        bool entryDoneKeepAlias;
-                        lock (ctx.Sync)
-                        {
-                            if (ctx.EntryMap.TryGetValue(item.EntryId, out var curE) && curE.Aliases is { } alMap)
-                            {
-                                SidFontCellAlias currentAlias = alMap.TryGetValue(item.CellKey, out var curAl) ? curAl : item.ExistingAlias;
-                                string nextReason = string.Equals(currentAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase)
-                                    ? "cross_eval_upgrade"
-                                    : currentAlias.Reason;
-                                var clonedAliases = new Dictionary<string, SidFontCellAlias>(alMap, StringComparer.OrdinalIgnoreCase)
-                                {
-                                    [item.CellKey] = currentAlias with { Reason = nextReason, TotalRestarts = aliasRestarts },
-                                };
-                                ctx.EntryMap[item.EntryId] = curE with { Aliases = clonedAliases };
-                                ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
-                            }
-                            entryDoneKeepAlias = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
-                            if (!entryDoneKeepAlias)
-                                ctx.CheckpointWriter.RequestSave();
-                        }
-                        string keepAliasName = item.EntryName;
-                        float keepAliasBest = oldAliasLoss;
-                        int keepAliasCount = 0;
-                        FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref keepAliasName, ref keepAliasBest, ref keepAliasCount, entryDoneKeepAlias);
-                        var keepSnap = ctx.Tracker.MarkCompleted(workerId, label, oldAliasLoss);
-                        ctx.EmitProgress(keepSnap);
-                        string bestHitNote = bestHitTarget is not null ? $" -> placed on {bestHitTarget} ({bestHitLoss:F4})" : "";
-                        OnLog?.Invoke(FormatCompletedLine(keepSnap, $"{label} ({item.EntryName}) [kept alias {oldAliasLoss:F4} vs {prunedBestLoss:F4}{bestHitNote}]", oldAliasLoss, "alias"));
-                        OnCellCompleted?.Invoke(
-                            item.SlotIndex, workerId, item.EntryId, item.CellKey,
-                            SidFontClusterState.Aliased, oldAliasLoss, item.ExistingAlias.Reason, false, aliasRestarts);
-                        OnMutation?.Invoke(new SidFontMutationEvent(
-                            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
-                            SidFontMutationKind.NoImprovement, bestHitTarget ?? item.ExistingAlias.Target,
-                            oldAliasLoss, oldAliasLoss,
-                            $"Alias behalten ({oldAliasLoss:F3} vs {prunedBestLoss:F3}){bestHitNote}", [], workerId));
-                        if (entryDoneKeepAlias)
-                            OnInstrumentCompleted?.Invoke(item.EntryId, keepAliasName, keepAliasBest, keepAliasCount, ctx.OutPath);
+                        HandleKeptMelodicAlias(ctx, item, workerId, label, oldAliasLoss, prunedBestLoss, effectiveRestarts, bestHitTarget, bestHitLoss);
                         return;
                     }
                     wasImproved = true;
@@ -2344,10 +2183,6 @@ public sealed partial class SidFontBuilderService
                             : (wasTierImproved ? $" [tier-improved, kept {oldBest:F4}]" : $" [kept {oldBest:F4}]");
                     }
                 }
-
-                float entryBestLossSnap;
-                int entryCellsCountSnap;
-                bool entryDone;
 
                 if (pruned.Any(t => t.CrossEvalMatrix is null)
                     || (legatoMergedTiers is { Count: > 0 }
@@ -2456,240 +2291,11 @@ public sealed partial class SidFontBuilderService
                     spSaveMs = spTotal.ElapsedMilliseconds - (spProbeMs + sp1vMs + spCs23Ms + spCs46Ms + spCeTargetsMs + spCeEvalMs);
                     Console.Error.WriteLine($"[STAGE_PROF] {label} W{workerId} total={spTotal.ElapsedMilliseconds}ms | probe={spProbeMs}ms 1v={sp1vMs}ms cs23={spCs23Ms}ms cs46={spCs46Ms}ms ceTargets={spCeTargetsMs}ms ceEval={spCeEvalMs}ms other={spSaveMs}ms");
                 }
-                SidFontEntry entrySnap;
-                IReadOnlyList<SidFontVisualRecord>? visualsSnap;
-                lock (ctx.Sync)
-                {
-                    int? visualId = null;
-                    if (visualRec is not null)
-                    {
-                        if (item.ExistingCell?.VisualId is int exVis && exVis >= 0 && exVis < ctx.Visuals.Count)
-                        {
-                            visualId = exVis;
-                            ctx.Visuals[exVis] = visualRec;
-                        }
-                        else
-                        {
-                            visualId = ctx.Visuals.Count;
-                            ctx.Visuals.Add(visualRec);
-                        }
-                    }
-                    else if (item.ExistingCell?.VisualId is int keepVis)
-                    {
-                        visualId = keepVis;
-                    }
-
-                    var newCell = new SidFontCell
-                    {
-                        Register = item.Reg,
-                        Duration = item.Dur,
-                        VelocityBand = item.Vel,
-                        Articulation = "retrigger",
-                        LoudnessDb = cellLoudnessDb,
-                        VisualId = visualId,
-                        TotalRestarts = cumulativeRestarts,
-                        Effort = ctx.EffortLabel,
-                        Tiers = pruned,
-                    };
-
-                    SidFontCell? legatoCell = legatoMergedTiers is { Count: > 0 }
-                        ? new SidFontCell
-                        {
-                            Register = item.Reg,
-                            Duration = item.Dur,
-                            VelocityBand = item.Vel,
-                            Articulation = "legato",
-                            LoudnessDb = legatoLoudnessDb,
-                            VisualId = visualId,
-                            TotalRestarts = cumulativeRestarts,
-                            Effort = ctx.EffortLabel,
-                            Tiers = legatoMergedTiers,
-                        }
-                        : (legatoTier is null
-                            ? null
-                            : new SidFontCell
-                            {
-                                Register = item.Reg,
-                                Duration = item.Dur,
-                                VelocityBand = item.Vel,
-                                Articulation = "legato",
-                                LoudnessDb = legatoLoudnessDb,
-                                VisualId = visualId,
-                                TotalRestarts = cumulativeRestarts,
-                                Effort = ctx.EffortLabel,
-                                Tiers = [legatoTier],
-                            });
-
-                    string retriggerKey = item.CellKey;
-                    string legatoKey = SidFontCellKey.Format(item.Reg, item.Dur, item.Vel, "legato");
-                    string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-
-                    if (!ctx.EntryMap.TryGetValue(item.EntryId, out var entry))
-                    {
-                        var initialCells = new List<SidFontCell>(legatoCell is null ? 1 : 2) { newCell };
-                        if (legatoCell is not null)
-                            initialCells.Add(legatoCell);
-
-                        Dictionary<string, SidFontCellAlias>? initAliases = null;
-                        if (legatoIdentical)
-                        {
-                            initAliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
-                            {
-                                [legatoKey] = new SidFontCellAlias
-                                {
-                                    Target = retriggerKey,
-                                    Reason = "legato_identical",
-                                    EvalLoss = legatoIdenticalEvalLoss,
-                                    DeltaLoss = 0f,
-                                    TotalRestarts = 0,
-                                },
-                            };
-                        }
-
-                        Dictionary<string, Dictionary<string, float>>? initMatrix = null;
-                        if (bestTier.CrossEvalMatrix is { Count: > 0 } bestCe)
-                        {
-                            initMatrix = new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase)
-                            {
-                                [retriggerKey] = bestCe,
-                            };
-                            if (legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
-                                initMatrix[legatoKey] = legCe;
-                        }
-
-                        entry = CreateNewMelodicEntry(item, initialCells, initAliases, initMatrix, entryUpdatedUtc) with
-                        {
-                            RegisterAnchors = item.RegisterAnchors,
-                            KeyRange = item.KeyRange,
-                        };
-                    }
-                    else
-                    {
-                        var updatedCells = entry.Cells
-                            .Where(c =>
-                                !(string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
-                                  && string.Equals(c.Duration, item.Dur, StringComparison.OrdinalIgnoreCase)
-                                  && string.Equals(c.VelocityBand, item.Vel, StringComparison.OrdinalIgnoreCase)
-                                  && (string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
-                                      || ((legatoCell is not null || legatoIdentical) && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase)))))
-                            .ToList();
-                        updatedCells.Add(newCell);
-                        if (legatoCell is not null)
-                            updatedCells.Add(legatoCell);
-
-                        var aliasMap = entry.Aliases is not null
-                            ? new Dictionary<string, SidFontCellAlias>(entry.Aliases, StringComparer.OrdinalIgnoreCase)
-                            : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
-
-                        aliasMap.Remove(retriggerKey);
-                        if (legatoCell is not null)
-                            aliasMap.Remove(legatoKey);
-                        else if (legatoIdentical)
-                        {
-                            int prevLegRestarts = aliasMap.TryGetValue(legatoKey, out var prevLegAlias) ? prevLegAlias.TotalRestarts : 0;
-                            aliasMap[legatoKey] = new SidFontCellAlias
-                            {
-                                Target = retriggerKey,
-                                Reason = "legato_identical",
-                                EvalLoss = legatoIdenticalEvalLoss,
-                                DeltaLoss = 0f,
-                                TotalRestarts = prevLegRestarts,
-                            };
-                        }
-
-                        Dictionary<string, Dictionary<string, float>>? updatedMatrix = entry.CrossEvalMatrix is not null
-                            ? new Dictionary<string, Dictionary<string, float>>(entry.CrossEvalMatrix, StringComparer.OrdinalIgnoreCase)
-                            : null;
-                        if (bestTier.CrossEvalMatrix is { Count: > 0 } bestCe)
-                        {
-                            updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
-                            updatedMatrix[retriggerKey] = bestCe;
-                        }
-                        if (legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
-                        {
-                            updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
-                            updatedMatrix[legatoKey] = legCe;
-                        }
-
-                        entry = entry with
-                        {
-                            RegisterAnchors = entry.RegisterAnchors ?? item.RegisterAnchors,
-                            KeyRange = entry.KeyRange ?? item.KeyRange,
-                            Cells = updatedCells,
-                            Aliases = aliasMap.Count > 0 ? aliasMap : null,
-                            CrossEvalMatrix = updatedMatrix,
-                            ComboLayers = item.ComboLayers is { Count: >= 2 }
-                                ? item.ComboLayers.Select(l => new SidFontComboLayer
-                                {
-                                    Bank = l.Bank,
-                                    Program = l.Program,
-                                    Gain = l.Gain,
-                                    Transpose = l.Transpose,
-                                }).ToList()
-                                : entry.ComboLayers,
-                            UpdatedUtc = entryUpdatedUtc,
-                        };
-                    }
-
-                    ctx.EntryMap[item.EntryId] = entry;
-                    ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
-                    entrySnap = entry;
-                    visualsSnap = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
-                    ctx.NewlyComputed++;
-                    entryCellsCountSnap = entry.Cells.Count;
-                    entryBestLossSnap = entry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(prunedBestLoss).Min();
-                    entryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
-                    if (!entryDone)
-                        ctx.CheckpointWriter.RequestSave();
-                }
-                OnEntryUpdated?.Invoke(ctx.OutPath, entrySnap, visualsSnap);
-
-                string entryNameFinal = item.EntryName;
-                FinalizeAndSaveEntryIfDone(ctx, 
-                    item.EntryId,
-                    ref entryNameFinal,
-                    ref entryBestLossSnap,
-                    ref entryCellsCountSnap,
-                    entryDone);
-
-                var snap = ctx.Tracker.MarkCompleted(workerId, label, prunedBestLoss);
-                ctx.EmitProgress(snap);
-                string legatoTag = legatoTier is not null ? "+legato" : "";
-                OnLog?.Invoke(FormatCompletedLine(snap, $"{label} ({item.EntryName}){improveNote}{legatoTag}", prunedBestLoss, tierKinds));
-
-                SidFontClusterState doneState = wasImproved
-                    ? SidFontClusterState.Improved
-                    : (wasTierImproved ? SidFontClusterState.TierImproved : SidFontClusterState.Done);
-                OnCellCompleted?.Invoke(
-                    item.SlotIndex, workerId, item.EntryId, item.CellKey,
-                    doneState, prunedBestLoss, null, wasImproved, cumulativeRestarts);
-                if (OnMutation is not null)
-                {
-                    bool wasAliasBreak = item.ExistingCell is null && item.ExistingAlias is not null;
-                    float? beforeBest = item.ExistingCell is { Tiers.Count: > 0 }
-                        ? item.ExistingCell.Tiers.Min(t => t.Loss)
-                        : item.ExistingAlias?.EvalLoss;
-                    SidFontMutationKind mKind = wasAliasBreak
-                        ? SidFontMutationKind.AliasBreak
-                        : (wasImproved
-                            ? SidFontMutationKind.CellImproved
-                            : (wasTierImproved ? SidFontMutationKind.TierImproved : SidFontMutationKind.NoImprovement));
-                    var diffs = BuildTierDiffs(item.ExistingCell?.Tiers, pruned);
-                    string mSummary = mKind switch
-                    {
-                        SidFontMutationKind.AliasBreak => $"Alias -> eigene Zelle ({beforeBest:F3} -> {prunedBestLoss:F3})",
-                        SidFontMutationKind.CellImproved => beforeBest.HasValue
-                            ? $"Best-Loss {beforeBest.Value:F3} -> {prunedBestLoss:F3}"
-                            : $"Neu gebaut ({prunedBestLoss:F3})",
-                        SidFontMutationKind.TierImproved => $"Tier-Gewinn (Best {prunedBestLoss:F3})",
-                        _ => $"Keine Verbesserung ({prunedBestLoss:F3})",
-                    };
-                    OnMutation.Invoke(new SidFontMutationEvent(
-                        DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
-                        mKind, item.ExistingAlias?.Target, beforeBest, prunedBestLoss, mSummary, diffs, workerId));
-                }
-                if (entryDone)
-                    OnInstrumentCompleted?.Invoke(item.EntryId, entryNameFinal, entryBestLossSnap, entryCellsCountSnap, ctx.OutPath);
+                CommitMelodicCellResult(
+                    ctx, item, workerId, label,
+                    visualRec, pruned, bestTier, prunedBestLoss, cellLoudnessDb,
+                    legatoTier, legatoMergedTiers, legatoLoudnessDb, legatoIdentical, legatoIdenticalEvalLoss,
+                    cumulativeRestarts, wasImproved, wasTierImproved, improveNote, tierKinds);
             }
             catch (OperationCanceledException)
             {
@@ -2708,6 +2314,452 @@ public sealed partial class SidFontBuilderService
                 s_managedSubProgress.TryRemove(workerId, out _);
                 NativeDsp.chipforge_set_worker_slot(-1);
             }
+    }
+
+    private void HandleSilentMelodicProbe(BuildRunContext ctx, MelodicWorkItem item, int workerId, string label)
+    {
+        var silentAlias = new SidFontCellAlias
+        {
+            Target = "",
+            Reason = SidFontCellAlias.SilentProbeReason,
+        };
+        string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        string silentName = item.EntryName;
+        float silentLoss = float.PositiveInfinity;
+        int silentCells = 0;
+        lock (ctx.Sync)
+        {
+            if (!ctx.EntryMap.TryGetValue(item.EntryId, out var existingEntry))
+            {
+                existingEntry = new SidFontEntry
+                {
+                    Id = item.EntryId,
+                    Name = item.EntryName,
+                    Category = item.ComboLayers is { Count: >= 2 }
+                        ? SidFontCategories.Combo
+                        : SidFontCategories.ForGmProgram(item.Program),
+                    GmProgram = item.ComboLayers is { Count: >= 2 } ? null : item.Program,
+                    ComboLayers = item.ComboLayers,
+                    RegisterAnchors = item.RegisterAnchors,
+                    KeyRange = item.KeyRange,
+                    Cells = [],
+                };
+            }
+            var aliasMap = existingEntry.Aliases is not null
+                ? new Dictionary<string, SidFontCellAlias>(existingEntry.Aliases, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
+            aliasMap[item.CellKey] = silentAlias;
+            existingEntry = existingEntry with
+            {
+                Aliases = aliasMap,
+                RegisterAnchors = existingEntry.RegisterAnchors ?? item.RegisterAnchors,
+                KeyRange = existingEntry.KeyRange ?? item.KeyRange,
+                Cells = existingEntry.Cells
+                    .Where(c => !string.Equals(SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation), item.CellKey, StringComparison.OrdinalIgnoreCase))
+                    .ToList(),
+                UpdatedUtc = entryUpdatedUtc,
+            };
+            ctx.EntryMap[item.EntryId] = existingEntry;
+            ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
+            silentName = existingEntry.Name;
+            silentCells = existingEntry.Cells.Count;
+            if (existingEntry.Cells.Count > 0)
+                silentLoss = existingEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(float.PositiveInfinity).Min();
+            Interlocked.Increment(ref ctx.Skipped);
+            ctx.CheckpointWriter.RequestSave();
+        }
+        bool silentEntryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+        if (silentEntryDone)
+        {
+            FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref silentName, ref silentLoss, ref silentCells, true);
+            OnInstrumentCompleted?.Invoke(item.EntryId, silentName, silentLoss, silentCells, ctx.OutPath);
+        }
+        ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
+        ctx.Tracker.MarkSkipped(1);
+        ctx.EmitProgress(ctx.Tracker.GetSnapshot());
+        OnCellCompleted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey, SidFontClusterState.Skipped, null, SidFontCellAlias.SilentProbeReason, false, 0);
+        OnMutation?.Invoke(new SidFontMutationEvent(
+            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+            SidFontMutationKind.SilentSkipped, null, null, null,
+            "SF2 probe silent (n/a)", [], workerId,
+            SidFontMutationReason.SilentSf2Probe));
+    }
+
+    private void HandleMvNotNeededSkip(BuildRunContext ctx, MelodicWorkItem item, int workerId, string label, float exBest)
+    {
+        Interlocked.Increment(ref ctx.Skipped);
+        bool mvEntryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+        if (mvEntryDone)
+        {
+            string mvName = item.EntryName;
+            float mvLoss = exBest;
+            int mvCells = 0;
+            lock (ctx.Sync)
+            {
+                if (ctx.EntryMap.TryGetValue(item.EntryId, out var exE))
+                {
+                    mvName = exE.Name;
+                    mvCells = exE.Cells.Count;
+                }
+            }
+            FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref mvName, ref mvLoss, ref mvCells, true);
+            OnInstrumentCompleted?.Invoke(item.EntryId, mvName, mvLoss, mvCells, ctx.OutPath);
+        }
+        ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
+        ctx.Tracker.MarkSkipped(1);
+        ctx.EmitProgress(ctx.Tracker.GetSnapshot());
+        OnCellCompleted?.Invoke(
+            item.SlotIndex, workerId, item.EntryId, item.CellKey,
+            SidFontClusterState.Skipped, exBest, "mv_not_needed", false, item.ExistingCell!.TotalRestarts);
+        OnMutation?.Invoke(new SidFontMutationEvent(
+            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+            SidFontMutationKind.NoImprovement, null, exBest, exBest,
+            string.Create(CultureInfo.InvariantCulture, $"MV not needed (1V already {exBest:F3})"), [], workerId,
+            SidFontMutationReason.MvNotNeeded));
+    }
+
+    private void HandleNoValidMelodicCandidate(BuildRunContext ctx, MelodicWorkItem item, int workerId, string label)
+    {
+        float? fallbackLoss = item.ExistingCell is { Tiers.Count: > 0 } ? item.ExistingCell.Tiers.Min(t => t.Loss) : null;
+        string skipEntryName = item.EntryName;
+        float skipEntryBest = fallbackLoss ?? float.PositiveInfinity;
+        int skipEntryCells = 0;
+        bool entryDoneSkip;
+        lock (ctx.Sync)
+        {
+            if (ctx.EntryMap.TryGetValue(item.EntryId, out var curE))
+            {
+                skipEntryName = curE.Name;
+                skipEntryCells = curE.Cells.Count;
+                if (curE.Cells.Count > 0)
+                {
+                    skipEntryBest = curE.Cells
+                        .Where(c => c.Tiers.Count > 0)
+                        .Select(c => c.Tiers.Min(t => t.Loss))
+                        .DefaultIfEmpty(skipEntryBest)
+                        .Min();
+                }
+            }
+            entryDoneSkip = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+            if (!entryDoneSkip)
+                ctx.CheckpointWriter.RequestSave();
+        }
+        FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref skipEntryName, ref skipEntryBest, ref skipEntryCells, entryDoneSkip);
+        var skipSnap = ctx.Tracker.MarkCompleted(workerId, label, fallbackLoss ?? float.NaN);
+        ctx.EmitProgress(skipSnap);
+        OnCellCompleted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey, SidFontClusterState.Skipped, fallbackLoss, item.ExistingAlias?.Reason, false, item.ExistingCell?.TotalRestarts ?? 0);
+        OnMutation?.Invoke(new SidFontMutationEvent(
+            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+            SidFontMutationKind.NoImprovement, item.ExistingAlias?.Target, fallbackLoss, fallbackLoss,
+            "No valid candidate (kept existing)", [], workerId,
+            SidFontMutationReason.NoValidCandidate));
+        if (entryDoneSkip)
+            OnInstrumentCompleted?.Invoke(item.EntryId, skipEntryName, skipEntryBest, skipEntryCells, ctx.OutPath);
+    }
+
+    private void HandleKeptMelodicAlias(
+        BuildRunContext ctx,
+        MelodicWorkItem item,
+        int workerId,
+        string label,
+        float oldAliasLoss,
+        float prunedBestLoss,
+        int effectiveRestarts,
+        string? bestHitTarget,
+        float bestHitLoss)
+    {
+        int aliasRestarts = item.ExistingAlias!.TotalRestarts + effectiveRestarts;
+        bool entryDoneKeepAlias;
+        lock (ctx.Sync)
+        {
+            if (ctx.EntryMap.TryGetValue(item.EntryId, out var curE) && curE.Aliases is { } alMap)
+            {
+                SidFontCellAlias currentAlias = alMap.TryGetValue(item.CellKey, out var curAl) ? curAl : item.ExistingAlias;
+                string nextReason = string.Equals(currentAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase)
+                    ? "cross_eval_upgrade"
+                    : currentAlias.Reason;
+                var clonedAliases = new Dictionary<string, SidFontCellAlias>(alMap, StringComparer.OrdinalIgnoreCase)
+                {
+                    [item.CellKey] = currentAlias with { Reason = nextReason, TotalRestarts = aliasRestarts },
+                };
+                ctx.EntryMap[item.EntryId] = curE with { Aliases = clonedAliases };
+                ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
+            }
+            entryDoneKeepAlias = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+            if (!entryDoneKeepAlias)
+                ctx.CheckpointWriter.RequestSave();
+        }
+        string keepAliasName = item.EntryName;
+        float keepAliasBest = oldAliasLoss;
+        int keepAliasCount = 0;
+        FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref keepAliasName, ref keepAliasBest, ref keepAliasCount, entryDoneKeepAlias);
+        var keepSnap = ctx.Tracker.MarkCompleted(workerId, label, oldAliasLoss);
+        ctx.EmitProgress(keepSnap);
+        string bestHitNote = bestHitTarget is not null ? $" -> placed on {bestHitTarget} ({bestHitLoss:F4})" : "";
+        OnLog?.Invoke(FormatCompletedLine(keepSnap, $"{label} ({item.EntryName}) [kept alias {oldAliasLoss:F4} vs {prunedBestLoss:F4}{bestHitNote}]", oldAliasLoss, "alias"));
+        OnCellCompleted?.Invoke(
+            item.SlotIndex, workerId, item.EntryId, item.CellKey,
+            SidFontClusterState.Aliased, oldAliasLoss, item.ExistingAlias.Reason, false, aliasRestarts);
+        OnMutation?.Invoke(new SidFontMutationEvent(
+            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+            SidFontMutationKind.NoImprovement, bestHitTarget ?? item.ExistingAlias.Target,
+            oldAliasLoss, oldAliasLoss,
+            string.Create(CultureInfo.InvariantCulture, $"Alias kept ({oldAliasLoss:F3} vs {prunedBestLoss:F3}){bestHitNote}"), [], workerId,
+            SidFontMutationReason.AliasKept,
+            Detail: prunedBestLoss.ToString("F3", CultureInfo.InvariantCulture)));
+        if (entryDoneKeepAlias)
+            OnInstrumentCompleted?.Invoke(item.EntryId, keepAliasName, keepAliasBest, keepAliasCount, ctx.OutPath);
+    }
+
+    private void CommitMelodicCellResult(
+        BuildRunContext ctx,
+        MelodicWorkItem item,
+        int workerId,
+        string label,
+        SidFontVisualRecord? visualRec,
+        List<SidFontTier> pruned,
+        SidFontTier bestTier,
+        float prunedBestLoss,
+        float cellLoudnessDb,
+        SidFontTier? legatoTier,
+        List<SidFontTier>? legatoMergedTiers,
+        float legatoLoudnessDb,
+        bool legatoIdentical,
+        float? legatoIdenticalEvalLoss,
+        int cumulativeRestarts,
+        bool wasImproved,
+        bool wasTierImproved,
+        string improveNote,
+        string tierKinds)
+    {
+        SidFontEntry entrySnap;
+        IReadOnlyList<SidFontVisualRecord>? visualsSnap;
+        float entryBestLossSnap;
+        int entryCellsCountSnap;
+        bool entryDone;
+
+        lock (ctx.Sync)
+        {
+            int? visualId = null;
+            if (visualRec is not null)
+            {
+                if (item.ExistingCell?.VisualId is int exVis && exVis >= 0 && exVis < ctx.Visuals.Count)
+                {
+                    visualId = exVis;
+                    ctx.Visuals[exVis] = visualRec;
+                }
+                else
+                {
+                    visualId = ctx.Visuals.Count;
+                    ctx.Visuals.Add(visualRec);
+                }
+            }
+            else if (item.ExistingCell?.VisualId is int keepVis)
+            {
+                visualId = keepVis;
+            }
+
+            var newCell = new SidFontCell
+            {
+                Register = item.Reg,
+                Duration = item.Dur,
+                VelocityBand = item.Vel,
+                Articulation = "retrigger",
+                LoudnessDb = cellLoudnessDb,
+                VisualId = visualId,
+                TotalRestarts = cumulativeRestarts,
+                Effort = ctx.EffortLabel,
+                Tiers = pruned,
+            };
+
+            SidFontCell? legatoCell = legatoMergedTiers is { Count: > 0 }
+                ? new SidFontCell
+                {
+                    Register = item.Reg,
+                    Duration = item.Dur,
+                    VelocityBand = item.Vel,
+                    Articulation = "legato",
+                    LoudnessDb = legatoLoudnessDb,
+                    VisualId = visualId,
+                    TotalRestarts = cumulativeRestarts,
+                    Effort = ctx.EffortLabel,
+                    Tiers = legatoMergedTiers,
+                }
+                : (legatoTier is null
+                    ? null
+                    : new SidFontCell
+                    {
+                        Register = item.Reg,
+                        Duration = item.Dur,
+                        VelocityBand = item.Vel,
+                        Articulation = "legato",
+                        LoudnessDb = legatoLoudnessDb,
+                        VisualId = visualId,
+                        TotalRestarts = cumulativeRestarts,
+                        Effort = ctx.EffortLabel,
+                        Tiers = [legatoTier],
+                    });
+
+            string retriggerKey = item.CellKey;
+            string legatoKey = SidFontCellKey.Format(item.Reg, item.Dur, item.Vel, "legato");
+            string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+            if (!ctx.EntryMap.TryGetValue(item.EntryId, out var entry))
+            {
+                var initialCells = new List<SidFontCell>(legatoCell is null ? 1 : 2) { newCell };
+                if (legatoCell is not null)
+                    initialCells.Add(legatoCell);
+
+                Dictionary<string, SidFontCellAlias>? initAliases = null;
+                if (legatoIdentical)
+                {
+                    initAliases = new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        [legatoKey] = new SidFontCellAlias
+                        {
+                            Target = retriggerKey,
+                            Reason = "legato_identical",
+                            EvalLoss = legatoIdenticalEvalLoss,
+                            DeltaLoss = 0f,
+                            TotalRestarts = 0,
+                        },
+                    };
+                }
+
+                Dictionary<string, Dictionary<string, float>>? initMatrix = null;
+                if (bestTier.CrossEvalMatrix is { Count: > 0 } bestCe)
+                {
+                    initMatrix = new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        [retriggerKey] = bestCe,
+                    };
+                    if (legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
+                        initMatrix[legatoKey] = legCe;
+                }
+
+                entry = CreateNewMelodicEntry(item, initialCells, initAliases, initMatrix, entryUpdatedUtc) with
+                {
+                    RegisterAnchors = item.RegisterAnchors,
+                    KeyRange = item.KeyRange,
+                };
+            }
+            else
+            {
+                var updatedCells = entry.Cells
+                    .Where(c =>
+                        !(string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
+                          && string.Equals(c.Duration, item.Dur, StringComparison.OrdinalIgnoreCase)
+                          && string.Equals(c.VelocityBand, item.Vel, StringComparison.OrdinalIgnoreCase)
+                          && (string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
+                              || ((legatoCell is not null || legatoIdentical) && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase)))))
+                    .ToList();
+                updatedCells.Add(newCell);
+                if (legatoCell is not null)
+                    updatedCells.Add(legatoCell);
+
+                var aliasMap = entry.Aliases is not null
+                    ? new Dictionary<string, SidFontCellAlias>(entry.Aliases, StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
+
+                aliasMap.Remove(retriggerKey);
+                if (legatoCell is not null)
+                    aliasMap.Remove(legatoKey);
+                else if (legatoIdentical)
+                {
+                    int prevLegRestarts = aliasMap.TryGetValue(legatoKey, out var prevLegAlias) ? prevLegAlias.TotalRestarts : 0;
+                    aliasMap[legatoKey] = new SidFontCellAlias
+                    {
+                        Target = retriggerKey,
+                        Reason = "legato_identical",
+                        EvalLoss = legatoIdenticalEvalLoss,
+                        DeltaLoss = 0f,
+                        TotalRestarts = prevLegRestarts,
+                    };
+                }
+
+                Dictionary<string, Dictionary<string, float>>? updatedMatrix = entry.CrossEvalMatrix is not null
+                    ? new Dictionary<string, Dictionary<string, float>>(entry.CrossEvalMatrix, StringComparer.OrdinalIgnoreCase)
+                    : null;
+                if (bestTier.CrossEvalMatrix is { Count: > 0 } bestCe)
+                {
+                    updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
+                    updatedMatrix[retriggerKey] = bestCe;
+                }
+                if (legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
+                {
+                    updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
+                    updatedMatrix[legatoKey] = legCe;
+                }
+
+                entry = entry with
+                {
+                    RegisterAnchors = entry.RegisterAnchors ?? item.RegisterAnchors,
+                    KeyRange = entry.KeyRange ?? item.KeyRange,
+                    Cells = updatedCells,
+                    Aliases = aliasMap.Count > 0 ? aliasMap : null,
+                    CrossEvalMatrix = updatedMatrix,
+                    ComboLayers = item.ComboLayers is { Count: >= 2 }
+                        ? item.ComboLayers.Select(l => new SidFontComboLayer
+                        {
+                            Bank = l.Bank,
+                            Program = l.Program,
+                            Gain = l.Gain,
+                            Transpose = l.Transpose,
+                        }).ToList()
+                        : entry.ComboLayers,
+                    UpdatedUtc = entryUpdatedUtc,
+                };
+            }
+
+            ctx.EntryMap[item.EntryId] = entry;
+            ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
+            entrySnap = entry;
+            visualsSnap = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
+            ctx.NewlyComputed++;
+            entryCellsCountSnap = entry.Cells.Count;
+            entryBestLossSnap = entry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(prunedBestLoss).Min();
+            entryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+            if (!entryDone)
+                ctx.CheckpointWriter.RequestSave();
+        }
+
+        string legatoTag = legatoTier is not null ? "+legato" : "";
+        bool wasAliasBreak = item.ExistingCell is null && item.ExistingAlias is not null;
+        float? beforeBest = item.ExistingCell is { Tiers.Count: > 0 }
+            ? item.ExistingCell.Tiers.Min(t => t.Loss)
+            : item.ExistingAlias?.EvalLoss;
+        SidFontMutationKind mKind = wasAliasBreak
+            ? SidFontMutationKind.AliasBreak
+            : (wasImproved
+                ? SidFontMutationKind.CellImproved
+                : (wasTierImproved ? SidFontMutationKind.TierImproved : SidFontMutationKind.NoImprovement));
+        SidFontMutationReason mReason = mKind switch
+        {
+            SidFontMutationKind.AliasBreak => SidFontMutationReason.AliasBrokenToOwnCell,
+            SidFontMutationKind.CellImproved => beforeBest.HasValue
+                ? SidFontMutationReason.CellBestImproved
+                : SidFontMutationReason.CellBuilt,
+            SidFontMutationKind.TierImproved => SidFontMutationReason.TierImproved,
+            _ => SidFontMutationReason.NoImprovement,
+        };
+        string mSummary = mKind switch
+        {
+            SidFontMutationKind.AliasBreak => string.Create(CultureInfo.InvariantCulture, $"Alias -> own cell ({beforeBest:F3} -> {prunedBestLoss:F3})"),
+            SidFontMutationKind.CellImproved => beforeBest.HasValue
+                ? string.Create(CultureInfo.InvariantCulture, $"Best loss {beforeBest.Value:F3} -> {prunedBestLoss:F3}")
+                : string.Create(CultureInfo.InvariantCulture, $"Built ({prunedBestLoss:F3})"),
+            SidFontMutationKind.TierImproved => string.Create(CultureInfo.InvariantCulture, $"Tier gain (Best {prunedBestLoss:F3})"),
+            _ => string.Create(CultureInfo.InvariantCulture, $"No improvement ({prunedBestLoss:F3})"),
+        };
+        var diffs = OnMutation is not null ? BuildTierDiffs(item.ExistingCell?.Tiers, pruned) : [];
+
+        CommitEntryUpdateAndNotify(
+            ctx, item.SlotIndex, workerId, item.EntryId, item.EntryName, item.CellKey,
+            label, prunedBestLoss, cumulativeRestarts, wasImproved, wasTierImproved,
+            entrySnap, visualsSnap, ref entryBestLossSnap, ref entryCellsCountSnap,
+            entryDone, finalizeIfDone: true, logSuffix: $"{improveNote}{legatoTag}", tierKinds: tierKinds,
+            mKind: mKind, sourceKey: item.ExistingAlias?.Target, beforeBest: beforeBest,
+            mSummary: mSummary, mReason: mReason, diffs: diffs);
     }
 
     private static bool HasComplexFilter(in NativeFilterSpec f)

@@ -287,8 +287,8 @@ pub fn apply_filter_keytrack(cutoff: u8, midi_pitch: i32, filt_res: u8, is_6581:
     let cut_floor: usize = if is_6581 { 0x34 } else { 0x04 };
     let mut best_c = cut_floor;
     let mut best_diff = f64::INFINITY;
-    for c in cut_floor..=0xFF {
-        let diff = ((lut[c] as f64) - target_hz).abs();
+    for (c, &hz) in lut.iter().enumerate().take(0xFF + 1).skip(cut_floor) {
+        let diff = ((hz as f64) - target_hz).abs();
         if diff < best_diff {
             best_diff = diff;
             best_c = c;
@@ -299,8 +299,7 @@ pub fn apply_filter_keytrack(cutoff: u8, midi_pitch: i32, filt_res: u8, is_6581:
 
 pub fn genome_uses_pulse(g: &SidGenome) -> bool {
     let n = (g.wt_len as usize).min(16);
-    for i in 0..n {
-        let w = g.wt_wave[i];
+    for &w in &g.wt_wave[..n] {
         if (0x40..0xE0).contains(&w) && (w & 0x40) != 0 {
             return true;
         }
@@ -388,7 +387,7 @@ pub(crate) fn genome_patch_flags(g: &SidGenome, f: Option<&FilterSpec>) -> u32 {
         }
     }
 
-    let has_self_osc = f.map_or(false, |fl| {
+    let has_self_osc = f.is_some_and(|fl| {
         fl.filt_enabled != 0
             && ((fl.filt_res & 0x0F) >= 12
                 || fl.ft_len > 0
@@ -408,7 +407,7 @@ pub(crate) fn genome_patch_flags(g: &SidGenome, f: Option<&FilterSpec>) -> u32 {
         && g.pt_lfo_speed == 0
         && g.pt_len == 0
         && (g.pt_att_ticks == 0 || g.pt_att_delta == 0)
-        && f.map_or(true, |fl| {
+        && f.is_none_or(|fl| {
             fl.filt_enabled == 0
                 || (fl.filt_lfo_speed == 0
                     && fl.ft_len == 0
@@ -430,8 +429,8 @@ pub(crate) fn genome_patch_flags(g: &SidGenome, f: Option<&FilterSpec>) -> u32 {
 pub fn sanitize_pulsetable(g: &mut SidGenome) {
     let n = (g.wt_len as usize).min(16);
     let mut has_comb_pulse = false;
-    for i in 0..n {
-        let hi = g.wt_wave[i] & 0xF0;
+    for &wf in &g.wt_wave[..n] {
+        let hi = wf & 0xF0;
         if hi == 0x50 || hi == 0x60 || hi == 0x70 {
             has_comb_pulse = true;
             break;
@@ -613,10 +612,8 @@ pub fn with_silent_delay(g: &SidGenome, delay_frames: u8) -> SidGenome {
         new_wave[prepend_len] = 0x41;
         new_note[prepend_len] = 0x00;
     } else {
-        for i in 0..keep_len {
-            new_wave[prepend_len + i] = out.wt_wave[i];
-            new_note[prepend_len + i] = out.wt_note[i];
-        }
+        new_wave[prepend_len..prepend_len + keep_len].copy_from_slice(&out.wt_wave[..keep_len]);
+        new_note[prepend_len..prepend_len + keep_len].copy_from_slice(&out.wt_note[..keep_len]);
     }
     out.wt_wave = new_wave;
     out.wt_note = new_note;
@@ -692,8 +689,7 @@ pub(crate) fn genome_uses_mod_flag(g: &SidGenome) -> bool {
         return true;
     }
     let wl = (g.wt_len as usize).min(16);
-    for i in 0..wl {
-        let w = g.wt_wave[i];
+    for &w in &g.wt_wave[..wl] {
         if (0x10..0xE0).contains(&w) && (w & 0x06) != 0 {
             return true;
         }

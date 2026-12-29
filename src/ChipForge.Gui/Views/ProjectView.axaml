@@ -367,7 +367,7 @@
             <Grid ColumnDefinitions="*,80,100,90,110" Margin="8,0,8,4">
               <TextBlock Grid.Column="0" Classes="muted" FontSize="10.5" Text="{l:T ColFile}" />
               <TextBlock Grid.Column="1" Classes="muted" FontSize="10.5" Text="{l:T StatDuration}" HorizontalAlignment="Right" />
-              <TextBlock Grid.Column="2" Classes="muted" FontSize="10.5" Text="Reloc" HorizontalAlignment="Right" />
+              <TextBlock Grid.Column="2" Classes="muted" FontSize="10.5" Text="{l:T BatchColReloc}" HorizontalAlignment="Right" />
               <TextBlock Grid.Column="3" Classes="muted" FontSize="10.5" Text="ZX02" HorizontalAlignment="Right" />
               <TextBlock Grid.Column="4" Classes="muted" FontSize="10.5" Text="{l:T FidelityRetention}" HorizontalAlignment="Right" />
             </Grid>

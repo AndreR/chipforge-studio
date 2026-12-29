@@ -10,51 +10,51 @@
     <Style Selector="Ellipse.stageLed">
       <Setter Property="Width" Value="9" />
       <Setter Property="Height" Value="9" />
-      <Setter Property="Fill" Value="#2D3B52" />
+      <Setter Property="Fill" Value="{DynamicResource GateLedOffBrush}" />
     </Style>
     <Style Selector="Ellipse.stageLed.beat">
-      <Setter Property="Fill" Value="#F0B45A" />
+      <Setter Property="Fill" Value="{DynamicResource LedPulseBrush}" />
     </Style>
     <Style Selector="Ellipse.stageLed.bar">
-      <Setter Property="Fill" Value="#FFF0B8" />
+      <Setter Property="Fill" Value="{DynamicResource StageLedBarBrush}" />
     </Style>
     <Style Selector="Ellipse.stageLed.active">
-      <Setter Property="Fill" Value="#3DD6C6" />
+      <Setter Property="Fill" Value="{DynamicResource VfdCyanBrush}" />
     </Style>
     <Style Selector="Ellipse.stageLed.clip">
-      <Setter Property="Fill" Value="#FF5252" />
+      <Setter Property="Fill" Value="{DynamicResource StageLedClipBrush}" />
     </Style>
     <Style Selector="Border.stageHud">
-      <Setter Property="Background" Value="#0B0F17" />
-      <Setter Property="BorderBrush" Value="#1A2231" />
+      <Setter Property="Background" Value="{DynamicResource StageHudBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource StageHudLineBrush}" />
     </Style>
     <Style Selector="Border.stageHud.vfd">
-      <Setter Property="Background" Value="#04090C" />
-      <Setter Property="BorderBrush" Value="#1C3442" />
+      <Setter Property="Background" Value="{DynamicResource StageVfdBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource StageVfdLineBrush}" />
     </Style>
     <Style Selector="Border#StageRegsBorder">
-      <Setter Property="Background" Value="#111317" />
-      <Setter Property="BorderBrush" Value="#262D38" />
+      <Setter Property="Background" Value="{DynamicResource StageRegsBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ScopeLineBrush}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="6" />
     </Style>
     <Style Selector="Border#StageRegsBorder.vfd">
-      <Setter Property="Background" Value="#04090C" />
-      <Setter Property="BorderBrush" Value="#25323D" />
+      <Setter Property="Background" Value="{DynamicResource StageVfdBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource StageRegsVfdLineBrush}" />
     </Style>
   </UserControl.Styles>
 
   <ThemeVariantScope RequestedThemeVariant="Dark">
-  <Border Background="#090B0F">
+  <Border Background="{DynamicResource StageBgBrush}">
     <Grid RowDefinitions="Auto,Auto,Auto,Auto,*">
 
       <!-- Stage Header Bar -->
-      <Border Grid.Row="0" x:Name="StageHeaderBar" Background="#0E121A" BorderBrush="#1F2736" BorderThickness="0,0,0,1" Padding="14,7">
+      <Border Grid.Row="0" x:Name="StageHeaderBar" Background="{DynamicResource StageHeaderBgBrush}" BorderBrush="{DynamicResource StageHeaderLineBrush}" BorderThickness="0,0,0,1" Padding="14,7">
         <FlexPanel Wrap="Wrap" JustifyContent="SpaceBetween" AlignItems="Center" ColumnSpacing="12" RowSpacing="5">
           <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="10" RowSpacing="4">
             <TextBlock Classes="section" Text="{l:T MonitorStageTitle}" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
-            <Border Background="#151B26" BorderBrush="#263146" BorderThickness="1" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
-              <TextBlock Classes="mono" FontSize="10.5" Foreground="#C8D6EA" Text="{Binding Session.HardwareSummary}" />
+            <Border Background="{DynamicResource StageChipBgBrush}" BorderBrush="{DynamicResource StageChipLineBrush}" BorderThickness="1" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+              <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource StageTextBrightBrush}" Text="{Binding Session.HardwareSummary}" />
             </Border>
 
             <ItemsControl ItemsSource="{Binding Preview.Channels}">
@@ -112,7 +112,7 @@
                           IsChecked="{Binding StageSpectrum}" Content="{l:T MonitorSpectrum}"
                           ToolTip.Tip="{l:T MonitorSpectrumTip}" />
             <Button Classes="ghost dense" MinHeight="22" Padding="9,0" FontSize="10.5"
-                    Foreground="#DCE5F3" Background="#161D2B" BorderBrush="#2A364F" BorderThickness="1"
+                    Foreground="{DynamicResource StageTextBrightBrush}" Background="{DynamicResource StageChipBgBrush}" BorderBrush="{DynamicResource StageChipLineBrush}" BorderThickness="1"
                     Content="{l:T MonitorStageExit}"
                     ToolTip.Tip="{l:T MonitorStageExitTip}"
                     Click="OnExitStageClick" />
@@ -129,51 +129,51 @@
               <!-- Beat Sync LED + Position -->
               <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <Ellipse Name="BeatLed" Classes="stageLed" VerticalAlignment="Center" />
-                <TextBlock Text="SYNC" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-                <TextBlock Name="PosReadout" Classes="mono" FontSize="10.5" FontWeight="SemiBold" Foreground="#DCE5F3"
+                <TextBlock Text="SYNC" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource StageLabelBrush}" VerticalAlignment="Center" />
+                <TextBlock Name="PosReadout" Classes="mono" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource StageTextBrightBrush}"
                            Text="T001 · $000" VerticalAlignment="Center" />
               </StackPanel>
 
-              <Border Width="1" Height="12" Background="#232D42" />
+              <Border Width="1" Height="12" Background="{DynamicResource StageDividerBrush}" />
 
               <!-- Live Tempo (BPM / Raw Ticks toggle on click) -->
               <Border Background="Transparent" Cursor="Hand"
                       PointerPressed="OnTempoTogglePointerPressed"
                       ToolTip.Tip="{l:T StageTempoToggleTip}">
                 <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                  <TextBlock Text="TEMPO" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-                  <TextBlock Name="TempoReadout" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                  <TextBlock Text="TEMPO" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource StageLabelBrush}" VerticalAlignment="Center" />
+                  <TextBlock Name="TempoReadout" Classes="mono" FontSize="10.5" Foreground="{DynamicResource VfdCyanBrush}"
                              Width="58" TextAlignment="Right"
                              Text="--- BPM" VerticalAlignment="Center" />
                 </StackPanel>
               </Border>
 
-              <Border Width="1" Height="12" Background="#232D42" />
+              <Border Width="1" Height="12" Background="{DynamicResource StageDividerBrush}" />
 
               <!-- Clock & Engine Rate -->
               <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                <TextBlock Text="CLOCK" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-                <TextBlock Name="ClockReadout" Classes="mono" FontSize="10.5" Foreground="#9FB5D6"
+                <TextBlock Text="CLOCK" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource StageLabelBrush}" VerticalAlignment="Center" />
+                <TextBlock Name="ClockReadout" Classes="mono" FontSize="10.5" Foreground="{DynamicResource StageTextSubBrush}"
                            Text="{Binding Session.MultispeedLabel}" VerticalAlignment="Center" />
               </StackPanel>
 
-              <Border Width="1" Height="12" Background="#232D42" />
+              <Border Width="1" Height="12" Background="{DynamicResource StageDividerBrush}" />
 
               <!-- Polyphony Activity LED -->
               <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <Ellipse Name="PolyLed" Classes="stageLed" VerticalAlignment="Center" />
-                <TextBlock Text="POLY" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-                <TextBlock Name="PolyReadout" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                <TextBlock Text="POLY" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource StageLabelBrush}" VerticalAlignment="Center" />
+                <TextBlock Name="PolyReadout" Classes="mono" FontSize="10.5" Foreground="{DynamicResource VfdCyanBrush}"
                            Text="0 / 3" VerticalAlignment="Center" />
               </StackPanel>
 
-              <Border Width="1" Height="12" Background="#232D42" />
+              <Border Width="1" Height="12" Background="{DynamicResource StageDividerBrush}" />
 
               <!-- Master Peak dB + Clip LED -->
               <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <Ellipse Name="ClipLed" Classes="stageLed" VerticalAlignment="Center" />
-                <TextBlock Text="PEAK" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-                <TextBlock Name="PeakReadout" Classes="mono" FontSize="10.5" Foreground="#FFB257"
+                <TextBlock Text="PEAK" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource StageLabelBrush}" VerticalAlignment="Center" />
+                <TextBlock Name="PeakReadout" Classes="mono" FontSize="10.5" Foreground="{DynamicResource LcdTextBrush}"
                            Text="-∞ dB" VerticalAlignment="Center" />
               </StackPanel>
             </FlexPanel>
@@ -182,27 +182,27 @@
             <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="12" RowSpacing="4">
               <!-- Live Measured FPS -->
               <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                <TextBlock Text="FPS" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
-                <TextBlock Name="FpsReadout" Classes="mono" FontSize="10.5" Foreground="#3DD6C6"
+                <TextBlock Text="FPS" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource StageLabelBrush}" VerticalAlignment="Center" />
+                <TextBlock Name="FpsReadout" Classes="mono" FontSize="10.5" Foreground="{DynamicResource VfdCyanBrush}"
                            Text="--" VerticalAlignment="Center" />
               </StackPanel>
 
-              <Border Width="1" Height="12" Background="#232D42" IsVisible="{Binding Tracker.HasSnapshot}" />
+              <Border Width="1" Height="12" Background="{DynamicResource StageDividerBrush}" IsVisible="{Binding Tracker.HasSnapshot}" />
 
               <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
                           IsVisible="{Binding Tracker.HasSnapshot}">
-                <TextBlock Text="SONG-RAM" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                <TextBlock Text="SONG-RAM" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource StageLabelBrush}" VerticalAlignment="Center" />
                 <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
                            Foreground="{Binding Tracker.RamStatusBrush}"
                            Text="{Binding Tracker.RamUsageText}" VerticalAlignment="Center" />
               </StackPanel>
 
-              <Border Width="1" Height="12" Background="#232D42" IsVisible="{Binding Tracker.HasSnapshot}" />
+              <Border Width="1" Height="12" Background="{DynamicResource StageDividerBrush}" IsVisible="{Binding Tracker.HasSnapshot}" />
 
               <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center"
                           ToolTip.Tip="{l:T TrackerRasterTip}"
                           IsVisible="{Binding Tracker.HasSnapshot}">
-                <TextBlock Text="RASTER" FontSize="9.5" FontWeight="SemiBold" Foreground="#6F7C94" VerticalAlignment="Center" />
+                <TextBlock Text="RASTER" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource StageLabelBrush}" VerticalAlignment="Center" />
                 <TextBlock Classes="mono" FontSize="10.5" FontWeight="SemiBold"
                            Foreground="{Binding Tracker.RasterStatusBrush}"
                            Text="{Binding Tracker.RasterBudgetText}" VerticalAlignment="Center" />
@@ -214,7 +214,7 @@
       </Panel>
 
       <!-- Expandable Hardware VFD Display Strip (1..3 SID Tubes) -->
-      <Grid Grid.Row="2" x:Name="VfdStripGrid" Background="#090B0F"
+      <Grid Grid.Row="2" x:Name="VfdStripGrid" Background="{DynamicResource StageBgBrush}"
             Margin="12,8,12,0" ColumnSpacing="0"
             IsVisible="{Binding #VfdToggle.IsChecked}">
         <Grid.ColumnDefinitions>

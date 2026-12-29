@@ -397,9 +397,9 @@ fn compute_harmonics_profile(
         for h_idx in 0..16 {
             if let Some((b0, b1)) = masks.harm_bin_ranges[h_idx] {
                 let mut mx = 0.0f32;
-                for b in b0..=b1 {
-                    if row[b] > mx {
-                        mx = row[b];
+                for &val in &row[b0..=b1] {
+                    if val > mx {
+                        mx = val;
                     }
                 }
                 h_row[h_idx] = mx;
@@ -421,13 +421,13 @@ fn compute_harmonics_profile(
             return acc;
         }
         let cnt = (e - s) as f32;
-        for f in s..e {
-            for i in 0..16 {
-                acc[i] += norm_harm_mat[f][i];
+        for row in &norm_harm_mat[s..e] {
+            for (dst, &src) in acc.iter_mut().zip(row) {
+                *dst += src;
             }
         }
-        for i in 0..16 {
-            acc[i] /= cnt;
+        for v in &mut acc {
+            *v /= cnt;
         }
         acc
     };
@@ -452,14 +452,14 @@ fn compute_harmonics_profile(
     if sched.sust_s1 > sched.sust_s0 + 1 {
         let m = mean_harm(sched.sust_s0, sched.sust_s1);
         let cnt = (sched.sust_s1 - sched.sust_s0) as f32;
-        for f in sched.sust_s0..sched.sust_s1 {
-            for i in 0..16 {
-                let d = norm_harm_mat[f][i] - m[i];
-                sust_harm_flicker[i] += d * d;
+        for row in &norm_harm_mat[sched.sust_s0..sched.sust_s1] {
+            for (dst, (&val, &mean)) in sust_harm_flicker.iter_mut().zip(row.iter().zip(&m)) {
+                let d = val - mean;
+                *dst += d * d;
             }
         }
-        for i in 0..16 {
-            sust_harm_flicker[i] = (sust_harm_flicker[i] / cnt).sqrt();
+        for v in &mut sust_harm_flicker {
+            *v = (*v / cnt).sqrt();
         }
     }
     let rel_harm = if sched.rel_end > sched.gate_f {
@@ -506,8 +506,8 @@ fn compute_erb_profiles(
         for b_i in 0..24 {
             let (b0, b1) = masks.erb_bin_ranges[b_i];
             let mut s = 0.0f32;
-            for b in b0..b1 {
-                s += row[b];
+            for &val in &row[b0..b1] {
+                s += val;
             }
             erb_row[b_i] = s;
             if s > max_p {
@@ -523,8 +523,8 @@ fn compute_erb_profiles(
 
     let att_slice_len = (sched.att_end + 4).max(8).min(n_frames);
     let mut att_erb_seq = Vec::with_capacity(att_slice_len * 24);
-    for f in 0..att_slice_len {
-        att_erb_seq.extend_from_slice(&norm_erb_mat[f]);
+    for row in &norm_erb_mat[..att_slice_len] {
+        att_erb_seq.extend_from_slice(row);
     }
     let mean_erb = |s: usize, e: usize| -> [f32; 24] {
         let mut acc = [0.0f32; 24];
@@ -532,13 +532,13 @@ fn compute_erb_profiles(
             return acc;
         }
         let cnt = (e - s) as f32;
-        for f in s..e {
-            for i in 0..24 {
-                acc[i] += norm_erb_mat[f][i];
+        for row in &norm_erb_mat[s..e] {
+            for (dst, &src) in acc.iter_mut().zip(row) {
+                *dst += src;
             }
         }
-        for i in 0..24 {
-            acc[i] /= cnt;
+        for v in &mut acc {
+            *v /= cnt;
         }
         acc
     };
@@ -567,9 +567,9 @@ fn compute_erb_profiles(
         let f1 = (((t + 1) * grid_frames) / 16).max(f0 + 1).min(grid_frames);
         let cnt = (f1 - f0) as f32;
         let row_off = t * 24;
-        for f in f0..f1 {
+        for row in &norm_erb_mat[f0..f1] {
             for b in 0..24 {
-                erb_grid_16x24[row_off + b] += norm_erb_mat[f][b];
+                erb_grid_16x24[row_off + b] += row[b];
             }
         }
         for b in 0..24 {
@@ -779,7 +779,7 @@ fn compute_onset_and_fine_am(
 
         let mut rs_band_pow = vec![[0.0f32; 9]; n_sframes];
         let mut s_glob_ref = 1e-8f32;
-        for f in 0..n_sframes {
+        for (f, band_pow) in rs_band_pow.iter_mut().enumerate() {
             let s0 = f * s_hop;
             for i in 0..s_win {
                 s_in[i] = s_slice[s0 + i] * masks.s_window[i];
@@ -788,14 +788,13 @@ fn compute_onset_and_fine_am(
                 s_in[s_win..].fill(0.0);
             }
             let _ = masks.fft_short.process_with_scratch(&mut s_in, &mut s_out, &mut s_scratch);
-            for b_i in 0..9 {
+            for (b_i, slot) in band_pow.iter_mut().enumerate() {
                 let (b0, b1) = masks.s_band_ranges[b_i];
                 let mut sum_p = 0.0f32;
-                for b in b0..b1 {
-                    let c = s_out[b];
+                for &c in &s_out[b0..b1] {
                     sum_p += c.re * c.re + c.im * c.im;
                 }
-                rs_band_pow[f][b_i] = sum_p;
+                *slot = sum_p;
                 if sum_p > s_glob_ref {
                     s_glob_ref = sum_p;
                 }
@@ -806,10 +805,9 @@ fn compute_onset_and_fine_am(
         let mut s_frame_max = Vec::with_capacity(n_sframes);
         let mut s_shape_db = Vec::with_capacity(n_sframes);
         let mut max_s_frame_max = 0.0f32;
-        for f in 0..n_sframes {
+        for band_pow in &rs_band_pow {
             let mut f_mx = 0.0f32;
-            for b_i in 0..9 {
-                let v = rs_band_pow[f][b_i];
+            for &v in band_pow.iter() {
                 if v > f_mx {
                     f_mx = v;
                 }
@@ -822,9 +820,9 @@ fn compute_onset_and_fine_am(
             s_frame_max.push(f_mx);
             let denom = f_mx.max(1e-8);
             let mut row_db = [0.0f32; 9];
-            for b_i in 0..9 {
-                let db = (10.0 * (rs_band_pow[f][b_i] / denom).max(1e-6).log10()).clamp(-50.0, 0.0);
-                row_db[b_i] = db / 50.0 + 1.0;
+            for (dst, &val) in row_db.iter_mut().zip(band_pow.iter()) {
+                let db = (10.0 * (val / denom).max(1e-6).log10()).clamp(-50.0, 0.0);
+                *dst = db / 50.0 + 1.0;
             }
             s_shape_db.push(row_db);
         }
@@ -1218,7 +1216,7 @@ fn compute_vibrato_metrics(
                         }
                         pos += 2;
                     }
-                    if vib_sl.len() > win_w && (vib_sl.len() - win_w) % 2 != 0 {
+                    if vib_sl.len() > win_w && !(vib_sl.len() - win_w).is_multiple_of(2) {
                         let wv = vib_scr.measure(&vib_sl[vib_sl.len() - win_w..]).0;
                         if wv > max_win_vib_cents {
                             max_win_vib_cents = wv;
@@ -1265,7 +1263,7 @@ fn compute_acf_window(wav: &[f32], sr: u32, f0: f64, w0: usize, w1: usize) -> f3
     if l1 <= l0 || l1 + 32 > wlen {
         return 0.0;
     }
-    let step = if l1 > l0 + 31 { (l1 - l0 + 30) / 31 } else { 1 };
+    let step = if l1 > l0 + 31 { (l1 - l0).div_ceil(31) } else { 1 };
     let mut best_acf = 0.0f32;
     let mut lag = l0;
     while lag <= l1 {
@@ -1347,8 +1345,8 @@ fn compute_impurity_flatness_and_acf(
             (s_sub / tot, s_int / tot, frame_inter_peak)
         };
         let aud_end = sched.last_aud_f.min(n_frames);
-        for f in sched.att_end..aud_end {
-            if sched.norm_rms[f] >= 0.04 {
+        for (f, &rms_val) in sched.norm_rms.iter().enumerate().take(aud_end).skip(sched.att_end) {
+            if rms_val >= 0.04 {
                 let (sr_f, ir_f, ip_f) = frame_ratios(f);
                 sum_sub += sr_f;
                 sum_inter += ir_f;
@@ -1406,10 +1404,9 @@ fn compute_impurity_flatness_and_acf(
             let mut sum_m = 0.0f32;
             let mut sum_p = 0.0f32;
             let mut max_m = 0.0f32;
-            for b in flat_b0..flat_b1 {
-                let mag = m_row[b];
+            for (&mag, &pow) in m_row[flat_b0..flat_b1].iter().zip(&p_row[flat_b0..flat_b1]) {
                 sum_m += mag;
-                sum_p += p_row[b];
+                sum_p += pow;
                 if mag > max_m {
                     max_m = mag;
                 }
@@ -1419,8 +1416,8 @@ fn compute_impurity_flatness_and_acf(
             if mean_m > 1e-9 && rms_m > 1e-9 {
                 let m_floor = mean_m * 1e-4;
                 let mut sum_log = 0.0f32;
-                for b in flat_b0..flat_b1 {
-                    sum_log += m_row[b].max(m_floor).ln();
+                for &mag in &m_row[flat_b0..flat_b1] {
+                    sum_log += mag.max(m_floor).ln();
                 }
                 let flat_f = ((sum_log * inv_nf).exp() / mean_m).clamp(0.0, 1.0);
                 let crest_raw = (max_m / rms_m).max(1.0);
@@ -1454,8 +1451,7 @@ fn compute_impurity_flatness_and_acf(
     let (early_band_flatness, sust_band_flatness) = if flat_b1 > flat_b0 + 1 {
         let mut b_act_end = flat_b0;
         let mut b_min_hi = usize::MAX;
-        for b in flat_b0..flat_b1 {
-            let fr = masks.freqs[b];
+        for (b, &fr) in masks.freqs.iter().enumerate().take(flat_b1).skip(flat_b0) {
             if fr <= 9500.0 {
                 b_act_end = b + 1;
                 if b_min_hi == usize::MAX && fr >= 1200.0 {
@@ -1484,8 +1480,8 @@ fn compute_impurity_flatness_and_acf(
                 let p_row = &spec_pow[f * n_bins..(f + 1) * n_bins];
                 let m_row = &spec_mat[f * n_bins..(f + 1) * n_bins];
                 let mut tot_p_act = 0.0f32;
-                for b in flat_b0..b_act_end {
-                    tot_p_act += p_row[b];
+                for &val in &p_row[flat_b0..b_act_end] {
+                    tot_p_act += val;
                 }
                 if tot_p_act <= 1e-18 {
                     continue;
@@ -1493,8 +1489,8 @@ fn compute_impurity_flatness_and_acf(
                 let target_p = 0.98f32 * tot_p_act;
                 let mut cum_p = 0.0f32;
                 let mut b_hi = b_act_end - 1;
-                for b in flat_b0..b_act_end {
-                    cum_p += p_row[b];
+                for (b, &val) in p_row.iter().enumerate().take(b_act_end).skip(flat_b0) {
+                    cum_p += val;
                     if cum_p >= target_p && b >= b_min_hi {
                         b_hi = b;
                         break;
@@ -1503,15 +1499,15 @@ fn compute_impurity_flatness_and_acf(
                 let cnt_act = (b_hi - flat_b0 + 1) as f32;
                 let inv_cnt = 1.0f32 / cnt_act;
                 let mut sum_m = 0.0f32;
-                for b in flat_b0..=b_hi {
-                    sum_m += m_row[b];
+                for &mag in &m_row[flat_b0..=b_hi] {
+                    sum_m += mag;
                 }
                 let mean_m = sum_m * inv_cnt;
                 if mean_m > 1e-9 {
                     let m_floor = mean_m * 1e-4;
                     let mut sum_log = 0.0f32;
-                    for b in flat_b0..=b_hi {
-                        sum_log += m_row[b].max(m_floor).ln();
+                    for &mag in &m_row[flat_b0..=b_hi] {
+                        sum_log += mag.max(m_floor).ln();
                     }
                     let frame_bf = ((sum_log * inv_cnt).exp() / mean_m).clamp(0.0, 1.0);
                     if in_early {
@@ -1615,7 +1611,7 @@ fn compute_impurity_flatness_and_acf(
     } else {
         let acf_gate_s = gate_sec.unwrap_or((sched.gate_f as f64) / PAL_FPS);
         let e_acf_s0 = ((0.020 * sr as f64).round() as usize).min(wav.len());
-        let e_acf_s1 = (((acf_gate_s - 0.01).min(0.140).max(0.040) * sr as f64).round() as usize)
+        let e_acf_s1 = (((acf_gate_s - 0.01).clamp(0.040, 0.140) * sr as f64).round() as usize)
             .min(wav.len())
             .min(e_acf_s0 + 6144);
         let early_acf = compute_acf_window(wav, sr, masks.f0, e_acf_s0, e_acf_s1);
@@ -1727,9 +1723,8 @@ fn compute_centroid_and_env_segments(
 
     let mut early_decay_curve = [0.0f32; 15];
     let early_decay_len = sched.gate_f.min(16).saturating_sub(1).min(15);
-    for k in 0..early_decay_len {
-        early_decay_curve[k] = sched.norm_rms[1 + k];
-    }
+    early_decay_curve[..early_decay_len]
+        .copy_from_slice(&sched.norm_rms[1..1 + early_decay_len]);
 
     let (raw_rms, raw_peak) = if !wav.is_empty() {
         let mut sum_sq = 0.0f32;
@@ -1912,7 +1907,7 @@ fn compute_discontinuity_guards(
                 let has_f2 = f >= spec_f0 + 2 && sched.norm_rms[f - 2] >= 0.05;
                 let mut up_diffs = [0.0f32; 18];
                 let mut up_sum = 0.0f32;
-                for bi in 0..18 {
+                for (bi, slot) in up_diffs.iter_mut().enumerate() {
                     let b = 6 + bi;
                     let u1 = (norm_erb_mat[f][b] - norm_erb_mat[f - 1][b]).max(0.0);
                     let u2 = if has_f2 {
@@ -1921,7 +1916,7 @@ fn compute_discontinuity_guards(
                         0.0
                     };
                     let u = u1.max(0.85 * u2);
-                    up_diffs[bi] = u;
+                    *slot = u;
                     up_sum += u;
                 }
                 let avg_up = up_sum / 18.0;
@@ -2053,9 +2048,9 @@ fn comb_band_peak(row: &[f32], fc: f64, df_hz: f64, nyq_hz: f64, n_bins: usize) 
     let b0 = (((fc - bw) / df_hz).floor() as isize).max(1) as usize;
     let b1 = (((fc + bw) / df_hz).ceil() as isize).min((n_bins - 1) as isize) as usize;
     let mut pk = 0.0f32;
-    for b in b0..=b1 {
-        if row[b] > pk {
-            pk = row[b];
+    for &val in &row[b0..=b1] {
+        if val > pk {
+            pk = val;
         }
     }
     pk

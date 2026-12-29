@@ -427,7 +427,8 @@ pub fn capture_dry_sf2_reference(
         .filter(|&ch| (active_mask & (1u16 << ch)) != 0)
         .collect();
 
-    let rendered: Result<Vec<(usize, Vec<f32>, Vec<f32>)>, String> = active_channels
+    type ChannelRenderResult = (usize, Vec<f32>, Vec<f32>);
+    let rendered: Result<Vec<ChannelRenderResult>, String> = active_channels
         .par_iter()
         .map(|&ch| {
             let ch_notes: Vec<MidiPreviewNote> = notes
@@ -548,9 +549,9 @@ mod tests {
         for aa_decimation in [false, true] {
             let mut sid = StatefulSidChip::new(false, 48_000, aa_decimation);
             sid.set_noise_lfsr_seed(0x123456);
-            sid.write_hw_voice(0, 0x21, 0x1800, 0x0800, 0x00, 0xF0, 1.0); // saw
-            sid.write_hw_voice(1, 0x41, 0x2400, 0x0520, 0x00, 0xF0, 1.0); // pulse
-            sid.write_hw_voice(2, 0x11, 0x3100, 0x0800, 0x00, 0xF0, 1.0); // tri
+            sid.write_hw_voice(0, crate::sid_model::SidVoiceRegs { ctrl: 0x21, freq: 0x1800, pw: 0x0800, ad: 0x00, sr: 0xF0 }, 1.0); // saw
+            sid.write_hw_voice(1, crate::sid_model::SidVoiceRegs { ctrl: 0x41, freq: 0x2400, pw: 0x0520, ad: 0x00, sr: 0xF0 }, 1.0); // pulse
+            sid.write_hw_voice(2, crate::sid_model::SidVoiceRegs { ctrl: 0x11, freq: 0x3100, pw: 0x0800, ad: 0x00, sr: 0xF0 }, 1.0); // tri
 
             let mut max_err = 0.0_f32;
             for i in 0..4096 {
@@ -580,8 +581,8 @@ mod tests {
     fn silent_modulator_and_3off_routing_report_exact_diagnostic_taps() {
         // Case 1: V2 silent modulator driving RingMod on V0 (3 OFF=1, FILT3=0)
         let mut sid = StatefulSidChip::new(false, 48_000, true);
-        sid.write_hw_voice(2, 0x10, 0x1400, 0x0800, 0x00, 0xF0, 0.0); // muted, gate off
-        sid.write_hw_voice(0, 0x15, 0x2200, 0x0800, 0x00, 0xF0, 1.0); // TRI+RM carrier
+        sid.write_hw_voice(2, crate::sid_model::SidVoiceRegs { ctrl: 0x10, freq: 0x1400, pw: 0x0800, ad: 0x00, sr: 0xF0 }, 0.0); // muted, gate off
+        sid.write_hw_voice(0, crate::sid_model::SidVoiceRegs { ctrl: 0x15, freq: 0x2200, pw: 0x0800, ad: 0x00, sr: 0xF0 }, 1.0); // TRI+RM carrier
         sid.write_hw_filter_d418(0x00, 0, 0xFF, 0, 0x80 | 0x0F); // 3 OFF, no filter on V2
 
         let mut max_pre_v2 = 0.0_f32;
@@ -596,7 +597,7 @@ mod tests {
 
         // Case 2: 3 OFF enabled, BUT FILT 3 (mask & 0x04) IS enabled -> active V2 IS audible post-filter!
         let mut sid2 = StatefulSidChip::new(false, 48_000, true);
-        sid2.write_hw_voice(2, 0x21, 0x1800, 0x0800, 0x00, 0xF0, 1.0);
+        sid2.write_hw_voice(2, crate::sid_model::SidVoiceRegs { ctrl: 0x21, freq: 0x1800, pw: 0x0800, ad: 0x00, sr: 0xF0 }, 1.0);
         sid2.write_hw_filter_d418(0x04, 0, 0x80, 0x03, 0x80 | 0x10 | 0x0F); // 3 OFF + LP + FILT3
         let mut max_post_v2_filt = 0.0_f32;
         for _ in 0..1024 {

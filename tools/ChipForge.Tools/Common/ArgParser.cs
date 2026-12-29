@@ -77,4 +77,41 @@ public sealed class ArgParser
             throw new ArgumentException($"Invalid number for --{name}: '{v}'");
         return parsed;
     }
+
+    public static string DefaultSf2 => Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2") ?? "";
+
+    public static int[] ParsePrograms(string raw)
+    {
+        if (string.Equals(raw.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+            return Enumerable.Range(0, 128).ToArray();
+
+        var list = new List<int>();
+        foreach (string part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!int.TryParse(part, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int p) || p < 0 || p > 127)
+                throw new ArgumentException($"Invalid GM program '{part}' in --programs (expected 0..127 or 'all').");
+            if (!list.Contains(p))
+                list.Add(p);
+        }
+        if (list.Count == 0)
+            throw new ArgumentException("--programs must contain at least one program or 'all'.");
+        return [.. list];
+    }
+
+    public static string[] ParseEnumList(string raw, IEnumerable<string> allowed, string optName)
+    {
+        var allowedSet = new HashSet<string>(allowed, StringComparer.OrdinalIgnoreCase);
+        var list = new List<string>();
+        foreach (string part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            string norm = part.ToLowerInvariant();
+            if (!allowedSet.Contains(norm))
+                throw new ArgumentException($"Invalid value '{part}' in --{optName}. Allowed: {string.Join(", ", allowedSet)}");
+            if (!list.Contains(norm))
+                list.Add(norm);
+        }
+        if (list.Count == 0)
+            throw new ArgumentException($"--{optName} must not be empty.");
+        return [.. list];
+    }
 }

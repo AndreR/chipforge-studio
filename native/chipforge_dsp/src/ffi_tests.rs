@@ -23,11 +23,13 @@ mod tests {
     #[test]
     fn test_adsr_envelope_and_silence() {
         let renderer = FastGt2SidRenderer::new(22050, false, 1);
-        let mut g = SidGenome::default();
-        g.ad = 0x05; // A=0 (2ms), D=5 (168ms)
-        g.sr = 0x05; // S=0 (decays to 0!), R=5
+        let mut g = SidGenome {
+            ad: 0x05, // A=0 (2ms), D=5 (168ms)
+            sr: 0x05, // S=0 (decays to 0!), R=5
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = 0x21; // Sawtooth
-        let (wav, env_peak) = renderer.synthesize_genome(&g, 60, 0.8, 1.0, 1, None, true);
+        let (wav, env_peak) = renderer.synthesize_genome(&g, crate::sid_model::SynthNoteParams::new(60, 0.8, 1.0, 1), None, true);
         assert!(env_peak > 0.90, "expected full attack peak, got {env_peak}");
         let n = wav.len();
         let early_rms = (wav[..500].iter().map(|v| v * v).sum::<f32>() / 500.0).sqrt();
@@ -41,11 +43,13 @@ mod tests {
         for &is_6581 in &[false, true] {
             let renderer = FastGt2SidRenderer::new(22050, is_6581, 1);
             for &wave in &[0x11u8, 0x21, 0x41, 0x31, 0x51, 0x61, 0x71, 0x81] {
-                let mut g = SidGenome::default();
-                g.ad = 0x08;
-                g.sr = 0xA8;
+                let mut g = SidGenome {
+                    ad: 0x08,
+                    sr: 0xA8,
+                    ..SidGenome::default()
+                };
                 g.wt_wave[0] = wave;
-                let (wav, peak) = renderer.synthesize_genome(&g, 64, 0.35, 1.0, 1, None, true);
+                let (wav, peak) = renderer.synthesize_genome(&g, crate::sid_model::SynthNoteParams::new(64, 0.35, 1.0, 1), None, true);
                 assert!(peak > 0.5);
                 assert!(!wav.is_empty());
                 assert!(wav.iter().all(|v| v.is_finite() && v.abs() <= 1.0001));
@@ -60,9 +64,11 @@ mod tests {
     #[test]
     fn test_svf_filter_lp_hp_bp() {
         let renderer = FastGt2SidRenderer::new(22050, false, 1);
-        let mut g = SidGenome::default();
-        g.ad = 0x08;
-        g.sr = 0xF8;
+        let mut g = SidGenome {
+            ad: 0x08,
+            sr: 0xF8,
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = 0x21; // Bright sawtooth at C5 (523 Hz)
         let (dry, n_frames, has_t0, _) = renderer.synthesize_prefilter_dry(&g, 72, 0.4, 1.0, 1, true);
         let unfilt = renderer.apply_filter_to_dry_ex(&dry, n_frames, has_t0, None, 0, true, false, 72);
@@ -113,12 +119,12 @@ mod tests {
         let mut g_tri = g_saw;
         g_tri.wt_wave[0] = 0x11;
 
-        let (w_saw, p_saw) = renderer.synthesize_genome(&g_saw, 60, 0.5, 1.0, 1, None, true);
-        let (w_tri, p_tri) = renderer.synthesize_genome(&g_tri, 60, 0.5, 1.0, 1, None, true);
+        let (w_saw, p_saw) = renderer.synthesize_genome(&g_saw, crate::sid_model::SynthNoteParams::new(60, 0.5, 1.0, 1), None, true);
+        let (w_tri, p_tri) = renderer.synthesize_genome(&g_tri, crate::sid_model::SynthNoteParams::new(60, 0.5, 1.0, 1), None, true);
         let f_saw = compute_audio_features(&w_saw, 22050, 60, Some(0.5), p_saw);
         let f_tri = compute_audio_features(&w_tri, 22050, 60, Some(0.5), p_tri);
 
-        let self_loss = compute_patch_loss(&[f_saw.clone()], &[f_saw.clone()], &g_saw, &[1.0], 0.0);
+        let self_loss = compute_patch_loss(std::slice::from_ref(&f_saw), std::slice::from_ref(&f_saw), &g_saw, &[1.0], 0.0);
         let cross_loss = compute_patch_loss(&[f_saw], &[f_tri], &g_tri, &[1.0], 0.0);
         assert!(self_loss < 1e-6, "self loss should be ~0, got {self_loss}");
         assert!(cross_loss > 0.1, "saw vs tri loss should be > 0.1, got {cross_loss}");
@@ -137,7 +143,7 @@ mod tests {
             gate_sec: 0.40,
             velocity_dyn: 1.0,
         };
-        let (ref_wav, ref_peak) = renderer.synthesize_genome(&target_g, sample.midi_pitch, sample.gate_sec as f64, 1.0, 1, None, true);
+        let (ref_wav, ref_peak) = renderer.synthesize_genome(&target_g, crate::sid_model::SynthNoteParams::new(sample.midi_pitch, sample.gate_sec as f64, 1.0, 1), None, true);
         let ref_feat = compute_audio_features(&ref_wav, 22050, sample.midi_pitch, Some(sample.gate_sec as f64), ref_peak);
 
         let mut bad_seed = SidGenome::default();
@@ -147,14 +153,16 @@ mod tests {
 
         let (init_loss, best_loss, best_g) = optimize_instrument_sa(
             &[sample],
-            &[ref_feat.clone()],
+            std::slice::from_ref(&ref_feat),
             &bad_seed,
             None,
-            220,
-            42,
-            1,
-            1,
-            0.0,
+            crate::autotune::InstrumentSaConfig {
+                iterations: 220,
+                task_seed: 42,
+                voices_mode: 1,
+                multispeed: 1,
+                brightness: 0.0,
+            },
             &renderer,
         );
         assert!(
@@ -177,13 +185,15 @@ mod tests {
     fn test_chipforge_optimize_drum() {
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut target_g = SidGenome::default();
-        target_g.role_ch = 2;
-        target_g.ad = 0x07;
-        target_g.sr = 0x06;
-        target_g.gatetimer = 0x02;
-        target_g.firstwave = 0x09;
-        target_g.wt_len = 2;
+        let mut target_g = SidGenome {
+            role_ch: 2,
+            ad: 0x07,
+            sr: 0x06,
+            gatetimer: 0x02,
+            firstwave: 0x09,
+            wt_len: 2,
+            ..SidGenome::default()
+        };
         target_g.wt_wave[0] = 0x81;
         target_g.wt_note[0] = 0xDC;
         target_g.wt_wave[1] = 0x81;
@@ -194,12 +204,14 @@ mod tests {
             gate_sec: 0.16,
             velocity_dyn: 1.0,
         };
-        let (ref_wav, _) = renderer.synthesize_genome(&target_g, sample.midi_pitch, 0.35, 1.0, 1, None, true);
+        let (ref_wav, _) = renderer.synthesize_genome(&target_g, crate::sid_model::SynthNoteParams::new(sample.midi_pitch, 0.35, 1.0, 1), None, true);
 
-        let mut bad_seed = SidGenome::default();
-        bad_seed.ad = 0x02;
-        bad_seed.sr = 0x02;
-        bad_seed.wt_len = 1;
+        let mut bad_seed = SidGenome {
+            ad: 0x02,
+            sr: 0x02,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         bad_seed.wt_wave[0] = 0x11;
         bad_seed.wt_note[0] = 0x8C;
 
@@ -239,12 +251,14 @@ mod tests {
     fn test_chipforge_refine_legato_retrigger() {
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut sust_g = SidGenome::default();
-        sust_g.ad = 0x45; // A=4, D=5
-        sust_g.sr = 0xC5; // S=12, R=5 (D <= R -> No-HR LFSR safe when R <= A, or let refiner pick safe)
-        sust_g.gatetimer = 0x81;
-        sust_g.firstwave = 0xFF;
-        sust_g.wt_len = 1;
+        let mut sust_g = SidGenome {
+            ad: 0x45, // A=4, D=5
+            sr: 0xC5, // S=12, R=5 (D <= R -> No-HR LFSR safe when R <= A, or let refiner pick safe)
+            gatetimer: 0x81,
+            firstwave: 0xFF,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         sust_g.wt_wave[0] = 0x21;
         sust_g.wt_note[0] = 0x00;
 
@@ -253,7 +267,7 @@ mod tests {
             gate_sec: 0.35,
             velocity_dyn: 1.0,
         };
-        let (ref_wav, _) = renderer.synthesize_genome(&sust_g, sample.midi_pitch, sample.gate_sec as f64, 1.0, 1, None, true);
+        let (ref_wav, _) = renderer.synthesize_genome(&sust_g, crate::sid_model::SynthNoteParams::new(sample.midi_pitch, sample.gate_sec as f64, 1.0, 1), None, true);
 
         // Start from a genome with HR and a leading 0x81 noise crack
         let mut seed_g = sust_g;
@@ -361,11 +375,13 @@ mod tests {
             &[tier],
             &[layer],
             &[seq_note],
-            0.70,
-            false,
-            1,
-            false,
-            44100,
+            crate::sid_model::SidSequenceRenderConfig {
+                total_sec: 0.70,
+                is_6581: false,
+                multispeed: 1,
+                aa_decimation: false,
+                sample_rate: 44100,
+            },
         );
         assert!(sid_pcm.len() > 20000);
         assert!(sid_pcm.iter().any(|&v| v.abs() > 0.01));
@@ -423,7 +439,8 @@ mod tests {
     #[test]
     fn test_bit_identity_guard_default_options() {
         let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
-        let cases: [(i32, &[i32], f32, bool, i32, u64, usize); 3] = [
+        type BitIdentityCase<'a> = (i32, &'a [i32], f32, bool, i32, u64, usize);
+        let cases: [BitIdentityCase<'_>; 3] = [
             (0, &[48, 60, 72], 0.70, false, 1, 1364, 140),
             (24, &[48, 60, 72], 0.45, true, 1, 1388, 140),
             (52, &[60], 0.70, false, 2, 1416, 140),
@@ -440,16 +457,29 @@ mod tests {
                 wavs.push(wav);
                 samples.push(NoteSample { midi_pitch: p, gate_sec: gate, velocity_dyn: 0.8 });
             }
-            let mut seed_g = SidGenome::default();
-            seed_g.ad = 0x19;
-            seed_g.sr = 0xA8;
-            seed_g.wt_len = 2;
+            let mut seed_g = SidGenome {
+                ad: 0x19,
+                sr: 0xA8,
+                wt_len: 2,
+                ..SidGenome::default()
+            };
             seed_g.wt_wave[0] = 0x41;
             seed_g.wt_wave[1] = 0x21;
             let renderer = FastGt2SidRenderer::new(sr, is_6581, ms);
 
             let (init_old, best_old, g_old) = optimize_instrument_sa(
-                &samples, &ref_feats, &seed_g, None, iters, task_seed, 1, ms, 0.0, &renderer,
+                &samples,
+                &ref_feats,
+                &seed_g,
+                None,
+                crate::autotune::InstrumentSaConfig {
+                    iterations: iters,
+                    task_seed,
+                    voices_mode: 1,
+                    multispeed: ms,
+                    brightness: 0.0,
+                },
+                &renderer,
             );
             let (init_ex, best_ex, g_ex) = optimize_instrument_sa_ex(
                 &samples, &ref_feats, &seed_g, None, iters, task_seed, 1, ms, 0.0, &renderer, &SearchOptions::default(),
@@ -529,17 +559,17 @@ mod tests {
 
         let (init1, best1, g1) = pool1.install(|| {
             optimize_instrument_sa_ex(
-                &[sample], &[ref_feat.clone()], &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
+                &[sample], std::slice::from_ref(&ref_feat), &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
             )
         });
         let (init16, best16, g16) = pool16.install(|| {
             optimize_instrument_sa_ex(
-                &[sample], &[ref_feat.clone()], &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
+                &[sample], std::slice::from_ref(&ref_feat), &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
             )
         });
         let (_init16_b, best16_b, g16_b) = pool16.install(|| {
             optimize_instrument_sa_ex(
-                &[sample], &[ref_feat.clone()], &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
+                &[sample], std::slice::from_ref(&ref_feat), &seed_g, None, 120, 4242, 1, 1, 0.0, &renderer, &opts,
             )
         });
         let opts_inline = SearchOptions {
@@ -576,8 +606,10 @@ mod tests {
             ..SearchOptions::default()
         };
         let mut rng = SmallRng::seed_from_u64(999);
-        let mut g = SidGenome::default();
-        g.sr = 0xA6;
+        let mut g = SidGenome {
+            sr: 0xA6,
+            ..SidGenome::default()
+        };
         for step in 0..250 {
             let temp = if step % 2 == 0 { 0.8 } else { 0.25 };
             g = crate::autotune::mutate_genome_ex(&g, &mut rng, temp, 1, &opts);
@@ -605,19 +637,33 @@ mod tests {
         // Loop pitch loss test: +0/+12 shimmer loop should have pitch_loss=0 (ignored by loop check),
         // while +12/+12 transposed loop should still be penalized, and 0xF5/0xF6 ignored.
         let renderer = FastGt2SidRenderer::new(22050, false, 1);
-        let mut g_shimmer = SidGenome::default();
-        g_shimmer.wt_len = 4;
-        g_shimmer.wt_loop = 0;
+        let mut g_shimmer = SidGenome {
+            wt_len: 4,
+            wt_loop: 0,
+            ..SidGenome::default()
+        };
         g_shimmer.wt_wave[..4].copy_from_slice(&[0x41, 0x02, 0x41, 0x02]);
         g_shimmer.wt_note[..4].copy_from_slice(&[0x00, 0x80, 0x0C, 0x80]);
 
         let mut g_transposed = g_shimmer;
         g_transposed.wt_note[0] = 0x0C;
 
-        let (w_s, p_s) = renderer.synthesize_genome(&g_shimmer, 60, 0.4, 1.0, 1, None, true);
+        let (w_s, p_s) = renderer.synthesize_genome(&g_shimmer, crate::sid_model::SynthNoteParams::new(60, 0.4, 1.0, 1), None, true);
         let f_s = compute_audio_features(&w_s, 22050, 60, Some(0.4), p_s);
-        let loss_shimmer_self = compute_patch_loss(&[f_s.clone()], &[f_s.clone()], &g_shimmer, &[1.0], 0.0);
-        let loss_transposed = compute_patch_loss(&[f_s.clone()], &[f_s], &g_transposed, &[1.0], 0.0);
+        let loss_shimmer_self = compute_patch_loss(
+            std::slice::from_ref(&f_s),
+            std::slice::from_ref(&f_s),
+            &g_shimmer,
+            &[1.0],
+            0.0,
+        );
+        let loss_transposed = compute_patch_loss(
+            std::slice::from_ref(&f_s),
+            std::slice::from_ref(&f_s),
+            &g_transposed,
+            &[1.0],
+            0.0,
+        );
         assert!(loss_shimmer_self < 1e-6, "grounded +0/+12 shimmer should have ~0 self loss, got {loss_shimmer_self}");
         assert!(loss_transposed > 0.8, "permanently +12 transposed loop should still be penalized, got {loss_transposed}");
     }
@@ -626,9 +672,11 @@ mod tests {
     fn test_loss_sample_rate_invariance() {
         let pitches = [48, 60, 72];
         let gate = 0.70f32;
-        let mut g = SidGenome::default();
-        g.ad = 0x14;
-        g.sr = 0xB8;
+        let mut g = SidGenome {
+            ad: 0x14,
+            sr: 0xB8,
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = 0x21;
 
         let mut losses = Vec::new();
@@ -640,7 +688,7 @@ mod tests {
             for &p in &pitches {
                 let wav = render_fallback_probe(&[81], p, gate, gate + 0.25, sr, false);
                 ref_feats.push(compute_audio_features(&wav, sr, p, Some(gate as f64), 1.0));
-                let (wc, ep) = renderer.synthesize_genome(&g, p, gate as f64, 0.8, 1, None, true);
+                let (wc, ep) = renderer.synthesize_genome(&g, crate::sid_model::SynthNoteParams::new(p, gate as f64, 0.8, 1), None, true);
                 cand_feats.push(compute_audio_features(&wc, sr, p, Some(gate as f64), ep));
                 samples.push(NoteSample { midi_pitch: p, gate_sec: gate, velocity_dyn: 0.8 });
             }
@@ -668,13 +716,15 @@ mod tests {
     fn test_trim_preroll_silence_and_onset_align_loss() {
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut target_g = SidGenome::default();
-        target_g.ad = 0x06;
-        target_g.sr = 0xC6;
+        let mut target_g = SidGenome {
+            ad: 0x06,
+            sr: 0xC6,
+            ..SidGenome::default()
+        };
         target_g.wt_wave[0] = 0x21;
 
         let gate = 0.40f32;
-        let (clean_wav, _) = renderer.synthesize_genome(&target_g, 60, gate as f64, 1.0, 1, None, true);
+        let (clean_wav, _) = renderer.synthesize_genome(&target_g, crate::sid_model::SynthNoteParams::new(60, gate as f64, 1.0, 1), None, true);
         let pre_zeros = (0.015 * sr as f64).round() as usize; // 15 ms pre-roll
         let mut padded_wav = vec![0.0f32; pre_zeros];
         padded_wav.extend_from_slice(&clean_wav);
@@ -754,13 +804,15 @@ mod tests {
     fn test_generate_analytical_seeds_valid_and_diverse() {
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut target_g = SidGenome::default();
-        target_g.ad = 0x17;
-        target_g.sr = 0xB6;
+        let mut target_g = SidGenome {
+            ad: 0x17,
+            sr: 0xB6,
+            ..SidGenome::default()
+        };
         target_g.wt_wave[0] = 0x41;
         target_g.pt_init = 0x0380;
 
-        let (wav, peak) = renderer.synthesize_genome(&target_g, 60, 0.70, 0.8, 1, None, true);
+        let (wav, peak) = renderer.synthesize_genome(&target_g, crate::sid_model::SynthNoteParams::new(60, 0.70, 0.8, 1), None, true);
         let feat = compute_audio_features(&wav, sr, 60, Some(0.70), peak);
         let seed_g = SidGenome::default();
         let seeds = crate::autotune::generate_analytical_seeds(&seed_g, &[feat], 1);
@@ -785,21 +837,25 @@ mod tests {
         let gate = 0.50f32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut target_g = SidGenome::default();
-        target_g.ad = 0x16;
-        target_g.sr = 0xB5;
+        let mut target_g = SidGenome {
+            ad: 0x16,
+            sr: 0xB5,
+            ..SidGenome::default()
+        };
         target_g.wt_wave[0] = 0x41;
         target_g.pt_init = 0x0340;
         target_g.pt_lfo_ticks = 24;
         target_g.pt_lfo_speed = 8;
 
-        let (ref_wav, ref_peak) = renderer.synthesize_genome(&target_g, 60, gate as f64, 0.8, 1, None, true);
+        let (ref_wav, ref_peak) = renderer.synthesize_genome(&target_g, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true);
         let ref_feat = compute_audio_features(&ref_wav, sr, 60, Some(gate as f64), ref_peak);
         let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 0.8 };
 
-        let mut bad_seed = SidGenome::default();
-        bad_seed.ad = 0x5A;
-        bad_seed.sr = 0x3C;
+        let mut bad_seed = SidGenome {
+            ad: 0x5A,
+            sr: 0x3C,
+            ..SidGenome::default()
+        };
         bad_seed.wt_wave[0] = 0x41;
         bad_seed.pt_init = 0x0780;
 
@@ -819,7 +875,7 @@ mod tests {
         };
 
         let (_, best_no_cp, _) = optimize_instrument_sa_ex(
-            &[sample], &[ref_feat.clone()], &bad_seed, None, 60, 777, 1, 1, 0.0, &renderer, &opts_no_cp,
+            &[sample], std::slice::from_ref(&ref_feat), &bad_seed, None, 60, 777, 1, 1, 0.0, &renderer, &opts_no_cp,
         );
 
         let pool1 = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
@@ -827,7 +883,7 @@ mod tests {
 
         let (init1, best1, g1) = pool1.install(|| {
             optimize_instrument_sa_ex(
-                &[sample], &[ref_feat.clone()], &bad_seed, None, 60, 777, 1, 1, 0.0, &renderer, &opts_cp,
+                &[sample], std::slice::from_ref(&ref_feat), &bad_seed, None, 60, 777, 1, 1, 0.0, &renderer, &opts_cp,
             )
         });
         let (init16, best16, g16) = pool16.install(|| {
@@ -1020,25 +1076,27 @@ mod tests {
         let r48 = FastGt2SidRenderer::new(48000, false, 1);
 
         for &wave in &[0x21u8, 0x41u8] {
-            let mut g = SidGenome::default();
-            g.ad = 0x09;
-            g.sr = 0xE8;
-            g.wt_len = 1;
+            let mut g = SidGenome {
+                ad: 0x09,
+                sr: 0xE8,
+                wt_len: 1,
+                ..SidGenome::default()
+            };
             g.wt_wave[0] = wave;
             g.pt_init = 0x0380;
             g.pt_lfo_speed = 0;
 
-            let (w24_box, p24_box) = r24.synthesize_genome_ex(&g, 72, 0.50, 1.0, 1, None, true, false);
-            let (w48_box, p48_box) = r48.synthesize_genome_ex(&g, 72, 0.50, 1.0, 1, None, true, false);
+            let (w24_box, p24_box) = r24.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(72, 0.50, 1.0, 1), None, true, false);
+            let (w48_box, p48_box) = r48.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(72, 0.50, 1.0, 1), None, true, false);
             let f24_box = compute_audio_features(&w24_box, 24000, 72, Some(0.50), p24_box);
             let f48_box = compute_audio_features(&w48_box, 48000, 72, Some(0.50), p48_box);
-            let loss_box = compute_patch_loss(&[f48_box.clone()], &[f24_box.clone()], &g, &[1.0], 0.0);
+            let loss_box = compute_patch_loss(std::slice::from_ref(&f48_box), std::slice::from_ref(&f24_box), &g, &[1.0], 0.0);
 
-            let (w24_aa, p24_aa) = r24.synthesize_genome_ex(&g, 72, 0.50, 1.0, 1, None, true, true);
-            let (w48_aa, p48_aa) = r48.synthesize_genome_ex(&g, 72, 0.50, 1.0, 1, None, true, true);
+            let (w24_aa, p24_aa) = r24.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(72, 0.50, 1.0, 1), None, true, true);
+            let (w48_aa, p48_aa) = r48.synthesize_genome_ex(&g, crate::sid_model::SynthNoteParams::new(72, 0.50, 1.0, 1), None, true, true);
             let f24_aa = compute_audio_features(&w24_aa, 24000, 72, Some(0.50), p24_aa);
             let f48_aa = compute_audio_features(&w48_aa, 48000, 72, Some(0.50), p48_aa);
-            let loss_aa = compute_patch_loss(&[f48_aa.clone()], &[f24_aa.clone()], &g, &[1.0], 0.0);
+            let loss_aa = compute_patch_loss(std::slice::from_ref(&f48_aa), std::slice::from_ref(&f24_aa), &g, &[1.0], 0.0);
 
             let erb22_diff_box = (f48_box.sust_erb[22] - f24_box.sust_erb[22]).abs();
             let erb22_diff_aa = (f48_aa.sust_erb[22] - f24_aa.sust_erb[22]).abs();
@@ -1064,20 +1122,24 @@ mod tests {
         let gate = 0.50f32;
         let renderer48 = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut target_g = SidGenome::default();
-        target_g.ad = 0x16;
-        target_g.sr = 0xB5;
+        let mut target_g = SidGenome {
+            ad: 0x16,
+            sr: 0xB5,
+            ..SidGenome::default()
+        };
         target_g.wt_wave[0] = 0x41;
         target_g.pt_init = 0x0360;
         target_g.pt_lfo_ticks = 24;
         target_g.pt_lfo_speed = 6;
 
-        let (ref_wav, _) = renderer48.synthesize_genome_ex(&target_g, 60, gate as f64, 0.8, 1, None, true, true);
+        let (ref_wav, _) = renderer48.synthesize_genome_ex(&target_g, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let sample = NoteSample { midi_pitch: 60, gate_sec: gate, velocity_dyn: 0.8 };
 
-        let mut bad_seed = SidGenome::default();
-        bad_seed.ad = 0x49;
-        bad_seed.sr = 0x5A;
+        let mut bad_seed = SidGenome {
+            ad: 0x49,
+            sr: 0x5A,
+            ..SidGenome::default()
+        };
         bad_seed.wt_wave[0] = 0x11;
         bad_seed.pt_init = 0x0740;
 
@@ -1141,11 +1203,13 @@ mod tests {
         let gate = 0.70f32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_smooth = SidGenome::default();
-        g_smooth.ad = 0x50;
-        g_smooth.sr = 0xCC;
-        g_smooth.pt_init = 0x0760;
-        g_smooth.wt_len = 1;
+        let mut g_smooth = SidGenome {
+            ad: 0x50,
+            sr: 0xCC,
+            pt_init: 0x0760,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_smooth.wt_wave[0] = 0x51;
 
         let mut g_spiky = g_smooth;
@@ -1156,14 +1220,14 @@ mod tests {
         let ref_wav = render_fallback_probe(&[40], 60, gate, gate + 0.25, sr, false);
         let ref_feat = compute_audio_features(&ref_wav, sr, 60, Some(gate as f64), 1.0);
 
-        let (w_smooth, ep_smooth) = renderer.synthesize_genome(&g_smooth, 60, gate as f64, 0.8, 1, None, true);
-        let (w_spiky, ep_spiky) = renderer.synthesize_genome(&g_spiky, 60, gate as f64, 0.8, 1, None, true);
+        let (w_smooth, ep_smooth) = renderer.synthesize_genome(&g_smooth, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true);
+        let (w_spiky, ep_spiky) = renderer.synthesize_genome(&g_spiky, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true);
 
         let f_smooth = compute_audio_features(&w_smooth, sr, 60, Some(gate as f64), ep_smooth);
         let f_spiky = compute_audio_features(&w_spiky, sr, 60, Some(gate as f64), ep_spiky);
 
-        let loss_smooth = compute_patch_loss(&[ref_feat.clone()], &[f_smooth.clone()], &g_smooth, &[0.8], 0.0);
-        let loss_spiky = compute_patch_loss(&[ref_feat], &[f_spiky.clone()], &g_spiky, &[0.8], 0.0);
+        let loss_smooth = compute_patch_loss(std::slice::from_ref(&ref_feat), std::slice::from_ref(&f_smooth), &g_smooth, &[0.8], 0.0);
+        let loss_spiky = compute_patch_loss(&[ref_feat], std::slice::from_ref(&f_spiky), &g_spiky, &[0.8], 0.0);
 
         assert!(
             f_spiky.max_interior_spike > f_smooth.max_interior_spike + 0.10,
@@ -1185,10 +1249,12 @@ mod tests {
         let renderer = FastGt2SidRenderer::new(48000, false, 1);
 
         // 1. Consecutive delays 0x04 + 0x08 collapse cleanly into 0x0C, and loop covering 0xF5/0xF6 is cleared.
-        let mut g = SidGenome::default();
-        g.sr = 0xAA;
-        g.wt_len = 5;
-        g.wt_loop = 1;
+        let mut g = SidGenome {
+            sr: 0xAA,
+            wt_len: 5,
+            wt_loop: 1,
+            ..SidGenome::default()
+        };
         g.wt_wave[..5].copy_from_slice(&[0x41, 0x04, 0x08, 0xF6, 0x11]);
         g.wt_note[..5].copy_from_slice(&[0x00, 0x80, 0x80, 0x96, 0x80]);
 
@@ -1208,20 +1274,22 @@ mod tests {
                 }
             }
             if m.wt_loop >= 0 {
-                for i in (m.wt_loop as usize)..n {
-                    assert!(m.wt_wave[i] != 0xF5 && m.wt_wave[i] != 0xF6, "loop includes 0xF5/0xF6");
+                for &w in m.wt_wave.iter().take(n).skip(m.wt_loop as usize) {
+                    assert!(w != 0xF5 && w != 0xF6, "loop includes 0xF5/0xF6");
                 }
             }
         }
 
         // 2. Verify clamped 0xF6 at sr=0xAA never wraps to silence at velocity_dyn=0.50 (unlike unsafe s_cmd=9).
-        let mut g_safe = SidGenome::default();
-        g_safe.ad = 0x14;
-        g_safe.sr = 0xAA;
-        g_safe.wt_len = 3;
+        let mut g_safe = SidGenome {
+            ad: 0x14,
+            sr: 0xAA,
+            wt_len: 3,
+            ..SidGenome::default()
+        };
         g_safe.wt_wave[..3].copy_from_slice(&[0x41, 0x0C, 0xF6]);
         g_safe.wt_note[..3].copy_from_slice(&[0x00, 0x80, 0x46]); // safe s_cmd=4 <= min_s_floor=4
-        let (wav_safe, _) = renderer.synthesize_genome(&g_safe, 60, 0.70, 0.50, 1, None, true);
+        let (wav_safe, _) = renderer.synthesize_genome(&g_safe, crate::sid_model::SynthNoteParams::new(60, 0.70, 0.50, 1), None, true);
         let tail = &wav_safe[(48000 * 55 / 100)..(48000 * 68 / 100)];
         let tail_rms = (tail.iter().map(|&x| x * x).sum::<f32>() / tail.len() as f32).sqrt();
         assert!(tail_rms > 0.05, "safe 0xF6 sustain wrapped/silenced at low velocity (tail_rms={tail_rms})");
@@ -1234,10 +1302,12 @@ mod tests {
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
         // 1. Steady-pitch decaying piano target vs adding late vibrato (`vib_delay=30`, `vib_shift=3`)
-        let mut g_flat = SidGenome::default();
-        g_flat.ad = 0x16;
-        g_flat.sr = 0x46;
-        g_flat.wt_len = 1;
+        let mut g_flat = SidGenome {
+            ad: 0x16,
+            sr: 0x46,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_flat.wt_wave[0] = 0x11;
 
         let mut g_late_vib = g_flat;
@@ -1246,9 +1316,9 @@ mod tests {
         g_late_vib.vib_cmp = 8;
         g_late_vib.vib_shift = 3;
 
-        let (w_ref_flat, ep_rf) = renderer.synthesize_genome(&g_flat, 60, gate as f64, 0.8, 1, None, true);
+        let (w_ref_flat, ep_rf) = renderer.synthesize_genome(&g_flat, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true);
         let f_ref_flat = compute_audio_features(&w_ref_flat, sr, 60, Some(gate as f64), ep_rf);
-        let (w_cand_vib, ep_cv) = renderer.synthesize_genome(&g_late_vib, 60, gate as f64, 0.8, 1, None, true);
+        let (w_cand_vib, ep_cv) = renderer.synthesize_genome(&g_late_vib, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true);
         let f_cand_vib = compute_audio_features(&w_cand_vib, sr, 60, Some(gate as f64), ep_cv);
 
         assert!(
@@ -1256,41 +1326,69 @@ mod tests {
             "sliding-window vibrato should detect late 0.60s vibrato ({:.1} vs {:.1})",
             f_cand_vib.max_win_vib_cents, f_ref_flat.max_win_vib_cents
         );
-        let loss_flat_on_flat = compute_patch_loss(&[f_ref_flat.clone()], &[f_ref_flat.clone()], &g_flat, &[0.8], 0.0);
-        let loss_latevib_on_flat = compute_patch_loss(&[f_ref_flat.clone()], &[f_cand_vib.clone()], &g_late_vib, &[0.8], 0.0);
+        let loss_flat_on_flat = compute_patch_loss(
+            std::slice::from_ref(&f_ref_flat),
+            std::slice::from_ref(&f_ref_flat),
+            &g_flat,
+            &[0.8],
+            0.0,
+        );
+        let loss_latevib_on_flat = compute_patch_loss(
+            std::slice::from_ref(&f_ref_flat),
+            std::slice::from_ref(&f_cand_vib),
+            &g_late_vib,
+            &[0.8],
+            0.0,
+        );
         assert!(
             loss_latevib_on_flat > loss_flat_on_flat + 0.10,
             "steady target must naturally penalize unwanted late vibrato (late_vib={loss_latevib_on_flat:.4} vs flat={loss_flat_on_flat:.4})"
         );
 
         // On a vibrato reference, matching vibrato beats flat naturally
-        let loss_flat_on_vib = compute_patch_loss(&[f_cand_vib.clone()], &[f_ref_flat], &g_flat, &[0.8], 0.0);
-        let loss_latevib_on_vib = compute_patch_loss(&[f_cand_vib.clone()], &[f_cand_vib], &g_late_vib, &[0.8], 0.0);
+        let loss_flat_on_vib = compute_patch_loss(
+            std::slice::from_ref(&f_cand_vib),
+            std::slice::from_ref(&f_ref_flat),
+            &g_flat,
+            &[0.8],
+            0.0,
+        );
+        let loss_latevib_on_vib = compute_patch_loss(
+            std::slice::from_ref(&f_cand_vib),
+            std::slice::from_ref(&f_cand_vib),
+            &g_late_vib,
+            &[0.8],
+            0.0,
+        );
         assert!(
             loss_latevib_on_vib < loss_flat_on_vib - 0.05,
             "vibrato target must naturally prefer matching vibrato (vib={loss_latevib_on_vib:.4} vs flat={loss_flat_on_vib:.4})"
         );
 
         // 2. Early attack-decay curve: exponential drop beats a 250 ms flat sustain plateau
-        let mut g_plateau = SidGenome::default();
-        g_plateau.ad = 0x12;
-        g_plateau.sr = 0xA5;
-        g_plateau.wt_len = 3;
+        let mut g_plateau = SidGenome {
+            ad: 0x12,
+            sr: 0xA5,
+            wt_len: 3,
+            ..SidGenome::default()
+        };
         g_plateau.wt_wave[..3].copy_from_slice(&[0x11, 0x0C, 0xF6]);
         g_plateau.wt_note[..3].copy_from_slice(&[0x00, 0x80, 0x19]);
 
-        let mut g_exp = SidGenome::default();
-        g_exp.ad = 0x17;
-        g_exp.sr = 0x26;
-        g_exp.wt_len = 1;
+        let mut g_exp = SidGenome {
+            ad: 0x17,
+            sr: 0x26,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_exp.wt_wave[0] = 0x11;
 
-        let (w_exp, ep_e) = renderer.synthesize_genome(&g_exp, 60, gate as f64, 0.8, 1, None, true);
+        let (w_exp, ep_e) = renderer.synthesize_genome(&g_exp, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true);
         let f_exp = compute_audio_features(&w_exp, sr, 60, Some(gate as f64), ep_e);
-        let (w_plat, ep_p) = renderer.synthesize_genome(&g_plateau, 60, gate as f64, 0.8, 1, None, true);
+        let (w_plat, ep_p) = renderer.synthesize_genome(&g_plateau, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true);
         let f_plat = compute_audio_features(&w_plat, sr, 60, Some(gate as f64), ep_p);
 
-        let l_plat_vs_exp = compute_patch_loss(&[f_exp.clone()], &[f_plat], &g_plateau, &[0.8], 0.0);
+        let l_plat_vs_exp = compute_patch_loss(std::slice::from_ref(&f_exp), &[f_plat], &g_plateau, &[0.8], 0.0);
         assert!(l_plat_vs_exp > 0.15, "flat plateau must score poorly against decaying envelope ({l_plat_vs_exp:.4})");
     }
 
@@ -1309,10 +1407,12 @@ mod tests {
         };
 
         // 1. LP-filtered Saw reference -> dry triangle winner should upgrade via filtered saw candidate
-        let mut target_g = SidGenome::default();
-        target_g.ad = 0x26;
-        target_g.sr = 0xA6;
-        target_g.wt_len = 1;
+        let mut target_g = SidGenome {
+            ad: 0x26,
+            sr: 0xA6,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         target_g.wt_wave[0] = 0x21;
         let target_f = FilterSpec {
             filt_enabled: 1,
@@ -1322,7 +1422,7 @@ mod tests {
             filt_voice_mask: 0x07,
             ..FilterSpec::default()
         };
-        let (ref_wav, _) = renderer.synthesize_genome_ex(&target_g, 60, gate as f64, 0.8, 1, Some(&target_f), true, true);
+        let (ref_wav, _) = renderer.synthesize_genome_ex(&target_g, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), Some(&target_f), true, true);
         let ref_feat = compute_audio_features(&ref_wav, sr, 60, Some(gate as f64), 1.0);
 
         let mut dry_winner = target_g;
@@ -1333,13 +1433,15 @@ mod tests {
         assert_eq!(var_res.filtered_1v_filter.filt_enabled, 1);
 
         // 2. Ringmod 0x15 bell target -> refine_instrument_variants_ex discovers 2v Ringmod variant
-        let mut rm_target = SidGenome::default();
-        rm_target.ad = 0x09;
-        rm_target.sr = 0x25;
-        rm_target.wt_len = 1;
+        let mut rm_target = SidGenome {
+            ad: 0x09,
+            sr: 0x25,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         rm_target.wt_wave[0] = 0x15;
         rm_target.ring_mod_ratio = 2.0f32.powf(7.0 / 12.0);
-        let (rm_wav, _) = renderer.synthesize_genome_ex(&rm_target, 60, gate as f64, 0.8, 1, None, true, true);
+        let (rm_wav, _) = renderer.synthesize_genome_ex(&rm_target, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let rm_feat = compute_audio_features(&rm_wav, sr, 60, Some(gate as f64), 1.0);
         let var_rm = refine_instrument_variants_ex(&dry_winner, &[sample], &[rm_feat], 1, 0.0, &renderer, &opts);
         assert_eq!(var_rm.has_2v, 1, "expected 2v variant for Ringmod target");
@@ -1354,15 +1456,17 @@ mod tests {
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
         // Smooth Pulse Violin reference (bow attack + vibrato, zero mid-note waveform switch)
-        let mut g_clean = SidGenome::default();
-        g_clean.ad = 0x8F;
-        g_clean.sr = 0x36;
-        g_clean.pt_init = 0x0580;
-        g_clean.has_vib = 1;
-        g_clean.vibdelay = 0;
-        g_clean.vib_cmp = 4;
-        g_clean.vib_shift = 4;
-        g_clean.wt_len = 1;
+        let mut g_clean = SidGenome {
+            ad: 0x8F,
+            sr: 0x36,
+            pt_init: 0x0580,
+            has_vib: 1,
+            vibdelay: 0,
+            vib_cmp: 4,
+            vib_shift: 4,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_clean.wt_wave[0] = 0x41;
 
         // v3-style 1-tick Saw+Pulse (0x61) glitch inside sustain: 41 -> delay 4 -> 41 -> delay 10 -> 61 -> 41
@@ -1371,9 +1475,9 @@ mod tests {
         g_click.wt_wave[..6].copy_from_slice(&[0x41, 0x04, 0x41, 0x0A, 0x61, 0x41]);
         g_click.wt_note[..6].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x00, 0x00]);
 
-        let (w_ref, ep_r) = renderer.synthesize_genome_ex(&g_clean, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_ref, ep_r) = renderer.synthesize_genome_ex(&g_clean, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_ref = compute_audio_features(&w_ref, sr, 60, Some(gate as f64), ep_r);
-        let (w_clk, ep_c) = renderer.synthesize_genome_ex(&g_click, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_clk, ep_c) = renderer.synthesize_genome_ex(&g_click, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_clk = compute_audio_features(&w_clk, sr, 60, Some(gate as f64), ep_c);
 
         assert!(
@@ -1383,7 +1487,13 @@ mod tests {
             f_clk.max_interior_hf_erb_burst, f_ref.max_interior_hf_erb_burst,
             f_clk.max_interior_hf_burst, f_ref.max_interior_hf_burst
         );
-        let loss_clean = compute_patch_loss(&[f_ref.clone()], &[f_ref], &g_clean, &[0.8], 0.0);
+        let loss_clean = compute_patch_loss(
+            std::slice::from_ref(&f_ref),
+            std::slice::from_ref(&f_ref),
+            &g_clean,
+            &[0.8],
+            0.0,
+        );
         let loss_click = compute_patch_loss(&[compute_audio_features(&w_ref, sr, 60, Some(gate as f64), ep_r)], &[f_clk], &g_click, &[0.8], 0.0);
         assert!(
             loss_click > loss_clean + 0.10,
@@ -1405,26 +1515,30 @@ mod tests {
         };
 
         // Long-ringing metallic 0x15 Ringmod bell target (octave + fifth ratio)
-        let mut bell_ref_g = SidGenome::default();
-        bell_ref_g.ad = 0x0A;
-        bell_ref_g.sr = 0x2A;
-        bell_ref_g.wt_len = 1;
+        let mut bell_ref_g = SidGenome {
+            ad: 0x0A,
+            sr: 0x2A,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         bell_ref_g.wt_wave[0] = 0x15;
         bell_ref_g.wt_note[0] = 0x0C;
         bell_ref_g.ring_mod_ratio = 2.0f32.powf(7.0 / 12.0);
-        let (bell_wav, _) = renderer.synthesize_genome_ex(&bell_ref_g, 60, gate as f64, 0.8, 1, None, true, true);
+        let (bell_wav, _) = renderer.synthesize_genome_ex(&bell_ref_g, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let bell_feat = compute_audio_features(&bell_wav, sr, 60, Some(gate as f64), 1.0);
 
         // Prematurely dying dry patch (D=4, F6:09 -> dead silent at ~0.45s like v3 prog 14)
-        let mut short_dry = SidGenome::default();
-        short_dry.ad = 0x14;
-        short_dry.sr = 0xC9;
-        short_dry.wt_len = 3;
+        let mut short_dry = SidGenome {
+            ad: 0x14,
+            sr: 0xC9,
+            wt_len: 3,
+            ..SidGenome::default()
+        };
         short_dry.wt_wave[..3].copy_from_slice(&[0x51, 0x0D, 0xF6]);
         short_dry.wt_note[..3].copy_from_slice(&[0x00, 0x80, 0x09]);
-        let (short_wav, ep_s) = renderer.synthesize_genome_ex(&short_dry, 60, gate as f64, 0.8, 1, None, true, true);
+        let (short_wav, ep_s) = renderer.synthesize_genome_ex(&short_dry, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let short_feat = compute_audio_features(&short_wav, sr, 60, Some(gate as f64), ep_s);
-        let short_loss = compute_patch_loss(&[bell_feat.clone()], &[short_feat], &short_dry, &[0.8], 0.0);
+        let short_loss = compute_patch_loss(std::slice::from_ref(&bell_feat), &[short_feat], &short_dry, &[0.8], 0.0);
         assert!(short_loss > 0.60, "prematurely cut-off bell must have high loss due to log-dB tail deficit ({short_loss:.4})");
 
         let var_res = refine_instrument_variants_ex(&short_dry, &[sample], &[bell_feat], 1, 0.0, &renderer, &opts);
@@ -1441,14 +1555,16 @@ mod tests {
 
         // Hard Sync (0x13) with rm_ratio=1.382 at C4 (midi 60 -> 261.63 Hz):
         // With mod_wave=f0 and carrier=f0*1.382, fundamental periodicity MUST stay anchored at C4 (<= 0.5 st).
-        let mut g_sync = SidGenome::default();
-        g_sync.ad = 0x0A;
-        g_sync.sr = 0x8A;
-        g_sync.wt_len = 1;
+        let mut g_sync = SidGenome {
+            ad: 0x0A,
+            sr: 0x8A,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_sync.wt_wave[0] = 0x13;
         g_sync.wt_note[0] = 0x00;
         g_sync.ring_mod_ratio = 1.382;
-        let (w_sync, ep_s) = renderer.synthesize_genome_ex(&g_sync, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_sync, ep_s) = renderer.synthesize_genome_ex(&g_sync, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_sync = compute_audio_features(&w_sync, sr, 60, Some(gate as f64), ep_s);
         let chroma_err_sync = (f_sync.tonal_pitch_st.rem_euclid(12.0))
             .min(12.0 - f_sync.tonal_pitch_st.rem_euclid(12.0));
@@ -1459,16 +1575,18 @@ mod tests {
         );
 
         // Verify organic chroma pitch penalty rejects an out-of-key +5.6 st shifted tone against C4 ref
-        let mut g_c4 = SidGenome::default();
-        g_c4.ad = 0x0A;
-        g_c4.sr = 0x8A;
-        g_c4.wt_len = 1;
+        let mut g_c4 = SidGenome {
+            ad: 0x0A,
+            sr: 0x8A,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_c4.wt_wave[0] = 0x11;
-        let (w_c4, ep_c4) = renderer.synthesize_genome_ex(&g_c4, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_c4, ep_c4) = renderer.synthesize_genome_ex(&g_c4, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_c4 = compute_audio_features(&w_c4, sr, 60, Some(gate as f64), ep_c4);
-        let (w_fs4, ep_fs4) = renderer.synthesize_genome_ex(&g_c4, 66, gate as f64, 0.8, 1, None, true, true);
+        let (w_fs4, ep_fs4) = renderer.synthesize_genome_ex(&g_c4, crate::sid_model::SynthNoteParams::new(66, gate as f64, 0.8, 1), None, true, true);
         let f_fs4 = compute_audio_features(&w_fs4, sr, 60, Some(gate as f64), ep_fs4);
-        let l_in_tune = compute_patch_loss(&[f_c4.clone()], &[f_c4.clone()], &g_c4, &[0.8], 0.0);
+        let l_in_tune = compute_patch_loss(std::slice::from_ref(&f_c4), std::slice::from_ref(&f_c4), &g_c4, &[0.8], 0.0);
         let l_detuned = compute_patch_loss(&[f_c4], &[f_fs4], &g_c4, &[0.8], 0.0);
         assert!(
             l_detuned > l_in_tune + 0.50,
@@ -1482,10 +1600,12 @@ mod tests {
         let gate = 1.00f32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_slow = SidGenome::default();
-        g_slow.ad = 0x4E;
-        g_slow.sr = 0xE8;
-        g_slow.wt_len = 1;
+        let mut g_slow = SidGenome {
+            ad: 0x4E,
+            sr: 0xE8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_slow.wt_wave[0] = 0x41;
         g_slow.has_vib = 1;
         g_slow.vibdelay = 10;
@@ -1500,11 +1620,11 @@ mod tests {
         g_flat.has_vib = 0;
         g_flat.vibdelay = 0;
 
-        let (w_slow, ep_s) = renderer.synthesize_genome_ex(&g_slow, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_slow, ep_s) = renderer.synthesize_genome_ex(&g_slow, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_slow = compute_audio_features(&w_slow, sr, 60, Some(gate as f64), ep_s);
-        let (w_gar, ep_g) = renderer.synthesize_genome_ex(&g_gargle, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_gar, ep_g) = renderer.synthesize_genome_ex(&g_gargle, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_gar = compute_audio_features(&w_gar, sr, 60, Some(gate as f64), ep_g);
-        let (w_flat, ep_f) = renderer.synthesize_genome_ex(&g_flat, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_flat, ep_f) = renderer.synthesize_genome_ex(&g_flat, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_flat = compute_audio_features(&w_flat, sr, 60, Some(gate as f64), ep_f);
 
         assert!(
@@ -1512,8 +1632,8 @@ mod tests {
             "12.5 Hz vib_cmp=2 must populate fast_vib_cents ({:.2} vs slow {:.2})",
             f_gar.fast_vib_cents, f_slow.fast_vib_cents
         );
-        let l_slow_on_slow = compute_patch_loss(&[f_slow.clone()], &[f_slow.clone()], &g_slow, &[0.8], 0.0);
-        let l_gar_on_slow = compute_patch_loss(&[f_slow], &[f_gar.clone()], &g_gargle, &[0.8], 0.0);
+        let l_slow_on_slow = compute_patch_loss(std::slice::from_ref(&f_slow), std::slice::from_ref(&f_slow), &g_slow, &[0.8], 0.0);
+        let l_gar_on_slow = compute_patch_loss(&[f_slow], std::slice::from_ref(&f_gar), &g_gargle, &[0.8], 0.0);
         assert!(
             l_gar_on_slow > l_slow_on_slow + 0.15,
             "12.5 Hz gargle must score worse than musical slow vibrato (gar={l_gar_on_slow:.4} vs slow={l_slow_on_slow:.4})"
@@ -1536,10 +1656,12 @@ mod tests {
             ..FilterSpec::default()
         };
 
-        let mut g_clean = SidGenome::default();
-        g_clean.ad = 0x5E;
-        g_clean.sr = 0xE8;
-        g_clean.wt_len = 1;
+        let mut g_clean = SidGenome {
+            ad: 0x5E,
+            sr: 0xE8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_clean.wt_wave[0] = 0x41;
 
         let mut g_pop = g_clean;
@@ -1547,9 +1669,9 @@ mod tests {
         g_pop.wt_wave[..6].copy_from_slice(&[0x41, 0x04, 0x21, 0x0F, 0x61, 0x41]);
         g_pop.wt_note[..6].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x00, 0x00]);
 
-        let (w_c, ep_c) = renderer.synthesize_genome_ex(&g_clean, 60, gate as f64, 0.8, 1, Some(&lp_1c), true, true);
+        let (w_c, ep_c) = renderer.synthesize_genome_ex(&g_clean, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), Some(&lp_1c), true, true);
         let f_c = compute_audio_features(&w_c, sr, 60, Some(gate as f64), ep_c);
-        let (w_p, ep_p) = renderer.synthesize_genome_ex(&g_pop, 60, gate as f64, 0.8, 1, Some(&lp_1c), true, true);
+        let (w_p, ep_p) = renderer.synthesize_genome_ex(&g_pop, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), Some(&lp_1c), true, true);
         let f_p = compute_audio_features(&w_p, sr, 60, Some(gate as f64), ep_p);
 
         assert!(
@@ -1557,7 +1679,7 @@ mod tests {
             "full-band ERB burst should catch 0.4s waveform switch even under 0x1C LP filter ({:.4} vs {:.4})",
             f_p.max_interior_full_erb_burst, f_c.max_interior_full_erb_burst
         );
-        let l_c = compute_patch_loss(&[f_c.clone()], &[f_c.clone()], &g_clean, &[0.8], 0.0);
+        let l_c = compute_patch_loss(std::slice::from_ref(&f_c), std::slice::from_ref(&f_c), &g_clean, &[0.8], 0.0);
         let l_p = compute_patch_loss(&[f_c], &[f_p], &g_pop, &[0.8], 0.0);
         assert!(l_p > l_c + 0.08, "LP-filtered pop must score cleanly worse (clean={l_c:.4} vs pop={l_p:.4})");
     }
@@ -1568,20 +1690,22 @@ mod tests {
         let gate = 0.80f32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_c4 = SidGenome::default();
-        g_c4.ad = 0x2A;
-        g_c4.sr = 0xC8;
-        g_c4.wt_len = 1;
+        let mut g_c4 = SidGenome {
+            ad: 0x2A,
+            sr: 0xC8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_c4.wt_wave[0] = 0x21;
 
         let mut g_c5 = g_c4;
         g_c5.wt_note[0] = 0x0C;
 
-        let (w_c4, ep4) = renderer.synthesize_genome_ex(&g_c4, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_c4, ep4) = renderer.synthesize_genome_ex(&g_c4, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_c4 = compute_audio_features(&w_c4, sr, 60, Some(gate as f64), ep4);
-        let (w_c5, ep5) = renderer.synthesize_genome_ex(&g_c5, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_c5, ep5) = renderer.synthesize_genome_ex(&g_c5, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_c5 = compute_audio_features(&w_c5, sr, 60, Some(gate as f64), ep5);
-        let (w_fs4, epf) = renderer.synthesize_genome_ex(&g_c4, 66, gate as f64, 0.8, 1, None, true, true);
+        let (w_fs4, epf) = renderer.synthesize_genome_ex(&g_c4, crate::sid_model::SynthNoteParams::new(66, gate as f64, 0.8, 1), None, true, true);
         let f_fs4 = compute_audio_features(&w_fs4, sr, 60, Some(gate as f64), epf);
 
         let dot_oct: f32 = f_c4.chroma_vec.iter().zip(f_c5.chroma_vec.iter()).map(|(a, b)| a * b).sum();
@@ -1596,10 +1720,12 @@ mod tests {
         let gate = 0.80f32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_saw = SidGenome::default();
-        g_saw.ad = 0x0A;
-        g_saw.sr = 0xC8;
-        g_saw.wt_len = 1;
+        let mut g_saw = SidGenome {
+            ad: 0x0A,
+            sr: 0xC8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_saw.wt_wave[0] = 0x21;
 
         let f_close = FilterSpec {
@@ -1622,9 +1748,9 @@ mod tests {
             ..FilterSpec::default()
         };
 
-        let (w_cl, ep_cl) = renderer.synthesize_genome_ex(&g_saw, 60, gate as f64, 0.8, 1, Some(&f_close), true, true);
+        let (w_cl, ep_cl) = renderer.synthesize_genome_ex(&g_saw, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), Some(&f_close), true, true);
         let f_cl = compute_audio_features(&w_cl, sr, 60, Some(gate as f64), ep_cl);
-        let (w_st, ep_st) = renderer.synthesize_genome_ex(&g_saw, 60, gate as f64, 0.8, 1, Some(&f_static), true, true);
+        let (w_st, ep_st) = renderer.synthesize_genome_ex(&g_saw, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), Some(&f_static), true, true);
         let f_st = compute_audio_features(&w_st, sr, 60, Some(gate as f64), ep_st);
 
         assert!(
@@ -1632,7 +1758,7 @@ mod tests {
             "closing LP should darken late sustain ERB relative to early sustain ({:.3} vs {:.3})",
             f_cl.sust_erb_early[18], f_cl.sust_erb_late[18]
         );
-        let l_close = compute_patch_loss(&[f_cl.clone()], &[f_cl.clone()], &g_saw, &[0.8], 0.0);
+        let l_close = compute_patch_loss(std::slice::from_ref(&f_cl), std::slice::from_ref(&f_cl), &g_saw, &[0.8], 0.0);
         let l_static = compute_patch_loss(&[f_cl], &[f_st], &g_saw, &[0.8], 0.0);
         assert!(l_static > l_close + 0.10, "time-evolving ERB must reject static open filter ({l_static:.4} vs {l_close:.4})");
     }
@@ -1643,10 +1769,12 @@ mod tests {
         let gate = 0.80f32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_clean = SidGenome::default();
-        g_clean.ad = 0x5E;
-        g_clean.sr = 0xE8;
-        g_clean.wt_len = 1;
+        let mut g_clean = SidGenome {
+            ad: 0x5E,
+            sr: 0xE8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_clean.wt_wave[0] = 0x41;
 
         // Exact v7 Flute click pattern: 41 at tick 0 -> 21 at tick 1 (0.02s) -> 41 at tick 2 (0.04s)
@@ -1654,9 +1782,9 @@ mod tests {
         g_click.wt_len = 3;
         g_click.wt_wave[..3].copy_from_slice(&[0x41, 0x21, 0x41]);
 
-        let (w_c, ep_c) = renderer.synthesize_genome_ex(&g_clean, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_c, ep_c) = renderer.synthesize_genome_ex(&g_clean, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_c = compute_audio_features(&w_c, sr, 60, Some(gate as f64), ep_c);
-        let (w_k, ep_k) = renderer.synthesize_genome_ex(&g_click, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_k, ep_k) = renderer.synthesize_genome_ex(&g_click, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_k = compute_audio_features(&w_k, sr, 60, Some(gate as f64), ep_k);
 
         assert!(
@@ -1666,7 +1794,7 @@ mod tests {
             f_k.max_interior_full_erb_burst, f_c.max_interior_full_erb_burst,
             f_k.max_interior_sample_click, f_c.max_interior_sample_click
         );
-        let l_c = compute_patch_loss(&[f_c.clone()], &[f_c.clone()], &g_clean, &[0.8], 0.0);
+        let l_c = compute_patch_loss(std::slice::from_ref(&f_c), std::slice::from_ref(&f_c), &g_clean, &[0.8], 0.0);
         let l_k = compute_patch_loss(&[f_c], &[f_k], &g_click, &[0.8], 0.0);
         assert!(l_k > l_c + 0.08, "clean flute onset must beat 0.02s click (clean={l_c:.4} vs click={l_k:.4})");
     }
@@ -1685,10 +1813,12 @@ mod tests {
             ..FilterSpec::default()
         };
 
-        let mut g_smooth = SidGenome::default();
-        g_smooth.ad = 0x8E;
-        g_smooth.sr = 0xE8;
-        g_smooth.wt_len = 1;
+        let mut g_smooth = SidGenome {
+            ad: 0x8E,
+            sr: 0xE8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_smooth.wt_wave[0] = 0x41;
 
         let mut g_switch = g_smooth;
@@ -1696,9 +1826,9 @@ mod tests {
         g_switch.wt_wave[..7].copy_from_slice(&[0x51, 0x01, 0x21, 0x0C, 0x61, 0x41, 0x41]);
         g_switch.wt_note[..7].copy_from_slice(&[0x00, 0x80, 0x00, 0x80, 0x00, 0x00, 0x00]);
 
-        let (w_s, ep_s) = renderer.synthesize_genome_ex(&g_smooth, 60, gate as f64, 0.8, 1, Some(&lp_1c), true, true);
+        let (w_s, ep_s) = renderer.synthesize_genome_ex(&g_smooth, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), Some(&lp_1c), true, true);
         let f_s = compute_audio_features(&w_s, sr, 60, Some(gate as f64), ep_s);
-        let (w_w, ep_w) = renderer.synthesize_genome_ex(&g_switch, 60, gate as f64, 0.8, 1, Some(&lp_1c), true, true);
+        let (w_w, ep_w) = renderer.synthesize_genome_ex(&g_switch, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), Some(&lp_1c), true, true);
         let f_w = compute_audio_features(&w_w, sr, 60, Some(gate as f64), ep_w);
 
         assert!(
@@ -1710,7 +1840,7 @@ mod tests {
             f_w.max_interior_sample_click, f_s.max_interior_sample_click,
             f_w.max_interior_spec_jump, f_s.max_interior_spec_jump
         );
-        let l_s = compute_patch_loss(&[f_s.clone()], &[f_s.clone()], &g_smooth, &[0.8], 0.0);
+        let l_s = compute_patch_loss(std::slice::from_ref(&f_s), std::slice::from_ref(&f_s), &g_smooth, &[0.8], 0.0);
         let l_w = compute_patch_loss(&[f_s], &[f_w], &g_switch, &[0.8], 0.0);
         assert!(l_w > l_s + 0.08, "smooth must decisively beat wave-switch thump (smooth={l_s:.4} vs switch={l_w:.4})");
     }
@@ -1722,11 +1852,13 @@ mod tests {
         let midi_pitch = 36i32; // C2 = 65.41 Hz
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_tonal = SidGenome::default();
-        g_tonal.ad = 0x06;
-        g_tonal.sr = 0x44;
-        g_tonal.pt_init = 0x0380;
-        g_tonal.wt_len = 1;
+        let mut g_tonal = SidGenome {
+            ad: 0x06,
+            sr: 0x44,
+            pt_init: 0x0380,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_tonal.wt_wave[0] = 0x41;
 
         let mut g_noise_cheat = g_tonal;
@@ -1739,13 +1871,13 @@ mod tests {
         g_noise_cheat.wt_wave[2] = 0x41;
         g_noise_cheat.wt_note[2] = 0x00;
 
-        let (w_tonal, ep_tonal) = renderer.synthesize_genome_ex(&g_tonal, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let (w_tonal, ep_tonal) = renderer.synthesize_genome_ex(&g_tonal, crate::sid_model::SynthNoteParams::new(midi_pitch, gate as f64, 0.8, 1), None, true, true);
         let f_tonal = compute_audio_features(&w_tonal, sr, midi_pitch, Some(gate as f64), ep_tonal);
-        let (w_cheat, ep_cheat) = renderer.synthesize_genome_ex(&g_noise_cheat, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let (w_cheat, ep_cheat) = renderer.synthesize_genome_ex(&g_noise_cheat, crate::sid_model::SynthNoteParams::new(midi_pitch, gate as f64, 0.8, 1), None, true, true);
         let f_cheat = compute_audio_features(&w_cheat, sr, midi_pitch, Some(gate as f64), ep_cheat);
 
-        let loss_tonal = compute_patch_loss(&[f_tonal.clone()], &[f_tonal.clone()], &g_tonal, &[0.8], 0.0);
-        let loss_cheat = compute_patch_loss(&[f_tonal.clone()], &[f_cheat.clone()], &g_noise_cheat, &[0.8], 0.0);
+        let loss_tonal = compute_patch_loss(std::slice::from_ref(&f_tonal), std::slice::from_ref(&f_tonal), &g_tonal, &[0.8], 0.0);
+        let loss_cheat = compute_patch_loss(std::slice::from_ref(&f_tonal), std::slice::from_ref(&f_cheat), &g_noise_cheat, &[0.8], 0.0);
         assert!(
             f_tonal.early_acf > f_cheat.early_acf + 0.50,
             "140ms white-noise cheat on C2 short note must collapse early_acf (tonal {:.3} vs cheat {:.3})",
@@ -1774,12 +1906,14 @@ mod tests {
         let midi_pitch = 36i32; // C2
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_tri = SidGenome::default();
-        g_tri.ad = 0x05;
-        g_tri.sr = 0x85;
-        g_tri.gatetimer = 0x42; // hold full 180 ms gate
-        g_tri.pt_init = 0x0380;
-        g_tri.wt_len = 1;
+        let mut g_tri = SidGenome {
+            ad: 0x05,
+            sr: 0x85,
+            gatetimer: 0x42, // hold full 180 ms gate
+            pt_init: 0x0380,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_tri.wt_wave[0] = 0x11;
 
         let mut g_burst = g_tri;
@@ -1792,9 +1926,9 @@ mod tests {
         g_burst.wt_wave[2] = 0x41;
         g_burst.wt_note[2] = 0x00;
 
-        let (w_tri, ep_tri) = renderer.synthesize_genome_ex(&g_tri, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let (w_tri, ep_tri) = renderer.synthesize_genome_ex(&g_tri, crate::sid_model::SynthNoteParams::new(midi_pitch, gate as f64, 0.8, 1), None, true, true);
         let f_tri = compute_audio_features(&w_tri, sr, midi_pitch, Some(gate as f64), ep_tri);
-        let (w_burst, ep_burst) = renderer.synthesize_genome_ex(&g_burst, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let (w_burst, ep_burst) = renderer.synthesize_genome_ex(&g_burst, crate::sid_model::SynthNoteParams::new(midi_pitch, gate as f64, 0.8, 1), None, true, true);
         let f_burst = compute_audio_features(&w_burst, sr, midi_pitch, Some(gate as f64), ep_burst);
 
         assert!(
@@ -1802,7 +1936,7 @@ mod tests {
             "t=140ms Tri->Pulse burst on short note must trigger upward mid/high ERB jump ({:.3} vs smooth {:.3})",
             f_burst.max_interior_up_erb_jump, f_tri.max_interior_up_erb_jump
         );
-        let loss_tri = compute_patch_loss(&[f_tri.clone()], &[f_tri.clone()], &g_tri, &[0.8], 0.0);
+        let loss_tri = compute_patch_loss(std::slice::from_ref(&f_tri), std::slice::from_ref(&f_tri), &g_tri, &[0.8], 0.0);
         let loss_burst = compute_patch_loss(&[f_tri], &[f_burst], &g_burst, &[0.8], 0.0);
         assert!(
             loss_burst > loss_tri + 0.50,
@@ -1817,12 +1951,14 @@ mod tests {
         let midi_pitch = 43i32; // G2 (matches Harpsichord [low/short])
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_smooth = SidGenome::default();
-        g_smooth.ad = 0x2e;
-        g_smooth.sr = 0xd6; // audible release tail past 180ms gate
-        g_smooth.gatetimer = 0x42;
-        g_smooth.pt_init = 0x0318;
-        g_smooth.wt_len = 1;
+        let mut g_smooth = SidGenome {
+            ad: 0x2e,
+            sr: 0xd6, // audible release tail past 180ms gate
+            gatetimer: 0x42,
+            pt_init: 0x0318,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_smooth.wt_wave[0] = 0x61;
 
         let mut g_rel_kink = g_smooth;
@@ -1835,9 +1971,9 @@ mod tests {
         g_rel_kink.wt_wave[2] = 0x31;
         g_rel_kink.wt_note[2] = 0x00;
 
-        let (w_smooth, ep_smooth) = renderer.synthesize_genome_ex(&g_smooth, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let (w_smooth, ep_smooth) = renderer.synthesize_genome_ex(&g_smooth, crate::sid_model::SynthNoteParams::new(midi_pitch, gate as f64, 0.8, 1), None, true, true);
         let f_smooth = compute_audio_features(&w_smooth, sr, midi_pitch, Some(gate as f64), ep_smooth);
-        let (w_kink, ep_kink) = renderer.synthesize_genome_ex(&g_rel_kink, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let (w_kink, ep_kink) = renderer.synthesize_genome_ex(&g_rel_kink, crate::sid_model::SynthNoteParams::new(midi_pitch, gate as f64, 0.8, 1), None, true, true);
         let f_kink = compute_audio_features(&w_kink, sr, midi_pitch, Some(gate as f64), ep_kink);
 
         let disc_kink = f_kink.max_interior_spec_jump
@@ -1857,7 +1993,7 @@ mod tests {
             f_kink.max_interior_step, f_smooth.max_interior_step,
             f_kink.max_interior_hf_burst, f_smooth.max_interior_hf_burst
         );
-        let loss_smooth = compute_patch_loss(&[f_smooth.clone()], &[f_smooth.clone()], &g_smooth, &[0.8], 0.0);
+        let loss_smooth = compute_patch_loss(std::slice::from_ref(&f_smooth), std::slice::from_ref(&f_smooth), &g_smooth, &[0.8], 0.0);
         let loss_kink = compute_patch_loss(&[f_smooth], &[f_kink], &g_rel_kink, &[0.8], 0.0);
         assert!(
             loss_kink > loss_smooth + 0.20,
@@ -1872,10 +2008,12 @@ mod tests {
         let midi_pitch = 60i32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_steady = SidGenome::default();
-        g_steady.ad = 0x09;
-        g_steady.sr = 0x2A; // ringing percussive decay into release tail
-        g_steady.wt_len = 1;
+        let mut g_steady = SidGenome {
+            ad: 0x09,
+            sr: 0x2A, // ringing percussive decay into release tail
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_steady.wt_wave[0] = 0x11;
 
         let mut g_wobble = g_steady;
@@ -1884,9 +2022,9 @@ mod tests {
         g_wobble.vib_cmp = 4;
         g_wobble.vib_shift = 4;
 
-        let (w_steady, ep_s) = renderer.synthesize_genome_ex(&g_steady, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let (w_steady, ep_s) = renderer.synthesize_genome_ex(&g_steady, crate::sid_model::SynthNoteParams::new(midi_pitch, gate as f64, 0.8, 1), None, true, true);
         let f_steady = compute_audio_features(&w_steady, sr, midi_pitch, Some(gate as f64), ep_s);
-        let (w_wobble, ep_w) = renderer.synthesize_genome_ex(&g_wobble, midi_pitch, gate as f64, 0.8, 1, None, true, true);
+        let (w_wobble, ep_w) = renderer.synthesize_genome_ex(&g_wobble, crate::sid_model::SynthNoteParams::new(midi_pitch, gate as f64, 0.8, 1), None, true, true);
         let f_wobble = compute_audio_features(&w_wobble, sr, midi_pitch, Some(gate as f64), ep_w);
 
         assert!(
@@ -1894,7 +2032,7 @@ mod tests {
             "short-note release-tail VIB(del=10) wobble must be detected (wobble={:.1}c vs steady={:.1}c)",
             f_wobble.max_win_vib_cents, f_steady.max_win_vib_cents
         );
-        let loss_steady = compute_patch_loss(&[f_steady.clone()], &[f_steady.clone()], &g_steady, &[0.8], 0.0);
+        let loss_steady = compute_patch_loss(std::slice::from_ref(&f_steady), std::slice::from_ref(&f_steady), &g_steady, &[0.8], 0.0);
         let loss_wobble = compute_patch_loss(&[f_steady], &[f_wobble], &g_wobble, &[0.8], 0.0);
         assert!(
             loss_wobble > loss_steady + 0.50,
@@ -2011,10 +2149,12 @@ mod tests {
     #[test]
     fn test_sid_model_continuous_sustain_scaling_parity() {
         let renderer = FastGt2SidRenderer::new(22050, false, 1);
-        let mut g = SidGenome::default();
-        g.ad = 0x04;
-        g.sr = 0x86; // base_s = 8
-        g.wt_len = 1;
+        let mut g = SidGenome {
+            ad: 0x04,
+            sr: 0x86, // base_s = 8
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = 0x21;
         g.wt_note[0] = 0x00;
 
@@ -2032,7 +2172,7 @@ mod tests {
         assert_eq!(s_349, s_350, "no discontinuous sustain jump at velocity_dyn=0.35 (349={s_349}, 350={s_350})");
 
         // Exact parity between build_voice_frames_ex and synthesize_channel_sequence_dry at low velocity (<0.35):
-        let single_wav = renderer.synthesize_genome(&g, 60, 0.30, 0.25, 1, None, true).0;
+        let single_wav = renderer.synthesize_genome(&g, crate::sid_model::SynthNoteParams::new(60, 0.30, 0.25, 1), None, true).0;
         let seq_wav = renderer.synthesize_channel_sequence_dry(
             &[(0.0, 0.30, &g, 60, 0.25)],
             single_wav.len() as f64 / 22050.0,
@@ -2047,14 +2187,16 @@ mod tests {
 
     #[test]
     fn test_ffi_synth_genome_raw_preserves_resonant_peak_above_one() {
-        let mut g = SidGenome::default();
-        g.ad = 0x44;
-        g.sr = 0xF4;
-        g.firstwave = 0xFF;
-        g.gatetimer = 0x81;
-        g.pt_init = 0x0800;
-        g.wt_len = 1;
-        g.wt_loop = -1;
+        let mut g = SidGenome {
+            ad: 0x44,
+            sr: 0xF4,
+            firstwave: 0xFF,
+            gatetimer: 0x81,
+            pt_init: 0x0800,
+            wt_len: 1,
+            wt_loop: -1,
+            ..SidGenome::default()
+        };
         g.wt_wave[0] = 0x41;
         g.wt_note[0] = 0x00;
 
@@ -2141,14 +2283,16 @@ mod tests {
         let gate = 0.80f32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_17 = SidGenome::default();
-        g_17.ad = 0x0A;
-        g_17.sr = 0x8A;
-        g_17.wt_len = 1;
+        let mut g_17 = SidGenome {
+            ad: 0x0A,
+            sr: 0x8A,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_17.wt_wave[0] = 0x17;
         g_17.ring_mod_ratio = 2.609;
 
-        let (w_17, ep_17) = renderer.synthesize_genome_ex(&g_17, 60, gate as f64, 0.8, 1, None, true, true);
+        let (w_17, ep_17) = renderer.synthesize_genome_ex(&g_17, crate::sid_model::SynthNoteParams::new(60, gate as f64, 0.8, 1), None, true, true);
         let f_17 = compute_audio_features(&w_17, sr, 60, Some(gate as f64), ep_17);
         let c0_c7_energy = f_17.chroma_vec[0] * f_17.chroma_vec[0] + f_17.chroma_vec[7] * f_17.chroma_vec[7];
         assert!(
@@ -2167,16 +2311,20 @@ mod tests {
             gate_sec: 0.30,
             velocity_dyn: 0.8,
         };
-        let mut ref_g1 = SidGenome::default();
-        ref_g1.ad = 0x08;
-        ref_g1.sr = 0xA8;
-        ref_g1.wt_len = 1;
+        let mut ref_g1 = SidGenome {
+            ad: 0x08,
+            sr: 0xA8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         ref_g1.wt_wave[0] = 0x21;
 
-        let mut ref_g2 = SidGenome::default();
-        ref_g2.ad = 0x04;
-        ref_g2.sr = 0x16;
-        ref_g2.wt_len = 1;
+        let mut ref_g2 = SidGenome {
+            ad: 0x04,
+            sr: 0x16,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         ref_g2.wt_wave[0] = 0x41;
         ref_g2.wt_note[0] = 0x0C;
         let ref_f2 = FilterSpec {
@@ -2274,15 +2422,19 @@ mod tests {
         };
         assert_eq!(stereo_written, stereo_len);
         let lr_diff: f32 = stereo_wav
-            .chunks_exact(2)
-            .map(|lr| (lr[0] - lr[1]).abs())
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[l, r]| (l - r).abs())
             .sum();
         assert!(lr_diff > 1e-2, "Stereo Cross-SID output must have L/R width");
 
         let wav_ptrs = [ref_wav.as_ptr()];
         let wav_lens = [ref_wav.len()];
-        let mut opts = SearchOptions::default();
-        opts.max_inner_threads = 1;
+        let opts = SearchOptions {
+            max_inner_threads: 1,
+            ..SearchOptions::default()
+        };
         let mut out_res = CrossSidVariantsResult::default();
         let rc = unsafe {
             chipforge_refine_cross_sid_variants_with_buckets_ex(
@@ -2317,21 +2469,25 @@ mod tests {
         let sr = 48000u32;
 
         // 1-SID sustained pulse genome + filter
-        let mut g_solo = SidGenome::default();
-        g_solo.ad = 0x00;
-        g_solo.sr = 0xF8; // full sustain, medium release
-        g_solo.gatetimer = 0x02;
-        g_solo.firstwave = 0xFF;
-        g_solo.wt_len = 1;
+        let mut g_solo = SidGenome {
+            ad: 0x00,
+            sr: 0xF8, // full sustain, medium release
+            gatetimer: 0x02,
+            firstwave: 0xFF,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_solo.wt_wave[0] = 0x41;
         g_solo.pt_init = 0x0480;
 
-        let mut f_lp = FilterSpec::default();
-        f_lp.filt_enabled = 1;
-        f_lp.filt_mode = 0x90;
-        f_lp.filt_cutoff = 0x48;
-        f_lp.filt_res = 4;
-        f_lp.filt_voice_mask = 0x07;
+        let f_lp = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x48,
+            filt_res: 4,
+            filt_voice_mask: 0x07,
+            ..FilterSpec::default()
+        };
 
         let tier_1v = [SidSequenceTier {
             layer_offset: 0,
@@ -2437,8 +2593,19 @@ mod tests {
             detune_cents: 0.0,
             vol: 15,
         }];
-        let chord_wav = render_sidfont_sequence_stereo(&tier_1v, &layers_tri, &chord_notes, 0.50, false, 1, true, sr);
-        let mono: Vec<f32> = chord_wav.chunks_exact(2).map(|lr| lr[0]).collect();
+        let chord_wav = render_sidfont_sequence_stereo(
+            &tier_1v,
+            &layers_tri,
+            &chord_notes,
+            crate::sid_model::SidSequenceRenderConfig {
+                total_sec: 0.50,
+                is_6581: false,
+                multispeed: 1,
+                aa_decimation: true,
+                sample_rate: sr,
+            },
+        );
+        let mono: Vec<f32> = chord_wav.as_chunks::<2>().0.iter().map(|&[l, _]| l).collect();
         let goertzel_mag = |freq_hz: f64| -> f32 {
             let s0 = (0.08 * sr as f64) as usize;
             let len = (0.30 * sr as f64) as usize;
@@ -2479,10 +2646,23 @@ mod tests {
                     vol: 15,
                 });
             }
-            let seq_wav = render_sidfont_sequence_stereo(&tier_cs, &lspecs, &chord_notes[..2], 0.55, false, 1, true, sr);
+            let seq_wav = render_sidfont_sequence_stereo(
+                &tier_cs,
+                &lspecs,
+                &chord_notes[..2],
+                crate::sid_model::SidSequenceRenderConfig {
+                    total_sec: 0.55,
+                    is_6581: false,
+                    multispeed: 1,
+                    aa_decimation: true,
+                    sample_rate: sr,
+                },
+            );
             assert!(seq_wav.iter().all(|v| v.is_finite() && v.abs() <= 1.0001));
-            let rms_l = (seq_wav.chunks_exact(2).map(|lr| lr[0] * lr[0]).sum::<f32>() / (seq_wav.len() / 2) as f32).sqrt();
-            let diff_lr: f32 = seq_wav.chunks_exact(2).map(|lr| (lr[0] - lr[1]).abs()).sum();
+            let rms_l = (seq_wav.as_chunks::<2>().0.iter().map(|&[l, _]| l * l).sum::<f32>()
+                / (seq_wav.len() / 2) as f32)
+                .sqrt();
+            let diff_lr: f32 = seq_wav.as_chunks::<2>().0.iter().map(|&[l, r]| (l - r).abs()).sum();
             assert!(rms_l > 0.02, "{n_chips}-SID sequence must be non-silent (rms={rms_l:.4})");
             assert!(diff_lr > 1.0, "{n_chips}-SID sequence must have stereo spread (diff_lr={diff_lr:.3})");
         }
@@ -2510,16 +2690,18 @@ mod tests {
                 &tier_sc,
                 &lspecs,
                 &solo_note,
-                0.55,
-                false,
-                1,
-                true,
-                sr,
+                crate::sid_model::SidSequenceRenderConfig {
+                    total_sec: 0.55,
+                    is_6581: false,
+                    multispeed: 1,
+                    aa_decimation: true,
+                    sample_rate: sr,
+                },
             );
             assert_eq!(vbufs.len(), 9, "target_chip=2 must allocate 3-SID voice buffers");
             let max_abs = |buf: &[i16]| buf.iter().map(|&x| x.unsigned_abs()).max().unwrap_or(0);
-            for v in 0..6 {
-                assert_eq!(max_abs(&vbufs[v]), 0, "Same-Chip {vp}V on Center SID must leave SID1/SID2 voice {v} silent");
+            for (v, vbuf) in vbufs.iter().enumerate().take(6) {
+                assert_eq!(max_abs(vbuf), 0, "Same-Chip {vp}V on Center SID must leave SID1/SID2 voice {v} silent");
             }
             for v in 0..(vp as usize) {
                 assert!(max_abs(&vbufs[6 + v]) > 100, "Same-Chip {vp}V on Center SID must produce audio on SID3 V{}", v + 1);
@@ -2527,7 +2709,7 @@ mod tests {
             if vp == 2 {
                 assert_eq!(max_abs(&vbufs[8]), 0, "Same-Chip 2V must leave SID3 V3 silent");
             }
-            let diff_lr: f32 = wav.chunks_exact(2).map(|lr| (lr[0] - lr[1]).abs()).sum();
+            let diff_lr: f32 = wav.as_chunks::<2>().0.iter().map(|&[l, r]| (l - r).abs()).sum();
             assert!(diff_lr < 1e-3, "Same-Chip {vp}V on Center SID must be mono-centered (diff_lr={diff_lr})");
         }
     }
@@ -2536,8 +2718,10 @@ mod tests {
     fn test_drum_chatter_and_sanitize_safety() {
         use crate::drums::{compute_drum_audio_features, sanitize_drum_genome};
 
-        let mut g_cmd = SidGenome::default();
-        g_cmd.wt_len = 5;
+        let mut g_cmd = SidGenome {
+            wt_len: 5,
+            ..SidGenome::default()
+        };
         g_cmd.wt_wave[0] = 0x81;
         g_cmd.wt_note[0] = 0xBC;
         g_cmd.wt_wave[1] = 0x15;
@@ -2557,11 +2741,13 @@ mod tests {
 
         let sr = 48000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut g_smooth = SidGenome::default();
-        g_smooth.ad = 0x0A;
-        g_smooth.sr = 0x4A;
-        g_smooth.firstwave = 0x09;
-        g_smooth.wt_len = 1;
+        let mut g_smooth = SidGenome {
+            ad: 0x0A,
+            sr: 0x4A,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_smooth.wt_wave[0] = 0x81;
         g_smooth.wt_note[0] = 0xDC;
 
@@ -2599,13 +2785,15 @@ mod tests {
     fn test_chipforge_optimize_drum_ex_hp_filter_and_tail() {
         let sr = 48000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut target_g = SidGenome::default();
-        target_g.role_ch = 2;
-        target_g.ad = 0x0A;
-        target_g.sr = 0x5A;
-        target_g.gatetimer = 0x02;
-        target_g.firstwave = 0x09;
-        target_g.wt_len = 1;
+        let mut target_g = SidGenome {
+            role_ch: 2,
+            ad: 0x0A,
+            sr: 0x5A,
+            gatetimer: 0x02,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         target_g.wt_wave[0] = 0x81;
         target_g.wt_note[0] = 0xDF;
 
@@ -2638,10 +2826,12 @@ mod tests {
             gate_sec: 0.60,
             velocity_dyn: 1.0,
         };
-        let mut bad_seed = SidGenome::default();
-        bad_seed.ad = 0x02;
-        bad_seed.sr = 0x02;
-        bad_seed.wt_len = 1;
+        let mut bad_seed = SidGenome {
+            ad: 0x02,
+            sr: 0x02,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         bad_seed.wt_wave[0] = 0x11;
         bad_seed.wt_note[0] = 0x8C;
 
@@ -2683,21 +2873,25 @@ mod tests {
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
         // Two-layer percussion target: sustained/decaying low-mid body + highpass crisp noise sizzle
-        let mut g_body = SidGenome::default();
-        g_body.role_ch = 2;
-        g_body.ad = 0x09;
-        g_body.sr = 0x58;
-        g_body.firstwave = 0x09;
-        g_body.wt_len = 1;
+        let mut g_body = SidGenome {
+            role_ch: 2,
+            ad: 0x09,
+            sr: 0x58,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_body.wt_wave[0] = 0x11;
         g_body.wt_note[0] = 0xAA;
 
-        let mut g_noise = SidGenome::default();
-        g_noise.role_ch = 2;
-        g_noise.ad = 0x06;
-        g_noise.sr = 0x05;
-        g_noise.firstwave = 0x09;
-        g_noise.wt_len = 1;
+        let mut g_noise = SidGenome {
+            role_ch: 2,
+            ad: 0x06,
+            sr: 0x05,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_noise.wt_wave[0] = 0x81;
         g_noise.wt_note[0] = 0xDF;
         let f_noise = FilterSpec {
@@ -2758,25 +2952,31 @@ mod tests {
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
         // Clean tonal mid/short piano-like reference (Saw + Triangle across C4..B4)
-        let mut g_tonal = SidGenome::default();
-        g_tonal.ad = 0x09;
-        g_tonal.sr = 0x76;
-        g_tonal.firstwave = 0x21;
-        g_tonal.wt_len = 2;
-        g_tonal.wt_wave = [0x21, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        let mut g_tri = SidGenome::default();
-        g_tri.ad = 0x0A;
-        g_tri.sr = 0x86;
-        g_tri.firstwave = 0x11;
-        g_tri.wt_len = 1;
+        let g_tonal = SidGenome {
+            ad: 0x09,
+            sr: 0x76,
+            firstwave: 0x21,
+            wt_len: 2,
+            wt_wave: [0x21, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ..SidGenome::default()
+        };
+        let mut g_tri = SidGenome {
+            ad: 0x0A,
+            sr: 0x86,
+            firstwave: 0x11,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_tri.wt_wave[0] = 0x11;
 
         // Layer 3: quiet continuous LP $10 white noise hiss/rumble (vol=4/15, sustain 86% = 0xD)
-        let mut g_noise = SidGenome::default();
-        g_noise.ad = 0x08;
-        g_noise.sr = 0xD8;
-        g_noise.firstwave = 0x81;
-        g_noise.wt_len = 1;
+        let mut g_noise = SidGenome {
+            ad: 0x08,
+            sr: 0xD8,
+            firstwave: 0x81,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_noise.wt_wave[0] = 0x81;
         let f_lp10 = FilterSpec {
             filt_enabled: 1,
@@ -2797,9 +2997,9 @@ mod tests {
         let mut dirty_feats = Vec::new();
 
         for s in &samples {
-            let (w1, ep1) = renderer.synthesize_genome_ex(&g_tonal, s.midi_pitch, s.gate_sec as f64, 1.0, 1, None, false, true);
-            let (w2, ep2) = renderer.synthesize_genome_ex(&g_tri, s.midi_pitch, s.gate_sec as f64, 1.0, 1, None, false, true);
-            let (wn, _) = renderer.synthesize_genome_ex(&g_noise, s.midi_pitch, s.gate_sec as f64, 1.0, 1, Some(&f_lp10), false, true);
+            let (w1, ep1) = renderer.synthesize_genome_ex(&g_tonal, crate::sid_model::SynthNoteParams::new(s.midi_pitch, s.gate_sec as f64, 1.0, 1), None, false, true);
+            let (w2, ep2) = renderer.synthesize_genome_ex(&g_tri, crate::sid_model::SynthNoteParams::new(s.midi_pitch, s.gate_sec as f64, 1.0, 1), None, false, true);
+            let (wn, _) = renderer.synthesize_genome_ex(&g_noise, crate::sid_model::SynthNoteParams::new(s.midi_pitch, s.gate_sec as f64, 1.0, 1), Some(&f_lp10), false, true);
             let n = w1.len().min(w2.len()).min(wn.len());
             let mut w_clean = Vec::with_capacity(n);
             let mut w_dirty = Vec::with_capacity(n);
@@ -2839,12 +3039,14 @@ mod tests {
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
         // 50 Hz 2-tick fifth arpeggio: wt=[11:00, 11:07], loop=0
-        let mut g_arp = SidGenome::default();
-        g_arp.ad = 0x09;
-        g_arp.sr = 0xE6;
-        g_arp.firstwave = 0xFF;
-        g_arp.wt_len = 2;
-        g_arp.wt_loop = 0;
+        let mut g_arp = SidGenome {
+            ad: 0x09,
+            sr: 0xE6,
+            firstwave: 0xFF,
+            wt_len: 2,
+            wt_loop: 0,
+            ..SidGenome::default()
+        };
         g_arp.wt_wave[0] = 0x11;
         g_arp.wt_note[0] = 0x00;
         g_arp.wt_wave[1] = 0x11;
@@ -2879,9 +3081,9 @@ mod tests {
                     + 0.45 * (2.0 * std::f64::consts::PI * 3.0 * f0 * t).sin())) as f32;
             }
             let rf = compute_audio_features(&w_ref, sr, p, Some(gate_sec), 1.0);
-            let (ws, eps) = renderer.synthesize_genome_ex(&g_steady, p, gate_sec, 0.85, 1, None, true, true);
+            let (ws, eps) = renderer.synthesize_genome_ex(&g_steady, crate::sid_model::SynthNoteParams::new(p, gate_sec, 0.85, 1), None, true, true);
             let fs = compute_audio_features(&ws, sr, p, Some(gate_sec), eps);
-            let (wa, epa) = renderer.synthesize_genome_ex(&g_arp, p, gate_sec, 0.85, 1, None, true, true);
+            let (wa, epa) = renderer.synthesize_genome_ex(&g_arp, crate::sid_model::SynthNoteParams::new(p, gate_sec, 0.85, 1), None, true, true);
             let fa = compute_audio_features(&wa, sr, p, Some(gate_sec), epa);
             assert!(
                 fa.tick_spec_flux > rf.tick_spec_flux * 2.0 + 0.10,
@@ -2913,7 +3115,7 @@ mod tests {
         g_arp5.wt_note = [0x00, 0x80, 0x07, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         let mut arp5_feats = Vec::new();
         for (i, &p) in pitches.iter().enumerate() {
-            let (wa5, epa5) = renderer.synthesize_genome_ex(&g_arp5, p, gate_sec, 0.85, 1, None, true, true);
+            let (wa5, epa5) = renderer.synthesize_genome_ex(&g_arp5, crate::sid_model::SynthNoteParams::new(p, gate_sec, 0.85, 1), None, true, true);
             let fa5 = compute_audio_features(&wa5, sr, p, Some(gate_sec), epa5);
             assert!(
                 fa5.tick_spec_flux > ref_feats[i].tick_spec_flux * 1.15 + 0.04
@@ -2935,10 +3137,12 @@ mod tests {
         let sr = 48_000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g1 = SidGenome::default();
-        g1.ad = 0x09;
-        g1.sr = 0xA6;
-        g1.wt_len = 1;
+        let mut g1 = SidGenome {
+            ad: 0x09,
+            sr: 0xA6,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g1.wt_wave[0] = 0x21;
         let f1 = FilterSpec {
             filt_enabled: 1,
@@ -3076,21 +3280,25 @@ mod tests {
         let sr = 48_000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
-        let mut g_body = SidGenome::default();
-        g_body.role_ch = 2;
-        g_body.ad = 0x09;
-        g_body.sr = 0x08;
-        g_body.firstwave = 0x09;
-        g_body.wt_len = 2;
-        g_body.wt_wave = [0x11, 0xF2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        g_body.wt_note = [0xA8, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let g_body = SidGenome {
+            role_ch: 2,
+            ad: 0x09,
+            sr: 0x08,
+            firstwave: 0x09,
+            wt_len: 2,
+            wt_wave: [0x11, 0xF2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            wt_note: [0xA8, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ..SidGenome::default()
+        };
 
-        let mut g_noise = SidGenome::default();
-        g_noise.role_ch = 2;
-        g_noise.ad = 0x07;
-        g_noise.sr = 0x06;
-        g_noise.firstwave = 0x09;
-        g_noise.wt_len = 1;
+        let mut g_noise = SidGenome {
+            role_ch: 2,
+            ad: 0x07,
+            sr: 0x06,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_noise.wt_wave[0] = 0x81;
         g_noise.wt_note[0] = 0xD6;
         let f_noise = FilterSpec {
@@ -3203,10 +3411,12 @@ mod tests {
     fn test_q1_early_pitch_jump_and_held_wt_note_penalized() {
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut g_ref = SidGenome::default();
-        g_ref.ad = 0x09;
-        g_ref.sr = 0xF8;
-        g_ref.wt_len = 1;
+        let mut g_ref = SidGenome {
+            ad: 0x09,
+            sr: 0xF8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_ref.wt_wave[0] = 0x41;
         g_ref.wt_note[0] = 0x00;
 
@@ -3215,8 +3425,8 @@ mod tests {
         g_jump.wt_wave[..3].copy_from_slice(&[0x41, 0x0B, 0x41]);
         g_jump.wt_note[..3].copy_from_slice(&[0x03, 0x80, 0x00]);
 
-        let (w_ref, p_ref) = renderer.synthesize_genome(&g_ref, 60, 0.70, 1.0, 1, None, true);
-        let (w_jump, p_jump) = renderer.synthesize_genome(&g_jump, 60, 0.70, 1.0, 1, None, true);
+        let (w_ref, p_ref) = renderer.synthesize_genome(&g_ref, crate::sid_model::SynthNoteParams::new(60, 0.70, 1.0, 1), None, true);
+        let (w_jump, p_jump) = renderer.synthesize_genome(&g_jump, crate::sid_model::SynthNoteParams::new(60, 0.70, 1.0, 1), None, true);
         let f_ref = compute_audio_features(&w_ref, sr, 60, Some(0.70), p_ref);
         let f_jump = compute_audio_features(&w_jump, sr, 60, Some(0.70), p_jump);
 
@@ -3231,7 +3441,7 @@ mod tests {
             f_jump.early_pitch_dev_st
         );
 
-        let loss_ref = compute_patch_loss(&[f_ref.clone()], &[f_ref.clone()], &g_ref, &[1.0], 0.0);
+        let loss_ref = compute_patch_loss(std::slice::from_ref(&f_ref), std::slice::from_ref(&f_ref), &g_ref, &[1.0], 0.0);
         let loss_jump = compute_patch_loss(&[f_ref], &[f_jump], &g_jump, &[1.0], 0.0);
         assert!(
             loss_jump > loss_ref + 5.0,
@@ -3243,21 +3453,23 @@ mod tests {
     fn test_q2_seashore_release_slope_penalizes_abrupt_drop() {
         let sr = 22050u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut g_slow = SidGenome::default();
-        g_slow.ad = 0x49;
-        g_slow.sr = 0xFA; // R = 10 slow release tail
-        g_slow.wt_len = 1;
+        let mut g_slow = SidGenome {
+            ad: 0x49,
+            sr: 0xFA, // R = 10 slow release tail
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_slow.wt_wave[0] = 0x81;
 
         let mut g_abrupt = g_slow;
         g_abrupt.sr = 0xF4; // R = 4 (114 ms abrupt drop)
 
-        let (w_ref, p_ref) = renderer.synthesize_genome(&g_slow, 60, 0.45, 1.0, 1, None, true);
-        let (w_abrupt, p_abrupt) = renderer.synthesize_genome(&g_abrupt, 60, 0.45, 1.0, 1, None, true);
+        let (w_ref, p_ref) = renderer.synthesize_genome(&g_slow, crate::sid_model::SynthNoteParams::new(60, 0.45, 1.0, 1), None, true);
+        let (w_abrupt, p_abrupt) = renderer.synthesize_genome(&g_abrupt, crate::sid_model::SynthNoteParams::new(60, 0.45, 1.0, 1), None, true);
         let f_ref = compute_audio_features(&w_ref, sr, 60, Some(0.45), p_ref);
         let f_abrupt = compute_audio_features(&w_abrupt, sr, 60, Some(0.45), p_abrupt);
 
-        let loss_self = compute_patch_loss(&[f_ref.clone()], &[f_ref.clone()], &g_slow, &[1.0], 0.0);
+        let loss_self = compute_patch_loss(std::slice::from_ref(&f_ref), std::slice::from_ref(&f_ref), &g_slow, &[1.0], 0.0);
         let loss_abrupt = compute_patch_loss(&[f_ref], &[f_abrupt], &g_abrupt, &[1.0], 0.0);
         assert!(
             loss_abrupt > loss_self + 0.15,
@@ -3297,7 +3509,7 @@ mod tests {
     #[test]
     fn test_chipforge_eval_genome_loss_batch_ex_parity() {
         let sr = 48_000u32;
-        let samples = vec![
+        let samples = [
             NoteSample { midi_pitch: 55, gate_sec: 0.25, velocity_dyn: 0.85 },
             NoteSample { midi_pitch: 64, gate_sec: 0.25, velocity_dyn: 0.85 },
         ];
@@ -3315,10 +3527,12 @@ mod tests {
         let wav_ptrs: Vec<*const f32> = ref_wavs.iter().map(|w| w.as_ptr()).collect();
         let wav_lens: Vec<usize> = ref_wavs.iter().map(|w| w.len()).collect();
 
-        let mut g_dry1 = SidGenome::default();
-        g_dry1.ad = 0x09;
-        g_dry1.sr = 0xA6;
-        g_dry1.wt_len = 1;
+        let mut g_dry1 = SidGenome {
+            ad: 0x09,
+            sr: 0xA6,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_dry1.wt_wave[0] = 0x21;
 
         let mut g_dry2 = g_dry1;
@@ -3594,7 +3808,7 @@ mod tests {
     #[test]
     fn test_chipforge_optimize_instrument_multi_seed_pairs_ex() {
         let sr = 48_000u32;
-        let samples = vec![
+        let samples = [
             NoteSample { midi_pitch: 55, gate_sec: 0.25, velocity_dyn: 0.85 },
             NoteSample { midi_pitch: 64, gate_sec: 0.25, velocity_dyn: 0.85 },
         ];
@@ -3605,10 +3819,12 @@ mod tests {
         let wav_ptrs: Vec<*const f32> = ref_wavs.iter().map(|w| w.as_ptr()).collect();
         let wav_lens: Vec<usize> = ref_wavs.iter().map(|w| w.len()).collect();
 
-        let mut g_dry1 = SidGenome::default();
-        g_dry1.ad = 0x09;
-        g_dry1.sr = 0xA6;
-        g_dry1.wt_len = 1;
+        let mut g_dry1 = SidGenome {
+            ad: 0x09,
+            sr: 0xA6,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_dry1.wt_wave[0] = 0x21;
 
         let mut g_dry2 = g_dry1;
@@ -3647,19 +3863,21 @@ mod tests {
         let seed_genomes = [g_dry1, g_dry2, g_filt1, g_filt2];
         let seed_filters = [f_dry, f_dry, f_lp, f_bp_env];
 
-        let mut opts = SearchOptions::default();
-        opts.restarts = 4;
-        opts.population = 1;
-        opts.parallel_restarts = 1;
-        opts.skip_coarse_sweep = 1;
-        opts.use_neural_seeds = 0;
-        opts.enable_analytical_seeds = 0;
-        opts.wildcard_pct = 0;
-        opts.enable_coord_polish = 1;
-        opts.enable_aa_decimation = 1;
-        opts.enable_onset_align = 1;
-        opts.enable_48k_polish = 1;
-        opts.max_inner_threads = 1;
+        let opts = SearchOptions {
+            restarts: 4,
+            population: 1,
+            parallel_restarts: 1,
+            skip_coarse_sweep: 1,
+            use_neural_seeds: 0,
+            enable_analytical_seeds: 0,
+            wildcard_pct: 0,
+            enable_coord_polish: 1,
+            enable_aa_decimation: 1,
+            enable_onset_align: 1,
+            enable_48k_polish: 1,
+            max_inner_threads: 1,
+            ..SearchOptions::default()
+        };
 
         let mut init_losses = vec![f32::INFINITY; seed_genomes.len()];
         let init_rc = unsafe {
@@ -4029,7 +4247,7 @@ mod tests {
         };
         let biquad_lp = |buf: &mut [f32], fc_hz: f64| {
             let w0 = 2.0 * std::f64::consts::PI * fc_hz / sr as f64;
-            let alpha = w0.sin() / (2.0 * 0.70710678);
+            let alpha = w0.sin() / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
             let cos_w0 = w0.cos();
             let a0 = 1.0 + alpha;
             let b0 = ((1.0 - cos_w0) * 0.5) / a0;
@@ -4047,7 +4265,7 @@ mod tests {
         };
         let biquad_hp = |buf: &mut [f32], fc_hz: f64| {
             let w0 = 2.0 * std::f64::consts::PI * fc_hz / sr as f64;
-            let alpha = w0.sin() / (2.0 * 0.70710678);
+            let alpha = w0.sin() / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
             let cos_w0 = w0.cos();
             let a0 = 1.0 + alpha;
             let b0 = ((1.0 + cos_w0) * 0.5) / a0;
@@ -4084,16 +4302,18 @@ mod tests {
         let f_drum = compute_audio_features(&drum_ref, sr, midi_pitch, Some(gate_sec), 0.95);
 
         // Candidate A: Tonal Triangle chord (3-note triad on Triangle 0x11) with envelope matched to drum_ref
-        let mut g_tri = SidGenome::default();
-        g_tri.ad = 0x06;
-        g_tri.sr = 0x00;
-        g_tri.gatetimer = 0x02;
-        g_tri.firstwave = 0xFF;
-        g_tri.wt_len = 1;
+        let mut g_tri = SidGenome {
+            ad: 0x06,
+            sr: 0x00,
+            gatetimer: 0x02,
+            firstwave: 0xFF,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_tri.wt_wave[0] = 0x11;
-        let (w_tri_root, ep_r) = renderer.synthesize_genome_ex(&g_tri, midi_pitch, gate_sec, 1.0, 1, None, false, true);
-        let (w_tri_3rd, ep_3) = renderer.synthesize_genome_ex(&g_tri, midi_pitch + 4, gate_sec, 1.0, 1, None, false, true);
-        let (w_tri_5th, ep_5) = renderer.synthesize_genome_ex(&g_tri, midi_pitch + 7, gate_sec, 1.0, 1, None, false, true);
+        let (w_tri_root, ep_r) = renderer.synthesize_genome_ex(&g_tri, crate::sid_model::SynthNoteParams::new(midi_pitch, gate_sec, 1.0, 1), None, false, true);
+        let (w_tri_3rd, ep_3) = renderer.synthesize_genome_ex(&g_tri, crate::sid_model::SynthNoteParams::new(midi_pitch + 4, gate_sec, 1.0, 1), None, false, true);
+        let (w_tri_5th, ep_5) = renderer.synthesize_genome_ex(&g_tri, crate::sid_model::SynthNoteParams::new(midi_pitch + 7, gate_sec, 1.0, 1), None, false, true);
         let n_tri = w_tri_root.len().min(w_tri_3rd.len()).min(w_tri_5th.len());
         let mut w_tri_chord: Vec<f32> = (0..n_tri)
             .map(|i| (w_tri_root[i] + w_tri_3rd[i] + w_tri_5th[i]) / 3.0)
@@ -4111,12 +4331,14 @@ mod tests {
         );
 
         // Candidate B: Broadband percussive SID noise patch with high-clocked LFSR + LP filter (~1 kHz)
-        let mut g_noise = SidGenome::default();
-        g_noise.ad = 0x06;
-        g_noise.sr = 0x00;
-        g_noise.gatetimer = 0x02;
-        g_noise.firstwave = 0xFF;
-        g_noise.wt_len = 1;
+        let mut g_noise = SidGenome {
+            ad: 0x06,
+            sr: 0x00,
+            gatetimer: 0x02,
+            firstwave: 0xFF,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_noise.wt_wave[0] = 0x81;
         g_noise.wt_note[0] = 0x30;
         let f_lp_drum = FilterSpec {
@@ -4128,8 +4350,7 @@ mod tests {
             ..FilterSpec::default()
         };
         let (w_noise, ep_n) = renderer.synthesize_genome_ex(
-            &g_noise, midi_pitch, gate_sec, 1.0, 1, Some(&f_lp_drum), false, true,
-        );
+            &g_noise, crate::sid_model::SynthNoteParams::new(midi_pitch, gate_sec, 1.0, 1), Some(&f_lp_drum), false, true,);
         let f_noise = compute_audio_features(&w_noise, sr, midi_pitch, Some(gate_sec), ep_n);
 
         assert!(
@@ -4143,7 +4364,7 @@ mod tests {
             f_drum.early_band_flatness, f_tri.early_band_flatness
         );
 
-        let loss_tri = compute_patch_loss_ms(&[f_drum.clone()], &[f_tri], &g_tri, &[1.0], 0.0, 1);
+        let loss_tri = compute_patch_loss_ms(std::slice::from_ref(&f_drum), &[f_tri], &g_tri, &[1.0], 0.0, 1);
         let loss_noise = compute_patch_loss_ms(&[f_drum], &[f_noise], &g_noise, &[1.0], 0.0, 1);
         assert!(
             loss_tri > loss_noise + 0.50,
@@ -4163,7 +4384,7 @@ mod tests {
 
         // Clean harmonic reference (1st + 0.5*2nd + 0.25*3rd) with 5.0 Hz slow amplitude modulation (e.g. Flute/Bassoon)
         let mut ref_wav = vec![0.0f32; n_samp];
-        for i in 0..n_samp {
+        for (i, slot) in ref_wav.iter_mut().enumerate() {
             let t = i as f64 / sr as f64;
             let env = if t < 0.03 {
                 t / 0.03
@@ -4176,13 +4397,13 @@ mod tests {
             let sig = (two_pi * f0 * t).sin()
                 + 0.45 * (two_pi * 2.0 * f0 * t).sin()
                 + 0.20 * (two_pi * 3.0 * f0 * t).sin();
-            ref_wav[i] = (0.45 * env * am * sig) as f32;
+            *slot = (0.45 * env * am * sig) as f32;
         }
         let f_ref = compute_audio_features(&ref_wav, sr, midi_pitch, Some(gate_sec), 0.95);
 
         // Candidate A: Same harmonic balance + 5 Hz AM, PLUS a stray interharmonic resonant peak at 1.47 * f0 (~384.6 Hz, dead-center valley)
         let mut cand_inter = vec![0.0f32; n_samp];
-        for i in 0..n_samp {
+        for (i, slot) in cand_inter.iter_mut().enumerate() {
             let t = i as f64 / sr as f64;
             let env = if t < 0.03 {
                 t / 0.03
@@ -4196,13 +4417,13 @@ mod tests {
                 + 0.45 * (two_pi * 2.0 * f0 * t).sin()
                 + 0.20 * (two_pi * 3.0 * f0 * t).sin()
                 + 0.45 * (two_pi * 1.47 * f0 * t).sin();
-            cand_inter[i] = (0.42 * env * am * sig) as f32;
+            *slot = (0.42 * env * am * sig) as f32;
         }
         let f_inter = compute_audio_features(&cand_inter, sr, midi_pitch, Some(gate_sec), 0.95);
 
         // Candidate B: Clean harmonics, but completely flat envelope (no 5 Hz AM)
         let mut cand_flat = vec![0.0f32; n_samp];
-        for i in 0..n_samp {
+        for (i, slot) in cand_flat.iter_mut().enumerate() {
             let t = i as f64 / sr as f64;
             let env = if t < 0.03 {
                 t / 0.03
@@ -4214,7 +4435,7 @@ mod tests {
             let sig = (two_pi * f0 * t).sin()
                 + 0.45 * (two_pi * 2.0 * f0 * t).sin()
                 + 0.20 * (two_pi * 3.0 * f0 * t).sin();
-            cand_flat[i] = (0.45 * env * sig) as f32;
+            *slot = (0.45 * env * sig) as f32;
         }
         let f_flat = compute_audio_features(&cand_flat, sr, midi_pitch, Some(gate_sec), 0.95);
 
@@ -4230,9 +4451,30 @@ mod tests {
         );
 
         let g_dummy = SidGenome::default();
-        let loss_self = compute_patch_loss_ms(&[f_ref.clone()], &[f_ref.clone()], &g_dummy, &[0.95], 0.0, 1);
-        let loss_inter = compute_patch_loss_ms(&[f_ref.clone()], &[f_inter], &g_dummy, &[0.95], 0.0, 1);
-        let loss_flat = compute_patch_loss_ms(&[f_ref], &[f_flat], &g_dummy, &[0.95], 0.0, 1);
+        let loss_self = compute_patch_loss_ms(
+            std::slice::from_ref(&f_ref),
+            std::slice::from_ref(&f_ref),
+            &g_dummy,
+            &[0.95],
+            0.0,
+            1,
+        );
+        let loss_inter = compute_patch_loss_ms(
+            std::slice::from_ref(&f_ref),
+            std::slice::from_ref(&f_inter),
+            &g_dummy,
+            &[0.95],
+            0.0,
+            1,
+        );
+        let loss_flat = compute_patch_loss_ms(
+            std::slice::from_ref(&f_ref),
+            std::slice::from_ref(&f_flat),
+            &g_dummy,
+            &[0.95],
+            0.0,
+            1,
+        );
         assert!(
             loss_inter > loss_self + 0.25,
             "Expected interharmonic resonant peak loss ({loss_inter:.4}) to exceed self-loss ({loss_self:.4})"
@@ -4248,10 +4490,12 @@ mod tests {
         let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
         let sr = 24000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut target_g = SidGenome::default();
-        target_g.ad = 0x09;
-        target_g.sr = 0xA8;
-        target_g.wt_len = 2;
+        let mut target_g = SidGenome {
+            ad: 0x09,
+            sr: 0xA8,
+            wt_len: 2,
+            ..SidGenome::default()
+        };
         target_g.wt_wave[0] = 0x81;
         target_g.wt_note[0] = 0xB0;
         target_g.wt_wave[1] = 0x15; // Tri + RingMod
@@ -4327,8 +4571,10 @@ mod tests {
         );
 
         // 2) Seed without ModBits must be rejected (out_l == INFINITY)
-        let mut non_rm_seed = SidGenome::default();
-        non_rm_seed.wt_len = 1;
+        let mut non_rm_seed = SidGenome {
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         non_rm_seed.wt_wave[0] = 0x41;
         let non_rm_genomes = [non_rm_seed];
         let mut rej_g = SidGenome::default();
@@ -4363,14 +4609,16 @@ mod tests {
 
         let sr = 24000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut g_ref = SidGenome::default();
-        g_ref.ad = 0x09;
-        g_ref.sr = 0xF8;
-        g_ref.wt_len = 1;
+        let mut g_ref = SidGenome {
+            ad: 0x09,
+            sr: 0xF8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_ref.wt_wave[0] = 0x41;
         g_ref.wt_note[0] = 0x00;
 
-        let (ref_wav, peak) = renderer.synthesize_genome(&g_ref, 60, 0.80, 1.0, 1, None, true);
+        let (ref_wav, peak) = renderer.synthesize_genome(&g_ref, crate::sid_model::SynthNoteParams::new(60, 0.80, 1.0, 1), None, true);
         let mut ref_f = compute_audio_features(&ref_wav, sr, 60, Some(0.80), peak);
         assert!(ref_f.tonal_strength >= 0.40, "expected tonal_strength >= 0.40, got {}", ref_f.tonal_strength);
         assert!(ref_f.p95_pitch_dev_cents < 35.0, "expected p95_pitch_dev_cents < 35.0, got {}", ref_f.p95_pitch_dev_cents);
@@ -4378,9 +4626,11 @@ mod tests {
         ref_f.gate_frames = 40;
 
         let make_wt = |rows: &[(u8, u8)]| {
-            let mut g = SidGenome::default();
-            g.wt_len = rows.len() as u8;
-            g.wt_loop = -1;
+            let mut g = SidGenome {
+                wt_len: rows.len() as u8,
+                wt_loop: -1,
+                ..SidGenome::default()
+            };
             for (i, &(w, n)) in rows.iter().enumerate() {
                 g.wt_wave[i] = w;
                 g.wt_note[i] = n;
@@ -4445,8 +4695,10 @@ mod tests {
 
     #[test]
     fn test_coarse_sweep_universal_archetypes() {
-        let mut seed = SidGenome::default();
-        seed.wt_len = 1;
+        let mut seed = SidGenome {
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         seed.wt_wave[0] = 0x41; // Non-noise seed to verify pure sustain-noise is always emitted
         seed.wt_note[0] = 0x00;
 
@@ -4511,22 +4763,26 @@ mod tests {
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
         // Build 2 realistic target signatures (melodic bell + noise burst)
-        let mut g_bell = SidGenome::default();
-        g_bell.ad = 0x07;
-        g_bell.sr = 0x4A;
-        g_bell.wt_len = 2;
+        let mut g_bell = SidGenome {
+            ad: 0x07,
+            sr: 0x4A,
+            wt_len: 2,
+            ..SidGenome::default()
+        };
         g_bell.wt_wave[..2].copy_from_slice(&[0x15, 0x11]);
         g_bell.wt_note[..2].copy_from_slice(&[0x0C, 0x00]);
-        let (w_bell, p_bell) = renderer.synthesize_genome(&g_bell, 60, 0.45, 1.0, 1, None, true);
+        let (w_bell, p_bell) = renderer.synthesize_genome(&g_bell, crate::sid_model::SynthNoteParams::new(60, 0.45, 1.0, 1), None, true);
         let f_bell = compute_audio_features(&w_bell, sr, 60, Some(0.45), p_bell);
 
-        let mut g_noise = SidGenome::default();
-        g_noise.ad = 0x06;
-        g_noise.sr = 0x26;
-        g_noise.wt_len = 1;
+        let mut g_noise = SidGenome {
+            ad: 0x06,
+            sr: 0x26,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_noise.wt_wave[0] = 0x81;
         g_noise.wt_note[0] = 0xC0;
-        let (w_noise, p_noise) = renderer.synthesize_genome(&g_noise, 48, 0.14, 1.0, 1, None, true);
+        let (w_noise, p_noise) = renderer.synthesize_genome(&g_noise, crate::sid_model::SynthNoteParams::new(48, 0.14, 1.0, 1), None, true);
         let f_noise = compute_audio_features(&w_noise, sr, 48, Some(0.14), p_noise);
 
         let bell_sig = crate::autotune::pack_erb_sig444(&f_bell);
@@ -4542,18 +4798,23 @@ mod tests {
 
         for &ms in &[1i32, 4i32] {
             let mel_hits = crate::autotune::discover_score_batch(
-                0x1234_5678,
-                64,
-                60,
-                0.45,
-                0.75,
-                sr,
-                false,
-                ms,
-                &mel_sigs,
-                2,
-                100.0,
-                16,
+                crate::autotune::DiscoverBatchConfig {
+                    seed_base: 0x1234_5678,
+                    batch_count: 64,
+                    anchor_pitch: 60,
+                    is_drum: false,
+                    gate_sec: 0.45,
+                    total_sec: 0.75,
+                    sr,
+                    is_6581: false,
+                    multispeed: ms,
+                },
+                crate::autotune::DiscoverTargets {
+                    sigs_444: &mel_sigs,
+                    num_targets: 2,
+                    score_threshold: 100.0,
+                    max_hits: 16,
+                },
             );
             assert!(!mel_hits.is_empty() && mel_hits.len() <= 16, "ms={ms}: unexpected mel_hits len {}", mel_hits.len());
             assert!(
@@ -4571,7 +4832,23 @@ mod tests {
 
             // Bell target must rank pitched/tonal candidates ahead of pure noise, while drum target favors noise
             let bell_only = crate::autotune::discover_score_batch(
-                0x1234_5678, 64, 60, 0.45, 0.75, sr, false, ms, &bell_sig, 1, 100.0, 16,
+                crate::autotune::DiscoverBatchConfig {
+                    seed_base: 0x1234_5678,
+                    batch_count: 64,
+                    anchor_pitch: 60,
+                    is_drum: false,
+                    gate_sec: 0.45,
+                    total_sec: 0.75,
+                    sr,
+                    is_6581: false,
+                    multispeed: ms,
+                },
+                crate::autotune::DiscoverTargets {
+                    sigs_444: &bell_sig,
+                    num_targets: 1,
+                    score_threshold: 100.0,
+                    max_hits: 16,
+                },
             );
             assert!(!bell_only.is_empty());
             assert!(
@@ -4581,15 +4858,23 @@ mod tests {
             );
 
             let drum_hits = crate::autotune::discover_drum_score_batch(
-                0x8765_4321,
-                72,
-                sr,
-                false,
-                ms,
-                &noise_sig,
-                1,
-                100.0,
-                16,
+                crate::autotune::DiscoverBatchConfig {
+                    seed_base: 0x8765_4321,
+                    batch_count: 72,
+                    anchor_pitch: 60,
+                    is_drum: true,
+                    gate_sec: 0.25,
+                    total_sec: 0.75,
+                    sr,
+                    is_6581: false,
+                    multispeed: ms,
+                },
+                crate::autotune::DiscoverTargets {
+                    sigs_444: &noise_sig,
+                    num_targets: 1,
+                    score_threshold: 100.0,
+                    max_hits: 16,
+                },
             );
             assert!(!drum_hits.is_empty() && drum_hits.len() <= 16, "ms={ms}: unexpected drum_hits len {}", drum_hits.len());
             assert!(
@@ -4634,8 +4919,10 @@ mod tests {
         );
 
         // 1. +2st 1-frame non-octave WT blip (11:00 -> 11:02 -> 11:00) must be penalized
-        let mut g_blip = SidGenome::default();
-        g_blip.wt_len = 3;
+        let mut g_blip = SidGenome {
+            wt_len: 3,
+            ..SidGenome::default()
+        };
         g_blip.wt_wave[0] = 0x11; g_blip.wt_note[0] = 0x00;
         g_blip.wt_wave[1] = 0x11; g_blip.wt_note[1] = 0x02;
         g_blip.wt_wave[2] = 0x11; g_blip.wt_note[2] = 0x00;
@@ -4643,8 +4930,10 @@ mod tests {
         assert!(p_blip > 0.15, "Expected +2st WT blip penalty > 0.15, got {p_blip:.4}");
 
         // 2. GT2 wait row (0x09 <= 0x0F) is NOT a TEST-bit reset and must stay 0.0
-        let mut g_wait = SidGenome::default();
-        g_wait.wt_len = 3;
+        let mut g_wait = SidGenome {
+            wt_len: 3,
+            ..SidGenome::default()
+        };
         g_wait.wt_wave[0] = 0x11; g_wait.wt_note[0] = 0x00;
         g_wait.wt_wave[1] = 0x09; g_wait.wt_note[1] = 0x80;
         g_wait.wt_wave[2] = 0x11; g_wait.wt_note[2] = 0x00;
@@ -4652,8 +4941,10 @@ mod tests {
         assert!(p_wait.abs() < 1e-6, "GT2 wait row 0x09 must not trigger TEST-bit penalty, got {p_wait:.4}");
 
         // 3. Genuine mid-note TEST-bit reset (0x19: wb > 0x0F && (wb & 0x08) != 0) must be penalized
-        let mut g_test = SidGenome::default();
-        g_test.wt_len = 3;
+        let mut g_test = SidGenome {
+            wt_len: 3,
+            ..SidGenome::default()
+        };
         g_test.wt_wave[0] = 0x11; g_test.wt_note[0] = 0x00;
         g_test.wt_wave[1] = 0x19; g_test.wt_note[1] = 0x00;
         g_test.wt_wave[2] = 0x11; g_test.wt_note[2] = 0x00;
@@ -4661,8 +4952,10 @@ mod tests {
         assert!(p_test > 0.15, "Expected mid-note TEST-bit 0x19 penalty > 0.15, got {p_test:.4}");
 
         // 4. Octave chiff (+12st) must stay 0.0
-        let mut g_oct = SidGenome::default();
-        g_oct.wt_len = 2;
+        let mut g_oct = SidGenome {
+            wt_len: 2,
+            ..SidGenome::default()
+        };
         g_oct.wt_wave[0] = 0x11; g_oct.wt_note[0] = 0x0C;
         g_oct.wt_wave[1] = 0x11; g_oct.wt_note[1] = 0x00;
         let p_oct = compute_genome_pitch_penalty(&smooth_ref, &g_oct);
@@ -4677,10 +4970,12 @@ mod tests {
         assert!(crate::autotune::layer_pitch_in_gt2_range(84, 96, 0.0, &g_plain));
 
         // 6. B3 FFI exact-duration rendering (> 0.59 s dynamic drum tail)
-        let mut g_crash = SidGenome::default();
-        g_crash.ad = 0x04;
-        g_crash.sr = 0xFC; // long release tail (~3s)
-        g_crash.wt_len = 1;
+        let mut g_crash = SidGenome {
+            ad: 0x04,
+            sr: 0xFC, // long release tail (~3s)
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         g_crash.wt_wave[0] = 0x81;
         g_crash.wt_note[0] = 0xDF;
         let f_none = FilterSpec::default();
@@ -4721,8 +5016,8 @@ mod tests {
     #[test]
     fn test_sf2_probe_ffi_rejects_invalid_non_zero_pointers() {
         let mut out = [0.0f32; 256];
-        let unaligned_i32 = (1usize as *const i32).wrapping_add(0);
-        let unaligned_layer = (1usize as *const crate::sf2_synth::Sf2MixLayer).wrapping_add(0);
+        let unaligned_i32 = std::ptr::without_provenance::<i32>(1);
+        let unaligned_layer = std::ptr::without_provenance::<crate::sf2_synth::Sf2MixLayer>(1);
 
         let n_null_probe = unsafe {
             chipforge_render_sf2_probe(
@@ -4812,16 +5107,20 @@ mod tests {
         let sr = 48_000u32;
         let multispeed = 4i32;
         let renderer = FastGt2SidRenderer::new(sr, false, multispeed);
-        let mut seed_g = SidGenome::default();
-        seed_g.ad = 0x09;
-        seed_g.sr = 0xA8;
-        seed_g.wt_len = 1;
+        let mut seed_g = SidGenome {
+            ad: 0x09,
+            sr: 0xA8,
+            wt_len: 1,
+            ..SidGenome::default()
+        };
         seed_g.wt_wave[0] = 0x41;
         seed_g.wt_note[0] = 0x00;
 
-        let mut opts = SearchOptions::default();
-        opts.enable_48k_polish = 1;
-        opts.enable_coord_polish = 0;
+        let opts = SearchOptions {
+            enable_48k_polish: 1,
+            enable_coord_polish: 0,
+            ..SearchOptions::default()
+        };
         let aa_decim = opts.enable_aa_decimation != 0;
 
         let (ref_wav, ref_ep, ref_rp) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
@@ -4860,5 +5159,855 @@ mod tests {
         );
         assert!(init_l.is_finite() && init_l < 1e-4, "expected ~0.0 self loss, got {init_l}");
         assert!(best_l.is_finite() && best_l < 1e-4, "expected ~0.0 best loss (not INF), got {best_l}");
+    }
+
+    #[test]
+    fn test_ffi_greenfield_discover_and_nn_seed_roundtrips() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
+        let sr = 24_000_u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        // 1. chipforge_load_neural_seed_model null/missing path guard
+        unsafe {
+            assert_eq!(chipforge_load_neural_seed_model(std::ptr::null(), 8), -1);
+            let bad = std::ffi::CString::new("missing_cfnn_model_12345.cfnn").unwrap();
+            assert_eq!(chipforge_load_neural_seed_model(bad.as_ptr(), 8), -1);
+        }
+
+        // 2. chipforge_extract_ref_erb_sig positive roundtrip
+        let mut g1 = SidGenome {
+            ad: 0x08,
+            sr: 0xF0,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..Default::default()
+        };
+        g1.wt_wave[0] = 0x21;
+        let (wav, _ep) = renderer.synthesize_genome_with_len_exact_ex(
+            &g1, 60, 0.25, 1.0, 1, None, true, false, None, Some(0.38),
+        );
+        let mut sig = [0.0_f32; 444];
+        let rc_sig = unsafe {
+            chipforge_extract_ref_erb_sig(
+                wav.as_ptr(),
+                wav.len() as i32,
+                sr,
+                60,
+                0.25,
+                sig.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_sig, 0);
+        assert!(sig.iter().all(|v| v.is_finite()));
+        assert!(sig.iter().any(|&v| v > 0.0));
+
+        // 3. chipforge_discover_score_batch positive roundtrip
+        let mut hits = vec![
+            NativeDiscoverHit {
+                target_idx: 0,
+                score: 0.0,
+                patch_hash: 0,
+                genome: SidGenome::default(),
+                filter: FilterSpec::default(),
+                is_ringmod_or_sync: 0,
+            };
+            4
+        ];
+        let n_mel = unsafe {
+            chipforge_discover_score_batch(
+                100,
+                12,
+                60,
+                0.25,
+                0.38,
+                sr,
+                0,
+                1,
+                sig.as_ptr(),
+                1,
+                500.0,
+                hits.as_mut_ptr(),
+                hits.len() as i32,
+            )
+        };
+        assert!(n_mel >= 0, "discover_score_batch failed: {n_mel}");
+        for h in &hits[..(n_mel as usize)] {
+            assert_eq!(h.target_idx, 0);
+            assert!(h.score.is_finite() && h.score <= 500.0);
+        }
+
+        // 4. chipforge_discover_drum_score_batch invalid guard + positive roundtrip
+        unsafe {
+            assert_eq!(
+                chipforge_discover_drum_score_batch(
+                    1, 12, 0, 0, 1, sig.as_ptr(), 1, 100.0, hits.as_mut_ptr(), 4
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_discover_drum_score_batch(
+                    1, 12, sr, 0, 1, std::ptr::null(), 1, 100.0, hits.as_mut_ptr(), 4
+                ),
+                -1
+            );
+        }
+        let n_drum = unsafe {
+            chipforge_discover_drum_score_batch(
+                200,
+                12,
+                sr,
+                0,
+                1,
+                sig.as_ptr(),
+                1,
+                500.0,
+                hits.as_mut_ptr(),
+                hits.len() as i32,
+            )
+        };
+        assert!(n_drum >= 0, "discover_drum_score_batch failed: {n_drum}");
+
+        // 5. chipforge_discover_greenfield_2v3v_batch invalid guard + positive roundtrip
+        let mut g2 = g1;
+        g2.wt_wave[0] = 0x41;
+        g2.pt_init = 0x0580;
+        let seed_gs = [g1, g2];
+        let seed_fs = [FilterSpec::default(), FilterSpec::default()];
+        let mut multi_hits = vec![
+            autotune::DiscoverMultiHit {
+                target_idx: 0,
+                voices: 0,
+                vol2: 0,
+                vol3: 0,
+                _pad: 0,
+                score: 0.0,
+                combo_hash: 0,
+                g1: SidGenome::default(),
+                f1: FilterSpec::default(),
+                g2: SidGenome::default(),
+                f2: FilterSpec::default(),
+                g3: SidGenome::default(),
+                f3: FilterSpec::default(),
+            };
+            4
+        ];
+        unsafe {
+            assert_eq!(
+                chipforge_discover_greenfield_2v3v_batch(
+                    seed_gs.as_ptr(),
+                    seed_fs.as_ptr(),
+                    2,
+                    60,
+                    0,
+                    0.25,
+                    0.38,
+                    0,
+                    0,
+                    1,
+                    sig.as_ptr(),
+                    1,
+                    100.0,
+                    multi_hits.as_mut_ptr(),
+                    4,
+                ),
+                -1
+            );
+        }
+        let n_multi = unsafe {
+            chipforge_discover_greenfield_2v3v_batch(
+                seed_gs.as_ptr(),
+                seed_fs.as_ptr(),
+                2,
+                60,
+                0,
+                0.25,
+                0.38,
+                sr,
+                0,
+                1,
+                sig.as_ptr(),
+                1,
+                100.0,
+                multi_hits.as_mut_ptr(),
+                multi_hits.len() as i32,
+            )
+        };
+        assert!(n_multi > 0, "expected >= 1 greenfield multi hit, got {n_multi}");
+        for h in &multi_hits[..(n_multi as usize)] {
+            assert_eq!(h.target_idx, 0);
+            assert!(h.voices == 2 || h.voices == 3);
+            assert!((1..=15).contains(&h.vol2));
+            assert!(h.score.is_finite());
+        }
+    }
+
+    #[test]
+    fn test_ffi_drum_all_tiers_and_autotune_batch_exports() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
+        let sr = 22_050_u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+
+        let mut g_seed = SidGenome {
+            ad: 0x06,
+            sr: 0x86,
+            firstwave: 0x09,
+            wt_len: 2,
+            ..Default::default()
+        };
+        g_seed.wt_wave[0] = 0x81;
+        g_seed.wt_note[0] = 0xD0;
+        g_seed.wt_wave[1] = 0x11;
+        g_seed.wt_note[1] = 0x94;
+
+        // 1. chipforge_optimize_drum_all_tiers_ex
+        let (mut drum_ref, _) = renderer.synthesize_genome_with_len_ex(
+            &g_seed, 38, 0.14, 1.0, 1, None, true, false, Some(0.24),
+        );
+        drum_ref.truncate((0.24 * sr as f64) as usize);
+        let mut dry_g = SidGenome::default();
+        let mut dry_loss = f32::NAN;
+        let mut r2 = Drum2SidResult::default();
+        let mut r_sc = Drum2SidResult::default();
+        let mut r3 = crate::drums::Drum3SidResult::default();
+        unsafe {
+            assert_eq!(
+                chipforge_optimize_drum_all_tiers_ex(
+                    std::ptr::null(),
+                    100,
+                    0.14,
+                    38,
+                    sr,
+                    0,
+                    1,
+                    2,
+                    1,
+                    1,
+                    1,
+                    1,
+                    &g_seed,
+                    &mut dry_g,
+                    &mut dry_loss,
+                    &mut r2,
+                    &mut r_sc,
+                    &mut r3,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_drum_all_tiers_ex(
+                    drum_ref.as_ptr(),
+                    drum_ref.len(),
+                    0.14,
+                    38,
+                    sr,
+                    0,
+                    1,
+                    2,
+                    0x1234,
+                    1,
+                    1,
+                    1,
+                    &g_seed,
+                    &mut dry_g,
+                    &mut dry_loss,
+                    &mut r2,
+                    &mut r_sc,
+                    &mut r3,
+                ),
+                0
+            );
+        }
+        assert!(dry_loss.is_finite() && dry_loss >= 0.0);
+        assert!(r2.loss_2sid.is_finite() && r_sc.loss_2sid.is_finite() && r3.loss_3sid.is_finite());
+
+        // 2. chipforge_apply_filter_keytrack
+        unsafe {
+            assert_eq!(
+                chipforge_apply_filter_keytrack(0x50, 72, 0x45, 0),
+                crate::sid_model::apply_filter_keytrack(0x50, 72, 0x45, false)
+            );
+            assert_eq!(
+                chipforge_apply_filter_keytrack(0x50, 48, 0x45, 1),
+                crate::sid_model::apply_filter_keytrack(0x50, 48, 0x45, true)
+            );
+        }
+
+        // 3. Melodic autotune FFI exports
+        let mut g_mel = SidGenome {
+            ad: 0x08,
+            sr: 0xF0,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..Default::default()
+        };
+        g_mel.wt_wave[0] = 0x21;
+        let mut g_mel2 = g_mel;
+        g_mel2.wt_wave[0] = 0x41;
+        g_mel2.pt_init = 0x0600;
+
+        let sample = NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.22,
+            velocity_dyn: 1.0,
+        };
+        let (mel_wav, _) = renderer.synthesize_genome_with_len_exact_ex(
+            &g_mel, 60, 0.22, 1.0, 1, None, true, false, None, Some(0.32),
+        );
+        let wav_ptrs = [mel_wav.as_ptr()];
+        let wav_lens = [mel_wav.len()];
+        let samples = [sample];
+        let mut opts = SearchOptions {
+            enable_aa_decimation: 0,
+            enable_48k_polish: 0,
+            enable_coord_polish: 0,
+            enable_greenfield: 0,
+            max_inner_threads: 1,
+            ..Default::default()
+        };
+
+        // 3a. chipforge_eval_filter_grid
+        let filts = [
+            FilterSpec::default(),
+            FilterSpec {
+                filt_enabled: 1,
+                filt_mode: 0x90,
+                filt_cutoff: 0x70,
+                filt_res: 0x03,
+                filt_voice_mask: 0x01,
+                ..Default::default()
+            },
+        ];
+        let mut grid_losses = [f32::NAN; 2];
+        unsafe {
+            assert_eq!(
+                chipforge_eval_filter_grid(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    &g_mel,
+                    3, // invalid num_genomes != 1 && != num_samples
+                    filts.as_ptr(),
+                    2,
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.5,
+                    grid_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_filter_grid(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    &g_mel,
+                    1,
+                    filts.as_ptr(),
+                    2,
+                    sr,
+                    0,
+                    1,
+                    1,
+                    0.5,
+                    grid_losses.as_mut_ptr(),
+                ),
+                0
+            );
+        }
+        assert!(grid_losses[0].is_finite() && grid_losses[0] < 0.05);
+        assert!(grid_losses[1].is_finite());
+
+        // 3b. chipforge_eval_cross_matrix_batch_ex
+        let t_counts = [1usize];
+        let t_bright = [0.5f32];
+        let tier_lc = [1u8, 2u8];
+        let tier_gs = [
+            g_mel,
+            SidGenome::default(),
+            SidGenome::default(),
+            g_mel,
+            g_mel2,
+            SidGenome::default(),
+        ];
+        let tier_fs = [FilterSpec::default(); 6];
+        let tier_det = [0.0f32; 6];
+        let tier_vols = [15u8, 15, 15, 12, 8, 15];
+        let tier_vms = [1i32, 1i32];
+        let mut mat_losses = [f32::NAN; 2];
+        unsafe {
+            assert_eq!(
+                chipforge_eval_cross_matrix_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    t_counts.as_ptr(),
+                    t_bright.as_ptr(),
+                    0,
+                    tier_lc.as_ptr(),
+                    tier_gs.as_ptr(),
+                    tier_fs.as_ptr(),
+                    tier_det.as_ptr(),
+                    tier_vols.as_ptr(),
+                    tier_vms.as_ptr(),
+                    2,
+                    sr,
+                    0,
+                    1,
+                    0,
+                    1,
+                    mat_losses.as_mut_ptr(),
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_eval_cross_matrix_batch_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    t_counts.as_ptr(),
+                    t_bright.as_ptr(),
+                    1,
+                    tier_lc.as_ptr(),
+                    tier_gs.as_ptr(),
+                    tier_fs.as_ptr(),
+                    tier_det.as_ptr(),
+                    tier_vols.as_ptr(),
+                    tier_vms.as_ptr(),
+                    2,
+                    sr,
+                    0,
+                    1,
+                    0,
+                    1,
+                    mat_losses.as_mut_ptr(),
+                ),
+                0
+            );
+        }
+        assert!(mat_losses.iter().all(|v| v.is_finite() && *v >= 0.0));
+        assert!(mat_losses[0] < 0.05);
+
+        // 3c. chipforge_optimize_instrument_multi_seed_ex
+        let seeds = [g_mel, g_mel2];
+        let mut out_g = SidGenome::default();
+        let mut init_l = f32::NAN;
+        let mut best_l = f32::NAN;
+        let mut c2_g = SidGenome::default();
+        let mut c2_l = f32::NAN;
+        let mut c4_g = SidGenome::default();
+        let mut c4_l = f32::NAN;
+        unsafe {
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    seeds.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    4,
+                    7,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_g,
+                    &mut init_l,
+                    &mut best_l,
+                    &mut c2_g,
+                    &mut c2_l,
+                    &mut c4_g,
+                    &mut c4_l,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_multi_seed_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    seeds.as_ptr(),
+                    2,
+                    std::ptr::null(),
+                    4,
+                    7,
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_g,
+                    &mut init_l,
+                    &mut best_l,
+                    &mut c2_g,
+                    &mut c2_l,
+                    &mut c4_g,
+                    &mut c4_l,
+                ),
+                0
+            );
+        }
+        assert!(init_l.is_finite() && best_l.is_finite() && c2_l.is_finite() && c4_l.is_finite());
+        assert!(best_l <= init_l + 1e-6);
+
+        // 3d. chipforge_refine_instrument_variants_ex
+        opts.skip_coarse_sweep = 1;
+        let mut var_res = InstrumentVariantsResult::default();
+        unsafe {
+            assert_eq!(
+                chipforge_refine_instrument_variants_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    std::ptr::null(),
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut var_res,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_refine_instrument_variants_ex(
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    &g_mel,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut var_res,
+                ),
+                0
+            );
+        }
+        assert!(var_res.dry_1v_loss.is_finite());
+
+        // 3e. chipforge_refine_cross_sid_mod_variants_ex & chipforge_optimize_melodic_same_chip_ex
+        let in_cross = CrossSidVariantsResult {
+            has_cross_2v: 1,
+            cross_2v_loss: 0.25,
+            cross_2v_genomes: [g_mel, g_mel2],
+            cross_2v_filters: [FilterSpec::default(), FilterSpec::default()],
+            cross_2v_layer_vol: [15, 10],
+            ..Default::default()
+        };
+        let rm_f = FilterSpec::default();
+        let mut out_mod_cross = CrossSidVariantsResult::default();
+        let mut out_sc_cross = CrossSidVariantsResult::default();
+        unsafe {
+            assert_eq!(
+                chipforge_refine_cross_sid_mod_variants_ex(
+                    std::ptr::null(),
+                    0.1,
+                    &g_mel2,
+                    &rm_f,
+                    0.2,
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_mod_cross,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_refine_cross_sid_mod_variants_ex(
+                    &in_cross,
+                    0.1,
+                    &g_mel2,
+                    &rm_f,
+                    0.2,
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_mod_cross,
+                ),
+                0
+            );
+            assert_eq!(
+                chipforge_optimize_melodic_same_chip_ex(
+                    std::ptr::null(),
+                    0.1,
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0.0,
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_sc_cross,
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_melodic_same_chip_ex(
+                    &in_cross,
+                    0.1,
+                    1,
+                    &g_mel2,
+                    &rm_f,
+                    0.2,
+                    wav_ptrs.as_ptr(),
+                    wav_lens.as_ptr(),
+                    samples.as_ptr(),
+                    1,
+                    sr,
+                    0,
+                    1,
+                    0.5,
+                    &opts,
+                    &mut out_sc_cross,
+                ),
+                0
+            );
+        }
+        assert!(out_mod_cross.cross_2v_loss.is_finite());
+        assert!(out_sc_cross.cross_2v_loss.is_finite());
+    }
+
+    #[test]
+    fn test_ffi_worker_progress_and_sf2_metadata_guards() {
+        // Worker slot + progress + detail + hint
+        chipforge_set_active_workers_hint(2);
+        chipforge_set_worker_slot(0);
+        let sub = chipforge_get_worker_subprogress(0);
+        let _ = sub; // packed u64, must not panic
+        let mut step_temp = 0u64;
+        let mut top_losses = [0.0f32; 8];
+        let cnt = unsafe { chipforge_get_worker_detail(0, &mut step_temp, top_losses.as_mut_ptr(), 8) };
+        assert!((0..=8).contains(&cnt));
+        assert_eq!(
+            unsafe { chipforge_get_worker_detail(-1, std::ptr::null_mut(), std::ptr::null_mut(), 0) },
+            0
+        );
+        chipforge_set_worker_slot(-1);
+
+        // SF2 metadata FFI null & missing-file guards (no external .sf2 needed)
+        unsafe {
+            assert_eq!(chipforge_get_sf2_drum_note_hash(std::ptr::null(), 0, 36), 0);
+            let bad_sf2 = std::ffi::CString::new("nonexistent_sf2_for_test.sf2").unwrap();
+            assert_eq!(chipforge_get_sf2_drum_note_hash(bad_sf2.as_ptr(), 0, 36), 0);
+
+            let mut min_k = -1i32;
+            let mut max_k = -1i32;
+            assert_eq!(
+                chipforge_get_sf2_program_keyrange(std::ptr::null(), 0, &mut min_k, &mut max_k),
+                0
+            );
+            assert_eq!(
+                chipforge_get_sf2_program_keyrange(bad_sf2.as_ptr(), 0, std::ptr::null_mut(), &mut max_k),
+                0
+            );
+            assert_eq!(
+                chipforge_get_sf2_program_keyrange(bad_sf2.as_ptr(), 0, &mut min_k, &mut max_k),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn test_ffi_audio_controls_live_synth_scopes_and_sequence_play() {
+        struct AudioCleanup;
+        impl Drop for AudioCleanup {
+            fn drop(&mut self) {
+                chipforge_audio_live_all_notes_off();
+                chipforge_audio_stop();
+            }
+        }
+        let _guard = audio_player::AudioTestGuard::new(false);
+        let _cleanup = AudioCleanup;
+
+        // 1. PCM load + loop/speed/play/pause/status + scope getters
+        chipforge_audio_set_vice_stereo(1);
+        let sr = 44_100_u32;
+        let frames = 4096_usize;
+        let mut stereo_pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = 0.35 * (std::f32::consts::TAU * 440.0 * (i as f32) / (sr as f32)).sin();
+            stereo_pcm.push(v);
+            stereo_pcm.push(v);
+        }
+        assert_eq!(unsafe { chipforge_audio_load_stereo_pcm(std::ptr::null(), frames, sr) }, 0);
+        assert_eq!(unsafe { chipforge_audio_load_stereo_pcm(stereo_pcm.as_ptr(), usize::MAX, sr) }, 0);
+        let loaded = unsafe { chipforge_audio_load_stereo_pcm(stereo_pcm.as_ptr(), frames, sr) };
+        assert_eq!(loaded, frames);
+
+        chipforge_audio_set_loop(100, 2000);
+        chipforge_audio_set_speed(125);
+        assert_eq!(chipforge_audio_play(), 1);
+        let mut pos = 0usize;
+        let mut total = 0usize;
+        let mut out_sr = 0u32;
+        let mut playing = 0u8;
+        let mut buffered = 0usize;
+        let mut is_rendering = 0u8;
+        unsafe {
+            chipforge_audio_status(&mut pos, &mut total, &mut out_sr, &mut playing, &mut buffered, &mut is_rendering);
+        }
+        assert_eq!(total, frames);
+        assert_eq!(buffered, frames);
+        assert_eq!(is_rendering, 0);
+        assert_eq!(out_sr, sr);
+        assert_eq!(playing, 1);
+
+        let mut scope = [0.0f32; 128];
+        let mut bins = [0.0f32; 64];
+        unsafe {
+            chipforge_audio_get_scope(scope.as_mut_ptr(), scope.len(), bins.as_mut_ptr(), bins.len());
+            chipforge_audio_get_scope_at(1024, scope.as_mut_ptr(), scope.len(), bins.as_mut_ptr(), bins.len());
+        }
+        assert!(scope.iter().any(|&v| v.abs() > 0.05));
+        chipforge_audio_pause();
+        unsafe {
+            chipforge_audio_status(&mut pos, &mut total, &mut out_sr, &mut playing, &mut buffered, &mut is_rendering);
+        }
+        assert_eq!(playing, 0);
+
+        // 2. chipforge_render_and_play_sidfont_sequence + voice/chip scope & ctrl/regs FFI
+        let mut g = SidGenome {
+            ad: 0x08,
+            sr: 0xF0,
+            firstwave: 0x09,
+            wt_len: 1,
+            ..Default::default()
+        };
+        g.wt_wave[0] = 0x21;
+        let tier = crate::sid_model::SidSequenceTier {
+            layer_offset: 0,
+            layer_count: 1,
+            voices_per_chip: 1,
+            target_chip: 0,
+            is_same_chip: 1,
+            _pad: 0,
+        };
+        let filt = FilterSpec::default();
+        let det = [0.0f32];
+        let vol = [15u8];
+        let note = crate::sid_model::SidSequenceNote {
+            start_sec: 0.0,
+            gate_sec: 0.20,
+            midi_pitch: 60,
+            velocity_dyn: 1.0,
+            channel: 0,
+            tier_index: 0,
+        };
+        unsafe {
+            assert_eq!(
+                chipforge_render_and_play_sidfont_sequence(
+                    std::ptr::null(),
+                    1,
+                    &g,
+                    &filt,
+                    det.as_ptr(),
+                    vol.as_ptr(),
+                    1,
+                    &note,
+                    1,
+                    0.25,
+                    0,
+                    1,
+                    0,
+                    44_100,
+                    0,
+                ),
+                0
+            );
+        }
+        let seq_frames = unsafe {
+            chipforge_render_and_play_sidfont_sequence(
+                &tier,
+                1,
+                &g,
+                &filt,
+                det.as_ptr(),
+                vol.as_ptr(),
+                1,
+                &note,
+                1,
+                0.25,
+                0,
+                1,
+                0,
+                44_100,
+                1,
+            )
+        };
+        assert!(seq_frames > 4000);
+        let mut v_scope = [0.0f32; 128];
+        let mut c_scope = [0.0f32; 128];
+        unsafe {
+            assert_eq!(chipforge_audio_get_voice_scope(0, v_scope.as_mut_ptr(), v_scope.len()), 1);
+            assert_eq!(chipforge_audio_get_voice_scope_at(0, 2000, v_scope.as_mut_ptr(), v_scope.len()), 1);
+            assert_eq!(chipforge_audio_get_chip_scope(0, c_scope.as_mut_ptr(), c_scope.len()), 1);
+            assert_eq!(chipforge_audio_get_chip_scope_at(0, 2000, c_scope.as_mut_ptr(), c_scope.len()), 1);
+            let _ = chipforge_audio_get_voice_ctrl(0);
+            let _ = chipforge_audio_get_voice_ctrl_at(0, 2000);
+            let mut regs = [0u8; 25];
+            let _ = chipforge_audio_get_chip_regs(0, regs.as_mut_ptr(), 25);
+            let _ = chipforge_audio_get_chip_regs_at(2000, 0, regs.as_mut_ptr(), 25);
+        }
+        assert!(v_scope.iter().any(|&v| v.abs() > 0.01));
+        assert!(c_scope.iter().any(|&v| v.abs() > 0.01));
+
+        // 3. Live synth FFI controls (null guards + normal calls)
+        let live_note = audio_player::SidPreviewNote {
+            start_sec: 0.0,
+            dur_sec: 0.25,
+            pitch: 60,
+            dyn_val: 1.0,
+            genome: g,
+            filter: filt,
+            has_filter: 0,
+        };
+        let inst_id = [1u16];
+        let patch = crate::live_synth::SidSynthPatch {
+            genome: g,
+            filter: filt,
+            has_filter: 0,
+        };
+        let st_l = [0x01u8, 0x02];
+        let st_r = [0x04u8, 0x08];
+        unsafe {
+            chipforge_audio_live_notes_on(std::ptr::null(), inst_id.as_ptr(), 1, 60, 1.0, 0, 1, 0.25);
+            chipforge_audio_live_notes_on(&live_note, inst_id.as_ptr(), 1, 60, 1.0, 0, 1, 0.25);
+            chipforge_audio_live_update_params(1, std::ptr::null());
+            chipforge_audio_live_update_params(1, &patch);
+            chipforge_audio_live_set_speed_table(st_l.as_ptr(), st_r.as_ptr(), 2);
+        }
+        chipforge_audio_live_note_off(60);
+        chipforge_audio_live_all_notes_off();
     }
 }

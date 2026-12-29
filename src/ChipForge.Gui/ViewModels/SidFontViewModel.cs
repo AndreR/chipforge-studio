@@ -20,9 +20,9 @@ public sealed partial class SidFontViewModel : ObservableObject, IDisposable
 {
     private readonly ProjectSession _session;
 
-    private static IBrush LossVeryClose => new SolidColorBrush(Color.Parse(ThemeHelper.IsLightTheme ? "#059669" : "#10B981"));
-    private static IBrush LossGood => new SolidColorBrush(Color.Parse(ThemeHelper.IsLightTheme ? "#65A30D" : "#84CC16"));
-    private static IBrush LossAmber => new SolidColorBrush(Color.Parse(ThemeHelper.IsLightTheme ? "#CA8A04" : "#FACC15"));
+    private static IBrush LossVeryClose => ThemeHelper.ResolveBrush("TierVeryCloseBrush", "#10B981");
+    private static IBrush LossGood => ThemeHelper.ResolveBrush("TierGoodBrush", "#84CC16");
+    private static IBrush LossAmber => ThemeHelper.ResolveBrush("TierCompromiseBrush", "#FACC15");
     private static IBrush LossRed => ThemeHelper.ResolveBrush("ErrorBrush", "#D63A3F");
     private static IBrush MutedBorder => ThemeHelper.ResolveBrush("LineStrongBrush", "#BFC6D2");
     private static IBrush SelectedBorder => ThemeHelper.ResolveBrush("AccentBrush", "#D97706");

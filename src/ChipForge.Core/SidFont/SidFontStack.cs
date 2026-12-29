@@ -711,7 +711,7 @@ public sealed class SidFontStack
             }
             if (tier.NeedsFilter && !filterAllowed)
                 continue;
-            int wtRows = tier.TableCost?.WtRows ?? EstimateWtRows(tier);
+            int wtRows = tier.EstimateWtRows();
             if (wtRows > maxWtRows)
                 continue;
             if (!AreChipsAvailable(tier.Chips, availableChips))
@@ -730,7 +730,7 @@ public sealed class SidFontStack
             .OrderBy(t => Math.Max(1, t.Chips.Count))
             .ThenBy(t => Math.Max(1, t.Voices))
             .ThenBy(t => t.NeedsFilter ? 1 : 0)
-            .ThenBy(t => t.TableCost?.WtRows ?? EstimateWtRows(t))
+            .ThenBy(t => t.EstimateWtRows())
             .ThenBy(t => SidFontTierKinds.GetOrderRank(t.Kind))
             .ThenBy(SidFontQualityGate.ComputeCompositeScore)
             .ThenBy(t => t.Loss)
@@ -743,7 +743,7 @@ public sealed class SidFontStack
             .ThenBy(t => Math.Max(1, t.Voices))
             .ThenBy(t => Math.Max(1, t.Chips.Count))
             .ThenBy(t => t.NeedsFilter ? 1 : 0)
-            .ThenBy(t => t.TableCost?.WtRows ?? EstimateWtRows(t))
+            .ThenBy(t => t.EstimateWtRows())
             .First();
 
         if (!string.IsNullOrWhiteSpace(preferredTierKind))
@@ -902,18 +902,5 @@ public sealed class SidFontStack
                 return false;
         }
         return true;
-    }
-
-    private static int EstimateWtRows(SidFontTier tier)
-    {
-        int max = 0;
-        foreach (var layer in tier.Layers)
-        {
-            if (layer.Genome is { WtRows: { Count: > 0 } rows })
-                max = Math.Max(max, rows.Count);
-            else if (!string.IsNullOrWhiteSpace(layer.GenomeHex))
-                max = Math.Max(max, layer.ResolveGenome().WtLen);
-        }
-        return max;
     }
 }

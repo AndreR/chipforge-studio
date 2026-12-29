@@ -15,11 +15,10 @@ pub use synth::*;
 use crate::autotune::{trim_preroll_silence, NoteSample, SearchOptions};
 use crate::loss::{compute_audio_features, AudioFeatures};
 use crate::sid_model::{FilterSpec, SequenceLayerSpec, SidGenome};
-use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe, UnwindSafe};
 use std::slice;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 const REF_FEATS_CACHE_CAP: usize = 2048;
 const LRU_NONE: usize = usize::MAX;
@@ -130,8 +129,8 @@ impl RefFeatsLruCache {
     }
 }
 
-static REF_FEATS_CACHE: Lazy<Mutex<RefFeatsLruCache>> =
-    Lazy::new(|| Mutex::new(RefFeatsLruCache::new(REF_FEATS_CACHE_CAP)));
+static REF_FEATS_CACHE: LazyLock<Mutex<RefFeatsLruCache>> =
+    LazyLock::new(|| Mutex::new(RefFeatsLruCache::new(REF_FEATS_CACHE_CAP)));
 
 fn hash_ref_feat_key(w: &[f32], sr: u32, midi_pitch: i32, gate_sec: f64) -> RefFeatKey {
     let mut h1 = 0xCBF2_9CE4_8422_2325u64;
@@ -192,7 +191,7 @@ pub(crate) unsafe fn slice_from_raw_checked<'a, T>(ptr: *const T, len: usize) ->
     if bytes > isize::MAX as usize {
         return None;
     }
-    if (ptr as usize) % std::mem::align_of::<T>() != 0 {
+    if !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
         return None;
     }
     Some(slice::from_raw_parts(ptr, len))
@@ -209,7 +208,7 @@ pub(crate) unsafe fn slice_from_raw_mut_checked<'a, T>(
     if bytes > isize::MAX as usize {
         return None;
     }
-    if (ptr as usize) % std::mem::align_of::<T>() != 0 {
+    if !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
         return None;
     }
     Some(slice::from_raw_parts_mut(ptr, len))
@@ -255,12 +254,12 @@ pub(crate) unsafe fn decode_search_options(opts: *const SearchOptions) -> Option
 }
 
 #[inline]
-pub(crate) fn trim_ref_slice<'a>(
-    w_raw: &'a [f32],
+pub(crate) fn trim_ref_slice(
+    w_raw: &[f32],
     sample_rate: u32,
     gate_sec: f32,
     enable_onset_align: bool,
-) -> (&'a [f32], f64) {
+) -> (&[f32], f64) {
     if enable_onset_align {
         let w_trim = trim_preroll_silence(w_raw, sample_rate);
         let trimmed_samples = w_raw.len().saturating_sub(w_trim.len());
@@ -299,13 +298,16 @@ pub(crate) fn prepare_trimmed_refs_from_slices<'a>(
     (trimmed_refs, ref_feats)
 }
 
+pub(crate) type TrimmedRefsBatch<'a> = (Vec<(&'a [f32], f64)>, Vec<AudioFeatures>);
+pub(crate) type LayerTuple<'a> = (&'a SidGenome, Option<&'a FilterSpec>, f32, u8);
+
 pub(crate) unsafe fn prepare_trimmed_refs<'a>(
     ref_wavs: *const *const f32,
     ref_lens: *const usize,
     samp_slice: &[NoteSample],
     sample_rate: u32,
     enable_onset_align: bool,
-) -> Option<(Vec<(&'a [f32], f64)>, Vec<AudioFeatures>)> {
+) -> Option<TrimmedRefsBatch<'a>> {
     let n = samp_slice.len();
     let wav_ptrs = slice_from_raw_checked(ref_wavs, n)?;
     let lens = slice_from_raw_checked(ref_lens, n)?;
@@ -327,7 +329,7 @@ pub(crate) unsafe fn collect_layer_tuples<'a>(
     detunes_cents: *const f32,
     layer_vols: *const u8,
     num_layers: usize,
-) -> Option<Vec<(&'a SidGenome, Option<&'a FilterSpec>, f32, u8)>> {
+) -> Option<Vec<LayerTuple<'a>>> {
     let g_slice = slice_from_raw_checked(genomes, num_layers)?;
     let f_slice = slice_from_raw_checked(filters, num_layers);
     let d_slice = slice_from_raw_checked(detunes_cents, num_layers);
@@ -402,6 +404,13 @@ pub extern "C" fn chipforge_get_worker_subprogress(slot: i32) -> u64 {
     )
 }
 
+/// Reads packed step/temperature telemetry and top candidate losses for worker `slot`.
+///
+/// # Safety
+///
+/// - `out_step_temp`, if non-null, must be aligned and valid for writing a single `u64`.
+/// - `out_top_losses`, if non-null and `max_losses > 0`, must be aligned and valid for writing
+///   at least `(max_losses as usize).min(8)` `f32` elements.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_get_worker_detail(
     slot: i32,
@@ -413,7 +422,7 @@ pub unsafe extern "C" fn chipforge_get_worker_detail(
         0,
         AssertUnwindSafe(|| {
             let mut buf = [0.0f32; 8];
-            let mut dst_opt = if max_losses > 0 {
+            let dst_opt = if max_losses > 0 {
                 slice_from_raw_mut_checked(out_top_losses, (max_losses as usize).min(8))
             } else {
                 None
@@ -423,7 +432,7 @@ pub unsafe extern "C" fn chipforge_get_worker_detail(
             if let Some(step_out) = ptr_mut_checked(out_step_temp) {
                 *step_out = packed;
             }
-            if let Some(dst) = dst_opt.as_deref_mut() {
+            if let Some(dst) = dst_opt {
                 dst[..cnt].copy_from_slice(&buf[..cnt]);
             }
             cnt as i32

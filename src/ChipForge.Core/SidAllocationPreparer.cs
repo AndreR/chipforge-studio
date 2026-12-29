@@ -305,7 +305,7 @@ internal static class SidAllocationPreparer
         var sounding = prep.Alloc.SoundingEvents?.ToList();
 
         bool is6581 = prep.ChipModels.Length > 0
-            && prep.ChipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
+            && DualSid.Is6581(prep.ChipModels[0]);
 
         if (opts.CustomInstruments is { } customInstData)
         {

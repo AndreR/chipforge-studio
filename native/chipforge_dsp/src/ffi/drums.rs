@@ -10,6 +10,13 @@ use std::panic::AssertUnwindSafe;
 /// Optimizes a single SID percussion patch (when `enable_filter != 0`, includes per-drum HP/BP/LP
 /// filter co-tuning, RingMod/Hard-Sync partials, 4x anti-aliased rendering, and dynamic tail length)
 /// against `ref_wav`. Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wav` must be valid for reading `ref_len` `f32` elements.
+/// - `sample`, `seed_genome`, and `out_genome` must be non-null, aligned, and valid for reads/writes.
+/// - Optional output pointers (`out_filter`, `out_init_loss`, `out_best_loss`), when non-null, must
+///   be aligned and valid for writing a single value.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_optimize_drum_ex(
     ref_wav: *const f32,
@@ -72,6 +79,11 @@ pub unsafe extern "C" fn chipforge_optimize_drum_ex(
 /// Optimizes a 2-SID percussion patch (Layer 1 = best 1v `(g1, f1)` at vol 15, Layer 2 =
 /// independent 2nd SID `(g2, f2)` at 4-bit `$D418` `vol2` in `1..=15`).
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wav` must be valid for reading `ref_len` `f32` elements.
+/// - `sample`, `seed_genome`, and `out_result` must be non-null, aligned, and valid for reads/writes.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_optimize_drum_2sid_ex(
     ref_wav: *const f32,
@@ -118,6 +130,13 @@ pub unsafe extern "C" fn chipforge_optimize_drum_2sid_ex(
 /// Unified single-call drum optimizer solving all requested tiers (`Dry 1V`, `Filtered 1V`,
 /// `Cross-SID 2V`, `Same-Chip 2V`, and `Cross-SID 3V`) without duplicate `ref_feat` extraction
 /// or redundant Stage 1-6 1V re-optimizations. Returns `0` on success, `-1` on invalid args.
+///
+/// # Safety
+///
+/// - `ref_wav` must be valid for reading `ref_len` `f32` elements.
+/// - `seed_genome`, if non-null, must be aligned and valid for reading one `SidGenome`.
+/// - Any non-null output pointer (`out_dry_genome`, `out_dry_loss`, `out_2sid_res`,
+///   `out_same_chip_res`, `out_3sid_res`) must be aligned and valid for writing one value.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_optimize_drum_all_tiers_ex(
     ref_wav: *const f32,

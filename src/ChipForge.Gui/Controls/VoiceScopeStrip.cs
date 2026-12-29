@@ -701,7 +701,7 @@ public partial class VoiceScopeStrip : WidgetBase
             try
             {
                 var st = PreviewAudioService.GetStatus();
-                canTapLiveAudio = st.IsPlaying || (st.CurrentFrame > 0 && st.CurrentFrame < st.TotalFrames);
+                canTapLiveAudio = st.IsPlaying || (st.IsBufferUsable && st.CurrentFrame > 0 && st.CurrentFrame < st.TotalFrames);
             }
             catch (EntryPointNotFoundException) { }
             catch (DllNotFoundException) { }

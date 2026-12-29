@@ -14,7 +14,7 @@ use std::time::Instant;
 const GM_PROGS: [i32; 16] = [0, 4, 6, 11, 16, 19, 24, 33, 40, 48, 56, 65, 73, 80, 81, 88];
 
 const MUSICAL_RATIOS: [f32; 12] = [
-    0.5, 0.7071, 1.0, 1.4142, 1.5, 2.0, 2.5, 2.8284, 3.0, 3.14159, 3.5, 4.0,
+    0.5, std::f32::consts::FRAC_1_SQRT_2, 1.0, std::f32::consts::SQRT_2, 1.5, 2.0, 2.5, 2.8284, 3.0, std::f32::consts::PI, 3.5, 4.0,
 ];
 
 fn gm_name(prog: i32) -> &'static str {
@@ -47,7 +47,7 @@ fn build_gpu_job(
     gate_sec: f64,
     total_sec: f64,
 ) -> GpuNoteJob {
-    let mut gg = g.clone();
+    let mut gg = *g;
     sanitize_pulsetable(&mut gg);
     let vf = renderer.build_voice_frames_ex(
         &gg,
@@ -314,26 +314,28 @@ fn asym_erb_score(cand: &AudioFeatures, target: &AudioFeatures) -> f32 {
     err
 }
 
+struct Cross2vLayer<'a> {
+    genome: &'a SidGenome,
+    filter: &'a FilterSpec,
+    vol: u8,
+}
+
 fn eval_exact_cross2v(
-    g1: &SidGenome,
-    f1: &FilterSpec,
-    g2: &SidGenome,
-    f2: &FilterSpec,
-    vol1: u8,
-    vol2: u8,
+    l1: Cross2vLayer<'_>,
+    l2: Cross2vLayer<'_>,
     ref_feat: &AudioFeatures,
     sample: &NoteSample,
     sr: u32,
     renderer: &FastGt2SidRenderer,
 ) -> f32 {
-    let mut gg1 = g1.clone();
-    let mut gg2 = g2.clone();
+    let mut gg1 = *l1.genome;
+    let mut gg2 = *l2.genome;
     sanitize_pulsetable(&mut gg1);
     sanitize_pulsetable(&mut gg2);
-    let f1_opt = if f1.filt_enabled != 0 { Some(f1) } else { None };
-    let f2_opt = if f2.filt_enabled != 0 { Some(f2) } else { None };
+    let f1_opt = if l1.filter.filt_enabled != 0 { Some(l1.filter) } else { None };
+    let f2_opt = if l2.filter.filt_enabled != 0 { Some(l2.filter) } else { None };
     let (mix, _) = render_cross_sid_mix(
-        &[(&gg1, f1_opt, 0.0, vol1), (&gg2, f2_opt, 0.0, vol2)],
+        &[(&gg1, f1_opt, 0.0, l1.vol), (&gg2, f2_opt, 0.0, l2.vol)],
         sample,
         renderer,
         false,
@@ -341,7 +343,7 @@ fn eval_exact_cross2v(
     let trimmed = trim_preroll_silence(&mix, sr);
     let peak = trimmed.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
     let cf = compute_audio_features(trimmed, sr, sample.midi_pitch, Some(sample.gate_sec as f64), peak);
-    compute_patch_loss(&[ref_feat.clone()], &[cf], &gg1, &[1.0f32], 1.0)
+    compute_patch_loss(std::slice::from_ref(ref_feat), &[cf], &gg1, &[1.0f32], 1.0)
 }
 
 fn main() -> Result<(), String> {
@@ -464,7 +466,7 @@ fn main() -> Result<(), String> {
             }
 
             let mut best = f32::INFINITY;
-            let samples = [targets_sample[ti].clone()];
+            let samples = [targets_sample[ti]];
             let ref_feats = [targets_feat[ti].clone()];
             for &ci in &chosen {
                 let (mut g, ref f) = ring_patches[ci];
@@ -707,12 +709,16 @@ fn main() -> Result<(), String> {
             let mut best_v2 = 15u8;
             for &(_, idx1, idx2, v1, v2) in top_pairs.iter().take(8) {
                 let l = eval_exact_cross2v(
-                    &pool_patches[idx1].0,
-                    &pool_patches[idx1].1,
-                    &pool_patches[idx2].0,
-                    &pool_patches[idx2].1,
-                    v1,
-                    v2,
+                    Cross2vLayer {
+                        genome: &pool_patches[idx1].0,
+                        filter: &pool_patches[idx1].1,
+                        vol: v1,
+                    },
+                    Cross2vLayer {
+                        genome: &pool_patches[idx2].0,
+                        filter: &pool_patches[idx2].1,
+                        vol: v2,
+                    },
                     t_feat,
                     &targets_sample[ti],
                     sr,
@@ -799,7 +805,7 @@ fn main() -> Result<(), String> {
                 let trimmed = trim_preroll_silence(&mix, sr);
                 let peak = trimmed.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
                 let cf = compute_audio_features(trimmed, sr, pitch, Some(targets_sample[ti].gate_sec as f64), peak);
-                let nl = compute_patch_loss(&[t_feat.clone()], &[cf], &cg1, &[1.0f32], 1.0);
+                let nl = compute_patch_loss(std::slice::from_ref(t_feat), &[cf], &cg1, &[1.0f32], 1.0);
                 if nl < cur_l || prng.random::<f32>() < ((cur_l - nl) / temp).exp() {
                     cur_g1 = cg1;
                     cur_f1 = cf1;

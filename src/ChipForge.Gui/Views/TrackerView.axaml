@@ -64,18 +64,18 @@
     <Style Selector="Ellipse.beatLed">
       <Setter Property="Width" Value="6" />
       <Setter Property="Height" Value="6" />
-      <Setter Property="Fill" Value="#364663" />
+      <Setter Property="Fill" Value="{DynamicResource LedOffBrush}" />
     </Style>
     <Style Selector="Ellipse.beatLed.pulse">
-      <Setter Property="Fill" Value="#F0B45A" />
+      <Setter Property="Fill" Value="{DynamicResource LedPulseBrush}" />
     </Style>
     <Style Selector="Ellipse.regGateLed">
       <Setter Property="Width" Value="7" />
       <Setter Property="Height" Value="7" />
-      <Setter Property="Fill" Value="#2D3B52" />
+      <Setter Property="Fill" Value="{DynamicResource GateLedOffBrush}" />
     </Style>
     <Style Selector="Ellipse.regGateLed.on">
-      <Setter Property="Fill" Value="#3DD6C6" />
+      <Setter Property="Fill" Value="{DynamicResource VfdCyanBrush}" />
     </Style>
     <Style Selector="ToggleButton.trkToggle">
       <Setter Property="Background" Value="{DynamicResource BgControlBrush}" />
@@ -125,7 +125,7 @@
         <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="6" RowSpacing="4">
           <TextBlock Text="{l:T WsTracker}" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,2,0" />
           <Button Classes="ghost dense" Padding="8,2" MinHeight="22" FontSize="10.5"
-                  Content="Song ▾"
+                  Content="{l:T TrackerSongBtn}"
                   ToolTip.Tip="{l:T TrackerTemplatesTip}">
             <Button.Flyout>
               <MenuFlyout Placement="BottomEdgeAlignedLeft">
@@ -192,10 +192,10 @@
           </Button>
           <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                       IsVisible="{Binding Session.IsStandaloneMode}">
-            <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="−" Click="OnBpmDownClick" ToolTip.Tip="-5 BPM" />
+            <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="−" Click="OnBpmDownClick" ToolTip.Tip="{l:T TrackerBpmDownTip}" />
             <TextBlock Classes="mono" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"
                        Text="{Binding Tracker.StandaloneBpmText}" />
-            <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="+" Click="OnBpmUpClick" ToolTip.Tip="+5 BPM" />
+            <Button Classes="ghost dense" Padding="5,1" MinHeight="22" Content="+" Click="OnBpmUpClick" ToolTip.Tip="{l:T TrackerBpmUpTip}" />
             <Button Classes="ghost dense" Padding="6,1" MinHeight="22" FontSize="10"
                     Content="{Binding Tracker.StandaloneMeterText}" Click="OnCycleMeterClick"
                     ToolTip.Tip="{l:T TrackerCycleMeterTip}" />

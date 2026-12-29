@@ -460,7 +460,7 @@ impl CudaResidEngine {
                 ];
 
                 let block_dim = optimal_filter_block_dim(batch_size);
-                let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
+                let grid_dim = (batch_size as u32).div_ceil(block_dim);
                 api.check(
                     "cuLaunchKernel(resid_fp_apply_filter_8580_bypass)",
                     (api.cu_launch_kernel)(

@@ -365,9 +365,9 @@ public static class ComboSuggestionAnalyzer
             });
         }
 
-        bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        bool is6581 = DualSid.Is6581(sidModel);
         byte chipFlag = is6581 ? (byte)1 : (byte)0;
-        string chipName = is6581 ? "6581" : "8580";
+        string chipName = DualSid.NormalizeChipModel(sidModel);
 
         string cleanLabel = string.IsNullOrWhiteSpace(suggestion.Label)
             ? $"Combo {string.Join("+", suggestion.GmPrograms)}"
@@ -476,14 +476,13 @@ public static class ComboSuggestionAnalyzer
         NativeSidGenome bestG;
         float initLoss;
         float bestLoss;
-        var waveHandle = GCHandle.Alloc(refWav, GCHandleType.Pinned);
-        try
+        using (var waveBatch = new NativeDsp.PinnedWaveBatch([refWav]))
+        fixed (float** ppWav = waveBatch.Ptrs)
+        fixed (nuint* pWavLen = waveBatch.Lens)
         {
-            float* pWav = (float*)waveHandle.AddrOfPinnedObject();
-            nuint wavLen = (nuint)refWav.Length;
             int rc = NativeDsp.chipforge_optimize_instrument_ex(
-                &pWav,
-                &wavLen,
+                ppWav,
+                pWavLen,
                 &sample,
                 1,
                 in seedG,
@@ -502,11 +501,6 @@ public static class ComboSuggestionAnalyzer
 
             if (rc != 0)
                 return null;
-        }
-        finally
-        {
-            if (waveHandle.IsAllocated)
-                waveHandle.Free();
         }
 
         int? instIdOpt = GenomeTables.ExportGenomeAsInstrument(
@@ -603,7 +597,7 @@ public static class ComboSuggestionAnalyzer
                 var sf = tier.NeedsFilter ? sl.ResolveFilter() : default;
                 if (sf.FiltEnabled != 0 && (sf.FiltVoiceMask & 0x07) == 0)
                     sf = sf with { FiltVoiceMask = 0x01 };
-                bool s6581 = sl.Chip.Contains("6581", StringComparison.OrdinalIgnoreCase);
+                bool s6581 = DualSid.Is6581(sl.Chip);
 
                 int? subIdOpt = GenomeTables.ExportGenomeAsInstrument(
                     instruments,

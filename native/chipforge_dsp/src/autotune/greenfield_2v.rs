@@ -1,3 +1,4 @@
+use super::seeds::clamp_cmd_setsr_invariant;
 use super::*;
 use crate::cuda_backend::{global_cuda_engine, GpuNoteJob};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -10,8 +11,9 @@ struct GreenfieldPool {
 }
 
 type PoolKey = (u32, bool, i32, i32, u16, u16, bool);
+type PoolEntry = Arc<Mutex<Option<Arc<GreenfieldPool>>>>;
 
-static GREENFIELD_POOL_CACHE: OnceLock<Mutex<HashMap<PoolKey, Arc<Mutex<Option<Arc<GreenfieldPool>>>>>>> =
+static GREENFIELD_POOL_CACHE: OnceLock<Mutex<HashMap<PoolKey, PoolEntry>>> =
     OnceLock::new();
 
 #[inline]
@@ -83,9 +85,7 @@ fn sample_wildcard_patch(
     let target_len = rng.random_range(1usize..=12usize);
 
     let pick_wave_note = |rng: &mut SmallRng, w: u8, allow_hold: bool| -> u8 {
-        if w == 0x81 {
-            rng.random_range(0x88u8..=0xDFu8)
-        } else if is_drum || rng.random_bool(0.25) {
+        if w == 0x81 || is_drum || rng.random_bool(0.25) {
             rng.random_range(0x88u8..=0xDFu8)
         } else if allow_hold {
             REL_OFFSETS[rng.random_range(0..REL_OFFSETS.len())]
@@ -136,7 +136,7 @@ fn sample_wildcard_patch(
     }
 
     if has_mod {
-        let max_r = (3848.0 / f_anchor_hz.max(40.0)).min(5.5).max(0.35);
+        let max_r = (3848.0 / f_anchor_hz.max(40.0)).clamp(0.35, 5.5);
         g.ring_mod_ratio = rng.random_range(0.35f32..=max_r);
     }
 
@@ -478,7 +478,7 @@ fn sample_pool_patch(
         }
 
         if is_ring || is_sync {
-            const RATIOS: [f32; 11] = [0.5, 0.7071, 1.0, 1.4142, 1.5, 1.5874, 2.0, 2.5, 2.756, 3.0, 3.14159];
+            const RATIOS: [f32; 11] = [0.5, std::f32::consts::FRAC_1_SQRT_2, 1.0, std::f32::consts::SQRT_2, 1.5, 1.5874, 2.0, 2.5, 2.756, 3.0, std::f32::consts::PI];
             let max_r = (3848.0 / f_anchor_hz.max(40.0)).min(10.0);
             let base = RATIOS[rng.random_range(0..RATIOS.len())];
             g.ring_mod_ratio = (base * rng.random_range(0.97f32..1.03f32)).clamp(0.35, max_r);
@@ -544,11 +544,11 @@ fn sample_pool_patch(
             _ => [0x90u8, 0xA0, 0xC0, 0xB0, 0xD0][rng.random_range(0..5)],
         });
         let (lo_hz, hi_hz) = if prefer_filt_decay {
-            (80.0f32, (6.0 * f_anchor_hz).max(240.0).min(3000.0))
+            (80.0f32, (6.0 * f_anchor_hz).clamp(240.0, 3000.0))
         } else {
             match role {
-                0 => (80.0f32, (4.0 * f_anchor_hz).min(2000.0).max(160.0)),
-                1 => ((2.0 * f_anchor_hz).max(400.0).min(8000.0), 10000.0f32),
+                0 => (80.0f32, (4.0 * f_anchor_hz).clamp(160.0, 2000.0)),
+                1 => ((2.0 * f_anchor_hz).clamp(400.0, 8000.0), 10000.0f32),
                 _ => (60.0f32, 10000.0f32),
             }
         };
@@ -1294,7 +1294,7 @@ fn hash_patch_64(g: &SidGenome, f: &FilterSpec) -> u64 {
     mix(&mut h, g.pt_att_ticks);
     mix(&mut h, g.pt_att_delta as u8);
     mix(&mut h, g.pt_lfo_ticks);
-    mix(&mut h, g.pt_lfo_speed as u8);
+    mix(&mut h, g.pt_lfo_speed);
     mix(&mut h, g.has_vib);
     mix(&mut h, g.vibdelay);
     mix(&mut h, g.vib_cmp);
@@ -1316,7 +1316,7 @@ fn hash_patch_64(g: &SidGenome, f: &FilterSpec) -> u64 {
         mix(&mut h, f.filt_stage2_cutoff);
         mix(&mut h, f.filt_stage2_res_mask);
         mix(&mut h, f.filt_lfo_ticks);
-        mix(&mut h, f.filt_lfo_speed as u8);
+        mix(&mut h, f.filt_lfo_speed);
     }
     h
 }
@@ -1560,20 +1560,48 @@ fn make_discover_hit(ti: usize, score: f32, g: SidGenome, f: FilterSpec) -> Disc
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DiscoverBatchConfig {
+    pub seed_base: u64,
+    pub batch_count: usize,
+    pub anchor_pitch: i32,
+    pub is_drum: bool,
+    pub gate_sec: f64,
+    pub total_sec: f64,
+    pub sr: u32,
+    pub is_6581: bool,
+    pub multispeed: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DiscoverTargets<'a> {
+    pub sigs_444: &'a [f32],
+    pub num_targets: usize,
+    pub score_threshold: f32,
+    pub max_hits: usize,
+}
+
 pub fn discover_score_batch(
-    seed_base: u64,
-    batch_count: usize,
-    anchor_pitch: i32,
-    gate_sec: f64,
-    total_sec: f64,
-    sr: u32,
-    is_6581: bool,
-    multispeed: i32,
-    target_sigs_444: &[f32],
-    num_targets: usize,
-    score_threshold: f32,
-    max_hits: usize,
+    cfg: DiscoverBatchConfig,
+    targets: DiscoverTargets<'_>,
 ) -> Vec<DiscoverHit> {
+    let DiscoverBatchConfig {
+        seed_base,
+        batch_count,
+        anchor_pitch,
+        gate_sec,
+        total_sec,
+        sr,
+        is_6581,
+        multispeed,
+        ..
+    } = cfg;
+    let DiscoverTargets {
+        sigs_444: target_sigs_444,
+        num_targets,
+        score_threshold,
+        max_hits,
+    } = targets;
     if batch_count == 0 || num_targets == 0 || max_hits == 0 || target_sigs_444.len() < num_targets * 444 {
         return Vec::new();
     }
@@ -1626,8 +1654,8 @@ pub fn discover_score_batch(
         .map(|ti| {
             let t_sig = &target_sigs_444[ti * 444..(ti + 1) * 444];
             let mut hits = Vec::new();
-            for ci in 0..batch_count {
-                let score = score_discover_sig(&cand_sigs[ci], t_sig);
+            for (ci, c_sig) in cand_sigs.iter().enumerate().take(batch_count) {
+                let score = score_discover_sig(c_sig, t_sig);
                 if score < score_threshold {
                     hits.push((score, ci));
                 }
@@ -1820,7 +1848,7 @@ fn sample_drum_pool_patch(
         }
         3 => {
             // Metallic / Bell / Rim / Cowbell / Triangle / Ride Bell / Agogo: RingMod or Sync (incl. 3-6 kHz)
-            const RATIOS: [f32; 8] = [0.7071, 1.0, 1.4142, 1.5, 2.13, 2.8284, 3.14159, 4.17];
+            const RATIOS: [f32; 8] = [std::f32::consts::FRAC_1_SQRT_2, 1.0, std::f32::consts::SQRT_2, 1.5, 2.13, 2.8284, std::f32::consts::PI, 4.17];
             g.ring_mod_ratio = RATIOS[rng.random_range(0..RATIOS.len())] * rng.random_range(0.95f32..1.05f32);
             let rm_w = [0x15u8, 0x55, 0x75, 0x43][rng.random_range(0..4)];
             let note = rng.random_range(44u8..=95u8);
@@ -1932,16 +1960,23 @@ fn sample_drum_pool_patch(
 }
 
 pub fn discover_drum_score_batch(
-    seed_base: u64,
-    batch_count: usize,
-    sr: u32,
-    is_6581: bool,
-    multispeed: i32,
-    target_sigs_444: &[f32],
-    num_targets: usize,
-    score_threshold: f32,
-    max_hits: usize,
+    cfg: DiscoverBatchConfig,
+    targets: DiscoverTargets<'_>,
 ) -> Vec<DiscoverHit> {
+    let DiscoverBatchConfig {
+        seed_base,
+        batch_count,
+        sr,
+        is_6581,
+        multispeed,
+        ..
+    } = cfg;
+    let DiscoverTargets {
+        sigs_444: target_sigs_444,
+        num_targets,
+        score_threshold,
+        max_hits,
+    } = targets;
     if batch_count == 0 || num_targets == 0 || max_hits == 0 || target_sigs_444.len() < num_targets * 444 {
         return Vec::new();
     }
@@ -2051,8 +2086,7 @@ pub fn discover_drum_score_batch(
         .map(|ti| {
             let t_sig = &target_sigs_444[ti * 444..(ti + 1) * 444];
             let mut hits = Vec::new();
-            for ci in 0..batch_count {
-                let c_sig = &cand_sigs[ci];
+            for (ci, c_sig) in cand_sigs.iter().enumerate().take(batch_count) {
                 let mut erb_err = 0.0f32;
                 for i in 0..384 {
                     let d = c_sig[i] - t_sig[i];
@@ -2176,18 +2210,25 @@ fn score_mixed_power_against_sig444(
 
 pub fn discover_greenfield_2v3v_batch(
     extra_seeds: &[(SidGenome, FilterSpec)],
-    anchor_pitch: i32,
-    is_drum: bool,
-    gate_sec: f64,
-    total_sec: f64,
-    sr: u32,
-    is_6581: bool,
-    multispeed: i32,
-    target_sigs_444: &[f32],
-    num_targets: usize,
-    score_threshold: f32,
-    max_hits: usize,
+    cfg: DiscoverBatchConfig,
+    targets: DiscoverTargets<'_>,
 ) -> Vec<DiscoverMultiHit> {
+    let DiscoverBatchConfig {
+        anchor_pitch,
+        is_drum,
+        gate_sec,
+        total_sec,
+        sr,
+        is_6581,
+        multispeed,
+        ..
+    } = cfg;
+    let DiscoverTargets {
+        sigs_444: target_sigs_444,
+        num_targets,
+        score_threshold,
+        max_hits,
+    } = targets;
     if num_targets == 0 || target_sigs_444.len() < num_targets * 444 || max_hits == 0 {
         return Vec::new();
     }
@@ -2291,7 +2332,7 @@ pub fn discover_greenfield_2v3v_batch(
                         p_mix3[b] = p_mix2[b] + a3 * p3[b];
                     }
                     let score3 = score_mixed_power_against_sig444(&p_mix3, t_sig);
-                    if best_3v.map_or(true, |b| score3 < b.0) {
+                    if best_3v.is_none_or(|b| score3 < b.0) {
                         best_3v = Some((score3, i1, i2, i3, vol2, vol3));
                     }
                 }

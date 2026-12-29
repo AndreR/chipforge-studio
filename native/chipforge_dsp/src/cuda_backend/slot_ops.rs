@@ -165,7 +165,7 @@ impl CudaStreamSlot {
             engine.htod_async(d_n_frames, hs.n_frames.as_ptr() as *const c_void, batch_size * 4, stream, "htod(n_frames)")?;
 
             let block_dim = optimal_fused_block_dim(batch_size);
-            let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
+            let grid_dim = (batch_size as u32).div_ceil(block_dim);
             let (kernel_fn, shared_mem_bytes) = if cfg.aa_decimation {
                 (
                     if cfg.is_6581 {
@@ -272,7 +272,7 @@ impl CudaStreamSlot {
         &mut self,
         engine: &CudaResidEngine,
         dry_in: FilterGridDryInputs<'_>,
-        filter_frames: &[(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+        filter_frames: &[FilterFrameTuple],
         cfg: FusedBatchConfig,
     ) -> Result<(CUdeviceptr, CUdeviceptr), String> {
         let batch_size = filter_frames.len();
@@ -468,7 +468,7 @@ impl CudaStreamSlot {
             ];
 
             let block_dim = optimal_filter_block_dim(batch_size);
-            let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
+            let grid_dim = (batch_size as u32).div_ceil(block_dim);
 
             api.check(
                 "cuLaunchKernel(resid_fp_apply_filter)",
@@ -531,9 +531,9 @@ impl CudaStreamSlot {
                 hs.mask_indices.push(mc.ensure_mask_index(sr, pitch)? as i32);
             }
             hs.gate_sec.resize(batch_size, -1.0f32);
-            for i in 0..batch_size {
+            for (i, dst) in hs.gate_sec.iter_mut().take(batch_size).enumerate() {
                 let gs = notes.gate_secs.get(i).copied().unwrap_or(notes.gate_secs[0]);
-                hs.gate_sec[i] = match gs {
+                *dst = match gs {
                     Some(v) => v as f32,
                     None => -1.0f32,
                 };
@@ -563,8 +563,8 @@ impl CudaStreamSlot {
             }
             let hs = &mut self.host_scratch;
             hs.patch_flags.resize(batch_size, RESID_PATCH_FLAG_IS_REF);
-            for i in 0..batch_size {
-                hs.patch_flags[i] = pf.get(i).copied().unwrap_or(pf[0]);
+            for (i, dst) in hs.patch_flags.iter_mut().take(batch_size).enumerate() {
+                *dst = pf.get(i).copied().unwrap_or(pf[0]);
             }
             let dp = self
                 .dev_scratch
@@ -751,12 +751,12 @@ impl CudaStreamSlot {
         let fn_loss = engine
             .fn_eval_loss
             .ok_or_else(|| "CUDA PTX lacks resid_fp_eval_loss_batch".to_string())?;
-        let jobs_bytes = n_jobs * std::mem::size_of::<PatchLossJobGpu>();
+        let jobs_bytes = std::mem::size_of_val(loss_jobs);
         let f32_bytes = n_jobs * std::mem::size_of::<f32>();
         let d_loss_jobs = self.dev_scratch.loss_jobs.ensure(&engine.api, jobs_bytes)?;
         let d_ref_ptrs: CUdeviceptr = if let Some(ptrs) = ref_ptrs {
             debug_assert!(!ptrs.is_empty(), "ref_ptrs must be non-empty when provided");
-            let ptrs_bytes = ptrs.len() * std::mem::size_of::<u64>();
+            let ptrs_bytes = std::mem::size_of_val(ptrs);
             let dp = self.dev_scratch.ref_ptrs.ensure(&engine.api, ptrs_bytes)?;
             unsafe {
                 engine.htod_async(
@@ -811,7 +811,7 @@ impl CudaStreamSlot {
             ];
 
             let block_dim = 128u32;
-            let grid_dim = ((n_jobs as u32) + block_dim - 1) / block_dim;
+            let grid_dim = (n_jobs as u32).div_ceil(block_dim);
             let prof_t0 = if cuda_prof_enabled() {
                 let _ = engine.sync_stream(stream, "prof_pre_loss");
                 Some(Instant::now())
@@ -1032,7 +1032,7 @@ impl CudaStreamSlot {
             ];
 
             let block_dim = optimal_filter_block_dim(batch_size);
-            let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
+            let grid_dim = (batch_size as u32).div_ceil(block_dim);
 
             api.check(
                 "cuLaunchKernel(resid_fp_shared_filter_batch)",
@@ -1208,7 +1208,7 @@ impl CudaStreamSlot {
         let fn_drum = engine
             .fn_eval_drum_loss
             .ok_or_else(|| "CUDA PTX lacks resid_fp_eval_drum_loss_batch".to_string())?;
-        let jobs_bytes = n_jobs * std::mem::size_of::<DrumLossJobGpu>();
+        let jobs_bytes = std::mem::size_of_val(drum_jobs);
         let out_bytes = n_jobs * std::mem::size_of::<f32>();
         let d_jobs = self.dev_scratch.drum_jobs.ensure(&engine.api, jobs_bytes)?;
         let d_out = self.dev_scratch.out_losses.ensure(&engine.api, out_bytes)?;

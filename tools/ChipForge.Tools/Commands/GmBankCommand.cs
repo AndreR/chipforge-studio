@@ -15,7 +15,7 @@ namespace ChipForge.Tools.Commands;
 /// </summary>
 public static class GmBankCommand
 {
-    public static string DefaultSf2 => Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2") ?? "";
+    public static string DefaultSf2 => ArgParser.DefaultSf2;
     public static string DefaultCoverageCsv => BenchInstrCommand.DefaultCoverageCsv;
     private const float VelocityDyn = 0.8f;
 
@@ -60,9 +60,9 @@ public static class GmBankCommand
         uint sampleRate = ap.GetString("rate") is not null
             ? (uint)Math.Max(8000, ap.GetInt("rate", (int)defaultRate))
             : defaultRate;
-        string modelArg = ap.GetString("model", "8580")!;
-        bool is6581 = string.Equals(modelArg, "6581", StringComparison.OrdinalIgnoreCase);
-        string modelNorm = is6581 ? "6581" : "8580";
+        SidChipModel sidModel = OptionEnumExtensions.ParseSidChipModel(ap.GetString("model", "8580"));
+        bool is6581 = DualSid.Is6581(sidModel);
+        string modelNorm = sidModel.ToCliString();
         int defaultIters = preset is { } pCfg ? (int)pCfg.Iterations : 400;
         int iters = ap.GetString("iters") is not null
             ? Math.Max(1, ap.GetInt("iters", defaultIters))
@@ -76,9 +76,9 @@ public static class GmBankCommand
             ? Math.Clamp(ap.GetInt("max-wt-rows", 16), 1, 16)
             : null;
 
-        int[] programs = ParsePrograms(ap.GetString("programs", "all")!);
-        string[] regs = ParseEnumList(ap.GetString("regs", "low,mid,high")!, RegisterSpecs.Keys, "regs");
-        string[] durs = ParseEnumList(ap.GetString("durs", "short,long")!, DurationSpecs.Keys, "durs");
+        int[] programs = ArgParser.ParsePrograms(ap.GetString("programs", "all")!);
+        string[] regs = ArgParser.ParseEnumList(ap.GetString("regs", "low,mid,high")!, RegisterSpecs.Keys, "regs");
+        string[] durs = ArgParser.ParseEnumList(ap.GetString("durs", "short,long")!, DurationSpecs.Keys, "durs");
 
         string seedMode = (ap.GetString("seed-mode", "best")!).ToLowerInvariant();
         if (seedMode is not ("mapped" or "best" or "both"))
@@ -635,41 +635,6 @@ public static class GmBankCommand
         }
 
         File.WriteAllText(summaryPath, sb.ToString());
-    }
-
-    private static int[] ParsePrograms(string raw)
-    {
-        if (string.Equals(raw.Trim(), "all", StringComparison.OrdinalIgnoreCase))
-            return Enumerable.Range(0, 128).ToArray();
-
-        var list = new List<int>();
-        foreach (string part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (!int.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) || p < 0 || p > 127)
-                throw new ArgumentException($"Invalid GM program '{part}' in --programs (expected 0..127 or 'all').");
-            if (!list.Contains(p))
-                list.Add(p);
-        }
-        if (list.Count == 0)
-            throw new ArgumentException("--programs must contain at least one program or 'all'.");
-        return [.. list];
-    }
-
-    private static string[] ParseEnumList(string raw, IEnumerable<string> allowed, string optName)
-    {
-        var allowedSet = new HashSet<string>(allowed, StringComparer.OrdinalIgnoreCase);
-        var list = new List<string>();
-        foreach (string part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            string norm = part.ToLowerInvariant();
-            if (!allowedSet.Contains(norm))
-                throw new ArgumentException($"Invalid value '{part}' in --{optName}. Allowed: {string.Join(", ", allowedSet)}");
-            if (!list.Contains(norm))
-                list.Add(norm);
-        }
-        if (list.Count == 0)
-            throw new ArgumentException($"--{optName} must not be empty.");
-        return [.. list];
     }
 
     private static string GetToolVersionString()

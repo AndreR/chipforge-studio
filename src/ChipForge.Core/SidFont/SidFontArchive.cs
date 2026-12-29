@@ -277,19 +277,11 @@ public static class SidFontArchive
                 SidFontVisuals.WriteTo(vs, compactedVisuals);
             }
 
-            MoveWithRetry(tmpPath, fullPath);
+            CoreFileIo.MoveWithRetry(tmpPath, fullPath);
         }
         catch
         {
-            try
-            {
-                if (File.Exists(tmpPath))
-                    File.Delete(tmpPath);
-            }
-            catch
-            {
-                // Best-effort cleanup of temp file.
-            }
+            CoreFileIo.TryDeleteFile(tmpPath);
             throw;
         }
     }
@@ -335,11 +327,11 @@ public static class SidFontArchive
                     {
                         using (var rfs = new FileStream(tmpRec, FileMode.Create, FileAccess.Write, FileShare.None))
                             SidFontVisuals.WriteRawRecord(rfs, compactedVisuals[i]);
-                        MoveWithRetry(tmpRec, recPath);
+                        CoreFileIo.MoveWithRetry(tmpRec, recPath);
                     }
                     catch
                     {
-                        TryDeleteFile(tmpRec);
+                        CoreFileIo.TryDeleteFile(tmpRec);
                         throw;
                     }
                 }
@@ -590,33 +582,8 @@ public static class SidFontArchive
     private static void WriteJsonFileLf<T>(string path, T value, JsonSerializerOptions options)
     {
         JsonSerializerOptions effective = ReferenceEquals(options, SidFontJson.Options) ? PrettySourceOptions : options;
-        string json = JsonSerializer.Serialize(value, effective).Replace("\r\n", "\n", StringComparison.Ordinal);
-        if (!json.EndsWith('\n'))
-            json += "\n";
-        string tmpPath = $"{path}.tmp.{Guid.NewGuid():N}";
-        try
-        {
-            File.WriteAllText(tmpPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            MoveWithRetry(tmpPath, path);
-        }
-        catch
-        {
-            TryDeleteFile(tmpPath);
-            throw;
-        }
-    }
-
-    private static void TryDeleteFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch
-        {
-            // Best-effort cleanup of temp file.
-        }
+        string json = JsonSerializer.Serialize(value, effective);
+        CoreFileIo.AtomicWriteText(path, json, normalizeLf: true);
     }
 
     private static string ResolveRequestedProfile(SidFontManifest manifest, string? requestedProfile)
@@ -636,51 +603,6 @@ public static class SidFontArchive
         return def;
     }
 
-    private static void MoveWithRetry(string sourcePath, string destPath)
-    {
-        const int maxAttempts = 12;
-        for (int attempt = 1; ; attempt++)
-        {
-            try
-            {
-                File.Move(sourcePath, destPath, overwrite: true);
-                return;
-            }
-            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && attempt < maxAttempts)
-            {
-                Thread.Sleep(Math.Min(150, 25 * attempt));
-            }
-        }
-    }
-
-    private static MemoryStream OpenReadSnapshot(string path)
-    {
-        const int maxAttempts = 8;
-        for (int attempt = 1; ; attempt++)
-        {
-            try
-            {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var ms = new MemoryStream(fs.CanSeek && fs.Length <= int.MaxValue ? (int)fs.Length : 0);
-                try
-                {
-                    fs.CopyTo(ms);
-                    ms.Position = 0;
-                    return ms;
-                }
-                catch
-                {
-                    ms.Dispose();
-                    throw;
-                }
-            }
-            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && attempt < maxAttempts)
-            {
-                Thread.Sleep(Math.Min(100, 20 * attempt));
-            }
-        }
-    }
-
     private const long MaxJsonEntryBytes = 256L * 1024 * 1024;
     private const long MaxVisualsEntryBytes = 512L * 1024 * 1024;
 
@@ -692,7 +614,7 @@ public static class SidFontArchive
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
-            return OpenReadSnapshot(path);
+            return CoreFileIo.OpenReadSnapshot(path);
         }
     }
 
@@ -993,7 +915,7 @@ public static class SidFontArchive
         // (or unprofiled non-catastrophic) tier exists, preventing broken high-loss patches (loss 10..133)
         // from locking out dramatically cleaner candidates.
         static bool IsQualityDefective(SidFontTier t) =>
-            t.QualityProfile is { } qp && SidFontQualityGate.HasCriticalDefect(qp);
+            SidFontQualityGate.HasTierQualityOrVibratoDefect(t);
         bool IsViableCleanTier(SidFontTier t) =>
             !IsQualityDefective(t) && !SidFontQualityGate.IsCatastrophicRelativeTo(t, minLoss, minScore);
         bool hasQualityCleanTier = waveformValid.Any(IsViableCleanTier);
@@ -1326,168 +1248,6 @@ public static class SidFontArchive
         };
     }
 
-    /// <summary>
-    /// Reclassifies <c>cross_sid_2v</c>/<c>cross_sid_3v</c> tiers that use Ring-Mod/Sync (<c>0x06</c>)
-    /// into <c>cross_sid_4v</c>/<c>cross_sid_6v</c> so existing optimizations are preserved honestly,
-    /// and strips no-op <c>0x06</c> bits from <c>1V</c> tiers.
-    /// </summary>
-    public static (SidFontFile File, int Reclassified4v, int Reclassified6v, int Stripped1v) MigrateIllegalRingModTiers(
-        SidFontFile font)
-    {
-        ArgumentNullException.ThrowIfNull(font);
-
-        int reclassified4v = 0;
-        int reclassified6v = 0;
-        int stripped1v = 0;
-        string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-
-        var allBanks = font.GetAllProfileBanksSnapshot();
-        var migratedProfileBanks = new Dictionary<string, SidFontBank>(StringComparer.OrdinalIgnoreCase);
-        var profileCoverages = font.Manifest.ProfileCoverages is not null
-            ? new Dictionary<string, SidFontCoverageInfo>(font.Manifest.ProfileCoverages, StringComparer.OrdinalIgnoreCase)
-            : new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (profileKey, bank) in allBanks)
-        {
-            var updatedEntries = new List<SidFontEntry>(bank.Entries.Count);
-            foreach (var entry in bank.Entries)
-            {
-                bool entryChanged = false;
-                var updatedCells = new List<SidFontCell>(entry.Cells.Count);
-                foreach (var cell in entry.Cells)
-                {
-                    bool cellChanged = false;
-                    bool cellStripped = false;
-                    var updatedTiers = new List<SidFontTier>(cell.Tiers.Count);
-                    foreach (var tier in cell.Tiers)
-                    {
-                        if (string.Equals(tier.Kind, SidFontTierKinds.CrossSid2v, StringComparison.OrdinalIgnoreCase)
-                            && tier.Layers.Any(l => l.HasModBits()))
-                        {
-                            updatedTiers.Add(tier with { Kind = SidFontTierKinds.CrossSid4v, Voices = 4 });
-                            reclassified4v++;
-                            cellChanged = true;
-                        }
-                        else if (string.Equals(tier.Kind, SidFontTierKinds.CrossSid3v, StringComparison.OrdinalIgnoreCase)
-                            && tier.Layers.Any(l => l.HasModBits()))
-                        {
-                            updatedTiers.Add(tier with { Kind = SidFontTierKinds.CrossSid6v, Voices = 6 });
-                            reclassified6v++;
-                            cellChanged = true;
-                        }
-                        else if (string.Equals(tier.Kind, SidFontTierKinds.CrossSid4v, StringComparison.OrdinalIgnoreCase)
-                            && !tier.Layers.Any(l => l.HasModBits()))
-                        {
-                            updatedTiers.Add(tier with
-                            {
-                                Kind = SidFontTierKinds.CrossSid2v,
-                                Voices = 2,
-                                Layers = [.. tier.Layers.Select(l => l.WithoutModBits())],
-                            });
-                            reclassified4v++;
-                            cellChanged = true;
-                        }
-                        else if (string.Equals(tier.Kind, SidFontTierKinds.CrossSid6v, StringComparison.OrdinalIgnoreCase)
-                            && !tier.Layers.Any(l => l.HasModBits()))
-                        {
-                            updatedTiers.Add(tier with
-                            {
-                                Kind = SidFontTierKinds.CrossSid3v,
-                                Voices = 3,
-                                Layers = [.. tier.Layers.Select(l => l.WithoutModBits())],
-                            });
-                            reclassified6v++;
-                            cellChanged = true;
-                        }
-                        else if (string.Equals(tier.Kind, SidFontTierKinds.SameChip3v, StringComparison.OrdinalIgnoreCase)
-                            && tier.Layers.Count == 2
-                            && tier.Layers[1].HasModBits())
-                        {
-                            updatedTiers.Add(tier with
-                            {
-                                Layers = [tier.Layers[0], tier.Layers[1].WithoutModBits()],
-                                LossBreakdown = null,
-                                LoudnessDb = null,
-                                SpecDeltaDb = null,
-                                SpecCorr2D = null,
-                                CrossEvalMatrix = null,
-                                QualityProfile = null,
-                            });
-                            stripped1v++;
-                            cellChanged = true;
-                            cellStripped = true;
-                        }
-                        else if ((string.Equals(tier.Kind, SidFontTierKinds.Minimal, StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(tier.Kind, SidFontTierKinds.Compact, StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(tier.Kind, SidFontTierKinds.Dry1v, StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(tier.Kind, SidFontTierKinds.Filtered1v, StringComparison.OrdinalIgnoreCase)
-                                || (string.Equals(tier.Kind, SidFontTierKinds.SameChip2v, StringComparison.OrdinalIgnoreCase) && tier.Layers.Count >= 2)
-                                || (string.Equals(tier.Kind, SidFontTierKinds.SameChip3v, StringComparison.OrdinalIgnoreCase) && tier.Layers.Count >= 3))
-                            && tier.Layers.Any(l => l.HasModBits()))
-                        {
-                            updatedTiers.Add(tier with
-                            {
-                                Layers = [.. tier.Layers.Select(l => l.WithoutModBits())],
-                                LossBreakdown = null,
-                                LoudnessDb = null,
-                                SpecDeltaDb = null,
-                                SpecCorr2D = null,
-                                CrossEvalMatrix = null,
-                                QualityProfile = null,
-                            });
-                            stripped1v++;
-                            cellChanged = true;
-                            cellStripped = true;
-                        }
-                        else
-                        {
-                            updatedTiers.Add(tier);
-                        }
-                    }
-
-                    if (cellChanged)
-                    {
-                        updatedCells.Add(cellStripped
-                            ? cell with { Tiers = updatedTiers }
-                            : cell with { Tiers = ParetoPruneTiers(updatedTiers) });
-                        entryChanged = true;
-                    }
-                    else
-                    {
-                        updatedCells.Add(cell);
-                    }
-                }
-
-                updatedEntries.Add(entryChanged
-                    ? entry with { Cells = updatedCells, UpdatedUtc = nowUtc }
-                    : entry);
-            }
-
-            migratedProfileBanks[profileKey] = new SidFontBank { Entries = updatedEntries };
-            profileCoverages[profileKey] = ComputeCoverage(updatedEntries);
-        }
-
-        string activeProfile = font.ResolveActiveProfile();
-        var migratedBank = migratedProfileBanks[activeProfile];
-        var migrated = new SidFontFile
-        {
-            Manifest = font.Manifest with
-            {
-                FormatVersion = FormatVersion,
-                UpdatedUtc = nowUtc,
-                Coverage = profileCoverages[activeProfile],
-                ProfileCoverages = profileCoverages,
-            },
-            Bank = migratedBank,
-            Visuals = font.Visuals,
-            ActiveProfile = activeProfile,
-            ProfileBanks = migratedProfileBanks,
-            IsPartialLoad = font.IsPartialLoad,
-            SourcePath = font.SourcePath,
-        };
-        return (migrated, reclassified4v, reclassified6v, stripped1v);
-    }
-
     private static float? ComputeMedian(List<float> values)
     {
         if (values.Count == 0)
@@ -1529,7 +1289,7 @@ public static class SidFontArchive
         int voices = Math.Max(1, tier.Voices);
         int maxVoicesPerChip = SidFontTierKinds.ComputeMaxVoicesPerChip(voices, chipCount);
         int needsFilter = tier.NeedsFilter ? 1 : 0;
-        int wtRows = tier.TableCost?.WtRows ?? EstimateWtRows(tier);
+        int wtRows = tier.EstimateWtRows();
         int kindRank = SidFontTierKinds.GetOrderRank(tier.Kind);
         return new TierCostKey(chipCount, voices, maxVoicesPerChip, needsFilter, wtRows, kindRank);
     }
@@ -1540,24 +1300,6 @@ public static class SidFontArchive
         && a.MaxVoicesPerChip <= b.MaxVoicesPerChip
         && a.NeedsFilter <= b.NeedsFilter
         && a.WtRows <= b.WtRows;
-
-    private static int EstimateWtRows(SidFontTier tier)
-    {
-        if (tier.Layers.Count == 0)
-            return 0;
-        int max = 0;
-        foreach (var layer in tier.Layers)
-        {
-            if (layer.Genome is { WtRows: { Count: > 0 } rows })
-                max = Math.Max(max, rows.Count);
-            else if (!string.IsNullOrWhiteSpace(layer.GenomeHex))
-            {
-                var g = layer.ResolveGenome();
-                max = Math.Max(max, g.WtLen);
-            }
-        }
-        return max;
-    }
 
     private static string BuildLayerSignature(SidFontTier tier)
     {

@@ -987,7 +987,7 @@ public static partial class Stage3Fx
             if (!hasAnyFp || totalRows < 16 || ftLRef.Count >= 245)
                 return;
 
-            bool is6581F = string.Equals(sidModel, "6581", StringComparison.Ordinal);
+            bool is6581F = DualSid.Is6581(sidModel);
             int stepSzF = is6581F ? 10 : 6;
             int minCF = is6581F ? 0x36 : 0x0A;
             int maxCF = is6581F ? 0xEC : 0xE4;
@@ -1405,7 +1405,7 @@ public static partial class Stage3Fx
                     else
                     {
                         bool hasNoise = FilterMaskAndCoherencePrimitives.HasNoiseWaveform(tables, ins.WtPtr);
-                        bool chipIs6581 = string.Equals(sidModel, "6581", StringComparison.OrdinalIgnoreCase);
+                        bool chipIs6581 = DualSid.Is6581(sidModel);
                         double filtSens = FilterMaskAndCoherencePrimitives.ComputeLayerFilterSensitivity(
                             hasNoise, mode, cutoff, res, chipIs6581);
                         baseDep = 0.45 * filtSens + (hasSweep ? 0.20 : 0.0);
@@ -1467,7 +1467,7 @@ public static partial class Stage3Fx
                                     vs[a].FilterMode, vs[a].FilterCutoff, vs[a].FilterRes, vs[a].HasActiveSweep,
                                     vs[b].FilterMode, vs[b].FilterCutoff, vs[b].FilterRes, vs[b].HasActiveSweep,
                                     maxCutoffOctaves: 0.35, maxResDelta: 3,
-                                    is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal)))
+                                    is6581: DualSid.Is6581(sidModel)))
                             {
                                 hasContention = true;
                                 break;
@@ -1476,7 +1476,7 @@ public static partial class Stage3Fx
                     }
                 }
 
-                bool chipIs6581Seg = string.Equals(sidModel, "6581", StringComparison.Ordinal);
+                bool chipIs6581Seg = DualSid.Is6581(sidModel);
                 if (!hasContention && t > 0)
                 {
                     var prevTup = viterbiSegs[t - 1];
@@ -1519,7 +1519,7 @@ public static partial class Stage3Fx
                     viterbiSegs,
                     shortGapHoldBonus: 0.14,
                     dryFlipPenalty: 0.35,
-                    is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal));
+                    is6581: DualSid.Is6581(sidModel));
                 viterbiApplied = true;
 
                 // Enforce section-level "Filtered OR Dry" consistency per (secId, track, instFamily) when no
@@ -1782,7 +1782,7 @@ public static partial class Stage3Fx
                             }
                         }
                     }
-                    bool lockIs6581 = string.Equals(sidModel, "6581", StringComparison.Ordinal);
+                    bool lockIs6581 = DualSid.Is6581(sidModel);
                     for (int lc = 0; lc < 3; lc++)
                     {
                         if (activeDrySub[lc] > 0 || !rowActive[rStart, lc] || !voiceLockedFiltered[lc] || segOrigFp[t, lc] <= 0)
@@ -1818,7 +1818,7 @@ public static partial class Stage3Fx
                             // compatible filtered release tail (or static LP->LP widening within
                             // matching resonance delta using exact chip Hz) so $D417 never snaps a
                             // muffled tail straight to unfiltered 20 kHz bypass or into a resonant/diving sweep.
-                            bool prevIs6581 = string.Equals(sidModel, "6581", StringComparison.Ordinal);
+                            bool prevIs6581 = DualSid.Is6581(sidModel);
                             if (prevPlacedFp > 0 && effMask != 0 && effMask != 0x07
                                 && TryGetFilterHardwareProps(prevPlacedFp, out byte prevMode, out int prevCut, out byte prevRes, out bool prevSweep)
                                 && TryGetFilterHardwareProps(origFp, out byte newMode, out int newCut, out byte newRes, out bool newSweep)
@@ -2545,7 +2545,7 @@ public static partial class Stage3Fx
 
                 if (secFtMap is null)
                 {
-                    bool is6581P = string.Equals(sidModel, "6581", StringComparison.Ordinal);
+                    bool is6581P = DualSid.Is6581(sidModel);
                     int maxCP = is6581P ? 0xEC : 0xE4;
                     int lastPluckR = -16;
                     for (int r = 0; r < totalRows; r++)
@@ -2752,7 +2752,7 @@ public static partial class Stage3Fx
                                     ownMode, ownCut, ownRes, ownSweep,
                                     oMode, oCut, oRes, oSweep,
                                     maxCutoffOctaves: 0.35, maxResDelta: 3,
-                                    is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal)))
+                                    is6581: DualSid.Is6581(sidModel)))
                             {
                                 otherSawCompat = true;
                             }
@@ -3009,7 +3009,7 @@ public static partial class Stage3Fx
                                 effMode, effCut, effRes, effSweep,
                                 cMode, cCut, cRes, cSweep,
                                 maxCutoffOctaves: 0.35, maxResDelta: 3,
-                                is6581: string.Equals(sidModel, "6581", StringComparison.Ordinal)))
+                                is6581: DualSid.Is6581(sidModel)))
                         {
                             // Narrowed per-note FtPtr already sets the exact hardware-legal mask on this row.
                             chRows[otherCh][r].Cmd = Gt2Constants.CmdNone;

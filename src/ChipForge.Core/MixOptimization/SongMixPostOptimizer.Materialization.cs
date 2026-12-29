@@ -536,7 +536,7 @@ public static partial class SongMixPostOptimizer
                 : default;
             if (f0.FiltEnabled != 0 && (f0.FiltVoiceMask & 0x07) == 0)
                 f0 = f0 with { FiltVoiceMask = 0x01 };
-            bool is6581 = layer0.Chip.Contains("6581", StringComparison.OrdinalIgnoreCase);
+            bool is6581 = DualSid.Is6581(layer0.Chip);
 
             if (!CanFitGenomeAndFilter(_tables, in g0, in f0))
                 return false;
@@ -615,7 +615,7 @@ public static partial class SongMixPostOptimizer
                     : default;
                 if (sf.FiltEnabled != 0 && (sf.FiltVoiceMask & 0x07) == 0)
                     sf = sf with { FiltVoiceMask = 0x01 };
-                bool s6581 = sl.Chip.Contains("6581", StringComparison.OrdinalIgnoreCase);
+                bool s6581 = DualSid.Is6581(sl.Chip);
 
                 if (!CanFitGenomeAndFilter(_tables, in sg, in sf))
                     continue;
@@ -724,7 +724,7 @@ public static partial class SongMixPostOptimizer
                 var cloneFilter = (forceDry || layer0SharedCompromise) ? default : bf;
                 if (cloneFilter.FiltEnabled != 0 && (cloneFilter.FiltVoiceMask & 0x07) == 0)
                     cloneFilter = cloneFilter with { FiltVoiceMask = 0x01 };
-                bool c6581 = _chipModels[Math.Clamp(layerChips[0], 0, _numSids - 1)].Contains("6581", StringComparison.OrdinalIgnoreCase);
+                bool c6581 = DualSid.Is6581(_chipModels[Math.Clamp(layerChips[0], 0, _numSids - 1)]);
 
                 if (CanFitGenomeAndFilter(_tables, in bg, in cloneFilter))
                 {
@@ -789,7 +789,7 @@ public static partial class SongMixPostOptimizer
                 if (cf.Policy != ChipFilterPolicy.SharedCompromise || cf.FilterSpec.FiltEnabled == 0)
                     continue;
 
-                bool is6581 = _chipModels[Math.Clamp(chipIdx, 0, _numSids - 1)].Contains("6581", StringComparison.OrdinalIgnoreCase);
+                bool is6581 = DualSid.Is6581(_chipModels[Math.Clamp(chipIdx, 0, _numSids - 1)]);
                 var fSpec = cf.FilterSpec;
                 if ((fSpec.FiltVoiceMask & 0x07) == 0)
                     fSpec = fSpec with { FiltVoiceMask = 0x07 };

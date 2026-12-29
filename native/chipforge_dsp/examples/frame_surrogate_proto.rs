@@ -187,7 +187,7 @@ fn main() -> Result<(), String> {
             env.write_attack_decay(ad);
             env.write_sustain_release(sr_reg);
 
-            for t in 0..n_render_frames {
+            for (t, dst) in x_seq.iter_mut().take(n_render_frames).enumerate() {
                 let base_w = if t < att_end { w_att } else { w_sust };
                 let ctrl = if t < gate_end { base_w | 0x01 } else { base_w & 0xFE };
                 let f_reg = if (ctrl & 0xF0) == 0x80 {
@@ -198,7 +198,7 @@ fn main() -> Result<(), String> {
 
                 if t < n_frames {
                     let prev_env = (env.envelope_counter as f32) / 255.0;
-                    x_seq[t] = encode_frame_features(
+                    *dst = encode_frame_features(
                         ctrl,
                         pw,
                         pitch as f32,
@@ -265,20 +265,20 @@ fn main() -> Result<(), String> {
             },
         )?;
 
-        for i in 0..cur {
-            for t in 0..n_frames {
-                for &v in &traj_inputs[i][t] {
+        for (traj, feat) in traj_inputs.iter().take(cur).zip(feats.iter().take(cur)) {
+            for (t, row_vals) in traj.iter().take(n_frames).enumerate() {
+                for &v in row_vals {
                     writer.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
                 }
                 let row = t * 24;
                 for b in 0..24 {
-                    let v = feats[i].erb_grid_16x24[row + b];
+                    let v = feat.erb_grid_16x24[row + b];
                     writer.write_all(&v.to_le_bytes()).map_err(|e| e.to_string())?;
                 }
             }
         }
         done += cur;
-        if done == n_traj || (done / chunk) % 10 == 0 {
+        if done == n_traj || (done / chunk).is_multiple_of(10) {
             let dt = t0.elapsed().as_secs_f64().max(1e-6);
             eprintln!("[traj] {}/{} ({:.0} traj/s)", done, n_traj, done as f64 / dt);
         }

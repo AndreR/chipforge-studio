@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -476,18 +477,27 @@ public sealed class SidFontBucketStore
 
             // Evaluated entries (real loss) come first, proxy-only entries follow ordered by proxy score.
             float hitScore = hit.Score;
-            int ins = list.FindIndex(e => !e.IsEvaluated && hitScore < e.Score);
-            if (ins < 0)
-                list.Add(entry);
-            else
-                list.Insert(ins, entry);
-
-            if (list.Count > BucketCapacity)
-                list.RemoveRange(BucketCapacity, list.Count - BucketCapacity);
+            InsertSortedAndTrim(list, entry, BucketCapacity, e => !e.IsEvaluated && hitScore < e.Score);
 
             _dirty = true;
             return true;
         }
+    }
+
+    private static void InsertSortedAndTrim(
+        List<DiscoverBucketEntry> list,
+        DiscoverBucketEntry entry,
+        int capacity,
+        Predicate<DiscoverBucketEntry> insertBefore)
+    {
+        int ins = list.FindIndex(insertBefore);
+        if (ins < 0)
+            list.Add(entry);
+        else
+            list.Insert(ins, entry);
+
+        if (list.Count > capacity)
+            list.RemoveRange(capacity, list.Count - capacity);
     }
 
     public bool AddElite(
@@ -537,14 +547,7 @@ public sealed class SidFontBucketStore
             }
 
             var entry = new DiscoverBucketEntry(loss, hash, isRm, gBytes, fBytes, Consumed: false);
-            int ins = list.FindIndex(e => loss < e.Score);
-            if (ins < 0)
-                list.Add(entry);
-            else
-                list.Insert(ins, entry);
-
-            if (list.Count > MaxElitesPerBucket)
-                list.RemoveRange(MaxElitesPerBucket, list.Count - MaxElitesPerBucket);
+            InsertSortedAndTrim(list, entry, MaxElitesPerBucket, e => loss < e.Score);
 
             _dirty = true;
             return true;
@@ -1636,8 +1639,9 @@ public sealed class SidFontBucketStore
                 return true;
             }
         }
-        catch
+        catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException or IOException or UnauthorizedAccessException)
         {
+            Trace.TraceWarning($"[SidFontBucketStore] Failed to load '{FilePath}': {ex.GetType().Name}: {ex.Message}");
             return false;
         }
     }

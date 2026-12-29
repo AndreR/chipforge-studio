@@ -1,10 +1,9 @@
-using System.Runtime.InteropServices;
 using ChipForge.Core;
 
 namespace ChipForge.Tools.Common;
 
 /// <summary>
-/// Pinned-array wrapper around <see cref="NativeDsp.chipforge_optimize_instrument"/>.
+/// Pinned-array wrapper around <see cref="NativeDsp"/> optimization entry points.
 /// </summary>
 public static class Optimizer
 {
@@ -24,57 +23,36 @@ public static class Optimizer
         if (refs.Count != samples.Length || refs.Count == 0)
             throw new ArgumentException("refs and samples must be non-empty and equal length.");
 
-        int n = refs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
+        using var waveBatch = new NativeDsp.PinnedWaveBatch(refs);
+        fixed (float** ppWavs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
         {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refs[i].Length;
-            }
+            int rc = NativeDsp.chipforge_optimize_instrument(
+                ppWavs,
+                pLens,
+                pSamples,
+                (nuint)waveBatch.Count,
+                in seedGenome,
+                in sectionFilter,
+                iterations,
+                taskSeed,
+                voicesMode,
+                sampleRate,
+                is6581 ? (byte)1 : (byte)0,
+                multispeed,
+                brightness,
+                out NativeSidGenome bestGenome,
+                out float initLoss,
+                out float bestLoss);
+            if (rc != 0)
+                throw new InvalidOperationException($"chipforge_optimize_instrument returned error code {rc}.");
+            if (!float.IsFinite(initLoss) || !float.IsFinite(bestLoss))
+                throw new InvalidOperationException($"Non-finite optimizer loss: init={initLoss}, best={bestLoss}");
+            if (bestLoss > initLoss + 1e-6f)
+                throw new InvalidOperationException($"Optimizer invariant violated: best_loss ({bestLoss}) > init_loss ({initLoss}).");
 
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            {
-                int rc = NativeDsp.chipforge_optimize_instrument(
-                    ppWavs,
-                    pLens,
-                    pSamples,
-                    (nuint)n,
-                    in seedGenome,
-                    in sectionFilter,
-                    iterations,
-                    taskSeed,
-                    voicesMode,
-                    sampleRate,
-                    is6581 ? (byte)1 : (byte)0,
-                    multispeed,
-                    brightness,
-                    out NativeSidGenome bestGenome,
-                    out float initLoss,
-                    out float bestLoss);
-                if (rc != 0)
-                    throw new InvalidOperationException($"chipforge_optimize_instrument returned error code {rc}.");
-                if (!float.IsFinite(initLoss) || !float.IsFinite(bestLoss))
-                    throw new InvalidOperationException($"Non-finite optimizer loss: init={initLoss}, best={bestLoss}");
-                if (bestLoss > initLoss + 1e-6f)
-                    throw new InvalidOperationException($"Optimizer invariant violated: best_loss ({bestLoss}) > init_loss ({initLoss}).");
-
-                return (bestGenome, initLoss, bestLoss);
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-            {
-                if (handles[i].IsAllocated)
-                    handles[i].Free();
-            }
+            return (bestGenome, initLoss, bestLoss);
         }
     }
 
@@ -95,58 +73,37 @@ public static class Optimizer
         if (refs.Count != samples.Length || refs.Count == 0)
             throw new ArgumentException("refs and samples must be non-empty and equal length.");
 
-        int n = refs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
+        using var waveBatch = new NativeDsp.PinnedWaveBatch(refs);
+        fixed (float** ppWavs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
         {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refs[i].Length;
-            }
+            int rc = NativeDsp.chipforge_optimize_instrument_ex(
+                ppWavs,
+                pLens,
+                pSamples,
+                (nuint)waveBatch.Count,
+                in seedGenome,
+                in sectionFilter,
+                iterations,
+                taskSeed,
+                voicesMode,
+                sampleRate,
+                is6581 ? (byte)1 : (byte)0,
+                multispeed,
+                brightness,
+                out NativeSidGenome bestGenome,
+                out float initLoss,
+                out float bestLoss,
+                in searchOptions);
+            if (rc != 0)
+                throw new InvalidOperationException($"chipforge_optimize_instrument_ex returned error code {rc}.");
+            if (!float.IsFinite(initLoss) || !float.IsFinite(bestLoss))
+                throw new InvalidOperationException($"Non-finite optimizer loss: init={initLoss}, best={bestLoss}");
+            if (bestLoss > initLoss + 1e-6f)
+                throw new InvalidOperationException($"Optimizer invariant violated: best_loss ({bestLoss}) > init_loss ({initLoss}).");
 
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            {
-                int rc = NativeDsp.chipforge_optimize_instrument_ex(
-                    ppWavs,
-                    pLens,
-                    pSamples,
-                    (nuint)n,
-                    in seedGenome,
-                    in sectionFilter,
-                    iterations,
-                    taskSeed,
-                    voicesMode,
-                    sampleRate,
-                    is6581 ? (byte)1 : (byte)0,
-                    multispeed,
-                    brightness,
-                    out NativeSidGenome bestGenome,
-                    out float initLoss,
-                    out float bestLoss,
-                    in searchOptions);
-                if (rc != 0)
-                    throw new InvalidOperationException($"chipforge_optimize_instrument_ex returned error code {rc}.");
-                if (!float.IsFinite(initLoss) || !float.IsFinite(bestLoss))
-                    throw new InvalidOperationException($"Non-finite optimizer loss: init={initLoss}, best={bestLoss}");
-                if (bestLoss > initLoss + 1e-6f)
-                    throw new InvalidOperationException($"Optimizer invariant violated: best_loss ({bestLoss}) > init_loss ({initLoss}).");
-
-                return (bestGenome, initLoss, bestLoss);
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-            {
-                if (handles[i].IsAllocated)
-                    handles[i].Free();
-            }
+            return (bestGenome, initLoss, bestLoss);
         }
     }
 
@@ -163,47 +120,26 @@ public static class Optimizer
         if (refs.Count != samples.Length || refs.Count == 0)
             throw new ArgumentException("refs and samples must be non-empty and equal length.");
 
-        int n = refs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
+        using var waveBatch = new NativeDsp.PinnedWaveBatch(refs);
+        fixed (float** ppWavs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
         {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refs[i].Length;
-            }
-
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            {
-                int rc = NativeDsp.chipforge_refine_instrument_variants_ex(
-                    ppWavs,
-                    pLens,
-                    pSamples,
-                    (nuint)n,
-                    in dryWinner,
-                    sampleRate,
-                    is6581 ? (byte)1 : (byte)0,
-                    multispeed,
-                    brightness,
-                    in searchOptions,
-                    out NativeInstrumentVariantsResult res);
-                if (rc != 0)
-                    throw new InvalidOperationException($"chipforge_refine_instrument_variants_ex returned error code {rc}.");
-                return res;
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-            {
-                if (handles[i].IsAllocated)
-                    handles[i].Free();
-            }
+            int rc = NativeDsp.chipforge_refine_instrument_variants_ex(
+                ppWavs,
+                pLens,
+                pSamples,
+                (nuint)waveBatch.Count,
+                in dryWinner,
+                sampleRate,
+                is6581 ? (byte)1 : (byte)0,
+                multispeed,
+                brightness,
+                in searchOptions,
+                out NativeInstrumentVariantsResult res);
+            if (rc != 0)
+                throw new InvalidOperationException($"chipforge_refine_instrument_variants_ex returned error code {rc}.");
+            return res;
         }
     }
 
@@ -221,53 +157,32 @@ public static class Optimizer
         if (refs.Count != samples.Length || refs.Count == 0)
             throw new ArgumentException("refs and samples must be non-empty and equal length.");
 
-        int n = refs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
+        using var waveBatch = new NativeDsp.PinnedWaveBatch(refs);
+        fixed (float** ppWavs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
         {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refs[i].Length;
-            }
-
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            {
-                int rc = NativeDsp.chipforge_refine_cross_sid_variants_with_buckets_ex(
-                    in baseG1,
-                    in baseF1,
-                    ppWavs,
-                    pLens,
-                    pSamples,
-                    (nuint)n,
-                    sampleRate,
-                    is6581 ? (byte)1 : (byte)0,
-                    multispeed,
-                    brightness,
-                    in searchOptions,
-                    null,
-                    null,
-                    0,
-                    null,
-                    0,
-                    out NativeCrossSidVariantsResult res);
-                if (rc != 0)
-                    throw new InvalidOperationException($"chipforge_refine_cross_sid_variants_with_buckets_ex returned error code {rc}.");
-                return res;
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-            {
-                if (handles[i].IsAllocated)
-                    handles[i].Free();
-            }
+            int rc = NativeDsp.chipforge_refine_cross_sid_variants_with_buckets_ex(
+                in baseG1,
+                in baseF1,
+                ppWavs,
+                pLens,
+                pSamples,
+                (nuint)waveBatch.Count,
+                sampleRate,
+                is6581 ? (byte)1 : (byte)0,
+                multispeed,
+                brightness,
+                in searchOptions,
+                null,
+                null,
+                0,
+                null,
+                0,
+                out NativeCrossSidVariantsResult res);
+            if (rc != 0)
+                throw new InvalidOperationException($"chipforge_refine_cross_sid_variants_with_buckets_ex returned error code {rc}.");
+            return res;
         }
     }
 }

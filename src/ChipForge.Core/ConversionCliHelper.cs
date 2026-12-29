@@ -167,11 +167,12 @@ public static class ConversionCliHelper
                 case "--mix-opt-effort":
                     if (!allowMixOpt)
                         throw new ArgumentException($"Unknown option: '{a}'");
-                    parsed.MixOptEffort = Next().ToLowerInvariant() switch
+                    parsed.MixOptEffort = Next().Trim().ToLowerInvariant() switch
                     {
                         "fast" => MixOptimizationEffort.Fast,
+                        "standard" => MixOptimizationEffort.Standard,
                         "thorough" => MixOptimizationEffort.Thorough,
-                        _ => MixOptimizationEffort.Standard,
+                        var bogus => throw new ArgumentException($"Invalid --mix-opt-effort '{bogus}'. Expected 'fast', 'standard', or 'thorough'."),
                     };
                     break;
                 case "--strophes":

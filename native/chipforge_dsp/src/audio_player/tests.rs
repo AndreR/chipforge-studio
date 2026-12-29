@@ -165,10 +165,11 @@ use std::sync::Arc;
         let cur_buf = crate::chipforge_audio_buffered_frames();
         if cur_buf < total_frames {
             crate::chipforge_audio_seek(total_frames);
-            let (pos, status_total, status_sr, _) = audio_status();
-            assert_eq!(status_total, total_frames);
-            assert_eq!(status_sr, sr);
-            assert!(pos <= crate::chipforge_audio_buffered_frames());
+            let status = audio_status();
+            assert_eq!(status.total_frames, total_frames);
+            assert_eq!(status.sample_rate, sr);
+            assert!(status.is_rendering);
+            assert!(status.current_frame <= crate::chipforge_audio_buffered_frames());
         }
 
         // Wait for background thread to complete all chunks (generous timeout under full-suite debug contention)
@@ -187,8 +188,10 @@ use std::sync::Arc;
 
         // Seeking across full song should now work up to total_frames
         crate::chipforge_audio_seek(total_frames - 100);
-        let (pos, _, _, _) = audio_status();
-        assert_eq!(pos, total_frames - 100);
+        let status = audio_status();
+        assert_eq!(status.current_frame, total_frames - 100);
+        assert_eq!(status.buffered_frames, total_frames);
+        assert!(!status.is_rendering);
 
         // Verify audio samples & per-voice scopes are populated across early and late chunks
         let data = PLAYER.buffer.lock().unwrap().data.clone();
@@ -240,11 +243,16 @@ use std::sync::Arc;
             unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
         assert!(total1 > (sr as usize) * 10);
 
-        // Stop immediately cancels & joins background render thread
+        // Stop immediately cancels & joins background render thread and clears the incomplete buffer
         crate::chipforge_audio_stop();
         assert!(PLAYER.render_job.lock().unwrap().is_none());
         let data_after_stop = PLAYER.buffer.lock().unwrap().data.clone();
         assert!(data_after_stop.is_render_done());
+        let st_after_stop = audio_status();
+        assert_eq!(st_after_stop.total_frames, 0, "incomplete cancelled render must not report TotalFrames > 0");
+        assert_eq!(st_after_stop.buffered_frames, 0);
+        assert!(!st_after_stop.is_rendering);
+        assert!(!play_audio(), "play_audio() must refuse to play after incomplete render was stopped");
 
         // Reloading immediately cancels previous background job cleanly
         let total2 =
@@ -258,6 +266,73 @@ use std::sync::Arc;
         assert!(PLAYER.render_job.lock().unwrap().is_none());
 
         crate::chipforge_audio_stop();
+        // Stopping a complete buffer preserves it for instant replay
+        let st_after_static_stop = audio_status();
+        assert_eq!(st_after_static_stop.total_frames, 2000);
+        assert_eq!(st_after_static_stop.buffered_frames, 2000);
+        assert!(!st_after_static_stop.is_rendering);
+        assert!(play_audio());
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn stop_after_completed_progressive_render_preserves_buffer_while_incomplete_export_fails() {
+        let _guard = AudioTestGuard::new(true);
+
+        let sr = 22050_u32;
+        let test_song = TestChipSong::new(sr, 12);
+        let song = test_song.as_native();
+        let total = unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
+        assert!(total > (sr as usize) * 5);
+        wait_for_progressive_done(total);
+
+        crate::chipforge_audio_stop();
+        let st = audio_status();
+        assert_eq!(st.total_frames, total);
+        assert_eq!(st.buffered_frames, total);
+        assert!(!st.is_rendering);
+        assert!(play_audio(), "completed progressive buffer remains playable after Stop");
+        crate::chipforge_audio_stop();
+
+        // Direct FFI status reflects incomplete non-rendering state if ever encountered,
+        // and export_current_wav rejects an incomplete buffer rather than writing truncated audio.
+        let prog = Arc::new(ProgressiveAudioBuffer {
+            samples: (0..100 * 2).map(|_| AtomicU32::new(0)).collect(),
+            voice_mono: Vec::new(),
+            voice_mix_mono: Vec::new(),
+            voice_ctrl: Vec::new(),
+            chip_regs: Vec::new(),
+            buffered_frames: AtomicUsize::new(25),
+            render_done: AtomicBool::new(true),
+            total_frames: 100,
+            sample_rate: sr,
+        });
+        {
+            let mut g = PLAYER.buffer.lock().unwrap();
+            g.data = AudioData::Progressive(prog);
+        }
+        let mut out_pos = 999usize;
+        let mut out_total = 0usize;
+        let mut out_sr = 0u32;
+        let mut out_playing = 1u8;
+        let mut out_buf = 0usize;
+        let mut out_rendering = 1u8;
+        unsafe {
+            crate::chipforge_audio_status(
+                &mut out_pos,
+                &mut out_total,
+                &mut out_sr,
+                &mut out_playing,
+                &mut out_buf,
+                &mut out_rendering,
+            );
+        }
+        assert_eq!((out_total, out_buf, out_rendering), (100, 25, 0));
+        assert!(!play_audio());
+        let tmp = std::env::temp_dir().join("cf_issue67_incomplete_export.wav");
+        let err = export_current_wav(tmp.to_str().unwrap()).expect_err("incomplete buffer must fail WAV export");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(err.contains("cancelled"), "unexpected error: {err}");
     }
 
     #[test]
@@ -837,8 +912,28 @@ use std::sync::Arc;
     fn silent_or_muted_modulator_exposes_oscillator_scope_and_live_ctrl_tracks_wtbl() {
         // 1. Direct StatefulSidChip HW-modulator tap test: V0 silent/muted while V1 uses TRI+RM (0x15)
         let mut sid = StatefulSidChip::new(false, 44100, false);
-        sid.write_hw_voice(0, 0x10, 0x1800, 0x800, 0x00, 0xF0, 0.0); // muted TRI modulator, gate=0
-        sid.write_hw_voice(1, 0x15, 0x2200, 0x800, 0x00, 0xF0, 1.0); // audible TRI+RM carrier on V1
+        sid.write_hw_voice(
+            0,
+            crate::sid_model::SidVoiceRegs {
+                ctrl: 0x10,
+                freq: 0x1800,
+                pw: 0x800,
+                ad: 0x00,
+                sr: 0xF0,
+            },
+            0.0,
+        ); // muted TRI modulator, gate=0
+        sid.write_hw_voice(
+            1,
+            crate::sid_model::SidVoiceRegs {
+                ctrl: 0x15,
+                freq: 0x2200,
+                pw: 0x800,
+                ad: 0x00,
+                sr: 0xF0,
+            },
+            1.0,
+        ); // audible TRI+RM carrier on V1
         let mut min_v0 = f32::MAX;
         let mut max_v0 = f32::MIN;
         for _ in 0..256 {
@@ -1181,10 +1276,10 @@ use std::sync::Arc;
 
         // 3. Unmuted V1 (bypassed) + muted V0 must restore V1 HF energy
         let mut v1_in = vec![0.0_f32; FFT_N];
-        for i in 0..FFT_N {
+        for (i, dst) in v1_in.iter_mut().enumerate() {
             let win = 0.5 * (1.0 - (TAU * i as f32 / (FFT_N - 1) as f32).cos());
             let (l, r) = data.sample_lr_with_mute(start_f + i, 0b101, 0);
-            v1_in[i] = 0.5 * (l + r) * win;
+            *dst = 0.5 * (l + r) * win;
         }
         let mut spec_v1 = r2c.make_output_vec();
         r2c.process(&mut v1_in, &mut spec_v1).unwrap();
@@ -1331,9 +1426,9 @@ use std::sync::Arc;
         // Continuous clocking of voice_filters + voice_extfilts keeps solo V0 parity with
         // real chip filter across bypass -> LP -> bypass transitions (no -voice_dc step mismatch)
         let mut max_diff = 0.0_f32;
-        for f in 0..total {
+        for (f, &ref_s) in ref_samples.iter().enumerate().take(total) {
             let solo = data.sample_lr_with_mute(f, 0b110, 0).0;
-            max_diff = max_diff.max((solo - ref_samples[f]).abs());
+            max_diff = max_diff.max((solo - ref_s).abs());
         }
         assert!(
             max_diff < 0.03,
@@ -1615,22 +1710,28 @@ use std::sync::Arc;
 
     #[test]
     fn live_synth_cmd_note_on_velocity_and_update_params_roundtrip() {
-        let mut g = SidGenome::default();
-        g.ad = 0x00;
-        g.sr = 0xF0;
-        g.firstwave = 0x41;
-        g.wt_len = 1;
-        g.wt_wave[0] = 0x41;
-        g.wt_note[0] = 0x00;
-        g.wt_loop = -1;
-        g.pt_init = 0x0800;
+        let mut wt_wave = [0u8; 16];
+        wt_wave[0] = 0x41;
+        let mut g = SidGenome {
+            ad: 0x00,
+            sr: 0xF0,
+            firstwave: 0x41,
+            wt_len: 1,
+            wt_wave,
+            wt_note: [0u8; 16],
+            wt_loop: -1,
+            pt_init: 0x0800,
+            ..Default::default()
+        };
 
-        let mut fs = FilterSpec::default();
-        fs.filt_enabled = 1;
-        fs.filt_mode = 0x90;
-        fs.filt_cutoff = 0x38;
-        fs.filt_res = 3;
-        fs.filt_voice_mask = 0x01;
+        let mut fs = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x38,
+            filt_res: 3,
+            filt_voice_mask: 0x01,
+            ..Default::default()
+        };
 
         let note = SidPreviewNote {
             start_sec: 0.0,
@@ -1646,7 +1747,7 @@ use std::sync::Arc;
         synth.set_sample_rate(44100);
         apply_live_synth_cmd(
             &mut synth,
-            LiveSynthCmd::NotesOn {
+            LiveSynthCmd::NotesOn(Box::new(LiveNotesOnCmd {
                 notes: [note; 6],
                 inst_ids: [4; 6],
                 count: 1,
@@ -1655,7 +1756,7 @@ use std::sync::Arc;
                 is_6581: false,
                 multispeed: 1,
                 auto_release_sec: 0.0,
-            },
+            })),
         );
         assert!(synth.is_any_active());
 
@@ -2081,7 +2182,9 @@ use std::sync::Arc;
             let bytes = std::fs::read(path).expect("read exported wav");
             assert!(bytes.len() > 44);
             bytes[44..]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| i16::from_le_bytes([c[0], c[1]]).saturating_abs())
                 .max()
                 .unwrap_or(0)
@@ -2157,4 +2260,76 @@ use std::sync::Arc;
                 );
             }
         }
+    }
+
+    #[test]
+    fn song_cursor_step_frame_covers_loop_crossfade_fractional_speed_and_stereo_modes() {
+        // 1. Loop wrap-around + crossfade (has_loop = true, xfade_len = 4)
+        let n = 16usize;
+        let mut samples = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            // Frame i: L = i * 0.05, R = -(i * 0.05) so loop end (0.45) differs starkly from loop start (0.10)
+            let v = i as f32 * 0.05;
+            samples.push(v);
+            samples.push(-v);
+        }
+        let data = AudioData::Static {
+            samples: Arc::new(samples),
+            voice_mono: Arc::new(Vec::new()),
+            total_frames: n,
+            sample_rate: 48_000,
+        };
+
+        let mut cur = SongCursorState::new();
+        // Step through frames 0..10 with loop [2..10), ramp_up = 1.0 (instant full env_gain > 0.05)
+        for _ in 0..10 {
+            let (_l, _r, done) = cur.step_frame(&data, n, n, true, true, 2, 10, 1.0, 4, 1.0, 0.1, 0, 0);
+            assert!(!done);
+        }
+        // Now frac_cursor == 10.0 >= l_end (10); next step must wrap to l_start (2) and crossfade from frame 9 (0.45) to frame 2 (0.10)
+        let (l_xf0, r_xf0, done0) = cur.step_frame(&data, n, n, true, true, 2, 10, 1.0, 4, 1.0, 0.1, 0, 0);
+        assert!(!done0);
+        // At xfade step 0: alpha = 1.0 - 4/4 = 0.0 -> output equals xfade_from (frame 9: +0.45, -0.45)
+        assert!((l_xf0 - 0.45).abs() < 1e-5, "expected xfade start L=0.45, got {l_xf0}");
+        assert!((r_xf0 - (-0.45)).abs() < 1e-5, "expected xfade start R=-0.45, got {r_xf0}");
+        assert!((cur.frac_cursor - 3.0).abs() < 1e-9, "expected cursor at l_start+1=3.0, got {}", cur.frac_cursor);
+
+        // Subsequent crossfade steps blend linearly toward loop body (frame 3..5)
+        let (l_xf1, _, _) = cur.step_frame(&data, n, n, true, true, 2, 10, 1.0, 4, 1.0, 0.1, 0, 0);
+        // At step 1: alpha = 0.25, target frame 3 is 0.15, from is 0.45 -> 0.45 + 0.25*(0.15 - 0.45) = 0.375
+        assert!((l_xf1 - 0.375).abs() < 1e-5, "expected blended L=0.375, got {l_xf1}");
+
+        // 2. Fractional speed resampling: step = 0.5 and step = 1.5
+        let mut cur_half = SongCursorState::new();
+        let (l0, _, _) = cur_half.step_frame(&data, n, n, true, false, 0, n, 0.5, 4, 1.0, 0.1, 0, 0);
+        let (l_half, _, _) = cur_half.step_frame(&data, n, n, true, false, 0, n, 0.5, 4, 1.0, 0.1, 0, 0);
+        assert!((l0 - 0.0).abs() < 1e-6);
+        // Halfway between frame 0 (0.0) and frame 1 (0.05) -> 0.025
+        assert!((l_half - 0.025).abs() < 1e-5, "expected 0.5x interpolated L=0.025, got {l_half}");
+        assert!((cur_half.frac_cursor - 1.0).abs() < 1e-9);
+
+        let mut cur_fast = SongCursorState::new();
+        let _ = cur_fast.step_frame(&data, n, n, true, false, 0, n, 1.5, 4, 1.0, 0.1, 0, 0);
+        let (l_1p5, _, _) = cur_fast.step_frame(&data, n, n, true, false, 0, n, 1.5, 4, 1.0, 0.1, 0, 0);
+        // At cursor 1.5: halfway between frame 1 (0.05) and frame 2 (0.10) -> 0.075
+        assert!((l_1p5 - 0.075).abs() < 1e-5, "expected 1.5x interpolated L=0.075, got {l_1p5}");
+        assert!((cur_fast.frac_cursor - 3.0).abs() < 1e-9);
+
+        // 3. Stereo modes 1 and 2 on 2-SID voice_mono (chip 0 active, chip 1 muted via mute_mask = 0b111_000)
+        let mut voice_mono = vec![vec![0i16; n]; 6];
+        voice_mono[0] = vec![16384i16; n]; // Chip 0 Voice 0 active
+        voice_mono[3] = vec![16384i16; n]; // Chip 1 Voice 3 muted by mask
+        let data_2sid = AudioData::Static {
+            samples: Arc::new(vec![0.0; n * 2]),
+            voice_mono: Arc::new(voice_mono),
+            total_frames: n,
+            sample_rate: 48_000,
+        };
+        let mut cur_m1 = SongCursorState::new();
+        let (l_m1, r_m1, _) = cur_m1.step_frame(&data_2sid, n, n, true, false, 0, n, 1.0, 4, 1.0, 0.1, 0b111_000, 1);
+        assert!(l_m1 > 0.05 && r_m1.abs() < 1e-5, "stereo_mode 1 must hard-pan Chip 0 left: L={l_m1}, R={r_m1}");
+
+        let mut cur_m2 = SongCursorState::new();
+        let (l_m2, r_m2, _) = cur_m2.step_frame(&data_2sid, n, n, true, false, 0, n, 1.0, 4, 1.0, 0.1, 0b111_000, 2);
+        assert!(l_m2 > r_m2 * 2.5 && r_m2 > 0.01, "stereo_mode 2 must pan Chip 0 left with headphone crossfeed: L={l_m2}, R={r_m2}");
     }

@@ -263,28 +263,28 @@
                 <TextBlock Grid.Row="0" Grid.Column="0" Classes="muted" FontSize="10" Text="{l:T ForgeDimRegisterLbl}" VerticalAlignment="Center" />
                 <Border Grid.Row="0" Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
                   <Grid ColumnDefinitions="*,*,*" ColumnSpacing="2">
-                    <ToggleButton Grid.Column="0" Classes="forgeSeg" Content="Low" IsChecked="{Binding RegLow}" />
-                    <ToggleButton Grid.Column="1" Classes="forgeSeg" Content="Mid" IsChecked="{Binding RegMid}" />
-                    <ToggleButton Grid.Column="2" Classes="forgeSeg" Content="High" IsChecked="{Binding RegHigh}" />
+                    <ToggleButton Grid.Column="0" Classes="forgeSeg" Content="{l:T ForgeDimLow}" IsChecked="{Binding RegLow}" />
+                    <ToggleButton Grid.Column="1" Classes="forgeSeg" Content="{l:T ForgeDimMid}" IsChecked="{Binding RegMid}" />
+                    <ToggleButton Grid.Column="2" Classes="forgeSeg" Content="{l:T ForgeDimHigh}" IsChecked="{Binding RegHigh}" />
                   </Grid>
                 </Border>
 
                 <TextBlock Grid.Row="1" Grid.Column="0" Classes="muted" FontSize="10" Text="{l:T ForgeDimDurationLbl}" VerticalAlignment="Center" />
                 <Border Grid.Row="1" Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
                   <Grid ColumnDefinitions="*,*,*" ColumnSpacing="2">
-                    <ToggleButton Grid.Column="0" Classes="forgeSeg" Content="Short" IsChecked="{Binding DurShort}" />
-                    <ToggleButton Grid.Column="1" Classes="forgeSeg" Content="Long" IsChecked="{Binding DurLong}" />
-                    <ToggleButton Grid.Column="2" Classes="forgeSeg" Content="Sust" IsChecked="{Binding DurSustained}" />
+                    <ToggleButton Grid.Column="0" Classes="forgeSeg" Content="{l:T ForgeDimShort}" IsChecked="{Binding DurShort}" />
+                    <ToggleButton Grid.Column="1" Classes="forgeSeg" Content="{l:T ForgeDimLong}" IsChecked="{Binding DurLong}" />
+                    <ToggleButton Grid.Column="2" Classes="forgeSeg" Content="{l:T ForgeDimSust}" IsChecked="{Binding DurSustained}" />
                   </Grid>
                 </Border>
 
                 <TextBlock Grid.Row="2" Grid.Column="0" Classes="muted" FontSize="10" Text="{l:T ForgeDimVelocityLbl}" VerticalAlignment="Center" />
                 <Border Grid.Row="2" Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
                   <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="2" RowSpacing="2">
-                    <ToggleButton Grid.Row="0" Grid.Column="0" Classes="forgeSeg" Content="Soft" IsChecked="{Binding VelSoft}" />
-                    <ToggleButton Grid.Row="0" Grid.Column="1" Classes="forgeSeg" Content="Mid" IsChecked="{Binding VelMid}" />
-                    <ToggleButton Grid.Row="1" Grid.Column="0" Classes="forgeSeg" Content="Hard" IsChecked="{Binding VelHard}" />
-                    <ToggleButton Grid.Row="1" Grid.Column="1" Classes="forgeSeg" Content="Legato" IsChecked="{Binding IncludeLegato}" IsEnabled="{Binding CanToggleDiscoverUnsupported}" />
+                    <ToggleButton Grid.Row="0" Grid.Column="0" Classes="forgeSeg" Content="{l:T ForgeDimSoft}" IsChecked="{Binding VelSoft}" />
+                    <ToggleButton Grid.Row="0" Grid.Column="1" Classes="forgeSeg" Content="{l:T ForgeDimVelMid}" IsChecked="{Binding VelMid}" />
+                    <ToggleButton Grid.Row="1" Grid.Column="0" Classes="forgeSeg" Content="{l:T ForgeDimHard}" IsChecked="{Binding VelHard}" />
+                    <ToggleButton Grid.Row="1" Grid.Column="1" Classes="forgeSeg" Content="{l:T ForgeDimLegato}" IsChecked="{Binding IncludeLegato}" IsEnabled="{Binding CanToggleDiscoverUnsupported}" />
                   </Grid>
                 </Border>
               </Grid>
@@ -330,10 +330,10 @@
 
               <Border Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Classes="segGroup" HorizontalAlignment="Stretch" IsVisible="{Binding ShowOptimizationOptions}">
                 <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="2" RowSpacing="2">
-                  <ToggleButton Grid.Row="0" Grid.Column="0" Classes="forgeSeg" Content="Cross-SID" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
-                  <ToggleButton Grid.Row="0" Grid.Column="1" Classes="forgeSeg" Content="2V/3V (1-SID)" IsChecked="{Binding SameChipMultiVoice}" IsEnabled="{Binding CanStart}"
+                  <ToggleButton Grid.Row="0" Grid.Column="0" Classes="forgeSeg" Content="{l:T ForgeOptCrossSid}" IsChecked="{Binding CrossSid}" IsEnabled="{Binding CanStart}" />
+                  <ToggleButton Grid.Row="0" Grid.Column="1" Classes="forgeSeg" Content="{l:T ForgeOptSameChipMv}" IsChecked="{Binding SameChipMultiVoice}" IsEnabled="{Binding CanStart}"
                                 ToolTip.Tip="{l:T ForgeSameChipMvTip}" />
-                  <ToggleButton Grid.Row="1" Grid.Column="0" Classes="forgeSeg" Content="Compact" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
+                  <ToggleButton Grid.Row="1" Grid.Column="0" Classes="forgeSeg" Content="{l:T ForgeOptCompact}" IsChecked="{Binding Compact}" IsEnabled="{Binding CanStart}" />
                   <ToggleButton Grid.Row="1" Grid.Column="1" Classes="forgeSeg" Content="{l:T ForgeMelodicGhostBtn}" IsChecked="{Binding DetectMelodicGhostHits}" IsEnabled="{Binding CanStart}"
                                 ToolTip.Tip="{l:T ForgeMelodicGhostTip}" />
                 </Grid>
@@ -369,14 +369,14 @@
                           ToolTip.Tip="{l:T ForgeFullBankTip}" />
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendOpen}" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#C084FC" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendActive}" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#10B981" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendVeryClose}" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#84CC16" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendGood}" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendCompromise}" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#F2555A" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendWeak}" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#38BDF8" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendAlias}" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="Transparent" BorderBrush="#C084FC" BorderThickness="1.2" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendInFilter}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierOpenBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendOpen}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierActiveBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendActive}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierVeryCloseBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendVeryClose}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierGoodBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendGood}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierCompromiseBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendCompromise}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource ErrorBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendWeak}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierAliasBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendAlias}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="Transparent" BorderBrush="{DynamicResource TierActiveBrush}" BorderThickness="1.2" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendInFilter}" /></StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9" Foreground="{DynamicResource TextPrimaryBrush}" Text="▲" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendImproved}" /></StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="2"><TextBlock FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="✓" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeLegendUnchanged}" /></StackPanel>
                 </StackPanel>
@@ -419,10 +419,10 @@
                       <StackPanel Spacing="1">
                         <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Text="{Binding Kind}" />
                         <StackPanel Orientation="Horizontal" Spacing="6">
-                          <TextBlock Classes="mono" FontSize="9" Foreground="#38BDF8" VerticalAlignment="Center" Text="{Binding NewCount, StringFormat={}+{0}}" ToolTip.Tip="{l:T ForgeAuditTierNewTip}" />
-                          <TextBlock Classes="mono" FontSize="9" Foreground="#10B981" VerticalAlignment="Center" Text="{Binding ImprovedCount, StringFormat={}▲{0}}" ToolTip.Tip="{l:T ForgeAuditTierImprovedTip}" />
-                          <TextBlock Classes="mono" FontSize="9" Foreground="#2DD4BF" VerticalAlignment="Center" Text="{Binding InheritedCount, StringFormat={}→{0}}" ToolTip.Tip="{l:T ForgeAuditTierInheritedTip}" />
-                          <TextBlock Classes="mono" FontSize="9" Foreground="#F59E0B" VerticalAlignment="Center" Text="{Binding PrunedCount, StringFormat={}×{0}}" ToolTip.Tip="{l:T ForgeAuditTierPrunedTip}" />
+                          <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TierAliasBrush}" VerticalAlignment="Center" Text="{Binding NewCount, StringFormat={}+{0}}" ToolTip.Tip="{l:T ForgeAuditTierNewTip}" />
+                          <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TierVeryCloseBrush}" VerticalAlignment="Center" Text="{Binding ImprovedCount, StringFormat={}▲{0}}" ToolTip.Tip="{l:T ForgeAuditTierImprovedTip}" />
+                          <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TierInheritedBrush}" VerticalAlignment="Center" Text="{Binding InheritedCount, StringFormat={}→{0}}" ToolTip.Tip="{l:T ForgeAuditTierInheritedTip}" />
+                          <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource StagePolishBrush}" VerticalAlignment="Center" Text="{Binding PrunedCount, StringFormat={}×{0}}" ToolTip.Tip="{l:T ForgeAuditTierPrunedTip}" />
                         </StackPanel>
                       </StackPanel>
                     </Border>
@@ -447,7 +447,7 @@
                                           IsVisible="{Binding HasEvents}"
                                           Content="{Binding ExpandChevron}" Command="{Binding ToggleExpandedCommand}" />
                                 </Panel>
-                                <Border Grid.Column="1" Background="#1E293B" CornerRadius="3" Padding="6,1" VerticalAlignment="Center"
+                                <Border Grid.Column="1" Background="{DynamicResource BadgeSurfaceBrush}" CornerRadius="3" Padding="6,1" VerticalAlignment="Center"
                                         ToolTip.Tip="{l:T ForgeAuditWorkerBadgeTip}">
                                   <TextBlock Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding BadgeForeground}" Text="{Binding BadgeText}" />
                                 </Border>
@@ -458,7 +458,7 @@
                                              IsVisible="{Binding !ShowLiveTelemetry}" />
                                 </Panel>
                                 <Panel Grid.Column="3" VerticalAlignment="Center">
-                                  <TextBlock Classes="mono" FontSize="9.5" Foreground="#A78BFA" Text="{Binding Worker.StageText}"
+                                  <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource StageFunnelBrush}" Text="{Binding Worker.StageText}"
                                              ToolTip.Tip="{l:T ForgeAuditStageTip}"
                                              IsVisible="{Binding ShowLiveTelemetry}" />
                                   <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding !ShowLiveTelemetry}">
@@ -599,10 +599,10 @@
                             Command="{Binding CycleDiscoverSortCommand}" />
                   </StackPanel>
                   <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#10B981" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeDiscoverLegendFull}" /></StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#84CC16" /><TextBlock Classes="muted" FontSize="9.5" Text="≥50 %" /></StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#FACC15" /><TextBlock Classes="muted" FontSize="9.5" Text="1–49 %" /></StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="#343F54" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeDiscoverLegendEmpty}" /></StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierVeryCloseBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeDiscoverLegendFull}" /></StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierGoodBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="≥50 %" /></StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierCompromiseBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="1–49 %" /></StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="8" CornerRadius="1.5" Background="{DynamicResource TierOpenBrush}" /><TextBlock Classes="muted" FontSize="9.5" Text="{l:T ForgeDiscoverLegendEmpty}" /></StackPanel>
                   </StackPanel>
                 </FlexPanel>
                 <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding DiscoverBucketSummaryText}" TextWrapping="Wrap" />
@@ -627,9 +627,9 @@
                                   BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1">
                             <StackPanel Spacing="3">
                               <DockPanel>
-                                <Border DockPanel.Dock="Right" Padding="4,0" Margin="4,0,0,0" CornerRadius="2" Background="#1E293B"
+                                <Border DockPanel.Dock="Right" Padding="4,0" Margin="4,0,0,0" CornerRadius="2" Background="{DynamicResource BadgeSurfaceBrush}"
                                         IsVisible="{Binding HasBadge}" VerticalAlignment="Center">
-                                  <TextBlock Classes="mono" FontSize="8.5" Foreground="#38BDF8" Text="{Binding BadgeText}" />
+                                  <TextBlock Classes="mono" FontSize="8.5" Foreground="{DynamicResource TierAliasBrush}" Text="{Binding BadgeText}" />
                                 </Border>
                                 <TextBlock FontSize="10.5" FontWeight="SemiBold" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
                               </DockPanel>
@@ -692,11 +692,11 @@
                               <Grid ColumnDefinitions="34,115,54,*,95,120,58" ColumnSpacing="6">
                                 <TextBlock Grid.Column="0" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding Rank, StringFormat={}#{0}}" />
                                 <TextBlock Grid.Column="1" Classes="mono" FontSize="9.5" Text="{Binding CellLabel}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Column="2" Classes="mono" FontSize="9.5" Foreground="#10B981" Text="{Binding Score, StringFormat={}★{0:F3}}" />
+                                <TextBlock Grid.Column="2" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TierVeryCloseBrush}" Text="{Binding Score, StringFormat={}★{0:F3}}" />
                                 <TextBlock Grid.Column="3" Classes="mono" FontSize="9.5" MinWidth="60" Text="{Binding WaveText}" TextTrimming="CharacterEllipsis" />
                                 <TextBlock Grid.Column="4" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding AdsrText}" />
                                 <TextBlock Grid.Column="5" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" Text="{Binding FilterText}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Grid.Column="6" Classes="mono" FontSize="9.5" Foreground="#38BDF8" Text="{Binding RingModText}" />
+                                <TextBlock Grid.Column="6" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TierAliasBrush}" Text="{Binding RingModText}" />
                               </Grid>
                             </Border>
                           </DataTemplate>
@@ -737,10 +737,10 @@
               <DockPanel>
                 <TextBlock DockPanel.Dock="Left" Classes="section" Text="{l:T ForgeActiveWorkersTitle}" VerticalAlignment="Center" />
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#38BDF8" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Sweep" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#A78BFA" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Funnel" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#F59E0B" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Polish" /></StackPanel>
-                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="Multi-V" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="{DynamicResource TierAliasBrush}" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeStageSweep}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="{DynamicResource StageFunnelBrush}" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeStageFunnel}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="{DynamicResource StagePolishBrush}" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeStagePolish}" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="3"><Border Width="8" Height="4" CornerRadius="1.5" Background="{DynamicResource TierVeryCloseBrush}" VerticalAlignment="Center" /><TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeStageMultiV}" /></StackPanel>
                 </StackPanel>
               </DockPanel>
               <StackPanel Spacing="6" IsVisible="{Binding ShowAutoTrainerStats}">
@@ -752,12 +752,12 @@
                     <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="3">
                       <DockPanel Grid.Row="0">
                         <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="9" Text="{l:T ForgeAutoTrainerMeanTrendLbl}" />
-                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9" Foreground="#10B981" Text="{Binding AutoTrainerMedianRangeText}" HorizontalAlignment="Right" />
+                        <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9" Foreground="{DynamicResource TierVeryCloseBrush}" Text="{Binding AutoTrainerMedianRangeText}" HorizontalAlignment="Right" />
                       </DockPanel>
                       <Border Grid.Row="1" Background="{DynamicResource BgControlBrush}" CornerRadius="3" Padding="4,3" MinHeight="38">
                         <Viewbox Stretch="Fill">
                           <Canvas Width="174" Height="32" ClipToBounds="True">
-                            <Polyline Points="{Binding AutoTrainerMedianPoints}" Stroke="#10B981" StrokeThickness="1.6" />
+                            <Polyline Points="{Binding AutoTrainerMedianPoints}" Stroke="{DynamicResource TierVeryCloseBrush}" StrokeThickness="1.6" />
                           </Canvas>
                         </Viewbox>
                       </Border>
@@ -765,7 +765,7 @@
                         <TextBlock DockPanel.Dock="Left" Classes="muted" FontSize="9" Text="{l:T ForgeAutoTrainerHitRateLbl}" />
                         <TextBlock DockPanel.Dock="Right" Classes="mono muted" FontSize="9" Text="{Binding AutoTrainerHitRateText}" HorizontalAlignment="Right" />
                       </DockPanel>
-                      <ProgressBar Grid.Row="3" Minimum="0" Maximum="100" Value="{Binding AutoTrainerHitRatePct}" MinWidth="0" HorizontalAlignment="Stretch" Height="4" Foreground="#10B981" />
+                      <ProgressBar Grid.Row="3" Minimum="0" Maximum="100" Value="{Binding AutoTrainerHitRatePct}" MinWidth="0" HorizontalAlignment="Stretch" Height="4" Foreground="{DynamicResource TierVeryCloseBrush}" />
                     </Grid>
                   </Border>
 
@@ -780,7 +780,7 @@
                                 <Button Grid.Column="0" Classes="ghost dense" Padding="3,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                         Tag="{Binding}" Click="OnSummaryCellClick">
                                   <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="#10B981" Text="{Binding LossText}" Margin="6,0,0,0" />
+                                    <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TierVeryCloseBrush}" Text="{Binding LossText}" Margin="6,0,0,0" />
                                     <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
                                   </DockPanel>
                                 </Button>
@@ -809,7 +809,7 @@
                                 <Button Grid.Column="0" Classes="ghost dense" Padding="3,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                         Tag="{Binding}" Click="OnSummaryCellClick">
                                   <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="#38BDF8" Text="{Binding LossText}" Margin="6,0,0,0" />
+                                    <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TierAliasBrush}" Text="{Binding LossText}" Margin="6,0,0,0" />
                                     <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
                                   </DockPanel>
                                 </Button>
@@ -900,10 +900,10 @@
                   <StackPanel Spacing="3">
                     <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeSummaryQualDistLbl}" />
                     <StackPanel Orientation="Horizontal" Spacing="7">
-                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendVeryClose}"><Border Width="7" Height="7" CornerRadius="1.5" Background="#10B981" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding VeryCloseCount}" /></StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendGood}"><Border Width="7" Height="7" CornerRadius="1.5" Background="#84CC16" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding GoodCount}" /></StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendCompromise}"><Border Width="7" Height="7" CornerRadius="1.5" Background="#FACC15" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding CompromiseCount}" /></StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendWeak}"><Border Width="7" Height="7" CornerRadius="1.5" Background="#F2555A" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding WeakCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendVeryClose}"><Border Width="7" Height="7" CornerRadius="1.5" Background="{DynamicResource TierVeryCloseBrush}" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding VeryCloseCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendGood}"><Border Width="7" Height="7" CornerRadius="1.5" Background="{DynamicResource TierGoodBrush}" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding GoodCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendCompromise}"><Border Width="7" Height="7" CornerRadius="1.5" Background="{DynamicResource TierCompromiseBrush}" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding CompromiseCount}" /></StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="3" ToolTip.Tip="{l:T ForgeLegendWeak}"><Border Width="7" Height="7" CornerRadius="1.5" Background="{DynamicResource ErrorBrush}" VerticalAlignment="Center" /><TextBlock Classes="mono" FontSize="10.5" Text="{Binding WeakCount}" /></StackPanel>
                     </StackPanel>
                     <TextBlock Classes="muted" FontSize="9" Text="{l:T ForgeSummaryQualLegend}" />
                   </StackPanel>
@@ -927,7 +927,7 @@
                           <Button Classes="ghost dense" Padding="4,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                   Tag="{Binding}" Click="OnSummaryCellClick">
                             <DockPanel>
-                              <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="#10B981" Text="{Binding LossText}" Margin="8,0,0,0" />
+                              <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TierVeryCloseBrush}" Text="{Binding LossText}" Margin="8,0,0,0" />
                               <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
                             </DockPanel>
                           </Button>
@@ -946,7 +946,7 @@
                           <Button Classes="ghost dense" Padding="4,1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                   Tag="{Binding}" Click="OnSummaryCellClick">
                             <DockPanel>
-                              <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="#F2555A" Text="{Binding LossText}" Margin="8,0,0,0" />
+                              <TextBlock DockPanel.Dock="Right" Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource ErrorBrush}" Text="{Binding LossText}" Margin="8,0,0,0" />
                               <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextPrimaryBrush}" Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
                             </DockPanel>
                           </Button>

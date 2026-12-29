@@ -58,8 +58,8 @@ impl DrumBinTables {
 
         let (b_30_0, b_30_1) = scan_bin_range(n_bins, df, |f| f >= 30.0 && f <= max_freq);
         let (b_mh_0, b_mh_1) = scan_bin_range(n_bins, df, |f| f >= 400.0 && f <= mh_max_freq);
-        let (b_lo_0, b_lo_1) = scan_bin_range(n_bins, df, |f| f >= 25.0 && f < 250.0);
-        let (b_mid_0, b_mid_1) = scan_bin_range(n_bins, df, |f| f >= 250.0 && f < 2000.0);
+        let (b_lo_0, b_lo_1) = scan_bin_range(n_bins, df, |f| (25.0..250.0).contains(&f));
+        let (b_mid_0, b_mid_1) = scan_bin_range(n_bins, df, |f| (250.0..2000.0).contains(&f));
         let (b_hi_0, b_hi_1) = scan_bin_range(n_bins, df, |f| f >= 2000.0 && f <= max_freq);
         let (b_chat_hf_0, b_chat_hf_1) =
             scan_bin_range(n_bins, df, |f| f >= 1500.0 && f <= max_freq);
@@ -90,7 +90,7 @@ impl DrumBinTables {
         }
 
         let mut log48_maps = [Log48Map::Empty; FINE_SPEC_BINS];
-        for bi in 0..FINE_SPEC_BINS {
+        for (bi, slot) in log48_maps.iter_mut().enumerate() {
             let (f_lo, f_mid, f_hi) = log48_bin_bounds(bi);
             if f_lo > max_freq {
                 continue;
@@ -107,14 +107,14 @@ impl DrumBinTables {
                     }
                 }
                 if cnt > 0 {
-                    log48_maps[bi] = Log48Map::Range(b0, eff_b1, 1.0 / (cnt as f32));
+                    *slot = Log48Map::Range(b0, eff_b1, 1.0 / (cnt as f32));
                 }
             } else {
                 let b_f = (f_mid / df).clamp(0.0, (n_bins.saturating_sub(1)) as f64);
                 let lo_idx = (b_f.floor() as usize).min(n_bins.saturating_sub(1));
                 let hi_idx = (lo_idx + 1).min(n_bins.saturating_sub(1));
                 let frac = (b_f - lo_idx as f64) as f32;
-                log48_maps[bi] = Log48Map::Interp(lo_idx, hi_idx, frac);
+                *slot = Log48Map::Interp(lo_idx, hi_idx, frac);
             }
         }
 
@@ -494,8 +494,8 @@ pub fn compute_drum_diff_compass(ref_wav: &[f32], cand_wav: &[f32], sr: u32) -> 
     let mut tail_cnt = 0usize;
 
     let mut f_mids = [0.0f32; FINE_SPEC_BINS];
-    for bi in 0..FINE_SPEC_BINS {
-        f_mids[bi] = log48_bin_bounds(bi).1 as f32;
+    for (bi, slot) in f_mids.iter_mut().enumerate() {
+        *slot = log48_bin_bounds(bi).1 as f32;
     }
 
     for t in 0..8 {
@@ -592,9 +592,9 @@ pub fn compute_drum_diff_compass(ref_wav: &[f32], cand_wav: &[f32], sr: u32) -> 
             let t1 = (t + 1).min(7);
             let b0 = bi.saturating_sub(1);
             let b1 = (bi + 1).min(FINE_SPEC_BINS - 1);
-            for tt in t..=t1 {
-                for bb in b0..=b1 {
-                    box_sum += deficit[tt][bb];
+            for row_def in &deficit[t..=t1] {
+                for &val in &row_def[b0..=b1] {
+                    box_sum += val;
                 }
             }
             if box_sum > best_box {
@@ -708,8 +708,8 @@ fn window_spec_stats_tls(
             max_db = db;
         }
     }
-    for bi in 0..24 {
-        erb_db[bi] = (erb_db[bi] - max_db).clamp(-48.0, 0.0);
+    for val in &mut erb_db {
+        *val = (*val - max_db).clamp(-48.0, 0.0);
     }
 
     let mut tot_p = 0.0f64;
@@ -782,7 +782,7 @@ fn compute_chatter_metrics_tls(plans: &mut DrumFftPlans, w_norm: &[f32], sr: u32
 
     plans.chatter_rms.resize(n_frames, 0.0);
     let mut max_rms = 0.0f32;
-    for fi in 0..n_frames {
+    for (fi, dst) in plans.chatter_rms.iter_mut().take(n_frames).enumerate() {
         let s0 = fi * hop10;
         let s1 = s0 + hop10;
         let mut sum_sq = 0.0f32;
@@ -790,7 +790,7 @@ fn compute_chatter_metrics_tls(plans: &mut DrumFftPlans, w_norm: &[f32], sr: u32
             sum_sq += v * v;
         }
         let r = (sum_sq / (hop10 as f32) + 1e-12).sqrt();
-        plans.chatter_rms[fi] = r;
+        *dst = r;
         if r > max_rms {
             max_rms = r;
         }
@@ -947,7 +947,7 @@ fn compute_hf5_metrics_tls(plans: &mut DrumFftPlans, w_norm: &[f32], sr: u32) ->
 
     let mut rms = [0.0f32; DRUM_MAX_HF5_FRAMES];
     let mut max_rms = 0.0f32;
-    for fi in 0..n_frames {
+    for (fi, dst) in rms.iter_mut().take(n_frames).enumerate() {
         let s0 = fi * hop5;
         let s1 = s0 + hop5;
         let mut sum_sq = 0.0f32;
@@ -955,7 +955,7 @@ fn compute_hf5_metrics_tls(plans: &mut DrumFftPlans, w_norm: &[f32], sr: u32) ->
             sum_sq += v * v;
         }
         let r = (sum_sq / (hop5 as f32) + 1e-12).sqrt();
-        rms[fi] = r;
+        *dst = r;
         if r > max_rms {
             max_rms = r;
         }
@@ -1326,7 +1326,7 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
         let hop = ((0.020 * sr as f64).round() as usize).max(1);
         let mut env_curve = [0.0f32; 20];
         let mut env_max = 0.0f32;
-        for fi in 0..20 {
+        for (fi, dst) in env_curve.iter_mut().enumerate() {
             let s0 = fi * hop;
             let s1 = (s0 + hop).min(n);
             if s1 > s0 {
@@ -1335,7 +1335,7 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
                     sum_sq += v * v;
                 }
                 let r = (sum_sq / ((s1 - s0) as f32) + 1e-10).sqrt();
-                env_curve[fi] = r;
+                *dst = r;
                 if r > env_max {
                     env_max = r;
                 }
@@ -1355,7 +1355,7 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
             let hop_far = ((0.200 * sr as f64).round() as usize).max(1);
             let start_far = (0.400 * sr as f64).round() as usize;
             let mut ft = [0.0f32; 6];
-            for fi in 0..6 {
+            for (fi, dst) in ft.iter_mut().enumerate() {
                 let s0 = start_far + fi * hop_far;
                 let s1 = (s0 + hop_far).min(n);
                 if s1 > s0 {
@@ -1364,7 +1364,7 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
                         sum_sq += v * v;
                     }
                     let r = (sum_sq / ((s1 - s0) as f32) + 1e-10).sqrt();
-                    ft[fi] = if env_max > 1e-6 { r / env_max } else { r };
+                    *dst = if env_max > 1e-6 { r / env_max } else { r };
                 }
             }
             Some(ft)
@@ -1407,8 +1407,8 @@ pub fn compute_drum_audio_features(wav: &[f32], sr: u32) -> DrumAudioFeatures {
                 fine_max_db = db;
             }
         }
-        for bi in 0..FINE_SPEC_BINS {
-            fine_spec_db[bi] = (fine_spec_db[bi] - fine_max_db).clamp(-48.0, 0.0);
+        for val in &mut fine_spec_db {
+            *val = (*val - fine_max_db).clamp(-48.0, 0.0);
         }
 
         DrumAudioFeatures {
@@ -1569,8 +1569,7 @@ pub(crate) fn compute_drum_tonal_noise_pen(ref_flat_b: f32, g: &SidGenome) -> f3
     let n = (g.wt_len as usize).min(16);
     let mut last_w = None;
     let mut any_noise = false;
-    for i in 0..n {
-        let wb = g.wt_wave[i];
+    for &wb in &g.wt_wave[..n] {
         if (0x10..0xF0).contains(&wb) {
             let w = wb & 0xF0;
             last_w = Some(w);
@@ -1584,8 +1583,7 @@ pub(crate) fn compute_drum_tonal_noise_pen(ref_flat_b: f32, g: &SidGenome) -> f3
         let loop_start = g.wt_loop as usize;
         let mut n_loop = 0usize;
         let mut n_tonal = 0usize;
-        for i in loop_start..n {
-            let wb = g.wt_wave[i];
+        for &wb in &g.wt_wave[loop_start..n] {
             if (0x10..0xF0).contains(&wb) {
                 n_loop += 1;
                 if (wb & 0xF0) != 0x80 {
@@ -1938,10 +1936,7 @@ pub(super) fn eval_drum_at_gate(
     let aa_decim = renderer.sr >= 44100;
     let (dry, n_frames, has_t0, _) = renderer.synthesize_prefilter_dry_with_len_ex(
         g,
-        eff_pitch,
-        gate_sec,
-        1.0,
-        1,
+        crate::sid_model::SynthNoteParams::new(eff_pitch, gate_sec, 1.0, 1),
         true,
         aa_decim,
         Some(target_sec + 0.025),
@@ -1980,8 +1975,7 @@ pub(super) fn drum_dual_gate_identical(g: &SidGenome, gate_long: f64, gate_short
         return false;
     }
     let n = (g.wt_len as usize).min(16);
-    for i in 0..n {
-        let w = g.wt_wave[i];
+    for &w in &g.wt_wave[..n] {
         if w == 0xF5 || w == 0xF6 {
             return false;
         }
@@ -2146,7 +2140,7 @@ pub(super) fn eval_drum_cands(
                                     cfg_s,
                                 ) {
                                     for (idx, ls) in
-                                        need_short_idx.into_iter().zip(losses_s.into_iter())
+                                        need_short_idx.into_iter().zip(losses_s)
                                     {
                                         losses_l[idx] = DRUM_GATE_LONG_W * losses_l[idx]
                                             + DRUM_GATE_SHORT_W * ls;
@@ -2197,7 +2191,7 @@ pub(super) fn eval_drum_cands(
                             };
                             if let Ok((wavs_s, _, _)) = cuda.render_fused_batch(&jobs_short, cfg_s) {
                                 let mut mapped = vec![None; cands.len()];
-                                for (idx, w) in need_short_idx.into_iter().zip(wavs_s.into_iter()) {
+                                for (idx, w) in need_short_idx.into_iter().zip(wavs_s) {
                                     mapped[idx] = Some(w);
                                 }
                                 short_wavs_opt = Some(mapped);
@@ -2247,7 +2241,7 @@ pub(super) fn eval_drum_cands(
                             } else {
                                 wavs_l
                                     .into_iter()
-                                    .zip(short_wavs.into_iter())
+                                    .zip(short_wavs)
                                     .enumerate()
                                     .map(score_pair)
                                     .collect()

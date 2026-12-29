@@ -2,20 +2,19 @@ use crate::sid_model::{
     SidGenome, ERB_BAND_EDGES, PAL_FPS, RAW_ERB_EAR_WEIGHTS, RAW_SHORT_BAND_WEIGHTS,
     SHORT_BAND_EDGES, SID_ATT_MS_TBL, midi_pitch_to_hz,
 };
-use once_cell::sync::Lazy;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::PI;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub const RESID_PATCH_FLAG_IS_REF: u32 = 0x01;
 pub const RESID_PATCH_FLAG_PITCH_STATIC: u32 = 0x02;
 pub const RESID_PATCH_FLAG_SKIP_TICK_FLUX: u32 = 0x04;
 pub const RESID_PATCH_FLAG_FAST_F1: u32 = 0x08;
 
-pub(super) static EARLY_PITCH_RATIO_LUT: Lazy<[f64; 73]> = Lazy::new(|| {
+pub(super) static EARLY_PITCH_RATIO_LUT: LazyLock<[f64; 73]> = LazyLock::new(|| {
     std::array::from_fn(|idx| {
         let q = -24 + idx as i32;
         2.0f64.powf((q as f64) * 0.5 / 12.0)

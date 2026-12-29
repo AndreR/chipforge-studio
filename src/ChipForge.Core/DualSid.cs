@@ -113,6 +113,19 @@ public static class DualSid
             dst.Add(0x00);
     }
 
+    /// <summary>Return true when <paramref name="chipModel"/> denotes a MOS 6581 chip.</summary>
+    public static bool Is6581(string? chipModel) =>
+        !string.IsNullOrWhiteSpace(chipModel) && chipModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Return true when <paramref name="chipModel"/> is <see cref="SidChipModel.Mos6581"/>.</summary>
+    public static bool Is6581(SidChipModel chipModel) => chipModel == SidChipModel.Mos6581;
+
+    /// <summary>Normalize a chip model string to canonical <c>"6581"</c> or <c>"8580"</c>.</summary>
+    public static string NormalizeChipModel(string? chipModel) => Is6581(chipModel) ? "6581" : "8580";
+
+    /// <summary>Map a chip model string (normalized via <see cref="Is6581(string?)"/>) to <see cref="SidChipModel"/>.</summary>
+    public static SidChipModel ToSidChipModel(string? chipModel) => Is6581(chipModel) ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
+
     /// <summary>
     /// Resolve per-chip MOS SID chip models ("6581" or "8580") for 1..3 chips.
     /// </summary>

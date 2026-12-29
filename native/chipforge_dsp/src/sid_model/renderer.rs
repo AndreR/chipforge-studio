@@ -7,6 +7,44 @@ use crate::resid_fp::{
     chip_tables, ButterworthLp4, ExternalFilterFp, FilterFp, SidFpSingleVoice, PAL_CLOCK_HZ,
 };
 
+#[derive(Clone, Copy, Debug)]
+pub struct SynthNoteParams {
+    pub midi_pitch: i32,
+    pub gate_sec: f64,
+    pub velocity_dyn: f64,
+    pub voices_mode: i32,
+}
+
+impl SynthNoteParams {
+    pub const fn new(
+        midi_pitch: i32,
+        gate_sec: f64,
+        velocity_dyn: f64,
+        voices_mode: i32,
+    ) -> Self {
+        Self {
+            midi_pitch,
+            gate_sec,
+            velocity_dyn,
+            voices_mode,
+        }
+    }
+}
+
+struct FilterFrameArrays<'a> {
+    cut: &'a [u8],
+    res: &'a [u8],
+    fmode: &'a [u8],
+}
+
+struct VoiceFrameArrays<'a> {
+    ctrl: &'a [u8],
+    freq: &'a [u16],
+    pw: &'a [u16],
+    ad: &'a [u8],
+    sr: &'a [u8],
+}
+
 pub struct FastGt2SidRenderer {
     pub sr: u32,
     pub is_6581: bool,
@@ -122,8 +160,8 @@ impl FastGt2SidRenderer {
             let env_step = fs.filt_env_step as i32;
             let sweep_n = (fs.filt_env_ticks as usize).clamp(1, 127).min(n_frames);
             let mut frame_cut = vec![f_cut; n_frames];
-            for f in 0..sweep_n {
-                frame_cut[f] = (env_start + (f as i32) * env_step).clamp(0, 255) as u8;
+            for (f, dst) in frame_cut.iter_mut().take(sweep_n).enumerate() {
+                *dst = (env_start + (f as i32) * env_step).clamp(0, 255) as u8;
             }
             return (frame_cut, vec![f_res; n_frames], vec![f_mode; n_frames]);
         }
@@ -170,11 +208,14 @@ impl FastGt2SidRenderer {
         dry_out: &[f32],
         voice_is_filtered: bool,
         voice_bit: u8,
-        frame_cut: &[u8],
-        frame_res: &[u8],
-        frame_fmode: &[u8],
+        frames: FilterFrameArrays<'_>,
         aa_decimation: bool,
     ) -> Vec<f32> {
+        let FilterFrameArrays {
+            cut: frame_cut,
+            res: frame_res,
+            fmode: frame_fmode,
+        } = frames;
         let n = dry_out.len();
         if n == 0 {
             return Vec::new();
@@ -348,7 +389,7 @@ impl FastGt2SidRenderer {
             if k > 2 { dry_voices[2].1 * inv_gain_sum * FULL_SCALE } else { 0.0 },
         ];
         let v_mask_active = voice_filt_mask & ((1u8 << k) - 1);
-        let has_filter = shared_filter.map_or(false, |f| f.filt_enabled != 0) && v_mask_active != 0;
+        let has_filter = shared_filter.is_some_and(|f| f.filt_enabled != 0) && v_mask_active != 0;
 
         let (frame_cut, frame_res, frame_fmode) = if has_filter {
             self.compute_filter_frames_raw(shared_filter, n_frames.max(1), midi_pitch)
@@ -446,11 +487,7 @@ impl FastGt2SidRenderer {
     /// Cycle-accurate reSID-fp dry synthesis from per-frame GT2 SID registers.
     fn synthesize_resid_fp_dry_from_frames(
         &self,
-        frame_ctrl: &[u8],
-        frame_freq: &[u16],
-        frame_pw: &[u16],
-        frame_ad: &[u8],
-        frame_sr: &[u8],
+        frames: VoiceFrameArrays<'_>,
         n_samples: usize,
         spf: usize,
         voices_mode: i32,
@@ -461,11 +498,11 @@ impl FastGt2SidRenderer {
         Self::synthesize_resid_fp_dry_from_frames_ex_inner(
             self.is_6581,
             self.sr,
-            frame_ctrl,
-            frame_freq,
-            frame_pw,
-            frame_ad,
-            frame_sr,
+            frames.ctrl,
+            frames.freq,
+            frames.pw,
+            frames.ad,
+            frames.sr,
             n_samples,
             spf,
             voices_mode,
@@ -561,7 +598,7 @@ impl FastGt2SidRenderer {
             }
 
             let n_end = (idx + spf).min(n_samples);
-            for sample_idx in idx..n_end {
+            for dst in &mut dry_out[idx..n_end] {
                 let (mut s, ep) = sid.render_sample_dry(need_mod);
                 if ep > env_peak {
                     env_peak = ep;
@@ -575,7 +612,7 @@ impl FastGt2SidRenderer {
                         s = 0.70 * s + 0.30 * v2;
                     }
                 }
-                dry_out[sample_idx] = s;
+                *dst = s;
             }
             idx = n_end;
         }
@@ -593,10 +630,7 @@ impl FastGt2SidRenderer {
     ) -> (Vec<f32>, usize, bool, f32) {
         self.synthesize_prefilter_dry_ex(
             genome,
-            midi_pitch,
-            gate_sec,
-            velocity_dyn,
-            voices_mode,
+            SynthNoteParams::new(midi_pitch, gate_sec, velocity_dyn, voices_mode),
             trim_test_f0,
             false,
         )
@@ -605,19 +639,16 @@ impl FastGt2SidRenderer {
     pub fn synthesize_prefilter_dry_ex(
         &self,
         genome: &SidGenome,
-        midi_pitch: i32,
-        gate_sec: f64,
-        velocity_dyn: f64,
-        voices_mode: i32,
+        note: SynthNoteParams,
         trim_test_f0: bool,
         aa_decimation: bool,
     ) -> (Vec<f32>, usize, bool, f32) {
         self.synthesize_prefilter_dry_detuned_ex(
             genome,
-            midi_pitch,
-            gate_sec,
-            velocity_dyn,
-            voices_mode,
+            note.midi_pitch,
+            note.gate_sec,
+            note.velocity_dyn,
+            note.voices_mode,
             trim_test_f0,
             0.0,
             aa_decimation,
@@ -652,20 +683,17 @@ impl FastGt2SidRenderer {
     pub fn synthesize_prefilter_dry_with_len_ex(
         &self,
         genome: &SidGenome,
-        midi_pitch: i32,
-        gate_sec: f64,
-        velocity_dyn: f64,
-        voices_mode: i32,
+        note: SynthNoteParams,
         trim_test_f0: bool,
         aa_decimation: bool,
         min_total_sec: Option<f64>,
     ) -> (Vec<f32>, usize, bool, f32) {
         self.synthesize_prefilter_dry_with_len_detuned_ex(
             genome,
-            midi_pitch,
-            gate_sec,
-            velocity_dyn,
-            voices_mode,
+            note.midi_pitch,
+            note.gate_sec,
+            note.velocity_dyn,
+            note.voices_mode,
             trim_test_f0,
             0.0,
             aa_decimation,
@@ -1044,9 +1072,11 @@ impl FastGt2SidRenderer {
             dry_out,
             voice_is_filtered,
             voice_bit,
-            &frame_cut,
-            &frame_res,
-            &frame_fmode,
+            FilterFrameArrays {
+                cut: &frame_cut,
+                res: &frame_res,
+                fmode: &frame_fmode,
+            },
             aa_decimation,
         );
 
@@ -1255,11 +1285,13 @@ impl FastGt2SidRenderer {
         }
 
         let (mut dry_full, _) = self.synthesize_resid_fp_dry_from_frames(
-            &frame_ctrl,
-            &frame_freq,
-            &frame_pw,
-            &frame_ad,
-            &frame_sr,
+            VoiceFrameArrays {
+                ctrl: &frame_ctrl,
+                freq: &frame_freq,
+                pw: &frame_pw,
+                ad: &frame_ad,
+                sr: &frame_sr,
+            },
             n_samples,
             spf,
             1,
@@ -1310,19 +1342,13 @@ impl FastGt2SidRenderer {
     pub fn synthesize_genome(
         &self,
         genome: &SidGenome,
-        midi_pitch: i32,
-        gate_sec: f64,
-        velocity_dyn: f64,
-        voices_mode: i32,
+        note: SynthNoteParams,
         section_filter: Option<&FilterSpec>,
         trim_test_f0: bool,
     ) -> (Vec<f32>, f32) {
         self.synthesize_genome_ex(
             genome,
-            midi_pitch,
-            gate_sec,
-            velocity_dyn,
-            voices_mode,
+            note,
             section_filter,
             trim_test_f0,
             false,
@@ -1332,20 +1358,17 @@ impl FastGt2SidRenderer {
     pub fn synthesize_genome_ex(
         &self,
         genome: &SidGenome,
-        midi_pitch: i32,
-        gate_sec: f64,
-        velocity_dyn: f64,
-        voices_mode: i32,
+        note: SynthNoteParams,
         section_filter: Option<&FilterSpec>,
         trim_test_f0: bool,
         aa_decimation: bool,
     ) -> (Vec<f32>, f32) {
         self.synthesize_genome_with_len_ex(
             genome,
-            midi_pitch,
-            gate_sec,
-            velocity_dyn,
-            voices_mode,
+            note.midi_pitch,
+            note.gate_sec,
+            note.velocity_dyn,
+            note.voices_mode,
             section_filter,
             trim_test_f0,
             aa_decimation,

@@ -49,6 +49,24 @@ pub struct StatefulSidChip {
     aa_filter: ButterworthLp4,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SidVoiceRegs {
+    pub ctrl: u8,
+    pub freq: u16,
+    pub pw: u16,
+    pub ad: u8,
+    pub sr: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SidSequenceRenderConfig {
+    pub total_sec: f32,
+    pub is_6581: bool,
+    pub multispeed: i32,
+    pub aa_decimation: bool,
+    pub sample_rate: u32,
+}
+
 impl StatefulSidChip {
     pub fn new(is_6581: bool, sample_rate: u32, aa_decimation: bool) -> Self {
         let sr_u32 = sample_rate.max(8000);
@@ -123,16 +141,14 @@ impl StatefulSidChip {
 
     /// Writes hardware SID voice registers ($D400-$D406) using cross-voice modulation `(v_idx + 2) % 3`.
     #[inline]
-    pub fn write_hw_voice(
-        &mut self,
-        v_idx: usize,
-        ctrl: u8,
-        freq: u16,
-        pw: u16,
-        ad: u8,
-        sr: u8,
-        mix_gain: f32,
-    ) {
+    pub fn write_hw_voice(&mut self, v_idx: usize, regs: SidVoiceRegs, mix_gain: f32) {
+        let SidVoiceRegs {
+            ctrl,
+            freq,
+            pw,
+            ad,
+            sr,
+        } = regs;
         let mod_acc = self.voices[(v_idx + 2) % 3].wave.accumulator;
         let pw_masked = pw & 0x0FFE;
         let v = &mut self.voices[v_idx];
@@ -200,8 +216,7 @@ impl StatefulSidChip {
         self.quiescent_filter.write_fc_hi(cut_hi);
         self.quiescent_filter.write_res_filt(res_filt);
         self.quiescent_filter.write_mode_vol(d418);
-        for vi in 0..3 {
-            let vf = &mut self.voice_filters[vi];
+        for vf in &mut self.voice_filters {
             vf.write_fc_lo(fc_lo3);
             vf.write_fc_hi(cut_hi);
             vf.write_res_filt(res_filt);
@@ -229,17 +244,17 @@ impl StatefulSidChip {
     /// derived from `seed` and voice index.
     pub fn set_noise_lfsr_seed(&mut self, seed: u32) {
         let base = if seed == 0 { 0x7F_FFFF } else { seed };
-        for vi in 0..3 {
+        for (vi, voice) in self.voices.iter_mut().enumerate() {
             let mut s = base.wrapping_add((vi as u32).wrapping_mul(0x27_D4EB)) & 0x7F_FFFF;
             if s == 0 {
                 s = 0x5A_5A5A;
             }
-            self.voices[vi].wave.shift_register = s;
+            voice.wave.shift_register = s;
             let mut ms = s ^ 0x3C_3C3C;
             if ms == 0 {
                 ms = 0x3F_FFFF;
             }
-            self.voices[vi].mod_wave.shift_register = ms;
+            voice.mod_wave.shift_register = ms;
         }
     }
 
@@ -255,15 +270,18 @@ impl StatefulSidChip {
     fn write_voice_frame(
         &mut self,
         v_idx: usize,
-        ctrl: u8,
-        freq: u16,
+        regs: SidVoiceRegs,
         mod_freq: u16,
-        pw: u16,
-        ad: u8,
-        sr: u8,
         use_mod: bool,
         mix_gain: f32,
     ) {
+        let SidVoiceRegs {
+            ctrl,
+            freq,
+            pw,
+            ad,
+            sr,
+        } = regs;
         let pw_masked = pw & 0x0FFE;
         let v = &mut self.voices[v_idx];
         v.env.write_attack_decay(ad);
@@ -323,18 +341,18 @@ impl StatefulSidChip {
                     v.wave.clock();
                     msb_risings[vi] = v.wave.msb_rising;
                 }
-                for vi in 0..3 {
+                for (vi, v) in self.voices.iter_mut().enumerate() {
                     let mod_vi = (vi + 2) % 3;
-                    if self.voices[vi].wave.sync && msb_risings[mod_vi] {
-                        self.voices[vi].wave.accumulator = 0;
+                    if v.wave.sync && msb_risings[mod_vi] {
+                        v.wave.accumulator = 0;
                     }
                 }
-                for vi in 0..3 {
+                for (vi, dst) in cur_v.iter_mut().enumerate() {
                     let mod_acc = self.voices[(vi + 2) % 3].wave.accumulator;
                     let v = &mut self.voices[vi];
                     let wave_out = v.wave.output(mod_acc);
                     let raw = wave_out * v.env.output() * v.mix_gain;
-                    cur_v[vi] = raw + vdc;
+                    *dst = raw + vdc;
                     self.last_raw_osc[vi] = if v.wave.waveform != 0 {
                         (wave_out / 2048.0).clamp(-1.0, 1.0)
                     } else if !v.wave.test {
@@ -761,6 +779,8 @@ fn build_sequence_layer_frames(
     note_layers
 }
 
+type RenderedSequenceChips = (Vec<Vec<f32>>, Vec<Vec<i16>>, Vec<u8>, Vec<bool>);
+
 #[allow(clippy::too_many_arguments)]
 fn render_sequence_chips(
     num_chips: usize,
@@ -774,7 +794,7 @@ fn render_sequence_chips(
     layers: &[SequenceLayerSpec],
     assigned: &[AssignedSequenceNote],
     note_layers: &[Vec<NoteLayerFrames>],
-) -> (Vec<Vec<f32>>, Vec<Vec<i16>>, Vec<u8>, Vec<bool>) {
+) -> RenderedSequenceChips {
     let mut chips: Vec<StatefulSidChip> = (0..num_chips)
         .map(|_| StatefulSidChip::new(is_6581, sr, aa_decimation))
         .collect();
@@ -830,16 +850,24 @@ fn render_sequence_chips(
                             layer_idx: 0,
                             unison_role: 0,
                         });
-                        for sv in 1..an.voices_per_chip.min(3) {
-                            chip_slots[tc][sv] = Some(ActiveSlotRef {
+                        for slot in chip_slots[tc]
+                            .iter_mut()
+                            .take(an.voices_per_chip.min(3))
+                            .skip(1)
+                        {
+                            *slot = Some(ActiveSlotRef {
                                 note_idx: n_idx,
                                 layer_idx: 0,
                                 unison_role: 3,
                             });
                         }
                     } else {
-                        for sv in 0..an.voices_per_chip.min(3) {
-                            chip_slots[tc][sv] = Some(ActiveSlotRef {
+                        for (sv, slot) in chip_slots[tc]
+                            .iter_mut()
+                            .take(an.voices_per_chip.min(3))
+                            .enumerate()
+                        {
+                            *slot = Some(ActiveSlotRef {
                                 note_idx: n_idx,
                                 layer_idx: 0,
                                 unison_role: sv as u8,
@@ -877,11 +905,35 @@ fn render_sequence_chips(
                     let end_sv = an.steal_end_f[sv];
                     if tick >= end_sv {
                         chip_slots[c_idx][sv] = None;
-                        chips[c_idx].write_voice_frame(sv, 0x00, 0, 0, 0x0800, 0x00, 0x00, false, 0.0);
+                        chips[c_idx].write_voice_frame(
+                            sv,
+                            SidVoiceRegs {
+                                ctrl: 0x00,
+                                freq: 0,
+                                pw: 0x0800,
+                                ad: 0x00,
+                                sr: 0x00,
+                            },
+                            0,
+                            false,
+                            0.0,
+                        );
                         continue;
                     }
                     if aref.unison_role == 3 {
-                        chips[c_idx].write_voice_frame(sv, 0x00, 0, 0, 0x0800, 0x00, 0x00, false, 0.0);
+                        chips[c_idx].write_voice_frame(
+                            sv,
+                            SidVoiceRegs {
+                                ctrl: 0x00,
+                                freq: 0,
+                                pw: 0x0800,
+                                ad: 0x00,
+                                sr: 0x00,
+                            },
+                            0,
+                            false,
+                            0.0,
+                        );
                         continue;
                     }
                     let nl = &note_layers[aref.note_idx][aref.layer_idx];
@@ -930,13 +982,25 @@ fn render_sequence_chips(
                         }
                     };
 
-                    chips[c_idx].write_voice_frame(sv, v_ctrl, v_freq, v_mod_freq, v_pw, ad, sr_v, v_use_mod, v_gain);
+                    chips[c_idx].write_voice_frame(
+                        sv,
+                        SidVoiceRegs {
+                            ctrl: v_ctrl,
+                            freq: v_freq,
+                            pw: v_pw,
+                            ad,
+                            sr: sr_v,
+                        },
+                        v_mod_freq,
+                        v_use_mod,
+                        v_gain,
+                    );
 
                     if nl.has_filter {
                         let ff_idx = rel_f.min(nl.f_cut.len().saturating_sub(1));
                         if (nl.f_mode[ff_idx] & 0x80) != 0 && (nl.f_mode[ff_idx] & nl.voice_bit) != 0 {
                             filt_mask |= 1u8 << sv;
-                            let replace = best_filt.map_or(true, |bf| an.seq_id >= bf.0);
+                            let replace = best_filt.is_none_or(|bf| an.seq_id >= bf.0);
                             if replace {
                                 best_filt = Some((
                                     an.seq_id,
@@ -964,13 +1028,13 @@ fn render_sequence_chips(
                 voice_bufs[v_base][si] = (vs[0] * 32767.0) as i16;
                 voice_bufs[v_base + 1][si] = (vs[1] * 32767.0) as i16;
                 voice_bufs[v_base + 2][si] = (vs[2] * 32767.0) as i16;
-                for sv in 0..3 {
-                    if chips[c_idx].voices[sv].use_mod {
+                for (sv, voice) in chips[c_idx].voices.iter().enumerate() {
+                    if voice.use_mod {
                         let mod_sv = (sv + 2) % 3;
                         let is_silent_mod = chip_slots[c_idx][mod_sv].is_none()
                             || chip_slots[c_idx][mod_sv].is_some_and(|sr| sr.unison_role == 3);
                         if is_silent_mod {
-                            let mw = chips[c_idx].voices[sv].mod_wave.output(0);
+                            let mw = voice.mod_wave.output(0);
                             let norm_mw = ((mw - 2047.5) / 2047.5).clamp(-1.0, 1.0);
                             voice_bufs[v_base + mod_sv][si] = (norm_mw * 16383.0) as i16;
                         }
@@ -1116,35 +1180,24 @@ pub fn render_sidfont_sequence_stereo(
     tiers: &[SidSequenceTier],
     layers: &[SequenceLayerSpec],
     notes: &[SidSequenceNote],
-    total_sec: f32,
-    is_6581: bool,
-    multispeed: i32,
-    aa_decimation: bool,
-    sample_rate: u32,
+    cfg: SidSequenceRenderConfig,
 ) -> Vec<f32> {
-    render_sidfont_sequence_stereo_with_voices(
-        tiers,
-        layers,
-        notes,
-        total_sec,
-        is_6581,
-        multispeed,
-        aa_decimation,
-        sample_rate,
-    )
-    .0
+    render_sidfont_sequence_stereo_with_voices(tiers, layers, notes, cfg).0
 }
 
 pub fn render_sidfont_sequence_stereo_with_voices(
     tiers: &[SidSequenceTier],
     layers: &[SequenceLayerSpec],
     notes: &[SidSequenceNote],
-    total_sec: f32,
-    is_6581: bool,
-    multispeed: i32,
-    aa_decimation: bool,
-    sample_rate: u32,
+    cfg: SidSequenceRenderConfig,
 ) -> (Vec<f32>, Vec<Vec<i16>>) {
+    let SidSequenceRenderConfig {
+        total_sec,
+        is_6581,
+        multispeed,
+        aa_decimation,
+        sample_rate,
+    } = cfg;
     let sr = sample_rate.max(8000);
     let out_frames = ((total_sec.max(0.05) as f64) * (sr as f64)).round().max(1.0) as usize;
     if tiers.is_empty() || layers.is_empty() || notes.is_empty() {

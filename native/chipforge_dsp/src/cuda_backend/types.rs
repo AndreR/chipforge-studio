@@ -1047,6 +1047,12 @@ pub struct MicroBatchNotePayload {
 }
 
 /// Inputs for multi-dry filter-grid evaluation on GPU.
+/// Tuple of per-frame filter register slices `(cut, res, fmode, voice_filtered)`.
+pub type FilterFrameTuple = (Vec<u8>, Vec<u8>, Vec<u8>, bool);
+
+/// Output of fused CUDA waveform batch synthesis `(wavs, env_peaks, raw_peaks)`.
+pub type FusedBatchWavs = (Vec<Vec<f32>>, Vec<f32>, Vec<f32>);
+
 pub struct MultiDryFilterInputs<'a> {
     pub dry_wavs: &'a [&'a [f32]],
     pub dry_indices: &'a [i32],
@@ -1054,7 +1060,7 @@ pub struct MultiDryFilterInputs<'a> {
     pub trim_f0_per_job: &'a [bool],
     pub midi_pitches: &'a [i32],
     pub gate_secs: &'a [Option<f64>],
-    pub filter_frames: &'a [(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+    pub filter_frames: &'a [FilterFrameTuple],
 }
 
 /// Inputs for Cross-SID layer mix feature/loss evaluation on GPU.
@@ -1078,7 +1084,7 @@ pub struct SharedFilterInputs<'a> {
 pub struct AnalyticFilterGridInputs<'a> {
     pub dry_bank: &'a VramStftBank,
     pub dry_indices: &'a [i32],
-    pub filter_frames: &'a [(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+    pub filter_frames: &'a [FilterFrameTuple],
     pub midi_pitches: &'a [i32],
     pub gate_secs: &'a [Option<f64>],
     pub n_frames: usize,
@@ -1090,7 +1096,7 @@ pub struct DrumFilterGridInputs<'a> {
     pub dry_wavs: &'a [&'a [f32]],
     pub dry_indices: &'a [i32],
     pub trim_f0_per_job: &'a [bool],
-    pub filter_frames: &'a [(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+    pub filter_frames: &'a [FilterFrameTuple],
 }
 
 #[cfg(windows)]

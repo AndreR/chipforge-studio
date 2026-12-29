@@ -572,9 +572,9 @@ pub(super) fn generate_analytical_seeds_ex(
 
     let mut harm_weights = [0.0f32; 16];
     let mut sum_hw = 0.0f32;
-    for i in 0..16 {
+    for (i, slot) in harm_weights.iter_mut().enumerate() {
         let w = 1.0 / ((i + 1) as f32).sqrt();
-        harm_weights[i] = w;
+        *slot = w;
         sum_hw += w;
     }
     let mean_hw = sum_hw / 16.0;
@@ -781,11 +781,11 @@ pub(super) fn generate_analytical_seeds_ex(
     let mut erb_lo = 0.0f32;
     let mut erb_hi = 0.0f32;
     for f in ref_feats {
-        for b in 0..12 {
-            erb_lo += f.sust_erb[b].max(0.0);
+        for &val in &f.sust_erb[..12] {
+            erb_lo += val.max(0.0);
         }
-        for b in 16..24 {
-            erb_hi += f.sust_erb[b].max(0.0);
+        for &val in &f.sust_erb[16..24] {
+            erb_hi += val.max(0.0);
         }
     }
     let hi_ratio = erb_hi / (erb_lo + erb_hi + 1e-6);
@@ -914,7 +914,7 @@ pub fn generate_random_genome(
             0x00
         };
         wt.push((att_w, att_n));
-        let n_stages = rng.random_range(1..=((max_wt_cap - 1) / 2).max(1).min(4));
+        let n_stages = rng.random_range(1..=((max_wt_cap - 1) / 2).clamp(1, 4));
         for st_i in 0..n_stages {
             if wt.len() + 2 <= max_wt_cap && (st_i > 0 || rng.random_bool(0.65)) {
                 let d_t = ((rng.random_range(1..=8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
@@ -1290,9 +1290,9 @@ pub fn mutate_genome_ex(
                     } else {
                         rng.random_range(min_safe_loop..=max_l)
                     };
-                    for r_i in l_idx..wt.len() {
-                        if (0x10..0xF0).contains(&wt[r_i].0) && wt[r_i].1 == 0x00 && r_i > 0 {
-                            wt[r_i].1 = 0x80;
+                    for (r_i, row) in wt.iter_mut().enumerate().skip(l_idx) {
+                        if (0x10..0xF0).contains(&row.0) && row.1 == 0x00 && r_i > 0 {
+                            row.1 = 0x80;
                         }
                     }
                     new_wt_loop = l_idx as i8;
@@ -1409,7 +1409,7 @@ pub fn mutate_genome_ex(
                 let include_setad = max_wt_cap >= 4 && rng.random_bool(0.45);
                 let new_d = rng.random_range(3u8..=13u8).max(d_cur.min(13));
                 let new_ad = (a_cur << 4) | new_d;
-                if wt.len() + if include_setad { 3 } else { 2 } <= max_wt_cap && wt.len() >= 1 && g.wt_loop < 0 {
+                if wt.len() + if include_setad { 3 } else { 2 } <= max_wt_cap && !wt.is_empty() && g.wt_loop < 0 {
                     wt.push((d_mid, 0x80));
                     if include_setad {
                         wt.push((0xF5, new_ad));
@@ -1523,7 +1523,7 @@ pub fn mutate_genome_ex(
             } else {
                 0
             };
-            let max_att_t = ((16.0 * ms_scale).round() as i32).max(4).min(127);
+            let max_att_t = ((16.0 * ms_scale).round() as i32).clamp(4, 127);
             g.pt_att_ticks = ((g.pt_att_ticks as i32) + astep).clamp(0, max_att_t) as u8;
             if g.pt_att_ticks > 0 {
                 let att_step_lim = ((12.0 / ms_scale).round() as i32).max(1);

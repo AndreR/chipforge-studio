@@ -74,29 +74,34 @@ pub(crate) fn eval_single_genome_ms_ex(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct EvalGenomeMsConfig {
+    pub(crate) voices_mode: i32,
+    pub(crate) multispeed: i32,
+    pub(crate) brightness: f32,
+    pub(crate) aa_decimation: bool,
+    pub(crate) fast_f1: bool,
+}
+
 pub(crate) fn eval_single_genome_ms_ex_with_fine_am(
     genome: &SidGenome,
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
     section_filter: Option<&FilterSpec>,
-    voices_mode: i32,
-    multispeed: i32,
-    brightness: f32,
     renderer: &FastGt2SidRenderer,
-    aa_decimation: bool,
-    fast_f1: bool,
+    cfg: EvalGenomeMsConfig,
 ) -> f32 {
     eval_single_genome_ms_inner(
         genome,
         samples,
         ref_feats,
         section_filter,
-        voices_mode,
-        multispeed,
-        brightness,
+        cfg.voices_mode,
+        cfg.multispeed,
+        cfg.brightness,
         renderer,
-        aa_decimation,
-        fast_f1,
+        cfg.aa_decimation,
+        cfg.fast_f1,
         true,
     )
 }
@@ -218,7 +223,7 @@ pub(super) fn try_render_note_jobs_cuda(
     jobs_with_idx: Vec<(usize, crate::cuda_backend::GpuNoteJob)>,
     renderer: &FastGt2SidRenderer,
     aa_decim: bool,
-) -> Option<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>)> {
+) -> Option<crate::cuda_backend::FusedBatchWavs> {
     let cuda = crate::cuda_backend::global_cuda_engine()?;
     let total = jobs_with_idx.len();
     if total == 0 {
@@ -1078,10 +1083,9 @@ pub(super) fn maybe_inherit_primary_vibrato(dst: &mut SidGenome, src: &SidGenome
 #[inline]
 pub(super) fn strip_ringmod_sync_bits(g: &mut SidGenome) {
     let n = (g.wt_len as usize).min(16);
-    for i in 0..n {
-        let w = g.wt_wave[i];
-        if (0x10..0xF0).contains(&w) {
-            g.wt_wave[i] = w & !0x06;
+    for w in &mut g.wt_wave[..n] {
+        if (0x10..0xF0).contains(w) {
+            *w &= !0x06;
         }
     }
     if g.firstwave < 0xFE {
@@ -1240,6 +1244,8 @@ pub(crate) fn eval_cross_sid_layers_ms_ex(
       + crate::loss::compute_extra_layers_pitch_penalty(ref_feats, &extra_gs)
 }
 
+pub(super) type CrossSidLayerTuple<'a> = (&'a SidGenome, Option<&'a FilterSpec>, f32, u8);
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
     tiers: &[(Vec<(&SidGenome, Option<&FilterSpec>, f32, u8)>, i32)],
@@ -1308,7 +1314,7 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                         single_1v_gates.push(Some(s.gate_sec as f64));
                         single_1v_flags.push(candidate_patch_flags(g0, f0, &ref_feats[s_idx], false));
                     }
-                } else if lc >= 2 && lc <= 3 {
+                } else if (2..=3).contains(&lc) {
                     let mut p_ids = Vec::with_capacity(lc - 1);
                     for &(g, f_opt, det, _) in &layers[..lc - 1] {
                         let k = (
@@ -1483,12 +1489,14 @@ pub(crate) fn eval_cross_sid_tiers_batch_ms_ex(
                     samples,
                     ref_feats,
                     layers[0].1,
-                    vm,
-                    multispeed,
-                    brightness,
                     renderer,
-                    aa_decim,
-                    false,
+                    EvalGenomeMsConfig {
+                        voices_mode: vm,
+                        multispeed,
+                        brightness,
+                        aa_decimation: aa_decim,
+                        fast_f1: false,
+                    },
                 )
             } else {
                 eval_cross_sid_layers_ms_ex(
@@ -1583,7 +1591,7 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
     let multi_tiers: Vec<usize> = (0..n_tiers)
         .filter(|&t_i| {
             let lc = tiers[t_i].0.len();
-            lc >= 2 && lc <= 3
+            (2..=3).contains(&lc)
         })
         .collect();
 
@@ -2492,10 +2500,12 @@ pub(super) fn eval_layer_against_fixed(
     )
 }
 
+pub(super) type FixedLayerAudioGroup<'a> = (&'a [Vec<f32>], &'a [f32], &'a [f32], f32);
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_eval_cross_sid_mix_batches_cuda(
     layer_jobs: &[crate::cuda_backend::GpuNoteJob],
-    fixed_groups: &[(&[Vec<f32>], &[f32], &[f32], f32)],
+    fixed_groups: &[FixedLayerAudioGroup<'_>],
     mix_cands: &[(usize, usize, u8, &SidGenome)],
     samples: &[NoteSample],
     ref_feats: &[AudioFeatures],
@@ -2517,7 +2527,7 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
         return None;
     }
     let n_s = samples.len();
-    if layer_jobs.len() % n_s != 0 {
+    if !layer_jobs.len().is_multiple_of(n_s) {
         return None;
     }
     let n_layer_groups = layer_jobs.len() / n_s;
@@ -2536,8 +2546,8 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
                     fixed_ok = false;
                     break;
                 }
-                for s_idx in 0..n_s {
-                    common_fixed_len = common_fixed_len.min(fw[s_idx].len());
+                for fw_s in fw.iter().take(n_s) {
+                    common_fixed_len = common_fixed_len.min(fw_s.len());
                 }
             }
             if fixed_ok

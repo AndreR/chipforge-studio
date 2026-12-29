@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ChipForge.Core;
 
 namespace ChipForge.Tools.Common;
 
@@ -26,15 +27,8 @@ public static class Json
 
     public static void WriteFileAtomic<T>(string path, T value)
     {
-        string full = Path.GetFullPath(path);
-        string? dir = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
-
-        string tmp = full + ".tmp";
         string text = JsonSerializer.Serialize(value, DefaultOptions);
-        File.WriteAllText(tmp, text);
-        File.Move(tmp, full, overwrite: true);
+        CoreFileIo.AtomicWriteText(path, text);
     }
 
     public static T? ReadFile<T>(string path)

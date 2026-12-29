@@ -1201,6 +1201,7 @@ public sealed partial class SynthViewModel : ObservableObject
             {
                 Title = Loc.Instance["TrackerImportBankTitle"],
                 AllowMultiple = false,
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "bank", _session.InputPath),
                 FileTypeFilter =
                 [
                     new FilePickerFileType(Loc.Instance["TrackerPatchBankFileType"]) { Patterns = ["*.chipforge-bank.json", "*.json"] },
@@ -1209,7 +1210,10 @@ public sealed partial class SynthViewModel : ObservableObject
             });
             string? path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
             if (!string.IsNullOrWhiteSpace(path))
+            {
+                PickerFolderHelper.Remember("bank", path);
                 ImportInstrumentBank(path);
+            }
         }
         catch (Exception ex)
         {
@@ -1230,6 +1234,7 @@ public sealed partial class SynthViewModel : ObservableObject
                 Title = Loc.Instance["TrackerExportBankTitle"],
                 DefaultExtension = "chipforge-bank.json",
                 SuggestedFileName = "sid_favorites.chipforge-bank.json",
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "bank", _session.InputPath),
                 FileTypeChoices =
                 [
                     new FilePickerFileType(Loc.Instance["TrackerPatchBankFileType"]) { Patterns = ["*.chipforge-bank.json", "*.json"] },
@@ -1237,7 +1242,10 @@ public sealed partial class SynthViewModel : ObservableObject
             });
             string? path = file?.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path))
+            {
+                PickerFolderHelper.Remember("bank", path);
                 ExportInstrumentBank(path);
+            }
         }
         catch (Exception ex)
         {

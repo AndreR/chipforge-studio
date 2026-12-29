@@ -6,20 +6,30 @@ fn test_v22_trajectory_and_slope_matching() {
     let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
     // Bidirectional arc: 0xF1 up -> delay -> 0xF2 down
-    let mut g_arc = SidGenome::default();
-    g_arc.role_ch = 2;
-    g_arc.ad = 0x2A;
-    g_arc.sr = 0x0A;
-    g_arc.firstwave = 0x09;
-    g_arc.wt_len = 4;
-    g_arc.wt_wave[0] = 0x11;
-    g_arc.wt_note[0] = 0xA8;
-    g_arc.wt_wave[1] = 0xF1;
-    g_arc.wt_note[1] = 0x90;
-    g_arc.wt_wave[2] = 0x0A;
-    g_arc.wt_note[2] = 0x80;
-    g_arc.wt_wave[3] = 0xF2;
-    g_arc.wt_note[3] = 0x78;
+    let g_arc = SidGenome {
+        role_ch: 2,
+        ad: 0x2A,
+        sr: 0x0A,
+        firstwave: 0x09,
+        wt_len: 4,
+        wt_wave: {
+            let mut w = [0; 16];
+            w[0] = 0x11;
+            w[1] = 0xF1;
+            w[2] = 0x0A;
+            w[3] = 0xF2;
+            w
+        },
+        wt_note: {
+            let mut n = [0; 16];
+            n[0] = 0xA8;
+            n[1] = 0x90;
+            n[2] = 0x80;
+            n[3] = 0x78;
+            n
+        },
+        ..Default::default()
+    };
 
     // Opposite monotonic down slide
     let mut g_down = g_arc;
@@ -59,13 +69,23 @@ fn test_v22_trajectory_and_slope_matching() {
     assert!(cross_loss > 0.8, "trajectory slope mismatch should strongly separate arc vs down ({cross_loss})");
 
     // Broadband noise should leave f0_curve at 0.0
-    let mut g_noise = SidGenome::default();
-    g_noise.ad = 0x08;
-    g_noise.sr = 0x08;
-    g_noise.firstwave = 0x09;
-    g_noise.wt_len = 1;
-    g_noise.wt_wave[0] = 0x81;
-    g_noise.wt_note[0] = 0xDF;
+    let g_noise = SidGenome {
+        ad: 0x08,
+        sr: 0x08,
+        firstwave: 0x09,
+        wt_len: 1,
+        wt_wave: {
+            let mut w = [0; 16];
+            w[0] = 0x81;
+            w
+        },
+        wt_note: {
+            let mut n = [0; 16];
+            n[0] = 0xDF;
+            n
+        },
+        ..Default::default()
+    };
     let (w_noise, _) = renderer.synthesize_genome_with_len_ex(
         &g_noise, 46, 0.30, 1.0, 1, None, true, true, Some(0.50),
     );
@@ -84,20 +104,30 @@ fn test_v22_dynamic_filter_env_and_bidirectional_arc() {
 
     let sr = 48000u32;
     let renderer = FastGt2SidRenderer::new(sr, false, 1);
-    let mut target_g = SidGenome::default();
-    target_g.role_ch = 2;
-    target_g.ad = 0x8A;
-    target_g.sr = 0x0A;
-    target_g.firstwave = 0x09;
-    target_g.wt_len = 4;
-    target_g.wt_wave[0] = 0x21;
-    target_g.wt_note[0] = 0xAE;
-    target_g.wt_wave[1] = 0xF1;
-    target_g.wt_note[1] = 0x70;
-    target_g.wt_wave[2] = 0x06;
-    target_g.wt_note[2] = 0x80;
-    target_g.wt_wave[3] = 0xF2;
-    target_g.wt_note[3] = 0x60;
+    let target_g = SidGenome {
+        role_ch: 2,
+        ad: 0x8A,
+        sr: 0x0A,
+        firstwave: 0x09,
+        wt_len: 4,
+        wt_wave: {
+            let mut w = [0; 16];
+            w[0] = 0x21;
+            w[1] = 0xF1;
+            w[2] = 0x06;
+            w[3] = 0xF2;
+            w
+        },
+        wt_note: {
+            let mut n = [0; 16];
+            n[0] = 0xAE;
+            n[1] = 0x70;
+            n[2] = 0x80;
+            n[3] = 0x60;
+            n
+        },
+        ..Default::default()
+    };
     let target_f = FilterSpec {
         filt_enabled: 1,
         filt_mode: 0x90,
@@ -138,14 +168,24 @@ fn test_v23_diff_spec_compass_steering_and_blue_island() {
     let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
     // 1. 2-semitone dipole detection: ref at 0xBC vs cand at 0xBA
-    let mut g_ref = SidGenome::default();
-    g_ref.role_ch = 2;
-    g_ref.ad = 0x0A;
-    g_ref.sr = 0x08;
-    g_ref.firstwave = 0x09;
-    g_ref.wt_len = 1;
-    g_ref.wt_wave[0] = 0x11;
-    g_ref.wt_note[0] = 0xBC;
+    let g_ref = SidGenome {
+        role_ch: 2,
+        ad: 0x0A,
+        sr: 0x08,
+        firstwave: 0x09,
+        wt_len: 1,
+        wt_wave: {
+            let mut w = [0; 16];
+            w[0] = 0x11;
+            w
+        },
+        wt_note: {
+            let mut n = [0; 16];
+            n[0] = 0xBC;
+            n
+        },
+        ..Default::default()
+    };
 
     let mut g_lo = g_ref;
     g_lo.wt_note[0] = 0xBA;
@@ -221,12 +261,22 @@ fn test_v23_diff_spec_compass_steering_and_blue_island() {
     );
 
     // 4. Mid/High crest factor distinguishes broadband noise vs discrete RingMod spikes
-    let mut g_noise = SidGenome::default();
-    g_noise.ad = 0x06;
-    g_noise.sr = 0x05;
-    g_noise.wt_len = 1;
-    g_noise.wt_wave[0] = 0x81;
-    g_noise.wt_note[0] = 0xDF;
+    let g_noise = SidGenome {
+        ad: 0x06,
+        sr: 0x05,
+        wt_len: 1,
+        wt_wave: {
+            let mut w = [0; 16];
+            w[0] = 0x81;
+            w
+        },
+        wt_note: {
+            let mut n = [0; 16];
+            n[0] = 0xDF;
+            n
+        },
+        ..Default::default()
+    };
     let mut g_rm = g_noise;
     g_rm.wt_wave[0] = 0x15;
     g_rm.wt_note[0] = 0xB1;
@@ -281,24 +331,25 @@ fn test_drum_gpu_vs_cpu_snare_parity() {
     );
 
     let (gt_hr, _) = compute_physical_gatetimers(1);
-    let mut cands = Vec::with_capacity(16);
     // Diverse 16 snare/noise candidates (has_test_f0 true/false, pure 0x81, 0x81->0x11, 0x81->0x41->0x81, loop, 0xF5/0xF6, S>0 dual-gate)
-    cands.push(make_drum_genome(&[(0x81, 0xD2)], 0x0500, -1, 0x06, 0x06, 0, 1.498, eff_pitch, 1)); // has_test_f0=false first
-    cands.push(make_drum_genome(&[(0x81, 0xD0), (0x41, 0xA6), (0x81, 0xCA)], 0x0580, -1, 0x07, 0x26, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x41, 0xAC), (0x81, 0xCE), (0x11, 0xA4), (0x81, 0xC8)], 0x0540, -1, 0x04, 0x04, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xD2), (0x11, 0xA8), (0x81, 0xD0), (0x11, 0xA2), (0x81, 0xCA), (0x81, 0xC4)], 0x0500, 4, 0x08, 0x27, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x21, 0xA6), (0x81, 0xD0), (0x11, 0x9E), (0x81, 0xCC)], 0x0500, -1, 0x09, 0x19, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xD8), (0x41, 0xAE), (0x81, 0xD4)], 0x0380, -1, 0x06, 0x05, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xDF), (0x81, 0xDC)], 0x0400, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xD8), (2, 0x80), (0xF6, 0x24)], 0x0400, -1, 0x03, 0xC4, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xD2), (1, 0x80), (0x80, 0xD2)], 0x0400, -1, 0x03, 0xC4, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xD4), (0x11, 0xA4)], 0x0400, -1, 0x06, 0x06, gt_hr, 1.498, eff_pitch, 1)); // tonal tail penalty cand
-    cands.push(make_drum_genome(&[(0x41, 0xA6), (0x81, 0xCF)], 0x0200, -1, 0x07, 0x07, 0, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xCF), (0x11, 0xAA), (0x81, 0xD5)], 0x0400, -1, 0x06, 0x08, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xD6)], 0x0400, -1, 0x05, 0x05, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xC8), (0x81, 0xCE), (0x81, 0xD3)], 0x0400, -1, 0x07, 0x46, gt_hr, 1.498, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xD0), (0x15, 0xB8), (0x81, 0xCA)], 0x0500, -1, 0x08, 0x08, gt_hr, 1.414, eff_pitch, 1));
-    cands.push(make_drum_genome(&[(0x81, 0xCE), (0x51, 0xAA), (0x81, 0xD6)], 0x0500, -1, 0x0A, 0x0A, gt_hr, 1.498, eff_pitch, 1));
+    let cands = vec![
+        make_drum_genome(&[(0x81, 0xD2)], 0x0500, -1, 0x06, 0x06, 0, 1.498, eff_pitch, 1), // has_test_f0=false first
+        make_drum_genome(&[(0x81, 0xD0), (0x41, 0xA6), (0x81, 0xCA)], 0x0580, -1, 0x07, 0x26, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xD4), (0x41, 0xAC), (0x81, 0xCE), (0x11, 0xA4), (0x81, 0xC8)], 0x0540, -1, 0x04, 0x04, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xD2), (0x11, 0xA8), (0x81, 0xD0), (0x11, 0xA2), (0x81, 0xCA), (0x81, 0xC4)], 0x0500, 4, 0x08, 0x27, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xD4), (0x21, 0xA6), (0x81, 0xD0), (0x11, 0x9E), (0x81, 0xCC)], 0x0500, -1, 0x09, 0x19, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xD8), (0x41, 0xAE), (0x81, 0xD4)], 0x0380, -1, 0x06, 0x05, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xDF), (0x81, 0xDC)], 0x0400, -1, 0x07, 0x07, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xD8), (2, 0x80), (0xF6, 0x24)], 0x0400, -1, 0x03, 0xC4, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xD2), (1, 0x80), (0x80, 0xD2)], 0x0400, -1, 0x03, 0xC4, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xD4), (0x11, 0xA4)], 0x0400, -1, 0x06, 0x06, gt_hr, 1.498, eff_pitch, 1), // tonal tail penalty cand
+        make_drum_genome(&[(0x41, 0xA6), (0x81, 0xCF)], 0x0200, -1, 0x07, 0x07, 0, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xCF), (0x11, 0xAA), (0x81, 0xD5)], 0x0400, -1, 0x06, 0x08, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xD6)], 0x0400, -1, 0x05, 0x05, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xC8), (0x81, 0xCE), (0x81, 0xD3)], 0x0400, -1, 0x07, 0x46, gt_hr, 1.498, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xD0), (0x15, 0xB8), (0x81, 0xCA)], 0x0500, -1, 0x08, 0x08, gt_hr, 1.414, eff_pitch, 1),
+        make_drum_genome(&[(0x81, 0xCE), (0x51, 0xAA), (0x81, 0xD6)], 0x0500, -1, 0x0A, 0x0A, gt_hr, 1.498, eff_pitch, 1),
+    ];
     assert_eq!(cands.len(), 16);
 
     let filters: [Option<FilterSpec>; 3] = [
@@ -992,7 +1043,7 @@ fn test_drum_gpu_peak_deficit_quiet_and_silent_ref_parity() {
             if tag == "quiet" && ci == 1 {
                 let target_sec = n_target as f64 / (sr as f64);
                 let (dry, n_fr, has_t0, _) = renderer.synthesize_prefilter_dry_with_len_ex(
-                    g, eff_pitch, gate_long, 1.0, 1, true, true, Some(target_sec + 0.025));
+                    g, crate::sid_model::SynthNoteParams::new(eff_pitch, gate_long, 1.0, 1), true, true, Some(target_sec + 0.025));
                 let mut cw = renderer.apply_filter_to_dry_ex(&dry, n_fr, has_t0, None, g.role_ch, true, true, eff_pitch);
                 cw.truncate(n_target);
                 c1_peak = cw.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
@@ -1068,17 +1119,29 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         (job, nf)
     }
 
+    struct GpuBatchParityCase<'a> {
+        filt: Option<&'a FilterSpec>,
+        pitch: i32,
+        gate: f64,
+        n_target: usize,
+        ref_feat: &'a DrumAudioFeatures,
+        label: &'a str,
+    }
+
     fn assert_gpu_batch_parity(
         cuda: &crate::cuda_backend::CudaResidEngine,
         renderer: &FastGt2SidRenderer,
         cands: &[SidGenome],
-        filt: Option<&FilterSpec>,
-        pitch: i32,
-        gate: f64,
-        n_target: usize,
-        ref_feat: &DrumAudioFeatures,
-        label: &str,
+        case: GpuBatchParityCase<'_>,
     ) {
+        let GpuBatchParityCase {
+            filt,
+            pitch,
+            gate,
+            n_target,
+            ref_feat,
+            label,
+        } = case;
         let built: Vec<(crate::cuda_backend::GpuNoteJob, usize)> = cands
             .iter()
             .map(|g| build_gpu_job(renderer, g, filt, pitch, gate, n_target))
@@ -1132,12 +1195,14 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
     let n_target = (1.25 * sr as f64) as usize;
     let target_sec = n_target as f64 / sr as f64;
 
-    let mut bphp_filt = FilterSpec::default();
-    bphp_filt.filt_enabled = 1;
-    bphp_filt.filt_mode = 0xE0;
-    bphp_filt.filt_cutoff = 0x96;
-    bphp_filt.filt_res = 4;
-    bphp_filt.filt_voice_mask = 0x07;
+    let bphp_filt = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0xE0,
+        filt_cutoff: 0x96,
+        filt_res: 4,
+        filt_voice_mask: 0x07,
+        ..Default::default()
+    };
 
     let mut perc51_filt = bphp_filt;
     perc51_filt.filt_res = 6;
@@ -1262,13 +1327,31 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
 
         // a) perc51_filt over 1.25 s (250 5ms frames)
         assert_gpu_batch_parity(
-            cuda.eng, &renderer, &cands, Some(&perc51_filt), eff_pitch, gate_long, n_target, &f_clean,
-            "sr22050_perc51_filt_1.25s",
+            cuda.eng,
+            &renderer,
+            &cands,
+            GpuBatchParityCase {
+                filt: Some(&perc51_filt),
+                pitch: eff_pitch,
+                gate: gate_long,
+                n_target,
+                ref_feat: &f_clean,
+                label: "sr22050_perc51_filt_1.25s",
+            },
         );
         // b) unfiltered kick (hf5_chatter == 0.0)
         assert_gpu_batch_parity(
-            cuda.eng, &renderer, &[g_kick], None, 36, gate_long, (1.0 * sr as f64) as usize, &f_kick,
-            "sr22050_kick_unfilt",
+            cuda.eng,
+            &renderer,
+            &[g_kick],
+            GpuBatchParityCase {
+                filt: None,
+                pitch: 36,
+                gate: gate_long,
+                n_target: (1.0 * sr as f64) as usize,
+                ref_feat: &f_kick,
+                label: "sr22050_kick_unfilt",
+            },
         );
         // c) short edge case (n_frames <= 7)
         let n_short = (0.030 * sr as f64) as usize;
@@ -1276,8 +1359,17 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         assert_eq!(f_short.hf5_chatter, 0.0);
         assert_eq!(f_short.short_flat_p20, 0.0);
         assert_gpu_batch_parity(
-            cuda.eng, &renderer, &[g_clean, g_loop100], Some(&bphp_filt), eff_pitch, gate_long, n_short, &f_short,
-            "sr22050_short_edge",
+            cuda.eng,
+            &renderer,
+            &[g_clean, g_loop100],
+            GpuBatchParityCase {
+                filt: Some(&bphp_filt),
+                pitch: eff_pitch,
+                gate: gate_long,
+                n_target: n_short,
+                ref_feat: &f_short,
+                label: "sr22050_short_edge",
+            },
         );
         // d) second sample rate (48 kHz, hop5 = 240)
         let sr48 = 48000u32;
@@ -1289,8 +1381,17 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         w_clean48.truncate(n_48);
         let f_clean48 = compute_drum_audio_features(&w_clean48, sr48);
         assert_gpu_batch_parity(
-            cuda.eng, &renderer48, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, gate_long, n_48, &f_clean48,
-            "sr48000_perc51_filt",
+            cuda.eng,
+            &renderer48,
+            &[g_clean, g_loop100],
+            GpuBatchParityCase {
+                filt: Some(&perc51_filt),
+                pitch: eff_pitch,
+                gate: gate_long,
+                n_target: n_48,
+                ref_feat: &f_clean48,
+                label: "sr48000_perc51_filt",
+            },
         );
         // e) long tail exceeding DRUM_MAX_HF5_FRAMES (1.80 s = 360 raw 5ms frames, capped at 320)
         let n_cap = (1.80 * sr as f64) as usize;
@@ -1300,8 +1401,17 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         w_clean_cap.truncate(n_cap);
         let f_clean_cap = compute_drum_audio_features(&w_clean_cap, sr);
         assert_gpu_batch_parity(
-            cuda.eng, &renderer, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 1.70, n_cap, &f_clean_cap,
-            "sr22050_hf5_cap_320",
+            cuda.eng,
+            &renderer,
+            &[g_clean, g_loop100],
+            GpuBatchParityCase {
+                filt: Some(&perc51_filt),
+                pitch: eff_pitch,
+                gate: 1.70,
+                n_target: n_cap,
+                ref_feat: &f_clean_cap,
+                label: "sr22050_hf5_cap_320",
+            },
         );
         // f) 96 kHz sample rate (hop5 = 480, hf5_win = 512)
         let sr96 = 96000u32;
@@ -1313,8 +1423,226 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         w_clean96.truncate(n_96);
         let f_clean96 = compute_drum_audio_features(&w_clean96, sr96);
         assert_gpu_batch_parity(
-            cuda.eng, &renderer96, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 0.16, n_96, &f_clean96,
-            "sr96000_perc51_filt",
+            cuda.eng,
+            &renderer96,
+            &[g_clean, g_loop100],
+            GpuBatchParityCase {
+                filt: Some(&perc51_filt),
+                pitch: eff_pitch,
+                gate: 0.16,
+                n_target: n_96,
+                ref_feat: &f_clean96,
+                label: "sr96000_perc51_filt",
+            },
         );
     }
 }
+
+    #[test]
+    fn build_drum_candidate_genomes_scales_multispeed_and_stays_clean() {
+        let c0 = crate::drums::build_drum_candidate_genomes(42, 0);
+        let c1 = crate::drums::build_drum_candidate_genomes(42, 1);
+        let c4 = crate::drums::build_drum_candidate_genomes(42, 4);
+        assert!(!c0.is_empty() && !c1.is_empty());
+        assert!(
+            c4.len() > c1.len(),
+            "4x multispeed ({}) must emit extra sub-tick archetypes over 1x ({})",
+            c4.len(),
+            c1.len()
+        );
+        for cands in [&c0, &c1, &c4] {
+            assert!(cands.iter().all(|g| g.wt_len >= 1 && g.wt_len <= 16));
+            assert!(cands.iter().any(|g| (0..(g.wt_len as usize)).any(|i| g.wt_wave[i] == 0xF5 || g.wt_wave[i] == 0xF6)));
+            assert!(cands.iter().any(|g| (0..(g.wt_len as usize)).any(|i| g.wt_wave[i] == 0xF1 || g.wt_wave[i] == 0xF2)));
+        }
+        let no_mod = crate::drums::build_drum_candidate_genomes_no_mod(42, 1);
+        assert_eq!(c1.len(), no_mod.len());
+    }
+
+    #[test]
+    fn eval_drum_cross_sid_loss_handles_edge_inputs_and_1_2_3_layers() {
+        let sr = 22_050_u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let g1 = make_drum_genome(
+            &[(0x81, 0xC4), (0x11, 0x98), (0x11, 0x8C)],
+            0x0400,
+            -1,
+            0x06,
+            0x05,
+            2,
+            1.498,
+            36,
+            1,
+        );
+        let g2 = make_drum_genome(
+            &[(0x81, 0xD2), (0x41, 0xA8)],
+            0x0500,
+            -1,
+            0x08,
+            0x06,
+            2,
+            1.498,
+            36,
+            1,
+        );
+        let g3 = make_drum_genome(&[(0x11, 0x92)], 0x0400, -1, 0x04, 0x08, 2, 1.498, 36, 1);
+        let f1 = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x68,
+            filt_res: 0x04,
+            filt_voice_mask: 0x01,
+            ..Default::default()
+        };
+        let (mut ref_wav, _) = renderer.synthesize_genome_with_len_ex(
+            &g1,
+            36,
+            0.14,
+            1.0,
+            1,
+            Some(&f1),
+            true,
+            false,
+            Some(0.25),
+        );
+        ref_wav.truncate((0.25 * sr as f64) as usize);
+        let sample = NoteSample {
+            midi_pitch: 36,
+            gate_sec: 0.14,
+            velocity_dyn: 1.0,
+        };
+
+        // Edge cases
+        assert_eq!(eval_drum_cross_sid_loss(&[], &sample, &[(&g1, None, 0.0, 15)], sr, false, 1, false), -1.0);
+        assert_eq!(eval_drum_cross_sid_loss(&ref_wav, &sample, &[], sr, false, 1, false), -1.0);
+
+        // 1-layer self-eval (with gate_sec=0.08 so dual-gate doesn't compare 80ms vs 140ms)
+        let sample_short = NoteSample {
+            midi_pitch: 36,
+            gate_sec: 0.08,
+            velocity_dyn: 1.0,
+        };
+        let (mut ref_wav_short, _) = renderer.synthesize_genome_with_len_ex(
+            &g1,
+            36,
+            0.08,
+            1.0,
+            1,
+            Some(&f1),
+            true,
+            false,
+            Some(0.25),
+        );
+        ref_wav_short.truncate((0.25 * sr as f64) as usize);
+        let l1 = eval_drum_cross_sid_loss(&ref_wav_short, &sample_short, &[(&g1, Some(&f1), 0.0, 15)], sr, false, 1, false);
+        assert!(l1.is_finite() && l1 < 0.05, "1-layer self loss should be near 0, got {l1}");
+
+        // 2-layer & 3-layer finite positive evaluation
+        let l2 = eval_drum_cross_sid_loss(
+            &ref_wav_short,
+            &sample_short,
+            &[(&g1, Some(&f1), 0.0, 15), (&g2, None, 0.0, 8)],
+            sr,
+            false,
+            1,
+            false,
+        );
+        let l3 = eval_drum_cross_sid_loss(
+            &ref_wav_short,
+            &sample_short,
+            &[(&g1, Some(&f1), 0.0, 12), (&g2, None, 0.0, 8), (&g3, None, 5.0, 6)],
+            sr,
+            false,
+            1,
+            false,
+        );
+        assert!(l2.is_finite() && l2 > l1);
+        assert!(l3.is_finite() && l3 > l1);
+    }
+
+    #[test]
+    fn optimize_drum_all_tiers_same_chip_2v_and_cross_sid_3v_invariants() {
+        let sr = 22_050_u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let g_seed = make_drum_genome(
+            &[(0x81, 0xC6), (0x41, 0xA8), (0x11, 0x94)],
+            0x0500,
+            -1,
+            0x06,
+            0x06,
+            2,
+            1.498,
+            38,
+            1,
+        );
+        let f_ref = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0xB0,
+            filt_cutoff: 0x70,
+            filt_res: 0x05,
+            filt_voice_mask: 0x01,
+            ..Default::default()
+        };
+        let (mut ref_wav, _) = renderer.synthesize_genome_with_len_ex(
+            &g_seed,
+            38,
+            0.14,
+            1.0,
+            1,
+            Some(&f_ref),
+            true,
+            true,
+            Some(0.24),
+        );
+        ref_wav.truncate((0.24 * sr as f64) as usize);
+
+        let (dry_g, dry_loss, res2, res_sc2, res3) = optimize_drum_all_tiers_ex(
+            &ref_wav,
+            0.14,
+            38,
+            sr,
+            false,
+            1,
+            2,
+            0xDEAD_BEEF,
+            true,
+            true,
+            true,
+            &g_seed,
+        );
+        assert!(dry_g.wt_len >= 1);
+        assert!(dry_loss.is_finite() && dry_loss >= 0.0);
+        assert!(res2.loss_1v.is_finite() && res2.loss_2sid.is_finite());
+        assert!(res_sc2.loss_2sid.is_finite());
+        assert!(res3.loss_3sid.is_finite());
+        if res_sc2.has_2sid != 0 {
+            assert_eq!(res_sc2.f2.filt_enabled, 0, "same-chip 2V secondary layer must be unfiltered");
+        }
+
+        // Also test direct optimize_drum_same_chip_2v & optimize_drum_cross_sid_3v(_ex)
+        let sample = NoteSample {
+            midi_pitch: 38,
+            gate_sec: 0.14,
+            velocity_dyn: 1.0,
+        };
+        // Force a 2SID candidate so direct 2V/3V polishers exercise their full pipeline
+        let mut res2_forced = res2;
+        if res2_forced.has_2sid == 0 {
+            res2_forced.has_2sid = 1;
+            res2_forced.vol2 = 8;
+            res2_forced.g2 = g_seed;
+        }
+        let sc2_direct = optimize_drum_same_chip_2v(&ref_wav, &sample, &res2_forced, sr, false, 1);
+        assert!(sc2_direct.loss_2sid.is_finite());
+        assert_eq!(sc2_direct.f2.filt_enabled, 0);
+
+        let r3_default = optimize_drum_cross_sid_3v(&ref_wav, &sample, &res2_forced, sr, false, 1);
+        let r3_ex = optimize_drum_cross_sid_3v_ex(&ref_wav, &sample, &res2_forced, 12, sr, false, 1);
+        assert!(r3_default.loss_3sid.is_finite());
+        assert!(r3_ex.loss_3sid.is_finite());
+        if r3_ex.has_3sid != 0 {
+            assert!((1..=15).contains(&r3_ex.vol1));
+            assert!((1..=15).contains(&r3_ex.vol2));
+            assert!((1..=15).contains(&r3_ex.vol3));
+        }
+    }

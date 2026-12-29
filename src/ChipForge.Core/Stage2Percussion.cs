@@ -1011,7 +1011,7 @@ public static class Stage2Percussion
     {
         int hiR = Math.Min(ctx.TotalRows, Math.Max(rStart + 1, rEnd));
         bool chipIs6581 = ctx.ChipModels is not null && chipI < ctx.ChipModels.Count
-            && string.Equals(ctx.ChipModels[chipI], "6581", StringComparison.Ordinal);
+            && DualSid.Is6581(ctx.ChipModels[chipI]);
 
         if (ctx.Tables is not null && ctx.SecFtMapByChip is not null && ctx.GetSecIdFn is not null
             && ctx.SecFtMapByChip.TryGetValue(chipI, out var cMap))

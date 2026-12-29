@@ -155,10 +155,12 @@ public partial class SidFontView : UserControl
             effectiveAppend = choice.Value;
         }
 
+        string? packFallback = _vm.SidFont.LoadedPacks.Count > 0 ? _vm.SidFont.LoadedPacks[0].Path : null;
         var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = Loc.Instance[effectiveAppend ? "SidFontStackBtn" : "SidFontOpenBtn"],
             AllowMultiple = true,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "sidfont", packFallback),
             FileTypeFilter =
             [
                 new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
@@ -171,6 +173,7 @@ public partial class SidFontView : UserControl
             var path = file.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path))
             {
+                PickerFolderHelper.Remember("sidfont", path);
                 _vm.SidFont.LoadPackFile(path, nextAppend);
                 nextAppend = true;
             }
@@ -205,6 +208,7 @@ public partial class SidFontView : UserControl
             {
                 Title = Loc.Instance["SidFontImportInsBtn"],
                 AllowMultiple = false,
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "ins", vm.Session.InputPath),
                 FileTypeFilter =
                 [
                     new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] },
@@ -213,7 +217,10 @@ public partial class SidFontView : UserControl
             });
             var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
             if (!string.IsNullOrWhiteSpace(path))
+            {
+                PickerFolderHelper.Remember("ins", path);
                 vm.SidFont.ImportInsIntoUserOverlay(path);
+            }
         }, "SidFontImportIns", showToast: true);
     }
 
@@ -228,11 +235,15 @@ public partial class SidFontView : UserControl
                 Title = Loc.Instance["SidFontExportInsBtn"],
                 SuggestedFileName = suggested,
                 DefaultExtension = "ins",
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "ins", vm.Session.InputPath),
                 FileTypeChoices = [new FilePickerFileType("GoatTracker2 Instrument (.ins)") { Patterns = ["*.ins"] }],
             });
             var path = file?.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path))
+            {
+                PickerFolderHelper.Remember("ins", path);
                 vm.SidFont.ExportLayerToIns(path, layerIndex: 0);
+            }
         }, "SidFontExportIns", showToast: true);
     }
 

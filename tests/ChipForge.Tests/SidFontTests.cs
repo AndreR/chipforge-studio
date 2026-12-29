@@ -392,17 +392,17 @@ public sealed class SidFontTests : IDisposable
 
         var candidates = new List<SidFontTier>
         {
-            // Filtered1v (1 chip, 1V, 1V/chip) — baseline
+            // Filtered1v (1 chip, 1V, 1V/chip) â€” baseline
             new() { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], NeedsFilter = true, Loss = 0.500f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1] },
-            // SameChip2v (1 chip, 2V, 2V/chip) — lower loss than CrossSid2v, must NOT prune CrossSid2v
+            // SameChip2v (1 chip, 2V, 2V/chip) â€” lower loss than CrossSid2v, must NOT prune CrossSid2v
             new() { Kind = SidFontTierKinds.SameChip2v, Voices = 2, Chips = ["8580"], NeedsFilter = true, Loss = 0.350f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l2] },
-            // SameChip3v (1 chip, 3V, 3V/chip) — lower loss than CrossSid3v & CrossSid4v, must NOT prune them
+            // SameChip3v (1 chip, 3V, 3V/chip) â€” lower loss than CrossSid3v & CrossSid4v, must NOT prune them
             new() { Kind = SidFontTierKinds.SameChip3v, Voices = 3, Chips = ["8580"], NeedsFilter = true, Loss = 0.300f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1, l2, l3] },
-            // CrossSid2v (2 chips, 2V, 1V/chip) — beats Filtered1v (0.420 vs 0.500) -> MUST survive!
+            // CrossSid2v (2 chips, 2V, 1V/chip) â€” beats Filtered1v (0.420 vs 0.500) -> MUST survive!
             new() { Kind = SidFontTierKinds.CrossSid2v, Voices = 2, Chips = ["8580", "8580"], NeedsFilter = true, Loss = 0.420f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1, l3] },
-            // CrossSid3v (3 chips, 3V, 1V/chip) — beats CrossSid2v (0.380 vs 0.420) -> MUST survive!
+            // CrossSid3v (3 chips, 3V, 1V/chip) â€” beats CrossSid2v (0.380 vs 0.420) -> MUST survive!
             new() { Kind = SidFontTierKinds.CrossSid3v, Voices = 3, Chips = ["8580", "8580", "8580"], NeedsFilter = true, Loss = 0.380f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l1, l3, l2] },
-            // CrossSid4v (2 chips, 4V, 2V/chip) — beats SameChip2v & CrossSid2v (0.330 vs 0.350) -> MUST survive despite SameChip3v (0.300)!
+            // CrossSid4v (2 chips, 4V, 2V/chip) â€” beats SameChip2v & CrossSid2v (0.330 vs 0.350) -> MUST survive despite SameChip3v (0.300)!
             new() { Kind = SidFontTierKinds.CrossSid4v, Voices = 4, Chips = ["8580", "8580"], NeedsFilter = true, Loss = 0.330f, TableCost = new SidFontTableCost { WtRows = 2 }, Layers = [l2, l3] },
         };
 
@@ -2487,131 +2487,6 @@ public sealed class SidFontTests : IDisposable
     };
 
     [Fact]
-    public void MigrateIllegalRingModTiers_StripsModBitsFromMultiLayerSameChip2v()
-    {
-        var modLayer0 = new SidFontLayer
-        {
-            Chip = "8580",
-            Genome = new SidFontGenomeData
-            {
-                Ad = 0x09,
-                Sr = 0x00,
-                FirstWave = 0x09,
-                GateTimer = 0x02,
-                WtRows = [new SidFontWtRow(0x15, 0x00)],
-            },
-        };
-        var dryLayer1 = new SidFontLayer
-        {
-            Chip = "8580",
-            Genome = new SidFontGenomeData
-            {
-                Ad = 0x09,
-                Sr = 0x00,
-                FirstWave = 0x09,
-                GateTimer = 0x02,
-                WtRows = [new SidFontWtRow(0x41, 0x00)],
-            },
-        };
-        var singleLayerRm = new SidFontLayer
-        {
-            Chip = "8580",
-            Genome = new SidFontGenomeData
-            {
-                Ad = 0x09,
-                Sr = 0x00,
-                FirstWave = 0x09,
-                GateTimer = 0x02,
-                WtRows = [new SidFontWtRow(0x15, 0x00)],
-            },
-        };
-
-        var font = new SidFontFile
-        {
-            Manifest = new SidFontManifest
-            {
-                FormatVersion = 2,
-                Id = "rm_test",
-                Name = "RM Test",
-                PrimaryChip = "8580",
-                Multispeed = 1,
-                SupportedChipProfiles = [["8580"]],
-            },
-            Bank = new SidFontBank
-            {
-                Entries =
-                [
-                    new SidFontEntry
-                    {
-                        Id = "drum:36",
-                        Name = "Test Drum",
-                        Category = "Drums",
-                        GmPercNote = 36,
-                        Cells =
-                        [
-                            new SidFontCell
-                            {
-                                Register = "any",
-                                Duration = "short",
-                                VelocityBand = "mid",
-                                Articulation = "retrigger",
-                                Tiers =
-                                [
-                                    new SidFontTier
-                                    {
-                                        Kind = SidFontTierKinds.SameChip2v,
-                                        Voices = 2,
-                                        Chips = ["8580"],
-                                        Loss = 0.5f,
-                                        Layers = [modLayer0, dryLayer1],
-                                    },
-                                ],
-                            },
-                        ],
-                    },
-                    new SidFontEntry
-                    {
-                        Id = "gm:0",
-                        Name = "Test Piano",
-                        Category = "Piano",
-                        GmProgram = 0,
-                        Cells =
-                        [
-                            new SidFontCell
-                            {
-                                Register = "mid",
-                                Duration = "long",
-                                VelocityBand = "mid",
-                                Articulation = "retrigger",
-                                Tiers =
-                                [
-                                    new SidFontTier
-                                    {
-                                        Kind = SidFontTierKinds.SameChip2v,
-                                        Voices = 2,
-                                        Chips = ["8580"],
-                                        Loss = 0.4f,
-                                        Layers = [singleLayerRm],
-                                    },
-                                ],
-                            },
-                        ],
-                    },
-                ],
-            },
-        };
-
-        var (migrated, _, _, stripped) = SidFontArchive.MigrateIllegalRingModTiers(font);
-        Assert.Equal(1, stripped);
-        var drumTier = migrated.Bank.Entries[0].Cells[0].Tiers[0];
-        Assert.False(drumTier.Layers[0].HasModBits());
-        Assert.Null(drumTier.LossBreakdown);
-        Assert.Null(drumTier.QualityProfile);
-        var pianoTier = migrated.Bank.Entries[1].Cells[0].Tiers[0];
-        Assert.True(pianoTier.Layers[0].HasModBits());
-    }
-
-    [Fact]
     public void HasModBitsAndWithoutModBits_PreserveDelayRows_AndSanitizeSetWaveAndFirstWave()
     {
         var delayGenome = new NativeSidGenome
@@ -2667,78 +2542,6 @@ public sealed class SidFontTests : IDisposable
             Assert.Equal((byte)0x51, strippedG.WtNote[0]);
             Assert.Equal((byte)0x05, strippedG.WtWave[1]);
         }
-    }
-
-    [Fact]
-    public void MigrateIllegalRingModTiers_SkipsParetoPruningWhenStripped_PreservingCleanSibling()
-    {
-        var rmG = new NativeSidGenome { Ad = 0x08, Sr = 0x08, GateTimer = 7, FirstWave = 0x09, WtLoop = -1, WtLen = 1, RingModRatio = 2.24f };
-        var cleanG = new NativeSidGenome { Ad = 0x08, Sr = 0x08, GateTimer = 7, FirstWave = 0x09, WtLoop = -1, WtLen = 1, RingModRatio = 1.498f };
-        unsafe
-        {
-            rmG.WtWave[0] = 0x55; rmG.WtNote[0] = 0xC4;
-            cleanG.WtWave[0] = 0x81; cleanG.WtNote[0] = 0xDF;
-        }
-        var rmLayer = SidFontLayer.FromNative(in rmG, default, "8580");
-        var cleanLayer = SidFontLayer.FromNative(in cleanG, default, "8580");
-        var font = new SidFontFile
-        {
-            Manifest = new SidFontManifest { Name = "Test" },
-            Bank = new SidFontBank
-            {
-                Entries =
-                [
-                    new SidFontEntry
-                    {
-                        Id = "perc:49",
-                        Name = "Crash",
-                        Category = "Drums",
-                        GmPercNote = 49,
-                        Cells =
-                        [
-                            new SidFontCell
-                            {
-                                Register = "any",
-                                Duration = "short",
-                                VelocityBand = "mid",
-                                Articulation = "retrigger",
-                                LoudnessDb = -12.0f,
-                                Tiers =
-                                [
-                                    new SidFontTier
-                                    {
-                                        Kind = SidFontTierKinds.Dry1v,
-                                        Voices = 1,
-                                        Chips = ["8580"],
-                                        Loss = 0.2f, // stale RM loss lower than clean 4V sibling
-                                        Layers = [rmLayer],
-                                        QualityProfile = new SidFontQualityProfile { SustainDropoutFrac = 0.0f },
-                                    },
-                                    new SidFontTier
-                                    {
-                                        Kind = SidFontTierKinds.CrossSid4v,
-                                        Voices = 4,
-                                        Chips = ["8580", "8580"],
-                                        Loss = 0.35f,
-                                        Layers = [cleanLayer, rmLayer],
-                                        QualityProfile = new SidFontQualityProfile { SustainDropoutFrac = 0.0f },
-                                    },
-                                ],
-                            },
-                        ],
-                    },
-                ],
-            },
-        };
-
-        var (migrated, _, _, stripped) = SidFontArchive.MigrateIllegalRingModTiers(font);
-        Assert.Equal(1, stripped);
-        var cell = migrated.Bank.Entries[0].Cells[0];
-        Assert.Equal(2, cell.Tiers.Count);
-        Assert.False(cell.Tiers[0].Layers[0].HasModBits());
-        Assert.Null(cell.Tiers[0].QualityProfile);
-        Assert.Null(cell.Tiers[0].LoudnessDb);
-        Assert.True(cell.Tiers[1].Layers[1].HasModBits());
     }
 
     [Fact]

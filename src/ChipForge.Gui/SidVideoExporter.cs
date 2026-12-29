@@ -107,7 +107,7 @@ public static class SidVideoExporter
             throw new ArgumentNullException(nameof(stageVm), "Stage export requires MainViewModel.");
 
         var st = PreviewAudioService.GetStatus();
-        if (st.TotalFrames == 0 || st.SampleRate == 0)
+        if (!st.IsBufferUsable || st.SampleRate == 0)
             throw new InvalidOperationException("No audio buffer loaded for video export.");
 
         string tmpWav = Path.Combine(Path.GetTempPath(), $"m2s_vid_{Guid.NewGuid():N}.wav");

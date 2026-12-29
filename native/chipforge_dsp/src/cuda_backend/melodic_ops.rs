@@ -54,7 +54,7 @@ impl CudaResidEngine {
         &self,
         jobs: &[GpuNoteJob],
         cfg: FusedBatchConfig,
-    ) -> Result<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>), String> {
+    ) -> Result<FusedBatchWavs, String> {
         let batch_size = jobs.len();
         if batch_size == 0 {
             return Ok((Vec::new(), Vec::new(), Vec::new()));
@@ -201,7 +201,7 @@ impl CudaResidEngine {
     pub fn apply_filter_grid_batch(
         &self,
         dry_wav: &[f32],
-        filter_frames: &[(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+        filter_frames: &[FilterFrameTuple],
         trim_test_f0: bool,
         cfg: FusedBatchConfig,
     ) -> Result<(Vec<Vec<f32>>, Vec<f32>), String> {
@@ -266,7 +266,7 @@ impl CudaResidEngine {
     pub fn apply_filter_grid_features_batch(
         &self,
         dry_wav: &[f32],
-        filter_frames: &[(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+        filter_frames: &[FilterFrameTuple],
         note_meta: SingleDryFilterMeta,
         cfg: FusedBatchConfig,
     ) -> Result<Vec<AudioFeatures>, String> {
@@ -745,7 +745,7 @@ impl CudaResidEngine {
             ];
 
             let block_dim = optimal_fused_block_dim(batch_size);
-            let grid_dim = ((batch_size as u32) + block_dim - 1) / block_dim;
+            let grid_dim = (batch_size as u32).div_ceil(block_dim);
             api.check(
                 "cuLaunchKernel(resid_fp_render_dry_batch)",
                 (api.cu_launch_kernel)(

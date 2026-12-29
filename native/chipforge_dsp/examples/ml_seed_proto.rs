@@ -103,32 +103,35 @@ fn decode_target(tgt: &[f32; N_TGT]) -> (SidGenome, FilterSpec, f32, u8) {
     let detune_cents = tgt[20].clamp(-1.0, 1.0) * 25.0;
     let layer_vol = (tgt[21].clamp(0.0, 1.0) * 15.0).round().clamp(1.0, 15.0) as u8;
 
-    let mut g = SidGenome::default();
-    g.ad = ad;
-    g.sr = sr;
-    g.gatetimer = 2;
-    g.firstwave = 0xFF;
-    g.pt_init = pt_init;
-    if pt_att_delta_i != 0 {
-        g.pt_att_ticks = 4;
-        g.pt_att_delta = pt_att_delta_i as i8;
+    let (pt_att_ticks, pt_att_delta) = if pt_att_delta_i != 0 {
+        (4, pt_att_delta_i as i8)
     } else {
-        g.pt_att_ticks = 0;
-        g.pt_att_delta = 0;
-    }
-    g.has_vib = has_vib;
-    if has_vib != 0 {
-        g.vibdelay = 14;
-        g.vib_cmp = 4;
-        g.vib_shift = 4;
+        (0, 0)
+    };
+    let (vibdelay, vib_cmp, vib_shift) = if has_vib != 0 {
+        (14, 4, 4)
     } else {
-        g.vibdelay = 0;
-    }
-    g.ring_mod_ratio = ring_mod_ratio;
-    g.max_gate_sec = -1.0;
-    g.dur_rows = -1;
-    g.wt_wave = [0u8; 16];
-    g.wt_note = [0u8; 16];
+        (0, 0, 0)
+    };
+    let mut g = SidGenome {
+        ad,
+        sr,
+        gatetimer: 2,
+        firstwave: 0xFF,
+        pt_init,
+        pt_att_ticks,
+        pt_att_delta,
+        has_vib,
+        vibdelay,
+        vib_cmp,
+        vib_shift,
+        ring_mod_ratio,
+        max_gate_sec: -1.0,
+        dur_rows: -1,
+        wt_wave: [0u8; 16],
+        wt_note: [0u8; 16],
+        ..Default::default()
+    };
 
     let has_att = att_ticks > 0 && (att_wave_cls != wave_cls || mid_ticks > 0);
     let has_mid = mid_ticks > 0;
@@ -536,7 +539,9 @@ fn load_priors_bin(path: &str) -> Result<Vec<[f32; N_TGT]>, String> {
     Ok(priors)
 }
 
-fn load_preds_bin(path: &str) -> Result<(usize, Vec<Vec<[f32; N_TGT]>>), String> {
+type TargetPredMatrix = (usize, Vec<Vec<[f32; N_TGT]>>);
+
+fn load_preds_bin(path: &str) -> Result<TargetPredMatrix, String> {
     let file = File::open(path).map_err(|e| format!("open {}: {}", path, e))?;
     let mut reader = BufReader::new(file);
 
@@ -655,7 +660,7 @@ fn cmd_gen(out_bin: &str, count: usize, priors_path: Option<&str>) -> Result<(),
         }
 
         done += cur;
-        if done == count || (done / chunk_size) % 10 == 0 {
+        if done == count || (done / chunk_size).is_multiple_of(10) {
             let dt = t0.elapsed().as_secs_f64().max(1e-6);
             eprintln!(
                 "[gen] {}/{} ({:.1}%) - {:.0} patches/s",
@@ -799,7 +804,7 @@ fn cmd_gen_layer2(out_bin: &str, count: usize, priors_path: Option<&str>) -> Res
         }
 
         done += cur;
-        if done == count || (done / batch_pairs) % 10 == 0 {
+        if done == count || (done / batch_pairs).is_multiple_of(10) {
             let dt = t0.elapsed().as_secs_f64().max(1e-6);
             eprintln!(
                 "[gen-layer2] {}/{} ({:.1}%) - {:.0} pairs/s",
@@ -935,7 +940,8 @@ fn cmd_dump_sf2_specs(
 
     let sr: u32 = 24_000;
     let t0 = Instant::now();
-    let rows: Result<Vec<([f32; N_FEAT], [f32; N_TGT], f32)>, String> = specs
+    type DatasetRow = ([f32; N_FEAT], [f32; N_TGT], f32);
+    let rows: Result<Vec<DatasetRow>, String> = specs
         .into_par_iter()
         .map(|s| {
             let sf2_path = if s.sf2_id == 0 { ms_sf2 } else { fr_sf2 };
@@ -1064,7 +1070,8 @@ fn cmd_dump_layer2_specs(
     let renderer = FastGt2SidRenderer::new(sr, false, 1);
     let t_start = Instant::now();
 
-    let rows: Result<Vec<([f32; N_L2_FEAT], [f32; N_TGT], f32)>, String> = specs
+    type L2DatasetRow = ([f32; N_L2_FEAT], [f32; N_TGT], f32);
+    let rows: Result<Vec<L2DatasetRow>, String> = specs
         .into_par_iter()
         .map(|s| {
             let progs = [s.gm_prog];
@@ -1393,10 +1400,14 @@ fn cmd_eval(sf2_path: &str, pred_bin: &str, l2_pred_bin: Option<&str>) -> Result
 
     let n_inst = GM_PROGS.len();
     let renderer = FastGt2SidRenderer::new(24_000, false, 1);
-    let mut opts = SearchOptions::default();
-    opts.restarts = 2;
-    let mut opts_half = opts;
-    opts_half.restarts = 1;
+    let opts = SearchOptions {
+        restarts: 2,
+        ..Default::default()
+    };
+    let opts_half = SearchOptions {
+        restarts: 1,
+        ..opts
+    };
 
     let mut base0_all = Vec::with_capacity(n_inst);
     let mut nn0_dry_all = Vec::with_capacity(n_inst);
@@ -1442,14 +1453,20 @@ fn cmd_eval(sf2_path: &str, pred_bin: &str, l2_pred_bin: Option<&str>) -> Result
         let ref_feats = [ref_feat];
 
         // Baseline 0-iter
-        let mut seed0 = SidGenome::default();
-        seed0.ad = 0x09;
-        seed0.sr = 0xA0;
-        seed0.gatetimer = 2;
-        seed0.firstwave = 0xFF;
-        seed0.wt_len = 1;
-        seed0.wt_wave[0] = 0x41;
-        seed0.pt_init = 0x0800;
+        let seed0 = SidGenome {
+            ad: 0x09,
+            sr: 0xA0,
+            gatetimer: 2,
+            firstwave: 0xFF,
+            wt_len: 1,
+            wt_wave: {
+                let mut w = [0u8; 16];
+                w[0] = 0x41;
+                w
+            },
+            pt_init: 0x0800,
+            ..Default::default()
+        };
 
         let mut base_cands = generate_analytical_seeds(&seed0, &ref_feats, 1);
         base_cands.extend(generate_coarse_sweep_candidates_ex(&seed0, 1, &opts));

@@ -17,8 +17,8 @@ pub use crate::loss::{
 use crate::resid_fp::chip_tables;
 use crate::resid_fp::ChipTables;
 use crate::sid_model::{SidGenome, PAL_FPS};
-use once_cell::sync::Lazy;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::LazyLock;
 
 pub const RESID_FLAG_VOICE_FILTERED: u8 = 0x01;
 pub const RESID_FLAG_IS_6581: u8 = 0x02;
@@ -47,7 +47,7 @@ pub(crate) fn parse_cuda_batch_threshold(raw: Option<&str>) -> usize {
 }
 
 pub fn cuda_batch_threshold() -> usize {
-    static THRESHOLD: Lazy<usize> = Lazy::new(|| {
+    static THRESHOLD: LazyLock<usize> = LazyLock::new(|| {
         parse_cuda_batch_threshold(std::env::var("CHIPFORGE_CUDA_THRESHOLD").ok().as_deref())
     });
     *THRESHOLD
@@ -61,7 +61,8 @@ pub fn default_samples_per_frame(sample_rate: u32) -> usize {
 }
 
 
-static GLOBAL_CUDA_ENGINE: Lazy<Option<CudaResidEngine>> = Lazy::new(CudaResidEngine::try_init);
+static GLOBAL_CUDA_ENGINE: LazyLock<Option<CudaResidEngine>> =
+    LazyLock::new(CudaResidEngine::try_init);
 
 /// Global singleton CUDA reSID-fp engine, initialized lazily on first access.
 /// Returns `None` if CUDA is unavailable, disabled (`CHIPFORGE_DISABLE_CUDA=1`),

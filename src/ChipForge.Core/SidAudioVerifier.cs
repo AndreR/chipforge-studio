@@ -36,13 +36,13 @@ public static class SidAudioVerifier
             return null;
 
         string[]? chipModels = opts.SidModels is { Length: > 0 }
-            ? opts.SidModels.Select(m => m == SidChipModel.Mos6581 ? "6581" : "8580").ToArray()
+            ? opts.SidModels.Select(m => m.ToCliString()).ToArray()
             : null;
         return VerifySngFile(
             result.SngPath,
             opts.MidiPath,
             opts.SoundFontPath,
-            opts.SidModel == SidChipModel.Mos6581 ? "6581" : "8580",
+            opts.SidModel.ToCliString(),
             multispeedOverride: opts.Multispeed,
             sidModels: chipModels,
             trackOverrides: opts.TrackOverrides,
@@ -79,12 +79,12 @@ public static class SidAudioVerifier
 
         var sng = SngReader.ReadFile(sngPath, multispeedOverride);
         int numSids = Math.Clamp(sng.NumSids, 1, 3);
-        bool defaultIs6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        bool defaultIs6581 = DualSid.Is6581(sidModel);
         var models = new SidChipModel[numSids];
         for (int c = 0; c < numSids; c++)
         {
             bool is6581 = sidModels is not null && c < sidModels.Count
-                ? sidModels[c].Contains("6581", StringComparison.OrdinalIgnoreCase)
+                ? DualSid.Is6581(sidModels[c])
                 : defaultIs6581;
             models[c] = is6581 ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
         }

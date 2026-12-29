@@ -301,7 +301,7 @@ public static partial class SongMixPostOptimizer
                 if (distinctTracksOnChip < 2 && placements.Count < 2)
                     continue;
 
-                bool is6581 = chipModels[Math.Clamp(chipIdx, 0, chipModels.Length - 1)].Contains("6581", StringComparison.OrdinalIgnoreCase);
+                bool is6581 = DualSid.Is6581(chipModels[Math.Clamp(chipIdx, 0, chipModels.Length - 1)]);
                 byte chipFlag = is6581 ? (byte)1 : (byte)0;
                 byte chipMasterVol = dec.ChipMasterVols.GetValueOrDefault(chipIdx, (byte)15);
                 var cf = dec.ChipFilters.TryGetValue(chipIdx, out var chipFDec)
@@ -1773,7 +1773,7 @@ public static partial class SongMixPostOptimizer
             progress?.Report(new MixOptimizationProgress(pct, "Finalize", $"LUFS profile {reprofileIdx + 1}/{reprofileTotal}: {inst.Name}"));
             reprofileIdx++;
             int cIdx = Math.Clamp(chipByInst.GetValueOrDefault(iid, instToChip.GetValueOrDefault(iid, 0)), 0, chipModels.Length - 1);
-            bool is6581 = chipModels[cIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
+            bool is6581 = DualSid.Is6581(chipModels[cIdx]);
 
             try
             {
@@ -1795,9 +1795,10 @@ public static partial class SongMixPostOptimizer
                 inst.LufsProfile = prof;
                 lufsProfiles[iid.ToString(CultureInfo.InvariantCulture)] = prof;
             }
-            catch
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
             {
-                // Preserve existing profile if native LUFS measurement fails.
+                System.Diagnostics.Trace.TraceWarning($"[SongMixPostOptimizer] LUFS re-profile skipped for inst {iid} ({inst.Name}): {ex.Message}");
+                progress?.Report(new MixOptimizationProgress(pct, "Finalize", $"LUFS profile skipped ({inst.Name}): {ex.Message}"));
             }
         }
     }

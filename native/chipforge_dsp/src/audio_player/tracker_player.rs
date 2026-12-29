@@ -795,9 +795,17 @@ impl ChipChunkRenderState {
                         if ch.muted { 0.0 } else { 1.0 },
                     )
                 };
-                self.chips[c_idx]
-                    .sid
-                    .write_hw_voice(v_idx, ctrl, freq, pulse, ad, sr_v, mix_gain);
+                self.chips[c_idx].sid.write_hw_voice(
+                    v_idx,
+                    crate::sid_model::SidVoiceRegs {
+                        ctrl,
+                        freq,
+                        pw: pulse,
+                        ad,
+                        sr: sr_v,
+                    },
+                    mix_gain,
+                );
             }
 
             self.exec_ftbl(c_idx);
@@ -978,8 +986,8 @@ pub(crate) fn load_sid_preview_chips_progressive_slices(song: &TrackerSongSlices
         song.is_ntsc,
     );
     let mut used_voices = [false; MAX_SCOPE_VOICES];
-    for v in 0..n_ch.min(MAX_SCOPE_VOICES) {
-        used_voices[v] = true;
+    for used in used_voices.iter_mut().take(n_ch.min(MAX_SCOPE_VOICES)) {
+        *used = true;
     }
 
     let Some(prog_buf) = alloc_progressive_buffer(sr, total_frames, used_voices, true) else {

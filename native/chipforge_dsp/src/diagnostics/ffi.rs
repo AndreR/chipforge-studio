@@ -953,4 +953,524 @@ mod tests {
         assert_eq!(rc_empty, 0);
         assert_eq!(hygiene.sample_rate, 48_000);
     }
+
+    struct MiniFfiSong {
+        chip_is_6581: [u8; 1],
+        row_times: Vec<f64>,
+        rows: Vec<crate::audio_player::NativeTrackerPreviewRow>,
+        insts: Vec<crate::audio_player::NativeTrackerPreviewInst>,
+        wt_l: Vec<u8>,
+        wt_r: Vec<u8>,
+    }
+
+    impl MiniFfiSong {
+        fn new() -> Self {
+            use crate::audio_player::{NativeTrackerPreviewInst, NativeTrackerPreviewRow};
+            let total_rows = 4usize;
+            let row_times: Vec<f64> = (0..=total_rows).map(|r| r as f64 * 0.12).collect();
+            let mut rows = vec![
+                NativeTrackerPreviewRow {
+                    note: 0xBD,
+                    inst: 0,
+                    cmd: 0,
+                    data: 0,
+                };
+                3 * total_rows
+            ];
+            rows[0] = NativeTrackerPreviewRow {
+                note: 0x60 + 48,
+                inst: 1,
+                cmd: 0,
+                data: 0,
+            };
+            let insts = vec![NativeTrackerPreviewInst {
+                ad: 0x08,
+                sr: 0xF0,
+                gate_timer: 0x02,
+                first_wave: 0x09,
+                wt_ptr: 1,
+                ..Default::default()
+            }];
+            Self {
+                chip_is_6581: [0],
+                row_times,
+                rows,
+                insts,
+                wt_l: vec![0x21, 0xFF],
+                wt_r: vec![0x00, 0x00],
+            }
+        }
+
+        fn as_native(&self) -> NativeTrackerPreviewSong {
+            NativeTrackerPreviewSong {
+                num_sids: 1,
+                multispeed: 1,
+                sample_rate: 48_000,
+                muted_voice_mask: 0,
+                is_ntsc: 0,
+                _pad0: 0,
+                chip_is_6581: self.chip_is_6581.as_ptr(),
+                total_rows: self.row_times.len() - 1,
+                row_times: self.row_times.as_ptr(),
+                rows: self.rows.as_ptr(),
+                insts: self.insts.as_ptr(),
+                num_insts: self.insts.len(),
+                wt_l: self.wt_l.as_ptr(),
+                wt_r: self.wt_r.as_ptr(),
+                wt_len: self.wt_l.len(),
+                pt_l: std::ptr::null(),
+                pt_r: std::ptr::null(),
+                pt_len: 0,
+                ft_l: std::ptr::null(),
+                ft_r: std::ptr::null(),
+                ft_len: 0,
+                st_l: std::ptr::null(),
+                st_r: std::ptr::null(),
+                st_len: 0,
+            }
+        }
+    }
+
+    #[test]
+    fn diag_capture_analyze_sng_and_ab_ffi_roundtrip_and_null_guards() {
+        let mini = MiniFfiSong::new();
+        let song = mini.as_native();
+        let mut report = NativeDiagCaptureReport::default();
+
+        // Null guards
+        assert_eq!(
+            unsafe { chipforge_diag_capture_sng(std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, &mut report) },
+            -1
+        );
+        assert_eq!(
+            unsafe { chipforge_diag_capture_sng(&song, std::ptr::null(), std::ptr::null(), 0, std::ptr::null_mut()) },
+            -1
+        );
+        assert_eq!(
+            unsafe {
+                chipforge_diag_capture_ab(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    &mut report,
+                )
+            },
+            -1
+        );
+        assert_eq!(
+            unsafe {
+                chipforge_diag_analyze_sng(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    &mut report,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            -1
+        );
+        let mut ab_metrics = NativeAbMetrics::default();
+        assert_eq!(
+            unsafe {
+                chipforge_diag_analyze_ab(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    &mut report,
+                    &mut ab_metrics,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            -1
+        );
+
+        // Happy-path capture_sng
+        let cfg = NativeDiagCaptureConfig {
+            sample_rate: 48_000,
+            stereo_mode: 0,
+            normalize_lufs: 0,
+            _pad0: 0,
+            target_lufs: -16.0,
+            preroll_ms: 50,
+            lfsr_seed: 0x5A7E_3C19,
+            loop_row: -1,
+            loop_wrap_ms: 0,
+        };
+        assert_eq!(
+            unsafe { chipforge_diag_capture_sng(&song, &cfg, std::ptr::null(), 0, &mut report) },
+            0
+        );
+        assert_eq!(report.sample_rate, 48_000);
+        assert_eq!(report.num_sids, 1);
+        assert!(report.total_frames > 0);
+        assert!(report.voice_post_rms[0] > 1e-3);
+
+        // Happy-path capture_ab (no external SF2 -> reference skipped cleanly)
+        let mut ab_rep = NativeDiagCaptureReport::default();
+        assert_eq!(
+            unsafe {
+                chipforge_diag_capture_ab(
+                    &song,
+                    &cfg,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    &mut ab_rep,
+                )
+            },
+            0
+        );
+        assert_eq!(ab_rep.total_frames, report.total_frames);
+        assert_eq!(ab_rep.active_ref_channel_mask, 0);
+
+        // Happy-path analyze_sng + analyze_ab
+        let mut spans = vec![NativeDefectSpan::default(); 32];
+        let mut sng_rep = NativeDiagCaptureReport::default();
+        let n_sng = unsafe {
+            chipforge_diag_analyze_sng(
+                &song,
+                &cfg,
+                std::ptr::null(),
+                0,
+                &mut sng_rep,
+                spans.as_mut_ptr(),
+                spans.len(),
+            )
+        };
+        assert!(n_sng >= 0, "analyze_sng failed: {n_sng}");
+
+        let mut ab_rep2 = NativeDiagCaptureReport::default();
+        let n_ab = unsafe {
+            chipforge_diag_analyze_ab(
+                &song,
+                &cfg,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                &mut ab_rep2,
+                &mut ab_metrics,
+                spans.as_mut_ptr(),
+                spans.len(),
+            )
+        };
+        assert!(n_ab >= 0, "analyze_ab failed: {n_ab}");
+        assert_eq!(ab_rep2.active_ref_channel_mask, 0);
+        assert!(ab_metrics.windowed_chroma_cosine_mean.is_finite());
+    }
+
+    #[test]
+    fn diag_render_ab_wavs_downsample_slice_probes_reg_stats_and_quality_profile_ffi() {
+        let mini = MiniFfiSong::new();
+        let song = mini.as_native();
+        let cfg = NativeDiagCaptureConfig {
+            sample_rate: 48_000,
+            stereo_mode: 0,
+            normalize_lufs: 0,
+            _pad0: 0,
+            target_lufs: -16.0,
+            preroll_ms: 50,
+            lfsr_seed: 0x5A7E_3C19,
+            loop_row: -1,
+            loop_wrap_ms: 0,
+        };
+
+        // 1. chipforge_diag_render_ab_wavs
+        assert_eq!(
+            unsafe {
+                chipforge_diag_render_ab_wavs(
+                    std::ptr::null(),
+                    &cfg,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                )
+            },
+            -1
+        );
+        let tmp_wav = std::env::temp_dir().join(format!("cf_diag_ab_test_{}.wav", std::process::id()));
+        let c_wav = std::ffi::CString::new(tmp_wav.to_string_lossy().as_bytes()).unwrap();
+        let rc_wav = unsafe {
+            chipforge_diag_render_ab_wavs(
+                &song,
+                &cfg,
+                c_wav.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+            )
+        };
+        assert_eq!(rc_wav, 0);
+        let meta = std::fs::metadata(&tmp_wav).expect("rendered WAV must exist");
+        assert!(meta.len() > 44, "rendered WAV must contain audio frames");
+        let _ = std::fs::remove_file(&tmp_wav);
+
+        // 2. chipforge_diag_downsample_24k_kaiser127
+        assert_eq!(
+            unsafe { chipforge_diag_downsample_24k_kaiser127(std::ptr::null(), 100, 48_000, std::ptr::null_mut(), 0) },
+            -1
+        );
+        let src_48k: Vec<f32> = (0..4800)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 1000.0 * (i as f32) / 48_000.0).sin())
+            .collect();
+        let mut dst_24k = vec![0.0_f32; 4800];
+        let ds_len = unsafe {
+            chipforge_diag_downsample_24k_kaiser127(
+                src_48k.as_ptr(),
+                src_48k.len(),
+                48_000,
+                dst_24k.as_mut_ptr(),
+                dst_24k.len(),
+            )
+        };
+        assert!((2300..=2500).contains(&ds_len), "expected ~2400 samples, got {ds_len}");
+
+        // 3. chipforge_diag_slice_probe_wav & positive chipforge_diag_analyze_wav
+        let mut hygiene = NativeWavHygieneReport::default();
+        let mut spans = vec![NativeDefectSpan::default(); 8];
+        let n_wav = unsafe {
+            chipforge_diag_analyze_wav(
+                src_48k.as_ptr(),
+                src_48k.as_ptr(),
+                src_48k.len(),
+                48_000,
+                &mut hygiene,
+                spans.as_mut_ptr(),
+                spans.len(),
+            )
+        };
+        assert!(n_wav >= 0);
+        assert!(hygiene.integrated_lufs > -30.0);
+
+        let cols = 8usize;
+        let mut frames = vec![NativeTimeSliceFrame::default(); 64];
+        let mut top_erb = vec![0.0_f32; cols * 32];
+        let mut mid_erb = vec![0.0_f32; cols * 32];
+        let mut mid_lin = vec![0.0_f32; cols * 96];
+        let mut wav_24k = vec![0.0_f32; 4800];
+        let mut wav_len = 0usize;
+        assert_eq!(
+            unsafe {
+                chipforge_diag_slice_probe_wav(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    100,
+                    48_000,
+                    0.0,
+                    0.1,
+                    cols,
+                    frames.as_mut_ptr(),
+                    frames.len(),
+                    top_erb.as_mut_ptr(),
+                    mid_erb.as_mut_ptr(),
+                    mid_lin.as_mut_ptr(),
+                    wav_24k.as_mut_ptr(),
+                    wav_24k.len(),
+                    &mut wav_len,
+                )
+            },
+            -1
+        );
+        let n_frames_wav = unsafe {
+            chipforge_diag_slice_probe_wav(
+                src_48k.as_ptr(),
+                src_48k.as_ptr(),
+                src_48k.len(),
+                48_000,
+                0.0,
+                0.1,
+                cols,
+                frames.as_mut_ptr(),
+                frames.len(),
+                top_erb.as_mut_ptr(),
+                mid_erb.as_mut_ptr(),
+                mid_lin.as_mut_ptr(),
+                wav_24k.as_mut_ptr(),
+                wav_24k.len(),
+                &mut wav_len,
+            )
+        };
+        assert!(n_frames_wav > 0);
+        assert!(wav_len > 1000);
+
+        // 4. chipforge_diag_slice_probe_sng
+        assert_eq!(
+            unsafe {
+                chipforge_diag_slice_probe_sng(
+                    std::ptr::null(),
+                    &cfg,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    0.0,
+                    0.3,
+                    cols,
+                    0,
+                    -1,
+                    frames.as_mut_ptr(),
+                    frames.len(),
+                    top_erb.as_mut_ptr(),
+                    mid_erb.as_mut_ptr(),
+                    mid_lin.as_mut_ptr(),
+                    wav_24k.as_mut_ptr(),
+                    wav_24k.len(),
+                    &mut wav_len,
+                )
+            },
+            -1
+        );
+        let n_frames_sng = unsafe {
+            chipforge_diag_slice_probe_sng(
+                &song,
+                &cfg,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                0.0,
+                0.3,
+                cols,
+                0,
+                -1,
+                frames.as_mut_ptr(),
+                frames.len(),
+                top_erb.as_mut_ptr(),
+                mid_erb.as_mut_ptr(),
+                mid_lin.as_mut_ptr(),
+                wav_24k.as_mut_ptr(),
+                wav_24k.len(),
+                &mut wav_len,
+            )
+        };
+        assert!(n_frames_sng > 0);
+        assert!(wav_len > 0);
+
+        // 5. chipforge_diag_render_reg_frames_stats
+        assert_eq!(
+            unsafe {
+                chipforge_diag_render_reg_frames_stats(
+                    std::ptr::null(),
+                    5,
+                    50.0,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            -1
+        );
+        let mut regs = vec![0u8; 10 * 25];
+        for fi in 0..10 {
+            let b = fi * 25;
+            regs[b] = 0x25;
+            regs[b + 1] = 0x11;
+            regs[b + 3] = 0x08;
+            regs[b + 4] = 0x21;
+            regs[b + 5] = 0x08;
+            regs[b + 6] = 0xF0;
+            regs[b + 22] = 0xFF;
+            regs[b + 24] = 0x0F;
+        }
+        let mut sharp_p = [0.0_f32; 4];
+        let mut prom_p = [0.0_f32; 4];
+        let mut rough_p = [0.0_f32; 4];
+        assert_eq!(
+            unsafe {
+                chipforge_diag_render_reg_frames_stats(
+                    regs.as_ptr(),
+                    10,
+                    50.0,
+                    0,
+                    sharp_p.as_mut_ptr(),
+                    prom_p.as_mut_ptr(),
+                    rough_p.as_mut_ptr(),
+                )
+            },
+            0
+        );
+        assert!(sharp_p[0] > 0.0 && sharp_p[0] <= sharp_p[3]);
+
+        // 6. chipforge_eval_quality_profile
+        let mut qp = NativeQualityProfile::default();
+        assert_eq!(
+            unsafe {
+                chipforge_eval_quality_profile(
+                    std::ptr::null(),
+                    src_48k.as_ptr(),
+                    src_48k.len(),
+                    48_000,
+                    0.08,
+                    &mut qp,
+                )
+            },
+            -1
+        );
+        assert_eq!(
+            unsafe {
+                chipforge_eval_quality_profile(
+                    src_48k.as_ptr(),
+                    src_48k.as_ptr(),
+                    16,
+                    48_000,
+                    0.08,
+                    &mut qp,
+                )
+            },
+            -2
+        );
+        let qp_cand: Vec<f32> = (0..24_000)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * (i as f32) / 24_000.0).sin())
+            .collect();
+        assert_eq!(
+            unsafe {
+                chipforge_eval_quality_profile(
+                    qp_cand.as_ptr(),
+                    qp_cand.as_ptr(),
+                    qp_cand.len(),
+                    24_000,
+                    0.85,
+                    &mut qp,
+                )
+            },
+            0
+        );
+        assert!(qp.erb_early_sustain < 1e-4 && qp.sustain_dropout_frac < 1e-4);
+    }
 }

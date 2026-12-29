@@ -27,9 +27,7 @@ public static class CustomSidFontExporter
         ArgumentNullException.ThrowIfNull(tables);
 
         int safeMs = Math.Max(1, multispeed);
-        string chip = (!string.IsNullOrWhiteSpace(sidModel) && sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase))
-            ? "6581"
-            : "8580";
+        string chip = DualSid.NormalizeChipModel(sidModel);
 
         var (genome, filter, _, _) = GenomeTables.ReadGenomeDetailed(inst, tables, safeMs);
         byte layerVol = Math.Clamp(inst.PrimaryLayerVol, (byte)1, (byte)15);

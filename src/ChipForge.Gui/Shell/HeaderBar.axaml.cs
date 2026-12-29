@@ -194,9 +194,11 @@ public partial class HeaderBar : UserControl
         {
             Title = Loc.Instance["DlgSelectStemsFolder"],
             AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(storage, "export", vm.Session.OutputPath ?? vm.Session.InputPath),
         });
         var folderPath = folders.FirstOrDefault()?.TryGetLocalPath();
         if (string.IsNullOrWhiteSpace(folderPath)) return;
+        PickerFolderHelper.Remember("export", folderPath, isFolder: true);
         await vm.Preview.ExportStemsAsync(folderPath);
     }, "ExportStems", showToast: true);
     private void OnExportMp4Click(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.ExportMp4Async(), "ExportMp4", showToast: true);

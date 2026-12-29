@@ -3,35 +3,30 @@ using System.Globalization;
 using Avalonia.Data;
 using Avalonia.Data.Converters;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 
 namespace ChipForge.Gui;
 
 /// <summary>Shared value converters for XAML bindings.</summary>
 public static class Conv
 {
+    private static readonly IImmutableSolidColorBrush RetentionMutedBrush = new ImmutableSolidColorBrush(Color.Parse("#8B929E"));
+    private static readonly IImmutableSolidColorBrush RetentionOkBrush = new ImmutableSolidColorBrush(Color.Parse("#3DD68C"));
+    private static readonly IImmutableSolidColorBrush RetentionWarnBrush = new ImmutableSolidColorBrush(Color.Parse("#F5B841"));
+    private static readonly IImmutableSolidColorBrush RetentionLowBrush = new ImmutableSolidColorBrush(Color.Parse("#F2555A"));
+
     /// <summary>
     /// Two-way "index equals parameter" converter for segmented RadioButtons:
     /// <c>IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}"</c>.
     /// </summary>
     public static readonly IValueConverter IndexEq = new IndexEqualsConverter();
 
-    /// <summary>Inverts a boolean (two-way).</summary>
-    public static readonly IValueConverter Not = new FuncValueConverter<bool, bool>(b => !b, b => !b);
-
     /// <summary>True if the integer is greater than zero.</summary>
     public static readonly IValueConverter Positive = new FuncValueConverter<int, bool>(v => v > 0);
 
-    /// <summary>Formats a 0..1 brightness as signed fixed-point text.</summary>
-    public static readonly IValueConverter Signed2 =
-        new FuncValueConverter<double, string>(v => v.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture));
-
-    /// <summary>Formats a dynamics scale (0.5..1.25) as percent.</summary>
+    /// <summary>Formats a dynamics scale (0.5..1.25) as percent using the active UI culture.</summary>
     public static readonly IValueConverter Percent =
-        new FuncValueConverter<double, string>(v => $"{Math.Round(v * 100):0} %");
-
-    /// <summary>Formats a GT2 pulse width register value (0..4095) as percent.</summary>
-    public static readonly IValueConverter PulsePercent =
-        new FuncValueConverter<double, string>(v => $"{Math.Round(v * 100.0 / 4095.0):0} %");
+        new FuncValueConverter<double, string>(v => string.Format(Loc.Instance.CurrentCulture, "{0:0} %", Math.Round(v * 100)));
 
     /// <summary>Two-way int ↔ double converter for integer-backed knobs (e.g. ADSR 0..15).</summary>
     public static readonly IValueConverter IntDouble =
@@ -40,10 +35,10 @@ public static class Conv
     /// <summary>Colour of a note-retention percentage (0..100), muted when absent.</summary>
     public static readonly IValueConverter RetentionBrush = new FuncValueConverter<double?, IBrush>(v => v switch
     {
-        null => new SolidColorBrush(Color.Parse("#8B929E")),
-        >= 90 => new SolidColorBrush(Color.Parse("#3DD68C")),
-        >= 60 => new SolidColorBrush(Color.Parse("#F5B841")),
-        _ => new SolidColorBrush(Color.Parse("#F2555A")),
+        null => RetentionMutedBrush,
+        >= 90 => RetentionOkBrush,
+        >= 60 => RetentionWarnBrush,
+        _ => RetentionLowBrush,
     });
 
     private sealed class IndexEqualsConverter : IValueConverter

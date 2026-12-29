@@ -404,19 +404,11 @@ public static class ProjectArchive
                 }
             }
 
-            MoveWithRetry(tmpPath, fullPath);
+            CoreFileIo.MoveWithRetry(tmpPath, fullPath);
         }
         catch
         {
-            try
-            {
-                if (File.Exists(tmpPath))
-                    File.Delete(tmpPath);
-            }
-            catch
-            {
-                // Best-effort cleanup of temp file.
-            }
+            CoreFileIo.TryDeleteFile(tmpPath);
             throw;
         }
     }
@@ -427,7 +419,7 @@ public static class ProjectArchive
         if (!File.Exists(path))
             throw new FileNotFoundException($"Project archive not found: {path}", path);
 
-        using var ms = OpenReadSnapshot(path);
+        using var ms = CoreFileIo.OpenReadSnapshot(path);
         using var zip = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: false);
 
         var manifest = ReadJsonEntry<ProjectManifest>(zip, ManifestEntryName)
@@ -507,7 +499,7 @@ public static class ProjectArchive
         if (m.Hardware.SidModels.Count > 0)
         {
             options.SidModels = m.Hardware.SidModels
-                .Select(s => string.Equals(s, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
+                .Select(DualSid.ToSidChipModel)
                 .ToArray();
             options.SidModel = options.SidModels[0];
         }
@@ -554,14 +546,8 @@ public static class ProjectArchive
         }
     }
 
-    public static string? ComputeFileSha256(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-            return null;
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        byte[] hash = SHA256.HashData(fs);
-        return Convert.ToHexString(hash).ToLowerInvariant();
-    }
+    public static string? ComputeFileSha256(string? path) =>
+        CoreFileIo.ComputeFileSha256OrNull(path);
 
     public static string? MakeRelativePathSafe(string? baseDir, string? targetPath)
     {
@@ -606,50 +592,5 @@ public static class ProjectArchive
         using var s = entry.Open();
         using var reader = new StreamReader(s, Encoding.UTF8);
         return JsonSerializer.Deserialize<T>(reader.ReadToEnd(), JsonOptions);
-    }
-
-    private static void MoveWithRetry(string sourcePath, string destPath)
-    {
-        const int maxAttempts = 12;
-        for (int attempt = 1; ; attempt++)
-        {
-            try
-            {
-                File.Move(sourcePath, destPath, overwrite: true);
-                return;
-            }
-            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && attempt < maxAttempts)
-            {
-                Thread.Sleep(Math.Min(150, 25 * attempt));
-            }
-        }
-    }
-
-    private static MemoryStream OpenReadSnapshot(string path)
-    {
-        const int maxAttempts = 8;
-        for (int attempt = 1; ; attempt++)
-        {
-            try
-            {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var ms = new MemoryStream(fs.CanSeek && fs.Length <= int.MaxValue ? (int)fs.Length : 0);
-                try
-                {
-                    fs.CopyTo(ms);
-                    ms.Position = 0;
-                    return ms;
-                }
-                catch
-                {
-                    ms.Dispose();
-                    throw;
-                }
-            }
-            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && attempt < maxAttempts)
-            {
-                Thread.Sleep(Math.Min(150, 25 * attempt));
-            }
-        }
     }
 }

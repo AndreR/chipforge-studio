@@ -10,8 +10,8 @@
 //!   Type 4 (8580 linear) two-integrator-loop biquad filter at half SID clock rate (492.6 kHz).
 //! - Exact C64 ExternalFilter (15.9 kHz LP + 15.9 Hz HP) and anti-aliased decimation.
 
-use once_cell::sync::Lazy;
 use std::f32::consts::PI;
+use std::sync::LazyLock;
 
 pub const PAL_CLOCK_HZ: f64 = 985_248.4;
 
@@ -89,13 +89,13 @@ fn build_chip_tables(is_6581: bool) -> ChipTables {
     let voice_dc = if is_6581 { (0x800 * 0xFF) as f32 } else { 0.0f32 };
 
     let mut dac = [0.0f32; 12];
-    for i in 0..12 {
-        dac[i] = kinked_dac(1u32 << i, nonlinearity, 12);
+    for (i, slot) in dac.iter_mut().enumerate() {
+        *slot = kinked_dac(1u32 << i, nonlinearity, 12);
     }
 
     let mut env_dac = [0.0f32; 256];
-    for i in 0..256 {
-        env_dac[i] = kinked_dac(i as u32, nonlinearity, 8);
+    for (i, slot) in env_dac.iter_mut().enumerate() {
+        *slot = kinked_dac(i as u32, nonlinearity, 8);
     }
 
     let mut wftable = Box::new([[0.0f32; 4096]; 11]);
@@ -128,9 +128,9 @@ fn build_chip_tables(is_6581: bool) -> ChipTables {
             let to_dac = |b: u8| -> f32 {
                 let v12 = (b as u32) << 4;
                 let mut acc = 0.0f32;
-                for bit in 4..12 {
+                for (bit, &d_val) in dac.iter().enumerate().skip(4) {
                     if (v12 & (1 << bit)) != 0 {
-                        acc += dac[bit];
+                        acc += d_val;
                     }
                 }
                 acc + wave_zero
@@ -162,8 +162,8 @@ fn build_chip_tables(is_6581: bool) -> ChipTables {
 #[inline]
 fn make_dac_sample(o: &[f32; 12], dac: &[f32; 12]) -> f32 {
     let mut out = 0.0f32;
-    for i in 0..12 {
-        out += o[i] * dac[i];
+    for (&ov, &dv) in o.iter().zip(dac.iter()) {
+        out += ov * dv;
     }
     out
 }
@@ -171,8 +171,8 @@ fn make_dac_sample(o: &[f32; 12], dac: &[f32; 12]) -> f32 {
 #[inline]
 fn populate_bits(v: u32, o: &mut [f32; 12]) {
     let mut j = 1u32;
-    for i in 0..12 {
-        o[i] = if (v & j) != 0 { 1.0 } else { 0.0 };
+    for slot in o.iter_mut() {
+        *slot = if (v & j) != 0 { 1.0 } else { 0.0 };
         j <<= 1;
     }
 }
@@ -242,14 +242,14 @@ fn calc_waveform_sample(is_6581: bool, waveform: u8, accumulator: u32, pw: u32, 
     }
 
     const SHARPNESS: f32 = 512.0;
-    for i in 0..12 {
-        let v = (o[i] - config.bias) * SHARPNESS + 0.5;
-        o[i] = v.clamp(0.0, 1.0);
+    for v in o.iter_mut() {
+        let scaled = (*v - config.bias) * SHARPNESS + 0.5;
+        *v = scaled.clamp(0.0, 1.0);
     }
 }
 
-pub static TABLES_6581: Lazy<ChipTables> = Lazy::new(|| build_chip_tables(true));
-pub static TABLES_8580: Lazy<ChipTables> = Lazy::new(|| build_chip_tables(false));
+pub static TABLES_6581: LazyLock<ChipTables> = LazyLock::new(|| build_chip_tables(true));
+pub static TABLES_8580: LazyLock<ChipTables> = LazyLock::new(|| build_chip_tables(false));
 
 #[inline]
 pub fn chip_tables(is_6581: bool) -> &'static ChipTables {
@@ -1380,5 +1380,60 @@ mod tests {
             max_abs = max_abs.max(sid.render_sample(false).abs());
         }
         assert!(max_abs < 1e-3, "expected zero 6581 cold-start pop, got {max_abs}");
+    }
+
+    #[test]
+    fn downsample_2x_butterworth_preserves_dc_passband_and_attenuates_stopband() {
+        // Short buffer edge cases
+        assert_eq!(downsample_2x_butterworth(&[0.5], 48_000), vec![0.5]);
+        assert_eq!(downsample_2x_butterworth(&[], 48_000), Vec::<f32>::new());
+
+        let sr = 48_000_u32;
+        let len = 4800_usize;
+        // DC unity gain
+        let dc_in = vec![0.75_f32; len];
+        let dc_out = downsample_2x_butterworth(&dc_in, sr);
+        assert_eq!(dc_out.len(), len / 2);
+        let tail_dc = dc_out[dc_out.len() - 1];
+        assert!((tail_dc - 0.75).abs() < 1e-4, "expected DC gain ~1.0, got {tail_dc}");
+
+        // 1 kHz passband vs 18 kHz stopband (src_sr=48k -> target_sr=24k, cutoff ~0.43*12k = 5.16k)
+        let measure_rms = |freq_hz: f64| -> f64 {
+            let wav: Vec<f32> = (0..len)
+                .map(|i| 0.5 * (std::f64::consts::TAU * freq_hz * (i as f64) / (sr as f64)).sin() as f32)
+                .collect();
+            let ds = downsample_2x_butterworth(&wav, sr);
+            let sl = &ds[200..ds.len() - 50];
+            (sl.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / sl.len() as f64).sqrt()
+        };
+        let rms_1k = measure_rms(1000.0);
+        let rms_18k = measure_rms(18_000.0);
+        let atten_db = 20.0 * (rms_18k.max(1e-12) / rms_1k.max(1e-12)).log10();
+        assert!(rms_1k > 0.30, "1 kHz passband must pass unattenuated: {rms_1k}");
+        assert!(atten_db < -35.0, "18 kHz stopband must be heavily attenuated: {atten_db:.2} dB");
+    }
+
+    #[test]
+    fn set_aa_decimation_toggles_flag_and_resets_filter_state() {
+        let mut sid = SidFpSingleVoice::new_ex(false, 48_000, false);
+        assert!(!sid.aa_decimation);
+        sid.wave.write_freq(0x2000);
+        sid.env.write_attack_decay(0x00);
+        sid.env.write_sustain_release(0xF0);
+        sid.write_control(0x21);
+        for _ in 0..200 {
+            let _ = sid.render_sample_dry(false);
+        }
+        // Enable aa_decimation -> state updates & aa_filter resets cleanly
+        sid.set_aa_decimation(true);
+        assert!(sid.aa_decimation);
+        let (s_aa, _) = sid.render_sample_dry(false);
+        assert!(s_aa.is_finite());
+
+        // Calling with same value is a no-op; toggling back to false resets aa_filter
+        sid.set_aa_decimation(false);
+        assert!(!sid.aa_decimation);
+        let (s_raw, _) = sid.render_sample_dry(false);
+        assert!(s_raw.is_finite());
     }
 }

@@ -7,7 +7,7 @@ use crate::audio_player::{self, play_audio, stop_audio};
 use crate::autotune::{
     self, eval_genome_filter_pairs_ms_ex, eval_single_genome_ms_ex,
     eval_single_genome_ms_ex_with_fine_am, ms_u8, render_cross_sid_mix_exact,
-    render_cross_sid_mix_stereo, render_cross_sid_mix_with_peak, NoteSample,
+    render_cross_sid_mix_stereo, render_cross_sid_mix_with_peak, EvalGenomeMsConfig, NoteSample,
 };
 use crate::drums::eval_drum_cross_sid_loss;
 use crate::loss::{
@@ -16,12 +16,19 @@ use crate::loss::{
 };
 use crate::sid_model::{
     render_sidfont_sequence_stereo, render_sidfont_sequence_stereo_with_voices,
-    FastGt2SidRenderer, FilterSpec, SidGenome, SidSequenceNote, SidSequenceTier,
+    FastGt2SidRenderer, FilterSpec, SidGenome, SidSequenceNote, SidSequenceRenderConfig,
+    SidSequenceTier, SynthNoteParams,
 };
 use std::panic::AssertUnwindSafe;
 
 /// Synthesizes a single `SidGenome` note into `out_buf`.
 /// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+///
+/// # Safety
+///
+/// - `genome` must be non-null, aligned, and valid for reading one `SidGenome`.
+/// - `filter` and `out_env_peak`, if non-null, must be aligned and valid for reading/writing one value.
+/// - `out_buf`, if non-null and `out_len > 0`, must be valid for writing `out_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_synth_genome(
     genome: *const SidGenome,
@@ -48,10 +55,7 @@ pub unsafe extern "C" fn chipforge_synth_genome(
             let renderer = FastGt2SidRenderer::new(sample_rate, is_6581 != 0, multispeed);
             let (wav, env_peak) = renderer.synthesize_genome(
                 g,
-                midi_pitch,
-                gate_sec as f64,
-                velocity_dyn as f64,
-                voices_mode,
+                SynthNoteParams::new(midi_pitch, gate_sec as f64, velocity_dyn as f64, voices_mode),
                 f_opt,
                 trim_test_f0 != 0,
             );
@@ -66,6 +70,12 @@ pub unsafe extern "C" fn chipforge_synth_genome(
 /// Synthesizes a single `SidGenome` note over an exact total duration (`total_sec > 0.0`, else
 /// default `gate_sec + 0.45`) with optional AA decimation for exact 1:1 SF2/SID probe alignment
 /// (including long dynamic drum tails up to `1.25 s`).
+///
+/// # Safety
+///
+/// - `genome` must be non-null, aligned, and valid for reading one `SidGenome`.
+/// - `filter` and `out_env_peak`, if non-null, must be aligned and valid for reading/writing one value.
+/// - `out_buf`, if non-null and `out_len > 0`, must be valid for writing `out_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_synth_genome_exact(
     genome: *const SidGenome,
@@ -120,6 +130,12 @@ pub unsafe extern "C" fn chipforge_synth_genome_exact(
 /// Synthesizes a single `SidGenome` note into `out_buf` WITHOUT `peak > 1.0` normalization,
 /// preserving real hardware filter resonance gain for loudness profiling and polyphonic mix evaluation.
 /// If `out_buf` is null or `out_len == 0`, returns the required sample count without writing.
+///
+/// # Safety
+///
+/// - `genome` must be non-null, aligned, and valid for reading one `SidGenome`.
+/// - `filter` and `out_env_peak`, if non-null, must be aligned and valid for reading/writing one value.
+/// - `out_buf`, if non-null and `out_len > 0`, must be valid for writing `out_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_synth_genome_raw(
     genome: *const SidGenome,
@@ -164,6 +180,14 @@ pub unsafe extern "C" fn chipforge_synth_genome_raw(
 /// Evaluates psychoacoustic patch loss between reference audio buffers and a candidate `SidGenome`
 /// with optional anti-aliased decimation (`enable_aa_decimation`) and onset pre-roll alignment
 /// (`enable_onset_align`). Returns `-1.0` if input pointers are invalid.
+///
+/// # Safety
+///
+/// - `ref_wavs` and `ref_lens` must each be valid for reading `num_samples` entries, and each
+///   `ref_wavs[i]` must be valid for reading `ref_lens[i]` `f32` samples.
+/// - `samples` must be valid for reading `num_samples` `NoteSample` values.
+/// - `genome` must be non-null, aligned, and valid for reading one `SidGenome`; `filter`, if non-null,
+///   must be valid for reading one `FilterSpec`.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_eval_loss_ex(
     ref_wavs: *const *const f32,
@@ -220,6 +244,14 @@ pub unsafe extern "C" fn chipforge_eval_loss_ex(
 /// Batch-evaluates `pair_count` `(SidGenome, FilterSpec)` pairs against a shared set of
 /// `sample_count` reference audio buffers, computing `ref_feats` once.
 /// Returns `0` on success, `-1` on invalid arguments.
+///
+/// # Safety
+///
+/// - `refs_ptrs` and `refs_lens` must each be valid for reading `sample_count` entries, with each
+///   `refs_ptrs[i]` valid for reading `refs_lens[i]` `f32` samples.
+/// - `samples` must be valid for reading `sample_count` `NoteSample` values.
+/// - `genomes` and `filters` must each be valid for reading `pair_count` elements.
+/// - `out_losses` must be valid for writing `pair_count` `f32` values.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_eval_genome_loss_batch_ex(
     refs_ptrs: *const *const f32,
@@ -303,6 +335,13 @@ pub unsafe extern "C" fn chipforge_eval_genome_loss_batch_ex(
 /// Evaluates current psychoacoustic patch loss for 1-layer (dry, filtered, Same-Chip 2V/3V)
 /// or multi-layer Cross-SID (2V/3V) melodic tiers against `ref_wavs`.
 /// Returns `-1.0` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wavs`, `ref_lens`, and `samples` must be valid for reading `num_samples` entries, with each
+///   `ref_wavs[i]` valid for reading `ref_lens[i]` `f32` samples.
+/// - `genomes` must be valid for reading `num_layers` elements; optional `filters`, `detunes_cents`,
+///   and `layer_vols`, if non-null, must each be valid for reading `num_layers` elements.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
     ref_wavs: *const *const f32,
@@ -354,12 +393,14 @@ pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
                     samp_slice,
                     &ref_feats,
                     layers[0].1,
-                    voices_mode,
-                    multispeed,
-                    brightness,
                     &renderer,
-                    aa_decim,
-                    false,
+                    EvalGenomeMsConfig {
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        aa_decimation: aa_decim,
+                        fast_f1: false,
+                    },
                 );
             }
 
@@ -462,6 +503,13 @@ pub unsafe extern "C" fn chipforge_eval_cross_sid_loss_ex(
 /// Evaluates current GM Drum loss (`drums.rs` dual-gate loss) for 1-layer (`dry_1v` / `filtered_1v`)
 /// or 2/3-layer (`cross_sid_2v`) percussion tiers against `ref_wav`.
 /// Returns `-1.0` on invalid arguments.
+///
+/// # Safety
+///
+/// - `ref_wav` must be valid for reading `ref_len` `f32` samples.
+/// - `sample` must be non-null, aligned, and valid for reading one `NoteSample`.
+/// - `genomes` must be valid for reading `num_layers` elements; optional `filters`, `detunes_cents`,
+///   and `layer_vols`, if non-null, must each be valid for reading `num_layers` elements.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_eval_drum_loss_ex(
     ref_wav: *const f32,
@@ -509,6 +557,12 @@ pub unsafe extern "C" fn chipforge_eval_drum_loss_ex(
 
 /// Renders a Cross-SID multi-layer note (`num_layers` in `1..=3`) over an exact total duration
 /// (`total_sec > 0.0`, else default `gate_sec + 0.45`) into mono `f32` PCM for 1:1 SF2/SID alignment.
+///
+/// # Safety
+///
+/// - `genomes` must be valid for reading `num_layers` elements; optional `filters`, `detune_cents`,
+///   and `layer_vol`, if non-null, must each be valid for reading `num_layers` elements.
+/// - `out_buf`, if non-null and `out_len > 0`, must be valid for writing `out_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_render_cross_sid_note_exact(
     genomes: *const SidGenome,
@@ -565,6 +619,12 @@ pub unsafe extern "C" fn chipforge_render_cross_sid_note_exact(
 /// (`L0, R0, L1, R1, ...`), applying `$D418` 4-bit volume (`1..=15`) and symmetric sustain-aware panning.
 /// `detune_cents` may be null for `0.0` default per layer; `layer_vol` may be null for `15` default.
 /// If `out_buf` is null or `out_len == 0`, returns required `f32` element count (`2 * frames`).
+///
+/// # Safety
+///
+/// - `genomes` must be valid for reading `num_layers` elements; optional `filters`, `detune_cents`,
+///   and `layer_vol`, if non-null, must each be valid for reading `num_layers` elements.
+/// - `out_buf`, if non-null and `out_len > 0`, must be valid for writing `out_len` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_render_cross_sid_note_stereo(
     genomes: *const SidGenome,
@@ -609,6 +669,15 @@ pub unsafe extern "C" fn chipforge_render_cross_sid_note_stereo(
 /// Renders a stateful polyphonic / multi-channel sequence across up to 3 persistent reSID-fp
 /// SID chips into interleaved stereo `f32` (`L0, R0, L1, R1, ...`), returning frames written
 /// (or required stereo frame count if `out_interleaved_stereo` is null or `out_frames == 0`).
+///
+/// # Safety
+///
+/// - `tiers` must be valid for reading `n_tiers` `SidSequenceTier` entries.
+/// - `layer_genomes` must be valid for reading `n_layers` elements; optional `layer_filters`,
+///   `layer_detune_cents`, and `layer_vols`, if non-null, must each be valid for `n_layers` elements.
+/// - `notes`, if non-null and `n_notes > 0`, must be valid for reading `n_notes` `SidSequenceNote` items.
+/// - `out_interleaved_stereo`, if non-null and `out_frames > 0`, must be valid for writing
+///   `out_frames * 2` `f32` samples.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_render_sidfont_sequence_stereo(
     tiers: *const SidSequenceTier,
@@ -661,11 +730,13 @@ pub unsafe extern "C" fn chipforge_render_sidfont_sequence_stereo(
                 t_slice,
                 &layer_specs,
                 n_slice,
-                total_sec,
-                is_6581 != 0,
-                multispeed,
-                enable_aa_decimation != 0,
-                sr,
+                SidSequenceRenderConfig {
+                    total_sec,
+                    is_6581: is_6581 != 0,
+                    multispeed,
+                    aa_decimation: enable_aa_decimation != 0,
+                    sample_rate: sr,
+                },
             );
             let frames_avail = wav.len() / 2;
             let copy_frames = frames_avail.min(out_frames);
@@ -683,6 +754,13 @@ pub unsafe extern "C" fn chipforge_render_sidfont_sequence_stereo(
 }
 
 /// Renders a SidFont sequence with true per-voice oscilloscope buffers (`3 * num_chips`) and plays it directly.
+///
+/// # Safety
+///
+/// - `tiers` must be valid for reading `n_tiers` `SidSequenceTier` entries.
+/// - `layer_genomes` must be valid for reading `n_layers` elements; optional `layer_filters`,
+///   `layer_detune_cents`, and `layer_vols`, if non-null, must each be valid for `n_layers` elements.
+/// - `notes`, if non-null and `n_notes > 0`, must be valid for reading `n_notes` `SidSequenceNote` items.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_render_and_play_sidfont_sequence(
     tiers: *const SidSequenceTier,
@@ -731,20 +809,22 @@ pub unsafe extern "C" fn chipforge_render_and_play_sidfont_sequence(
                 t_slice,
                 &layer_specs,
                 n_slice,
-                total_sec,
-                is_6581 != 0,
-                multispeed,
-                enable_aa_decimation != 0,
-                sr,
+                SidSequenceRenderConfig {
+                    total_sec,
+                    is_6581: is_6581 != 0,
+                    multispeed,
+                    aa_decimation: enable_aa_decimation != 0,
+                    sample_rate: sr,
+                },
             );
             if vice_stereo_mode == 0 {
-                for ch in wav.chunks_exact_mut(2) {
+                for ch in wav.as_chunks_mut::<2>().0 {
                     let m = 0.5 * (ch[0] + ch[1]);
                     ch[0] = m;
                     ch[1] = m;
                 }
             } else if vice_stereo_mode == 2 {
-                for ch in wav.chunks_exact_mut(2) {
+                for ch in wav.as_chunks_mut::<2>().0 {
                     let l = ch[0];
                     let r = ch[1];
                     ch[0] = (0.85 * l + 0.25 * r).clamp(-1.0, 1.0);

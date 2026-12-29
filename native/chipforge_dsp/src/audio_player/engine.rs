@@ -2,13 +2,12 @@ use crate::live_synth::{LiveSidSynth, SidSynthPatch};
 use crate::sf2_synth::load_soundfont_cached;
 use crate::sid_model::{FilterSpec, SidGenome};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use once_cell::sync::Lazy;
 use rustysynth::{Synthesizer, SynthesizerSettings};
 use std::f32::consts::TAU;
 use std::fs::File;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub const NTSC_FPS: f64 = 1_022_727.0 / 17_095.0;
 
@@ -479,9 +478,9 @@ impl AudioData {
                 let mut yl = 0.0_f32;
                 let mut yr = 0.0_f32;
                 let mut has_any = false;
-                for v in 0..max_v {
-                    if (mute_mask & (1 << v)) == 0 && !p.voice_mix_mono[v].is_empty() {
-                        let s = p.voice_mix_mono[v]
+                for (v, voice_buf) in p.voice_mix_mono.iter().take(max_v).enumerate() {
+                    if (mute_mask & (1 << v)) == 0 && !voice_buf.is_empty() {
+                        let s = voice_buf
                             .get(frame_idx)
                             .map(|a| a.load(Ordering::Relaxed))
                             .unwrap_or(0) as f32
@@ -505,7 +504,7 @@ impl AudioData {
                 if active_voices == 0 {
                     return (0.0, 0.0);
                 }
-                let n_sids = (active_voices.clamp(1, MAX_SCOPE_VOICES) + 2) / 3;
+                let n_sids = active_voices.clamp(1, MAX_SCOPE_VOICES).div_ceil(3);
                 let chip_scale = compute_chip_scale(n_sids, stereo_mode);
                 let mut yl = 0.0_f32;
                 let mut yr = 0.0_f32;
@@ -616,7 +615,7 @@ pub(super) struct PlayerControl {
     pub(super) stream_started: AtomicBool,
 }
 
-pub(super) static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
+pub(super) static PLAYER: LazyLock<Arc<PlayerControl>> = LazyLock::new(|| {
     Arc::new(PlayerControl {
         buffer: Mutex::new(SharedAudioBuffer {
             data: AudioData::empty(),
@@ -660,17 +659,19 @@ pub(super) struct LiveRing {
     pub(super) active: bool,
 }
 
+pub(super) struct LiveNotesOnCmd {
+    pub(super) notes: [SidPreviewNote; 6],
+    pub(super) inst_ids: [u16; 6],
+    pub(super) count: usize,
+    pub(super) key_pitch: i32,
+    pub(super) velocity: f32,
+    pub(super) is_6581: bool,
+    pub(super) multispeed: i32,
+    pub(super) auto_release_sec: f32,
+}
+
 pub(super) enum LiveSynthCmd {
-    NotesOn {
-        notes: [SidPreviewNote; 6],
-        inst_ids: [u16; 6],
-        count: usize,
-        key_pitch: i32,
-        velocity: f32,
-        is_6581: bool,
-        multispeed: i32,
-        auto_release_sec: f32,
-    },
+    NotesOn(Box<LiveNotesOnCmd>),
     UpdateParams {
         inst_id: u16,
         patch: SidSynthPatch,
@@ -687,25 +688,18 @@ pub(super) enum LiveSynthCmd {
 
 pub(super) fn apply_live_synth_cmd(live_synth: &mut LiveSidSynth, cmd: LiveSynthCmd) {
     match cmd {
-        LiveSynthCmd::NotesOn {
-            notes,
-            inst_ids,
-            count,
-            key_pitch,
-            velocity,
-            is_6581,
-            multispeed,
-            auto_release_sec,
-        } => {
-            let n = count.min(notes.len());
+        LiveSynthCmd::NotesOn(cmd) => {
+            let n = cmd.count.min(cmd.notes.len());
             live_synth.notes_on(
-                &notes[..n],
-                &inst_ids[..n],
-                key_pitch,
-                velocity,
-                is_6581,
-                multispeed,
-                auto_release_sec,
+                &cmd.notes[..n],
+                &cmd.inst_ids[..n],
+                crate::live_synth::LiveNotesOnConfig {
+                    key_pitch: cmd.key_pitch,
+                    velocity: cmd.velocity,
+                    is_6581: cmd.is_6581,
+                    multispeed: cmd.multispeed,
+                    auto_release_sec: cmd.auto_release_sec,
+                },
             );
         }
         LiveSynthCmd::UpdateParams { inst_id, patch } => {
@@ -723,10 +717,12 @@ pub(super) fn apply_live_synth_cmd(live_synth: &mut LiveSidSynth, cmd: LiveSynth
     }
 }
 
-static LIVE_CMD_CH: Lazy<(
+type LiveCmdChannel = (
     std::sync::mpsc::SyncSender<LiveSynthCmd>,
     Mutex<Option<std::sync::mpsc::Receiver<LiveSynthCmd>>>,
-)> = Lazy::new(|| {
+);
+
+static LIVE_CMD_CH: LazyLock<LiveCmdChannel> = LazyLock::new(|| {
     let (tx, rx) = std::sync::mpsc::sync_channel(LIVE_CMD_CAP);
     (tx, Mutex::new(Some(rx)))
 });
@@ -743,7 +739,7 @@ impl Drop for CmdRxHolder {
     }
 }
 
-pub(super) static LIVE_RING: Lazy<Mutex<LiveRing>> = Lazy::new(|| {
+pub(super) static LIVE_RING: LazyLock<Mutex<LiveRing>> = LazyLock::new(|| {
     Mutex::new(LiveRing {
         buf: [0.0; LIVE_RING_LEN],
         write_pos: 0,
@@ -771,7 +767,7 @@ pub fn live_notes_on(
     let mut id_buf = [0u16; 6];
     let id_count = count.min(inst_ids.len());
     id_buf[..id_count].copy_from_slice(&inst_ids[..id_count]);
-    let _ = LIVE_CMD_CH.0.try_send(LiveSynthCmd::NotesOn {
+    let _ = LIVE_CMD_CH.0.try_send(LiveSynthCmd::NotesOn(Box::new(LiveNotesOnCmd {
         notes: buf,
         inst_ids: id_buf,
         count,
@@ -780,7 +776,7 @@ pub fn live_notes_on(
         is_6581,
         multispeed,
         auto_release_sec,
-    });
+    })));
 }
 
 pub fn live_update_params(inst_id: u16, patch: &SidSynthPatch) {
@@ -1227,13 +1223,7 @@ pub fn load_pcm_buffer_with_voices(
             }
         }
     }
-    PLAYER.is_playing.store(false, Ordering::SeqCst);
-    PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst);
-    cancel_and_join_render_job();
-    PLAYER.frame_pos.store(0, Ordering::SeqCst);
-    PLAYER.loop_start.store(0, Ordering::SeqCst);
-    PLAYER.loop_end.store(0, Ordering::SeqCst);
-    PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
+    reset_transport_and_cancel_render(false);
     if let Ok(mut g) = PLAYER.buffer.lock() {
         g.data = AudioData::Static {
             samples: Arc::new(pcm_stereo),
@@ -1418,15 +1408,30 @@ impl Drop for RenderDoneGuard {
     }
 }
 
-pub(super) fn begin_progressive_player_session() -> u64 {
+/// Cancels any active background render job, resets transport/loop/mute state, and advances `load_epoch`.
+/// When `clear_incomplete_buffer` is true and the current buffer was cancelled before rendering all frames,
+/// the partial buffer is replaced with `AudioData::empty()` so callers never mistake a truncated fragment for a complete song.
+fn reset_transport_and_cancel_render(clear_incomplete_buffer: bool) -> u64 {
     PLAYER.is_playing.store(false, Ordering::SeqCst);
-    let my_epoch = PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let next_epoch = PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     cancel_and_join_render_job();
+    if clear_incomplete_buffer {
+        if let Ok(mut g) = PLAYER.buffer.lock() {
+            if g.data.total_frames() > 0 && g.data.buffered_frames() < g.data.total_frames() {
+                g.data = AudioData::empty();
+                PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
     PLAYER.frame_pos.store(0, Ordering::SeqCst);
     PLAYER.loop_start.store(0, Ordering::SeqCst);
     PLAYER.loop_end.store(0, Ordering::SeqCst);
     PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
-    my_epoch
+    next_epoch
+}
+
+pub(super) fn begin_progressive_player_session() -> u64 {
+    reset_transport_and_cancel_render(true)
 }
 
 fn alloc_voice_i16_buffers(
@@ -1505,6 +1510,11 @@ pub(super) fn launch_progressive_render<F>(
 where
     F: FnMut(&ProgressiveAudioBuffer, usize, usize, &AtomicBool) -> bool + Send + 'static,
 {
+    if PLAYER.load_epoch.load(Ordering::SeqCst) != my_epoch {
+        prog_buf.render_done.store(true, Ordering::Release);
+        return 0;
+    }
+
     let chunk_frames = (sr as usize) * PROGRESSIVE_CHUNK_SECONDS;
     let initial_end = chunk_frames.min(total_frames);
     let no_cancel = AtomicBool::new(false);
@@ -1514,10 +1524,18 @@ where
         prog_buf.render_done.store(true, Ordering::Release);
     }
 
+    let mut installed = false;
     if let Ok(mut g) = PLAYER.buffer.lock() {
-        g.data = AudioData::Progressive(Arc::clone(&prog_buf));
+        if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
+            g.data = AudioData::Progressive(Arc::clone(&prog_buf));
+            PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+            installed = true;
+        }
     }
-    PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+    if !installed {
+        prog_buf.render_done.store(true, Ordering::Release);
+        return 0;
+    }
 
     if initial_end < total_frames {
         if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
@@ -1538,19 +1556,39 @@ where
                     cur = next;
                 }
             });
+            let mut cancelled_before_register = false;
             if let Ok(mut job_guard) = PLAYER.render_job.lock() {
                 if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
                     *job_guard = Some(RenderJob {
-                        cancel,
+                        cancel: Arc::clone(&cancel),
                         handle: Some(handle),
                     });
                 } else {
                     cancel.store(true, Ordering::SeqCst);
+                    drop(job_guard);
                     let _ = handle.join();
+                    cancelled_before_register = true;
                 }
+            }
+            if cancelled_before_register {
+                prog_buf.render_done.store(true, Ordering::Release);
+                if let Ok(mut g) = PLAYER.buffer.lock() {
+                    if matches!(&g.data, AudioData::Progressive(cur) if Arc::ptr_eq(cur, &prog_buf)) {
+                        g.data = AudioData::empty();
+                        PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+                    }
+                }
+                return 0;
             }
         } else {
             prog_buf.render_done.store(true, Ordering::Release);
+            if let Ok(mut g) = PLAYER.buffer.lock() {
+                if matches!(&g.data, AudioData::Progressive(cur) if Arc::ptr_eq(cur, &prog_buf)) {
+                    g.data = AudioData::empty();
+                    PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+                }
+            }
+            return 0;
         }
     }
 
@@ -1569,12 +1607,12 @@ pub fn buffered_audio_frames() -> usize {
 
 pub fn play_audio() -> bool {
     ensure_audio_thread_started();
-    let total = PLAYER
+    let (total, buffered, render_done) = PLAYER
         .buffer
         .lock()
-        .map(|g| g.data.total_frames())
-        .unwrap_or(0);
-    if total == 0 {
+        .map(|g| (g.data.total_frames(), g.data.buffered_frames(), g.data.is_render_done()))
+        .unwrap_or((0, 0, true));
+    if total == 0 || (buffered < total && render_done) {
         return false;
     }
     if PLAYER.frame_pos.load(Ordering::Relaxed) >= total {
@@ -1589,13 +1627,7 @@ pub fn pause_audio() {
 }
 
 pub fn stop_audio() {
-    PLAYER.is_playing.store(false, Ordering::SeqCst);
-    PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst);
-    cancel_and_join_render_job();
-    PLAYER.frame_pos.store(0, Ordering::SeqCst);
-    PLAYER.loop_start.store(0, Ordering::SeqCst);
-    PLAYER.loop_end.store(0, Ordering::SeqCst);
-    PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
+    reset_transport_and_cancel_render(true);
 }
 
 pub fn seek_audio(frame: usize) {
@@ -1617,21 +1649,40 @@ pub fn set_audio_speed(speed_pct: u32) {
     PLAYER.speed_pct.store(speed_pct.clamp(25, 200), Ordering::SeqCst);
 }
 
-pub fn audio_status() -> (usize, usize, u32, bool) {
-    let (total, sr) = PLAYER
-        .buffer
-        .lock()
-        .map(|g| (g.data.total_frames(), g.data.sample_rate()))
-        .unwrap_or((0, 44100));
-    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(total);
-    let playing = PLAYER.is_playing.load(Ordering::Relaxed);
-    (pos, total, sr, playing)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioStatus {
+    pub current_frame: usize,
+    pub total_frames: usize,
+    pub sample_rate: u32,
+    pub is_playing: bool,
+    pub buffered_frames: usize,
+    pub is_rendering: bool,
 }
 
-/// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins around the current playhead
-/// (or from the live keyboard synth ring buffer when auditioning).
+pub fn audio_status() -> AudioStatus {
+    let (total, buffered, sr, render_done) = PLAYER
+        .buffer
+        .lock()
+        .map(|g| (
+            g.data.total_frames(),
+            g.data.buffered_frames(),
+            g.data.sample_rate(),
+            g.data.is_render_done(),
+        ))
+        .unwrap_or((0, 0, 44100, true));
+    let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(total);
+    let playing = PLAYER.is_playing.load(Ordering::Relaxed);
+    let is_rendering = total > 0 && buffered < total && !render_done;
+    AudioStatus {
+        current_frame: pos,
+        total_frames: total,
+        sample_rate: sr,
+        is_playing: playing,
+        buffered_frames: buffered,
+        is_rendering,
+    }
+}
 
-/// Exports the currently loaded stereo PCM buffer as a 16-bit PCM WAV file.
 /// Exports the currently loaded stereo PCM buffer as a 16-bit PCM WAV file.
 pub fn export_current_wav(path: &str) -> Result<(), String> {
     let data = PLAYER
@@ -1650,6 +1701,9 @@ pub fn export_current_wav(path: &str) -> Result<(), String> {
     let export_frames = data.buffered_frames().min(total_frames);
     if export_frames == 0 {
         return Err("No audio frames rendered to export.".to_string());
+    }
+    if export_frames < total_frames {
+        return Err("Audio render was cancelled before completion.".to_string());
     }
 
     let data_bytes = (export_frames * 2 * 2) as u32;
