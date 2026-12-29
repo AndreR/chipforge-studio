@@ -1559,21 +1559,34 @@ where
                     cur = next;
                 }
             });
+            let mut cancelled_before_register = false;
             if let Ok(mut job_guard) = PLAYER.render_job.lock() {
                 if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
                     *job_guard = Some(RenderJob {
-                        cancel,
+                        cancel: Arc::clone(&cancel),
                         handle: Some(handle),
                     });
                 } else {
                     cancel.store(true, Ordering::SeqCst);
+                    drop(job_guard);
                     let _ = handle.join();
+                    cancelled_before_register = true;
                 }
+            }
+            if cancelled_before_register {
+                prog_buf.render_done.store(true, Ordering::Release);
+                if let Ok(mut g) = PLAYER.buffer.lock() {
+                    if matches!(&g.data, AudioData::Progressive(cur) if Arc::ptr_eq(cur, &prog_buf)) {
+                        g.data = AudioData::empty();
+                        PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+                    }
+                }
+                return 0;
             }
         } else {
             prog_buf.render_done.store(true, Ordering::Release);
             if let Ok(mut g) = PLAYER.buffer.lock() {
-                if g.data.total_frames() > 0 && g.data.buffered_frames() < g.data.total_frames() {
+                if matches!(&g.data, AudioData::Progressive(cur) if Arc::ptr_eq(cur, &prog_buf)) {
                     g.data = AudioData::empty();
                     PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
                 }

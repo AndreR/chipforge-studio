@@ -331,8 +331,8 @@ use std::sync::Arc;
         assert!(!play_audio());
         let tmp = std::env::temp_dir().join("cf_issue67_incomplete_export.wav");
         let err = export_current_wav(tmp.to_str().unwrap()).expect_err("incomplete buffer must fail WAV export");
-        assert!(err.contains("cancelled"), "unexpected error: {err}");
         let _ = std::fs::remove_file(&tmp);
+        assert!(err.contains("cancelled"), "unexpected error: {err}");
     }
 
     #[test]
