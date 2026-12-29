@@ -227,7 +227,7 @@ public sealed class Stage4QualityGatesTests
                 {
                     int s0 = startSample + t * thirdLen;
                     int count = t == 2 ? (endSample - s0) : thirdLen;
-                    double thirdRms = SongMixPostOptimizer.ComputeRms(pcm.AsSpan(s0, count));
+                    double thirdRms = CoreAudioMath.ComputeRms(pcm.AsSpan(s0, count));
                     Assert.True(thirdRms > 1e-4, $"Possible 6502 hang / dropout in active third {t + 1}/3 ({numSids}-SID): rms={thirdRms:E3}.");
                 }
 

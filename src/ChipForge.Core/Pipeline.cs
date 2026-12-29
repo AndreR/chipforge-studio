@@ -7,20 +7,12 @@ namespace ChipForge.Core;
 
 public static class ExternalTools
 {
-    public static string ResolveExecutable(string? explicitPath, string envVar, string defaultName, params string[] fallbackCandidates)
+    public static string? FindExecutableInEnvOrPath(string envVar, string defaultName, params string[] fallbackCandidates)
     {
-        if (!string.IsNullOrWhiteSpace(explicitPath))
-        {
-            if (File.Exists(explicitPath))
-                return explicitPath;
-            if (Path.IsPathRooted(explicitPath) || explicitPath.IndexOfAny(['/', '\\']) >= 0)
-                return explicitPath;
-        }
         var env = Environment.GetEnvironmentVariable(envVar);
         if (!string.IsNullOrWhiteSpace(env) && File.Exists(env))
             return env;
 
-        // Check PATH
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
         var sep = OperatingSystem.IsWindows() ? ';' : ':';
         var exeSuffix = OperatingSystem.IsWindows() && !defaultName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? ".exe" : "";
@@ -36,7 +28,21 @@ public static class ExternalTools
             if (!string.IsNullOrWhiteSpace(cand) && File.Exists(cand))
                 return cand;
         }
-        return defaultName + exeSuffix;
+        return null;
+    }
+
+    public static string ResolveExecutable(string? explicitPath, string envVar, string defaultName, params string[] fallbackCandidates)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
+            if (File.Exists(explicitPath))
+                return explicitPath;
+            if (Path.IsPathRooted(explicitPath) || explicitPath.IndexOfAny(['/', '\\']) >= 0)
+                return explicitPath;
+        }
+
+        var exeSuffix = OperatingSystem.IsWindows() && !defaultName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? ".exe" : "";
+        return FindExecutableInEnvOrPath(envVar, defaultName, fallbackCandidates) ?? (defaultName + exeSuffix);
     }
 
     public static (int ExitCode, string Output) RunProcess(string exe, IEnumerable<string> args, string? workingDir = null, IReadOnlyDictionary<string, string>? envVars = null)
@@ -220,7 +226,7 @@ public sealed class ConversionPipeline
             bool? effReverb = forceNoReverb ? false : opts.Reverb;
             IAutotuneHook? effectiveAutotuneHook = _autotuneHook ?? CreateEffectiveAutotuneHook(opts, sidFontStack, audioRefMap, log);
 
-            var alloc = ChannelAllocator.AllocateThreeChannels(
+            var alloc = ChannelAllocator.AllocateChannels(
                 qEvs, totRows,
                 autotune: useAutotunePipeline,
                 secPerRow: trueSecPerRow,
@@ -1566,83 +1572,56 @@ public sealed class ConversionPipeline
             return (false, sidPath, 0, 0);
         }
 
-        string uid = $"_t{(Environment.ProcessId & 0xFFFF):x4}_{Guid.NewGuid():N}"[..14];
-        string tmpSngN = uid + ".sng";
-        string tmpSidN = uid + ".sid";
-        string tmpBinN = uid + ".bin";
-        string tmpZxN = uid + ".zx02";
-        string tmpSng = Path.Combine(outDir, tmpSngN);
-        string tmpSid = Path.Combine(outDir, tmpSidN);
-        string tmpBin = Path.Combine(outDir, tmpBinN);
-        string tmpZx = Path.Combine(outDir, tmpZxN);
+        using var ws = new Gt2RelocationWorkspace(outDir, "_t", sngBytes);
         string zx02Path = Path.ChangeExtension(sngPath, ".zx02");
 
         int binSize = 0;
         int zxSize = 0;
-        try
+        string msFlag = $"-S{multispeed}";
+        var (rc1, err1) = ExternalTools.RunProcess(gt2Reloc, [ws.SngName, ws.BinName, "-W10", "-ZFE", "-D1", msFlag], outDir);
+        if (rc1 != 0 || !Gt2RelocationWorkspace.HasValidBinaryOutput(ws.BinPath, out binSize))
         {
-            File.WriteAllBytes(tmpSng, sngBytes);
-            string msFlag = $"-S{multispeed}";
-            var (rc1, err1) = ExternalTools.RunProcess(gt2Reloc, [tmpSngN, tmpBinN, "-W10", "-ZFE", "-D1", msFlag], outDir);
-            if (rc1 != 0 || !File.Exists(tmpBin) || new FileInfo(tmpBin).Length == 0)
+            log($"  -> ERROR running gt2reloc (BIN -W10): {err1} (check Tools -> gt2reloc).");
+            return (false, sidPath, 0, 0);
+        }
+
+        bool shouldCommit = commit && (!maxRamBytes.HasValue || binSize <= maxRamBytes.Value);
+        if (binSize <= Gt2Constants.MaxRelocatedRamForE800 && shouldCommit)
+        {
+            var (rcE8, _) = ExternalTools.RunProcess(gt2Reloc, [ws.SngName, ws.BinName, "-WE8", "-ZFE", "-D1", msFlag], outDir);
+            if (rcE8 == 0 && Gt2RelocationWorkspace.HasValidBinaryOutput(ws.BinPath, out int e8Size))
             {
-                log($"  -> ERROR running gt2reloc (BIN -W10): {err1} (check Tools -> gt2reloc).");
+                binSize = e8Size;
+                if (File.Exists(zx02))
+                {
+                    var (rcZx, _) = ExternalTools.RunProcess(zx02, ["-f", ws.BinName, ws.Zx02Name], outDir);
+                    if (rcZx == 0 && Gt2RelocationWorkspace.HasValidBinaryOutput(ws.Zx02Path, out int zxBytes))
+                        zxSize = zxBytes;
+                }
+            }
+        }
+
+        if (shouldCommit)
+        {
+            string addrFlag = binSize > Gt2Constants.MaxRelocatedRamForE800 ? "-W10" : "-WE8";
+            var (rcSid, errSid) = ExternalTools.RunProcess(gt2Reloc, [ws.SngName, ws.SidName, addrFlag, "-ZFE", "-D1", msFlag], outDir);
+            if (rcSid != 0 || !Gt2RelocationWorkspace.HasValidBinaryOutput(ws.SidPath, out _))
+            {
+                log($"  -> ERROR running gt2reloc (SID {addrFlag}): {errSid} (check Tools -> gt2reloc); .sid not written.");
                 return (false, sidPath, 0, 0);
             }
-            binSize = (int)new FileInfo(tmpBin).Length;
-
-            bool shouldCommit = commit && (!maxRamBytes.HasValue || binSize <= maxRamBytes.Value);
-            if (binSize <= 6138 && shouldCommit)
+            var sidBytes = File.ReadAllBytes(ws.SidPath);
+            if (!Gt2RelocationWorkspace.TryValidatePsidOrRsidHeader(sidBytes, allowRsid: true, out string? hdrErr))
             {
-                var (rcE8, _) = ExternalTools.RunProcess(gt2Reloc, [tmpSngN, tmpBinN, "-WE8", "-ZFE", "-D1", msFlag], outDir);
-                if (rcE8 == 0 && File.Exists(tmpBin) && new FileInfo(tmpBin).Length > 0)
-                {
-                    binSize = (int)new FileInfo(tmpBin).Length;
-                    if (File.Exists(zx02))
-                    {
-                        var (rcZx, _) = ExternalTools.RunProcess(zx02, ["-f", tmpBinN, tmpZxN], outDir);
-                        if (rcZx == 0 && File.Exists(tmpZx))
-                            zxSize = (int)new FileInfo(tmpZx).Length;
-                    }
-                }
+                log($"  -> ERROR running gt2reloc (SID {addrFlag}): {hdrErr}; check Tools -> gt2reloc.");
+                return (false, sidPath, 0, 0);
             }
-
-            if (shouldCommit)
-            {
-                string addrFlag = binSize > 6138 ? "-W10" : "-WE8";
-                var (rcSid, errSid) = ExternalTools.RunProcess(gt2Reloc, [tmpSngN, tmpSidN, addrFlag, "-ZFE", "-D1", msFlag], outDir);
-                if (rcSid != 0 || !File.Exists(tmpSid) || new FileInfo(tmpSid).Length == 0)
-                {
-                    log($"  -> ERROR running gt2reloc (SID {addrFlag}): {errSid} (check Tools -> gt2reloc); .sid not written.");
-                    return (false, sidPath, 0, 0);
-                }
-                var sidBytes = File.ReadAllBytes(tmpSid);
-                if (sidBytes.Length < Gt2Constants.PsidHeaderMinBytes)
-                {
-                    log($"  -> ERROR running gt2reloc (SID {addrFlag}): produced invalid/empty .sid ({sidBytes.Length} B); check Tools -> gt2reloc.");
-                    return (false, sidPath, 0, 0);
-                }
-                bool isPsidOrRsid = (sidBytes[0] == (byte)'P' || sidBytes[0] == (byte)'R')
-                    && sidBytes[1] == (byte)'S' && sidBytes[2] == (byte)'I' && sidBytes[3] == (byte)'D';
-                if (!isPsidOrRsid)
-                {
-                    log($"  -> ERROR running gt2reloc (SID {addrFlag}): invalid PSID/RSID header; check Tools -> gt2reloc.");
-                    return (false, sidPath, 0, 0);
-                }
-                sidBytes = DualSid.PatchPsidHeaderFlags(sidBytes, sidModel, numSids, sid2Addr, DualSid.DefaultSid3Address, chipModels, isNtsc);
-                File.WriteAllBytes(sidPath, sidBytes);
-                if (binSize <= 6138 && File.Exists(tmpZx))
-                    File.Copy(tmpZx, zx02Path, overwrite: true);
-            }
-            return (commit ? shouldCommit : true, sidPath, binSize, zxSize);
+            sidBytes = DualSid.PatchPsidHeaderFlags(sidBytes, sidModel, numSids, sid2Addr, DualSid.DefaultSid3Address, chipModels, isNtsc);
+            File.WriteAllBytes(sidPath, sidBytes);
+            if (binSize <= Gt2Constants.MaxRelocatedRamForE800 && File.Exists(ws.Zx02Path))
+                File.Copy(ws.Zx02Path, zx02Path, overwrite: true);
         }
-        finally
-        {
-            foreach (var p in new[] { tmpSng, tmpSid, tmpBin, tmpZx })
-            {
-                try { if (File.Exists(p)) File.Delete(p); } catch { }
-            }
-        }
+        return (commit ? shouldCommit : true, sidPath, binSize, zxSize);
     }
 
     private static List<List<MidiNoteRaw>> ApplyTrackOverridesToRawTracks(

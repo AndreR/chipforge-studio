@@ -196,7 +196,7 @@ public static class SidAudioVerifier
                 continue;
 
             var slice = sidMono.Slice(start, count);
-            double rms = MixOptimization.SongMixPostOptimizer.ComputeRms(slice);
+            double rms = CoreAudioMath.ComputeRms(slice);
             double rmsDb = 20.0 * Math.Log10(Math.Max(1e-6, rms));
 
             bool windowHasActiveNotes = sng is null || HasActiveMelodicNotesInTimeWindow(
@@ -212,7 +212,7 @@ public static class SidAudioVerifier
 
             if (rmsDb > -45.0 && count >= 1024)
             {
-                sectionSpectra.Add(MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(
+                sectionSpectra.Add(CoreAudioMath.ComputeLogBandSpectrum(
                     slice[..Math.Min(1024, count)], Math.Max(1e-5, rms), sampleRate));
             }
         }
@@ -246,12 +246,12 @@ public static class SidAudioVerifier
             {
                 var sidWin = sidMono.Slice(pos, 1024);
                 var refWin = refMono.Slice(pos, 1024);
-                double sidRms = MixOptimization.SongMixPostOptimizer.ComputeRms(sidWin);
-                double refRms = MixOptimization.SongMixPostOptimizer.ComputeRms(refWin);
+                double sidRms = CoreAudioMath.ComputeRms(sidWin);
+                double refRms = CoreAudioMath.ComputeRms(refWin);
                 if (refRms < 1e-4)
                     continue;
-                double[] sb = MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(sidWin, Math.Max(1e-5, sidRms), sampleRate);
-                double[] rb = MixOptimization.SongMixPostOptimizer.ComputeLogBandSpectrum(refWin, Math.Max(1e-5, refRms), sampleRate);
+                double[] sb = CoreAudioMath.ComputeLogBandSpectrum(sidWin, Math.Max(1e-5, sidRms), sampleRate);
+                double[] rb = CoreAudioMath.ComputeLogBandSpectrum(refWin, Math.Max(1e-5, refRms), sampleRate);
                 double mae = 0.0;
                 for (int b = 0; b < sb.Length; b++)
                     mae += Math.Abs(sb[b] - rb[b]);

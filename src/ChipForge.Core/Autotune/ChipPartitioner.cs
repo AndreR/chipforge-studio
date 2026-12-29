@@ -97,20 +97,21 @@ public static class ChipPartitioner
 
         const int fftSize = 1024;
         int n = Math.Min(fftSize, samples.Length);
-        var buf = new Complex[fftSize];
+        var re = new double[fftSize];
+        var im = new double[fftSize];
         double energy = 0.0;
         for (int i = 0; i < n; i++)
         {
-            double win = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / Math.Max(1, n - 1)));
+            double win = CoreAudioMath.HannWindow(i, n);
             float s = float.IsFinite(samples[i]) ? samples[i] : 0.0f;
             double v = s * win;
             energy += v * v;
-            buf[i] = new Complex(v, 0.0);
+            re[i] = v;
         }
         if (!double.IsFinite(energy) || energy < 1e-10)
             return fallbackHz;
 
-        Radix2Fft(buf);
+        CoreAudioMath.Radix2Fft(re, im);
 
         double num = 0.0;
         double den = 0.0;
@@ -118,50 +119,13 @@ public static class ChipPartitioner
         double binHz = sampleRate / (double)fftSize;
         for (int k = 1; k < half; k++)
         {
-            double mag = buf[k].Magnitude;
+            double mag = Math.Sqrt(re[k] * re[k] + im[k] * im[k]);
             double hz = k * binHz;
             num += hz * mag;
             den += mag;
         }
         double centroid = den > 1e-12 ? num / den : fallbackHz;
         return double.IsFinite(centroid) ? Math.Clamp(centroid, 40.0, sampleRate * 0.45) : fallbackHz;
-    }
-
-    private static void Radix2Fft(Complex[] buffer)
-    {
-        int n = buffer.Length;
-        int j = 0;
-        for (int i = 1; i < n; i++)
-        {
-            int bit = n >> 1;
-            while ((j & bit) != 0)
-            {
-                j ^= bit;
-                bit >>= 1;
-            }
-            j ^= bit;
-            if (i < j)
-                (buffer[i], buffer[j]) = (buffer[j], buffer[i]);
-        }
-
-        for (int len = 2; len <= n; len <<= 1)
-        {
-            double ang = -2.0 * Math.PI / len;
-            var wlen = new Complex(Math.Cos(ang), Math.Sin(ang));
-            for (int i = 0; i < n; i += len)
-            {
-                Complex w = Complex.One;
-                int half = len >> 1;
-                for (int k = 0; k < half; k++)
-                {
-                    Complex u = buffer[i + k];
-                    Complex v = buffer[i + k + half] * w;
-                    buffer[i + k] = u + v;
-                    buffer[i + k + half] = u - v;
-                    w *= wlen;
-                }
-            }
-        }
     }
 
     public static ChipPartitionResult PartitionSectionTasksByChip(

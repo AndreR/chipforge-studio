@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
@@ -64,23 +63,8 @@ public static class DualSid
     }
 
     /// <summary>Locate GTUltra's multi-SID <c>gt2reloc</c> relocator binary via GTULTRA_RELOC or PATH.</summary>
-    public static string? FindGtUltraReloc()
-    {
-        string? envP = Environment.GetEnvironmentVariable("GTULTRA_RELOC");
-        if (!string.IsNullOrEmpty(envP) && File.Exists(envP))
-            return envP;
-
-        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
-        char sep = OperatingSystem.IsWindows() ? ';' : ':';
-        string exeName = OperatingSystem.IsWindows() ? "gt2reloc.exe" : "gt2reloc";
-        foreach (string dir in pathEnv.Split(sep, StringSplitOptions.RemoveEmptyEntries))
-        {
-            string cand = Path.Combine(dir.Trim(), exeName);
-            if (File.Exists(cand))
-                return cand;
-        }
-        return null;
-    }
+    public static string? FindGtUltraReloc() =>
+        ExternalTools.FindExecutableInEnvOrPath("GTULTRA_RELOC", "gt2reloc");
 
     /// <summary>Normalize text to ASCII safe for GTS5 / PSID 32-byte metadata fields.</summary>
     public static byte[] Gt2Ascii(string? text)
@@ -526,119 +510,62 @@ public static class DualSid
 
         int numCh = numSids * VoicesPerSid;
         string outDir = Path.GetDirectoryName(Path.GetFullPath(sngPath)) ?? ".";
-        Directory.CreateDirectory(outDir);
-
-        string uid = $"_d{Environment.ProcessId & 0xFFFF:x4}_{Guid.NewGuid():N}"[..16];
-        string tmpSngN = uid + ".sng";
-        string tmpSidN = uid + ".sid";
-        string tmpBinN = uid + ".bin";
-        string tmpSng = Path.Combine(outDir, tmpSngN);
-        string tmpSid = Path.Combine(outDir, tmpSidN);
-        string tmpBin = Path.Combine(outDir, tmpBinN);
+        using var ws = new Gt2RelocationWorkspace(outDir, "_d", sngBytes);
 
         string uFlag = $"-U{numCh:X}";
         string msFlag = $"-S{multispeed}";
-        int binSize = 0;
 
-        try
+        var (rcBin, _) = ExternalTools.RunProcess(gtultraReloc, [ws.SngName, ws.BinName, uFlag, "-B1", "-W10", "-ZFE", msFlag], outDir);
+        if (rcBin != 0 || !Gt2RelocationWorkspace.HasValidBinaryOutput(ws.BinPath, out int binSize))
         {
-            File.WriteAllBytes(tmpSng, sngBytes);
-
-            if (!RunReloc(gtultraReloc, outDir, $"{tmpSngN} {tmpBinN} {uFlag} -B1 -W10 -ZFE {msFlag}")
-                || !File.Exists(tmpBin)
-                || new FileInfo(tmpBin).Length == 0)
-            {
-                if (commit)
-                    File.WriteAllBytes(sngPath, sngBytes);
-                log?.Invoke("  -> ERROR running GTUltra gt2reloc (BIN); .sid not written (check GTULTRA_RELOC or PATH).");
-                return (false, sidPath, 0, 0);
-            }
-
-            binSize = (int)new FileInfo(tmpBin).Length;
-            if (!commit)
-                return (true, sidPath, binSize, 0);
-
-            bool shouldCommit = !maxRamBytes.HasValue || binSize <= maxRamBytes.Value;
-            if (shouldCommit)
-            {
+            if (commit)
                 File.WriteAllBytes(sngPath, sngBytes);
-                if (!RunReloc(gtultraReloc, outDir, $"{tmpSngN} {tmpSidN} {uFlag} -B1 -W10 -ZFE {msFlag}")
-                    || !File.Exists(tmpSid)
-                    || new FileInfo(tmpSid).Length == 0)
-                {
-                    log?.Invoke("  -> ERROR running GTUltra gt2reloc (SID); .sid not written (check GTULTRA_RELOC or PATH).");
-                    return (false, sidPath, 0, 0);
-                }
-
-                byte[] rawSid = File.ReadAllBytes(tmpSid);
-                if (rawSid.Length < Gt2Constants.PsidHeaderMinBytes)
-                {
-                    log?.Invoke($"  -> ERROR running GTUltra gt2reloc: produced invalid/empty .sid ({rawSid.Length} B); check GTULTRA_RELOC or PATH.");
-                    return (false, sidPath, 0, 0);
-                }
-
-                byte[] patchedSid = PatchPsidHeaderFlags(rawSid, sidModel, numSids, sid2Addr, DefaultSid3Address, sidModels, isNtsc);
-
-                if (patchedSid.Length < Gt2Constants.PsidHeaderMinBytes || patchedSid[0] != (byte)'P' || patchedSid[1] != (byte)'S' || patchedSid[2] != (byte)'I' || patchedSid[3] != (byte)'D')
-                {
-                    log?.Invoke("  -> ERROR running GTUltra gt2reloc: invalid PSID output header; .sid not written (check GTULTRA_RELOC or PATH).");
-                    return (false, sidPath, 0, 0);
-                }
-
-                ushort ver = BinaryPrimitives.ReadUInt16BigEndian(patchedSid.AsSpan(4, 2));
-                int expVer = numSids == 2 ? 3 : 4;
-                byte sid3Byte = EncodePsidSidAddr(DefaultSid3Address);
-                if (ver != expVer
-                    || patchedSid[Gt2Constants.PsidSecondSidAddrOffset] != sid2Byte
-                    || (numSids >= 3 && patchedSid[Gt2Constants.PsidThirdSidAddrOffset] != sid3Byte))
-                {
-                    log?.Invoke("  -> ERROR running GTUltra gt2reloc: unexpected PSID version/SID address; .sid not written.");
-                    return (false, sidPath, 0, 0);
-                }
-
-                File.WriteAllBytes(sidPath, patchedSid);
-            }
-            else
-            {
-                return (false, sidPath, binSize, 0);
-            }
+            log?.Invoke("  -> ERROR running GTUltra gt2reloc (BIN); .sid not written (check GTULTRA_RELOC or PATH).");
+            return (false, sidPath, 0, 0);
         }
-        finally
+
+        if (!commit)
+            return (true, sidPath, binSize, 0);
+
+        bool shouldCommit = !maxRamBytes.HasValue || binSize <= maxRamBytes.Value;
+        if (!shouldCommit)
+            return (false, sidPath, binSize, 0);
+
+        File.WriteAllBytes(sngPath, sngBytes);
+        var (rcSid, _) = ExternalTools.RunProcess(gtultraReloc, [ws.SngName, ws.SidName, uFlag, "-B1", "-W10", "-ZFE", msFlag], outDir);
+        if (rcSid != 0 || !Gt2RelocationWorkspace.HasValidBinaryOutput(ws.SidPath, out _))
         {
-            foreach (string p in new[] { tmpSng, tmpSid, tmpBin })
-            {
-                try
-                {
-                    if (File.Exists(p))
-                        File.Delete(p);
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
+            log?.Invoke("  -> ERROR running GTUltra gt2reloc (SID); .sid not written (check GTULTRA_RELOC or PATH).");
+            return (false, sidPath, 0, 0);
         }
 
+        byte[] rawSid = File.ReadAllBytes(ws.SidPath);
+        if (rawSid.Length < Gt2Constants.PsidHeaderMinBytes)
+        {
+            log?.Invoke($"  -> ERROR running GTUltra gt2reloc: produced invalid/empty .sid ({rawSid.Length} B); check GTULTRA_RELOC or PATH.");
+            return (false, sidPath, 0, 0);
+        }
+
+        byte[] patchedSid = PatchPsidHeaderFlags(rawSid, sidModel, numSids, sid2Addr, DefaultSid3Address, sidModels, isNtsc);
+        if (!Gt2RelocationWorkspace.TryValidatePsidOrRsidHeader(patchedSid, allowRsid: false, out string? hdrErr))
+        {
+            log?.Invoke($"  -> ERROR running GTUltra gt2reloc: {hdrErr}; .sid not written (check GTULTRA_RELOC or PATH).");
+            return (false, sidPath, 0, 0);
+        }
+
+        ushort ver = BinaryPrimitives.ReadUInt16BigEndian(patchedSid.AsSpan(4, 2));
+        int expVer = numSids == 2 ? 3 : 4;
+        byte sid3Byte = EncodePsidSidAddr(DefaultSid3Address);
+        if (ver != expVer
+            || patchedSid[Gt2Constants.PsidSecondSidAddrOffset] != sid2Byte
+            || (numSids >= 3 && patchedSid[Gt2Constants.PsidThirdSidAddrOffset] != sid3Byte))
+        {
+            log?.Invoke("  -> ERROR running GTUltra gt2reloc: unexpected PSID version/SID address; .sid not written.");
+            return (false, sidPath, 0, 0);
+        }
+
+        File.WriteAllBytes(sidPath, patchedSid);
         return (true, sidPath, binSize, 0);
-    }
-
-    private static bool RunReloc(string exePath, string workingDir, string args)
-    {
-        using var proc = Process.Start(new ProcessStartInfo
-        {
-            FileName = exePath,
-            Arguments = args,
-            WorkingDirectory = workingDir,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        });
-        if (proc is null)
-            return false;
-        var outTask = proc.StandardOutput.ReadToEndAsync();
-        var errTask = proc.StandardError.ReadToEndAsync();
-        proc.WaitForExit();
-        Task.WaitAll(outTask, errTask);
-        return proc.ExitCode == 0;
     }
 
     /// <summary>

@@ -404,6 +404,27 @@ public static class LoudnessProfiler
         }
     }
 
+    /// <summary>
+    /// Computes un-gated ITU-R BS.1770-4 K-weighted loudness in dB across all samples in
+    /// <paramref name="samples"/> (with 20 Hz Butterworth DC blocking).
+    /// </summary>
+    public static double MeasureKWeightedDb(ReadOnlySpan<float> samples, uint sampleRate = DefaultSampleRate)
+    {
+        if (samples.IsEmpty)
+            return -60.0;
+
+        double[] clean = ApplyDcBlocker(samples, sampleRate);
+        double[] kw = ApplyKWeighting(clean, sampleRate);
+        double sumSq = 0.0;
+        for (int i = 0; i < kw.Length; i++)
+        {
+            double v = kw[i];
+            sumSq += v * v;
+        }
+        double meanSq = sumSq / Math.Max(1, kw.Length);
+        return -0.691 + 10.0 * Math.Log10(Math.Max(1e-9, meanSq));
+    }
+
     public static double[] ApplyDcBlocker(ReadOnlySpan<float> samples, uint sampleRate)
     {
         double fs = Math.Max(8000.0, sampleRate);

@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -116,7 +115,7 @@ public static class AudioJudgeAnalyzer
         ArgumentException.ThrowIfNullOrWhiteSpace(wavPath);
         if (!File.Exists(wavPath))
             throw new FileNotFoundException($"WAV file not found: {wavPath}", wavPath);
-        var (left, right, sr) = ReadWavStereoFloat(wavPath);
+        var (left, right, sr) = WavCodec.ReadStereoFloat(wavPath);
         return AnalyzeWavSamples(left, right, sr, Path.GetFileName(wavPath));
     }
 
@@ -600,93 +599,6 @@ public static class AudioJudgeAnalyzer
             $"Sustained note on {culprit} released with R=0 (6 ms hard cut, +{peakVal.ToString("0.0", CultureInfo.InvariantCulture)} dB above cut floor); raise release nibble to >=1.",
         _ => $"Inspect {culprit} around {fLo:0}..{fHi:0} Hz.",
     };
-
-    /// <summary>
-    /// Reads 16-bit PCM, 24-bit PCM, or 32-bit IEEE float WAV files (mono or stereo) into separate float buffers.
-    /// </summary>
-    public static (float[] Left, float[] Right, uint SampleRate) ReadWavStereoFloat(string wavPath)
-    {
-        byte[] data = File.ReadAllBytes(wavPath);
-        if (data.Length < 44
-            || data[0] != (byte)'R' || data[1] != (byte)'I' || data[2] != (byte)'F' || data[3] != (byte)'F'
-            || data[8] != (byte)'W' || data[9] != (byte)'A' || data[10] != (byte)'V' || data[11] != (byte)'E')
-        {
-            throw new InvalidDataException($"Unsupported or truncated WAV file: {wavPath}");
-        }
-
-        ushort audioFormat = 0;
-        ushort channels = 0;
-        uint sampleRate = 0;
-        ushort bitsPerSample = 0;
-        int dataOff = -1;
-        int dataLen = 0;
-
-        int pos = 12;
-        while (pos + 8 <= data.Length)
-        {
-            uint chunkId = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos, 4));
-            int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(pos + 4, 4));
-            if (chunkSize < 0 || pos + 8 + chunkSize > data.Length)
-                break;
-
-            // "fmt "
-            if (chunkId == 0x20746D66 && chunkSize >= 16)
-            {
-                audioFormat = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos + 8, 2));
-                channels = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos + 10, 2));
-                sampleRate = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 12, 4));
-                bitsPerSample = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos + 22, 2));
-            }
-            // "data"
-            else if (chunkId == 0x61746164)
-            {
-                dataOff = pos + 8;
-                dataLen = chunkSize;
-            }
-            pos += 8 + chunkSize + (chunkSize & 1);
-        }
-
-        if (dataOff < 0 || channels == 0 || sampleRate == 0 || bitsPerSample == 0)
-            throw new InvalidDataException($"WAV missing valid fmt/data chunks: {wavPath}");
-
-        int bytesPerSample = bitsPerSample / 8;
-        int frameBytes = bytesPerSample * channels;
-        if (frameBytes <= 0)
-            throw new InvalidDataException($"Invalid WAV frame size in: {wavPath}");
-
-        int frames = dataLen / frameBytes;
-        var left = new float[frames];
-        var right = new float[frames];
-
-        static float DecodeSample(ReadOnlySpan<byte> buf, ushort fmt, ushort bps)
-        {
-            if (fmt == 3 && bps == 32)
-                return BinaryPrimitives.ReadSingleLittleEndian(buf);
-            if (fmt == 1 && bps == 16)
-                return BinaryPrimitives.ReadInt16LittleEndian(buf) / 32768.0f;
-            if (fmt == 1 && bps == 24)
-            {
-                int val = buf[0] | (buf[1] << 8) | ((sbyte)buf[2] << 16);
-                return val / 8_388_608.0f;
-            }
-            if (fmt == 1 && bps == 32)
-                return BinaryPrimitives.ReadInt32LittleEndian(buf) / 2_147_483_648.0f;
-            throw new NotSupportedException($"Unsupported WAV format={fmt}, bitsPerSample={bps}.");
-        }
-
-        for (int f = 0; f < frames; f++)
-        {
-            int fBase = dataOff + f * frameBytes;
-            float l = DecodeSample(data.AsSpan(fBase, bytesPerSample), audioFormat, bitsPerSample);
-            float r = channels >= 2
-                ? DecodeSample(data.AsSpan(fBase + bytesPerSample, bytesPerSample), audioFormat, bitsPerSample)
-                : l;
-            left[f] = l;
-            right[f] = r;
-        }
-
-        return (left, right, sampleRate);
-    }
 
     private static unsafe (NativeWavHygieneReport Hygiene, NativeDefectSpan[] Spans) InvokeAnalyzeWav(
         ReadOnlySpan<float> left,

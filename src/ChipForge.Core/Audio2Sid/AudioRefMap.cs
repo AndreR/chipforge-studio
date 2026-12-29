@@ -291,84 +291,7 @@ public static class AudioRefWavLoader
         int? targetSampleRate = null,
         float targetPeak = DefaultTargetPeak)
     {
-        if (bytes.Length < 12)
-            throw new InvalidDataException("Invalid WAV file: header too short.");
-
-        if (!bytes[..4].SequenceEqual("RIFF"u8) || !bytes.Slice(8, 4).SequenceEqual("WAVE"u8))
-            throw new InvalidDataException("Invalid WAV file: missing RIFF/WAVE signature.");
-
-        ushort audioFormat = 0;
-        ushort channels = 0;
-        int sampleRate = 0;
-        ushort bitsPerSample = 0;
-        bool hasFmt = false;
-        int dataOffset = -1;
-        int dataSize = 0;
-
-        int pos = 12;
-        while (pos + 8 <= bytes.Length)
-        {
-            var chunkId = bytes.Slice(pos, 4);
-            uint chunkLenU = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(pos + 4, 4));
-            pos += 8;
-            int chunkLen = (int)Math.Min((ulong)chunkLenU, (ulong)(bytes.Length - pos));
-
-            if (chunkId.SequenceEqual("fmt "u8))
-            {
-                if (chunkLen < 16)
-                    throw new InvalidDataException("Invalid WAV file: fmt chunk truncated.");
-
-                audioFormat = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(pos, 2));
-                channels = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(pos + 2, 2));
-                sampleRate = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(pos + 4, 4));
-                bitsPerSample = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(pos + 14, 2));
-
-                if (audioFormat == 0xFFFE && chunkLen >= 40)
-                {
-                    audioFormat = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(pos + 24, 2));
-                }
-
-                hasFmt = true;
-            }
-            else if (chunkId.SequenceEqual("data"u8))
-            {
-                dataOffset = pos;
-                dataSize = chunkLen;
-                break;
-            }
-
-            int advance = chunkLen + (chunkLen & 1);
-            pos += advance;
-        }
-
-        if (!hasFmt || dataOffset < 0)
-            throw new InvalidDataException("Invalid WAV file: missing fmt or data chunk.");
-        if (channels < 1 || sampleRate <= 0)
-            throw new InvalidDataException($"Invalid WAV format: channels={channels}, sampleRate={sampleRate}.");
-        if (audioFormat is not (1 or 3))
-            throw new NotSupportedException($"Unsupported WAV audio format {audioFormat} (expected PCM=1 or IEEE Float=3).");
-
-        int bytesPerSample = bitsPerSample / 8;
-        int frameBytes = bytesPerSample * channels;
-        if (bytesPerSample <= 0 || frameBytes <= 0)
-            throw new InvalidDataException($"Invalid WAV bit depth: {bitsPerSample}.");
-
-        int frameCount = dataSize / frameBytes;
-        var mono = new float[frameCount];
-        var data = bytes.Slice(dataOffset, frameCount * frameBytes);
-
-        for (int f = 0; f < frameCount; f++)
-        {
-            double sum = 0.0;
-            int fBase = f * frameBytes;
-            for (int c = 0; c < channels; c++)
-            {
-                int sOff = fBase + c * bytesPerSample;
-                float s = ReadSample(data.Slice(sOff, bytesPerSample), audioFormat, bitsPerSample);
-                sum += s;
-            }
-            mono[f] = (float)(sum / channels);
-        }
+        var (mono, sampleRate) = WavCodec.DecodeMono(bytes);
 
         NormalizePeakInPlace(mono, targetPeak);
 
@@ -451,35 +374,5 @@ public static class AudioRefWavLoader
 
         NormalizePeakInPlace(dst, targetPeak);
         return dst;
-    }
-
-    private static float ReadSample(ReadOnlySpan<byte> slice, ushort audioFormat, ushort bitsPerSample)
-    {
-        if (audioFormat == 1)
-        {
-            return bitsPerSample switch
-            {
-                8 => (slice[0] - 128) / 128.0f,
-                16 => BinaryPrimitives.ReadInt16LittleEndian(slice) / 32768.0f,
-                24 => ReadInt24(slice) / 8388608.0f,
-                32 => BinaryPrimitives.ReadInt32LittleEndian(slice) / 2147483648.0f,
-                _ => throw new NotSupportedException($"Unsupported PCM bit depth: {bitsPerSample}."),
-            };
-        }
-
-        return bitsPerSample switch
-        {
-            32 => BinaryPrimitives.ReadSingleLittleEndian(slice),
-            64 => (float)BinaryPrimitives.ReadDoubleLittleEndian(slice),
-            _ => throw new NotSupportedException($"Unsupported IEEE Float bit depth: {bitsPerSample}."),
-        };
-    }
-
-    private static int ReadInt24(ReadOnlySpan<byte> slice)
-    {
-        int raw = slice[0] | (slice[1] << 8) | (slice[2] << 16);
-        if ((raw & 0x800000) != 0)
-            raw |= unchecked((int)0xFF000000);
-        return raw;
     }
 }
