@@ -242,6 +242,66 @@ class RunPrReviewSynthesisIntegrationTests(unittest.TestCase):
         self.assertNotIn("**Invariant:**", md)
         self.assertNotIn("**Risiko:**", md)
         self.assertNotIn("**Beleg:**", md)
+        self.assertIn("### Offene Arbeitspakete (0)", md)
+        self.assertIn("<details><summary>Gelöste Arbeitspakete (1)</summary>", md)
+
+    def test_render_markdown_comment_splits_three_sections(self) -> None:
+        state = {
+            "last_reviewed_sha": "44f8c5a000000000000000000000000000000000",
+            "verdict": "changes_requested",
+            "coverage": {"status": "complete", "unreviewed_files": []},
+            "work_packages": [
+                {"id": "WP-1", "priority": "P1-high", "domain": "core", "title": "Open bug", "status": "open", "locations": []},
+                {"id": "WP-2", "priority": "P2-medium", "domain": "rust-cuda-dsp", "title": "GPU verify", "status": "needs-verification", "locations": []},
+                {"id": "WP-3", "priority": "P3-low", "domain": "build-ci", "title": "Done fix", "status": "resolved", "resolved_in": "44f8c5a", "locations": []},
+            ],
+        }
+        md = rpr.render_markdown_comment(state, [], embed_state=False)
+        self.assertIn("### Offene Arbeitspakete (1)", md)
+        self.assertIn("- [ ] **`WP-1`**", md)
+        self.assertIn("### Manuelle Verifikation / Rückfragen (1)", md)
+        self.assertIn("- ❔ **`WP-2`**", md)
+        self.assertIn("<details><summary>Gelöste Arbeitspakete (1)</summary>", md)
+        self.assertIn("- [x] **`WP-3`**", md)
+
+    def test_read_only_settings_and_chunk_prompt_static_audit(self) -> None:
+        ro = rpr.build_agy_settings(read_only_files_only=True)
+        self.assertEqual(ro["permissions"]["allow"], ["read_file(*)"])
+        full = rpr.build_agy_settings(read_only_files_only=False)
+        self.assertIn("command(git)", full["permissions"]["allow"])
+
+        prompt = rpr.build_chunk_prompt(
+            manifest_path="m.json",
+            agents_md="AGENTS.md",
+            skill_md="SKILL.md",
+            reviewer_md="reviewer.md",
+            chunk={"id": "rust-cuda-dsp", "domain": "rust-cuda-dsp", "files": ["a.rs"], "changed_lines": 5, "risk_score": 2},
+            chunk_suspects=[],
+            open_packages=[],
+            last_reviewed_sha="df5cf21",
+            delta_mode=True,
+            chunk_diff_path=".review-artifacts/chunks/rust-cuda-dsp.diff",
+        )
+        self.assertIn(".review-artifacts/chunks/rust-cuda-dsp.diff", prompt)
+        self.assertIn("Build-/Test-Toolchain", prompt)
+
+    def test_run_chunk_with_recovery_retries_once_read_only(self) -> None:
+        calls: list[tuple[str, bool]] = []
+
+        def fake_invoke(prompt: str, ro: bool) -> tuple[dict[str, object], dict[str, object]]:
+            calls.append((prompt, ro))
+            if len(calls) == 1:
+                raise rpr.MissingStructuredOutputError("aborted", "denied: `Bash`", {"total_tokens": 100})
+            return {"verdict": "approve"}, {"total_tokens": 200}
+
+        res, usage = rpr.run_chunk_with_recovery("initial", fake_invoke, "rust-cuda-dsp", "chunks/rust.diff")
+        self.assertEqual(res["verdict"], "approve")
+        self.assertEqual(usage["total_tokens"], 200)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(calls[0][1])
+        self.assertTrue(calls[1][1])
+        self.assertIn("RECOVERY-HINWEIS", calls[1][0])
+        self.assertIn("chunks/rust.diff", calls[1][0])
 
 
 if __name__ == "__main__":

@@ -110,8 +110,18 @@ READ_ONLY_PERMISSIONS: dict[str, list[str]] = {
 }
 
 
-def build_agy_settings() -> dict[str, Any]:
-    settings: dict[str, Any] = {"permissions": READ_ONLY_PERMISSIONS}
+READ_ONLY_FILES_ONLY_PERMISSIONS: dict[str, list[str]] = {
+    "allow": ["read_file(*)"],
+    "deny": [
+        "write_file(*)",
+        "edit_file(*)",
+    ],
+}
+
+
+def build_agy_settings(read_only_files_only: bool = False) -> dict[str, Any]:
+    permissions = READ_ONLY_FILES_ONLY_PERMISSIONS if read_only_files_only else READ_ONLY_PERMISSIONS
+    settings: dict[str, Any] = {"permissions": permissions}
     if os.environ.get("GEMINI_API_KEY"):
         settings["modelProvider"] = "gemini"
     return settings
@@ -291,6 +301,52 @@ def filter_chunks_for_delta(
     return kept, skipped
 
 
+def write_chunk_diff_file(
+    repo_root: Path,
+    diff_dir: Path,
+    chunk: dict[str, Any],
+    base_ref: str,
+    head_ref: str,
+    delta_mode: bool = False,
+    max_bytes: int = 120_000,
+) -> str | None:
+    """Pre-generate a unified diff file for a chunk so the reviewer can use read_file without Bash."""
+    files = [str(f) for f in (chunk.get("files") or []) if f]
+    if not files or not base_ref or not head_ref:
+        return None
+    range_expr = f"{base_ref}..{head_ref}" if delta_mode else f"{base_ref}...{head_ref}"
+    try:
+        proc = run_cmd(
+            ["git", "diff", "--unified=3", range_expr, "--", *files],
+            cwd=repo_root,
+            timeout=30,
+        )
+    except Exception as exc:
+        print(f"[warn] could not generate chunk diff for {chunk.get('id')}: {exc}")
+        return None
+    if proc.returncode != 0:
+        print(f"[warn] git diff failed for chunk {chunk.get('id')} ({proc.returncode}): {proc.stderr.strip()[:200]}")
+        return None
+    diff_text = proc.stdout or ""
+    if not diff_text.strip():
+        return None
+    raw_bytes = diff_text.encode("utf-8", errors="replace")
+    if len(raw_bytes) > max_bytes:
+        truncated = raw_bytes[:max_bytes].decode("utf-8", errors="ignore")
+        diff_text = (
+            truncated
+            + f"\n\n... [diff truncated at {max_bytes} bytes; inspect remaining files via read_file] ...\n"
+        )
+    safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", str(chunk.get("id") or "chunk"))
+    diff_dir.mkdir(parents=True, exist_ok=True)
+    out_path = diff_dir / f"{safe_id}.diff"
+    out_path.write_text(diff_text, encoding="utf-8")
+    try:
+        return out_path.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return out_path.as_posix()
+
+
 def build_chunk_prompt(
     manifest_path: str,
     agents_md: str,
@@ -301,16 +357,25 @@ def build_chunk_prompt(
     open_packages: list[dict[str, Any]],
     last_reviewed_sha: str | None,
     delta_mode: bool = False,
+    chunk_diff_path: str | None = None,
 ) -> str:
     chunk_id = chunk["id"]
     chunk_files = chunk["files"]
     if last_reviewed_sha:
-        scope_hint = (
-            f"Nutze `git diff {last_reviewed_sha}..HEAD -- <datei>` für Änderungen seit dem letzten Review "
-            "(bei unveränderten Dateien mit offenen Paketen direkt die genannten Zeilen prüfen). "
-            if delta_mode
-            else ""
-        )
+        if chunk_diff_path:
+            scope_hint = (
+                f"Der vorgenerierte Delta-Diff liegt in `{chunk_diff_path}` — lies ihn per `read_file` "
+                "(bei unveränderten Dateien mit offenen Paketen direkt die genannten Zeilen prüfen). "
+                if delta_mode
+                else ""
+            )
+        else:
+            scope_hint = (
+                f"Nutze `git diff {last_reviewed_sha}..HEAD -- <datei>` für Änderungen seit dem letzten Review "
+                "(bei unveränderten Dateien mit offenen Paketen direkt die genannten Zeilen prüfen). "
+                if delta_mode
+                else ""
+            )
         mode_note = (
             f"DELTA-RE-AUDIT seit Commit {last_reviewed_sha}. "
             f"{scope_hint}"
@@ -319,12 +384,13 @@ def build_chunk_prompt(
             "auf neue P0/P1-Regressionen."
         )
     else:
-        mode_note = "INITIAL-REVIEW. Setze `re_audit_updates` auf []."
+        diff_hint = f" Der vorgenerierte Chunk-Diff liegt in `{chunk_diff_path}` (per `read_file` lesen)." if chunk_diff_path else ""
+        mode_note = f"INITIAL-REVIEW. Setze `re_audit_updates` auf [].{diff_hint}"
     lines = [
         f"Du bist der Read-Only Adversarial Reviewer (Chunk: `{chunk_id}`, Domain: `{chunk['domain']}`).",
         f"Lies zuerst `{agents_md}`, `{skill_md}`, `{reviewer_md}` und bei Bedarf nur die betroffenen Stellen aus den Dateien dieses Chunks (Manifest-Referenz: `{manifest_path}`).",
         mode_note,
-        f"Dateien in diesem Chunk ({len(chunk_files)}, ~{chunk.get('changed_lines', 0)} geaenderte Zeilen, risk={chunk.get('risk_score', 0)}): "
+        f"Dateien in diesem Chunk ({len(chunk_files)}, ~{chunk.get('changed_lines', 0)} geänderte Zeilen, risk={chunk.get('risk_score', 0)}): "
         + ", ".join(chunk_files),
     ]
     if chunk.get("related_tests"):
@@ -351,7 +417,8 @@ def build_chunk_prompt(
             lines.append("Relevante offene Arbeitspakete aus dem letzten Run (JSON):")
             lines.append(json.dumps(scoped_open, ensure_ascii=False))
     lines.append(
-        "Fokussiere dich ausschließlich auf die Dateien dieses Chunks (nutze einzelne, einfache `git diff` / `read_file`-Aufrufe ohne Shell-Pipelines oder verkettete Befehle). "
+        "WICHTIG: Dies ist ein reines statisches Code-Audit ohne Build-/Test-Toolchain (`cargo`, `dotnet`, Pipes und verkettete Shell-Befehle sind auf dem Runner blockiert). "
+        "Fokussiere dich ausschließlich auf die Dateien dieses Chunks und nutze bevorzugt `read_file` auf der vorgenerierten Diff-Datei und den betroffenen Quelldateien. "
         "Meldepflicht für harte Invarianten aus AGENTS.md: bei Unsicherheit mit konkretem Diff-Beleg "
         "`status = \"needs-verification\"`, `fix_steps = []`, `verification_question` ausfüllen. "
         "Antworte ausschließlich gemäß dem vorgegebenen JSON-Schema."
@@ -460,6 +527,7 @@ def invoke_agy_once(
     sandbox: bool,
     max_retries: int,
     retry_base_sec: float,
+    read_only_files_only: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     cmd = [
         agy_bin,
@@ -475,7 +543,7 @@ def invoke_agy_once(
     ]
     if sandbox:
         cmd.append("--sandbox")
-    cmd.extend(["--settings", json.dumps(build_agy_settings())])
+    cmd.extend(["--settings", json.dumps(build_agy_settings(read_only_files_only=read_only_files_only))])
     if model:
         cmd.extend(["--model", model])
     if effort:
@@ -495,6 +563,8 @@ def invoke_agy_once(
                         str(d.get("display_name") or d.get("action") or d) if isinstance(d, dict) else str(d)
                         for d in denied
                     )
+                    if denied:
+                        print(f"[warn] denied_actions detail: {json.dumps(denied, ensure_ascii=False)[:400]}")
                     meta = {
                         "keys": sorted(envelope.keys()),
                         "status": envelope.get("status"),
@@ -685,6 +755,35 @@ def compact_state_for_embed(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _render_work_package(lines: list[str], pkg: dict[str, Any], bullet_prefix: str) -> None:
+    status = pkg.get("status", "open")
+    tag = f"gelöst in `{pkg.get('resolved_in', '?')}`" if status == "resolved" else status
+    title = pkg.get("title", "")
+    lines.append(f"{bullet_prefix} **`{pkg['id']}`** `{pkg['priority']}` `{pkg['domain']}` — {title} *({tag})*")
+    locs = ", ".join(f"`{l['file']}:{l['start_line']}-{l['end_line']}`" for l in pkg.get("locations", []))
+    lines.append("  <details><summary>Details & Verifikation</summary>")
+    lines.append("")
+    if locs:
+        lines.append(f"  - **Orte:** {locs}")
+    if pkg.get("violated_invariant"):
+        lines.append(f"  - **Invariant:** `{pkg['violated_invariant']}`")
+    if pkg.get("risk"):
+        lines.append(f"  - **Risiko:** {pkg['risk']}")
+    if pkg.get("evidence"):
+        lines.append(f"  - **Beleg:** {pkg['evidence']}")
+    if pkg.get("fix_steps"):
+        lines.append("  - **Fix-Schritte:**")
+        for step in pkg["fix_steps"]:
+            lines.append(f"    1. {step}")
+    if pkg.get("verification_question"):
+        lines.append(f"  - **Prüffrage:** {pkg['verification_question']}")
+    if pkg.get("acceptance_criteria"):
+        lines.append(f"  - **Akzeptanz:** {pkg['acceptance_criteria']}")
+    if pkg.get("verification_command"):
+        lines.append(f"  - **Verify:** `{pkg['verification_command']}`")
+    lines.append("  </details>")
+
+
 def render_markdown_comment(
     state: dict[str, Any],
     usage_rows: list[dict[str, Any]],
@@ -745,40 +844,38 @@ def render_markdown_comment(
             lines.append(f"| `{inv['check_id']}` | `{inv['result']}` | {note} |")
         lines.append("")
 
-    lines.append("### Arbeitspakete")
     packages = state.get("work_packages") or []
+    open_pkgs = [p for p in packages if p.get("status", "open") not in ("resolved", "needs-verification")]
+    verify_pkgs = [p for p in packages if p.get("status") == "needs-verification"]
+    resolved_pkgs = [p for p in packages if p.get("status") == "resolved"]
+
     if not packages:
+        lines.append("### Offene Arbeitspakete (0)")
         lines.append("Keine offenen Arbeitspakete. `AUDIT BESTANDEN`")
-    else:
-        for pkg in packages:
-            status = pkg.get("status", "open")
-            checked = "x" if status == "resolved" else " "
-            tag = f"gelöst in `{pkg.get('resolved_in', '?')}`" if status == "resolved" else status
-            title = pkg.get("title", "")
-            lines.append(f"- [{checked}] **`{pkg['id']}`** `{pkg['priority']}` `{pkg['domain']}` — {title} *({tag})*")
-            locs = ", ".join(f"`{l['file']}:{l['start_line']}-{l['end_line']}`" for l in pkg.get("locations", []))
-            lines.append("  <details><summary>Details & Verifikation</summary>")
-            lines.append("")
-            if locs:
-                lines.append(f"  - **Orte:** {locs}")
-            if pkg.get("violated_invariant"):
-                lines.append(f"  - **Invariant:** `{pkg['violated_invariant']}`")
-            if pkg.get("risk"):
-                lines.append(f"  - **Risiko:** {pkg['risk']}")
-            if pkg.get("evidence"):
-                lines.append(f"  - **Beleg:** {pkg['evidence']}")
-            if pkg.get("fix_steps"):
-                lines.append("  - **Fix-Schritte:**")
-                for step in pkg["fix_steps"]:
-                    lines.append(f"    1. {step}")
-            if pkg.get("verification_question"):
-                lines.append(f"  - **Prüffrage:** {pkg['verification_question']}")
-            if pkg.get("acceptance_criteria"):
-                lines.append(f"  - **Akzeptanz:** {pkg['acceptance_criteria']}")
-            if pkg.get("verification_command"):
-                lines.append(f"  - **Verify:** `{pkg['verification_command']}`")
-            lines.append("  </details>")
         lines.append("")
+    else:
+        lines.append(f"### Offene Arbeitspakete ({len(open_pkgs)})")
+        if not open_pkgs:
+            lines.append("Keine offenen Code-Arbeitspakete.")
+        else:
+            for pkg in open_pkgs:
+                _render_work_package(lines, pkg, "- [ ]")
+        lines.append("")
+
+        if verify_pkgs:
+            lines.append(f"### Manuelle Verifikation / Rückfragen ({len(verify_pkgs)})")
+            for pkg in verify_pkgs:
+                _render_work_package(lines, pkg, "- ❔")
+            lines.append("")
+
+        if resolved_pkgs:
+            lines.append(f"<details><summary>Gelöste Arbeitspakete ({len(resolved_pkgs)})</summary>")
+            lines.append("")
+            for pkg in resolved_pkgs:
+                _render_work_package(lines, pkg, "- [x]")
+            lines.append("")
+            lines.append("</details>")
+            lines.append("")
 
     if usage_rows:
         lines.extend(["<details><summary>Review-Telemetrie</summary>", "", "| Chunk | Input | Output | Thinking | Total |", "|---|---:|---:|---:|---:|"])
@@ -853,6 +950,27 @@ def write_step_summary(state: dict[str, Any], usage_rows: list[dict[str, Any]]) 
     ]
     with open(summary_file, "a", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
+
+
+def run_chunk_with_recovery(
+    prompt: str,
+    invoke_fn: Callable[[str, bool], tuple[dict[str, Any], dict[str, Any]]],
+    chunk_id: str,
+    chunk_diff_path: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run a chunk once, and on MissingStructuredOutputError retry once in read_file-only mode."""
+    try:
+        return invoke_fn(prompt, False)
+    except MissingStructuredOutputError as first_exc:
+        print(f"[retry-readonly] {chunk_id}: {first_exc.short_reason}; retrying once with read_file(*) only")
+        diff_note = f" (Diff-Datei: `{chunk_diff_path}`)" if chunk_diff_path else ""
+        recovery_prompt = (
+            prompt
+            + "\n\nRECOVERY-HINWEIS: Der vorherige Lauf wurde ohne gültiges JSON-Schema abgebrochen "
+            + f"({first_exc.short_reason}). Shell-/Bash-Befehle sind in diesem Retry komplett deaktiviert — "
+            + f"nutze ausschließlich `read_file`{diff_note} und antworte sofort gemäß JSON-Schema."
+        )
+        return invoke_fn(recovery_prompt, True)
 
 
 def main() -> int:
@@ -985,9 +1103,24 @@ def main() -> int:
         schema_path = Path(args.schema).resolve()
         all_suspects = manifest.get("suspect_hunks") or []
 
+        diff_dir = Path(args.manifest).resolve().parent / "chunks"
+        diff_base_ref = (
+            delta_base_sha
+            if delta_mode and delta_base_sha
+            else str(manifest.get("base_sha") or manifest.get("base") or "")
+        )
+
         def _run_chunk(chunk: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
             file_set = set(chunk["files"])
             chunk_suspects = [s for s in all_suspects if s.get("file") in file_set]
+            chunk_diff_path = write_chunk_diff_file(
+                repo_root=repo_root,
+                diff_dir=diff_dir,
+                chunk=chunk,
+                base_ref=diff_base_ref,
+                head_ref=head_sha,
+                delta_mode=delta_mode,
+            )
             prompt = build_chunk_prompt(
                 manifest_path=args.manifest,
                 agents_md=args.agents_md,
@@ -998,18 +1131,25 @@ def main() -> int:
                 open_packages=open_packages,
                 last_reviewed_sha=last_reviewed_sha,
                 delta_mode=delta_mode,
+                chunk_diff_path=chunk_diff_path,
             )
-            res, usage = invoke_agy_once(
-                agy_bin=agy_bin,
-                repo_root=repo_root,
+            res, usage = run_chunk_with_recovery(
                 prompt=prompt,
-                schema_path=schema_path,
-                model=args.model,
-                effort=args.effort,
-                timeout_sec=args.timeout,
-                sandbox=args.sandbox,
-                max_retries=args.max_retries,
-                retry_base_sec=args.retry_base_sec,
+                invoke_fn=lambda p, ro: invoke_agy_once(
+                    agy_bin=agy_bin,
+                    repo_root=repo_root,
+                    prompt=p,
+                    schema_path=schema_path,
+                    model=args.model,
+                    effort=args.effort,
+                    timeout_sec=args.timeout,
+                    sandbox=args.sandbox,
+                    max_retries=args.max_retries,
+                    retry_base_sec=args.retry_base_sec,
+                    read_only_files_only=ro,
+                ),
+                chunk_id=chunk["id"],
+                chunk_diff_path=chunk_diff_path,
             )
             return chunk, res, usage
 
