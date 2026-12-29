@@ -27,7 +27,7 @@ public sealed record UpdateCheckResult(
 /// </summary>
 public static class UpdateCheckService
 {
-    private const string ReleasesApiUrl = "https://api.github.com/repos/AndreR/chipforge-studio/releases?per_page=10";
+    private const string ReleasesApiUrl = "https://api.github.com/repos/AndreR/chipforge-studio/releases?per_page=25";
     private const string DefaultReleasesPageUrl = "https://github.com/AndreR/chipforge-studio/releases";
 
     private static readonly HttpClient ApiHttp = CreateHttpClient(TimeSpan.FromSeconds(10));
@@ -125,10 +125,26 @@ public static class UpdateCheckService
         return (core, pre);
     }
 
+    /// <summary>
+    /// Returns true when <paramref name="tag"/> is a ChipForge Studio app release tag
+    /// (excluding asset-only releases such as <c>sidfont-assets-v*</c> and non-version tags).
+    /// </summary>
+    public static bool IsAppReleaseTag(string? tag)
+    {
+        if (string.IsNullOrWhiteSpace(tag))
+            return false;
+        string trimmed = tag.Trim();
+        if (trimmed.StartsWith("sidfont-assets-", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string norm = NormalizeVersion(trimmed);
+        return norm.Length >= 3
+            && char.IsAsciiDigit(norm[0])
+            && norm.Contains('.', StringComparison.Ordinal);
+    }
+
     public static async Task<UpdateCheckResult> CheckForUpdatesAsync(CancellationToken ct = default)
     {
         string current = GetCurrentVersion();
-        bool currentIsPre = current.Contains('-', StringComparison.Ordinal);
 
         using var response = await ApiHttp.GetAsync(ReleasesApiUrl, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
@@ -136,14 +152,30 @@ public static class UpdateCheckService
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
 
+        return SelectBestRelease(
+            doc.RootElement,
+            current,
+            OperatingSystem.IsWindows(),
+            RuntimeInformation.ProcessArchitecture);
+    }
+
+    internal static UpdateCheckResult SelectBestRelease(
+        JsonElement releasesArray,
+        string currentVersion,
+        bool isWindows,
+        Architecture arch)
+    {
+        string current = NormalizeVersion(currentVersion);
+        bool currentIsPre = current.Contains('-', StringComparison.Ordinal);
+
         string bestVer = current;
         string bestUrl = DefaultReleasesPageUrl;
         string? bestExeUrl = null;
         string? bestShaUrl = null;
 
-        string rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64";
+        string rid = arch == Architecture.Arm64 ? "win-arm64" : "win-x64";
 
-        foreach (var rel in doc.RootElement.EnumerateArray())
+        foreach (var rel in releasesArray.EnumerateArray())
         {
             if (rel.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean())
                 continue;
@@ -152,10 +184,10 @@ public static class UpdateCheckService
                 continue;
 
             string? tag = rel.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() : null;
-            if (string.IsNullOrWhiteSpace(tag))
+            if (!IsAppReleaseTag(tag))
                 continue;
 
-            string ver = NormalizeVersion(tag);
+            string ver = NormalizeVersion(tag!);
             if (CompareSemVer(ver, bestVer) <= 0)
                 continue;
 
@@ -165,7 +197,7 @@ public static class UpdateCheckService
 
             bestExeUrl = null;
             bestShaUrl = null;
-            if (OperatingSystem.IsWindows() && rel.TryGetProperty("assets", out var assetsProp))
+            if (isWindows && rel.TryGetProperty("assets", out var assetsProp))
             {
                 string expectedExeSuffix = $"-{rid}.exe";
                 string expectedShaSuffix = $"-{rid}.exe.sha256";
