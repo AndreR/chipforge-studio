@@ -810,7 +810,531 @@ pub(super) fn generate_analytical_seeds_ex(
         }
     }
 
+    // 10. Signal-driven continuous F0 chirp / glissando seeds (0xF1 / 0xF2 portamento)
+    if let Some(chirp) = detect_melodic_chirp_from_features(ref_feats, samples) {
+        let base_midi = samples.get(mid_i).map_or(60, |s| s.midi_pitch);
+        let base_hz = crate::sid_model::midi_pitch_to_hz(base_midi);
+        let f_start_hz = (base_hz * 2.0f64.powf(chirp.start_st / 12.0)).clamp(30.0, 12000.0);
+        let f_end_hz = (base_hz * 2.0f64.powf(chirp.end_st / 12.0)).clamp(30.0, 12000.0);
+        let start_rel = chirp.start_st.round().clamp(0.0, 48.0) as u8;
+        let note_byte = if chirp.start_st >= -0.5 {
+            start_rel
+        } else {
+            let abs_n = (base_midi - 12 + chirp.start_st.round() as i32).clamp(0, 95) as u8;
+            0x80 | abs_n
+        };
+        for &w in &[0x11u8, 0x21, 0x41] {
+            let rows = compute_gt2_porta_rows(w, note_byte, f_start_hz, f_end_hz, chirp.dur_sec, ms_scale);
+            seeds.push(make_seed(&rows, a_est.min(4), d_est, s_est.max(6), r_est, pw_best1, false));
+        }
+    }
+
+    // 11. Alternating two-tone rapid-trill seeds when time-segmented peaks oscillate
+    if let Some((off_a, off_b, half_period_sec)) = detect_alternating_two_tone_from_features(ref_feats, samples) {
+        let eff_fps = PAL_FPS * ms_scale;
+        let d_trill = ((half_period_sec * eff_fps).round() as i32).clamp(1, 15) as u8;
+        let rows = [(0x11u8, off_a), (d_trill, 0x80), (0x11u8, off_b), (d_trill, 0x80)];
+        for &w in &[0x11u8, 0x41] {
+            let mut trill_rows = rows;
+            trill_rows[0].0 = w;
+            trill_rows[2].0 = w;
+            let mut g = make_seed(&trill_rows, a_est.min(3), d_est, s_est.max(8), r_est, pw_best1, false);
+            g.wt_loop = 0;
+            seeds.push(g);
+        }
+    }
+
+    // 12. Two-slope envelope knee seeds (0xF5 SETAD / 0xF6 SETSR, never inside a WT loop)
+    if let Some(knee) = detect_envelope_knee_from_features(ref_feats, samples) {
+        let eff_fps = PAL_FPS * ms_scale;
+        let knee_ticks = ((knee.knee_ms * eff_fps) / 1000.0).round().max(1.0) as usize;
+        let s_base = knee.s_base.max(knee.s_tail).max(8);
+        let ad_knee_fast = (a_est.min(3) << 4) | knee.d_fast.min(15);
+        let sr_knee_tail = (knee.s_tail.min(safe_setsr_max_s(s_base)) << 4) | knee.r_tail.min(15);
+        let mut knee_rows: Vec<(u8, u8)> = Vec::with_capacity(8);
+        knee_rows.push((best_w_est, 0x00));
+        append_wt_delay_rows(&mut knee_rows, knee_ticks, 4);
+        knee_rows.push((0xF5, ad_knee_fast));
+        knee_rows.push((0xF6, sr_knee_tail));
+        seeds.push(make_seed(&knee_rows, a_est.min(3), knee.d_fast, s_base, r_est, pw_best1, false));
+        if best_w_est != 0x41 {
+            knee_rows[0].0 = 0x41;
+            seeds.push(make_seed(&knee_rows, a_est.min(3), knee.d_fast, s_base, r_est, pw_best1, false));
+        }
+    }
+
+    // 13. Rapid Noise <-> Tone transient interleave seeds (0x81 <-> 0x41/0x21) scaled by ms_scale
+    if let Some(nt) = detect_noise_to_tone_from_features(ref_feats, samples) {
+        let d_burst = ((1.0 * ms_scale).round() as i32).clamp(1, 15) as u8;
+        let n_byte = nt.noise_note_byte;
+        seeds.push(make_seed(
+            &[(0x81, n_byte), (d_burst, 0x80), (0x41, 0x00)],
+            0,
+            d_est,
+            s_est,
+            r_est,
+            pw_best1,
+            false,
+        ));
+        seeds.push(make_seed(
+            &[(0x81, n_byte), (d_burst, 0x80), (0x21, 0x00)],
+            0,
+            d_est,
+            s_est,
+            r_est,
+            pw_best1,
+            false,
+        ));
+        if ms >= 2 {
+            // 2x/4x rapid Noise <-> Tone interleave preserves crisp transient bite across tick rates
+            let inter_d = ((ms_scale * 0.5).round() as i32).clamp(0, 15) as u8;
+            let mut rows = Vec::with_capacity(8);
+            rows.push((0x81, n_byte));
+            if inter_d >= 1 {
+                rows.push((inter_d, 0x80));
+            }
+            rows.push((0x41, 0x00));
+            if inter_d >= 1 {
+                rows.push((inter_d, 0x80));
+            }
+            rows.push((0x81, n_byte));
+            rows.push((0x21, 0x00));
+            seeds.push(make_seed(&rows, 0, d_est, s_est, r_est, pw_best1, false));
+        }
+    }
+
     seeds
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MelodicChirpProfile {
+    start_st: f64,
+    end_st: f64,
+    dur_sec: f64,
+    #[allow(dead_code)]
+    r_squared: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EnvelopeKneeProfile {
+    knee_ms: f64,
+    d_fast: u8,
+    s_base: u8,
+    s_tail: u8,
+    r_tail: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NoiseToneProfile {
+    noise_note_byte: u8,
+}
+
+/// Appends GT2 wavetable delay rows `(d, 0x80)` representing `total_ticks` frames,
+/// capped at `max_rows` rows.
+fn append_wt_delay_rows(rows: &mut Vec<(u8, u8)>, total_ticks: usize, max_rows: usize) {
+    let mut rem = total_ticks;
+    let mut added = 0usize;
+    while rem > 0 && added < max_rows {
+        let d = rem.min(15) as u8;
+        rows.push((d, 0x80));
+        rem -= d as usize;
+        added += 1;
+    }
+}
+
+/// Builds exact GT2 portamento rows `(wave, note_byte), (0xF1/0xF2, speed), [delay...], (0xF1, 0x00)`
+/// derived from `sid_model/gt2_stepper.rs` physics (`PAL_SID_FREQ_SCALE` & `delay + 2` tick count).
+pub(super) fn compute_gt2_porta_rows(
+    wave: u8,
+    note_byte: u8,
+    f_start_hz: f64,
+    f_end_hz: f64,
+    dur_sec: f64,
+    ms_scale: f64,
+) -> Vec<(u8, u8)> {
+    let df_hz = (f_end_hz - f_start_hz).abs();
+    let d_freq_word = df_hz / crate::sid_model::PAL_SID_FREQ_SCALE;
+    let eff_fps = PAL_FPS * ms_scale.max(0.25);
+    let target_ticks = (dur_sec.max(0.01) * eff_fps).round().max(1.0) as usize;
+    let cmd = if f_end_hz >= f_start_hz { 0xF1u8 } else { 0xF2u8 };
+
+    // In `gt2_stepper.rs`: cmd row executes 1 slide tick; each delay row `(d, 0x80)` adds `d + 1` ticks.
+    let mut delay_rows: Vec<(u8, u8)> = Vec::new();
+    let mut actual_ticks = 1usize;
+    if target_ticks >= 2 {
+        let mut rem_extra = target_ticks - 1;
+        while rem_extra >= 2 && delay_rows.len() < 12 {
+            // A delay byte `d` produces `d + 1` ticks (d wait + 1 advance).
+            let d = (rem_extra - 1).min(15);
+            delay_rows.push((d as u8, 0x80));
+            actual_ticks += d + 1;
+            rem_extra = rem_extra.saturating_sub(d + 1);
+        }
+    }
+    let speed = (d_freq_word / (actual_ticks as f64)).round().clamp(1.0, 255.0) as u8;
+    let mut rows = Vec::with_capacity(delay_rows.len() + 3);
+    rows.push((wave, note_byte));
+    rows.push((cmd, speed));
+    rows.extend_from_slice(&delay_rows);
+    rows.push((0xF1, 0x00));
+    rows
+}
+
+/// Computes parabolic-interpolated lowest prominent ERB peak (in Hz) for one row of `erb_grid_16x24`.
+/// Tracking the lowest prominent peak (instead of full spectral centroid) avoids false triggers
+/// from pure lowpass filter sweeps on steady-pitch tones.
+fn lowest_prominent_erb_peak_hz(row: &[f32]) -> Option<(f64, f32)> {
+    if row.len() < 24 {
+        return None;
+    }
+    let mut row_max = 0.0f32;
+    for &v in row.iter().take(24) {
+        if v > row_max {
+            row_max = v;
+        }
+    }
+    if row_max < 0.15 {
+        return None;
+    }
+    let thresh = (row_max * 0.40).max(0.12);
+    let edges = &crate::sid_model::ERB_BAND_EDGES;
+    let band_log_center = |b: usize| -> f64 {
+        0.5 * (edges[b].max(20.0).ln() + edges[b + 1].max(20.0).ln())
+    };
+    for b in 0..24usize {
+        let v = row[b];
+        if v < thresh {
+            continue;
+        }
+        let left_ok = b == 0 || v >= row[b - 1];
+        let right_ok = b == 23 || v >= row[b + 1];
+        if left_ok && right_ok {
+            let log_c = if b > 0 && b < 23 {
+                let y0 = row[b - 1] as f64;
+                let y1 = v as f64;
+                let y2 = row[b + 1] as f64;
+                let denom = y0 - 2.0 * y1 + y2;
+                let delta = if denom.abs() > 1e-6 {
+                    (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5)
+                } else {
+                    0.0
+                };
+                let c0 = band_log_center(b);
+                let step = if delta >= 0.0 {
+                    band_log_center(b + 1) - c0
+                } else {
+                    c0 - band_log_center(b - 1)
+                };
+                c0 + delta * step
+            } else {
+                band_log_center(b)
+            };
+            return Some((log_c.exp(), v));
+        }
+    }
+    None
+}
+
+/// Detects a statistically significant monotonic pitch chirp/glissando from `ref_feats`
+/// (`erb_grid_16x24` lowest prominent peak trajectory + vibrato rejection).
+fn detect_melodic_chirp_from_features(
+    ref_feats: &[AudioFeatures],
+    samples: &[NoteSample],
+) -> Option<MelodicChirpProfile> {
+    if ref_feats.is_empty() {
+        return None;
+    }
+    let mid_i = ref_feats.len() / 2;
+    let rf = &ref_feats[mid_i];
+    let base_midi = samples.get(mid_i).map_or(60, |s| s.midi_pitch);
+    let base_hz = crate::sid_model::midi_pitch_to_hz(base_midi);
+    let gate_sec = samples
+        .get(mid_i)
+        .map(|s| s.gate_sec as f64)
+        .unwrap_or_else(|| ((rf.gate_frames as f64) / PAL_FPS).max(0.15));
+
+    // Collect lowest prominent peak positions (in semitones relative to base_hz) across the 16 time slots.
+    let mut pts: Vec<(f64, f64)> = Vec::with_capacity(16);
+    for t in 0..16usize {
+        let row = &rf.erb_grid_16x24[t * 24..(t + 1) * 24];
+        if let Some((peak_hz, _)) = lowest_prominent_erb_peak_hz(row) {
+            let st = 12.0 * (peak_hz / base_hz).log2();
+            if st.is_finite() && (-24.0..=60.0).contains(&st) {
+                pts.push((t as f64, st));
+            }
+        }
+    }
+    if pts.len() < 5 {
+        return None;
+    }
+    // Trim trailing decay-silence outliers if the final slot jumps wildly while early/body glide smoothly.
+    let n_pts = pts.len();
+    let mean_t = pts.iter().map(|p| p.0).sum::<f64>() / (n_pts as f64);
+    let mean_y = pts.iter().map(|p| p.1).sum::<f64>() / (n_pts as f64);
+    let mut s_tt = 0.0f64;
+    let mut s_ty = 0.0f64;
+    let mut s_yy = 0.0f64;
+    for &(t, y) in &pts {
+        let dt = t - mean_t;
+        let dy = y - mean_y;
+        s_tt += dt * dt;
+        s_ty += dt * dy;
+        s_yy += dy * dy;
+    }
+    if s_tt <= 1e-6 || s_yy <= 1e-6 {
+        return None;
+    }
+    let slope = s_ty / s_tt;
+    let r_squared = (s_ty * s_ty) / (s_tt * s_yy);
+    let t0 = pts[0].0;
+    let t1 = pts[n_pts - 1].0;
+    let start_st = mean_y + slope * (t0 - mean_t);
+    let end_st = mean_y + slope * (t1 - mean_t);
+    let total_glide_st = end_st - start_st;
+
+    // Require statistically significant monotonic glide (> 0.7 semitones, R^2 >= 0.72, >= 70% same-sign steps)
+    if total_glide_st.abs() < 0.7 || r_squared < 0.72 {
+        return None;
+    }
+    let dir = total_glide_st.signum();
+    let mut same_sign = 0usize;
+    let mut non_zero = 0usize;
+    for w in pts.windows(2) {
+        let dy = w[1].1 - w[0].1;
+        if dy.abs() > 0.05 {
+            non_zero += 1;
+            if dy.signum() == dir {
+                same_sign += 1;
+            }
+        }
+    }
+    if non_zero == 0 || (same_sign as f64) / (non_zero as f64) < 0.70 {
+        return None;
+    }
+    // Reject sustained vibrato masquerading as a small drift when late vibrato dominates.
+    if rf.late_vib_cents > 22.0 && total_glide_st.abs() < 1.5 {
+        return None;
+    }
+    let dur_sec = (((t1 - t0) + 1.0) / 16.0 * gate_sec).clamp(0.03, gate_sec.max(0.05));
+    Some(MelodicChirpProfile {
+        start_st,
+        end_st,
+        dur_sec,
+        r_squared,
+    })
+}
+
+/// Detects alternating two-tone rapid trills directly from `erb_grid_16x24` peak transitions.
+fn detect_alternating_two_tone_from_features(
+    ref_feats: &[AudioFeatures],
+    samples: &[NoteSample],
+) -> Option<(u8, u8, f64)> {
+    if ref_feats.is_empty() {
+        return None;
+    }
+    let mid_i = ref_feats.len() / 2;
+    let rf = &ref_feats[mid_i];
+    let base_midi = samples.get(mid_i).map_or(60, |s| s.midi_pitch);
+    let base_hz = crate::sid_model::midi_pitch_to_hz(base_midi);
+    let gate_sec = samples
+        .get(mid_i)
+        .map(|s| s.gate_sec as f64)
+        .unwrap_or_else(|| ((rf.gate_frames as f64) / PAL_FPS).max(0.15));
+
+    let mut seq: Vec<f64> = Vec::with_capacity(16);
+    for t in 0..16usize {
+        let row = &rf.erb_grid_16x24[t * 24..(t + 1) * 24];
+        if let Some((peak_hz, _)) = lowest_prominent_erb_peak_hz(row) {
+            let st = 12.0 * (peak_hz / base_hz).log2();
+            if st.is_finite() && (-12.0..=48.0).contains(&st) {
+                seq.push(st);
+            }
+        }
+    }
+    if seq.len() < 6 {
+        return None;
+    }
+    let min_st = seq.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_st = seq.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = max_st - min_st;
+    if !(2.0..=40.0).contains(&span) {
+        return None;
+    }
+    let mid_st = 0.5 * (min_st + max_st);
+    let mut lo_sum = 0.0f64;
+    let mut lo_cnt = 0usize;
+    let mut hi_sum = 0.0f64;
+    let mut hi_cnt = 0usize;
+    let mut labels: Vec<u8> = Vec::with_capacity(seq.len());
+    for &st in &seq {
+        if st < mid_st {
+            lo_sum += st;
+            lo_cnt += 1;
+            labels.push(0);
+        } else {
+            hi_sum += st;
+            hi_cnt += 1;
+            labels.push(1);
+        }
+    }
+    if lo_cnt < 2 || hi_cnt < 2 {
+        return None;
+    }
+    let lo_mean = lo_sum / (lo_cnt as f64);
+    let hi_mean = hi_sum / (hi_cnt as f64);
+    if (hi_mean - lo_mean) < 2.0 {
+        return None;
+    }
+    let transitions = labels.windows(2).filter(|w| w[0] != w[1]).count();
+    if transitions < 3 {
+        return None;
+    }
+    // Verify points cluster tightly around the two tones rather than sweeping linearly.
+    let spread = seq
+        .iter()
+        .zip(labels.iter())
+        .map(|(&st, &l)| {
+            let c = if l == 0 { lo_mean } else { hi_mean };
+            (st - c).abs()
+        })
+        .sum::<f64>()
+        / (seq.len() as f64);
+    if spread > 0.30 * (hi_mean - lo_mean) {
+        return None;
+    }
+    let off_a = lo_mean.max(0.0).round().clamp(0.0, 48.0) as u8;
+    let off_b = hi_mean.max(0.0).round().clamp(0.0, 48.0) as u8;
+    if off_a == off_b {
+        return None;
+    }
+    let half_period_sec = (gate_sec / (transitions as f64 + 1.0)).clamp(0.02, 0.25);
+    Some((off_a, off_b, half_period_sec))
+}
+
+/// Detects a distinct two-slope amplitude envelope knee (fast initial drop followed by slower tail)
+/// using the geometric kneedle elbow over `rms[..gate_frames]`.
+fn detect_envelope_knee_from_features(
+    ref_feats: &[AudioFeatures],
+    _samples: &[NoteSample],
+) -> Option<EnvelopeKneeProfile> {
+    if ref_feats.is_empty() {
+        return None;
+    }
+    let mid_i = ref_feats.len() / 2;
+    let rf = &ref_feats[mid_i];
+    let gate_f = rf.gate_frames.min(rf.rms.len());
+    if gate_f < 6 {
+        return None;
+    }
+    let mut peak_f = 0usize;
+    let mut peak_v = 0.0f32;
+    for (i, &v) in rf.rms[..gate_f].iter().enumerate() {
+        if v > peak_v {
+            peak_v = v;
+            peak_f = i;
+        }
+    }
+    let end_f = gate_f - 1;
+    if peak_v <= 0.1 || end_f <= peak_f + 3 {
+        return None;
+    }
+    let end_v = rf.rms[end_f].clamp(0.0, peak_v);
+    let total_drop = peak_v - end_v;
+    if total_drop < 0.25 {
+        return None;
+    }
+    let dx = (end_f - peak_f) as f32;
+    let dy = end_v - peak_v;
+    let chord_len = (dx * dx + dy * dy).sqrt().max(1e-6);
+
+    let mut best_knee = peak_f;
+    let mut best_dist = -1.0f32;
+    for (f, &rms_f) in rf.rms.iter().enumerate().take(end_f - 1).skip(peak_f + 1) {
+        let fx = (f - peak_f) as f32;
+        let fy = rms_f - peak_v;
+        // Signed distance below the chord (concave decay knee).
+        let signed = (dy * fx - dx * fy) / chord_len;
+        if signed > best_dist {
+            best_dist = signed;
+            best_knee = f;
+        }
+    }
+    if best_knee <= peak_f || best_knee >= end_f - 1 || best_dist < 0.08 {
+        return None;
+    }
+    let knee_v = rf.rms[best_knee].clamp(0.0, peak_v);
+    let knee_drop = peak_v - knee_v;
+    if knee_drop < 0.20 {
+        return None;
+    }
+    let frame_ms = 1000.0 / PAL_FPS;
+    let dt1_ms = ((best_knee - peak_f) as f64) * frame_ms;
+    let dt2_ms = ((end_f - best_knee) as f64) * frame_ms;
+    let s1_rate = (knee_drop as f64) / dt1_ms.max(1.0);
+    let s2_rate = ((knee_v - end_v).max(0.0) as f64) / dt2_ms.max(1.0);
+    if s1_rate <= 2.2 * s2_rate.max(1e-5) {
+        return None;
+    }
+    let d_fast: u8 = if dt1_ms <= 25.0 {
+        2
+    } else if dt1_ms <= 55.0 {
+        4
+    } else if dt1_ms <= 110.0 {
+        5
+    } else {
+        7
+    };
+    let s_base = (peak_v * 14.0).round().clamp(8.0, 15.0) as u8;
+    let s_tail = (knee_v / peak_v * 12.0).round().clamp(1.0, 4.0) as u8;
+    let r_tail: u8 = if s2_rate < 0.002 {
+        9
+    } else if s2_rate < 0.005 {
+        7
+    } else {
+        5
+    };
+    Some(EnvelopeKneeProfile {
+        knee_ms: dt1_ms.clamp(10.0, 400.0),
+        d_fast,
+        s_base,
+        s_tail,
+        r_tail,
+    })
+}
+
+/// Detects high-flatness noisy attack transients settling into a tonal body
+/// (`Noise <-> Tone` interleave candidate).
+fn detect_noise_to_tone_from_features(
+    ref_feats: &[AudioFeatures],
+    samples: &[NoteSample],
+) -> Option<NoiseToneProfile> {
+    if ref_feats.is_empty() {
+        return None;
+    }
+    let n = ref_feats.len() as f32;
+    let early_flat = ref_feats.iter().map(|f| f.early_flatness).sum::<f32>() / n;
+    let sust_flat = ref_feats.iter().map(|f| f.sust_flatness).sum::<f32>() / n;
+    let early_bflat = ref_feats.iter().map(|f| f.early_band_flatness).sum::<f32>() / n;
+    let sust_bflat = ref_feats.iter().map(|f| f.sust_band_flatness).sum::<f32>() / n;
+
+    let full_ok = early_flat >= 0.22
+        && (early_flat - sust_flat) >= 0.14
+        && sust_flat <= early_flat * 0.65;
+    let band_ok = early_bflat >= 0.25
+        && (early_bflat - sust_bflat) >= 0.15
+        && sust_bflat <= early_bflat * 0.65;
+    if !full_ok && !band_ok {
+        return None;
+    }
+    let mid_i = ref_feats.len() / 2;
+    let base_midi = samples.get(mid_i).map_or(60, |s| s.midi_pitch);
+    let base_hz = crate::sid_model::midi_pitch_to_hz(base_midi);
+    let att_oct = ref_feats.iter().map(|f| f.att_centroid).sum::<f32>() / n;
+    let att_hz = (base_hz * 2.0f64.powf(att_oct.clamp(-1.0, 5.0) as f64)).clamp(300.0, 10000.0);
+    let (n_idx, _) = crate::shared_opt::hz_to_gt2_note_and_cents(att_hz as f32);
+    Some(NoiseToneProfile {
+        noise_note_byte: 0x80 | n_idx.clamp(36, 95),
+    })
 }
 
 pub fn mutate_genome(
@@ -1622,5 +2146,185 @@ pub fn mutate_genome_ex(
     simplify_wavetable(&mut g);
     clamp_cmd_setsr_invariant(&mut g);
     g
+}
+
+#[cfg(test)]
+mod issue66_tests {
+    use super::*;
+    use crate::loss::compute_audio_features;
+    use std::f64::consts::TAU;
+
+    fn render_chirp_wav(sr: u32, dur_sec: f64, f0: f64, f1: f64) -> Vec<f32> {
+        let n = (sr as f64 * dur_sec).round() as usize;
+        let mut phase = 0.0f64;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let u = (i as f64) / (n.max(1) as f64);
+            let f = f0 * (f1 / f0).powf(u);
+            phase += TAU * f / (sr as f64);
+            let env = (u * 25.0).min(1.0) * (1.0 - (u - 0.85).max(0.0) / 0.15).max(0.0);
+            out.push((phase.sin() * env * 0.7) as f32);
+        }
+        out
+    }
+
+    fn render_steady_saw_wav(sr: u32, dur_sec: f64, f0: f64, vib_cents: f64) -> Vec<f32> {
+        let n = (sr as f64 * dur_sec).round() as usize;
+        let mut phase = 0.0f64;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = (i as f64) / (sr as f64);
+            let u = t / dur_sec;
+            let f = if vib_cents > 0.0 {
+                f0 * 2.0f64.powf((vib_cents * (TAU * 5.5 * t).sin()) / 1200.0)
+            } else {
+                f0
+            };
+            phase = (phase + f / (sr as f64)) % 1.0;
+            let saw = 2.0 * phase - 1.0;
+            let env = (u * 25.0).min(1.0) * (1.0 - (u - 0.85).max(0.0) / 0.15).max(0.0);
+            out.push((saw * env * 0.6) as f32);
+        }
+        out
+    }
+
+    fn render_noisy_transient_knee_wav(sr: u32, dur_sec: f64, f0: f64) -> Vec<f32> {
+        let n = (sr as f64 * dur_sec).round() as usize;
+        let mut phase = 0.0f64;
+        let mut lfsr = 0xACE1u32;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = (i as f64) / (sr as f64);
+            phase += TAU * f0 / (sr as f64);
+            let bit = (lfsr ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
+            lfsr = (lfsr >> 1) | (bit << 15);
+            let noise = if (lfsr & 1) == 0 { 1.0f64 } else { -1.0f64 };
+            // Fast initial drop (first 35 ms) followed by slow sustained tail.
+            let env = 0.72 * (-t / 0.025).exp() + 0.28 * (-t / 0.60).exp();
+            let noise_mix = (-t / 0.022).exp();
+            let sig = noise_mix * noise * 0.8 + (1.0 - noise_mix) * phase.sin();
+            out.push((sig * env * 0.75) as f32);
+        }
+        out
+    }
+
+    #[test]
+    fn test_gt2_porta_rows_match_stepper_physics() {
+        let ms_scale = 2.0;
+        let f_start = 440.0;
+        let f_end = 660.0; // Physically achievable within GT2 1-byte speed cap (0..255) over 0.18s @ 2x
+        let dur_sec = 0.18;
+        let rows = compute_gt2_porta_rows(0x11, 0x80 | 45, f_start, f_end, dur_sec, ms_scale);
+        assert!(rows.len() >= 3);
+        assert_eq!(rows[1].0, 0xF1);
+        assert_eq!(rows.last().copied(), Some((0xF1, 0x00)));
+        assert!(rows[1].1 >= 1 && rows[1].1 < 255);
+
+        let rows_dn = compute_gt2_porta_rows(0x11, 0x80 | 57, f_end, f_start, dur_sec, ms_scale);
+        assert_eq!(rows_dn[1].0, 0xF2);
+        assert_eq!(rows_dn.last().copied(), Some((0xF1, 0x00)));
+
+        // Verify steep slides saturate gracefully at GT2 max byte speed 255
+        let rows_steep = compute_gt2_porta_rows(0x11, 0x80 | 45, 440.0, 1760.0, 0.08, 1.0);
+        assert_eq!(rows_steep[1].1, 255);
+
+        // Verify exact tick count against Gt2TableStepper: speed * actual_ticks ≈ Δfreq_word
+        let g = SidGenome {
+            wt_len: rows.len() as u8,
+            wt_loop: -1,
+            wt_wave: {
+                let mut a = [0u8; 16];
+                for (i, &(w, _)) in rows.iter().enumerate() {
+                    a[i] = w;
+                }
+                a
+            },
+            wt_note: {
+                let mut a = [0u8; 16];
+                for (i, &(_, n)) in rows.iter().enumerate() {
+                    a[i] = n;
+                }
+                a
+            },
+            ..Default::default()
+        };
+        let renderer = crate::sid_model::FastGt2SidRenderer::new(48_000, false, 2);
+        let seq = renderer.build_voice_frames_ex(&g, 57, 0.35, 1.0, 1, false, None, None, 0.0);
+        let f_word_0 = seq.frame_freq[1] as i32;
+        let f_word_end = *seq.frame_freq.last().unwrap() as i32;
+        let expected_df = ((f_end - f_start) / crate::sid_model::PAL_SID_FREQ_SCALE) as i32;
+        let actual_df = f_word_end - f_word_0;
+        assert!(
+            actual_df > 0 && (actual_df - expected_df).abs() < 300,
+            "actual_df={actual_df}, expected_df={expected_df}"
+        );
+    }
+
+    #[test]
+    fn test_melodic_chirp_and_vibrato_rejection() {
+        let sr = 48_000u32;
+        let samples = [NoteSample { midi_pitch: 60, gate_sec: 0.45, velocity_dyn: 1.0 }];
+
+        let wav_up = render_chirp_wav(sr, 0.50, 261.63, 523.25);
+        let feat_up = compute_audio_features(&wav_up, sr, 60, Some(0.45), 0.0);
+        let chirp_up = detect_melodic_chirp_from_features(&[feat_up], &samples)
+            .expect("upward octave chirp must be detected");
+        assert!(chirp_up.end_st > chirp_up.start_st + 2.0, "got {chirp_up:?}");
+
+        let wav_dn = render_chirp_wav(sr, 0.50, 523.25, 261.63);
+        let feat_dn = compute_audio_features(&wav_dn, sr, 72, Some(0.45), 0.0);
+        let chirp_dn = detect_melodic_chirp_from_features(&[feat_dn], &[NoteSample { midi_pitch: 72, gate_sec: 0.45, velocity_dyn: 1.0 }])
+            .expect("downward octave chirp must be detected");
+        assert!(chirp_dn.end_st < chirp_dn.start_st - 2.0, "got {chirp_dn:?}");
+
+        // Steady sawtooth must NOT trigger chirp, trill, knee, or noise->tone transient
+        let wav_saw = render_steady_saw_wav(sr, 0.50, 261.63, 0.0);
+        let feat_saw = compute_audio_features(&wav_saw, sr, 60, Some(0.45), 0.0);
+        assert!(detect_melodic_chirp_from_features(std::slice::from_ref(&feat_saw), &samples).is_none());
+        assert!(detect_alternating_two_tone_from_features(std::slice::from_ref(&feat_saw), &samples).is_none());
+        assert!(detect_envelope_knee_from_features(std::slice::from_ref(&feat_saw), &samples).is_none());
+        assert!(detect_noise_to_tone_from_features(std::slice::from_ref(&feat_saw), &samples).is_none());
+
+        // Vibrato sawtooth must NOT false-trigger monotonic chirp detector
+        let wav_vib = render_steady_saw_wav(sr, 0.60, 261.63, 45.0);
+        let feat_vib = compute_audio_features(&wav_vib, sr, 60, Some(0.55), 0.0);
+        assert!(
+            detect_melodic_chirp_from_features(&[feat_vib], &[NoteSample { midi_pitch: 60, gate_sec: 0.55, velocity_dyn: 1.0 }]).is_none(),
+            "steady vibrato must not false-trigger monotonic chirp"
+        );
+    }
+
+    #[test]
+    fn test_noisy_transient_knee_and_multispeed_seeds() {
+        let sr = 48_000u32;
+        let samples = [NoteSample { midi_pitch: 60, gate_sec: 0.45, velocity_dyn: 1.0 }];
+        let wav = render_noisy_transient_knee_wav(sr, 0.50, 261.63);
+        let feat = compute_audio_features(&wav, sr, 60, Some(0.45), 0.0);
+
+        assert!(
+            detect_envelope_knee_from_features(std::slice::from_ref(&feat), &samples).is_some(),
+            "two-slope decay knee must be detected"
+        );
+        assert!(
+            detect_noise_to_tone_from_features(std::slice::from_ref(&feat), &samples).is_some(),
+            "noisy onset -> tonal body must be detected"
+        );
+
+        let base = SidGenome::default();
+        let seeds_4x = generate_analytical_seeds_ex(&base, &samples, &[feat], sr, false, 4);
+        assert!(
+            seeds_4x.iter().any(|g| (0..g.wt_len as usize).any(|i| g.wt_wave[i] == 0xF5 || g.wt_wave[i] == 0xF6)),
+            "must emit 0xF5/0xF6 ADSR-knee seed"
+        );
+        assert!(
+            seeds_4x.iter().any(|g| {
+                let n = g.wt_len as usize;
+                let has_noise = (0..n).any(|i| g.wt_wave[i] == 0x81);
+                let has_tone = (0..n).any(|i| g.wt_wave[i] == 0x41 || g.wt_wave[i] == 0x21);
+                has_noise && has_tone
+            }),
+            "must emit 4x Noise<->Tone interleave seed"
+        );
+    }
 }
 
