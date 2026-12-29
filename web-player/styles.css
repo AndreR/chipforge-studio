@@ -375,8 +375,8 @@ canvas.scope.tube {
 }
 .bus-card .meter { margin-left: auto; }
 
-/* Bottom grid */
-.bottom-grid { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.05fr) minmax(0, 0.95fr) minmax(0, 1.15fr); gap: 8px; }
+/* Bottom grid: cap $D400 REGS near its natural content width so Piano Roll & RTA get the extra width on 1440p/4K */
+.bottom-grid { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr) minmax(0, 1.05fr) clamp(355px, 23vw, 430px); gap: 8px; }
 .master-panel { --vc: #F59E0B; border-color: rgba(245, 158, 11, 0.34); background: #05090D; overflow: hidden; }
 .roll-panel, .spectrum-panel, .regs-panel { --vc: #3DD6C6; background: #05090D; overflow: hidden; }
 .scope-panel canvas.scope { height: clamp(96px, 19vh, 260px); }
