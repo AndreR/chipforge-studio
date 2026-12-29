@@ -107,6 +107,17 @@ canvas.chip-fields, canvas.reg-line { width: 100%; }
 }
 .song-pill .ico { color: var(--amber); }
 .song-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid var(--cyan-line);
+  background: var(--cyan-soft);
+  color: var(--cyan-text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
 .appbar-spacer, .toolbar-spacer, .st-spacer { flex: 1 1 auto; }
 
 .pill {
@@ -456,6 +467,14 @@ canvas.scope.tube {
 .chip:hover { color: var(--text-primary); background: var(--bg-hover); }
 .chip.active { color: var(--cyan-text); border-color: var(--cyan-line); background: var(--cyan-soft); }
 .loop-label { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); min-width: 9ch; }
+.tp-vol { display: inline-flex; align-items: center; gap: 6px; }
+.vol-slider {
+  width: 68px;
+  height: 4px;
+  margin: 0;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
 
 /* ---------- Status bar ---------- */
 .statusbar {
@@ -619,6 +638,7 @@ kbd {
   .timeline { order: 10; flex: 1 1 100%; height: 26px; }
   .tl-track { top: 15px; }
   .tp-loop { gap: 4px; }
+  .tp-vol { display: none; }
   .chip { height: 22px; min-width: 24px; font-size: 10.5px; }
   .statusbar { gap: 4px 10px; padding: 3px 8px; padding-bottom: max(3px, env(safe-area-inset-bottom)); font-size: 10.5px; }
   .st-item:not(.st-local) { display: none; }

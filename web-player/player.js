@@ -2,8 +2,12 @@
 import { VfdLine, VFD_CYAN, VFD_AMBER, VFD_AMBER_SOFT, VFD_RED, VFD_ICE, VFD_WHITE } from "./vfd.js";
 
 const REGS_PER_CHIP = 25;
-const DEMO_URL = "./demos/chiptune_march.sng";
+const DEMOS = [
+  { id: "piano", name: "Hamburger Ratsmusik (2-SID)", url: "./demos/hamburger_ratsmusik_2sid.sng" },
+  { id: "march", name: "Chiptune March (1-SID)", url: "./demos/chiptune_march.sng" }
+];
 const WASM_URL = "./pkg/chipforge_sng_wasm_bg.wasm";
+const MAX_HASH_B64_LEN = 24000;
 const PAL_CLOCK_HZ = 985248;
 const NTSC_CLOCK_HZ = 1022727;
 const SEEK_STEP_SEC = 5;
@@ -312,6 +316,7 @@ const el = {
   mobileTabs: $("mobile-tabs"),
   stage: $("stage"),
   songPillTitle: $("song-pill-title"),
+  playlistBadge: $("playlist-badge"),
   hwPillText: $("hw-pill-text"),
   engine: $("engine-status"),
   chipSummary: $("chip-summary"),
@@ -345,11 +350,16 @@ const el = {
   pianoRoll: observeCanvas($("piano-roll")),
   spectrum: observeCanvas($("spectrum")),
   regs: $("regs"),
+  btnShare: $("btn-share"),
   btnWakeLock: $("btn-wakelock"),
   btnRestart: $("btn-restart"),
   btnPlay: $("btn-play"),
   btnPlayIcon: $("btn-play-icon"),
   btnStop: $("btn-stop"),
+  btnNext: $("btn-next"),
+  btnMute: $("btn-mute"),
+  btnMuteIcon: $("btn-mute-icon"),
+  volSlider: $("vol-slider"),
   tpDot: $("tp-dot"),
   tpTime: $("tp-time"),
   timeline: $("timeline"),
@@ -368,6 +378,7 @@ const el = {
   fileInput: $("sng-file-input"),
   btnDemo: $("btn-demo"),
   btnEmptyDemo: $("btn-empty-demo"),
+  btnEmptyDemo1: $("btn-empty-demo1"),
   dropOverlay: $("drop-overlay"),
   studioLink: $("studio-link"),
   dspReportLink: $("dsp-report-link"),
@@ -379,6 +390,9 @@ const el = {
 // ---------- state ----------
 let audioCtx = null;
 let workletNode = null;
+let gainNode = null;
+let masterVolume = 1.0;
+let masterMuted = false;
 let bridgeAudio = null;
 let lastMediaPosStamp = 0;
 let analyser = null;
@@ -391,6 +405,11 @@ let scopeView = 768;
 let scopeLen = 1152;
 
 let currentMeta = null;
+let currentSngBytes = null;
+let currentDemoId = null;
+let currentSourceUrl = null;
+let playlist = [];
+let playlistIdx = -1;
 let rowSecs = new Float32Array([0, 0]);
 let rollNotes = new Float32Array(0);
 let rollMinMidi = 36;
@@ -1325,8 +1344,12 @@ function renderTransport(outT) {
 
 function applyTelemetry(msg) {
   if (msg.t >= localToggleT && playing !== msg.playing) {
+    const endedNaturally = playing && !msg.playing && !loopEnabled;
     playing = msg.playing;
     applyPlayingUi();
+    if (endedNaturally && playlist.length > 1 && playlistIdx + 1 < playlist.length) {
+      playPlaylistIndex(playlistIdx + 1, true);
+    }
   }
   currentRow = msg.row;
   lastSec = msg.sec;
@@ -1457,12 +1480,17 @@ function initMediaSessionHandlers() {
     if (!currentMeta || typeof d?.seekTime !== "number") return;
     seekRow(rowAtSec(clamp(d.seekTime, 0, durationSec())));
   });
-  bind("previoustrack", () => stepSubtune(-1));
-  bind("nexttrack", () => stepSubtune(1));
+  bind("previoustrack", () => stepTrackOrSubtune(-1));
+  bind("nexttrack", () => stepTrackOrSubtune(1));
 }
 
-function stepSubtune(delta) {
+function stepTrackOrSubtune(delta) {
   if (!workletNode || !currentMeta) return;
+  if (playlist.length > 1) {
+    const next = (playlistIdx + delta + playlist.length) % playlist.length;
+    playPlaylistIndex(next, true);
+    return;
+  }
   const count = currentMeta.subtuneCount || 1;
   if (count > 1) {
     const next = clamp((currentMeta.subtuneIndex || 0) + delta, 0, count - 1);
@@ -1473,6 +1501,89 @@ function stepSubtune(delta) {
     }
   }
   seekRow(0);
+}
+
+// ---------- master volume, playlist & shareable links ----------
+function applyMasterVolume() {
+  const eff = masterMuted ? 0 : masterVolume;
+  if (gainNode && audioCtx) {
+    gainNode.gain.setTargetAtTime(eff, audioCtx.currentTime, 0.01);
+  }
+  el.btnMute.classList.toggle("active", masterMuted || masterVolume === 0);
+  el.btnMute.setAttribute("aria-pressed", String(masterMuted || masterVolume === 0));
+  el.btnMuteIcon.innerHTML = `<use href="#i-${masterMuted || masterVolume === 0 ? "vol-mute" : "vol"}"/>`;
+}
+
+function syncPlaylistUi() {
+  const multi = playlist.length > 1;
+  el.playlistBadge.hidden = !multi;
+  if (multi) el.playlistBadge.textContent = `${playlistIdx + 1}/${playlist.length}`;
+  el.btnNext.hidden = !multi;
+}
+
+function toBase64Url(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(str) {
+  const pad = str.length % 4 ? "=".repeat(4 - (str.length % 4)) : "";
+  const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function compressBytes(bytes) {
+  if (typeof CompressionStream === "undefined") return bytes;
+  const cs = new CompressionStream("deflate-raw");
+  const writer = cs.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+}
+
+async function decompressBytes(bytes) {
+  const ds = new DecompressionStream("deflate-raw");
+  const writer = ds.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+}
+
+async function shareCurrentSong() {
+  if (!currentMeta) return;
+  const base = `${location.origin}${location.pathname}`;
+  let shareUrl = "";
+  if (currentDemoId) {
+    shareUrl = `${base}?demo=${encodeURIComponent(currentDemoId)}`;
+  } else if (currentSourceUrl) {
+    shareUrl = `${base}?url=${encodeURIComponent(currentSourceUrl)}`;
+  } else if (currentSngBytes) {
+    try {
+      const packed = await compressBytes(currentSngBytes);
+      const b64 = toBase64Url(packed);
+      if (b64.length > MAX_HASH_B64_LEN) {
+        setStatus("idle", "Song too large for URL hash — host .sng and use ?url=...");
+        return;
+      }
+      shareUrl = `${base}#sng=${b64}`;
+    } catch {
+      showError("Could not encode share link in this browser.");
+      return;
+    }
+  }
+  if (!shareUrl) return;
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    setStatus("ok", "Share link copied to clipboard");
+    trackOnce("/player/event/share_link_copied");
+  } catch {
+    window.prompt("Copy shareable link:", shareUrl);
+  }
 }
 
 // ---------- worklet messages ----------
@@ -1526,9 +1637,11 @@ function handleWorkletMessage(msg) {
       el.selSubtune.disabled = msg.meta.subtuneCount <= 1;
       el.btnRestart.disabled = false;
       el.btnStop.disabled = false;
+      el.btnShare.hidden = false;
       el.emptyState.hidden = true;
       el.live.hidden = false;
       el.appShell.dataset.loaded = "true";
+      syncPlaylistUi();
       rebuildStage(msg.meta.numSids);
       resetSongDspMetrics();
       trackEvent(`/player/event/song_profile/${msg.meta.numSids || 1}sid_${speedSlug()}`);
@@ -1590,7 +1703,10 @@ async function ensureAudioReady() {
         handleWorkletMessage(ev.data);
       };
     });
-    workletNode.connect(audioCtx.destination);
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = masterMuted ? 0 : masterVolume;
+    workletNode.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
     workletNode.connect(analyser);
     if (!wasmBytes) {
       const resp = await fetch(WASM_URL);
@@ -1612,40 +1728,87 @@ async function ensureAudioReady() {
   }
 }
 
-async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload) {
+async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) {
   await ensureAudioReady();
-  if (audioCtx.state === "suspended") await audioCtx.resume();
+  let wantPlay = autoPlay;
+  if (audioCtx.state === "suspended") {
+    try { await audioCtx.resume(); } catch { /* autoplay blocked until gesture */ }
+    if (audioCtx.state === "suspended") wantPlay = false;
+  }
+  currentSngBytes = new Uint8Array(arrayBuffer.slice(0));
+  currentDemoId = source.demoId || null;
+  currentSourceUrl = source.url || null;
   setStatus("busy", "Parsing .sng…");
-  workletNode.port.postMessage({ type: "load", bytes: arrayBuffer, subtune: 0, autoPlay });
+  workletNode.port.postMessage({ type: "load", bytes: arrayBuffer, subtune: 0, autoPlay: wantPlay });
   trackEvent(isLocalUpload ? "/player/event/sng_loaded_local" : "/player/event/demo_played");
 }
 
-async function loadDemo(autoPlay = true) {
+async function playPlaylistIndex(idx, autoPlay = true) {
+  if (idx < 0 || idx >= playlist.length) return;
+  playlistIdx = idx;
+  syncPlaylistUi();
+  const item = playlist[idx];
   try {
-    await ensureAudioReady();
-    setStatus("busy", "Loading demo…");
-    const resp = await fetch(DEMO_URL);
-    if (!resp.ok) throw new Error(`Demo track not found (${resp.status})`);
-    await loadSngBuffer(await resp.arrayBuffer(), autoPlay, false);
+    if (item.demoId) {
+      await ensureAudioReady();
+      setStatus("busy", `Loading ${item.name}…`);
+      const resp = await fetch(item.url);
+      if (!resp.ok) throw new Error(`Demo track not found (${resp.status})`);
+      await loadSngBuffer(await resp.arrayBuffer(), autoPlay, false, { demoId: item.demoId });
+    } else if (item.file) {
+      await loadSngBuffer(await item.file.arrayBuffer(), autoPlay, true);
+    }
   } catch (e) {
     showError(String(e));
   }
 }
 
-async function loadFile(file) {
-  if (!file) return;
-  if (!/\.sng$/i.test(file.name)) {
-    const rawExt = (file.name.split(".").pop() || "").toLowerCase();
-    const ext = UNSUPPORTED_EXT_ALLOWLIST.has(rawExt) ? rawExt : "other";
-    trackEvent(`/player/event/unsupported_ext/${ext}`);
-    showError(`“${file.name}” is not a GoatTracker .sng file.`);
-    return;
-  }
+async function loadDemo(autoPlay = true, demoId = "piano") {
+  playlist = DEMOS.map((d) => ({ demoId: d.id, name: d.name, url: d.url }));
+  const idx = Math.max(0, DEMOS.findIndex((d) => d.id === demoId));
+  await playPlaylistIndex(idx, autoPlay);
+}
+
+async function loadRemoteUrl(rawUrl, autoPlay = true) {
   try {
-    await loadSngBuffer(await file.arrayBuffer(), true, true);
+    const parsed = new URL(rawUrl, location.href);
+    if (parsed.protocol !== "https:" && parsed.origin !== location.origin) {
+      showError("Only HTTPS or same-origin .sng URLs are allowed.");
+      return;
+    }
+    await ensureAudioReady();
+    setStatus("busy", "Fetching remote .sng…");
+    const resp = await fetch(parsed.href);
+    if (!resp.ok) throw new Error(`Could not fetch .sng (${resp.status})`);
+    playlist = [];
+    playlistIdx = -1;
+    syncPlaylistUi();
+    await loadSngBuffer(await resp.arrayBuffer(), autoPlay, false, { url: parsed.href });
   } catch (e) {
     showError(String(e));
   }
+}
+
+async function loadFiles(fileList) {
+  const all = Array.from(fileList || []).filter(Boolean);
+  if (!all.length) return;
+  const sngFiles = all.filter((f) => /\.sng$/i.test(f.name));
+  if (!sngFiles.length) {
+    const first = all[0];
+    const rawExt = (first.name.split(".").pop() || "").toLowerCase();
+    const ext = UNSUPPORTED_EXT_ALLOWLIST.has(rawExt) ? rawExt : "other";
+    trackEvent(`/player/event/unsupported_ext/${ext}`);
+    showError(`“${first.name}” is not a GoatTracker .sng file.`);
+    return;
+  }
+  sngFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  playlist = sngFiles.map((file) => ({ name: file.name, file }));
+  if (sngFiles.length > 1) trackOnce("/player/event/playlist_loaded");
+  await playPlaylistIndex(0, true);
+}
+
+async function loadFile(file) {
+  if (file) await loadFiles([file]);
 }
 
 // ---------- transport actions ----------
@@ -1713,10 +1876,36 @@ function setLoopB() {
 }
 
 el.btnPlay.onclick = () => togglePlay().catch((e) => showError(String(e)));
-el.btnRestart.onclick = () => seekRow(0);
+el.btnRestart.onclick = () => {
+  if (playlist.length > 1 && lastSec < 2.5) {
+    playPlaylistIndex((playlistIdx - 1 + playlist.length) % playlist.length, true);
+  } else {
+    seekRow(0);
+  }
+};
+el.btnNext.onclick = () => {
+  if (playlist.length > 1) playPlaylistIndex((playlistIdx + 1) % playlist.length, true);
+};
 el.btnStop.onclick = stop;
-el.btnDemo.onclick = () => loadDemo(true);
-el.btnEmptyDemo.onclick = () => loadDemo(true);
+el.btnShare.onclick = () => shareCurrentSong();
+el.btnMute.onclick = () => {
+  masterMuted = !masterMuted;
+  applyMasterVolume();
+};
+el.volSlider.addEventListener("input", () => {
+  masterVolume = clamp(Number(el.volSlider.value) / 100, 0, 1);
+  if (masterVolume > 0 && masterMuted) masterMuted = false;
+  applyMasterVolume();
+});
+el.btnDemo.onclick = () => {
+  if (currentDemoId && playlist.length > 1) {
+    playPlaylistIndex((playlistIdx + 1) % playlist.length, true);
+  } else {
+    loadDemo(true, "piano");
+  }
+};
+el.btnEmptyDemo.onclick = () => loadDemo(true, "piano");
+el.btnEmptyDemo1.onclick = () => loadDemo(true, "march");
 el.btnLoop.onclick = toggleLoop;
 el.btnLoopA.onclick = setLoopA;
 el.btnLoopB.onclick = setLoopB;
@@ -1760,9 +1949,9 @@ el.selStereo.onchange = () => {
 };
 
 el.fileInput.onchange = () => {
-  const file = el.fileInput.files?.[0];
+  const files = el.fileInput.files ? Array.from(el.fileInput.files) : [];
   el.fileInput.value = "";
-  loadFile(file);
+  loadFiles(files);
 };
 
 // Full-window drag & drop overlay
@@ -1785,7 +1974,7 @@ window.addEventListener("drop", (e) => {
   e.preventDefault();
   dragDepth = 0;
   el.dropOverlay.hidden = true;
-  loadFile(e.dataTransfer?.files?.[0]);
+  loadFiles(e.dataTransfer?.files);
 });
 
 // Keyboard shortcuts (ignored while typing in form fields)
@@ -1810,6 +1999,9 @@ window.addEventListener("keydown", (e) => {
     setLoopA();
   } else if (k === "b" || k === "B") {
     setLoopB();
+  } else if (k === "m" || k === "M") {
+    masterMuted = !masterMuted;
+    applyMasterVolume();
   } else if (/^[1-9]$/.test(k)) {
     const v = Number(k) - 1;
     if (v < voiceUi.length) toggleMute(v);
@@ -1865,20 +2057,42 @@ if ("wakeLock" in navigator) {
 }
 if ("launchQueue" in window) {
   window.launchQueue.setConsumer(async (launchParams) => {
-    const handle = launchParams?.files?.[0];
-    if (!handle) return;
+    const handles = launchParams?.files;
+    if (!handles?.length) return;
     try {
-      const file = await handle.getFile();
+      const files = await Promise.all(handles.map((h) => h.getFile()));
       trackOnce("/player/event/launch_file_handler");
-      await loadFile(file);
+      await loadFiles(files);
     } catch (e) {
       showError(String(e));
     }
   });
 }
-if (new URLSearchParams(location.search).get("demo") === "1") {
-  loadDemo(true);
-}
+(async () => {
+  const hashMatch = /^#sng=([A-Za-z0-9_-]+)$/.exec(location.hash);
+  if (hashMatch) {
+    try {
+      const raw = await decompressBytes(fromBase64Url(hashMatch[1]));
+      trackOnce("/player/event/launch_hash_link");
+      await loadSngBuffer(raw.buffer, true, false);
+      return;
+    } catch {
+      showError("Could not decode shared .sng link.");
+    }
+  }
+  const params = new URLSearchParams(location.search);
+  const remoteUrl = params.get("url");
+  if (remoteUrl) {
+    trackOnce("/player/event/launch_url_link");
+    await loadRemoteUrl(remoteUrl, true);
+    return;
+  }
+  const demoParam = params.get("demo");
+  if (demoParam) {
+    const id = demoParam === "march" || demoParam === "1sid" ? "march" : "piano";
+    await loadDemo(true, id);
+  }
+})();
 initMediaSessionHandlers();
 setStatus("idle", "Ready — open a .sng or play the demo");
 try {
