@@ -26,7 +26,7 @@ pub(super) fn get_tls_hanning(len: usize) -> Vec<f32> {
     })
 }
 
-pub static ERB_CONSTS: Lazy<ErbConsts> = Lazy::new(ErbConsts::new);
+pub static ERB_CONSTS: LazyLock<ErbConsts> = LazyLock::new(ErbConsts::new);
 
 pub struct ErbConsts {
     pub error_weights: [f32; 24],
@@ -149,8 +149,8 @@ pub struct FeatureMasks {
     pub fft_tick_flux: Arc<dyn RealToComplex<f32>>,
 }
 
-static FEAT_MASK_CACHE: Lazy<Mutex<HashMap<(u32, usize, i32), Arc<FeatureMasks>>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+static FEAT_MASK_CACHE: LazyLock<Mutex<HashMap<(u32, usize, i32), Arc<FeatureMasks>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(crate) fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMasks> {
     let key = (sr, win_len, midi_pitch);

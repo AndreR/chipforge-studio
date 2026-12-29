@@ -15,11 +15,10 @@ pub use synth::*;
 use crate::autotune::{trim_preroll_silence, NoteSample, SearchOptions};
 use crate::loss::{compute_audio_features, AudioFeatures};
 use crate::sid_model::{FilterSpec, SequenceLayerSpec, SidGenome};
-use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe, UnwindSafe};
 use std::slice;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 const REF_FEATS_CACHE_CAP: usize = 2048;
 const LRU_NONE: usize = usize::MAX;
@@ -130,8 +129,8 @@ impl RefFeatsLruCache {
     }
 }
 
-static REF_FEATS_CACHE: Lazy<Mutex<RefFeatsLruCache>> =
-    Lazy::new(|| Mutex::new(RefFeatsLruCache::new(REF_FEATS_CACHE_CAP)));
+static REF_FEATS_CACHE: LazyLock<Mutex<RefFeatsLruCache>> =
+    LazyLock::new(|| Mutex::new(RefFeatsLruCache::new(REF_FEATS_CACHE_CAP)));
 
 fn hash_ref_feat_key(w: &[f32], sr: u32, midi_pitch: i32, gate_sec: f64) -> RefFeatKey {
     let mut h1 = 0xCBF2_9CE4_8422_2325u64;

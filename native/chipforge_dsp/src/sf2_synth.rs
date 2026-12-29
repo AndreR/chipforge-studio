@@ -1,10 +1,9 @@
-use once_cell::sync::Lazy;
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use std::borrow::Borrow;
 use std::f32::consts::TAU;
 use std::fs::File;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 const SF2_CACHE_CAPACITY: usize = 4;
 
@@ -48,8 +47,8 @@ impl<K: Eq, V: Clone> LruCache<K, V> {
     }
 }
 
-static SF2_CACHE: Lazy<Mutex<LruCache<String, Arc<SoundFont>>>> =
-    Lazy::new(|| Mutex::new(LruCache::new(SF2_CACHE_CAPACITY)));
+static SF2_CACHE: LazyLock<Mutex<LruCache<String, Arc<SoundFont>>>> =
+    LazyLock::new(|| Mutex::new(LruCache::new(SF2_CACHE_CAPACITY)));
 
 const MAX_PROBE_SEC: f32 = 600.0;
 

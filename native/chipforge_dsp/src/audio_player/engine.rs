@@ -2,13 +2,12 @@ use crate::live_synth::{LiveSidSynth, SidSynthPatch};
 use crate::sf2_synth::load_soundfont_cached;
 use crate::sid_model::{FilterSpec, SidGenome};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use once_cell::sync::Lazy;
 use rustysynth::{Synthesizer, SynthesizerSettings};
 use std::f32::consts::TAU;
 use std::fs::File;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub const NTSC_FPS: f64 = 1_022_727.0 / 17_095.0;
 
@@ -616,7 +615,7 @@ pub(super) struct PlayerControl {
     pub(super) stream_started: AtomicBool,
 }
 
-pub(super) static PLAYER: Lazy<Arc<PlayerControl>> = Lazy::new(|| {
+pub(super) static PLAYER: LazyLock<Arc<PlayerControl>> = LazyLock::new(|| {
     Arc::new(PlayerControl {
         buffer: Mutex::new(SharedAudioBuffer {
             data: AudioData::empty(),
@@ -723,10 +722,10 @@ pub(super) fn apply_live_synth_cmd(live_synth: &mut LiveSidSynth, cmd: LiveSynth
     }
 }
 
-static LIVE_CMD_CH: Lazy<(
+static LIVE_CMD_CH: LazyLock<(
     std::sync::mpsc::SyncSender<LiveSynthCmd>,
     Mutex<Option<std::sync::mpsc::Receiver<LiveSynthCmd>>>,
-)> = Lazy::new(|| {
+)> = LazyLock::new(|| {
     let (tx, rx) = std::sync::mpsc::sync_channel(LIVE_CMD_CAP);
     (tx, Mutex::new(Some(rx)))
 });
@@ -743,7 +742,7 @@ impl Drop for CmdRxHolder {
     }
 }
 
-pub(super) static LIVE_RING: Lazy<Mutex<LiveRing>> = Lazy::new(|| {
+pub(super) static LIVE_RING: LazyLock<Mutex<LiveRing>> = LazyLock::new(|| {
     Mutex::new(LiveRing {
         buf: [0.0; LIVE_RING_LEN],
         write_pos: 0,

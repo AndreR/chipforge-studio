@@ -2,22 +2,21 @@ use super::engine::{
     AudioData, CTRL_STRIDE, LIVE_RING, LIVE_RING_LEN, MAX_SCOPE_VOICES, MAX_SID_CHIPS, PLAYER,
     VICE_STEREO_MODE,
 };
-use once_cell::sync::Lazy;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 use std::cell::RefCell;
 use std::f32::consts::TAU;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 const SPECTRUM_FFT_N: usize = 2048;
 
-static SPECTRUM_FFT_PLAN: Lazy<Arc<dyn RealToComplex<f32>>> = Lazy::new(|| {
+static SPECTRUM_FFT_PLAN: LazyLock<Arc<dyn RealToComplex<f32>>> = LazyLock::new(|| {
     let mut planner = RealFftPlanner::<f32>::new();
     planner.plan_fft_forward(SPECTRUM_FFT_N)
 });
 
-static SPECTRUM_HANN_WIN: Lazy<[f32; SPECTRUM_FFT_N]> = Lazy::new(|| {
+static SPECTRUM_HANN_WIN: LazyLock<[f32; SPECTRUM_FFT_N]> = LazyLock::new(|| {
     std::array::from_fn(|i| 0.5 * (1.0 - (TAU * i as f32 / (SPECTRUM_FFT_N - 1) as f32).cos()))
 });
 

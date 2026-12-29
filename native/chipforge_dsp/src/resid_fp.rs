@@ -10,8 +10,8 @@
 //!   Type 4 (8580 linear) two-integrator-loop biquad filter at half SID clock rate (492.6 kHz).
 //! - Exact C64 ExternalFilter (15.9 kHz LP + 15.9 Hz HP) and anti-aliased decimation.
 
-use once_cell::sync::Lazy;
 use std::f32::consts::PI;
+use std::sync::LazyLock;
 
 pub const PAL_CLOCK_HZ: f64 = 985_248.4;
 
@@ -248,8 +248,8 @@ fn calc_waveform_sample(is_6581: bool, waveform: u8, accumulator: u32, pw: u32, 
     }
 }
 
-pub static TABLES_6581: Lazy<ChipTables> = Lazy::new(|| build_chip_tables(true));
-pub static TABLES_8580: Lazy<ChipTables> = Lazy::new(|| build_chip_tables(false));
+pub static TABLES_6581: LazyLock<ChipTables> = LazyLock::new(|| build_chip_tables(true));
+pub static TABLES_8580: LazyLock<ChipTables> = LazyLock::new(|| build_chip_tables(false));
 
 #[inline]
 pub fn chip_tables(is_6581: bool) -> &'static ChipTables {

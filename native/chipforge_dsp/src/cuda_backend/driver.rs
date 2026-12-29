@@ -10,7 +10,7 @@ pub type CUmodule = *mut c_void;
 pub type CUfunction = *mut c_void;
 #[inline]
 pub(super) fn cuda_trace_enabled() -> bool {
-    static TRACE: Lazy<bool> = Lazy::new(|| {
+    static TRACE: LazyLock<bool> = LazyLock::new(|| {
         std::env::var("CHIPFORGE_CUDA_TRACE")
             .ok()
             .map(|v| {

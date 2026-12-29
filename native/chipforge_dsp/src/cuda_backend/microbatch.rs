@@ -14,7 +14,7 @@ pub fn active_workers_hint() -> usize {
 
 /// Whether cross-worker GPU micro-batching is enabled (default `true`, disable via `CHIPFORGE_GPU_MICROBATCH=0`).
 pub fn cuda_microbatch_enabled() -> bool {
-    static ENABLED: Lazy<bool> = Lazy::new(|| {
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| {
         std::env::var("CHIPFORGE_GPU_MICROBATCH")
             .ok()
             .map(|v| {
@@ -29,7 +29,7 @@ pub fn cuda_microbatch_enabled() -> bool {
 /// Maximum time in milliseconds a micro-batch leader waits to accumulate jobs from peer workers
 /// (`CHIPFORGE_GPU_BATCH_WAIT_MS`, default `8`).
 pub fn gpu_batch_wait_ms() -> u64 {
-    static WAIT_MS: Lazy<u64> = Lazy::new(|| {
+    static WAIT_MS: LazyLock<u64> = LazyLock::new(|| {
         std::env::var("CHIPFORGE_GPU_BATCH_WAIT_MS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
@@ -39,7 +39,7 @@ pub fn gpu_batch_wait_ms() -> u64 {
 }
 
 fn gpu_target_batch_override() -> Option<usize> {
-    static OVERRIDE: Lazy<Option<usize>> = Lazy::new(|| {
+    static OVERRIDE: LazyLock<Option<usize>> = LazyLock::new(|| {
         std::env::var("CHIPFORGE_GPU_TARGET_BATCH")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
@@ -57,7 +57,7 @@ pub fn gpu_target_batch() -> usize {
 /// Minimum deterministic batch size to route through the cross-worker micro-batcher
 /// (`16` default, overridable via `CHIPFORGE_GPU_MIN_JOBS`).
 pub fn cuda_microbatch_min_jobs() -> usize {
-    static MIN_JOBS: Lazy<usize> = Lazy::new(|| {
+    static MIN_JOBS: LazyLock<usize> = LazyLock::new(|| {
         std::env::var("CHIPFORGE_GPU_MIN_JOBS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
