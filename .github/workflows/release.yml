@@ -225,8 +225,38 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
-          generate_release_notes: true
+          generate_release_notes: false
           files: release-assets/*
+
+  release-notes:
+    needs: [plan, package]
+    if: ${{ always() && needs.package.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Generate and set release notes once
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag || github.ref_name }}"
+          prev_tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" \
+            --jq "[.[] | select(.draft == false and .tag_name != \"$tag\" and (.tag_name | test(\"^v\")) and (.tag_name | test(\"^sidfont-assets-\") | not))] | .[0].tag_name // empty")
+
+          if [ -n "$prev_tag" ]; then
+            echo "Generating release notes for $tag (previous app tag: $prev_tag)"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="$tag" \
+              -f previous_tag_name="$prev_tag" \
+              --jq '.body' > release-notes.md
+          else
+            echo "Generating release notes for $tag (no previous app tag found)"
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="$tag" \
+              --jq '.body' > release-notes.md
+          fi
+
+          gh release edit "$tag" --notes-file release-notes.md
 
   winget:
     needs: package
