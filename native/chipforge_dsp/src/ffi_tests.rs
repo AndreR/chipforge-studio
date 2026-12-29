@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::audio_player::{
-        self, render_midi_preview_pcm, stop_audio, MidiPreviewCtrl, MidiPreviewNote,
+        self, render_midi_preview_pcm, MidiPreviewCtrl, MidiPreviewNote,
     };
     use crate::autotune::{
         eval_filter_grid_parallel, optimize_instrument_sa, optimize_instrument_sa_ex,
