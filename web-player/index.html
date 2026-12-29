@@ -113,12 +113,11 @@
 
     <!-- Row 3: VFD telemetry strip -->
     <div class="telemetry" aria-label="Playback telemetry">
-      <div class="tm tm-time"><span class="tm-l">Time</span><canvas class="vfd" id="tm-time" data-w="8" data-h="20" data-text="00:00.00"></canvas></div>
-      <div class="tm tm-tempo tm-clickable" id="tm-tempo-btn" role="button" tabindex="0" title="Click to toggle BPM / GT2 Ticks (TKS)"><span class="tm-l">Tempo</span><canvas class="vfd" id="tm-bpm" data-w="3" data-h="15" data-text="---"></canvas><span class="tm-u" id="tm-bpm-unit">BPM</span></div>
+      <div class="tm tm-sync" title="Bar &amp; pattern row (hex)"><span class="tm-l">Sync</span><canvas class="vfd" id="tm-sync" data-w="9" data-h="18" data-text="T001 $000"></canvas></div>
+      <div class="tm tm-tempo tm-clickable" id="tm-tempo-btn" role="button" tabindex="0" title="Click to toggle BPM / GT2 Ticks (TKS)"><span class="tm-l">Tempo</span><canvas class="vfd" id="tm-bpm" data-w="7" data-h="15" data-text="--- BPM"></canvas></div>
       <div class="tm tm-clock"><span class="tm-l">Clock</span><canvas class="vfd" id="tm-clock" data-w="12" data-h="15" data-c="ice" data-text="PAL 1X 50HZ"></canvas></div>
       <div class="tm"><span class="tm-l">Poly</span><canvas class="vfd" id="tm-poly" data-w="3" data-h="15" data-text="0/0"></canvas></div>
       <div class="tm tm-peak tm-clickable" id="tm-peak-btn" role="button" tabindex="0" title="Click to reset peak hold"><span class="tm-l">Peak</span><canvas class="vfd" id="tm-peak" data-w="5" data-h="15" data-c="amber" data-text="---.-"></canvas><span class="tm-u">dB</span><canvas class="meter" id="tm-peak-meter" width="64" height="10"></canvas></div>
-      <div class="tm tm-row"><span class="tm-l">Row</span><canvas class="vfd" id="tm-row" data-w="8" data-h="15" data-text="000/000"></canvas></div>
       <div class="tm" title="reSID-fp render time per audio second on the audio thread"><span class="tm-l">DSP</span><canvas class="vfd" id="tm-dsp" data-w="2" data-h="15" data-text="--"></canvas><span class="tm-u">%</span></div>
       <div class="tm" title="Display frames per second"><span class="tm-l">FPS</span><canvas class="vfd" id="tm-fps" data-w="3" data-h="15" data-text="--"></canvas></div>
       <div class="tm tm-text"><span class="tm-l">Title</span><canvas class="tm-dot" id="tm-title" data-cols="19" data-c="cyan"></canvas></div>
@@ -147,7 +146,10 @@
 
       <section class="live" id="live" hidden>
         <div class="chip-row" id="chip-row"></div>
-        <div class="voice-grid" id="voice-grid"></div>
+        <div class="voice-stage" id="voice-stage">
+          <div class="voice-grid" id="voice-grid"></div>
+          <canvas class="mod-bridges" id="mod-bridges" aria-hidden="true"></canvas>
+        </div>
         <div class="bus-grid" id="bus-grid"></div>
         <div class="bottom-grid">
           <div class="panel scope-panel master-panel">

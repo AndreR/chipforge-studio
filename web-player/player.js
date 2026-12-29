@@ -28,9 +28,8 @@ const WAVE_BITS = [
   ["SAW", "S", 0x20],
   ["PLS", "P", 0x40],
   ["NOI", "N", 0x80],
-  ["RNG", "R", 0x04],
   ["SYN", "Y", 0x02],
-  ["GAT", "G", 0x01]
+  ["RNG", "R", 0x04]
 ];
 const CHIP_ADDR = [0xD400, 0xD420, 0xD440];
 
@@ -247,7 +246,7 @@ function drawMeter(c, db) {
  * Rising-edge triggered oscilloscope trace with soft glow and smooth auto-gain.
  * `data[offset .. offset+len)` is chronological; the newest `view` samples after the trigger are shown.
  */
-function drawScope(c, data, offset, len, view, color, state, muted) {
+function drawScope(c, data, offset, len, view, color, state, muted, modOnly = false, modText = "") {
   if (!c._w) return;
   const ctx = beginCanvas(c);
   const w = c._w;
@@ -260,68 +259,79 @@ function drawScope(c, data, offset, len, view, color, state, muted) {
   ctx.moveTo(0, Math.round(mid) + 0.5);
   ctx.lineTo(w, Math.round(mid) + 0.5);
   ctx.stroke();
-  if (!data || len <= 0) return;
 
-  const v = Math.min(view, len);
-  let mean = 0;
-  let valid = 0;
-  for (let i = 0; i < len; i++) {
-    const s = data[offset + i];
-    if (Number.isFinite(s)) { mean += s; valid++; }
-  }
-  if (valid === 0) return;
-  mean /= valid;
+  if (data && len > 0) {
+    const v = Math.min(view, len);
+    let mean = 0;
+    let valid = 0;
+    for (let i = 0; i < len; i++) {
+      const s = data[offset + i];
+      if (Number.isFinite(s)) { mean += s; valid++; }
+    }
+    if (valid > 0) {
+      mean /= valid;
+      let pk = 0;
+      for (let i = len - v; i < len; i++) {
+        const s = data[offset + i];
+        if (Number.isFinite(s)) pk = Math.max(pk, Math.abs(s - mean));
+      }
+      state.peak = Math.max(pk, Number.isFinite(state.peak) ? state.peak * 0.9 : 0);
+      const gain = (h * 0.42) / Math.max(state.peak, 0.05);
 
-  let pk = 0;
-  for (let i = len - v; i < len; i++) {
-    const s = data[offset + i];
-    if (Number.isFinite(s)) pk = Math.max(pk, Math.abs(s - mean));
-  }
-  state.peak = Math.max(pk, Number.isFinite(state.peak) ? state.peak * 0.9 : 0);
-  const gain = (h * 0.42) / Math.max(state.peak, 0.05);
+      // Trigger: first rising crossing through the mean after the signal dipped below a hysteresis band.
+      const hyst = state.peak * 0.08;
+      let start = len - v;
+      let armed = false;
+      for (let i = 0; i <= len - v; i++) {
+        const raw = data[offset + i];
+        const s = Number.isFinite(raw) ? raw - mean : 0;
+        if (s < -hyst) armed = true;
+        else if (armed && s >= 0) { start = i; break; }
+      }
 
-  // Trigger: first rising crossing through the mean after the signal dipped below a hysteresis band.
-  const hyst = state.peak * 0.08;
-  let start = len - v;
-  let armed = false;
-  for (let i = 0; i <= len - v; i++) {
-    const raw = data[offset + i];
-    const s = Number.isFinite(raw) ? raw - mean : 0;
-    if (s < -hyst) armed = true;
-    else if (armed && s >= 0) { start = i; break; }
+      const pts = Math.min(w, v);
+      ctx.beginPath();
+      for (let p = 0; p < pts; p++) {
+        const idx = offset + start + Math.floor((p / (pts - 1 || 1)) * (v - 1));
+        const raw = data[idx];
+        const s = Number.isFinite(raw) ? raw - mean : 0;
+        const x = (p / (pts - 1 || 1)) * w;
+        const y = mid - s * gain;
+        if (p === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.strokeStyle = color;
+      if (modOnly) ctx.setLineDash([5, 4]);
+      const dim = muted ? 0.35 : modOnly ? 0.5 : 1;
+      // Multi-pass CRT phosphor bloom (outer wash -> mid halo -> crisp beam -> subtle hot core)
+      ctx.globalAlpha = 0.12 * dim;
+      ctx.lineWidth = modOnly ? 5.0 : 8.5;
+      ctx.stroke();
+      ctx.globalAlpha = 0.28 * dim;
+      ctx.lineWidth = modOnly ? 2.8 : 4.2;
+      ctx.stroke();
+      ctx.globalAlpha = (muted ? 0.35 : modOnly ? 0.62 : 0.96);
+      ctx.lineWidth = modOnly ? 1.35 : 1.85;
+      ctx.stroke();
+      if (!muted && !modOnly && state.peak > 0.015) {
+        ctx.globalAlpha = 0.42;
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      }
+      if (modOnly) ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
   }
 
-  const pts = Math.min(w, v);
-  ctx.beginPath();
-  for (let p = 0; p < pts; p++) {
-    const idx = offset + start + Math.floor((p / (pts - 1 || 1)) * (v - 1));
-    const raw = data[idx];
-    const s = Number.isFinite(raw) ? raw - mean : 0;
-    const x = (p / (pts - 1 || 1)) * w;
-    const y = mid - s * gain;
-    if (p === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
+  if (modText && h >= 32) {
+    ctx.font = "600 9.5px Cascadia Mono, Consolas, monospace";
+    ctx.textBaseline = "bottom";
+    ctx.fillStyle = "rgba(255, 174, 62, 0.84)";
+    ctx.fillText(modText, 7, h - 5);
   }
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  ctx.strokeStyle = color;
-  // Multi-pass CRT phosphor bloom (outer wash -> mid halo -> crisp beam -> subtle hot core)
-  ctx.globalAlpha = muted ? 0.03 : 0.12;
-  ctx.lineWidth = 8.5;
-  ctx.stroke();
-  ctx.globalAlpha = muted ? 0.07 : 0.28;
-  ctx.lineWidth = 4.2;
-  ctx.stroke();
-  ctx.globalAlpha = muted ? 0.35 : 0.96;
-  ctx.lineWidth = 1.85;
-  ctx.stroke();
-  if (!muted && state.peak > 0.015) {
-    ctx.globalAlpha = 0.42;
-    ctx.strokeStyle = "#FFFFFF";
-    ctx.lineWidth = 0.8;
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
 }
 
 // ---------- DOM refs ----------
@@ -340,16 +350,14 @@ const el = {
   btnNtsc: $("btn-ntsc"),
   selMs: $("sel-ms"),
   selStereo: $("sel-stereo"),
-  tmTime: $("tm-time"),
+  tmSync: $("tm-sync"),
   tmTempoBtn: $("tm-tempo-btn"),
   tmBpm: $("tm-bpm"),
-  tmBpmUnit: $("tm-bpm-unit"),
   tmClock: $("tm-clock"),
   tmPoly: $("tm-poly"),
   tmPeakBtn: $("tm-peak-btn"),
   tmPeak: $("tm-peak"),
   tmPeakMeter: observeCanvas($("tm-peak-meter")),
-  tmRow: $("tm-row"),
   tmDsp: $("tm-dsp"),
   tmFps: $("tm-fps"),
   tmTitle: $("tm-title"),
@@ -359,7 +367,9 @@ const el = {
   emptyState: $("empty-state"),
   live: $("live"),
   chipRow: $("chip-row"),
+  voiceStage: $("voice-stage"),
   voiceGrid: $("voice-grid"),
+  modBridges: observeCanvas($("mod-bridges")),
   busGrid: $("bus-grid"),
   masterScope: observeCanvas($("master-scope")),
   masterMeter: observeCanvas($("master-meter")),
@@ -592,6 +602,7 @@ let voiceUi = [];
 let chipUi = [];
 let busUi = [];
 let regUi = [];
+let lastModBridgeKey = "";
 const masterState = { peak: 0 };
 let peakHoldDb = -120;
 let spectrumBands = new Float32Array(0);
@@ -755,26 +766,54 @@ function frameHz() {
   return ms === 0 ? base / 2 : base * ms;
 }
 
-function updateTempoDisplay() {
+function updateSyncDisplay(row) {
   if (!currentMeta) {
-    setVfd(el.tmBpm, "---");
-    setText(el.tmBpmUnit, showRawTempo ? "TKS" : "BPM");
+    setVfd(el.tmSync, "T001 $000");
     return;
   }
-  const r = clamp(currentRow, 0, Math.max(0, rowSecs.length - 2));
-  const dt = (rowSecs[r + 1] || 0) - (rowSecs[r] || 0);
+  const barRows = Math.max(1, currentMeta.barRows || 16);
+  const r = Math.max(0, row | 0);
+  const bar = Math.floor(r / barRows) + 1;
+  setVfd(el.tmSync, `T${String(bar).padStart(3, "0")} $${hex(r, 3)}`);
+}
+
+function updateTempoDisplay() {
+  if (!currentMeta) {
+    setVfd(el.tmBpm, showRawTempo ? "--- TKS" : "--- BPM");
+    return;
+  }
+  const maxEnd = Math.max(0, rowSecs.length - 1);
+  const barRows = Math.max(1, currentMeta.barRows || 16);
+  const bRows = barRows === 12 ? 3 : 4;
+  const r = clamp(currentRow, 0, Math.max(0, maxEnd - 1));
+  let spanStart = Math.floor(r / bRows) * bRows;
+  let spanEnd = Math.min(spanStart + bRows, maxEnd);
+  if (spanEnd <= spanStart && maxEnd >= 1) {
+    spanStart = Math.max(0, maxEnd - 1);
+    spanEnd = maxEnd;
+  }
+  const spanCount = Math.max(0, spanEnd - spanStart);
+  const beatDt = spanCount > 0 ? rowSecs[spanEnd] - rowSecs[spanStart] : 0;
+  const rowSec = beatDt > 1e-6 && spanCount > 0 ? beatDt / spanCount : 0;
+
   if (showRawTempo) {
-    const tickHz = (isNtsc ? 1022727 / 17095 : 985248 / 19656) * (() => {
-      const ms = el.selMs.value === "-1" ? (currentMeta.detectedMultispeed ?? 1) : Number(el.selMs.value);
-      return ms === 0 ? 0.5 : ms;
-    })();
-    const tks = dt > 1e-4 ? clamp(Math.round(dt * tickHz), 1, 255) : (currentMeta.initialTempoTicks || 0);
-    setVfd(el.tmBpm, tks > 0 ? String(tks) : "---");
-    setText(el.tmBpmUnit, "TKS");
+    const ms = el.selMs.value === "-1" ? (currentMeta.detectedMultispeed ?? 1) : Number(el.selMs.value);
+    const tickHz = (isNtsc ? 60.0 : 50.0) * (ms === 0 ? 0.5 : Math.max(1, ms));
+    // Detect GT2 funktempo alternating even/odd row ticks within the active beat window
+    if (spanCount >= 2) {
+      const t0 = clamp(Math.round((rowSecs[spanStart + 1] - rowSecs[spanStart]) * tickHz), 1, 255);
+      const t1 = clamp(Math.round((rowSecs[spanStart + 2] - rowSecs[spanStart + 1]) * tickHz), 1, 255);
+      if (t0 !== t1 && Math.abs(t0 - t1) <= 12) {
+        setVfd(el.tmBpm, `F ${String(t0).padStart(2, "0")}/${String(t1).padStart(2, "0")}`);
+        return;
+      }
+    }
+    const tks = rowSec > 1e-6 ? clamp(Math.round(rowSec * tickHz), 1, 255) : (currentMeta.initialTempoTicks || 0);
+    setVfd(el.tmBpm, tks > 0 ? `${String(tks).padStart(3, " ")} TKS` : "--- TKS");
   } else {
-    const liveBpm = dt > 1e-4 ? Math.round(60 / (dt * 4)) : Math.round(currentMeta.estimatedBpm || 0);
-    setVfd(el.tmBpm, liveBpm > 0 ? String(clamp(liveBpm, 1, 999)) : "---");
-    setText(el.tmBpmUnit, "BPM");
+    // 1:1 Desktop TrackerSnapshot.InstantBpm: averaged across the active beat window
+    const liveBpm = rowSec > 1e-6 ? Math.round(60.0 / (rowSec * bRows)) : Math.round(currentMeta.estimatedBpm || 0);
+    setVfd(el.tmBpm, liveBpm > 0 ? `${String(clamp(liveBpm, 1, 999)).padStart(3, " ")} BPM` : "--- BPM");
   }
 }
 
@@ -922,8 +961,9 @@ function rebuildStage(numSids) {
     });
     card.append(head, canvas);
     el.voiceGrid.append(card);
-    voiceUi.push({ card, chip, line, mBtn, sBtn, canvas, color, state: { peak: 0 }, muted: false });
+    voiceUi.push({ card, chip, line, mBtn, sBtn, canvas, color, state: { peak: 0 }, muted: false, lastPw: -1, pwmHold: 0 });
   }
+  lastModBridgeKey = "";
 
   // Chip bus scopes
   el.busGrid.innerHTML = "";
@@ -983,6 +1023,134 @@ function filterLabel(modeBits, route) {
   return lp ? "LOWPASS" : bp ? "BANDPASS" : "HIGHPASS";
 }
 
+/**
+ * Desktop-parity etched PCB modulation bridges between SID hardware voice pairs
+ * (V1->V2, V2->V3 in the 8 px vertical gap; non-crossing V3->V1 dual return bus on the right margin).
+ * Redraws only when bridge flags, mute mask, or overlay size change.
+ */
+function drawModBridges(numSids, bridgeFlags) {
+  const c = el.modBridges;
+  if (!c || !c._w || !c._h || numSids < 2 || voiceUi.length < numSids * 3) return;
+  const stRect = el.voiceStage.getBoundingClientRect();
+  if (stRect.width < 10 || stRect.height < 10) return;
+
+  let key = `${c._w}|${c._h}|${numSids}|${computeMuteMask()}|${c._dirty ? 1 : 0}`;
+  for (let i = 0; i < bridgeFlags.length; i++) key += `|${bridgeFlags[i]}`;
+  if (key === lastModBridgeKey && !c._dirty) return;
+  lastModBridgeKey = key;
+  c._dirty = false;
+
+  const ctx = beginCanvas(c);
+  const frames = [];
+  for (let v = 0; v < numSids * 3; v++) {
+    const r = voiceUi[v].card.getBoundingClientRect();
+    frames.push({
+      left: r.left - stRect.left,
+      top: r.top - stRect.top,
+      right: r.right - stRect.left,
+      bottom: r.bottom - stRect.top
+    });
+  }
+
+  const pairs = [[0, 1], [1, 2], [2, 0]];
+  const bridges = [];
+  for (let chip = 0; chip < numSids; chip++) {
+    const base = chip * 3;
+    for (let pi = 0; pi < 3; pi++) {
+      const [sLoc, dLoc] = pairs[pi];
+      const srcV = base + sLoc;
+      const dstV = base + dLoc;
+      const flags = bridgeFlags[chip * 3 + pi] || 0;
+      bridges.push({
+        from: frames[srcV],
+        to: frames[dstV],
+        flags,
+        muted: voiceUi[srcV].muted
+      });
+    }
+  }
+
+  const drawTrace = (isRm, active, m) => {
+    const alpha = active ? (m.muted ? 0.43 : 0.88) : 0.32;
+    const col = active
+      ? (isRm ? `rgba(255, 174, 62, ${alpha})` : `rgba(70, 246, 218, ${alpha})`)
+      : (isRm ? `rgba(68, 56, 40, ${alpha})` : `rgba(42, 74, 88, ${alpha})`);
+    const glowCol = isRm ? `rgba(255, 174, 62, ${alpha * 0.35})` : `rgba(70, 246, 218, ${alpha * 0.35})`;
+
+    ctx.beginPath();
+    let padX, padY, tipX, tipY, dirY;
+    if (m.to.top > m.from.bottom - 1) {
+      // Downward V1->V2 / V2->V3 parallel bus lines in the 8 px vertical gap
+      const xSrc = clamp(m.from.right - (isRm ? 72 : 80), m.from.left + 24, m.from.right - 14);
+      const xDst = clamp(m.to.right - (isRm ? 92 : 114), m.to.left + 24, m.to.right - 14);
+      const y0 = m.from.bottom - 0.5;
+      const y1 = m.to.top + 0.5;
+      const midY = y0 + (isRm ? 5.5 : 2.5);
+      ctx.moveTo(xSrc, y0);
+      ctx.lineTo(xSrc, midY);
+      ctx.lineTo(xDst, midY);
+      ctx.lineTo(xDst, y1);
+      padX = xSrc; padY = y0;
+      tipX = xDst; tipY = y1;
+      dirY = 1;
+    } else {
+      // Non-crossing V3->V1 dual return buses along the right column margin
+      const edgeX = Math.max(m.from.right, m.to.right);
+      const railX = edgeX + (isRm ? 4.0 : 8.0);
+      const yOff = isRm ? 15.0 : 10.5;
+      const y0 = m.from.top + yOff;
+      const y1 = m.to.top + yOff;
+      ctx.moveTo(m.from.right - 0.5, y0);
+      ctx.lineTo(railX, y0);
+      ctx.lineTo(railX, y1);
+      ctx.lineTo(m.to.right + 0.5, y1);
+      padX = m.from.right - 0.5; padY = y0;
+      tipX = m.to.right + 0.5; tipY = y1;
+      dirY = 0;
+    }
+
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (active) {
+      ctx.strokeStyle = glowCol;
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+    }
+    ctx.strokeStyle = col;
+    ctx.lineWidth = active ? 1.4 : 0.95;
+    ctx.stroke();
+
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(padX, padY, active ? 2.0 : 1.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    const ah = active ? 3.2 : 2.3;
+    ctx.beginPath();
+    if (dirY > 0.5) {
+      ctx.moveTo(tipX, tipY + 0.5);
+      ctx.lineTo(tipX - ah, tipY - ah);
+      ctx.lineTo(tipX + ah, tipY - ah);
+    } else {
+      ctx.moveTo(tipX - 0.5, tipY);
+      ctx.lineTo(tipX + ah, tipY - ah);
+      ctx.lineTo(tipX + ah, tipY + ah);
+    }
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  // Inactive pre-etched traces first, then active glowing traces on top
+  for (const m of bridges) {
+    if ((m.flags & 0x02) === 0) drawTrace(false, false, m);
+    if ((m.flags & 0x04) === 0) drawTrace(true, false, m);
+  }
+  for (const m of bridges) {
+    if ((m.flags & 0x02) !== 0) drawTrace(false, true, m);
+    if ((m.flags & 0x04) !== 0) drawTrace(true, true, m);
+  }
+}
+
 function renderTelemetry(t) {
   const clockHz = isNtsc ? NTSC_CLOCK_HZ : PAL_CLOCK_HZ;
   const regs = t.regs;
@@ -994,44 +1162,102 @@ function renderTelemetry(t) {
   const drawRegs = !mTab || mTab === "hw";
   let gated = 0;
 
+  // Compute per-chip SID hardware Ringmod (0x04 on TRI-capable carrier) & Hard-Sync (0x02) bridges:
+  // pairs [0]: V1->V2, [1]: V2->V3, [2]: V3->V1
+  const bridgeFlags = new Uint8Array(t.numSids * 3);
+  const voiceOutMod = new Uint8Array(t.numSids * 3);
+  const voiceInMod = new Uint8Array(t.numSids * 3);
+  for (let c = 0; c < t.numSids; c++) {
+    const cOff = c * REGS_PER_CHIP;
+    for (let src = 0; src < 3; src++) {
+      const dst = (src + 1) % 3;
+      const dstCtrl = regs[cOff + dst * 7 + 4];
+      const syn = (dstCtrl & 0x02) !== 0;
+      const triCapable = (dstCtrl & 0x30) === 0x10;
+      const rng = (dstCtrl & 0x04) !== 0 && triCapable;
+      const flags = (syn ? 0x02 : 0) | (rng ? 0x04 : 0);
+      bridgeFlags[c * 3 + src] = flags;
+      voiceOutMod[c * 3 + src] = flags;
+      voiceInMod[c * 3 + dst] = flags;
+    }
+  }
+
   for (let v = 0; v < voiceUi.length && v < t.numSids * 3; v++) {
     const ui = voiceUi[v];
     const chipIdx = Math.floor(v / 3);
     const vInChip = v % 3;
-    const o = chipIdx * REGS_PER_CHIP + vInChip * 7;
+    const cOff = chipIdx * REGS_PER_CHIP;
+    const o = cOff + vInChip * 7;
     const ctrl = regs[o + 4];
+    const modeVol = regs[cOff + 24];
     const gate = (ctrl & 1) !== 0;
     if (gate) gated++;
     if (!drawVoices) continue;
     const freq = regs[o] | (regs[o + 1] << 8);
-    const filtered = (regs[chipIdx * REGS_PER_CHIP + 23] & (1 << vInChip)) !== 0;
+    const pw = regs[o + 2] | ((regs[o + 3] & 0x0F) << 8);
+    const filtered = (regs[cOff + 23] & (1 << vInChip)) !== 0;
     const note = noteName(freq, clockHz);
     const ins = t.insts[v];
     const name = ins ? currentMeta?.instruments?.[ins - 1] || "" : "";
-    const wide = ui.line.w >= 430;
+    const wide = ui.line.w >= 440;
     const compact = ui.line.w > 0 && ui.line.w < 360;
+    const outMod = voiceOutMod[v];
+    const inMod = voiceInMod[v];
+    const isModDriver = outMod !== 0;
+    const inaudible = (ctrl & 0xF0) === 0 || (vInChip === 2 && (modeVol & 0x80) !== 0);
+    const isModOnly = isModDriver && inaudible && !ui.muted;
+    let modText = "";
+    if (isModOnly) {
+      const dstV = chipIdx * 3 + ((vInChip + 1) % 3);
+      const mk = outMod === 0x06 ? "RM+SYNC" : outMod === 0x04 ? "RING-MOD" : "HARD-SYNC";
+      modText = `\u25B8 MOD \u2192 V${dstV + 1} (${mk})`;
+    }
+
+    // Live PWM / PW readout on right side of header (matches Desktop VoiceScopeStrip)
+    const hasPulse = (ctrl & 0x40) !== 0;
+    if (hasPulse) {
+      if (ui.lastPw >= 0 && Math.abs(pw - ui.lastPw) >= 4) ui.pwmHold = 18;
+      else if (ui.pwmHold > 0) ui.pwmHold--;
+      ui.lastPw = pw;
+    } else {
+      ui.lastPw = -1;
+      ui.pwmHold = 0;
+    }
+    const pwText = hasPulse && !ui.muted && (!ui.line.w || ui.line.w >= 370)
+      ? `${ui.pwmHold > 0 ? "PWM" : "PW"} $${hex(pw >> 4, 2)}`
+      : "";
+
     const hdrCol = ui.muted ? VFD_AMBER : VFD_CYAN;
-    const noteCol = ui.muted ? VFD_AMBER : (gate ? VFD_CYAN : "rgba(70, 250, 224, 0.52)");
+    const noteCol = ui.muted ? VFD_AMBER : (gate || isModOnly ? VFD_CYAN : "rgba(70, 250, 224, 0.52)");
     const parts = [
-      ann(`V${v + 1}`, gate, hdrCol),
+      ann(`V${v + 1}`, gate || isModOnly, hdrCol),
       { k: "gap", w: compact ? 2 : 3 },
       { k: "seg", s: note, n: 3, c: noteCol },
       lbl("INS"),
       seg(ins ? hex(ins, 2) : "--", 2, VFD_AMBER),
       { k: "dot", s: name, n: 0, c: hdrCol },
-      { k: "flex" },
-      ann(compact ? "F" : "FLT", filtered, VFD_AMBER)
+      { k: "flex" }
     ];
-    for (const [label, shortLabel, bit] of WAVE_BITS) {
-      if (!wide && (bit === 0x04 || bit === 0x02)) continue;
-      // Desktop VoiceScopeStrip: TRI/SAW/PLS = Cyan; NOI/RNG/SYN/GAT = Amber.
-      const isAmber = bit === 0x80 || bit === 0x04 || bit === 0x02 || bit === 0x01;
-      parts.push(ann(compact ? shortLabel : label, (ctrl & bit) !== 0, isAmber ? VFD_AMBER : VFD_CYAN));
+    if (pwText) {
+      parts.push({ k: "dot", s: pwText, n: pwText.length, c: VFD_AMBER }, { k: "gap", w: 5 });
     }
+    parts.push(ann(compact ? "F" : "FLT", filtered, VFD_AMBER));
+    for (const [label, shortLabel, bit] of WAVE_BITS) {
+      const bitOn = bit === 0x04 ? (inMod & 0x04) !== 0 : bit === 0x02 ? (inMod & 0x02) !== 0 : (ctrl & bit) !== 0;
+      if (!wide && (bit === 0x04 || bit === 0x02) && !bitOn) continue;
+      // Desktop VoiceScopeStrip: TRI/SAW/PLS = Cyan; NOI/SYN/RNG = Amber.
+      const isAmber = bit === 0x80 || bit === 0x04 || bit === 0x02;
+      parts.push(ann(compact ? shortLabel : label, bitOn, isAmber ? VFD_AMBER : VFD_CYAN));
+    }
+    if (wide || isModDriver) {
+      parts.push(ann(compact ? "M" : "MOD", isModDriver, VFD_AMBER));
+    }
+    parts.push(ann(compact ? "G" : "GAT", gate, VFD_AMBER));
     ui.line.set(parts);
-    ui.line.canvas.setAttribute("aria-label", `Voice ${v + 1} ${note} instrument ${ins} ${name}`);
-    drawScope(ui.canvas, t.scopes, v * len, len, scopeView, ui.color, ui.state, ui.muted);
+    ui.line.canvas.setAttribute("aria-label", `Voice ${v + 1} ${note} instrument ${ins} ${name}${pwText ? ` ${pwText}` : ""}`);
+    drawScope(ui.canvas, t.scopes, v * len, len, scopeView, ui.color, ui.state, ui.muted, isModOnly, modText);
   }
+  if (drawVoices) drawModBridges(t.numSids, bridgeFlags);
 
   if (drawChips || drawBuses) {
     for (let c = 0; c < chipUi.length && c < t.numSids; c++) {
@@ -1118,7 +1344,7 @@ function renderTelemetry(t) {
   }
 
   setVfd(el.tmPoly, `${gated}/${t.numSids * 3}`);
-  setVfd(el.tmRow, `${String(t.row).padStart(3, "0")}/${String(t.totalRows).padStart(3, "0")}`);
+  updateSyncDisplay(t.row);
   updateTempoDisplay();
 }
 
@@ -1608,7 +1834,6 @@ function renderTransport(outT, frameDt) {
   el.tlHead.style.transform = `translateX(${(frac * timelineWidth).toFixed(1)}px)`;
   const curStr = fmtClock(smoothPlaySec, true);
   setTimecode(curStr, fmtClock(dur, true));
-  setVfd(el.tmTime, curStr);
   if (playing && !scrubbing) syncMediaSessionPosition(smoothPlaySec, false);
 
   const mTab = activeMobileTab();
@@ -2065,6 +2290,7 @@ function handleWorkletMessage(msg) {
       setDot(el.tmAuthor, msg.meta.author || "—");
       setDot(el.tmCopy, msg.meta.copyright || "—");
       document.title = `${title} — ChipForge .sng Player`;
+      updateSyncDisplay(0);
       updateTempoDisplay();
       el.selSubtune.innerHTML = "";
       for (let i = 0; i < msg.meta.subtuneCount; i++) {
@@ -2110,7 +2336,7 @@ function handleWorkletMessage(msg) {
           while (telemetryQueue.length) recycleTelemetry(telemetryQueue.shift());
         }
         syncTransportState(msg);
-        setVfd(el.tmRow, `${String(msg.row).padStart(3, "0")}/${String(msg.totalRows).padStart(3, "0")}`);
+        updateSyncDisplay(msg.row);
         ensureFrame();
       }
       break;

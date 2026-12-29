@@ -322,8 +322,10 @@ select.dense:disabled { opacity: 0.45; cursor: default; }
 #tm-peak-meter { width: 64px; height: 10px; }
 #master-meter { width: 96px; height: 10px; }
 
-/* Voice scope cards */
+/* Voice scope cards & hardware modulation bridge overlay */
+.voice-stage { position: relative; min-height: 0; }
 .voice-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.mod-bridges { display: none; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .voice-card {
   --vc: var(--cyan);
   position: relative;
@@ -400,13 +402,18 @@ canvas.scope.tube {
 @media (min-width: 981px) {
   section.live { height: 100%; min-height: 580px; }
   .chip-row { flex: none; }
-  .voice-grid { flex: 3 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .voice-stage { flex: 3 1 0; display: flex; flex-direction: column; min-height: 0; padding-right: 11px; }
+  .voice-grid { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
   section.live[data-chips="2"] .voice-grid,
   section.live[data-chips="3"] .voice-grid {
     grid-template-columns: repeat(var(--chips, 3), minmax(0, 1fr));
     grid-template-rows: repeat(3, minmax(0, 1fr));
     grid-auto-flow: column;
+    row-gap: 8px;
+    column-gap: 13px;
   }
+  section.live[data-chips="2"] .mod-bridges,
+  section.live[data-chips="3"] .mod-bridges { display: block; }
   .voice-card, .bus-card, .scope-panel, .regs-panel { display: flex; flex-direction: column; min-height: 0; }
   .voice-card canvas.scope { flex: 1 1 0; height: 100%; min-height: 54px; }
   .bus-grid { flex: 0.9 1 0; min-height: 76px; }
@@ -416,8 +423,6 @@ canvas.scope.tube {
   .regs { flex: 1 1 0; align-content: center; }
   section.live[data-chips="2"],
   section.live[data-chips="3"] { gap: 5px; }
-  section.live[data-chips="2"] .voice-grid,
-  section.live[data-chips="3"] .voice-grid { gap: 5px; }
   section.live[data-chips="3"] .regs { gap: 2px; padding: 3px 7px 4px; }
   section.live[data-chips="3"] .reg-chip { padding-top: 2px; }
 }
@@ -615,7 +620,7 @@ kbd {
   .app-shell[data-loaded="false"] .toolbar { display: none; }
   .app-shell[data-mtab="mix"] .toolbar { display: none; }
   .app-shell[data-mtab="mix"] .chip-row,
-  .app-shell[data-mtab="mix"] .voice-grid,
+  .app-shell[data-mtab="mix"] .voice-stage,
   .app-shell[data-mtab="mix"] .regs-panel { display: none; }
   .app-shell[data-mtab="mix"] .bottom-grid { order: 1; }
   .app-shell[data-mtab="mix"] .bus-grid { order: 2; }
@@ -630,7 +635,7 @@ kbd {
   .app-shell[data-mtab="hw"] .toolbar { padding: 4px 8px; gap: 5px 8px; }
   .app-shell[data-mtab="hw"] .toolbar .voice-chips,
   .app-shell[data-mtab="hw"] .toolbar .toolbar-spacer { display: none; }
-  .app-shell[data-mtab="hw"] .voice-grid,
+  .app-shell[data-mtab="hw"] .voice-stage,
   .app-shell[data-mtab="hw"] .bus-grid,
   .app-shell[data-mtab="hw"] .master-panel,
   .app-shell[data-mtab="hw"] .roll-panel,
@@ -638,7 +643,7 @@ kbd {
 
   /* Compact 1-row VFD telemetry on mobile (time is already in the bottom transport bar) */
   .telemetry { gap: 3px 9px; padding: 3px 8px; justify-content: space-between; }
-  .tm-text, .tm-time, .tm-tempo, .tm-clock, .tm-row { display: none; }
+  .tm-text, .tm-sync, .tm-tempo, .tm-clock { display: none; }
   #tm-peak-meter { width: 44px; height: 9px; }
 
   /* Compact stage proportions tailored to each mobile tab */
