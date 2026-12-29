@@ -468,7 +468,7 @@ canvas.scope.tube {
   .bus-card canvas.scope { flex: 1 1 0; height: 100%; min-height: 44px; }
   .bottom-grid { flex: 1.75 1 0; min-height: 165px; }
   .bottom-grid .scope-panel canvas.scope { flex: 1 1 0; height: 100%; min-height: 96px; }
-  .regs { flex: 1 1 0; align-content: center; }
+  .regs { flex: 1 1 0; align-content: start; overflow-y: auto; }
   section.live[data-chips="2"],
   section.live[data-chips="3"] { gap: 5px; }
   section.live[data-chips="3"] .regs { gap: 2px; padding: 3px 7px 4px; }
@@ -627,6 +627,16 @@ kbd {
 /* ---------- Responsive ---------- */
 @media (max-width: 1440px) {
   .bottom-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+@media (min-width: 981px) and (max-width: 1440px) {
+  section.live { height: auto; min-height: 100%; }
+  .voice-stage { flex: 0 0 auto; }
+  .voice-card canvas.scope { flex: 0 0 auto; height: clamp(78px, 11vh, 130px); }
+  .bus-grid { flex: 0 0 auto; }
+  .bus-card canvas.scope { flex: 0 0 auto; height: clamp(54px, 8vh, 96px); }
+  .bottom-grid { flex: 0 0 auto; }
+  .bottom-grid .scope-panel canvas.scope { flex: 0 0 auto; height: clamp(110px, 15vh, 165px); }
+  .regs { flex: 0 0 auto; overflow-y: visible; }
 }
 @media (max-width: 1180px) {
   .st-keys { display: none; }
