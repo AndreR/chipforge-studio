@@ -30,8 +30,17 @@ jobs:
           fi
 
           base_ref="${{ github.base_ref }}"
-          git fetch --no-tags --depth=1 origin "$base_ref" || true
-          files=$(git diff --name-only "origin/${base_ref}...HEAD" 2>/dev/null || true)
+          if ! git fetch --no-tags origin "$base_ref"; then
+            echo "Failed to fetch origin/$base_ref; running full CI matrix as safety fallback."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! files=$(git diff --name-only "origin/${base_ref}...HEAD"); then
+            echo "Failed to compute diff against origin/$base_ref; running full CI matrix as safety fallback."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           if [ -z "$files" ]; then
             echo "Empty diff detected; running full CI matrix as safety fallback."

@@ -228,9 +228,16 @@ public static class SidFontCascadeSync
             {
                 var srcEntry = sourceEntries[i];
                 onProgress?.Invoke(i + 1, totalEntries, srcEntry.Name);
-                outcomes[i] = ProcessEntrySync(
+                var outcome = ProcessEntrySync(
                     srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
                     reevaluator, forceReimport, isDownscale: false);
+                outcomes[i] = outcome;
+                if (outcome.UpdatedEntry is not null && outcome.VisualSource is not null)
+                {
+                    if (outcome.IsNewEntry && !workingEntries.ContainsKey(outcome.EntryId))
+                        entryOrder.Add(outcome.EntryId);
+                    workingEntries[outcome.EntryId] = (outcome.UpdatedEntry, outcome.VisualSource);
+                }
             }
         }
 
@@ -470,9 +477,16 @@ public static class SidFontCascadeSync
             {
                 var srcEntry = sourceEntries[i];
                 onProgress?.Invoke(i + 1, totalEntries, srcEntry.Name);
-                outcomes[i] = ProcessEntrySync(
+                var outcome = ProcessEntrySync(
                     srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
                     reevaluator, forceReimport, isDownscale: true);
+                outcomes[i] = outcome;
+                if (outcome.UpdatedEntry is not null && outcome.VisualSource is not null)
+                {
+                    if (outcome.IsNewEntry && !workingEntries.ContainsKey(outcome.EntryId))
+                        entryOrder.Add(outcome.EntryId);
+                    workingEntries[outcome.EntryId] = (outcome.UpdatedEntry, outcome.VisualSource);
+                }
             }
         }
 

@@ -1523,7 +1523,7 @@ fn mutate_discover_winner(
                 let dd = if rng.random_bool(0.5) { 2 } else { -2 } * ms_scale;
                 g.vibdelay = ((g.vibdelay as i32) + dd).clamp(1, max_vd) as u8;
             } else {
-                let (vc, vs) = super::eval::perturb_physical_vibrato(rng, g.vib_cmp, g.vib_shift, ms_scale);
+                let (vc, vs) = super::eval::perturb_physical_vibrato(rng, g.vib_cmp, g.vib_shift, multispeed);
                 g.vib_cmp = vc;
                 g.vib_shift = vs;
             }
@@ -1898,7 +1898,7 @@ fn sample_drum_pool_patch(
                 if rng.random_bool(0.70) {
                     g.has_vib = 1;
                     g.vibdelay = rng.random_range(0u8..=4u8) * ms_scale.min(4);
-                    let (vc, vs) = sample_physical_vib_params(rng, ms_scale as i32, 2.5, 8.0, 8.0, 50.0);
+                    let (vc, vs) = sample_physical_vib_params(rng, multispeed, 2.5, 8.0, 8.0, 50.0);
                     g.vib_cmp = vc;
                     g.vib_shift = vs;
                 }

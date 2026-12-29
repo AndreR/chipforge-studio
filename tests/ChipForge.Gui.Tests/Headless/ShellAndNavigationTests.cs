@@ -955,10 +955,17 @@ public sealed class ShellAndNavigationTests
         using var _ = new SettingsBackupScope();
         static Delegate[] GetEventTargets(object target, string fieldName)
         {
-            var field = target.GetType().GetField(
-                fieldName,
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-            return (field?.GetValue(target) as MulticastDelegate)?.GetInvocationList() ?? [];
+            System.Reflection.FieldInfo? field = null;
+            for (var t = target.GetType(); t is not null; t = t.BaseType)
+            {
+                field = t.GetField(
+                    fieldName,
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly);
+                if (field is not null)
+                    break;
+            }
+            Assert.NotNull(field);
+            return (field.GetValue(target) as MulticastDelegate)?.GetInvocationList() ?? [];
         }
 
         var win = new MainWindow();
@@ -978,6 +985,11 @@ public sealed class ShellAndNavigationTests
             }
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(countBeforeRebind, GetEventTargets(Loc.Instance, "PropertyChanged").Length);
+
+            Assert.Contains(win, GetEventTargets(vm.Forge, "PropertyChanged").Select(d => d.Target));
+            Assert.Contains(win, GetEventTargets(vm.Forge, "OpenWindowRequested").Select(d => d.Target));
+            Assert.Contains(win, GetEventTargets(vm.Progress, "PropertyChanged").Select(d => d.Target));
+            Assert.Contains(win, GetEventTargets(vm.Preview, "PropertyChanged").Select(d => d.Target));
 
             win.ViewModel.Session.ClearDirty();
             win.Close();

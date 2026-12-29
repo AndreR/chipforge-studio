@@ -3665,7 +3665,7 @@ pub(super) fn coordinate_descent_polish(
                 aa_decimation,
                 use_par,
             );
-            let mut axis_best: [(f32, Option<SidGenome>); 13] = [(best_loss, None); 13];
+            let mut axis_best: [(f32, Option<SidGenome>); 12] = [(best_loss, None); 12];
             for &(ax, cg) in &tagged {
                 let l = eval_cache
                     .get(&genome_cache_key(&cg, voices_mode, multispeed))
@@ -3723,10 +3723,8 @@ pub(super) fn coordinate_descent_polish(
                 }
                 if combo_mod.has_vib != 0 || combo_mod.vibdelay > 0 {
                     if let Some(g) = axis_best[11].1 {
-                        combo_mod.vib_shift = g.vib_shift;
-                    }
-                    if let Some(g) = axis_best[12].1 {
                         combo_mod.vib_cmp = g.vib_cmp;
+                        combo_mod.vib_shift = g.vib_shift;
                     }
                 }
                 sanitize_pulsetable(&mut combo_mod);

@@ -373,7 +373,15 @@ public static class Program
                 case "--target-profile" when i + 1 < args.Length: targetProfile = args[++i]; break;
                 case "--sf2" when i + 1 < args.Length: sf2Path = args[++i]; break;
                 case "--out" when i + 1 < args.Length: outPath = args[++i]; break;
-                case "--workers" when i + 1 < args.Length && int.TryParse(args[++i], out int w): workers = Math.Max(1, w); break;
+                case "--workers" when i + 1 < args.Length:
+                    string workersArg = args[++i];
+                    if (!int.TryParse(workersArg, out int w) || w < 1)
+                    {
+                        Console.Error.WriteLine($"Invalid value for --workers: '{workersArg}' (expected positive integer).");
+                        return 1;
+                    }
+                    workers = w;
+                    break;
                 case "--force": force = true; break;
                 default:
                     Console.Error.WriteLine($"Unknown or incomplete option: {args[i]}");

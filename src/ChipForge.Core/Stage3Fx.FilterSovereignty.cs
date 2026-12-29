@@ -1577,9 +1577,9 @@ public static partial class Stage3Fx
                             {
                                 var kAny = (secVote, evAny.Trk, ResolveLockFamilyId(origIdAny));
                                 activeKeys[lc] = kAny;
-                                if (!repFilterBySecTrk.ContainsKey(kAny) && segOrigFp[t, lc] > 0)
+                                if (!repFilterBySecTrk.ContainsKey(kAny) && segOrigFp[t, lc] > 0 &&
+                                    TryGetFilterHardwareProps(segOrigFp[t, lc], out byte repMode, out int repCut, out _, out _))
                                 {
-                                    TryGetFilterHardwareProps(segOrigFp[t, lc], out byte repMode, out int repCut, out _, out _);
                                     repFilterBySecTrk[kAny] = (repMode, repCut);
                                 }
                             }

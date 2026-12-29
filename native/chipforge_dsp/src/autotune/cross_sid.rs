@@ -4674,7 +4674,7 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
                 let next_vd = ((primary.vibdelay as i32) + offset).clamp(1, max_vd);
                 cand.genome.vibdelay = next_vd as u8;
                 if rng.random_bool(0.5) {
-                    let (vc, vs) = super::eval::perturb_physical_vibrato(rng, cand.genome.vib_cmp, cand.genome.vib_shift, ms_scale);
+                    let (vc, vs) = super::eval::perturb_physical_vibrato(rng, cand.genome.vib_cmp, cand.genome.vib_shift, ms);
                     cand.genome.vib_cmp = vc;
                     cand.genome.vib_shift = vs;
                 }
@@ -4688,7 +4688,7 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
             let dd = rng.random_range(-6i32..=6) * ms_scale;
             cand.genome.vibdelay = ((cand.genome.vibdelay as i32) + dd).clamp(1, max_vd) as u8;
         } else {
-            let (vc, vs) = super::eval::perturb_physical_vibrato(rng, cand.genome.vib_cmp, cand.genome.vib_shift, ms_scale);
+            let (vc, vs) = super::eval::perturb_physical_vibrato(rng, cand.genome.vib_cmp, cand.genome.vib_shift, ms);
             cand.genome.vib_cmp = vc;
             cand.genome.vib_shift = vs;
         }

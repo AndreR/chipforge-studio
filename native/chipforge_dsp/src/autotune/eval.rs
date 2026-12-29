@@ -1018,7 +1018,8 @@ pub(crate) fn physical_vibrato_to_gt2(
     vib_depth_cents: f32,
     multispeed: i32,
 ) -> (u8, u8) {
-    let fps = crate::sid_model::PAL_FPS as f32 * (multispeed.max(1) as f32);
+    let ms_scale = if multispeed <= 0 { 0.5f32 } else { multispeed as f32 };
+    let fps = crate::sid_model::PAL_FPS as f32 * ms_scale;
     let hz = vib_freq_hz.clamp(1.5, 12.0);
     let depth = vib_depth_cents.clamp(6.0, 95.0);
     let steps = (fps / (4.0 * hz)).round().clamp(2.0, 64.0) as i32;
@@ -1035,7 +1036,8 @@ pub(crate) fn gt2_to_physical_vibrato(
     vib_shift: u8,
     multispeed: i32,
 ) -> (f32, f32) {
-    let fps = crate::sid_model::PAL_FPS as f32 * (multispeed.max(1) as f32);
+    let ms_scale = if multispeed <= 0 { 0.5f32 } else { multispeed as f32 };
+    let fps = crate::sid_model::PAL_FPS as f32 * ms_scale;
     let steps = (((vib_cmp & 0x7E) as i32) / 2 + 1).max(1) as f32;
     let hz = fps / (4.0 * steps);
     let depth = steps * 100.0 / (1u32 << (vib_shift.min(7) as u32)) as f32;

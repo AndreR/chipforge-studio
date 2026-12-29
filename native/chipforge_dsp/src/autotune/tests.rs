@@ -495,7 +495,7 @@ fn test_canonicalize_dead_vibrato_and_max_rendered_frames() {
 
 #[test]
 fn test_physical_vibrato_to_gt2_invariants() {
-    for ms in [1i32, 2, 4] {
+    for ms in [0i32, 1, 2, 4] {
         for &hz in &[1.5f32, 2.5, 4.0, 5.5, 7.0, 9.0, 12.0] {
             for &depth in &[6.0f32, 15.0, 30.0, 50.0, 75.0, 95.0] {
                 let (vc, vs) = super::eval::physical_vibrato_to_gt2(hz, depth, ms);
