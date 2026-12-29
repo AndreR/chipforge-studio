@@ -1,0 +1,8 @@
+[package]
+name = "chipforge_sid_core"
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
+description = "Headless zero-dependency pure-Rust MOS 6581/8580 reSID-fp chip and GoatTracker 2 / GTUltra .sng playback engine"
+
+[dependencies]

@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ChipForge .sng Web Player — C64 Multi-SID reSID-fp</title>
+  <meta name="description" content="Standalone zero-install C64 Multi-SID &amp; GoatTracker 2 (.sng) player powered by Rust reSID-fp WebAssembly + AudioWorklet. Runs 100% locally in your browser.">
+  <meta name="theme-color" content="#0A0D11">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="ChipForge Studio">
+  <meta property="og:title" content="ChipForge .sng Web Player — C64 Multi-SID reSID-fp">
+  <meta property="og:description" content="Play 1–3 SID GoatTracker 2 / GTUltra (.sng) songs directly in your browser with cycle-modelled Rust reSID-fp, VFD oscilloscopes, Piano Roll &amp; Spectrum RTA. 100% local.">
+  <meta property="og:url" content="https://andrer.github.io/chipforge-studio/player/">
+  <meta property="og:image" content="https://andrer.github.io/chipforge-studio/player/og-preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="ChipForge .sng Web Player — C64 Multi-SID reSID-fp">
+  <meta name="twitter:description" content="Zero-install C64 Multi-SID .sng player with Rust reSID-fp WASM, VFD scopes, Piano Roll &amp; Spectrum RTA.">
+  <meta name="twitter:image" content="https://andrer.github.io/chipforge-studio/player/og-preview.png">
+  <link rel="icon" type="image/png" sizes="24x24" href="./icons/icon-24.png">
+  <link rel="icon" type="image/png" sizes="256x256" href="./icons/icon-256.png">
+  <link rel="apple-touch-icon" sizes="256x256" href="./icons/icon-256.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-play" viewBox="0 0 16 16"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 16 16"><path d="M4 2.5h3v11H4zM9 2.5h3v11H9z" fill="currentColor"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 16 16"><path d="M3 3h2v10H3zM13 3v10L6 8z" fill="currentColor"/></symbol>
+    <symbol id="i-next" viewBox="0 0 16 16"><path d="M11 3h2v10h-2zM3 3v10l7-5z" fill="currentColor"/></symbol>
+    <symbol id="i-vol" viewBox="0 0 16 16"><path d="M2.5 6h2.7L9 3v10L5.2 10H2.5z" fill="currentColor"/><path d="M11 5.6a3.5 3.5 0 0 1 0 4.8M12.8 3.8a6 6 0 0 1 0 8.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+    <symbol id="i-vol-mute" viewBox="0 0 16 16"><path d="M2.5 6h2.7L9 3v10L5.2 10H2.5z" fill="currentColor"/><path d="M11 6l3.5 4M14.5 6L11 10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-share" viewBox="0 0 16 16"><circle cx="12" cy="3.5" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="4" cy="8" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="12" cy="12.5" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.6 7.1l4.8-2.7M5.6 8.9l4.8 2.7" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 16 16"><path d="M4 5h7l-1.6-1.6M12 11H5l1.6 1.6M2.5 9V7A2 2 0 0 1 4.5 5M13.5 7v2a2 2 0 0 1-2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-open" viewBox="0 0 16 16"><path d="M1.5 4.5v8h11l2-5.5H4.2l-1.7 4.6M1.5 4.5V3h4l1.2 1.5h5.8V7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="i-note" viewBox="0 0 16 16"><path d="M6 12.2V3.5l7-1.5v8.7" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="4.4" cy="12.3" r="1.9" fill="currentColor"/><circle cx="11.4" cy="10.8" r="1.9" fill="currentColor"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 1.5V4M10 1.5V4M6 12v2.5M10 12v2.5M1.5 6H4M1.5 10H4M12 6h2.5M12 10h2.5" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="i-ext" viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v4H2.5V4h4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+    <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.7" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></symbol>
+  </svg>
+
+  <div class="app-shell" id="app-shell" data-mtab="mix" data-loaded="false">
+    <!-- Row 1: studio titlebar -->
+    <header class="appbar">
+      <a class="brand" href="../" title="ChipForge Studio">
+        <img src="./icons/icon-24.png" width="20" height="20" alt="">
+        <span class="brand-name">ChipForge Studio</span>
+      </a>
+      <div class="song-pill" id="song-pill" title="Loaded song">
+        <svg class="ico"><use href="#i-note"/></svg>
+        <span id="song-pill-title">No song loaded</span>
+        <span id="playlist-badge" class="pl-badge" hidden>1/1</span>
+      </div>
+      <div class="appbar-spacer"></div>
+      <span class="pill pill-mode">GT2 .sng-Mode</span>
+      <span class="pill pill-hw" id="hw-pill"><svg class="ico"><use href="#i-chip"/></svg><span id="hw-pill-text">— SID · PAL</span></span>
+      <span class="pill pill-engine" id="engine-status" data-state="idle">reSID-fp · WASM</span>
+      <label class="btn btn-ghost file-label" for="sng-file-input" title="Open one or more GoatTracker .sng files">
+        <svg class="ico"><use href="#i-open"/></svg><span class="btn-text">Open .sng</span>
+        <input id="sng-file-input" class="sr-only" type="file" accept=".sng" multiple>
+      </label>
+      <button id="btn-demo" class="btn btn-ghost" type="button" title="Play bundled demo playlist (2-SID &amp; 1-SID)"><span class="btn-text">Demo</span></button>
+      <button id="btn-share" class="btn btn-ghost" type="button" aria-label="Copy shareable link" title="Copy shareable link to this song" hidden><svg class="ico"><use href="#i-share"/></svg></button>
+      <button id="btn-wakelock" class="btn btn-ghost" type="button" aria-label="Keep screen awake" aria-pressed="false" title="Keep screen awake while playing" hidden><svg class="ico"><use href="#i-sun"/></svg></button>
+      <a class="btn btn-ghost" href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-top"><span class="btn-text">Feedback</span></a>
+      <a class="btn btn-ghost" href="../" id="studio-link" title="ChipForge Studio desktop app"><span class="btn-text">Studio</span><svg class="ico"><use href="#i-ext"/></svg></a>
+    </header>
+
+    <!-- Row 2a: mobile-only stage view tabs (pinned above contextual toolbar so tabs never jump) -->
+    <nav class="mobile-tabs" id="mobile-tabs" aria-label="Stage view">
+      <button type="button" class="mtab active" data-tab="mix" aria-pressed="true">Mix &amp; RTA</button>
+      <button type="button" class="mtab" data-tab="voices" aria-pressed="false">Voices</button>
+      <button type="button" class="mtab" data-tab="hw" aria-pressed="false">HW &amp; Regs</button>
+    </nav>
+
+    <!-- Row 2b: stage toolbar -->
+    <div class="toolbar">
+      <span class="stage-label">SID Oscilloscope Stage</span>
+      <span class="pill pill-dense" id="chip-summary">—</span>
+      <div class="voice-chips" id="voice-chips" role="group" aria-label="Voice mute toggles"></div>
+      <div class="toolbar-spacer"></div>
+      <div class="stage-toggles" id="stage-toggles" role="group" aria-label="Stage panels">
+        <button id="tog-swap23" class="chip" type="button" aria-pressed="false" title="Swap SID 2 and SID 3 columns (Center in middle)" hidden>SID 2↔3</button>
+        <button id="tog-bus" class="chip active" type="button" aria-pressed="true" title="Toggle SID Bus oscilloscopes">Bus</button>
+        <button id="tog-roll" class="chip active" type="button" aria-pressed="true" title="Toggle VFD Piano Roll">Roll</button>
+        <button id="tog-rta" class="chip active" type="button" aria-pressed="true" title="Toggle Spectrum RTA">RTA</button>
+        <button id="tog-regs" class="chip active" type="button" aria-pressed="true" title="Toggle $D400 live registers">Regs</button>
+      </div>
+      <label class="tb-field"><span>Subtune</span>
+        <select id="sel-subtune" class="dense" disabled><option value="0">1 / 1</option></select>
+      </label>
+      <div class="tb-field"><span>Clock</span>
+        <div class="seg" role="group" aria-label="Video standard">
+          <button id="btn-pal" class="seg-btn active" type="button" aria-pressed="true">PAL</button>
+          <button id="btn-ntsc" class="seg-btn" type="button" aria-pressed="false">NTSC</button>
+        </div>
+      </div>
+      <label class="tb-field"><span>Speed</span>
+        <select id="sel-ms" class="dense">
+          <option value="-1">Auto</option>
+          <option value="0">0.5×</option>
+          <option value="1">1×</option>
+          <option value="2">2×</option>
+          <option value="3">3×</option>
+          <option value="4">4×</option>
+        </select>
+      </label>
+      <label class="tb-field"><span>Stereo</span>
+        <select id="sel-stereo" class="dense">
+          <option value="2" selected>Headphone</option>
+          <option value="1">Hard L/R</option>
+          <option value="0">Mono</option>
+        </select>
+      </label>
+    </div>
+
+    <!-- Row 3: VFD telemetry strip -->
+    <div class="telemetry" aria-label="Playback telemetry">
+      <div class="tm tm-sync" title="Bar &amp; pattern row (hex) — pulses on beat / downbeat"><span class="tm-lamp" id="tm-sync-lamp">SYNC</span><canvas class="vfd" id="tm-sync" data-w="9" data-h="18" data-text="T001 $000"></canvas></div>
+      <div class="tm tm-tempo tm-clickable" id="tm-tempo-btn" role="button" tabindex="0" title="Click to toggle BPM / GT2 Ticks (TKS)"><span class="tm-l">Tempo</span><canvas class="vfd" id="tm-bpm" data-w="7" data-h="15" data-text="--- BPM"></canvas></div>
+      <div class="tm tm-clock"><span class="tm-l">Clock</span><canvas class="vfd" id="tm-clock" data-w="12" data-h="15" data-c="ice" data-text="PAL 1X 50HZ"></canvas></div>
+      <div class="tm"><span class="tm-l">Poly</span><canvas class="vfd" id="tm-poly" data-w="3" data-h="15" data-text="0/0"></canvas></div>
+      <div class="tm tm-peak tm-clickable" id="tm-peak-btn" role="button" tabindex="0" title="Click to reset peak hold"><span class="tm-lamp tm-clip" id="tm-clip-lamp">CLIP</span><span class="tm-l">Peak</span><canvas class="vfd" id="tm-peak" data-w="5" data-h="15" data-c="amber" data-text="---.-"></canvas><span class="tm-u">dB</span><canvas class="meter" id="tm-peak-meter" width="64" height="10"></canvas></div>
+      <div class="tm" title="reSID-fp render time per audio second on the audio thread"><span class="tm-l">DSP</span><canvas class="vfd" id="tm-dsp" data-w="2" data-h="15" data-text="--"></canvas><span class="tm-u">%</span></div>
+      <div class="tm" title="Display frames per second"><span class="tm-l">FPS</span><canvas class="vfd" id="tm-fps" data-w="3" data-h="15" data-text="--"></canvas></div>
+      <div class="tm tm-text"><span class="tm-l">Title</span><canvas class="tm-dot" id="tm-title" data-cols="19" data-c="cyan"></canvas></div>
+      <div class="tm tm-text"><span class="tm-l">Author</span><canvas class="tm-dot" id="tm-author" data-cols="31" data-c="amber"></canvas></div>
+      <div class="tm tm-text"><span class="tm-l">Copy</span><canvas class="tm-dot" id="tm-copy" data-cols="31" data-c="ice"></canvas></div>
+    </div>
+
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+    <!-- Main stage -->
+    <main class="stage" id="stage">
+      <section class="empty-state" id="empty-state" aria-label="Welcome">
+        <div class="empty-card">
+          <canvas class="vfd vfd-hero" data-w="9" data-h="64" data-text="CHIPFORGE"></canvas>
+          <p class="empty-sub">C64 Multi-SID <strong>.sng</strong> Web Player</p>
+          <p class="empty-desc">GoatTracker 2 / GTUltra songs (GTS3–GTS5, 1–3 SID) rendered by ChipForge’s cycle-modelled
+            <code>reSID-fp</code> engine in WebAssembly — <strong>100% local</strong>, nothing is uploaded.</p>
+          <div class="empty-actions">
+            <button id="btn-empty-demo" class="btn btn-amber btn-lg" type="button"><svg class="ico"><use href="#i-play"/></svg>Play 2-SID Demo</button>
+            <button id="btn-empty-demo1" class="btn btn-graphite btn-lg" type="button">1-SID Demo</button>
+            <label class="btn btn-graphite btn-lg" for="sng-file-input"><svg class="ico"><use href="#i-open"/></svg>Open .sng…</label>
+          </div>
+          <p class="empty-hint">or drop one or more <code>.sng</code> files anywhere on this page</p>
+        </div>
+      </section>
+
+      <section class="live" id="live" hidden>
+        <div class="chip-row" id="chip-row"></div>
+        <div class="voice-stage" id="voice-stage">
+          <div class="voice-grid" id="voice-grid"></div>
+          <canvas class="mod-bridges" id="mod-bridges" aria-hidden="true"></canvas>
+        </div>
+        <div class="bus-grid" id="bus-grid"></div>
+        <div class="bottom-grid" id="bottom-grid" data-vis="4">
+          <div class="panel scope-panel master-panel">
+            <div class="panel-head strip">
+              <canvas class="strip-line" data-dot="MASTER OUT" data-c="amber"></canvas>
+              <canvas class="meter" id="master-meter" width="96" height="10"></canvas>
+            </div>
+            <canvas class="scope tube" id="master-scope"></canvas>
+          </div>
+          <div class="panel scope-panel roll-panel" id="panel-roll">
+            <div class="panel-head strip">
+              <canvas class="strip-line" id="roll-head"></canvas>
+            </div>
+            <canvas class="scope tube" id="piano-roll" title="Drag, scroll, or click to seek"></canvas>
+          </div>
+          <div class="panel scope-panel spectrum-panel" id="panel-spectrum">
+            <div class="panel-head strip">
+              <canvas class="strip-line" data-dot="SPECTRUM RTA" data-ann="55HZ-10KHZ" data-ann-c="amber"></canvas>
+            </div>
+            <canvas class="scope tube" id="spectrum"></canvas>
+          </div>
+          <div class="panel regs-panel" id="panel-regs">
+            <div class="panel-head strip">
+              <canvas class="strip-line" data-dot="$D400 REGS" data-ann="30 HZ" data-ann-c="ice"></canvas>
+            </div>
+            <div class="regs" id="regs"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Transport bar -->
+    <footer class="transport" aria-label="Transport">
+      <div class="tp-buttons">
+        <button id="btn-restart" class="tp-btn" type="button" aria-label="Restart or previous track" title="Restart / Previous track (Home)" disabled><svg class="ico"><use href="#i-prev"/></svg></button>
+        <button id="btn-play" class="tp-btn tp-play" type="button" aria-label="Play or pause" title="Play / Pause (Space)"><svg class="ico" id="btn-play-icon"><use href="#i-play"/></svg></button>
+        <button id="btn-stop" class="tp-btn" type="button" aria-label="Stop" title="Stop" disabled><svg class="ico"><use href="#i-stop"/></svg></button>
+        <button id="btn-next" class="tp-btn" type="button" aria-label="Next track" title="Next track in playlist" hidden><svg class="ico"><use href="#i-next"/></svg></button>
+      </div>
+      <div class="tp-time"><span class="dot" id="tp-dot"></span><canvas id="tp-time" data-h="17"></canvas></div>
+      <div class="timeline" id="timeline">
+        <div class="tl-ticks" id="tl-ticks"></div>
+        <div class="tl-track">
+          <div class="tl-loop" id="tl-loop">
+            <span class="tl-ab tl-ab-a" id="tl-handle-a" title="Drag to adjust Loop A"></span>
+            <span class="tl-ab tl-ab-b" id="tl-handle-b" title="Drag to adjust Loop B"></span>
+          </div>
+          <div class="tl-progress" id="tl-progress"></div>
+          <div class="tl-headwrap" id="tl-head"><i class="tl-head"></i></div>
+        </div>
+        <input id="seek-slider" class="tl-input" type="range" min="0" max="1" step="0.01" value="0" aria-label="Seek">
+      </div>
+      <div class="tp-loop">
+        <button id="btn-loop" class="chip active" type="button" aria-label="Toggle loop" aria-pressed="true" title="Loop (L)"><svg class="ico"><use href="#i-loop"/></svg></button>
+        <span class="ab-group">
+          <button id="btn-loop-a" class="chip" type="button" aria-label="Set loop start A" title="Set loop start A at playhead (A)">[A</button>
+          <button id="btn-loop-b" class="chip" type="button" aria-label="Set loop end B" title="Set loop end B at playhead (B)">B]</button>
+          <button id="btn-loop-clr" class="chip" type="button" aria-label="Reset A-B loop" title="Reset A-B loop"><svg class="ico"><use href="#i-close"/></svg></button>
+        </span>
+        <span class="loop-label" id="loop-range-label">LOOP FULL</span>
+      </div>
+      <div class="tp-vol">
+        <button id="btn-mute" class="chip" type="button" aria-label="Mute or unmute master audio" title="Mute / Unmute (M)" aria-pressed="false"><svg class="ico" id="btn-mute-icon"><use href="#i-vol"/></svg></button>
+        <input id="vol-slider" class="vol-slider" type="range" min="0" max="100" value="100" aria-label="Master volume">
+      </div>
+    </footer>
+
+    <div class="statusbar">
+      <span class="st-state" id="st-state"><span class="dot"></span><span id="st-text">Ready</span></span>
+      <span class="st-sep"></span>
+      <span class="st-item">reSID-fp · Rust → WASM · AudioWorklet</span>
+      <span class="st-item st-local">100% local — files never leave your device</span>
+      <span class="st-keys"><kbd>Space</kbd> Play/Pause · <kbd>←</kbd><kbd>→</kbd> Seek · <kbd>Home</kbd> Start · <kbd>L</kbd> Loop · <kbd>A</kbd>/<kbd>B</kbd> Loop · <kbd>M</kbd> Mute · <kbd>1</kbd>–<kbd>9</kbd> Voices</span>
+      <span class="st-spacer"></span>
+      <a id="dsp-report-link" class="st-warn" href="https://github.com/AndreR/chipforge-studio/issues/79" target="_blank" rel="noopener noreferrer" hidden>High DSP · Report device</a>
+      <a href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer"><span class="fb-long">Android app / .sid support? </span>Feedback</a>
+      <span class="st-item" id="metrics-note" hidden>Cookieless visit counter (no song data)</span>
+    </div>
+  </div>
+
+  <div class="drop-overlay" id="drop-overlay" hidden>
+    <div class="drop-card">
+      <canvas class="vfd vfd-hero" data-w="8" data-h="64" data-text="DROP SNG"></canvas>
+      <p>Release to load your GoatTracker <code>.sng</code> — processed locally.</p>
+    </div>
+  </div>
+
+  <!-- Optional privacy-friendly GoatCounter analytics: set endpoint in Pages deploy to enable -->
+  <script id="goatcounter-cfg" type="application/json">{"endpoint":""}</script>
+  <script type="module" src="./player.js"></script>
+</body>
+</html>

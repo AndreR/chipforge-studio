@@ -1,37 +1,8 @@
-use crate::resid_fp::FilterFp;
-
-pub static RESID_WAVETABLES: &[u8] = include_bytes!("../../assets/resid_wavetables.bin");
-
-pub const PAL_SID_FREQ_SCALE: f64 = 985248.4 / 16777216.0;
-pub const PAL_FPS: f64 = 985248.0 / 19656.0;
-
-#[rustfmt::skip]
-pub const GT2_FREQTBLLO: [u8; 128] = [
-    0x17,0x27,0x39,0x4b,0x5f,0x74,0x8a,0xa1,0xba,0xd4,0xf0,0x0e,
-    0x2d,0x4e,0x71,0x96,0xbe,0xe8,0x14,0x43,0x74,0xa9,0xe1,0x1c,
-    0x5a,0x9c,0xe2,0x2d,0x7c,0xcf,0x28,0x85,0xe8,0x52,0xc1,0x37,
-    0xb4,0x39,0xc5,0x5a,0xf7,0x9e,0x4f,0x0a,0xd1,0xa3,0x82,0x6e,
-    0x68,0x71,0x8a,0xb3,0xee,0x3c,0x9e,0x15,0xa2,0x46,0x04,0xdc,
-    0xd0,0xe2,0x14,0x67,0xdd,0x79,0x3c,0x29,0x44,0x8d,0x08,0xb8,
-    0xa1,0xc5,0x28,0xcd,0xba,0xf1,0x78,0x53,0x87,0x1a,0x10,0x71,
-    0x42,0x89,0x4f,0x9b,0x74,0xe2,0xf0,0xa6,0x0e,0x33,0x20,0xff,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-];
-
-#[rustfmt::skip]
-pub const GT2_FREQTBLHI: [u8; 128] = [
-    0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x02,
-    0x02,0x02,0x02,0x02,0x02,0x02,0x03,0x03,0x03,0x03,0x03,0x04,
-    0x04,0x04,0x04,0x05,0x05,0x05,0x06,0x06,0x06,0x07,0x07,0x08,
-    0x08,0x09,0x09,0x0a,0x0a,0x0b,0x0c,0x0d,0x0d,0x0e,0x0f,0x10,
-    0x11,0x12,0x13,0x14,0x15,0x17,0x18,0x1a,0x1b,0x1d,0x1f,0x20,
-    0x22,0x24,0x27,0x29,0x2b,0x2e,0x31,0x34,0x37,0x3a,0x3e,0x41,
-    0x45,0x49,0x4e,0x52,0x57,0x5c,0x62,0x68,0x6e,0x75,0x7c,0x83,
-    0x8b,0x93,0x9c,0xa5,0xaf,0xb9,0xc4,0xd0,0xdd,0xea,0xf8,0xff,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-];
+pub use chipforge_sid_core::gt2_tables::{
+    cutoff_hz_lut, gt2_cutoff_byte_to_hz, gt2_note_to_freq_word, midi_pitch_to_hz, GT2_FREQTBLLO,
+    GT2_FREQTBLHI, PAL_FPS, PAL_SID_FREQ_SCALE, RESID_6581_FC, RESID_6581_HZ, RESID_8580_FC,
+    RESID_8580_HZ, RESID_WAVETABLES,
+};
 
 pub const SID_RATE_PERIODS: [f64; 16] = [
     9.0, 32.0, 63.0, 95.0, 149.0, 220.0, 267.0, 313.0,
@@ -63,26 +34,6 @@ pub const SHORT_BAND_EDGES: [f64; 10] = [
 
 pub const RAW_SHORT_BAND_WEIGHTS: [f32; 9] = [
     0.70, 0.85, 1.00, 1.15, 1.30, 1.45, 1.50, 1.35, 1.10,
-];
-
-pub const RESID_6581_FC: [f32; 27] = [
-    0.0, 128.0, 256.0, 384.0, 512.0, 640.0, 768.0, 832.0, 896.0, 960.0, 992.0, 1008.0, 1016.0, 1023.0,
-    1024.0, 1032.0, 1056.0, 1088.0, 1120.0, 1152.0, 1280.0, 1408.0, 1536.0, 1664.0, 1792.0, 1920.0, 2047.0,
-];
-
-pub const RESID_6581_HZ: [f32; 27] = [
-    220.0, 230.0, 250.0, 300.0, 420.0, 780.0, 1600.0, 2300.0, 3200.0, 4300.0, 5000.0, 5400.0, 5700.0, 6000.0,
-    4600.0, 4800.0, 5300.0, 6000.0, 6600.0, 7200.0, 9500.0, 12000.0, 14500.0, 16000.0, 17100.0, 17700.0, 18000.0,
-];
-
-pub const RESID_8580_FC: [f32; 25] = [
-    0.0, 32.0, 64.0, 96.0, 128.0, 160.0, 192.0, 256.0, 320.0, 384.0, 512.0, 640.0, 768.0, 896.0,
-    1024.0, 1152.0, 1280.0, 1408.0, 1536.0, 1664.0, 1792.0, 1920.0, 1984.0, 2040.0, 2047.0,
-];
-
-pub const RESID_8580_HZ: [f32; 25] = [
-    30.0, 330.0, 672.0, 920.0, 1218.0, 1486.0, 1753.0, 2246.0, 2694.0, 3178.0, 4141.0, 5220.0, 6261.0, 7266.0,
-    8157.0, 9158.0, 9948.0, 10805.0, 11544.0, 12131.0, 12748.0, 13396.0, 13480.0, 13620.0, 13650.0,
 ];
 
 #[repr(C)]
@@ -214,18 +165,6 @@ impl Default for FilterSpec {
 }
 
 #[inline]
-pub fn gt2_note_to_freq_word(note_idx: i32) -> u16 {
-    let idx = note_idx.clamp(0, 127) as usize;
-    (GT2_FREQTBLLO[idx] as u16) | ((GT2_FREQTBLHI[idx] as u16) << 8)
-}
-
-#[inline]
-pub fn midi_pitch_to_hz(midi_pitch: i32) -> f64 {
-    let note_idx = (midi_pitch - 12).clamp(0, 95);
-    (gt2_note_to_freq_word(note_idx) as f64 * PAL_SID_FREQ_SCALE).max(20.0)
-}
-
-#[inline]
 pub fn is_nohr_lfsr_safe(ad: u8, sr: u8) -> bool {
     let a = (ad >> 4) & 0x0F;
     let d = ad & 0x0F;
@@ -240,28 +179,6 @@ pub fn compute_physical_gatetimers(multispeed: i32) -> (u8, u8) {
     let gt_hr = ((0.034 * fps).ceil() as i32).clamp(2, 0x3F) as u8;
     let gt_nohr = 0x80 | gt_hr.min(0x0F);
     (gt_hr, gt_nohr)
-}
-
-#[inline]
-fn cutoff_hz_lut(is_6581: bool) -> &'static [f32; 256] {
-    static LUT_8580: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
-    static LUT_6581: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
-    let lock = if is_6581 { &LUT_6581 } else { &LUT_8580 };
-    lock.get_or_init(|| {
-        std::array::from_fn(|i| {
-            let fc11 = ((i as u16) * 8).min(2047);
-            FilterFp::cutoff_hz_for_fc(fc11, is_6581) as f32
-        })
-    })
-}
-
-pub fn gt2_cutoff_byte_to_hz(cutoff_byte: f64, is_6581: bool) -> f64 {
-    let c = cutoff_byte.clamp(0.0, 255.0);
-    if (c - c.round()).abs() < 1e-9 {
-        return cutoff_hz_lut(is_6581)[c.round() as usize] as f64;
-    }
-    let fc11 = (c * 8.0).round().clamp(0.0, 2047.0) as u16;
-    FilterFp::cutoff_hz_for_fc(fc11, is_6581)
 }
 
 #[inline]

@@ -116,7 +116,7 @@ fn build_chip_tables(is_6581: bool) -> ChipTables {
 
     // Override combined waveforms (ST, PT, PS, PST) with Dag Lem's measured hardware LUTs
     // (matching VICE 3.9 / libsidplayfp 3.x and eliminating the 2009 wavefp.cpp 6581 PS fit error).
-    let raw = crate::sid_model::RESID_WAVETABLES;
+    let raw = crate::RESID_WAVETABLES;
     if raw.len() >= 8 * 4096 {
         let base_off = if is_6581 { 4 * 4096 } else { 0 };
         let lut_pt = &raw[base_off..base_off + 4096];

@@ -92,10 +92,17 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Test & Build Rust DSP (chipforge_dsp)
+      - name: Test & Build Rust DSP (chipforge_sid_core + chipforge_dsp)
         run: |
+          cargo test --manifest-path native/chipforge_sid_core/Cargo.toml --release
           cargo test --manifest-path native/chipforge_dsp/Cargo.toml --release
           cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
+
+      - name: Check WASM Web Player Build (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --manifest-path native/chipforge_sng_wasm/Cargo.toml --target wasm32-unknown-unknown --release
 
       - name: Build .NET Solution
         run: dotnet build ChipForge.sln --configuration Release
