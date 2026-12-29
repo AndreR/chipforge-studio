@@ -791,9 +791,13 @@ function makeSeg(labels, activeIdx, onPick) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = `seg-btn${i === activeIdx ? " active" : ""}`;
+    b.setAttribute("aria-pressed", String(i === activeIdx));
     b.textContent = lbl;
     b.onclick = () => {
-      btns.forEach((x, j) => x.classList.toggle("active", j === i));
+      btns.forEach((x, j) => {
+        x.classList.toggle("active", j === i);
+        x.setAttribute("aria-pressed", String(j === i));
+      });
       onPick(i);
     };
     return b;
@@ -1501,7 +1505,7 @@ function renderTransport(outT, frameDt) {
   }
 }
 
-function applyTelemetry(msg) {
+function syncTransportState(msg) {
   if (msg.seq >= controlSeq) {
     songEnded = Boolean(msg.ended);
     if (playing !== msg.playing) {
@@ -1516,9 +1520,13 @@ function applyTelemetry(msg) {
   currentRow = msg.row;
   lastSec = msg.sec;
   lastT = msg.t;
+  if (!seekDragging) el.seek.value = String(msg.sec);
+}
+
+function applyTelemetry(msg) {
+  syncTransportState(msg);
   if (telemetry && telemetry !== msg) recycleTelemetry(telemetry);
   telemetry = msg;
-  if (!seekDragging) el.seek.value = String(msg.sec);
   const dspPct = Math.round(msg.dspLoad * 100);
   const dspCol = dspPct >= 80 ? VFD_RED : dspPct >= 50 ? VFD_AMBER : VFD_CYAN;
   setVfd(el.tmDsp, String(dspPct), dspCol);
@@ -1932,7 +1940,9 @@ function handleWorkletMessage(msg) {
       soloVoice = -1;
       resetTimeline(0);
       el.btnPal.classList.toggle("active", !isNtsc);
+      el.btnPal.setAttribute("aria-pressed", String(!isNtsc));
       el.btnNtsc.classList.toggle("active", isNtsc);
+      el.btnNtsc.setAttribute("aria-pressed", String(isNtsc));
       const title = msg.meta.title || "Imported SNG";
       setText(el.songPillTitle, title);
       el.songPillTitle.parentElement.title = title;
@@ -1979,18 +1989,27 @@ function handleWorkletMessage(msg) {
       analyserTail = Math.max(analyserTail, 2);
       ensureFrame();
       break;
+    case "state":
+      if (msg.seq >= discardBeforeSeq) {
+        syncTransportState(msg);
+        setVfd(el.tmRow, `${String(msg.row).padStart(3, "0")}/${String(msg.totalRows).padStart(3, "0")}`);
+        ensureFrame();
+      }
+      break;
     case "telemetry":
       if (msg.seq < discardBeforeSeq) {
         recycleTelemetry(msg);
       } else {
+        while (telemetryQueue.length >= 6) recycleTelemetry(telemetryQueue.shift());
         telemetryQueue.push(msg);
         ensureFrame();
       }
       break;
     case "error":
-      if (msg.loadId && pendingLoad && msg.loadId === pendingLoad.loadId) {
+      if (msg.loadId) {
+        if (pendingLoad && msg.loadId !== pendingLoad.loadId) return;
         pendingLoad = null;
-      } else if (!msg.loadId && playing) {
+      } else if (playing) {
         playing = false;
         applyPlayingUi();
       }
@@ -2018,13 +2037,16 @@ async function tryResumeAudioCtx(timeoutMs = 250) {
     audioCtx.resume().catch(() => {});
     return false;
   }
+  let timer = 0;
   try {
     return await Promise.race([
       audioCtx.resume().then(() => audioCtx?.state === "running").catch(() => false),
-      new Promise((resolve) => setTimeout(() => resolve(audioCtx?.state === "running"), timeoutMs))
+      new Promise((resolve) => { timer = setTimeout(() => resolve(audioCtx?.state === "running"), timeoutMs); })
     ]);
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -2062,7 +2084,14 @@ async function ensureAudioReady() {
       numberOfOutputs: 1,
       outputChannelCount: [2]
     });
+    let rejectReady = null;
     workletNode.onprocessorerror = () => {
+      if (rejectReady) {
+        const rej = rejectReady;
+        rejectReady = null;
+        rej(new Error("AudioWorklet processor crashed during initialization."));
+        return;
+      }
       playing = false;
       applyPlayingUi();
       trackEvent("/player/event/engine_error");
@@ -2074,9 +2103,10 @@ async function ensureAudioReady() {
     anaTime = new Float32Array(analyser.fftSize);
     anaFreq = new Float32Array(analyser.frequencyBinCount);
     const readyPromise = new Promise((resolve, reject) => {
+      rejectReady = reject;
       workletNode.port.onmessage = (ev) => {
-        if (ev.data?.type === "ready") resolve();
-        if (ev.data?.type === "error") reject(new Error(ev.data.message));
+        if (ev.data?.type === "ready") { rejectReady = null; resolve(); }
+        if (ev.data?.type === "error") { rejectReady = null; reject(new Error(ev.data.message)); }
         handleWorkletMessage(ev.data);
       };
     });
@@ -2375,7 +2405,9 @@ el.btnPal.onclick = () => {
   isNtsc = false;
   ntscUserOverride = true;
   el.btnPal.classList.add("active");
+  el.btnPal.setAttribute("aria-pressed", "true");
   el.btnNtsc.classList.remove("active");
+  el.btnNtsc.setAttribute("aria-pressed", "false");
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: false });
   updateHwSummary();
 };
@@ -2383,7 +2415,9 @@ el.btnNtsc.onclick = () => {
   isNtsc = true;
   ntscUserOverride = true;
   el.btnNtsc.classList.add("active");
+  el.btnNtsc.setAttribute("aria-pressed", "true");
   el.btnPal.classList.remove("active");
+  el.btnPal.setAttribute("aria-pressed", "false");
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: true });
   trackOnce("/player/event/hw_used/ntsc");
   updateHwSummary();

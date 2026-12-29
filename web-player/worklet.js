@@ -100,12 +100,14 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
             this.ended = false;
           }
           this.playing = Boolean(msg.value);
+          this._sendState();
           this._sendTelemetry();
           break;
         case "seek":
           if (this.player) {
             this.player.seek_row(msg.row | 0);
             this.ended = false;
+            this._sendState();
             this._sendTelemetry();
           }
           break;
@@ -164,6 +166,20 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
     const rowSecs = this._rowSecs();
     const rollNotes = this.player.get_piano_roll_notes();
     this.port.postMessage({ type: "timing", rowSecs, rollNotes }, [rowSecs.buffer, rollNotes.buffer]);
+  }
+
+  _sendState() {
+    if (!this.player) return;
+    this.port.postMessage({
+      type: "state",
+      t: currentTime,
+      seq: this.lastSeq,
+      playing: this.playing,
+      ended: this.ended,
+      row: this.player.get_playhead_row(),
+      totalRows: this.player.get_total_rows(),
+      sec: this.player.get_playhead_sec()
+    });
   }
 
   _sendTelemetry() {
@@ -230,6 +246,7 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
         if (!alive) {
           this.playing = false;
           this.ended = true;
+          this._sendState();
           this._sendTelemetry();
           return true;
         }
@@ -250,6 +267,7 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
               outL.fill(0, off);
               if (outR) outR.fill(0, off);
             }
+            this._sendState();
             this._sendTelemetry();
             return true;
           }
@@ -260,6 +278,7 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
       outL.fill(0);
       if (outR) outR.fill(0);
       this.port.postMessage({ type: "error", message: `Audio engine trap: ${String(err)}`, loadId: 0 });
+      this._sendState();
       this._sendTelemetry();
       return true;
     }

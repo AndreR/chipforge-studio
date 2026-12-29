@@ -63,6 +63,7 @@ if (typeof globalThis.TextEncoder === "undefined") {
       for (let i = 0; i < s.length; i++) {
         let cp = s.codePointAt(i);
         if (cp > 0xFFFF) i++;
+        else if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD; // unpaired UTF-16 surrogate
         if (cp < 0x80) {
           out.push(cp);
         } else if (cp < 0x800) {

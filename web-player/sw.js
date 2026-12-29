@@ -1,6 +1,6 @@
 // Network-first app shell with offline fallback (no skipWaiting/clients.claim to avoid
 // mid-session worklet/WASM deploy skew on already-open tabs).
-const CACHE_NAME = "chipforge-sng-player-v11";
+const CACHE_NAME = "chipforge-sng-player-v12";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -16,7 +16,9 @@ const APP_SHELL = [
   "./demos/chiptune_march.sng",
   "./icons/icon-24.png",
   "./icons/icon-192.png",
-  "./icons/icon-256.png"
+  "./icons/icon-256.png",
+  "./icons/icon-512.png",
+  "./icons/icon-maskable-512.png"
 ];
 
 self.addEventListener("install", (event) => {
