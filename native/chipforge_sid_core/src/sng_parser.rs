@@ -96,6 +96,8 @@ pub struct ParsedSngSong {
     pub st_r: Vec<u8>,
     /// Channel-major flat grid of length `(num_sids * 3) * total_rows`.
     pub rows: Vec<NativeTrackerPreviewRow>,
+    /// Channel-major GT2 pattern ID per row (`0xFF` = none), length `(num_sids * 3) * total_rows`.
+    pub row_patterns: Vec<u8>,
     pub total_rows: usize,
     pub row_times: Vec<f64>,
     pub loop_row: usize,
@@ -532,12 +534,14 @@ pub fn parse_sng(
         data: 0,
     };
     let mut rows = vec![rest_cell; num_ch * total_rows];
+    let mut row_patterns = vec![0xFFu8; num_ch * total_rows];
     for (ch, entries) in decoded_orders.iter().enumerate() {
         let ch_off = ch * total_rows;
         for entry in entries {
             let Some(pat) = body.patterns.get(entry.pattern_id) else {
                 continue;
             };
+            let pat_id = entry.pattern_id.min(0xFE) as u8;
             for rep in 0..entry.repeat_count.max(1) {
                 let base_r = entry.start_row + rep * pat.len();
                 for (pr, &raw_cell) in pat.iter().enumerate() {
@@ -552,6 +556,7 @@ pub fn parse_sng(
                             as u8;
                     }
                     rows[ch_off + dst_r] = cell;
+                    row_patterns[ch_off + dst_r] = pat_id;
                 }
             }
         }
@@ -648,6 +653,7 @@ pub fn parse_sng(
         st_l: body.st_l,
         st_r: body.st_r,
         rows,
+        row_patterns,
         total_rows,
         row_times,
         loop_row,

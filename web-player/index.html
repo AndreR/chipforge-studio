@@ -83,6 +83,13 @@
       <span class="pill pill-dense" id="chip-summary">—</span>
       <div class="voice-chips" id="voice-chips" role="group" aria-label="Voice mute toggles"></div>
       <div class="toolbar-spacer"></div>
+      <div class="stage-toggles" id="stage-toggles" role="group" aria-label="Stage panels">
+        <button id="tog-swap23" class="chip" type="button" aria-pressed="false" title="Swap SID 2 and SID 3 columns (Center in middle)" hidden>SID 2↔3</button>
+        <button id="tog-bus" class="chip active" type="button" aria-pressed="true" title="Toggle SID Bus oscilloscopes">Bus</button>
+        <button id="tog-roll" class="chip active" type="button" aria-pressed="true" title="Toggle VFD Piano Roll">Roll</button>
+        <button id="tog-rta" class="chip active" type="button" aria-pressed="true" title="Toggle Spectrum RTA">RTA</button>
+        <button id="tog-regs" class="chip active" type="button" aria-pressed="true" title="Toggle $D400 live registers">Regs</button>
+      </div>
       <label class="tb-field"><span>Subtune</span>
         <select id="sel-subtune" class="dense" disabled><option value="0">1 / 1</option></select>
       </label>
@@ -113,11 +120,11 @@
 
     <!-- Row 3: VFD telemetry strip -->
     <div class="telemetry" aria-label="Playback telemetry">
-      <div class="tm tm-sync" title="Bar &amp; pattern row (hex)"><span class="tm-l">Sync</span><canvas class="vfd" id="tm-sync" data-w="9" data-h="18" data-text="T001 $000"></canvas></div>
+      <div class="tm tm-sync" title="Bar &amp; pattern row (hex) — pulses on beat / downbeat"><span class="tm-lamp" id="tm-sync-lamp">SYNC</span><canvas class="vfd" id="tm-sync" data-w="9" data-h="18" data-text="T001 $000"></canvas></div>
       <div class="tm tm-tempo tm-clickable" id="tm-tempo-btn" role="button" tabindex="0" title="Click to toggle BPM / GT2 Ticks (TKS)"><span class="tm-l">Tempo</span><canvas class="vfd" id="tm-bpm" data-w="7" data-h="15" data-text="--- BPM"></canvas></div>
       <div class="tm tm-clock"><span class="tm-l">Clock</span><canvas class="vfd" id="tm-clock" data-w="12" data-h="15" data-c="ice" data-text="PAL 1X 50HZ"></canvas></div>
       <div class="tm"><span class="tm-l">Poly</span><canvas class="vfd" id="tm-poly" data-w="3" data-h="15" data-text="0/0"></canvas></div>
-      <div class="tm tm-peak tm-clickable" id="tm-peak-btn" role="button" tabindex="0" title="Click to reset peak hold"><span class="tm-l">Peak</span><canvas class="vfd" id="tm-peak" data-w="5" data-h="15" data-c="amber" data-text="---.-"></canvas><span class="tm-u">dB</span><canvas class="meter" id="tm-peak-meter" width="64" height="10"></canvas></div>
+      <div class="tm tm-peak tm-clickable" id="tm-peak-btn" role="button" tabindex="0" title="Click to reset peak hold"><span class="tm-lamp tm-clip" id="tm-clip-lamp">CLIP</span><span class="tm-l">Peak</span><canvas class="vfd" id="tm-peak" data-w="5" data-h="15" data-c="amber" data-text="---.-"></canvas><span class="tm-u">dB</span><canvas class="meter" id="tm-peak-meter" width="64" height="10"></canvas></div>
       <div class="tm" title="reSID-fp render time per audio second on the audio thread"><span class="tm-l">DSP</span><canvas class="vfd" id="tm-dsp" data-w="2" data-h="15" data-text="--"></canvas><span class="tm-u">%</span></div>
       <div class="tm" title="Display frames per second"><span class="tm-l">FPS</span><canvas class="vfd" id="tm-fps" data-w="3" data-h="15" data-text="--"></canvas></div>
       <div class="tm tm-text"><span class="tm-l">Title</span><canvas class="tm-dot" id="tm-title" data-cols="19" data-c="cyan"></canvas></div>
@@ -151,7 +158,7 @@
           <canvas class="mod-bridges" id="mod-bridges" aria-hidden="true"></canvas>
         </div>
         <div class="bus-grid" id="bus-grid"></div>
-        <div class="bottom-grid">
+        <div class="bottom-grid" id="bottom-grid" data-vis="4">
           <div class="panel scope-panel master-panel">
             <div class="panel-head strip">
               <canvas class="strip-line" data-dot="MASTER OUT" data-c="amber"></canvas>
@@ -159,23 +166,21 @@
             </div>
             <canvas class="scope tube" id="master-scope"></canvas>
           </div>
-          <div class="panel scope-panel roll-panel">
+          <div class="panel scope-panel roll-panel" id="panel-roll">
             <div class="panel-head strip">
               <canvas class="strip-line" id="roll-head"></canvas>
             </div>
             <canvas class="scope tube" id="piano-roll" title="Drag, scroll, or click to seek"></canvas>
           </div>
-          <div class="panel scope-panel spectrum-panel">
+          <div class="panel scope-panel spectrum-panel" id="panel-spectrum">
             <div class="panel-head strip">
-              <canvas class="strip-line" data-dot="SPECTRUM RTA"></canvas>
-              <span class="badge amber-on">55HZ–10KHZ</span>
+              <canvas class="strip-line" data-dot="SPECTRUM RTA" data-ann="55HZ-10KHZ" data-ann-c="amber"></canvas>
             </div>
             <canvas class="scope tube" id="spectrum"></canvas>
           </div>
-          <div class="panel regs-panel">
+          <div class="panel regs-panel" id="panel-regs">
             <div class="panel-head strip">
-              <canvas class="strip-line" data-dot="$D400 REGS"></canvas>
-              <span class="badge">30 HZ</span>
+              <canvas class="strip-line" data-dot="$D400 REGS" data-ann="30 HZ" data-ann-c="ice"></canvas>
             </div>
             <div class="regs" id="regs"></div>
           </div>
@@ -195,7 +200,10 @@
       <div class="timeline" id="timeline">
         <div class="tl-ticks" id="tl-ticks"></div>
         <div class="tl-track">
-          <div class="tl-loop" id="tl-loop"></div>
+          <div class="tl-loop" id="tl-loop">
+            <span class="tl-ab tl-ab-a" id="tl-handle-a" title="Drag to adjust Loop A"></span>
+            <span class="tl-ab tl-ab-b" id="tl-handle-b" title="Drag to adjust Loop B"></span>
+          </div>
           <div class="tl-progress" id="tl-progress"></div>
           <div class="tl-headwrap" id="tl-head"><i class="tl-head"></i></div>
         </div>

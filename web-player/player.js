@@ -90,22 +90,56 @@ function makeVfdCanvas(w, h, color, text = "", cls = "") {
 }
 
 /** Turns a `<canvas class="tm-dot" data-cols data-c>` into a fixed-column 5x7 dot-matrix tube. */
+const marqueeCanvases = [];
+let marqueeActive = false;
+
 function initDot(canvas, text = "") {
   const cols = Number(canvas.dataset.cols || 24);
   canvas._dotCols = cols;
   canvas._dotColor = resolveVfdColor(canvas.dataset.c);
   canvas._dot = new VfdLine(canvas, { h: 14, pitch: 1.25, fixedWidth: true });
+  canvas._dotFull = "";
+  canvas._dotOffset = -1;
+  canvas._dotStartNow = 0;
   canvas.setAttribute("role", "img");
+  marqueeCanvases.push(canvas);
   setDot(canvas, text);
   return canvas;
 }
 
 function setDot(canvas, text) {
   const s = String(text ?? "");
-  if (canvas._dotText === s) return;
-  canvas._dotText = s;
+  if (canvas._dotFull === s) return;
+  canvas._dotFull = s;
+  canvas._dotOffset = 0;
+  canvas._dotStartNow = performance.now();
   canvas.setAttribute("aria-label", s.trim());
-  canvas._dot.set([{ k: "dot", s, n: canvas._dotCols, c: canvas._dotColor, pad: 0 }]);
+  canvas._dot.set([{ k: "dot", s: s.slice(0, canvas._dotCols), n: canvas._dotCols, c: canvas._dotColor, pad: 0 }]);
+  marqueeActive = marqueeCanvases.some((c) => c._dotFull.length > c._dotCols);
+  if (marqueeActive) ensureFrame();
+}
+
+function updateMarquees(now) {
+  if (!marqueeActive) return;
+  for (const canvas of marqueeCanvases) {
+    const full = canvas._dotFull;
+    const cols = canvas._dotCols;
+    if (full.length <= cols) continue;
+    const maxOff = full.length - cols;
+    const holdMs = 1800;
+    const stepMs = 220;
+    const scrollMs = maxOff * stepMs;
+    const cycleMs = holdMs + scrollMs + holdMs;
+    const t = (now - canvas._dotStartNow) % cycleMs;
+    let off = 0;
+    if (t <= holdMs) off = 0;
+    else if (t <= holdMs + scrollMs) off = Math.min(maxOff, Math.floor((t - holdMs) / stepMs));
+    else off = maxOff;
+    if (off !== canvas._dotOffset) {
+      canvas._dotOffset = off;
+      canvas._dot.set([{ k: "dot", s: full.slice(off, off + cols), n: cols, c: canvas._dotColor, pad: 0 }]);
+    }
+  }
 }
 
 /** Creates a flexible-width composite VFD line (14-seg + 5x7 dot-matrix + annunciators). */
@@ -242,6 +276,44 @@ function drawMeter(c, db) {
   }
 }
 
+/** Desktop-style dual VFD bargraphs inside a SID chip card: 16-seg CUTOFF ($00..$FF) + 8-seg RES (0..F). */
+function drawChipBars(c, fc11, res4, active, conflict) {
+  if (!c || !c._w) return;
+  const ctx = beginCanvas(c);
+  const w = c._w;
+  const h = c._h;
+  const gap = 12;
+  const resW = Math.min(84, Math.max(44, Math.round(w * 0.28)));
+  const cutW = Math.max(48, w - resW - gap - 44);
+  const lblFont = "700 8px Cascadia Mono, Consolas, monospace";
+  ctx.font = lblFont;
+  ctx.textBaseline = "middle";
+  const midY = h * 0.5 + 0.5;
+
+  const drawBar = (x0, bw, segs, norm, onCol) => {
+    const segGap = 1.5;
+    const sw = Math.max(2, (bw - segGap * (segs - 1)) / segs);
+    const lit = active ? Math.round(clamp(norm, 0, 1) * segs) : 0;
+    const barY = Math.max(1, Math.floor((h - 7) * 0.5));
+    const barH = Math.min(7, h - 2);
+    for (let i = 0; i < segs; i++) {
+      const sx = x0 + i * (sw + segGap);
+      ctx.fillStyle = i < lit ? onCol : "rgba(61, 214, 198, 0.09)";
+      ctx.fillRect(sx, barY, sw, barH);
+    }
+  };
+
+  ctx.fillStyle = "rgba(92, 142, 154, 0.85)";
+  ctx.fillText("CUT", 0, midY);
+  const cutX = 20;
+  drawBar(cutX, cutW, 16, fc11 / 2047, conflict ? VFD_RED : VFD_CYAN);
+
+  const resLblX = cutX + cutW + gap;
+  ctx.fillStyle = "rgba(92, 142, 154, 0.85)";
+  ctx.fillText("RES", resLblX, midY);
+  drawBar(resLblX + 20, resW, 8, res4 / 15, VFD_AMBER);
+}
+
 /**
  * Rising-edge triggered oscilloscope trace with soft glow and smooth auto-gain.
  * `data[offset .. offset+len)` is chronological; the newest `view` samples after the trigger are shown.
@@ -345,16 +417,23 @@ const el = {
   engine: $("engine-status"),
   chipSummary: $("chip-summary"),
   voiceChips: $("voice-chips"),
+  togSwap23: $("tog-swap23"),
+  togBus: $("tog-bus"),
+  togRoll: $("tog-roll"),
+  togRta: $("tog-rta"),
+  togRegs: $("tog-regs"),
   selSubtune: $("sel-subtune"),
   btnPal: $("btn-pal"),
   btnNtsc: $("btn-ntsc"),
   selMs: $("sel-ms"),
   selStereo: $("sel-stereo"),
+  tmSyncLamp: $("tm-sync-lamp"),
   tmSync: $("tm-sync"),
   tmTempoBtn: $("tm-tempo-btn"),
   tmBpm: $("tm-bpm"),
   tmClock: $("tm-clock"),
   tmPoly: $("tm-poly"),
+  tmClipLamp: $("tm-clip-lamp"),
   tmPeakBtn: $("tm-peak-btn"),
   tmPeak: $("tm-peak"),
   tmPeakMeter: observeCanvas($("tm-peak-meter")),
@@ -371,6 +450,10 @@ const el = {
   voiceGrid: $("voice-grid"),
   modBridges: observeCanvas($("mod-bridges")),
   busGrid: $("bus-grid"),
+  bottomGrid: $("bottom-grid"),
+  panelRoll: $("panel-roll"),
+  panelSpectrum: $("panel-spectrum"),
+  panelRegs: $("panel-regs"),
   masterScope: observeCanvas($("master-scope")),
   masterMeter: observeCanvas($("master-meter")),
   rollHead: $("roll-head"),
@@ -392,6 +475,8 @@ const el = {
   timeline: $("timeline"),
   tlTicks: $("tl-ticks"),
   tlLoop: $("tl-loop"),
+  tlHandleA: $("tl-handle-a"),
+  tlHandleB: $("tl-handle-b"),
   tlProgress: $("tl-progress"),
   tlHead: $("tl-head"),
   seek: $("seek-slider"),
@@ -502,16 +587,45 @@ const chipIs6581 = [false, false, false];
 let isNtsc = false;
 let ntscUserOverride = false;
 let showRawTempo = false;
+let showBusPanel = true;
+let showRollPanel = true;
+let showRtaPanel = true;
+let showRegsPanel = true;
+let swapSid23 = false;
 let mobileTab = "mix";
 const mobileMq = window.matchMedia("(max-width: 760px)");
 const activeMobileTab = () => (mobileMq.matches ? mobileTab : null);
+
+function applyStagePanelVisibility() {
+  el.busGrid.hidden = !showBusPanel;
+  el.panelRoll.hidden = !showRollPanel;
+  el.panelSpectrum.hidden = !showRtaPanel;
+  el.panelRegs.hidden = !showRegsPanel;
+  const vis = 1 + (showRollPanel ? 1 : 0) + (showRtaPanel ? 1 : 0) + (showRegsPanel ? 1 : 0);
+  el.bottomGrid.dataset.vis = String(vis);
+  el.live.dataset.swap23 = String(swapSid23 && (currentMeta?.numSids || 0) === 3);
+  const syncBtn = (btn, on) => {
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  };
+  syncBtn(el.togBus, showBusPanel);
+  syncBtn(el.togRoll, showRollPanel);
+  syncBtn(el.togRta, showRtaPanel);
+  syncBtn(el.togRegs, showRegsPanel);
+  syncBtn(el.togSwap23, swapSid23);
+  lastModBridgeKey = "";
+  needsRedraw = true;
+  rollDirty = true;
+  analyserTail = Math.max(analyserTail, 2);
+  ensureFrame();
+}
 
 function ensureFrame() {
   if (!rafId) rafId = requestAnimationFrame(frame);
 }
 
 function recycleTelemetry(msg) {
-  if (!workletNode || !msg || !msg.regs?.buffer?.byteLength) return;
+  if (!workletNode || !msg || !msg.regs?.buffer?.byteLength || !msg.pats?.buffer?.byteLength) return;
   try {
     workletNode.port.postMessage(
       {
@@ -520,9 +634,10 @@ function recycleTelemetry(msg) {
         scopes: msg.scopes,
         buses: msg.buses,
         cutoffHz: msg.cutoffHz,
-        insts: msg.insts
+        insts: msg.insts,
+        pats: msg.pats
       },
-      [msg.regs.buffer, msg.scopes.buffer, msg.buses.buffer, msg.cutoffHz.buffer, msg.insts.buffer]
+      [msg.regs.buffer, msg.scopes.buffer, msg.buses.buffer, msg.cutoffHz.buffer, msg.insts.buffer, msg.pats.buffer]
     );
   } catch { /* ignore if port closed or buffer detached */ }
 }
@@ -769,12 +884,18 @@ function frameHz() {
 function updateSyncDisplay(row) {
   if (!currentMeta) {
     setVfd(el.tmSync, "T001 $000");
+    el.tmSyncLamp.classList.remove("bar", "beat");
     return;
   }
   const barRows = Math.max(1, currentMeta.barRows || 16);
+  const beatRows = barRows === 12 ? 3 : 4;
   const r = Math.max(0, row | 0);
   const bar = Math.floor(r / barRows) + 1;
   setVfd(el.tmSync, `T${String(bar).padStart(3, "0")} $${hex(r, 3)}`);
+  const isBar = playing && (r % barRows) === 0;
+  const isBeat = playing && !isBar && (r % beatRows) === 0;
+  el.tmSyncLamp.classList.toggle("bar", isBar);
+  el.tmSyncLamp.classList.toggle("beat", isBeat);
 }
 
 function updateTempoDisplay() {
@@ -855,13 +976,6 @@ function makeSeg(labels, activeIdx, onPick) {
   return seg;
 }
 
-function makeBadge(text) {
-  const b = document.createElement("span");
-  b.className = "badge";
-  b.textContent = text;
-  return b;
-}
-
 const HEAD_H = 22;
 const ann = (s, on, c) => ({ k: "ann", s, on, c });
 const lbl = (s, c) => ({ k: "lbl", s, c });
@@ -870,9 +984,11 @@ const seg = (s, n, c) => ({ k: "seg", s, n, c });
 function rebuildStage(numSids) {
   document.documentElement.style.setProperty("--chips", String(numSids));
   el.live.dataset.chips = String(numSids);
+  el.togSwap23.hidden = numSids !== 3;
+  if (numSids !== 3) swapSid23 = false;
   for (const ui of voiceUi) { canvasObserver.unobserve(ui.canvas); ui.line.destroy(); }
   for (const ui of busUi) { canvasObserver.unobserve(ui.canvas); canvasObserver.unobserve(ui.meter); ui.title.destroy(); }
-  for (const ui of chipUi) { canvasObserver.unobserve(ui.meter); ui.filter.destroy(); ui.fields.destroy(); }
+  for (const ui of chipUi) { canvasObserver.unobserve(ui.meter); canvasObserver.unobserve(ui.bars); ui.filter.destroy(); ui.fields.destroy(); }
   for (const lines of regUi) for (const l of lines) l.destroy();
 
   // Chip filter cards (desktop strip-header style)
@@ -881,6 +997,7 @@ function rebuildStage(numSids) {
   for (let c = 0; c < numSids; c++) {
     const card = document.createElement("div");
     card.className = "panel chip-card";
+    card.dataset.chip = String(c);
     const top = document.createElement("div");
     top.className = "chip-top";
     const title = makeVfdCanvas(4, 18, null, `SID${c + 1}`);
@@ -898,6 +1015,7 @@ function rebuildStage(numSids) {
     top.append(title, segCtl, addr, filter.canvas);
 
     const fields = makeVfdLine(18, "chip-fields", { segH: 11 });
+    const bars = observeCanvas(Object.assign(document.createElement("canvas"), { className: "chip-bars" }));
     const meterRow = document.createElement("div");
     meterRow.className = "chip-meter-row";
     const ml = document.createElement("span");
@@ -906,9 +1024,9 @@ function rebuildStage(numSids) {
     const meter = observeCanvas(Object.assign(document.createElement("canvas"), { className: "meter chip-meter" }));
     meterRow.append(ml, meter);
 
-    card.append(top, fields.canvas, meterRow);
+    card.append(top, fields.canvas, bars, meterRow);
     el.chipRow.append(card);
-    chipUi.push({ filter, fields, meter });
+    chipUi.push({ filter, fields, bars, meter });
   }
 
   // Voice chips + scope cards with a desktop-style VFD strip header
@@ -922,12 +1040,15 @@ function rebuildStage(numSids) {
     chip.className = "vchip on";
     chip.style.setProperty("--vc", color);
     chip.textContent = `V${v + 1}`;
-    chip.title = `Voice ${v + 1} (SID ${Math.floor(v / 3) + 1}) — click: mute, Shift+click: solo`;
+    chip.title = `Voice ${v + 1} (SID ${Math.floor(v / 3) + 1}) — click: mute, right-click / Shift+click: solo`;
     chip.onclick = (e) => (e.shiftKey ? toggleSolo(v) : toggleMute(v));
+    chip.addEventListener("contextmenu", (e) => { e.preventDefault(); toggleSolo(v); });
     el.voiceChips.append(chip);
 
     const card = document.createElement("div");
     card.className = "voice-card";
+    card.dataset.chip = String(Math.floor(v / 3));
+    card.dataset.vrow = String(v % 3);
     card.style.setProperty("--vc", color);
     const head = document.createElement("div");
     head.className = "voice-head strip";
@@ -947,11 +1068,12 @@ function rebuildStage(numSids) {
     const canvas = observeCanvas(Object.assign(document.createElement("canvas"), {
       className: "scope tube",
       tabIndex: 0,
-      title: `Voice ${v + 1} — click: mute, Shift+click: solo`
+      title: `Voice ${v + 1} — click: mute, right-click / Shift+click: solo`
     }));
     canvas.setAttribute("role", "button");
-    canvas.setAttribute("aria-label", `Toggle mute for voice ${v + 1} (Shift+click or Shift+Enter for solo)`);
+    canvas.setAttribute("aria-label", `Toggle mute for voice ${v + 1} (right-click or Shift+click for solo)`);
     canvas.onclick = (e) => (e.shiftKey ? toggleSolo(v) : toggleMute(v));
+    canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); toggleSolo(v); });
     canvas.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -965,23 +1087,26 @@ function rebuildStage(numSids) {
   }
   lastModBridgeKey = "";
 
-  // Chip bus scopes
+  // Chip bus scopes (POST-FLT rendered as native VFD annunciator inside the VfdLine)
   el.busGrid.innerHTML = "";
   busUi = [];
   for (let c = 0; c < numSids; c++) {
     const panel = document.createElement("div");
     panel.className = "panel scope-panel bus-card";
+    panel.dataset.chip = String(c);
     const head = document.createElement("div");
     head.className = "panel-head strip";
     const title = makeVfdLine(20, "strip-line", { pitch: 1.7 });
-    title.set([{ k: "dot", s: `SID ${c + 1} BUS`, n: 0, c: VFD_CYAN }]);
-    title.canvas.setAttribute("aria-label", `SID ${c + 1} BUS`);
-    const pf = makeBadge("POST-FLT");
-    pf.classList.add("amber-on");
+    title.set([
+      { k: "dot", s: `SID ${c + 1} BUS`, n: 0, c: VFD_CYAN },
+      { k: "flex" },
+      ann("POST-FLT", true, VFD_AMBER)
+    ]);
+    title.canvas.setAttribute("aria-label", `SID ${c + 1} BUS POST-FLT`);
     const meter = observeCanvas(Object.assign(document.createElement("canvas"), { className: "meter" }));
     meter.style.width = "96px";
     meter.style.height = "10px";
-    head.append(title.canvas, pf, meter);
+    head.append(title.canvas, meter);
     const canvas = observeCanvas(Object.assign(document.createElement("canvas"), { className: "scope tube" }));
     panel.append(head, canvas);
     el.busGrid.append(panel);
@@ -996,6 +1121,7 @@ function rebuildStage(numSids) {
   for (let c = 0; c < numSids; c++) {
     const box = document.createElement("div");
     box.className = "reg-chip";
+    box.dataset.chip = String(c);
     const lines = [];
     for (let v = 0; v < 4; v++) {
       const line = makeVfdLine(regH, "reg-line", { segH: regSegH });
@@ -1008,6 +1134,7 @@ function rebuildStage(numSids) {
 
   syncMuteUi();
   updateHwSummary();
+  applyStagePanelVisibility();
 }
 
 // ---------- telemetry rendering ----------
@@ -1158,8 +1285,8 @@ function renderTelemetry(t) {
   const mTab = activeMobileTab();
   const drawVoices = !mTab || mTab === "voices";
   const drawChips = !mTab || mTab === "hw";
-  const drawBuses = !mTab || mTab === "mix";
-  const drawRegs = !mTab || mTab === "hw";
+  const drawBuses = (!mTab && showBusPanel) || mTab === "mix";
+  const drawRegs = (!mTab && showRegsPanel) || mTab === "hw";
   let gated = 0;
 
   // Compute per-chip SID hardware Ringmod (0x04 on TRI-capable carrier) & Hard-Sync (0x02) bridges:
@@ -1229,15 +1356,21 @@ function renderTelemetry(t) {
 
     const hdrCol = ui.muted ? VFD_AMBER : VFD_CYAN;
     const noteCol = ui.muted ? VFD_AMBER : (gate || isModOnly ? VFD_CYAN : "rgba(70, 250, 224, 0.52)");
+    const pat = t.pats ? t.pats[v] : 0xFF;
     const parts = [
       ann(`V${v + 1}`, gate || isModOnly, hdrCol),
       { k: "gap", w: compact ? 2 : 3 },
-      { k: "seg", s: note, n: 3, c: noteCol },
+      { k: "seg", s: note, n: 3, c: noteCol }
+    ];
+    if (wide) {
+      parts.push(lbl("PAT"), seg(pat < 0xFF ? hex(pat, 2) : "--", 2, VFD_CYAN));
+    }
+    parts.push(
       lbl("INS"),
       seg(ins ? hex(ins, 2) : "--", 2, VFD_AMBER),
       { k: "dot", s: name, n: 0, c: hdrCol },
       { k: "flex" }
-    ];
+    );
     if (pwText) {
       parts.push({ k: "dot", s: pwText, n: pwText.length, c: VFD_AMBER }, { k: "gap", w: 5 });
     }
@@ -1268,11 +1401,27 @@ function renderTelemetry(t) {
         const resRoute = regs[o + 23];
         const modeVol = regs[o + 24];
         const label = filterLabel(modeVol, resRoute);
-        const fText = label === "FILTER BYPASS" ? label : `${label} ~${fmtHz(t.cutoffHz[c])}`;
-        ui.filter.set([{ k: "dot", s: fText, n: 0, c: label === "FILTER BYPASS" ? VFD_CYAN : VFD_AMBER }]);
-        ui.filter.canvas.setAttribute("aria-label", fText);
+        const filterActive = label !== "FILTER BYPASS";
+        // Shared-filter conflict: >=2 active gated voices with distinct instruments routed through one SID filter
+        let routedInstA = 0;
+        let conflict = false;
+        if (filterActive) {
+          for (let lv = 0; lv < 3; lv++) {
+            if ((resRoute & (1 << lv)) === 0) continue;
+            const gv = c * 3 + lv;
+            if ((regs[o + lv * 7 + 4] & 1) === 0) continue;
+            const instId = t.insts[gv] || 0;
+            if (!instId) continue;
+            if (routedInstA === 0) routedInstA = instId;
+            else if (routedInstA !== instId) { conflict = true; break; }
+          }
+        }
+        const fText = !filterActive ? label : `${label} ~${fmtHz(t.cutoffHz[c])}`;
+        const fCol = conflict ? VFD_RED : (filterActive ? VFD_AMBER : VFD_CYAN);
+        ui.filter.set([{ k: "dot", s: fText, n: 0, c: fCol }]);
+        ui.filter.canvas.setAttribute("aria-label", conflict ? `${fText} filter conflict` : fText);
         const fieldParts = [
-          lbl("CUT"), seg(hex(fc, 3), 3, VFD_CYAN),
+          lbl("CUT"), seg(hex(fc, 3), 3, conflict ? VFD_RED : VFD_CYAN),
           lbl("RES"), seg(hex(resRoute >> 4, 1), 1, VFD_AMBER),
           lbl("VOL"), seg(hex(modeVol & 15, 1), 1, VFD_AMBER),
           lbl("MODE"), ann("LP", (modeVol & 0x10) !== 0, VFD_AMBER), ann("BP", (modeVol & 0x20) !== 0, VFD_AMBER), ann("HP", (modeVol & 0x40) !== 0, VFD_AMBER)
@@ -1283,7 +1432,9 @@ function renderTelemetry(t) {
           lbl("ROUTE"), ann("V1", (resRoute & 1) !== 0, VFD_CYAN), ann("V2", (resRoute & 2) !== 0, VFD_CYAN), ann("V3", (resRoute & 4) !== 0, VFD_CYAN)
         );
         if (!ui.fields.w || ui.fields.w >= 395) fieldParts.push(ann("EXT", (resRoute & 8) !== 0, VFD_CYAN));
+        if (conflict || !ui.fields.w || ui.fields.w >= 435) fieldParts.push({ k: "gap", w: 3 }, ann("CONF", conflict, VFD_RED));
         ui.fields.set(fieldParts);
+        drawChipBars(ui.bars, fc, resRoute >> 4, filterActive, conflict);
       }
 
       // Bus level: peak of the most recent ~1/30 s of post-filter chip output.
@@ -1663,7 +1814,9 @@ function drawAnalyser() {
   const db = ampToDb(pk);
   drawMeter(el.tmPeakMeter, db);
   peakHoldDb = Number.isFinite(peakHoldDb) ? Math.max(db, peakHoldDb - 1.2) : db;
-  const peakCol = peakHoldDb >= -0.35 ? VFD_RED : VFD_AMBER;
+  const clipping = db >= -0.35 || peakHoldDb >= -0.35;
+  el.tmClipLamp.classList.toggle("on", clipping);
+  const peakCol = clipping ? VFD_RED : VFD_AMBER;
   setVfd(el.tmPeak, peakHoldDb <= -99 ? "---.-" : peakHoldDb.toFixed(1), peakCol);
 
   const mTab = activeMobileTab();
@@ -1671,8 +1824,9 @@ function drawAnalyser() {
 
   drawScope(el.masterScope, anaTime, 0, n, Math.min(n, scopeView), MASTER_COLOR, masterState, false);
   drawMeter(el.masterMeter, db);
+  if (!mTab && !showRtaPanel) return;
 
-  // Spectrum RTA: desktop-style chunky VFD segmented equalizer (55 Hz–10 kHz, Cyan -> Amber -> Red + peak-hold).
+  // Spectrum RTA: desktop-style chunky VFD segmented equalizer (55 Hz–10 kHz, up to 32 bands, Cyan -> Amber -> Red + peak-hold).
   const c = el.spectrum;
   if (!c._w) return;
   analyser.getFloatFrequencyData(anaFreq);
@@ -1684,9 +1838,9 @@ function drawAnalyser() {
   const plotBottom = h - 14;
   const plotW = Math.max(16, w - padX * 2);
   const plotH = Math.max(20, plotBottom - plotTop);
-  const cols = plotW >= 260 ? 24 : 16;
+  const cols = plotW >= 340 ? 32 : plotW >= 220 ? 24 : 16;
   const rows = clamp(Math.floor(plotH / 9), 7, 14);
-  const colGap = cols >= 24 ? 2.5 : 3;
+  const colGap = cols >= 32 ? 2 : cols >= 24 ? 2.5 : 3;
   const colW = Math.max(4, (plotW - colGap * (cols - 1)) / cols);
   const segGap = 2;
   const segH = Math.max(3, (plotH - segGap * (rows - 1)) / rows);
@@ -1837,7 +1991,7 @@ function renderTransport(outT, frameDt) {
   if (playing && !scrubbing) syncMediaSessionPosition(smoothPlaySec, false);
 
   const mTab = activeMobileTab();
-  if ((!mTab || mTab === "mix") && (playing || rollDirty || scrubbing || el.pianoRoll._dirty)) {
+  if (((!mTab && showRollPanel) || mTab === "mix") && (playing || rollDirty || scrubbing || el.pianoRoll._dirty)) {
     el.pianoRoll._dirty = false;
     drawPianoRoll(smoothPlaySec);
   }
@@ -1902,9 +2056,11 @@ function frame(now) {
     const frameDt = lastFrameNow ? clamp((now - lastFrameNow) / 1000, 0, 0.05) : 0;
     renderTransport(outT, frameDt);
   }
+  if (marqueeActive) updateMarquees(now);
   lastFrameNow = now;
   const keepRunning =
     playing ||
+    marqueeActive ||
     analyserTail > 0 ||
     needsRedraw ||
     rollDirty ||
@@ -2240,6 +2396,8 @@ function applyPlayingUi() {
   if (playing) {
     analyserTail = 30;
     ensureFrame();
+  } else {
+    el.tmSyncLamp.classList.remove("bar", "beat");
   }
   if (currentMeta && el.engine.dataset.state !== "error") setStatus(playing ? "ok" : "idle", playing ? "Playing" : "Paused");
   syncMediaSessionPlayback();
@@ -2881,15 +3039,69 @@ el.tmTempoBtn.addEventListener("keydown", (e) => {
 });
 el.tmPeakBtn.onclick = () => {
   peakHoldDb = -120;
+  el.tmClipLamp.classList.remove("on");
   setVfd(el.tmPeak, "---.-", VFD_AMBER);
 };
 el.tmPeakBtn.addEventListener("keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") {
     e.preventDefault();
     peakHoldDb = -120;
+    el.tmClipLamp.classList.remove("on");
     setVfd(el.tmPeak, "---.-", VFD_AMBER);
   }
 });
+el.togBus.onclick = () => { showBusPanel = !showBusPanel; applyStagePanelVisibility(); };
+el.togRoll.onclick = () => { showRollPanel = !showRollPanel; applyStagePanelVisibility(); };
+el.togRta.onclick = () => { showRtaPanel = !showRtaPanel; applyStagePanelVisibility(); };
+el.togRegs.onclick = () => { showRegsPanel = !showRegsPanel; applyStagePanelVisibility(); };
+el.togSwap23.onclick = () => { swapSid23 = !swapSid23; applyStagePanelVisibility(); };
+
+// Draggable A/B loop boundary handles on the timeline
+function bindLoopHandle(handle, isStart) {
+  let ptrId = -1;
+  const applyAtX = (clientX) => {
+    if (!currentMeta) return;
+    const r = el.timeline.getBoundingClientRect();
+    const dur = durationSec();
+    if (!(dur > 0) || r.width < 10) return;
+    const sec = clamp((clientX - r.left) / r.width, 0, 1) * dur;
+    const total = currentMeta.totalRows || 1;
+    const row = clamp(rowAtSec(sec), 0, total);
+    if (isStart) {
+      const end = loopEndRow();
+      loopA = clamp(row, 0, Math.max(0, end - 1));
+    } else {
+      loopB = clamp(Math.max(row, loopA + 1), loopA + 1, total);
+    }
+    loopEnabled = true;
+    trackOnce("/player/event/hw_used/loop_ab");
+    updateLoopUi();
+  };
+  handle.addEventListener("pointerdown", (e) => {
+    if (!currentMeta || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ptrId = e.pointerId;
+    handle.classList.add("dragging");
+    try { handle.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    applyAtX(e.clientX);
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== ptrId) return;
+    e.preventDefault();
+    applyAtX(e.clientX);
+  });
+  const endDrag = (e) => {
+    if (e.pointerId !== ptrId) return;
+    ptrId = -1;
+    handle.classList.remove("dragging");
+    try { handle.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+}
+bindLoopHandle(el.tlHandleA, true);
+bindLoopHandle(el.tlHandleB, false);
 function cancelRollScrub() {
   if (rollSeekThrottleTimer) { clearTimeout(rollSeekThrottleTimer); rollSeekThrottleTimer = 0; }
   if (rollWheelSettleTimer) { clearTimeout(rollWheelSettleTimer); rollWheelSettleTimer = 0; }
@@ -3018,8 +3230,12 @@ document.querySelectorAll("canvas.strip-line").forEach((n) => {
     updateRollHead();
   } else {
     const text = n.dataset.dot || "";
-    line.set([{ k: "dot", s: text, n: 0, c: n.dataset.c === "amber" ? VFD_AMBER : VFD_CYAN }]);
-    n.setAttribute("aria-label", text);
+    const parts = [{ k: "dot", s: text, n: 0, c: n.dataset.c === "amber" ? VFD_AMBER : VFD_CYAN }];
+    if (n.dataset.ann) {
+      parts.push({ k: "flex" }, ann(n.dataset.ann, true, resolveVfdColor(n.dataset.annC)));
+    }
+    line.set(parts);
+    n.setAttribute("aria-label", n.dataset.ann ? `${text} ${n.dataset.ann}` : text);
   }
 });
 if ("wakeLock" in navigator) {

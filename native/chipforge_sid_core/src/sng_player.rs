@@ -965,6 +965,22 @@ impl SngPlayer {
             .map_or(0, |chip| chip.channels[voice_idx % 3].active_inst)
     }
 
+    /// Currently active GT2 pattern ID (`0xFF` = none) for global voice `voice_idx` at `cur_row`.
+    pub fn voice_pattern_id(&self, voice_idx: usize) -> u8 {
+        let Some(song) = self.song.as_ref() else {
+            return 0xFF;
+        };
+        let n_ch = song.num_sids * 3;
+        if voice_idx >= n_ch || song.total_rows == 0 {
+            return 0xFF;
+        }
+        let r = self.cur_row.min(song.total_rows - 1);
+        song.row_patterns
+            .get(voice_idx * song.total_rows + r)
+            .copied()
+            .unwrap_or(0xFF)
+    }
+
     /// Physical filter cutoff in Hz derived from the live 11-bit `$D415/$D416` register value
     /// and the selected chip model curve.
     pub fn chip_cutoff_hz(&self, chip_idx: usize) -> f64 {
@@ -1305,6 +1321,8 @@ mod tests {
         let song = player.song().expect("song loaded");
         assert_eq!(song.instrument_names.len(), song.instruments.len());
         assert!(player.voice_active_inst(0) as usize <= song.instruments.len());
+        assert_ne!(player.voice_pattern_id(0), 0xFF, "voice 0 should report active pattern ID");
+        assert_eq!(player.voice_pattern_id(8), 0xFF, "out-of-range voice should report 0xFF");
         assert!(player.chip_cutoff_hz(0).is_finite());
 
         let mut secs = vec![0.0f32; player.total_rows() + 1];

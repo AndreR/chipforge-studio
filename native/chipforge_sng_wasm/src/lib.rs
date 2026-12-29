@@ -141,6 +141,13 @@ impl WasmSngPlayer {
         }
     }
 
+    /// Writes the active GT2 pattern ID (`0xFF` = none) of each voice into `out`.
+    pub fn get_voice_pats(&self, out: &mut [u8]) {
+        for (v, dst) in out.iter_mut().enumerate() {
+            *dst = self.inner.voice_pattern_id(v);
+        }
+    }
+
     /// Live filter cutoff in Hz for `chip_idx` (model-specific curve).
     pub fn get_chip_cutoff_hz(&self, chip_idx: usize) -> f64 {
         self.inner.chip_cutoff_hz(chip_idx)

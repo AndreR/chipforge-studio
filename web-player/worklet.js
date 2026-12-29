@@ -33,7 +33,8 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
         scopes: new Float32Array(MAX_VOICES * this.scopeLen),
         buses: new Float32Array(MAX_CHIPS * this.scopeLen),
         cutoffHz: new Float32Array(MAX_CHIPS),
-        insts: new Uint8Array(MAX_VOICES)
+        insts: new Uint8Array(MAX_VOICES),
+        pats: new Uint8Array(MAX_VOICES)
       });
     }
     this.telemetryAccum = 0;
@@ -60,6 +61,7 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
             msg.buses instanceof Float32Array &&
             msg.cutoffHz instanceof Float32Array &&
             msg.insts instanceof Uint8Array &&
+            msg.pats instanceof Uint8Array &&
             this.telemetryPool.length < TELEMETRY_POOL_SIZE
           ) {
             this.telemetryPool.push({
@@ -67,7 +69,8 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
               scopes: msg.scopes,
               buses: msg.buses,
               cutoffHz: msg.cutoffHz,
-              insts: msg.insts
+              insts: msg.insts,
+              pats: msg.pats
             });
           }
           break;
@@ -189,7 +192,7 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
     const numSids = Math.min(MAX_CHIPS, this.player.get_num_sids());
     const numVoices = numSids * 3;
     const len = this.scopeLen;
-    const { regs, scopes, buses, cutoffHz, insts } = pkt;
+    const { regs, scopes, buses, cutoffHz, insts, pats } = pkt;
     for (let c = 0; c < numSids; c++) {
       this.player.get_chip_regs(c, this.chipRegView);
       regs.set(this.chipRegView, c * REGS_PER_CHIP);
@@ -202,6 +205,7 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
       scopes.set(this.scopeTmp, v * len);
     }
     this.player.get_voice_insts(insts);
+    this.player.get_voice_pats(pats);
     this.port.postMessage(
       {
         type: "telemetry",
@@ -218,9 +222,10 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
         scopes,
         buses,
         cutoffHz,
-        insts
+        insts,
+        pats
       },
-      [regs.buffer, scopes.buffer, buses.buffer, cutoffHz.buffer, insts.buffer]
+      [regs.buffer, scopes.buffer, buses.buffer, cutoffHz.buffer, insts.buffer, pats.buffer]
     );
   }
 
