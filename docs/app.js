@@ -260,8 +260,30 @@
     });
   }
 
+  function setupAnalytics() {
+    const endpoint = "https://vonblankenburg.goatcounter.com/count";
+    if (navigator.doNotTrack === "1") return;
+    const send = (path, isEvent = false) => {
+      try {
+        const q = isEvent ? `?p=${encodeURIComponent(path)}&e=true` : `?p=${encodeURIComponent(path)}`;
+        fetch(`${endpoint}${q}`, { method: "GET", mode: "no-cors", keepalive: true }).catch(() => {});
+      } catch {
+        // Analytics must never break page interactions.
+      }
+    };
+    send("/");
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest?.("a[href]");
+      if (!a) return;
+      const href = a.getAttribute("href") || "";
+      if (href === "./player/" || href === "player/") send("/event/home_player_clicked", true);
+      else if (/github\.com\/AndreR\/chipforge-studio\/releases\/download\//i.test(href)) send("/event/home_download_clicked", true);
+    });
+  }
+
   setupTabs();
   setupTutorials();
   setupCopyCli();
   hydrateReleases();
+  setupAnalytics();
 })();
