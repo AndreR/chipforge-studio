@@ -1402,6 +1402,8 @@ public static partial class ChannelAllocator
                         {
                             if (primaryPref.Contains(altC) || spillPref.Contains(altC))
                                 continue;
+                            if (numSids >= 3 && evHitsCh7Drum && affSh3a is null && altC == 8)
+                                continue;
                             if (altC == percReservedCh || chBusy[altC] || chReleaseEnd[altC] > r
                                 || IsPitchDoubledOnOther(altC) || !FilterRoutingOk(prefCh, altC))
                                 continue;

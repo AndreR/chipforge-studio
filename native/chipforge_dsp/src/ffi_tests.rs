@@ -4717,4 +4717,148 @@ mod tests {
             / (n_2v - (0.70 * sr_d as f32) as usize).max(1) as f32).sqrt();
         assert!(tail_rms_2v > 1e-3, "Expected audible crash tail after 0.70s in exact 2v render, got {tail_rms_2v}");
     }
+
+    #[test]
+    fn test_sf2_probe_ffi_rejects_invalid_non_zero_pointers() {
+        let mut out = [0.0f32; 256];
+        let unaligned_i32 = (1usize as *const i32).wrapping_add(0);
+        let unaligned_layer = (1usize as *const crate::sf2_synth::Sf2MixLayer).wrapping_add(0);
+
+        let n_null_probe = unsafe {
+            chipforge_render_sf2_probe(
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                60,
+                0.05,
+                0.08,
+                8000,
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(n_null_probe, 0);
+
+        let n_unaligned_vel = unsafe {
+            chipforge_render_sf2_probe_vel(
+                std::ptr::null(),
+                unaligned_i32,
+                1,
+                60,
+                0.05,
+                0.08,
+                8000,
+                0,
+                96,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(n_unaligned_vel, 0);
+
+        let n_null_combo = unsafe {
+            chipforge_render_sf2_combo_probe(
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                60,
+                0.05,
+                0.08,
+                8000,
+                96,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(n_null_combo, 0);
+
+        let n_unaligned_combo = unsafe {
+            chipforge_render_sf2_combo_probe(
+                std::ptr::null(),
+                unaligned_layer,
+                1,
+                60,
+                0.05,
+                0.08,
+                8000,
+                96,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(n_unaligned_combo, 0);
+
+        // Zero count with null pointer stays valid
+        let n_zero_count = unsafe {
+            chipforge_render_sf2_probe(
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                60,
+                0.02,
+                0.03,
+                8000,
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert!(n_zero_count > 0);
+    }
+
+    #[test]
+    fn test_48k_polish_accepts_zero_loss_and_respects_multispeed() {
+        let sr = 48_000u32;
+        let multispeed = 4i32;
+        let renderer = FastGt2SidRenderer::new(sr, false, multispeed);
+        let mut seed_g = SidGenome::default();
+        seed_g.ad = 0x09;
+        seed_g.sr = 0xA8;
+        seed_g.wt_len = 1;
+        seed_g.wt_wave[0] = 0x41;
+        seed_g.wt_note[0] = 0x00;
+
+        let mut opts = SearchOptions::default();
+        opts.enable_48k_polish = 1;
+        opts.enable_coord_polish = 0;
+        let aa_decim = opts.enable_aa_decimation != 0;
+
+        let (ref_wav, ref_ep, ref_rp) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &seed_g, 60, 0.25, 1.0, 1, None, true, aa_decim, None, None,
+        );
+        let samples = [NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.25,
+            velocity_dyn: 1.0,
+        }];
+        let trimmed_refs = [(ref_wav.as_slice(), 0.25f64)];
+        let ref_feats = vec![crate::loss::compute_audio_features_with_peak(
+            &ref_wav,
+            sr,
+            60,
+            Some(0.25),
+            ref_ep,
+            Some(ref_rp),
+            0,
+        )];
+
+        let (init_l, best_l, _best_g) = crate::autotune::optimize_instrument_sa_with_48k_polish(
+            &trimmed_refs,
+            &samples,
+            &ref_feats,
+            &seed_g,
+            None,
+            4,
+            12345,
+            1,
+            sr,
+            false,
+            multispeed,
+            0.0,
+            &opts,
+        );
+        assert!(init_l.is_finite() && init_l < 1e-4, "expected ~0.0 self loss, got {init_l}");
+        assert!(best_l.is_finite() && best_l < 1e-4, "expected ~0.0 best loss (not INF), got {best_l}");
+    }
 }

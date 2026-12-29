@@ -4447,7 +4447,7 @@ pub(crate) fn refine_instrument_variants_with_48k_polish(
             )
         };
         let raw_dry_l = rescore(dry_g, None, 1);
-        res.dry_1v_loss = if raw_dry_l.is_finite() && raw_dry_l > 0.0 {
+        res.dry_1v_loss = if raw_dry_l.is_finite() && raw_dry_l >= 0.0 {
             raw_dry_l
         } else {
             f32::INFINITY
@@ -4459,7 +4459,7 @@ pub(crate) fn refine_instrument_variants_with_48k_polish(
                 1,
             );
             if !res.filtered_1v_loss.is_finite()
-                || res.filtered_1v_loss <= 0.0
+                || res.filtered_1v_loss < 0.0
                 || res.filtered_1v_loss >= res.dry_1v_loss
             {
                 res.has_filtered_1v = 0;
@@ -4478,7 +4478,7 @@ pub(crate) fn refine_instrument_variants_with_48k_polish(
         if res.has_2v != 0 {
             let vm2 = if res.v2_is_ringmod != 0 { 1 } else { 2 };
             res.v2_loss = rescore(&res.v2_genome, active_filter_opt(&res.v2_filter), vm2);
-            if !res.v2_loss.is_finite() || res.v2_loss <= 0.0 || res.v2_loss >= best_1v_full {
+            if !res.v2_loss.is_finite() || res.v2_loss < 0.0 || res.v2_loss >= best_1v_full {
                 res.has_2v = 0;
                 res.v2_loss = best_1v_full;
             }
@@ -4488,7 +4488,7 @@ pub(crate) fn refine_instrument_variants_with_48k_polish(
         let best_2v_full = best_1v_full.min(res.v2_loss);
         if res.has_3v != 0 {
             res.v3_loss = rescore(&res.v3_genome, active_filter_opt(&res.v3_filter), 3);
-            if !res.v3_loss.is_finite() || res.v3_loss <= 0.0 || res.v3_loss >= best_2v_full {
+            if !res.v3_loss.is_finite() || res.v3_loss < 0.0 || res.v3_loss >= best_2v_full {
                 res.has_3v = 0;
                 res.v3_loss = best_2v_full;
             }
@@ -4566,6 +4566,6 @@ pub(crate) fn refine_filtered_1v_with_48k_polish(
             search_opts,
         )
     };
-    (has_f && fl.is_finite() && fl > 0.0, fg, ff, fl)
+    (has_f && fl.is_finite() && fl >= 0.0, fg, ff, fl)
 }
 

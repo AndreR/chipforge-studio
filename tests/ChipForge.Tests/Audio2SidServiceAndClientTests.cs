@@ -6,6 +6,10 @@ using ChipForge.Core.Audio2Sid;
 
 namespace ChipForge.Tests;
 
+[CollectionDefinition("Audio2SidEnv", DisableParallelization = true)]
+public sealed class Audio2SidEnvCollection { }
+
+[Collection("Audio2SidEnv")]
 public sealed class Audio2SidServiceAndClientTests : IDisposable
 {
     private readonly string _tempDir;
@@ -67,13 +71,13 @@ public sealed class Audio2SidServiceAndClientTests : IDisposable
         Assert.True(File.Exists(resolvedRepoScript));
         Assert.EndsWith("audio2sid_proto.py", resolvedRepoScript, StringComparison.OrdinalIgnoreCase);
 
-        // Env-var fallback resolution via AUDIO2SID_PYTHON when .venv-audio2sid is not present
+        // Env-var fallback resolution via AUDIO2SID_PYTHON without .venv-audio2sid shadowing
         string? prevPy = Environment.GetEnvironmentVariable("AUDIO2SID_PYTHON");
         try
         {
             Environment.SetEnvironmentVariable("AUDIO2SID_PYTHON", dummyPy);
-            string resolved = Audio2SidService.ResolvePythonExecutable();
-            Assert.True(File.Exists(resolved));
+            string resolved = Audio2SidService.ResolvePythonExecutable(null, []);
+            Assert.Equal(Path.GetFullPath(dummyPy), resolved);
         }
         finally
         {

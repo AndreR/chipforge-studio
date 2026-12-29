@@ -248,25 +248,46 @@ public sealed class DialogsAndConsoleTests : IDisposable
             // Copy button sets clipboard text
             var copyMethod = typeof(ConsoleDrawer).GetMethod("OnCopyClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
             copyMethod.Invoke(drawer, [null, new RoutedEventArgs()]);
-            await Task.Delay(30);
-            Dispatcher.UIThread.RunJobs();
+            string? clipText = null;
+            var clipDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+            while (DateTime.UtcNow < clipDeadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                var cb = TopLevel.GetTopLevel(win)?.Clipboard;
+                if (cb is not null)
+                {
+                    using var data = await cb.TryGetDataAsync();
+                    clipText = data is not null ? await data.TryGetTextAsync() : null;
+                }
+                if (!string.IsNullOrEmpty(clipText))
+                    break;
+                await Task.Delay(15);
+            }
+            Assert.NotNull(clipText);
+            Assert.Contains("info msg", clipText!, StringComparison.Ordinal);
+            Assert.Contains("WARN: check headroom", clipText!, StringComparison.Ordinal);
+            Assert.Contains("ERROR: failed step", clipText!, StringComparison.Ordinal);
 
             // Clear button empties Log
             var clearMethod = typeof(ConsoleDrawer).GetMethod("OnClearClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
             clearMethod.Invoke(drawer, [null, new RoutedEventArgs()]);
             Assert.True(vm.Log.IsEmpty);
 
-            // Resize clamp bounds [96..520]
-            var resizingField = typeof(ConsoleDrawer).GetField("_resizing", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var dragStartField = typeof(ConsoleDrawer).GetField("_dragStartY", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var startHeightField = typeof(ConsoleDrawer).GetField("_startHeight", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            resizingField.SetValue(drawer, true);
-            dragStartField.SetValue(drawer, 400.0);
-            startHeightField.SetValue(drawer, 150.0);
+            // Resize clamp bounds [96..520] via real pointer drag on resize handle
+            var resizeHandle = drawer.GetVisualDescendants()
+                .OfType<Border>()
+                .First(b => Grid.GetRow(b) == 0 && b.Cursor is not null);
+            var handleOrigin = resizeHandle.TranslatePoint(new Point(resizeHandle.Bounds.Width / 2.0, 2.0), win)!.Value;
+            win.MouseDown(handleOrigin, MouseButton.Left);
+            win.MouseMove(new Point(handleOrigin.X, handleOrigin.Y - 1000.0));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(520.0, vm.ConsoleHeight);
 
-            // Note: OnResizeMoved reads e.GetPosition(TopLevel), so verify clamp bounds directly through property + close click
-            vm.ConsoleHeight = 200;
-            Assert.Equal(200, vm.ConsoleHeight);
+            win.MouseMove(new Point(handleOrigin.X, handleOrigin.Y + 1000.0));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(96.0, vm.ConsoleHeight);
+            win.MouseUp(new Point(handleOrigin.X, handleOrigin.Y + 1000.0), MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
 
             var closeMethod = typeof(ConsoleDrawer).GetMethod("OnCloseClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
             closeMethod.Invoke(drawer, [null, new RoutedEventArgs()]);

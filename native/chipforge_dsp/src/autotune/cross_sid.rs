@@ -8286,7 +8286,7 @@ fn rescore_cross_sid_48k_volumes(
         let mut best_l2 = f32::INFINITY;
         let mut best_v1 = cur_v1;
         for (&v1, l) in cand_v1s.iter().zip(losses2.into_iter()) {
-            if l.is_finite() && l > 0.0 && l < best_l2 {
+            if l.is_finite() && l >= 0.0 && l < best_l2 {
                 best_l2 = l;
                 best_v1 = v1;
             }
@@ -8368,7 +8368,7 @@ fn rescore_cross_sid_48k_volumes(
         let mut best_l3 = f32::INFINITY;
         let mut best_vp = (cur_v1, cur_v2);
         for (&vp, l) in vol_pairs.iter().zip(losses3.into_iter()) {
-            if l.is_finite() && l > 0.0 && l < best_l3 {
+            if l.is_finite() && l >= 0.0 && l < best_l3 {
                 best_l3 = l;
                 best_vp = vp;
             }

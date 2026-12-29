@@ -84,6 +84,14 @@ public sealed class PreviewControllerTests : IDisposable
             Assert.True(await preview.EnsureRenderedAsync());
             var st = PreviewAudioService.GetStatus();
             Assert.True(st.TotalFrames > 0);
+            var bufferDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (PreviewAudioService.GetBufferedFrames() < st.TotalFrames && DateTime.UtcNow < bufferDeadline)
+            {
+                await Task.Delay(20);
+            }
+            Assert.True(
+                PreviewAudioService.GetBufferedFrames() >= st.TotalFrames,
+                $"Progressive preview buffering timed out at {PreviewAudioService.GetBufferedFrames()}/{st.TotalFrames} frames.");
             double dur = st.TotalSec;
             Assert.True(dur > 0.5);
 
@@ -118,7 +126,7 @@ public sealed class PreviewControllerTests : IDisposable
             Assert.Equal(0.0, preview.LoopEndSec, 5);
             Assert.Equal("", preview.LoopText);
 
-            // 3. SpeedPct updates and clamps cleanly to [25..200] in OnSpeedPctChanged
+            // 3. SpeedPct raises PropertyChanged notifications (OnSpeedPctChanged clamps native PreviewAudioService.SetSpeed to [25..200])
             var speedEvents = new List<int>();
             preview.PropertyChanged += (_, e) =>
             {

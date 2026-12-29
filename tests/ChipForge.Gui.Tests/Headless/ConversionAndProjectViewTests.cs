@@ -124,8 +124,12 @@ public sealed class ConversionAndProjectViewTests : IDisposable
 
             vm.Actions.ConfirmDiscardChangesAsync = () => Task.FromResult(true);
             rowBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Dispatcher.UIThread.RunJobs();
-            await Task.Delay(50);
+            var navDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (vm.ActiveWorkspace != Workspace.Tracks && DateTime.UtcNow < navDeadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(15);
+            }
             Dispatcher.UIThread.RunJobs();
 
             Assert.Equal(Workspace.Tracks, vm.ActiveWorkspace);
@@ -184,10 +188,18 @@ public sealed class ConversionAndProjectViewTests : IDisposable
             vm.Session.OutputPath = Path.Combine(_tempDir, "cancel_out");
 
             var convertTask = conv.ConvertAsync();
-            await Task.Delay(20);
+            var startDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (!conv.IsConverting && !convertTask.IsCompleted && DateTime.UtcNow < startDeadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(5);
+            }
             conv.Cancel();
             await convertTask;
             Assert.False(conv.IsConverting);
+            Assert.True(
+                conv.StatusText == Loc.Instance["StatusCancelled"] || conv.BatchResults.Count < 6,
+                $"Expected cancellation or partial batch (<6), got status='{conv.StatusText}', results={conv.BatchResults.Count}");
 
             // 3. RefreshActionStates toggles CanPlayVsid/CanOpenGt2/CanPlayU64/CanExportPrg/CanPlayAny
             vm.Session.SetMidiInput(midiPath);

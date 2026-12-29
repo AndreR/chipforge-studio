@@ -91,6 +91,8 @@ internal sealed class MixOverlayAutotuneHook(
             DryTwinMap = overlay.DryTwinMap,
             PhraseDryTwinTracksByChip = overlay.PhraseDryTwinTracksByChip,
             ChipMasterVolTimeline = rescaledVols,
+            ResidualAttenInstIds = overlay.ResidualAttenInstIds,
+            State = overlay.State,
         };
     }
 }
@@ -123,6 +125,7 @@ internal sealed class RestoredLayerAutotuneHook(
             DryTwinMap = baseRes.DryTwinMap,
             PhraseDryTwinTracksByChip = baseRes.PhraseDryTwinTracksByChip,
             ChipMasterVolTimeline = volTimeline.Count > 0 ? volTimeline : null,
+            ResidualAttenInstIds = baseRes.ResidualAttenInstIds,
             State = baseRes.State,
         };
     }
@@ -373,6 +376,9 @@ public static class MixOptimizationRunner
         DryTwinMap = src.DryTwinMap is not null
             ? new Dictionary<int, Stage3Fx.DryTwinFallback>(src.DryTwinMap)
             : null,
+        PhraseDryTwinTracksByChip = src.PhraseDryTwinTracksByChip is not null
+            ? src.PhraseDryTwinTracksByChip.ToDictionary(kv => kv.Key, kv => new HashSet<int>(kv.Value))
+            : null,
         ChipMasterVolTimeline = src.ChipMasterVolTimeline is not null
             ? new Dictionary<(int ChipIdx, int Row), byte>(src.ChipMasterVolTimeline)
             : null,
@@ -400,6 +406,9 @@ public static class MixOptimizationRunner
             : null,
         DryTwinMap = src.DryTwinMap is not null
             ? new Dictionary<int, Stage3Fx.DryTwinFallback>(src.DryTwinMap)
+            : null,
+        PhraseDryTwinTracksByChip = src.PhraseDryTwinTracksByChip is not null
+            ? src.PhraseDryTwinTracksByChip.ToDictionary(kv => kv.Key, kv => new HashSet<int>(kv.Value))
             : null,
         ChipMasterVolTimeline = src.ChipMasterVolTimeline is not null
             ? new Dictionary<(int ChipIdx, int Row), byte>(src.ChipMasterVolTimeline)

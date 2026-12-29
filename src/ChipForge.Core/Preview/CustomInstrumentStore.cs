@@ -1515,26 +1515,6 @@ public sealed unsafe class CustomInstrumentStore
             int existingIdx = replaceInstrumentId is { } rid
                 ? list.FindIndex(i => i.Id == rid)
                 : -1;
-            if (existingIdx < 0 && list.Count >= Gt2Constants.MaxInstruments)
-                return null;
-            int id;
-            if (existingIdx >= 0)
-            {
-                id = list[existingIdx].Id;
-            }
-            else
-            {
-                var usedIds = list.Select(i => i.Id).ToHashSet();
-                id = AllocateInstrumentIdLocked(usedIds);
-                if (id <= 0)
-                    return null;
-            }
-            EnterManualModeLocked();
-
-            string cleanName = string.IsNullOrWhiteSpace(name) ? $"SidFont #{id:D2}" : name.Trim();
-            string regInfo = $"SidFont · {tier.Kind} · Loss {tier.Loss:F3}";
-            ins = BuildCustomFromLayer(tier.Layers[0], id, cleanName, regInfo);
-
             var oldSubLayerIds = new HashSet<int>();
             if (existingIdx >= 0)
             {
@@ -1545,18 +1525,9 @@ public sealed unsafe class CustomInstrumentStore
                     foreach (var ex in oldIns.ExtraLayers)
                         if (ex.InstId > 0) oldSubLayerIds.Add(ex.InstId);
                 }
-                list[existingIdx] = ins;
-            }
-            else
-            {
-                list.Add(ins);
-            }
-
-            if (oldSubLayerIds.Count > 0)
-            {
                 foreach (var other in list)
                 {
-                    if (other.Id == ins.Id) continue;
+                    if (other.Id == oldIns.Id) continue;
                     if (other.DualLayerInstId > 0) oldSubLayerIds.Remove(other.DualLayerInstId);
                     if (other.ExtraLayers is { Count: > 0 })
                     {
@@ -1564,26 +1535,58 @@ public sealed unsafe class CustomInstrumentStore
                             oldSubLayerIds.Remove(ex.InstId);
                     }
                 }
-                if (oldSubLayerIds.Count > 0)
-                {
-                    list.RemoveAll(i => oldSubLayerIds.Contains(i.Id));
-                    foreach (int oldSubId in oldSubLayerIds)
-                        RemoveInstrumentStateLocked(oldSubId);
-                }
+            }
+            int resultingCount = list.Count - oldSubLayerIds.Count + (existingIdx >= 0 ? 0 : 1) + Math.Max(0, tier.Layers.Count - 1);
+            if (resultingCount > Gt2Constants.MaxInstruments)
+                return null;
+
+            var usedIds = list.Where(i => !oldSubLayerIds.Contains(i.Id)).Select(i => i.Id).ToHashSet();
+            int id;
+            if (existingIdx >= 0)
+            {
+                id = list[existingIdx].Id;
+            }
+            else
+            {
+                id = AllocateInstrumentIdLocked(usedIds);
+                if (id <= 0)
+                    return null;
+                usedIds.Add(id);
+            }
+            EnterManualModeLocked();
+
+            string cleanName = string.IsNullOrWhiteSpace(name) ? $"SidFont #{id:D2}" : name.Trim();
+            string regInfo = $"SidFont · {tier.Kind} · Loss {tier.Loss:F3}";
+            ins = BuildCustomFromLayer(tier.Layers[0], id, cleanName, regInfo);
+
+            if (existingIdx >= 0)
+                list[existingIdx] = ins;
+            else
+                list.Add(ins);
+
+            if (oldSubLayerIds.Count > 0)
+            {
+                list.RemoveAll(i => oldSubLayerIds.Contains(i.Id));
+                foreach (int oldSubId in oldSubLayerIds)
+                    RemoveInstrumentStateLocked(oldSubId);
             }
 
             if (tier.Layers.Count > 1)
             {
                 bool isCrossSid = string.Equals(tier.Kind, SidFontTierKinds.CrossSid2v, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(tier.Kind, SidFontTierKinds.CrossSid3v, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(tier.Kind, SidFontTierKinds.CrossSid4v, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(tier.Kind, SidFontTierKinds.CrossSid6v, StringComparison.OrdinalIgnoreCase)
                     || tier.Chips.Count > 1;
                 var extraSpecs = new List<ExtraVoiceLayerSpec>(tier.Layers.Count - 1);
-                int nextSubId = list.Count > 0 ? list.Max(i => i.Id) + 1 : id + 1;
 
                 for (int li = 1; li < tier.Layers.Count; li++)
                 {
                     var subLayer = tier.Layers[li];
-                    int subId = nextSubId++;
+                    int subId = AllocateInstrumentIdLocked(usedIds);
+                    if (subId <= 0)
+                        return null;
+                    usedIds.Add(subId);
                     var subDef = BuildCustomFromLayer(subLayer, subId, $"SL{li} {cleanName}", regInfo);
                     list.Add(subDef);
                     ManualAllowedIds.Add(subDef.Id);

@@ -4783,15 +4783,17 @@ pub(crate) fn optimize_instrument_sa_with_48k_polish(
         let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581, multispeed);
         let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
 
-        let init_loss_full = eval_single_genome_ex(
+        let init_loss_full = eval_single_genome_ms_ex(
             seed_g,
             samp_slice,
             ref_feats_full,
             f_opt,
             voices_mode,
+            multispeed,
             brightness,
             &renderer_full,
             aa_decim,
+            false,
         );
 
         let (_init_half, _best_half, _best_g_half, top_cands) = optimize_instrument_sa_top_k(
@@ -4810,15 +4812,17 @@ pub(crate) fn optimize_instrument_sa_with_48k_polish(
         );
 
         let eval_top = |(idx, &cand): (usize, &SidGenome)| {
-            let l = eval_single_genome_ex(
+            let l = eval_single_genome_ms_ex(
                 &cand,
                 samp_slice,
                 ref_feats_full,
                 f_opt,
                 voices_mode,
+                multispeed,
                 brightness,
                 &renderer_full,
                 aa_decim,
+                false,
             );
             (l, idx, cand)
         };
@@ -4829,31 +4833,35 @@ pub(crate) fn optimize_instrument_sa_with_48k_polish(
                 top_cands.iter().enumerate().map(eval_top).collect()
             };
 
-        let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full > 0.0 {
+        let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full >= 0.0 {
             init_loss_full
         } else {
             f32::INFINITY
         };
         let mut best_full_genome = *seed_g;
         for (l, _idx, cand) in scored_full {
-            if l.is_finite() && l > 0.0 && l < best_full_loss {
+            if l.is_finite() && l >= 0.0 && l < best_full_loss {
                 best_full_loss = l;
                 best_full_genome = cand;
             }
         }
 
-        let (polished_l, polished_g) = focused_48k_coord_polish(
-            best_full_genome,
-            best_full_loss,
-            samp_slice,
-            ref_feats_full,
-            f_opt,
-            voices_mode,
-            multispeed,
-            brightness,
-            &renderer_full,
-            search_opts,
-        );
+        let (polished_l, polished_g) = if search_opts.enable_coord_polish != 0 {
+            focused_48k_coord_polish(
+                best_full_genome,
+                best_full_loss,
+                samp_slice,
+                ref_feats_full,
+                f_opt,
+                voices_mode,
+                multispeed,
+                brightness,
+                &renderer_full,
+                search_opts,
+            )
+        } else {
+            (best_full_loss, best_full_genome)
+        };
         (init_loss_full, polished_l, polished_g)
     } else {
         let renderer = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
@@ -4922,7 +4930,7 @@ pub(crate) fn optimize_instrument_sa_multi_seed_with_48k_polish(
             raw_seeds.iter().map(eval_full_ms).collect()
         };
         for (&sg, sl) in raw_seeds.iter().zip(init_scores) {
-            if sl.is_finite() && sl > 0.0 && sl < init_loss_full {
+            if sl.is_finite() && sl >= 0.0 && sl < init_loss_full {
                 init_loss_full = sl;
                 init_best_g = sg;
             }
@@ -4949,30 +4957,34 @@ pub(crate) fn optimize_instrument_sa_multi_seed_with_48k_polish(
         } else {
             half_out.top_k.iter().map(eval_full_ms).collect()
         };
-        let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full > 0.0 {
+        let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full >= 0.0 {
             init_loss_full
         } else {
             f32::INFINITY
         };
         let mut best_full_genome = init_best_g;
         for (&cand, l) in half_out.top_k.iter().zip(top_scores) {
-            if l.is_finite() && l > 0.0 && l < best_full_loss {
+            if l.is_finite() && l >= 0.0 && l < best_full_loss {
                 best_full_loss = l;
                 best_full_genome = cand;
             }
         }
-        let (polished_l, polished_g) = focused_48k_coord_polish(
-            best_full_genome,
-            best_full_loss,
-            samp_slice,
-            ref_feats_full,
-            f_opt,
-            voices_mode,
-            multispeed,
-            brightness,
-            &renderer_full,
-            search_opts,
-        );
+        let (polished_l, polished_g) = if search_opts.enable_coord_polish != 0 {
+            focused_48k_coord_polish(
+                best_full_genome,
+                best_full_loss,
+                samp_slice,
+                ref_feats_full,
+                f_opt,
+                voices_mode,
+                multispeed,
+                brightness,
+                &renderer_full,
+                search_opts,
+            )
+        } else {
+            (best_full_loss, best_full_genome)
+        };
 
         let polish_compact = |compact_opt: Option<(f32, SidGenome)>| -> Option<(f32, SidGenome)> {
             compact_opt.map(|(_, cg)| {

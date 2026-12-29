@@ -147,18 +147,75 @@ public sealed class TracksWorkflowTests : IDisposable
             Assert.Equal([80, 48], requestedProgs);
             Assert.Contains("+", suggestedName);
 
-            // Manual SidFont assignment & ClearTrackSidFont
-            if (vm.SidFont.HasPacks && vm.SidFont.CategoryGroups.Count > 0)
+            // Manual SidFont assignment & ClearTrackSidFont (deterministic synthetic pack)
+            string synthPackPath = Path.Combine(_tempDir, "tracks_synth.sidfont");
+            ChipForge.Core.SidFont.SidFontArchive.Save(synthPackPath, new ChipForge.Core.SidFont.SidFontFile
             {
-                tracksVm.PickingForTrack = tracksVm.Tracks[0];
-                Assert.True(tracksVm.IsPickingSidFont);
-                tracksVm.AssignSidFontToPickingTrack(vm.SidFont);
-                Assert.False(tracksVm.IsPickingSidFont);
-                Assert.True(tracksVm.Tracks[0].HasManualSidFont);
+                Manifest = new ChipForge.Core.SidFont.SidFontManifest
+                {
+                    FormatVersion = ChipForge.Core.SidFont.SidFontArchive.FormatVersion,
+                    Id = "tracks_synth",
+                    Name = "Tracks Synth",
+                    PrimaryChip = "8580",
+                    Multispeed = 1,
+                    DefaultProfile = "8580_1x",
+                    Profiles = ["8580_1x"],
+                    SupportedChipProfiles = [["8580"]],
+                },
+                Bank = new ChipForge.Core.SidFont.SidFontBank
+                {
+                    Entries =
+                    [
+                        new ChipForge.Core.SidFont.SidFontEntry
+                        {
+                            Id = "gm_000",
+                            Name = "Acoustic Grand",
+                            Category = "Piano",
+                            GmProgram = 0,
+                            Cells =
+                            [
+                                new ChipForge.Core.SidFont.SidFontCell
+                                {
+                                    Register = "mid",
+                                    Duration = "short",
+                                    VelocityBand = "mid",
+                                    Articulation = "retrigger",
+                                    Tiers =
+                                    [
+                                        new ChipForge.Core.SidFont.SidFontTier
+                                        {
+                                            Kind = ChipForge.Core.SidFont.SidFontTierKinds.Dry1v,
+                                            Voices = 1,
+                                            Loss = 0.5f,
+                                            Layers =
+                                            [
+                                                new ChipForge.Core.SidFont.SidFontLayer
+                                                {
+                                                    Genome = new ChipForge.Core.SidFont.SidFontGenomeData { Ad = 0x09, Sr = 0xA8 },
+                                                },
+                                            ],
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+                ActiveProfile = "8580_1x",
+            });
+            vm.SidFont.LoadPackFile(synthPackPath, append: false);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.SidFont.HasPacks);
+            Assert.NotEmpty(vm.SidFont.CategoryGroups);
 
-                tracksVm.ClearTrackSidFont(tracksVm.Tracks[0]);
-                Assert.False(tracksVm.Tracks[0].HasManualSidFont);
-            }
+            tracksVm.PickingForTrack = tracksVm.Tracks[0];
+            Assert.True(tracksVm.IsPickingSidFont);
+            tracksVm.AssignSidFontToPickingTrack(vm.SidFont);
+            Assert.False(tracksVm.IsPickingSidFont);
+            Assert.True(tracksVm.Tracks[0].HasManualSidFont);
+
+            tracksVm.ClearTrackSidFont(tracksVm.Tracks[0]);
+            Assert.False(tracksVm.Tracks[0].HasManualSidFont);
 
             // Solo & EnableAll
             tracksVm.Tracks[0].IsSolo = true;

@@ -347,6 +347,16 @@ def write_chunk_diff_file(
         return out_path.as_posix()
 
 
+def resolve_diff_base_ref(
+    manifest: dict[str, Any],
+    delta_mode: bool,
+    delta_base_sha: str | None,
+) -> str:
+    if delta_mode and delta_base_sha:
+        return delta_base_sha
+    return str(manifest.get("base_ref") or "")
+
+
 def build_chunk_prompt(
     manifest_path: str,
     agents_md: str,
@@ -361,20 +371,16 @@ def build_chunk_prompt(
 ) -> str:
     chunk_id = chunk["id"]
     chunk_files = chunk["files"]
-    if last_reviewed_sha:
+    if last_reviewed_sha and delta_mode:
         if chunk_diff_path:
             scope_hint = (
                 f"Der vorgenerierte Delta-Diff liegt in `{chunk_diff_path}` — lies ihn per `read_file` "
                 "(bei unveränderten Dateien mit offenen Paketen direkt die genannten Zeilen prüfen). "
-                if delta_mode
-                else ""
             )
         else:
             scope_hint = (
                 f"Nutze `git diff {last_reviewed_sha}..HEAD -- <datei>` für Änderungen seit dem letzten Review "
                 "(bei unveränderten Dateien mit offenen Paketen direkt die genannten Zeilen prüfen). "
-                if delta_mode
-                else ""
             )
         mode_note = (
             f"DELTA-RE-AUDIT seit Commit {last_reviewed_sha}. "
@@ -382,6 +388,13 @@ def build_chunk_prompt(
             "Prüfe (A) jedes relevante offene Paket in `open_packages` und liefere in `re_audit_updates` genau "
             "`resolved`, `still_open` oder `needs-verification` mit Beleg, und (B) prüfe den Diff "
             "auf neue P0/P1-Regressionen."
+        )
+    elif last_reviewed_sha:
+        diff_hint = f" Der vorgenerierte Chunk-Diff liegt in `{chunk_diff_path}` (per `read_file` lesen)." if chunk_diff_path else ""
+        mode_note = (
+            f"VOLLSTÄNDIGES RE-AUDIT (vorheriger Stand: {last_reviewed_sha}).{diff_hint} "
+            "Prüfe (A) jedes relevante offene Paket in `open_packages` und liefere in `re_audit_updates` genau "
+            "`resolved`, `still_open` oder `needs-verification` mit Beleg, und (B) prüfe alle Dateien des Chunks vollständig."
         )
     else:
         diff_hint = f" Der vorgenerierte Chunk-Diff liegt in `{chunk_diff_path}` (per `read_file` lesen)." if chunk_diff_path else ""
@@ -845,9 +858,9 @@ def render_markdown_comment(
         lines.append("")
 
     packages = state.get("work_packages") or []
-    open_pkgs = [p for p in packages if p.get("status", "open") not in ("resolved", "needs-verification")]
+    open_pkgs = [p for p in packages if p.get("status", "open") not in ("resolved", "dismissed", "needs-verification")]
     verify_pkgs = [p for p in packages if p.get("status") == "needs-verification"]
-    resolved_pkgs = [p for p in packages if p.get("status") == "resolved"]
+    resolved_pkgs = [p for p in packages if p.get("status") in ("resolved", "dismissed")]
 
     if not packages:
         lines.append("### Offene Arbeitspakete (0)")
@@ -1104,11 +1117,7 @@ def main() -> int:
         all_suspects = manifest.get("suspect_hunks") or []
 
         diff_dir = Path(args.manifest).resolve().parent / "chunks"
-        diff_base_ref = (
-            delta_base_sha
-            if delta_mode and delta_base_sha
-            else str(manifest.get("base_sha") or manifest.get("base") or "")
-        )
+        diff_base_ref = resolve_diff_base_ref(manifest, delta_mode, delta_base_sha)
 
         def _run_chunk(chunk: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
             file_set = set(chunk["files"])

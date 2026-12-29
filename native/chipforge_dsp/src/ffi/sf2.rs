@@ -25,7 +25,14 @@ unsafe fn render_sf2_probe_internal(
         return sanitize_probe_durations(gate_sec, total_sec, sample_rate.max(8000)).0;
     }
 
-    let progs_slice: &[i32] = slice_from_raw_checked(progs, num_progs).unwrap_or(&[]);
+    let progs_slice: &[i32] = if num_progs == 0 {
+        &[]
+    } else {
+        match slice_from_raw_checked(progs, num_progs) {
+            Some(s) => s,
+            None => return 0,
+        }
+    };
 
     let sf2_str = if sf2_path.is_null() {
         ""
@@ -241,8 +248,14 @@ pub unsafe extern "C" fn chipforge_render_sf2_combo_probe(
                 return sanitize_probe_durations(gate_sec, total_sec, sr).0;
             }
 
-            let layers_slice: &[Sf2MixLayer] =
-                slice_from_raw_checked(layers, num_layers).unwrap_or(&[]);
+            let layers_slice: &[Sf2MixLayer] = if num_layers == 0 {
+                &[]
+            } else {
+                match slice_from_raw_checked(layers, num_layers) {
+                    Some(s) => s,
+                    None => return 0,
+                }
+            };
 
             let sf2_str = if sf2_path.is_null() {
                 ""

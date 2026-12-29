@@ -28,6 +28,9 @@ public static class Audio2SidService
     }
 
     public static string ResolvePythonExecutable(string? explicitPython = null)
+        => ResolvePythonExecutable(explicitPython, [Environment.CurrentDirectory, AppContext.BaseDirectory]);
+
+    internal static string ResolvePythonExecutable(string? explicitPython, IEnumerable<string> venvSearchRoots)
     {
         if (!string.IsNullOrWhiteSpace(explicitPython))
         {
@@ -40,7 +43,7 @@ public static class Audio2SidService
             ? Path.Combine(".venv-audio2sid", "Scripts", "python.exe")
             : Path.Combine(".venv-audio2sid", "bin", "python");
 
-        foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+        foreach (string start in venvSearchRoots)
         {
             string? found = FindUpwards(start, relVenv);
             if (found is not null)

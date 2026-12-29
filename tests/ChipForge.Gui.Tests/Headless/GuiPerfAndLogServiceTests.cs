@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Specialized;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -168,6 +170,25 @@ public sealed class GuiPerfAndLogServiceTests
         }
     }
 
+    private static byte[] EncodeRenderTarget(RenderTargetBitmap rtb)
+    {
+        var size = rtb.PixelSize;
+        int stride = size.Width * 4;
+        int len = stride * size.Height;
+        var buf = new byte[len];
+        IntPtr ptr = Marshal.AllocHGlobal(len);
+        try
+        {
+            rtb.CopyPixels(new PixelRect(size), ptr, len, stride);
+            Marshal.Copy(ptr, buf, 0, len);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+        return buf;
+    }
+
     [AvaloniaFact]
     public void ForgeTelemetryChartControl_RendersPooledSamplesAcrossFrames()
     {
@@ -183,9 +204,13 @@ public sealed class GuiPerfAndLogServiceTests
 
             // Render with < 2 samples (empty/1-sample path)
             rtb.Render(chart);
+            byte[] emptyBytes = EncodeRenderTarget(rtb);
             chart.PushSample(25.0, hasGpu: false, gpuPct: 0, gpuTempC: 0, gpuPowerW: 0);
             rtb.Render(chart);
+            byte[] oneSampleBytes = EncodeRenderTarget(rtb);
 
+            byte[]? cpuOnlyBytes = null;
+            byte[]? cpuGpuBytes = null;
             // Wrap ring buffer beyond Capacity (60) and render CPU-only and CPU+GPU frames
             for (int i = 0; i < 75; i++)
             {
@@ -196,9 +221,23 @@ public sealed class GuiPerfAndLogServiceTests
                     gpuPct: (i * 11) % 100,
                     gpuTempC: 55 + (i % 15),
                     gpuPowerW: 180.0 + i);
-                if (i % 15 == 0 || i == 74)
+                if (i == 9)
+                {
                     rtb.Render(chart);
+                    cpuOnlyBytes = EncodeRenderTarget(rtb);
+                }
+                else if (i == 74)
+                {
+                    rtb.Render(chart);
+                    cpuGpuBytes = EncodeRenderTarget(rtb);
+                }
             }
+
+            Assert.NotNull(cpuOnlyBytes);
+            Assert.NotNull(cpuGpuBytes);
+            Assert.NotEqual(emptyBytes, cpuOnlyBytes!);
+            Assert.NotEqual(oneSampleBytes, cpuOnlyBytes!);
+            Assert.NotEqual(cpuOnlyBytes!, cpuGpuBytes!);
         }
         finally
         {

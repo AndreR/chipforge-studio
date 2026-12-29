@@ -435,7 +435,7 @@ public sealed unsafe class PlaybackEngine
             : totalBarsEff * ((strideEff / (double)barsPerStrophe) * prep.SecPerRow);
         double avgSecPerRow = prep.TotRows > 0 && totalDurSec > 0 ? totalDurSec / prep.TotRows : prep.SecPerRow;
         double barDurSec = totalBarsEff > 0 ? totalDurSec / totalBarsEff : barRowsEff * prep.SecPerRow;
-        LastTimelineMeta = new PreviewTimelineMeta(
+        var timelineMeta = new PreviewTimelineMeta(
             barsPerStrophe,
             stropheCountEff,
             totalBarsEff,
@@ -447,7 +447,7 @@ public sealed unsafe class PlaybackEngine
         var chipModelEnums = prep.ChipModels
             .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
             .ToArray();
-        LastTrackerSnapshot = opts.MutableArrangement is { Patterns.Count: > 0 } mutArr
+        var trackerSnapshot = opts.MutableArrangement is { Patterns.Count: > 0 } mutArr
             ? PreviewTrackerSnapshot.BuildFromArrangement(
                 mutArr,
                 alloc.ChRows,
@@ -481,6 +481,15 @@ public sealed unsafe class PlaybackEngine
                 opts.PatternLen,
                 rowTimes,
                 opts.ChannelPatternLens);
+
+        lock (_session.StateLock)
+        {
+            if (_session.StateEpoch == prep.StateEpoch)
+            {
+                LastTimelineMeta = timelineMeta;
+                LastTrackerSnapshot = trackerSnapshot;
+            }
+        }
     }
 
     /// <summary>
@@ -524,11 +533,13 @@ public sealed unsafe class PlaybackEngine
         var prep = PrepareSidAllocation(opts);
         PublishSidSnapshotState(opts, prep);
         var timeline = BuildPreviewTimeline(opts, prep, activeVoices: null);
-        LastSidPreviewChipCount = 0;
         lock (_session.StateLock)
         {
             if (_session.StateEpoch == prep.StateEpoch)
+            {
+                LastSidPreviewChipCount = 0;
                 LastPreviewTimeline = timeline;
+            }
         }
     }
 

@@ -303,6 +303,48 @@ class RunPrReviewSynthesisIntegrationTests(unittest.TestCase):
         self.assertIn("RECOVERY-HINWEIS", calls[1][0])
         self.assertIn("chunks/rust.diff", calls[1][0])
 
+    def test_resolve_diff_base_ref_uses_manifest_base_ref(self) -> None:
+        manifest = {"base_ref": "origin/main", "head_sha": "abc123"}
+        self.assertEqual(rpr.resolve_diff_base_ref(manifest, False, None), "origin/main")
+        self.assertEqual(rpr.resolve_diff_base_ref(manifest, True, "deadbeef"), "deadbeef")
+        self.assertEqual(rpr.resolve_diff_base_ref(manifest, True, None), "origin/main")
+
+    def test_build_chunk_prompt_full_re_audit_keeps_diff_path(self) -> None:
+        prompt = rpr.build_chunk_prompt(
+            manifest_path="m.json",
+            agents_md="AGENTS.md",
+            skill_md="SKILL.md",
+            reviewer_md="reviewer.md",
+            chunk={"id": "core-1", "domain": "core", "files": ["a.cs"], "changed_lines": 5, "risk_score": 2},
+            chunk_suspects=[],
+            open_packages=[],
+            last_reviewed_sha="df5cf21",
+            delta_mode=False,
+            chunk_diff_path=".review-artifacts/chunks/core-1.diff",
+        )
+        self.assertIn("VOLLSTÄNDIGES RE-AUDIT", prompt)
+        self.assertNotIn("DELTA-RE-AUDIT", prompt)
+        self.assertIn(".review-artifacts/chunks/core-1.diff", prompt)
+
+    def test_render_markdown_comment_excludes_dismissed_from_open(self) -> None:
+        state = {
+            "last_reviewed_sha": "abc1234",
+            "verdict": "approve",
+            "coverage": {"status": "complete"},
+            "pr_summary": "Summary",
+            "work_packages": [
+                {"id": "WP-OPEN", "title": "Open item", "priority": "P2-medium", "domain": "core", "status": "open"},
+                {"id": "WP-DISM", "title": "Dismissed item", "priority": "P3-low", "domain": "core", "status": "dismissed"},
+            ],
+        }
+        md = rpr.render_markdown_comment(state, [])
+        self.assertIn("### Offene Arbeitspakete (1)", md)
+        open_section = md.split("<details><summary>Gelöste Arbeitspakete")[0]
+        self.assertIn("WP-OPEN", open_section)
+        self.assertNotIn("WP-DISM", open_section)
+        self.assertIn("<details><summary>Gelöste Arbeitspakete (1)</summary>", md)
+        self.assertIn("WP-DISM", md.split("<details><summary>Gelöste Arbeitspakete")[1])
+
 
 if __name__ == "__main__":
     unittest.main()

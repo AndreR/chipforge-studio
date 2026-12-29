@@ -185,6 +185,8 @@ public sealed class ShellAndNavigationTests
     public void MainViewModel_SwitchesThemesAndLanguages_AndTogglesMonitorStage()
     {
         using var _ = new SettingsBackupScope();
+        string prevLang = Loc.Instance.CurrentLanguage;
+        var prevTheme = Avalonia.Application.Current?.RequestedThemeVariant;
         var win = new MainWindow();
         try
         {
@@ -225,6 +227,9 @@ public sealed class ShellAndNavigationTests
         }
         finally
         {
+            Loc.Instance.SetLanguage(prevLang);
+            if (Avalonia.Application.Current is not null)
+                Avalonia.Application.Current.RequestedThemeVariant = prevTheme;
             win.ViewModel.Session.ClearDirty();
             win.Close();
             Dispatcher.UIThread.RunJobs();
