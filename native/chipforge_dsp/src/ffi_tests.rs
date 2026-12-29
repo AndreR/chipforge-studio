@@ -5368,6 +5368,7 @@ mod tests {
         let mut dry_loss = f32::NAN;
         let mut r2 = Drum2SidResult::default();
         let mut r_sc = Drum2SidResult::default();
+        let mut r_sc3 = crate::drums::Drum3SidResult::default();
         let mut r3 = crate::drums::Drum3SidResult::default();
         unsafe {
             assert_eq!(
@@ -5389,6 +5390,7 @@ mod tests {
                     &mut dry_loss,
                     &mut r2,
                     &mut r_sc,
+                    &mut r_sc3,
                     &mut r3,
                 ),
                 -1
@@ -5412,13 +5414,19 @@ mod tests {
                     &mut dry_loss,
                     &mut r2,
                     &mut r_sc,
+                    &mut r_sc3,
                     &mut r3,
                 ),
                 0
             );
         }
         assert!(dry_loss.is_finite() && dry_loss >= 0.0);
-        assert!(r2.loss_2sid.is_finite() && r_sc.loss_2sid.is_finite() && r3.loss_3sid.is_finite());
+        assert!(
+            r2.loss_2sid.is_finite()
+                && r_sc.loss_2sid.is_finite()
+                && r_sc3.loss_3sid.is_finite()
+                && r3.loss_3sid.is_finite()
+        );
 
         // 2. chipforge_apply_filter_keytrack
         unsafe {

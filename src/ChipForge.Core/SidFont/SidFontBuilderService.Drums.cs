@@ -262,6 +262,7 @@ public sealed partial class SidFontBuilderService
         SidFontTier? bestDryTier = null;
         SidFontTier? bestFiltTier = null;
         SidFontTier? bestSameChip2vTier = null;
+        SidFontTier? bestSameChip3vTier = null;
         SidFontTier? bestCross2vTier = null;
         SidFontTier? bestCross3vTier = null;
 
@@ -275,6 +276,8 @@ public sealed partial class SidFontBuilderService
         drum2Res.Loss2sid = float.PositiveInfinity;
         NativeDrum2SidResult sc2Res = default;
         sc2Res.Loss2sid = float.PositiveInfinity;
+        NativeDrum3SidResult sc3Res = default;
+        sc3Res.Loss3sid = float.PositiveInfinity;
         NativeDrum3SidResult drum3Res = default;
         drum3Res.Loss3sid = float.PositiveInfinity;
 
@@ -305,6 +308,8 @@ public sealed partial class SidFontBuilderService
                     candDrum2.Loss2sid = float.PositiveInfinity;
                     NativeDrum2SidResult candSc2 = default;
                     candSc2.Loss2sid = float.PositiveInfinity;
+                    NativeDrum3SidResult candSc3 = default;
+                    candSc3.Loss3sid = float.PositiveInfinity;
                     NativeDrum3SidResult candDrum3 = default;
                     candDrum3.Loss3sid = float.PositiveInfinity;
 
@@ -326,6 +331,7 @@ public sealed partial class SidFontBuilderService
                         &candDryL,
                         &candDrum2,
                         &candSc2,
+                        &candSc3,
                         &candDrum3);
                     if (rcAll != 0)
                         throw new InvalidOperationException($"chipforge_optimize_drum_all_tiers_ex failed for note {item.Note} with code {rcAll}.");
@@ -345,6 +351,8 @@ public sealed partial class SidFontBuilderService
                         drum2Res = candDrum2;
                     if (candSc2.Has2sid != 0 && float.IsFinite(candSc2.Loss2sid) && candSc2.Loss2sid > 0f && candSc2.Loss2sid < sc2Res.Loss2sid)
                         sc2Res = candSc2;
+                    if (candSc3.Has3sid != 0 && float.IsFinite(candSc3.Loss3sid) && candSc3.Loss3sid > 0f && candSc3.Loss3sid < sc3Res.Loss3sid)
+                        sc3Res = candSc3;
                     if (candDrum3.Has3sid != 0 && float.IsFinite(candDrum3.Loss3sid) && candDrum3.Loss3sid > 0f && candDrum3.Loss3sid < drum3Res.Loss3sid)
                         drum3Res = candDrum3;
                 }
@@ -433,6 +441,9 @@ public sealed partial class SidFontBuilderService
             };
         }
 
+        if (ctx.Options.SameChipMultiVoice && sc3Res.Has3sid != 0 && float.IsFinite(sc3Res.Loss3sid) && sc3Res.Loss3sid > 0f)
+            bestSameChip3vTier = BuildSameChip3vDrumTier(in sc3Res, ctx.ModelNorm);
+
         if (ctx.Options.CrossSid && drum3Res.Has3sid != 0 && float.IsFinite(drum3Res.Loss3sid) && drum3Res.Loss3sid > 0f)
         {
             byte v1 = Math.Clamp(drum3Res.Vol1, (byte)1, (byte)15);
@@ -477,16 +488,56 @@ public sealed partial class SidFontBuilderService
                 bestFiltTier = candFilt with { Loss = fLoss };
         }
 
-        var drumCandidates = new List<SidFontTier>(6);
+        var drumCandidates = new List<SidFontTier>(7);
         if (bestDryTier is not null) drumCandidates.Add(bestDryTier);
         if (bestFiltTier is not null) drumCandidates.Add(bestFiltTier);
         if (bestSameChip2vTier is not null) drumCandidates.Add(bestSameChip2vTier);
+        if (bestSameChip3vTier is not null) drumCandidates.Add(bestSameChip3vTier);
         if (bestCross2vTier is not null) drumCandidates.Add(bestCross2vTier);
         if (bestCross3vTier is not null) drumCandidates.Add(bestCross3vTier);
         if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
             drumCandidates.AddRange(item.ExistingCell.Tiers);
 
         return (drumCandidates, executedPasses);
+    }
+
+    internal static SidFontTier? BuildSameChip3vDrumTier(in NativeDrum3SidResult sc3Res, string modelNorm)
+    {
+        if (sc3Res.Has3sid == 0 || !float.IsFinite(sc3Res.Loss3sid) || sc3Res.Loss3sid <= 0f)
+            return null;
+
+        bool isRmPlus1v = sc3Res.Vol3 == 0;
+        var sc3v0 = SidFontLayer.FromNative(in sc3Res.G1, in sc3Res.F1, modelNorm, detuneCents: 0f, layerVol: 15);
+        var sc3v1 = SidFontLayer.FromNative(in sc3Res.G2, in sc3Res.F2, modelNorm, detuneCents: sc3Res.Detune2Cents, layerVol: 15);
+        if (isRmPlus1v)
+        {
+            if (!sc3v0.HasModBits() || sc3v1.HasModBits())
+                return null;
+            return new SidFontTier
+            {
+                Kind = SidFontTierKinds.SameChip3v,
+                Voices = 3,
+                Chips = [modelNorm],
+                NeedsFilter = sc3Res.F1.FiltEnabled != 0 || sc3Res.F2.FiltEnabled != 0,
+                Loss = sc3Res.Loss3sid,
+                TableCost = CombineTableCost(sc3v0.ComputeTableCost(), sc3v1.ComputeTableCost()),
+                Layers = [sc3v0, sc3v1],
+            };
+        }
+
+        var sc3v2 = SidFontLayer.FromNative(in sc3Res.G3, in sc3Res.F3, modelNorm, detuneCents: sc3Res.Detune3Cents, layerVol: 15);
+        if (sc3v0.HasModBits() || sc3v1.HasModBits() || sc3v2.HasModBits())
+            return null;
+        return new SidFontTier
+        {
+            Kind = SidFontTierKinds.SameChip3v,
+            Voices = 3,
+            Chips = [modelNorm],
+            NeedsFilter = sc3Res.F1.FiltEnabled != 0 || sc3Res.F2.FiltEnabled != 0 || sc3Res.F3.FiltEnabled != 0,
+            Loss = sc3Res.Loss3sid,
+            TableCost = CombineTableCost(sc3v0.ComputeTableCost(), sc3v1.ComputeTableCost(), sc3v2.ComputeTableCost()),
+            Layers = [sc3v0, sc3v1, sc3v2],
+        };
     }
 
     private void EvaluateDrumMultiBucketSeeds(

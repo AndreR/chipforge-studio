@@ -1596,7 +1596,7 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         );
         ref_wav.truncate((0.24 * sr as f64) as usize);
 
-        let (dry_g, dry_loss, res2, res_sc2, res3) = optimize_drum_all_tiers_ex(
+        let all = optimize_drum_all_tiers_ex(
             &ref_wav,
             0.14,
             38,
@@ -1610,13 +1610,40 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
             true,
             &g_seed,
         );
+        let dry_g = all.dry_genome;
+        let dry_loss = all.dry_loss;
+        let res2 = all.cross_2v;
+        let res_sc2 = all.same_chip_2v;
+        let res_sc3 = all.same_chip_3v;
+        let res3 = all.cross_3v;
         assert!(dry_g.wt_len >= 1);
         assert!(dry_loss.is_finite() && dry_loss >= 0.0);
         assert!(res2.loss_1v.is_finite() && res2.loss_2sid.is_finite());
         assert!(res_sc2.loss_2sid.is_finite());
+        assert!(res_sc3.loss_3sid.is_finite());
         assert!(res3.loss_3sid.is_finite());
         if res_sc2.has_2sid != 0 {
             assert_eq!(res_sc2.f2.filt_enabled, 0, "same-chip 2V secondary layer must be unfiltered");
+        }
+        if res_sc3.has_3sid != 0 {
+            assert_eq!(res_sc3.vol1, 15);
+            assert_eq!(res_sc3.vol2, 15);
+            assert_eq!(res_sc3.detune1_cents, 0.0);
+            if res_sc3.vol3 == 0 {
+                assert!(
+                    super::multi_layer::drum_genome_has_mod_bits(&res_sc3.g1),
+                    "2-layer SameChip3v must carry RingMod/HardSync bits on Layer 0"
+                );
+                assert!(
+                    !super::multi_layer::drum_genome_has_mod_bits(&res_sc3.g2),
+                    "2-layer SameChip3v must not carry RingMod/HardSync bits on Layer 1"
+                );
+            } else {
+                assert_eq!(res_sc3.vol3, 15);
+                assert!(!super::multi_layer::drum_genome_has_mod_bits(&res_sc3.g1));
+                assert!(!super::multi_layer::drum_genome_has_mod_bits(&res_sc3.g2));
+                assert!(!super::multi_layer::drum_genome_has_mod_bits(&res_sc3.g3));
+            }
         }
 
         // Also test direct optimize_drum_same_chip_2v & optimize_drum_cross_sid_3v(_ex)
@@ -1644,5 +1671,255 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
             assert!((1..=15).contains(&r3_ex.vol1));
             assert!((1..=15).contains(&r3_ex.vol2));
             assert!((1..=15).contains(&r3_ex.vol3));
+        }
+    }
+
+    #[test]
+    fn test_drum_same_chip_3v_ringmod_plus_noise_is_hardware_legal_and_beats_1v() {
+        let sr = 24_000u32;
+        let ms = 1;
+        let pitch = 67; // G4 cowbell/metallic percussion range
+        let gate_sec = 0.14f64;
+        let total_sec = 0.30f64;
+        let n_target = (total_sec * sr as f64) as usize;
+        let renderer = FastGt2SidRenderer::new(sr, false, ms);
+
+        // Build synthetic metallic RingMod(2V) + Noise(1V) bell target on 1 SID chip.
+        let mut g_rm = SidGenome {
+            ad: 0x06,
+            sr: 0x05,
+            gatetimer: 0x02,
+            firstwave: 0x09,
+            wt_len: 1,
+            wt_loop: -1,
+            pt_init: 0x0400,
+            ring_mod_ratio: 1.618,
+            ..Default::default()
+        };
+        g_rm.wt_wave[0] = 0x15; // Triangle + RingMod
+        g_rm.wt_note[0] = 0x80 | ((pitch - 12) as u8);
+
+        let mut g_noise = SidGenome {
+            ad: 0x04,
+            sr: 0x04,
+            gatetimer: 0x02,
+            firstwave: 0x09,
+            wt_len: 1,
+            wt_loop: -1,
+            pt_init: 0x0400,
+            ring_mod_ratio: 1.498,
+            ..Default::default()
+        };
+        g_noise.wt_wave[0] = 0x81; // Noise burst
+        g_noise.wt_note[0] = 0xD8;
+
+        let (d_rm, nf_rm, _, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+            &g_rm, pitch, gate_sec, 1.0, 1, true, 0.0, false, Some(total_sec + 0.025),
+        );
+        let (d_ns, nf_ns, _, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+            &g_noise, pitch, gate_sec, 1.0, 1, true, 0.0, false, Some(total_sec + 0.025),
+        );
+        let mut ref_wav = renderer.apply_shared_single_sid_filter_ex(
+            &[(&d_rm, 1.0), (&d_ns, 1.0)],
+            nf_rm.max(nf_ns),
+            None,
+            0x00,
+            false,
+            pitch,
+        );
+        ref_wav.truncate(n_target);
+
+        let sample = NoteSample {
+            midi_pitch: pitch,
+            gate_sec: gate_sec as f32,
+            velocity_dyn: 1.0,
+        };
+        // Give a deliberately dry 1V triangle seed (high loss vs RingMod+Noise metallic target).
+        let mut g_1v = g_noise;
+        g_1v.wt_wave[0] = 0x11;
+        g_1v.wt_note[0] = 0x80 | ((pitch - 12) as u8);
+        let ref_feat = compute_drum_audio_features(&ref_wav, sr);
+        let y_1v = render_drum_wav_for_gate(&g_1v, None, pitch, gate_sec, n_target, &renderer);
+        let loss_1v = compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y_1v, sr), None);
+
+        let res2_dry = Drum2SidResult {
+            g1: g_1v,
+            f1: FilterSpec::default(),
+            loss_1v,
+            has_2sid: 0,
+            vol2: 0,
+            _pad0: 0,
+            g2: SidGenome::default(),
+            f2: FilterSpec::default(),
+            loss_2sid: loss_1v,
+            detune2_cents: 0.0,
+        };
+        let sc2_empty = res2_dry;
+        let r3_empty = Drum3SidResult::default();
+
+        let sc3 = optimize_drum_same_chip_3v(
+            &ref_wav, &sample, &res2_dry, &sc2_empty, &r3_empty, sr, false, ms,
+        );
+        assert_eq!(sc3.has_3sid, 1, "expected SameChip3v RingMod+1V to improve metallic target");
+        assert!(
+            sc3.loss_3sid <= loss_1v - 0.010,
+            "expected SameChip3v ({:.4}) to beat 1V ({:.4}) by >= 0.010",
+            sc3.loss_3sid,
+            loss_1v
+        );
+        assert_eq!(sc3.vol1, 15);
+        assert_eq!(sc3.vol2, 15);
+        assert_eq!(sc3.vol3, 0, "expected 2-layer RingMod(2V)+1V marker (vol3 == 0)");
+        assert_eq!(sc3.detune1_cents, 0.0);
+        assert!(
+            super::multi_layer::drum_genome_has_mod_bits(&sc3.g1),
+            "Layer 0 must carry RingMod/HardSync bits"
+        );
+        assert!(
+            !super::multi_layer::drum_genome_has_mod_bits(&sc3.g2),
+            "Layer 1 must NOT carry RingMod/HardSync bits"
+        );
+        // Shared $D417 filter invariant: if both layers are filtered, FilterSpec must match exactly.
+        if sc3.f1.filt_enabled != 0 && sc3.f2.filt_enabled != 0 {
+            assert_eq!(sc3.f1, sc3.f2, "shared $D417 filter must be identical across filtered layers");
+        }
+        // Verify opt-in gating: enable_same_chip_mv=false must never emit SameChip3v.
+        let disabled = optimize_drum_all_tiers_ex(
+            &ref_wav,
+            gate_sec as f32,
+            pitch,
+            sr,
+            false,
+            ms,
+            2,
+            0xCAFE_1234,
+            false,
+            false,
+            false,
+            &g_1v,
+        );
+        assert_eq!(disabled.same_chip_3v.has_3sid, 0, "SameChip3v must remain disabled without --same-chip-mv");
+        assert_eq!(disabled.same_chip_2v.has_2sid, 0, "SameChip2v must remain disabled without --same-chip-mv");
+    }
+
+    #[test]
+    fn test_drum_same_chip_3v_independent_branch_strips_all_mod_bits_and_shares_filter() {
+        let sr = 24_000u32;
+        let ms = 1;
+        let pitch = 48;
+        let gate_sec = 0.14f64;
+        let total_sec = 0.28f64;
+        let n_target = (total_sec * sr as f64) as usize;
+        let renderer = FastGt2SidRenderer::new(sr, false, ms);
+
+        let make_v = |w: u8, n: u8, ad: u8| {
+            let mut g = SidGenome {
+                ad,
+                sr: 0x05,
+                gatetimer: 0x02,
+                firstwave: 0x09,
+                wt_len: 1,
+                wt_loop: -1,
+                pt_init: 0x0400,
+                ring_mod_ratio: 1.498,
+                ..Default::default()
+            };
+            g.wt_wave[0] = w;
+            g.wt_note[0] = n;
+            g
+        };
+        let g1 = make_v(0x11, 0x80 | 36, 0x06);
+        let g2 = make_v(0x41, 0x80 | 48, 0x05);
+        let g3 = make_v(0x81, 0xD8, 0x04);
+        let shared_f = FilterSpec {
+            filt_enabled: 1,
+            filt_mode: 0x90,
+            filt_cutoff: 0x58,
+            filt_res: 0x04,
+            filt_voice_mask: 0x07,
+            ..Default::default()
+        };
+
+        let (d1, n1, _, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+            &g1, pitch, gate_sec, 1.0, 1, true, 0.0, false, Some(total_sec + 0.025),
+        );
+        let (d2, n2, _, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+            &g2, pitch, gate_sec, 1.0, 1, true, 0.0, false, Some(total_sec + 0.025),
+        );
+        let (d3, n3, _, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+            &g3, pitch, gate_sec, 1.0, 1, true, 0.0, false, Some(total_sec + 0.025),
+        );
+        let mut ref_wav = renderer.apply_shared_single_sid_filter_ex(
+            &[(&d1, 1.0), (&d2, 1.0), (&d3, 1.0)],
+            n1.max(n2).max(n3),
+            Some(&shared_f),
+            0x03,
+            false,
+            pitch,
+        );
+        ref_wav.truncate(n_target);
+
+        let sample = NoteSample {
+            midi_pitch: pitch,
+            gate_sec: gate_sec as f32,
+            velocity_dyn: 1.0,
+        };
+        let res2_high = Drum2SidResult {
+            g1,
+            f1: shared_f,
+            loss_1v: 99.0,
+            has_2sid: 1,
+            vol2: 15,
+            _pad0: 0,
+            g2,
+            f2: shared_f,
+            loss_2sid: 99.0,
+            detune2_cents: 0.0,
+        };
+        // Inject illegal mod bits on input to verify Branch A strictly strips all 3 layers.
+        let mut g1_mod = g1;
+        g1_mod.wt_wave[0] |= 0x04;
+        let mut g2_mod = g2;
+        g2_mod.wt_wave[0] |= 0x02;
+        let mut g3_mod = g3;
+        g3_mod.wt_wave[0] |= 0x06;
+        let res3_in = Drum3SidResult {
+            g1: g1_mod,
+            f1: shared_f,
+            g2: g2_mod,
+            f2: shared_f,
+            g3: g3_mod,
+            f3: FilterSpec::default(),
+            detune1_cents: 0.0,
+            detune2_cents: 0.0,
+            detune3_cents: 0.0,
+            loss_2sid: 99.0,
+            loss_3sid: 5.0,
+            vol1: 15,
+            vol2: 15,
+            vol3: 15,
+            has_3sid: 1,
+        };
+        let sc3 = optimize_drum_same_chip_3v(
+            &ref_wav, &sample, &res2_high, &res2_high, &res3_in, sr, false, ms,
+        );
+        assert_eq!(sc3.has_3sid, 1);
+        assert_eq!(sc3.vol1, 15);
+        assert_eq!(sc3.vol2, 15);
+        if sc3.vol3 != 0 {
+            assert_eq!(sc3.vol3, 15);
+            assert!(!super::multi_layer::drum_genome_has_mod_bits(&sc3.g1));
+            assert!(!super::multi_layer::drum_genome_has_mod_bits(&sc3.g2));
+            assert!(!super::multi_layer::drum_genome_has_mod_bits(&sc3.g3));
+            let active_filters: Vec<FilterSpec> = [sc3.f1, sc3.f2, sc3.f3]
+                .into_iter()
+                .filter(|f| f.filt_enabled != 0)
+                .collect();
+            for w in active_filters.windows(2) {
+                assert_eq!(w[0], w[1], "all filtered voices on 1 SID must share identical FilterSpec");
+            }
+        } else {
+            assert!(super::multi_layer::drum_genome_has_mod_bits(&sc3.g1));
+            assert!(!super::multi_layer::drum_genome_has_mod_bits(&sc3.g2));
         }
     }
