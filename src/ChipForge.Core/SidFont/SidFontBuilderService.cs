@@ -496,7 +496,8 @@ public sealed partial class SidFontBuilderService : IDisposable
             else
             {
                 effectiveSeedMode = "mapped";
-                OnLog?.Invoke("[sidfont-build] Coverage matrix CSV not found; falling back to seed-mode mapped.");
+                if (!string.IsNullOrWhiteSpace(options.CoverageCsvPath))
+                    OnLog?.Invoke($"[sidfont-build] Coverage matrix CSV '{options.CoverageCsvPath}' not found; falling back to seed-mode mapped.");
             }
         }
 
@@ -1558,7 +1559,31 @@ public sealed partial class SidFontBuilderService : IDisposable
     private bool FinalizeEntryAliases(BuildRunContext ctx, string entryId, int workerId = -1)
     {
         if (ctx.Options.NoCrossEval)
+        {
+            SidFontEntry? prunedSnap = null;
+            IReadOnlyList<SidFontVisualRecord>? prunedVisuals = null;
+            lock (ctx.Sync)
+            {
+                if (ctx.EntryMap.TryGetValue(entryId, out var cur))
+                {
+                    var cleaned = PruneAliasZombieCells(cur, out bool pruned);
+                    if (pruned)
+                    {
+                        ctx.EntryMap[entryId] = cleaned;
+                        ctx.EntryVersions.AddOrUpdate(entryId, 1, (_, v) => v + 1);
+                        prunedSnap = cleaned;
+                        prunedVisuals = ctx.Visuals.Count > 0 ? ctx.Visuals.ToArray() : null;
+                        ctx.CheckpointWriter.RequestSave();
+                    }
+                }
+            }
+            if (prunedSnap is not null)
+            {
+                OnEntryUpdated?.Invoke(ctx.OutPath, prunedSnap, prunedVisuals);
+                return true;
+            }
             return false;
+        }
         bool stageNotified = false;
         try
         {
@@ -1721,6 +1746,10 @@ public sealed partial class SidFontBuilderService : IDisposable
                 // Also wait for (reg, "long", "mid") if (reg, dur, "mid") wasn't part of this run
                 if (!allRunKeys.Contains((m.EntryId, reg, dur, "mid"))
                     && unfinishedKeys.Contains((m.EntryId, reg, "long", "mid")))
+                    return -1;
+                // Ensure (reg, "long", vel) settles before (reg, "sustained", vel) so sustained
+                // percussive-decay aliases resolve chained targets (e.g. long/soft -> long/mid) on first pass.
+                if (dur == "sustained" && unfinishedKeys.Contains((m.EntryId, reg, "long", vel)))
                     return -1;
                 return 2;
             }

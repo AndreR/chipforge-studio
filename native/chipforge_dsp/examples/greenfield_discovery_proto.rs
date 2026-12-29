@@ -413,8 +413,20 @@ fn main() -> Result<(), String> {
             jobs.push(build_gpu_job(&renderer, &g, &f, pitch, gate_sec, total_sec));
             ring_patches.push((g, f));
         }
-        let feats = cuda.render_fused_features_batch_with_flags(
-            &jobs, &pitches, &gates, None, n_frames, spf, n_out, sr, false, false, true,
+        let feats = cuda.render_fused_features_batch(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            chipforge_dsp::cuda_backend::FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: false,
+                n_frames,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
         )?;
         ring_feats.extend(feats);
     }
@@ -487,8 +499,20 @@ fn main() -> Result<(), String> {
             jobs.push(build_gpu_job(&renderer, &g, &f, pitch, gate_sec, total_sec));
             pool_patches.push((g, f));
         }
-        let feats = cuda.render_fused_features_batch_with_flags(
-            &jobs, &pitches, &gates, None, n_frames, spf, n_out, sr, false, false, true,
+        let feats = cuda.render_fused_features_batch(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            chipforge_dsp::cuda_backend::FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: false,
+                n_frames,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
         )?;
         for f in &feats {
             pool_pow.push(feature_power_384(f));

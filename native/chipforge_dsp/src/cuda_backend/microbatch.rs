@@ -67,18 +67,6 @@ pub fn cuda_microbatch_min_jobs() -> usize {
     *MIN_JOBS
 }
 
-/// Homogeneous launch metadata used to coalesce cross-worker micro-batches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct MicroBatchMeta {
-    pub sample_rate: u32,
-    pub is_6581: bool,
-    pub aa_decimation: bool,
-    pub n_frames: usize,
-    pub samples_per_frame: usize,
-    pub n_out_samples: usize,
-    pub peak_norm: bool,
-}
-
 #[cfg(windows)]
 mod win_mb {
     use super::*;
@@ -154,52 +142,72 @@ mod win_mb {
         gate_secs: Vec<Option<f64>>,
         sample_dyns: Vec<f32>,
         patch_flags: Option<Vec<u32>>,
-        brightness: f32,
-        multispeed: u8,
-        include_fine_am: bool,
-        fast_f1_loss: bool,
+        loss_cfg: LossEvalConfig,
         slot: Arc<MicroBatchSlot<Vec<f32>>>,
     }
 
     #[derive(Default)]
     pub(in crate::cuda_backend) struct MicroBatchState {
         leader_collecting: bool,
-        feat_buckets: Vec<(MicroBatchMeta, Vec<PendingFeatReq>)>,
-        wav_buckets: Vec<(MicroBatchMeta, Vec<PendingWavReq>)>,
-        loss_buckets: Vec<(MicroBatchMeta, Vec<PendingLossReq>)>,
+        feat_buckets: Vec<(FusedBatchConfig, Vec<PendingFeatReq>)>,
+        wav_buckets: Vec<(FusedBatchConfig, Vec<PendingWavReq>)>,
+        loss_buckets: Vec<(FusedBatchConfig, Vec<PendingLossReq>)>,
         total_jobs: usize,
         pending_submitters: usize,
     }
 
     impl MicroBatchState {
-        fn push_feat(&mut self, meta: MicroBatchMeta, req: PendingFeatReq) {
-            self.total_jobs += req.jobs.len();
-            self.pending_submitters += 1;
-            if let Some((_, list)) = self.feat_buckets.iter_mut().find(|(k, _)| *k == meta) {
+        fn push_to<R>(
+            buckets: &mut Vec<(FusedBatchConfig, Vec<R>)>,
+            total_jobs: &mut usize,
+            pending_submitters: &mut usize,
+            meta: FusedBatchConfig,
+            req: R,
+            job_len: usize,
+        ) {
+            *total_jobs += job_len;
+            *pending_submitters += 1;
+            if let Some((_, list)) = buckets.iter_mut().find(|(k, _)| *k == meta) {
                 list.push(req);
             } else {
-                self.feat_buckets.push((meta, vec![req]));
+                buckets.push((meta, vec![req]));
             }
         }
 
-        fn push_wav(&mut self, meta: MicroBatchMeta, req: PendingWavReq) {
-            self.total_jobs += req.jobs.len();
-            self.pending_submitters += 1;
-            if let Some((_, list)) = self.wav_buckets.iter_mut().find(|(k, _)| *k == meta) {
-                list.push(req);
-            } else {
-                self.wav_buckets.push((meta, vec![req]));
-            }
+        fn push_feat(&mut self, meta: FusedBatchConfig, req: PendingFeatReq) {
+            let n = req.jobs.len();
+            Self::push_to(
+                &mut self.feat_buckets,
+                &mut self.total_jobs,
+                &mut self.pending_submitters,
+                meta,
+                req,
+                n,
+            );
         }
 
-        fn push_loss(&mut self, meta: MicroBatchMeta, req: PendingLossReq) {
-            self.total_jobs += req.jobs.len();
-            self.pending_submitters += 1;
-            if let Some((_, list)) = self.loss_buckets.iter_mut().find(|(k, _)| *k == meta) {
-                list.push(req);
-            } else {
-                self.loss_buckets.push((meta, vec![req]));
-            }
+        fn push_wav(&mut self, meta: FusedBatchConfig, req: PendingWavReq) {
+            let n = req.jobs.len();
+            Self::push_to(
+                &mut self.wav_buckets,
+                &mut self.total_jobs,
+                &mut self.pending_submitters,
+                meta,
+                req,
+                n,
+            );
+        }
+
+        fn push_loss(&mut self, meta: FusedBatchConfig, req: PendingLossReq) {
+            let n = req.jobs.len();
+            Self::push_to(
+                &mut self.loss_buckets,
+                &mut self.total_jobs,
+                &mut self.pending_submitters,
+                meta,
+                req,
+                n,
+            );
         }
 
         fn max_bucket_jobs(&self) -> usize {
@@ -226,9 +234,9 @@ mod win_mb {
     }
 
     pub(in crate::cuda_backend) struct DrainedMicroBatch {
-        feat_buckets: Vec<(MicroBatchMeta, Vec<PendingFeatReq>)>,
-        wav_buckets: Vec<(MicroBatchMeta, Vec<PendingWavReq>)>,
-        loss_buckets: Vec<(MicroBatchMeta, Vec<PendingLossReq>)>,
+        feat_buckets: Vec<(FusedBatchConfig, Vec<PendingFeatReq>)>,
+        wav_buckets: Vec<(FusedBatchConfig, Vec<PendingWavReq>)>,
+        loss_buckets: Vec<(FusedBatchConfig, Vec<PendingLossReq>)>,
     }
 
     impl Drop for DrainedMicroBatch {
@@ -275,17 +283,14 @@ mod win_mb {
         ref_feats: &[AudioFeatures],
         genomes: &[SidGenome],
         sample_dyns: &[f32],
-        brightness: f32,
-        multispeed: u8,
-        include_fine_am: bool,
-        fast_f1_loss: bool,
+        loss_cfg: LossEvalConfig,
         inv_perm: Option<&[usize]>,
         dst: &mut Vec<PatchLossJobGpu>,
     ) {
         let n_samples = ref_feats.len();
         let n_cands = genomes.len();
-        let flags = (if include_fine_am { 0x01u8 } else { 0u8 })
-            | (if fast_f1_loss { 0x02u8 } else { 0u8 });
+        let flags = (if loss_cfg.include_fine_am { 0x01u8 } else { 0u8 })
+            | (if loss_cfg.fast_f1_loss { 0x02u8 } else { 0u8 });
         dst.reserve(n_cands * n_samples);
         for c in 0..n_cands {
             let g = &genomes[c];
@@ -299,15 +304,33 @@ mod win_mb {
                     feat_idx,
                     ref_idx: s as u32,
                     vel_dyn,
-                    brightness,
+                    brightness: loss_cfg.brightness,
                     static_pitch_loss,
                     genome_ad: g.ad,
                     genome_gatetimer: g.gatetimer,
-                    multispeed: multispeed.max(1),
+                    multispeed: loss_cfg.multispeed.max(1),
                     flags,
                 });
             }
         }
+    }
+
+    fn drain_req_chunk<R>(
+        reqs: &mut Vec<R>,
+        max_chunk: usize,
+        job_len: impl Fn(&R) -> usize,
+    ) -> (Vec<R>, usize) {
+        let mut take_count = 0usize;
+        let mut chunk_jobs_len = 0usize;
+        while take_count < reqs.len() {
+            let next_len = job_len(&reqs[take_count]);
+            if take_count > 0 && chunk_jobs_len + next_len > max_chunk {
+                break;
+            }
+            chunk_jobs_len += next_len;
+            take_count += 1;
+        }
+        (reqs.drain(..take_count).collect(), chunk_jobs_len)
     }
 
     pub(in crate::cuda_backend) fn reduce_note_losses_to_candidates(
@@ -379,17 +402,7 @@ mod win_mb {
             for (meta, mut reqs) in drained.feat_buckets.drain(..) {
                 let max_chunk = dynamic_microbatch_chunk(self.dynamic_scratch_budget_bytes(), meta.n_out_samples, true);
                 while !reqs.is_empty() {
-                    let mut take_count = 0usize;
-                    let mut chunk_jobs_len = 0usize;
-                    while take_count < reqs.len() {
-                        let next_len = reqs[take_count].jobs.len();
-                        if take_count > 0 && chunk_jobs_len + next_len > max_chunk {
-                            break;
-                        }
-                        chunk_jobs_len += next_len;
-                        take_count += 1;
-                    }
-                    let chunk: Vec<PendingFeatReq> = reqs.drain(..take_count).collect();
+                    let (chunk, chunk_jobs_len) = drain_req_chunk(&mut reqs, max_chunk, |r| r.jobs.len());
                     let any_custom_flags = chunk.iter().any(|r| r.patch_flags.is_some());
                     let mut all_jobs = Vec::with_capacity(chunk_jobs_len);
                     let mut all_pitches = Vec::with_capacity(chunk_jobs_len);
@@ -419,18 +432,12 @@ mod win_mb {
                     self.mb_total_jobs
                         .fetch_add(chunk_jobs_len as u64, Ordering::Relaxed);
 
-                    match self.render_fused_features_batch_with_flags(
+                    match self.render_fused_features_batch(
                         &all_jobs,
                         &all_pitches,
                         &all_gates,
                         if any_custom_flags { Some(&all_flags) } else { None },
-                        meta.n_frames,
-                        meta.samples_per_frame,
-                        meta.n_out_samples,
-                        meta.sample_rate,
-                        meta.is_6581,
-                        meta.aa_decimation,
-                        meta.peak_norm,
+                        meta,
                     ) {
                         Ok(all_feats) => {
                             let mut rest = all_feats.into_iter();
@@ -451,17 +458,7 @@ mod win_mb {
             for (meta, mut reqs) in drained.wav_buckets.drain(..) {
                 let max_chunk = dynamic_microbatch_chunk(self.dynamic_scratch_budget_bytes(), meta.n_out_samples, false);
                 while !reqs.is_empty() {
-                    let mut take_count = 0usize;
-                    let mut chunk_jobs_len = 0usize;
-                    while take_count < reqs.len() {
-                        let next_len = reqs[take_count].jobs.len();
-                        if take_count > 0 && chunk_jobs_len + next_len > max_chunk {
-                            break;
-                        }
-                        chunk_jobs_len += next_len;
-                        take_count += 1;
-                    }
-                    let chunk: Vec<PendingWavReq> = reqs.drain(..take_count).collect();
+                    let (chunk, chunk_jobs_len) = drain_req_chunk(&mut reqs, max_chunk, |r| r.jobs.len());
                     let mut all_jobs = Vec::with_capacity(chunk_jobs_len);
                     let mut slots = Vec::with_capacity(chunk.len());
                     for r in chunk {
@@ -474,16 +471,7 @@ mod win_mb {
                     self.mb_total_jobs
                         .fetch_add(chunk_jobs_len as u64, Ordering::Relaxed);
 
-                    match self.render_fused_batch_with_peaks_ex(
-                        &all_jobs,
-                        meta.n_frames,
-                        meta.samples_per_frame,
-                        meta.n_out_samples,
-                        meta.sample_rate,
-                        meta.is_6581,
-                        meta.aa_decimation,
-                        meta.peak_norm,
-                    ) {
+                    match self.render_fused_batch(&all_jobs, meta) {
                         Ok((all_wavs, all_eps, all_raw_pks)) => {
                             let mut wav_it = all_wavs.into_iter();
                             let mut ep_it = all_eps.into_iter();
@@ -507,17 +495,7 @@ mod win_mb {
             for (meta, mut reqs) in drained.loss_buckets.drain(..) {
                 let max_chunk = dynamic_microbatch_chunk(self.dynamic_scratch_budget_bytes(), meta.n_out_samples, true);
                 while !reqs.is_empty() {
-                    let mut take_count = 0usize;
-                    let mut chunk_jobs_len = 0usize;
-                    while take_count < reqs.len() {
-                        let next_len = reqs[take_count].jobs.len();
-                        if take_count > 0 && chunk_jobs_len + next_len > max_chunk {
-                            break;
-                        }
-                        chunk_jobs_len += next_len;
-                        take_count += 1;
-                    }
-                    let chunk: Vec<PendingLossReq> = reqs.drain(..take_count).collect();
+                    let (chunk, chunk_jobs_len) = drain_req_chunk(&mut reqs, max_chunk, |r| r.jobs.len());
                     let any_custom_flags = chunk.iter().any(|r| r.patch_flags.is_some());
                     let mut all_jobs = Vec::with_capacity(chunk_jobs_len);
                     let mut all_pitches = Vec::with_capacity(chunk_jobs_len);
@@ -549,8 +527,8 @@ mod win_mb {
                             ref_group_idx <= u16::MAX as usize && r_n_samples <= u16::MAX as usize,
                             "Multi-ref PatchLossJobGpu u16 packing overflow: ref_group_idx={ref_group_idx}, r_n_samples={r_n_samples}"
                         );
-                        let flags_byte = (if r.include_fine_am { 0x01u8 } else { 0u8 })
-                            | (if r.fast_f1_loss { 0x02u8 } else { 0u8 });
+                        let flags_byte = (if r.loss_cfg.include_fine_am { 0x01u8 } else { 0u8 })
+                            | (if r.loss_cfg.fast_f1_loss { 0x02u8 } else { 0u8 });
                         for c in 0..n_cands {
                             let g = &r.genomes[c];
                             for s in 0..r_n_samples {
@@ -562,11 +540,11 @@ mod win_mb {
                                     feat_idx,
                                     ref_idx: ((ref_group_idx as u32) << 16) | (s as u32),
                                     vel_dyn,
-                                    brightness: r.brightness,
+                                    brightness: r.loss_cfg.brightness,
                                     static_pitch_loss: spl,
                                     genome_ad: g.ad,
                                     genome_gatetimer: g.gatetimer,
-                                    multispeed: r.multispeed.max(1),
+                                    multispeed: r.loss_cfg.multispeed.max(1),
                                     flags: flags_byte,
                                 });
                             }
@@ -601,39 +579,11 @@ mod win_mb {
 
                     let exec_res: Result<Vec<Vec<f32>>, String> = (|| {
                         let batch_size = all_jobs.len();
-                        let (perm_opt, inv_perm): (Option<Vec<usize>>, Vec<usize>) =
-                            if optimal_fused_block_dim(batch_size) >= 2 {
-                                let mut keys: Vec<(u32, usize)> = all_jobs
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, j)| (warp_sort_key(j), i))
-                                    .collect();
-                                let mut sorted = true;
-                                for w in keys.windows(2) {
-                                    if w[1].0 < w[0].0 {
-                                        sorted = false;
-                                        break;
-                                    }
-                                }
-                                if sorted {
-                                    (None, Vec::new())
-                                } else {
-                                    keys.sort_unstable_by_key(|&(k, _)| k);
-                                    let mut perm = Vec::with_capacity(batch_size);
-                                    let mut inv = vec![0usize; batch_size];
-                                    for (sp, &(_, oi)) in keys.iter().enumerate() {
-                                        perm.push(oi);
-                                        inv[oi] = sp;
-                                    }
-                                    (Some(perm), inv)
-                                }
-                            } else {
-                                (None, Vec::new())
-                            };
+                        let (perm_opt, inv_perm) = super::engine::warp_sort_jobs(&all_jobs);
 
-                        if let Some(ref inv) = if perm_opt.is_some() { Some(inv_perm) } else { None } {
+                        if perm_opt.is_some() {
                             for lj in &mut all_loss_jobs {
-                                lj.feat_idx = inv[lj.feat_idx as usize] as u32;
+                                lj.feat_idx = inv_perm[lj.feat_idx as usize] as u32;
                             }
                         }
 
@@ -655,29 +605,23 @@ mod win_mb {
                         };
 
                         let mut slot = self.acquire_slot()?;
-                        let (d_out, d_ep, d_raw_pk) = slot.run_fused_to_device(
-                            self,
-                            &all_jobs,
-                            perm_opt.as_deref(),
-                            meta.n_frames,
-                            meta.samples_per_frame,
-                            meta.n_out_samples,
-                            meta.sample_rate,
-                            meta.is_6581,
-                            meta.aa_decimation,
-                            meta.peak_norm,
-                        )?;
+                        let (d_out, d_ep, d_raw_pk) =
+                            slot.run_fused_to_device(self, &all_jobs, perm_opt.as_deref(), meta)?;
                         let (d_cand_feats, _masks_buf) = slot.extract_features_to_device(
                             self,
-                            d_out,
-                            d_ep,
-                            d_raw_pk,
-                            0.0,
-                            &s_pitches,
-                            &s_gates,
-                            s_flags.as_deref(),
-                            batch_size,
-                            meta.n_out_samples,
+                            &super::slot_ops::FeatureDeviceInputs {
+                                d_samples: d_out,
+                                d_ep,
+                                d_raw_peaks: d_raw_pk,
+                                env_peak_scalar: 0.0,
+                                batch_size,
+                                n_out_samples: meta.n_out_samples,
+                            },
+                            super::slot_ops::FeatureNoteInputs {
+                                midi_pitches: &s_pitches,
+                                gate_secs: &s_gates,
+                                patch_flags: s_flags.as_deref(),
+                            },
                             meta.sample_rate,
                         )?;
                         slot.eval_loss_from_device(
@@ -790,60 +734,18 @@ mod win_mb {
             })
         }
 
-        #[allow(clippy::too_many_arguments)]
-        pub fn submit_fused_losses_microbatch(
+        fn submit_microbatch_req<T>(
             &self,
-            jobs: Vec<GpuNoteJob>,
-            ref_handle: &RefFeaturesHandle,
-            genomes: Vec<SidGenome>,
-            midi_pitches: Vec<i32>,
-            gate_secs: Vec<Option<f64>>,
-            sample_dyns: Vec<f32>,
-            patch_flags: Option<Vec<u32>>,
-            brightness: f32,
-            multispeed: u8,
-            include_fine_am: bool,
-            fast_f1_loss: bool,
-            meta: MicroBatchMeta,
-        ) -> Result<Vec<f32>, String> {
-            let n_cands = genomes.len();
-            let n_samples = ref_handle.len();
-            if n_cands == 0 {
-                return Ok(Vec::new());
-            }
-            if n_samples == 0
-                || jobs.len() != n_cands * n_samples
-                || midi_pitches.len() != jobs.len()
-                || gate_secs.len() != jobs.len()
-                || meta.n_out_samples == 0
-                || patch_flags.as_ref().is_some_and(|pf| pf.len() != jobs.len())
-            {
-                return Err("Invalid metadata lengths for CUDA loss micro-batch".to_string());
-            }
-
-            let slot = MicroBatchSlot::new();
-            let req = PendingLossReq {
-                jobs,
-                ref_handle: ref_handle.clone(),
-                genomes,
-                midi_pitches,
-                gate_secs,
-                sample_dyns,
-                patch_flags,
-                brightness,
-                multispeed,
-                include_fine_am,
-                fast_f1_loss,
-                slot: Arc::clone(&slot),
-            };
-
+            slot: Arc<MicroBatchSlot<T>>,
+            enqueue: impl FnOnce(&mut MicroBatchState),
+        ) -> Result<T, String> {
             let target_batch = self.coalesce_wait_cap();
             let is_leader = {
                 let mut guard = self
                     .mb_state
                     .lock()
                     .map_err(|_| "CUDA micro-batch queue poisoned".to_string())?;
-                guard.push_loss(meta, req);
+                enqueue(&mut guard);
                 if guard.leader_collecting {
                     let now_ms = self.epoch_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     self.last_concurrent_ms.store(now_ms.max(1), Ordering::Relaxed);
@@ -869,14 +771,55 @@ mod win_mb {
             let mut done_guard = slot
                 .done
                 .lock()
-                .map_err(|_| "CUDA loss micro-batch result slot poisoned".to_string())?;
+                .map_err(|_| "CUDA micro-batch result slot poisoned".to_string())?;
             while done_guard.is_none() {
                 done_guard = slot
                     .cv
                     .wait(done_guard)
-                    .map_err(|_| "CUDA loss micro-batch result wait poisoned".to_string())?;
+                    .map_err(|_| "CUDA micro-batch result wait poisoned".to_string())?;
             }
-            done_guard.take().unwrap()
+            done_guard
+                .take()
+                .ok_or_else(|| "CUDA micro-batch slot resolved empty".to_string())?
+        }
+
+        pub fn submit_fused_losses_microbatch(
+            &self,
+            jobs: Vec<GpuNoteJob>,
+            ref_handle: &RefFeaturesHandle,
+            genomes: Vec<SidGenome>,
+            notes: MicroBatchNotePayload,
+            loss_cfg: LossEvalConfig,
+            cfg: FusedBatchConfig,
+        ) -> Result<Vec<f32>, String> {
+            let n_cands = genomes.len();
+            let n_samples = ref_handle.len();
+            if n_cands == 0 {
+                return Ok(Vec::new());
+            }
+            if n_samples == 0
+                || jobs.len() != n_cands * n_samples
+                || notes.midi_pitches.len() != jobs.len()
+                || notes.gate_secs.len() != jobs.len()
+                || cfg.n_out_samples == 0
+                || notes.patch_flags.as_ref().is_some_and(|pf| pf.len() != jobs.len())
+            {
+                return Err("Invalid metadata lengths for CUDA loss micro-batch".to_string());
+            }
+
+            let slot = MicroBatchSlot::new();
+            let req = PendingLossReq {
+                jobs,
+                ref_handle: ref_handle.clone(),
+                genomes,
+                midi_pitches: notes.midi_pitches,
+                gate_secs: notes.gate_secs,
+                sample_dyns: notes.sample_dyns,
+                patch_flags: notes.patch_flags,
+                loss_cfg,
+                slot: Arc::clone(&slot),
+            };
+            self.submit_microbatch_req(slot, |st| st.push_loss(cfg, req))
         }
 
         pub fn submit_fused_features_microbatch(
@@ -884,30 +827,14 @@ mod win_mb {
             jobs: Vec<GpuNoteJob>,
             midi_pitches: Vec<i32>,
             gate_secs: Vec<Option<f64>>,
-            meta: MicroBatchMeta,
-        ) -> Result<Vec<AudioFeatures>, String> {
-            self.submit_fused_features_microbatch_with_flags(
-                jobs,
-                midi_pitches,
-                gate_secs,
-                None,
-                meta,
-            )
-        }
-
-        pub fn submit_fused_features_microbatch_with_flags(
-            &self,
-            jobs: Vec<GpuNoteJob>,
-            midi_pitches: Vec<i32>,
-            gate_secs: Vec<Option<f64>>,
             patch_flags: Option<Vec<u32>>,
-            meta: MicroBatchMeta,
+            cfg: FusedBatchConfig,
         ) -> Result<Vec<AudioFeatures>, String> {
             let n = jobs.len();
             if n == 0 {
                 return Ok(Vec::new());
             }
-            if meta.n_out_samples == 0
+            if cfg.n_out_samples == 0
                 || midi_pitches.len() != n
                 || gate_secs.len() != n
                 || patch_flags.as_ref().is_some_and(|pf| pf.len() != n)
@@ -923,59 +850,19 @@ mod win_mb {
                 patch_flags,
                 slot: Arc::clone(&slot),
             };
-
-            let target_batch = self.coalesce_wait_cap();
-            let is_leader = {
-                let mut guard = self
-                    .mb_state
-                    .lock()
-                    .map_err(|_| "CUDA micro-batch queue poisoned".to_string())?;
-                guard.push_feat(meta, req);
-                if guard.leader_collecting {
-                    let now_ms = self.epoch_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                    self.last_concurrent_ms.store(now_ms.max(1), Ordering::Relaxed);
-                    let aw = active_workers_hint();
-                    if guard.max_bucket_jobs() >= target_batch
-                        || (aw > 0 && guard.pending_submitters >= aw)
-                    {
-                        self.mb_leader_cv.notify_one();
-                    }
-                    false
-                } else {
-                    guard.leader_collecting = true;
-                    true
-                }
-            };
-
-            if is_leader {
-                if let Some(drained) = self.wait_leader_and_drain() {
-                    self.flush_drained_microbatch(drained);
-                }
-            }
-
-            let mut done_guard = slot
-                .done
-                .lock()
-                .map_err(|_| "CUDA micro-batch result slot poisoned".to_string())?;
-            while done_guard.is_none() {
-                done_guard = slot
-                    .cv
-                    .wait(done_guard)
-                    .map_err(|_| "CUDA micro-batch result wait poisoned".to_string())?;
-            }
-            done_guard.take().unwrap()
+            self.submit_microbatch_req(slot, |st| st.push_feat(cfg, req))
         }
 
         pub fn submit_fused_waveforms_microbatch(
             &self,
             jobs: Vec<GpuNoteJob>,
-            meta: MicroBatchMeta,
+            cfg: FusedBatchConfig,
         ) -> Result<(Vec<Vec<f32>>, Vec<f32>, Vec<f32>), String> {
             let n = jobs.len();
             if n == 0 {
                 return Ok((Vec::new(), Vec::new(), Vec::new()));
             }
-            if meta.n_out_samples == 0 {
+            if cfg.n_out_samples == 0 {
                 return Ok((vec![Vec::new(); n], vec![0.0f32; n], vec![0.0f32; n]));
             }
 
@@ -984,51 +871,10 @@ mod win_mb {
                 jobs,
                 slot: Arc::clone(&slot),
             };
-
-            let target_batch = self.coalesce_wait_cap();
-            let is_leader = {
-                let mut guard = self
-                    .mb_state
-                    .lock()
-                    .map_err(|_| "CUDA micro-batch queue poisoned".to_string())?;
-                guard.push_wav(meta, req);
-                if guard.leader_collecting {
-                    let now_ms = self.epoch_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                    self.last_concurrent_ms.store(now_ms.max(1), Ordering::Relaxed);
-                    let aw = active_workers_hint();
-                    if guard.max_bucket_jobs() >= target_batch
-                        || (aw > 0 && guard.pending_submitters >= aw)
-                    {
-                        self.mb_leader_cv.notify_one();
-                    }
-                    false
-                } else {
-                    guard.leader_collecting = true;
-                    true
-                }
-            };
-
-            if is_leader {
-                if let Some(drained) = self.wait_leader_and_drain() {
-                    self.flush_drained_microbatch(drained);
-                }
-            }
-
-            let mut done_guard = slot
-                .done
-                .lock()
-                .map_err(|_| "CUDA micro-batch result slot poisoned".to_string())?;
-            while done_guard.is_none() {
-                done_guard = slot
-                    .cv
-                    .wait(done_guard)
-                    .map_err(|_| "CUDA micro-batch result wait poisoned".to_string())?;
-            }
-            done_guard.take().unwrap()
+            self.submit_microbatch_req(slot, |st| st.push_wav(cfg, req))
         }
     }
 }
 
 #[cfg(windows)]
-#[allow(unused_imports)]
 pub(super) use win_mb::*;

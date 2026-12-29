@@ -216,9 +216,10 @@ public static class SidFontSyncCliRunner
         Console.WriteLine($"  Imported new      : {s.ImportedNewTiers}");
         Console.WriteLine($"  Updated inherited : {s.UpdatedInheritedTiers}");
         Console.WriteLine($"  Replaced (better) : {s.ReplacedNativeWithBetterTiers}");
-        Console.WriteLine($"  Skipped unchanged : {s.SkippedUnchangedTiers}");
-        Console.WriteLine($"  Kept better target: {s.KeptBetterExistingTiers}");
-        Console.WriteLine($"  Skipped locked    : {s.SkippedLockedEntries}");
+        Console.WriteLine($"  Skipped unchanged  : {s.SkippedUnchangedTiers}");
+        Console.WriteLine($"  Skipped implausible: {s.SkippedImplausibleTiers}");
+        Console.WriteLine($"  Kept better target : {s.KeptBetterExistingTiers}");
+        Console.WriteLine($"  Skipped locked     : {s.SkippedLockedEntries}");
         return 0;
     }
 }

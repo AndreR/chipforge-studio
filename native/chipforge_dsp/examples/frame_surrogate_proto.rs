@@ -249,8 +249,20 @@ fn main() -> Result<(), String> {
             traj_inputs.push(x_seq);
         }
 
-        let feats = cuda.render_fused_features_batch_with_flags(
-            &jobs, &pitches, &gates, None, n_render_frames, spf, n_out, sr, false, false, true,
+        let feats = cuda.render_fused_features_batch(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            chipforge_dsp::cuda_backend::FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: false,
+                n_frames: n_render_frames,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
         )?;
 
         for i in 0..cur {

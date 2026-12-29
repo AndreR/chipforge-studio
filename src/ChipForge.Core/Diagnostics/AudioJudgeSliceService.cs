@@ -77,7 +77,7 @@ public static class AudioJudgeSliceService
         IReadOnlyList<string>? momentumLines = null,
         IReadOnlyList<SomProbeMarker>? markers = null)
     {
-        var (left, right, sr) = AudioJudgeAnalyzer.ReadWavStereoFloat(wavPath);
+        var (left, right, sr) = WavCodec.ReadStereoFloat(wavPath);
         int maxFrames = Math.Max(16, (int)Math.Ceiling((endSec - startSec) * 60.0) + 16);
         var frames = new NativeTimeSliceFrame[maxFrames];
         var topErb = new float[DefaultNumCols * ErbBins];

@@ -104,29 +104,43 @@ pub(super) fn hanning_window(n: usize) -> Vec<f32> {
 }
 
 pub struct FeatureMasks {
+    pub sr: u32,
+    pub hop: usize,
+    pub win_len: usize,
     pub fft_len: usize,
     pub n_bins: usize,
     pub window: Vec<f32>,
     pub freqs: Vec<f32>,
     pub f0: f64,
+    pub dc_max_hz: f32,
     pub harm_bin_ranges: [Option<(usize, usize)>; 16],
     pub harm_weights: [f32; 16],
     pub erb_bin_ranges: [(usize, usize); 24],
     pub sub_mask: Vec<bool>,
     pub interharm_mask: Vec<bool>,
+    pub has_sub: bool,
+    pub has_inter: bool,
     pub valid_f_mask: Vec<bool>,
     pub bin_to_chroma: Vec<(u8, f32)>,
     pub bin_to_fine48: Vec<i8>,
     pub flat_b0: usize,
     pub flat_b1: usize,
     pub s_win: usize,
+    pub s_hop: usize,
     pub s_fft_len: usize,
     pub s_nbins: usize,
     pub s_window: Vec<f32>,
     pub s_band_ranges: [(usize, usize); 9],
     pub e_win: usize,
+    pub e_hop: usize,
+    pub v_win: usize,
+    pub v_fft_len: usize,
+    pub v_lo_b: [usize; 5],
+    pub v_hi_b: [usize; 5],
+    pub v_hann: Vec<f32>,
     pub vib_lo_bin: usize,
     pub vib_hi_bin: usize,
+    pub vib_valid: bool,
     pub fft_main: Arc<dyn RealToComplex<f32>>,
     pub fft_short: Arc<dyn RealToComplex<f32>>,
     pub t_win: Vec<f32>,
@@ -138,7 +152,7 @@ pub struct FeatureMasks {
 static FEAT_MASK_CACHE: Lazy<Mutex<HashMap<(u32, usize, i32), Arc<FeatureMasks>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-pub(super) fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMasks> {
+pub(crate) fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc<FeatureMasks> {
     let key = (sr, win_len, midi_pitch);
     {
         let cache = FEAT_MASK_CACHE.lock().unwrap();
@@ -244,6 +258,26 @@ pub(super) fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc
     let e_min = (64.0 * sr_scale).round() as usize;
     let e_max = (320.0 * sr_scale).round() as usize;
     let e_win = ((1.2 * sr as f64 / f0.max(65.0)).round() as usize).clamp(e_min, e_max);
+    let s_hop = ((64.0 * sr_scale).round() as usize).max(16);
+    let e_hop = ((32.0 * sr_scale).round() as usize).max(8);
+    let hop = ((sr as f64 / PAL_FPS).round() as usize).max(1);
+    let v_win = ((3.2 * sr as f64 / f0.max(40.0)).round() as usize).clamp(hop * 2, hop * 3);
+    let v_fft_len = next_5_smooth_even((v_win * 2).max(2048));
+    let df_v = sr as f64 / v_fft_len as f64;
+    let n_vbins = v_fft_len / 2 + 1;
+    let mut v_lo_b = [0usize; 5];
+    let mut v_hi_b = [0usize; 5];
+    for h_i in 0..5usize {
+        let h_f = (h_i + 1) as f64;
+        let lo_mul = 0.80f64.max((h_f - 0.45) / h_f);
+        let hi_mul = 1.25f64.min((h_f + 0.45) / h_f);
+        let v_center_hz = h_f * f0;
+        v_lo_b[h_i] = (((v_center_hz * lo_mul) / df_v).floor() as usize).max(1);
+        v_hi_b[h_i] = (((v_center_hz * hi_mul) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2));
+    }
+    let v_hann = hanning_window(v_win);
+    let df_hz_sp = sr as f32 / fft_len as f32;
+    let dc_max_hz = (0.65 * (f0 as f32)).min(160.0).max(df_hz_sp * 1.5);
 
     let (vib_lo_bin, vib_hi_bin) = if f0 >= 55.0 {
         let mut vib_h = 1usize;
@@ -355,30 +389,48 @@ pub(super) fn get_feature_masks(sr: u32, win_len: usize, midi_pitch: i32) -> Arc
     let t_k1 = ((6000.0 / df_t).floor() as usize).clamp(t_k0, max_half);
     let fft_tick_flux = planner.plan_fft_forward(t_fft);
 
+    let has_sub = sub_mask.iter().any(|&v| v);
+    let has_inter = interharm_mask.iter().any(|&v| v);
+    let vib_valid = vib_hi_bin > vib_lo_bin + 1;
+
     let val = Arc::new(FeatureMasks {
+        sr,
+        hop,
+        win_len,
         fft_len,
         n_bins,
         window,
         freqs,
         f0,
+        dc_max_hz,
         harm_bin_ranges,
         harm_weights,
         erb_bin_ranges,
         sub_mask,
         interharm_mask,
+        has_sub,
+        has_inter,
         valid_f_mask,
         bin_to_chroma,
         bin_to_fine48,
         flat_b0,
         flat_b1,
         s_win,
+        s_hop,
         s_fft_len,
         s_nbins,
         s_window,
         s_band_ranges,
         e_win,
+        e_hop,
+        v_win,
+        v_fft_len,
+        v_lo_b,
+        v_hi_b,
+        v_hann,
         vib_lo_bin,
         vib_hi_bin,
+        vib_valid,
         fft_main,
         fft_short,
         t_win,

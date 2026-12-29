@@ -1,32 +1,32 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-enum Log48Map {
+pub(crate) enum Log48Map {
     Empty,
     Range(usize, usize, f32),
     Interp(usize, usize, f32),
 }
 
-struct DrumBinTables {
-    df: f64,
-    b_30_0: usize,
-    b_30_1: usize,
-    b_mh_0: usize,
-    b_mh_1: usize,
-    b_lo_0: usize,
-    b_lo_1: usize,
-    b_mid_0: usize,
-    b_mid_1: usize,
-    b_hi_0: usize,
-    b_hi_1: usize,
-    b_chat_hf_0: usize,
-    b_chat_hf_1: usize,
-    b_chat_flat_0: usize,
-    b_chat_flat_1: usize,
-    erb_ranges: [(usize, usize); 24],
-    chatter_band_ranges: [(usize, usize); 8],
-    hf5_band_ranges: [(usize, usize); 5],
-    log48_maps: [Log48Map; FINE_SPEC_BINS],
+pub(crate) struct DrumBinTables {
+    pub(crate) df: f64,
+    pub(crate) b_30_0: usize,
+    pub(crate) b_30_1: usize,
+    pub(crate) b_mh_0: usize,
+    pub(crate) b_mh_1: usize,
+    pub(crate) b_lo_0: usize,
+    pub(crate) b_lo_1: usize,
+    pub(crate) b_mid_0: usize,
+    pub(crate) b_mid_1: usize,
+    pub(crate) b_hi_0: usize,
+    pub(crate) b_hi_1: usize,
+    pub(crate) b_chat_hf_0: usize,
+    pub(crate) b_chat_hf_1: usize,
+    pub(crate) b_chat_flat_0: usize,
+    pub(crate) b_chat_flat_1: usize,
+    pub(crate) erb_ranges: [(usize, usize); 24],
+    pub(crate) chatter_band_ranges: [(usize, usize); 8],
+    pub(crate) hf5_band_ranges: [(usize, usize); 5],
+    pub(crate) log48_maps: [Log48Map; FINE_SPEC_BINS],
 }
 
 #[inline]
@@ -50,7 +50,7 @@ fn scan_bin_range<F: Fn(f64) -> bool>(n_bins: usize, df: f64, pred: F) -> (usize
 }
 
 impl DrumBinTables {
-    fn new(sr: u32, fft_len: usize) -> Self {
+    pub(crate) fn new(sr: u32, fft_len: usize) -> Self {
         let n_bins = fft_len / 2 + 1;
         let df = sr as f64 / fft_len as f64;
         let max_freq = sr as f64 * 0.46;
@@ -2095,17 +2095,20 @@ pub(super) fn eval_drum_cands(
                         renderer.sr,
                         n_target,
                     ) {
-                        if let Ok(mut losses_l) = cuda.render_fused_drum_losses_batch_ex(
+                        let cfg_l = crate::cuda_backend::FusedBatchConfig {
+                            sample_rate: renderer.sr,
+                            is_6581: renderer.is_6581,
+                            aa_decimation: aa_decim,
+                            n_frames: nf_long,
+                            samples_per_frame: renderer.samples_per_frame,
+                            n_out_samples: n_eval_l,
+                            peak_norm: true,
+                        };
+                        if let Ok(mut losses_l) = cuda.render_fused_drum_losses_batch(
                             &jobs_long,
                             &ref_h,
                             cands,
-                            nf_long,
-                            renderer.samples_per_frame,
-                            n_eval_l,
-                            renderer.sr,
-                            renderer.is_6581,
-                            aa_decim,
-                            true,
+                            cfg_l,
                         ) {
                             if need_short_idx.is_empty() {
                                 return losses_l;
@@ -2131,17 +2134,16 @@ pub(super) fn eval_drum_cands(
                             let n_out_s = nf_short * renderer.samples_per_frame;
                             if n_out_s >= n_target {
                                 let n_eval_s = (n_target + renderer.samples_per_frame).min(n_out_s);
-                                if let Ok(losses_s) = cuda.render_fused_drum_losses_batch_ex(
+                                let cfg_s = crate::cuda_backend::FusedBatchConfig {
+                                    n_frames: nf_short,
+                                    n_out_samples: n_eval_s,
+                                    ..cfg_l
+                                };
+                                if let Ok(losses_s) = cuda.render_fused_drum_losses_batch(
                                     &jobs_short,
                                     &ref_h,
                                     &short_genomes,
-                                    nf_short,
-                                    renderer.samples_per_frame,
-                                    n_eval_s,
-                                    renderer.sr,
-                                    renderer.is_6581,
-                                    aa_decim,
-                                    true,
+                                    cfg_s,
                                 ) {
                                     for (idx, ls) in
                                         need_short_idx.into_iter().zip(losses_s.into_iter())
@@ -2157,16 +2159,16 @@ pub(super) fn eval_drum_cands(
                 }
 
                 if cands.len() >= 64 {
-                    if let Ok((wavs_l, _)) = cuda.render_fused_batch_ex(
-                        &jobs_long,
-                        nf_long,
-                        renderer.samples_per_frame,
-                        n_out_l,
-                        renderer.sr,
-                        renderer.is_6581,
-                        aa_decim,
-                        true,
-                    ) {
+                    let cfg_l = crate::cuda_backend::FusedBatchConfig {
+                        sample_rate: renderer.sr,
+                        is_6581: renderer.is_6581,
+                        aa_decimation: aa_decim,
+                        n_frames: nf_long,
+                        samples_per_frame: renderer.samples_per_frame,
+                        n_out_samples: n_out_l,
+                        peak_norm: true,
+                    };
+                    if let Ok((wavs_l, _, _)) = cuda.render_fused_batch(&jobs_long, cfg_l) {
                         let mut short_wavs_opt: Option<Vec<Option<Vec<f32>>>> = None;
                         if need_short_idx.is_empty() {
                             short_wavs_opt = Some(vec![None; cands.len()]);
@@ -2188,16 +2190,12 @@ pub(super) fn eval_drum_cands(
                             let jobs_short: Vec<crate::cuda_backend::GpuNoteJob> =
                                 short_built.into_iter().map(|(j, _)| j).collect();
                             let n_out_s = nf_short * renderer.samples_per_frame;
-                            if let Ok((wavs_s, _)) = cuda.render_fused_batch_ex(
-                                &jobs_short,
-                                nf_short,
-                                renderer.samples_per_frame,
-                                n_out_s,
-                                renderer.sr,
-                                renderer.is_6581,
-                                aa_decim,
-                                true,
-                            ) {
+                            let cfg_s = crate::cuda_backend::FusedBatchConfig {
+                                n_frames: nf_short,
+                                n_out_samples: n_out_s,
+                                ..cfg_l
+                            };
+                            if let Ok((wavs_s, _, _)) = cuda.render_fused_batch(&jobs_short, cfg_s) {
                                 let mut mapped = vec![None; cands.len()];
                                 for (idx, w) in need_short_idx.into_iter().zip(wavs_s.into_iter()) {
                                     mapped[idx] = Some(w);

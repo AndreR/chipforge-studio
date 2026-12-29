@@ -133,6 +133,65 @@ public sealed class AudioJudgeStage3Tests
     }
 
     [Fact]
+    public void VitalityGuardrails_ExemptOverBrightAndOverSustainedBaselinesMovingTowardSf2Parity()
+    {
+        static AudioJudgeSnapshot MakeParitySnap(
+            float sidHighErb, float refHighErb, float brightnessRetention,
+            float sidDutySec, float refDutySec, float voicedDutyCycle) => AudioJudgeSnapshot.FromSingle(new AudioJudgeReport
+            {
+                Mode = "AB_MID_SF2_SID",
+                SourceName = "gm004_ep1.mid",
+                SampleRate = 48_000,
+                DurationSec = 10.0,
+                ActiveStartSec = 0.0,
+                ActiveEndSec = 10.0,
+                LufsRaw = -16.0f,
+                TruePeakDbtp = -1.2f,
+                DcOffset = 0.0f,
+                SubRumbleDb = -80.0f,
+                ClippedSamples = 0,
+                AbMetrics = new AbVitalityMetrics
+                {
+                    BrightnessRetention = brightnessRetention,
+                    SidHighErbShare = sidHighErb,
+                    RefHighErbShare = refHighErb,
+                    VoicedDutyCycle = voicedDutyCycle,
+                    SidActiveVoiceSec = sidDutySec,
+                    RefActiveVoiceSec = refDutySec,
+                    TransientCrestRatio = 1.0f,
+                    SidTransientCrest = 2.0f,
+                    RefTransientCrest = 2.0f,
+                },
+                Clusters = [],
+            });
+
+        // Baseline: ~2.7x brighter than SF2 (BRIGHT=2.00 clamped) and 1.18x duty vs SF2.
+        var baseline = MakeParitySnap(0.155f, 0.057f, 2.00f, 3.480f, 2.950f, 1.18f);
+
+        // Updated patch moves closer to SF2 parity on both axes (BRIGHT=1.85 >= 1.0, DUTY=0.98 >= 0.90),
+        // even though relative drops vs over-bright/over-sustained baseline are -32.3% and -17.0%.
+        var parityImproved = MakeParitySnap(0.105f, 0.057f, 1.85f, 2.890f, 2.950f, 0.98f);
+        var okDiff = AudioJudgeDiffer.Compare(baseline, parityImproved);
+        Assert.True(okDiff.VitalityPassed);
+        Assert.Equal(0, okDiff.ExitCode);
+
+        // Regression collapsing BELOW SF2 parity (brightness 0.85x < 1.0, duty 0.82x < 0.90) must STILL fail!
+        var collapsed = MakeParitySnap(0.0485f, 0.057f, 0.85f, 2.420f, 2.950f, 0.82f);
+        var failDiff = AudioJudgeDiffer.Compare(baseline, collapsed);
+        Assert.False(failDiff.VitalityPassed);
+        Assert.Equal(3, failDiff.ExitCode);
+        Assert.Contains(failDiff.VitalityBreaches, b => b.Guardrail.Contains("Brightness"));
+        Assert.Contains(failDiff.VitalityBreaches, b => b.Guardrail.Contains("VoicedDutyCycle"));
+
+        // Baseline slightly over-sustained (1.05x) dropping to 0.91x moves FURTHER from 1.0 -> must fail!
+        var baselineSlightlyOver = MakeParitySnap(0.100f, 0.100f, 1.00f, 3.100f, 2.950f, 1.05f);
+        var driftedAway = MakeParitySnap(0.100f, 0.100f, 1.00f, 2.685f, 2.950f, 0.91f);
+        var awayDiff = AudioJudgeDiffer.Compare(baselineSlightlyOver, driftedAway);
+        Assert.False(awayDiff.VitalityPassed);
+        Assert.Contains(awayDiff.VitalityBreaches, b => b.Guardrail.Contains("VoicedDutyCycle"));
+    }
+
+    [Fact]
     public void CorpusSummary_IsUltraCompactFor20Songs()
     {
         var songs = Enumerable.Range(1, 20)

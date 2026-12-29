@@ -126,7 +126,7 @@ git push origin v0.2.0-beta
 
 ## Contributing
 
-Bug reports, `.sidfont` improvements, locale updates, and PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+Bug reports, `.sidfont` improvements, locale updates, and PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). For questions, beta feedback, ideas, or sharing outputs, use [Discussions](https://github.com/AndreR/chipforge-studio/discussions). Current progress is tracked on the [Roadmap](https://github.com/users/AndreR/projects/2).
 
 ## License & Credits
 

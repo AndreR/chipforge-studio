@@ -166,6 +166,9 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(SelectedColumnPatternLengthIndex));
         }
 
+        if (DrumTracks.Count > 2)
+            DrumTracks[2].Name = Loc.Instance["TrackerDrumTambourine"];
+
         OnPropertyChanged(nameof(DrumWriteBarTip));
         OnPropertyChanged(nameof(StandaloneBpmText));
 
@@ -180,6 +183,7 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
         }
 
         UpdateCellSummary();
+        SyncFocusedPatternFromSelection();
         VisualsChanged?.Invoke();
     }
 
@@ -636,6 +640,6 @@ public sealed partial class TrackerViewModel : ObservableObject, IDisposable
             parts.Add($"FX {Gt2Formatter.FormatCmd(row.Cmd, row.Data)} ({fxDesc})");
 
         SelectedCellSummary = string.Join("  ·  ", parts);
-        UpdateLiveRegisterStrip(SelectedRow);
+        UpdateLiveRegisters(SelectedRow);
     }
 }

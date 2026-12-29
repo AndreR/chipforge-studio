@@ -150,7 +150,14 @@ public static class AudioJudgeDiffer
                 if (!hadHarshness && bm.SidHighErbShare > 0.02f)
                 {
                     double drop = (bm.SidHighErbShare - am.SidHighErbShare) / bm.SidHighErbShare;
-                    if (drop > MaxBrightnessDropFraction)
+                    // Exempt relative drops when an over-bright baseline moves closer to SF2 parity (>= 1.0x).
+                    bool stillAtOrAboveSf2Parity = bm.RefHighErbShare > 0.01f
+                        && am.RefHighErbShare > 0.01f
+                        && (bm.SidHighErbShare / bm.RefHighErbShare) > 1.0
+                        && (am.SidHighErbShare / am.RefHighErbShare) >= 1.0
+                        && Math.Abs((am.SidHighErbShare / am.RefHighErbShare) - 1.0)
+                            <= Math.Abs((bm.SidHighErbShare / bm.RefHighErbShare) - 1.0);
+                    if (drop > MaxBrightnessDropFraction && !stillAtOrAboveSf2Parity)
                     {
                         breaches.Add(new VitalityBreach(
                             songId,
@@ -164,7 +171,14 @@ public static class AudioJudgeDiffer
                 if (bm.SidActiveVoiceSec > 0.25f)
                 {
                     double drop = (bm.SidActiveVoiceSec - am.SidActiveVoiceSec) / bm.SidActiveVoiceSec;
-                    if (drop > MaxActiveVoiceSecDropFraction)
+                    // Exempt relative drops when an over-sustained baseline moves closer to 1.0x SF2 parity (>= 0.90x floor).
+                    bool closerToSf2DutyParity = bm.RefActiveVoiceSec > 0.05f
+                        && am.RefActiveVoiceSec > 0.05f
+                        && (bm.SidActiveVoiceSec / bm.RefActiveVoiceSec) > 1.0
+                        && (am.SidActiveVoiceSec / am.RefActiveVoiceSec) >= 0.90
+                        && Math.Abs((am.SidActiveVoiceSec / am.RefActiveVoiceSec) - 1.0)
+                            <= Math.Abs((bm.SidActiveVoiceSec / am.RefActiveVoiceSec) - 1.0);
+                    if (drop > MaxActiveVoiceSecDropFraction && !closerToSf2DutyParity)
                     {
                         breaches.Add(new VitalityBreach(
                             songId,

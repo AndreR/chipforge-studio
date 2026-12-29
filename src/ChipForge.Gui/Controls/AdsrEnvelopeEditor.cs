@@ -73,6 +73,7 @@ public partial class AdsrEnvelopeEditor : WidgetBase
     public byte SrByte => (byte)((Sustain << 4) | Release);
 
     private enum Node { None, Attack, DecaySustain, SustainLine, GateRelease }
+    private static readonly Node[] CornerNodes = [Node.Attack, Node.DecaySustain, Node.GateRelease];
 
     private Node _hover = Node.None, _drag = Node.None;
     private Point _dragStartPos;
@@ -80,6 +81,19 @@ public partial class AdsrEnvelopeEditor : WidgetBase
 
     // layout cache (computed per render / hit test)
     private double _x0, _gw, _padTop, _gh, _baseY, _xA, _xD, _xS, _xR, _ySus;
+
+    // render caches (invalidated only when relevant visual inputs change)
+    private Color _cachedAccentColor, _cachedLabelColor;
+    private bool _cachedDimmed;
+    private IImmutableSolidColorBrush? _cachedGateBrush, _cachedHoverHaloBrush;
+    private IPen? _cachedGlowPen;
+    private IBrush? _cachedFillBrush;
+    private StreamGeometry? _cachedLineGeo, _cachedFillGeo;
+    private int _geoA = -1, _geoD = -1, _geoS = -1, _geoR = -1;
+    private double _geoW = -1, _geoH = -1;
+    private bool _geoShowCaption;
+    private int _capA = -1, _capD = -1, _capS = -1, _capR = -1;
+    private string _capTxtA = "", _capTxtD = "", _capTxtS = "", _capTxtR = "";
 
     static AdsrEnvelopeEditor()
     {
@@ -145,7 +159,7 @@ public partial class AdsrEnvelopeEditor : WidgetBase
         Layout();
         Node best = Node.None;
         double bestD = 11 * 11;
-        foreach (var n in new[] { Node.Attack, Node.DecaySustain, Node.GateRelease })
+        foreach (var n in CornerNodes)
         {
             var d = p - NodePos(n);
             double dd = d.X * d.X + d.Y * d.Y;
@@ -257,8 +271,8 @@ public partial class AdsrEnvelopeEditor : WidgetBase
     {
         base.OnPointerReleased(e);
         if (_drag == Node.None) return;
-        e.Pointer.Capture(null);
         EndDrag();
+        e.Pointer.Capture(null);
         e.Handled = true;
     }
 
@@ -266,11 +280,12 @@ public partial class AdsrEnvelopeEditor : WidgetBase
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
-        if (_drag != Node.None) EndDrag();
+        EndDrag();
     }
 
     private void EndDrag()
     {
+        if (_drag == Node.None) return;
         _drag = Node.None;
         InvalidateVisual();
         EnvelopeCommitted?.Invoke(this, EventArgs.Empty);
@@ -324,11 +339,19 @@ public partial class AdsrEnvelopeEditor : WidgetBase
             double gy = Math.Round(_padTop + _gh * g / 4.0) + 0.5;
             context.DrawLine(gridPen, new Point(_x0, gy), new Point(_x0 + _gw, gy));
         }
-        foreach (double gx in new[] { _xA, _xD })
-            context.DrawLine(gridPen, new Point(Math.Round(gx) + 0.5, _padTop), new Point(Math.Round(gx) + 0.5, _baseY));
+        double xA = Math.Round(_xA) + 0.5;
+        double xD = Math.Round(_xD) + 0.5;
+        context.DrawLine(gridPen, new Point(xA, _padTop), new Point(xA, _baseY));
+        context.DrawLine(gridPen, new Point(xD, _padTop), new Point(xD, _baseY));
 
         // Subtle dashed Gate-Off vertical line at release start
-        context.DrawLine(Pen(new ImmutableSolidColorBrush(WithAlpha(ColorOf(LabelFg, Colors.Gray), 0.45)), 1, dashed: true),
+        var labelColor = ColorOf(LabelFg, Colors.Gray);
+        if (_cachedGateBrush is null || _cachedLabelColor != labelColor)
+        {
+            _cachedLabelColor = labelColor;
+            _cachedGateBrush = new ImmutableSolidColorBrush(WithAlpha(labelColor, 0.45));
+        }
+        context.DrawLine(Pen(_cachedGateBrush, 1, dashed: true),
             new Point(Math.Round(_xS) + 0.5, _padTop), new Point(Math.Round(_xS) + 0.5, _baseY));
 
         var accent = Accent;
@@ -336,32 +359,52 @@ public partial class AdsrEnvelopeEditor : WidgetBase
         var dimmed = !IsEnabled;
 
         // Curve (attack linear, decay/release exponential-ish)
-        var line = new StreamGeometry();
-        var fill = new StreamGeometry();
-        BuildCurve(line, closed: false);
-        BuildCurve(fill, closed: true);
-
-        var fillBrush = new LinearGradientBrush
+        if (_cachedLineGeo is null || _cachedFillGeo is null ||
+            _geoA != Attack || _geoD != Decay || _geoS != Sustain || _geoR != Release ||
+            _geoW != w || _geoH != h || _geoShowCaption != ShowCaption)
         {
-            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-            GradientStops = { new GradientStop(WithAlpha(accentColor, dimmed ? 0.15 : 0.35), 0), new GradientStop(WithAlpha(accentColor, 0.02), 1) }
-        };
-        context.DrawGeometry(fillBrush, null, fill);
+            _geoA = Attack; _geoD = Decay; _geoS = Sustain; _geoR = Release;
+            _geoW = w; _geoH = h; _geoShowCaption = ShowCaption;
+            var line = new StreamGeometry();
+            var fill = new StreamGeometry();
+            BuildCurve(line, closed: false);
+            BuildCurve(fill, closed: true);
+            _cachedLineGeo = line;
+            _cachedFillGeo = fill;
+        }
+
+        if (_cachedGlowPen is null || _cachedHoverHaloBrush is null || _cachedAccentColor != accentColor)
+        {
+            _cachedGlowPen = new ImmutablePen(new ImmutableSolidColorBrush(WithAlpha(accentColor, 0.22)), 6, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+            _cachedHoverHaloBrush = new ImmutableSolidColorBrush(WithAlpha(accentColor, 0.25));
+        }
+        if (_cachedFillBrush is null || _cachedAccentColor != accentColor || _cachedDimmed != dimmed)
+        {
+            _cachedAccentColor = accentColor;
+            _cachedDimmed = dimmed;
+            _cachedFillBrush = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+                GradientStops = { new GradientStop(WithAlpha(accentColor, dimmed ? 0.15 : 0.35), 0), new GradientStop(WithAlpha(accentColor, 0.02), 1) }
+            };
+        }
+
+        context.DrawGeometry(_cachedFillBrush, null, _cachedFillGeo);
         if (!dimmed)
-            context.DrawGeometry(null, new Pen(new ImmutableSolidColorBrush(WithAlpha(accentColor, 0.22)), 6, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), line);
-        context.DrawGeometry(null, Pen(dimmed ? LabelFg : accent, 2, PenLineCap.Round), line);
+            context.DrawGeometry(null, _cachedGlowPen, _cachedLineGeo);
+        context.DrawGeometry(null, Pen(dimmed ? LabelFg : accent, 2, PenLineCap.Round), _cachedLineGeo);
 
         // 3 corner nodes directly on the envelope vertices (Attack peak, Decay/Sustain, Gate-Off/Release)
         var nodeFill = Background ?? FallbackBg;
         var active = _drag != Node.None ? _drag : _hover;
-        foreach (var n in new[] { Node.Attack, Node.DecaySustain, Node.GateRelease })
+        foreach (var n in CornerNodes)
         {
             var p = NodePos(n);
             bool hot = n == active || (active == Node.SustainLine && n is Node.DecaySustain or Node.GateRelease);
             double r = hot ? 5.5 : 4;
             if (hot)
-                context.DrawEllipse(new ImmutableSolidColorBrush(WithAlpha(accentColor, 0.25)), null, p, 9, 9);
+                context.DrawEllipse(_cachedHoverHaloBrush, null, p, 9, 9);
             context.DrawEllipse(hot ? accent : nodeFill, Pen(dimmed ? LabelFg : accent, 1.6), p, r, r);
         }
 
@@ -380,23 +423,29 @@ public partial class AdsrEnvelopeEditor : WidgetBase
 
         if (ShowCaption)
         {
+            if (_capA != Attack) { _capA = Attack; _capTxtA = $"A {Attack} · {FmtMs(AttackMs[Attack])}"; }
+            if (_capD != Decay) { _capD = Decay; _capTxtD = $"D {Decay} · {FmtMs(DecayReleaseMs[Decay])}"; }
+            if (_capS != Sustain) { _capS = Sustain; _capTxtS = $"S {Sustain} · {Sustain * 100 / 15}%"; }
+            if (_capR != Release) { _capR = Release; _capTxtR = $"R {Release} · {FmtMs(DecayReleaseMs[Release])}"; }
+
             double y = _baseY + 5;
             double x = _x0;
-            (string Text, bool Hot)[] items =
-            [
-                ($"A {Attack} · {FmtMs(AttackMs[Attack])}", active == Node.Attack),
-                ($"D {Decay} · {FmtMs(DecayReleaseMs[Decay])}", active == Node.DecaySustain),
-                ($"S {Sustain} · {Sustain * 100 / 15}%", active is Node.DecaySustain or Node.SustainLine or Node.GateRelease),
-                ($"R {Release} · {FmtMs(DecayReleaseMs[Release])}", active == Node.GateRelease),
-            ];
-            foreach (var (txt, hot) in items)
+            if (DrawCaptionItem(context, _capTxtA, active == Node.Attack, accent, w, ref x, y)
+                && DrawCaptionItem(context, _capTxtD, active == Node.DecaySustain, accent, w, ref x, y)
+                && DrawCaptionItem(context, _capTxtS, active is Node.DecaySustain or Node.SustainLine or Node.GateRelease, accent, w, ref x, y))
             {
-                var ft = GetText(txt, hot ? accent : LabelFg, FontSize * 0.95, mono: true, bold: hot);
-                if (x + ft.Width > w - 4) break;
-                context.DrawText(ft, new Point(x, y));
-                x += ft.Width + 12;
+                DrawCaptionItem(context, _capTxtR, active == Node.GateRelease, accent, w, ref x, y);
             }
         }
+    }
+
+    private bool DrawCaptionItem(DrawingContext context, string txt, bool hot, IBrush accent, double w, ref double x, double y)
+    {
+        var ft = GetText(txt, hot ? accent : LabelFg, FontSize * 0.95, mono: true, bold: hot);
+        if (x + ft.Width > w - 4) return false;
+        context.DrawText(ft, new Point(x, y));
+        x += ft.Width + 12;
+        return true;
     }
 
     private void BuildCurve(StreamGeometry g, bool closed)

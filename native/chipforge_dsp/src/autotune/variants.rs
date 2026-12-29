@@ -306,29 +306,29 @@ pub(super) fn eval_filter_grid_ms_ex(
                                     );
                                 }
                             }
-                            if let Ok(losses) = cuda.apply_multi_dry_filter_grid_losses_batch_ex(
-                                &local_dry_refs,
-                                &b_dry_idx,
-                                &b_ep,
-                                &b_trim,
-                                &b_pitches,
-                                &b_gates,
-                                &ref_h,
-                                &grid_genomes,
-                                &dyns,
-                                Some(&b_flags),
-                                nf,
-                                renderer.samples_per_frame,
-                                &b_frames,
-                                n_out_common,
-                                renderer.sr,
-                                renderer.is_6581,
-                                aa_decimation,
-                                true,
-                                brightness,
-                                ms_val,
-                                false,
-                                batch_fast_f1,
+                            if let Ok(losses) = cuda.apply_multi_dry_filter_grid_losses_batch(
+                                &crate::cuda_backend::MultiDryFilterInputs {
+                                    dry_wavs: &local_dry_refs,
+                                    dry_indices: &b_dry_idx,
+                                    env_peaks: &b_ep,
+                                    trim_f0_per_job: &b_trim,
+                                    midi_pitches: &b_pitches,
+                                    gate_secs: &b_gates,
+                                    filter_frames: &b_frames,
+                                },
+                                &crate::cuda_backend::MelodicLossInputs {
+                                    ref_handle: &ref_h,
+                                    genomes: &grid_genomes,
+                                    sample_dyns: &dyns,
+                                    patch_flags: Some(&b_flags),
+                                    loss_cfg: crate::cuda_backend::LossEvalConfig {
+                                        brightness,
+                                        multispeed: ms_val,
+                                        include_fine_am: false,
+                                        fast_f1_loss: batch_fast_f1,
+                                    },
+                                },
+                                fused_batch_cfg(renderer, nf, n_out_common, aa_decimation),
                             ) {
                                 return losses;
                             }
@@ -408,22 +408,18 @@ pub(super) fn eval_filter_grid_ms_ex(
                         }
                     }
 
-                    match cuda.apply_multi_dry_filter_grid_features_batch_with_flags(
-                        &local_dry_refs,
-                        &b_dry_idx,
-                        &b_ep,
-                        &b_trim,
-                        &b_pitches,
-                        &b_gates,
+                    match cuda.apply_multi_dry_filter_grid_features_batch(
+                        &crate::cuda_backend::MultiDryFilterInputs {
+                            dry_wavs: &local_dry_refs,
+                            dry_indices: &b_dry_idx,
+                            env_peaks: &b_ep,
+                            trim_f0_per_job: &b_trim,
+                            midi_pitches: &b_pitches,
+                            gate_secs: &b_gates,
+                            filter_frames: &b_frames,
+                        },
                         Some(&b_flags),
-                        nf,
-                        renderer.samples_per_frame,
-                        &b_frames,
-                        n_out_common,
-                        renderer.sr,
-                        renderer.is_6581,
-                        aa_decimation,
-                        true,
+                        fused_batch_cfg(renderer, nf, n_out_common, aa_decimation),
                     ) {
                         Ok(feats) => {
                             for (local_d, &s_idx) in s_indices.iter().enumerate() {
@@ -485,21 +481,18 @@ pub(super) fn eval_filter_grid_ms_ex(
                     })
                     .collect();
                 let n_out_samples = dry.len() / os;
+                let cfg = fused_batch_cfg(renderer, *n_frames, n_out_samples, aa_decimation);
                 if use_stage2b {
-                    match cuda.apply_filter_grid_features_batch_ex(
+                    match cuda.apply_filter_grid_features_batch(
                         dry,
-                        *n_frames,
-                        renderer.samples_per_frame,
                         &filter_frames,
-                        n_out_samples,
-                        renderer.sr,
-                        samples[s_idx].midi_pitch,
-                        Some(samples[s_idx].gate_sec as f64),
-                        *env_peak,
-                        renderer.is_6581,
-                        aa_decimation,
-                        *has_t0,
-                        true,
+                        crate::cuda_backend::SingleDryFilterMeta {
+                            midi_pitch: samples[s_idx].midi_pitch,
+                            gate_sec: Some(samples[s_idx].gate_sec as f64),
+                            env_peak: *env_peak,
+                            trim_test_f0: *has_t0,
+                        },
+                        cfg,
                     ) {
                         Ok(feats) => {
                             per_sample_feats.push(feats);
@@ -510,18 +503,7 @@ pub(super) fn eval_filter_grid_ms_ex(
                         }
                     }
                 }
-                match cuda.apply_filter_grid_batch_ex(
-                    dry,
-                    *n_frames,
-                    renderer.samples_per_frame,
-                    &filter_frames,
-                    n_out_samples,
-                    renderer.sr,
-                    renderer.is_6581,
-                    aa_decimation,
-                    *has_t0,
-                    true,
-                ) {
+                match cuda.apply_filter_grid_batch(dry, &filter_frames, *has_t0, cfg) {
                     Ok((wavs, raw_pks)) => {
                         per_sample_wavs.push(wavs);
                         per_sample_raw_peaks.push(raw_pks);
@@ -1031,12 +1013,11 @@ pub(super) fn try_eval_analytic_8580_filter_grid(
     let vram_dry = cuda
         .render_dry_batch_to_vram(
             &dry_jobs,
-            nf_common,
-            renderer.samples_per_frame,
-            n_out_common,
-            renderer.sr,
-            false,
-            aa_decim,
+            crate::cuda_backend::FusedBatchConfig {
+                is_6581: false,
+                peak_norm: false,
+                ..fused_batch_cfg(renderer, nf_common, n_out_common, aa_decim)
+            },
         )
         .ok()?;
     let dry_stft = cuda
@@ -1090,19 +1071,27 @@ pub(super) fn try_eval_analytic_8580_filter_grid(
     let analytic_fast_f1 = gate_batch_fast_f1(fast_f1, &pair_genomes, ref_feats);
     let analytic_losses = cuda
         .eval_analytic_8580_filter_grid_losses(
-            &dry_stft,
-            &dry_indices,
-            &filter_frames,
-            &pitches,
-            &gates,
-            &ref_h,
-            &pair_genomes,
-            &dyns,
-            nf_common,
-            true,
-            brightness,
-            ms_val,
-            analytic_fast_f1,
+            &crate::cuda_backend::AnalyticFilterGridInputs {
+                dry_bank: &dry_stft,
+                dry_indices: &dry_indices,
+                filter_frames: &filter_frames,
+                midi_pitches: &pitches,
+                gate_secs: &gates,
+                n_frames: nf_common,
+                peak_norm: true,
+            },
+            &crate::cuda_backend::MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &pair_genomes,
+                sample_dyns: &dyns,
+                patch_flags: None,
+                loss_cfg: crate::cuda_backend::LossEvalConfig {
+                    brightness,
+                    multispeed: ms_val,
+                    include_fine_am: false,
+                    fast_f1_loss: analytic_fast_f1,
+                },
+            },
         )
         .ok()?;
     drop(dry_stft);
@@ -1452,29 +1441,29 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
                                     }
                                 }
                             }
-                            if let Ok(losses) = cuda.apply_multi_dry_filter_grid_losses_batch_ex(
-                                &local_dry_refs,
-                                &b_dry_idx,
-                                &b_ep,
-                                &b_trim,
-                                &b_pitches,
-                                &b_gates,
-                                &ref_h,
-                                &grid_genomes,
-                                &dyns,
-                                Some(&b_flags),
-                                nf,
-                                renderer.samples_per_frame,
-                                &b_frames,
-                                n_out_common,
-                                renderer.sr,
-                                renderer.is_6581,
-                                aa_decim,
-                                true,
-                                brightness,
-                                ms_val,
-                                false,
-                                batch_fast_f1,
+                            if let Ok(losses) = cuda.apply_multi_dry_filter_grid_losses_batch(
+                                &crate::cuda_backend::MultiDryFilterInputs {
+                                    dry_wavs: &local_dry_refs,
+                                    dry_indices: &b_dry_idx,
+                                    env_peaks: &b_ep,
+                                    trim_f0_per_job: &b_trim,
+                                    midi_pitches: &b_pitches,
+                                    gate_secs: &b_gates,
+                                    filter_frames: &b_frames,
+                                },
+                                &crate::cuda_backend::MelodicLossInputs {
+                                    ref_handle: &ref_h,
+                                    genomes: &grid_genomes,
+                                    sample_dyns: &dyns,
+                                    patch_flags: Some(&b_flags),
+                                    loss_cfg: crate::cuda_backend::LossEvalConfig {
+                                        brightness,
+                                        multispeed: ms_val,
+                                        include_fine_am: false,
+                                        fast_f1_loss: batch_fast_f1,
+                                    },
+                                },
+                                fused_batch_cfg(renderer, nf, n_out_common, aa_decim),
                             ) {
                                 let res = losses
                                     .into_iter()
@@ -1568,22 +1557,18 @@ pub(super) fn eval_multi_genome_filter_grid_verified_ms_ex(
                         }
                     }
 
-                    match cuda.apply_multi_dry_filter_grid_features_batch_with_flags(
-                        &local_dry_refs,
-                        &b_dry_idx,
-                        &b_ep,
-                        &b_trim,
-                        &b_pitches,
-                        &b_gates,
+                    match cuda.apply_multi_dry_filter_grid_features_batch(
+                        &crate::cuda_backend::MultiDryFilterInputs {
+                            dry_wavs: &local_dry_refs,
+                            dry_indices: &b_dry_idx,
+                            env_peaks: &b_ep,
+                            trim_f0_per_job: &b_trim,
+                            midi_pitches: &b_pitches,
+                            gate_secs: &b_gates,
+                            filter_frames: &b_frames,
+                        },
                         Some(&b_flags),
-                        nf,
-                        renderer.samples_per_frame,
-                        &b_frames,
-                        n_out_common,
-                        renderer.sr,
-                        renderer.is_6581,
-                        aa_decim,
-                        true,
+                        fused_batch_cfg(renderer, nf, n_out_common, aa_decim),
                     ) {
                         Ok(feats) => {
                             for (orig_i, feat) in b_job_orig.into_iter().zip(feats) {

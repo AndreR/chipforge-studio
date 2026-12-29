@@ -628,18 +628,20 @@ fn cmd_gen(out_bin: &str, count: usize, priors_path: Option<&str>) -> Result<(),
             gates.push(Some(gate_sec));
         }
 
-        let feats = cuda.render_fused_features_batch_with_flags(
+        let feats = cuda.render_fused_features_batch(
             &jobs,
             &pitches,
             &gates,
             None,
-            n_frames,
-            spf,
-            n_out,
-            sr,
-            false,
-            false,
-            true,
+            chipforge_dsp::cuda_backend::FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: false,
+                n_frames,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
         )?;
 
         for i in 0..cur {
@@ -729,33 +731,30 @@ fn cmd_gen_layer2(out_bin: &str, count: usize, priors_path: Option<&str>) -> Res
             vol2s.push(vol2);
         }
 
-        let l1_feats = cuda.render_fused_features_batch_with_flags(
+        let cfg_l2 = chipforge_dsp::cuda_backend::FusedBatchConfig {
+            sample_rate: sr,
+            is_6581: false,
+            aa_decimation: false,
+            n_frames,
+            samples_per_frame: spf,
+            n_out_samples: n_out,
+            peak_norm: true,
+        };
+        let l1_feats = cuda.render_fused_features_batch(
             &l1_jobs,
             &pitches,
             &gates,
             None,
-            n_frames,
-            spf,
-            n_out,
-            sr,
-            false,
-            false,
-            true,
+            cfg_l2,
         )?;
 
         let mut both_jobs = Vec::with_capacity(cur * 2);
         both_jobs.extend(l1_jobs);
         both_jobs.extend(l2_jobs);
 
-        let (wavs, eps) = cuda.render_fused_batch_ex(
+        let (wavs, eps, _) = cuda.render_fused_batch(
             &both_jobs,
-            n_frames,
-            spf,
-            n_out,
-            sr,
-            false,
-            false,
-            true,
+            cfg_l2,
         )?;
 
         let rows: Vec<[f32; N_L2_FEAT]> = (0..cur)

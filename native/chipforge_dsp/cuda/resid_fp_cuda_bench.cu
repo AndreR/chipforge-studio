@@ -411,7 +411,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
 
     uint8_t *d_ctrl, *d_ad, *d_sr, *d_cut, *d_res, *d_fmode, *d_flags;
     uint16_t *d_freq, *d_pw;
-    float *d_rm, *d_out, *d_tmp, *d_ep;
+    float *d_rm, *d_out, *d_ep;
 
     CUDA_CHECK(cudaMalloc(&d_ctrl,  (size_t)max_n * max_frames));
     CUDA_CHECK(cudaMalloc(&d_freq,  (size_t)max_n * max_frames * sizeof(uint16_t)));
@@ -424,7 +424,6 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
     CUDA_CHECK(cudaMalloc(&d_flags, (size_t)max_n));
     CUDA_CHECK(cudaMalloc(&d_rm,    (size_t)max_n * sizeof(float)));
     CUDA_CHECK(cudaMalloc(&d_out,   (size_t)max_n * n_out * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_tmp,   (size_t)max_n * n_out * sizeof(float)));
     CUDA_CHECK(cudaMalloc(&d_ep,    (size_t)max_n * sizeof(float)));
 
     auto populate_workload = [&](bool use_6581) {
@@ -453,7 +452,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
     CUDA_CHECK(cudaEventCreate(&ev_start));
     CUDA_CHECK(cudaEventCreate(&ev_stop));
 
-    auto run_suite = [&](const char* label, bool use_6581, int block_dim_mode, bool coalesced_transpose) {
+    auto run_suite = [&](const char* label, bool use_6581, int block_dim_mode) {
         populate_workload(use_6581);
         printf("=== RTX 4090 Benchmark: %s (48kHz 4xAA, 192kHz internal, 69600 out / 278400 ticks) ===\n", label);
         printf("  %6s | %10s | %12s | %12s | %12s | %10s\n",
@@ -487,32 +486,20 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
             };
 
             auto launch_kernel = [&]() {
-                if (!coalesced_transpose) {
-                    if (!use_6581) {
-                        resid_fp_render_fused_8580_aa<<<gdim, bdim>>>(
-                            d_t8580, d_t6581,
-                            d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
-                            d_flags, d_rm, nullptr, d_out, d_ep, nullptr,
-                            N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
-                        );
-                    } else {
-                        resid_fp_render_fused_6581_aa<<<gdim, bdim>>>(
-                            d_t8580, d_t6581,
-                            d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
-                            d_flags, d_rm, nullptr, d_out, d_ep, nullptr,
-                            N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
-                        );
-                    }
-                } else {
+                if (!use_6581) {
                     resid_fp_render_fused_8580_aa<<<gdim, bdim>>>(
                         d_t8580, d_t6581,
                         d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
-                        d_flags, d_rm, nullptr, d_tmp, d_ep, nullptr,
-                        N, max_frames, spf, n_out, sr_hz, 1, 1, N
+                        d_flags, d_rm, nullptr, d_out, d_ep, nullptr,
+                        N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
                     );
-                    dim3 tb(32, 32);
-                    dim3 tg((N + 31) / 32, (n_out + 31) / 32);
-                    resid_fp_transpose_f32<<<tg, tb>>>(d_tmp, d_out, n_out, N);
+                } else {
+                    resid_fp_render_fused_6581_aa<<<gdim, bdim>>>(
+                        d_t8580, d_t6581,
+                        d_ctrl, d_freq, d_pw, d_ad, d_sr, d_cut, d_res, d_fmode,
+                        d_flags, d_rm, nullptr, d_out, d_ep, nullptr,
+                        N, max_frames, spf, n_out, sr_hz, 1, n_out, 1
+                    );
                 }
             };
 
@@ -559,11 +546,10 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
         printf("\n");
     };
 
-    // Compare blockDim=32 vs blockDim=1 (zero divergence, max SM spread) vs coalesced+transpose
-    run_suite("8580 Fused (blockDim=32, note-major)", false, 32, false);
-    run_suite("8580 Fused (blockDim=1, zero-div SM-spread, note-major)", false, -1, false);
-    run_suite("8580 Fused (blockDim=1, coalesced+transpose)", false, -1, true);
-    run_suite("6581 Fused (blockDim=1, zero-div SM-spread, note-major)", true, -1, false);
+    // Compare blockDim=32 vs blockDim=1 (zero divergence, max SM spread)
+    run_suite("8580 Fused (blockDim=32, note-major)", false, 32);
+    run_suite("8580 Fused (blockDim=1, zero-div SM-spread, note-major)", false, -1);
+    run_suite("6581 Fused (blockDim=1, zero-div SM-spread, note-major)", true, -1);
 
     // Saturation scaling check at N = 4096 & 8192 (8580 Fused, 48kHz 4xAA)
     {
@@ -703,7 +689,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
 
     cudaFree(d_ctrl); cudaFree(d_freq); cudaFree(d_pw); cudaFree(d_ad); cudaFree(d_sr);
     cudaFree(d_cut); cudaFree(d_res); cudaFree(d_fmode); cudaFree(d_flags);
-    cudaFree(d_rm); cudaFree(d_out); cudaFree(d_tmp); cudaFree(d_ep);
+    cudaFree(d_rm); cudaFree(d_out); cudaFree(d_ep);
 
     cudaFreeHost(h_ctrl); cudaFreeHost(h_freq); cudaFreeHost(h_pw); cudaFreeHost(h_ad); cudaFreeHost(h_sr);
     cudaFreeHost(h_cut); cudaFreeHost(h_res); cudaFreeHost(h_fmode); cudaFreeHost(h_flags);

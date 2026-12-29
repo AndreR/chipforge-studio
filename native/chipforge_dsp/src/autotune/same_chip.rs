@@ -64,12 +64,10 @@ pub fn optimize_melodic_same_chip_ex(
         let buf = cuda
             .render_dry_batch_to_vram(
                 &jobs,
-                nf,
-                renderer.samples_per_frame,
-                n_out,
-                renderer.sr,
-                renderer.is_6581,
-                aa_decim,
+                crate::cuda_backend::FusedBatchConfig {
+                    peak_norm: false,
+                    ..fused_batch_cfg(renderer, nf, n_out, aa_decim)
+                },
             )
             .ok()?;
         Some((buf, nf))
@@ -135,25 +133,25 @@ pub fn optimize_melodic_same_chip_ex(
         let dry_v3 = if k_len == 3 { Some(&vram_drys[2]) } else { None };
         let losses = cuda
             .apply_shared_filter_losses_batch(
-                &vram_drys[0],
-                &vram_drys[1],
-                dry_v3,
-                &s_jobs,
-                ref_h,
-                &[layers[0].genome],
-                &dyns,
-                None,
-                nf_common,
-                renderer.samples_per_frame,
-                n_out,
-                renderer.sr,
-                renderer.is_6581,
-                aa_decim,
-                true,
-                brightness,
-                ms_val,
-                true,
-                false,
+                &crate::cuda_backend::SharedFilterInputs {
+                    dry_v1: &vram_drys[0],
+                    dry_v2: &vram_drys[1],
+                    dry_v3,
+                    shared_jobs: &s_jobs,
+                },
+                &crate::cuda_backend::MelodicLossInputs {
+                    ref_handle: ref_h,
+                    genomes: &[layers[0].genome],
+                    sample_dyns: &dyns,
+                    patch_flags: None,
+                    loss_cfg: crate::cuda_backend::LossEvalConfig {
+                        brightness,
+                        multispeed: ms_val,
+                        include_fine_am: true,
+                        fast_f1_loss: false,
+                    },
+                },
+                fused_batch_cfg(renderer, nf_common, n_out, aa_decim),
             )
             .ok()?;
         let base_l = losses.first().copied()?;

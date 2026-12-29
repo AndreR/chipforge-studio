@@ -1956,33 +1956,7 @@ extern "C" __global__ void resid_fp_apply_filter_6581(
 }
 
 // ============================================================================
-// Kernel 4: Shared-Memory 32x32 Tiled Transpose [rows, cols] -> [cols, rows]
-// ============================================================================
-
-extern "C" __global__ void resid_fp_transpose_f32(
-    const float* __restrict__ src,
-    float* __restrict__ dst,
-    int32_t rows,
-    int32_t cols
-) {
-    __shared__ float tile[32][33];
-    const int32_t x = (int32_t)(blockIdx.x * 32u + threadIdx.x);
-    const int32_t y = (int32_t)(blockIdx.y * 32u + threadIdx.y);
-
-    if (x < cols && y < rows) {
-        tile[threadIdx.y][threadIdx.x] = src[(size_t)y * (size_t)cols + (size_t)x];
-    }
-    __syncthreads();
-
-    const int32_t tx = (int32_t)(blockIdx.y * 32u + threadIdx.x);
-    const int32_t ty = (int32_t)(blockIdx.x * 32u + threadIdx.y);
-    if (tx < rows && ty < cols) {
-        dst[(size_t)ty * (size_t)rows + (size_t)tx] = tile[threadIdx.x][threadIdx.y];
-    }
-}
-
-// ============================================================================
-// Kernel 5: Shared Single-SID 2V/3V Filter + ExternalFilter + 4x AA Kernel
+// Kernel 4: Shared Single-SID 2V/3V Filter + ExternalFilter + 4x AA Kernel
 // ============================================================================
 
 extern "C" __global__ void resid_fp_shared_filter_batch(
@@ -2220,4 +2194,8 @@ extern "C" __global__ void resid_fp_shared_filter_batch(
     }
 }
 
-#include "resid_fp_loss.cu"
+#include "resid_fp_loss_common.cuh"
+#include "resid_fp_features.cuh"
+#include "resid_fp_patch_loss.cuh"
+#include "resid_fp_stft_bank.cuh"
+#include "resid_fp_drum_loss.cuh"

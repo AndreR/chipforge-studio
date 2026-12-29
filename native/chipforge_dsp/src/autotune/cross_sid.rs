@@ -378,35 +378,6 @@ pub(super) fn detect_signal_delay_frames_from_features(ref_feats: &[AudioFeature
     delays
 }
 
-#[inline]
-#[allow(dead_code)]
-pub(super) fn ref_has_secondary_attack_or_swell(ref_feats: &[AudioFeatures]) -> bool {
-    for rf in ref_feats {
-        if rf.rms.is_empty() {
-            continue;
-        }
-        // Late swell peak after frames 0..1
-        if rf.rise_frame >= 2
-            && rf.rise_frame < rf.rms.len()
-            && rf.rms[0] < rf.rms[rf.rise_frame] * 0.75
-        {
-            return true;
-        }
-        // Secondary attack / double-strike dip-then-rise in frames 2..min(gate_frames, 10)
-        let check_end = rf.gate_frames.min(10).min(rf.rms.len());
-        let mut seen_initial_peak = rf.rms[0] >= 0.20;
-        for f in 2..check_end {
-            if rf.rms[f - 1] >= 0.20 && rf.rms[f - 1] > rf.rms[0] * 0.5 {
-                seen_initial_peak = true;
-            }
-            if seen_initial_peak && rf.rms[f] >= 0.25 && rf.rms[f] > rf.rms[f - 1] * 1.15 {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn polish_cross_sid_layer(
     init_g: SidGenome,
@@ -3052,13 +3023,7 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
     let lib_bank = cuda
         .render_jobs_to_stft_bank(
             &all_lib_jobs,
-            nf_common,
-            renderer.samples_per_frame,
-            n_out_common,
-            renderer.sr,
-            renderer.is_6581,
-            aa_decim,
-            true,
+            fused_batch_cfg(renderer, nf_common, n_out_common, aa_decim),
         )
         .ok()?;
 
@@ -3113,12 +3078,18 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
             &lib_bank,
             &fixed_bank,
             &mixes,
-            &ref_h,
-            &mix_genomes,
-            &dyns,
-            brightness,
-            ms_val,
-            stft_fast_f1,
+            &crate::cuda_backend::MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &mix_genomes,
+                sample_dyns: &dyns,
+                patch_flags: None,
+                loss_cfg: crate::cuda_backend::LossEvalConfig {
+                    brightness,
+                    multispeed: ms_val,
+                    include_fine_am: false,
+                    fast_f1_loss: stft_fast_f1,
+                },
+            },
         )
         .ok()?;
     drop(fixed_bank);

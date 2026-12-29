@@ -53,16 +53,18 @@ pub use multi_layer::{
 };
 use multi_layer::render_drum_wav_for_gate;
 
-const CHATTER_BAND_EDGES: [f64; 9] = [
+pub(crate) const CHATTER_BAND_EDGES: [f64; 9] = [
     30.0, 150.0, 350.0, 750.0, 1500.0, 3000.0, 6000.0, 12000.0, 22000.0,
 ];
 pub(crate) const HF5_BAND_EDGES: [f64; 6] = [400.0, 750.0, 1500.0, 3000.0, 6000.0, 12000.0];
 pub(crate) const DRUM_MAX_HF5_FRAMES: usize = 320;
 const DRUM_GATE_LONG_W: f32 = 0.88;
 const DRUM_GATE_SHORT_W: f32 = 0.12;
-const FINE_SPEC_BINS: usize = 48;
-const FINE_F_MIN: f64 = 40.0;
-const FINE_F_MAX: f64 = 12000.0;
+pub(crate) const FINE_SPEC_BINS: usize = 48;
+pub(crate) const FINE_F_MIN: f64 = 40.0;
+pub(crate) const FINE_F_MAX: f64 = 12000.0;
+#[cfg(windows)]
+pub(crate) use features::{DrumBinTables, Log48Map};
 
 #[derive(Clone, Debug)]
 pub struct DrumAudioFeatures {

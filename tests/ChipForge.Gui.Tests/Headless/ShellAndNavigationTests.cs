@@ -776,7 +776,7 @@ public sealed class ShellAndNavigationTests
             Assert.False(modAnns.Single(a => a.Label == "RNG").Active);
             Assert.False(modAnns.Single(a => a.Label == "SYN").Active);
 
-            var (modX, synX, rngX) = ChipForge.Gui.Controls.VfdDisplayControl.GetHeaderBridgeAnchors(
+            var (modX, synX, rngX) = ChipForge.Gui.Controls.VfdPrimitives.GetHeaderBridgeAnchors(
                 1f, 1f, 440f, 20f, modAnns);
             Assert.False(float.IsNaN(modX));
             Assert.False(float.IsNaN(synX));
@@ -897,7 +897,7 @@ public sealed class ShellAndNavigationTests
             using var surf = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo((int)width, height, SkiaSharp.SKColorType.Rgba8888, SkiaSharp.SKAlphaType.Premul));
             Assert.NotNull(surf);
             surf!.Canvas.Clear(SkiaSharp.SKColors.Black);
-            ChipForge.Gui.Controls.VfdDisplayControl.DrawTelemetryBar(
+            ChipForge.Gui.Controls.VfdTelemetryBarControl.DrawTelemetryBar(
                 surf.Canvas, new SkiaSharp.SKRect(0, 0, width, height),
                 "T001 $000", 1, "PAL 1X", "3/3", true, "-6.0DB", 0.5f, false, 60,
                 "120 BPM", false, true, "12.0/32.0K", 0, "40/312 13%", 0, null,
@@ -912,7 +912,7 @@ public sealed class ShellAndNavigationTests
 
         foreach (float width in new[] { 1024f, 1440f })
         {
-            int h = ChipForge.Gui.Controls.VfdDisplayControl.ComputeTelemetryLayout(
+            int h = ChipForge.Gui.Controls.VfdTelemetryBarControl.ComputeTelemetryLayout(
                 width, "T001 $000", "PAL 1X", "3/3", "-6.0DB", true,
                 "12.0/32.0K", "40/312 13%",
                 "01-Intro", "Max Mustermann", "2026 Studio",
@@ -938,13 +938,13 @@ public sealed class ShellAndNavigationTests
         }
 
         // Short/exact-fit strings stay static; >32 char strings marquee-scroll with pauses at start/end
-        Assert.Equal("01-Intro", ChipForge.Gui.Controls.VfdDisplayControl.SliceMarqueeText("01-Intro", 32, 5.0));
-        Assert.Equal(exact32, ChipForge.Gui.Controls.VfdDisplayControl.SliceMarqueeText(exact32, 32, 3.0));
+        Assert.Equal("01-Intro", ChipForge.Gui.Controls.VfdTelemetryBarControl.SliceMarqueeText("01-Intro", 32, 5.0));
+        Assert.Equal(exact32, ChipForge.Gui.Controls.VfdTelemetryBarControl.SliceMarqueeText(exact32, 32, 3.0));
 
-        Assert.Equal(long40[..32], ChipForge.Gui.Controls.VfdDisplayControl.SliceMarqueeText(long40, 32, 0.5));
-        int endOffset = ChipForge.Gui.Controls.VfdDisplayControl.ComputeMarqueeOffset(long40.Length, 32, 1.6 + 7 * 0.22 + 0.2);
+        Assert.Equal(long40[..32], ChipForge.Gui.Controls.VfdTelemetryBarControl.SliceMarqueeText(long40, 32, 0.5));
+        int endOffset = ChipForge.Gui.Controls.VfdTelemetryBarControl.ComputeMarqueeOffset(long40.Length, 32, 1.6 + 7 * 0.22 + 0.2);
         Assert.Equal(long40.Length - 32, endOffset);
-        Assert.Equal(long40[^32..], ChipForge.Gui.Controls.VfdDisplayControl.SliceMarqueeText(long40, 32, 1.6 + 7 * 0.22 + 0.2));
+        Assert.Equal(long40[^32..], ChipForge.Gui.Controls.VfdTelemetryBarControl.SliceMarqueeText(long40, 32, 1.6 + 7 * 0.22 + 0.2));
     }
 
     [AvaloniaFact]

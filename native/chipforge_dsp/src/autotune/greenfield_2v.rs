@@ -634,18 +634,20 @@ fn render_pool_patches(
                 ring_mod_ratio: g.ring_mod_ratio,
             });
         }
-        cuda.render_fused_features_batch_with_flags(
+        cuda.render_fused_features_batch(
             &jobs,
             &pitches,
             &gates,
             None,
-            n_frames,
-            spf,
-            n_out,
-            renderer.sr,
-            renderer.is_6581,
-            false,
-            true,
+            crate::cuda_backend::FusedBatchConfig {
+                sample_rate: renderer.sr,
+                is_6581: renderer.is_6581,
+                aa_decimation: false,
+                n_frames,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
         )
         .ok()
     } else {
@@ -1382,8 +1384,20 @@ fn render_discover_features(
                 ring_mod_ratio: g.ring_mod_ratio,
             });
         }
-        cuda.render_fused_features_batch_with_flags(
-            &jobs, &pitches, &gates, None, n_frames, spf, n_out, sr, is_6581, false, true,
+        cuda.render_fused_features_batch(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            crate::cuda_backend::FusedBatchConfig {
+                sample_rate: sr,
+                is_6581,
+                aa_decimation: false,
+                n_frames,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
         )
         .ok()
     } else {
@@ -1983,8 +1997,20 @@ pub fn discover_drum_score_batch(
                 ring_mod_ratio: g.ring_mod_ratio,
             });
         }
-        match cuda.render_fused_features_batch_with_flags(
-            &jobs, &pitches, &gates, None, n_frames, spf, n_out, sr, is_6581, false, true,
+        match cuda.render_fused_features_batch(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            crate::cuda_backend::FusedBatchConfig {
+                sample_rate: sr,
+                is_6581,
+                aa_decimation: false,
+                n_frames,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
         ) {
             Ok(v) => v,
             Err(_) => return Vec::new(),

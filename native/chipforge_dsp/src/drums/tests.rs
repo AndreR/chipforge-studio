@@ -461,9 +461,16 @@ fn test_drum_gpu_vs_cpu_snare_parity() {
             ring_mod_ratio: g.ring_mod_ratio,
         };
         let n_eval = (n_target + renderer.samples_per_frame).min(nf * renderer.samples_per_frame);
-        if let Ok((wavs, _)) = cuda.render_fused_batch_ex(
-            &[job], nf, renderer.samples_per_frame, n_eval, renderer.sr, renderer.is_6581, true, true,
-        ) {
+        let cfg = crate::cuda_backend::FusedBatchConfig {
+            sample_rate: renderer.sr,
+            is_6581: renderer.is_6581,
+            aa_decimation: true,
+            n_frames: nf,
+            samples_per_frame: renderer.samples_per_frame,
+            n_out_samples: n_eval,
+            peak_norm: true,
+        };
+        if let Ok((wavs, _, _)) = cuda.render_fused_batch(&[job], cfg) {
             let mut w_gpu = wavs[0].clone();
             w_gpu.truncate(n_target);
             let gwav_cpu_loss = compute_drum_patch_loss(
@@ -818,18 +825,18 @@ fn test_stage6_drum_fine_mod_ring_and_wt_loop_tonal_noise_parity() {
             let nf_max = jobs.iter().map(|j| j.frame_ctrl.len()).max().unwrap_or(1);
             let n_out = nf_max * renderer.samples_per_frame;
             let n_eval = (n_target + renderer.samples_per_frame).min(n_out);
-            let (gpu_wavs, _) = cuda
-                .render_fused_batch_ex(
-                    &jobs,
-                    nf_max,
-                    renderer.samples_per_frame,
-                    n_eval,
-                    renderer.sr,
-                    renderer.is_6581,
-                    true,
-                    true,
-                )
-                .expect("render_fused_batch_ex failed");
+            let cfg = crate::cuda_backend::FusedBatchConfig {
+                sample_rate: renderer.sr,
+                is_6581: renderer.is_6581,
+                aa_decimation: true,
+                n_frames: nf_max,
+                samples_per_frame: renderer.samples_per_frame,
+                n_out_samples: n_eval,
+                peak_norm: true,
+            };
+            let (gpu_wavs, _, _) = cuda
+                .render_fused_batch(&jobs, cfg)
+                .expect("render_fused_batch failed");
             let mut max_loss_diff = 0.0f32;
             let mut max_e2e_diff = 0.0f32;
             for (ci, g) in parity_cands.iter().enumerate() {
@@ -1086,20 +1093,18 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         let ref_h = cuda
             .upload_drum_ref_features(std::slice::from_ref(ref_feat), renderer.sr, n_target)
             .expect("upload_drum_ref_features must succeed on GPU (no silent fallback)");
+        let cfg = crate::cuda_backend::FusedBatchConfig {
+            sample_rate: renderer.sr,
+            is_6581: renderer.is_6581,
+            aa_decimation: aa_decim,
+            n_frames: nf_max,
+            samples_per_frame: renderer.samples_per_frame,
+            n_out_samples: n_eval,
+            peak_norm: true,
+        };
         let gpu_losses = cuda
-            .render_fused_drum_losses_batch_ex(
-                &jobs,
-                &ref_h,
-                cands,
-                nf_max,
-                renderer.samples_per_frame,
-                n_eval,
-                renderer.sr,
-                renderer.is_6581,
-                aa_decim,
-                true,
-            )
-            .expect("render_fused_drum_losses_batch_ex must succeed on GPU (no silent fallback)");
+            .render_fused_drum_losses_batch(&jobs, &ref_h, cands, cfg)
+            .expect("render_fused_drum_losses_batch must succeed on GPU (no silent fallback)");
 
         let mut max_diff = 0.0f32;
         for (ci, g) in cands.iter().enumerate() {

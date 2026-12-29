@@ -683,7 +683,7 @@ public partial class ScopeStageView : UserControl
         {
             int c = swap23 ? (visCol == 1 ? 2 : visCol == 2 ? 1 : 0) : visCol;
             var vfd = visCol switch { 0 => VfdChip0, 1 => VfdChip1, _ => VfdChip2 };
-            string addr = c switch { 0 => "$D400", 1 => VoiceScopeStrip.FormatSidAddress(s.Sid2Address, "$D420"), _ => "$D440" };
+            string addr = SidRegisterFormatter.FormatChipBaseAddress(c, s.Sid2Address);
             bool is6581 = snap is not null && c < snap.ChipModels.Count && snap.ChipModels[c] == SidChipModel.Mos6581;
             string stereo = s.IsViceStereoActive && cols >= 2 ? (c == 0 ? "L" : c == 1 ? "R" : "C") : "C";
             var filt = GetCachedVfdFilterState(snap, c, curRow);
