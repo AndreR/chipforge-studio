@@ -988,9 +988,12 @@ impl SngPlayer {
         }
     }
 
-    /// Extracts all song note spans sorted by `start_sec` as flat `[start_sec, end_sec, midi, voice_idx]`
-    /// quads for the VFD Piano Roll visualizer (computed once on song load or timing change).
-    pub fn piano_roll_notes(&self) -> Vec<f32> {
+    /// Extracts all song note spans plus optional GT2 portamento/slide pitch curves (`1xx`/`2xx`/`3xx`)
+    /// into a single flat `f32` buffer for the VFD Piano Roll visualizer (computed once on load or timing change):
+    /// - `buf[0]`: `note_count`
+    /// - `buf[1 .. 1 + note_count * 6]`: sorted note records `[start_sec, end_sec, midi, voice_idx, curve_start, curve_len]`
+    /// - `buf[1 + note_count * 6 ..]`: flat `[offset_sec, pitch_float]` pairs referenced by `(curve_start, curve_len)`
+    pub fn piano_roll_data(&self) -> Vec<f32> {
         let Some(song) = self.song.as_ref() else {
             return Vec::new();
         };
@@ -1000,42 +1003,94 @@ impl SngPlayer {
             return Vec::new();
         }
         let sr = self.sample_rate as f64;
-        let end_sec = (self.total_samples as f64 / sr) as f32;
-        let row_sec = |r: usize| -> f32 {
+        let song_end_sec = self.total_samples as f64 / sr;
+        let freq_word_hz = if song.is_ntsc {
+            1_022_727.0 / 16_777_216.0
+        } else {
+            985_248.0 / 16_777_216.0
+        };
+        let row_sec_f64 = |r: usize| -> f64 {
             self.row_schedule
                 .get(r)
-                .map_or(end_sec, |rs| (rs.start_sample as f64 / sr) as f32)
+                .map_or(song_end_sec, |rs| rs.start_sample as f64 / sr)
         };
 
-        let mut spans: Vec<[f32; 4]> = Vec::new();
+        struct RollNoteEntry {
+            start_sec: f32,
+            end_sec: f32,
+            midi: f32,
+            voice_idx: f32,
+            curve: Vec<[f32; 2]>,
+        }
+
+        let mut entries: Vec<RollNoteEntry> = Vec::new();
+        let mut total_curve_floats = 0usize;
+        let curve_ctx = PitchCurveCtx {
+            st_l: &song.st_l,
+            st_r: &song.st_r,
+            row_schedule: &self.row_schedule,
+            sample_rate: sr,
+            song_end_sec,
+            freq_word_hz,
+        };
         for ch in 0..n_ch {
             let base = ch * total_rows;
-            let mut active: Option<(f32, u8)> = None;
+            let Some(col) = song.rows.get(base..base + total_rows) else {
+                continue;
+            };
+            let mut prev_fw = 0.0f64;
             for r in 0..total_rows {
-                let Some(cell) = song.rows.get(base + r) else {
-                    break;
-                };
-                let t = row_sec(r);
-                if (GT2_NOTE_MIN..=GT2_NOTE_MAX).contains(&cell.note) {
-                    if let Some((s, midi)) = active.take() {
-                        spans.push([s, t.max(s + 0.03), midi as f32, ch as f32]);
-                    }
-                    let midi = (cell.note - GT2_NOTE_MIN).saturating_add(12);
-                    active = Some((t, midi));
-                } else if cell.note == GT2_NOTE_KEYOFF {
-                    if let Some((s, midi)) = active.take() {
-                        spans.push([s, t.max(s + 0.03), midi as f32, ch as f32]);
-                    }
+                let cell = col[r];
+                if !(GT2_NOTE_MIN..=GT2_NOTE_MAX).contains(&cell.note) {
+                    continue;
                 }
-            }
-            if let Some((s, midi)) = active {
-                spans.push([s, end_sec.max(s + 0.03), midi as f32, ch as f32]);
+                let mut end_r = r + 1;
+                while end_r < total_rows {
+                    let n = col[end_r].note;
+                    if (GT2_NOTE_MIN..=GT2_NOTE_MAX).contains(&n) || n == GT2_NOTE_KEYOFF {
+                        break;
+                    }
+                    end_r += 1;
+                }
+                let start_sec = row_sec_f64(r);
+                let end_sec = row_sec_f64(end_r).max(start_sec + 0.03);
+                let target_midi = ((cell.note - GT2_NOTE_MIN).saturating_add(12)).clamp(12, 108);
+                let (curve, end_fw) =
+                    sample_tracker_pitch_curve(&curve_ctx, col, r, end_r, target_midi, prev_fw);
+                prev_fw = end_fw;
+                total_curve_floats += curve.len() * 2;
+                entries.push(RollNoteEntry {
+                    start_sec: start_sec as f32,
+                    end_sec: end_sec as f32,
+                    midi: target_midi as f32,
+                    voice_idx: ch as f32,
+                    curve,
+                });
             }
         }
-        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        let mut flat = Vec::with_capacity(spans.len() * 4);
-        for q in spans {
-            flat.extend_from_slice(&q);
+        entries.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+
+        let note_count = entries.len();
+        let curve_base = 1 + note_count * 6;
+        let mut flat = Vec::with_capacity(curve_base + total_curve_floats);
+        flat.push(note_count as f32);
+        let mut curve_cursor = curve_base;
+        for e in &entries {
+            let (c_start, c_len) = if e.curve.len() >= 2 {
+                let s = curve_cursor;
+                curve_cursor += e.curve.len() * 2;
+                (s as f32, e.curve.len() as f32)
+            } else {
+                (0.0, 0.0)
+            };
+            flat.extend_from_slice(&[e.start_sec, e.end_sec, e.midi, e.voice_idx, c_start, c_len]);
+        }
+        for e in &entries {
+            if e.curve.len() >= 2 {
+                for pt in &e.curve {
+                    flat.extend_from_slice(pt);
+                }
+            }
         }
         flat
     }
@@ -1062,6 +1117,150 @@ impl SngPlayer {
 
     pub fn song(&self) -> Option<&ParsedSngSong> {
         self.song.as_ref()
+    }
+}
+
+#[inline]
+fn midi_to_sid_freq_word(midi_pitch: f64, freq_word_hz: f64) -> f64 {
+    (440.0 * 2.0f64.powf((midi_pitch - 69.0) / 12.0) / freq_word_hz).clamp(1.0, 65535.0)
+}
+
+#[inline]
+fn sid_freq_word_to_midi(freq_word: f64, freq_word_hz: f64) -> f64 {
+    69.0 + 12.0 * (freq_word.max(1.0) * freq_word_hz / 440.0).log2()
+}
+
+struct PitchCurveCtx<'a> {
+    st_l: &'a [u8],
+    st_r: &'a [u8],
+    row_schedule: &'a [RowSchedule],
+    sample_rate: f64,
+    song_end_sec: f64,
+    freq_word_hz: f64,
+}
+
+/// Mirrors `MidiPreviewBuilder.SampleTrackerPitchCurve` in `ChipForge.Core`:
+/// traces GT2 `1xx` (Porta Up), `2xx` (Porta Down), and `3xx` (Tone Porta) across a note span
+/// using the song's speed table (`st_l`/`st_r`) and exact per-row tick schedule.
+fn sample_tracker_pitch_curve(
+    ctx: &PitchCurveCtx<'_>,
+    col: &[NativeTrackerPreviewRow],
+    r_start: usize,
+    r_end: usize,
+    target_midi: u8,
+    prev_fw: f64,
+) -> (Vec<[f32; 2]>, f64) {
+    let target_midi_f = target_midi as f64;
+    let target_fw = midi_to_sid_freq_word(target_midi_f, ctx.freq_word_hz);
+    let lim = r_end.min(col.len());
+    let has_slide = col[r_start..lim].iter().any(|row| {
+        matches!(
+            row.cmd,
+            GT2_CMD_PORTA_UP | GT2_CMD_PORTA_DOWN | GT2_CMD_TONE_PORTA
+        )
+    });
+    if !has_slide {
+        return (Vec::new(), target_fw);
+    }
+
+    let row_sec = |r: usize| -> f64 {
+        ctx.row_schedule
+            .get(r)
+            .map_or(ctx.song_end_sec, |rs| rs.start_sample as f64 / ctx.sample_rate)
+    };
+    let start_sec = row_sec(r_start);
+    let mut cur_fw = target_fw;
+    let mut max_dev_st = 0.0f64;
+    let mut pts: Vec<[f32; 2]> = Vec::with_capacity(((lim - r_start) * 2 + 2).min(64));
+    let mut active_cmd = GT2_CMD_NONE;
+    let mut active_ptr = 0u8;
+    let st_len = ctx.st_l.len().min(ctx.st_r.len());
+
+    for (idx, row) in col[r_start..lim].iter().enumerate() {
+        let r = r_start + idx;
+        let rt0 = row_sec(r);
+        let rt1 = row_sec(r + 1);
+        let ticks = ctx.row_schedule.get(r).map_or(1, |rs| rs.n_ticks.max(1)) as f64;
+
+        if matches!(
+            row.cmd,
+            GT2_CMD_PORTA_UP | GT2_CMD_PORTA_DOWN | GT2_CMD_TONE_PORTA
+        ) {
+            active_cmd = row.cmd;
+            active_ptr = row.data;
+            if active_cmd == GT2_CMD_TONE_PORTA
+                && r == r_start
+                && prev_fw > 1.0
+                && (prev_fw - target_fw).abs() > 1.0
+            {
+                cur_fw = prev_fw;
+            }
+        } else if row.cmd != GT2_CMD_NONE || row.data != 0 {
+            active_cmd = GT2_CMD_NONE;
+            active_ptr = 0;
+        }
+
+        let p_start = sid_freq_word_to_midi(cur_fw, ctx.freq_word_hz);
+        max_dev_st = max_dev_st.max((p_start - target_midi_f).abs());
+        let off0 = (rt0 - start_sec).max(0.0) as f32;
+        let p0 = p_start.clamp(0.0, 127.0) as f32;
+        if pts
+            .last()
+            .is_none_or(|last| (last[0] - off0).abs() > 0.001 || (last[1] - p0).abs() > 0.02)
+        {
+            pts.push([off0, p0]);
+        }
+
+        if active_cmd != GT2_CMD_NONE && active_ptr > 0 && (active_ptr as usize) <= st_len {
+            let l = ctx.st_l[active_ptr as usize - 1];
+            let r_val = ctx.st_r[active_ptr as usize - 1];
+            let delta_fw_per_tick = if (l & 0x80) != 0 {
+                let next_semi_fw =
+                    midi_to_sid_freq_word((target_midi_f + 1.0).min(127.0), ctx.freq_word_hz);
+                let semitone_diff = (next_semi_fw - target_fw).max(0.0);
+                if r_val < 32 {
+                    (semitone_diff / (1u64 << r_val) as f64).floor()
+                } else {
+                    0.0
+                }
+            } else {
+                (((l as u16) << 8) | r_val as u16) as f64
+            };
+            if delta_fw_per_tick > 0.0 {
+                let step = delta_fw_per_tick * ticks;
+                if active_cmd == GT2_CMD_PORTA_UP {
+                    cur_fw = (cur_fw + step).min(65535.0);
+                } else if active_cmd == GT2_CMD_PORTA_DOWN {
+                    cur_fw = (cur_fw - step).max(1.0);
+                } else if active_cmd == GT2_CMD_TONE_PORTA {
+                    if cur_fw < target_fw {
+                        cur_fw = (cur_fw + step).min(target_fw);
+                    } else if cur_fw > target_fw {
+                        cur_fw = (cur_fw - step).max(target_fw);
+                    }
+                }
+            }
+        } else if active_cmd == GT2_CMD_TONE_PORTA
+            && active_ptr == 0
+            && r == r_start
+            && prev_fw > 1.0
+        {
+            cur_fw = target_fw;
+        }
+
+        let p_end = sid_freq_word_to_midi(cur_fw, ctx.freq_word_hz);
+        max_dev_st = max_dev_st.max((p_end - target_midi_f).abs());
+        let off1 = (rt1 - start_sec).max(0.0) as f32;
+        let p1 = p_end.clamp(0.0, 127.0) as f32;
+        if (p_end - p_start).abs() > 0.02 || r == lim - 1 {
+            pts.push([off1, p1]);
+        }
+    }
+
+    if max_dev_st >= 0.08 && pts.len() >= 2 {
+        (pts, cur_fw)
+    } else {
+        (Vec::new(), cur_fw)
     }
 }
 
@@ -1114,11 +1313,76 @@ mod tests {
         assert!(secs.windows(2).all(|w| w[1] >= w[0]), "row start times must be monotonic");
         assert!(*secs.last().unwrap() > 1.0);
 
-        let roll = player.piano_roll_notes();
-        let (quads, rem) = roll.as_chunks::<4>();
-        assert!(!quads.is_empty() && rem.is_empty(), "piano roll notes should be non-empty quads");
-        assert!(quads.iter().all(|q| q[1] > q[0] && q[2] >= 12.0 && q[3] < 3.0));
-        assert!(quads.windows(2).all(|w| w[1][0] >= w[0][0]));
+        let roll = player.piano_roll_data();
+        assert!(!roll.is_empty(), "piano roll buffer should be non-empty");
+        let note_count = roll[0] as usize;
+        assert!(note_count > 0 && roll.len() > note_count * 6);
+        let note_slice = &roll[1..1 + note_count * 6];
+        let (notes, rem) = note_slice.as_chunks::<6>();
+        assert!(rem.is_empty());
+        assert!(notes.iter().all(|q| q[1] > q[0] && q[2] >= 12.0 && q[3] < 3.0));
+        assert!(notes.windows(2).all(|w| w[1][0] >= w[0][0]));
+        for q in notes {
+            let c_start = q[4] as usize;
+            let c_len = q[5] as usize;
+            if c_len > 0 {
+                assert!(c_len >= 2 && c_start > note_count * 6 && c_start + c_len * 2 <= roll.len());
+            }
+        }
+    }
+
+    #[test]
+    fn sample_tracker_pitch_curve_traces_porta_up_and_tone_porta() {
+        let freq_word_hz = 985_248.0 / 16_777_216.0;
+        let sr = 48_000.0;
+        let schedule = vec![
+            RowSchedule { start_sample: 0, end_sample: 5760, n_ticks: 6 },
+            RowSchedule { start_sample: 5760, end_sample: 11520, n_ticks: 6 },
+            RowSchedule { start_sample: 11520, end_sample: 17280, n_ticks: 6 },
+        ];
+        // Direct speed 0x0040 (64 freq-word units/tick) on entry 1
+        let st_l = [0x00u8];
+        let st_r = [0x40u8];
+        let row_porta_up = NativeTrackerPreviewRow {
+            note: GT2_NOTE_MIN + 48, // C-5 (MIDI 60)
+            inst: 1,
+            cmd: GT2_CMD_PORTA_UP,
+            data: 1,
+        };
+        let row_rest = NativeTrackerPreviewRow { note: 0, inst: 0, cmd: 0, data: 0 };
+        let col = [row_porta_up, row_rest, row_rest];
+        let ctx = PitchCurveCtx {
+            st_l: &st_l,
+            st_r: &st_r,
+            row_schedule: &schedule,
+            sample_rate: sr,
+            song_end_sec: 17280.0 / sr,
+            freq_word_hz,
+        };
+        let (pts, end_fw) = sample_tracker_pitch_curve(&ctx, &col, 0, 3, 60, 0.0);
+        assert!(pts.len() >= 2, "expected pitch curve points for 1xx slide");
+        assert!(pts.last().unwrap()[1] > pts[0][1] + 1.0, "porta up should bend pitch upward");
+        assert!(end_fw > midi_to_sid_freq_word(60.0, freq_word_hz));
+
+        // 3xx Tone Porta gliding from higher prev_fw down to MIDI 60
+        let col_tp = [
+            NativeTrackerPreviewRow {
+                note: GT2_NOTE_MIN + 48,
+                inst: 1,
+                cmd: GT2_CMD_TONE_PORTA,
+                data: 1,
+            },
+            row_rest,
+        ];
+        let high_fw = midi_to_sid_freq_word(67.0, freq_word_hz);
+        let ctx_tp = PitchCurveCtx {
+            song_end_sec: 11520.0 / sr,
+            ..ctx
+        };
+        let (tp_pts, _) = sample_tracker_pitch_curve(&ctx_tp, &col_tp, 0, 2, 60, high_fw);
+        assert!(tp_pts.len() >= 2, "expected tone porta curve points");
+        assert!((tp_pts[0][1] - 67.0).abs() < 0.2, "3xx should start near previous pitch 67");
+        assert!(tp_pts.last().unwrap()[1] < tp_pts[0][1] - 0.5, "3xx should glide downward toward 60");
     }
 
     #[test]

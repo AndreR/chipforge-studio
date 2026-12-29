@@ -431,11 +431,13 @@ let playlistIdx = -1;
 let pendingLoad = null;
 let nextLoadId = 1;
 let rowSecs = new Float32Array([0, 0]);
-let rollNotes = new Float32Array(0);
+let rollData = new Float32Array(0);
+let rollNoteCount = 0;
 let rollMinMidi = 36;
 let rollMaxMidi = 84;
 let rollGrid = null;
 let rollOwner = new Uint8Array(0);
+let rollAlpha = new Uint8Array(0);
 let rollHeadLine = null;
 let smoothPlaySec = 0;
 let lastFrameNow = 0;
@@ -1112,14 +1114,29 @@ function renderTelemetry(t) {
   updateTempoDisplay();
 }
 
-function setRollNotes(notes) {
-  rollNotes = notes || new Float32Array(0);
+const ROLL_NOTE_STRIDE = 6;
+
+function setRollData(data) {
+  rollData = data || new Float32Array(0);
+  const rawCount = rollData.length >= 1 ? Math.floor(rollData[0]) : 0;
+  rollNoteCount = rawCount > 0 && 1 + rawCount * ROLL_NOTE_STRIDE <= rollData.length ? rawCount : 0;
+  const curveBase = 1 + rollNoteCount * ROLL_NOTE_STRIDE;
   let lo = 127;
   let hi = 0;
-  for (let i = 2; i < rollNotes.length; i += 4) {
-    const m = rollNotes[i];
+  for (let i = 0; i < rollNoteCount; i++) {
+    const base = 1 + i * ROLL_NOTE_STRIDE;
+    const m = rollData[base + 2];
     if (m < lo) lo = m;
     if (m > hi) hi = m;
+    const cStart = rollData[base + 4] | 0;
+    const cLen = rollData[base + 5] | 0;
+    if (cLen >= 2 && cStart >= curveBase && cStart + cLen * 2 <= rollData.length) {
+      for (let p = 0; p < cLen; p++) {
+        const pm = rollData[cStart + p * 2 + 1];
+        if (pm < lo) lo = pm;
+        if (pm > hi) hi = pm;
+      }
+    }
   }
   if (lo > hi) {
     rollMinMidi = 36;
@@ -1134,6 +1151,35 @@ function setRollNotes(notes) {
     }
   }
   updateRollHead();
+}
+
+function sampleRollPitch(buf, cStart, cLen, relSec) {
+  if (relSec <= buf[cStart]) return buf[cStart + 1];
+  for (let p = 1; p < cLen; p++) {
+    const idx = cStart + p * 2;
+    const x1 = buf[idx];
+    if (relSec <= x1) {
+      const x0 = buf[idx - 2];
+      const y0 = buf[idx - 1];
+      const y1 = buf[idx + 1];
+      const dx = x1 - x0;
+      const t = dx > 1e-4 ? (relSec - x0) / dx : 0;
+      return y0 + t * (y1 - y0);
+    }
+  }
+  return buf[cStart + (cLen - 1) * 2 + 1];
+}
+
+function writeVfdRollDot(maxCols, maxRows, col, row, val, intensity) {
+  if (col < 0 || col >= maxCols || row < 0 || row >= maxRows || intensity <= 0) return;
+  const idx = row * maxCols + col;
+  const cur = rollOwner[idx];
+  const incomingPlaying = (val & 4) !== 0;
+  const curPlaying = (cur & 4) !== 0;
+  if (cur === 0 || (incomingPlaying && !curPlaying) || (incomingPlaying === curPlaying && intensity > rollAlpha[idx])) {
+    rollOwner[idx] = val;
+    rollAlpha[idx] = intensity;
+  }
 }
 
 function updateRollHead() {
@@ -1154,10 +1200,12 @@ const ROLL_WINDOW_SEC = 6.0;
 const ROLL_HEAD_FRAC = 0.35;
 
 /**
- * Hardware-authentic VFD 4x3 discrete phosphor-dot Piano Roll:
- * - Single shared integer shift-register column `scrollCol = floor(winStart * colsPerSec)` so ALL rows
- *   and notes shift left in exact lockstep by 1 discrete 4x3 cell at a time (no out-of-phase row jitter)
+ * Hardware-authentic VFD 4x3 discrete phosphor-dot Piano Roll (1:1 desktop ScopeDrawOperation parity):
+ * - Single shared integer shift-register column `scrollCol = floor(playSec * colsPerSec) - headCol`
+ *   so ALL rows and notes shift left in exact lockstep by 1 discrete 4x3 cell at a time
  * - Static `noteCol` and `spanCols` per note so bar lengths never breathe +/-1 cell while scrolling
+ * - Exclusive per-cell phosphor ownership with sub-cell vertical intensity balance & fast-bend trail
+ *   for GT2 `1xx`/`2xx`/`3xx` pitch bends
  */
 function drawPianoRoll(playSec) {
   const c = el.pianoRoll;
@@ -1204,35 +1252,37 @@ function drawPianoRoll(playSec) {
   const pitchSpan = Math.max(1, rollMaxMidi - rollMinMidi);
   const singleSid = (currentMeta?.numSids || 1) === 1;
 
-  if (rollNotes.length >= 4) {
+  if (rollNoteCount > 0) {
     const totalCells = maxCols * maxRows;
-    if (rollOwner.length < totalCells) rollOwner = new Uint8Array(Math.max(totalCells, 4096));
+    if (rollOwner.length < totalCells) {
+      const cap = Math.max(totalCells, 4096);
+      rollOwner = new Uint8Array(cap);
+      rollAlpha = new Uint8Array(cap);
+    }
     rollOwner.fill(0, 0, totalCells);
+    rollAlpha.fill(0, 0, totalCells);
 
     const mask = computeMuteMask();
-    const count = rollNotes.length >> 2;
+    const curveBase = 1 + rollNoteCount * ROLL_NOTE_STRIDE;
     const searchStart = winStart - 12.0;
     let lo = 0;
-    let hi = count;
+    let hi = rollNoteCount;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (rollNotes[mid * 4] < searchStart) lo = mid + 1;
+      if (rollData[1 + mid * ROLL_NOTE_STRIDE] < searchStart) lo = mid + 1;
       else hi = mid;
     }
 
     // Physical VFD pixel ownership: 1 phosphor color per (col, row); playing notes take priority over idle notes.
-    for (let i = lo; i < count; i++) {
-      const base = i * 4;
-      const s = rollNotes[base];
+    for (let i = lo; i < rollNoteCount; i++) {
+      const base = 1 + i * ROLL_NOTE_STRIDE;
+      const s = rollData[base];
       if (s > winEnd) break;
-      const e = rollNotes[base + 1];
+      const e = rollData[base + 1];
       if (e < winStart) continue;
-      const vIdx = rollNotes[base + 3] | 0;
+      const vIdx = rollData[base + 3] | 0;
       if ((mask & (1 << vIdx)) !== 0) continue;
 
-      const midi = rollNotes[base + 2];
-      const normY = clamp((rollMaxMidi - midi) / pitchSpan, 0, 1);
-      const row = clamp(Math.floor(normY * (maxRows - 1)), 0, maxRows - 1);
       const noteCol = Math.round(s * colsPerSec);
       const spanCols = Math.max(1, Math.round((e - s) * colsPerSec));
       const c0Raw = noteCol - scrollCol;
@@ -1244,31 +1294,74 @@ function drawPianoRoll(playSec) {
       const ci = singleSid ? (vIdx % 3) : (Math.floor(vIdx / 3) % 3);
       const isPlaying = playSec >= s && playSec <= e;
       const val = (ci + 1) | (isPlaying ? 4 : 0);
-      const rowBase = row * maxCols;
-      for (let col = c0; col <= c1; col++) {
-        const cur = rollOwner[rowBase + col];
-        if (cur === 0 || (isPlaying && (cur & 4) === 0)) {
-          rollOwner[rowBase + col] = val;
+      const baseInt = isPlaying ? 255 : 150;
+
+      const cStart = rollData[base + 4] | 0;
+      const cLen = rollData[base + 5] | 0;
+      if (cLen >= 2 && cStart >= curveBase && cStart + cLen * 2 <= rollData.length) {
+        let prevRow = -1;
+        for (let col = c0; col <= c1; col++) {
+          const colSec = (scrollCol + col + 0.5) / colsPerSec;
+          const midiF = sampleRollPitch(rollData, cStart, cLen, colSec - s);
+          const normY = clamp((rollMaxMidi - midiF) / pitchSpan, 0, 1);
+          const rowF = clamp(normY * (maxRows - 1), 0, Math.max(0, maxRows - 1.001));
+          const r0 = Math.floor(rowF);
+          const frac = rowF - r0;
+
+          // Sub-cell phosphor balance between adjacent 3 px rows preserves discrete matrix while gliding smoothly.
+          const a0 = Math.round(baseInt * (1 - frac));
+          const a1 = Math.round(baseInt * frac);
+          writeVfdRollDot(maxCols, maxRows, col, r0, val, a0);
+          if (frac > 0.08 && r0 + 1 < maxRows) {
+            writeVfdRollDot(maxCols, maxRows, col, r0 + 1, val, a1);
+          }
+
+          // Vertical phosphor trail when a fast bend jumps >= 2 rows in one 4 px column.
+          if (prevRow >= 0 && Math.abs(r0 - prevRow) >= 2) {
+            const trailInt = isPlaying ? 120 : 75;
+            const loR = Math.min(r0, prevRow) + 1;
+            const hiR = Math.max(r0, prevRow) - 1;
+            for (let tr = loR; tr <= hiR; tr++) {
+              writeVfdRollDot(maxCols, maxRows, col, tr, val, trailInt);
+            }
+          }
+          prevRow = r0;
+        }
+      } else {
+        const midi = rollData[base + 2];
+        const normY = clamp((rollMaxMidi - midi) / pitchSpan, 0, 1);
+        const row = clamp(Math.floor(normY * (maxRows - 1)), 0, maxRows - 1);
+        for (let col = c0; col <= c1; col++) {
+          writeVfdRollDot(maxCols, maxRows, col, row, val, baseInt);
         }
       }
     }
 
     const dimPaths = [new Path2D(), new Path2D(), new Path2D()];
+    const midPaths = [new Path2D(), new Path2D(), new Path2D()];
     const litPaths = [new Path2D(), new Path2D(), new Path2D()];
     const hasDim = [false, false, false];
+    const hasMid = [false, false, false];
     const hasLit = [false, false, false];
     for (let r = 0; r < maxRows; r++) {
       const rowBase = r * maxCols;
       const py = padY + 1 + r * cellH;
       for (let col = 0; col < maxCols; col++) {
-        const val = rollOwner[rowBase + col];
+        const idx = rowBase + col;
+        const val = rollOwner[idx];
         if (val === 0) continue;
         const ci = (val & 3) - 1;
-        if ((val & 4) !== 0) {
-          litPaths[ci].rect(padX + 1 + col * cellW, py, 3, 2);
+        const isPlay = (val & 4) !== 0;
+        const inten = rollAlpha[idx];
+        const px = padX + 1 + col * cellW;
+        if (isPlay && inten >= 160) {
+          litPaths[ci].rect(px, py, 3, 2);
           hasLit[ci] = true;
+        } else if (inten >= 95) {
+          midPaths[ci].rect(px, py, 3, 2);
+          hasMid[ci] = true;
         } else {
-          dimPaths[ci].rect(padX + 1 + col * cellW, py, 3, 2);
+          dimPaths[ci].rect(px, py, 3, 2);
           hasDim[ci] = true;
         }
       }
@@ -1277,9 +1370,14 @@ function drawPianoRoll(playSec) {
     const cols = [VFD_CYAN, VFD_AMBER, "#78FF9C"];
     for (let ci = 0; ci < 3; ci++) {
       if (hasDim[ci]) {
-        ctx.globalAlpha = 0.48;
+        ctx.globalAlpha = 0.25;
         ctx.fillStyle = cols[ci];
         ctx.fill(dimPaths[ci]);
+      }
+      if (hasMid[ci]) {
+        ctx.globalAlpha = 0.52;
+        ctx.fillStyle = cols[ci];
+        ctx.fill(midPaths[ci]);
       }
       if (hasLit[ci]) {
         ctx.globalAlpha = 0.34;
@@ -1930,7 +2028,7 @@ function handleWorkletMessage(msg) {
       const firstLoad = !currentMeta;
       currentMeta = msg.meta;
       rowSecs = msg.rowSecs;
-      setRollNotes(msg.rollNotes);
+      setRollData(msg.rollData);
       songEnded = false;
       playing = msg.playing;
       loopA = msg.meta.loopRow || 0;
@@ -1980,7 +2078,7 @@ function handleWorkletMessage(msg) {
     }
     case "timing":
       rowSecs = msg.rowSecs;
-      setRollNotes(msg.rollNotes);
+      setRollData(msg.rollData);
       updateTimingUi();
       updateHwSummary();
       updateTempoDisplay();

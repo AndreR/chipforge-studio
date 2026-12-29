@@ -154,18 +154,18 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
 
   _sendLoaded(json, loadId) {
     const rowSecs = this._rowSecs();
-    const rollNotes = this.player.get_piano_roll_notes();
+    const rollData = this.player.get_piano_roll_data();
     this.port.postMessage(
-      { type: "loaded", loadId, seq: this.lastSeq, meta: JSON.parse(json), playing: this.playing, rowSecs, rollNotes },
-      [rowSecs.buffer, rollNotes.buffer]
+      { type: "loaded", loadId, seq: this.lastSeq, meta: JSON.parse(json), playing: this.playing, rowSecs, rollData },
+      [rowSecs.buffer, rollData.buffer]
     );
     this._sendTelemetry();
   }
 
   _sendTiming() {
     const rowSecs = this._rowSecs();
-    const rollNotes = this.player.get_piano_roll_notes();
-    this.port.postMessage({ type: "timing", rowSecs, rollNotes }, [rowSecs.buffer, rollNotes.buffer]);
+    const rollData = this.player.get_piano_roll_data();
+    this.port.postMessage({ type: "timing", rowSecs, rollData }, [rowSecs.buffer, rollData.buffer]);
   }
 
   _sendState() {
