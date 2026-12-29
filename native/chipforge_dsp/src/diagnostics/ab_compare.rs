@@ -345,558 +345,534 @@ fn pearson_corr(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// Runs full Etappe-3 A/B comparison: logical stem demux, stereo-aware simultaneous masking
-/// (`max(SMR_L, SMR_R)`), 75 ms chroma / octave checks, envelope & timbre mismatch, salience note
-/// recall vs. `HARDWARE_POLYPHONY_CEILING`, stereo phase cancellation, `VitalityGuardrails`,
-/// plus all intrinsic `.sng` detectors.
-pub fn analyze_ab_diagnostics(
-    sid: &DiagSidBundle,
-    reference: &DiagRefBundle,
-    attrs: &[NativeTickAttribution],
+struct AbSharedContext<'a> {
+    sid: &'a DiagSidBundle,
+    reference: &'a DiagRefBundle,
+    attrs: &'a [NativeTickAttribution],
     total_rows: usize,
-    midi_notes: &[MidiPreviewNote],
-) -> (NativeAbMetrics, Vec<NativeDefectSpan>) {
-    let sr = sid.sample_rate;
-    let n_ch = sid.num_sids * 3;
-    let n_frames = sid.total_frames.min(reference.total_frames);
-    let hop_frames = ((0.010 * sr as f64).round() as usize).max(16);
-    let num_hops = n_frames.div_ceil(hop_frames);
-    let (band_centers, band_bark, _dz, _edges) = build_erb_bands();
+    midi_notes: &'a [MidiPreviewNote],
+    sr: u32,
+    n_ch: usize,
+    n_frames: usize,
+    hop_frames: usize,
+    num_hops: usize,
+    band_centers: &'a [f32; NUM_ERB_BANDS],
+    band_bark: &'a [f32; NUM_ERB_BANDS],
+    voice_erb: &'a [Vec<[f32; NUM_ERB_BANDS]>],
+    ref_erb: &'a [Option<Vec<[f32; NUM_ERB_BANDS]>>],
+    row_per_hop: &'a [i32],
+    primary_voice_per_hop: &'a [i8],
+    sid_logical: &'a [Vec<f32>; 16],
+    notes_by_ch: &'a [Vec<(f64, f64, i32, i32)>; 16],
+}
 
-    // Start with all intrinsic `.sng` detector spans.
-    let mut all_spans = analyze_sng_diagnostics(sid, attrs, total_rows);
-    let mut ab_hits: Vec<RawDefectHit> = Vec::new();
+struct ChromaWorkspace<'a> {
+    win75_len: usize,
+    chroma_fft_n: usize,
+    r2c: &'a dyn realfft::RealToComplex<f32>,
+    tukey_75: &'a [f32],
+    in_buf: Vec<f32>,
+    spec: Vec<realfft::num_complex::Complex<f32>>,
+}
 
-    if n_frames == 0 || num_hops == 0 {
-        return (NativeAbMetrics::default(), all_spans);
-    }
-
-    // 1. Demultiplex logical SID stems (3 ms raised-cosine crossfade).
-    let (sid_logical, primary_voice_per_hop) = demux_logical_sid_stems(sid, attrs, total_rows);
-
-    // 2. Per-voice SID ERB power grid & per-channel SF2 ERB power grid (parallelized via rayon).
-    let voice_erb: Vec<Vec<[f32; NUM_ERB_BANDS]>> = (0..n_ch)
-        .into_par_iter()
-        .map(|v| compute_erb_power_grid(&sid.sid_post_solo[v][..n_frames], sr, hop_frames))
-        .collect();
-    let ref_erb: Vec<Option<Vec<[f32; NUM_ERB_BANDS]>>> = (0..16)
-        .into_par_iter()
-        .map(|ch| {
-            if !reference.ref_ch[ch].is_empty() {
-                Some(compute_erb_power_grid(&reference.ref_ch[ch][..n_frames], sr, hop_frames))
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    // Precompute frame->row and per-voice midi_channel & accomp flags.
-    let mut row_per_hop = vec![-1_i32; num_hops];
-    for t in 0..num_hops {
-        if let Some(s) = find_tick_snapshot(&sid.tick_snapshots, t * hop_frames) {
-            row_per_hop[t] = s.row_idx as i32;
-        }
-    }
-
-    // Prepare 75 ms chroma FFT state using a Tukey (alpha = 0.25) window so all 3 notes of a
-    // 50/60 Hz arpeggio cycle receive equal integration weight instead of being attenuated by Hann tails.
-    let win75_len = ((0.075 * sr as f64).round() as usize).clamp(512, 4096);
-    let chroma_fft_n = win75_len.next_power_of_two().max(4096);
-    let mut c_planner = RealFftPlanner::<f32>::new();
-    let c_r2c = c_planner.plan_fft_forward(chroma_fft_n);
-    let tukey_75: Vec<f32> = (0..win75_len)
-        .map(|i| {
-            let n_m1 = (win75_len - 1).max(1) as f32;
-            let x = (i as f32) / n_m1;
-            let alpha = 0.25_f32;
-            if x < alpha * 0.5 {
-                0.5 * (1.0 + (std::f32::consts::PI * (2.0 * x / alpha - 1.0)).cos())
-            } else if x > 1.0 - alpha * 0.5 {
-                0.5 * (1.0 + (std::f32::consts::PI * (2.0 * x / alpha - 2.0 / alpha + 1.0)).cos())
-            } else {
-                1.0
-            }
-        })
-        .collect();
-    let mut c_in = vec![0.0_f32; chroma_fft_n];
-    let mut c_spec = c_r2c.make_output_vec();
-
-    // Pre-bucket audible MIDI notes per channel once (sorted by start_sec) to avoid O(16 * num_hops * N) scans.
-    let mut notes_by_ch: [Vec<(f64, f64, i32, i32)>; 16] = std::array::from_fn(|_| Vec::new());
-    for n in midi_notes {
-        if n.vel <= 5 {
+/// Evaluates binaural simultaneous masking (`MaskedInMix` / `OverpoweringInMix`) for channel `ch`.
+fn analyze_channel_masking(
+    ctx: &AbSharedContext<'_>,
+    ch: usize,
+    r_grid: &[[f32; NUM_ERB_BANDS]],
+    ref_psy: &PsychoGrid,
+    ref_active_thresh: f32,
+    ab_hits: &mut Vec<RawDefectHit>,
+) {
+    for t in 0..ctx.num_hops {
+        let ref_pow = r_grid[t];
+        let ref_tot: f32 = ref_pow.iter().sum();
+        let ref_rms = ref_psy.frame_rms.get(t).copied().unwrap_or(0.0);
+        if ref_tot < 1e-7 || ref_rms < ref_active_thresh {
             continue;
         }
-        let ch = n.channel.clamp(0, 15) as usize;
-        let s0 = n.start_sec as f64;
-        let s1 = s0 + n.dur_sec as f64;
-        notes_by_ch[ch].push((s0, s1, n.pitch, n.vel));
-    }
-    for bucket in &mut notes_by_ch {
-        bucket.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    }
 
-    // 3. Stereo-aware Simultaneous Masking (`MASKED_IN_MIX`, `OVERPOWERING_IN_MIX`) +
-    //    Channel-wise `OCTAVE_OR_ARP_ERROR`, `ENVELOPE_MISMATCH`, `TIMBRE_CLASH`.
+        let row = ctx.row_per_hop[t];
+        let f0 = (t * ctx.hop_frames) as u64;
+        let f1 = ((t + 1) * ctx.hop_frames).min(ctx.n_frames) as u64;
+        let target_v = ctx
+            .primary_voice_per_hop
+            .get(t * 16 + ch)
+            .copied()
+            .unwrap_or(-1);
+
+        let mut ref_masker = [0.0_f32; NUM_ERB_BANDS];
+        for m in 0..16 {
+            if m == ch {
+                continue;
+            }
+            if let Some(ref mg) = ctx.ref_erb[m] {
+                for b in 0..NUM_ERB_BANDS {
+                    ref_masker[b] += mg[t][b];
+                }
+            }
+        }
+        let (smr_sf2, _, _) =
+            compute_smr_db(&ref_pow, &ref_masker, ctx.band_bark, ctx.band_centers);
+
+        // Pass 1: accumulate complete L/R ear target and masker spectra on SID side
+        // so maskers with lower voice indices see the full target spectrum.
+        let mut sid_tgt_l = [0.0_f32; NUM_ERB_BANDS];
+        let mut sid_tgt_r = [0.0_f32; NUM_ERB_BANDS];
+        let mut sid_msk_l = [0.0_f32; NUM_ERB_BANDS];
+        let mut sid_msk_r = [0.0_f32; NUM_ERB_BANDS];
+        let mut sid_tgt_present = false;
+        let mut voice_chs = Vec::with_capacity(ctx.n_ch);
+        for v in 0..ctx.n_ch {
+            let chip = v / 3;
+            let (gl, gr) = ctx.sid.chip_pan[chip.min(2)];
+            let v_pow = ctx.voice_erb[v][t];
+            let v_ch = if row >= 0 && (row as usize) < ctx.total_rows {
+                ctx.attrs
+                    .get(v * ctx.total_rows + (row as usize))
+                    .map(|a| a.midi_channel)
+                    .unwrap_or(-1)
+            } else {
+                -1
+            };
+            voice_chs.push(v_ch);
+            if v_ch == ch as i8 {
+                sid_tgt_present = true;
+                for b in 0..NUM_ERB_BANDS {
+                    sid_tgt_l[b] += v_pow[b] * gl * gl;
+                    sid_tgt_r[b] += v_pow[b] * gr * gr;
+                }
+            } else {
+                for b in 0..NUM_ERB_BANDS {
+                    sid_msk_l[b] += v_pow[b] * gl * gl;
+                    sid_msk_r[b] += v_pow[b] * gr * gr;
+                }
+            }
+        }
+
+        if !sid_tgt_present {
+            continue;
+        }
+
+        // Pass 2: attribute dominant masker against the completed target spectrum.
+        let mut dom_masker_v = -1_i8;
+        let mut dom_masker_e = 0.0_f32;
+        for v in 0..ctx.n_ch {
+            if voice_chs[v] == ch as i8 {
+                continue;
+            }
+            let chip = v / 3;
+            let (gl, gr) = ctx.sid.chip_pan[chip.min(2)];
+            let v_pow = ctx.voice_erb[v][t];
+            let ov_l = masker_overlap_energy(&sid_tgt_l, &v_pow, ctx.band_bark) * gl * gl;
+            let ov_r = masker_overlap_energy(&sid_tgt_r, &v_pow, ctx.band_bark) * gr * gr;
+            let ov = ov_l + ov_r;
+            if ov > dom_masker_e {
+                dom_masker_e = ov;
+                dom_masker_v = v as i8;
+            }
+        }
+
+        let (smr_l, lo_l, hi_l) =
+            compute_smr_db(&sid_tgt_l, &sid_msk_l, ctx.band_bark, ctx.band_centers);
+        let (smr_r, lo_r, hi_r) =
+            compute_smr_db(&sid_tgt_r, &sid_msk_r, ctx.band_bark, ctx.band_centers);
+        let tgt_l_tot: f32 = sid_tgt_l.iter().sum();
+        let tgt_r_tot: f32 = sid_tgt_r.iter().sum();
+        let (smr_sid_eff, m_lo, m_hi) = if tgt_l_tot > 1e-10 && tgt_r_tot <= 1e-10 {
+            (smr_l, lo_l, hi_l)
+        } else if tgt_r_tot > 1e-10 && tgt_l_tot <= 1e-10 {
+            (smr_r, lo_r, hi_r)
+        } else if smr_l >= smr_r {
+            (smr_l, lo_l, hi_l)
+        } else {
+            (smr_r, lo_r, hi_r)
+        };
+        let delta_smr = smr_sid_eff - smr_sf2;
+
+        if smr_sf2 > 4.0 && smr_sid_eff < 0.0 && delta_smr < -6.0 && dom_masker_v >= 0 {
+            let is_accomp_masker = if row >= 0 && (row as usize) < ctx.total_rows {
+                ctx.attrs
+                    .get((dom_masker_v as usize) * ctx.total_rows + (row as usize))
+                    .map(|a| a.accompaniment_style_id > 0)
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            let domain = if is_accomp_masker {
+                FaultDomain::AccompanimentVoiceLeading
+            } else {
+                FaultDomain::SidFontPatchDesign
+            };
+            let snap = find_tick_snapshot(&ctx.sid.tick_snapshots, f0 as usize);
+            let (vr, fr, r_idx) = voice_regs(snap, dom_masker_v as usize);
+            ab_hits.push(RawDefectHit {
+                factor_code: FactorCode::MaskedInMix,
+                severity: if delta_smr < -10.0 {
+                    Severity::High
+                } else {
+                    Severity::Med
+                },
+                fault_domain: domain,
+                target_voice: target_v,
+                antagonist_voice: dom_masker_v,
+                chip_idx: (dom_masker_v / 3).max(0),
+                start_frame: f0,
+                end_frame: f1,
+                row_idx: r_idx,
+                value: delta_smr,
+                threshold: -6.0,
+                freq_lo_hz: m_lo,
+                freq_hi_hz: m_hi,
+                target_regs: vr,
+                chip_filter_regs: fr,
+            });
+        } else if delta_smr > 8.0 && smr_sid_eff > 6.0 && ref_masker.iter().sum::<f32>() > 1e-7 {
+            let snap = find_tick_snapshot(&ctx.sid.tick_snapshots, f0 as usize);
+            let (vr, fr, r_idx) = if target_v >= 0 {
+                voice_regs(snap, target_v as usize)
+            } else {
+                ([0; 7], [0; 4], row)
+            };
+            ab_hits.push(RawDefectHit {
+                factor_code: FactorCode::OverpoweringInMix,
+                severity: Severity::Med,
+                fault_domain: FaultDomain::VoiceAllocatorPriority,
+                target_voice: target_v,
+                antagonist_voice: -1,
+                chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
+                start_frame: f0,
+                end_frame: f1,
+                row_idx: r_idx,
+                value: delta_smr,
+                threshold: 8.0,
+                freq_lo_hz: 0.0,
+                freq_hi_hz: 0.0,
+                target_regs: vr,
+                chip_filter_regs: fr,
+            });
+        }
+    }
+}
+
+/// Evaluates pitched-channel chroma cosine, octave/semitone pitch error, sone envelope mismatch,
+/// and timbre role inversion for a single non-drum channel `ch` when a logical SID stem exists.
+fn analyze_pitched_channel_ab(
+    ctx: &AbSharedContext<'_>,
+    ch: usize,
+    ref_psy: &PsychoGrid,
+    s_psy: &PsychoGrid,
+    ref_active_thresh: f32,
+    chroma_ws: &mut ChromaWorkspace<'_>,
+    ab_hits: &mut Vec<RawDefectHit>,
+) -> (f64, usize) {
+    let Some(ref r_grid) = ctx.ref_erb[ch] else {
+        return (0.0, 0);
+    };
+    let ref_mono = &ctx.reference.ref_ch[ch][..ctx.n_frames];
+    let sid_mono = &ctx.sid_logical[ch];
+    let ref_max_s = ref_psy.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4);
+    let sid_max_s = s_psy.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4);
+
     let mut chroma_cos_sum = 0.0_f64;
     let mut chroma_cos_cnt = 0usize;
+    let mut env_mismatch_streak = 0usize;
+    let mut ref_sustain_streak = 0usize;
 
-    let mut ch_psy: Vec<Option<(PsychoGrid, Option<PsychoGrid>)>> = (0..16)
-        .into_par_iter()
-        .map(|ch| {
-            ref_erb[ch].as_ref()?;
-            let ref_psy = analyze_psycho(&reference.ref_ch[ch][..n_frames], sr);
-            let sid_psy = if !sid_logical[ch].is_empty() {
-                Some(analyze_psycho(&sid_logical[ch][..n_frames], sr))
+    for t in 0..ctx.num_hops {
+        let ref_tot: f32 = r_grid[t].iter().sum();
+        let ref_rms = ref_psy.frame_rms.get(t).copied().unwrap_or(0.0);
+        if ref_tot < 1e-7 || ref_rms < ref_active_thresh {
+            env_mismatch_streak = 0;
+            ref_sustain_streak = 0;
+            continue;
+        }
+
+        let row = ctx.row_per_hop[t];
+        let f0 = (t * ctx.hop_frames) as u64;
+        let f1 = ((t + 1) * ctx.hop_frames).min(ctx.n_frames) as u64;
+        let center = (t * ctx.hop_frames + ctx.hop_frames / 2).min(ctx.n_frames.saturating_sub(1));
+        let target_v = ctx
+            .primary_voice_per_hop
+            .get(t * 16 + ch)
+            .copied()
+            .unwrap_or(-1);
+        let s_rms = s_psy.frame_rms.get(t).copied().unwrap_or(0.0);
+
+        let voice_ctx_regs = || {
+            let snap = find_tick_snapshot(&ctx.sid.tick_snapshots, f0 as usize);
+            if target_v >= 0 {
+                voice_regs(snap, target_v as usize)
+            } else {
+                ([0; 7], [0; 4], row)
+            }
+        };
+
+        // 75 ms Chroma cosine similarity (every 20 ms hop).
+        if t % 2 == 0 && s_rms > 1e-3 {
+            let c_ref = compute_chroma_75ms_at(
+                ref_mono,
+                center,
+                ctx.sr,
+                chroma_ws.chroma_fft_n,
+                chroma_ws.r2c,
+                chroma_ws.tukey_75,
+                &mut chroma_ws.in_buf,
+                &mut chroma_ws.spec,
+            );
+            let is_arp = s_psy.is_valid_arpeggio.get(t).copied().unwrap_or(false);
+            let c_sid = if is_arp {
+                let arp_c = compute_arp_chroma_75ms(&s_psy.pitch, t);
+                if arp_c.iter().sum::<f32>() > 0.0 {
+                    arp_c
+                } else {
+                    compute_chroma_75ms_at(
+                        &sid_mono[..ctx.n_frames],
+                        center,
+                        ctx.sr,
+                        chroma_ws.chroma_fft_n,
+                        chroma_ws.r2c,
+                        chroma_ws.tukey_75,
+                        &mut chroma_ws.in_buf,
+                        &mut chroma_ws.spec,
+                    )
+                }
+            } else {
+                compute_chroma_75ms_at(
+                    &sid_mono[..ctx.n_frames],
+                    center,
+                    ctx.sr,
+                    chroma_ws.chroma_fft_n,
+                    chroma_ws.r2c,
+                    chroma_ws.tukey_75,
+                    &mut chroma_ws.in_buf,
+                    &mut chroma_ws.spec,
+                )
+            };
+            let cos = chroma_cosine(&c_ref, &c_sid);
+            chroma_cos_sum += cos as f64;
+            chroma_cos_cnt += 1;
+
+            if cos < 0.78 && !is_arp {
+                let (vr, fr, r_idx) = voice_ctx_regs();
+                ab_hits.push(RawDefectHit {
+                    factor_code: FactorCode::OctaveOrArpError,
+                    severity: Severity::High,
+                    fault_domain: FaultDomain::SidFontPatchDesign,
+                    target_voice: target_v,
+                    antagonist_voice: -1,
+                    chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
+                    start_frame: f0,
+                    end_frame: ((t + 2) * ctx.hop_frames).min(ctx.n_frames) as u64,
+                    row_idx: r_idx,
+                    value: cos,
+                    threshold: 0.78,
+                    freq_lo_hz: 0.0,
+                    freq_hi_hz: 0.0,
+                    target_regs: vr,
+                    chip_filter_regs: fr,
+                });
+            }
+        }
+
+        // Octave/semitone pitch error (explicitly catches ±12 octave errors where chroma = 1.0!).
+        let t_sec_ch = (center as f64) / (ctx.sr as f64);
+        let rp = ref_psy.pitch.get(t).copied().unwrap_or_default();
+        let sp = s_psy.pitch.get(t).copied().unwrap_or_default();
+        let is_arp = s_psy.is_valid_arpeggio.get(t).copied().unwrap_or(false);
+        if !is_arp && sp.confidence > 0.70 && sp.f0_hz > 50.0 {
+            let mut active_cnt = 0usize;
+            let mut min_note_delta_st = f32::INFINITY;
+            let sp_midi = 69.0 + 12.0 * (sp.f0_hz / 440.0).log2();
+            for &(s0, s1, pitch, _vel) in &ctx.notes_by_ch[ch] {
+                if s0 > t_sec_ch {
+                    break;
+                }
+                if t_sec_ch <= s1 {
+                    active_cnt += 1;
+                    let d = (sp_midi - pitch as f32).abs();
+                    if d < min_note_delta_st {
+                        min_note_delta_st = d;
+                    }
+                }
+            }
+            let pitch_err_st = if active_cnt <= 1 {
+                if rp.confidence > 0.70 && rp.f0_hz > 50.0 {
+                    Some(12.0 * (sp.f0_hz / rp.f0_hz).log2())
+                } else {
+                    None
+                }
+            } else if min_note_delta_st.is_finite() {
+                Some(min_note_delta_st)
             } else {
                 None
             };
-            Some((ref_psy, sid_psy))
-        })
-        .collect();
-
-    for ch in 0..16 {
-        let Some(ref r_grid) = ref_erb[ch] else {
-            continue;
-        };
-        let ref_mono = &reference.ref_ch[ch][..n_frames];
-        let sid_mono = &sid_logical[ch];
-        let has_sid_stem = !sid_mono.is_empty();
-        let Some((ref_psy, sid_psy)) = ch_psy[ch].take() else {
-            continue;
-        };
-
-        let ref_peak_rms = ref_psy.frame_rms.iter().copied().fold(0.0_f32, f32::max);
-        let ref_active_thresh = (ref_peak_rms * 0.08).max(1e-4);
-        let ref_max_s = ref_psy.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4);
-        let sid_max_s = sid_psy
-            .as_ref()
-            .map(|p| p.total_loudness.iter().copied().fold(0.0_f32, f32::max).max(1e-4))
-            .unwrap_or(1e-4);
-
-        let mut env_mismatch_streak = 0usize;
-        let mut ref_sustain_streak = 0usize;
-        for t in 0..num_hops {
-            let ref_pow = r_grid[t];
-            let ref_tot: f32 = ref_pow.iter().sum();
-            let ref_rms = ref_psy.frame_rms.get(t).copied().unwrap_or(0.0);
-            if ref_tot < 1e-7 || ref_rms < ref_active_thresh {
-                env_mismatch_streak = 0;
-                ref_sustain_streak = 0;
-                continue;
-            }
-
-            let row = row_per_hop[t];
-            let f0 = (t * hop_frames) as u64;
-            let f1 = ((t + 1) * hop_frames).min(n_frames) as u64;
-            let center = (t * hop_frames + hop_frames / 2).min(n_frames.saturating_sub(1));
-            let target_v = primary_voice_per_hop
-                .get(t * 16 + ch)
-                .copied()
-                .unwrap_or(-1);
-
-            // --- Simultaneous Masking: SF2 vs SID (binaural max(SMR_L, SMR_R)) ---
-            let mut ref_masker = [0.0_f32; NUM_ERB_BANDS];
-            for m in 0..16 {
-                if m == ch {
-                    continue;
-                }
-                if let Some(ref mg) = ref_erb[m] {
-                    for b in 0..NUM_ERB_BANDS {
-                        ref_masker[b] += mg[t][b];
-                    }
-                }
-            }
-            let (smr_sf2, _, _) = compute_smr_db(&ref_pow, &ref_masker, &band_bark, &band_centers);
-
-            // Build L/R ear target and masker spectra on SID side from physical voice pans.
-            let mut sid_tgt_l = [0.0_f32; NUM_ERB_BANDS];
-            let mut sid_tgt_r = [0.0_f32; NUM_ERB_BANDS];
-            let mut sid_msk_l = [0.0_f32; NUM_ERB_BANDS];
-            let mut sid_msk_r = [0.0_f32; NUM_ERB_BANDS];
-            let mut sid_tgt_present = false;
-            let mut dom_masker_v = -1_i8;
-            let mut dom_masker_e = 0.0_f32;
-
-            // Pass 1: accumulate complete L/R ear target and masker spectra on SID side
-            // so maskers with lower voice indices see the full target spectrum.
-            let mut voice_chs = Vec::with_capacity(n_ch);
-            for v in 0..n_ch {
-                let chip = v / 3;
-                let (gl, gr) = sid.chip_pan[chip.min(2)];
-                let v_pow = voice_erb[v][t];
-                let v_ch = if row >= 0 && (row as usize) < total_rows {
-                    attrs
-                        .get(v * total_rows + (row as usize))
-                        .map(|a| a.midi_channel)
-                        .unwrap_or(-1)
-                } else {
-                    -1
-                };
-                voice_chs.push(v_ch);
-                if v_ch == ch as i8 {
-                    sid_tgt_present = true;
-                    for b in 0..NUM_ERB_BANDS {
-                        sid_tgt_l[b] += v_pow[b] * gl * gl;
-                        sid_tgt_r[b] += v_pow[b] * gr * gr;
-                    }
-                } else {
-                    for b in 0..NUM_ERB_BANDS {
-                        sid_msk_l[b] += v_pow[b] * gl * gl;
-                        sid_msk_r[b] += v_pow[b] * gr * gr;
-                    }
-                }
-            }
-
-            // Pass 2: attribute dominant masker against the completed target spectrum.
-            if sid_tgt_present {
-                for v in 0..n_ch {
-                    if voice_chs[v] == ch as i8 {
-                        continue;
-                    }
-                    let chip = v / 3;
-                    let (gl, gr) = sid.chip_pan[chip.min(2)];
-                    let v_pow = voice_erb[v][t];
-                    let ov_l = masker_overlap_energy(&sid_tgt_l, &v_pow, &band_bark) * gl * gl;
-                    let ov_r = masker_overlap_energy(&sid_tgt_r, &v_pow, &band_bark) * gr * gr;
-                    let ov = ov_l + ov_r;
-                    if ov > dom_masker_e {
-                        dom_masker_e = ov;
-                        dom_masker_v = v as i8;
-                    }
-                }
-            }
-
-            if sid_tgt_present {
-                let (smr_l, lo_l, hi_l) =
-                    compute_smr_db(&sid_tgt_l, &sid_msk_l, &band_bark, &band_centers);
-                let (smr_r, lo_r, hi_r) =
-                    compute_smr_db(&sid_tgt_r, &sid_msk_r, &band_bark, &band_centers);
-                let tgt_l_tot: f32 = sid_tgt_l.iter().sum();
-                let tgt_r_tot: f32 = sid_tgt_r.iter().sum();
-                let (smr_sid_eff, m_lo, m_hi) = if tgt_l_tot > 1e-10 && tgt_r_tot <= 1e-10 {
-                    (smr_l, lo_l, hi_l)
-                } else if tgt_r_tot > 1e-10 && tgt_l_tot <= 1e-10 {
-                    (smr_r, lo_r, hi_r)
-                } else if smr_l >= smr_r {
-                    (smr_l, lo_l, hi_l)
-                } else {
-                    (smr_r, lo_r, hi_r)
-                };
-                let delta_smr = smr_sid_eff - smr_sf2;
-
-                if smr_sf2 > 4.0 && smr_sid_eff < 0.0 && delta_smr < -6.0 && dom_masker_v >= 0 {
-                    let is_accomp_masker = if row >= 0 && (row as usize) < total_rows {
-                        attrs
-                            .get((dom_masker_v as usize) * total_rows + (row as usize))
-                            .map(|a| a.accompaniment_style_id > 0)
-                            .unwrap_or(false)
-                    } else {
-                        false
-                    };
-                    let domain = if is_accomp_masker {
-                        FaultDomain::AccompanimentVoiceLeading
-                    } else {
-                        FaultDomain::SidFontPatchDesign
-                    };
-                    let snap = find_tick_snapshot(&sid.tick_snapshots, f0 as usize);
-                    let (vr, fr, r_idx) = voice_regs(snap, dom_masker_v as usize);
+            if let Some(delta_st) = pitch_err_st {
+                if delta_st.abs() >= 0.8 {
+                    let (vr, fr, r_idx) = voice_ctx_regs();
                     ab_hits.push(RawDefectHit {
-                        factor_code: FactorCode::MaskedInMix,
-                        severity: if delta_smr < -10.0 {
+                        factor_code: FactorCode::OctaveOrArpError,
+                        severity: if delta_st.abs() >= 10.0 {
                             Severity::High
                         } else {
                             Severity::Med
                         },
-                        fault_domain: domain,
-                        target_voice: target_v,
-                        antagonist_voice: dom_masker_v,
-                        chip_idx: (dom_masker_v / 3).max(0),
-                        start_frame: f0,
-                        end_frame: f1,
-                        row_idx: r_idx,
-                        value: delta_smr,
-                        threshold: -6.0,
-                        freq_lo_hz: m_lo,
-                        freq_hi_hz: m_hi,
-                        target_regs: vr,
-                        chip_filter_regs: fr,
-                    });
-                } else if delta_smr > 8.0 && smr_sid_eff > 6.0 && ref_masker.iter().sum::<f32>() > 1e-7 {
-                    let snap = find_tick_snapshot(&sid.tick_snapshots, f0 as usize);
-                    let (vr, fr, r_idx) = if target_v >= 0 {
-                        voice_regs(snap, target_v as usize)
-                    } else {
-                        ([0; 7], [0; 4], row)
-                    };
-                    ab_hits.push(RawDefectHit {
-                        factor_code: FactorCode::OverpoweringInMix,
-                        severity: Severity::Med,
-                        fault_domain: FaultDomain::VoiceAllocatorPriority,
+                        fault_domain: FaultDomain::SidFontPatchDesign,
                         target_voice: target_v,
                         antagonist_voice: -1,
                         chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
                         start_frame: f0,
                         end_frame: f1,
                         row_idx: r_idx,
-                        value: delta_smr,
-                        threshold: 8.0,
-                        freq_lo_hz: 0.0,
-                        freq_hi_hz: 0.0,
+                        value: delta_st,
+                        threshold: 0.8,
+                        freq_lo_hz: if active_cnt <= 1 {
+                            rp.f0_hz.min(sp.f0_hz)
+                        } else {
+                            sp.f0_hz
+                        },
+                        freq_hi_hz: if active_cnt <= 1 {
+                            rp.f0_hz.max(sp.f0_hz)
+                        } else {
+                            sp.f0_hz
+                        },
                         target_regs: vr,
                         chip_filter_regs: fr,
                     });
                 }
             }
+        }
 
-            // --- Pitched channel comparisons (skip drum channel 9) ---
-            if ch != 9 && has_sid_stem {
-                let s_psy = sid_psy.as_ref().unwrap();
-                let s_rms = s_psy.frame_rms.get(t).copied().unwrap_or(0.0);
-
-                // 75 ms Chroma cosine similarity (every 20 ms hop).
-                if t % 2 == 0 && s_rms > 1e-3 {
-                    let c_ref = compute_chroma_75ms_at(
-                        ref_mono, center, sr, chroma_fft_n, c_r2c.as_ref(), &tukey_75, &mut c_in, &mut c_spec,
-                    );
-                    let is_arp = s_psy.is_valid_arpeggio.get(t).copied().unwrap_or(false);
-                    let c_sid = if is_arp {
-                        let arp_c = compute_arp_chroma_75ms(&s_psy.pitch, t);
-                        if arp_c.iter().sum::<f32>() > 0.0 {
-                            arp_c
-                        } else {
-                            compute_chroma_75ms_at(
-                                &sid_mono[..n_frames], center, sr, chroma_fft_n, c_r2c.as_ref(), &tukey_75, &mut c_in, &mut c_spec,
-                            )
-                        }
+        // Normalized sone envelope mismatch (premature decay / over-choked sustaining notes).
+        let rn = ref_psy.total_loudness.get(t).copied().unwrap_or(0.0) / ref_max_s;
+        let sn = s_psy.total_loudness.get(t).copied().unwrap_or(0.0) / sid_max_s;
+        if rn > 0.35 {
+            ref_sustain_streak += 1;
+        } else {
+            ref_sustain_streak = 0;
+        }
+        let is_med_drop = rn > 0.35 && (rn - sn) > 0.50;
+        let is_severe_drop = rn > 0.35 && sn < rn * 0.25;
+        if is_med_drop || is_severe_drop {
+            env_mismatch_streak += 1;
+            let severe_choke =
+                is_severe_drop && env_mismatch_streak >= 10 && ref_sustain_streak >= 12;
+            let med_mismatch = is_med_drop && env_mismatch_streak >= 22;
+            if severe_choke || med_mismatch {
+                let streak_start_f0 =
+                    f0.saturating_sub(((env_mismatch_streak - 1) * ctx.hop_frames) as u64);
+                let (vr, fr, r_idx) = voice_ctx_regs();
+                ab_hits.push(RawDefectHit {
+                    factor_code: FactorCode::EnvelopeMismatch,
+                    severity: if severe_choke {
+                        Severity::High
                     } else {
-                        compute_chroma_75ms_at(
-                            &sid_mono[..n_frames], center, sr, chroma_fft_n, c_r2c.as_ref(), &tukey_75, &mut c_in, &mut c_spec,
-                        )
-                    };
-                    let cos = chroma_cosine(&c_ref, &c_sid);
-                    chroma_cos_sum += cos as f64;
-                    chroma_cos_cnt += 1;
+                        Severity::Med
+                    },
+                    fault_domain: FaultDomain::SidFontPatchDesign,
+                    target_voice: target_v,
+                    antagonist_voice: -1,
+                    chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
+                    start_frame: streak_start_f0,
+                    end_frame: f1,
+                    row_idx: r_idx,
+                    value: rn - sn,
+                    threshold: 0.50,
+                    freq_lo_hz: 0.0,
+                    freq_hi_hz: 0.0,
+                    target_regs: vr,
+                    chip_filter_regs: fr,
+                });
+            }
+        } else {
+            env_mismatch_streak = 0;
+        }
 
-                    if cos < 0.78 && !is_arp {
-                        let snap = find_tick_snapshot(&sid.tick_snapshots, f0 as usize);
-                        let (vr, fr, r_idx) = if target_v >= 0 {
-                            voice_regs(snap, target_v as usize)
-                        } else {
-                            ([0; 7], [0; 4], row)
-                        };
-                        ab_hits.push(RawDefectHit {
-                            factor_code: FactorCode::OctaveOrArpError,
-                            severity: Severity::High,
-                            fault_domain: FaultDomain::SidFontPatchDesign,
-                            target_voice: target_v,
-                            antagonist_voice: -1,
-                            chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
-                            start_frame: f0,
-                            end_frame: ((t + 2) * hop_frames).min(n_frames) as u64,
-                            row_idx: r_idx,
-                            value: cos,
-                            threshold: 0.78,
-                            freq_lo_hz: 0.0,
-                            freq_hi_hz: 0.0,
-                            target_regs: vr,
-                            chip_filter_regs: fr,
-                        });
-                    }
-                }
-
-                // Octave/semitone pitch error (explicitly catches ±12 octave errors where chroma = 1.0!).
-                // On monophonic frames compare YIN f0 directly against SF2 YIN f0.
-                // On polyphonic frames compare confident SID YIN f0 against ALL active reference MIDI note
-                // pitches on this channel so octave-transposed chords/lines are still caught without
-                // penalizing valid inner chord voices.
-                let t_sec_ch = (center as f64) / (sr as f64);
-                let rp = ref_psy.pitch.get(t).copied().unwrap_or_default();
-                let sp = s_psy.pitch.get(t).copied().unwrap_or_default();
-                let is_arp = s_psy.is_valid_arpeggio.get(t).copied().unwrap_or(false);
-                if !is_arp && sp.confidence > 0.70 && sp.f0_hz > 50.0 {
-                    let mut active_cnt = 0usize;
-                    let mut min_note_delta_st = f32::INFINITY;
-                    let sp_midi = 69.0 + 12.0 * (sp.f0_hz / 440.0).log2();
-                    for &(s0, s1, pitch, _vel) in &notes_by_ch[ch] {
-                        if s0 > t_sec_ch {
-                            break;
-                        }
-                        if t_sec_ch <= s1 {
-                            active_cnt += 1;
-                            let d = (sp_midi - pitch as f32).abs();
-                            if d < min_note_delta_st {
-                                min_note_delta_st = d;
-                            }
-                        }
-                    }
-                    let pitch_err_st = if active_cnt <= 1 {
-                        if rp.confidence > 0.70 && rp.f0_hz > 50.0 {
-                            Some(12.0 * (sp.f0_hz / rp.f0_hz).log2())
-                        } else {
-                            None
-                        }
-                    } else if min_note_delta_st.is_finite() {
-                        Some(min_note_delta_st)
-                    } else {
-                        None
-                    };
-                    if let Some(delta_st) = pitch_err_st {
-                        if delta_st.abs() >= 0.8 {
-                            let snap = find_tick_snapshot(&sid.tick_snapshots, f0 as usize);
-                            let (vr, fr, r_idx) = if target_v >= 0 {
-                                voice_regs(snap, target_v as usize)
-                            } else {
-                                ([0; 7], [0; 4], row)
-                            };
-                            ab_hits.push(RawDefectHit {
-                                factor_code: FactorCode::OctaveOrArpError,
-                                severity: if delta_st.abs() >= 10.0 {
-                                    Severity::High
-                                } else {
-                                    Severity::Med
-                                },
-                                fault_domain: FaultDomain::SidFontPatchDesign,
-                                target_voice: target_v,
-                                antagonist_voice: -1,
-                                chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
-                                start_frame: f0,
-                                end_frame: f1,
-                                row_idx: r_idx,
-                                value: delta_st,
-                                threshold: 0.8,
-                                freq_lo_hz: if active_cnt <= 1 { rp.f0_hz.min(sp.f0_hz) } else { sp.f0_hz },
-                                freq_hi_hz: if active_cnt <= 1 { rp.f0_hz.max(sp.f0_hz) } else { sp.f0_hz },
-                                target_regs: vr,
-                                chip_filter_regs: fr,
-                            });
-                        }
-                    }
-                }
-
-                // Normalized sone envelope mismatch (premature decay / over-choked sustaining notes).
-                let rn = ref_psy.total_loudness.get(t).copied().unwrap_or(0.0) / ref_max_s;
-                let sn = s_psy.total_loudness.get(t).copied().unwrap_or(0.0) / sid_max_s;
-                if rn > 0.35 {
-                    ref_sustain_streak += 1;
-                } else {
-                    ref_sustain_streak = 0;
-                }
-                let is_med_drop = rn > 0.35 && (rn - sn) > 0.50;
-                let is_severe_drop = rn > 0.35 && sn < rn * 0.25;
-                if is_med_drop || is_severe_drop {
-                    env_mismatch_streak += 1;
-                    let severe_choke = is_severe_drop
-                        && env_mismatch_streak >= 10
-                        && ref_sustain_streak >= 12;
-                    let med_mismatch = is_med_drop && env_mismatch_streak >= 22;
-                    if severe_choke || med_mismatch {
-                        let streak_start_f0 = f0.saturating_sub(((env_mismatch_streak - 1) * hop_frames) as u64);
-                        let snap = find_tick_snapshot(&sid.tick_snapshots, f0 as usize);
-                        let (vr, fr, r_idx) = if target_v >= 0 {
-                            voice_regs(snap, target_v as usize)
-                        } else {
-                            ([0; 7], [0; 4], row)
-                        };
-                        ab_hits.push(RawDefectHit {
-                            factor_code: FactorCode::EnvelopeMismatch,
-                            severity: if severe_choke { Severity::High } else { Severity::Med },
-                            fault_domain: FaultDomain::SidFontPatchDesign,
-                            target_voice: target_v,
-                            antagonist_voice: -1,
-                            chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
-                            start_frame: streak_start_f0,
-                            end_frame: f1,
-                            row_idx: r_idx,
-                            value: rn - sn,
-                            threshold: 0.50,
-                            freq_lo_hz: 0.0,
-                            freq_hi_hz: 0.0,
-                            target_regs: vr,
-                            chip_filter_regs: fr,
-                        });
-                    }
-                } else {
-                    env_mismatch_streak = 0;
-                }
-
-                // Timbre role inversion (gross centroid/f0 ratio mismatch on tonal sustain).
-                if rp.confidence > 0.72 && sp.confidence > 0.72 && s_rms > 1e-3 && t % 4 == 0 {
-                    let s0 = (t * hop_frames).min(n_frames);
-                    let s1 = (s0 + 2048).min(n_frames);
-                    if s1 - s0 >= 512 {
-                        let rc = compute_spectral_centroid_hz(&ref_mono[s0..s1], sr) / rp.f0_hz.max(40.0);
-                        let sc = compute_spectral_centroid_hz(&sid_mono[s0..s1], sr) / sp.f0_hz.max(40.0);
-                        if rc < 2.2 && sc > 6.5 {
-                            let snap = find_tick_snapshot(&sid.tick_snapshots, f0 as usize);
-                            let (vr, fr, r_idx) = if target_v >= 0 {
-                                voice_regs(snap, target_v as usize)
-                            } else {
-                                ([0; 7], [0; 4], row)
-                            };
-                            ab_hits.push(RawDefectHit {
-                                factor_code: FactorCode::TimbreClash,
-                                severity: Severity::Med,
-                                fault_domain: FaultDomain::SidFontPatchDesign,
-                                target_voice: target_v,
-                                antagonist_voice: -1,
-                                chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
-                                start_frame: f0,
-                                end_frame: ((t + 4) * hop_frames).min(n_frames) as u64,
-                                row_idx: r_idx,
-                                value: sc,
-                                threshold: 6.5,
-                                freq_lo_hz: rp.f0_hz,
-                                freq_hi_hz: sc * sp.f0_hz,
-                                target_regs: vr,
-                                chip_filter_regs: fr,
-                            });
-                        }
-                    }
+        // Timbre role inversion (gross centroid/f0 ratio mismatch on tonal sustain).
+        if rp.confidence > 0.72 && sp.confidence > 0.72 && s_rms > 1e-3 && t % 4 == 0 {
+            let s0 = (t * ctx.hop_frames).min(ctx.n_frames);
+            let s1 = (s0 + 2048).min(ctx.n_frames);
+            if s1 - s0 >= 512 {
+                let rc =
+                    compute_spectral_centroid_hz(&ref_mono[s0..s1], ctx.sr) / rp.f0_hz.max(40.0);
+                let sc =
+                    compute_spectral_centroid_hz(&sid_mono[s0..s1], ctx.sr) / sp.f0_hz.max(40.0);
+                if rc < 2.2 && sc > 6.5 {
+                    let (vr, fr, r_idx) = voice_ctx_regs();
+                    ab_hits.push(RawDefectHit {
+                        factor_code: FactorCode::TimbreClash,
+                        severity: Severity::Med,
+                        fault_domain: FaultDomain::SidFontPatchDesign,
+                        target_voice: target_v,
+                        antagonist_voice: -1,
+                        chip_idx: if target_v >= 0 { target_v / 3 } else { -1 },
+                        start_frame: f0,
+                        end_frame: ((t + 4) * ctx.hop_frames).min(ctx.n_frames) as u64,
+                        row_idx: r_idx,
+                        value: sc,
+                        threshold: 6.5,
+                        freq_lo_hz: rp.f0_hz,
+                        freq_hi_hz: sc * sp.f0_hz,
+                        target_regs: vr,
+                        chip_filter_regs: fr,
+                    });
                 }
             }
         }
     }
 
-    // 4. Salience-weighted Note Recall vs. `HARDWARE_POLYPHONY_CEILING` (every 20 ms hop).
+    (chroma_cos_sum, chroma_cos_cnt)
+}
+
+/// Evaluates salience-weighted MIDI note recall vs. `HARDWARE_POLYPHONY_CEILING` every 20 ms hop.
+fn analyze_salience_recall(
+    ctx: &AbSharedContext<'_>,
+    chroma_ws: &mut ChromaWorkspace<'_>,
+    ab_hits: &mut Vec<RawDefectHit>,
+) -> (f64, f64, u32, u32) {
     let mut ceiling_frames = 0u32;
     let mut eval_frames = 0u32;
     let mut salience_total = 0.0_f64;
     let mut salience_recalled = 0.0_f64;
-    let max_voices = n_ch;
-    let hann_75: Vec<f32> = (0..win75_len)
+    let max_voices = ctx.n_ch;
+    let hann_75: Vec<f32> = (0..chroma_ws.win75_len)
         .map(|i| {
-            let phase = (i as f32) / ((win75_len - 1).max(1) as f32);
+            let phase = (i as f32) / ((chroma_ws.win75_len - 1).max(1) as f32);
             0.5 * (1.0 - (2.0 * std::f32::consts::PI * phase).cos())
         })
         .collect();
 
-    // Checks local-peak fundamental energy at exactly f0_hz (no harmonic multipliers) using a Hann window
-    // so saw/pulse overtones, octave-above voices, and broadband drum noise cannot mask dropped notes.
-    let spec_has_fundamental_peak = |spec: &[realfft::num_complex::Complex<f32>], f0_hz: f32, max_bin_pow: f32| -> bool {
-        if f0_hz < 55.0 || f0_hz > 4200.0 || max_bin_pow <= 1e-8 {
-            return false;
-        }
-        let bin_hz = (sr as f32) / (chroma_fft_n as f32);
-        let thr = max_bin_pow * 0.01; // -20 dB amplitude relative to strongest peak in window
-        let lo_hz = f0_hz * 2.0_f32.powf(-0.45 / 12.0);
-        let hi_hz = f0_hz * 2.0_f32.powf(0.45 / 12.0);
-        let lo_k = ((lo_hz / bin_hz).floor() as usize).max(1);
-        let hi_k = ((hi_hz / bin_hz).ceil() as usize).min(spec.len().saturating_sub(2));
-        for k in lo_k..=hi_k {
-            let p = spec[k].norm_sqr();
-            if p >= thr && p > spec[k - 1].norm_sqr() && p >= spec[k + 1].norm_sqr() {
-                return true;
+    let spec_has_fundamental_peak =
+        |spec: &[realfft::num_complex::Complex<f32>], f0_hz: f32, max_bin_pow: f32| -> bool {
+            if f0_hz < 55.0 || f0_hz > 4200.0 || max_bin_pow <= 1e-8 {
+                return false;
             }
-        }
-        false
-    };
+            let bin_hz = (ctx.sr as f32) / (chroma_ws.chroma_fft_n as f32);
+            let thr = max_bin_pow * 0.01;
+            let lo_hz = f0_hz * 2.0_f32.powf(-0.45 / 12.0);
+            let hi_hz = f0_hz * 2.0_f32.powf(0.45 / 12.0);
+            let lo_k = ((lo_hz / bin_hz).floor() as usize).max(1);
+            let hi_k = ((hi_hz / bin_hz).ceil() as usize).min(spec.len().saturating_sub(2));
+            for k in lo_k..=hi_k {
+                let p = spec[k].norm_sqr();
+                if p >= thr && p > spec[k - 1].norm_sqr() && p >= spec[k + 1].norm_sqr() {
+                    return true;
+                }
+            }
+            false
+        };
 
-    for t in (0..num_hops).step_by(2) {
-        let t_sec = ((t * hop_frames + hop_frames / 2) as f64) / (sr as f64);
-        let active_notes: Vec<(i32, i32, f32)> = midi_notes
+    for t in (0..ctx.num_hops).step_by(2) {
+        let t_sec = ((t * ctx.hop_frames + ctx.hop_frames / 2) as f64) / (ctx.sr as f64);
+        let active_notes: Vec<(i32, i32, f32)> = ctx
+            .midi_notes
             .iter()
-            .filter(|n| n.channel != 9 && n.vel > 5 && t_sec >= n.start_sec as f64 && t_sec <= (n.start_sec + n.dur_sec) as f64)
+            .filter(|n| {
+                n.channel != 9
+                    && n.vel > 5
+                    && t_sec >= n.start_sec as f64
+                    && t_sec <= (n.start_sec + n.dur_sec) as f64
+            })
             .map(|n| (n.pitch, n.channel, (n.vel as f32 / 127.0).max(0.1)))
             .collect();
         if active_notes.is_empty() {
@@ -906,8 +882,8 @@ pub fn analyze_ab_diagnostics(
 
         let min_p = active_notes.iter().map(|n| n.0).min().unwrap_or(60);
         let max_p = active_notes.iter().map(|n| n.0).max().unwrap_or(60);
-        // Deduplicate concurrent unison pitches so track doubling does not inflate polyphony ceiling or duplicate hits.
-        let mut by_pitch: std::collections::BTreeMap<i32, (i32, f32)> = std::collections::BTreeMap::new();
+        let mut by_pitch: std::collections::BTreeMap<i32, (i32, f32)> =
+            std::collections::BTreeMap::new();
         for &(p, ch, v) in &active_notes {
             let role_w = if p == max_p {
                 1.60
@@ -926,52 +902,65 @@ pub fn analyze_ab_diagnostics(
                 })
                 .or_insert((ch, sal));
         }
-        let mut scored: Vec<(i32, i32, f32)> = by_pitch.into_iter().map(|(p, (ch, sal))| (p, ch, sal)).collect();
+        let mut scored: Vec<(i32, i32, f32)> =
+            by_pitch.into_iter().map(|(p, (ch, sal))| (p, ch, sal)).collect();
         scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
-        let center = (t * hop_frames + hop_frames / 2).min(n_frames.saturating_sub(1));
+        let center = (t * ctx.hop_frames + ctx.hop_frames / 2).min(ctx.n_frames.saturating_sub(1));
         let sid_chroma = compute_chroma_75ms_at(
-            &sid.sid_master_mono[..n_frames], center, sr, chroma_fft_n, c_r2c.as_ref(), &tukey_75, &mut c_in, &mut c_spec,
+            &ctx.sid.sid_master_mono[..ctx.n_frames],
+            center,
+            ctx.sr,
+            chroma_ws.chroma_fft_n,
+            chroma_ws.r2c,
+            chroma_ws.tukey_75,
+            &mut chroma_ws.in_buf,
+            &mut chroma_ws.spec,
         );
         let max_c = sid_chroma.iter().copied().fold(0.0_f32, f32::max);
-        let chroma_audible = max_c > 0.05; // requires non-silent 75 ms energy (~ -26 dBFS peak bin)
+        let chroma_audible = max_c > 0.05;
         let _ = compute_chroma_75ms_at(
-            &sid.sid_master_mono[..n_frames], center, sr, chroma_fft_n, c_r2c.as_ref(), &hann_75, &mut c_in, &mut c_spec,
+            &ctx.sid.sid_master_mono[..ctx.n_frames],
+            center,
+            ctx.sr,
+            chroma_ws.chroma_fft_n,
+            chroma_ws.r2c,
+            &hann_75,
+            &mut chroma_ws.in_buf,
+            &mut chroma_ws.spec,
         );
-        let bin_hz = (sr as f32) / (chroma_fft_n as f32);
+        let bin_hz = (ctx.sr as f32) / (chroma_ws.chroma_fft_n as f32);
         let min_spec_k = ((65.0 / bin_hz).ceil() as usize).max(1);
-        let max_spec_k = ((4200.0 / bin_hz).floor() as usize).min(c_spec.len().saturating_sub(1));
+        let max_spec_k =
+            ((4200.0 / bin_hz).floor() as usize).min(chroma_ws.spec.len().saturating_sub(1));
         let max_bin_pow = if max_spec_k >= min_spec_k {
-            c_spec[min_spec_k..=max_spec_k]
+            chroma_ws.spec[min_spec_k..=max_spec_k]
                 .iter()
                 .fold(0.0_f32, |m, c| m.max(c.norm_sqr()))
         } else {
             0.0
         };
 
-        let row = row_per_hop[t];
+        let row = ctx.row_per_hop[t];
         let mut active_sid_voices = 0usize;
-        let mut attr_pitches_cur = Vec::with_capacity(n_ch);
-        let mut attr_pitches_near = Vec::with_capacity(n_ch * 4);
+        let mut attr_pitches_cur = Vec::with_capacity(ctx.n_ch);
+        let mut attr_pitches_near = Vec::with_capacity(ctx.n_ch * 4);
         let mut has_inline_arp = false;
-        if row >= 0 && (row as usize) < total_rows {
-            // Fixed physical time window (±10 hops = ±100 ms at 10 ms hop) so SalienceRecall
-            // does not depend on tracker grid row duration (e.g. Multi-Rate Grid collapse).
-            // Collect exact rows visited in [t_lo..=t_hi] so order jumps/loops never bridge unrelated rows.
+        if row >= 0 && (row as usize) < ctx.total_rows {
             let t_lo = t.saturating_sub(10);
-            let t_hi = (t + 10).min(num_hops.saturating_sub(1));
+            let t_hi = (t + 10).min(ctx.num_hops.saturating_sub(1));
             let mut near_rows: Vec<usize> = Vec::with_capacity(8);
             for tn in t_lo..=t_hi {
-                let rn = row_per_hop[tn];
-                if rn >= 0 && (rn as usize) < total_rows {
+                let rn = ctx.row_per_hop[tn];
+                if rn >= 0 && (rn as usize) < ctx.total_rows {
                     let rnu = rn as usize;
                     if !near_rows.contains(&rnu) {
                         near_rows.push(rnu);
                     }
                 }
             }
-            for v in 0..n_ch {
-                if let Some(a) = attrs.get(v * total_rows + (row as usize)) {
+            for v in 0..ctx.n_ch {
+                if let Some(a) = ctx.attrs.get(v * ctx.total_rows + (row as usize)) {
                     if a.midi_note >= 0 {
                         active_sid_voices += 1;
                         attr_pitches_cur.push(a.midi_note as i32);
@@ -981,7 +970,7 @@ pub fn analyze_ab_diagnostics(
                     }
                 }
                 for &rn in &near_rows {
-                    if let Some(an) = attrs.get(v * total_rows + rn) {
+                    if let Some(an) = ctx.attrs.get(v * ctx.total_rows + rn) {
                         if an.midi_note >= 0 && !attr_pitches_near.contains(&(an.midi_note as i32)) {
                             attr_pitches_near.push(an.midi_note as i32);
                         }
@@ -997,13 +986,12 @@ pub fn analyze_ab_diagnostics(
             let pc = (pitch.rem_euclid(12)) as usize;
             let f0_hz = 440.0 * 2.0_f32.powf((pitch as f32 - 69.0) / 12.0);
             let exact_present = attr_pitches_near.contains(&pitch)
-                || (has_inline_arp && spec_has_fundamental_peak(&c_spec, f0_hz, max_bin_pow));
-            // MidiParser.Quantizer intentionally transposes melodic sub-C2 notes (< 36 / 65.4 Hz) up +12.
+                || (has_inline_arp
+                    && spec_has_fundamental_peak(&chroma_ws.spec, f0_hz, max_bin_pow));
             let sub_c2_present = pitch < 36
                 && (attr_pitches_near.contains(&(pitch + 12))
-                    || (has_inline_arp && spec_has_fundamental_peak(&c_spec, f0_hz * 2.0, max_bin_pow)));
-            // Restrict chroma fallback to frames with no active note attribution (ringing release) or
-            // explicit wavetable/inline arps matching the pitch class inside the arp window.
+                    || (has_inline_arp
+                        && spec_has_fundamental_peak(&chroma_ws.spec, f0_hz * 2.0, max_bin_pow)));
             let chroma_present = chroma_audible && sid_chroma[pc] >= max_c * 0.08;
             let present = exact_present
                 || sub_c2_present
@@ -1013,11 +1001,11 @@ pub fn analyze_ab_diagnostics(
                 if present {
                     salience_recalled += sal as f64;
                 } else {
-                    // Distinguish HARDWARE_POLYPHONY_CEILING from actionable VOICE_ALLOCATOR_PRIORITY drop!
-                    let polyphony_saturated = active_sid_voices >= max_voices && scored.len() > max_voices;
+                    let polyphony_saturated =
+                        active_sid_voices >= max_voices && scored.len() > max_voices;
                     if !polyphony_saturated {
-                        let f0 = (t * hop_frames) as u64;
-                        let f1 = ((t + 2) * hop_frames).min(n_frames) as u64;
+                        let f0 = (t * ctx.hop_frames) as u64;
+                        let f1 = ((t + 2) * ctx.hop_frames).min(ctx.n_frames) as u64;
                         ab_hits.push(RawDefectHit {
                             factor_code: FactorCode::SalienceNoteDrop,
                             severity: Severity::High,
@@ -1041,62 +1029,78 @@ pub fn analyze_ab_diagnostics(
         }
     }
 
-    // 5. Stereo Phase Cancellation (Multi-SID stereo only).
-    if sid.num_sids >= 2 && sid.stereo_mode != 0 {
-        let mut l_win = vec![0.0_f32; hop_frames * 2];
-        let mut r_win = vec![0.0_f32; hop_frames * 2];
-        for t in 0..num_hops {
-            let f0 = t * hop_frames;
-            let f1 = (f0 + hop_frames * 2).min(n_frames);
-            if f1 <= f0 + 32 {
-                continue;
-            }
-            let len = f1 - f0;
-            l_win[..len].copy_from_slice(&sid.sid_master_l[f0..f1]);
-            r_win[..len].copy_from_slice(&sid.sid_master_r[f0..f1]);
-            let mut e_l = 0.0_f64;
-            let mut e_r = 0.0_f64;
-            let mut e_m = 0.0_f64;
-            for i in 0..len {
-                let l = l_win[i] as f64;
-                let r = r_win[i] as f64;
-                let m = 0.5 * (l + r);
-                e_l += l * l;
-                e_r += r * r;
-                e_m += m * m;
-            }
-            let avg_lr = 0.25 * (e_l + e_r);
-            if avg_lr > 1e-5 {
-                let drop_db = (10.0 * ((e_m / avg_lr).max(1e-6)).log10()) as f32;
-                if drop_db < -6.0 {
-                    ab_hits.push(RawDefectHit {
-                        factor_code: FactorCode::StereoPhaseCancel,
-                        severity: Severity::High,
-                        fault_domain: FaultDomain::VoiceAllocatorPriority,
-                        target_voice: -1,
-                        antagonist_voice: -1,
-                        chip_idx: -1,
-                        start_frame: f0 as u64,
-                        end_frame: f1 as u64,
-                        row_idx: row_per_hop[t],
-                        value: drop_db,
-                        threshold: -6.0,
-                        freq_lo_hz: 120.0,
-                        freq_hi_hz: 4000.0,
-                        target_regs: [0; 7],
-                        chip_filter_regs: [0; 4],
-                    });
-                }
+    (salience_total, salience_recalled, ceiling_frames, eval_frames)
+}
+
+/// Scans multi-SID stereo mixes for > 6 dB L+R phase cancellation.
+fn analyze_stereo_phase_cancel(ctx: &AbSharedContext<'_>, ab_hits: &mut Vec<RawDefectHit>) {
+    if ctx.sid.num_sids < 2 || ctx.sid.stereo_mode == 0 {
+        return;
+    }
+    let mut l_win = vec![0.0_f32; ctx.hop_frames * 2];
+    let mut r_win = vec![0.0_f32; ctx.hop_frames * 2];
+    for t in 0..ctx.num_hops {
+        let f0 = t * ctx.hop_frames;
+        let f1 = (f0 + ctx.hop_frames * 2).min(ctx.n_frames);
+        if f1 <= f0 + 32 {
+            continue;
+        }
+        let len = f1 - f0;
+        l_win[..len].copy_from_slice(&ctx.sid.sid_master_l[f0..f1]);
+        r_win[..len].copy_from_slice(&ctx.sid.sid_master_r[f0..f1]);
+        let mut e_l = 0.0_f64;
+        let mut e_r = 0.0_f64;
+        let mut e_m = 0.0_f64;
+        for i in 0..len {
+            let l = l_win[i] as f64;
+            let r = r_win[i] as f64;
+            let m = 0.5 * (l + r);
+            e_l += l * l;
+            e_r += r * r;
+            e_m += m * m;
+        }
+        let avg_lr = 0.25 * (e_l + e_r);
+        if avg_lr > 1e-5 {
+            let drop_db = (10.0 * ((e_m / avg_lr).max(1e-6)).log10()) as f32;
+            if drop_db < -6.0 {
+                ab_hits.push(RawDefectHit {
+                    factor_code: FactorCode::StereoPhaseCancel,
+                    severity: Severity::High,
+                    fault_domain: FaultDomain::VoiceAllocatorPriority,
+                    target_voice: -1,
+                    antagonist_voice: -1,
+                    chip_idx: -1,
+                    start_frame: f0 as u64,
+                    end_frame: f1 as u64,
+                    row_idx: ctx.row_per_hop[t],
+                    value: drop_db,
+                    threshold: -6.0,
+                    freq_lo_hz: 120.0,
+                    freq_hi_hz: 4000.0,
+                    target_regs: [0; 7],
+                    chip_filter_regs: [0; 4],
+                });
             }
         }
     }
+}
 
-    // 6. Anti-Reward-Hacking `VitalityGuardrails`.
-    let sid_master_psy = analyze_psycho(&sid.sid_master_mono[..n_frames], sr);
-    let ref_master_psy = analyze_psycho(&reference.ref_master_mono[..n_frames], sr);
-    let high_band_start = band_centers.iter().position(|&f| f >= 1500.0).unwrap_or(18);
+/// Computes anti-reward-hacking `VitalityGuardrails` metrics and flags.
+fn compute_vitality_guardrails(
+    ctx: &AbSharedContext<'_>,
+    chroma_cos_sum: f64,
+    chroma_cos_cnt: usize,
+    salience_total: f64,
+    salience_recalled: f64,
+    ceiling_frames: u32,
+    eval_frames: u32,
+) -> NativeAbMetrics {
+    let max_voices = ctx.n_ch;
+    let sid_master_psy = analyze_psycho(&ctx.sid.sid_master_mono[..ctx.n_frames], ctx.sr);
+    let ref_master_psy = analyze_psycho(&ctx.reference.ref_master_mono[..ctx.n_frames], ctx.sr);
+    let high_band_start = ctx.band_centers.iter().position(|&f| f >= 1500.0).unwrap_or(18);
 
-    let compute_high_share = |psy: &crate::diagnostics::psycho::PsychoGrid| -> f32 {
+    let compute_high_share = |psy: &PsychoGrid| -> f32 {
         let mut hi = 0.0_f64;
         let mut tot = 0.0_f64;
         for t in 0..psy.num_frames {
@@ -1121,23 +1125,20 @@ pub fn analyze_ab_diagnostics(
         1.0
     };
 
-    // Symmetric active voice-seconds on the shared -16 LUFS ERB power grid (-60 dBFS floor,
-    // 10 dB above psycho.rs's -70 dBFS quiet floor). Apportions per-channel SF2 ERB energy across
-    // concurrent notes by quadratic MIDI velocity share (vel^2 / sum_vel^2) instead of hard cutoffs.
     const DUTY_ERB_FLOOR: f32 = 1e-6;
     let mut sid_active_hops = 0usize;
-    let mut seen_sid_pitches = Vec::with_capacity(n_ch);
-    for t in 0..num_hops {
-        let row = row_per_hop[t];
+    let mut seen_sid_pitches = Vec::with_capacity(ctx.n_ch);
+    for t in 0..ctx.num_hops {
+        let row = ctx.row_per_hop[t];
         seen_sid_pitches.clear();
         let mut cnt = 0usize;
-        for v in 0..n_ch {
-            let p_sum: f32 = voice_erb[v][t].iter().sum();
+        for v in 0..ctx.n_ch {
+            let p_sum: f32 = ctx.voice_erb[v][t].iter().sum();
             if p_sum <= DUTY_ERB_FLOOR {
                 continue;
             }
-            if row >= 0 && (row as usize) < total_rows {
-                if let Some(a) = attrs.get(v * total_rows + (row as usize)) {
+            if row >= 0 && (row as usize) < ctx.total_rows {
+                if let Some(a) = ctx.attrs.get(v * ctx.total_rows + (row as usize)) {
                     if a.midi_note >= 0 {
                         let p = a.midi_note as i32;
                         if seen_sid_pitches.contains(&p) {
@@ -1156,24 +1157,24 @@ pub fn analyze_ab_diagnostics(
     let mut ref_active_hops = 0usize;
     let mut seen_ref_pitches: Vec<i32> = Vec::with_capacity(16);
     let mut active_notes_tmp: Vec<(i32, f32)> = Vec::with_capacity(16);
-    for t in 0..num_hops {
+    for t in 0..ctx.num_hops {
         let mut cnt = 0usize;
-        if midi_notes.is_empty() {
+        if ctx.midi_notes.is_empty() {
             for ch in 0..16 {
-                if let Some(ref g) = ref_erb[ch] {
+                if let Some(ref g) = ctx.ref_erb[ch] {
                     if g[t].iter().sum::<f32>() > DUTY_ERB_FLOOR {
                         cnt += 1;
                     }
                 }
             }
         } else {
-            let t_sec = ((t * hop_frames + hop_frames / 2) as f64) / (sr as f64);
+            let t_sec = ((t * ctx.hop_frames + ctx.hop_frames / 2) as f64) / (ctx.sr as f64);
             seen_ref_pitches.clear();
             for ch in 0..16 {
                 if cnt >= max_voices {
                     break;
                 }
-                let Some(ref g) = ref_erb[ch] else {
+                let Some(ref g) = ctx.ref_erb[ch] else {
                     continue;
                 };
                 let ch_erb_sum: f32 = g[t].iter().sum();
@@ -1182,27 +1183,23 @@ pub fn analyze_ab_diagnostics(
                 }
                 active_notes_tmp.clear();
                 let mut sum_vel_sq = 0.0_f32;
-                for &(s0, s1, pitch, vel) in &notes_by_ch[ch] {
+                for &(s0, s1, pitch, vel) in &ctx.notes_by_ch[ch] {
                     if s0 > t_sec {
                         break;
                     }
                     if t_sec <= s1 {
                         let v_sq = (vel as f32) * (vel as f32);
                         sum_vel_sq += v_sq;
-                        // Combine overlapping unison note-ons on the same pitch before floor comparison.
-                        if let Some(entry) = active_notes_tmp.iter_mut().find(|(p, _)| *p == pitch) {
+                        if let Some(entry) =
+                            active_notes_tmp.iter_mut().find(|(p, _)| *p == pitch)
+                        {
                             entry.1 += v_sq;
                         } else {
                             active_notes_tmp.push((pitch, v_sq));
                         }
                     }
                 }
-                if active_notes_tmp.is_empty() {
-                    // Sounding SF2 release tail on a channel that still clears the shared ERB floor.
-                    cnt += 1;
-                    continue;
-                }
-                if ch == 9 {
+                if active_notes_tmp.is_empty() || ch == 9 {
                     cnt += 1;
                     continue;
                 }
@@ -1230,8 +1227,7 @@ pub fn analyze_ab_diagnostics(
         1.0
     };
 
-    // Transient crest ratio (P95/P50 sone envelope ratio).
-    let compute_crest = |psy: &crate::diagnostics::psycho::PsychoGrid| -> f32 {
+    let compute_crest = |psy: &PsychoGrid| -> f32 {
         let mut active: Vec<f32> = psy
             .total_loudness
             .iter()
@@ -1250,15 +1246,20 @@ pub fn analyze_ab_diagnostics(
     let ref_transient_crest = compute_crest(&ref_master_psy);
     let transient_crest_ratio = (sid_transient_crest / ref_transient_crest.max(1.0)).clamp(0.0, 2.0);
 
-    // 1.0 s macro-dynamics Pearson correlation.
-    let bin_1s = 100usize; // 100 * 10 ms = 1.0 s
+    let bin_1s = 100usize;
     let mut sid_macro = Vec::new();
     let mut ref_macro = Vec::new();
     for s in (0..sid_master_psy.num_frames.min(ref_master_psy.num_frames)).step_by(bin_1s) {
-        let e = (s + bin_1s).min(sid_master_psy.num_frames).min(ref_master_psy.num_frames);
+        let e = (s + bin_1s)
+            .min(sid_master_psy.num_frames)
+            .min(ref_master_psy.num_frames);
         if e > s {
-            sid_macro.push(sid_master_psy.total_loudness[s..e].iter().sum::<f32>() / ((e - s) as f32));
-            ref_macro.push(ref_master_psy.total_loudness[s..e].iter().sum::<f32>() / ((e - s) as f32));
+            sid_macro.push(
+                sid_master_psy.total_loudness[s..e].iter().sum::<f32>() / ((e - s) as f32),
+            );
+            ref_macro.push(
+                ref_master_psy.total_loudness[s..e].iter().sum::<f32>() / ((e - s) as f32),
+            );
         }
     }
     let macro_dynamics_corr = pearson_corr(&ref_macro, &sid_macro);
@@ -1276,7 +1277,7 @@ pub fn analyze_ab_diagnostics(
         vitality_flags |= VITALITY_FLAG_TRANSIENT_CREST_CHOPPED;
     }
 
-    let metrics = NativeAbMetrics {
+    NativeAbMetrics {
         brightness_retention,
         sid_high_erb_share: sid_high_share,
         voiced_duty_cycle,
@@ -1301,7 +1302,184 @@ pub fn analyze_ab_diagnostics(
         ref_active_voice_sec,
         ref_transient_crest,
         _pad0: 0,
+    }
+}
+
+/// Runs full Etappe-3 A/B comparison: logical stem demux, stereo-aware simultaneous masking
+/// (`max(SMR_L, SMR_R)`), 75 ms chroma / octave checks, envelope & timbre mismatch, salience note
+/// recall vs. `HARDWARE_POLYPHONY_CEILING`, stereo phase cancellation, `VitalityGuardrails`,
+/// plus all intrinsic `.sng` detectors.
+pub fn analyze_ab_diagnostics(
+    sid: &DiagSidBundle,
+    reference: &DiagRefBundle,
+    attrs: &[NativeTickAttribution],
+    total_rows: usize,
+    midi_notes: &[MidiPreviewNote],
+) -> (NativeAbMetrics, Vec<NativeDefectSpan>) {
+    let sr = sid.sample_rate;
+    let n_ch = sid.num_sids * 3;
+    let n_frames = sid.total_frames.min(reference.total_frames);
+    let hop_frames = ((0.010 * sr as f64).round() as usize).max(16);
+    let num_hops = n_frames.div_ceil(hop_frames);
+    let (band_centers, band_bark, _dz, _edges) = build_erb_bands();
+
+    let mut all_spans = analyze_sng_diagnostics(sid, attrs, total_rows);
+    let mut ab_hits: Vec<RawDefectHit> = Vec::new();
+
+    if n_frames == 0 || num_hops == 0 {
+        return (NativeAbMetrics::default(), all_spans);
+    }
+
+    // 1. Demultiplex logical SID stems (3 ms raised-cosine crossfade).
+    let (sid_logical, primary_voice_per_hop) = demux_logical_sid_stems(sid, attrs, total_rows);
+
+    // 2. Per-voice SID ERB power grid & per-channel SF2 ERB power grid (parallelized via rayon).
+    let voice_erb: Vec<Vec<[f32; NUM_ERB_BANDS]>> = (0..n_ch)
+        .into_par_iter()
+        .map(|v| compute_erb_power_grid(&sid.sid_post_solo[v][..n_frames], sr, hop_frames))
+        .collect();
+    let ref_erb: Vec<Option<Vec<[f32; NUM_ERB_BANDS]>>> = (0..16)
+        .into_par_iter()
+        .map(|ch| {
+            if !reference.ref_ch[ch].is_empty() {
+                Some(compute_erb_power_grid(&reference.ref_ch[ch][..n_frames], sr, hop_frames))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let mut row_per_hop = vec![-1_i32; num_hops];
+    for t in 0..num_hops {
+        if let Some(s) = find_tick_snapshot(&sid.tick_snapshots, t * hop_frames) {
+            row_per_hop[t] = s.row_idx as i32;
+        }
+    }
+
+    let win75_len = ((0.075 * sr as f64).round() as usize).clamp(512, 4096);
+    let chroma_fft_n = win75_len.next_power_of_two().max(4096);
+    let mut c_planner = RealFftPlanner::<f32>::new();
+    let c_r2c = c_planner.plan_fft_forward(chroma_fft_n);
+    let tukey_75: Vec<f32> = (0..win75_len)
+        .map(|i| {
+            let n_m1 = (win75_len - 1).max(1) as f32;
+            let x = (i as f32) / n_m1;
+            let alpha = 0.25_f32;
+            if x < alpha * 0.5 {
+                0.5 * (1.0 + (std::f32::consts::PI * (2.0 * x / alpha - 1.0)).cos())
+            } else if x > 1.0 - alpha * 0.5 {
+                0.5 * (1.0 + (std::f32::consts::PI * (2.0 * x / alpha - 2.0 / alpha + 1.0)).cos())
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let mut chroma_ws = ChromaWorkspace {
+        win75_len,
+        chroma_fft_n,
+        r2c: c_r2c.as_ref(),
+        tukey_75: &tukey_75,
+        in_buf: vec![0.0_f32; chroma_fft_n],
+        spec: c_r2c.make_output_vec(),
     };
+
+    let mut notes_by_ch: [Vec<(f64, f64, i32, i32)>; 16] = std::array::from_fn(|_| Vec::new());
+    for n in midi_notes {
+        if n.vel <= 5 {
+            continue;
+        }
+        let ch = n.channel.clamp(0, 15) as usize;
+        let s0 = n.start_sec as f64;
+        let s1 = s0 + n.dur_sec as f64;
+        notes_by_ch[ch].push((s0, s1, n.pitch, n.vel));
+    }
+    for bucket in &mut notes_by_ch {
+        bucket.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
+    let ctx = AbSharedContext {
+        sid,
+        reference,
+        attrs,
+        total_rows,
+        midi_notes,
+        sr,
+        n_ch,
+        n_frames,
+        hop_frames,
+        num_hops,
+        band_centers: &band_centers,
+        band_bark: &band_bark,
+        voice_erb: &voice_erb,
+        ref_erb: &ref_erb,
+        row_per_hop: &row_per_hop,
+        primary_voice_per_hop: &primary_voice_per_hop,
+        sid_logical: &sid_logical,
+        notes_by_ch: &notes_by_ch,
+    };
+
+    // 3. Stereo-aware Simultaneous Masking + Channel-wise pitched comparisons.
+    let mut ch_psy: Vec<Option<(PsychoGrid, Option<PsychoGrid>)>> = (0..16)
+        .into_par_iter()
+        .map(|ch| {
+            ref_erb[ch].as_ref()?;
+            let ref_psy = analyze_psycho(&reference.ref_ch[ch][..n_frames], sr);
+            let sid_psy = if !sid_logical[ch].is_empty() {
+                Some(analyze_psycho(&sid_logical[ch][..n_frames], sr))
+            } else {
+                None
+            };
+            Some((ref_psy, sid_psy))
+        })
+        .collect();
+
+    let mut chroma_cos_sum = 0.0_f64;
+    let mut chroma_cos_cnt = 0usize;
+    for ch in 0..16 {
+        let Some(ref r_grid) = ref_erb[ch] else {
+            continue;
+        };
+        let Some((ref_psy, sid_psy)) = ch_psy[ch].take() else {
+            continue;
+        };
+        let ref_peak_rms = ref_psy.frame_rms.iter().copied().fold(0.0_f32, f32::max);
+        let ref_active_thresh = (ref_peak_rms * 0.08).max(1e-4);
+
+        analyze_channel_masking(&ctx, ch, r_grid, &ref_psy, ref_active_thresh, &mut ab_hits);
+        if ch != 9 {
+            if let Some(s_psy) = sid_psy.as_ref() {
+                let (c_sum, c_cnt) = analyze_pitched_channel_ab(
+                    &ctx,
+                    ch,
+                    &ref_psy,
+                    s_psy,
+                    ref_active_thresh,
+                    &mut chroma_ws,
+                    &mut ab_hits,
+                );
+                chroma_cos_sum += c_sum;
+                chroma_cos_cnt += c_cnt;
+            }
+        }
+    }
+
+    // 4. Salience-weighted Note Recall vs. `HARDWARE_POLYPHONY_CEILING`.
+    let (salience_total, salience_recalled, ceiling_frames, eval_frames) =
+        analyze_salience_recall(&ctx, &mut chroma_ws, &mut ab_hits);
+
+    // 5. Stereo Phase Cancellation (Multi-SID stereo only).
+    analyze_stereo_phase_cancel(&ctx, &mut ab_hits);
+
+    // 6. Anti-Reward-Hacking `VitalityGuardrails`.
+    let metrics = compute_vitality_guardrails(
+        &ctx,
+        chroma_cos_sum,
+        chroma_cos_cnt,
+        salience_total,
+        salience_recalled,
+        ceiling_frames,
+        eval_frames,
+    );
 
     let ab_spans = merge_defect_events(ab_hits, sr, HYSTERESIS_GAP_MS, min_dur_ms_for);
     all_spans.extend(ab_spans);

@@ -5,7 +5,7 @@ use chipforge_dsp::autotune::{
 };
 use chipforge_dsp::cuda_backend::{global_cuda_engine, GpuNoteJob};
 use chipforge_dsp::loss::{compute_audio_features, compute_patch_loss, AudioFeatures};
-use chipforge_dsp::sf2_synth::{load_soundfont_cached, render_sf2_probe_with_vel};
+use chipforge_dsp::sf2_synth::{load_soundfont_cached, render_sf2_probe, ProbeRenderRequest};
 use chipforge_dsp::sid_model::{sanitize_pulsetable, FastGt2SidRenderer, FilterSpec, SidGenome};
 use rand::{rngs::SmallRng, RngExt, SeedableRng};
 use rayon::prelude::*;
@@ -823,7 +823,18 @@ fn render_sf2_prog_features(sf2_path: &str, prog: i32) -> Result<(AudioFeatures,
     let midi_pitch: i32 = 60;
     let gate_sec: f32 = 0.80;
     let total_sec: f32 = 1.24;
-    let wav = render_sf2_probe_with_vel(sf2_path, &[prog], midi_pitch, gate_sec, total_sec, sr, false, 100)?;
+    let progs = [prog];
+    let mut req = ProbeRenderRequest::normalized(
+        sf2_path,
+        &progs,
+        midi_pitch,
+        gate_sec,
+        total_sec,
+        sr,
+        false,
+    );
+    req.velocity = 100;
+    let wav = render_sf2_probe(&req)?;
     let trimmed = trim_preroll_silence(&wav, sr);
     let trim_sec = wav.len().saturating_sub(trimmed.len()) as f64 / (sr as f64);
     let eff_gate = (gate_sec as f64 - trim_sec).max(0.05);
@@ -929,16 +940,18 @@ fn cmd_dump_sf2_specs(
         .into_par_iter()
         .map(|s| {
             let sf2_path = if s.sf2_id == 0 { ms_sf2 } else { fr_sf2 };
-            let wav = render_sf2_probe_with_vel(
+            let progs = [s.gm_prog];
+            let mut req = ProbeRenderRequest::normalized(
                 sf2_path,
-                &[s.gm_prog],
+                &progs,
                 s.midi_pitch,
                 s.gate_sec,
                 1.24,
                 sr,
                 false,
-                s.velocity as u8,
-            )?;
+            );
+            req.velocity = s.velocity as u8;
+            let wav = render_sf2_probe(&req)?;
             let trimmed = trim_preroll_silence(&wav, sr);
             let trim_sec = wav.len().saturating_sub(trimmed.len()) as f64 / (sr as f64);
             let eff_gate = (s.gate_sec as f64 - trim_sec).max(0.05);
@@ -1055,16 +1068,18 @@ fn cmd_dump_layer2_specs(
     let rows: Result<Vec<([f32; N_L2_FEAT], [f32; N_TGT], f32)>, String> = specs
         .into_par_iter()
         .map(|s| {
-            let wav = render_sf2_probe_with_vel(
+            let progs = [s.gm_prog];
+            let mut req = ProbeRenderRequest::normalized(
                 ms_sf2,
-                &[s.gm_prog],
+                &progs,
                 s.midi_pitch,
                 s.gate_sec,
                 1.24,
                 sr,
                 false,
-                s.velocity as u8,
-            )?;
+            );
+            req.velocity = s.velocity as u8;
+            let wav = render_sf2_probe(&req)?;
             let trimmed = trim_preroll_silence(&wav, sr);
             let trim_sec = wav.len().saturating_sub(trimmed.len()) as f64 / (sr as f64);
             let eff_gate = (s.gate_sec as f64 - trim_sec).max(0.05);

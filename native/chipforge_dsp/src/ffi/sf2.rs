@@ -1,8 +1,8 @@
 use super::{ffi_guard, ptr_mut_checked, slice_from_raw_checked, write_f32_out};
 use crate::sf2_synth::{
     get_sf2_drum_note_hash, get_sf2_program_keyrange, load_soundfont_cached,
-    render_fallback_probe, render_sf2_combo_probe, render_sf2_probe_raw,
-    render_sf2_probe_with_vel, sanitize_probe_durations, Sf2MixLayer,
+    render_fallback_probe, render_sf2_combo_probe, render_sf2_probe,
+    sanitize_probe_durations, ComboProbeRenderRequest, ProbeRenderRequest, Sf2MixLayer,
 };
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -55,16 +55,20 @@ unsafe fn render_sf2_probe_internal(
         w
     };
     let wav = if !sf2_str.trim().is_empty() {
-        match render_sf2_probe_with_vel(
-            sf2_str,
-            progs_slice,
+        let req = ProbeRenderRequest {
+            sf2_path: sf2_str,
+            progs: progs_slice,
             midi_pitch,
             gate_sec,
             total_sec,
             sample_rate,
-            perc,
+            is_perc: perc,
             velocity,
-        ) {
+            cc7: 100,
+            cc11: 127,
+            normalize_peak: true,
+        };
+        match render_sf2_probe(&req) {
             Ok(w) => w,
             Err(_) => fallback_with_vel(),
         }
@@ -191,18 +195,20 @@ pub unsafe extern "C" fn chipforge_render_sf2_probe_raw(
                 }
                 return sanitize_probe_durations(gate_sec, total_sec, sr).0;
             }
-            match render_sf2_probe_raw(
-                sf2_str,
-                progs_slice,
+            let req = ProbeRenderRequest {
+                sf2_path: sf2_str,
+                progs: progs_slice,
                 midi_pitch,
                 gate_sec,
                 total_sec,
-                sr,
-                is_perc != 0,
+                sample_rate: sr,
+                is_perc: is_perc != 0,
                 velocity,
                 cc7,
                 cc11,
-            ) {
+                normalize_peak: false,
+            };
+            match render_sf2_probe(&req) {
                 Ok(wav) => write_f32_out(&wav, out_buf, out_len),
                 Err(_) => 0,
             }
@@ -312,15 +318,15 @@ pub unsafe extern "C" fn chipforge_render_sf2_combo_probe(
             };
 
             let wav = if !sf2_str.trim().is_empty() {
-                match render_sf2_combo_probe(
-                    sf2_str,
-                    layers_slice,
+                match render_sf2_combo_probe(&ComboProbeRenderRequest {
+                    sf2_path: sf2_str,
+                    layers: layers_slice,
                     midi_pitch,
                     gate_sec,
                     total_sec,
                     sample_rate,
                     velocity,
-                ) {
+                }) {
                     Ok(w) => w,
                     Err(_) => fallback_combo(),
                 }

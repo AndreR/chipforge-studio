@@ -96,6 +96,134 @@ pub struct NativeTrackerPreviewSong {
     pub st_len: usize,
 }
 
+/// Validated, safe-slice view of a `NativeTrackerPreviewSong` shared across live preview playback
+/// and offline diagnostic capture/probe pipelines.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TrackerSongSlices<'a> {
+    pub num_sids: u32,
+    pub chip_is_6581: [bool; 3],
+    pub multispeed: i32,
+    pub sample_rate: u32,
+    pub muted_voice_mask: u16,
+    pub is_ntsc: bool,
+    pub total_rows: usize,
+    pub row_times: &'a [f64],
+    pub rows: &'a [NativeTrackerPreviewRow],
+    pub insts: &'a [NativeTrackerPreviewInst],
+    pub wt_l: &'a [u8],
+    pub wt_r: &'a [u8],
+    pub pt_l: &'a [u8],
+    pub pt_r: &'a [u8],
+    pub ft_l: &'a [u8],
+    pub ft_r: &'a [u8],
+    pub st_l: &'a [u8],
+    pub st_r: &'a [u8],
+}
+
+impl Default for TrackerSongSlices<'_> {
+    fn default() -> Self {
+        Self {
+            num_sids: 1,
+            chip_is_6581: [false; 3],
+            multispeed: 1,
+            sample_rate: 48_000,
+            muted_voice_mask: 0,
+            is_ntsc: false,
+            total_rows: 0,
+            row_times: &[],
+            rows: &[],
+            insts: &[],
+            wt_l: &[],
+            wt_r: &[],
+            pt_l: &[],
+            pt_r: &[],
+            ft_l: &[],
+            ft_r: &[],
+            st_l: &[],
+            st_r: &[],
+        }
+    }
+}
+
+impl<'a> TrackerSongSlices<'a> {
+    #[cfg(test)]
+    #[inline]
+    pub fn chip_flags_from(flags: &[bool]) -> [bool; 3] {
+        let mut out = [false; 3];
+        for (dst, &src) in out.iter_mut().zip(flags.iter()) {
+            *dst = src;
+        }
+        out
+    }
+
+    /// Validates and unpacks raw FFI song pointers into bounded Rust slices.
+    ///
+    /// # Safety
+    /// All non-null pointers in `song` must remain valid and immutable for `'a` and cover their
+    /// declared element counts.
+    pub unsafe fn from_ffi(song: &'a NativeTrackerPreviewSong) -> Option<Self> {
+        let n_sids = (song.num_sids as usize).clamp(1, 3);
+        let n_ch = n_sids * 3;
+        if song.total_rows == 0 || song.row_times.is_null() || song.rows.is_null() {
+            return None;
+        }
+        let total_cells = n_ch.checked_mul(song.total_rows)?;
+        let time_len = song.total_rows.checked_add(1)?;
+
+        let mut chip_is_6581 = [false; 3];
+        if !song.chip_is_6581.is_null() {
+            let s = crate::slice_from_raw_checked(song.chip_is_6581, n_sids)?;
+            for c in 0..n_sids {
+                chip_is_6581[c] = s[c] != 0;
+            }
+        }
+
+        let row_times = crate::slice_from_raw_checked(song.row_times, time_len)?;
+        let rows = crate::slice_from_raw_checked(song.rows, total_cells)?;
+        let insts = if !song.insts.is_null() && song.num_insts > 0 {
+            crate::slice_from_raw_checked(song.insts, song.num_insts)?
+        } else {
+            &[]
+        };
+
+        let table_pair = |l: *const u8, r: *const u8, len: usize| -> (&'a [u8], &'a [u8]) {
+            if !l.is_null() && !r.is_null() && len > 0 {
+                let ls = crate::slice_from_raw_checked(l, len).unwrap_or(&[]);
+                let rs = crate::slice_from_raw_checked(r, len).unwrap_or(&[]);
+                let n = ls.len().min(rs.len());
+                (&ls[..n], &rs[..n])
+            } else {
+                (&[], &[])
+            }
+        };
+        let (wt_l, wt_r) = table_pair(song.wt_l, song.wt_r, song.wt_len);
+        let (pt_l, pt_r) = table_pair(song.pt_l, song.pt_r, song.pt_len);
+        let (ft_l, ft_r) = table_pair(song.ft_l, song.ft_r, song.ft_len);
+        let (st_l, st_r) = table_pair(song.st_l, song.st_r, song.st_len);
+
+        Some(Self {
+            num_sids: n_sids as u32,
+            chip_is_6581,
+            multispeed: song.multispeed,
+            sample_rate: song.sample_rate,
+            muted_voice_mask: song.muted_voice_mask,
+            is_ntsc: song.is_ntsc != 0,
+            total_rows: song.total_rows,
+            row_times,
+            rows,
+            insts,
+            wt_l,
+            wt_r,
+            pt_l,
+            pt_r,
+            ft_l,
+            ft_r,
+            st_l,
+            st_r,
+        })
+    }
+}
+
 /// Channel controller / pitch-bend event for the SoundFont MIDI preview (time in seconds).
 ///
 /// `kind == 0`: control change (`number` = controller 0..127, `value` = 0..127).
@@ -215,6 +343,70 @@ pub(crate) fn schedule_midi_events(
     events
 }
 
+/// Steps a `rustysynth::Synthesizer` through pre-scheduled MIDI events in `<= 512`-sample blocks,
+/// invoking `on_block(start_frame, left, right)` for each rendered stereo block.
+pub(crate) fn render_midi_events_to_stereo(
+    synth: &mut Synthesizer,
+    events: &[ScheduledMidiEv],
+    total_frames: usize,
+    mut on_block: impl FnMut(usize, &[f32], &[f32]),
+) {
+    const BLOCK_SIZE: usize = 512;
+    let mut last_prog = [-1_i32; 16];
+    let mut left = [0.0_f32; BLOCK_SIZE];
+    let mut right = [0.0_f32; BLOCK_SIZE];
+    let mut ev_idx = 0usize;
+    let mut cur_frame = 0usize;
+
+    while cur_frame < total_frames {
+        while ev_idx < events.len() && events[ev_idx].sample_idx <= cur_frame {
+            let ev = events[ev_idx];
+            match ev.kind {
+                MidiEvKind::NoteOn => {
+                    if ev.channel != 9 && last_prog[ev.channel as usize] != ev.prog {
+                        synth.process_midi_message(ev.channel, 0xC0, ev.prog, 0);
+                        last_prog[ev.channel as usize] = ev.prog;
+                    }
+                    synth.note_on(ev.channel, ev.pitch, ev.vel);
+                }
+                MidiEvKind::NoteOff => {
+                    synth.note_off(ev.channel, ev.pitch);
+                }
+                MidiEvKind::Control => {
+                    // Bank Select (CC 0 / CC 32) invalidates cached program so the next NoteOn
+                    // re-emits 0xC0 even when the program number is unchanged.
+                    if ev.pitch == 0 || ev.pitch == 32 {
+                        last_prog[ev.channel as usize] = -1;
+                    }
+                    synth.process_midi_message(ev.channel, 0xB0, ev.pitch, ev.vel);
+                }
+                MidiEvKind::PitchBend => {
+                    synth.process_midi_message(
+                        ev.channel,
+                        0xE0,
+                        ev.vel & 0x7F,
+                        (ev.vel >> 7) & 0x7F,
+                    );
+                }
+            }
+            ev_idx += 1;
+        }
+
+        let next_ev = if ev_idx < events.len() {
+            events[ev_idx].sample_idx.min(total_frames)
+        } else {
+            total_frames
+        };
+        let step = next_ev
+            .saturating_sub(cur_frame)
+            .clamp(1, BLOCK_SIZE)
+            .min(total_frames - cur_frame);
+        synth.render(&mut left[..step], &mut right[..step]);
+        on_block(cur_frame, &left[..step], &right[..step]);
+        cur_frame += step;
+    }
+}
+
 /// Renders a list of `MidiPreviewNote` (plus channel controller / pitch-bend events) into interleaved stereo PCM (`f32`, 2 channels).
 pub fn render_midi_preview_pcm(
     sf2_path: Option<&str>,
@@ -250,58 +442,14 @@ pub fn render_midi_preview_pcm(
             settings.maximum_polyphony = MIDI_PREVIEW_MAX_POLYPHONY;
             if let Ok(mut synth) = Synthesizer::new(&sf2, &settings) {
                 let events = schedule_midi_events(notes, ctrls, sr, total_frames);
-
-                let mut last_prog = [-1_i32; 16];
                 let mut pcm = vec![0.0_f32; total_samples];
-                let mut ev_idx = 0usize;
-                let block_size = 512usize;
-                let mut left = vec![0.0_f32; block_size];
-                let mut right = vec![0.0_f32; block_size];
-
-                let mut cur_frame = 0usize;
-                while cur_frame < total_frames {
-                    while ev_idx < events.len() && events[ev_idx].sample_idx <= cur_frame {
-                        let ev = events[ev_idx];
-                        match ev.kind {
-                            MidiEvKind::NoteOn => {
-                                if ev.channel != 9 && last_prog[ev.channel as usize] != ev.prog {
-                                    synth.process_midi_message(ev.channel, 0xC0, ev.prog, 0);
-                                    last_prog[ev.channel as usize] = ev.prog;
-                                }
-                                synth.note_on(ev.channel, ev.pitch, ev.vel);
-                            }
-                            MidiEvKind::NoteOff => {
-                                synth.note_off(ev.channel, ev.pitch);
-                            }
-                            MidiEvKind::Control => {
-                                // Bank Select (CC 0 / CC 32) invalidates cached program so the next NoteOn
-                                // re-emits 0xC0 even when the program number is unchanged.
-                                if ev.pitch == 0 || ev.pitch == 32 {
-                                    last_prog[ev.channel as usize] = -1;
-                                }
-                                synth.process_midi_message(ev.channel, 0xB0, ev.pitch, ev.vel);
-                            }
-                            MidiEvKind::PitchBend => {
-                                synth.process_midi_message(ev.channel, 0xE0, ev.vel & 0x7F, (ev.vel >> 7) & 0x7F);
-                            }
-                        }
-                        ev_idx += 1;
+                render_midi_events_to_stereo(&mut synth, &events, total_frames, |start, l, r| {
+                    for i in 0..l.len() {
+                        let dst = (start + i) * 2;
+                        pcm[dst] = l[i];
+                        pcm[dst + 1] = r[i];
                     }
-
-                    let next_ev = if ev_idx < events.len() {
-                        events[ev_idx].sample_idx
-                    } else {
-                        total_frames
-                    };
-                    let step = (next_ev - cur_frame).clamp(1, block_size);
-                    synth.render(&mut left[..step], &mut right[..step]);
-                    for i in 0..step {
-                        let dst = (cur_frame + i) * 2;
-                        pcm[dst] = left[i];
-                        pcm[dst + 1] = right[i];
-                    }
-                    cur_frame += step;
-                }
+                });
                 // Clip guard only: the render keeps its absolute SoundFont level (no content-dependent
                 // loudness change); it is attenuated solely when the mix would exceed full scale.
                 normalize_stereo_peak(&mut pcm, 1.0);
@@ -2596,38 +2744,28 @@ pub(crate) fn build_tracker_row_schedule(
 }
 
 /// Safe slice-based entry point for chip-stateful GT2 tracker preview playback (`1..=3` `StatefulSidChip`s).
-#[allow(clippy::too_many_arguments)]
-pub fn load_sid_preview_chips_progressive_slices(
-    num_sids: u32,
-    chip_is_6581: &[bool],
-    multispeed: i32,
-    sample_rate: u32,
-    muted_voice_mask: u16,
-    total_rows: usize,
-    row_times: &[f64],
-    rows: &[NativeTrackerPreviewRow],
-    insts: &[NativeTrackerPreviewInst],
-    wt_l: &[u8],
-    wt_r: &[u8],
-    pt_l: &[u8],
-    pt_r: &[u8],
-    ft_l: &[u8],
-    ft_r: &[u8],
-    st_l: &[u8],
-    st_r: &[u8],
-    is_ntsc: bool,
-) -> usize {
-    let sr = sample_rate.max(22050);
-    let n_sids = (num_sids as usize).clamp(1, 3);
+pub(crate) fn load_sid_preview_chips_progressive_slices(song: &TrackerSongSlices<'_>) -> usize {
+    let sr = song.sample_rate.max(22050);
+    let n_sids = (song.num_sids as usize).clamp(1, 3);
     let n_ch = n_sids * 3;
-    if total_rows == 0 || row_times.len() < total_rows + 1 || rows.len() < n_ch * total_rows {
+    if song.total_rows == 0
+        || song.row_times.len() < song.total_rows + 1
+        || song.rows.len() < n_ch * song.total_rows
+    {
         return load_pcm_buffer(Vec::new(), sr);
     }
 
     let my_epoch = begin_progressive_player_session();
-    PLAYER.live_voice_mute_mask.store(muted_voice_mask, Ordering::Relaxed);
-    let (row_schedule, total_frames) =
-        build_tracker_row_schedule(row_times, total_rows, sr, multispeed, is_ntsc);
+    PLAYER
+        .live_voice_mute_mask
+        .store(song.muted_voice_mask, Ordering::Relaxed);
+    let (row_schedule, total_frames) = build_tracker_row_schedule(
+        song.row_times,
+        song.total_rows,
+        sr,
+        song.multispeed,
+        song.is_ntsc,
+    );
     let mut used_voices = [false; MAX_SCOPE_VOICES];
     for v in 0..n_ch.min(MAX_SCOPE_VOICES) {
         used_voices[v] = true;
@@ -2637,10 +2775,10 @@ pub fn load_sid_preview_chips_progressive_slices(
         return load_pcm_buffer(Vec::new(), sr);
     };
 
-    let default_inst = if insts.is_empty() { 0 } else { 1 };
+    let default_inst = if song.insts.is_empty() { 0 } else { 1 };
     let chips: Vec<ChipPlayerState> = (0..n_sids)
         .map(|c| {
-            let is_6581 = chip_is_6581.get(c).copied().unwrap_or(false);
+            let is_6581 = song.chip_is_6581[c];
             ChipPlayerState::new(is_6581, sr, default_inst, 0, c)
         })
         .collect();
@@ -2650,17 +2788,17 @@ pub fn load_sid_preview_chips_progressive_slices(
 
     let mut state = ChipChunkRenderState {
         chips,
-        total_rows,
-        rows: rows[..n_ch * total_rows].to_vec(),
-        insts: insts.to_vec(),
-        wt_l: wt_l.to_vec(),
-        wt_r: wt_r.to_vec(),
-        pt_l: pt_l.to_vec(),
-        pt_r: pt_r.to_vec(),
-        ft_l: ft_l.to_vec(),
-        ft_r: ft_r.to_vec(),
-        st_l: st_l.to_vec(),
-        st_r: st_r.to_vec(),
+        total_rows: song.total_rows,
+        rows: song.rows[..n_ch * song.total_rows].to_vec(),
+        insts: song.insts.to_vec(),
+        wt_l: song.wt_l.to_vec(),
+        wt_r: song.wt_r.to_vec(),
+        pt_l: song.pt_l.to_vec(),
+        pt_r: song.pt_r.to_vec(),
+        ft_l: song.ft_l.to_vec(),
+        ft_r: song.ft_r.to_vec(),
+        st_l: song.st_l.to_vec(),
+        st_r: song.st_r.to_vec(),
         row_schedule,
         cur_row: 0,
         cur_tick: 0,
@@ -2682,86 +2820,10 @@ pub fn load_sid_preview_chips_progressive_slices(
 /// All non-null pointers in `song` must point to valid, aligned arrays of at least the specified lengths.
 pub unsafe fn load_sid_preview_chips_progressive(song: &NativeTrackerPreviewSong) -> usize {
     let sr = song.sample_rate.max(22050);
-    let n_sids = (song.num_sids as usize).clamp(1, 3);
-    let n_ch = n_sids * 3;
-    if song.total_rows == 0 || song.row_times.is_null() || song.rows.is_null() {
-        return load_pcm_buffer(Vec::new(), sr);
-    }
-    let Some(total_cells) = n_ch.checked_mul(song.total_rows) else {
+    let Some(slices) = TrackerSongSlices::from_ffi(song) else {
         return load_pcm_buffer(Vec::new(), sr);
     };
-    let Some(time_len) = song.total_rows.checked_add(1) else {
-        return load_pcm_buffer(Vec::new(), sr);
-    };
-
-    let mut chip_6581 = [false; 3];
-    if !song.chip_is_6581.is_null() {
-        let Some(s) = crate::slice_from_raw_checked(song.chip_is_6581, n_sids) else {
-            return load_pcm_buffer(Vec::new(), sr);
-        };
-        for c in 0..n_sids {
-            chip_6581[c] = s[c] != 0;
-        }
-    }
-
-    let Some(row_times) = crate::slice_from_raw_checked(song.row_times, time_len) else {
-        return load_pcm_buffer(Vec::new(), sr);
-    };
-    let Some(rows) = crate::slice_from_raw_checked(song.rows, total_cells) else {
-        return load_pcm_buffer(Vec::new(), sr);
-    };
-    let insts = if !song.insts.is_null() && song.num_insts > 0 {
-        let Some(s) = crate::slice_from_raw_checked(song.insts, song.num_insts) else {
-            return load_pcm_buffer(Vec::new(), sr);
-        };
-        s
-    } else {
-        &[]
-    };
-
-    let table_pair = |l: *const u8, r: *const u8, len: usize| -> Option<(&[u8], &[u8])> {
-        if !l.is_null() && !r.is_null() && len > 0 {
-            Some((
-                crate::slice_from_raw_checked(l, len)?,
-                crate::slice_from_raw_checked(r, len)?,
-            ))
-        } else {
-            Some((&[], &[]))
-        }
-    };
-    let Some((wt_l, wt_r)) = table_pair(song.wt_l, song.wt_r, song.wt_len) else {
-        return load_pcm_buffer(Vec::new(), sr);
-    };
-    let Some((pt_l, pt_r)) = table_pair(song.pt_l, song.pt_r, song.pt_len) else {
-        return load_pcm_buffer(Vec::new(), sr);
-    };
-    let Some((ft_l, ft_r)) = table_pair(song.ft_l, song.ft_r, song.ft_len) else {
-        return load_pcm_buffer(Vec::new(), sr);
-    };
-    let Some((st_l, st_r)) = table_pair(song.st_l, song.st_r, song.st_len) else {
-        return load_pcm_buffer(Vec::new(), sr);
-    };
-
-    load_sid_preview_chips_progressive_slices(
-        song.num_sids,
-        &chip_6581[..n_sids],
-        song.multispeed,
-        sr,
-        song.muted_voice_mask,
-        song.total_rows,
-        row_times,
-        rows,
-        insts,
-        wt_l,
-        wt_r,
-        pt_l,
-        pt_r,
-        ft_l,
-        ft_r,
-        st_l,
-        st_r,
-        song.is_ntsc != 0,
-    )
+    load_sid_preview_chips_progressive_slices(&slices)
 }
 
 pub fn buffered_audio_frames() -> usize {
@@ -4312,26 +4374,18 @@ mod tests {
         let wt_l = vec![0x15u8, 0xFF];
         let wt_r = vec![0x00u8, 0x01];
 
-        let total = load_sid_preview_chips_progressive_slices(
-            1,
-            &chip_is_6581,
-            1,
-            sr,
-            1, // mute V0!
-            2,
-            &row_times,
-            &rows,
-            &insts,
-            &wt_l,
-            &wt_r,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            muted_voice_mask: 1, // mute V0!
+            total_rows: 2,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            wt_l: &wt_l,
+            wt_r: &wt_r,
+            ..Default::default()
+        });
         assert!(total > 0);
         let _ = play_audio();
         crate::chipforge_audio_seek((sr as usize) / 10); // 100 ms in: after WTBL step 1
@@ -4375,10 +4429,15 @@ mod tests {
             ft_ptr: 0,
             st_ptr: 0,
         }];
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, 2, &row_times, &rows, &insts,
-            &[], &[], &[], &[], &[], &[], &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 2,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            ..Default::default()
+        });
         assert!(total > 0);
         let _ = play_audio();
         crate::chipforge_audio_seek((sr as usize) * 15 / 100); // 150ms -> row 1 active
@@ -4411,10 +4470,15 @@ mod tests {
             ft_ptr: 0,
             st_ptr: 0,
         }];
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, 1, &row_times, &rows, &insts,
-            &[], &[], &[], &[], &[], &[], &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 1,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            ..Default::default()
+        });
         assert!(total > 0);
         wait_for_progressive_done(total);
         let gen_before = PLAYER.buffer_gen.load(Ordering::Acquire);
@@ -4530,10 +4594,19 @@ mod tests {
         // V1: C-5 unfiltered (bypassed)
         rows[total_rows] = NativeTrackerPreviewRow { note: 0x60 + 60, inst: 1, cmd: 0, data: 0 };
 
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, total_rows, &row_times, &rows, &insts,
-            &wt_l, &wt_r, &[], &[], &ft_l, &ft_r, &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            wt_l: &wt_l,
+            wt_r: &wt_r,
+            ft_l: &ft_l,
+            ft_r: &ft_r,
+            ..Default::default()
+        });
         assert!(total > 6000);
         wait_for_progressive_done(total);
 
@@ -4696,10 +4769,17 @@ mod tests {
             NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
             NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
         ];
-        let total_ref = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, 3, &row_times, &rows_v0_only, &insts,
-            &[], &[], &[], &[], &ft_l, &ft_r, &[], &[], false,
-        );
+        let total_ref = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 3,
+            row_times: &row_times,
+            rows: &rows_v0_only,
+            insts: &insts,
+            ft_l: &ft_l,
+            ft_r: &ft_r,
+            ..Default::default()
+        });
         wait_for_progressive_done(total_ref);
         let ref_data = PLAYER.buffer.lock().unwrap_or_else(|e| e.into_inner()).data.clone();
         let ref_samples: Vec<f32> = (0..total_ref).map(|f| ref_data.sample_lr(f).0).collect();
@@ -4707,10 +4787,18 @@ mod tests {
         // 2. Multi-voice 6581 track (V0 + loud V1 at Ch 1 Row 0 = index 3) with V0 soloed via 0b110
         let mut rows_multi = rows_v0_only;
         rows_multi[3] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 2, cmd: 0, data: 0 };
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0b110, 3, &row_times, &rows_multi, &insts,
-            &[], &[], &[], &[], &ft_l, &ft_r, &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            muted_voice_mask: 0b110,
+            total_rows: 3,
+            row_times: &row_times,
+            rows: &rows_multi,
+            insts: &insts,
+            ft_l: &ft_l,
+            ft_r: &ft_r,
+            ..Default::default()
+        });
         assert_eq!(total, total_ref);
         wait_for_progressive_done(total);
         let data = PLAYER.buffer.lock().unwrap_or_else(|e| e.into_inner()).data.clone();
@@ -4774,10 +4862,20 @@ mod tests {
         // SID3 V0 (ch 6): C-5 (0x60 + 60) + Inst 3
         rows[6 * 2] = NativeTrackerPreviewRow { note: 0x60 + 60, inst: 3, cmd: 0, data: 0 };
 
-        let total = load_sid_preview_chips_progressive_slices(
-            3, &chip_is_6581, 1, sr, 0, 2, &row_times, &rows, &insts,
-            &[], &[], &pt_l, &pt_r, &ft_l, &ft_r, &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            num_sids: 3,
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 2,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            pt_l: &pt_l,
+            pt_r: &pt_r,
+            ft_l: &ft_l,
+            ft_r: &ft_r,
+            ..Default::default()
+        });
         assert!(total > 0);
         wait_for_progressive_done(total);
 
@@ -4862,10 +4960,15 @@ mod tests {
         rows[0] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: GT2_CMD_NONE, data: 0x37 };
         rows[1] = NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: GT2_CMD_NONE, data: 0x00 };
 
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, 2, &row_times, &rows, &insts,
-            &[], &[], &[], &[], &[], &[], &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 2,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            ..Default::default()
+        });
         assert!(total > 0);
         wait_for_progressive_done(total);
 
@@ -4904,10 +5007,15 @@ mod tests {
         rows[2] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 };
         rows[3] = NativeTrackerPreviewRow { note: 0x60 + 52, inst: 1, cmd: GT2_CMD_NOTE_DELAY, data: 0x08 };
 
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, 2, &row_times, &rows, &insts,
-            &[], &[], &[], &[], &[], &[], &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 2,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            ..Default::default()
+        });
         assert!(total > 0);
         wait_for_progressive_done(total);
 
@@ -4953,10 +5061,16 @@ mod tests {
         // V1 row 0: D-4 + S00 (immediate cut at tick 0)
         rows[2] = NativeTrackerPreviewRow { note: 0x60 + 50, inst: 1, cmd: GT2_CMD_NOTE_CUT, data: 0x00 };
 
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 2, sr, 0, 2, &row_times, &rows, &insts,
-            &[], &[], &[], &[], &[], &[], &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            multispeed: 2,
+            sample_rate: sr,
+            total_rows: 2,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            ..Default::default()
+        });
         assert!(total > 0);
         wait_for_progressive_done(total);
 
@@ -5085,10 +5199,15 @@ mod tests {
             data: 0x02,
         };
 
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, 3, &row_times, &rows, &insts,
-            &[], &[], &[], &[], &[], &[], &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 3,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            ..Default::default()
+        });
         assert!(total > 0);
         wait_for_progressive_done(total);
 
@@ -5197,10 +5316,19 @@ mod tests {
             data: 0x37,
         };
 
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, 2, &row_times, &rows, &insts,
-            &wt_l, &wt_r, &[], &[], &[], &[], &st_l, &st_r, false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 2,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            wt_l: &wt_l,
+            wt_r: &wt_r,
+            st_l: &st_l,
+            st_r: &st_r,
+            ..Default::default()
+        });
         assert!(total > 0);
         wait_for_progressive_done(total);
 
@@ -5269,10 +5397,17 @@ mod tests {
             NativeTrackerPreviewRow { note: 0x60 + 48, inst: 2, cmd: GT2_CMD_SET_WAVE, data: 0x11 },
             NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
         ];
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, 1, &row_times, &rows, &insts,
-            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 1,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            wt_l: &wt_l,
+            wt_r: &wt_r,
+            ..Default::default()
+        });
         assert!(total > 0);
         wait_for_progressive_done(total);
 
@@ -5333,10 +5468,21 @@ mod tests {
             NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0, data: 0 },
         ];
 
-        let total = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0, 1, &row_times, &rows, &insts,
-            &wt_l, &wt_r, &[], &[], &ft_l, &ft_r, &st_l, &st_r, false,
-        );
+        let total = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            total_rows: 1,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            wt_l: &wt_l,
+            wt_r: &wt_r,
+            ft_l: &ft_l,
+            ft_r: &ft_r,
+            st_l: &st_l,
+            st_r: &st_r,
+            ..Default::default()
+        });
         assert!(total > 0);
         wait_for_progressive_done(total);
 
@@ -5431,19 +5577,31 @@ mod tests {
         let _cleanup = StemTestCleanup(p_v0.clone(), p_v1.clone());
 
         // V0 solo (`mute_mask = 0b110`) must carry real audio.
-        let f0 = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0b110, 2, &row_times, &rows, &insts,
-            &[], &[], &[], &[], &[], &[], &[], &[], false,
-        );
+        let f0 = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            muted_voice_mask: 0b110,
+            total_rows: 2,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            ..Default::default()
+        });
         assert!(f0 > 0);
         wait_for_progressive_done(f0);
         export_current_wav(p_v0.to_str().unwrap()).expect("export v0 wav");
 
         // V1 solo (`mute_mask = 0b101`) must be completely silent (NOT full mix!).
-        let f1 = load_sid_preview_chips_progressive_slices(
-            1, &chip_is_6581, 1, sr, 0b101, 2, &row_times, &rows, &insts,
-            &[], &[], &[], &[], &[], &[], &[], &[], false,
-        );
+        let f1 = load_sid_preview_chips_progressive_slices(&TrackerSongSlices {
+            chip_is_6581: TrackerSongSlices::chip_flags_from(&chip_is_6581),
+            sample_rate: sr,
+            muted_voice_mask: 0b101,
+            total_rows: 2,
+            row_times: &row_times,
+            rows: &rows,
+            insts: &insts,
+            ..Default::default()
+        });
         assert!(f1 > 0);
         wait_for_progressive_done(f1);
         export_current_wav(p_v1.to_str().unwrap()).expect("export v1 wav");

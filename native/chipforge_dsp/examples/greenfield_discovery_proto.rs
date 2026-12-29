@@ -3,7 +3,7 @@ use chipforge_dsp::autotune::{
 };
 use chipforge_dsp::cuda_backend::{global_cuda_engine, GpuNoteJob};
 use chipforge_dsp::loss::{compute_audio_features, compute_patch_loss, AudioFeatures};
-use chipforge_dsp::sf2_synth::render_sf2_probe_with_vel;
+use chipforge_dsp::sf2_synth::{render_sf2_probe, ProbeRenderRequest};
 use chipforge_dsp::shared_opt::hz_to_gt2_cutoff_byte;
 use chipforge_dsp::sid_model::{sanitize_pulsetable, FastGt2SidRenderer, FilterSpec, SidGenome};
 use rand::{rngs::SmallRng, RngExt, SeedableRng};
@@ -367,7 +367,18 @@ fn main() -> Result<(), String> {
     let mut targets_pow: Vec<[f32; 384]> = Vec::with_capacity(GM_PROGS.len());
 
     for &prog in &GM_PROGS {
-        let wav = render_sf2_probe_with_vel(&sf2_path, &[prog], pitch, gate_sec as f32, total_sec as f32, sr, false, 100)?;
+        let progs = [prog];
+        let mut req = ProbeRenderRequest::normalized(
+            &sf2_path,
+            &progs,
+            pitch,
+            gate_sec as f32,
+            total_sec as f32,
+            sr,
+            false,
+        );
+        req.velocity = 100;
+        let wav = render_sf2_probe(&req)?;
         let trimmed = trim_preroll_silence(&wav, sr);
         let trim_sec = wav.len().saturating_sub(trimmed.len()) as f64 / (sr as f64);
         let eff_gate = (gate_sec - trim_sec).max(0.05);

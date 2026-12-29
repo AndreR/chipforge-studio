@@ -8,15 +8,8 @@ use crate::diagnostics::ffi::{
 };
 use crate::diagnostics::lufs::compute_signal_hygiene;
 use crate::diagnostics::psycho::{analyze_psycho, plomp_levelt_pair, PsychoGrid, MAX_PEAKS_PER_FRAME};
+use crate::sid_model::SID_ATT_MS_TBL;
 use rayon::prelude::*;
-use realfft::RealFftPlanner;
-use std::f32::consts::TAU;
-
-/// Hardware SID attack time in ms indexed by `(ad >> 4) & 0x0F`.
-const SID_ATT_MS_TBL: [f64; 16] = [
-    2.0, 8.0, 16.0, 24.0, 38.0, 56.0, 68.0, 80.0,
-    100.0, 250.0, 500.0, 800.0, 1000.0, 3000.0, 5000.0, 8000.0,
-];
 
 pub(crate) const HYSTERESIS_GAP_MS: f64 = 60.0;
 
@@ -743,35 +736,32 @@ pub fn analyze_wav_diagnostics(
     (hygiene_report, spans)
 }
 
-/// Runs all orthogonal detectors on a full multi-tap SID `.sng` capture bundle.
-pub fn analyze_sng_diagnostics(
-    sid: &DiagSidBundle,
+#[inline]
+fn lookup_sng_attr(
     attrs: &[NativeTickAttribution],
     total_rows: usize,
-) -> Vec<NativeDefectSpan> {
-    let sr = sid.sample_rate;
-    let n_ch = sid.num_sids * 3;
-    let n_frames = sid.total_frames;
-    if n_frames == 0 || n_ch == 0 {
-        return Vec::new();
+    voice: usize,
+    row_idx: i32,
+) -> Option<&NativeTickAttribution> {
+    if row_idx < 0 || total_rows == 0 || attrs.is_empty() {
+        return None;
     }
+    let r = row_idx as usize;
+    if r >= total_rows {
+        return None;
+    }
+    attrs.get(voice * total_rows + r)
+}
 
-    let hop_frames = ((0.010 * sr as f64).round() as usize).max(16);
-    let num_hops = n_frames.div_ceil(hop_frames);
-    let mut hits = Vec::new();
-
-    let lookup_attr = |voice: usize, row_idx: i32| -> Option<&NativeTickAttribution> {
-        if row_idx < 0 || total_rows == 0 || attrs.is_empty() {
-            return None;
-        }
-        let r = row_idx as usize;
-        if r >= total_rows {
-            return None;
-        }
-        attrs.get(voice * total_rows + r)
-    };
-
-    // 1. Domain 3: Ungated click scan on quiescent_out ($D417/$D418 register pops) and per-chip IMD residual.
+/// Domain 1/3: Scans per-chip quiescent register pops (`quiescent_out`) and filter IMD residuals.
+fn scan_chip_quiescent_and_imd(
+    sid: &DiagSidBundle,
+    hop_frames: usize,
+    num_hops: usize,
+    hits: &mut Vec<RawDefectHit>,
+) {
+    let sr = sid.sample_rate;
+    let n_frames = sid.total_frames;
     for c_idx in 0..sid.num_sids {
         scan_clicks_ungated(
             &sid.quiescent_out[c_idx],
@@ -786,10 +776,9 @@ pub fn analyze_sng_diagnostics(
                 fr.copy_from_slice(&s.chip_regs[c_idx][21..25]);
                 Some(([0; 7], fr, s.row_idx as i32))
             },
-            &mut hits,
+            hits,
         );
 
-        // Domain 1/3: FILTER_6581_IMD when >= 2 voices route through the chip filter.
         let imd = &sid.imd_residual[c_idx];
         let chip_y = &sid.chip_out[c_idx];
         for t in 0..num_hops {
@@ -798,255 +787,280 @@ pub fn analyze_sng_diagnostics(
             if f1 <= f0 {
                 continue;
             }
-            let snap = find_tick_snapshot(&sid.tick_snapshots, f0);
-            if let Some(s) = snap {
-                let filt_mask = s.chip_regs[c_idx][23] & 0x07;
-                if filt_mask.count_ones() < 2 {
-                    continue;
-                }
-                let mut sig_sq = 0.0_f64;
-                let mut res_sq = 0.0_f64;
-                for f in f0..f1 {
-                    let y = chip_y[f] as f64;
-                    let r = imd[f] as f64;
-                    sig_sq += y * y;
-                    res_sq += r * r;
-                }
-                let sig_rms = (sig_sq / ((f1 - f0) as f64)).sqrt();
-                let res_rms = (res_sq / ((f1 - f0) as f64)).sqrt();
-                if sig_rms > 1e-4 {
-                    let ratio_db = (20.0 * (res_rms / sig_rms).max(1e-6).log10()) as f32;
-                    if ratio_db > -18.0 {
-                        let mut fr = [0u8; 4];
-                        fr.copy_from_slice(&s.chip_regs[c_idx][21..25]);
-                        hits.push(RawDefectHit {
-                            factor_code: FactorCode::Filter6581Imd,
-                            severity: if ratio_db > -10.0 {
-                                Severity::High
-                            } else {
-                                Severity::Med
-                            },
-                            fault_domain: FaultDomain::EngineTimingOrFilter,
-                            target_voice: -1,
-                            antagonist_voice: -1,
-                            chip_idx: c_idx as i8,
-                            start_frame: f0 as u64,
-                            end_frame: f1 as u64,
-                            row_idx: s.row_idx as i32,
-                            value: ratio_db,
-                            threshold: -18.0,
-                            freq_lo_hz: 0.0,
-                            freq_hi_hz: 0.0,
-                            target_regs: [0; 7],
-                            chip_filter_regs: fr,
-                        });
-                    }
+            let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f0) else {
+                continue;
+            };
+            let filt_mask = s.chip_regs[c_idx][23] & 0x07;
+            if filt_mask.count_ones() < 2 {
+                continue;
+            }
+            let mut sig_sq = 0.0_f64;
+            let mut res_sq = 0.0_f64;
+            for f in f0..f1 {
+                let y = chip_y[f] as f64;
+                let r = imd[f] as f64;
+                sig_sq += y * y;
+                res_sq += r * r;
+            }
+            let sig_rms = (sig_sq / ((f1 - f0) as f64)).sqrt();
+            let res_rms = (res_sq / ((f1 - f0) as f64)).sqrt();
+            if sig_rms > 1e-4 {
+                let ratio_db = (20.0 * (res_rms / sig_rms).max(1e-6).log10()) as f32;
+                if ratio_db > -18.0 {
+                    let mut fr = [0u8; 4];
+                    fr.copy_from_slice(&s.chip_regs[c_idx][21..25]);
+                    hits.push(RawDefectHit {
+                        factor_code: FactorCode::Filter6581Imd,
+                        severity: if ratio_db > -10.0 {
+                            Severity::High
+                        } else {
+                            Severity::Med
+                        },
+                        fault_domain: FaultDomain::EngineTimingOrFilter,
+                        target_voice: -1,
+                        antagonist_voice: -1,
+                        chip_idx: c_idx as i8,
+                        start_frame: f0 as u64,
+                        end_frame: f1 as u64,
+                        row_idx: s.row_idx as i32,
+                        value: ratio_db,
+                        threshold: -18.0,
+                        freq_lo_hz: 0.0,
+                        freq_hi_hz: 0.0,
+                        target_regs: [0; 7],
+                        chip_filter_regs: fr,
+                    });
                 }
             }
         }
     }
+}
 
-    // 2. Per-voice PsychoGrid (computed in parallel via rayon) for voice-local detectors + inter-voice checks.
-    let voice_grids: Vec<PsychoGrid> = (0..n_ch)
-        .into_par_iter()
-        .map(|v| analyze_psycho(&sid.sid_post_solo[v], sr))
-        .collect();
-    let mut voice_active: Vec<Vec<bool>> = Vec::with_capacity(n_ch);
-
-    for (v, grid) in voice_grids.iter().enumerate() {
-        let post = &sid.sid_post_solo[v];
-        let pre = &sid.sid_pre[v];
-        let peak_rms = grid.frame_rms.iter().copied().fold(0.0_f32, f32::max);
-        let active: Vec<bool> = grid
-            .frame_rms
-            .iter()
-            .map(|&r| peak_rms > 1e-4 && r >= peak_rms * 0.04)
-            .collect();
-
-        let chip_idx = (v / 3) as i8;
-
-        // Domain 1: Voice-local pitch, vibrato, roughness, sharpness, resonance, intra-voice clash.
-        scan_pitch_and_vibrato(
-            &grid,
-            &active,
-            v as i8,
-            chip_idx,
-            FaultDomain::SidFontPatchDesign,
-            0.0,
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
-                    return false;
-                };
-                let (vr, _, row) = voice_regs(Some(s), v);
-                let ctrl = vr[4];
-                // Skip pure unpitched noise wave.
-                if (ctrl & 0x80) != 0 && (ctrl & 0x70) == 0 {
-                    return true;
-                }
-                if let Some(a) = lookup_attr(v, row) {
-                    if (a.flags & DIAG_ATTR_FLAG_COMBO_DRUM) != 0 {
-                        let tick_in_row_ms = s.tick_in_row as f64 * 20.0;
-                        let combo_ms = a.combo_drum_ticks as f64 * 20.0;
-                        if tick_in_row_ms <= combo_ms {
-                            return true;
-                        }
-                    }
-                    if (a.flags & DIAG_ATTR_FLAG_INLINE_ARP) != 0 {
-                        return true;
-                    }
-                }
-                false
-            },
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                let s = find_tick_snapshot(&sid.tick_snapshots, f)?;
-                let a = lookup_attr(v, s.row_idx as i32)?;
-                if a.midi_note >= 0 {
-                    Some(a.midi_note as i32)
-                } else {
-                    None
-                }
-            },
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                voice_regs(find_tick_snapshot(&sid.tick_snapshots, f), v)
-            },
-            &mut hits,
-        );
-
-        // Precompute physical gate-transition onset/release transient mask (<= min(20 ms, 25% note_dur))
-        // once per voice in O(num_frames + num_snapshots) so short notes (< 210 ms) remain covered
-        // and consecutive same-pitch retriggers are detected cleanly.
-        let mut is_gate_transient = vec![false; grid.num_frames];
-        if !sid.tick_snapshots.is_empty() && grid.hop_frames > 0 {
-            let max_transient_f = ((0.020 * sr as f64).round() as usize).max(1);
-            let mut prev_gate = false;
-            let mut cur_start_f = 0usize;
-            let mark_interval = |mask: &mut [bool], f_start: usize, f_end: usize| {
-                let dur_f = f_end.saturating_sub(f_start);
-                if dur_f == 0 || mask.is_empty() {
-                    return;
-                }
-                let tr_f = max_transient_f.min((dur_f / 4).max(grid.hop_frames));
-                let on_lo = f_start / grid.hop_frames;
-                let on_hi = ((f_start + tr_f) / grid.hop_frames).min(mask.len() - 1);
-                if on_lo <= on_hi {
-                    for m in &mut mask[on_lo..=on_hi] {
-                        *m = true;
-                    }
-                }
-                let off_lo = f_end.saturating_sub(tr_f) / grid.hop_frames;
-                let off_hi = (f_end / grid.hop_frames).min(mask.len() - 1);
-                if off_lo <= off_hi {
-                    for m in &mut mask[off_lo..=off_hi] {
-                        *m = true;
-                    }
-                }
-            };
-            let mut prev_end_f = 0usize;
-            for snap in &sid.tick_snapshots {
-                let (vr, _, _) = voice_regs(Some(snap), v);
-                let gate = (vr[4] & 0x01) != 0;
-                if gate && !prev_gate {
-                    cur_start_f = prev_end_f;
-                } else if !gate && prev_gate {
-                    mark_interval(&mut is_gate_transient, cur_start_f, snap.end_frame);
-                }
-                prev_gate = gate;
-                prev_end_f = snap.end_frame;
-            }
-            if prev_gate {
-                mark_interval(&mut is_gate_transient, cur_start_f, prev_end_f);
+/// Precomputes physical gate-transition onset/release transient mask (`<= min(20 ms, 25% note_dur)`)
+/// per voice so short notes remain covered and consecutive same-pitch retriggers are detected cleanly.
+fn build_gate_transient_mask(sid: &DiagSidBundle, grid: &PsychoGrid, voice: usize) -> Vec<bool> {
+    let mut is_gate_transient = vec![false; grid.num_frames];
+    if sid.tick_snapshots.is_empty() || grid.hop_frames == 0 {
+        return is_gate_transient;
+    }
+    let max_transient_f = ((0.020 * sid.sample_rate as f64).round() as usize).max(1);
+    let mark_interval = |mask: &mut [bool], f_start: usize, f_end: usize| {
+        let dur_f = f_end.saturating_sub(f_start);
+        if dur_f == 0 || mask.is_empty() {
+            return;
+        }
+        let tr_f = max_transient_f.min((dur_f / 4).max(grid.hop_frames));
+        let on_lo = f_start / grid.hop_frames;
+        let on_hi = ((f_start + tr_f) / grid.hop_frames).min(mask.len() - 1);
+        if on_lo <= on_hi {
+            for m in &mut mask[on_lo..=on_hi] {
+                *m = true;
             }
         }
-
-        scan_spectral_and_roughness(
-            &grid,
-            &active,
-            v as i8,
-            chip_idx,
-            FaultDomain::SidFontPatchDesign,
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
-                    return false;
-                };
-                lookup_attr(v, s.row_idx as i32)
-                    .map(|a| (a.flags & DIAG_ATTR_FLAG_INLINE_ARP) != 0)
-                    .unwrap_or(false)
-            },
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
-                    return false;
-                };
-                let (vr, _, _) = voice_regs(Some(s), v);
-                (vr[4] & 0x80) != 0 && (vr[4] & 0x70) == 0
-            },
-            |t| is_gate_transient.get(t).copied().unwrap_or(false),
-            |t| {
-                let f = t * grid.hop_frames + grid.hop_frames / 2;
-                voice_regs(find_tick_snapshot(&sid.tick_snapshots, f), v)
-            },
-            &mut hits,
-        );
-
-        // Domain 2: FILTER_6581_COLLAPSE (expected-activity gated on sid_pre + 3 OFF / silent modulator rule!).
-        for t in 0..num_hops {
-            let f0 = t * hop_frames;
-            let f1 = (f0 + hop_frames).min(n_frames);
-            if f1 <= f0 {
-                continue;
+        let off_lo = f_end.saturating_sub(tr_f) / grid.hop_frames;
+        let off_hi = (f_end / grid.hop_frames).min(mask.len() - 1);
+        if off_lo <= off_hi {
+            for m in &mut mask[off_lo..=off_hi] {
+                *m = true;
             }
-            let mut pre_sq = 0.0_f64;
-            let mut post_sq = 0.0_f64;
-            let mut peak_f = f0;
-            let mut max_drop_mag = -1.0_f32;
-            for f in f0..f1 {
-                let p = pre[f];
-                let q = post[f];
-                pre_sq += (p as f64) * (p as f64);
-                post_sq += (q as f64) * (q as f64);
-                let drop_mag = p.abs() - q.abs();
-                if drop_mag > max_drop_mag {
-                    max_drop_mag = drop_mag;
-                    peak_f = f;
+        }
+    };
+
+    let mut prev_gate = false;
+    let mut cur_start_f = 0usize;
+    let mut prev_end_f = 0usize;
+    for snap in &sid.tick_snapshots {
+        let (vr, _, _) = voice_regs(Some(snap), voice);
+        let gate = (vr[4] & 0x01) != 0;
+        if gate && !prev_gate {
+            cur_start_f = prev_end_f;
+        } else if !gate && prev_gate {
+            mark_interval(&mut is_gate_transient, cur_start_f, snap.end_frame);
+        }
+        prev_gate = gate;
+        prev_end_f = snap.end_frame;
+    }
+    if prev_gate {
+        mark_interval(&mut is_gate_transient, cur_start_f, prev_end_f);
+    }
+    is_gate_transient
+}
+
+/// Domain 2: Detects `Filter6581Collapse` when a filter-routed voice collapses from pre to post tap.
+fn scan_voice_filter_collapse(
+    sid: &DiagSidBundle,
+    v: usize,
+    hop_frames: usize,
+    num_hops: usize,
+    hits: &mut Vec<RawDefectHit>,
+) {
+    let n_frames = sid.total_frames;
+    let pre = &sid.sid_pre[v];
+    let post = &sid.sid_post_solo[v];
+    let chip_idx = (v / 3) as i8;
+    let c_idx = (chip_idx.max(0) as usize).min(2);
+
+    for t in 0..num_hops {
+        let f0 = t * hop_frames;
+        let f1 = (f0 + hop_frames).min(n_frames);
+        if f1 <= f0 {
+            continue;
+        }
+        let mut pre_sq = 0.0_f64;
+        let mut post_sq = 0.0_f64;
+        let mut peak_f = f0;
+        let mut max_drop_mag = -1.0_f32;
+        for f in f0..f1 {
+            let p = pre[f];
+            let q = post[f];
+            pre_sq += (p as f64) * (p as f64);
+            post_sq += (q as f64) * (q as f64);
+            let drop_mag = p.abs() - q.abs();
+            if drop_mag > max_drop_mag {
+                max_drop_mag = drop_mag;
+                peak_f = f;
+            }
+        }
+        let pre_rms = (pre_sq / ((f1 - f0) as f64)).sqrt() as f32;
+        let post_rms = (post_sq / ((f1 - f0) as f64)).sqrt() as f32;
+        if pre_rms < 1e-3 {
+            continue;
+        }
+        let Some(s) = find_tick_snapshot(&sid.tick_snapshots, peak_f) else {
+            continue;
+        };
+        if is_silent_modulator(s, v, pre_rms) || (s.chip_regs[c_idx][23] & (1u8 << (v % 3))) == 0 {
+            continue;
+        }
+        let drop_db = 20.0 * (post_rms.max(1e-7) / pre_rms).log10();
+        if drop_db < -22.0 {
+            let (vr, fr, row) = voice_regs(Some(s), v);
+            hits.push(RawDefectHit {
+                factor_code: FactorCode::Filter6581Collapse,
+                severity: Severity::High,
+                fault_domain: FaultDomain::EngineTimingOrFilter,
+                target_voice: v as i8,
+                antagonist_voice: -1,
+                chip_idx,
+                start_frame: f0 as u64,
+                end_frame: f1 as u64,
+                row_idx: row,
+                value: drop_db,
+                threshold: -22.0,
+                freq_lo_hz: 0.0,
+                freq_hi_hz: 0.0,
+                target_regs: vr,
+                chip_filter_regs: fr,
+            });
+        }
+    }
+}
+
+/// Domains 1/2/3: Scans per-tick register transitions for `IllegalModulation`, `HardCutRelease`,
+/// `FilterLeakOrJump`, and `AdsrMissedAttack`.
+fn scan_voice_tick_events(
+    sid: &DiagSidBundle,
+    attrs: &[NativeTickAttribution],
+    total_rows: usize,
+    v: usize,
+    hits: &mut Vec<RawDefectHit>,
+) {
+    const HARD_CUT_FLOOR_DB: f32 = -26.0;
+    let hard_cut_floor_rms = 10.0_f32.powf(HARD_CUT_FLOOR_DB / 20.0);
+    let sr = sid.sample_rate;
+    let n_frames = sid.total_frames;
+    let pre = &sid.sid_pre[v];
+    let post = &sid.sid_post_solo[v];
+    let chip_idx = (v / 3) as i8;
+    let inv_norm = if sid.norm_gain > 1e-6 { 1.0 / sid.norm_gain } else { 1.0 };
+    let inv_raw_voice = if sid.norm_gain * sid.chip_scale > 1e-6 {
+        1.0 / (sid.norm_gain * sid.chip_scale)
+    } else {
+        1.0
+    };
+
+    let mut prev_snap: Option<&DiagTickSnapshot> = None;
+    let mut prev_audible_gate = false;
+    let mut prev_ctrl = 0u8;
+    let mut prev_snap_row: Option<usize> = None;
+    let mut prev_sr_reg = 0u8;
+    let mut prev_end_frame = 0usize;
+    let mut prev_filt_routed = false;
+    let mut prev_filt_mode = 0u8;
+    let mut prev_filt_cut = 0u8;
+    let mut prev_preset_id = 0u16;
+    let has_attrs = !attrs.is_empty();
+
+    for s in &sid.tick_snapshots {
+        let c = (v / 3).min(2);
+        let lv = v % 3;
+        let ctrl = s.chip_regs[c][lv * 7 + 4];
+        let ad = s.chip_regs[c][lv * 7 + 5];
+        let sr_reg = s.chip_regs[c][lv * 7 + 6];
+        let d416 = s.chip_regs[c][22];
+        let d417 = s.chip_regs[c][23];
+        let d418 = s.chip_regs[c][24];
+        let filt_mode = d418 & 0x70;
+        let filt_routed = (d417 & (1u8 << lv)) != 0 && filt_mode != 0;
+        let filt_silenced = (d417 & (1u8 << lv)) != 0 && filt_mode == 0;
+        let cur_attr = lookup_sng_attr(attrs, total_rows, v, s.row_idx as i32);
+        let cur_preset_id = cur_attr.map_or(0, |a| a.preset_id);
+        let is_drum_voice = cur_attr.is_some_and(|a| (a.flags & DIAG_ATTR_FLAG_COMBO_DRUM) != 0)
+            || ((ctrl & 0x80) != 0 && (ctrl & 0x70) == 0);
+        let audible_gate = (ctrl & 0x01) != 0 && (ctrl & 0xF0) != 0;
+        let new_row = prev_snap_row != Some(s.row_idx);
+        let is_retrigger = audible_gate && (!prev_audible_gate || (new_row && (ctrl & 0x08) != 0));
+        prev_snap_row = Some(s.row_idx);
+
+        // Domain 1: ILLEGAL_MODULATION — RingMod/HardSync with dead/frozen modulator or audible neighbor voice.
+        let uses_sync = (ctrl & 0x02) != 0 && (ctrl & 0xF0) != 0;
+        let uses_rm = (ctrl & 0xB4) == 0x14;
+        if audible_gate && (uses_sync || uses_rm) && !is_silent_modulator(s, v, 1.0) {
+            let mod_lv = (lv + 2) % 3;
+            let mod_v = c * 3 + mod_lv;
+            let mod_freq = (s.chip_regs[c][mod_lv * 7] as u16)
+                | ((s.chip_regs[c][mod_lv * 7 + 1] as u16) << 8);
+            let mod_ctrl = s.chip_regs[c][mod_lv * 7 + 4];
+            let mod_ad = s.chip_regs[c][mod_lv * 7 + 5];
+            let mod_sr = s.chip_regs[c][mod_lv * 7 + 6];
+            let mod_3off = mod_lv == 2 && (d418 & 0x80) != 0 && (d417 & 0x04) == 0;
+            let mod_dead = mod_freq == 0 || (mod_ctrl & 0x08) != 0;
+            let mod_pre_rms = if !mod_3off && (mod_ad != 0 || mod_sr != 0) && mod_v < sid.sid_pre.len() {
+                let f0 = s.start_frame.min(n_frames);
+                let f1 = s.end_frame.min(n_frames);
+                if f1 > f0 {
+                    let sq: f64 = sid.sid_pre[mod_v][f0..f1]
+                        .iter()
+                        .map(|&x| {
+                            let y = (x * inv_raw_voice) as f64;
+                            y * y
+                        })
+                        .sum();
+                    (sq / ((f1 - f0) as f64)).sqrt() as f32
+                } else {
+                    0.0
                 }
-            }
-            let pre_rms = (pre_sq / ((f1 - f0) as f64)).sqrt() as f32;
-            let post_rms = (post_sq / ((f1 - f0) as f64)).sqrt() as f32;
-            if pre_rms < 1e-3 {
-                continue;
-            }
-            let Some(s) = find_tick_snapshot(&sid.tick_snapshots, peak_f) else {
-                continue;
+            } else {
+                0.0
             };
-            if is_silent_modulator(s, v, pre_rms) {
-                continue;
-            }
-            // Only attribute a pre->post drop to FILTER_6581_COLLAPSE when voice `v` is actually
-            // routed through the chip filter ($D417); unfiltered voices only diverge when the chip
-            // output DC-blocker (`extfilt`, ~16 Hz HPF) removes sub-audio / DC energy from `post_v`.
-            let c_idx = (chip_idx.max(0) as usize).min(2);
-            if (s.chip_regs[c_idx][23] & (1u8 << (v % 3))) == 0 {
-                continue;
-            }
-            let drop_db = 20.0 * (post_rms.max(1e-7) / pre_rms).log10();
-            if drop_db < -22.0 {
+            let mod_neighbor_audible = !mod_3off
+                && (mod_ad != 0 || mod_sr != 0)
+                && (((mod_ctrl & 0x01) != 0 && (mod_ctrl & 0xF0) != 0)
+                    || mod_pre_rms > hard_cut_floor_rms);
+            if mod_dead || mod_neighbor_audible {
                 let (vr, fr, row) = voice_regs(Some(s), v);
                 hits.push(RawDefectHit {
-                    factor_code: FactorCode::Filter6581Collapse,
+                    factor_code: FactorCode::IllegalModulation,
                     severity: Severity::High,
-                    fault_domain: FaultDomain::EngineTimingOrFilter,
+                    fault_domain: FaultDomain::SidFontPatchDesign,
                     target_voice: v as i8,
-                    antagonist_voice: -1,
+                    antagonist_voice: if mod_neighbor_audible { mod_v as i8 } else { -1 },
                     chip_idx,
-                    start_frame: f0 as u64,
-                    end_frame: f1 as u64,
+                    start_frame: s.start_frame as u64,
+                    end_frame: s.end_frame.max(s.start_frame + 1) as u64,
                     row_idx: row,
-                    value: drop_db,
-                    threshold: -22.0,
+                    value: if mod_dead { 1.0 } else { 2.0 },
+                    threshold: 1.0,
                     freq_lo_hz: 0.0,
                     freq_hi_hz: 0.0,
                     target_regs: vr,
@@ -1055,99 +1069,43 @@ pub fn analyze_sng_diagnostics(
             }
         }
 
-        // Domain 2: ADSR_MISSED_ATTACK (detect gate rising edge where post/pre envelope stays silent
-        // beyond SID_ATT_MS_TBL[ad >> 4] + 35 ms, respecting 3 OFF / silent modulator rule).
-        // Undo whole-song LUFS gain and static chip bus scaling so raw SID levels are invariant across 1/2/3-SID & stereo modes.
-        const HARD_CUT_FLOOR_DB: f32 = -26.0;
-        let hard_cut_floor_rms = 10.0_f32.powf(HARD_CUT_FLOOR_DB / 20.0);
-        let inv_norm = if sid.norm_gain > 1e-6 { 1.0 / sid.norm_gain } else { 1.0 };
-        let inv_raw_voice = if sid.norm_gain * sid.chip_scale > 1e-6 {
-            1.0 / (sid.norm_gain * sid.chip_scale)
-        } else {
-            1.0
-        };
-        let mut prev_snap: Option<&DiagTickSnapshot> = None;
-        let mut prev_audible_gate = false;
-        let mut prev_ctrl = 0u8;
-        let mut prev_snap_row: Option<usize> = None;
-        let mut prev_sr_reg = 0u8;
-        let mut prev_end_frame = 0usize;
-        let mut prev_filt_routed = false;
-        let mut prev_filt_mode = 0u8;
-        let mut prev_filt_cut = 0u8;
-        let mut prev_preset_id = 0u16;
-        let has_attrs = !attrs.is_empty();
-        for s in &sid.tick_snapshots {
-            let c = (v / 3).min(2);
-            let lv = v % 3;
-            let ctrl = s.chip_regs[c][lv * 7 + 4];
-            let ad = s.chip_regs[c][lv * 7 + 5];
-            let sr_reg = s.chip_regs[c][lv * 7 + 6];
-            let d416 = s.chip_regs[c][22];
-            let d417 = s.chip_regs[c][23];
-            let d418 = s.chip_regs[c][24];
-            let filt_mode = d418 & 0x70;
-            let filt_routed = (d417 & (1u8 << lv)) != 0 && filt_mode != 0;
-            let filt_silenced = (d417 & (1u8 << lv)) != 0 && filt_mode == 0;
-            let cur_attr = lookup_attr(v, s.row_idx as i32);
-            let cur_preset_id = cur_attr.map_or(0, |a| a.preset_id);
-            let is_drum_voice = cur_attr.is_some_and(|a| (a.flags & DIAG_ATTR_FLAG_COMBO_DRUM) != 0)
-                || ((ctrl & 0x80) != 0 && (ctrl & 0x70) == 0);
-            let audible_gate = (ctrl & 0x01) != 0 && (ctrl & 0xF0) != 0;
-            let new_row = prev_snap_row != Some(s.row_idx);
-            let is_retrigger = audible_gate && (!prev_audible_gate || (new_row && (ctrl & 0x08) != 0));
-            prev_snap_row = Some(s.row_idx);
-
-            // Domain 1: ILLEGAL_MODULATION — RingMod/HardSync with dead/frozen modulator or audible neighbor voice.
-            // Exact reSID-fp RingMod mask: `(waveform & 3) == 1` (`0x1x` Tri, `0x5x` Tri+Pulse) with bit 2 (`0x04`).
-            let uses_sync = (ctrl & 0x02) != 0 && (ctrl & 0xF0) != 0;
-            let uses_rm = (ctrl & 0xB4) == 0x14;
-            if audible_gate && (uses_sync || uses_rm) && !is_silent_modulator(s, v, 1.0) {
-                let mod_lv = (lv + 2) % 3;
-                let mod_v = c * 3 + mod_lv;
-                let mod_freq = (s.chip_regs[c][mod_lv * 7] as u16)
-                    | ((s.chip_regs[c][mod_lv * 7 + 1] as u16) << 8);
-                let mod_ctrl = s.chip_regs[c][mod_lv * 7 + 4];
-                let mod_ad = s.chip_regs[c][mod_lv * 7 + 5];
-                let mod_sr = s.chip_regs[c][mod_lv * 7 + 6];
-                let mod_3off = mod_lv == 2 && (d418 & 0x80) != 0 && (d417 & 0x04) == 0;
-                let mod_dead = mod_freq == 0 || (mod_ctrl & 0x08) != 0;
-                let mod_pre_rms = if !mod_3off && (mod_ad != 0 || mod_sr != 0) && mod_v < sid.sid_pre.len() {
-                    let f0 = s.start_frame.min(n_frames);
-                    let f1 = s.end_frame.min(n_frames);
-                    if f1 > f0 {
-                        let sq: f64 = sid.sid_pre[mod_v][f0..f1]
-                            .iter()
-                            .map(|&x| {
-                                let y = (x * inv_raw_voice) as f64;
-                                y * y
-                            })
-                            .sum();
-                        (sq / ((f1 - f0) as f64)).sqrt() as f32
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                };
-                // Any non-3OFF neighbor with active envelope (gated or audibly releasing) conflicts with RM/Sync.
-                let mod_neighbor_audible = !mod_3off
-                    && (mod_ad != 0 || mod_sr != 0)
-                    && (((mod_ctrl & 0x01) != 0 && (mod_ctrl & 0xF0) != 0) || mod_pre_rms > hard_cut_floor_rms);
-                if mod_dead || mod_neighbor_audible {
+        // Domain 1: HARD_CUT_RELEASE — actual gate-off on sustained voice using current `sr_reg`.
+        let gate_just_cleared =
+            (prev_ctrl & 0x01) != 0 && (prev_ctrl & 0xF0) != 0 && (ctrl & 0x01) == 0;
+        let is_hr_wipe = ad == 0 && sr_reg == 0;
+        if gate_just_cleared && !is_hr_wipe && (sr_reg & 0x0F) == 0 && ((prev_sr_reg >> 4) & 0x0F) >= 2 {
+            let win_start =
+                prev_end_frame.saturating_sub(((0.010 * sr as f64).round() as usize).max(32));
+            let win_end = prev_end_frame.min(n_frames);
+            if win_end > win_start + 8 {
+                let mut pre_sq = 0.0_f64;
+                let mut post_sq = 0.0_f64;
+                for f in win_start..win_end {
+                    let yp = (pre[f] * inv_raw_voice) as f64;
+                    let yq = (post[f] * inv_raw_voice) as f64;
+                    pre_sq += yp * yp;
+                    post_sq += yq * yq;
+                }
+                let inv_len = 1.0 / ((win_end - win_start) as f64);
+                let pre_rms = (pre_sq * inv_len).sqrt() as f32;
+                let post_rms = (post_sq * inv_len).sqrt() as f32;
+                let prev_silent = prev_snap.is_some_and(|ps| is_silent_modulator(ps, v, pre_rms));
+                let pre_db = 20.0 * pre_rms.max(1e-7).log10();
+                if !prev_silent && pre_rms > hard_cut_floor_rms && post_rms > hard_cut_floor_rms {
+                    let excess_db = pre_db - HARD_CUT_FLOOR_DB;
                     let (vr, fr, row) = voice_regs(Some(s), v);
                     hits.push(RawDefectHit {
-                        factor_code: FactorCode::IllegalModulation,
-                        severity: Severity::High,
+                        factor_code: FactorCode::HardCutRelease,
+                        severity: Severity::Med,
                         fault_domain: FaultDomain::SidFontPatchDesign,
                         target_voice: v as i8,
-                        antagonist_voice: if mod_neighbor_audible { mod_v as i8 } else { -1 },
+                        antagonist_voice: -1,
                         chip_idx,
                         start_frame: s.start_frame as u64,
                         end_frame: s.end_frame.max(s.start_frame + 1) as u64,
                         row_idx: row,
-                        value: if mod_dead { 1.0 } else { 2.0 },
-                        threshold: 1.0,
+                        value: excess_db,
+                        threshold: 0.0,
                         freq_lo_hz: 0.0,
                         freq_hi_hz: 0.0,
                         target_regs: vr,
@@ -1155,199 +1113,102 @@ pub fn analyze_sng_diagnostics(
                     });
                 }
             }
-
-            // Domain 1: HARD_CUT_RELEASE — actual gate-off on sustained voice using current `sr_reg` (excluding HR wipe AD=0/SR=0).
-            let gate_just_cleared = (prev_ctrl & 0x01) != 0 && (prev_ctrl & 0xF0) != 0 && (ctrl & 0x01) == 0;
-            let is_hr_wipe = ad == 0 && sr_reg == 0;
-            if gate_just_cleared && !is_hr_wipe && (sr_reg & 0x0F) == 0 && ((prev_sr_reg >> 4) & 0x0F) >= 2 {
-                let win_start = prev_end_frame.saturating_sub(((0.010 * sr as f64).round() as usize).max(32));
-                let win_end = prev_end_frame.min(n_frames);
-                if win_end > win_start + 8 {
-                    let mut pre_sq = 0.0_f64;
-                    let mut post_sq = 0.0_f64;
-                    for f in win_start..win_end {
-                        let yp = (pre[f] * inv_raw_voice) as f64;
-                        let yq = (post[f] * inv_raw_voice) as f64;
-                        pre_sq += yp * yp;
-                        post_sq += yq * yq;
-                    }
-                    let inv_len = 1.0 / ((win_end - win_start) as f64);
-                    let pre_rms = (pre_sq * inv_len).sqrt() as f32;
-                    let post_rms = (post_sq * inv_len).sqrt() as f32;
-                    let prev_silent = prev_snap.is_some_and(|ps| is_silent_modulator(ps, v, pre_rms));
-                    let pre_db = 20.0 * pre_rms.max(1e-7).log10();
-                    if !prev_silent && pre_rms > hard_cut_floor_rms && post_rms > hard_cut_floor_rms {
-                        let excess_db = pre_db - HARD_CUT_FLOOR_DB;
-                        let (vr, fr, row) = voice_regs(Some(s), v);
-                        hits.push(RawDefectHit {
-                            factor_code: FactorCode::HardCutRelease,
-                            severity: Severity::Med,
-                            fault_domain: FaultDomain::SidFontPatchDesign,
-                            target_voice: v as i8,
-                            antagonist_voice: -1,
-                            chip_idx,
-                            start_frame: s.start_frame as u64,
-                            end_frame: s.end_frame.max(s.start_frame + 1) as u64,
-                            row_idx: row,
-                            // Store positive excess dB above floor so `merge_defect_events`/`BuildClusters` `abs()` picks loudest cut.
-                            value: excess_db,
-                            threshold: 0.0,
-                            freq_lo_hz: 0.0,
-                            freq_hi_hz: 0.0,
-                            target_regs: vr,
-                            chip_filter_regs: fr,
-                        });
-                    }
-                }
-            }
-
-            // Domain 3: FILTER_LEAK_OR_JUMP — abrupt mid-note filter mode/mute flip or >0.35-octave physical Hz cutoff jump.
-            if prev_audible_gate && audible_gate && !is_retrigger && !is_drum_voice && prev_filt_routed && !is_silent_modulator(s, v, 1.0) {
-                let same_inst = if has_attrs {
-                    prev_preset_id > 0 && prev_preset_id == cur_preset_id
-                } else {
-                    true
-                };
-                if same_inst && (filt_silenced || filt_routed) {
-                    let is_6581 = sid.chip_is_6581[c];
-                    let f_cur = crate::sid_model::gt2_cutoff_byte_to_hz(d416 as f64, is_6581);
-                    let f_prev = crate::sid_model::gt2_cutoff_byte_to_hz(prev_filt_cut as f64, is_6581);
-                    let f_lo = f_cur.min(f_prev);
-                    let f_hi = f_cur.max(f_prev);
-                    let cut_oct = (f_hi / f_lo.max(1.0)).log2() as f32;
-                    let mode_changed = filt_routed && filt_mode != prev_filt_mode;
-                    if filt_silenced || mode_changed || cut_oct > 0.35 {
-                        let (vr, fr, row) = voice_regs(Some(s), v);
-                        let is_routing_or_mode = filt_silenced || mode_changed;
-                        hits.push(RawDefectHit {
-                            factor_code: FactorCode::FilterLeakOrJump,
-                            severity: if is_routing_or_mode || cut_oct >= 0.75 {
-                                Severity::High
-                            } else {
-                                Severity::Med
-                            },
-                            fault_domain: FaultDomain::EngineTimingOrFilter,
-                            target_voice: v as i8,
-                            antagonist_voice: -1,
-                            chip_idx,
-                            start_frame: s.start_frame as u64,
-                            end_frame: s.end_frame.max(s.start_frame + 1) as u64,
-                            row_idx: row,
-                            // Encode mode/mute flips with threshold=0.0 (1.0=mode flip, 2.0=filter muted) to avoid colliding with real `cut_oct`.
-                            value: if filt_silenced {
-                                2.0
-                            } else if mode_changed {
-                                1.0
-                            } else {
-                                cut_oct
-                            },
-                            threshold: if is_routing_or_mode { 0.0 } else { 0.35 },
-                            freq_lo_hz: f_lo as f32,
-                            freq_hi_hz: f_hi as f32,
-                            target_regs: vr,
-                            chip_filter_regs: fr,
-                        });
-                    }
-                }
-            }
-
-            if is_retrigger {
-                let att_ms = SID_ATT_MS_TBL[((ad >> 4) & 0x0F) as usize];
-                let wait_ms = (att_ms + 35.0).min(300.0);
-                let check_end = (s.start_frame + ((wait_ms * sr as f64) / 1000.0).round() as usize)
-                    .min(n_frames);
-                if check_end > s.start_frame + 16 && !is_silent_modulator(s, v, 1.0) {
-                    let mut pk = 0.0_f32;
-                    for &sample in &pre[s.start_frame..check_end] {
-                        let a = sample.abs() * inv_norm;
-                        if a > pk {
-                            pk = a;
-                        }
-                    }
-                    let pk_db = 20.0 * pk.max(1e-7).log10();
-
-                    // Check extreme stalled attack (e.g. AD >= 0xC0 -> >= 1s ramp) over first 80 ms too.
-                    let stalled = if att_ms >= 1000.0 {
-                        let end_80 = (s.start_frame + ((80.0 * sr as f64) / 1000.0).round() as usize)
-                            .min(n_frames);
-                        let pk_80 = pre[s.start_frame..end_80]
-                            .iter()
-                            .fold(0.0_f32, |m, &x| m.max(x.abs() * inv_norm));
-                        20.0 * pk_80.max(1e-7).log10() < -36.0
-                    } else {
-                        false
-                    };
-
-                    if pk_db < -45.0 || stalled {
-                        let (vr, fr, row) = voice_regs(Some(s), v);
-                        hits.push(RawDefectHit {
-                            factor_code: FactorCode::AdsrMissedAttack,
-                            severity: Severity::High,
-                            fault_domain: FaultDomain::EngineTimingOrFilter,
-                            target_voice: v as i8,
-                            antagonist_voice: -1,
-                            chip_idx,
-                            start_frame: s.start_frame as u64,
-                            end_frame: check_end as u64,
-                            row_idx: row,
-                            value: pk_db,
-                            threshold: -45.0,
-                            freq_lo_hz: 0.0,
-                            freq_hi_hz: 0.0,
-                            target_regs: vr,
-                            chip_filter_regs: fr,
-                        });
-                    }
-                }
-            }
-            prev_snap = Some(s);
-            prev_audible_gate = audible_gate;
-            prev_ctrl = ctrl;
-            prev_sr_reg = sr_reg;
-            prev_end_frame = s.end_frame;
-            prev_filt_routed = filt_routed;
-            prev_filt_mode = filt_mode;
-            prev_filt_cut = d416;
-            prev_preset_id = cur_preset_id;
         }
 
-        // Domain 1: SUSTAIN_CHOP (> 24 dB sudden drop in < 8 ms while gate stays active).
-        let win_4ms = ((0.004 * sr as f64).round() as usize).max(32);
-        for f in (win_4ms * 2)..(n_frames.saturating_sub(win_4ms)) {
-            if f % (win_4ms / 2).max(1) != 0 {
-                continue;
-            }
-            let Some(s_now) = find_tick_snapshot(&sid.tick_snapshots, f) else {
-                continue;
+        // Domain 3: FILTER_LEAK_OR_JUMP — abrupt mid-note filter mode/mute flip or >0.35-octave cutoff jump.
+        if prev_audible_gate
+            && audible_gate
+            && !is_retrigger
+            && !is_drum_voice
+            && prev_filt_routed
+            && !is_silent_modulator(s, v, 1.0)
+        {
+            let same_inst = if has_attrs {
+                prev_preset_id > 0 && prev_preset_id == cur_preset_id
+            } else {
+                true
             };
-            let Some(s_pre) = find_tick_snapshot(&sid.tick_snapshots, f - win_4ms) else {
-                continue;
-            };
-            let c = (v / 3).min(2);
-            let lv = v % 3;
-            let gate_now = (s_now.chip_regs[c][lv * 7 + 4] & 0x01) != 0;
-            let gate_pre = (s_pre.chip_regs[c][lv * 7 + 4] & 0x01) != 0;
-            if !gate_now || !gate_pre {
-                continue;
-            }
-            let pre_rms = (post[(f - win_4ms)..f].iter().map(|&x| x * x).sum::<f32>() / (win_4ms as f32)).sqrt();
-            let post_rms = (post[f..(f + win_4ms)].iter().map(|&x| x * x).sum::<f32>() / (win_4ms as f32)).sqrt();
-            if pre_rms > 0.015 {
-                let drop_db = 20.0 * (post_rms.max(1e-7) / pre_rms).log10();
-                if drop_db < -24.0 {
-                    let (vr, fr, row) = voice_regs(Some(s_now), v);
+            if same_inst && (filt_silenced || filt_routed) {
+                let is_6581 = sid.chip_is_6581[c];
+                let f_cur = crate::sid_model::gt2_cutoff_byte_to_hz(d416 as f64, is_6581);
+                let f_prev = crate::sid_model::gt2_cutoff_byte_to_hz(prev_filt_cut as f64, is_6581);
+                let f_lo = f_cur.min(f_prev);
+                let f_hi = f_cur.max(f_prev);
+                let cut_oct = (f_hi / f_lo.max(1.0)).log2() as f32;
+                let mode_changed = filt_routed && filt_mode != prev_filt_mode;
+                if filt_silenced || mode_changed || cut_oct > 0.35 {
+                    let (vr, fr, row) = voice_regs(Some(s), v);
+                    let is_routing_or_mode = filt_silenced || mode_changed;
                     hits.push(RawDefectHit {
-                        factor_code: FactorCode::SustainChop,
-                        severity: Severity::Med,
+                        factor_code: FactorCode::FilterLeakOrJump,
+                        severity: if is_routing_or_mode || cut_oct >= 0.75 {
+                            Severity::High
+                        } else {
+                            Severity::Med
+                        },
                         fault_domain: FaultDomain::EngineTimingOrFilter,
                         target_voice: v as i8,
                         antagonist_voice: -1,
                         chip_idx,
-                        start_frame: f as u64,
-                        end_frame: (f + win_4ms) as u64,
+                        start_frame: s.start_frame as u64,
+                        end_frame: s.end_frame.max(s.start_frame + 1) as u64,
                         row_idx: row,
-                        value: drop_db,
-                        threshold: -24.0,
+                        value: if filt_silenced {
+                            2.0
+                        } else if mode_changed {
+                            1.0
+                        } else {
+                            cut_oct
+                        },
+                        threshold: if is_routing_or_mode { 0.0 } else { 0.35 },
+                        freq_lo_hz: f_lo as f32,
+                        freq_hi_hz: f_hi as f32,
+                        target_regs: vr,
+                        chip_filter_regs: fr,
+                    });
+                }
+            }
+        }
+
+        if is_retrigger {
+            let att_ms = SID_ATT_MS_TBL[((ad >> 4) & 0x0F) as usize];
+            let wait_ms = (att_ms + 35.0).min(300.0);
+            let check_end =
+                (s.start_frame + ((wait_ms * sr as f64) / 1000.0).round() as usize).min(n_frames);
+            if check_end > s.start_frame + 16 && !is_silent_modulator(s, v, 1.0) {
+                let mut pk = 0.0_f32;
+                for &sample in &pre[s.start_frame..check_end] {
+                    let a = sample.abs() * inv_norm;
+                    if a > pk {
+                        pk = a;
+                    }
+                }
+                let pk_db = 20.0 * pk.max(1e-7).log10();
+                let stalled = if att_ms >= 1000.0 {
+                    let end_80 = (s.start_frame + ((80.0 * sr as f64) / 1000.0).round() as usize)
+                        .min(n_frames);
+                    let pk_80 = pre[s.start_frame..end_80]
+                        .iter()
+                        .fold(0.0_f32, |m, &x| m.max(x.abs() * inv_norm));
+                    20.0 * pk_80.max(1e-7).log10() < -36.0
+                } else {
+                    false
+                };
+
+                if pk_db < -45.0 || stalled {
+                    let (vr, fr, row) = voice_regs(Some(s), v);
+                    hits.push(RawDefectHit {
+                        factor_code: FactorCode::AdsrMissedAttack,
+                        severity: Severity::High,
+                        fault_domain: FaultDomain::EngineTimingOrFilter,
+                        target_voice: v as i8,
+                        antagonist_voice: -1,
+                        chip_idx,
+                        start_frame: s.start_frame as u64,
+                        end_frame: check_end as u64,
+                        row_idx: row,
+                        value: pk_db,
+                        threshold: -45.0,
                         freq_lo_hz: 0.0,
                         freq_hi_hz: 0.0,
                         target_regs: vr,
@@ -1357,161 +1218,190 @@ pub fn analyze_sng_diagnostics(
             }
         }
 
-        // Domain 3: Ungated click scan per voice (excluding drum transients via noise ctrl).
-        scan_clicks_ungated(
-            post,
-            sr,
-            v as i8,
-            chip_idx,
-            FaultDomain::SidFontPatchDesign,
-            false,
-            |f| {
-                let s = find_tick_snapshot(&sid.tick_snapshots, f)?;
-                let (vr, fr, row) = voice_regs(Some(s), v);
-                if (vr[4] & 0x80) != 0 {
-                    return None;
-                }
-                Some((vr, fr, row))
-            },
-            &mut hits,
-        );
-
-        voice_active.push(active);
+        prev_snap = Some(s);
+        prev_audible_gate = audible_gate;
+        prev_ctrl = ctrl;
+        prev_sr_reg = sr_reg;
+        prev_end_frame = s.end_frame;
+        prev_filt_routed = filt_routed;
+        prev_filt_mode = filt_mode;
+        prev_filt_cut = d416;
+        prev_preset_id = cur_preset_id;
     }
+}
 
-    // 3. Inter-voice Plomp-Levelt clashes (`DISSONANT_CLASH_INTER`) using exact per-voice post taps!
-    if n_ch >= 2 {
-        let mut planner = RealFftPlanner::<f32>::new();
-        let fft_n = 2048usize;
-        let r2c = planner.plan_fft_forward(fft_n);
-        let hann: Vec<f32> = (0..fft_n)
-            .map(|i| 0.5 * (1.0 - (TAU * (i as f32) / ((fft_n - 1) as f32)).cos()))
-            .collect();
-        let mut in_buf = vec![0.0_f32; fft_n];
-        let mut spec = r2c.make_output_vec();
-        let bin_hz = (sr as f64) / (fft_n as f64);
-        let hop20 = hop_frames * 2;
-        let num_20ms = n_frames.div_ceil(hop20);
-        let max_k = ((5500.0 / bin_hz).floor() as usize).min(spec.len().saturating_sub(2));
-        let min_k = ((55.0 / bin_hz).ceil() as usize).max(2);
+/// Domain 1: Scans for > 24 dB sudden mid-gate drops (`SustainChop`).
+fn scan_voice_sustain_chop(sid: &DiagSidBundle, v: usize, hits: &mut Vec<RawDefectHit>) {
+    let sr = sid.sample_rate;
+    let n_frames = sid.total_frames;
+    let post = &sid.sid_post_solo[v];
+    let chip_idx = (v / 3) as i8;
+    let win_4ms = ((0.004 * sr as f64).round() as usize).max(32);
 
-        for p_idx in 0..num_20ms {
-            let center = (p_idx * hop20 + hop20 / 2).min(n_frames.saturating_sub(1));
-            let t10 = (p_idx * 2).min(num_hops.saturating_sub(1));
-            let snap = find_tick_snapshot(&sid.tick_snapshots, center);
+    for f in (win_4ms * 2)..(n_frames.saturating_sub(win_4ms)) {
+        if f % (win_4ms / 2).max(1) != 0 {
+            continue;
+        }
+        let Some(s_now) = find_tick_snapshot(&sid.tick_snapshots, f) else {
+            continue;
+        };
+        let Some(s_pre) = find_tick_snapshot(&sid.tick_snapshots, f - win_4ms) else {
+            continue;
+        };
+        let c = (v / 3).min(2);
+        let lv = v % 3;
+        let gate_now = (s_now.chip_regs[c][lv * 7 + 4] & 0x01) != 0;
+        let gate_pre = (s_pre.chip_regs[c][lv * 7 + 4] & 0x01) != 0;
+        if !gate_now || !gate_pre {
+            continue;
+        }
+        let pre_rms =
+            (post[(f - win_4ms)..f].iter().map(|&x| x * x).sum::<f32>() / (win_4ms as f32)).sqrt();
+        let post_rms =
+            (post[f..(f + win_4ms)].iter().map(|&x| x * x).sum::<f32>() / (win_4ms as f32)).sqrt();
+        if pre_rms > 0.015 {
+            let drop_db = 20.0 * (post_rms.max(1e-7) / pre_rms).log10();
+            if drop_db < -24.0 {
+                let (vr, fr, row) = voice_regs(Some(s_now), v);
+                hits.push(RawDefectHit {
+                    factor_code: FactorCode::SustainChop,
+                    severity: Severity::Med,
+                    fault_domain: FaultDomain::EngineTimingOrFilter,
+                    target_voice: v as i8,
+                    antagonist_voice: -1,
+                    chip_idx,
+                    start_frame: f as u64,
+                    end_frame: (f + win_4ms) as u64,
+                    row_idx: row,
+                    value: drop_db,
+                    threshold: -24.0,
+                    freq_lo_hz: 0.0,
+                    freq_hi_hz: 0.0,
+                    target_regs: vr,
+                    chip_filter_regs: fr,
+                });
+            }
+        }
+    }
+}
 
-            // Extract dominant tonal peaks from each active non-noise voice.
-            let mut voice_peaks: Vec<Vec<(f32, f32)>> = vec![Vec::new(); n_ch];
-            for v in 0..n_ch {
-                if !voice_active[v].get(t10).copied().unwrap_or(false) {
+/// Evaluates cross-voice Plomp-Levelt sensory dissonance (`DissonantClashInter`) reusing the
+/// 20 ms tonal peak lists already extracted by `analyze_psycho`.
+fn scan_inter_voice_dissonance(
+    sid: &DiagSidBundle,
+    voice_grids: &[PsychoGrid],
+    voice_active: &[Vec<bool>],
+    hop_frames: usize,
+    num_hops: usize,
+    hits: &mut Vec<RawDefectHit>,
+) {
+    let n_ch = voice_grids.len();
+    let n_frames = sid.total_frames;
+    if n_ch < 2 {
+        return;
+    }
+    let hop20 = hop_frames * 2;
+    let num_20ms = n_frames.div_ceil(hop20);
+    let max_peaks = (MAX_PEAKS_PER_FRAME / 2).min(6);
+
+    for p_idx in 0..num_20ms {
+        let t10 = (p_idx * 2).min(num_hops.saturating_sub(1));
+        let center = (t10 * hop_frames + hop_frames / 2).min(n_frames.saturating_sub(1));
+        let snap = find_tick_snapshot(&sid.tick_snapshots, center);
+
+        let mut voice_peaks: Vec<Vec<(f32, f32)>> = vec![Vec::new(); n_ch];
+        for v in 0..n_ch {
+            if !voice_active[v].get(t10).copied().unwrap_or(false) {
+                continue;
+            }
+            if let Some(s) = snap {
+                let (vr, _, _) = voice_regs(Some(s), v);
+                if (vr[4] & 0x80) != 0 && (vr[4] & 0x70) == 0 {
                     continue;
                 }
-                if let Some(s) = snap {
-                    let (vr, _, _) = voice_regs(Some(s), v);
-                    if (vr[4] & 0x80) != 0 && (vr[4] & 0x70) == 0 {
-                        continue;
-                    }
-                }
-                if voice_grids[v].is_valid_arpeggio.get(t10).copied().unwrap_or(false) {
-                    continue;
-                }
-                let src = &sid.sid_post_solo[v];
-                let half = fft_n / 2;
-                for i in 0..fft_n {
-                    let idx = (center as isize) + (i as isize) - (half as isize);
-                    in_buf[i] = if idx >= 0 && (idx as usize) < src.len() {
-                        src[idx as usize] * hann[i]
-                    } else {
-                        0.0
-                    };
-                }
-                if r2c.process(&mut in_buf, &mut spec).is_err() {
-                    continue;
-                }
-                let mut peaks = Vec::with_capacity(8);
-                let norm = 1.0 / (fft_n as f32 * 0.25);
-                let mut pm = spec[min_k - 1].norm() * norm;
-                let mut cm = spec[min_k].norm() * norm;
-                for k in min_k..max_k {
-                    let nm = spec[k + 1].norm() * norm;
-                    if cm > pm && cm >= nm && cm > 0.002 {
-                        let denom = pm - 2.0 * cm + nm;
-                        let delta = if denom.abs() > 1e-9 {
-                            (0.5 * (pm - nm) / denom).clamp(-0.5, 0.5)
-                        } else {
-                            0.0
-                        };
-                        let freq = (((k as f64) + (delta as f64)) * bin_hz) as f32;
-                        let sone = (cm / 0.01).powf(0.54);
-                        peaks.push((freq, sone));
-                    }
-                    pm = cm;
-                    cm = nm;
-                }
-                peaks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                peaks.truncate((MAX_PEAKS_PER_FRAME / 2).min(6));
+            }
+            if voice_grids[v].is_valid_arpeggio.get(t10).copied().unwrap_or(false) {
+                continue;
+            }
+            if let Some(raw_peaks) = voice_grids[v].peaks_20ms.get(p_idx) {
+                let mut peaks: Vec<(f32, f32)> = raw_peaks
+                    .iter()
+                    .filter(|p| (55.0..=5500.0).contains(&p.freq_hz))
+                    .take(max_peaks)
+                    .map(|p| (p.freq_hz, p.amp_sone))
+                    .collect();
+                peaks.truncate(max_peaks);
                 voice_peaks[v] = peaks;
             }
+        }
 
-            // Evaluate pairwise cross-voice Plomp-Levelt dissonance.
-            for v1 in 0..n_ch {
-                if voice_peaks[v1].is_empty() {
+        for v1 in 0..n_ch {
+            if voice_peaks[v1].is_empty() {
+                continue;
+            }
+            for v2 in (v1 + 1)..n_ch {
+                if voice_peaks[v2].is_empty() {
                     continue;
                 }
-                for v2 in (v1 + 1)..n_ch {
-                    if voice_peaks[v2].is_empty() {
-                        continue;
-                    }
-                    let mut diss = 0.0_f32;
-                    let mut f_lo = 0.0_f32;
-                    let mut f_hi = 0.0_f32;
-                    let mut max_p = 0.0_f32;
-                    for &(f1, a1) in &voice_peaks[v1] {
-                        for &(f2, a2) in &voice_peaks[v2] {
-                            let d = plomp_levelt_pair(f1, f2, a1, a2);
-                            diss += d;
-                            if d > max_p {
-                                max_p = d;
-                                f_lo = f1.min(f2);
-                                f_hi = f1.max(f2);
-                            }
+                let mut diss = 0.0_f32;
+                let mut f_lo = 0.0_f32;
+                let mut f_hi = 0.0_f32;
+                let mut max_p = 0.0_f32;
+                for &(f1, a1) in &voice_peaks[v1] {
+                    for &(f2, a2) in &voice_peaks[v2] {
+                        let d = plomp_levelt_pair(f1, f2, a1, a2);
+                        diss += d;
+                        if d > max_p {
+                            max_p = d;
+                            f_lo = f1.min(f2);
+                            f_hi = f1.max(f2);
                         }
                     }
-                    let a_sum = (0.5
-                        * (voice_peaks[v1].iter().map(|p| p.1).sum::<f32>()
-                            + voice_peaks[v2].iter().map(|p| p.1).sum::<f32>()))
-                        .max(1.0);
-                    let norm_d = diss / a_sum;
-                    if norm_d > 0.45 {
-                        let (vr, fr, row) = voice_regs(snap, v2);
-                        hits.push(RawDefectHit {
-                            factor_code: FactorCode::DissonantClashInter,
-                            severity: if norm_d > 0.72 {
-                                Severity::High
-                            } else {
-                                Severity::Med
-                            },
-                            fault_domain: FaultDomain::AccompanimentVoiceLeading,
-                            target_voice: v1 as i8,
-                            antagonist_voice: v2 as i8,
-                            chip_idx: (v2 / 3) as i8,
-                            start_frame: (p_idx * hop20) as u64,
-                            end_frame: ((p_idx + 1) * hop20).min(n_frames) as u64,
-                            row_idx: row,
-                            value: norm_d,
-                            threshold: 0.45,
-                            freq_lo_hz: f_lo,
-                            freq_hi_hz: f_hi,
-                            target_regs: vr,
-                            chip_filter_regs: fr,
-                        });
-                    }
+                }
+                let a_sum = (0.5
+                    * (voice_peaks[v1].iter().map(|p| p.1).sum::<f32>()
+                        + voice_peaks[v2].iter().map(|p| p.1).sum::<f32>()))
+                .max(1.0);
+                let norm_d = diss / a_sum;
+                if norm_d > 0.45 {
+                    let (vr, fr, row) = voice_regs(snap, v2);
+                    hits.push(RawDefectHit {
+                        factor_code: FactorCode::DissonantClashInter,
+                        severity: if norm_d > 0.72 {
+                            Severity::High
+                        } else {
+                            Severity::Med
+                        },
+                        fault_domain: FaultDomain::AccompanimentVoiceLeading,
+                        target_voice: v1 as i8,
+                        antagonist_voice: v2 as i8,
+                        chip_idx: (v2 / 3) as i8,
+                        start_frame: (p_idx * hop20) as u64,
+                        end_frame: ((p_idx + 1) * hop20).min(n_frames) as u64,
+                        row_idx: row,
+                        value: norm_d,
+                        threshold: 0.45,
+                        freq_lo_hz: f_lo,
+                        freq_hi_hz: f_hi,
+                        target_regs: vr,
+                        chip_filter_regs: fr,
+                    });
                 }
             }
         }
     }
+}
 
-    // 4. Inter-voice INTRUSIVE_DOMINANCE (> 58% of total loudness over >= 2.0 s when >= 2 voices active).
+/// Scans for a single voice exceeding `58%` of total sone loudness when `>= 2` voices are active.
+fn scan_intrusive_dominance(
+    sid: &DiagSidBundle,
+    voice_grids: &[PsychoGrid],
+    hop_frames: usize,
+    num_hops: usize,
+    hits: &mut Vec<RawDefectHit>,
+) {
+    let n_ch = voice_grids.len();
+    let n_frames = sid.total_frames;
     for t in 0..num_hops {
         let mut tot = 0.0_f32;
         let mut active_cnt = 0usize;
@@ -1553,6 +1443,155 @@ pub fn analyze_sng_diagnostics(
             }
         }
     }
+}
+
+/// Runs all orthogonal detectors on a full multi-tap SID `.sng` capture bundle.
+pub fn analyze_sng_diagnostics(
+    sid: &DiagSidBundle,
+    attrs: &[NativeTickAttribution],
+    total_rows: usize,
+) -> Vec<NativeDefectSpan> {
+    let sr = sid.sample_rate;
+    let n_ch = sid.num_sids * 3;
+    let n_frames = sid.total_frames;
+    if n_frames == 0 || n_ch == 0 {
+        return Vec::new();
+    }
+
+    let hop_frames = ((0.010 * sr as f64).round() as usize).max(16);
+    let num_hops = n_frames.div_ceil(hop_frames);
+    let mut hits = Vec::new();
+
+    // 1. Domain 1/3: Ungated click scan on quiescent_out and per-chip IMD residual.
+    scan_chip_quiescent_and_imd(sid, hop_frames, num_hops, &mut hits);
+
+    // 2. Per-voice PsychoGrid (computed in parallel via rayon) for voice-local + inter-voice checks.
+    let voice_grids: Vec<PsychoGrid> = (0..n_ch)
+        .into_par_iter()
+        .map(|v| analyze_psycho(&sid.sid_post_solo[v], sr))
+        .collect();
+    let mut voice_active: Vec<Vec<bool>> = Vec::with_capacity(n_ch);
+
+    for (v, grid) in voice_grids.iter().enumerate() {
+        let post = &sid.sid_post_solo[v];
+        let peak_rms = grid.frame_rms.iter().copied().fold(0.0_f32, f32::max);
+        let active: Vec<bool> = grid
+            .frame_rms
+            .iter()
+            .map(|&r| peak_rms > 1e-4 && r >= peak_rms * 0.04)
+            .collect();
+        let chip_idx = (v / 3) as i8;
+
+        scan_pitch_and_vibrato(
+            grid,
+            &active,
+            v as i8,
+            chip_idx,
+            FaultDomain::SidFontPatchDesign,
+            0.0,
+            |t| {
+                let f = t * grid.hop_frames + grid.hop_frames / 2;
+                let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
+                    return false;
+                };
+                let (vr, _, row) = voice_regs(Some(s), v);
+                let ctrl = vr[4];
+                if (ctrl & 0x80) != 0 && (ctrl & 0x70) == 0 {
+                    return true;
+                }
+                if let Some(a) = lookup_sng_attr(attrs, total_rows, v, row) {
+                    if (a.flags & DIAG_ATTR_FLAG_COMBO_DRUM) != 0 {
+                        let tick_in_row_ms = s.tick_in_row as f64 * 20.0;
+                        let combo_ms = a.combo_drum_ticks as f64 * 20.0;
+                        if tick_in_row_ms <= combo_ms {
+                            return true;
+                        }
+                    }
+                    if (a.flags & DIAG_ATTR_FLAG_INLINE_ARP) != 0 {
+                        return true;
+                    }
+                }
+                false
+            },
+            |t| {
+                let f = t * grid.hop_frames + grid.hop_frames / 2;
+                let s = find_tick_snapshot(&sid.tick_snapshots, f)?;
+                let a = lookup_sng_attr(attrs, total_rows, v, s.row_idx as i32)?;
+                if a.midi_note >= 0 {
+                    Some(a.midi_note as i32)
+                } else {
+                    None
+                }
+            },
+            |t| {
+                let f = t * grid.hop_frames + grid.hop_frames / 2;
+                voice_regs(find_tick_snapshot(&sid.tick_snapshots, f), v)
+            },
+            &mut hits,
+        );
+
+        let is_gate_transient = build_gate_transient_mask(sid, grid, v);
+        scan_spectral_and_roughness(
+            grid,
+            &active,
+            v as i8,
+            chip_idx,
+            FaultDomain::SidFontPatchDesign,
+            |t| {
+                let f = t * grid.hop_frames + grid.hop_frames / 2;
+                let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
+                    return false;
+                };
+                lookup_sng_attr(attrs, total_rows, v, s.row_idx as i32)
+                    .map(|a| (a.flags & DIAG_ATTR_FLAG_INLINE_ARP) != 0)
+                    .unwrap_or(false)
+            },
+            |t| {
+                let f = t * grid.hop_frames + grid.hop_frames / 2;
+                let Some(s) = find_tick_snapshot(&sid.tick_snapshots, f) else {
+                    return false;
+                };
+                let (vr, _, _) = voice_regs(Some(s), v);
+                (vr[4] & 0x80) != 0 && (vr[4] & 0x70) == 0
+            },
+            |t| is_gate_transient.get(t).copied().unwrap_or(false),
+            |t| {
+                let f = t * grid.hop_frames + grid.hop_frames / 2;
+                voice_regs(find_tick_snapshot(&sid.tick_snapshots, f), v)
+            },
+            &mut hits,
+        );
+
+        scan_voice_filter_collapse(sid, v, hop_frames, num_hops, &mut hits);
+        scan_voice_tick_events(sid, attrs, total_rows, v, &mut hits);
+        scan_voice_sustain_chop(sid, v, &mut hits);
+
+        scan_clicks_ungated(
+            post,
+            sr,
+            v as i8,
+            chip_idx,
+            FaultDomain::SidFontPatchDesign,
+            false,
+            |f| {
+                let s = find_tick_snapshot(&sid.tick_snapshots, f)?;
+                let (vr, fr, row) = voice_regs(Some(s), v);
+                if (vr[4] & 0x80) != 0 {
+                    return None;
+                }
+                Some((vr, fr, row))
+            },
+            &mut hits,
+        );
+
+        voice_active.push(active);
+    }
+
+    // 3. Inter-voice Plomp-Levelt clashes reusing `voice_grids[v].peaks_20ms`.
+    scan_inter_voice_dissonance(sid, &voice_grids, &voice_active, hop_frames, num_hops, &mut hits);
+
+    // 4. Inter-voice INTRUSIVE_DOMINANCE (> 58% of total loudness over >= 2.0 s).
+    scan_intrusive_dominance(sid, &voice_grids, hop_frames, num_hops, &mut hits);
 
     merge_defect_events(hits, sr, HYSTERESIS_GAP_MS, min_dur_ms_for)
 }
@@ -1560,8 +1599,8 @@ pub fn analyze_sng_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_player::{NativeTrackerPreviewInst, NativeTrackerPreviewRow, TrackerSongSlices};
     use crate::diagnostics::capture::{capture_sng_bundle, DiagCaptureConfig};
-    use crate::audio_player::{NativeTrackerPreviewInst, NativeTrackerPreviewRow};
     use crate::resid_fp::BiquadDf2T;
 
     #[test]
@@ -1750,10 +1789,18 @@ mod tests {
         rows[total_rows + 17] = NativeTrackerPreviewRow { note: 0xBE, inst: 0, cmd: 0, data: 0 };
 
         let sid = capture_sng_bundle(
-            1, &[false], 1, 0, total_rows, &row_times, &rows, &insts,
-            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows,
+                insts: &insts,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
 
         let spans = analyze_sng_diagnostics(&sid, &[], total_rows);
         let clashes: Vec<_> = spans
@@ -1793,10 +1840,21 @@ mod tests {
         rows_hp[0] = NativeTrackerPreviewRow { note: 0x60 + 36, inst: 1, cmd: 0, data: 0 };
 
         let sid_hp = capture_sng_bundle(
-            1, &[true], 1, 0, total_rows, &row_times, &rows_hp, &insts_hp,
-            &wt_l, &wt_r, &[], &[], &ft_l, &ft_r, &[], &[], false,
+            &TrackerSongSlices {
+                chip_is_6581: [true, false, false],
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_hp,
+                insts: &insts_hp,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ft_l: &ft_l,
+                ft_r: &ft_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_hp = analyze_sng_diagnostics(&sid_hp, &[], total_rows);
         assert!(
             spans_hp.iter().any(|s| s.factor_code == FactorCode::Filter6581Collapse as u16 && s.target_voice == 0),
@@ -1825,10 +1883,19 @@ mod tests {
         rows_rm[0] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 };
         rows_rm[2 * total_rows] = NativeTrackerPreviewRow { note: 0x60 + 40, inst: 2, cmd: 0, data: 0 };
         let sid_rm = capture_sng_bundle(
-            1, &[true], 1, 0, total_rows, &row_times, &rows_rm, &insts_rm,
-            &wt_rm_l, &wt_rm_r, &[], &[], &[], &[], &[], &[], false,
+            &TrackerSongSlices {
+                chip_is_6581: [true, false, false],
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_rm,
+                insts: &insts_rm,
+                wt_l: &wt_rm_l,
+                wt_r: &wt_rm_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_rm = analyze_sng_diagnostics(&sid_rm, &[], total_rows);
         assert!(
             !spans_rm.iter().any(|s| s.target_voice == 2 && (s.factor_code == FactorCode::Filter6581Collapse as u16 || s.factor_code == FactorCode::AdsrMissedAttack as u16)),
@@ -1847,10 +1914,18 @@ mod tests {
         ];
         rows_dead[0] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 };
         let sid_dead = capture_sng_bundle(
-            1, &[false], 1, 0, total_rows, &row_times, &rows_dead, &insts_dead,
-            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_dead,
+                insts: &insts_dead,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_dead = analyze_sng_diagnostics(&sid_dead, &[], total_rows);
         assert!(
             spans_dead.iter().any(|s| s.factor_code == FactorCode::AdsrMissedAttack as u16 && s.target_voice == 0),
@@ -1864,10 +1939,19 @@ mod tests {
             wt_ptr: 1, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
         }];
         let sid_nofilt = capture_sng_bundle(
-            1, &[true], 1, 0, total_rows, &row_times, &rows_hp, &insts_nofilt,
-            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &TrackerSongSlices {
+                chip_is_6581: [true, false, false],
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_hp,
+                insts: &insts_nofilt,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_nofilt = analyze_sng_diagnostics(&sid_nofilt, &[], total_rows);
         assert!(
             !spans_nofilt.iter().any(|s| s.factor_code == FactorCode::Filter6581Collapse as u16 && s.target_voice == 0),
@@ -1971,10 +2055,20 @@ mod tests {
         rows_fj[0] = NativeTrackerPreviewRow { note: 0x60 + 36, inst: 1, cmd: 0, data: 0 };
         rows_fj[3] = NativeTrackerPreviewRow { note: 0xBD, inst: 0, cmd: 0x0A, data: 4 };
         let sid_fj = capture_sng_bundle(
-            1, &[false], 1, 0, total_rows, &row_times, &rows_fj, &insts_fj,
-            &wt_l, &wt_r, &[], &[], &ft_l, &ft_r, &[], &[], false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_fj,
+                insts: &insts_fj,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ft_l: &ft_l,
+                ft_r: &ft_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_fj = analyze_sng_diagnostics(&sid_fj, &[], total_rows);
         let fj_hit = spans_fj.iter().find(|s| s.factor_code == FactorCode::FilterLeakOrJump as u16 && s.target_voice == 0)
             .expect("Mid-note $D416 jump 0x0A -> 0x04 must fire FILTER_LEAK_OR_JUMP");
@@ -1986,10 +2080,21 @@ mod tests {
         // 1b. FILTER_LEAK_OR_JUMP (6581 physics): 0x00 -> 0x01 (~220->221 Hz) does NOT fire, 0x60 -> 0x70 (510->826 Hz, ~0.70 oct) DOES fire.
         let ft_6581_small_r = [0x31_u8, 0x00, 0x00, 0x31, 0x01, 0x00];
         let sid_6581_small = capture_sng_bundle(
-            1, &[true], 1, 0, total_rows, &row_times, &rows_fj, &insts_fj,
-            &wt_l, &wt_r, &[], &[], &ft_l, &ft_6581_small_r, &[], &[], false,
+            &TrackerSongSlices {
+                chip_is_6581: [true, false, false],
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_fj,
+                insts: &insts_fj,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ft_l: &ft_l,
+                ft_r: &ft_6581_small_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_6581_small = analyze_sng_diagnostics(&sid_6581_small, &[], total_rows);
         assert!(
             !spans_6581_small.iter().any(|s| s.factor_code == FactorCode::FilterLeakOrJump as u16),
@@ -1998,10 +2103,21 @@ mod tests {
 
         let ft_6581_big_r = [0x31_u8, 0x60, 0x00, 0x31, 0x70, 0x00];
         let sid_6581_big = capture_sng_bundle(
-            1, &[true], 1, 0, total_rows, &row_times, &rows_fj, &insts_fj,
-            &wt_l, &wt_r, &[], &[], &ft_l, &ft_6581_big_r, &[], &[], false,
+            &TrackerSongSlices {
+                chip_is_6581: [true, false, false],
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_fj,
+                insts: &insts_fj,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ft_l: &ft_l,
+                ft_r: &ft_6581_big_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_6581_big = analyze_sng_diagnostics(&sid_6581_big, &[], total_rows);
         let b6581_hit = spans_6581_big.iter().find(|s| s.factor_code == FactorCode::FilterLeakOrJump as u16)
             .expect("6581 0x60 -> 0x70 (510->826 Hz, ~0.70 oct) must fire FILTER_LEAK_OR_JUMP");
@@ -2038,10 +2154,18 @@ mod tests {
             attrs_im[2 * total_rows + r].preset_id = 2;
         }
         let sid_im = capture_sng_bundle(
-            1, &[false], 1, 0, total_rows, &row_times, &rows_im, &insts_im,
-            &wt_im_l, &wt_im_r, &[], &[], &[], &[], &[], &[], false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_im,
+                insts: &insts_im,
+                wt_l: &wt_im_l,
+                wt_r: &wt_im_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_im = analyze_sng_diagnostics(&sid_im, &attrs_im, total_rows);
         let im_hit = spans_im.iter().find(|s| s.factor_code == FactorCode::IllegalModulation as u16 && s.target_voice == 0)
             .expect("RingMod on V0 next to unrelated audible V2 must fire ILLEGAL_MODULATION");
@@ -2061,10 +2185,18 @@ mod tests {
             },
         ];
         let sid_sil = capture_sng_bundle(
-            1, &[false], 1, 0, total_rows, &row_times, &rows_im, &insts_sil,
-            &wt_sil_l, &wt_sil_r, &[], &[], &[], &[], &[], &[], false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_im,
+                insts: &insts_sil,
+                wt_l: &wt_sil_l,
+                wt_r: &wt_sil_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_sil = analyze_sng_diagnostics(&sid_sil, &attrs_im, total_rows);
         assert!(
             !spans_sil.iter().any(|s| s.factor_code == FactorCode::IllegalModulation as u16),
@@ -2086,10 +2218,20 @@ mod tests {
         // 1c. FILTER_LEAK_OR_JUMP: large cutoff jump >= 2.0 oct (0x04 -> 0x14) keeps threshold == 0.35 (not mode flip!).
         let ft_big_cut_r = [0x31_u8, 0x04, 0x00, 0x31, 0x14, 0x00];
         let sid_big_cut = capture_sng_bundle(
-            1, &[false], 1, 0, total_rows, &row_times, &rows_fj, &insts_fj,
-            &wt_l, &wt_r, &[], &[], &ft_l, &ft_big_cut_r, &[], &[], false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_fj,
+                insts: &insts_fj,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ft_l: &ft_l,
+                ft_r: &ft_big_cut_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_big_cut = analyze_sng_diagnostics(&sid_big_cut, &[], total_rows);
         let bc_hit = spans_big_cut.iter().find(|s| s.factor_code == FactorCode::FilterLeakOrJump as u16)
             .expect("8580 0x04 -> 0x14 jump must fire FILTER_LEAK_OR_JUMP");
@@ -2109,10 +2251,18 @@ mod tests {
         rows_hc[0] = NativeTrackerPreviewRow { note: 0x60 + 48, inst: 1, cmd: 0, data: 0 };
         rows_hc[4] = NativeTrackerPreviewRow { note: 0xBE, inst: 0, cmd: 0, data: 0 };
         let sid_hc = capture_sng_bundle(
-            1, &[false], 1, 0, total_rows, &row_times, &rows_hc, &insts_hc,
-            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_hc,
+                insts: &insts_hc,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_hc = analyze_sng_diagnostics(&sid_hc, &[], total_rows);
         let hc_hit = spans_hc.iter().find(|s| s.factor_code == FactorCode::HardCutRelease as u16 && s.target_voice == 0)
             .expect("Sustained voice gated off with R=0 must fire HARD_CUT_RELEASE");
@@ -2126,10 +2276,18 @@ mod tests {
             wt_ptr: 1, pt_ptr: 0, ft_ptr: 0, st_ptr: 0,
         }];
         let sid_ok = capture_sng_bundle(
-            1, &[false], 1, 0, total_rows, &row_times, &rows_hc, &insts_ok,
-            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_hc,
+                insts: &insts_ok,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_ok = analyze_sng_diagnostics(&sid_ok, &[], total_rows);
         assert!(
             !spans_ok.iter().any(|s| s.factor_code == FactorCode::HardCutRelease as u16),
@@ -2140,10 +2298,18 @@ mod tests {
         let mut rows_hc_fx = rows_hc.clone();
         rows_hc_fx[4] = NativeTrackerPreviewRow { note: 0xBE, inst: 0, cmd: 0x06, data: 0x85 };
         let sid_hc_fx = capture_sng_bundle(
-            1, &[false], 1, 0, total_rows, &row_times, &rows_hc_fx, &insts_hc,
-            &wt_l, &wt_r, &[], &[], &[], &[], &[], &[], false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows_hc_fx,
+                insts: &insts_hc,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ..Default::default()
+            },
             &DiagCaptureConfig::default(),
-        ).unwrap();
+        )
+        .unwrap();
         let spans_hc_fx = analyze_sng_diagnostics(&sid_hc_fx, &[], total_rows);
         assert!(
             !spans_hc_fx.iter().any(|s| s.factor_code == FactorCode::HardCutRelease as u16),
