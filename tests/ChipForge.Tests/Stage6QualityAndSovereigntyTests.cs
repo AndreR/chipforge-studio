@@ -1179,4 +1179,52 @@ public sealed class Stage6QualityAndSovereigntyTests
         }
         Assert.All(hatPerBar, count => Assert.Equal(2, count));
     }
+
+    [Fact]
+    public void EnforceChipZeroFilterConflicts_ProtectsSustainingAndTonePortaMelodicVoices()
+    {
+        var tables = new SongTables();
+        // FT 1: LP (0x90) mask=0x01 (ch0), cutoff 0x40
+        tables.FtL.Add(0x90); tables.FtR.Add(0x11);
+        tables.FtL.Add(0x00); tables.FtR.Add(0x40);
+        tables.FtL.Add(Gt2Constants.TableEndJump); tables.FtR.Add(0x00);
+        // FT 4: HP (0xC0) mask=0x02 (ch1), cutoff 0xC0
+        tables.FtL.Add(0xC0); tables.FtR.Add(0x12);
+        tables.FtL.Add(0x00); tables.FtR.Add(0xC0);
+        tables.FtL.Add(Gt2Constants.TableEndJump); tables.FtR.Add(0x00);
+
+        var instruments = new List<InstrumentDef>
+        {
+            new() { Id = 1, Name = "MelLP", Ad = 0x09, Sr = 0xA0, FirstWave = Gt2Constants.FirstWaveTestGate, FtPtr = 1 },
+            new() { Id = 2, Name = "DrumHP", Ad = 0x06, Sr = 0x00, FirstWave = Gt2Constants.FirstWaveTestGate, FtPtr = 4, IsAutotunedPerc = true },
+            new() { Id = 3, Name = "DrumDry", Ad = 0x06, Sr = 0x00, FirstWave = Gt2Constants.FirstWaveTestGate, FtPtr = 0, IsAutotunedPerc = true },
+            new() { Id = 4, Name = "MelHP", Ad = 0x08, Sr = 0x90, FirstWave = Gt2Constants.FirstWaveTestGate, FtPtr = 4 },
+            new() { Id = 5, Name = "MelDry", Ad = 0x08, Sr = 0x90, FirstWave = Gt2Constants.FirstWaveTestGate, FtPtr = 0 },
+        };
+
+        var dryMap = new Dictionary<int, Stage3Fx.DryTwinFallback>
+        {
+            [2] = new Stage3Fx.DryTwinFallback(DryInstId: 3, FilterDeprivationCost: 0.1),
+            [4] = new Stage3Fx.DryTwinFallback(DryInstId: 5, FilterDeprivationCost: 0.1),
+        };
+
+        TrackerRow[][] chRows = [new TrackerRow[6], new TrackerRow[6], new TrackerRow[6]];
+        for (int c = 0; c < 3; c++)
+            for (int r = 0; r < 6; r++)
+                chRows[c][r] = new TrackerRow { Note = Gt2Constants.NoteRest };
+
+        // Row 0: melodic LP starts sustaining on ch0.
+        chRows[0][0] = new TrackerRow { Note = 0x70, Inst = 1 };
+        // Row 2: ch0 has TonePorta (0x03) keeping sustain alive while percussive HP drum triggers on ch1.
+        chRows[0][2] = new TrackerRow { Note = 0x72, Cmd = Gt2Constants.CmdTonePorta, Data = 0x10 };
+        chRows[1][2] = new TrackerRow { Note = 0x74, Inst = 2 };
+        // Row 4: incompatible melodic HP with dry twin triggers on ch1 while ch0 still sustains.
+        chRows[1][4] = new TrackerRow { Note = 0x76, Inst = 4 };
+
+        Stage3Fx.EnforceChipZeroFilterConflicts(chRows, 6, instruments, tables, (0, 1, 2), dryMap);
+
+        // Both conflicting intruders must degrade to their dry twins instead of hijacking ch0's sustaining LP filter.
+        Assert.Equal(3, chRows[1][2].Inst);
+        Assert.Equal(5, chRows[1][4].Inst);
+    }
 }
