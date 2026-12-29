@@ -1,5 +1,5 @@
 // Network-first app shell with offline fallback: deployments update immediately, the player still works offline.
-const CACHE_NAME = "chipforge-sng-player-v9";
+const CACHE_NAME = "chipforge-sng-player-v10";
 const APP_SHELL = [
   "./",
   "./index.html",

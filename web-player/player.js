@@ -327,9 +327,12 @@ const el = {
   selMs: $("sel-ms"),
   selStereo: $("sel-stereo"),
   tmTime: $("tm-time"),
+  tmTempoBtn: $("tm-tempo-btn"),
   tmBpm: $("tm-bpm"),
+  tmBpmUnit: $("tm-bpm-unit"),
   tmClock: $("tm-clock"),
   tmPoly: $("tm-poly"),
+  tmPeakBtn: $("tm-peak-btn"),
   tmPeak: $("tm-peak"),
   tmPeakMeter: observeCanvas($("tm-peak-meter")),
   tmRow: $("tm-row"),
@@ -415,7 +418,11 @@ let rollNotes = new Float32Array(0);
 let rollMinMidi = 36;
 let rollMaxMidi = 84;
 let rollGrid = null;
+let rollMask = null;
 let rollHeadLine = null;
+let smoothPlaySec = 0;
+let lastFrameNow = 0;
+let rollDirty = true;
 let wakeLockWanted = false;
 let wakeLockSentinel = null;
 let playing = false;
@@ -454,6 +461,7 @@ const mutedVoices = new Set();
 let soloVoice = -1;
 const chipIs6581 = [false, false, false];
 let isNtsc = false;
+let showRawTempo = false;
 let mobileTab = "mix";
 const mobileMq = window.matchMedia("(max-width: 760px)");
 const activeMobileTab = () => (mobileMq.matches ? mobileTab : null);
@@ -549,7 +557,9 @@ function outputTime() {
 function resetTimeline(sec) {
   telemetryQueue.length = 0;
   lastSec = sec;
+  smoothPlaySec = sec;
   lastT = outputTime();
+  rollDirty = true;
 }
 
 function setStatus(state, text) {
@@ -610,12 +620,14 @@ function toggleMute(v) {
   else mutedVoices.add(v);
   trackOnce("/player/event/hw_used/mute_solo");
   syncMuteUi();
+  rollDirty = true;
 }
 
 function toggleSolo(v) {
   soloVoice = soloVoice === v ? -1 : v;
   trackOnce("/player/event/hw_used/mute_solo");
   syncMuteUi();
+  rollDirty = true;
 }
 
 function loopEndRow() {
@@ -683,6 +695,34 @@ function frameHz() {
   const base = isNtsc ? 60 : 50;
   const ms = el.selMs.value === "-1" ? (currentMeta?.detectedMultispeed ?? 1) : Number(el.selMs.value);
   return ms === 0 ? base / 2 : base * ms;
+}
+
+function updateTempoDisplay() {
+  if (!currentMeta) {
+    setVfd(el.tmBpm, "---");
+    setText(el.tmBpmUnit, showRawTempo ? "TKS" : "BPM");
+    return;
+  }
+  const r = clamp(currentRow, 0, Math.max(0, rowSecs.length - 2));
+  const dt = (rowSecs[r + 1] || 0) - (rowSecs[r] || 0);
+  if (showRawTempo) {
+    const tickHz = (isNtsc ? 1022727 / 17095 : 985248 / 19656) * (() => {
+      const ms = el.selMs.value === "-1" ? (currentMeta.detectedMultispeed ?? 1) : Number(el.selMs.value);
+      return ms === 0 ? 0.5 : ms;
+    })();
+    const tks = dt > 1e-4 ? clamp(Math.round(dt * tickHz), 1, 255) : (currentMeta.initialTempoTicks || 0);
+    setVfd(el.tmBpm, tks > 0 ? String(tks) : "---");
+    setText(el.tmBpmUnit, "TKS");
+  } else {
+    const liveBpm = dt > 1e-4 ? Math.round(60 / (dt * 4)) : Math.round(currentMeta.estimatedBpm || 0);
+    setVfd(el.tmBpm, liveBpm > 0 ? String(clamp(liveBpm, 1, 999)) : "---");
+    setText(el.tmBpmUnit, "BPM");
+  }
+}
+
+function toggleTempoDisplayMode() {
+  showRawTempo = !showRawTempo;
+  updateTempoDisplay();
 }
 
 function updateHwSummary() {
@@ -799,7 +839,11 @@ function rebuildStage(numSids) {
     sBtn.onclick = () => toggleSolo(v);
     btns.append(mBtn, sBtn);
     head.append(line.canvas, btns);
-    const canvas = observeCanvas(Object.assign(document.createElement("canvas"), { className: "scope tube" }));
+    const canvas = observeCanvas(Object.assign(document.createElement("canvas"), {
+      className: "scope tube",
+      title: `Voice ${v + 1} — click: mute, Shift+click: solo`
+    }));
+    canvas.onclick = (e) => (e.shiftKey ? toggleSolo(v) : toggleMute(v));
     card.append(head, canvas);
     el.voiceGrid.append(card);
     voiceUi.push({ card, chip, line, mBtn, sBtn, canvas, color, state: { peak: 0 }, muted: false });
@@ -996,6 +1040,7 @@ function renderTelemetry(t) {
 
   setVfd(el.tmPoly, `${gated}/${t.numSids * 3}`);
   setVfd(el.tmRow, `${String(t.row).padStart(3, "0")}/${String(t.totalRows).padStart(3, "0")}`);
+  updateTempoDisplay();
 }
 
 function setRollNotes(notes) {
@@ -1036,8 +1081,14 @@ function updateRollHead() {
   ]);
 }
 
+const ROLL_WINDOW_SEC = 6.0;
+const ROLL_HEAD_FRAC = 0.35;
+
 /**
- * Desktop-parity VFD 4x3 discrete phosphor-dot Piano Roll (< 0.15 ms/frame via cached offscreen mesh + batched Path2D).
+ * Desktop-parity VFD 4x3 discrete phosphor-dot Piano Roll:
+ * - Runs at full rAF smoothness (60/120/240 FPS) with a monotonic phase-locked playhead
+ * - Continuous sub-pixel horizontal scrolling with invariant bar widths (zero +/-1 cell breathing or 4px hopping)
+ * - Cached offscreen unlit dot matrix + aperture-grille mask preserves the authentic 4x3 VFD phosphor dots
  */
 function drawPianoRoll(playSec) {
   const c = el.pianoRoll;
@@ -1055,7 +1106,7 @@ function drawPianoRoll(playSec) {
   const maxRows = Math.max(1, Math.floor(bodyH / cellH));
   const dpr = c._dpr || 1;
 
-  // Cached offscreen unlit 4x3 dot matrix (rebuilt only on resize)
+  // Cached offscreen unlit 4x3 dot matrix + dark aperture-grille overlay (rebuilt only on resize)
   const gKey = `${w}|${h}|${dpr}`;
   if (!rollGrid || rollGrid.key !== gKey) {
     const gc = document.createElement("canvas");
@@ -1073,14 +1124,28 @@ function drawPianoRoll(playSec) {
     gctx.fillStyle = "rgba(72, 108, 102, 0.15)";
     gctx.fill(mesh);
     rollGrid = { key: gKey, canvas: gc };
+
+    const mc = document.createElement("canvas");
+    mc.width = Math.round(w * dpr);
+    mc.height = Math.round(h * dpr);
+    const mctx = mc.getContext("2d");
+    mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const grille = new Path2D();
+    for (let col = 0; col <= maxCols; col++) {
+      grille.rect(padX + col * cellW, padY, 1, bodyH);
+    }
+    for (let r = 0; r <= maxRows; r++) {
+      grille.rect(padX, padY + r * cellH, bodyW, 1);
+    }
+    mctx.fillStyle = "#05090D";
+    mctx.fill(grille);
+    rollMask = { key: gKey, canvas: mc };
   }
   ctx.drawImage(rollGrid.canvas, 0, 0, w, h);
 
-  const windowSec = 6.0;
-  const headFrac = 0.35;
-  const winStart = playSec - windowSec * headFrac;
-  const winEnd = winStart + windowSec;
-  const pxPerSec = bodyW / windowSec;
+  const winStart = playSec - ROLL_WINDOW_SEC * ROLL_HEAD_FRAC;
+  const winEnd = winStart + ROLL_WINDOW_SEC;
+  const pxPerSec = bodyW / ROLL_WINDOW_SEC;
   const pitchSpan = Math.max(1, rollMaxMidi - rollMinMidi);
   const singleSid = (currentMeta?.numSids || 1) === 1;
 
@@ -1091,7 +1156,6 @@ function drawPianoRoll(playSec) {
     const hasLit = [false, false, false];
     const mask = computeMuteMask();
 
-    // Binary search for first note that could still overlap winStart (look back up to 12 s for sustained notes)
     const count = rollNotes.length >> 2;
     const searchStart = winStart - 12.0;
     let lo = 0;
@@ -1101,6 +1165,11 @@ function drawPianoRoll(playSec) {
       if (rollNotes[mid * 4] < searchStart) lo = mid + 1;
       else hi = mid;
     }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padX, padY, bodyW, bodyH);
+    ctx.clip();
 
     for (let i = lo; i < count; i++) {
       const base = i * 4;
@@ -1114,35 +1183,26 @@ function drawPianoRoll(playSec) {
       const midi = rollNotes[base + 2];
       const normY = clamp((rollMaxMidi - midi) / pitchSpan, 0, 1);
       const row = clamp(Math.floor(normY * (maxRows - 1)), 0, maxRows - 1);
-      // Compute invariant column span from note duration so bars never breathe +/-1 cell while scrolling.
-      const colsPerSec = pxPerSec / cellW;
-      const c0Raw = Math.round((s - winStart) * colsPerSec);
-      const spanCols = Math.max(1, Math.round((e - s) * colsPerSec));
-      const c1Raw = c0Raw + spanCols - 1;
-      if (c1Raw < 0 || c0Raw >= maxCols) continue;
-      const c0 = Math.max(0, c0Raw);
-      const c1 = Math.min(maxCols - 1, c1Raw);
+      const x0 = padX + (s - winStart) * pxPerSec;
+      const barW = Math.max(3, (e - s) * pxPerSec);
       const ci = singleSid ? (vIdx % 3) : (Math.floor(vIdx / 3) % 3);
       const isPlaying = playSec >= s && playSec <= e;
       const dst = isPlaying ? litPaths[ci] : dimPaths[ci];
       if (isPlaying) hasLit[ci] = true;
       else hasDim[ci] = true;
 
-      const py = padY + 1 + row * cellH;
-      for (let col = c0; col <= c1; col++) {
-        dst.rect(padX + 1 + col * cellW, py, 3, 2);
-      }
+      dst.rect(x0, padY + 1 + row * cellH, barW, 2);
     }
 
     const cols = [VFD_CYAN, VFD_AMBER, "#78FF9C"];
     for (let ci = 0; ci < 3; ci++) {
       if (hasDim[ci]) {
-        ctx.globalAlpha = 0.44;
+        ctx.globalAlpha = 0.48;
         ctx.fillStyle = cols[ci];
         ctx.fill(dimPaths[ci]);
       }
       if (hasLit[ci]) {
-        ctx.globalAlpha = 0.34;
+        ctx.globalAlpha = 0.32;
         ctx.strokeStyle = cols[ci];
         ctx.lineWidth = 2.4;
         ctx.stroke(litPaths[ci]);
@@ -1152,12 +1212,16 @@ function drawPianoRoll(playSec) {
       }
     }
     ctx.globalAlpha = 1;
+    // Apply discrete 4x3 VFD dot aperture grille cleanly over smooth-scrolling note bars
+    ctx.drawImage(rollMask.canvas, 0, 0, w, h);
+    ctx.restore();
   }
 
-  // Quantized VFD Amber playhead column
-  const pCol = clamp(Math.round((bodyW * headFrac) / cellW), 0, maxCols - 1);
+  // Crisp VFD Amber playhead line
+  const headX = padX + Math.round(bodyW * ROLL_HEAD_FRAC);
   ctx.fillStyle = "rgba(255, 170, 59, 0.88)";
-  ctx.fillRect(padX + 1 + pCol * cellW, padY, 2.5, bodyH);
+  ctx.fillRect(headX, padY, 2, bodyH);
+  rollDirty = false;
 }
 
 // ---------- Screen Wake Lock (opt-in visualizer keep-awake) ----------
@@ -1192,10 +1256,6 @@ function drawAnalyser() {
 
   drawScope(el.masterScope, anaTime, 0, n, Math.min(n, scopeView), MASTER_COLOR, masterState, false);
   drawMeter(el.masterMeter, db);
-  if (currentMeta) {
-    const rollSec = seekDragging ? Number(el.seek.value) : Math.min(durationSec(), lastSec + (playing ? clamp(outputTime() - lastT, 0, 0.1) : 0));
-    drawPianoRoll(rollSec);
-  }
 
   // Spectrum RTA: desktop-style chunky VFD segmented equalizer (55 Hz–10 kHz, Cyan -> Amber -> Red + peak-hold).
   const c = el.spectrum;
@@ -1334,18 +1394,36 @@ function setTimecode(elapsed, total) {
   ]);
 }
 
-function renderTransport(outT) {
+function renderTransport(outT, frameDt) {
   const dur = durationSec();
-  let sec = lastSec;
-  if (playing && !seekDragging) sec = Math.min(dur, lastSec + clamp(outT - lastT, 0, 0.1));
-  if (seekDragging) sec = Number(el.seek.value);
-  const frac = dur > 0 ? clamp(sec / dur, 0, 1) : 0;
+  const targetSec = seekDragging
+    ? Number(el.seek.value)
+    : playing
+      ? Math.min(dur, lastSec + clamp(outT - lastT, 0, 0.1))
+      : lastSec;
+
+  // Monotonic phase-locked playhead so the Piano Roll & playhead glide smoothly at 60/120/240 FPS without telemetry jitter.
+  if (seekDragging || !playing) {
+    smoothPlaySec = targetSec;
+  } else {
+    const predicted = Math.min(dur, smoothPlaySec + frameDt);
+    const drift = targetSec - predicted;
+    smoothPlaySec = Math.abs(drift) > 0.18 ? targetSec : clamp(predicted + drift * 0.12, 0, dur);
+  }
+
+  const frac = dur > 0 ? clamp(smoothPlaySec / dur, 0, 1) : 0;
   el.tlProgress.style.transform = `scaleX(${frac.toFixed(4)})`;
   el.tlHead.style.transform = `translateX(${(frac * timelineWidth).toFixed(1)}px)`;
-  const curStr = fmtClock(sec, true);
+  const curStr = fmtClock(smoothPlaySec, true);
   setTimecode(curStr, fmtClock(dur, true));
   setVfd(el.tmTime, curStr);
-  if (playing && !seekDragging) syncMediaSessionPosition(sec, false);
+  if (playing && !seekDragging) syncMediaSessionPosition(smoothPlaySec, false);
+
+  const mTab = activeMobileTab();
+  if ((!mTab || mTab === "mix") && (playing || rollDirty || seekDragging || el.pianoRoll._dirty)) {
+    el.pianoRoll._dirty = false;
+    drawPianoRoll(smoothPlaySec);
+  }
 }
 
 function applyTelemetry(msg) {
@@ -1388,7 +1466,11 @@ function frame(now) {
     drawAnalyser();
     if (!playing) analyserTail--;
   }
-  if (currentMeta) renderTransport(outT);
+  if (currentMeta) {
+    const frameDt = lastFrameNow ? clamp((now - lastFrameNow) / 1000, 0, 0.05) : 0;
+    renderTransport(outT, frameDt);
+  }
+  lastFrameNow = now;
   if (!fpsStamp) {
     fpsStamp = now;
   } else {
@@ -1631,7 +1713,7 @@ function handleWorkletMessage(msg) {
       setDot(el.tmAuthor, msg.meta.author || "—");
       setDot(el.tmCopy, msg.meta.copyright || "—");
       document.title = `${title} — ChipForge .sng Player`;
-      setVfd(el.tmBpm, msg.meta.estimatedBpm > 0 ? String(Math.round(msg.meta.estimatedBpm)) : "---");
+      updateTempoDisplay();
       el.selSubtune.innerHTML = "";
       for (let i = 0; i < msg.meta.subtuneCount; i++) {
         const opt = document.createElement("option");
@@ -1663,6 +1745,7 @@ function handleWorkletMessage(msg) {
       setRollNotes(msg.rollNotes);
       updateTimingUi();
       updateHwSummary();
+      updateTempoDisplay();
       needsRedraw = true;
       analyserTail = Math.max(analyserTail, 2);
       break;
@@ -2022,6 +2105,37 @@ mobileMq.addEventListener("change", () => {
   needsRedraw = true;
   analyserTail = Math.max(analyserTail, 2);
 });
+el.tmTempoBtn.onclick = toggleTempoDisplayMode;
+el.tmTempoBtn.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    toggleTempoDisplayMode();
+  }
+});
+el.tmPeakBtn.onclick = () => {
+  peakHoldDb = -120;
+  setVfd(el.tmPeak, "---.-", VFD_AMBER);
+};
+el.tmPeakBtn.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    peakHoldDb = -120;
+    setVfd(el.tmPeak, "---.-", VFD_AMBER);
+  }
+});
+el.pianoRoll.addEventListener("click", (e) => {
+  if (!currentMeta) return;
+  const r = el.pianoRoll.getBoundingClientRect();
+  const frac = clamp((e.clientX - r.left - 3) / Math.max(12, r.width - 6), 0, 1);
+  const targetSec = smoothPlaySec + (frac - ROLL_HEAD_FRAC) * ROLL_WINDOW_SEC;
+  seekRow(rowAtSec(clamp(targetSec, 0, durationSec())));
+});
+el.pianoRoll.addEventListener("wheel", (e) => {
+  if (!currentMeta) return;
+  e.preventDefault();
+  const delta = (e.deltaY > 0 ? 1 : -1) * 1.5;
+  seekRow(rowAtSec(clamp(smoothPlaySec + delta, 0, durationSec())));
+}, { passive: false });
 el.studioLink.addEventListener("click", () => trackEvent("/player/event/studio_clicked"));
 el.dspReportLink.addEventListener("click", () => trackOnce("/player/event/dsp_report_clicked"));
 el.feedbackTop.addEventListener("click", () => trackEvent("/player/event/feedback_clicked"));
