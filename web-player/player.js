@@ -1,212 +1,323 @@
-// ChipForge .sng Web Player — Main thread controller, Canvas 2D scopes, and 14-segment VFD renderer.
-const SCOPE_LEN = 128;
+// ChipForge .sng Web Player — main-thread controller, DSEG14 VFD readouts and Canvas 2D scope stage.
 const REGS_PER_CHIP = 25;
 const DEMO_URL = "./demos/chiptune_march.sng";
 const WASM_URL = "./pkg/chipforge_sng_wasm_bg.wasm";
+const PAL_CLOCK_HZ = 985248;
+const NTSC_CLOCK_HZ = 1022727;
+const SEEK_STEP_SEC = 5;
 
-// 14-segment bitmask: [A, B, C, D, E, F, G1, G2, H, I, J, K, L, M]
-// A=top, B=top-right, C=bot-right, D=bot, E=bot-left, F=top-left, G1=mid-left, G2=mid-right,
-// H=diag top-left, I=vert top-mid, J=diag top-right, K=diag bot-left, L=vert bot-mid, M=diag bot-right
-const SEG14 = {
-  " ": 0,
-  "-": (1 << 6) | (1 << 7),
-  "_": 1 << 3,
-  ".": 1 << 3,
-  "/": (1 << 9) | (1 << 10),
-  ":": (1 << 8) | (1 << 12),
-  "+": (1 << 6) | (1 << 7) | (1 << 8) | (1 << 11),
-  "0": 0x003F | (1 << 9) | (1 << 10),
-  "1": (1 << 1) | (1 << 2) | (1 << 9),
-  "2": (1 << 0) | (1 << 1) | (1 << 6) | (1 << 7) | (1 << 4) | (1 << 3),
-  "3": (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 7),
-  "4": (1 << 5) | (1 << 6) | (1 << 7) | (1 << 1) | (1 << 2),
-  "5": (1 << 0) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 2) | (1 << 3),
-  "6": (1 << 0) | (1 << 5) | (1 << 4) | (1 << 3) | (1 << 2) | (1 << 6) | (1 << 7),
-  "7": (1 << 0) | (1 << 1) | (1 << 2),
-  "8": 0x00FF,
-  "9": (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7),
-  "A": (1 << 0) | (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7),
-  "B": (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 7) | (1 << 8) | (1 << 11),
-  "C": (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5),
-  "D": (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 8) | (1 << 11),
-  "E": (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6),
-  "F": (1 << 0) | (1 << 4) | (1 << 5) | (1 << 6),
-  "G": (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7),
-  "H": (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7),
-  "I": (1 << 0) | (1 << 3) | (1 << 8) | (1 << 11),
-  "J": (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4),
-  "K": (1 << 4) | (1 << 5) | (1 << 6) | (1 << 9) | (1 << 12),
-  "L": (1 << 3) | (1 << 4) | (1 << 5),
-  "M": (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 8) | (1 << 9),
-  "N": (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 8) | (1 << 12),
-  "O": 0x003F,
-  "P": (1 << 0) | (1 << 1) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7),
-  "Q": 0x003F | (1 << 12),
-  "R": (1 << 0) | (1 << 1) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 12),
-  "S": (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7),
-  "T": (1 << 0) | (1 << 8) | (1 << 11),
-  "U": (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5),
-  "V": (1 << 4) | (1 << 5) | (1 << 9) | (1 << 10),
-  "W": (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 10) | (1 << 12),
-  "X": (1 << 8) | (1 << 9) | (1 << 10) | (1 << 12),
-  "Y": (1 << 5) | (1 << 1) | (1 << 6) | (1 << 7) | (1 << 11),
-  "Z": (1 << 0) | (1 << 3) | (1 << 9) | (1 << 10)
-};
+// Same palette as ChipForge.Gui VoiceScopeStrip.DefaultTraceColors.
+const VOICE_COLORS = [
+  "#3DD6C6", "#FF7A90", "#B6E35A",
+  "#8F8CFF", "#FFB25B", "#5CC8FF",
+  "#F07CE8", "#7BE0A0", "#FFD866"
+];
+const BUS_COLOR = "#5CC8FF";
+const MASTER_COLOR = "#F59E0B";
+const NOTE_NAMES = ["C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"];
+const WAVE_BITS = [["TRI", 0x10], ["SAW", 0x20], ["PLS", 0x40], ["NOI", 0x80], ["RNG", 0x04], ["SYN", 0x02], ["GAT", 0x01]];
+const CHIP_ADDR = [0xD400, 0xD420, 0xD440];
 
-function drawVfd14Text(canvas, text) {
-  const ctx = canvas.getContext("2d");
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = Math.max(240, canvas.clientWidth || 640);
-  const h = Math.max(36, canvas.clientHeight || 44);
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-  }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
+// ---------- small helpers ----------
+const $ = (id) => document.getElementById(id);
+const hex = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, "0");
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-  const cells = Math.min(26, Math.max(12, Math.floor(w / 24)));
-  const cw = Math.min(24, w / cells);
-  const padX = 2.5;
-  const gw = cw - padX * 2;
-  const gh = h - 10;
-  const y0 = 5;
-  const midY = y0 + gh * 0.5;
-  const midX = gw * 0.5;
+function fmtClock(sec, cs) {
+  const s = Math.max(0, sec || 0);
+  const m = Math.floor(s / 60);
+  const r = s - m * 60;
+  const whole = Math.floor(r);
+  const base = `${String(m).padStart(2, "0")}:${String(whole).padStart(2, "0")}`;
+  return cs ? `${base}.${String(Math.floor((r - whole) * 100)).padStart(2, "0")}` : base;
+}
 
-  const segCoords = [
-    [1, y0, gw - 1, y0],                    // 0 A
-    [gw, y0 + 1, gw, midY - 1],             // 1 B
-    [gw, midY + 1, gw, y0 + gh - 1],        // 2 C
-    [1, y0 + gh, gw - 1, y0 + gh],          // 3 D
-    [0, midY + 1, 0, y0 + gh - 1],          // 4 E
-    [0, y0 + 1, 0, midY - 1],               // 5 F
-    [1, midY, midX - 1, midY],              // 6 G1
-    [midX + 1, midY, gw - 1, midY],         // 7 G2
-    [2, y0 + 2, midX - 1, midY - 2],        // 8 H (tl diag) -> mapped for I/B/D/T/M/N/X
-    [gw - 2, y0 + 2, midX + 1, midY - 2],   // 9 J (tr diag)
-    [2, y0 + gh - 2, midX - 1, midY + 2],   // 10 K (bl diag)
-    [midX, midY + 2, midX, y0 + gh - 2],    // 11 L (bot vert)
-    [midX + 1, midY + 2, gw - 2, y0 + gh - 2] // 12 M (br diag)
-  ];
-  // Use clean dedicated vertical top-center segment for I/B/D/T (bit 8 reused visually when needed)
-  const cleanText = (text || "CHIPFORGE READY").toUpperCase().slice(0, cells).padEnd(cells, " ");
+/** Writes text into a DSEG14 `.vfd` element with a matching all-segments ghost layer. */
+function setVfd(node, text) {
+  const w = Number(node.dataset.w || 0);
+  let t = String(text).toUpperCase().replace(/~/g, "-");
+  if (w && t.length < w) t = t.padStart(w, " ");
+  if (node._vfd === t) return;
+  node._vfd = t;
+  // DSEG: "!" = blank cell with full digit width, "~" = all segments lit; "." and ":" are narrow.
+  node.textContent = t.replace(/ /g, "!");
+  node.dataset.ghost = t.replace(/[^.:]/g, "~");
+}
 
-  ctx.lineCap = "round";
-  ctx.lineWidth = Math.max(1.5, gw * 0.14);
+function setText(node, text) {
+  if (node._txt === text) return;
+  node._txt = text;
+  node.textContent = text;
+}
 
-  for (let i = 0; i < cells; i++) {
-    const ch = cleanText[i];
-    const mask = SEG14[ch] ?? 0;
-    const xOff = i * cw + padX;
-    const useTopVert = ch === "B" || ch === "D" || ch === "I" || ch === "T" || ch === "+";
+function noteName(freqWord, clockHz) {
+  if (!freqWord) return "---";
+  const hz = (freqWord * clockHz) / 16777216;
+  const midi = Math.round(69 + 12 * Math.log2(hz / 440));
+  if (!Number.isFinite(midi) || midi < 0) return "---";
+  const oct = clamp(Math.floor(midi / 12) - 1, 0, 9);
+  return NOTE_NAMES[midi % 12] + oct;
+}
 
-    for (let s = 0; s < segCoords.length; s++) {
-      const lit = (mask & (1 << s)) !== 0;
-      let [x1, y1, x2, y2] = segCoords[s];
-      if (s === 8 && useTopVert) {
-        x1 = midX;
-        y1 = y0 + 2;
-        x2 = midX;
-        y2 = midY - 2;
-      }
-      ctx.beginPath();
-      ctx.moveTo(xOff + x1, y1);
-      ctx.lineTo(xOff + x2, y2);
-      if (lit) {
-        ctx.strokeStyle = "#5EEAD4";
-        ctx.shadowColor = "rgba(61, 214, 198, 0.65)";
-        ctx.shadowBlur = 5;
-      } else {
-        ctx.strokeStyle = "rgba(61, 214, 198, 0.08)";
-        ctx.shadowBlur = 0;
-      }
-      ctx.stroke();
-    }
-  }
-  ctx.shadowBlur = 0;
+function fmtHz(hz) {
+  if (!(hz > 0)) return "--";
+  return hz >= 1000 ? `${(hz / 1000).toFixed(1)}KHZ` : `${Math.round(hz)}HZ`;
+}
+
+function ampToDb(a) {
+  return a > 1e-6 ? 20 * Math.log10(a) : -120;
 }
 
 // Optional GoatCounter cookieless event sender (no-op unless endpoint is configured)
 function trackEvent(path) {
   try {
-    const raw = document.getElementById("goatcounter-cfg")?.textContent || "{}";
-    const cfg = JSON.parse(raw);
-    if (!cfg.endpoint) return;
-    if (navigator.doNotTrack === "1") return;
-    const u = `${cfg.endpoint}?p=${encodeURIComponent(path)}&e=true`;
-    fetch(u, { method: "GET", mode: "no-cors", keepalive: true }).catch(() => {});
+    const cfg = JSON.parse($("goatcounter-cfg")?.textContent || "{}");
+    if (!cfg.endpoint || navigator.doNotTrack === "1") return;
+    fetch(`${cfg.endpoint}?p=${encodeURIComponent(path)}&e=true`, { method: "GET", mode: "no-cors", keepalive: true }).catch(() => {});
   } catch {
     // Analytics must never interrupt playback
   }
 }
 
-function fmtTime(sec) {
-  const s = Math.max(0, Math.floor(sec || 0));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+// ---------- canvas sizing (ResizeObserver, HiDPI) ----------
+const canvasObserver = new ResizeObserver((entries) => {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  for (const e of entries) {
+    const c = e.target;
+    const w = Math.max(1, Math.round(e.contentRect.width));
+    const h = Math.max(1, Math.round(e.contentRect.height));
+    c._w = w;
+    c._h = h;
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+    c._dpr = dpr;
+    c._dirty = true;
+  }
+  needsRedraw = true;
+});
+
+function observeCanvas(c) {
+  c._w = c.clientWidth || 1;
+  c._h = c.clientHeight || 1;
+  canvasObserver.observe(c);
+  return c;
 }
 
-function hex2(v) {
-  return (v & 0xFF).toString(16).toUpperCase().padStart(2, "0");
+function beginCanvas(c) {
+  const ctx = c.getContext("2d");
+  const dpr = c._dpr || 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, c._w, c._h);
+  return ctx;
 }
 
+// ---------- drawing primitives ----------
+/** Segmented VFD level meter (-36..0 dBFS): cyan, amber above -12 dB, red above -3 dB. */
+function drawMeter(c, db) {
+  if (!c._w) return;
+  const ctx = beginCanvas(c);
+  const w = c._w;
+  const h = c._h;
+  const segW = 4;
+  const n = Math.max(4, Math.floor((w + 1) / (segW + 1)));
+  const norm = clamp((db + 36) / 36, 0, 1);
+  const lit = Math.round(norm * n);
+  for (let i = 0; i < n; i++) {
+    const segDb = -36 + ((i + 1) / n) * 36;
+    const x = i * (segW + 1);
+    if (i < lit) {
+      ctx.fillStyle = segDb > -3 ? "#F87171" : segDb > -12 ? "#F59E0B" : "#3DD6C6";
+    } else {
+      ctx.fillStyle = "rgba(61, 214, 198, 0.08)";
+    }
+    ctx.fillRect(x, 0, segW, h);
+  }
+}
+
+/**
+ * Rising-edge triggered oscilloscope trace with soft glow and smooth auto-gain.
+ * `data[offset .. offset+len)` is chronological; the newest `view` samples after the trigger are shown.
+ */
+function drawScope(c, data, offset, len, view, color, state, muted) {
+  if (!c._w) return;
+  const ctx = beginCanvas(c);
+  const w = c._w;
+  const h = c._h;
+  const mid = h / 2;
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, Math.round(mid) + 0.5);
+  ctx.lineTo(w, Math.round(mid) + 0.5);
+  ctx.stroke();
+  if (!data || len <= 0) return;
+
+  const v = Math.min(view, len);
+  let mean = 0;
+  for (let i = 0; i < len; i++) mean += data[offset + i];
+  mean /= len;
+
+  let pk = 0;
+  for (let i = len - v; i < len; i++) pk = Math.max(pk, Math.abs(data[offset + i] - mean));
+  state.peak = Math.max(pk, (state.peak || 0) * 0.9);
+  const gain = (h * 0.42) / Math.max(state.peak, 0.05);
+
+  // Trigger: first rising crossing through the mean after the signal dipped below a hysteresis band.
+  const hyst = state.peak * 0.08;
+  let start = len - v;
+  let armed = false;
+  for (let i = 0; i <= len - v; i++) {
+    const s = data[offset + i] - mean;
+    if (s < -hyst) armed = true;
+    else if (armed && s >= 0) { start = i; break; }
+  }
+
+  const pts = Math.min(w, v);
+  ctx.beginPath();
+  for (let p = 0; p < pts; p++) {
+    const idx = offset + start + Math.floor((p / (pts - 1 || 1)) * (v - 1));
+    const x = (p / (pts - 1 || 1)) * w;
+    const y = mid - (data[idx] - mean) * gain;
+    if (p === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.lineJoin = "round";
+  ctx.globalAlpha = muted ? 0.08 : 0.22;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.globalAlpha = muted ? 0.35 : 1;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+// ---------- DOM refs ----------
 const el = {
-  status: document.getElementById("engine-status"),
-  vfdCanvas: document.getElementById("vfd-title-canvas"),
-  vfdTime: document.getElementById("vfd-time"),
-  author: document.getElementById("song-author"),
-  hwBadge: document.getElementById("song-hw-badge"),
-  copyright: document.getElementById("song-copyright"),
-  seek: document.getElementById("seek-slider"),
-  loopLabel: document.getElementById("loop-range-label"),
-  rowCounter: document.getElementById("row-counter"),
-  btnPlay: document.getElementById("btn-play"),
-  btnPlayLabel: document.getElementById("btn-play-label"),
-  btnRestart: document.getElementById("btn-restart"),
-  btnLoop: document.getElementById("btn-loop"),
-  btnLoopA: document.getElementById("btn-loop-a"),
-  btnLoopB: document.getElementById("btn-loop-b"),
-  btnLoopClr: document.getElementById("btn-loop-clr"),
-  fileInput: document.getElementById("sng-file-input"),
-  btnDemo: document.getElementById("btn-demo"),
-  dropZone: document.getElementById("drop-zone"),
-  errorBanner: document.getElementById("error-banner"),
-  selSubtune: document.getElementById("sel-subtune"),
-  btnPal: document.getElementById("btn-pal"),
-  btnNtsc: document.getElementById("btn-ntsc"),
-  selMs: document.getElementById("sel-ms"),
-  selStereo: document.getElementById("sel-stereo"),
-  chipControls: document.getElementById("chip-controls"),
-  voiceGrid: document.getElementById("voice-grid"),
-  regsGrid: document.getElementById("regs-grid"),
-  feedbackTop: document.getElementById("feedback-link-top"),
-  feedbackFooter: document.getElementById("feedback-link-footer"),
-  metricsNote: document.getElementById("metrics-note")
+  songPillTitle: $("song-pill-title"),
+  hwPillText: $("hw-pill-text"),
+  engine: $("engine-status"),
+  chipSummary: $("chip-summary"),
+  voiceChips: $("voice-chips"),
+  selSubtune: $("sel-subtune"),
+  btnPal: $("btn-pal"),
+  btnNtsc: $("btn-ntsc"),
+  selMs: $("sel-ms"),
+  selStereo: $("sel-stereo"),
+  tmTime: $("tm-time"),
+  tmBpm: $("tm-bpm"),
+  tmClock: $("tm-clock"),
+  tmPoly: $("tm-poly"),
+  tmPeak: $("tm-peak"),
+  tmPeakMeter: observeCanvas($("tm-peak-meter")),
+  tmRow: $("tm-row"),
+  tmTitle: $("tm-title"),
+  tmAuthor: $("tm-author"),
+  tmCopy: $("tm-copy"),
+  errorBanner: $("error-banner"),
+  emptyState: $("empty-state"),
+  live: $("live"),
+  chipRow: $("chip-row"),
+  voiceGrid: $("voice-grid"),
+  busGrid: $("bus-grid"),
+  masterScope: observeCanvas($("master-scope")),
+  masterMeter: observeCanvas($("master-meter")),
+  spectrum: observeCanvas($("spectrum")),
+  regs: $("regs"),
+  btnRestart: $("btn-restart"),
+  btnPlay: $("btn-play"),
+  btnPlayIcon: $("btn-play-icon"),
+  btnStop: $("btn-stop"),
+  tpDot: $("tp-dot"),
+  tpTime: $("tp-time"),
+  timeline: $("timeline"),
+  tlTicks: $("tl-ticks"),
+  tlLoop: $("tl-loop"),
+  tlProgress: $("tl-progress"),
+  tlHead: $("tl-head"),
+  seek: $("seek-slider"),
+  btnLoop: $("btn-loop"),
+  btnLoopA: $("btn-loop-a"),
+  btnLoopB: $("btn-loop-b"),
+  btnLoopClr: $("btn-loop-clr"),
+  loopLabel: $("loop-range-label"),
+  stState: $("st-state"),
+  stText: $("st-text"),
+  fileInput: $("sng-file-input"),
+  btnDemo: $("btn-demo"),
+  btnEmptyDemo: $("btn-empty-demo"),
+  dropOverlay: $("drop-overlay"),
+  feedbackTop: $("feedback-link-top"),
+  feedbackFooter: $("feedback-link-footer"),
+  metricsNote: $("metrics-note")
 };
 
+// ---------- state ----------
 let audioCtx = null;
 let workletNode = null;
+let analyser = null;
+let anaTime = null;
+let anaFreq = null;
 let wasmBytes = null;
 let initPromise = null;
+let sampleRate = 48000;
+let scopeView = 768;
+let scopeLen = 1152;
+
 let currentMeta = null;
+let rowSecs = new Float32Array([0, 0]);
 let playing = false;
 let seekDragging = false;
 let loopEnabled = true;
 let loopA = 0;
 let loopB = 0;
 let currentRow = 0;
-let mutedVoices = new Set();
+let telemetry = null;
+let telemetryDirty = false;
+let needsRedraw = true;
+let lastSec = 0;
+let lastSecStamp = 0;
+let analyserTail = 0;
+const mutedVoices = new Set();
 let soloVoice = -1;
-let chipIs6581 = [false, false, false];
+const chipIs6581 = [false, false, false];
 let isNtsc = false;
-let scopeCanvases = [];
-let regNodes = [];
+
+let voiceUi = [];
+let chipUi = [];
+let busUi = [];
+let regUi = [];
+const masterState = { peak: 0 };
+let peakHoldDb = -120;
+let spectrumBands = new Float32Array(0);
+let spectrumPeaks = new Float32Array(0);
+
+function setStatus(state, text) {
+  el.engine.dataset.state = state;
+  el.stState.dataset.state = state;
+  setText(el.stText, text);
+}
 
 function showError(msg) {
   el.errorBanner.textContent = msg;
   el.errorBanner.hidden = !msg;
+  if (msg) setStatus("error", "Error");
+}
+
+function durationSec() {
+  return rowSecs[rowSecs.length - 1] || 0;
+}
+
+function rowAtSec(t) {
+  let lo = 0;
+  let hi = Math.max(0, rowSecs.length - 2);
+  while (lo < hi) {
+    const m = (lo + hi + 1) >> 1;
+    if (rowSecs[m] <= t) lo = m;
+    else hi = m - 1;
+  }
+  return lo;
 }
 
 function computeMuteMask() {
@@ -219,212 +330,562 @@ function computeMuteMask() {
   return mask;
 }
 
-function updateLoopUI() {
+function syncMuteUi() {
+  const mask = computeMuteMask();
+  voiceUi.forEach((ui, v) => {
+    const muted = (mask & (1 << v)) !== 0;
+    ui.card.classList.toggle("muted", muted);
+    ui.mBtn.classList.toggle("active", mutedVoices.has(v));
+    ui.sBtn.classList.toggle("active", soloVoice === v);
+    ui.chip.classList.toggle("on", !muted);
+    ui.chip.classList.toggle("solo", soloVoice === v);
+    ui.muted = muted;
+  });
+  workletNode?.port.postMessage({ type: "mute", mask });
+  needsRedraw = true;
+}
+
+function toggleMute(v) {
+  if (soloVoice >= 0) soloVoice = -1;
+  if (mutedVoices.has(v)) mutedVoices.delete(v);
+  else mutedVoices.add(v);
+  syncMuteUi();
+}
+
+function toggleSolo(v) {
+  soloVoice = soloVoice === v ? -1 : v;
+  syncMuteUi();
+}
+
+function loopEndRow() {
+  const total = currentMeta?.totalRows || 0;
+  return loopB > loopA ? loopB : total;
+}
+
+function updateLoopUi() {
   el.btnLoop.classList.toggle("active", loopEnabled);
   el.btnLoop.setAttribute("aria-pressed", String(loopEnabled));
   const total = currentMeta?.totalRows || 0;
-  const end = loopB > loopA ? loopB : total;
-  el.loopLabel.textContent = loopEnabled
-    ? (loopA === 0 && end === total ? "LOOP: FULL" : `LOOP: ${loopA}..${end}`)
-    : "LOOP: OFF";
-  if (workletNode) {
-    workletNode.port.postMessage({ type: "loop", enabled: loopEnabled, startRow: loopA, endRow: end });
+  const end = loopEndRow();
+  const full = loopA === 0 && end === total;
+  el.btnLoopA.classList.toggle("active", loopEnabled && loopA > 0);
+  el.btnLoopB.classList.toggle("active", loopEnabled && end < total);
+  el.loopLabel.textContent = !loopEnabled ? "LOOP OFF" : full ? "LOOP FULL" : `ROW ${loopA}–${end}`;
+  const dur = durationSec();
+  if (loopEnabled && dur > 0) {
+    const a = (rowSecs[loopA] || 0) / dur;
+    const b = (rowSecs[Math.min(end, rowSecs.length - 1)] || dur) / dur;
+    el.tlLoop.hidden = false;
+    el.tlLoop.style.left = `${a * 100}%`;
+    el.tlLoop.style.width = `${Math.max(0, b - a) * 100}%`;
+  } else {
+    el.tlLoop.hidden = true;
   }
+  workletNode?.port.postMessage({ type: "loop", enabled: loopEnabled, startRow: loopA, endRow: end });
 }
 
-function rebuildVoiceAndChipUI(numSids) {
-  el.chipControls.innerHTML = "";
+function rebuildTicks() {
+  el.tlTicks.innerHTML = "";
+  const dur = durationSec();
+  const width = el.timeline.clientWidth;
+  if (!(dur > 0) || width < 40) return;
+  const steps = [1, 2, 5, 10, 15, 20, 30, 60, 120, 300];
+  const pxPerSec = width / dur;
+  const step = steps.find((s) => s * pxPerSec >= 52) || 600;
+  const frag = document.createDocumentFragment();
+  for (let t = 0; t <= dur - step * 0.35; t += step) {
+    const d = document.createElement("span");
+    d.className = "tl-tick";
+    d.style.left = `${(t / dur) * 100}%`;
+    d.textContent = fmtClock(t, false).replace(/^0/, "");
+    frag.append(d);
+  }
+  el.tlTicks.append(frag);
+}
+
+function updateTimingUi() {
+  const dur = durationSec();
+  el.seek.max = String(Math.max(0.01, dur));
+  rebuildTicks();
+  updateLoopUi();
+}
+
+function speedLabel() {
+  if (el.selMs.value === "-1") {
+    const ms = currentMeta?.detectedMultispeed ?? 1;
+    return ms === 0 ? "0.5X" : `${ms}X`;
+  }
+  return el.selMs.options[el.selMs.selectedIndex].text.replace("×", "X");
+}
+
+function frameHz() {
+  const base = isNtsc ? 60 : 50;
+  const ms = el.selMs.value === "-1" ? (currentMeta?.detectedMultispeed ?? 1) : Number(el.selMs.value);
+  return ms === 0 ? base / 2 : base * ms;
+}
+
+function updateHwSummary() {
+  const n = currentMeta?.numSids || 0;
+  if (!n) return;
+  const models = chipIs6581.slice(0, n).map((m) => (m ? "6581" : "8580")).join("/");
+  const s = `${n}× ${models} · ${isNtsc ? "NTSC" : "PAL"} · ${speedLabel().toLowerCase()}`;
+  setText(el.chipSummary, s);
+  setText(el.hwPillText, s);
+  setVfd(el.tmClock, `${isNtsc ? "NTSC" : "PAL"} ${speedLabel()} ${frameHz()}HZ`);
+}
+
+// ---------- dynamic UI construction ----------
+function makeSeg(labels, activeIdx, onPick) {
+  const seg = document.createElement("div");
+  seg.className = "seg";
+  const btns = labels.map((lbl, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `seg-btn${i === activeIdx ? " active" : ""}`;
+    b.textContent = lbl;
+    b.onclick = () => {
+      btns.forEach((x, j) => x.classList.toggle("active", j === i));
+      onPick(i);
+    };
+    return b;
+  });
+  seg.append(...btns);
+  return seg;
+}
+
+function makeBadge(text) {
+  const b = document.createElement("span");
+  b.className = "badge";
+  b.textContent = text;
+  return b;
+}
+
+function makeVfd(cls, w, text) {
+  const s = document.createElement("span");
+  s.className = `vfd ${cls}`;
+  s.dataset.w = String(w);
+  setVfd(s, text);
+  return s;
+}
+
+function makeTm(label, node) {
+  const wrap = document.createElement("span");
+  wrap.className = "cf";
+  const l = document.createElement("span");
+  l.className = "tm-l";
+  l.textContent = label;
+  wrap.append(l, node);
+  return wrap;
+}
+
+function rebuildStage(numSids) {
+  document.documentElement.style.setProperty("--chips", String(numSids));
+  for (const ui of [...voiceUi, ...busUi]) canvasObserver.unobserve(ui.canvas);
+  for (const ui of chipUi) canvasObserver.unobserve(ui.meter);
+
+  // Chip filter cards
+  el.chipRow.innerHTML = "";
+  chipUi = [];
   for (let c = 0; c < numSids; c++) {
-    const wrap = document.createElement("div");
-    wrap.className = "chip-toggle";
-    const addr = c === 0 ? "$D400" : c === 1 ? "$D420" : "$D440";
-    wrap.innerHTML = `<span>SID ${c + 1} (${addr})</span>`;
-    const seg = document.createElement("div");
-    seg.className = "seg-group";
-    const b8580 = document.createElement("button");
-    b8580.type = "button";
-    b8580.className = `seg-btn${chipIs6581[c] ? "" : " active"}`;
-    b8580.textContent = "8580";
-    const b6581 = document.createElement("button");
-    b6581.type = "button";
-    b6581.className = `seg-btn${chipIs6581[c] ? " active" : ""}`;
-    b6581.textContent = "6581";
-    b8580.onclick = () => {
-      chipIs6581[c] = false;
-      b8580.classList.add("active");
-      b6581.classList.remove("active");
-      workletNode?.port.postMessage({ type: "chipModel", chipIdx: c, is6581: false });
-    };
-    b6581.onclick = () => {
-      chipIs6581[c] = true;
-      b6581.classList.add("active");
-      b8580.classList.remove("active");
-      workletNode?.port.postMessage({ type: "chipModel", chipIdx: c, is6581: true });
-    };
-    seg.append(b8580, b6581);
-    wrap.append(seg);
-    el.chipControls.append(wrap);
+    const card = document.createElement("div");
+    card.className = "panel chip-card";
+    const top = document.createElement("div");
+    top.className = "chip-top";
+    const title = document.createElement("span");
+    title.className = "vfd-title";
+    title.textContent = `SID${c + 1}`;
+    const seg = makeSeg(["8580", "6581"], chipIs6581[c] ? 1 : 0, (i) => {
+      chipIs6581[c] = i === 1;
+      workletNode?.port.postMessage({ type: "chipModel", chipIdx: c, is6581: chipIs6581[c] });
+      updateHwSummary();
+    });
+    seg.setAttribute("aria-label", `SID ${c + 1} chip model`);
+    const addr = document.createElement("span");
+    addr.className = "chip-addr";
+    addr.textContent = `$${hex(CHIP_ADDR[c], 4)}`;
+    const filter = makeVfd("chip-filter", 0, "FILTER BYPASS");
+    top.append(title, seg, addr, filter);
+
+    const fields = document.createElement("div");
+    fields.className = "chip-fields";
+    const cut = makeVfd("", 3, "000");
+    const res = makeVfd("", 1, "0");
+    const vol = makeVfd("", 1, "0");
+    const modeBadges = ["LP", "BP", "HP"].map(makeBadge);
+    const routeBadges = ["V1", "V2", "V3", "EXT"].map(makeBadge);
+    const off3 = makeBadge("3OFF");
+    const modeWrap = document.createElement("span");
+    modeWrap.className = "cf-badges";
+    modeWrap.append(...modeBadges, off3);
+    const routeWrap = document.createElement("span");
+    routeWrap.className = "cf-badges";
+    routeWrap.append(...routeBadges);
+    fields.append(makeTm("Cut", cut), makeTm("Res", res), makeTm("Vol", vol), makeTm("Mode", modeWrap), makeTm("Route", routeWrap));
+
+    const meterRow = document.createElement("div");
+    meterRow.className = "chip-meter-row";
+    const ml = document.createElement("span");
+    ml.className = "tm-l";
+    ml.textContent = "Chip bus out (post-flt)";
+    const meter = observeCanvas(Object.assign(document.createElement("canvas"), { className: "meter chip-meter" }));
+    meterRow.append(ml, meter);
+
+    card.append(top, fields, meterRow);
+    el.chipRow.append(card);
+    chipUi.push({ filter, cut, res, vol, modeBadges, routeBadges, off3, meter });
   }
 
+  // Voice chips + scope cards
+  el.voiceChips.innerHTML = "";
   el.voiceGrid.innerHTML = "";
-  scopeCanvases = [];
+  voiceUi = [];
   for (let v = 0; v < numSids * 3; v++) {
-    const chipIdx = Math.floor(v / 3) + 1;
-    const chInChip = (v % 3) + 1;
+    const color = VOICE_COLORS[v % VOICE_COLORS.length];
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "vchip on";
+    chip.style.setProperty("--vc", color);
+    chip.textContent = `V${v + 1}`;
+    chip.title = `Voice ${v + 1} (SID ${Math.floor(v / 3) + 1}) — click: mute, Shift+click: solo`;
+    chip.onclick = (e) => (e.shiftKey ? toggleSolo(v) : toggleMute(v));
+    el.voiceChips.append(chip);
+
     const card = document.createElement("div");
     card.className = "voice-card";
+    card.style.setProperty("--vc", color);
     const head = document.createElement("div");
     head.className = "voice-head";
+    const badge = document.createElement("span");
+    badge.className = "v-badge";
+    badge.textContent = `V${v + 1}`;
+    const note = makeVfd("v-note", 3, "---");
+    const insL = document.createElement("span");
+    insL.className = "v-ins-l";
+    insL.textContent = "INS";
+    const ins = makeVfd("v-ins", 2, "--");
     const name = document.createElement("span");
-    name.className = "voice-name";
-    name.textContent = `S${chipIdx}·V${chInChip}`;
-    const btns = document.createElement("div");
-    btns.className = "voice-btns";
-    const mBtn = document.createElement("button");
-    mBtn.type = "button";
-    mBtn.textContent = "M";
-    mBtn.title = "Mute voice";
-    const sBtn = document.createElement("button");
-    sBtn.type = "button";
-    sBtn.textContent = "S";
-    sBtn.title = "Solo voice";
-
-    const syncButtons = () => {
-      const mask = computeMuteMask();
-      const cards = el.voiceGrid.children;
-      for (let i = 0; i < cards.length; i++) {
-        const isMuted = (mask & (1 << i)) !== 0;
-        cards[i].classList.toggle("muted", isMuted);
-        cards[i].querySelector(".m-btn").classList.toggle("active", mutedVoices.has(i));
-        cards[i].querySelector(".s-btn").classList.toggle("active", soloVoice === i);
-      }
-      workletNode?.port.postMessage({ type: "mute", mask });
-    };
-
-    mBtn.className = "m-btn";
-    sBtn.className = "s-btn";
-    mBtn.onclick = () => {
-      if (mutedVoices.has(v)) mutedVoices.delete(v);
-      else mutedVoices.add(v);
-      syncButtons();
-    };
-    sBtn.onclick = () => {
-      soloVoice = soloVoice === v ? -1 : v;
-      syncButtons();
-    };
+    name.className = "v-name";
+    const waves = document.createElement("span");
+    waves.className = "v-waves";
+    const waveBadges = WAVE_BITS.map(([lbl]) => makeBadge(lbl));
+    // Ring/sync badges are secondary detail and collapse on narrow screens.
+    waveBadges[4].classList.add("wb-x");
+    waveBadges[5].classList.add("wb-x");
+    waves.append(...waveBadges);
+    const btns = document.createElement("span");
+    btns.className = "v-btns";
+    const mBtn = Object.assign(document.createElement("button"), { type: "button", className: "m-btn", textContent: "M", title: "Mute voice" });
+    const sBtn = Object.assign(document.createElement("button"), { type: "button", className: "s-btn", textContent: "S", title: "Solo voice" });
+    mBtn.onclick = () => toggleMute(v);
+    sBtn.onclick = () => toggleSolo(v);
     btns.append(mBtn, sBtn);
-    head.append(name, btns);
-
-    const canvas = document.createElement("canvas");
-    canvas.className = "scope-canvas";
-    canvas.width = 256;
-    canvas.height = 48;
+    head.append(badge, note, insL, ins, name, waves, btns);
+    const canvas = observeCanvas(Object.assign(document.createElement("canvas"), { className: "scope" }));
     card.append(head, canvas);
     el.voiceGrid.append(card);
-    scopeCanvases.push(canvas);
+    voiceUi.push({ card, chip, note, ins, name, waveBadges, mBtn, sBtn, canvas, color, state: { peak: 0 }, muted: false });
   }
 
-  el.regsGrid.innerHTML = "";
-  regNodes = [];
+  // Chip bus scopes
+  el.busGrid.innerHTML = "";
+  busUi = [];
   for (let c = 0; c < numSids; c++) {
-    const baseAddr = c === 0 ? 0xD400 : c === 1 ? 0xD420 : 0xD440;
+    const panel = document.createElement("div");
+    panel.className = "panel scope-panel bus-card";
+    const head = document.createElement("div");
+    head.className = "panel-head";
+    const t = document.createElement("span");
+    t.className = "vfd-title";
+    t.textContent = `SID ${c + 1} BUS`;
+    const pf = makeBadge("POST-FLT");
+    pf.classList.add("amber-on");
+    const meter = observeCanvas(Object.assign(document.createElement("canvas"), { className: "meter" }));
+    meter.style.width = "96px";
+    meter.style.height = "10px";
+    head.append(t, pf, meter);
+    const canvas = observeCanvas(Object.assign(document.createElement("canvas"), { className: "scope" }));
+    panel.append(head, canvas);
+    el.busGrid.append(panel);
+    busUi.push({ canvas, meter, state: { peak: 0 } });
+  }
+
+  // Register map
+  el.regs.innerHTML = "";
+  regUi = [];
+  for (let c = 0; c < numSids; c++) {
     const box = document.createElement("div");
-    box.className = "reg-chip-box";
-    box.innerHTML = `<div class="reg-chip-title">SID ${c + 1} ($${baseAddr.toString(16).toUpperCase()})</div>`;
-    const rows = [];
-    const labels = [
-      `V1 $${(baseAddr).toString(16).toUpperCase()}`,
-      `V2 $${(baseAddr + 7).toString(16).toUpperCase()}`,
-      `V3 $${(baseAddr + 14).toString(16).toUpperCase()}`,
-      `FLT $${(baseAddr + 21).toString(16).toUpperCase()}`
-    ];
-    for (const lbl of labels) {
-      const r = document.createElement("div");
-      r.className = "reg-row";
+    box.className = "reg-chip";
+    const lines = [];
+    for (let v = 0; v < 3; v++) {
+      const line = document.createElement("div");
+      line.className = "reg-line";
       const addr = document.createElement("span");
       addr.className = "reg-addr";
-      addr.textContent = lbl;
-      const vals = document.createElement("span");
-      vals.className = "reg-vals";
-      vals.textContent = "--";
-      r.append(addr, vals);
-      box.append(r);
-      rows.push(vals);
-    }
-    el.regsGrid.append(box);
-    regNodes.push(rows);
-  }
-}
-
-function drawScopes(scopes, numSids) {
-  const numVoices = numSids * 3;
-  for (let v = 0; v < numVoices && v < scopeCanvases.length; v++) {
-    const canvas = scopeCanvases[v];
-    const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
-
-    ctx.strokeStyle = "rgba(61, 214, 198, 0.14)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, h / 2);
-    ctx.lineTo(w, h / 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = "#5EEAD4";
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    const base = v * SCOPE_LEN;
-    for (let i = 0; i < SCOPE_LEN; i++) {
-      const x = (i / (SCOPE_LEN - 1)) * w;
-      const y = h / 2 - scopes[base + i] * (h * 0.44);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-}
-
-function drawRegisters(regs, numSids) {
-  for (let c = 0; c < numSids && c < regNodes.length; c++) {
-    const off = c * REGS_PER_CHIP;
-    const rowVals = (start, len) => {
-      let s = "";
-      for (let i = 0; i < len; i++) {
-        if (i) s += " ";
-        s += hex2(regs[off + start + i]);
+      addr.textContent = `$${hex(CHIP_ADDR[c] + v * 7, 4)}`;
+      const vl = document.createElement("span");
+      vl.className = "reg-k";
+      vl.style.color = VOICE_COLORS[(c * 3 + v) % VOICE_COLORS.length];
+      vl.textContent = `V${c * 3 + v + 1}`;
+      const vals = {};
+      line.append(addr, vl);
+      for (const k of ["F", "PW", "CT", "AD", "SR"]) {
+        const kk = document.createElement("span");
+        kk.className = "reg-k";
+        kk.textContent = k;
+        const vv = document.createElement("span");
+        vv.className = "reg-v";
+        vv.textContent = "--";
+        vals[k] = vv;
+        line.append(kk, vv);
       }
-      return s;
-    };
-    regNodes[c][0].textContent = rowVals(0, 7);
-    regNodes[c][1].textContent = rowVals(7, 7);
-    regNodes[c][2].textContent = rowVals(14, 7);
-    regNodes[c][3].textContent = rowVals(21, 4);
+      box.append(line);
+      lines.push(vals);
+    }
+    const fl = document.createElement("div");
+    fl.className = "reg-line";
+    const faddr = document.createElement("span");
+    faddr.className = "reg-addr";
+    faddr.textContent = `$${hex(CHIP_ADDR[c] + 21, 4)}`;
+    const flt = {};
+    fl.append(faddr);
+    for (const k of ["FC", "RES", "RT", "MV"]) {
+      const kk = document.createElement("span");
+      kk.className = "reg-k";
+      kk.textContent = k;
+      const vv = document.createElement("span");
+      vv.className = "reg-v";
+      vv.textContent = "--";
+      flt[k] = vv;
+      fl.append(kk, vv);
+    }
+    box.append(fl);
+    el.regs.append(box);
+    regUi.push({ lines, flt });
   }
+
+  syncMuteUi();
+  updateHwSummary();
+}
+
+// ---------- telemetry rendering ----------
+function filterLabel(modeBits, route) {
+  if (!(route & 0x0F) || !(modeBits & 0x70)) return "FILTER BYPASS";
+  const lp = modeBits & 0x10;
+  const bp = modeBits & 0x20;
+  const hp = modeBits & 0x40;
+  if (lp && hp && !bp) return "NOTCH";
+  if (lp && bp && hp) return "ALLPASS";
+  if (lp && bp) return "LP+BP";
+  if (bp && hp) return "BP+HP";
+  return lp ? "LOWPASS" : bp ? "BANDPASS" : "HIGHPASS";
+}
+
+function renderTelemetry(t) {
+  const clockHz = isNtsc ? NTSC_CLOCK_HZ : PAL_CLOCK_HZ;
+  const regs = t.regs;
+  const len = scopeLen;
+  let gated = 0;
+
+  for (let v = 0; v < voiceUi.length && v < t.numSids * 3; v++) {
+    const ui = voiceUi[v];
+    const o = Math.floor(v / 3) * REGS_PER_CHIP + (v % 3) * 7;
+    const freq = regs[o] | (regs[o + 1] << 8);
+    const ctrl = regs[o + 4];
+    const gate = (ctrl & 1) !== 0;
+    if (gate) gated++;
+    setVfd(ui.note, noteName(freq, clockHz));
+    ui.note.classList.toggle("dim", !gate);
+    const ins = t.insts[v];
+    setVfd(ui.ins, ins ? hex(ins, 2) : "--");
+    setText(ui.name, ins ? currentMeta?.instruments?.[ins - 1] || "" : "");
+    for (let b = 0; b < WAVE_BITS.length; b++) {
+      const on = (ctrl & WAVE_BITS[b][1]) !== 0;
+      if (ui.waveBadges[b]._on !== on) {
+        ui.waveBadges[b]._on = on;
+        ui.waveBadges[b].classList.toggle("on", on);
+      }
+    }
+    drawScope(ui.canvas, t.scopes, v * len, len, scopeView, ui.color, ui.state, ui.muted);
+  }
+
+  for (let c = 0; c < chipUi.length && c < t.numSids; c++) {
+    const ui = chipUi[c];
+    const o = c * REGS_PER_CHIP;
+    const fc = (regs[o + 21] & 7) | (regs[o + 22] << 3);
+    const resRoute = regs[o + 23];
+    const modeVol = regs[o + 24];
+    const label = filterLabel(modeVol, resRoute);
+    setVfd(ui.filter, label === "FILTER BYPASS" ? label : `${label} ~${fmtHz(t.cutoffHz[c])}`);
+    setVfd(ui.cut, hex(fc, 3));
+    setVfd(ui.res, hex(resRoute >> 4, 1));
+    setVfd(ui.vol, hex(modeVol & 15, 1));
+    [0x10, 0x20, 0x40].forEach((bit, i) => ui.modeBadges[i].classList.toggle("on", (modeVol & bit) !== 0));
+    ui.off3.classList.toggle("on", (modeVol & 0x80) !== 0);
+    [1, 2, 4, 8].forEach((bit, i) => ui.routeBadges[i].classList.toggle("on", (resRoute & bit) !== 0));
+
+    // Bus level: peak of the most recent ~1/30 s of post-filter chip output.
+    const recent = Math.min(len, Math.round(sampleRate / 30));
+    let pk = 0;
+    for (let i = len - recent; i < len; i++) pk = Math.max(pk, Math.abs(t.buses[c * len + i]));
+    const db = ampToDb(pk);
+    drawMeter(ui.meter, db);
+    drawMeter(busUi[c].meter, db);
+    drawScope(busUi[c].canvas, t.buses, c * len, len, scopeView, BUS_COLOR, busUi[c].state, false);
+  }
+
+  for (let c = 0; c < regUi.length && c < t.numSids; c++) {
+    const o = c * REGS_PER_CHIP;
+    for (let v = 0; v < 3; v++) {
+      const r = o + v * 7;
+      const L = regUi[c].lines[v];
+      setText(L.F, hex(regs[r] | (regs[r + 1] << 8), 4));
+      setText(L.PW, hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3));
+      setText(L.CT, hex(regs[r + 4], 2));
+      setText(L.AD, hex(regs[r + 5], 2));
+      setText(L.SR, hex(regs[r + 6], 2));
+    }
+    const F = regUi[c].flt;
+    setText(F.FC, hex((regs[o + 21] & 7) | (regs[o + 22] << 3), 3));
+    setText(F.RES, hex(regs[o + 23] >> 4, 1));
+    setText(F.RT, hex(regs[o + 23] & 15, 1));
+    setText(F.MV, hex(regs[o + 24], 2));
+  }
+
+  setVfd(el.tmPoly, `${gated}/${t.numSids * 3}`);
+  setVfd(el.tmRow, `${String(t.row).padStart(3, "0")}/${String(t.totalRows).padStart(3, "0")}`);
+}
+
+function drawAnalyser() {
+  if (!analyser) return;
+  analyser.getFloatTimeDomainData(anaTime);
+  const n = anaTime.length;
+  let pk = 0;
+  for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(anaTime[i]));
+  drawScope(el.masterScope, anaTime, 0, n, Math.min(n, scopeView), MASTER_COLOR, masterState, false);
+  const db = ampToDb(pk);
+  drawMeter(el.masterMeter, db);
+  drawMeter(el.tmPeakMeter, db);
+  peakHoldDb = Math.max(db, peakHoldDb - 0.6);
+  setVfd(el.tmPeak, peakHoldDb <= -99 ? "---.-" : peakHoldDb.toFixed(1));
+
+  // Spectrum RTA: log-spaced bands 40 Hz–16 kHz, segmented VFD bars with amber peak-hold caps.
+  const c = el.spectrum;
+  if (!c._w) return;
+  analyser.getFloatFrequencyData(anaFreq);
+  const ctx = beginCanvas(c);
+  const w = c._w;
+  const h = c._h - 12;
+  const bands = clamp(Math.floor(w / 10), 16, 64);
+  if (spectrumBands.length !== bands) {
+    spectrumBands = new Float32Array(bands);
+    spectrumPeaks = new Float32Array(bands);
+  }
+  const binHz = sampleRate / analyser.fftSize;
+  const fMin = 40;
+  const fMax = Math.min(16000, sampleRate / 2);
+  const ratio = Math.log(fMax / fMin);
+  const segH = 3;
+  const segs = Math.max(4, Math.floor(h / (segH + 1)));
+  const bw = w / bands;
+  for (let b = 0; b < bands; b++) {
+    const f0 = fMin * Math.exp((ratio * b) / bands);
+    const f1 = fMin * Math.exp((ratio * (b + 1)) / bands);
+    const i0 = Math.max(1, Math.floor(f0 / binHz));
+    const i1 = Math.max(i0, Math.min(anaFreq.length - 1, Math.ceil(f1 / binHz)));
+    let m = -140;
+    for (let i = i0; i <= i1; i++) m = Math.max(m, anaFreq[i]);
+    const norm = clamp((m + 90) / 80, 0, 1);
+    spectrumBands[b] = Math.max(norm, spectrumBands[b] - 0.035);
+    spectrumPeaks[b] = Math.max(spectrumBands[b], spectrumPeaks[b] - 0.008);
+    const lit = Math.round(spectrumBands[b] * segs);
+    const peakSeg = Math.min(segs - 1, Math.round(spectrumPeaks[b] * segs));
+    const x = Math.floor(b * bw) + 1;
+    const wBar = Math.max(1, Math.floor(bw) - 2);
+    for (let s = 0; s < segs; s++) {
+      const y = h - (s + 1) * (segH + 1);
+      if (s < lit) ctx.fillStyle = "#3DD6C6";
+      else if (s === peakSeg && peakSeg > 0) ctx.fillStyle = "#F59E0B";
+      else ctx.fillStyle = "rgba(61, 214, 198, 0.06)";
+      ctx.fillRect(x, y, wBar, segH);
+    }
+  }
+  ctx.fillStyle = "#5F6878";
+  ctx.font = "9px Cascadia Mono, Consolas, monospace";
+  ctx.textBaseline = "bottom";
+  for (const [f, lbl] of [[100, "100HZ"], [1000, "1KHZ"], [10000, "10KHZ"]]) {
+    if (f > fMax) continue;
+    const x = (Math.log(f / fMin) / ratio) * w;
+    ctx.fillText(lbl, Math.min(w - 32, x), c._h);
+  }
+}
+
+function renderTransport(now) {
+  const dur = durationSec();
+  let sec = lastSec;
+  if (playing && !seekDragging) sec = Math.min(dur, lastSec + Math.min(0.08, (now - lastSecStamp) / 1000));
+  if (seekDragging) sec = Number(el.seek.value);
+  const frac = dur > 0 ? clamp(sec / dur, 0, 1) : 0;
+  el.tlProgress.style.width = `${frac * 100}%`;
+  el.tlHead.style.left = `${frac * 100}%`;
+  if (!seekDragging) el.seek.value = String(sec);
+  setVfd(el.tpTime, `${fmtClock(sec, true)}/${fmtClock(dur, true)}`);
+  setVfd(el.tmTime, fmtClock(sec, true));
+}
+
+function frame(now) {
+  if (telemetryDirty && telemetry) {
+    telemetryDirty = false;
+    renderTelemetry(telemetry);
+    needsRedraw = false;
+  } else if (needsRedraw && telemetry) {
+    renderTelemetry(telemetry);
+    needsRedraw = false;
+  }
+  if (analyser && (playing || analyserTail > 0)) {
+    drawAnalyser();
+    if (!playing) analyserTail--;
+  }
+  if (currentMeta) renderTransport(now);
+  requestAnimationFrame(frame);
+}
+
+// ---------- worklet messages ----------
+function applyPlayingUi() {
+  el.btnPlayIcon.innerHTML = `<use href="#i-${playing ? "pause" : "play"}"/>`;
+  el.btnPlay.title = playing ? "Pause (Space)" : "Play (Space)";
+  el.tpDot.classList.toggle("live", playing);
+  if (playing) analyserTail = 30;
+  if (currentMeta && el.engine.dataset.state !== "error") setStatus(playing ? "ok" : "idle", playing ? "Playing" : "Paused");
 }
 
 function handleWorkletMessage(msg) {
   switch (msg.type) {
     case "ready":
-      el.status.textContent = "reSID-fp Ready";
-      el.btnPlay.disabled = false;
-      el.btnRestart.disabled = false;
+      sampleRate = msg.sampleRate;
+      scopeView = msg.scopeView;
+      scopeLen = msg.scopeLen;
       break;
-    case "loaded":
+    case "loaded": {
+      const firstLoad = !currentMeta;
       currentMeta = msg.meta;
+      rowSecs = msg.rowSecs;
       playing = msg.playing;
       loopA = msg.meta.loopRow || 0;
       loopB = msg.meta.totalRows || 0;
       isNtsc = Boolean(msg.meta.isNtsc);
       mutedVoices.clear();
       soloVoice = -1;
+      lastSec = 0;
       el.btnPal.classList.toggle("active", !isNtsc);
       el.btnNtsc.classList.toggle("active", isNtsc);
-      el.author.textContent = msg.meta.author || "UNKNOWN AUTHOR";
-      el.copyright.textContent = msg.meta.copyright || "";
-      el.seek.max = String(Math.max(1, msg.meta.totalRows - 1));
-      el.seek.value = "0";
+      const title = msg.meta.title || "Imported SNG";
+      setText(el.songPillTitle, title);
+      el.songPillTitle.parentElement.title = title;
+      setText(el.tmTitle, title);
+      setText(el.tmAuthor, msg.meta.author || "—");
+      setText(el.tmCopy, msg.meta.copyright || "—");
+      document.title = `${title} — ChipForge .sng Player`;
+      setVfd(el.tmBpm, msg.meta.estimatedBpm > 0 ? String(Math.round(msg.meta.estimatedBpm)) : "---");
       el.selSubtune.innerHTML = "";
       for (let i = 0; i < msg.meta.subtuneCount; i++) {
         const opt = document.createElement("option");
@@ -434,28 +895,32 @@ function handleWorkletMessage(msg) {
         el.selSubtune.append(opt);
       }
       el.selSubtune.disabled = msg.meta.subtuneCount <= 1;
-      el.btnPlayLabel.textContent = playing ? "Pause" : "Play";
-      drawVfd14Text(el.vfdCanvas, msg.meta.title || "IMPORTED SNG");
-      rebuildVoiceAndChipUI(msg.meta.numSids);
-      updateLoopUI();
+      el.btnRestart.disabled = false;
+      el.btnStop.disabled = false;
+      el.emptyState.hidden = true;
+      el.live.hidden = false;
+      rebuildStage(msg.meta.numSids);
+      updateTimingUi();
       showError("");
+      applyPlayingUi();
+      if (firstLoad) requestAnimationFrame(rebuildTicks);
       break;
-    case "duration":
-      if (currentMeta) currentMeta.durationSec = msg.durationSec;
+    }
+    case "timing":
+      rowSecs = msg.rowSecs;
+      updateTimingUi();
+      updateHwSummary();
       break;
     case "telemetry":
-      playing = msg.playing;
+      if (playing !== msg.playing) {
+        playing = msg.playing;
+        applyPlayingUi();
+      }
       currentRow = msg.row;
-      el.btnPlayLabel.textContent = playing ? "Pause" : "Play";
-      el.vfdTime.textContent = `${fmtTime(msg.sec)} / ${fmtTime(msg.durationSec)}`;
-      el.rowCounter.textContent = `ROW ${String(msg.row).padStart(3, "0")} / ${String(msg.totalRows).padStart(3, "0")}`;
-      if (!seekDragging) el.seek.value = String(msg.row);
-      const speedLabel = el.selMs.value === "-1"
-        ? `${currentMeta?.detectedMultispeed ?? 1}x`
-        : el.selMs.options[el.selMs.selectedIndex].text;
-      el.hwBadge.textContent = `${msg.numSids} SID · ${isNtsc ? "NTSC" : "PAL"} · ${speedLabel}`;
-      drawScopes(msg.scopes, msg.numSids);
-      drawRegisters(msg.regs, msg.numSids);
+      lastSec = msg.sec;
+      lastSecStamp = performance.now();
+      telemetry = msg;
+      telemetryDirty = true;
       break;
     case "error":
       showError(msg.message);
@@ -466,23 +931,29 @@ function handleWorkletMessage(msg) {
 async function ensureAudioReady() {
   if (initPromise) return initPromise;
   initPromise = (async () => {
+    setStatus("busy", "Loading reSID-fp WASM…");
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    audioCtx = new AudioCtx();
+    audioCtx = new AudioCtx({ latencyHint: "playback" });
     await audioCtx.audioWorklet.addModule("./worklet.js");
     workletNode = new AudioWorkletNode(audioCtx, "chipforge-sng-processor", {
       numberOfInputs: 0,
       numberOfOutputs: 1,
       outputChannelCount: [2]
     });
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 4096;
+    analyser.smoothingTimeConstant = 0.55;
+    anaTime = new Float32Array(analyser.fftSize);
+    anaFreq = new Float32Array(analyser.frequencyBinCount);
     const readyPromise = new Promise((resolve, reject) => {
-      const prev = handleWorkletMessage;
       workletNode.port.onmessage = (ev) => {
         if (ev.data?.type === "ready") resolve();
         if (ev.data?.type === "error") reject(new Error(ev.data.message));
-        prev(ev.data);
+        handleWorkletMessage(ev.data);
       };
     });
     workletNode.connect(audioCtx.destination);
+    workletNode.connect(analyser);
     if (!wasmBytes) {
       const resp = await fetch(WASM_URL);
       if (!resp.ok) throw new Error(`Failed to fetch WASM (${resp.status})`);
@@ -491,12 +962,12 @@ async function ensureAudioReady() {
     workletNode.port.postMessage({ type: "init", wasmBytes: wasmBytes.slice(0) });
     await readyPromise;
     workletNode.port.onmessage = (ev) => handleWorkletMessage(ev.data);
+    setStatus("idle", "Engine ready");
   })();
   try {
     await initPromise;
   } catch (err) {
     initPromise = null;
-    el.status.textContent = "WASM Error";
     showError(String(err));
     throw err;
   }
@@ -505,24 +976,38 @@ async function ensureAudioReady() {
 async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload) {
   await ensureAudioReady();
   if (audioCtx.state === "suspended") await audioCtx.resume();
-  workletNode.port.postMessage({
-    type: "load",
-    bytes: arrayBuffer,
-    subtune: 0,
-    autoPlay
-  });
+  setStatus("busy", "Parsing .sng…");
+  workletNode.port.postMessage({ type: "load", bytes: arrayBuffer, subtune: 0, autoPlay });
   if (isLocalUpload) trackEvent("/player/event/sng_loaded_local");
 }
 
-async function loadDemo(autoPlay = false) {
-  const resp = await fetch(DEMO_URL);
-  if (!resp.ok) throw new Error(`Demo track not found (${resp.status})`);
-  const buf = await resp.arrayBuffer();
-  await loadSngBuffer(buf, autoPlay, false);
+async function loadDemo(autoPlay = true) {
+  try {
+    await ensureAudioReady();
+    setStatus("busy", "Loading demo…");
+    const resp = await fetch(DEMO_URL);
+    if (!resp.ok) throw new Error(`Demo track not found (${resp.status})`);
+    await loadSngBuffer(await resp.arrayBuffer(), autoPlay, false);
+  } catch (e) {
+    showError(String(e));
+  }
 }
 
-// UI event wiring
-el.btnPlay.onclick = async () => {
+async function loadFile(file) {
+  if (!file) return;
+  if (!/\.sng$/i.test(file.name)) {
+    showError(`“${file.name}” is not a GoatTracker .sng file.`);
+    return;
+  }
+  try {
+    await loadSngBuffer(await file.arrayBuffer(), true, true);
+  } catch (e) {
+    showError(String(e));
+  }
+}
+
+// ---------- transport actions ----------
+async function togglePlay() {
   await ensureAudioReady();
   if (audioCtx.state === "suspended") await audioCtx.resume();
   if (!currentMeta) {
@@ -531,38 +1016,64 @@ el.btnPlay.onclick = async () => {
   }
   playing = !playing;
   workletNode.port.postMessage({ type: "play", value: playing });
-};
+  lastSecStamp = performance.now();
+  applyPlayingUi();
+}
 
-el.btnRestart.onclick = () => {
-  if (!workletNode) return;
-  workletNode.port.postMessage({ type: "seek", row: 0 });
-};
+function seekRow(row) {
+  if (!workletNode || !currentMeta) return;
+  const r = clamp(row | 0, 0, Math.max(0, currentMeta.totalRows - 1));
+  workletNode.port.postMessage({ type: "seek", row: r });
+  lastSec = rowSecs[r] || 0;
+  lastSecStamp = performance.now();
+}
 
-el.btnDemo.onclick = () => loadDemo(true).catch((e) => showError(String(e)));
+function stop() {
+  if (!workletNode || !currentMeta) return;
+  playing = false;
+  workletNode.port.postMessage({ type: "play", value: false });
+  seekRow(0);
+  applyPlayingUi();
+}
 
-el.btnLoop.onclick = () => {
+function toggleLoop() {
   loopEnabled = !loopEnabled;
-  updateLoopUI();
-};
-el.btnLoopA.onclick = () => {
+  updateLoopUi();
+}
+
+function setLoopA() {
+  if (!currentMeta) return;
   loopA = currentRow;
-  if (loopB <= loopA) loopB = currentMeta?.totalRows || loopA + 1;
-  updateLoopUI();
-};
-el.btnLoopB.onclick = () => {
+  if (loopB <= loopA) loopB = currentMeta.totalRows || loopA + 1;
+  loopEnabled = true;
+  updateLoopUi();
+}
+
+function setLoopB() {
+  if (!currentMeta) return;
   loopB = Math.max(loopA + 1, currentRow + 1);
-  updateLoopUI();
-};
+  loopEnabled = true;
+  updateLoopUi();
+}
+
+el.btnPlay.onclick = () => togglePlay().catch((e) => showError(String(e)));
+el.btnRestart.onclick = () => seekRow(0);
+el.btnStop.onclick = stop;
+el.btnDemo.onclick = () => loadDemo(true);
+el.btnEmptyDemo.onclick = () => loadDemo(true);
+el.btnLoop.onclick = toggleLoop;
+el.btnLoopA.onclick = setLoopA;
+el.btnLoopB.onclick = setLoopB;
 el.btnLoopClr.onclick = () => {
   loopA = currentMeta?.loopRow || 0;
   loopB = currentMeta?.totalRows || 0;
-  updateLoopUI();
+  updateLoopUi();
 };
 
 el.seek.addEventListener("input", () => { seekDragging = true; });
 el.seek.addEventListener("change", () => {
   seekDragging = false;
-  workletNode?.port.postMessage({ type: "seek", row: Number(el.seek.value) });
+  seekRow(rowAtSec(Number(el.seek.value)));
 });
 
 el.selSubtune.onchange = () => {
@@ -573,63 +1084,93 @@ el.btnPal.onclick = () => {
   el.btnPal.classList.add("active");
   el.btnNtsc.classList.remove("active");
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: false });
+  updateHwSummary();
 };
 el.btnNtsc.onclick = () => {
   isNtsc = true;
   el.btnNtsc.classList.add("active");
   el.btnPal.classList.remove("active");
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: true });
+  updateHwSummary();
 };
 el.selMs.onchange = () => {
   workletNode?.port.postMessage({ type: "multispeed", ms: Number(el.selMs.value) });
+  updateHwSummary();
 };
 el.selStereo.onchange = () => {
   workletNode?.port.postMessage({ type: "stereo", mode: Number(el.selStereo.value) });
 };
 
-el.fileInput.onchange = async () => {
+el.fileInput.onchange = () => {
   const file = el.fileInput.files?.[0];
-  if (!file) return;
-  const buf = await file.arrayBuffer();
-  loadSngBuffer(buf, true, true).catch((e) => showError(String(e)));
   el.fileInput.value = "";
+  loadFile(file);
 };
 
-["dragenter", "dragover"].forEach((ev) => {
-  window.addEventListener(ev, (e) => {
-    e.preventDefault();
-    el.dropZone.classList.add("drag-over");
-  });
+// Full-window drag & drop overlay
+let dragDepth = 0;
+const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes("Files");
+window.addEventListener("dragenter", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth++;
+  el.dropOverlay.hidden = false;
 });
-["dragleave", "drop"].forEach((ev) => {
-  window.addEventListener(ev, (e) => {
-    e.preventDefault();
-    el.dropZone.classList.remove("drag-over");
-  });
+window.addEventListener("dragover", (e) => {
+  if (hasFiles(e)) e.preventDefault();
 });
-window.addEventListener("drop", async (e) => {
-  const file = e.dataTransfer?.files?.[0];
-  if (!file) return;
-  const buf = await file.arrayBuffer();
-  loadSngBuffer(buf, true, true).catch((err) => showError(String(err)));
+window.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) el.dropOverlay.hidden = true;
+});
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  el.dropOverlay.hidden = true;
+  loadFile(e.dataTransfer?.files?.[0]);
+});
+
+// Keyboard shortcuts (ignored while typing in form fields)
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = e.target?.tagName;
+  if (tag === "INPUT" && e.target.type !== "range") return;
+  if (tag === "SELECT" || tag === "TEXTAREA") return;
+  const k = e.key;
+  if (k === " ") {
+    e.preventDefault();
+    togglePlay().catch((err) => showError(String(err)));
+  } else if (k === "Home") {
+    seekRow(0);
+  } else if ((k === "ArrowLeft" || k === "ArrowRight") && currentMeta) {
+    e.preventDefault();
+    const t = lastSec + (k === "ArrowLeft" ? -SEEK_STEP_SEC : SEEK_STEP_SEC);
+    seekRow(rowAtSec(clamp(t, 0, durationSec())));
+  } else if (k === "l" || k === "L") {
+    toggleLoop();
+  } else if (k === "a" || k === "A") {
+    setLoopA();
+  } else if (k === "b" || k === "B") {
+    setLoopB();
+  } else if (/^[1-9]$/.test(k)) {
+    const v = Number(k) - 1;
+    if (v < voiceUi.length) toggleMute(v);
+  }
 });
 
 el.feedbackTop.addEventListener("click", () => trackEvent("/player/event/feedback_clicked"));
 el.feedbackFooter.addEventListener("click", () => trackEvent("/player/event/feedback_clicked"));
+new ResizeObserver(() => rebuildTicks()).observe(el.timeline);
 
-window.addEventListener("resize", () => {
-  drawVfd14Text(el.vfdCanvas, currentMeta?.title || "CHIPFORGE READY");
-});
-
-// Initial idle state + preload WASM/demo cleanly
-drawVfd14Text(el.vfdCanvas, "CHIPFORGE READY");
-el.btnPlay.disabled = false;
-el.status.textContent = "Tap Play to Start";
+// ---------- boot ----------
+document.querySelectorAll(".vfd[data-w], .vfd-hero").forEach((n) => setVfd(n, n.textContent.trim()));
+setStatus("idle", "Ready — open a .sng or play the demo");
 try {
-  const gcCfg = JSON.parse(document.getElementById("goatcounter-cfg")?.textContent || "{}");
+  const gcCfg = JSON.parse($("goatcounter-cfg")?.textContent || "{}");
   if (gcCfg.endpoint) el.metricsNote.hidden = false;
 } catch { /* ignore */ }
 trackEvent("/player/");
+requestAnimationFrame(frame);
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});

@@ -60,6 +60,7 @@ struct ParsedBody {
     footer_channels: Option<u32>,
     all_orders: Vec<Vec<u8>>,
     instruments: Vec<NativeTrackerPreviewInst>,
+    instrument_names: Vec<String>,
     wt_l: Vec<u8>,
     wt_r: Vec<u8>,
     pt_l: Vec<u8>,
@@ -83,6 +84,8 @@ pub struct ParsedSngSong {
     pub is_ntsc: bool,
     pub initial_tempo_ticks: i32,
     pub instruments: Vec<NativeTrackerPreviewInst>,
+    /// Trimmed 16-byte ASCII instrument names (index `i` = GT2 instrument `i + 1`).
+    pub instrument_names: Vec<String>,
     pub wt_l: Vec<u8>,
     pub wt_r: Vec<u8>,
     pub pt_l: Vec<u8>,
@@ -245,6 +248,7 @@ fn try_parse_body(
         return None;
     }
     let mut instruments = Vec::with_capacity(num_insts);
+    let mut instrument_names = Vec::with_capacity(num_insts);
     for _ in 0..num_insts {
         if pos.checked_add(25)? > data.len() {
             return None;
@@ -258,6 +262,7 @@ fn try_parse_body(
         let vib_delay = data[pos + 6];
         let gate_timer = data[pos + 7];
         let first_wave = data[pos + 8];
+        instrument_names.push(read_fixed_ascii(data, pos + 9, 16).trim().to_string());
         pos += 25; // 9 header bytes + 16-byte ASCII name
         instruments.push(NativeTrackerPreviewInst {
             ad,
@@ -359,6 +364,7 @@ fn try_parse_body(
         footer_channels,
         all_orders,
         instruments,
+        instrument_names,
         wt_l,
         wt_r,
         pt_l,
@@ -632,6 +638,7 @@ pub fn parse_sng(
         is_ntsc,
         initial_tempo_ticks: tempo_ticks,
         instruments: body.instruments,
+        instrument_names: body.instrument_names,
         wt_l: body.wt_l,
         wt_r: body.wt_r,
         pt_l: body.pt_l,

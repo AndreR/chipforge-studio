@@ -5,144 +5,196 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>ChipForge .sng Web Player — C64 Multi-SID reSID-fp</title>
   <meta name="description" content="Standalone zero-install C64 Multi-SID &amp; GoatTracker 2 (.sng) player powered by Rust reSID-fp WebAssembly + AudioWorklet. Runs 100% locally in your browser.">
-  <meta name="theme-color" content="#0C0E11">
+  <meta name="theme-color" content="#0A0D11">
   <link rel="icon" type="image/png" sizes="24x24" href="../assets/chipforge_icon_24.png">
   <link rel="icon" type="image/png" sizes="256x256" href="../assets/chipforge_icon.png">
   <link rel="apple-touch-icon" sizes="256x256" href="../assets/chipforge_icon.png">
   <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="preload" href="./fonts/DSEG14Classic-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <header class="studio-header">
-    <div class="container header-inner">
-      <a class="brand" href="../">
-        <img src="../assets/chipforge_icon_24.png" width="24" height="24" alt="ChipForge Studio">
-        <span>ChipForge <span class="brand-sub">.sng Player</span></span>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-play" viewBox="0 0 16 16"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 16 16"><path d="M4 2.5h3v11H4zM9 2.5h3v11H9z" fill="currentColor"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 16 16"><path d="M3 3h2v10H3zM13 3v10L6 8z" fill="currentColor"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 16 16"><path d="M4 5h7l-1.6-1.6M12 11H5l1.6 1.6M2.5 9V7A2 2 0 0 1 4.5 5M13.5 7v2a2 2 0 0 1-2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-open" viewBox="0 0 16 16"><path d="M1.5 4.5v8h11l2-5.5H4.2l-1.7 4.6M1.5 4.5V3h4l1.2 1.5h5.8V7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="i-note" viewBox="0 0 16 16"><path d="M6 12.2V3.5l7-1.5v8.7" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="4.4" cy="12.3" r="1.9" fill="currentColor"/><circle cx="11.4" cy="10.8" r="1.9" fill="currentColor"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 1.5V4M10 1.5V4M6 12v2.5M10 12v2.5M1.5 6H4M1.5 10H4M12 6h2.5M12 10h2.5" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="i-ext" viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v4H2.5V4h4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+    <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  </svg>
+
+  <div class="app-shell">
+    <!-- Row 1: studio titlebar -->
+    <header class="appbar">
+      <a class="brand" href="../" title="ChipForge Studio">
+        <img src="../assets/chipforge_icon_24.png" width="20" height="20" alt="">
+        <span class="brand-name">ChipForge Studio</span>
       </a>
-      <div class="header-actions">
-        <span class="spec-chip" id="engine-status">WASM loading…</span>
-        <a class="btn-graphite sm" href="../">Studio</a>
-        <a class="btn-graphite sm" href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-top">Feedback</a>
+      <div class="song-pill" id="song-pill" title="Loaded song">
+        <svg class="ico"><use href="#i-note"/></svg>
+        <span id="song-pill-title">No song loaded</span>
       </div>
+      <div class="appbar-spacer"></div>
+      <span class="pill pill-mode">GT2 .sng-Mode</span>
+      <span class="pill pill-hw" id="hw-pill"><svg class="ico"><use href="#i-chip"/></svg><span id="hw-pill-text">— SID · PAL</span></span>
+      <span class="pill pill-engine" id="engine-status" data-state="idle">reSID-fp · WASM</span>
+      <label class="btn btn-ghost" for="sng-file-input" title="Open a GoatTracker .sng file">
+        <svg class="ico"><use href="#i-open"/></svg><span class="btn-text">Open .sng</span>
+        <input id="sng-file-input" type="file" accept=".sng" hidden>
+      </label>
+      <button id="btn-demo" class="btn btn-ghost" type="button" title="Play the bundled CC0 demo track"><span class="btn-text">Demo</span></button>
+      <a class="btn btn-ghost" href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-top"><span class="btn-text">Feedback</span></a>
+      <a class="btn btn-ghost" href="../" title="ChipForge Studio desktop app"><span class="btn-text">Studio</span><svg class="ico"><use href="#i-ext"/></svg></a>
+    </header>
+
+    <!-- Row 2: stage toolbar -->
+    <div class="toolbar">
+      <span class="stage-label">SID Oscilloscope Stage</span>
+      <span class="pill pill-dense" id="chip-summary">—</span>
+      <div class="voice-chips" id="voice-chips" role="group" aria-label="Voice mute toggles"></div>
+      <div class="toolbar-spacer"></div>
+      <label class="tb-field"><span>Subtune</span>
+        <select id="sel-subtune" class="dense" disabled><option value="0">1 / 1</option></select>
+      </label>
+      <div class="tb-field"><span>Clock</span>
+        <div class="seg" role="group" aria-label="Video standard">
+          <button id="btn-pal" class="seg-btn active" type="button">PAL</button>
+          <button id="btn-ntsc" class="seg-btn" type="button">NTSC</button>
+        </div>
+      </div>
+      <label class="tb-field"><span>Speed</span>
+        <select id="sel-ms" class="dense">
+          <option value="-1">Auto</option>
+          <option value="0">0.5×</option>
+          <option value="1">1×</option>
+          <option value="2">2×</option>
+          <option value="3">3×</option>
+          <option value="4">4×</option>
+        </select>
+      </label>
+      <label class="tb-field"><span>Stereo</span>
+        <select id="sel-stereo" class="dense">
+          <option value="2" selected>Headphone</option>
+          <option value="1">Hard L/R</option>
+          <option value="0">Mono</option>
+        </select>
+      </label>
     </div>
-  </header>
 
-  <main class="container player-main">
-    <section class="vfd-deck" aria-label="VFD player display">
-      <div class="vfd-glass">
-        <div class="vfd-top-row">
-          <canvas id="vfd-title-canvas" class="vfd-canvas" width="760" height="64" aria-label="Song title 14-segment VFD display"></canvas>
-          <div class="vfd-time mono" id="vfd-time">00:00 / 00:00</div>
-        </div>
-        <div class="vfd-meta-row mono">
-          <span id="song-author">LOAD A .SNG OR PLAY DEMO</span>
-          <span id="song-hw-badge">1 SID · PAL · 1x · ROW 000/000</span>
-        </div>
-      </div>
-
-      <div class="seek-row">
-        <input id="seek-slider" type="range" min="0" max="1" step="1" value="0" aria-label="Seek row">
-        <div class="seek-labels mono">
-          <span id="loop-range-label">LOOP: FULL</span>
-          <span id="row-counter">ROW 000 / 000</span>
-        </div>
-      </div>
-
-      <div class="transport-bar">
-        <button id="btn-play" class="btn-amber lg" type="button" disabled>
-          <span id="btn-play-label">Play</span>
-        </button>
-        <button id="btn-restart" class="btn-graphite" type="button" disabled>Restart</button>
-        <button id="btn-loop" class="btn-chip active" type="button" aria-pressed="true">Loop</button>
-        <button id="btn-loop-a" class="btn-chip" type="button" title="Set loop start A">A</button>
-        <button id="btn-loop-b" class="btn-chip" type="button" title="Set loop end B">B</button>
-        <button id="btn-loop-clr" class="btn-chip" type="button" title="Reset A-B loop">CLR</button>
-        <label class="btn-graphite file-btn" for="sng-file-input">
-          Open .sng
-          <input id="sng-file-input" type="file" accept=".sng" hidden>
-        </label>
-        <button id="btn-demo" class="btn-graphite" type="button">Demo</button>
-      </div>
-    </section>
-
-    <div id="drop-zone" class="drop-zone" role="region" aria-label="Drop .sng file">
-      Drop any GoatTracker 2 / GTUltra <code>.sng</code> file here (1–3 SID, GTS3–GTS5) — processed 100% locally in your browser.
+    <!-- Row 3: VFD telemetry strip -->
+    <div class="telemetry" aria-label="Playback telemetry">
+      <div class="tm tm-time"><span class="tm-l">Time</span><span class="vfd vfd-lg" id="tm-time" data-w="8">00:00.00</span></div>
+      <div class="tm"><span class="tm-l">Tempo</span><span class="vfd" id="tm-bpm" data-w="3">---</span><span class="tm-u">BPM</span></div>
+      <div class="tm"><span class="tm-l">Clock</span><span class="vfd" id="tm-clock" data-w="11">PAL 1X 50HZ</span></div>
+      <div class="tm"><span class="tm-l">Poly</span><span class="vfd" id="tm-poly" data-w="3">0/0</span></div>
+      <div class="tm tm-peak"><span class="tm-l">Peak</span><span class="vfd" id="tm-peak" data-w="5">---.-</span><span class="tm-u">dB</span><canvas class="meter" id="tm-peak-meter" width="80" height="10"></canvas></div>
+      <div class="tm"><span class="tm-l">Row</span><span class="vfd" id="tm-row" data-w="7">000/000</span></div>
+      <div class="tm tm-text"><span class="tm-l">Title</span><span class="tm-v" id="tm-title">—</span></div>
+      <div class="tm tm-text"><span class="tm-l">Author</span><span class="tm-v" id="tm-author">—</span></div>
+      <div class="tm tm-text"><span class="tm-l">Copy</span><span class="tm-v" id="tm-copy">—</span></div>
     </div>
+
     <div id="error-banner" class="error-banner" role="alert" hidden></div>
 
-    <section class="panel" aria-label="Hardware and playback controls">
-      <div class="panel-head">
-        <h2>SID Hardware &amp; Voices</h2>
-        <span class="mono muted" id="song-copyright"></span>
-      </div>
-
-      <div class="controls-grid">
-        <div class="ctrl-group">
-          <span class="ctrl-label">Subtune</span>
-          <select id="sel-subtune" class="ctrl-select" disabled>
-            <option value="0">1 / 1</option>
-          </select>
+    <!-- Main stage -->
+    <main class="stage" id="stage">
+      <section class="empty-state" id="empty-state" aria-label="Welcome">
+        <div class="empty-card">
+          <div class="vfd vfd-hero" data-w="9">CHIPFORGE</div>
+          <p class="empty-sub">C64 Multi-SID <strong>.sng</strong> Web Player</p>
+          <p class="empty-desc">GoatTracker 2 / GTUltra songs (GTS3–GTS5, 1–3 SID) rendered by ChipForge’s cycle-modelled
+            <code>reSID-fp</code> engine in WebAssembly — <strong>100% local</strong>, nothing is uploaded.</p>
+          <div class="empty-actions">
+            <button id="btn-empty-demo" class="btn btn-amber btn-lg" type="button"><svg class="ico"><use href="#i-play"/></svg>Play demo</button>
+            <label class="btn btn-graphite btn-lg" for="sng-file-input"><svg class="ico"><use href="#i-open"/></svg>Open .sng…</label>
+          </div>
+          <p class="empty-hint">or drop a <code>.sng</code> file anywhere on this page</p>
         </div>
+      </section>
 
-        <div class="ctrl-group">
-          <span class="ctrl-label">Clock</span>
-          <div class="seg-group" role="group" aria-label="Video standard">
-            <button id="btn-pal" class="seg-btn active" type="button">PAL</button>
-            <button id="btn-ntsc" class="seg-btn" type="button">NTSC</button>
+      <section class="live" id="live" hidden>
+        <div class="chip-row" id="chip-row"></div>
+        <div class="voice-grid" id="voice-grid"></div>
+        <div class="bus-grid" id="bus-grid"></div>
+        <div class="bottom-grid">
+          <div class="panel scope-panel master-panel">
+            <div class="panel-head">
+              <span class="vfd-title amber">MASTER OUT</span>
+              <canvas class="meter" id="master-meter" width="96" height="10"></canvas>
+            </div>
+            <canvas class="scope" id="master-scope"></canvas>
+          </div>
+          <div class="panel scope-panel spectrum-panel">
+            <div class="panel-head">
+              <span class="vfd-title">SPECTRUM RTA</span>
+              <span class="badge">40HZ–16KHZ</span>
+            </div>
+            <canvas class="scope" id="spectrum"></canvas>
+          </div>
+          <div class="panel regs-panel">
+            <div class="panel-head">
+              <span class="vfd-title">$D400 REGS</span>
+              <span class="badge">30 HZ</span>
+            </div>
+            <div class="regs" id="regs"></div>
           </div>
         </div>
+      </section>
+    </main>
 
-        <div class="ctrl-group">
-          <span class="ctrl-label">Speed</span>
-          <select id="sel-ms" class="ctrl-select">
-            <option value="-1">Auto</option>
-            <option value="0">0.5x</option>
-            <option value="1">1x</option>
-            <option value="2">2x</option>
-            <option value="3">3x</option>
-            <option value="4">4x</option>
-          </select>
-        </div>
-
-        <div class="ctrl-group">
-          <span class="ctrl-label">Stereo</span>
-          <select id="sel-stereo" class="ctrl-select">
-            <option value="2" selected>Headphone</option>
-            <option value="1">Hard L/R</option>
-            <option value="0">Mono</option>
-          </select>
-        </div>
+    <!-- Transport bar -->
+    <footer class="transport" aria-label="Transport">
+      <div class="tp-buttons">
+        <button id="btn-restart" class="tp-btn" type="button" title="Restart (Home)" disabled><svg class="ico"><use href="#i-prev"/></svg></button>
+        <button id="btn-play" class="tp-btn tp-play" type="button" title="Play / Pause (Space)"><svg class="ico" id="btn-play-icon"><use href="#i-play"/></svg></button>
+        <button id="btn-stop" class="tp-btn" type="button" title="Stop" disabled><svg class="ico"><use href="#i-stop"/></svg></button>
       </div>
-
-      <div id="chip-controls" class="chip-strip"></div>
-      <div id="voice-grid" class="voice-grid"></div>
-    </section>
-
-    <section class="panel" aria-label="Live SID registers">
-      <div class="panel-head">
-        <h2>Live SID Registers ($D400–$D418)</h2>
-        <span class="mono muted">30 Hz snapshot</span>
+      <div class="tp-time"><span class="dot" id="tp-dot"></span><span class="vfd" id="tp-time" data-w="17">00:00.00/00:00.00</span></div>
+      <div class="timeline" id="timeline">
+        <div class="tl-ticks" id="tl-ticks"></div>
+        <div class="tl-track">
+          <div class="tl-loop" id="tl-loop"></div>
+          <div class="tl-progress" id="tl-progress"></div>
+          <div class="tl-head" id="tl-head"></div>
+        </div>
+        <input id="seek-slider" class="tl-input" type="range" min="0" max="1" step="0.01" value="0" aria-label="Seek">
       </div>
-      <div id="regs-grid" class="regs-grid mono"></div>
-    </section>
-  </main>
+      <div class="tp-loop">
+        <button id="btn-loop" class="chip active" type="button" aria-pressed="true" title="Loop (L)"><svg class="ico"><use href="#i-loop"/></svg></button>
+        <span class="ab-group">
+          <button id="btn-loop-a" class="chip" type="button" title="Set loop start A at playhead (A)">[A</button>
+          <button id="btn-loop-b" class="chip" type="button" title="Set loop end B at playhead (B)">B]</button>
+          <button id="btn-loop-clr" class="chip" type="button" title="Reset A-B loop"><svg class="ico"><use href="#i-close"/></svg></button>
+        </span>
+        <span class="loop-label" id="loop-range-label">LOOP FULL</span>
+      </div>
+    </footer>
 
-  <footer class="player-footer container">
-    <p>
-      Powered by ChipForge Studio’s MIT-licensed Rust <code>reSID-fp</code> engine in WebAssembly.
-      Files are processed <strong>100% locally</strong> and never uploaded.
-    </p>
-    <p class="footer-links">
+    <div class="statusbar">
+      <span class="st-state" id="st-state"><span class="dot"></span><span id="st-text">Ready</span></span>
+      <span class="st-sep"></span>
+      <span class="st-item">reSID-fp · Rust → WASM · AudioWorklet</span>
+      <span class="st-item st-local">100% local — files never leave your device</span>
+      <span class="st-keys"><kbd>Space</kbd> Play/Pause · <kbd>←</kbd><kbd>→</kbd> Seek · <kbd>L</kbd> Loop · <kbd>A</kbd>/<kbd>B</kbd> Loop points · <kbd>1</kbd>–<kbd>9</kbd> Mute</span>
+      <span class="st-spacer"></span>
       <a href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">GitHub</a>
-      <span>·</span>
-      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer">Want an offline Android app or .sid support? Leave feedback</a>
-    </p>
-    <p class="muted tiny" id="metrics-note" hidden>
-      Cookieless visit counter enabled (no cookies, no filenames or song data sent).
-    </p>
-  </footer>
+      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer">Android app / .sid support? Feedback</a>
+      <span class="st-item" id="metrics-note" hidden>Cookieless visit counter (no song data)</span>
+    </div>
+  </div>
 
-  <!-- Optional privacy-friendly GoatCounter analytics: set data-goatcounter URL in Pages deploy to enable -->
+  <div class="drop-overlay" id="drop-overlay" hidden>
+    <div class="drop-card">
+      <div class="vfd vfd-hero" data-w="8">DROP SNG</div>
+      <p>Release to load your GoatTracker <code>.sng</code> — processed locally.</p>
+    </div>
+  </div>
+
+  <!-- Optional privacy-friendly GoatCounter analytics: set endpoint in Pages deploy to enable -->
   <script id="goatcounter-cfg" type="application/json">{"endpoint":""}</script>
   <script type="module" src="./player.js"></script>
 </body>

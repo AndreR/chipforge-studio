@@ -9,6 +9,7 @@ use crate::gt2_tables::{
     GT2_CMD_SET_WAVE_PTR, GT2_CMD_STOP_FILTER, GT2_CMD_TONE_PORTA, GT2_CMD_VIBRATO,
     GT2_NOTE_KEYOFF, GT2_NOTE_KEYON, GT2_NOTE_MAX, GT2_NOTE_MIN,
 };
+use crate::resid_fp::FilterFp;
 use crate::sng_parser::{parse_sng, ParsedSngSong, SngParseError};
 use crate::sng_types::{
     build_tracker_row_schedule, compute_chip_scale, vice_chip_gains, NativeTrackerPreviewInst,
@@ -18,7 +19,8 @@ use crate::stateful_chip::StatefulSidChip;
 use std::ops::{Deref, DerefMut};
 
 pub const MAX_VOICES: usize = 9;
-pub const SCOPE_RING_LEN: usize = 512;
+/// Power-of-two ring long enough for a 2x ~21 ms trigger search window at 96 kHz.
+pub const SCOPE_RING_LEN: usize = 4096;
 
 #[derive(Clone)]
 pub struct ChannelPlayerState {
@@ -577,6 +579,7 @@ pub struct SngPlayer {
     cur_sample: usize,
     tick_prepared: bool,
     scope_rings: [[f32; SCOPE_RING_LEN]; MAX_VOICES],
+    bus_rings: [[f32; SCOPE_RING_LEN]; 3],
     scope_write: usize,
     chip_scale: f32,
     chip_gains: [(f32, f32); 3],
@@ -605,6 +608,7 @@ impl SngPlayer {
             cur_sample: 0,
             tick_prepared: false,
             scope_rings: [[0.0; SCOPE_RING_LEN]; MAX_VOICES],
+            bus_rings: [[0.0; SCOPE_RING_LEN]; 3],
             scope_write: 0,
             chip_scale: compute_chip_scale(1, 2),
             chip_gains: [
@@ -688,7 +692,9 @@ impl SngPlayer {
         self.cur_tick = 0;
         self.cur_sample = 0;
         self.tick_prepared = false;
-        self.scope_rings = [[0.0; SCOPE_RING_LEN]; MAX_VOICES];
+        for ring in self.scope_rings.iter_mut().chain(self.bus_rings.iter_mut()) {
+            ring.fill(0.0);
+        }
         self.scope_write = 0;
     }
 
@@ -879,6 +885,7 @@ impl SngPlayer {
                 for c_idx in 0..num_chips {
                     let (s, vs) = core.chips[c_idx].sid.render_hw_sample_with_voices();
                     let scaled = s * self.chip_scale;
+                    self.bus_rings[c_idx][sw] = scaled;
                     let (gl, gr) = self.chip_gains[c_idx];
                     l += scaled * gl;
                     r += scaled * gr;
@@ -932,6 +939,51 @@ impl SngPlayer {
         let start = self.scope_write.wrapping_sub(count) & (SCOPE_RING_LEN - 1);
         for (dst_i, dst) in out.iter_mut().take(count).enumerate() {
             *dst = ring[(start + dst_i) & (SCOPE_RING_LEN - 1)];
+        }
+    }
+
+    /// Copies chronological post-filter chip output (`SID n BUS`, after the headroom-safe chip
+    /// scale, before stereo panning) for `chip_idx` into `out`, so levels read as mix dBFS.
+    pub fn copy_chip_bus_scope(&self, chip_idx: usize, out: &mut [f32]) {
+        let Some(ring) = self.bus_rings.get(chip_idx) else {
+            out.fill(0.0);
+            return;
+        };
+        let count = out.len().min(SCOPE_RING_LEN);
+        let start = self.scope_write.wrapping_sub(count) & (SCOPE_RING_LEN - 1);
+        for (dst_i, dst) in out.iter_mut().take(count).enumerate() {
+            *dst = ring[(start + dst_i) & (SCOPE_RING_LEN - 1)];
+        }
+    }
+
+    /// Currently active GT2 instrument number (`0` = none) for global voice `voice_idx`.
+    pub fn voice_active_inst(&self, voice_idx: usize) -> u8 {
+        self.core
+            .as_ref()
+            .and_then(|c| c.chips.get(voice_idx / 3))
+            .map_or(0, |chip| chip.channels[voice_idx % 3].active_inst)
+    }
+
+    /// Physical filter cutoff in Hz derived from the live 11-bit `$D415/$D416` register value
+    /// and the selected chip model curve.
+    pub fn chip_cutoff_hz(&self, chip_idx: usize) -> f64 {
+        let Some(chip) = self.core.as_ref().and_then(|c| c.chips.get(chip_idx)) else {
+            return 0.0;
+        };
+        let regs = chip.sid.regs_snapshot();
+        let fc11 = u16::from(regs[21] & 0x07) | (u16::from(regs[22]) << 3);
+        FilterFp::cutoff_hz_for_fc(fc11, self.chip_is_6581[chip_idx])
+    }
+
+    /// Writes the rendered start time (seconds) of every row plus the end time of the
+    /// final row into `out` (`len = total_rows + 1`), matching `playhead_sec()` exactly.
+    pub fn copy_row_start_secs(&self, out: &mut [f32]) {
+        let sr = self.sample_rate as f64;
+        for (i, dst) in out.iter_mut().enumerate() {
+            *dst = match self.row_schedule.get(i) {
+                Some(rs) => (rs.start_sample as f64 / sr) as f32,
+                None => (self.total_samples as f64 / sr) as f32,
+            };
         }
     }
 
@@ -990,6 +1042,24 @@ mod tests {
         let mut scope = [0.0f32; 128];
         player.copy_voice_scope(0, &mut scope);
         assert!(scope.iter().any(|&v| v.abs() > 0.001));
+
+        let mut bus = [0.0f32; 1024];
+        player.copy_chip_bus_scope(0, &mut bus);
+        assert!(bus.iter().any(|&v| v.abs() > 0.001), "post-filter chip bus scope should be live");
+        let mut no_chip = [1.0f32; 16];
+        player.copy_chip_bus_scope(7, &mut no_chip);
+        assert!(no_chip.iter().all(|&v| v == 0.0));
+
+        let song = player.song().expect("song loaded");
+        assert_eq!(song.instrument_names.len(), song.instruments.len());
+        assert!(player.voice_active_inst(0) as usize <= song.instruments.len());
+        assert!(player.chip_cutoff_hz(0).is_finite());
+
+        let mut secs = vec![0.0f32; player.total_rows() + 1];
+        player.copy_row_start_secs(&mut secs);
+        assert_eq!(secs[0], 0.0);
+        assert!(secs.windows(2).all(|w| w[1] >= w[0]), "row start times must be monotonic");
+        assert!(*secs.last().unwrap() > 1.0);
     }
 
     #[test]

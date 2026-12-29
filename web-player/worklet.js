@@ -1,12 +1,14 @@
 // AudioWorkletProcessor running the single-threaded chipforge_sng_wasm module.
-// Pre-allocates all scratch buffers once to avoid GC/allocations inside process().
+// Pre-allocates all WASM scratch buffers once to avoid GC/allocations inside process().
 import "./text-polyfill.js";
 import initWasm, { WasmSngPlayer } from "./pkg/chipforge_sng_wasm.js";
 
-const SCOPE_LEN = 128;
 const MAX_CHIPS = 3;
 const MAX_VOICES = 9;
 const REGS_PER_CHIP = 25;
+const SCOPE_RING_LEN = 4096; // must match chipforge_sid_core::sng_player::SCOPE_RING_LEN
+// ~16 ms visible scope window plus 50 % headroom for rising-edge trigger search on the main thread.
+const SCOPE_VIEW_SEC = 0.016;
 
 class ChipForgeSngProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -16,10 +18,11 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
     this.playing = false;
     this.blockL = new Float32Array(128);
     this.blockR = new Float32Array(128);
-    this.regsBuf = new Uint8Array(MAX_CHIPS * REGS_PER_CHIP);
+    this.scopeView = Math.round(sampleRate * SCOPE_VIEW_SEC);
+    this.scopeLen = Math.min(SCOPE_RING_LEN, Math.round(this.scopeView * 1.5));
     this.chipRegView = new Uint8Array(REGS_PER_CHIP);
-    this.scopeBuf = new Float32Array(MAX_VOICES * SCOPE_LEN);
-    this.voiceScopeView = new Float32Array(SCOPE_LEN);
+    this.scopeTmp = new Float32Array(this.scopeLen);
+    this.instView = new Uint8Array(MAX_VOICES);
     this.telemetryAccum = 0;
     this.telemetryInterval = Math.max(1, Math.round(sampleRate / 30));
 
@@ -33,23 +36,19 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
           await initWasm({ module_or_path: msg.wasmBytes });
           this.player = new WasmSngPlayer(sampleRate);
           this.ready = true;
-          this.port.postMessage({ type: "ready" });
+          this.port.postMessage({ type: "ready", sampleRate, scopeView: this.scopeView, scopeLen: this.scopeLen });
           break;
         }
         case "load": {
           if (!this.player) return;
-          const bytes = new Uint8Array(msg.bytes);
-          const json = this.player.load_sng(bytes, msg.subtune || 0);
+          const json = this.player.load_sng(new Uint8Array(msg.bytes), msg.subtune || 0);
           this.playing = Boolean(msg.autoPlay);
-          this.port.postMessage({ type: "loaded", meta: JSON.parse(json), playing: this.playing });
-          this._sendTelemetry();
+          this._sendLoaded(json);
           break;
         }
         case "subtune": {
           if (!this.player) return;
-          const json = this.player.set_subtune(msg.subtune || 0);
-          this.port.postMessage({ type: "loaded", meta: JSON.parse(json), playing: this.playing });
-          this._sendTelemetry();
+          this._sendLoaded(this.player.set_subtune(msg.subtune || 0));
           break;
         }
         case "play":
@@ -63,9 +62,7 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
           }
           break;
         case "loop":
-          if (this.player) {
-            this.player.set_loop(Boolean(msg.enabled), msg.startRow | 0, msg.endRow | 0);
-          }
+          if (this.player) this.player.set_loop(Boolean(msg.enabled), msg.startRow | 0, msg.endRow | 0);
           break;
         case "chipModel":
           if (this.player) {
@@ -76,26 +73,22 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
         case "ntsc":
           if (this.player) {
             this.player.set_ntsc(Boolean(msg.isNtsc));
-            this.port.postMessage({ type: "duration", durationSec: this.player.get_duration_sec() });
+            this._sendTiming();
             this._sendTelemetry();
           }
           break;
         case "multispeed":
           if (this.player) {
             this.player.set_multispeed(msg.ms | 0);
-            this.port.postMessage({ type: "duration", durationSec: this.player.get_duration_sec() });
+            this._sendTiming();
             this._sendTelemetry();
           }
           break;
         case "stereo":
-          if (this.player) {
-            this.player.set_stereo_mode(msg.mode | 0);
-          }
+          if (this.player) this.player.set_stereo_mode(msg.mode | 0);
           break;
         case "mute":
-          if (this.player) {
-            this.player.set_mute_mask(msg.mask & 0x1ff);
-          }
+          if (this.player) this.player.set_mute_mask(msg.mask & 0x1ff);
           break;
       }
     } catch (err) {
@@ -103,29 +96,65 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
     }
   }
 
+  _rowSecs() {
+    const secs = new Float32Array(this.player.get_total_rows() + 1);
+    this.player.get_row_start_secs(secs);
+    return secs;
+  }
+
+  _sendLoaded(json) {
+    const rowSecs = this._rowSecs();
+    this.port.postMessage(
+      { type: "loaded", meta: JSON.parse(json), playing: this.playing, rowSecs },
+      [rowSecs.buffer]
+    );
+    this._sendTelemetry();
+  }
+
+  _sendTiming() {
+    const rowSecs = this._rowSecs();
+    this.port.postMessage({ type: "timing", rowSecs }, [rowSecs.buffer]);
+  }
+
   _sendTelemetry() {
     if (!this.player) return;
     const numSids = Math.min(MAX_CHIPS, this.player.get_num_sids());
+    const numVoices = numSids * 3;
+    const len = this.scopeLen;
+    // Fresh per-message buffers are transferred (zero-copy) to the main thread.
+    const regs = new Uint8Array(numSids * REGS_PER_CHIP);
+    const scopes = new Float32Array(numVoices * len);
+    const buses = new Float32Array(numSids * len);
+    const cutoffHz = new Float32Array(numSids);
     for (let c = 0; c < numSids; c++) {
       this.player.get_chip_regs(c, this.chipRegView);
-      this.regsBuf.set(this.chipRegView, c * REGS_PER_CHIP);
+      regs.set(this.chipRegView, c * REGS_PER_CHIP);
+      this.player.get_chip_bus_scope(c, this.scopeTmp);
+      buses.set(this.scopeTmp, c * len);
+      cutoffHz[c] = this.player.get_chip_cutoff_hz(c);
     }
-    const numVoices = numSids * 3;
     for (let v = 0; v < numVoices; v++) {
-      this.player.get_voice_scope(v, this.voiceScopeView);
-      this.scopeBuf.set(this.voiceScopeView, v * SCOPE_LEN);
+      this.player.get_voice_scope(v, this.scopeTmp);
+      scopes.set(this.scopeTmp, v * len);
     }
-    this.port.postMessage({
-      type: "telemetry",
-      playing: this.playing,
-      row: this.player.get_playhead_row(),
-      totalRows: this.player.get_total_rows(),
-      sec: this.player.get_playhead_sec(),
-      durationSec: this.player.get_duration_sec(),
-      numSids,
-      regs: this.regsBuf.slice(0, numSids * REGS_PER_CHIP),
-      scopes: this.scopeBuf.slice(0, numVoices * SCOPE_LEN)
-    });
+    this.player.get_voice_insts(this.instView);
+    const insts = this.instView.slice(0, numVoices);
+    this.port.postMessage(
+      {
+        type: "telemetry",
+        playing: this.playing,
+        row: this.player.get_playhead_row(),
+        totalRows: this.player.get_total_rows(),
+        sec: this.player.get_playhead_sec(),
+        numSids,
+        regs,
+        scopes,
+        buses,
+        cutoffHz,
+        insts
+      },
+      [regs.buffer, scopes.buffer, buses.buffer, cutoffHz.buffer, insts.buffer]
+    );
   }
 
   process(_inputs, outputs) {

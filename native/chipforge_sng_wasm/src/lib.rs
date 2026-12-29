@@ -32,7 +32,7 @@ fn metadata_to_json(song: &ParsedSngSong) -> String {
     push_json_escaped(&mut out, &song.copyright);
     let _ = write!(
         out,
-        ",\"numSids\":{},\"subtuneCount\":{},\"subtuneIndex\":{},\"detectedMultispeed\":{},\"isNtsc\":{},\"totalRows\":{},\"loopRow\":{},\"barRows\":{},\"initialTempoTicks\":{},\"durationSec\":{:.4},\"estimatedBpm\":{:.2}}}",
+        ",\"numSids\":{},\"subtuneCount\":{},\"subtuneIndex\":{},\"detectedMultispeed\":{},\"isNtsc\":{},\"totalRows\":{},\"loopRow\":{},\"barRows\":{},\"initialTempoTicks\":{},\"durationSec\":{:.4},\"estimatedBpm\":{:.2}",
         song.num_sids,
         song.subtune_count,
         song.subtune_index,
@@ -45,6 +45,14 @@ fn metadata_to_json(song: &ParsedSngSong) -> String {
         song.duration_sec,
         song.estimated_bpm,
     );
+    out.push_str(",\"instruments\":[");
+    for (i, name) in song.instrument_names.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_escaped(&mut out, name);
+    }
+    out.push_str("]}");
     out
 }
 
@@ -121,16 +129,34 @@ impl WasmSngPlayer {
         self.inner.copy_voice_scope(voice_idx, out);
     }
 
+    /// Copies chronological post-filter chip output (`SID n BUS`) into `out`.
+    pub fn get_chip_bus_scope(&self, chip_idx: usize, out: &mut [f32]) {
+        self.inner.copy_chip_bus_scope(chip_idx, out);
+    }
+
+    /// Writes the active GT2 instrument number of each voice into `out` (`0` = none).
+    pub fn get_voice_insts(&self, out: &mut [u8]) {
+        for (v, dst) in out.iter_mut().enumerate() {
+            *dst = self.inner.voice_active_inst(v);
+        }
+    }
+
+    /// Live filter cutoff in Hz for `chip_idx` (model-specific curve).
+    pub fn get_chip_cutoff_hz(&self, chip_idx: usize) -> f64 {
+        self.inner.chip_cutoff_hz(chip_idx)
+    }
+
+    /// Row start times in seconds (`len = total_rows + 1`, last entry = end of song).
+    pub fn get_row_start_secs(&self, out: &mut [f32]) {
+        self.inner.copy_row_start_secs(out);
+    }
+
     pub fn get_playhead_row(&self) -> usize {
         self.inner.playhead_row()
     }
 
     pub fn get_playhead_sec(&self) -> f64 {
         self.inner.playhead_sec()
-    }
-
-    pub fn get_duration_sec(&self) -> f64 {
-        self.inner.total_duration_sec()
     }
 
     pub fn get_num_sids(&self) -> usize {
