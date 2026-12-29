@@ -850,7 +850,7 @@ pub(super) fn load_ptx_image() -> Option<Vec<u8>> {
     #[allow(unknown_lints, unexpected_cfgs)]
     #[cfg(feature = "embed_cuda_ptx")]
     {
-        let mut embedded = include_bytes!("../cuda/build/resid_fp_batch.ptx").to_vec();
+        let mut embedded = include_bytes!("../../cuda/build/resid_fp_batch.ptx").to_vec();
         if !embedded.ends_with(&[0]) {
             embedded.push(0);
         }
