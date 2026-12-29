@@ -35,7 +35,6 @@ public static class Program
                 "sidfont-merge-profiles" => SidFontPackCommands.RunMergeProfiles(rest),
                 "sidfont-refresh-visuals" => SidFontBuildCommand.RunRefreshVisuals(rest),
                 "sidfont-sync" => SidFontSyncCommand.Run(rest),
-                "sidfont-migrate-rm" => SidFontSyncCommand.RunMigrateRm(rest),
                 "hvsc-extract" => HvscExtractCommand.Run(rest),
                 "hvsc-audit" => HvscAuditCommand.Run(rest),
                 "medieval-export" => HvscExtractCommand.RunMedievalExport(rest),

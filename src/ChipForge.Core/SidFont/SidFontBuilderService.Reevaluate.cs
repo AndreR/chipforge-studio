@@ -530,13 +530,6 @@ public sealed partial class SidFontBuilderService
         }
 
         SidFontFile existing = SidFontArchive.Load(outPath, profile: resolvedProfile, loadAllProfiles: true);
-        var (migrated, reclass4v, reclass6v, stripped1v) = SidFontArchive.MigrateIllegalRingModTiers(existing);
-        if (reclass4v > 0 || reclass6v > 0 || stripped1v > 0)
-        {
-            existing = migrated;
-            OnLog?.Invoke(
-                $"[sidfont-reeval] Migrated illegal RingMod/Sync tiers: stripped1v={stripped1v}, reclassified4v={reclass4v}, reclassified6v={reclass6v}.");
-        }
 
         if (existing.Manifest.SourceSf2 is { FileName: { Length: > 0 } expectedSf2 }
             && !string.Equals(Path.GetFileName(sf2Path), expectedSf2, StringComparison.OrdinalIgnoreCase))
