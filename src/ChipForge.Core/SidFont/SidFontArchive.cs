@@ -993,7 +993,7 @@ public static class SidFontArchive
         // (or unprofiled non-catastrophic) tier exists, preventing broken high-loss patches (loss 10..133)
         // from locking out dramatically cleaner candidates.
         static bool IsQualityDefective(SidFontTier t) =>
-            t.QualityProfile is { } qp && SidFontQualityGate.HasCriticalDefect(qp);
+            SidFontQualityGate.HasTierQualityOrVibratoDefect(t);
         bool IsViableCleanTier(SidFontTier t) =>
             !IsQualityDefective(t) && !SidFontQualityGate.IsCatastrophicRelativeTo(t, minLoss, minScore);
         bool hasQualityCleanTier = waveformValid.Any(IsViableCleanTier);

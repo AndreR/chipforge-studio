@@ -19,6 +19,7 @@ public static class SidFontSyncCliRunner
         string? outPath = null;
         bool force = false;
         bool noEval = false;
+        bool upgradeLegacyLoss = false;
         uint rate = 48_000;
         int workers = Math.Max(1, Environment.ProcessorCount);
 
@@ -98,6 +99,9 @@ public static class SidFontSyncCliRunner
                     break;
                 case "force":
                     force = inlineVal is null || !string.Equals(inlineVal, "false", StringComparison.OrdinalIgnoreCase);
+                    break;
+                case "upgrade-legacy-loss":
+                    upgradeLegacyLoss = inlineVal is null || !string.Equals(inlineVal, "false", StringComparison.OrdinalIgnoreCase);
                     break;
                 default:
                     Console.Error.WriteLine($"Unknown or incomplete option: {a}");
@@ -180,10 +184,16 @@ public static class SidFontSyncCliRunner
                 $"Error: Downscaling {resolvedSourceProfile} ({sourceMs}x) -> {resolvedTargetProfile} ({targetMs}x) requires SF2 re-evaluation (pass --sf2 <path> and do not use --no-eval).");
             return 1;
         }
+        if (upgradeLegacyLoss && reevaluator is null)
+        {
+            Console.Error.WriteLine(
+                "Error: --upgrade-legacy-loss requires SF2 re-evaluation (pass --sf2 <path> and do not use --no-eval).");
+            return 1;
+        }
 
         Console.WriteLine(
             $"Syncing '{resolvedSourceProfile}' ({sourceMs}x) -> '{resolvedTargetProfile}' ({targetMs}x) " +
-            $"[mode={(isDownscale ? "higher->lower" : "lower->higher")}, force={force}, eval={(reevaluator is not null)}, workers={workers}]...");
+            $"[mode={(isDownscale ? "higher->lower" : "lower->higher")}, force={force}, eval={(reevaluator is not null)}, upgradeLegacy={upgradeLegacyLoss}, workers={workers}]...");
 
         Action<int, int, string> onProgress = (done, total, entryName) =>
         {
@@ -199,14 +209,16 @@ public static class SidFontSyncCliRunner
                 reevaluator!,
                 forceReimport: force,
                 onProgress: onProgress,
-                maxDegreeOfParallelism: workers)
+                maxDegreeOfParallelism: workers,
+                upgradeLegacyLoss: upgradeLegacyLoss)
             : SidFontCascadeSync.SyncFromLowerMultispeed(
                 sourceFont,
                 targetFont,
                 reevaluator,
                 forceReimport: force,
                 onProgress: onProgress,
-                maxDegreeOfParallelism: workers);
+                maxDegreeOfParallelism: workers,
+                upgradeLegacyLoss: upgradeLegacyLoss);
         sw.Stop();
 
         SidFontArchive.Save(outPath, result.File);
@@ -216,6 +228,7 @@ public static class SidFontSyncCliRunner
         Console.WriteLine($"  Imported new      : {s.ImportedNewTiers}");
         Console.WriteLine($"  Updated inherited : {s.UpdatedInheritedTiers}");
         Console.WriteLine($"  Replaced (better) : {s.ReplacedNativeWithBetterTiers}");
+        Console.WriteLine($"  Upgraded legacy   : {s.UpgradedLegacyTiers}");
         Console.WriteLine($"  Skipped unchanged  : {s.SkippedUnchangedTiers}");
         Console.WriteLine($"  Skipped implausible: {s.SkippedImplausibleTiers}");
         Console.WriteLine($"  Kept better target : {s.KeptBetterExistingTiers}");

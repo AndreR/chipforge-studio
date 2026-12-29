@@ -557,7 +557,24 @@ public sealed partial class SidFontBuilderService
 
         string sf2Path = options.Sf2Path;
         var swTotal = Stopwatch.StartNew();
-        SidFontFile existing = SidFontArchive.Load(outPath);
+        string? resolvedProfile = !string.IsNullOrWhiteSpace(options.Profile)
+            ? options.Profile.Trim().ToLowerInvariant()
+            : null;
+        if (resolvedProfile is null && (options.HasExplicitChip || options.HasExplicitMultispeed))
+        {
+            var manifestMeta = SidFontArchive.ReadManifestOnly(outPath);
+            string defProfile = manifestMeta.ResolveDefaultProfile();
+            var (defChip, defMs) = SidFontManifest.ParseProfileKey(defProfile);
+            string targetChip = options.HasExplicitChip
+                ? (string.Equals(options.Chip, "6581", StringComparison.OrdinalIgnoreCase) ? "6581" : "8580")
+                : (string.IsNullOrWhiteSpace(manifestMeta.PrimaryChip) ? defChip : manifestMeta.PrimaryChip);
+            int targetMs = options.HasExplicitMultispeed
+                ? (options.Multispeed is 1 or 2 or 4 ? options.Multispeed : throw new ArgumentException($"Invalid Multispeed '{options.Multispeed}'. Expected 1|2|4.", nameof(options)))
+                : (manifestMeta.Multispeed is 1 or 2 or 4 ? manifestMeta.Multispeed : defMs);
+            resolvedProfile = SidFontManifest.BuildProfileKey(targetChip, targetMs);
+        }
+
+        SidFontFile existing = SidFontArchive.Load(outPath, profile: resolvedProfile, loadAllProfiles: true);
         var (migrated, reclass4v, reclass6v, stripped1v) = SidFontArchive.MigrateIllegalRingModTiers(existing);
         if (reclass4v > 0 || reclass6v > 0 || stripped1v > 0)
         {
@@ -1295,9 +1312,7 @@ public sealed partial class SidFontBuilderService
                     tier, percNote, 0.14f, 1.0f, targetMultispeed, sampleRate, is6581, aaDecimation: true,
                     totalSecOverride: cached.Wav.Length / (float)sampleRate);
                 var qp = SidFontQualityGate.EvaluateProfile(tierMonoWav, cached.Wav, sampleRate, 0.14f, tier);
-                if (qp is null || SidFontQualityGate.HasCriticalDefect(qp))
-                    return null;
-                return new SidFontCascadeEvalResult(loss, null, qp);
+                return qp is null ? null : new SidFontCascadeEvalResult(loss, null, qp);
             }
 
             if (entry.GmProgram is int || entry.ComboLayers is { Count: >= 2 })
@@ -1350,9 +1365,7 @@ public sealed partial class SidFontBuilderService
                 }
                 var qp = SidFontQualityGate.EvaluateProfileForAnchors(
                     anchorWavs, cached.Refs, sampleRate, durSpec.GateSec, tier);
-                if (qp is null || SidFontQualityGate.HasCriticalDefect(qp))
-                    return null;
-                return new SidFontCascadeEvalResult(loss, null, qp);
+                return qp is null ? null : new SidFontCascadeEvalResult(loss, null, qp);
             }
 
             return null;

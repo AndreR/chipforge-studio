@@ -433,6 +433,67 @@ public sealed partial class SidFontBuilderService
         return denom > 1e-9 ? (float)(dot / denom) : 0f;
     }
 
+    private static bool EvaluateAndCheckSkipAliasTarget(
+        SidFontCell? targetCell,
+        Func<float[]> getTargetProbe,
+        in NativeNoteSample targetSample,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        out float? evalLoss,
+        out float? deltaLoss,
+        out float targetBestLoss)
+    {
+        evalLoss = null;
+        deltaLoss = null;
+        targetBestLoss = float.PositiveInfinity;
+        if (targetCell is null)
+            return true;
+
+        SidFontTier? targetTier = targetCell.Tiers
+            .Where(t => t.Voices == 1 && t.Layers.Count > 0 && float.IsFinite(t.Loss) && t.Loss > 0f)
+            .OrderBy(t => t.Loss)
+            .FirstOrDefault()
+            ?? targetCell.Tiers
+                .Where(t => t.Layers.Count > 0 && float.IsFinite(t.Loss) && t.Loss > 0f)
+                .OrderBy(t => t.Loss)
+                .FirstOrDefault()
+            ?? targetCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
+
+        if (targetTier is null)
+            return true;
+
+        float[] targetProbe = getTargetProbe();
+        float rawEval;
+        if (targetTier.Layers.Count > 1 || targetTier.Chips.Count > 1 || targetTier.Voices > 1)
+        {
+            rawEval = EvalMelodicTierLossEx(
+                [targetProbe], [targetSample], targetTier,
+                sampleRate, is6581, multispeed, ResolveTierVoicesMode(targetTier.Kind),
+                enableAaDecimation: 1, enableOnsetAlign: 1);
+        }
+        else
+        {
+            NativeSidGenome targetG = targetTier.Layers[0].ResolveGenome();
+            NativeFilterSpec targetF = targetTier.Layers[0].ResolveFilter();
+            rawEval = EvalGenomeLoss(
+                [targetProbe], [targetSample], in targetG, in targetF,
+                sampleRate, is6581, multispeed, Math.Max(1, targetTier.Voices));
+        }
+
+        targetBestLoss = targetCell.Tiers
+            .Where(t => float.IsFinite(t.Loss) && t.Loss > 0f)
+            .Select(t => t.Loss)
+            .DefaultIfEmpty(float.PositiveInfinity)
+            .Min();
+        if (!float.IsFinite(rawEval) || rawEval <= 0f || !float.IsFinite(targetBestLoss) || targetBestLoss <= 0f)
+            return false;
+
+        evalLoss = rawEval;
+        deltaLoss = rawEval - targetBestLoss;
+        return IsAliasEvalAcceptable(rawEval, targetBestLoss);
+    }
+
     private bool TryHandleSustainedAlias(
         BuildRunContext ctx,
         MelodicWorkItem item,
@@ -465,39 +526,23 @@ public sealed partial class SidFontBuilderService
                     }
                 }
 
-                float? sustEvalLoss = null;
-                float? sustDeltaLoss = null;
-                if (longCell is not null)
+                if (!EvaluateAndCheckSkipAliasTarget(
+                    longCell,
+                    () => RenderMelodicItemProbe(ctx, item, progsArr, sustainedProbePitch, item.GateSec, item.GateSec + 0.25f, midiVel),
+                    new NativeNoteSample { MidiPitch = sustainedProbePitch, GateSec = item.GateSec, VelocityDyn = velDyn },
+                    ctx.SampleRate,
+                    ctx.Is6581,
+                    ctx.Multispeed,
+                    out float? sustEvalLoss,
+                    out float? sustDeltaLoss,
+                    out float longBestLoss))
                 {
-                    SidFontTier? longTier = longCell.Tiers
-                        .Where(t => t.Voices == 1 && t.Layers.Count > 0)
-                        .OrderBy(t => t.Loss)
-                        .FirstOrDefault()
-                        ?? longCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
-
-                    if (longTier is not null)
-                    {
-                        float[] probeSust = RenderMelodicItemProbe(
-                            ctx, item, progsArr, sustainedProbePitch,
-                            item.GateSec, item.GateSec + 0.25f, midiVel);
-                        var sustSample = new NativeNoteSample
-                        {
-                            MidiPitch = sustainedProbePitch,
-                            GateSec = item.GateSec,
-                            VelocityDyn = velDyn,
-                        };
-                        NativeSidGenome longG = longTier.Layers[0].ResolveGenome();
-                        NativeFilterSpec longF = longTier.Layers[0].ResolveFilter();
-                        float rawEval = EvalGenomeLoss(
-                            [probeSust], [sustSample], in longG, in longF,
-                            ctx.SampleRate, ctx.Is6581, ctx.Multispeed, Math.Max(1, longTier.Voices));
-                        if (float.IsFinite(rawEval))
-                        {
-                            float longBestLoss = longCell.Tiers.Min(t => t.Loss);
-                            sustEvalLoss = rawEval;
-                            sustDeltaLoss = rawEval - longBestLoss;
-                        }
-                    }
+                    OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
+                        "  [skip-sustained] {0} ({1}) rejected alias -> {2} (eval={3} > limit for target={4:F4}); optimizing natively",
+                        label, item.EntryName, longKey,
+                        sustEvalLoss.HasValue ? sustEvalLoss.Value.ToString("F4", CultureInfo.InvariantCulture) : "n/a",
+                        longBestLoss));
+                    return false;
                 }
 
                 var decayAlias = new SidFontCellAlias
@@ -628,36 +673,23 @@ public sealed partial class SidFontBuilderService
                     }
                 }
 
-                float? velEvalLoss = null;
-                float? velDeltaLoss = null;
-                if (midCell is not null)
+                if (!EvaluateAndCheckSkipAliasTarget(
+                    midCell,
+                    () => probeVel,
+                    new NativeNoteSample { MidiPitch = centerPitch, GateSec = item.GateSec, VelocityDyn = velDyn },
+                    ctx.SampleRate,
+                    ctx.Is6581,
+                    ctx.Multispeed,
+                    out float? velEvalLoss,
+                    out float? velDeltaLoss,
+                    out float midBestLoss))
                 {
-                    SidFontTier? midTier = midCell.Tiers
-                        .Where(t => t.Voices == 1 && t.Layers.Count > 0)
-                        .OrderBy(t => t.Loss)
-                        .FirstOrDefault()
-                        ?? midCell.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
-
-                    if (midTier is not null)
-                    {
-                        var velSample = new NativeNoteSample
-                        {
-                            MidiPitch = centerPitch,
-                            GateSec = item.GateSec,
-                            VelocityDyn = velDyn,
-                        };
-                        NativeSidGenome midG = midTier.Layers[0].ResolveGenome();
-                        NativeFilterSpec midF = midTier.Layers[0].ResolveFilter();
-                        float rawEval = EvalGenomeLoss(
-                            [probeVel], [velSample], in midG, in midF,
-                            ctx.SampleRate, ctx.Is6581, ctx.Multispeed, Math.Max(1, midTier.Voices));
-                        if (float.IsFinite(rawEval))
-                        {
-                            float midBestLoss = midCell.Tiers.Min(t => t.Loss);
-                            velEvalLoss = rawEval;
-                            velDeltaLoss = rawEval - midBestLoss;
-                        }
-                    }
+                    OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
+                        "  [skip-vel] {0} ({1}) rejected alias -> {2} (eval={3} > limit for target={4:F4}); optimizing natively",
+                        label, item.EntryName, midKey,
+                        velEvalLoss.HasValue ? velEvalLoss.Value.ToString("F4", CultureInfo.InvariantCulture) : "n/a",
+                        midBestLoss));
+                    return false;
                 }
 
                 var velAlias = new SidFontCellAlias

@@ -254,6 +254,46 @@ public static class SidFontQualityGate
         || p.DcDriftExcess >= 0.25f;
 
     /// <summary>
+    /// True if an active vibrato genome has an odd <c>VibCmp</c> (pitch-drift bug) or depth &gt;= 100 cents.
+    /// </summary>
+    public static bool HasVibratoDefect(in NativeSidGenome g)
+    {
+        if (g.HasVib == 0 && g.VibDelay == 0)
+            return false;
+        if ((g.VibCmp & 1) != 0)
+            return true;
+        int steps = Math.Max(1, ((g.VibCmp & 0x7E) / 2) + 1);
+        int shift = Math.Min((int)g.VibShift, 7);
+        float depthCents = steps * 100.0f / (1 << shift);
+        return depthCents >= 100.0f;
+    }
+
+    /// <summary>
+    /// True if any layer of <paramref name="tier"/> exhibits a vibrato defect.
+    /// </summary>
+    public static bool HasVibratoDefect(SidFontTier tier)
+    {
+        ArgumentNullException.ThrowIfNull(tier);
+        for (int i = 0; i < tier.Layers.Count; i++)
+        {
+            var g = tier.Layers[i].ResolveGenome();
+            if (HasVibratoDefect(in g))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True if <paramref name="tier"/> exhibits either a <see cref="SidFontQualityProfile"/> critical defect
+    /// or a GT2 vibrato defect (odd <c>VibCmp</c> or depth &gt;= 100 cents).
+    /// </summary>
+    public static bool HasTierQualityOrVibratoDefect(SidFontTier tier)
+    {
+        ArgumentNullException.ThrowIfNull(tier);
+        return (tier.QualityProfile is { } qp && HasCriticalDefect(qp)) || HasVibratoDefect(tier);
+    }
+
+    /// <summary>
     /// True when <paramref name="tier"/> is catastrophically worse than a baseline
     /// (<paramref name="baselineLoss"/> / <paramref name="baselineScore"/>) in both absolute terms
     /// and relative ratio, so severely broken patches (e.g. +7..+19st pitch errors with loss 10..133)
@@ -371,11 +411,13 @@ public static class SidFontQualityGate
 
         // A cheaper tier with a critical temporal/perceptual defect or non-finite profile axes must never prune a clean,
         // non-catastrophic tier, and an unprofiled cheaper tier must never silently prune a clean profiled tier.
-        bool prevInvalidOrDefective = prev.QualityProfile is { } pPrev
-            && (!IsProfileAxesFinite(pPrev)
-                || (pPrev.CrossEvalP90 is { } pPrev90 && !float.IsFinite(pPrev90))
-                || HasCriticalDefect(pPrev));
+        bool prevInvalidOrDefective = HasVibratoDefect(prev)
+            || (prev.QualityProfile is { } pPrev
+                && (!IsProfileAxesFinite(pPrev)
+                    || (pPrev.CrossEvalP90 is { } pPrev90 && !float.IsFinite(pPrev90))
+                    || HasCriticalDefect(pPrev)));
         bool candValidAndClean = !IsCatastrophicRelativeTo(cand, prev.Loss, prevScore)
+            && !HasVibratoDefect(cand)
             && (cand.QualityProfile is not { } pCand
                 || (IsProfileAxesFinite(pCand)
                     && (pCand.CrossEvalP90 is not { } pCand90 || float.IsFinite(pCand90))

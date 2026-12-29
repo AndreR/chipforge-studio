@@ -19,10 +19,25 @@ public sealed class SidFontComboSpec
 
 public sealed record SidFontBuildOptions
 {
+    private readonly string _chip = "8580";
+    private readonly int _multispeed = 1;
+
+    internal bool HasExplicitChip { get; private init; }
+    internal bool HasExplicitMultispeed { get; private init; }
+
     public string Sf2Path { get; init; } = "";
     public string OutputPath { get; init; } = "";
-    public string Chip { get; init; } = "8580";
-    public int Multispeed { get; init; } = 1;
+    public string? Profile { get; init; }
+    public string Chip
+    {
+        get => _chip;
+        init { _chip = value; HasExplicitChip = true; }
+    }
+    public int Multispeed
+    {
+        get => _multispeed;
+        init { _multispeed = value; HasExplicitMultispeed = true; }
+    }
 
     /// <summary>When <c>null</c>, expands to <c>0..127</c> if <see cref="IncludeMelodic"/> is true, else empty.</summary>
     public IReadOnlyList<int>? Programs { get; init; }
@@ -515,6 +530,10 @@ public sealed partial class SidFontBuilderService : IDisposable
             : options.PackName;
         string author = string.IsNullOrWhiteSpace(options.PackAuthor) ? "ChipForge" : options.PackAuthor;
         string license = string.IsNullOrWhiteSpace(options.PackLicense) ? "MIT" : options.PackLicense;
+        string packVersion = "1.0.0";
+        string packDescription = string.IsNullOrWhiteSpace(options.PackDescription)
+            ? $"Pre-tuned {programs.Length} melodic + {drumNotes.Length} drum SidFont from {Path.GetFileName(sf2Path)}"
+            : options.PackDescription;
 
         var (sf2Size, sf2Sha1Mb) = ComputeSf2Fingerprint(sf2Path);
         uint dspVersion = NativeDsp.chipforge_dsp_version();
@@ -553,6 +572,19 @@ public sealed partial class SidFontBuilderService : IDisposable
                         $"Cannot resume '{outPath}' with incompatible or unverified source_sf2: existing={exSf2.FileName}/{exSf2.Sha2561mb}, requested={sf2FileName}/{sf2Sha1Mb}.");
                 }
             }
+
+            if (string.IsNullOrWhiteSpace(options.PackId) && !string.IsNullOrWhiteSpace(existing.Manifest.Id))
+                packId = existing.Manifest.Id;
+            if (string.IsNullOrWhiteSpace(options.PackName) && !string.IsNullOrWhiteSpace(existing.Manifest.Name))
+                packName = existing.Manifest.Name;
+            if (string.IsNullOrWhiteSpace(options.PackAuthor) && !string.IsNullOrWhiteSpace(existing.Manifest.Author))
+                author = existing.Manifest.Author;
+            if (string.IsNullOrWhiteSpace(options.PackLicense) && !string.IsNullOrWhiteSpace(existing.Manifest.License))
+                license = existing.Manifest.License;
+            if (!string.IsNullOrWhiteSpace(existing.Manifest.Version))
+                packVersion = existing.Manifest.Version;
+            if (string.IsNullOrWhiteSpace(options.PackDescription) && !string.IsNullOrWhiteSpace(existing.Manifest.Description))
+                packDescription = existing.Manifest.Description;
 
             createdUtc = string.IsNullOrWhiteSpace(existing.Manifest.CreatedUtc) ? nowUtc : existing.Manifest.CreatedUtc;
             existingDefaultProfile = existing.Manifest.DefaultProfile;
@@ -614,8 +646,8 @@ public sealed partial class SidFontBuilderService : IDisposable
             Id = packId,
             Name = packName,
             Author = author,
-            Version = "1.0.0",
-            Description = options.PackDescription ?? $"Pre-tuned {programs.Length} melodic + {drumNotes.Length} drum SidFont from {Path.GetFileName(sf2Path)}",
+            Version = packVersion,
+            Description = packDescription,
             License = license,
             CreatedUtc = createdUtc,
             UpdatedUtc = nowUtc,
@@ -811,6 +843,8 @@ public sealed partial class SidFontBuilderService : IDisposable
                                 deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
                                 isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
                                 existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
+                            if (!shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
+                                shouldRetryAlias = true;
 
                             if (!shouldRetryAlias)
                             {
@@ -1057,6 +1091,8 @@ public sealed partial class SidFontBuilderService : IDisposable
                                     deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
                                     isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
                                     existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
+                                if (!shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
+                                    shouldRetryAlias = true;
 
                                 if (!shouldRetryAlias)
                                 {
@@ -1969,6 +2005,7 @@ public sealed partial class SidFontBuilderService : IDisposable
         float oldWorst = float.NegativeInfinity;
         bool hasZeroTier = false;
         bool hasInheritedTier = false;
+        bool hasDefectiveTier = false;
         foreach (var t in cell.Tiers)
         {
             if (!float.IsFinite(t.Loss) || t.Loss <= 0f)
@@ -1981,6 +2018,8 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
             if (t.IsInherited && t.SourceMultispeed != targetMultispeed)
                 hasInheritedTier = true;
+            if (SidFontQualityGate.HasTierQualityOrVibratoDefect(t))
+                hasDefectiveTier = true;
         }
         if (!float.IsFinite(oldBest)) oldBest = 0f;
         if (!float.IsFinite(oldWorst)) oldWorst = oldBest;
@@ -1990,7 +2029,8 @@ public sealed partial class SidFontBuilderService : IDisposable
         bool skip = ShouldSkipExistingCellForMode(
             hasZeroTier, autoTrainer, hasInheritedTier, evalLoss, improveAbove,
             deviationFiltered, cellDeviation, deviationMin,
-            improve, resume, bucketDrainOnly, maxRestarts, cell.TotalRestarts);
+            improve, resume, bucketDrainOnly, maxRestarts, cell.TotalRestarts,
+            hasDefectiveTier);
         return (oldBest, skip);
     }
 
@@ -2007,17 +2047,45 @@ public sealed partial class SidFontBuilderService : IDisposable
         bool resume,
         bool bucketDrainOnly,
         int maxRestarts,
-        int totalRestarts)
+        int totalRestarts,
+        bool hasDefectiveTier = false)
     {
         if (hasZeroTier)
             return false;
         if (autoTrainer)
-            return (!hasInheritedTier && oldBest <= improveAbove) || (deviationFiltered && cellDeviation <= deviationMin);
+            return (!hasInheritedTier && !hasDefectiveTier && oldBest <= improveAbove)
+                || (deviationFiltered && cellDeviation <= deviationMin);
         if (!improve)
             return resume && !bucketDrainOnly;
-        return (!hasInheritedTier && oldBest <= improveAbove)
+        return (!hasInheritedTier && !hasDefectiveTier && oldBest <= improveAbove)
             || (maxRestarts > 0 && totalRestarts >= maxRestarts)
             || (deviationFiltered && cellDeviation <= deviationMin);
+    }
+
+    internal static bool IsAliasEvalAcceptable(float evalLoss, float targetLoss)
+    {
+        if (!float.IsFinite(evalLoss) || evalLoss <= 0f || !float.IsFinite(targetLoss) || targetLoss <= 0f)
+            return false;
+        if (targetLoss <= 3.0f && evalLoss > 5.0f)
+            return false;
+        return evalLoss <= targetLoss + MathF.Max(0.5f, 0.35f * targetLoss);
+    }
+
+    private static bool ShouldRetrySpikeAlias(
+        bool improve,
+        float improveAbove,
+        SidFontCellAlias existingAlias,
+        int maxRestarts)
+    {
+        if (!improve || !IsSkipAliasReason(existingAlias.Reason))
+            return false;
+        if (maxRestarts > 0 && existingAlias.TotalRestarts >= maxRestarts)
+            return false;
+        if (existingAlias.EvalLoss is not { } alEval || existingAlias.DeltaLoss is not { } alDelta)
+            return false;
+        if (improveAbove > 0f && alEval <= improveAbove)
+            return false;
+        return !IsAliasEvalAcceptable(alEval, alEval - alDelta);
     }
 
     internal static bool ShouldRetryExistingAliasForMode(
@@ -2185,8 +2253,9 @@ public sealed partial class SidFontBuilderService : IDisposable
         }
         if (maxRestarts > 0 && found.TotalRestarts >= maxRestarts)
             return false;
-        bool shouldRepair = (improve && legBest > improveAbove && legBest > retriggerLoss + 0.05f)
-            || (autoTrainer && legBest > retriggerLoss + 0.15f);
+        bool legHasDefect = found.Tiers.Any(SidFontQualityGate.HasTierQualityOrVibratoDefect);
+        bool shouldRepair = (improve && (legHasDefect || (legBest > improveAbove && legBest > retriggerLoss + 0.05f)))
+            || (autoTrainer && (legHasDefect || legBest > retriggerLoss + 0.15f));
         if (!shouldRepair)
             return false;
         legatoCell = found;

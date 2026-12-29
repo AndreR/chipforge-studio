@@ -16,7 +16,8 @@ public sealed record SidFontCascadeSyncStats(
     int SkippedUnchangedTiers,
     int KeptBetterExistingTiers,
     int SkippedLockedEntries,
-    int SkippedImplausibleTiers);
+    int SkippedImplausibleTiers,
+    int UpgradedLegacyTiers = 0);
 
 public sealed record SidFontCascadeSyncResult(
     SidFontFile File,
@@ -162,7 +163,8 @@ public static class SidFontCascadeSync
         int SkippedUnchanged,
         int KeptBetter,
         int SkippedLocked,
-        int SkippedImplausible);
+        int SkippedImplausible,
+        int UpgradedLegacy);
 
     private static int ResolveEffectiveParallelism(IReadOnlyList<SidFontEntry> sourceEntries, int requested)
     {
@@ -183,7 +185,8 @@ public static class SidFontCascadeSync
         Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator = null,
         bool forceReimport = false,
         Action<int, int, string>? onProgress = null,
-        int maxDegreeOfParallelism = 1)
+        int maxDegreeOfParallelism = 1,
+        bool upgradeLegacyLoss = false)
     {
         ArgumentNullException.ThrowIfNull(sourceFont);
         ArgumentNullException.ThrowIfNull(targetFont);
@@ -195,56 +198,9 @@ public static class SidFontCascadeSync
             throw new ArgumentException(
                 $"Target multispeed ({targetMs}x) must be strictly greater than source multispeed ({sourceMs}x).");
 
-        var workingEntries = new Dictionary<string, (SidFontEntry Entry, SidFontFile VisualSource)>(StringComparer.Ordinal);
-        var entryOrder = new List<string>(targetFont.Bank.Entries.Count + sourceFont.Bank.Entries.Count);
-
-        foreach (var entry in targetFont.Bank.Entries)
-        {
-            if (!workingEntries.ContainsKey(entry.Id))
-                entryOrder.Add(entry.Id);
-            workingEntries[entry.Id] = (entry, targetFont);
-        }
-
-        string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-        var sourceEntries = sourceFont.Bank.Entries;
-        int totalEntries = sourceEntries.Count;
-        int effectiveDop = ResolveEffectiveParallelism(sourceEntries, maxDegreeOfParallelism);
-        var outcomes = new EntrySyncOutcome[totalEntries];
-
-        if (effectiveDop > 1)
-        {
-            int doneEntries = 0;
-            Parallel.For(0, totalEntries, new ParallelOptions { MaxDegreeOfParallelism = effectiveDop }, i =>
-            {
-                var srcEntry = sourceEntries[i];
-                outcomes[i] = ProcessEntrySync(
-                    srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
-                    reevaluator, forceReimport, isDownscale: false);
-                int done = Interlocked.Increment(ref doneEntries);
-                onProgress?.Invoke(done, totalEntries, srcEntry.Name);
-            });
-        }
-        else
-        {
-            for (int i = 0; i < totalEntries; i++)
-            {
-                var srcEntry = sourceEntries[i];
-                onProgress?.Invoke(i + 1, totalEntries, srcEntry.Name);
-                var outcome = ProcessEntrySync(
-                    srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
-                    reevaluator, forceReimport, isDownscale: false);
-                outcomes[i] = outcome;
-                if (outcome.UpdatedEntry is not null && outcome.VisualSource is not null)
-                {
-                    if (outcome.IsNewEntry && !workingEntries.ContainsKey(outcome.EntryId))
-                        entryOrder.Add(outcome.EntryId);
-                    workingEntries[outcome.EntryId] = (outcome.UpdatedEntry, outcome.VisualSource);
-                }
-            }
-        }
-
-        return FinalizeSyncResult(
-            targetFont, workingEntries, entryOrder, outcomes, sourceMs, targetMs, nowUtc);
+        return ExecuteSync(
+            sourceFont, targetFont, sourceMs, targetMs, reevaluator,
+            forceReimport, upgradeLegacyLoss, isDownscale: false, onProgress, maxDegreeOfParallelism);
     }
 
     private static SidFontTier? BuildScaledInheritedTier(
@@ -431,7 +387,8 @@ public static class SidFontCascadeSync
         Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> reevaluator,
         bool forceReimport = false,
         Action<int, int, string>? onProgress = null,
-        int maxDegreeOfParallelism = 1)
+        int maxDegreeOfParallelism = 1,
+        bool upgradeLegacyLoss = false)
     {
         ArgumentNullException.ThrowIfNull(sourceFont);
         ArgumentNullException.ThrowIfNull(targetFont);
@@ -444,6 +401,23 @@ public static class SidFontCascadeSync
             throw new ArgumentException(
                 $"Source multispeed ({sourceMs}x) must be strictly greater than target multispeed ({targetMs}x).");
 
+        return ExecuteSync(
+            sourceFont, targetFont, sourceMs, targetMs, reevaluator,
+            forceReimport, upgradeLegacyLoss, isDownscale: true, onProgress, maxDegreeOfParallelism);
+    }
+
+    private static SidFontCascadeSyncResult ExecuteSync(
+        SidFontFile sourceFont,
+        SidFontFile targetFont,
+        int sourceMs,
+        int targetMs,
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator,
+        bool forceReimport,
+        bool upgradeLegacyLoss,
+        bool isDownscale,
+        Action<int, int, string>? onProgress,
+        int maxDegreeOfParallelism)
+    {
         var workingEntries = new Dictionary<string, (SidFontEntry Entry, SidFontFile VisualSource)>(StringComparer.Ordinal);
         var entryOrder = new List<string>(targetFont.Bank.Entries.Count + sourceFont.Bank.Entries.Count);
 
@@ -468,7 +442,7 @@ public static class SidFontCascadeSync
                 var srcEntry = sourceEntries[i];
                 outcomes[i] = ProcessEntrySync(
                     srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
-                    reevaluator, forceReimport, isDownscale: true);
+                    reevaluator, forceReimport, upgradeLegacyLoss, isDownscale);
                 int done = Interlocked.Increment(ref processed);
                 onProgress?.Invoke(done, totalEntries, srcEntry.Name);
             });
@@ -481,7 +455,7 @@ public static class SidFontCascadeSync
                 onProgress?.Invoke(i + 1, totalEntries, srcEntry.Name);
                 var outcome = ProcessEntrySync(
                     srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
-                    reevaluator, forceReimport, isDownscale: true);
+                    reevaluator, forceReimport, upgradeLegacyLoss, isDownscale);
                 outcomes[i] = outcome;
                 if (outcome.UpdatedEntry is not null && outcome.VisualSource is not null)
                 {
@@ -492,8 +466,117 @@ public static class SidFontCascadeSync
             }
         }
 
+        int extraUpgradedLegacy = 0;
+        if (upgradeLegacyLoss && reevaluator is not null)
+        {
+            var sourceIds = new HashSet<string>(sourceEntries.Select(e => e.Id), StringComparer.Ordinal);
+            var targetOnlyIds = entryOrder.Where(id => !sourceIds.Contains(id)).ToList();
+            if (targetOnlyIds.Count > 0)
+            {
+                var upgradedEntries = new (string Id, SidFontEntry? Entry, int Upgraded)[targetOnlyIds.Count];
+                int extraDop = Math.Max(1, maxDegreeOfParallelism);
+                if (extraDop > 1 && targetOnlyIds.Count > 1)
+                {
+                    Parallel.For(0, targetOnlyIds.Count, new ParallelOptions { MaxDegreeOfParallelism = extraDop }, i =>
+                    {
+                        string id = targetOnlyIds[i];
+                        var (entry, _) = workingEntries[id];
+                        if (!entry.UserLocked)
+                        {
+                            var updated = UpgradeLegacyEntryTiers(entry, reevaluator, nowUtc, out int cnt);
+                            upgradedEntries[i] = (id, updated, cnt);
+                        }
+                    });
+                }
+                else
+                {
+                    for (int i = 0; i < targetOnlyIds.Count; i++)
+                    {
+                        string id = targetOnlyIds[i];
+                        var (entry, _) = workingEntries[id];
+                        if (!entry.UserLocked)
+                        {
+                            var updated = UpgradeLegacyEntryTiers(entry, reevaluator, nowUtc, out int cnt);
+                            upgradedEntries[i] = (id, updated, cnt);
+                        }
+                    }
+                }
+
+                foreach (var (id, upd, cnt) in upgradedEntries)
+                {
+                    extraUpgradedLegacy += cnt;
+                    if (upd is not null)
+                        workingEntries[id] = (upd, workingEntries[id].VisualSource);
+                }
+            }
+        }
+
         return FinalizeSyncResult(
-            targetFont, workingEntries, entryOrder, outcomes, sourceMs, targetMs, nowUtc);
+            sourceFont, targetFont, workingEntries, entryOrder, outcomes, sourceMs, targetMs, nowUtc,
+            upgradeLegacyLoss && reevaluator is not null, extraUpgradedLegacy);
+    }
+
+    private static SidFontTier? TryUpgradeLegacyTier(
+        SidFontEntry entry,
+        SidFontCell cell,
+        SidFontTier tier,
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> reevaluator)
+    {
+        if (tier.QualityProfile is not null || SidFontArchive.TierHasNoWaveform(tier))
+            return null;
+        if (reevaluator(entry, cell, tier) is not { } eval)
+            return null;
+        if (!float.IsFinite(eval.Loss) || eval.Loss <= 0f || eval.QualityProfile is null)
+            return null;
+        return tier with
+        {
+            Loss = eval.Loss,
+            LossBreakdown = eval.Breakdown ?? tier.LossBreakdown,
+            QualityProfile = eval.QualityProfile,
+        };
+    }
+
+    private static SidFontEntry? UpgradeLegacyEntryTiers(
+        SidFontEntry entry,
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> reevaluator,
+        string nowUtc,
+        out int upgradedCount)
+    {
+        upgradedCount = 0;
+        bool entryChanged = false;
+        var updatedCells = new List<SidFontCell>(entry.Cells.Count);
+        foreach (var cell in entry.Cells)
+        {
+            bool cellChanged = false;
+            var updatedTiers = new List<SidFontTier>(cell.Tiers.Count);
+            foreach (var tier in cell.Tiers)
+            {
+                if (TryUpgradeLegacyTier(entry, cell, tier, reevaluator) is { } upgraded)
+                {
+                    updatedTiers.Add(upgraded);
+                    upgradedCount++;
+                    cellChanged = true;
+                }
+                else
+                {
+                    updatedTiers.Add(tier);
+                }
+            }
+
+            if (cellChanged)
+            {
+                updatedCells.Add(cell with { Tiers = SidFontArchive.ParetoPruneTiers(updatedTiers) });
+                entryChanged = true;
+            }
+            else
+            {
+                updatedCells.Add(cell);
+            }
+        }
+
+        return entryChanged
+            ? entry with { Cells = updatedCells, UpdatedUtc = nowUtc }
+            : null;
     }
 
     private static EntrySyncOutcome ProcessEntrySync(
@@ -505,6 +588,7 @@ public static class SidFontCascadeSync
         string nowUtc,
         Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator,
         bool forceReimport,
+        bool upgradeLegacyLoss,
         bool isDownscale)
     {
         int importedNew = 0;
@@ -514,6 +598,7 @@ public static class SidFontCascadeSync
         int keptBetter = 0;
         int skippedLocked = 0;
         int skippedImplausible = 0;
+        int upgradedLegacy = 0;
 
         string? srcUpdatedUtc = !string.IsNullOrWhiteSpace(srcEntry.UpdatedUtc)
             ? srcEntry.UpdatedUtc
@@ -590,7 +675,7 @@ public static class SidFontCascadeSync
             return new EntrySyncOutcome(
                 srcEntry.Id, addedEntry, addedEntry is not null ? sourceFont : null,
                 IsNewEntry: addedEntry is not null,
-                importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, skippedLocked, skippedImplausible);
+                importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, skippedLocked, skippedImplausible, upgradedLegacy);
         }
 
         var dstEntry = targetPair.Entry;
@@ -598,11 +683,12 @@ public static class SidFontCascadeSync
         {
             return new EntrySyncOutcome(
                 dstEntry.Id, null, null, IsNewEntry: false,
-                importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, SkippedLocked: 1, SkippedImplausible: 0);
+                importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, SkippedLocked: 1, SkippedImplausible: 0, UpgradedLegacy: 0);
         }
 
         var dstCells = new List<SidFontCell>(dstEntry.Cells);
         bool entryChanged = false;
+        var touchedCellIndices = new HashSet<int>();
 
         foreach (var srcCell in srcEntry.Cells)
         {
@@ -642,12 +728,14 @@ public static class SidFontCascadeSync
                 continue;
             }
 
+            touchedCellIndices.Add(dstCellIdx);
             var dstCell = dstCells[dstCellIdx];
             var tierByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
             foreach (var t in dstCell.Tiers)
                 tierByKind[t.Kind] = t;
 
             bool cellChanged = false;
+            var upgradedInCell = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var srcTier in srcCell.Tiers)
             {
                 tierByKind.TryGetValue(srcTier.Kind, out var existingTier);
@@ -655,8 +743,14 @@ public static class SidFontCascadeSync
                     && (SidFontArchive.TierHasNoWaveform(existingTier)
                         || !float.IsFinite(existingTier.Loss)
                         || existingTier.Loss <= 0f);
+                bool needsLegacyUpgrade = upgradeLegacyLoss
+                    && reevaluator is not null
+                    && existingTier is not null
+                    && !existingBroken
+                    && existingTier.QualityProfile is null;
 
                 if (!forceReimport
+                    && !needsLegacyUpgrade
                     && existingTier is not null
                     && !existingBroken
                     && existingTier.SourceMultispeed == sourceMs
@@ -664,6 +758,15 @@ public static class SidFontCascadeSync
                 {
                     skippedUnchanged++;
                     continue;
+                }
+
+                if (needsLegacyUpgrade && TryUpgradeLegacyTier(dstEntry, dstCell, existingTier!, reevaluator!) is { } upgradedExisting)
+                {
+                    existingTier = upgradedExisting;
+                    tierByKind[existingTier.Kind] = existingTier;
+                    upgradedInCell.Add(existingTier.Kind);
+                    upgradedLegacy++;
+                    cellChanged = true;
                 }
 
                 var candidate = BuildCandidate(srcCell, srcTier);
@@ -703,6 +806,22 @@ public static class SidFontCascadeSync
                 }
             }
 
+            if (upgradeLegacyLoss && reevaluator is not null)
+            {
+                foreach (var kind in tierByKind.Keys.ToList())
+                {
+                    if (upgradedInCell.Contains(kind))
+                        continue;
+                    var remTier = tierByKind[kind];
+                    if (TryUpgradeLegacyTier(dstEntry, dstCell, remTier, reevaluator) is { } upgradedRem)
+                    {
+                        tierByKind[kind] = upgradedRem;
+                        upgradedLegacy++;
+                        cellChanged = true;
+                    }
+                }
+            }
+
             if (cellChanged)
             {
                 dstCells[dstCellIdx] = dstCell with
@@ -710,6 +829,36 @@ public static class SidFontCascadeSync
                     Tiers = SidFontArchive.ParetoPruneTiers(tierByKind.Values),
                 };
                 entryChanged = true;
+            }
+        }
+
+        if (upgradeLegacyLoss && reevaluator is not null)
+        {
+            for (int ci = 0; ci < dstCells.Count; ci++)
+            {
+                if (touchedCellIndices.Contains(ci))
+                    continue;
+                var untouchedCell = dstCells[ci];
+                bool uChanged = false;
+                var uTiers = new List<SidFontTier>(untouchedCell.Tiers.Count);
+                foreach (var ut in untouchedCell.Tiers)
+                {
+                    if (TryUpgradeLegacyTier(dstEntry, untouchedCell, ut, reevaluator) is { } upgradedUt)
+                    {
+                        uTiers.Add(upgradedUt);
+                        upgradedLegacy++;
+                        uChanged = true;
+                    }
+                    else
+                    {
+                        uTiers.Add(ut);
+                    }
+                }
+                if (uChanged)
+                {
+                    dstCells[ci] = untouchedCell with { Tiers = SidFontArchive.ParetoPruneTiers(uTiers) };
+                    entryChanged = true;
+                }
             }
         }
 
@@ -742,17 +891,20 @@ public static class SidFontCascadeSync
         return new EntrySyncOutcome(
             dstEntry.Id, updatedEntry, updatedEntry is not null ? targetPair.VisualSource : null,
             IsNewEntry: false,
-            importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, skippedLocked, skippedImplausible);
+            importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, skippedLocked, skippedImplausible, upgradedLegacy);
     }
 
     private static SidFontCascadeSyncResult FinalizeSyncResult(
+        SidFontFile sourceFont,
         SidFontFile targetFont,
         Dictionary<string, (SidFontEntry Entry, SidFontFile VisualSource)> workingEntries,
         List<string> entryOrder,
         EntrySyncOutcome[] outcomes,
         int sourceMs,
         int targetMs,
-        string nowUtc)
+        string nowUtc,
+        bool upgradeEngineLossVersion,
+        int extraUpgradedLegacy)
     {
         int importedNew = 0;
         int updatedInherited = 0;
@@ -761,6 +913,7 @@ public static class SidFontCascadeSync
         int keptBetter = 0;
         int skippedLocked = 0;
         int skippedImplausible = 0;
+        int upgradedLegacy = extraUpgradedLegacy;
 
         foreach (var o in outcomes)
         {
@@ -771,6 +924,7 @@ public static class SidFontCascadeSync
             keptBetter += o.KeptBetter;
             skippedLocked += o.SkippedLocked;
             skippedImplausible += o.SkippedImplausible;
+            upgradedLegacy += o.UpgradedLegacy;
 
             if (o.UpdatedEntry is not null && o.VisualSource is not null)
             {
@@ -798,12 +952,45 @@ public static class SidFontCascadeSync
             : new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
         updatedProfileCovs[activeProfile] = activeCov;
 
+        SidFontEngineInfo? updatedActiveEngine = targetFont.Manifest.Engine;
+        Dictionary<string, SidFontEngineInfo>? updatedProfileEngines = targetFont.Manifest.ProfileEngines is { } existingEngines
+            ? new Dictionary<string, SidFontEngineInfo>(existingEngines, StringComparer.OrdinalIgnoreCase)
+            : null;
+        if (upgradeEngineLossVersion)
+        {
+            SidFontEngineInfo? baseEng = (updatedProfileEngines is not null && updatedProfileEngines.TryGetValue(activeProfile, out var profileEng) ? profileEng : null)
+                ?? targetFont.Manifest.Engine
+                ?? sourceFont.Manifest.Engine;
+            int dspVer = NativeDsp.IsAvailable()
+                ? (int)NativeDsp.chipforge_dsp_version()
+                : (baseEng?.DspVersion ?? 1);
+            updatedActiveEngine = baseEng is not null
+                ? baseEng with
+                {
+                    DspVersion = dspVer,
+                    LossVersion = SidFontBuilderService.CurrentLossVersion,
+                    AaDecimation = true,
+                }
+                : new SidFontEngineInfo
+                {
+                    DspVersion = dspVer,
+                    LossVersion = SidFontBuilderService.CurrentLossVersion,
+                    Effort = "synced",
+                    SampleRate = 48000,
+                    AaDecimation = true,
+                };
+            updatedProfileEngines ??= new Dictionary<string, SidFontEngineInfo>(StringComparer.OrdinalIgnoreCase);
+            updatedProfileEngines[activeProfile] = updatedActiveEngine;
+        }
+
         var syncedFile = new SidFontFile
         {
             Manifest = targetFont.Manifest with
             {
                 FormatVersion = SidFontArchive.FormatVersion,
                 UpdatedUtc = nowUtc,
+                Engine = updatedActiveEngine,
+                ProfileEngines = updatedProfileEngines,
                 Coverage = activeCov,
                 ProfileCoverages = updatedProfileCovs,
             },
@@ -826,7 +1013,8 @@ public static class SidFontCascadeSync
                 skippedUnchanged,
                 keptBetter,
                 skippedLocked,
-                skippedImplausible));
+                skippedImplausible,
+                upgradedLegacy));
     }
 
     private static SidFontTier? BuildDownscaledBackportTier(
