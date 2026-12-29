@@ -1337,20 +1337,25 @@ pub(super) fn screen_filter_grid_for_bases(
 
                     let n_eval_l = (n_target + renderer.samples_per_frame)
                         .min(dry_items.iter().map(|it| it.0.len() / os).min().unwrap_or(n_target));
-                    if let Ok(mut losses_l) = cuda.apply_multi_dry_drum_filter_grid_losses_ex(
-                        &dry_wavs_l,
-                        &dry_indices_l,
-                        &trim_f0_l,
+                    let cfg_l = crate::cuda_backend::FusedBatchConfig {
+                        sample_rate: renderer.sr,
+                        is_6581: renderer.is_6581,
+                        aa_decimation: aa_decim,
+                        n_frames: nf_l,
+                        samples_per_frame: renderer.samples_per_frame,
+                        n_out_samples: n_eval_l,
+                        peak_norm: true,
+                    };
+                    if let Ok(mut losses_l) = cuda.apply_multi_dry_drum_filter_grid_losses(
+                        &crate::cuda_backend::DrumFilterGridInputs {
+                            dry_wavs: &dry_wavs_l,
+                            dry_indices: &dry_indices_l,
+                            trim_f0_per_job: &trim_f0_l,
+                            filter_frames: &ff_l,
+                        },
                         &ref_h,
                         &genomes_l,
-                        nf_l,
-                        renderer.samples_per_frame,
-                        &ff_l,
-                        n_eval_l,
-                        renderer.sr,
-                        renderer.is_6581,
-                        aa_decim,
-                        true,
+                        cfg_l,
                     ) {
                         let non_ident: Vec<usize> = (0..n_bases)
                             .filter(|&bi| !dry_items[bi].3)
@@ -1417,23 +1422,22 @@ pub(super) fn screen_filter_grid_for_bases(
                                         }
                                     }
                                 }
-                                if let Ok(losses_s) = cuda
-                                    .apply_multi_dry_drum_filter_grid_losses_ex(
-                                        &dry_wavs_s,
-                                        &dry_indices_s,
-                                        &trim_f0_s,
-                                        &ref_h,
-                                        &genomes_s,
-                                        nf_s,
-                                        renderer.samples_per_frame,
-                                        &ff_s,
-                                        n_eval_s,
-                                        renderer.sr,
-                                        renderer.is_6581,
-                                        aa_decim,
-                                        true,
-                                    )
-                                {
+                                let cfg_s = crate::cuda_backend::FusedBatchConfig {
+                                    n_frames: nf_s,
+                                    n_out_samples: n_eval_s,
+                                    ..cfg_l
+                                };
+                                if let Ok(losses_s) = cuda.apply_multi_dry_drum_filter_grid_losses(
+                                    &crate::cuda_backend::DrumFilterGridInputs {
+                                        dry_wavs: &dry_wavs_s,
+                                        dry_indices: &dry_indices_s,
+                                        trim_f0_per_job: &trim_f0_s,
+                                        filter_frames: &ff_s,
+                                    },
+                                    &ref_h,
+                                    &genomes_s,
+                                    cfg_s,
+                                ) {
                                     for (si, &bi) in non_ident.iter().enumerate() {
                                         let base_l = bi * n_fg;
                                         let base_s = si * n_fg;
@@ -1521,37 +1525,29 @@ pub(super) fn screen_filter_grid_for_bases(
             };
             let ff_long = build_ff(nf_long);
             let n_out_l = dry_long.len() / os;
-            if let Ok((wavs_l, _)) = cuda.apply_filter_grid_batch_ex(
-                &dry_long,
-                nf_long,
-                renderer.samples_per_frame,
-                &ff_long,
-                n_out_l,
-                renderer.sr,
-                renderer.is_6581,
-                aa_decim,
-                t0_long,
-                true,
-            ) {
+            let cfg_l = crate::cuda_backend::FusedBatchConfig {
+                sample_rate: renderer.sr,
+                is_6581: renderer.is_6581,
+                aa_decimation: aa_decim,
+                n_frames: nf_long,
+                samples_per_frame: renderer.samples_per_frame,
+                n_out_samples: n_out_l,
+                peak_norm: true,
+            };
+            if let Ok((wavs_l, _)) = cuda.apply_filter_grid_batch(&dry_long, &ff_long, t0_long, cfg_l) {
                 let wavs_s_opt = if same_gate {
                     Some(Vec::new())
                 } else {
                     let ff_short = build_ff(nf_short);
                     let n_out_s = dry_short.len() / os;
-                    cuda.apply_filter_grid_batch_ex(
-                        &dry_short,
-                        nf_short,
-                        renderer.samples_per_frame,
-                        &ff_short,
-                        n_out_s,
-                        renderer.sr,
-                        renderer.is_6581,
-                        aa_decim,
-                        t0_short,
-                        true,
-                    )
-                    .map(|(w, _)| w)
-                    .ok()
+                    let cfg_s = crate::cuda_backend::FusedBatchConfig {
+                        n_frames: nf_short,
+                        n_out_samples: n_out_s,
+                        ..cfg_l
+                    };
+                    cuda.apply_filter_grid_batch(&dry_short, &ff_short, t0_short, cfg_s)
+                        .map(|(w, _)| w)
+                        .ok()
                 };
                 if let Some(wavs_s) = wavs_s_opt {
                     let score_one = |mut w: Vec<f32>| -> f32 {

@@ -196,6 +196,24 @@ pub(super) fn build_gpu_note_job_with_filter(
     }
 }
 
+#[inline]
+pub(super) fn fused_batch_cfg(
+    renderer: &FastGt2SidRenderer,
+    n_frames: usize,
+    n_out_samples: usize,
+    aa_decimation: bool,
+) -> crate::cuda_backend::FusedBatchConfig {
+    crate::cuda_backend::FusedBatchConfig {
+        sample_rate: renderer.sr,
+        is_6581: renderer.is_6581,
+        aa_decimation,
+        n_frames,
+        samples_per_frame: renderer.samples_per_frame,
+        n_out_samples,
+        peak_norm: true,
+    }
+}
+
 pub(super) fn try_render_note_jobs_cuda(
     jobs_with_idx: Vec<(usize, crate::cuda_backend::GpuNoteJob)>,
     renderer: &FastGt2SidRenderer,
@@ -216,32 +234,13 @@ pub(super) fn try_render_note_jobs_cuda(
         let jobs: Vec<crate::cuda_backend::GpuNoteJob> =
             jobs_with_idx.into_iter().map(|(_, j)| j).collect();
         let n_out = first_nf * renderer.samples_per_frame;
+        let cfg = fused_batch_cfg(renderer, first_nf, n_out, aa_decim);
         if crate::cuda_backend::cuda_microbatch_enabled()
             && jobs.len() < crate::cuda_backend::gpu_target_batch()
         {
-            let meta = crate::cuda_backend::MicroBatchMeta {
-                sample_rate: renderer.sr,
-                is_6581: renderer.is_6581,
-                aa_decimation: aa_decim,
-                n_frames: first_nf,
-                samples_per_frame: renderer.samples_per_frame,
-                n_out_samples: n_out,
-                peak_norm: true,
-            };
-            return cuda.submit_fused_waveforms_microbatch(jobs, meta).ok();
+            return cuda.submit_fused_waveforms_microbatch(jobs, cfg).ok();
         }
-        return cuda
-            .render_fused_batch_with_peaks_ex(
-                &jobs,
-                first_nf,
-                renderer.samples_per_frame,
-                n_out,
-                renderer.sr,
-                renderer.is_6581,
-                aa_decim,
-                true,
-            )
-            .ok();
+        return cuda.render_fused_batch(&jobs, cfg).ok();
     }
 
     let mut buckets: BTreeMap<usize, Vec<(usize, crate::cuda_backend::GpuNoteJob)>> =
@@ -259,31 +258,13 @@ pub(super) fn try_render_note_jobs_cuda(
         let orig_indices: Vec<usize> = bucket.iter().map(|(i, _)| *i).collect();
         let jobs: Vec<crate::cuda_backend::GpuNoteJob> =
             bucket.into_iter().map(|(_, j)| j).collect();
+        let cfg = fused_batch_cfg(renderer, nf, n_out, aa_decim);
         let (wavs, eps, raw_pks) = if crate::cuda_backend::cuda_microbatch_enabled()
             && jobs.len() < crate::cuda_backend::gpu_target_batch()
         {
-            let meta = crate::cuda_backend::MicroBatchMeta {
-                sample_rate: renderer.sr,
-                is_6581: renderer.is_6581,
-                aa_decimation: aa_decim,
-                n_frames: nf,
-                samples_per_frame: renderer.samples_per_frame,
-                n_out_samples: n_out,
-                peak_norm: true,
-            };
-            cuda.submit_fused_waveforms_microbatch(jobs, meta).ok()?
+            cuda.submit_fused_waveforms_microbatch(jobs, cfg).ok()?
         } else {
-            cuda.render_fused_batch_with_peaks_ex(
-                &jobs,
-                nf,
-                renderer.samples_per_frame,
-                n_out,
-                renderer.sr,
-                renderer.is_6581,
-                aa_decim,
-                true,
-            )
-            .ok()?
+            cuda.render_fused_batch(&jobs, cfg).ok()?
         };
         for (((orig_i, w), ep), rpk) in orig_indices.into_iter().zip(wavs).zip(eps).zip(raw_pks) {
             out_wavs[orig_i] = w;
@@ -375,54 +356,44 @@ pub(super) fn try_eval_note_losses_cuda(
     trace_gpu_dispatch(&GPU_LOSS_DISPATCH_COUNT, "try_eval_note_losses_cuda", total, min_nf, max_nf);
     let jobs: Vec<crate::cuda_backend::GpuNoteJob> =
         jobs_with_idx.iter().map(|(_, j)| j.clone()).collect();
+    let cfg = fused_batch_cfg(renderer, max_nf, n_out, aa_decim);
+    let loss_cfg = crate::cuda_backend::LossEvalConfig {
+        brightness,
+        multispeed,
+        include_fine_am,
+        fast_f1_loss,
+    };
     if crate::cuda_backend::cuda_microbatch_enabled()
         && jobs.len() < crate::cuda_backend::gpu_target_batch()
     {
-        let meta = crate::cuda_backend::MicroBatchMeta {
-            sample_rate: renderer.sr,
-            is_6581: renderer.is_6581,
-            aa_decimation: aa_decim,
-            n_frames: max_nf,
-            samples_per_frame: renderer.samples_per_frame,
-            n_out_samples: n_out,
-            peak_norm: true,
-        };
         return cuda
             .submit_fused_losses_microbatch(
                 jobs,
                 ref_handle,
                 genomes.to_vec(),
-                job_pitches.to_vec(),
-                job_gates.to_vec(),
-                sample_dyns.to_vec(),
-                job_flags.map(|f| f.to_vec()),
-                brightness,
-                multispeed,
-                include_fine_am,
-                fast_f1_loss,
-                meta,
+                crate::cuda_backend::MicroBatchNotePayload {
+                    midi_pitches: job_pitches.to_vec(),
+                    gate_secs: job_gates.to_vec(),
+                    sample_dyns: sample_dyns.to_vec(),
+                    patch_flags: job_flags.map(|f| f.to_vec()),
+                },
+                loss_cfg,
+                cfg,
             )
             .ok();
     }
-    cuda.render_fused_losses_batch_ex(
+    cuda.render_fused_losses_batch(
         &jobs,
-        ref_handle,
-        genomes,
         job_pitches,
         job_gates,
-        sample_dyns,
-        job_flags,
-        max_nf,
-        renderer.samples_per_frame,
-        n_out,
-        renderer.sr,
-        renderer.is_6581,
-        aa_decim,
-        true,
-        brightness,
-        multispeed,
-        include_fine_am,
-        fast_f1_loss,
+        &crate::cuda_backend::MelodicLossInputs {
+            ref_handle,
+            genomes,
+            sample_dyns,
+            patch_flags: job_flags,
+            loss_cfg,
+        },
+        cfg,
     )
     .ok()
 }
@@ -453,42 +424,22 @@ pub(super) fn try_render_note_features_cuda_with_flags(
         let jobs: Vec<crate::cuda_backend::GpuNoteJob> =
             jobs_with_idx.iter().map(|(_, j)| j.clone()).collect();
         let n_out = first_nf * renderer.samples_per_frame;
+        let cfg = fused_batch_cfg(renderer, first_nf, n_out, aa_decim);
         if crate::cuda_backend::cuda_microbatch_enabled()
             && jobs.len() < crate::cuda_backend::gpu_target_batch()
         {
-            let meta = crate::cuda_backend::MicroBatchMeta {
-                sample_rate: renderer.sr,
-                is_6581: renderer.is_6581,
-                aa_decimation: aa_decim,
-                n_frames: first_nf,
-                samples_per_frame: renderer.samples_per_frame,
-                n_out_samples: n_out,
-                peak_norm: true,
-            };
             return cuda
-                .submit_fused_features_microbatch_with_flags(
+                .submit_fused_features_microbatch(
                     jobs,
                     job_pitches.to_vec(),
                     job_gates.to_vec(),
                     job_flags.map(|f| f.to_vec()),
-                    meta,
+                    cfg,
                 )
                 .ok();
         }
         return cuda
-            .render_fused_features_batch_with_flags(
-                &jobs,
-                job_pitches,
-                job_gates,
-                job_flags,
-                first_nf,
-                renderer.samples_per_frame,
-                n_out,
-                renderer.sr,
-                renderer.is_6581,
-                aa_decim,
-                true,
-            )
+            .render_fused_features_batch(&jobs, job_pitches, job_gates, job_flags, cfg)
             .ok();
     }
 
@@ -513,33 +464,19 @@ pub(super) fn try_render_note_features_cuda_with_flags(
                 bf.push(jf[pos]);
             }
         }
+        let cfg = fused_batch_cfg(renderer, nf, n_out, aa_decim);
         let feats = if crate::cuda_backend::cuda_microbatch_enabled()
             && b_jobs.len() < crate::cuda_backend::gpu_target_batch()
         {
-            let meta = crate::cuda_backend::MicroBatchMeta {
-                sample_rate: renderer.sr,
-                is_6581: renderer.is_6581,
-                aa_decimation: aa_decim,
-                n_frames: nf,
-                samples_per_frame: renderer.samples_per_frame,
-                n_out_samples: n_out,
-                peak_norm: true,
-            };
-            cuda.submit_fused_features_microbatch_with_flags(b_jobs, b_pitches, b_gates, b_flags, meta)
+            cuda.submit_fused_features_microbatch(b_jobs, b_pitches, b_gates, b_flags, cfg)
                 .ok()?
         } else {
-            cuda.render_fused_features_batch_with_flags(
+            cuda.render_fused_features_batch(
                 &b_jobs,
                 &b_pitches,
                 &b_gates,
                 b_flags.as_deref(),
-                nf,
-                renderer.samples_per_frame,
-                n_out,
-                renderer.sr,
-                renderer.is_6581,
-                aa_decim,
-                true,
+                cfg,
             )
             .ok()?
         };
@@ -1699,18 +1636,12 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
 
                 if !jobs.is_empty() && max_nf > 0 && max_nf <= 256 && max_nf.saturating_sub(min_nf) <= 2 {
                     let n_out = max_nf * renderer.samples_per_frame;
-                    if let Ok(all_feats) = cuda.render_fused_features_batch_with_flags(
+                    if let Ok(all_feats) = cuda.render_fused_features_batch(
                         &jobs,
                         &pitches,
                         &gates,
                         Some(&flags),
-                        max_nf,
-                        renderer.samples_per_frame,
-                        n_out,
-                        renderer.sr,
-                        renderer.is_6581,
-                        aa_decim,
-                        true,
+                        fused_batch_cfg(renderer, max_nf, n_out, aa_decim),
                     ) {
                         if all_feats.len() == jobs.len() {
                             let score_item = |&(t_i, b_i, f_start, f_len): &(usize, usize, usize, usize)| {
@@ -1918,20 +1849,16 @@ pub(crate) fn eval_cross_matrix_buckets_ms_ex(
                                 debug_assert_eq!(n_s_k, samp_sub.len());
                             }
 
-                            if let Ok(all_feats) = cuda.render_cross_sid_layer_mix_features_with_flags(
-                                &last_layer_jobs,
-                                &b_fixed_refs,
-                                &b_fixed_peaks,
-                                &b_fixed_raw_peaks,
-                                &b_mixes,
+                            if let Ok(all_feats) = cuda.render_cross_sid_layer_mix_features(
+                                &crate::cuda_backend::CrossSidMixInputs {
+                                    layer_jobs: &last_layer_jobs,
+                                    fixed_wavs: &b_fixed_refs,
+                                    fixed_peaks: &b_fixed_peaks,
+                                    fixed_raw_peaks: &b_fixed_raw_peaks,
+                                    mixes: &b_mixes,
+                                },
                                 None,
-                                max_nf,
-                                renderer.samples_per_frame,
-                                n_out,
-                                renderer.sr,
-                                renderer.is_6581,
-                                aa_decim,
-                                true,
+                                fused_batch_cfg(renderer, max_nf, n_out, aa_decim),
                             ) {
                                 if all_feats.len() == b_mixes.len() {
                                     let score_multi =
@@ -2639,27 +2566,27 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
                 } else {
                     None
                 };
-                if let Ok(losses) = cuda.render_cross_sid_layer_mix_losses_ex(
-                    layer_jobs,
-                    &b_fixed_refs,
-                    &b_fixed_peaks,
-                    &b_fixed_raw_peaks,
-                    &b_mixes,
-                    &ref_h,
-                    &mix_genomes,
-                    dyns,
-                    b_flags.as_deref(),
-                    max_nf,
-                    renderer.samples_per_frame,
-                    n_out,
-                    renderer.sr,
-                    renderer.is_6581,
-                    aa_decim,
-                    true,
-                    brightness,
-                    ms_val,
-                    true,
-                    batch_fast_f1,
+                if let Ok(losses) = cuda.render_cross_sid_layer_mix_losses(
+                    &crate::cuda_backend::CrossSidMixInputs {
+                        layer_jobs,
+                        fixed_wavs: &b_fixed_refs,
+                        fixed_peaks: &b_fixed_peaks,
+                        fixed_raw_peaks: &b_fixed_raw_peaks,
+                        mixes: &b_mixes,
+                    },
+                    &crate::cuda_backend::MelodicLossInputs {
+                        ref_handle: &ref_h,
+                        genomes: &mix_genomes,
+                        sample_dyns: dyns,
+                        patch_flags: b_flags.as_deref(),
+                        loss_cfg: crate::cuda_backend::LossEvalConfig {
+                            brightness,
+                            multispeed: ms_val,
+                            include_fine_am: true,
+                            fast_f1_loss: batch_fast_f1,
+                        },
+                    },
+                    fused_batch_cfg(renderer, max_nf, n_out, aa_decim),
                 ) {
                     trace_gpu_dispatch(&GPU_LOSS_DISPATCH_COUNT, "try_eval_cross_sid_mix_batches_cuda", b_mixes.len(), min_nf, max_nf);
                     return Some(losses);
@@ -2745,20 +2672,16 @@ pub(super) fn try_eval_cross_sid_mix_batches_cuda(
             None
         };
         let chunk_feats = cuda
-            .render_cross_sid_layer_mix_features_with_flags(
-                &b_jobs,
-                &b_fixed_refs,
-                &b_fixed_peaks,
-                &b_fixed_raw_peaks,
-                &b_mixes,
+            .render_cross_sid_layer_mix_features(
+                &crate::cuda_backend::CrossSidMixInputs {
+                    layer_jobs: &b_jobs,
+                    fixed_wavs: &b_fixed_refs,
+                    fixed_peaks: &b_fixed_peaks,
+                    fixed_raw_peaks: &b_fixed_raw_peaks,
+                    mixes: &b_mixes,
+                },
                 b_flags.as_deref(),
-                nf,
-                renderer.samples_per_frame,
-                n_out,
-                renderer.sr,
-                renderer.is_6581,
-                aa_decim,
-                true,
+                fused_batch_cfg(renderer, nf, n_out, aa_decim),
             )
             .ok()?;
 

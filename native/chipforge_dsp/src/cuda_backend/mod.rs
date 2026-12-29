@@ -6,7 +6,8 @@
 
 use crate::drums::DrumAudioFeatures;
 use crate::loss::{
-    compute_genome_pitch_penalty, compute_sustained_decay_extrapolation_penalty, AudioFeatures,
+    analytic_mix_vib_penalty, compute_genome_pitch_penalty,
+    compute_sustained_decay_extrapolation_penalty, AudioFeatures,
 };
 pub use crate::loss::{
     RESID_PATCH_FLAG_FAST_F1, RESID_PATCH_FLAG_IS_REF, RESID_PATCH_FLAG_PITCH_STATIC,
@@ -16,11 +17,6 @@ pub use crate::loss::{
 use crate::resid_fp::chip_tables;
 use crate::resid_fp::ChipTables;
 use crate::sid_model::{SidGenome, PAL_FPS};
-#[cfg(windows)]
-use crate::sid_model::{
-    midi_pitch_to_hz, ERB_BAND_EDGES, RAW_ERB_EAR_WEIGHTS, RAW_SHORT_BAND_WEIGHTS,
-    SHORT_BAND_EDGES,
-};
 use once_cell::sync::Lazy;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
@@ -84,9 +80,26 @@ mod types;
 pub use types::*;
 
 #[cfg(windows)]
+mod prof;
+#[cfg(windows)]
+use prof::*;
+
+#[cfg(windows)]
+mod slot_ops;
+
+#[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 pub use engine::CudaResidEngine;
+
+#[cfg(windows)]
+mod melodic_ops;
+
+#[cfg(windows)]
+mod mix_stft_ops;
+
+#[cfg(windows)]
+mod drum_ops;
 
 #[cfg(not(windows))]
 mod stub;
@@ -96,7 +109,7 @@ pub use stub::CudaResidEngine;
 mod microbatch;
 pub use microbatch::{
     active_workers_hint, cuda_microbatch_enabled, cuda_microbatch_min_jobs, gpu_batch_wait_ms,
-    gpu_target_batch, set_active_workers_hint, MicroBatchMeta, ACTIVE_WORKERS_HINT,
+    gpu_target_batch, set_active_workers_hint, ACTIVE_WORKERS_HINT,
 };
 
 #[cfg(test)]

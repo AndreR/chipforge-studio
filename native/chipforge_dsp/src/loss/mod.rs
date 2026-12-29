@@ -23,7 +23,7 @@ pub(super) static EARLY_PITCH_RATIO_LUT: Lazy<[f64; 73]> = Lazy::new(|| {
 });
 
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioFeatures {
     pub rms: Vec<f32>,
     pub rms_db: Vec<f32>,
@@ -122,10 +122,11 @@ pub use features::{
     compute_audio_features, compute_audio_features_with_flags, compute_audio_features_with_peak,
 };
 pub use masks::{ErbConsts, FeatureMasks, ERB_CONSTS};
-use masks::{get_feature_masks, get_tls_hanning, get_tls_real_fft, next_5_smooth_even, percentile_active};
+pub(crate) use masks::get_feature_masks;
+use masks::{get_tls_hanning, get_tls_real_fft, percentile_active};
 pub(crate) use patch_loss::resolve_effective_sustained_adsr;
 pub use patch_loss::{
-    compute_extra_layers_pitch_penalty, compute_genome_pitch_penalty, compute_patch_loss,
-    compute_patch_loss_ms, compute_sustained_decay_extrapolation_penalty,
+    analytic_mix_vib_penalty, compute_extra_layers_pitch_penalty, compute_genome_pitch_penalty,
+    compute_patch_loss, compute_patch_loss_ms, compute_sustained_decay_extrapolation_penalty,
     eval_fine_am_ring_penalty,
 };

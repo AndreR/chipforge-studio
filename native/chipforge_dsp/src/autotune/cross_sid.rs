@@ -3052,13 +3052,7 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
     let lib_bank = cuda
         .render_jobs_to_stft_bank(
             &all_lib_jobs,
-            nf_common,
-            renderer.samples_per_frame,
-            n_out_common,
-            renderer.sr,
-            renderer.is_6581,
-            aa_decim,
-            true,
+            fused_batch_cfg(renderer, nf_common, n_out_common, aa_decim),
         )
         .ok()?;
 
@@ -3113,12 +3107,18 @@ pub(super) fn try_screen_cross_sid_anchors_stft(
             &lib_bank,
             &fixed_bank,
             &mixes,
-            &ref_h,
-            &mix_genomes,
-            &dyns,
-            brightness,
-            ms_val,
-            stft_fast_f1,
+            &crate::cuda_backend::MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &mix_genomes,
+                sample_dyns: &dyns,
+                patch_flags: None,
+                loss_cfg: crate::cuda_backend::LossEvalConfig {
+                    brightness,
+                    multispeed: ms_val,
+                    include_fine_am: false,
+                    fast_f1_loss: stft_fast_f1,
+                },
+            },
         )
         .ok()?;
     drop(fixed_bank);

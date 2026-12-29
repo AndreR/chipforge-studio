@@ -50,7 +50,7 @@ pub struct FeatureMasksGpu {
 const _: () = assert!(std::mem::size_of::<FeatureMasksGpu>() == 40_660);
 
 #[repr(C)]
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct GpuAudioFeatures {
     pub rms: [f32; RESID_FEAT_MAX_FRAMES],
     pub onset_rms_fine: [f32; RESID_FEAT_MAX_EFRAMES],
@@ -702,119 +702,64 @@ impl RefDrumHandle {
     }
 }
 
-fn scan_drum_bin_range<F: Fn(f64) -> bool>(n_bins: usize, df: f64, pred: F) -> (i32, i32) {
-    let mut first = usize::MAX;
-    let mut last_excl = 0usize;
-    for b in 0..n_bins {
-        let f = (b as f64) * df;
-        if pred(f) {
-            if first == usize::MAX {
-                first = b;
-            }
-            last_excl = b + 1;
-        }
-    }
-    if first == usize::MAX { (0, 0) } else { (first as i32, last_excl as i32) }
-}
-
 #[cfg(windows)]
-pub(super) fn build_drum_fft_config_gpu(sr: u32, n: usize, i0: usize, copy_len: usize, fft_len: usize) -> DrumFftConfigGpu {
-    const CHATTER_BAND_EDGES: [f64; 9] = [30.0, 150.0, 350.0, 750.0, 1500.0, 3000.0, 6000.0, 12000.0, 22000.0];
-    const FINE_SPEC_BINS: usize = 48;
-    const FINE_F_MIN: f64 = 40.0;
-    const FINE_F_MAX: f64 = 12000.0;
-
+pub(super) fn build_drum_fft_config_gpu(sr: u32, _n: usize, i0: usize, copy_len: usize, fft_len: usize) -> DrumFftConfigGpu {
+    let tbl = crate::drums::DrumBinTables::new(sr, fft_len);
     let n_bins = fft_len / 2 + 1;
-    let df = sr as f64 / fft_len as f64;
-    let max_freq = sr as f64 * 0.46;
-    let mh_max_freq = max_freq.min(8000.0);
-
-    let (b_30_0, b_30_1) = scan_drum_bin_range(n_bins, df, |f| f >= 30.0 && f <= max_freq);
-    let (b_mh_0, b_mh_1) = scan_drum_bin_range(n_bins, df, |f| f >= 400.0 && f <= mh_max_freq);
-    let (b_lo_0, b_lo_1) = scan_drum_bin_range(n_bins, df, |f| f >= 25.0 && f < 250.0);
-    let (b_mid_0, b_mid_1) = scan_drum_bin_range(n_bins, df, |f| f >= 250.0 && f < 2000.0);
-    let (b_hi_0, b_hi_1) = scan_drum_bin_range(n_bins, df, |f| f >= 2000.0 && f <= max_freq);
-    let (b_chat_hf_0, b_chat_hf_1) = scan_drum_bin_range(n_bins, df, |f| f >= 1500.0 && f <= max_freq);
-    let (b_chat_flat_0, b_chat_flat_1) = scan_drum_bin_range(n_bins, df, |f| f >= 400.0 && f <= max_freq);
-
     let mut erb_b0 = [0i32; 24];
     let mut erb_b1 = [0i32; 24];
     for bi in 0..24 {
-        let (a, b) = scan_drum_bin_range(n_bins, df, |f| f >= ERB_BAND_EDGES[bi] && f < ERB_BAND_EDGES[bi + 1]);
-        erb_b0[bi] = a;
-        erb_b1[bi] = b;
+        erb_b0[bi] = tbl.erb_ranges[bi].0 as i32;
+        erb_b1[bi] = tbl.erb_ranges[bi].1 as i32;
     }
-
     let mut chat_b0 = [0i32; 8];
     let mut chat_b1 = [0i32; 8];
     for bi in 0..8 {
-        let (a, b) = scan_drum_bin_range(n_bins, df, |f| f <= max_freq && f >= CHATTER_BAND_EDGES[bi] && f < CHATTER_BAND_EDGES[bi + 1]);
-        chat_b0[bi] = a;
-        chat_b1[bi] = b;
+        chat_b0[bi] = tbl.chatter_band_ranges[bi].0 as i32;
+        chat_b1[bi] = tbl.chatter_band_ranges[bi].1 as i32;
     }
-
-    let mut log48_mode = [0u8; FINE_SPEC_BINS];
-    let mut log48_a = [0i32; FINE_SPEC_BINS];
-    let mut log48_b = [0i32; FINE_SPEC_BINS];
-    let mut log48_f = [0.0f32; FINE_SPEC_BINS];
-    let ratio = FINE_F_MAX / FINE_F_MIN;
-    for bi in 0..FINE_SPEC_BINS {
-        let f_lo = FINE_F_MIN * ratio.powf((bi as f64) / (FINE_SPEC_BINS as f64));
-        let f_hi = FINE_F_MIN * ratio.powf(((bi + 1) as f64) / (FINE_SPEC_BINS as f64));
-        let f_mid = (f_lo * f_hi).sqrt();
-        if f_lo > max_freq {
-            continue;
-        }
-        let b0 = ((f_lo / df).ceil() as usize).clamp(1, n_bins.saturating_sub(1));
-        let b1 = ((f_hi / df).floor() as usize).clamp(0, n_bins.saturating_sub(1));
-        if b1 >= b0 {
-            let mut eff_b1 = b0;
-            let mut cnt = 0usize;
-            for b in b0..=b1 {
-                if (b as f64) * df <= max_freq {
-                    eff_b1 = b;
-                    cnt += 1;
-                }
-            }
-            if cnt > 0 {
+    let mut log48_mode = [0u8; crate::drums::FINE_SPEC_BINS];
+    let mut log48_a = [0i32; crate::drums::FINE_SPEC_BINS];
+    let mut log48_b = [0i32; crate::drums::FINE_SPEC_BINS];
+    let mut log48_f = [0.0f32; crate::drums::FINE_SPEC_BINS];
+    for (bi, &m) in tbl.log48_maps.iter().enumerate() {
+        match m {
+            crate::drums::Log48Map::Empty => {}
+            crate::drums::Log48Map::Range(a, b, f) => {
                 log48_mode[bi] = 1;
-                log48_a[bi] = b0 as i32;
-                log48_b[bi] = eff_b1 as i32;
-                log48_f[bi] = 1.0 / (cnt as f32);
+                log48_a[bi] = a as i32;
+                log48_b[bi] = b as i32;
+                log48_f[bi] = f;
             }
-        } else {
-            let b_f = (f_mid / df).clamp(0.0, n_bins.saturating_sub(1) as f64);
-            let lo_idx = (b_f.floor() as usize).min(n_bins.saturating_sub(1));
-            let hi_idx = (lo_idx + 1).min(n_bins.saturating_sub(1));
-            let frac = (b_f - lo_idx as f64) as f32;
-            log48_mode[bi] = 2;
-            log48_a[bi] = lo_idx as i32;
-            log48_b[bi] = hi_idx as i32;
-            log48_f[bi] = frac;
+            crate::drums::Log48Map::Interp(a, b, f) => {
+                log48_mode[bi] = 2;
+                log48_a[bi] = a as i32;
+                log48_b[bi] = b as i32;
+                log48_f[bi] = f;
+            }
         }
     }
 
-    let _ = n;
     DrumFftConfigGpu {
         i0: i0 as i32,
         copy_len: copy_len as i32,
         fft_len: fft_len as i32,
         n_bins: n_bins as i32,
-        b_30_0,
-        b_30_1,
-        b_mh_0,
-        b_mh_1,
-        b_lo_0,
-        b_lo_1,
-        b_mid_0,
-        b_mid_1,
-        b_hi_0,
-        b_hi_1,
-        b_chat_hf_0,
-        b_chat_hf_1,
-        b_chat_flat_0,
-        b_chat_flat_1,
-        df: df as f32,
+        b_30_0: tbl.b_30_0 as i32,
+        b_30_1: tbl.b_30_1 as i32,
+        b_mh_0: tbl.b_mh_0 as i32,
+        b_mh_1: tbl.b_mh_1 as i32,
+        b_lo_0: tbl.b_lo_0 as i32,
+        b_lo_1: tbl.b_lo_1 as i32,
+        b_mid_0: tbl.b_mid_0 as i32,
+        b_mid_1: tbl.b_mid_1 as i32,
+        b_hi_0: tbl.b_hi_0 as i32,
+        b_hi_1: tbl.b_hi_1 as i32,
+        b_chat_hf_0: tbl.b_chat_hf_0 as i32,
+        b_chat_hf_1: tbl.b_chat_hf_1 as i32,
+        b_chat_flat_0: tbl.b_chat_flat_0 as i32,
+        b_chat_flat_1: tbl.b_chat_flat_1 as i32,
+        df: tbl.df as f32,
         erb_b0,
         erb_b1,
         chat_b0,
@@ -857,15 +802,10 @@ pub(super) fn build_drum_masks_gpu(sr: u32, n: usize) -> Box<DrumMasksGpu> {
     let hf5_win = hop5.next_power_of_two().clamp(256, 1024);
     let mut cfg7 = build_drum_fft_config_gpu(sr, n, 0, hop5.min(hf5_win), hf5_win);
     {
-        let n_bins7 = hf5_win / 2 + 1;
-        let df7 = sr as f64 / hf5_win as f64;
-        let max_freq7 = sr as f64 * 0.46;
+        let tbl7 = crate::drums::DrumBinTables::new(sr, hf5_win);
         for bi in 0..5 {
-            let lo = crate::drums::HF5_BAND_EDGES[bi];
-            let hi = crate::drums::HF5_BAND_EDGES[bi + 1];
-            let (a, b) = scan_drum_bin_range(n_bins7, df7, |f| f <= max_freq7 && f >= lo && f < hi);
-            cfg7.chat_b0[bi] = a;
-            cfg7.chat_b1[bi] = b;
+            cfg7.chat_b0[bi] = tbl7.hf5_band_ranges[bi].0 as i32;
+            cfg7.chat_b1[bi] = tbl7.hf5_band_ranges[bi].1 as i32;
         }
         for bi in 5..8 {
             cfg7.chat_b0[bi] = 0;
@@ -910,300 +850,90 @@ pub(super) fn compute_drum_tonal_noise_pen(ref_flat_b: f32, g: &SidGenome) -> f3
 }
 
 #[cfg(windows)]
-fn next_5_smooth_even_host(n: usize) -> usize {
-    let mut val = n.max(2);
-    if val % 2 == 1 {
-        val += 1;
-    }
-    loop {
-        let mut x = val;
-        for &p in &[2usize, 3, 5] {
-            while x % p == 0 {
-                x /= p;
-            }
-        }
-        if x == 1 {
-            return val;
-        }
-        val += 2;
-    }
-}
-
-#[cfg(windows)]
-fn fill_hanning_window(dst: &mut [f32], n: usize) {
-    if n <= 1 {
-        if n == 1 {
-            dst[0] = 1.0;
-        }
-        return;
-    }
-    let denom = (n - 1) as f32;
-    for i in 0..n {
-        dst[i] = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * (i as f32) / denom).cos();
-    }
-}
-
-#[cfg(windows)]
 pub(super) fn build_feature_masks_gpu(sr: u32, midi_pitch: i32) -> Result<Box<FeatureMasksGpu>, String> {
     let hop = ((sr as f64 / PAL_FPS).round() as usize).max(1);
     let win_len = hop * 2;
-    let m_main = win_len.next_power_of_two();
-    let n_bins = m_main / 2 + 1;
-    if win_len > RESID_FEAT_MAX_WIN_LEN || m_main > RESID_FEAT_MAX_M_MAIN || n_bins > RESID_FEAT_MAX_BINS {
+    let src = crate::loss::get_feature_masks(sr, win_len, midi_pitch);
+    if win_len > RESID_FEAT_MAX_WIN_LEN || src.fft_len > RESID_FEAT_MAX_M_MAIN || src.n_bins > RESID_FEAT_MAX_BINS {
         return Err(format!(
-            "Sample rate {sr} exceeds CUDA feature extraction win_len={win_len} / m_main={m_main}"
+            "Sample rate {sr} exceeds CUDA feature extraction win_len={win_len} / m_main={}",
+            src.fft_len
         ));
     }
-
-    let sr_scale = (sr as f64 / 22050.0).max(0.25);
-    let s_min = (128.0 * sr_scale).round() as usize;
-    let s_max = next_5_smooth_even_host((640.0 * sr_scale).round() as usize);
-    let f0 = midi_pitch_to_hz(midi_pitch);
-    let s_win_raw = ((2.5 * sr as f64 / f0.max(65.0)).round() as usize).max(s_min);
-    let s_win = next_5_smooth_even_host(s_win_raw).min(s_max);
-    let s_hop = ((64.0 * sr_scale).round() as usize).max(16);
-    let m_short = s_win.next_power_of_two();
-    let s_nbins = m_short / 2 + 1;
-    if s_win > RESID_FEAT_MAX_S_WIN || m_short > RESID_FEAT_MAX_M_SHORT {
+    if src.s_win > RESID_FEAT_MAX_S_WIN || src.s_fft_len > RESID_FEAT_MAX_M_SHORT {
         return Err(format!(
-            "Short window s_win={s_win} / m_short={m_short} exceeds CUDA limits"
+            "Short window s_win={} / m_short={} exceeds CUDA limits",
+            src.s_win, src.s_fft_len
         ));
     }
-
-    let e_min = (64.0 * sr_scale).round() as usize;
-    let e_max = (320.0 * sr_scale).round() as usize;
-    let e_win = ((1.2 * sr as f64 / f0.max(65.0)).round() as usize).clamp(e_min, e_max);
-    let e_hop = ((32.0 * sr_scale).round() as usize).max(8);
-
-    let v_win = ((3.2 * sr as f64 / f0.max(40.0)).round() as usize).clamp(hop * 2, hop * 3);
-    if v_win > RESID_FEAT_MAX_V_WIN {
-        return Err(format!("Vibrato window v_win={v_win} exceeds CUDA limit"));
-    }
-    let v_fft_len = next_5_smooth_even_host((v_win * 2).max(2048));
-    let df_v = sr as f64 / v_fft_len as f64;
-    let n_vbins = v_fft_len / 2 + 1;
-    let mut v_lo_b_arr = [0i32; 5];
-    let mut v_hi_b_arr = [0i32; 5];
-    for h_i in 0..5usize {
-        let h_f = (h_i + 1) as f64;
-        let lo_mul = 0.80f64.max((h_f - 0.45) / h_f);
-        let hi_mul = 1.25f64.min((h_f + 0.45) / h_f);
-        let v_center_hz = h_f * f0;
-        v_lo_b_arr[h_i] = (((v_center_hz * lo_mul) / df_v).floor() as usize).max(1) as i32;
-        v_hi_b_arr[h_i] = (((v_center_hz * hi_mul) / df_v).ceil() as usize).min(n_vbins.saturating_sub(2)) as i32;
+    if src.v_win > RESID_FEAT_MAX_V_WIN {
+        return Err(format!("Vibrato window v_win={} exceeds CUDA limit", src.v_win));
     }
 
-    let df = sr as f64 / m_main as f64;
     let mut masks: Box<FeatureMasksGpu> = unsafe { Box::new(std::mem::zeroed()) };
     masks.sr = sr;
-    masks.hop = hop as i32;
-    masks.win_len = win_len as i32;
-    masks.n_bins = n_bins as i32;
-    masks.m_main = m_main as i32;
-    masks.s_win = s_win as i32;
-    masks.s_hop = s_hop as i32;
-    masks.s_nbins = s_nbins as i32;
-    masks.m_short = m_short as i32;
-    masks.e_win = e_win as i32;
-    masks.e_hop = e_hop as i32;
-    masks.v_win = v_win as i32;
-    masks.v_fft_len = v_fft_len as i32;
-    masks.v_lo_b = v_lo_b_arr;
-    masks.v_hi_b = v_hi_b_arr;
-
-    // vib_valid matches loss.rs:216-233 (masks.vib_hi_bin > masks.vib_lo_bin + 1)
-    let vib_valid = if f0 >= 55.0 {
-        let mut vib_h = 1usize;
-        for &h_cand in &[3usize, 2, 4, 5, 6, 7, 8, 1] {
-            let fh = (h_cand as f64) * f0;
-            if (350.0..=4500.0).contains(&fh) {
-                vib_h = h_cand;
-                break;
-            }
-        }
-        let vib_f_target = (vib_h as f64) * f0;
-        let half_bw = (vib_f_target * 0.055).min(f0 * 0.42);
-        let lo = (((vib_f_target - half_bw) * (m_main as f64) / (sr as f64)).floor() as usize).max(1);
-        let hi = (((vib_f_target + half_bw) * (m_main as f64) / (sr as f64)).ceil() as usize)
-            .min(n_bins.saturating_sub(2));
-        hi > lo + 1
-    } else {
-        false
-    };
-    masks.vib_valid = if vib_valid { 1 } else { 0 };
-    masks.f0 = f0 as f32;
-    let df_hz_sp = sr as f32 / m_main as f32;
-    masks.dc_max_hz = (0.65 * (f0 as f32)).min(160.0).max(df_hz_sp * 1.5);
-
-    for b in 0..n_bins {
-        masks.freqs[b] = (b as f64 * df) as f32;
+    masks.hop = src.hop as i32;
+    masks.win_len = src.win_len as i32;
+    masks.n_bins = src.n_bins as i32;
+    masks.m_main = src.fft_len as i32;
+    masks.s_win = src.s_win as i32;
+    masks.s_hop = src.s_hop as i32;
+    masks.s_nbins = src.s_nbins as i32;
+    masks.m_short = src.s_fft_len as i32;
+    masks.e_win = src.e_win as i32;
+    masks.e_hop = src.e_hop as i32;
+    masks.v_win = src.v_win as i32;
+    masks.v_fft_len = src.v_fft_len as i32;
+    for i in 0..5 {
+        masks.v_lo_b[i] = src.v_lo_b[i] as i32;
+        masks.v_hi_b[i] = src.v_hi_b[i] as i32;
     }
+    masks.vib_valid = i32::from(src.vib_valid);
+    masks.has_sub = i32::from(src.has_sub);
+    masks.has_inter = i32::from(src.has_inter);
+    masks.flat_b0 = src.flat_b0 as i32;
+    masks.flat_b1 = src.flat_b1 as i32;
+    masks.f0 = src.f0 as f32;
+    masks.dc_max_hz = src.dc_max_hz;
 
-    let mut in_harmonic_bins = vec![false; n_bins];
-    let max_h_nyq = ((sr as f64 * 0.46) / f0.max(20.0)).floor() as usize;
-    let max_h = max_h_nyq.min(64);
-    let bw_floor = (f0 * 0.42).min((1.5 * df).max(38.0));
     for i in 0..16 {
-        masks.harm_b0[i] = -1;
-        masks.harm_b1[i] = -1;
-    }
-    for h in 1..=max_h {
-        let fh = (h as f64) * f0;
-        let bw = bw_floor.max(fh * 0.045);
-        let lo = fh - bw;
-        let hi = fh + bw;
-        let mut first = None;
-        let mut last = 0usize;
-        for b in 0..n_bins {
-            let f64_fr = masks.freqs[b] as f64;
-            if f64_fr >= lo && f64_fr <= hi {
-                in_harmonic_bins[b] = true;
-                if first.is_none() {
-                    first = Some(b);
-                }
-                last = b;
+        match src.harm_bin_ranges[i] {
+            Some((b0, b1)) => {
+                masks.harm_b0[i] = b0 as i32;
+                masks.harm_b1[i] = b1 as i32;
+            }
+            None => {
+                masks.harm_b0[i] = -1;
+                masks.harm_b1[i] = -1;
             }
         }
-        if h <= 16 {
-            if let Some(fb) = first {
-                masks.harm_b0[h - 1] = fb as i32;
-                masks.harm_b1[h - 1] = last as i32;
-            }
-        }
+        masks.harm_weights[i] = src.harm_weights[i];
     }
-
-    let mut sum_hw = 0.0f32;
-    for i in 0..16 {
-        let w = 1.0 / ((i + 1) as f32).sqrt();
-        masks.harm_weights[i] = w;
-        sum_hw += w;
-    }
-    let mean_hw = sum_hw / 16.0;
-    for i in 0..16 {
-        masks.harm_weights[i] /= mean_hw;
-    }
-
-    for b_i in 0..24 {
-        let f_lo = ERB_BAND_EDGES[b_i];
-        let f_hi = ERB_BAND_EDGES[b_i + 1];
-        let mut start = n_bins;
-        let mut end = 0usize;
-        for b in 0..n_bins {
-            let fr = masks.freqs[b] as f64;
-            if fr >= f_lo && fr < f_hi {
-                if b < start {
-                    start = b;
-                }
-                end = b + 1;
-            }
-        }
-        if start < end {
-            masks.erb_b0[b_i] = start as i32;
-            masks.erb_b1[b_i] = end as i32;
-        }
-    }
-
-    let s_df = sr as f64 / m_short as f64;
-    for b_i in 0..9 {
-        let f_lo = SHORT_BAND_EDGES[b_i];
-        let f_hi = SHORT_BAND_EDGES[b_i + 1];
-        let mut start = s_nbins;
-        let mut end = 0usize;
-        for b in 0..s_nbins {
-            let fr = (b as f64) * s_df;
-            if fr >= f_lo && fr < f_hi {
-                if b < start {
-                    start = b;
-                }
-                end = b + 1;
-            }
-        }
-        if start < end {
-            masks.s_band_b0[b_i] = start as i32;
-            masks.s_band_b1[b_i] = end as i32;
-        }
-    }
-
-    let sum_e: f32 = RAW_ERB_EAR_WEIGHTS.iter().sum();
     for i in 0..24 {
-        masks.erb_error_weights[i] = RAW_ERB_EAR_WEIGHTS[i] / sum_e;
+        masks.erb_b0[i] = src.erb_bin_ranges[i].0 as i32;
+        masks.erb_b1[i] = src.erb_bin_ranges[i].1 as i32;
     }
-    let sum_s: f32 = RAW_SHORT_BAND_WEIGHTS.iter().sum();
     for i in 0..9 {
-        masks.short_weights[i] = RAW_SHORT_BAND_WEIGHTS[i] / sum_s;
+        masks.s_band_b0[i] = src.s_band_ranges[i].0 as i32;
+        masks.s_band_b1[i] = src.s_band_ranges[i].1 as i32;
     }
+    masks.erb_error_weights = crate::loss::ERB_CONSTS.error_weights;
+    masks.short_weights = crate::loss::ERB_CONSTS.short_weights;
 
-    let mut has_sub = false;
-    let mut has_inter = false;
-    let mut flat_b0 = n_bins;
-    let mut flat_b1 = 0usize;
-    let flat_hi_hz = 10500.0f64.min((sr as f64) * 0.48);
-    let hi_f_cap = ((sr as f64) * 0.45).min(22050.0 * 0.45);
-    let lo_inter = (f0 * 0.72).max(220.0);
-    for b in 0..n_bins {
-        let fr = masks.freqs[b] as f64;
-        if fr >= 50.0 && fr <= flat_hi_hz {
-            if b < flat_b0 {
-                flat_b0 = b;
-            }
-            flat_b1 = b + 1;
-        }
-        if f0 >= 140.0 && fr >= 25.0 && fr < f0 * 0.65 {
-            masks.sub_mask[b] = 1;
-            has_sub = true;
-        }
-        if f0 >= 3.5 * df && fr >= lo_inter && fr <= hi_f_cap && !in_harmonic_bins[b] {
-            masks.interharm_mask[b] = 1;
-            has_inter = true;
-        }
-        if fr >= f0 * 0.75 && fr <= hi_f_cap {
-            masks.valid_f_mask[b] = 1;
-        }
+    masks.window[..win_len].copy_from_slice(&src.window[..win_len]);
+    masks.s_window[..src.s_win].copy_from_slice(&src.s_window[..src.s_win]);
+    masks.v_hann[..src.v_win].copy_from_slice(&src.v_hann[..src.v_win]);
+    masks.freqs[..src.n_bins].copy_from_slice(&src.freqs[..src.n_bins]);
+    for b in 0..src.n_bins {
+        masks.sub_mask[b] = u8::from(src.sub_mask[b]);
+        masks.interharm_mask[b] = u8::from(src.interharm_mask[b]);
+        masks.valid_f_mask[b] = u8::from(src.valid_f_mask[b]);
+        masks.chroma_cls[b] = src.bin_to_chroma[b].0;
+        masks.chroma_w[b] = src.bin_to_chroma[b].1;
+        masks.fine48_bin[b] = src.bin_to_fine48[b];
     }
-    masks.has_sub = if has_sub { 1 } else { 0 };
-    masks.has_inter = if has_inter { 1 } else { 0 };
-    if flat_b0 < flat_b1 {
-        masks.flat_b0 = flat_b0 as i32;
-        masks.flat_b1 = flat_b1 as i32;
-    } else {
-        masks.flat_b0 = 0;
-        masks.flat_b1 = 0;
-    }
-
-    fill_hanning_window(&mut masks.window, win_len);
-    fill_hanning_window(&mut masks.s_window, s_win);
-    fill_hanning_window(&mut masks.v_hann, v_win);
-
-    masks.chroma_cls.fill(255);
-    masks.fine48_bin.fill(-1);
-    let nyq_hz = sr as f64 * 0.45;
-    if f0 >= 40.0 {
-        let f_lo_c = (f0 * 0.75).max(40.0);
-        let f_hi_c = nyq_hz.min(f0 * 8.5).min(3600.0);
-        for b in 1..n_bins {
-            let fr = masks.freqs[b] as f64;
-            if fr >= f_lo_c && fr <= f_hi_c {
-                let st = 12.0 * (fr / f0).log2();
-                let nearest = st.round();
-                if (st - nearest).abs() <= 0.45 {
-                    let cls = (nearest as i32).rem_euclid(12) as u8;
-                    let w_sal = (1.0 / (1.0 + 0.35 * (st / 12.0).max(0.0))) as f32;
-                    masks.chroma_cls[b] = cls;
-                    masks.chroma_w[b] = w_sal;
-                }
-            }
-        }
-    }
-    let fine_lo = 60.0f64;
-    let fine_hi = nyq_hz.max(fine_lo * 2.0);
-    let fine_log_span = (fine_hi / fine_lo).ln().max(1e-6);
-    for b in 1..n_bins {
-        let fr = masks.freqs[b] as f64;
-        if fr >= fine_lo && fr <= fine_hi {
-            let bi = (((fr / fine_lo).ln() / fine_log_span) * 48.0).floor() as isize;
-            masks.fine48_bin[b] = bi.clamp(0, 47) as i8;
-        }
-    }
+    masks.fine48_bin[src.n_bins..].fill(-1);
+    masks.chroma_cls[src.n_bins..].fill(255);
 
     Ok(masks)
 }
@@ -1268,6 +998,101 @@ pub struct CrossSidMixSpec {
     pub gate_sec: Option<f64>,
 }
 
+/// Shared timing / chip / normalization config for GPU batch synthesis and evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FusedBatchConfig {
+    pub sample_rate: u32,
+    pub is_6581: bool,
+    pub aa_decimation: bool,
+    pub n_frames: usize,
+    pub samples_per_frame: usize,
+    pub n_out_samples: usize,
+    pub peak_norm: bool,
+}
+
+/// Scalar loss-evaluation flags shared across melodic GPU loss kernels.
+#[derive(Clone, Copy, Debug)]
+pub struct LossEvalConfig {
+    pub brightness: f32,
+    pub multispeed: u8,
+    pub include_fine_am: bool,
+    pub fast_f1_loss: bool,
+}
+
+/// Reference + candidate genome inputs for GPU melodic loss evaluation.
+pub struct MelodicLossInputs<'a> {
+    pub ref_handle: &'a RefFeaturesHandle,
+    pub genomes: &'a [SidGenome],
+    pub sample_dyns: &'a [f32],
+    pub patch_flags: Option<&'a [u32]>,
+    pub loss_cfg: LossEvalConfig,
+}
+
+/// Note metadata for single-dry filter-grid feature extraction on GPU.
+#[derive(Clone, Copy, Debug)]
+pub struct SingleDryFilterMeta {
+    pub midi_pitch: i32,
+    pub gate_sec: Option<f64>,
+    pub env_peak: f32,
+    pub trim_test_f0: bool,
+}
+
+/// Owned per-note metadata payload for coalesced GPU loss micro-batches.
+#[derive(Clone, Debug)]
+pub struct MicroBatchNotePayload {
+    pub midi_pitches: Vec<i32>,
+    pub gate_secs: Vec<Option<f64>>,
+    pub sample_dyns: Vec<f32>,
+    pub patch_flags: Option<Vec<u32>>,
+}
+
+/// Inputs for multi-dry filter-grid evaluation on GPU.
+pub struct MultiDryFilterInputs<'a> {
+    pub dry_wavs: &'a [&'a [f32]],
+    pub dry_indices: &'a [i32],
+    pub env_peaks: &'a [f32],
+    pub trim_f0_per_job: &'a [bool],
+    pub midi_pitches: &'a [i32],
+    pub gate_secs: &'a [Option<f64>],
+    pub filter_frames: &'a [(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+}
+
+/// Inputs for Cross-SID layer mix feature/loss evaluation on GPU.
+pub struct CrossSidMixInputs<'a> {
+    pub layer_jobs: &'a [GpuNoteJob],
+    pub fixed_wavs: &'a [&'a [f32]],
+    pub fixed_peaks: &'a [f32],
+    pub fixed_raw_peaks: &'a [f32],
+    pub mixes: &'a [CrossSidMixSpec],
+}
+
+/// Inputs for shared single-SID 2V/3V filter evaluation on GPU.
+pub struct SharedFilterInputs<'a> {
+    pub dry_v1: &'a VramDryBuffer,
+    pub dry_v2: &'a VramDryBuffer,
+    pub dry_v3: Option<&'a VramDryBuffer>,
+    pub shared_jobs: &'a [SharedFilterJob],
+}
+
+/// Inputs for analytic 8580 STFT-bank filter-grid evaluation on GPU.
+pub struct AnalyticFilterGridInputs<'a> {
+    pub dry_bank: &'a VramStftBank,
+    pub dry_indices: &'a [i32],
+    pub filter_frames: &'a [(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+    pub midi_pitches: &'a [i32],
+    pub gate_secs: &'a [Option<f64>],
+    pub n_frames: usize,
+    pub peak_norm: bool,
+}
+
+/// Inputs for multi-dry drum filter-grid GPU loss evaluation.
+pub struct DrumFilterGridInputs<'a> {
+    pub dry_wavs: &'a [&'a [f32]],
+    pub dry_indices: &'a [i32],
+    pub trim_f0_per_job: &'a [bool],
+    pub filter_frames: &'a [(Vec<u8>, Vec<u8>, Vec<u8>, bool)],
+}
+
 #[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -1278,13 +1103,6 @@ pub(super) struct MixSpecGpu {
     pub(super) inv_gain: f32,
     pub(super) fixed_peak: f32,
     pub(super) fixed_raw_peak: f32,
-}
-
-#[inline]
-#[allow(dead_code)]
-pub fn default_samples_per_frame(sample_rate: u32) -> usize {
-    let sr = sample_rate.max(8000);
-    ((sr as f64 / PAL_FPS).round() as usize).max(16)
 }
 
 #[cfg(windows)]
@@ -1391,7 +1209,7 @@ mod win_types {
         pub(in crate::cuda_backend) stft_specs: Vec<MixStftSpecGpu>,
         pub(in crate::cuda_backend) analytic_jobs: Vec<AnalyticFilterJobGpu>,
         pub(in crate::cuda_backend) drum_jobs: Vec<DrumLossJobGpu>,
-        pub(in crate::cuda_backend) out_feats: PinnedFeatureBuf,
+        pub(in crate::cuda_backend) out_feats: PinnedHostBuf<GpuAudioFeatures>,
     }
 
     impl HostScratch {
@@ -1574,6 +1392,7 @@ mod win_types {
 
     pub(in crate::cuda_backend) struct DrumRefSlotEntry {
         pub(in crate::cuda_backend) hash: u64,
+        pub(in crate::cuda_backend) refs_bytes: Vec<u8>,
         pub(in crate::cuda_backend) refs_buf: Arc<OwnedGpuBuf>,
         pub(in crate::cuda_backend) masks_buf: Arc<OwnedGpuBuf>,
         pub(in crate::cuda_backend) len: usize,

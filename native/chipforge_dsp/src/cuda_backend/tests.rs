@@ -268,8 +268,19 @@ fn test_render_fused_batch_parity_8580_6581_sync_ringmod_aa() {
     }
 
     let n_out = n_frames_common * spf;
-    let gpu_wavs_8580 = eng
-        .render_fused_batch(&jobs_8580, n_frames_common, n_out, sample_rate, false, true)
+    let (gpu_wavs_8580, _, _) = eng
+        .render_fused_batch(
+            &jobs_8580,
+            FusedBatchConfig {
+                sample_rate,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: n_frames_common,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
+        )
         .expect("CUDA 8580 fused batch failed");
 
     for (i, (label, ..)) in cases_8580.iter().enumerate() {
@@ -336,8 +347,19 @@ fn test_render_fused_batch_parity_8580_6581_sync_ringmod_aa() {
         cpu_wavs_6581.push(cpu_w);
     }
 
-    let gpu_wavs_6581 = eng
-        .render_fused_batch(&jobs_6581, n_frames_common, n_out, sample_rate, true, true)
+    let (gpu_wavs_6581, _, _) = eng
+        .render_fused_batch(
+            &jobs_6581,
+            FusedBatchConfig {
+                sample_rate,
+                is_6581: true,
+                aa_decimation: true,
+                n_frames: n_frames_common,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
+        )
         .expect("CUDA 6581 fused batch failed");
 
     for (i, (label, ..)) in cases_6581.iter().enumerate() {
@@ -374,8 +396,19 @@ fn test_render_fused_batch_parity_8580_6581_sync_ringmod_aa() {
         false,
         false,
     );
-    let gpu_w_22k = eng
-        .render_fused_batch(&[job_22k], n_frames_common, n_out_22k, 22_050, false, false)
+    let (gpu_w_22k, _, _) = eng
+        .render_fused_batch(
+            &[job_22k],
+            FusedBatchConfig {
+                sample_rate: 22_050,
+                is_6581: false,
+                aa_decimation: false,
+                n_frames: n_frames_common,
+                samples_per_frame: cpu_22k.samples_per_frame,
+                n_out_samples: n_out_22k,
+                peak_norm: true,
+            },
+        )
         .expect("CUDA 22kHz no-AA batch failed");
     let err_22k = max_abs_diff(&gpu_w_22k[0], &cpu_w_22k);
     assert!(
@@ -434,7 +467,20 @@ fn test_render_multistage_pt_ft_parity_cpu_gpu() {
     };
     let (cpu_wav, _) = renderer.synthesize_genome_ex(&g, 60, gate_sec, 1.0, 1, Some(&fs), false, true);
     let n_out = n_frames * renderer.samples_per_frame;
-    let gpu_wavs = eng.render_fused_batch(&[job], n_frames, n_out, sample_rate, false, true).unwrap();
+    let (gpu_wavs, _, _) = eng
+        .render_fused_batch(
+            &[job],
+            FusedBatchConfig {
+                sample_rate,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames,
+                samples_per_frame: renderer.samples_per_frame,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
+        )
+        .unwrap();
     let diff = max_abs_diff(&cpu_wav, &gpu_wavs[0]);
     assert!(diff < 2e-4, "Multi-stage PT/FT GPU/CPU parity diff={diff}");
 }
@@ -484,15 +530,20 @@ fn test_apply_filter_grid_batch_parity_64_specs() {
         .map(|fs| build_static_filter_frames(Some(fs), false, n_frames, 60))
         .collect();
 
-    let gpu_outs = eng
+    let (gpu_outs, _) = eng
         .apply_filter_grid_batch(
             &dry_wav,
-            n_frames,
             &filter_frames,
-            n_out_samples,
-            sample_rate,
             false,
-            true,
+            FusedBatchConfig {
+                sample_rate,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames,
+                samples_per_frame: renderer.samples_per_frame,
+                n_out_samples,
+                peak_norm: true,
+            },
         )
         .expect("CUDA apply_filter_grid_batch failed");
     assert_eq!(gpu_outs.len(), 64);
@@ -539,15 +590,20 @@ fn test_apply_filter_grid_batch_parity_64_specs() {
         .iter()
         .map(|fs| build_static_filter_frames(Some(fs), true, nf_6581, 60))
         .collect();
-    let gpu_6581 = eng
+    let (gpu_6581, _) = eng
         .apply_filter_grid_batch(
             &dry_6581,
-            nf_6581,
             &ff_6581,
-            n_out_6581,
-            sample_rate,
-            true,
-            true,
+            false,
+            FusedBatchConfig {
+                sample_rate,
+                is_6581: true,
+                aa_decimation: true,
+                n_frames: nf_6581,
+                samples_per_frame: renderer_6581.samples_per_frame,
+                n_out_samples: n_out_6581,
+                peak_norm: true,
+            },
         )
         .expect("CUDA 6581 apply_filter_grid_batch failed");
     for (i, fs) in specs_6581.iter().enumerate() {
@@ -605,8 +661,19 @@ fn test_multithreaded_cuda_context_safety() {
             let job_c = job.clone();
             let cpu_c = &cpu_ref;
             s.spawn(move || {
-                let out = eng
-                    .render_fused_batch(&[job_c], nf, n_out, 48_000, false, true)
+                let (out, _, _) = eng
+                    .render_fused_batch(
+                        &[job_c],
+                        FusedBatchConfig {
+                            sample_rate: 48_000,
+                            is_6581: false,
+                            aa_decimation: true,
+                            n_frames: nf,
+                            samples_per_frame: default_samples_per_frame(48_000),
+                            n_out_samples: n_out,
+                            peak_norm: true,
+                        },
+                    )
                     .expect("Concurrent CUDA render failed");
                 assert!(max_abs_diff(&out[0], cpu_c) <= 2e-5);
             });
@@ -698,10 +765,22 @@ fn test_stage2b_gpu_features_and_loss_parity() {
 
     let n_out = nf_common * spf;
     let gpu_feats = eng
-        .render_fused_features_batch_ex(
-            &jobs, &pitches, &gates, nf_common, spf, n_out, sr, false, true, true,
+        .render_fused_features_batch(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: nf_common,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
         )
-        .expect("render_fused_features_batch_ex failed");
+        .expect("render_fused_features_batch failed");
 
     let ref_f = cpu_feats[1].clone();
     for i in 0..cases_8580.len() {
@@ -779,17 +858,20 @@ fn test_stage2b_gpu_features_and_loss_parity() {
         let (cw_v, ep_v) = cpu_8580.synthesize_genome_ex(&g_vib, 64, short_gate, 1.0, 1, None, false, true);
         let cf_v = compute_audio_features(&cw_v, sr, 64, Some(short_gate), ep_v);
         let gf_v = eng
-            .render_fused_features_batch_ex(
+            .render_fused_features_batch(
                 &[job_vib],
                 &[64],
                 &[Some(short_gate)],
-                nf_v,
-                spf,
-                nf_v * spf,
-                sr,
-                false,
-                true,
-                true,
+                None,
+                FusedBatchConfig {
+                    sample_rate: sr,
+                    is_6581: false,
+                    aa_decimation: true,
+                    n_frames: nf_v,
+                    samples_per_frame: spf,
+                    n_out_samples: nf_v * spf,
+                    peak_norm: true,
+                },
             )
             .expect("Short-note release vibrato GPU features failed");
         assert!(cf_v.sust_vib_cents > 2.0, "Expected release vibrato signal on short note, got {}", cf_v.sust_vib_cents);
@@ -841,17 +923,20 @@ fn test_stage2b_gpu_features_and_loss_parity() {
         let (cw_ep, ep_ep) = cpu_8580.synthesize_genome_ex(&g_ep, 64, pitch_gate, 1.0, 1, None, false, true);
         let cf_ep = compute_audio_features(&cw_ep, sr, 64, Some(pitch_gate), ep_ep);
         let gf_ep = eng
-            .render_fused_features_batch_ex(
+            .render_fused_features_batch(
                 &[job_ep],
                 &[64],
                 &[Some(pitch_gate)],
-                nf_ep,
-                spf,
-                nf_ep * spf,
-                sr,
-                false,
-                true,
-                true,
+                None,
+                FusedBatchConfig {
+                    sample_rate: sr,
+                    is_6581: false,
+                    aa_decimation: true,
+                    n_frames: nf_ep,
+                    samples_per_frame: spf,
+                    n_out_samples: nf_ep * spf,
+                    peak_norm: true,
+                },
             )
             .expect("Early pitch deviation GPU features failed");
         assert!(
@@ -884,10 +969,26 @@ fn test_stage2b_gpu_features_and_loss_parity() {
         .map(|fs| build_static_filter_frames(Some(fs), false, nf_d, 64))
         .collect();
     let gpu_gf = eng
-        .apply_filter_grid_features_batch_ex(
-            &dry_w, nf_d, spf, &ff, dry_w.len() / 4, sr, 64, Some(gate_sec), ep_d, false, true, false, true,
+        .apply_filter_grid_features_batch(
+            &dry_w,
+            &ff,
+            SingleDryFilterMeta {
+                midi_pitch: 64,
+                gate_sec: Some(gate_sec),
+                env_peak: ep_d,
+                trim_test_f0: false,
+            },
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: nf_d,
+                samples_per_frame: spf,
+                n_out_samples: dry_w.len() / 4,
+                peak_norm: true,
+            },
         )
-        .expect("apply_filter_grid_features_batch_ex failed");
+        .expect("apply_filter_grid_features_batch failed");
     let mut grid_cpu = Vec::with_capacity(32);
     let mut grid_gpu = Vec::with_capacity(32);
     for (i, fs) in specs.iter().enumerate() {
@@ -913,8 +1014,20 @@ fn test_stage2b_gpu_features_and_loss_parity() {
     );
     let cf6 = compute_audio_features_with_peak(&cw6, sr, 58, Some(gate_sec), ep6, Some(rp6), RESID_PATCH_FLAG_IS_REF);
     let gf6 = eng
-        .render_fused_features_batch_ex(
-            &[job6], &[58], &[Some(gate_sec)], nf6, cpu_6581.samples_per_frame, nf6 * cpu_6581.samples_per_frame, sr, true, true, true,
+        .render_fused_features_batch(
+            &[job6],
+            &[58],
+            &[Some(gate_sec)],
+            None,
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: true,
+                aa_decimation: true,
+                n_frames: nf6,
+                samples_per_frame: cpu_6581.samples_per_frame,
+                n_out_samples: nf6 * cpu_6581.samples_per_frame,
+                peak_norm: true,
+            },
         )
         .expect("6581 GPU features failed");
     let cl6 = compute_patch_loss(std::slice::from_ref(&ref_f), &[cf6], &g6, &[1.0], 0.0);
@@ -1168,15 +1281,24 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
     }
     let n_out = nf_common * renderer.samples_per_frame;
 
+    let batch_cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf_common,
+        samples_per_frame: renderer.samples_per_frame,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
     // Warmup GPU & mask cache
-    let _ = eng.render_fused_features_batch_ex(
-        &jobs[..16], &pitches[..16], &gates[..16], nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+    let _ = eng.render_fused_features_batch(
+        &jobs[..16], &pitches[..16], &gates[..16], None, batch_cfg,
     ).unwrap();
 
     // Stage 2b Fused benchmark (with sub-step breakdown)
     let t2b = Instant::now();
-    let feats_2b = eng.render_fused_features_batch_ex(
-        &jobs, &pitches, &gates, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+    let feats_2b = eng.render_fused_features_batch(
+        &jobs, &pitches, &gates, None, batch_cfg,
     ).unwrap();
     let ms_2b_gpu = t2b.elapsed().as_secs_f64() * 1000.0;
     let t2b_loss = Instant::now();
@@ -1233,9 +1355,18 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
             }
         }
     }
-    let feats_fg = eng.apply_multi_dry_filter_grid_features_batch_ex(
-        &dry_refs, &fg_dry_idx, &fg_ep, &fg_trim, &pitches, &gates,
-        nf_common, renderer.samples_per_frame, &fg_frames, n_out, sr, false, true, true,
+    let feats_fg = eng.apply_multi_dry_filter_grid_features_batch(
+        &MultiDryFilterInputs {
+            dry_wavs: &dry_refs,
+            dry_indices: &fg_dry_idx,
+            env_peaks: &fg_ep,
+            trim_f0_per_job: &fg_trim,
+            midi_pitches: &pitches,
+            gate_secs: &gates,
+            filter_frames: &fg_frames,
+        },
+        None,
+        batch_cfg,
     ).unwrap();
     let losses_fg: Vec<f32> = (0..(n_b * n_f))
         .into_par_iter()
@@ -1249,8 +1380,8 @@ fn bench_stage2b_2052_filter_grid_48khz_aa() {
 
     // Stage 2a benchmark (breakdown: GPU render+D2H vs CPU features+loss)
     let t2a = Instant::now();
-    let (wavs_2a, eps_2a, rps_2a) = eng.render_fused_batch_with_peaks_ex(
-        &jobs, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+    let (wavs_2a, eps_2a, rps_2a) = eng.render_fused_batch(
+        &jobs, batch_cfg,
     ).unwrap();
     let ms_2a_gpu = t2a.elapsed().as_secs_f64() * 1000.0;
     let losses_2a: Vec<f32> = (0..(n_b * n_f))
@@ -1355,7 +1486,7 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
         base_jobs.push(job);
     }
     let n_out = nf_common * spf;
-    let meta = MicroBatchMeta {
+    let meta = FusedBatchConfig {
         sample_rate: sr,
         is_6581: false,
         aa_decimation: true,
@@ -1367,17 +1498,12 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
 
     // Direct reference for the 4 templates
     let ref_feats = eng
-        .render_fused_features_batch_ex(
+        .render_fused_features_batch(
             &base_jobs,
             &pitches,
             &[Some(gate_sec); 4],
-            nf_common,
-            spf,
-            n_out,
-            sr,
-            false,
-            true,
-            true,
+            None,
+            meta,
         )
         .unwrap();
 
@@ -1412,6 +1538,7 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
                             batch_jobs,
                             batch_pitches,
                             batch_gates,
+                            None,
                             meta,
                         )
                         .unwrap();
@@ -1510,6 +1637,11 @@ fn test_phase2_gpu_native_loss_parity() {
     let ref_h = eng.upload_ref_features(&ref_feats).unwrap();
     let ref_h2 = eng.upload_ref_features(&ref_feats).unwrap();
     assert_eq!(ref_h.d_ptr, ref_h2.d_ptr, "RefFeaturesHandle cache hit failed");
+    let mut altered_feats = ref_feats.clone();
+    altered_feats[0].raw_rms += 0.05;
+    let ref_h3 = eng.upload_ref_features(&altered_feats).unwrap();
+    assert_ne!(ref_h.d_ptr, ref_h3.d_ptr, "Distinct ref_feats must not alias cached RefFeaturesHandle");
+    drop(ref_h3);
 
     let configs = [
         (0x41u8, 0xFFu8, 0x09u8, 0x88u8, 0x0580u16, 1.498f32, None, false, 0x02u8),
@@ -1572,28 +1704,35 @@ fn test_phase2_gpu_native_loss_parity() {
     let n_out = nf_common * spf;
     let brightness = 0.25f32;
     let multispeed = 2u8;
+    let batch_cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf_common,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
 
     for &inc_fine_am in &[false, true] {
         let gpu_losses = eng
-            .render_fused_losses_batch_ex(
+            .render_fused_losses_batch(
                 &jobs,
-                &ref_h,
-                &genomes,
                 &job_pitches,
                 &job_gates,
-                &dyns,
-                None,
-                nf_common,
-                spf,
-                n_out,
-                sr,
-                false,
-                true,
-                true,
-                brightness,
-                multispeed,
-                inc_fine_am,
-                false,
+                &MelodicLossInputs {
+                    ref_handle: &ref_h,
+                    genomes: &genomes,
+                    sample_dyns: &dyns,
+                    patch_flags: None,
+                    loss_cfg: LossEvalConfig {
+                        brightness,
+                        multispeed,
+                        include_fine_am: inc_fine_am,
+                        fast_f1_loss: false,
+                    },
+                },
+                batch_cfg,
             )
             .unwrap();
         assert_eq!(gpu_losses.len(), genomes.len());
@@ -1615,15 +1754,8 @@ fn test_phase2_gpu_native_loss_parity() {
     }
 
     // Verify micro-batched loss submission across 4 concurrent workers
-    let meta = MicroBatchMeta {
-        sample_rate: sr,
-        is_6581: false,
-        aa_decimation: true,
-        n_frames: nf_common,
-        samples_per_frame: spf,
-        n_out_samples: n_out,
-        peak_norm: true,
-    };
+    let _mb_guard = MICROBATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let meta = batch_cfg;
     let mb_handles: Vec<_> = (0..4usize)
         .map(|w| {
             let j_sub = jobs[..6].to_vec();
@@ -1635,7 +1767,22 @@ fn test_phase2_gpu_native_loss_parity() {
             std::thread::spawn(move || {
                 let out = eng
                     .submit_fused_losses_microbatch(
-                        j_sub, &rh, gen_sub, p_sub, g_sub, d_sub, None, brightness, multispeed, true, false, meta,
+                        j_sub,
+                        &rh,
+                        gen_sub,
+                        MicroBatchNotePayload {
+                            midi_pitches: p_sub,
+                            gate_secs: g_sub,
+                            sample_dyns: d_sub,
+                            patch_flags: None,
+                        },
+                        LossEvalConfig {
+                            brightness,
+                            multispeed,
+                            include_fine_am: true,
+                            fast_f1_loss: false,
+                        },
+                        meta,
                     )
                     .unwrap();
                 assert_eq!(out.len(), 2);
@@ -1716,7 +1863,7 @@ fn test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity() {
         worker_data.push((rg, pitches.clone(), dyns.clone()));
     }
     let n_out = nf_common * spf;
-    let meta = MicroBatchMeta {
+    let meta = FusedBatchConfig {
         sample_rate: sr,
         is_6581: false,
         aa_decimation: true,
@@ -1799,7 +1946,22 @@ fn test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity() {
                 bar.wait();
                 let out = eng
                     .submit_fused_losses_microbatch(
-                        jobs, &rh, gens, jp, jg, dyns, None, brightness, multispeed, true, false, meta,
+                        jobs,
+                        &rh,
+                        gens,
+                        MicroBatchNotePayload {
+                            midi_pitches: jp,
+                            gate_secs: jg,
+                            sample_dyns: dyns,
+                            patch_flags: None,
+                        },
+                        LossEvalConfig {
+                            brightness,
+                            multispeed,
+                            include_fine_am: true,
+                            fast_f1_loss: false,
+                        },
+                        meta,
                     )
                     .expect("multi-ref submit_fused_losses_microbatch failed");
                 (wi, out, expected)
@@ -1883,10 +2045,19 @@ fn test_phase2_shared_filter_parity() {
             genomes.push(g);
         }
         let n_out = nf_common * spf;
+        let batch_cfg = FusedBatchConfig {
+            sample_rate: sr,
+            is_6581,
+            aa_decimation: true,
+            n_frames: nf_common,
+            samples_per_frame: spf,
+            n_out_samples: n_out,
+            peak_norm: false,
+        };
 
         // Render dry voices directly into persistent VRAM
         let vram_dry = eng
-            .render_dry_batch_to_vram(&jobs, nf_common, spf, n_out, sr, is_6581, true)
+            .render_dry_batch_to_vram(&jobs, batch_cfg)
             .unwrap();
 
         // CPU dry buffers for parity reference
@@ -1956,10 +2127,14 @@ fn test_phase2_shared_filter_parity() {
             },
         ];
 
+        let shared_in = SharedFilterInputs {
+            dry_v1: &vram_dry,
+            dry_v2: &vram_dry,
+            dry_v3: Some(&vram_dry),
+            shared_jobs: &s_jobs,
+        };
         let gpu_wavs = eng
-            .apply_shared_filter_batch_ex(
-                &vram_dry, &vram_dry, Some(&vram_dry), &s_jobs, nf_common, spf, n_out, sr, is_6581, true, false,
-            )
+            .apply_shared_filter_batch(&shared_in, batch_cfg)
             .unwrap();
 
         let err_2v = max_abs_diff(&cpu_wav_2v, &gpu_wavs[0]);
@@ -1977,25 +2152,20 @@ fn test_phase2_shared_filter_parity() {
 
         let gpu_losses = eng
             .apply_shared_filter_losses_batch(
-                &vram_dry,
-                &vram_dry,
-                Some(&vram_dry),
-                &s_jobs,
-                &ref_h,
-                &[genomes[0], genomes[0]],
-                &[1.0],
-                None,
-                nf_common,
-                spf,
-                n_out,
-                sr,
-                is_6581,
-                true,
-                false,
-                0.0,
-                1,
-                false,
-                false,
+                &shared_in,
+                &MelodicLossInputs {
+                    ref_handle: &ref_h,
+                    genomes: &[genomes[0], genomes[0]],
+                    sample_dyns: &[1.0],
+                    patch_flags: None,
+                    loss_cfg: LossEvalConfig {
+                        brightness: 0.0,
+                        multispeed: 1,
+                        include_fine_am: false,
+                        fast_f1_loss: false,
+                    },
+                },
+                batch_cfg,
             )
             .unwrap();
         assert!(
@@ -2074,8 +2244,17 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
         lib_jobs.push(job);
         lib_genomes.push(g);
     }
+    let bank_cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: false,
+    };
     let lib_bank = eng
-        .render_jobs_to_stft_bank(&lib_jobs, nf, spf, n_out, sr, false, true, false)
+        .render_jobs_to_stft_bank(&lib_jobs, bank_cfg)
         .unwrap();
 
     let mut mixes = Vec::new();
@@ -2093,52 +2272,47 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
             mix_genomes.push(*lg);
         }
     }
+    let mix_in = CrossSidMixInputs {
+        layer_jobs: &lib_jobs,
+        fixed_wavs: &[&fixed_wav],
+        fixed_peaks: &[fixed_ep],
+        fixed_raw_peaks: &[fixed_rp],
+        mixes: &mixes,
+    };
     let full_losses = eng
-        .render_cross_sid_layer_mix_losses_ex(
-            &lib_jobs,
-            &[&fixed_wav],
-            &[fixed_ep],
-            &[fixed_rp],
-            &mixes,
-            &ref_h,
-            &mix_genomes,
-            &[1.0],
-            None,
-            nf,
-            spf,
-            n_out,
-            sr,
-            false,
-            true,
-            false,
-            0.0,
-            1,
-            false,
-            false,
+        .render_cross_sid_layer_mix_losses(
+            &mix_in,
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &mix_genomes,
+                sample_dyns: &[1.0],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
+            bank_cfg,
         )
         .unwrap();
     let full_losses_f1 = eng
-        .render_cross_sid_layer_mix_losses_ex(
-            &lib_jobs,
-            &[&fixed_wav],
-            &[fixed_ep],
-            &[fixed_rp],
-            &mixes,
-            &ref_h,
-            &mix_genomes,
-            &[1.0],
-            None,
-            nf,
-            spf,
-            n_out,
-            sr,
-            false,
-            true,
-            false,
-            0.0,
-            1,
-            false,
-            true,
+        .render_cross_sid_layer_mix_losses(
+            &mix_in,
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &mix_genomes,
+                sample_dyns: &[1.0],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: true,
+                },
+            },
+            bank_cfg,
         )
         .unwrap();
     let stft_losses = eng
@@ -2146,12 +2320,18 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
             &lib_bank,
             &fixed_bank,
             &mixes,
-            &ref_h,
-            &mix_genomes,
-            &[1.0],
-            0.0,
-            1,
-            false,
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &mix_genomes,
+                sample_dyns: &[1.0],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
         )
         .unwrap();
     assert_eq!(full_losses.len(), stft_losses.len());
@@ -2183,7 +2363,18 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
 
     // 2. Test 8580 Analytic Filter Grid vs full time-domain filter grid across LP/BP/HP sweeps
     let dry_vram = eng
-        .render_dry_batch_to_vram(&[f_job.clone()], nf, spf, n_out, sr, false, true)
+        .render_dry_batch_to_vram(
+            &[f_job.clone()],
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: nf,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: false,
+            },
+        )
         .unwrap();
     let dry_stft = eng.extract_stft_bank_from_vram(&dry_vram, nf, spf, n_out).unwrap();
     let (dry_cpu, _, _, dry_ep) = cpu_8580.synthesize_prefilter_dry_with_len_detuned_ex(
@@ -2210,73 +2401,83 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
             gates.push(Some(gate_sec));
         }
     }
+    let md_in = MultiDryFilterInputs {
+        dry_wavs: &[&dry_cpu],
+        dry_indices: &dry_indices,
+        env_peaks: &eps,
+        trim_f0_per_job: &trim_f0,
+        midi_pitches: &pitches,
+        gate_secs: &gates,
+        filter_frames: &filter_frames,
+    };
+    let td_cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
     let td_losses = eng
-        .apply_multi_dry_filter_grid_losses_batch_ex(
-            &[&dry_cpu],
-            &dry_indices,
-            &eps,
-            &trim_f0,
-            &pitches,
-            &gates,
-            &ref_h,
-            &filt_genomes,
-            &[1.0],
-            None,
-            nf,
-            spf,
-            &filter_frames,
-            n_out,
-            sr,
-            false,
-            true,
-            true,
-            0.0,
-            1,
-            false,
-            false,
+        .apply_multi_dry_filter_grid_losses_batch(
+            &md_in,
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &filt_genomes,
+                sample_dyns: &[1.0],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
+            td_cfg,
         )
         .unwrap();
     let td_losses_f1 = eng
-        .apply_multi_dry_filter_grid_losses_batch_ex(
-            &[&dry_cpu],
-            &dry_indices,
-            &eps,
-            &trim_f0,
-            &pitches,
-            &gates,
-            &ref_h,
-            &filt_genomes,
-            &[1.0],
-            None,
-            nf,
-            spf,
-            &filter_frames,
-            n_out,
-            sr,
-            false,
-            true,
-            true,
-            0.0,
-            1,
-            false,
-            true,
+        .apply_multi_dry_filter_grid_losses_batch(
+            &md_in,
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &filt_genomes,
+                sample_dyns: &[1.0],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: true,
+                },
+            },
+            td_cfg,
         )
         .unwrap();
     let an_losses = eng
         .eval_analytic_8580_filter_grid_losses(
-            &dry_stft,
-            &dry_indices,
-            &filter_frames,
-            &pitches,
-            &gates,
-            &ref_h,
-            &filt_genomes,
-            &[1.0],
-            nf,
-            true,
-            0.0,
-            1,
-            false,
+            &AnalyticFilterGridInputs {
+                dry_bank: &dry_stft,
+                dry_indices: &dry_indices,
+                filter_frames: &filter_frames,
+                midi_pitches: &pitches,
+                gate_secs: &gates,
+                n_frames: nf,
+                peak_norm: true,
+            },
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &filt_genomes,
+                sample_dyns: &[1.0],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
         )
         .unwrap();
     for i in 0..filter_frames.len() {
@@ -2365,11 +2566,20 @@ fn test_phase5b_gpu_drum_loss_parity() {
         genomes.push(g);
     }
 
-    let (gpu_wavs, _) = eng
-        .render_fused_batch_ex(&jobs, nf_common, spf, n_out, sr, false, true, true)
+    let drum_cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf_common,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: false,
+    };
+    let (gpu_wavs, _, _) = eng
+        .render_fused_batch(&jobs, FusedBatchConfig { peak_norm: true, ..drum_cfg })
         .unwrap();
     let gpu_losses = eng
-        .render_fused_drum_losses_batch_ex(&jobs, &ref_h, &genomes, nf_common, spf, n_out, sr, false, true, false)
+        .render_fused_drum_losses_batch(&jobs, &ref_h, &genomes, drum_cfg)
         .unwrap();
     assert_eq!(gpu_losses.len(), cpu_losses.len());
     for (i, (&cl, &gl)) in cpu_losses.iter().zip(gpu_losses.iter()).enumerate() {
@@ -2402,11 +2612,19 @@ fn test_phase5b_gpu_drum_loss_parity() {
         (vec![0x88u8; nf_common], vec![12u8; nf_common], vec![0xA0u8; nf_common], true),
     ];
     let fg_gpu = eng
-        .apply_multi_dry_drum_filter_grid_losses_ex(
-            &[&dry_wav], &[0, 0], &[false, false], &ref_h, &[dry_g, dry_g], nf_common, spf, &fg_specs, n_out, sr, false, true, false,
+        .apply_multi_dry_drum_filter_grid_losses(
+            &DrumFilterGridInputs {
+                dry_wavs: &[&dry_wav],
+                dry_indices: &[0, 0],
+                trim_f0_per_job: &[false, false],
+                filter_frames: &fg_specs,
+            },
+            &ref_h,
+            &[dry_g, dry_g],
+            drum_cfg,
         )
         .unwrap();
-    let (fg_cpu_wavs, _) = eng.apply_filter_grid_batch_ex(&dry_wav, nf_common, spf, &fg_specs, n_out, sr, false, true, false, false).unwrap();
+    let (fg_cpu_wavs, _) = eng.apply_filter_grid_batch(&dry_wav, &fg_specs, false, drum_cfg).unwrap();
     for (i, w) in fg_cpu_wavs.iter().enumerate() {
         let cdf = compute_drum_audio_features(w, sr);
         let cl = compute_drum_patch_loss(&ref_df, &cdf, Some(&dry_g));
@@ -2537,11 +2755,20 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
             jobs.push(job);
             jobs_6581.push(job_6581);
         }
-        let (gpu_wavs, _) = eng
-            .render_fused_batch_ex(&jobs, nf, spf, n_out, sr, false, false, true)
+        let cfg_1x = FusedBatchConfig {
+            sample_rate: sr,
+            is_6581: false,
+            aa_decimation: false,
+            n_frames: nf,
+            samples_per_frame: spf,
+            n_out_samples: n_out,
+            peak_norm: true,
+        };
+        let (gpu_wavs, _, _) = eng
+            .render_fused_batch(&jobs, cfg_1x)
             .unwrap();
-        let (gpu_wavs_aa_false_6581, _) = eng
-            .render_fused_batch_ex(&jobs_6581, nf, spf, n_out, sr, true, false, true)
+        let (gpu_wavs_aa_false_6581, _, _) = eng
+            .render_fused_batch(&jobs_6581, FusedBatchConfig { is_6581: true, aa_decimation: false, ..cfg_1x })
             .unwrap();
         assert_eq!(gpu_wavs_aa_false_6581.len(), jobs_6581.len());
 
@@ -2570,7 +2797,7 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
         let (dry_cpu, _, _, _) = cpu_8580.synthesize_prefilter_dry_with_len_detuned_ex(&dry_g, 57, gate_sec, 1.0, 1, false, 0.0, false, None);
         let unfilt_frames = build_static_filter_frames(None, false, nf, 57);
         let (fg_gpu, _) = eng
-            .apply_filter_grid_batch_ex(&dry_cpu, nf, spf, &[unfilt_frames], n_out, sr, false, false, false, true)
+            .apply_filter_grid_batch(&dry_cpu, &[unfilt_frames], false, cfg_1x)
             .unwrap();
         let fg_cpu = cpu_8580.synthesize_genome_ex(&dry_g, 57, gate_sec, 1.0, 1, None, false, false).0;
         let fg_err = max_abs_diff(&fg_cpu, &fg_gpu[0]);
@@ -2601,18 +2828,27 @@ fn bench_8580_1x_24khz_1024_note_throughput() {
     let (g, base_job, _) = build_simple_genome_and_job(0x41, 0xFF, 0x16, 0x94, 0x0400, 60, gate_sec, 1.0, None, false, false);
     let nf = base_job.frame_ctrl.len();
     let n_out = cpu_24k.synthesize_genome_ex(&g, 60, gate_sec, 1.0, 1, None, false, false).0.len();
+    let cfg_24k = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: false,
+        n_frames: nf,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: false,
+    };
     let batch: Vec<GpuNoteJob> = (0..1024).map(|_| base_job.clone()).collect();
-    let _ = eng.render_fused_batch_ex(&batch, nf, spf, n_out, sr, false, false, false).unwrap();
+    let _ = eng.render_fused_batch(&batch, cfg_24k).unwrap();
     let t0 = std::time::Instant::now();
-    let (wavs, _) = eng.render_fused_batch_ex(&batch, nf, spf, n_out, sr, false, false, false).unwrap();
+    let (wavs, _, _) = eng.render_fused_batch(&batch, cfg_24k).unwrap();
     let dt_ms = t0.elapsed().as_secs_f64() * 1e3;
     assert_eq!(wavs.len(), 1024);
 
     let (_, filt_job, _) = build_simple_genome_and_job(0x41, 0xFF, 0x16, 0x94, 0x0400, 60, gate_sec, 1.0, Some(&lp_hq), false, false);
     let filt_batch: Vec<GpuNoteJob> = (0..1024).map(|_| filt_job.clone()).collect();
-    let _ = eng.render_fused_batch_ex(&filt_batch[..64], nf, spf, n_out, sr, false, false, false).unwrap();
+    let _ = eng.render_fused_batch(&filt_batch[..64], cfg_24k).unwrap();
     let t1 = std::time::Instant::now();
-    let (fwavs, _) = eng.render_fused_batch_ex(&filt_batch, nf, spf, n_out, sr, false, false, false).unwrap();
+    let (fwavs, _, _) = eng.render_fused_batch(&filt_batch, cfg_24k).unwrap();
     let fdt_ms = t1.elapsed().as_secs_f64() * 1e3;
     assert_eq!(fwavs.len(), 1024);
     eprintln!("8580 1x @ 24kHz benchmark: 1024 notes unfilt={dt_ms:.2}ms, filt={fdt_ms:.2}ms");
@@ -2664,14 +2900,32 @@ fn test_four_stream_concurrent_loss_and_wav_parity() {
         genomes.push(g_base.unwrap());
     }
     let sample_dyns = vec![1.0f32; pitches.len()];
+    let cfg_4s = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: false,
+        n_frames: nf,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
+    let loss_in_4s = MelodicLossInputs {
+        ref_handle: &ref_h,
+        genomes: &genomes,
+        sample_dyns: &sample_dyns,
+        patch_flags: None,
+        loss_cfg: LossEvalConfig {
+            brightness: 0.0,
+            multispeed: 1,
+            include_fine_am: false,
+            fast_f1_loss: false,
+        },
+    };
     let ref_losses = eng
-        .render_fused_losses_batch_ex(
-            &jobs, &ref_h, &genomes, &job_pitches, &job_gates, &sample_dyns, None,
-            nf, spf, n_out, sr, false, false, true, 0.0, 1, false, true,
-        )
+        .render_fused_losses_batch(&jobs, &job_pitches, &job_gates, &loss_in_4s, cfg_4s)
         .unwrap();
-    let (ref_wavs, _) = eng
-        .render_fused_batch_ex(&jobs[..8], nf, spf, n_out, sr, false, false, true)
+    let (ref_wavs, _, _) = eng
+        .render_fused_batch(&jobs[..8], cfg_4s)
         .unwrap();
 
     let t0 = std::time::Instant::now();
@@ -2688,9 +2942,23 @@ fn test_four_stream_concurrent_loss_and_wav_parity() {
             s.spawn(move || {
                 for iter in 0..4usize {
                     let gl = eng
-                        .render_fused_losses_batch_ex(
-                            jobs_ref, ref_h_ref, genomes_ref, jp_ref, jg_ref, dyns_ref, None,
-                            nf, spf, n_out, sr, false, false, true, 0.0, 1, false, true,
+                        .render_fused_losses_batch(
+                            jobs_ref,
+                            jp_ref,
+                            jg_ref,
+                            &MelodicLossInputs {
+                                ref_handle: ref_h_ref,
+                                genomes: genomes_ref,
+                                sample_dyns: dyns_ref,
+                                patch_flags: None,
+                                loss_cfg: LossEvalConfig {
+                                    brightness: 0.0,
+                                    multispeed: 1,
+                                    include_fine_am: false,
+                                    fast_f1_loss: false,
+                                },
+                            },
+                            cfg_4s,
                         )
                         .unwrap();
                     assert_eq!(gl.len(), ref_losses_ref.len());
@@ -2700,8 +2968,8 @@ fn test_four_stream_concurrent_loss_and_wav_parity() {
                             "thread {tid} iter {iter} loss[{i}] mismatch: {a} vs {b}"
                         );
                     }
-                    let (gw, _) = eng
-                        .render_fused_batch_ex(&jobs_ref[..8], nf, spf, n_out, sr, false, false, true)
+                    let (gw, _, _) = eng
+                        .render_fused_batch(&jobs_ref[..8], cfg_4s)
                         .unwrap();
                     for i in 0..8 {
                         assert!(max_abs_diff(&ref_wavs_ref[i], &gw[i]) <= 1e-6);
@@ -2809,8 +3077,17 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
             };
             let (cpu_wav, _) =
                 renderer.synthesize_genome_ex(g, 60, gate_sec, 1.0, 1, Some(fs), false, true);
-            let (gpu_wavs, _) = eng
-                .render_fused_batch_ex(&[job], nf, spf, n_out, sr, is_6581, true, true)
+            let cfg_filt = FusedBatchConfig {
+                sample_rate: sr,
+                is_6581,
+                aa_decimation: true,
+                n_frames: nf,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            };
+            let (gpu_wavs, _, _) = eng
+                .render_fused_batch(&[job], cfg_filt)
                 .unwrap();
             let fused_err = max_abs_diff(&cpu_wav, &gpu_wavs[0]);
             assert!(
@@ -2820,15 +3097,16 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
 
             let (dry, dry_nf, _, _) =
                 renderer.synthesize_prefilter_dry_ex(g, 60, gate_sec, 1.0, 1, false, true);
-            let grid_outs = eng
+            let (grid_outs, _) = eng
                 .apply_filter_grid_batch(
                     &dry,
-                    dry_nf,
                     &[(frame_cut, frame_res, frame_fmode, voice_is_filtered)],
-                    n_out,
-                    sr,
-                    is_6581,
-                    true,
+                    false,
+                    FusedBatchConfig {
+                        n_frames: dry_nf,
+                        peak_norm: false,
+                        ..cfg_filt
+                    },
                 )
                 .unwrap();
             let grid_err = max_abs_diff(&cpu_wav, &grid_outs[0]);
@@ -2946,7 +3224,21 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
 
     let n_out = nf_common * spf;
     let gpu_feats = eng
-        .render_fused_features_batch_ex(&jobs, &pitches, &gates, nf_common, spf, n_out, sr, false, true, true)
+        .render_fused_features_batch(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: nf_common,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
+        )
         .expect("GPU feature extraction failed");
 
     for i in 0..genomes.len() {
@@ -3025,7 +3317,18 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
         });
     }
     let dry_vram = eng
-        .render_dry_batch_to_vram(&stft_jobs, nf_l, spf, n_out_l, sr, false, true)
+        .render_dry_batch_to_vram(
+            &stft_jobs,
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: nf_l,
+                samples_per_frame: spf,
+                n_out_samples: n_out_l,
+                peak_norm: false,
+            },
+        )
         .expect("render_dry_batch_to_vram failed");
     let dry_stft = eng
         .extract_stft_bank_from_vram(&dry_vram, nf_l, spf, n_out_l)
@@ -3035,49 +3338,55 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
         (vec![0xFFu8; nf_l], vec![0u8; nf_l], vec![0x90u8; nf_l], false),
         (vec![0xFFu8; nf_l], vec![0u8; nf_l], vec![0x90u8; nf_l], false),
     ];
+    let stft_loss_in = MelodicLossInputs {
+        ref_handle: &ref_h,
+        genomes: &[g_saw, g_dc, g_noise],
+        sample_dyns: &[1.0],
+        patch_flags: None,
+        loss_cfg: LossEvalConfig {
+            brightness: 0.0,
+            multispeed: 1,
+            include_fine_am: false,
+            fast_f1_loss: false,
+        },
+    };
     let an_losses = eng
         .eval_analytic_8580_filter_grid_losses(
-            &dry_stft,
-            &[0i32, 1, 2],
-            &filt_frames,
-            &[pitch_mid, pitch_mid, pitch_mid],
-            &[Some(gate_long), Some(gate_long), Some(gate_long)],
-            &ref_h,
-            &[g_saw, g_dc, g_noise],
-            &[1.0],
-            nf_l,
-            false,
-            0.0,
-            1,
-            false,
+            &AnalyticFilterGridInputs {
+                dry_bank: &dry_stft,
+                dry_indices: &[0i32, 1, 2],
+                filter_frames: &filt_frames,
+                midi_pitches: &[pitch_mid, pitch_mid, pitch_mid],
+                gate_secs: &[Some(gate_long), Some(gate_long), Some(gate_long)],
+                n_frames: nf_l,
+                peak_norm: false,
+            },
+            &stft_loss_in,
         )
         .expect("eval_analytic_8580_filter_grid_losses failed");
     let td_losses = eng
-        .apply_multi_dry_filter_grid_losses_batch_ex(
-            &[&dry_saw, &dry_dc, &dry_noise],
-            &[0i32, 1, 2],
-            &[ep_saw, ep_dc, ep_noise],
-            &[false, false, false],
-            &[pitch_mid, pitch_mid, pitch_mid],
-            &[Some(gate_long), Some(gate_long), Some(gate_long)],
-            &ref_h,
-            &[g_saw, g_dc, g_noise],
-            &[1.0],
-            None,
-            nf_l,
-            spf,
-            &filt_frames,
-            n_out_l,
-            sr,
-            false,
-            true,
-            true,
-            0.0,
-            1,
-            false,
-            false,
+        .apply_multi_dry_filter_grid_losses_batch(
+            &MultiDryFilterInputs {
+                dry_wavs: &[&dry_saw, &dry_dc, &dry_noise],
+                dry_indices: &[0i32, 1, 2],
+                env_peaks: &[ep_saw, ep_dc, ep_noise],
+                trim_f0_per_job: &[false, false, false],
+                midi_pitches: &[pitch_mid, pitch_mid, pitch_mid],
+                gate_secs: &[Some(gate_long), Some(gate_long), Some(gate_long)],
+                filter_frames: &filt_frames,
+            },
+            &stft_loss_in,
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: nf_l,
+                samples_per_frame: spf,
+                n_out_samples: n_out_l,
+                peak_norm: true,
+            },
         )
-        .expect("apply_multi_dry_filter_grid_losses_batch_ex failed");
+        .expect("apply_multi_dry_filter_grid_losses_batch failed");
 
     assert!(
         an_losses[2] > an_losses[0] + 2.0,
@@ -3121,7 +3430,18 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
         .render_fixed_wavs_to_stft_bank(&[&fixed_wav], &[fixed_ep], &[fixed_rp], n_out_l, sr)
         .expect("render_fixed_wavs_to_stft_bank failed");
     let lib_bank = eng
-        .render_jobs_to_stft_bank(&stft_jobs, nf_l, spf, n_out_l, sr, false, true, false)
+        .render_jobs_to_stft_bank(
+            &stft_jobs,
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: nf_l,
+                samples_per_frame: spf,
+                n_out_samples: n_out_l,
+                peak_norm: false,
+            },
+        )
         .expect("render_jobs_to_stft_bank failed");
     let mixes = vec![
         CrossSidMixSpec { layer_job_idx: 0, fixed_idx: 0, layer_vol: 15, fixed_gain_sum: 0.2, midi_pitch: pitch_mid, gate_sec: Some(gate_long) },
@@ -3132,12 +3452,18 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
             &lib_bank,
             &fixed_bank,
             &mixes,
-            &ref_h,
-            &[g_saw, g_noise],
-            &[1.0],
-            0.0,
-            1,
-            false,
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &[g_saw, g_noise],
+                sample_dyns: &[1.0],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
         )
         .expect("eval_stft_mix_losses_batch failed");
     assert!(
@@ -3193,20 +3519,24 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
     let f_clean_cpu = compute_audio_features_with_peak(&w_clean, sr, pitch, Some(gate_sec), ep_clean, Some(rp_clean), RESID_PATCH_FLAG_IS_REF);
     let f_boom_cpu = compute_audio_features_with_peak(&w_boom, sr, pitch, Some(gate_sec), ep_boom, Some(rp_boom), RESID_PATCH_FLAG_IS_REF);
 
+    let peak_cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
     let gpu_feats = eng
-        .render_fused_features_batch_ex(
+        .render_fused_features_batch(
             &[job_clean.clone(), job_boom.clone()],
             &[pitch, pitch],
             &[Some(gate_sec), Some(gate_sec)],
-            nf,
-            spf,
-            n_out,
-            sr,
-            false,
-            true,
-            true,
+            None,
+            peak_cfg,
         )
-        .expect("render_fused_features_batch_ex failed");
+        .expect("render_fused_features_batch failed");
     assert!(
         (gpu_feats[0].raw_peak - rp_clean).abs() < 1e-3 && (gpu_feats[1].raw_peak - rp_boom).abs() < 1e-3,
         "GPU raw_peak mismatch: clean=({:.4} vs {:.4}), boom=({:.4} vs {:.4})",
@@ -3215,28 +3545,27 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
 
     // Loss against clean reference: GPU scalar loss must match CPU < 1e-3 and reflect peak_excess
     let ref_h = eng.upload_ref_features(std::slice::from_ref(&f_clean_cpu)).unwrap();
+    let peak_loss_in = MelodicLossInputs {
+        ref_handle: &ref_h,
+        genomes: &[g_clean, g_boom],
+        sample_dyns: &[1.0],
+        patch_flags: None,
+        loss_cfg: LossEvalConfig {
+            brightness: 0.0,
+            multispeed: 1,
+            include_fine_am: false,
+            fast_f1_loss: false,
+        },
+    };
     let gpu_losses = eng
-        .render_fused_losses_batch_ex(
+        .render_fused_losses_batch(
             &[job_clean, job_boom],
-            &ref_h,
-            &[g_clean, g_boom],
             &[pitch, pitch],
             &[Some(gate_sec), Some(gate_sec)],
-            &[1.0],
-            None,
-            nf,
-            spf,
-            n_out,
-            sr,
-            false,
-            true,
-            true,
-            0.0,
-            1,
-            false,
-            false,
+            &peak_loss_in,
+            peak_cfg,
         )
-        .expect("render_fused_losses_batch_ex failed");
+        .expect("render_fused_losses_batch failed");
     let cpu_loss_clean = compute_patch_loss(std::slice::from_ref(&f_clean_cpu), std::slice::from_ref(&f_clean_cpu), &g_clean, &[1.0], 0.0);
     let cpu_loss_boom = compute_patch_loss(std::slice::from_ref(&f_clean_cpu), std::slice::from_ref(&f_boom_cpu), &g_boom, &[1.0], 0.0);
     assert!(cpu_loss_clean.abs() < 1e-5 && gpu_losses[0].abs() < 1e-4, "self_loss must stay ~0: cpu={cpu_loss_clean}, gpu={}", gpu_losses[0]);
@@ -3263,55 +3592,27 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
     let expected_boom_mix_rp = rp_boom * (1.0 / (fq_gain + 1.0));
     assert!(expected_boom_mix_rp > 1.65, "Test setup requires weighted mix raw_peak > 1.65, got {expected_boom_mix_rp:.3}");
 
-    // 1b-i: render_cross_sid_layer_mix_features_with_flags preserves pre-norm raw_peak > 1.65
+    // 1b-i: render_cross_sid_layer_mix_features preserves pre-norm raw_peak > 1.65
+    let mix_in_pk = CrossSidMixInputs {
+        layer_jobs: &[job_clean_m.clone(), job_boom_m.clone()],
+        fixed_wavs: &[&fq_scaled],
+        fixed_peaks: &[fq_ep],
+        fixed_raw_peaks: &[fq_weighted_rp],
+        mixes: &mix_specs,
+    };
     let mix_feats_gpu = eng
-        .render_cross_sid_layer_mix_features_with_flags(
-            &[job_clean_m.clone(), job_boom_m.clone()],
-            &[&fq_scaled],
-            &[fq_ep],
-            &[fq_weighted_rp],
-            &mix_specs,
-            None,
-            nf,
-            spf,
-            n_out,
-            sr,
-            false,
-            true,
-            true,
-        )
-        .expect("render_cross_sid_layer_mix_features_with_flags failed");
+        .render_cross_sid_layer_mix_features(&mix_in_pk, None, peak_cfg)
+        .expect("render_cross_sid_layer_mix_features failed");
     assert!(
         (mix_feats_gpu[1].raw_peak - expected_boom_mix_rp).abs() < 5e-3,
         "Cross-SID mix GPU features lost pre-norm raw_peak: gpu={:.4}, expected={:.4}",
         mix_feats_gpu[1].raw_peak, expected_boom_mix_rp
     );
 
-    // 1b-ii: render_cross_sid_layer_mix_losses_ex matches CPU loss (< 1e-3) including peak_excess
+    // 1b-ii: render_cross_sid_layer_mix_losses matches CPU loss (< 1e-3) including peak_excess
     let mix_losses_gpu = eng
-        .render_cross_sid_layer_mix_losses_ex(
-            &[job_clean_m.clone(), job_boom_m.clone()],
-            &[&fq_scaled],
-            &[fq_ep],
-            &[fq_weighted_rp],
-            &mix_specs,
-            &ref_h,
-            &[g_clean, g_boom],
-            &[1.0],
-            None,
-            nf,
-            spf,
-            n_out,
-            sr,
-            false,
-            true,
-            true,
-            0.0,
-            1,
-            false,
-            false,
-        )
-        .expect("render_cross_sid_layer_mix_losses_ex failed");
+        .render_cross_sid_layer_mix_losses(&mix_in_pk, &peak_loss_in, peak_cfg)
+        .expect("render_cross_sid_layer_mix_losses failed");
     let (cpu_mix_boom, cpu_mix_pk) = crate::shared_opt::mix_fixed_and_layer_vol_with_peak(&fq_scaled, fq_gain, &w_boom, 15);
     let cpu_mix_rp = cpu_mix_pk.max(fq_weighted_rp / (fq_gain + 1.0)).max(expected_boom_mix_rp);
     let cpu_mix_f = compute_audio_features_with_peak(&cpu_mix_boom, sr, pitch, Some(gate_sec), fq_ep.max(ep_boom), Some(cpu_mix_rp), RESID_PATCH_FLAG_IS_REF);
@@ -3324,7 +3625,7 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
 
     // 1b-iii: eval_stft_mix_losses_batch (peak_norm=true) propagates pre-norm raw_peak > 1.65 into peak_excess
     let lib_bank_pk = eng
-        .render_jobs_to_stft_bank(&[job_clean_m, job_boom_m], nf, spf, n_out, sr, false, true, true)
+        .render_jobs_to_stft_bank(&[job_clean_m, job_boom_m], peak_cfg)
         .expect("render_jobs_to_stft_bank failed");
     assert!(
         (lib_bank_pk.raw_peaks[1] - rp_boom).abs() < 2e-3,
@@ -3335,13 +3636,13 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
         .render_fixed_wavs_to_stft_bank(&[&fq_scaled], &[fq_ep], &[fq_weighted_rp], n_out, sr)
         .expect("render_fixed_wavs_to_stft_bank failed");
     let stft_losses_with_pk = eng
-        .eval_stft_mix_losses_batch(&lib_bank_pk, &fixed_bank_pk, &mix_specs, &ref_h, &[g_clean, g_boom], &[1.0], 0.0, 1, false)
+        .eval_stft_mix_losses_batch(&lib_bank_pk, &fixed_bank_pk, &mix_specs, &peak_loss_in)
         .expect("eval_stft_mix_losses_batch (with raw_peak) failed");
     let mut lib_bank_zero_pk = lib_bank_pk;
     lib_bank_zero_pk.raw_peaks = vec![0.0, 0.0];
     fixed_bank_pk.raw_peaks = vec![0.0];
     let stft_losses_without_pk = eng
-        .eval_stft_mix_losses_batch(&lib_bank_zero_pk, &fixed_bank_pk, &mix_specs, &ref_h, &[g_clean, g_boom], &[1.0], 0.0, 1, false)
+        .eval_stft_mix_losses_batch(&lib_bank_zero_pk, &fixed_bank_pk, &mix_specs, &peak_loss_in)
         .expect("eval_stft_mix_losses_batch (without raw_peak) failed");
     assert!(
         stft_losses_with_pk[1] > stft_losses_without_pk[1] + 0.01,
@@ -3377,19 +3678,21 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
     let n_common_d = w_d_noise.len().min(w_d_beep.len()).min(drum_n_out);
     let ref_drum_h = eng.upload_drum_ref_features(std::slice::from_ref(&ref_drum_f), sr, n_common_d).unwrap();
     let gpu_drum_l = eng
-        .render_fused_drum_losses_batch_ex(
+        .render_fused_drum_losses_batch(
             &[job_noise_hh, job_beep_hh],
             &ref_drum_h,
             &[], // acoustic-only narrowband penalty must work even without cand_genome!
-            nf_d,
-            spf,
-            n_common_d,
-            sr,
-            false,
-            true,
-            true,
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: nf_d,
+                samples_per_frame: spf,
+                n_out_samples: n_common_d,
+                peak_norm: true,
+            },
         )
-        .expect("render_fused_drum_losses_batch_ex failed");
+        .expect("render_fused_drum_losses_batch failed");
     let cpu_d_noise = compute_drum_patch_loss(&ref_drum_f, &compute_drum_audio_features(&w_d_noise[..n_common_d], sr), None);
     let cpu_d_beep = compute_drum_patch_loss(&ref_drum_f, &compute_drum_audio_features(&w_d_beep[..n_common_d], sr), None);
     assert!(
@@ -3480,17 +3783,35 @@ fn test_sustained_tail_collapse_gpu_parity() {
     let pitches = vec![pitch; genomes.len()];
     let gates = vec![Some(gate_sec); genomes.len()];
 
+    let tail_cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf_common,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
+    let tail_loss_in = MelodicLossInputs {
+        ref_handle: &ref_h,
+        genomes: &genomes,
+        sample_dyns: &[1.0],
+        patch_flags: None,
+        loss_cfg: LossEvalConfig {
+            brightness: 0.0,
+            multispeed: 1,
+            include_fine_am: false,
+            fast_f1_loss: false,
+        },
+    };
     // 1. Time-domain fused kernel (resid_fp_eval_loss_batch)
     let gpu_td = eng
-        .render_fused_losses_batch_ex(
-            &jobs, &ref_h, &genomes, &pitches, &gates, &[1.0], None,
-            nf_common, spf, n_out, sr, false, true, true, 0.0, 1, false, false,
-        )
-        .expect("render_fused_losses_batch_ex failed");
+        .render_fused_losses_batch(&jobs, &pitches, &gates, &tail_loss_in, tail_cfg)
+        .expect("render_fused_losses_batch failed");
 
     // 2. Analytic STFT kernel (stft_eval_finalize_loss)
     let dry_vram = eng
-        .render_dry_batch_to_vram(&jobs, nf_common, spf, n_out, sr, false, true)
+        .render_dry_batch_to_vram(&jobs, FusedBatchConfig { peak_norm: false, ..tail_cfg })
         .expect("render_dry_batch_to_vram failed");
     let dry_stft = eng
         .extract_stft_bank_from_vram(&dry_vram, nf_common, spf, n_out)
@@ -3498,8 +3819,16 @@ fn test_sustained_tail_collapse_gpu_parity() {
     let filt_frames = vec![(vec![0xFFu8; nf_common], vec![0u8; nf_common], vec![0x90u8; nf_common], false); genomes.len()];
     let gpu_stft = eng
         .eval_analytic_8580_filter_grid_losses(
-            &dry_stft, &[0i32, 1, 2, 3], &filt_frames, &pitches, &gates, &ref_h, &genomes,
-            &[1.0], nf_common, true, 0.0, 1, false,
+            &AnalyticFilterGridInputs {
+                dry_bank: &dry_stft,
+                dry_indices: &[0i32, 1, 2, 3],
+                filter_frames: &filt_frames,
+                midi_pitches: &pitches,
+                gate_secs: &gates,
+                n_frames: nf_common,
+                peak_norm: true,
+            },
+            &tail_loss_in,
         )
         .expect("eval_analytic_8580_filter_grid_losses failed");
 
@@ -3612,27 +3941,33 @@ fn test_spread_pen_multi_sample_gpu_parity() {
     // append_loss_jobs_for_candidates, CUDA out_weights, and reduce_note_losses_to_candidates).
     let ref_h = eng.upload_ref_features(&ref_feats).expect("upload_ref_features failed");
     let gpu_losses = eng
-        .render_fused_losses_batch_ex(
+        .render_fused_losses_batch(
             &jobs,
-            &ref_h,
-            &[g_bad],
             &pitches,
             &gate_secs,
-            &weights,
-            None,
-            max_nf,
-            spf,
-            max_nf * spf,
-            sr,
-            false,
-            true,
-            true,
-            0.0,
-            1,
-            false,
-            false,
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &[g_bad],
+                sample_dyns: &weights,
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: max_nf,
+                samples_per_frame: spf,
+                n_out_samples: max_nf * spf,
+                peak_norm: true,
+            },
         )
-        .expect("render_fused_losses_batch_ex (multi-sample) failed");
+        .expect("render_fused_losses_batch (multi-sample) failed");
     assert_eq!(gpu_losses.len(), 1);
     let diff_multi = (gpu_losses[0] - cpu_multi).abs();
     println!(
@@ -3698,33 +4033,40 @@ fn test_tri_rm_ring_mod_ratio_gpu_cpu_parity() {
     }
 
     let n_out = max_nf * spf;
+    let rm_cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: false,
+        n_frames: max_nf,
+        samples_per_frame: spf,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
     let (gpu_wavs, gpu_eps, gpu_rps) = eng
-        .render_fused_batch_with_peaks_ex(&jobs, max_nf, spf, n_out, sr, false, false, true)
-        .expect("render_fused_batch_with_peaks_ex (tri_rm) failed");
+        .render_fused_batch(&jobs, rm_cfg)
+        .expect("render_fused_batch (tri_rm) failed");
 
     let ref_h = eng.upload_ref_features(&cpu_feats[..1]).expect("upload_ref_features failed");
     let gpu_losses = eng
-        .render_fused_losses_batch_ex(
+        .render_fused_losses_batch(
             &jobs,
-            &ref_h,
-            &genomes,
             &[pitch; 4],
             &[Some(gate_sec); 4],
-            &[1.0f32],
-            None,
-            max_nf,
-            spf,
-            n_out,
-            sr,
-            false,
-            false,
-            true,
-            0.0,
-            1,
-            false,
-            false,
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &genomes,
+                sample_dyns: &[1.0f32],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
+            rm_cfg,
         )
-        .expect("render_fused_losses_batch_ex (tri_rm) failed");
+        .expect("render_fused_losses_batch (tri_rm) failed");
 
     for (i, &ratio) in ratios.iter().enumerate() {
         let g_feat = compute_audio_features_with_peak(
@@ -3865,10 +4207,33 @@ fn test_vram_ref_lru_eviction_and_idle_release() {
         trim_test_f0: vf.has_test_f0,
         ring_mod_ratio: g.ring_mod_ratio,
     };
+    let vram_cfg = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf,
+        samples_per_frame: spf,
+        n_out_samples: nf * spf,
+        peak_norm: true,
+    };
     let loss_h0 = eng
-        .render_fused_losses_batch_ex(
-            &[job.clone()], &h0, &[g.clone()], &[pitch], &[Some(gate_sec)], &[1.0], None,
-            nf, spf, nf * spf, sr, false, true, true, 0.0, 1, false, false,
+        .render_fused_losses_batch(
+            &[job.clone()],
+            &[pitch],
+            &[Some(gate_sec)],
+            &MelodicLossInputs {
+                ref_handle: &h0,
+                genomes: &[g.clone()],
+                sample_dyns: &[1.0],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
+            vram_cfg,
         )
         .expect("loss using surviving h0 failed");
     assert!(loss_h0[0].is_finite(), "Surviving h0 loss must be finite: {loss_h0:?}");
@@ -3876,7 +4241,7 @@ fn test_vram_ref_lru_eviction_and_idle_release() {
 
     // Exercise pooled VramDryBuffer + VramStftBank allocate & immediate RAII Drop.
     let dry = eng
-        .render_dry_batch_to_vram(&[job], nf, spf, nf * spf, sr, false, true)
+        .render_dry_batch_to_vram(&[job], FusedBatchConfig { peak_norm: false, ..vram_cfg })
         .expect("render_dry_batch_to_vram failed");
     let stft = eng
         .extract_stft_bank_from_vram(&dry, nf, spf, nf * spf)
@@ -4005,9 +4370,31 @@ fn test_sustained_decay_extrapolation_and_gpu_parity() {
         });
     }
     let gpu_losses = eng
-        .render_fused_losses_batch_ex(
-            &jobs, &ref_h, &genomes, &[pitch; 3], &[Some(gate_sec); 3], &[1.0], None,
-            max_nf, spf, max_nf * spf, sr, false, true, true, 0.0, 1, false, false,
+        .render_fused_losses_batch(
+            &jobs,
+            &[pitch; 3],
+            &[Some(gate_sec); 3],
+            &MelodicLossInputs {
+                ref_handle: &ref_h,
+                genomes: &genomes,
+                sample_dyns: &[1.0],
+                patch_flags: None,
+                loss_cfg: LossEvalConfig {
+                    brightness: 0.0,
+                    multispeed: 1,
+                    include_fine_am: false,
+                    fast_f1_loss: false,
+                },
+            },
+            FusedBatchConfig {
+                sample_rate: sr,
+                is_6581: false,
+                aa_decimation: true,
+                n_frames: max_nf,
+                samples_per_frame: spf,
+                n_out_samples: max_nf * spf,
+                peak_norm: true,
+            },
         )
         .expect("GPU loss eval failed");
     for (i, label) in ["S15", "S0_D14", "F6_S0"].iter().enumerate() {
