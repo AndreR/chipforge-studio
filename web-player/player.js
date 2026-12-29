@@ -1,4 +1,6 @@
-// ChipForge .sng Web Player — main-thread controller, DSEG14 VFD readouts and Canvas 2D scope stage.
+// ChipForge .sng Web Player — main-thread controller, desktop-parity VFD canvases and Canvas 2D scope stage.
+import { VfdLine, VFD_CYAN, VFD_AMBER } from "./vfd.js";
+
 const REGS_PER_CHIP = 25;
 const DEMO_URL = "./demos/chiptune_march.sng";
 const WASM_URL = "./pkg/chipforge_sng_wasm_bg.wasm";
@@ -32,16 +34,64 @@ function fmtClock(sec, cs) {
   return cs ? `${base}.${String(Math.floor((r - whole) * 100)).padStart(2, "0")}` : base;
 }
 
-/** Writes text into a DSEG14 `.vfd` element with a matching all-segments ghost layer. */
-function setVfd(node, text) {
-  const w = Number(node.dataset.w || 0);
-  let t = String(text).toUpperCase().replace(/~/g, "-");
+/**
+ * Turns a `<canvas class="vfd" data-w data-h data-c>` into a fixed-width 14-segment readout
+ * (desktop `DrawBatched14Seg` port) and returns it; `setVfd` then only redraws on text changes.
+ */
+function initVfd(canvas, text = "") {
+  const h = Number(canvas.dataset.h || 16);
+  canvas._vfd = new VfdLine(canvas, { h, segH: Math.round(h * 0.74), fixedWidth: true });
+  canvas._vfdColor = canvas.dataset.c === "amber" ? VFD_AMBER : canvas.dataset.c || VFD_CYAN;
+  canvas.setAttribute("role", "img");
+  setVfd(canvas, text);
+  return canvas;
+}
+
+function setVfd(canvas, text) {
+  const w = Number(canvas.dataset.w || 0);
+  let t = String(text).toUpperCase();
   if (w && t.length < w) t = t.padStart(w, " ");
-  if (node._vfd === t) return;
-  node._vfd = t;
-  // DSEG: "!" = blank cell with full digit width, "~" = all segments lit; "." and ":" are narrow.
-  node.textContent = t.replace(/ /g, "!");
-  node.dataset.ghost = t.replace(/[^.:]/g, "~");
+  if (canvas._vfdText === t) return;
+  canvas._vfdText = t;
+  canvas.setAttribute("aria-label", t.trim());
+  canvas._vfd.set([{ k: "seg", s: t, n: w, c: canvas._vfdColor, pad: 0 }]);
+}
+
+/** Creates a VFD canvas element in code. */
+function makeVfdCanvas(w, h, color, text = "", cls = "") {
+  const c = document.createElement("canvas");
+  c.className = `vfd ${cls}`.trim();
+  c.dataset.w = String(w);
+  c.dataset.h = String(h);
+  if (color) c.dataset.c = color;
+  return initVfd(c, text);
+}
+
+/** Turns a `<canvas class="tm-dot" data-cols data-c>` into a fixed-column 5x7 dot-matrix tube. */
+function initDot(canvas, text = "") {
+  const cols = Number(canvas.dataset.cols || 24);
+  canvas._dotCols = cols;
+  canvas._dotColor = canvas.dataset.c === "amber" ? VFD_AMBER : VFD_CYAN;
+  canvas._dot = new VfdLine(canvas, { h: 15, pitch: 1.3, fixedWidth: true });
+  canvas.setAttribute("role", "img");
+  setDot(canvas, text);
+  return canvas;
+}
+
+function setDot(canvas, text) {
+  const s = String(text ?? "");
+  if (canvas._dotText === s) return;
+  canvas._dotText = s;
+  canvas.setAttribute("aria-label", s.trim());
+  canvas._dot.set([{ k: "dot", s, n: canvas._dotCols, c: canvas._dotColor, pad: 0 }]);
+}
+
+/** Creates a flexible-width composite VFD line (14-seg + 5x7 dot-matrix + annunciators). */
+function makeVfdLine(h, cls = "", opts = {}) {
+  const c = document.createElement("canvas");
+  c.className = cls;
+  c.setAttribute("role", "img");
+  return new VfdLine(c, { h, ...opts });
 }
 
 function setText(node, text) {
@@ -61,7 +111,7 @@ function noteName(freqWord, clockHz) {
 
 function fmtHz(hz) {
   if (!(hz > 0)) return "--";
-  return hz >= 1000 ? `${(hz / 1000).toFixed(1)}KHZ` : `${Math.round(hz)}HZ`;
+  return hz >= 1000 ? `${(hz / 1000).toFixed(1)}kHz` : `${Math.round(hz)}Hz`;
 }
 
 function ampToDb(a) {
@@ -486,30 +536,20 @@ function makeBadge(text) {
   return b;
 }
 
-function makeVfd(cls, w, text) {
-  const s = document.createElement("span");
-  s.className = `vfd ${cls}`;
-  s.dataset.w = String(w);
-  setVfd(s, text);
-  return s;
-}
-
-function makeTm(label, node) {
-  const wrap = document.createElement("span");
-  wrap.className = "cf";
-  const l = document.createElement("span");
-  l.className = "tm-l";
-  l.textContent = label;
-  wrap.append(l, node);
-  return wrap;
-}
+const HEAD_H = 22;
+const ann = (s, on, c) => ({ k: "ann", s, on, c });
+const lbl = (s, c) => ({ k: "lbl", s, c });
+const seg = (s, n, c) => ({ k: "seg", s, n, c });
 
 function rebuildStage(numSids) {
   document.documentElement.style.setProperty("--chips", String(numSids));
-  for (const ui of [...voiceUi, ...busUi]) canvasObserver.unobserve(ui.canvas);
-  for (const ui of chipUi) canvasObserver.unobserve(ui.meter);
+  el.live.dataset.chips = String(numSids);
+  for (const ui of voiceUi) { canvasObserver.unobserve(ui.canvas); ui.line.destroy(); }
+  for (const ui of busUi) { canvasObserver.unobserve(ui.canvas); canvasObserver.unobserve(ui.meter); ui.title.destroy(); }
+  for (const ui of chipUi) { canvasObserver.unobserve(ui.meter); ui.filter.destroy(); ui.fields.destroy(); }
+  for (const lines of regUi) for (const l of lines) l.destroy();
 
-  // Chip filter cards
+  // Chip filter cards (desktop strip-header style)
   el.chipRow.innerHTML = "";
   chipUi = [];
   for (let c = 0; c < numSids; c++) {
@@ -517,37 +557,20 @@ function rebuildStage(numSids) {
     card.className = "panel chip-card";
     const top = document.createElement("div");
     top.className = "chip-top";
-    const title = document.createElement("span");
-    title.className = "vfd-title";
-    title.textContent = `SID${c + 1}`;
-    const seg = makeSeg(["8580", "6581"], chipIs6581[c] ? 1 : 0, (i) => {
+    const title = makeVfdCanvas(4, 18, null, `SID${c + 1}`);
+    const segCtl = makeSeg(["8580", "6581"], chipIs6581[c] ? 1 : 0, (i) => {
       chipIs6581[c] = i === 1;
       workletNode?.port.postMessage({ type: "chipModel", chipIdx: c, is6581: chipIs6581[c] });
       updateHwSummary();
     });
-    seg.setAttribute("aria-label", `SID ${c + 1} chip model`);
+    segCtl.setAttribute("aria-label", `SID ${c + 1} chip model`);
     const addr = document.createElement("span");
     addr.className = "chip-addr";
     addr.textContent = `$${hex(CHIP_ADDR[c], 4)}`;
-    const filter = makeVfd("chip-filter", 0, "FILTER BYPASS");
-    top.append(title, seg, addr, filter);
+    const filter = makeVfdLine(20, "chip-filter", { pitch: 1.75 });
+    top.append(title, segCtl, addr, filter.canvas);
 
-    const fields = document.createElement("div");
-    fields.className = "chip-fields";
-    const cut = makeVfd("", 3, "000");
-    const res = makeVfd("", 1, "0");
-    const vol = makeVfd("", 1, "0");
-    const modeBadges = ["LP", "BP", "HP"].map(makeBadge);
-    const routeBadges = ["V1", "V2", "V3", "EXT"].map(makeBadge);
-    const off3 = makeBadge("3OFF");
-    const modeWrap = document.createElement("span");
-    modeWrap.className = "cf-badges";
-    modeWrap.append(...modeBadges, off3);
-    const routeWrap = document.createElement("span");
-    routeWrap.className = "cf-badges";
-    routeWrap.append(...routeBadges);
-    fields.append(makeTm("Cut", cut), makeTm("Res", res), makeTm("Vol", vol), makeTm("Mode", modeWrap), makeTm("Route", routeWrap));
-
+    const fields = makeVfdLine(18, "chip-fields", { segH: 11 });
     const meterRow = document.createElement("div");
     meterRow.className = "chip-meter-row";
     const ml = document.createElement("span");
@@ -556,12 +579,12 @@ function rebuildStage(numSids) {
     const meter = observeCanvas(Object.assign(document.createElement("canvas"), { className: "meter chip-meter" }));
     meterRow.append(ml, meter);
 
-    card.append(top, fields, meterRow);
+    card.append(top, fields.canvas, meterRow);
     el.chipRow.append(card);
-    chipUi.push({ filter, cut, res, vol, modeBadges, routeBadges, off3, meter });
+    chipUi.push({ filter, fields, meter });
   }
 
-  // Voice chips + scope cards
+  // Voice chips + scope cards with a desktop-style VFD strip header
   el.voiceChips.innerHTML = "";
   el.voiceGrid.innerHTML = "";
   voiceUi = [];
@@ -580,24 +603,8 @@ function rebuildStage(numSids) {
     card.className = "voice-card";
     card.style.setProperty("--vc", color);
     const head = document.createElement("div");
-    head.className = "voice-head";
-    const badge = document.createElement("span");
-    badge.className = "v-badge";
-    badge.textContent = `V${v + 1}`;
-    const note = makeVfd("v-note", 3, "---");
-    const insL = document.createElement("span");
-    insL.className = "v-ins-l";
-    insL.textContent = "INS";
-    const ins = makeVfd("v-ins", 2, "--");
-    const name = document.createElement("span");
-    name.className = "v-name";
-    const waves = document.createElement("span");
-    waves.className = "v-waves";
-    const waveBadges = WAVE_BITS.map(([lbl]) => makeBadge(lbl));
-    // Ring/sync badges are secondary detail and collapse on narrow screens.
-    waveBadges[4].classList.add("wb-x");
-    waveBadges[5].classList.add("wb-x");
-    waves.append(...waveBadges);
+    head.className = "voice-head strip";
+    const line = makeVfdLine(HEAD_H, "voice-line", { segH: 12, pitch: 1.5 });
     const btns = document.createElement("span");
     btns.className = "v-btns";
     const mBtn = Object.assign(document.createElement("button"), { type: "button", className: "m-btn", textContent: "M", title: "Mute voice" });
@@ -605,11 +612,11 @@ function rebuildStage(numSids) {
     mBtn.onclick = () => toggleMute(v);
     sBtn.onclick = () => toggleSolo(v);
     btns.append(mBtn, sBtn);
-    head.append(badge, note, insL, ins, name, waves, btns);
-    const canvas = observeCanvas(Object.assign(document.createElement("canvas"), { className: "scope" }));
+    head.append(line.canvas, btns);
+    const canvas = observeCanvas(Object.assign(document.createElement("canvas"), { className: "scope tube" }));
     card.append(head, canvas);
     el.voiceGrid.append(card);
-    voiceUi.push({ card, chip, note, ins, name, waveBadges, mBtn, sBtn, canvas, color, state: { peak: 0 }, muted: false });
+    voiceUi.push({ card, chip, line, mBtn, sBtn, canvas, color, state: { peak: 0 }, muted: false });
   }
 
   // Chip bus scopes
@@ -619,74 +626,38 @@ function rebuildStage(numSids) {
     const panel = document.createElement("div");
     panel.className = "panel scope-panel bus-card";
     const head = document.createElement("div");
-    head.className = "panel-head";
-    const t = document.createElement("span");
-    t.className = "vfd-title";
-    t.textContent = `SID ${c + 1} BUS`;
+    head.className = "panel-head strip";
+    const title = makeVfdLine(20, "strip-line", { pitch: 1.7 });
+    title.set([{ k: "dot", s: `SID ${c + 1} BUS`, n: 0, c: BUS_COLOR }]);
+    title.canvas.setAttribute("aria-label", `SID ${c + 1} BUS`);
     const pf = makeBadge("POST-FLT");
     pf.classList.add("amber-on");
     const meter = observeCanvas(Object.assign(document.createElement("canvas"), { className: "meter" }));
     meter.style.width = "96px";
     meter.style.height = "10px";
-    head.append(t, pf, meter);
-    const canvas = observeCanvas(Object.assign(document.createElement("canvas"), { className: "scope" }));
+    head.append(title.canvas, pf, meter);
+    const canvas = observeCanvas(Object.assign(document.createElement("canvas"), { className: "scope tube" }));
     panel.append(head, canvas);
     el.busGrid.append(panel);
-    busUi.push({ canvas, meter, state: { peak: 0 } });
+    busUi.push({ title, canvas, meter, state: { peak: 0 } });
   }
 
-  // Register map
+  // Register map: one composite VFD line per voice / filter block
   el.regs.innerHTML = "";
   regUi = [];
+  const regH = numSids >= 3 ? 13.5 : 18;
+  const regSegH = numSids >= 3 ? 8.8 : 10.5;
   for (let c = 0; c < numSids; c++) {
     const box = document.createElement("div");
     box.className = "reg-chip";
     const lines = [];
-    for (let v = 0; v < 3; v++) {
-      const line = document.createElement("div");
-      line.className = "reg-line";
-      const addr = document.createElement("span");
-      addr.className = "reg-addr";
-      addr.textContent = `$${hex(CHIP_ADDR[c] + v * 7, 4)}`;
-      const vl = document.createElement("span");
-      vl.className = "reg-k";
-      vl.style.color = VOICE_COLORS[(c * 3 + v) % VOICE_COLORS.length];
-      vl.textContent = `V${c * 3 + v + 1}`;
-      const vals = {};
-      line.append(addr, vl);
-      for (const k of ["F", "PW", "CT", "AD", "SR"]) {
-        const kk = document.createElement("span");
-        kk.className = "reg-k";
-        kk.textContent = k;
-        const vv = document.createElement("span");
-        vv.className = "reg-v";
-        vv.textContent = "--";
-        vals[k] = vv;
-        line.append(kk, vv);
-      }
-      box.append(line);
-      lines.push(vals);
+    for (let v = 0; v < 4; v++) {
+      const line = makeVfdLine(regH, "reg-line", { segH: regSegH });
+      box.append(line.canvas);
+      lines.push(line);
     }
-    const fl = document.createElement("div");
-    fl.className = "reg-line";
-    const faddr = document.createElement("span");
-    faddr.className = "reg-addr";
-    faddr.textContent = `$${hex(CHIP_ADDR[c] + 21, 4)}`;
-    const flt = {};
-    fl.append(faddr);
-    for (const k of ["FC", "RES", "RT", "MV"]) {
-      const kk = document.createElement("span");
-      kk.className = "reg-k";
-      kk.textContent = k;
-      const vv = document.createElement("span");
-      vv.className = "reg-v";
-      vv.textContent = "--";
-      flt[k] = vv;
-      fl.append(kk, vv);
-    }
-    box.append(fl);
     el.regs.append(box);
-    regUi.push({ lines, flt });
+    regUi.push(lines);
   }
 
   syncMuteUi();
@@ -714,23 +685,34 @@ function renderTelemetry(t) {
 
   for (let v = 0; v < voiceUi.length && v < t.numSids * 3; v++) {
     const ui = voiceUi[v];
-    const o = Math.floor(v / 3) * REGS_PER_CHIP + (v % 3) * 7;
+    const chipIdx = Math.floor(v / 3);
+    const vInChip = v % 3;
+    const o = chipIdx * REGS_PER_CHIP + vInChip * 7;
     const freq = regs[o] | (regs[o + 1] << 8);
     const ctrl = regs[o + 4];
     const gate = (ctrl & 1) !== 0;
+    const filtered = (regs[chipIdx * REGS_PER_CHIP + 23] & (1 << vInChip)) !== 0;
     if (gate) gated++;
-    setVfd(ui.note, noteName(freq, clockHz));
-    ui.note.classList.toggle("dim", !gate);
+    const note = noteName(freq, clockHz);
     const ins = t.insts[v];
-    setVfd(ui.ins, ins ? hex(ins, 2) : "--");
-    setText(ui.name, ins ? currentMeta?.instruments?.[ins - 1] || "" : "");
-    for (let b = 0; b < WAVE_BITS.length; b++) {
-      const on = (ctrl & WAVE_BITS[b][1]) !== 0;
-      if (ui.waveBadges[b]._on !== on) {
-        ui.waveBadges[b]._on = on;
-        ui.waveBadges[b].classList.toggle("on", on);
-      }
+    const name = ins ? currentMeta?.instruments?.[ins - 1] || "" : "";
+    const wide = ui.line.w >= 430;
+    const parts = [
+      ann(`V${v + 1}`, gate, ui.color),
+      { k: "gap", w: 3 },
+      { k: "seg", s: note, n: 3, c: gate ? ui.color : "rgba(70, 250, 224, 0.28)" },
+      lbl("INS"),
+      seg(ins ? hex(ins, 2) : "--", 2, VFD_AMBER),
+      { k: "dot", s: name, n: 0, c: ui.color },
+      { k: "flex" },
+      ann("FLT", filtered, VFD_AMBER)
+    ];
+    for (const [label, bit] of WAVE_BITS) {
+      if (!wide && (bit === 0x04 || bit === 0x02)) continue;
+      parts.push(ann(label, (ctrl & bit) !== 0, bit === 0x01 ? VFD_AMBER : ui.color));
     }
+    ui.line.set(parts);
+    ui.line.canvas.setAttribute("aria-label", `Voice ${v + 1} ${note} instrument ${ins} ${name}`);
     drawScope(ui.canvas, t.scopes, v * len, len, scopeView, ui.color, ui.state, ui.muted);
   }
 
@@ -741,13 +723,22 @@ function renderTelemetry(t) {
     const resRoute = regs[o + 23];
     const modeVol = regs[o + 24];
     const label = filterLabel(modeVol, resRoute);
-    setVfd(ui.filter, label === "FILTER BYPASS" ? label : `${label} ${fmtHz(t.cutoffHz[c])}`);
-    setVfd(ui.cut, hex(fc, 3));
-    setVfd(ui.res, hex(resRoute >> 4, 1));
-    setVfd(ui.vol, hex(modeVol & 15, 1));
-    [0x10, 0x20, 0x40].forEach((bit, i) => ui.modeBadges[i].classList.toggle("on", (modeVol & bit) !== 0));
-    ui.off3.classList.toggle("on", (modeVol & 0x80) !== 0);
-    [1, 2, 4, 8].forEach((bit, i) => ui.routeBadges[i].classList.toggle("on", (resRoute & bit) !== 0));
+    const fText = label === "FILTER BYPASS" ? label : `${label} ~${fmtHz(t.cutoffHz[c])}`;
+    ui.filter.set([{ k: "dot", s: fText, n: 0, c: label === "FILTER BYPASS" ? "rgba(70, 250, 224, 0.65)" : VFD_CYAN }]);
+    ui.filter.canvas.setAttribute("aria-label", fText);
+    const fieldParts = [
+      lbl("CUT"), seg(hex(fc, 3), 3),
+      lbl("RES"), seg(hex(resRoute >> 4, 1), 1),
+      lbl("VOL"), seg(hex(modeVol & 15, 1), 1),
+      lbl("MODE"), ann("LP", (modeVol & 0x10) !== 0), ann("BP", (modeVol & 0x20) !== 0), ann("HP", (modeVol & 0x40) !== 0)
+    ];
+    if (!ui.fields.w || ui.fields.w >= 370) fieldParts.push(ann("3OFF", (modeVol & 0x80) !== 0, VFD_AMBER));
+    fieldParts.push(
+      { k: "gap", w: 4 },
+      lbl("ROUTE"), ann("V1", (resRoute & 1) !== 0), ann("V2", (resRoute & 2) !== 0), ann("V3", (resRoute & 4) !== 0)
+    );
+    if (!ui.fields.w || ui.fields.w >= 395) fieldParts.push(ann("EXT", (resRoute & 8) !== 0));
+    ui.fields.set(fieldParts);
 
     // Bus level: peak of the most recent ~1/30 s of post-filter chip output.
     const recent = Math.min(len, Math.round(sampleRate / 30));
@@ -763,18 +754,38 @@ function renderTelemetry(t) {
     const o = c * REGS_PER_CHIP;
     for (let v = 0; v < 3; v++) {
       const r = o + v * 7;
-      const L = regUi[c].lines[v];
-      setText(L.F, hex(regs[r] | (regs[r + 1] << 8), 4));
-      setText(L.PW, hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3));
-      setText(L.CT, hex(regs[r + 4], 2));
-      setText(L.AD, hex(regs[r + 5], 2));
-      setText(L.SR, hex(regs[r + 6], 2));
+      const ctrl = regs[r + 4];
+      const color = VOICE_COLORS[(c * 3 + v) % VOICE_COLORS.length];
+      const showAdsr = !regUi[c][v].w || regUi[c][v].w >= 345;
+      const parts = [
+        seg(`$${hex(CHIP_ADDR[c] + v * 7, 4)}`, 5),
+        lbl(`V${c * 3 + v + 1}`, color),
+        lbl("F"), seg(hex(regs[r] | (regs[r + 1] << 8), 4), 4),
+        lbl("PW"), seg(hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3), 3)
+      ];
+      if (showAdsr) {
+        parts.push(lbl("AD"), seg(hex(regs[r + 5], 2), 2), lbl("SR"), seg(hex(regs[r + 6], 2), 2));
+      }
+      parts.push(
+        { k: "flex" },
+        ann("TRI", (ctrl & 0x10) !== 0, color), ann("SAW", (ctrl & 0x20) !== 0, color),
+        ann("PLS", (ctrl & 0x40) !== 0, color), ann("NOI", (ctrl & 0x80) !== 0, color),
+        ann("GAT", (ctrl & 0x01) !== 0, VFD_AMBER)
+      );
+      regUi[c][v].set(parts);
     }
-    const F = regUi[c].flt;
-    setText(F.FC, hex((regs[o + 21] & 7) | (regs[o + 22] << 3), 3));
-    setText(F.RES, hex(regs[o + 23] >> 4, 1));
-    setText(F.RT, hex(regs[o + 23] & 15, 1));
-    setText(F.MV, hex(regs[o + 24], 2));
+    const resRoute = regs[o + 23];
+    const modeVol = regs[o + 24];
+    regUi[c][3].set([
+      seg(`$${hex(CHIP_ADDR[c] + 21, 4)}`, 5),
+      lbl("FLT"),
+      lbl("CUT"), seg(hex((regs[o + 21] & 7) | (regs[o + 22] << 3), 3), 3),
+      lbl("R"), seg(hex(resRoute >> 4, 1), 1),
+      lbl("V"), seg(hex(modeVol & 15, 1), 1),
+      { k: "flex" },
+      ann("LP", (modeVol & 0x10) !== 0), ann("BP", (modeVol & 0x20) !== 0), ann("HP", (modeVol & 0x40) !== 0),
+      ann("1", (resRoute & 1) !== 0), ann("2", (resRoute & 2) !== 0), ann("3", (resRoute & 4) !== 0)
+    ]);
   }
 
   setVfd(el.tmPoly, `${gated}/${t.numSids * 3}`);
@@ -954,9 +965,9 @@ function handleWorkletMessage(msg) {
       const title = msg.meta.title || "Imported SNG";
       setText(el.songPillTitle, title);
       el.songPillTitle.parentElement.title = title;
-      setText(el.tmTitle, title);
-      setText(el.tmAuthor, msg.meta.author || "—");
-      setText(el.tmCopy, msg.meta.copyright || "—");
+      setDot(el.tmTitle, title);
+      setDot(el.tmAuthor, msg.meta.author || "—");
+      setDot(el.tmCopy, msg.meta.copyright || "—");
       document.title = `${title} — ChipForge .sng Player`;
       setVfd(el.tmBpm, msg.meta.estimatedBpm > 0 ? String(Math.round(msg.meta.estimatedBpm)) : "---");
       el.selSubtune.innerHTML = "";
@@ -1233,7 +1244,14 @@ new ResizeObserver((entries) => {
 }).observe(el.timeline);
 
 // ---------- boot ----------
-document.querySelectorAll(".vfd[data-w], .vfd-hero").forEach((n) => setVfd(n, n.textContent.trim()));
+document.querySelectorAll("canvas.vfd").forEach((n) => initVfd(n, n.dataset.text ?? ""));
+document.querySelectorAll("canvas.tm-dot").forEach((n) => initDot(n, "—"));
+document.querySelectorAll("canvas.strip-line").forEach((n) => {
+  const line = new VfdLine(n, { h: 20, pitch: 1.7 });
+  const text = n.dataset.dot || "";
+  line.set([{ k: "dot", s: text, n: 0, c: n.dataset.c === "amber" ? VFD_AMBER : VFD_CYAN }]);
+  n.setAttribute("aria-label", text);
+});
 setStatus("idle", "Ready — open a .sng or play the demo");
 try {
   const gcCfg = JSON.parse($("goatcounter-cfg")?.textContent || "{}");
