@@ -330,6 +330,7 @@ select.dense:disabled { opacity: 0.45; cursor: default; }
   border-color: #1A2B36;
 }
 .chip-top { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.chip-top .seg { flex: none; }
 .chip-top .seg-btn { height: 18px; font-size: 10.5px; }
 .chip-addr { font-family: var(--font-mono); font-size: 11px; color: rgba(92, 142, 154, 0.9); flex: none; }
 .chip-bars { display: block; width: 100%; height: 11px; image-rendering: pixelated; }
@@ -703,7 +704,7 @@ kbd {
   .app-shell[data-mtab="hw"] .spectrum-panel { display: none; }
 
   /* Compact 1-row VFD telemetry on mobile (time is already in the bottom transport bar) */
-  .telemetry { gap: 3px 9px; padding: 3px 8px; justify-content: space-between; }
+  .telemetry { gap: 2px 6px; padding: 3px 7px; justify-content: space-between; }
   .tm-text, .tm-sync, .tm-tempo, .tm-clock { display: none; }
   #tm-peak-meter { width: 44px; height: 9px; }
 
@@ -733,6 +734,19 @@ kbd {
   .statusbar { gap: 4px 10px; padding: 3px 8px; padding-bottom: max(3px, env(safe-area-inset-bottom)); font-size: 10.5px; }
   .st-item:not(.st-local) { display: none; }
   .st-local, .st-sep, .fb-long { display: none; }
+}
+@media (max-width: 480px) {
+  .chip-top { flex-wrap: wrap; gap: 3px 5px; }
+  canvas.chip-filter { flex: 1 1 120px; min-width: 96px; }
+}
+@media (max-width: 405px) {
+  #tm-peak-meter { display: none; }
+}
+@media (max-width: 360px) {
+  .appbar { gap: 3px 4px; padding: 4px 6px; }
+  .appbar .btn-ghost { padding: 0 5px; }
+  .brand { gap: 5px; font-size: 12px; }
+  .chip-top .seg-btn { padding: 0 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .st-state[data-state="busy"] .dot { animation: none; }
