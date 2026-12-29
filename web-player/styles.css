@@ -203,8 +203,8 @@ select.dense:disabled { opacity: 0.45; cursor: default; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 14px;
-  padding: 5px 12px;
+  gap: 4px 10px;
+  padding: 4px 10px;
   background-color: #05090C;
   background-image:
     linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 45%),
@@ -290,7 +290,7 @@ select.dense:disabled { opacity: 0.45; cursor: default; }
 .chip-meter-row { display: flex; align-items: center; gap: 8px; }
 .chip-meter-row .tm-l { flex: none; }
 .chip-meter { flex: 1 1 0; min-width: 0; width: 0; height: 9px; }
-#tm-peak-meter { width: 80px; height: 10px; }
+#tm-peak-meter { width: 64px; height: 10px; }
 #master-meter { width: 96px; height: 10px; }
 
 /* Voice scope cards */
@@ -298,7 +298,7 @@ select.dense:disabled { opacity: 0.45; cursor: default; }
 .voice-card {
   --vc: var(--cyan);
   position: relative;
-  border: 1px solid color-mix(in srgb, var(--vc) 38%, var(--line-subtle));
+  border: 1px solid color-mix(in srgb, var(--vc) 50%, var(--line-subtle));
   border-radius: var(--r-md);
   background: #05090C;
   min-width: 0;
@@ -332,25 +332,27 @@ canvas.scope {
   background-size: 10% 25%;
   background-position: -1px -1px;
 }
-/* Desktop VFD tube overlay: smoked glass reflection + subtle anode mesh + 3 warm heater filaments */
+/* Desktop VFD tube overlay: smoked glass reflection + subtle per-voice phosphor tint + 3 warm heater filaments + anode grid */
 canvas.scope.tube {
   background-image:
     linear-gradient(180deg, rgba(255, 255, 255, 0.032), transparent 22px),
+    radial-gradient(88% 92% at 50% 52%, color-mix(in srgb, var(--vc, #3DD6C6) 8%, transparent), transparent 74%),
     linear-gradient(180deg,
       transparent calc(25% - 0.5px), rgba(170, 95, 55, 0.13) 25%, transparent calc(25% + 0.5px),
       transparent calc(50% - 0.5px), rgba(170, 95, 55, 0.13) 50%, transparent calc(50% + 0.5px),
       transparent calc(75% - 0.5px), rgba(170, 95, 55, 0.13) 75%, transparent calc(75% + 0.5px)),
-    linear-gradient(to right, rgba(18, 36, 46, 0.25) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(18, 36, 46, 0.25) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 10% 25%, 10% 25%;
-  background-position: 0 0, 0 0, -1px -1px, -1px -1px;
+    linear-gradient(to right, rgba(18, 36, 46, 0.24) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(18, 36, 46, 0.24) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 10% 25%, 10% 25%;
+  background-position: 0 0, 0 0, 0 0, -1px -1px, -1px -1px;
 }
 .voice-card canvas.scope { border-radius: 0 0 var(--r-md) var(--r-md); }
 
 /* Chip bus scopes */
 .bus-grid { display: grid; grid-template-columns: repeat(var(--chips, 1), minmax(0, 1fr)); gap: 8px; }
 .bus-card {
-  border-color: rgba(92, 200, 255, 0.28);
+  --vc: #5CC8FF;
+  border-color: rgba(92, 200, 255, 0.34);
   background: #05090D;
   overflow: hidden;
 }
@@ -358,18 +360,31 @@ canvas.scope.tube {
 
 /* Bottom grid */
 .bottom-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); gap: 8px; }
-.master-panel { border-color: rgba(245, 158, 11, 0.3); background: #05090D; overflow: hidden; }
-.spectrum-panel, .regs-panel { background: #05090D; overflow: hidden; }
+.master-panel { --vc: #F59E0B; border-color: rgba(245, 158, 11, 0.34); background: #05090D; overflow: hidden; }
+.spectrum-panel, .regs-panel { --vc: #3DD6C6; background: #05090D; overflow: hidden; }
 .scope-panel canvas.scope { height: clamp(96px, 19vh, 260px); }
 .bus-card canvas.scope { height: clamp(72px, 12vh, 180px); }
-/* Compact 3-SID desktop proportions so all 9 voices + buses + bottom row fit on 1080p without scrolling */
-.live[data-chips="3"] { gap: 5px; }
-.live[data-chips="3"] .voice-grid { gap: 5px; }
-.live[data-chips="3"] .voice-card canvas.scope { height: clamp(58px, 9.2vh, 130px); }
-.live[data-chips="3"] .bus-card canvas.scope { height: clamp(48px, 6.2vh, 95px); }
-.live[data-chips="3"] .bottom-grid .scope-panel canvas.scope { height: clamp(96px, 16.5vh, 210px); }
-.live[data-chips="3"] .regs { gap: 2px; padding: 3px 7px 4px; }
-.live[data-chips="3"] .reg-chip { padding-top: 2px; }
+/* Column-major SID grouping for 2-3 SID on desktop (each SID column stacks V1/V2/V3 under its filter card & above its bus) */
+@media (min-width: 981px) {
+  .live[data-chips="2"] .voice-grid,
+  .live[data-chips="3"] .voice-grid {
+    grid-template-columns: repeat(var(--chips, 3), minmax(0, 1fr));
+    grid-template-rows: repeat(3, auto);
+    grid-auto-flow: column;
+  }
+  .live[data-chips="2"],
+  .live[data-chips="3"] { gap: 5px; }
+  .live[data-chips="2"] .voice-grid,
+  .live[data-chips="3"] .voice-grid { gap: 5px; }
+  .live[data-chips="2"] .voice-card canvas.scope,
+  .live[data-chips="3"] .voice-card canvas.scope { height: clamp(58px, 9.2vh, 130px); }
+  .live[data-chips="2"] .bus-card canvas.scope,
+  .live[data-chips="3"] .bus-card canvas.scope { height: clamp(48px, 6.2vh, 95px); }
+  .live[data-chips="2"] .bottom-grid .scope-panel canvas.scope,
+  .live[data-chips="3"] .bottom-grid .scope-panel canvas.scope { height: clamp(96px, 16.5vh, 210px); }
+  .live[data-chips="3"] .regs { gap: 2px; padding: 3px 7px 4px; }
+  .live[data-chips="3"] .reg-chip { padding-top: 2px; }
+}
 
 /* Registers */
 .regs {
@@ -420,7 +435,7 @@ canvas.scope.tube {
 .tl-track { position: absolute; left: 0; right: 0; top: 18px; height: 6px; border-radius: 3px; background: #1A212B; overflow: visible; }
 .tl-loop { position: absolute; top: -3px; bottom: -3px; background: var(--cyan-soft); border-left: 1px solid var(--cyan-line); border-right: 1px solid var(--cyan-line); border-radius: 2px; }
 .tl-progress { position: absolute; inset: 0; border-radius: 3px; background: linear-gradient(90deg, rgba(245,158,11,.55), var(--amber)); transform-origin: left center; transform: scaleX(0); will-change: transform; }
-.tl-headwrap { position: absolute; inset: 0; pointer-events: none; will-change: transform; }
+.tl-headwrap { position: absolute; top: 0; bottom: 0; left: 0; width: 0; pointer-events: none; will-change: transform; }
 .tl-head { position: absolute; left: 0; top: -5px; width: 2px; height: 16px; margin-left: -1px; background: var(--amber); box-shadow: 0 0 6px rgba(245,158,11,.8); border-radius: 1px; }
 .tl-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 
@@ -502,15 +517,20 @@ kbd {
 @media (max-width: 760px) {
   .voice-grid { grid-template-columns: minmax(0, 1fr); }
   .bottom-grid { grid-template-columns: minmax(0, 1fr); }
+  .appbar { gap: 5px 5px; padding: 5px 8px; }
+  .brand { gap: 6px; font-size: 12.5px; }
+  .pill-engine { padding: 0 6px; font-size: 10.5px; }
   .appbar .btn-ghost .btn-text { display: none; }
-  .appbar .btn-ghost { padding: 0 7px; }
+  .appbar .btn-ghost { padding: 0 6px; }
   #btn-demo .btn-text { display: inline; }
   #feedback-link-top { display: none; }
   .stage-label, #chip-summary { display: none; }
   .song-pill { order: 10; flex: 1 1 100%; max-width: none; }
   .pill-hw { display: none; }
-  .telemetry { gap: 4px 12px; }
+  .telemetry { gap: 4px 10px; }
   .tm-text { display: none; }
+  .transport { gap: 6px 8px; padding: 6px 8px; }
+  .tp-time { padding: 3px 7px; gap: 6px; }
   .timeline { order: 10; flex: 1 1 100%; }
   .st-item:not(.st-local) { display: none; }
   canvas.scope { height: 72px; }

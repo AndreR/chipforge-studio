@@ -86,17 +86,17 @@
 
     <!-- Row 3: VFD telemetry strip -->
     <div class="telemetry" aria-label="Playback telemetry">
-      <div class="tm tm-time"><span class="tm-l">Time</span><canvas class="vfd" id="tm-time" data-w="8" data-h="22" data-text="00:00.00"></canvas></div>
-      <div class="tm"><span class="tm-l">Tempo</span><canvas class="vfd" id="tm-bpm" data-w="3" data-h="16" data-text="---"></canvas><span class="tm-u">BPM</span></div>
-      <div class="tm"><span class="tm-l">Clock</span><canvas class="vfd" id="tm-clock" data-w="12" data-h="16" data-text="PAL 1X 50HZ"></canvas></div>
-      <div class="tm"><span class="tm-l">Poly</span><canvas class="vfd" id="tm-poly" data-w="3" data-h="16" data-text="0/0"></canvas></div>
-      <div class="tm tm-peak"><span class="tm-l">Peak</span><canvas class="vfd" id="tm-peak" data-w="5" data-h="16" data-c="amber" data-text="---.-"></canvas><span class="tm-u">dB</span><canvas class="meter" id="tm-peak-meter" width="80" height="10"></canvas></div>
-      <div class="tm"><span class="tm-l">Row</span><canvas class="vfd" id="tm-row" data-w="9" data-h="16" data-text="000/000"></canvas></div>
-      <div class="tm" title="reSID-fp render time per audio second on the audio thread"><span class="tm-l">DSP</span><canvas class="vfd" id="tm-dsp" data-w="3" data-h="16" data-text="--"></canvas><span class="tm-u">%</span></div>
-      <div class="tm" title="Display frames per second"><span class="tm-l">FPS</span><canvas class="vfd" id="tm-fps" data-w="3" data-h="16" data-text="--"></canvas></div>
-      <div class="tm tm-text"><span class="tm-l">Title</span><canvas class="tm-dot" id="tm-title" data-cols="20" data-c="cyan"></canvas></div>
-      <div class="tm tm-text"><span class="tm-l">Author</span><canvas class="tm-dot" id="tm-author" data-cols="30" data-c="amber"></canvas></div>
-      <div class="tm tm-text"><span class="tm-l">Copy</span><canvas class="tm-dot" id="tm-copy" data-cols="28" data-c="amber"></canvas></div>
+      <div class="tm tm-time"><span class="tm-l">Time</span><canvas class="vfd" id="tm-time" data-w="8" data-h="20" data-text="00:00.00"></canvas></div>
+      <div class="tm"><span class="tm-l">Tempo</span><canvas class="vfd" id="tm-bpm" data-w="3" data-h="15" data-text="---"></canvas><span class="tm-u">BPM</span></div>
+      <div class="tm"><span class="tm-l">Clock</span><canvas class="vfd" id="tm-clock" data-w="12" data-h="15" data-c="ice" data-text="PAL 1X 50HZ"></canvas></div>
+      <div class="tm"><span class="tm-l">Poly</span><canvas class="vfd" id="tm-poly" data-w="3" data-h="15" data-text="0/0"></canvas></div>
+      <div class="tm tm-peak"><span class="tm-l">Peak</span><canvas class="vfd" id="tm-peak" data-w="5" data-h="15" data-c="amber" data-text="---.-"></canvas><span class="tm-u">dB</span><canvas class="meter" id="tm-peak-meter" width="64" height="10"></canvas></div>
+      <div class="tm"><span class="tm-l">Row</span><canvas class="vfd" id="tm-row" data-w="8" data-h="15" data-text="000/000"></canvas></div>
+      <div class="tm" title="reSID-fp render time per audio second on the audio thread"><span class="tm-l">DSP</span><canvas class="vfd" id="tm-dsp" data-w="2" data-h="15" data-text="--"></canvas><span class="tm-u">%</span></div>
+      <div class="tm" title="Display frames per second"><span class="tm-l">FPS</span><canvas class="vfd" id="tm-fps" data-w="3" data-h="15" data-text="--"></canvas></div>
+      <div class="tm tm-text"><span class="tm-l">Title</span><canvas class="tm-dot" id="tm-title" data-cols="19" data-c="cyan"></canvas></div>
+      <div class="tm tm-text"><span class="tm-l">Author</span><canvas class="tm-dot" id="tm-author" data-cols="31" data-c="amber"></canvas></div>
+      <div class="tm tm-text"><span class="tm-l">Copy</span><canvas class="tm-dot" id="tm-copy" data-cols="31" data-c="ice"></canvas></div>
     </div>
 
     <div id="error-banner" class="error-banner" role="alert" hidden></div>
@@ -132,7 +132,7 @@
           <div class="panel scope-panel spectrum-panel">
             <div class="panel-head strip">
               <canvas class="strip-line" data-dot="SPECTRUM RTA"></canvas>
-              <span class="badge">40HZ–16KHZ</span>
+              <span class="badge amber-on">55HZ–10KHZ</span>
             </div>
             <canvas class="scope tube" id="spectrum"></canvas>
           </div>
@@ -154,7 +154,7 @@
         <button id="btn-play" class="tp-btn tp-play" type="button" title="Play / Pause (Space)"><svg class="ico" id="btn-play-icon"><use href="#i-play"/></svg></button>
         <button id="btn-stop" class="tp-btn" type="button" title="Stop" disabled><svg class="ico"><use href="#i-stop"/></svg></button>
       </div>
-      <div class="tp-time"><span class="dot" id="tp-dot"></span><canvas class="vfd" id="tp-time" data-w="17" data-h="20" data-text="00:00.00/00:00.00"></canvas></div>
+      <div class="tp-time"><span class="dot" id="tp-dot"></span><canvas id="tp-time" data-h="17"></canvas></div>
       <div class="timeline" id="timeline">
         <div class="tl-ticks" id="tl-ticks"></div>
         <div class="tl-track">

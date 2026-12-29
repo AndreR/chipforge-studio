@@ -1,5 +1,5 @@
 // ChipForge .sng Web Player — main-thread controller, desktop-parity VFD canvases and Canvas 2D scope stage.
-import { VfdLine, VFD_CYAN, VFD_AMBER } from "./vfd.js";
+import { VfdLine, VFD_CYAN, VFD_AMBER, VFD_AMBER_SOFT, VFD_RED, VFD_ICE, VFD_WHITE } from "./vfd.js";
 
 const REGS_PER_CHIP = 25;
 const DEMO_URL = "./demos/chiptune_march.sng";
@@ -38,23 +38,32 @@ function fmtClock(sec, cs) {
  * Turns a `<canvas class="vfd" data-w data-h data-c>` into a fixed-width 14-segment readout
  * (desktop `DrawBatched14Seg` port) and returns it; `setVfd` then only redraws on text changes.
  */
+function resolveVfdColor(name) {
+  if (name === "amber") return VFD_AMBER;
+  if (name === "ice") return VFD_ICE;
+  if (name === "red") return VFD_RED;
+  return name || VFD_CYAN;
+}
+
 function initVfd(canvas, text = "") {
   const h = Number(canvas.dataset.h || 16);
   canvas._vfd = new VfdLine(canvas, { h, segH: Math.round(h * 0.74), fixedWidth: true });
-  canvas._vfdColor = canvas.dataset.c === "amber" ? VFD_AMBER : canvas.dataset.c || VFD_CYAN;
+  canvas._vfdColor = resolveVfdColor(canvas.dataset.c);
   canvas.setAttribute("role", "img");
   setVfd(canvas, text);
   return canvas;
 }
 
-function setVfd(canvas, text) {
+function setVfd(canvas, text, color) {
   const w = Number(canvas.dataset.w || 0);
+  const c = color || canvas._vfdColor;
   let t = String(text).toUpperCase();
   if (w && t.length < w) t = t.padStart(w, " ");
-  if (canvas._vfdText === t) return;
+  if (canvas._vfdText === t && canvas._vfdActiveColor === c) return;
   canvas._vfdText = t;
+  canvas._vfdActiveColor = c;
   canvas.setAttribute("aria-label", t.trim());
-  canvas._vfd.set([{ k: "seg", s: t, n: w, c: canvas._vfdColor, pad: 0 }]);
+  canvas._vfd.set([{ k: "seg", s: t, n: w, c, pad: 0 }]);
 }
 
 /** Creates a VFD canvas element in code. */
@@ -71,8 +80,8 @@ function makeVfdCanvas(w, h, color, text = "", cls = "") {
 function initDot(canvas, text = "") {
   const cols = Number(canvas.dataset.cols || 24);
   canvas._dotCols = cols;
-  canvas._dotColor = canvas.dataset.c === "amber" ? VFD_AMBER : VFD_CYAN;
-  canvas._dot = new VfdLine(canvas, { h: 15, pitch: 1.3, fixedWidth: true });
+  canvas._dotColor = resolveVfdColor(canvas.dataset.c);
+  canvas._dot = new VfdLine(canvas, { h: 14, pitch: 1.25, fixedWidth: true });
   canvas.setAttribute("role", "img");
   setDot(canvas, text);
   return canvas;
@@ -233,13 +242,24 @@ function drawScope(c, data, offset, len, view, color, state, muted) {
     else ctx.lineTo(x, y);
   }
   ctx.lineJoin = "round";
-  ctx.globalAlpha = muted ? 0.08 : 0.22;
+  ctx.lineCap = "round";
   ctx.strokeStyle = color;
-  ctx.lineWidth = 4;
+  // Multi-pass CRT phosphor bloom (outer wash -> mid halo -> crisp beam -> subtle hot core)
+  ctx.globalAlpha = muted ? 0.03 : 0.12;
+  ctx.lineWidth = 8.5;
   ctx.stroke();
-  ctx.globalAlpha = muted ? 0.35 : 1;
-  ctx.lineWidth = 1.6;
+  ctx.globalAlpha = muted ? 0.07 : 0.28;
+  ctx.lineWidth = 4.2;
   ctx.stroke();
+  ctx.globalAlpha = muted ? 0.35 : 0.96;
+  ctx.lineWidth = 1.85;
+  ctx.stroke();
+  if (!muted && state.peak > 0.015) {
+    ctx.globalAlpha = 0.42;
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+  }
   ctx.globalAlpha = 1;
 }
 
@@ -352,7 +372,7 @@ const masterState = { peak: 0 };
 let peakHoldDb = -120;
 let spectrumBands = new Float32Array(0);
 let spectrumPeaks = new Float32Array(0);
-let spectrumPatterns = null;
+let spectrumGrid = null;
 
 function outputTime() {
   if (!audioCtx) return 0;
@@ -628,7 +648,7 @@ function rebuildStage(numSids) {
     const head = document.createElement("div");
     head.className = "panel-head strip";
     const title = makeVfdLine(20, "strip-line", { pitch: 1.7 });
-    title.set([{ k: "dot", s: `SID ${c + 1} BUS`, n: 0, c: BUS_COLOR }]);
+    title.set([{ k: "dot", s: `SID ${c + 1} BUS`, n: 0, c: VFD_CYAN }]);
     title.canvas.setAttribute("aria-label", `SID ${c + 1} BUS`);
     const pf = makeBadge("POST-FLT");
     pf.classList.add("amber-on");
@@ -645,8 +665,8 @@ function rebuildStage(numSids) {
   // Register map: one composite VFD line per voice / filter block
   el.regs.innerHTML = "";
   regUi = [];
-  const regH = numSids >= 3 ? 13.5 : 18;
-  const regSegH = numSids >= 3 ? 8.8 : 10.5;
+  const regH = numSids >= 3 ? 14.5 : 18;
+  const regSegH = numSids >= 3 ? 9.4 : 10.5;
   for (let c = 0; c < numSids; c++) {
     const box = document.createElement("div");
     box.className = "reg-chip";
@@ -697,19 +717,23 @@ function renderTelemetry(t) {
     const ins = t.insts[v];
     const name = ins ? currentMeta?.instruments?.[ins - 1] || "" : "";
     const wide = ui.line.w >= 430;
+    const hdrCol = ui.muted ? VFD_AMBER : VFD_CYAN;
+    const noteCol = ui.muted ? VFD_AMBER : (gate ? VFD_CYAN : "rgba(70, 250, 224, 0.52)");
     const parts = [
-      ann(`V${v + 1}`, gate, ui.color),
+      ann(`V${v + 1}`, gate, hdrCol),
       { k: "gap", w: 3 },
-      { k: "seg", s: note, n: 3, c: gate ? ui.color : "rgba(70, 250, 224, 0.28)" },
+      { k: "seg", s: note, n: 3, c: noteCol },
       lbl("INS"),
       seg(ins ? hex(ins, 2) : "--", 2, VFD_AMBER),
-      { k: "dot", s: name, n: 0, c: ui.color },
+      { k: "dot", s: name, n: 0, c: hdrCol },
       { k: "flex" },
       ann("FLT", filtered, VFD_AMBER)
     ];
     for (const [label, bit] of WAVE_BITS) {
       if (!wide && (bit === 0x04 || bit === 0x02)) continue;
-      parts.push(ann(label, (ctrl & bit) !== 0, bit === 0x01 ? VFD_AMBER : ui.color));
+      // Desktop VoiceScopeStrip: TRI/SAW/PLS = Cyan; NOI/RNG/SYN/GAT = Amber.
+      const isAmber = bit === 0x80 || bit === 0x04 || bit === 0x02 || bit === 0x01;
+      parts.push(ann(label, (ctrl & bit) !== 0, isAmber ? VFD_AMBER : VFD_CYAN));
     }
     ui.line.set(parts);
     ui.line.canvas.setAttribute("aria-label", `Voice ${v + 1} ${note} instrument ${ins} ${name}`);
@@ -724,20 +748,20 @@ function renderTelemetry(t) {
     const modeVol = regs[o + 24];
     const label = filterLabel(modeVol, resRoute);
     const fText = label === "FILTER BYPASS" ? label : `${label} ~${fmtHz(t.cutoffHz[c])}`;
-    ui.filter.set([{ k: "dot", s: fText, n: 0, c: label === "FILTER BYPASS" ? "rgba(70, 250, 224, 0.65)" : VFD_CYAN }]);
+    ui.filter.set([{ k: "dot", s: fText, n: 0, c: label === "FILTER BYPASS" ? VFD_CYAN : VFD_AMBER }]);
     ui.filter.canvas.setAttribute("aria-label", fText);
     const fieldParts = [
-      lbl("CUT"), seg(hex(fc, 3), 3),
-      lbl("RES"), seg(hex(resRoute >> 4, 1), 1),
-      lbl("VOL"), seg(hex(modeVol & 15, 1), 1),
-      lbl("MODE"), ann("LP", (modeVol & 0x10) !== 0), ann("BP", (modeVol & 0x20) !== 0), ann("HP", (modeVol & 0x40) !== 0)
+      lbl("CUT"), seg(hex(fc, 3), 3, VFD_CYAN),
+      lbl("RES"), seg(hex(resRoute >> 4, 1), 1, VFD_AMBER),
+      lbl("VOL"), seg(hex(modeVol & 15, 1), 1, VFD_AMBER),
+      lbl("MODE"), ann("LP", (modeVol & 0x10) !== 0, VFD_AMBER), ann("BP", (modeVol & 0x20) !== 0, VFD_AMBER), ann("HP", (modeVol & 0x40) !== 0, VFD_AMBER)
     ];
     if (!ui.fields.w || ui.fields.w >= 370) fieldParts.push(ann("3OFF", (modeVol & 0x80) !== 0, VFD_AMBER));
     fieldParts.push(
       { k: "gap", w: 4 },
-      lbl("ROUTE"), ann("V1", (resRoute & 1) !== 0), ann("V2", (resRoute & 2) !== 0), ann("V3", (resRoute & 4) !== 0)
+      lbl("ROUTE"), ann("V1", (resRoute & 1) !== 0, VFD_CYAN), ann("V2", (resRoute & 2) !== 0, VFD_CYAN), ann("V3", (resRoute & 4) !== 0, VFD_CYAN)
     );
-    if (!ui.fields.w || ui.fields.w >= 395) fieldParts.push(ann("EXT", (resRoute & 8) !== 0));
+    if (!ui.fields.w || ui.fields.w >= 395) fieldParts.push(ann("EXT", (resRoute & 8) !== 0, VFD_CYAN));
     ui.fields.set(fieldParts);
 
     // Bus level: peak of the most recent ~1/30 s of post-filter chip output.
@@ -755,21 +779,22 @@ function renderTelemetry(t) {
     for (let v = 0; v < 3; v++) {
       const r = o + v * 7;
       const ctrl = regs[r + 4];
-      const color = VOICE_COLORS[(c * 3 + v) % VOICE_COLORS.length];
+      const active = (ctrl & 0xF1) !== 0;
+      const hexCol = active ? VFD_CYAN : VFD_WHITE;
       const showAdsr = !regUi[c][v].w || regUi[c][v].w >= 345;
       const parts = [
-        seg(`$${hex(CHIP_ADDR[c] + v * 7, 4)}`, 5),
-        lbl(`V${c * 3 + v + 1}`, color),
-        lbl("F"), seg(hex(regs[r] | (regs[r + 1] << 8), 4), 4),
-        lbl("PW"), seg(hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3), 3)
+        seg(`$${hex(CHIP_ADDR[c] + v * 7, 4)}`, 5, VFD_CYAN),
+        lbl(`V${c * 3 + v + 1}`),
+        lbl("F"), seg(hex(regs[r] | (regs[r + 1] << 8), 4), 4, hexCol),
+        lbl("PW"), seg(hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3), 3, hexCol)
       ];
       if (showAdsr) {
-        parts.push(lbl("AD"), seg(hex(regs[r + 5], 2), 2), lbl("SR"), seg(hex(regs[r + 6], 2), 2));
+        parts.push(lbl("AD"), seg(hex(regs[r + 5], 2), 2, hexCol), lbl("SR"), seg(hex(regs[r + 6], 2), 2, hexCol));
       }
       parts.push(
         { k: "flex" },
-        ann("TRI", (ctrl & 0x10) !== 0, color), ann("SAW", (ctrl & 0x20) !== 0, color),
-        ann("PLS", (ctrl & 0x40) !== 0, color), ann("NOI", (ctrl & 0x80) !== 0, color),
+        ann("TRI", (ctrl & 0x10) !== 0, VFD_CYAN), ann("SAW", (ctrl & 0x20) !== 0, VFD_CYAN),
+        ann("PLS", (ctrl & 0x40) !== 0, VFD_CYAN), ann("NOI", (ctrl & 0x80) !== 0, VFD_CYAN),
         ann("GAT", (ctrl & 0x01) !== 0, VFD_AMBER)
       );
       regUi[c][v].set(parts);
@@ -777,14 +802,14 @@ function renderTelemetry(t) {
     const resRoute = regs[o + 23];
     const modeVol = regs[o + 24];
     regUi[c][3].set([
-      seg(`$${hex(CHIP_ADDR[c] + 21, 4)}`, 5),
+      seg(`$${hex(CHIP_ADDR[c] + 21, 4)}`, 5, VFD_CYAN),
       lbl("FLT"),
-      lbl("CUT"), seg(hex((regs[o + 21] & 7) | (regs[o + 22] << 3), 3), 3),
-      lbl("R"), seg(hex(resRoute >> 4, 1), 1),
-      lbl("V"), seg(hex(modeVol & 15, 1), 1),
+      lbl("CUT"), seg(hex((regs[o + 21] & 7) | (regs[o + 22] << 3), 3), 3, VFD_CYAN),
+      lbl("R"), seg(hex(resRoute >> 4, 1), 1, VFD_CYAN),
+      lbl("V"), seg(hex(modeVol & 15, 1), 1, VFD_CYAN),
       { k: "flex" },
-      ann("LP", (modeVol & 0x10) !== 0), ann("BP", (modeVol & 0x20) !== 0), ann("HP", (modeVol & 0x40) !== 0),
-      ann("1", (resRoute & 1) !== 0), ann("2", (resRoute & 2) !== 0), ann("3", (resRoute & 4) !== 0)
+      ann("LP", (modeVol & 0x10) !== 0, VFD_AMBER), ann("BP", (modeVol & 0x20) !== 0, VFD_AMBER), ann("HP", (modeVol & 0x40) !== 0, VFD_AMBER),
+      ann("1", (resRoute & 1) !== 0, VFD_AMBER), ann("2", (resRoute & 2) !== 0, VFD_AMBER), ann("3", (resRoute & 4) !== 0, VFD_AMBER)
     ]);
   }
 
@@ -803,79 +828,144 @@ function drawAnalyser() {
   drawMeter(el.masterMeter, db);
   drawMeter(el.tmPeakMeter, db);
   peakHoldDb = Math.max(db, peakHoldDb - 1.2);
-  setVfd(el.tmPeak, peakHoldDb <= -99 ? "---.-" : peakHoldDb.toFixed(1));
+  const peakCol = peakHoldDb >= -0.35 ? VFD_RED : VFD_AMBER;
+  setVfd(el.tmPeak, peakHoldDb <= -99 ? "---.-" : peakHoldDb.toFixed(1), peakCol);
 
-  // Spectrum RTA: log-spaced bands 40 Hz–16 kHz, segmented VFD bars with amber peak-hold caps.
+  // Spectrum RTA: desktop-style chunky VFD segmented equalizer (55 Hz–10 kHz, Cyan -> Amber -> Red + peak-hold).
   const c = el.spectrum;
   if (!c._w) return;
   analyser.getFloatFrequencyData(anaFreq);
   const ctx = beginCanvas(c);
   const w = c._w;
-  const h = c._h - 12;
-  const bands = clamp(Math.floor(w / 10), 16, 64);
-  if (spectrumBands.length !== bands) {
-    spectrumBands = new Float32Array(bands);
-    spectrumPeaks = new Float32Array(bands);
+  const h = c._h;
+  const padX = 5;
+  const plotTop = 5;
+  const plotBottom = h - 14;
+  const plotW = Math.max(16, w - padX * 2);
+  const plotH = Math.max(20, plotBottom - plotTop);
+  const cols = plotW >= 260 ? 24 : 16;
+  const rows = clamp(Math.floor(plotH / 9), 7, 14);
+  const colGap = cols >= 24 ? 2.5 : 3;
+  const colW = Math.max(4, (plotW - colGap * (cols - 1)) / cols);
+  const segGap = 2;
+  const segH = Math.max(3, (plotH - segGap * (rows - 1)) / rows);
+
+  if (spectrumBands.length !== cols) {
+    spectrumBands = new Float32Array(cols);
+    spectrumPeaks = new Float32Array(cols);
   }
+
+  // Cached offscreen unlit VFD LED matrix + subtle dB/Hz reference grid (rebuilt only on resize)
+  const dpr = c._dpr || 1;
+  const gridKey = `${w}|${h}|${cols}|${rows}|${dpr}`;
+  if (!spectrumGrid || spectrumGrid.key !== gridKey) {
+    const gc = document.createElement("canvas");
+    gc.width = Math.round(w * dpr);
+    gc.height = Math.round(h * dpr);
+    const gctx = gc.getContext("2d");
+    gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    gctx.strokeStyle = "rgba(42, 66, 78, 0.35)";
+    gctx.lineWidth = 1;
+    for (let g = 1; g < 4; g++) {
+      const gy = Math.round(plotTop + (plotH * g) / 4) + 0.5;
+      gctx.beginPath(); gctx.moveTo(padX, gy); gctx.lineTo(padX + plotW, gy); gctx.stroke();
+    }
+    for (let g = 1; g < 5; g++) {
+      const gx = Math.round(padX + Math.round((cols * g) / 5) * (colW + colGap) - colGap * 0.5) + 0.5;
+      gctx.beginPath(); gctx.moveTo(gx, plotTop); gctx.lineTo(gx, plotBottom); gctx.stroke();
+    }
+    gctx.strokeStyle = "rgba(70, 110, 124, 0.45)";
+    const baseLineY = Math.round(plotBottom) + 0.5;
+    gctx.beginPath(); gctx.moveTo(padX, baseLineY); gctx.lineTo(padX + plotW, baseLineY); gctx.stroke();
+
+    const ghost = new Path2D();
+    for (let ci = 0; ci < cols; ci++) {
+      const cx = padX + ci * (colW + colGap);
+      for (let ri = 0; ri < rows; ri++) {
+        const ry = plotBottom - (ri + 1) * segH - ri * segGap;
+        ghost.rect(cx, ry, colW, segH);
+      }
+    }
+    gctx.fillStyle = "rgba(72, 108, 102, 0.17)";
+    gctx.fill(ghost);
+    spectrumGrid = { key: gridKey, canvas: gc };
+  }
+  ctx.drawImage(spectrumGrid.canvas, 0, 0, w, h);
+
   const binHz = sampleRate / analyser.fftSize;
-  const fMin = 40;
-  const fMax = Math.min(16000, sampleRate / 2);
+  const fMin = 55;
+  const fMax = Math.min(10000, sampleRate / 2);
   const ratio = Math.log(fMax / fMin);
-  const segH = 3;
-  const segs = Math.max(4, Math.floor(h / (segH + 1)));
-  const bw = w / bands;
-  // One fillRect per layer: repeating segment patterns (lit / ghost) are anchored to the bar bottom.
-  if (!spectrumPatterns || spectrumPatterns.h !== h) {
-    const mk = (color) => {
-      const tile = document.createElement("canvas");
-      tile.width = 1;
-      tile.height = segH + 1;
-      const tctx = tile.getContext("2d");
-      tctx.fillStyle = color;
-      tctx.fillRect(0, 1, 1, segH);
-      return ctx.createPattern(tile, "repeat");
-    };
-    spectrumPatterns = { h, lit: mk("#3DD6C6"), ghost: mk("rgba(61, 214, 198, 0.06)") };
-  }
-  const base = h - segs * (segH + 1);
-  ctx.save();
-  ctx.translate(0, base);
-  ctx.fillStyle = spectrumPatterns.ghost;
-  for (let b = 0; b < bands; b++) {
-    ctx.fillRect(Math.floor(b * bw) + 1, 0, Math.max(1, Math.floor(bw) - 2), segs * (segH + 1));
-  }
-  ctx.fillStyle = spectrumPatterns.lit;
-  for (let b = 0; b < bands; b++) {
-    const f0 = fMin * Math.exp((ratio * b) / bands);
-    const f1 = fMin * Math.exp((ratio * (b + 1)) / bands);
+  const amberRow = Math.floor(rows * 0.56);
+  const redRow = Math.floor(rows * 0.80);
+
+  const cyanPath = new Path2D();
+  const amberPath = new Path2D();
+  const redPath = new Path2D();
+  let hasCyan = false;
+  let hasAmber = false;
+  let hasRed = false;
+
+  for (let ci = 0; ci < cols; ci++) {
+    const f0 = fMin * Math.exp((ratio * ci) / cols);
+    const f1 = fMin * Math.exp((ratio * (ci + 1)) / cols);
     const i0 = Math.max(1, Math.floor(f0 / binHz));
     const i1 = Math.max(i0, Math.min(anaFreq.length - 1, Math.ceil(f1 / binHz)));
     let m = -140;
     for (let i = i0; i <= i1; i++) m = Math.max(m, anaFreq[i]);
-    const norm = clamp((m + 90) / 80, 0, 1);
-    spectrumBands[b] = Math.max(norm, spectrumBands[b] - 0.06);
-    spectrumPeaks[b] = Math.max(spectrumBands[b], spectrumPeaks[b] - 0.014);
-    const lit = Math.round(spectrumBands[b] * segs);
-    if (lit > 0) {
-      ctx.fillRect(Math.floor(b * bw) + 1, (segs - lit) * (segH + 1), Math.max(1, Math.floor(bw) - 2), lit * (segH + 1));
+    const norm = clamp((m + 80) / 52, 0, 1);
+    spectrumBands[ci] = Math.max(norm, spectrumBands[ci] - 0.055);
+    spectrumPeaks[ci] = Math.max(spectrumBands[ci], spectrumPeaks[ci] - 0.013);
+
+    const litRows = Math.round(spectrumBands[ci] * rows);
+    const peakRow = spectrumPeaks[ci] > 0.04 ? clamp(Math.round(spectrumPeaks[ci] * (rows - 1)), 0, rows - 1) : -1;
+    const maxRi = Math.max(litRows - 1, peakRow);
+    const cx = padX + ci * (colW + colGap);
+
+    for (let ri = 0; ri <= maxRi; ri++) {
+      if (ri >= litRows && ri !== peakRow) continue;
+      const ry = plotBottom - (ri + 1) * segH - ri * segGap;
+      if (ri >= redRow) { redPath.rect(cx, ry, colW, segH); hasRed = true; }
+      else if (ri >= amberRow) { amberPath.rect(cx, ry, colW, segH); hasAmber = true; }
+      else { cyanPath.rect(cx, ry, colW, segH); hasCyan = true; }
     }
   }
-  ctx.fillStyle = "#F59E0B";
-  for (let b = 0; b < bands; b++) {
-    const peakSeg = Math.min(segs - 1, Math.round(spectrumPeaks[b] * segs));
-    if (peakSeg > 0 && peakSeg >= Math.round(spectrumBands[b] * segs)) {
-      ctx.fillRect(Math.floor(b * bw) + 1, (segs - peakSeg - 1) * (segH + 1) + 1, Math.max(1, Math.floor(bw) - 2), segH);
-    }
-  }
-  ctx.restore();
-  ctx.fillStyle = "#5F6878";
+
+  const drawBand = (path, has, col) => {
+    if (!has) return;
+    ctx.globalAlpha = 0.28;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2.4;
+    ctx.stroke(path);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = col;
+    ctx.fill(path);
+  };
+  drawBand(cyanPath, hasCyan, VFD_CYAN);
+  drawBand(amberPath, hasAmber, VFD_AMBER);
+  drawBand(redPath, hasRed, VFD_RED);
+
+  ctx.fillStyle = "rgba(130, 152, 166, 0.78)";
   ctx.font = "9px Cascadia Mono, Consolas, monospace";
   ctx.textBaseline = "bottom";
-  for (const [f, lbl] of [[100, "100HZ"], [1000, "1KHZ"], [10000, "10KHZ"]]) {
+  for (const [f, label] of [[120, "120Hz"], [500, "500Hz"], [2000, "2kHz"], [8000, "8kHz"]]) {
     if (f > fMax) continue;
-    const x = (Math.log(f / fMin) / ratio) * w;
-    ctx.fillText(lbl, Math.min(w - 32, x), c._h);
+    const x = padX + (Math.log(f / fMin) / ratio) * plotW;
+    ctx.fillText(label, clamp(x - 10, padX, w - 34), h - 1);
   }
+}
+
+function setTimecode(elapsed, total) {
+  const txt = `${elapsed}/${total}`;
+  if (el.tpTime._tcText === txt) return;
+  el.tpTime._tcText = txt;
+  el.tpTime.setAttribute("aria-label", txt);
+  // Desktop VfdTimecodeControl: elapsed in bright Cyan, '/' and duration in soft Amber.
+  el.tpTime._tc.set([
+    { k: "seg", s: elapsed, n: 8, c: VFD_CYAN, pad: 1 },
+    { k: "seg", s: "/", n: 1, c: VFD_AMBER_SOFT, pad: 1 },
+    { k: "seg", s: total, n: 8, c: VFD_AMBER_SOFT, pad: 0 }
+  ]);
 }
 
 function renderTransport(outT) {
@@ -886,8 +976,9 @@ function renderTransport(outT) {
   const frac = dur > 0 ? clamp(sec / dur, 0, 1) : 0;
   el.tlProgress.style.transform = `scaleX(${frac.toFixed(4)})`;
   el.tlHead.style.transform = `translateX(${(frac * timelineWidth).toFixed(1)}px)`;
-  setVfd(el.tpTime, `${fmtClock(sec, true)}/${fmtClock(dur, true)}`);
-  setVfd(el.tmTime, fmtClock(sec, true));
+  const curStr = fmtClock(sec, true);
+  setTimecode(curStr, fmtClock(dur, true));
+  setVfd(el.tmTime, curStr);
 }
 
 function applyTelemetry(msg) {
@@ -900,7 +991,9 @@ function applyTelemetry(msg) {
   lastT = msg.t;
   telemetry = msg;
   if (!seekDragging) el.seek.value = String(msg.sec);
-  setVfd(el.tmDsp, String(Math.round(msg.dspLoad * 100)));
+  const dspPct = Math.round(msg.dspLoad * 100);
+  const dspCol = dspPct >= 80 ? VFD_RED : dspPct >= 50 ? VFD_AMBER : VFD_CYAN;
+  setVfd(el.tmDsp, String(dspPct), dspCol);
 }
 
 function frame(now) {
@@ -924,11 +1017,17 @@ function frame(now) {
     if (!playing) analyserTail--;
   }
   if (currentMeta) renderTransport(outT);
-  fpsFrames++;
-  if (now - fpsStamp >= 1000) {
-    setVfd(el.tmFps, String(Math.round((fpsFrames * 1000) / (now - fpsStamp))));
-    fpsFrames = 0;
+  if (!fpsStamp) {
     fpsStamp = now;
+  } else {
+    fpsFrames++;
+    if (now - fpsStamp >= 1000) {
+      const fps = Math.round((fpsFrames * 1000) / (now - fpsStamp));
+      const fpsCol = fps >= 50 || fps === 0 ? VFD_CYAN : fps >= 30 ? VFD_AMBER : VFD_RED;
+      setVfd(el.tmFps, String(fps), fpsCol);
+      fpsFrames = 0;
+      fpsStamp = now;
+    }
   }
   requestAnimationFrame(frame);
 }
@@ -1245,6 +1344,9 @@ new ResizeObserver((entries) => {
 
 // ---------- boot ----------
 document.querySelectorAll("canvas.vfd").forEach((n) => initVfd(n, n.dataset.text ?? ""));
+el.tpTime._tc = new VfdLine(el.tpTime, { h: Number(el.tpTime.dataset.h || 17), segH: 13, fixedWidth: true });
+el.tpTime.setAttribute("role", "img");
+setTimecode("00:00.00", "00:00.00");
 document.querySelectorAll("canvas.tm-dot").forEach((n) => initDot(n, "—"));
 document.querySelectorAll("canvas.strip-line").forEach((n) => {
   const line = new VfdLine(n, { h: 20, pitch: 1.7 });

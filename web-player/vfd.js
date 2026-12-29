@@ -53,7 +53,10 @@ const FONT5X7 = {
 
 export const VFD_CYAN = "#46FAE0";
 export const VFD_AMBER = "#FFAA3B";
+export const VFD_AMBER_SOFT = "rgba(255, 170, 59, 0.82)";
 export const VFD_RED = "#FF4D61";
+export const VFD_ICE = "rgba(159, 181, 214, 0.94)";
+export const VFD_WHITE = "rgba(225, 246, 250, 0.94)";
 export const VFD_LABEL = "rgba(92, 142, 154, 0.82)";
 const OFF_PHOSPHOR = "rgba(72, 108, 102, 0.33)";
 const ANN_FONT_FAMILY = "Consolas, 'Cascadia Mono', 'JetBrains Mono', monospace";
@@ -69,9 +72,9 @@ function segMetrics(charH) {
 
 /** 5x7 dot-matrix metrics for a given dot pitch (desktop strip header rounding). */
 function dotMetrics(pitch) {
-  const p = Math.round(pitch * 2) / 2;
-  const dot = Math.max(1, p - 0.45);
-  const charGap = Math.round(Math.max(1.5, p * 1.1));
+  const p = Math.round(pitch * 4) / 4;
+  const dot = Math.max(0.75, p - Math.max(0.3, p * 0.28));
+  const charGap = Math.round(Math.max(1.5, p * 1.1) * 2) / 2;
   return { pitch: p, dot, charGap, cell: 5 * p + charGap };
 }
 
@@ -345,9 +348,17 @@ export class VfdLine {
         return this.partWidth(ctx, p, 0);
       }
       case "dot": {
-        const m = dotMetrics(this.pitch);
+        let pitch = this.pitch;
+        let m = dotMetrics(pitch);
+        if (!p.n && p.s && fillW > 0 && p.s.length * m.cell > fillW) {
+          // Floor quantized pitch on narrow mobile strips so text like "BANDPASS ~724Hz" never clips.
+          let target = Math.floor(Math.max(1.0, (fillW / p.s.length) / 6.2) * 4) / 4;
+          while (target > 1.0 && p.s.length * dotMetrics(target).cell > fillW) target -= 0.25;
+          pitch = Math.min(pitch, Math.max(1.0, target));
+          m = dotMetrics(pitch);
+        }
         const cols = p.n || Math.max(0, Math.floor(fillW / m.cell));
-        if (cols > 0) drawDotMatrix(ctx, p.s, cols, x, mid - (7 * m.pitch) / 2, this.pitch, p.c || VFD_CYAN, p.off, dpr);
+        if (cols > 0) drawDotMatrix(ctx, p.s, cols, x, mid - (7 * m.pitch) / 2, pitch, p.c || VFD_CYAN, p.off, dpr);
         return p.n ? this.partWidth(ctx, p, 0) : fillW;
       }
       case "ann": {
