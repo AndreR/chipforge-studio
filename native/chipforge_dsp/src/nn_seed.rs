@@ -220,7 +220,7 @@ impl SeedPredictorV3 {
             }
         }
 
-        let cnn0_w = read_f16_as_f32_vec(&mut r, 32 * 1 * 3 * 3)?;
+        let cnn0_w = read_f16_as_f32_vec(&mut r, 32 * 3 * 3)?;
         let cnn0_b = read_f32_vec(&mut r, 32)?;
         let cnn2_w = read_f16_as_f32_vec(&mut r, 64 * 32 * 3 * 3)?;
         let cnn2_b = read_f32_vec(&mut r, 64)?;

@@ -920,12 +920,12 @@ pub fn generate_random_genome(
                 let d_t = ((rng.random_range(1..=8) as f64 * ms_scale).round() as i32).clamp(1, 15) as u8;
                 wt.push((d_t, 0x80));
             }
-            if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() + 1 <= max_wt_cap && rng.random_bool(0.45) {
+            if opts.enable_cmd_setad_setsr != 0 && s >= 2 && st_i + 1 == n_stages && wt.len() < max_wt_cap && rng.random_bool(0.45) {
                 let safe_max_s = safe_setsr_max_s(s);
                 let s_low = rng.random_range(1u8..=safe_max_s.max(1u8));
                 let r_cmd = rng.random_range(0u8..=15u8);
                 wt.push((0xF6, (s_low << 4) | r_cmd));
-            } else if wt.len() + 1 <= max_wt_cap {
+            } else if wt.len() < max_wt_cap {
                 let w = wave_pool[rng.random_range(0..wave_pool.len())];
                 wt.push((w, 0x00));
             }

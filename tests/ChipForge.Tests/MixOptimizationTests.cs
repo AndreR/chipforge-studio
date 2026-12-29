@@ -1452,9 +1452,12 @@ public sealed class MixOptimizationTests : IDisposable
         }, ct: TestContext.Current.CancellationToken);
 
         Assert.Equal(2, result.Instruments.Count);
-        Assert.NotNull(result.AutotuneResult);
-        Assert.Equal(1, result.AutotuneResult!.EventInstMap[1]);
-        Assert.Equal(2, result.AutotuneResult!.EventInstMap[2]);
+        var atRes = result.AutotuneResult;
+        Assert.NotNull(atRes);
+        var evInstMap = atRes.EventInstMap;
+        Assert.NotNull(evInstMap);
+        Assert.Equal(1, evInstMap[1]);
+        Assert.Equal(2, evInstMap[2]);
         Assert.Empty(result.Report.ComboSuggestions);
         Assert.NotEqual(
             result.ArrangementDecisions[0].TrackPrimaryChips[0],

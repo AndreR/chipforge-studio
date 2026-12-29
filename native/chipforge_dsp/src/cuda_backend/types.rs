@@ -1257,8 +1257,8 @@ pub struct GpuNoteJob {
     pub ring_mod_ratio: f32,
 }
 
-/// Batch size threshold above which autotuning/batch callers should offload directly to CUDA
-
+/// Mix specification for GPU Cross-SID layer screening and joint SA:
+/// mixes `fixed_wavs[fixed_idx]` + `(layer_vol/15.0) * d_layer_wavs[layer_job_idx]`.
 pub struct CrossSidMixSpec {
     pub layer_job_idx: usize,
     pub fixed_idx: usize,

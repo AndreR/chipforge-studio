@@ -751,7 +751,6 @@ fn dedup_cross_sid_gd_cands(
 /// across all active seeds into single `try_eval_cross_sid_mix_batches_cuda` calls while preserving
 /// per-seed convergence and the `best_l * 1.35 + 0.05` relative pruning cap.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn polish_cross_sid_seeds_multi_anchor_lockstep(
     groups: &[(&[Vec<f32>], &[f32], &[f32], f32, &SidGenome, Option<(u8, u8, u8)>)],
     seeds_by_group: Vec<Vec<(f32, SidGenome, FilterSpec, f32, u8)>>,
@@ -2730,7 +2729,6 @@ fn select_diverse_cross_sid_seeds(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_ranked_and_polish_cross_sid_layer(
     library: &[CrossSidCandGroup],
     mut ranked: Vec<(f32, usize, FilterSpec, u8, usize)>,
@@ -4475,8 +4473,8 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
             _ => {
                 if k > 0 && rng.random_bool(0.4) {
                     let nd = rng.random_range(2..=7) as u8;
-                    cand.genome.ad = (0 << 4) | nd;
-                    cand.genome.sr = (0 << 4) | nd.min(6);
+                    cand.genome.ad = nd;
+                    cand.genome.sr = nd.min(6);
                 } else {
                     let nd = rng.random_range(3..=10) as u8;
                     let ns = rng.random_range(6..=15) as u8;

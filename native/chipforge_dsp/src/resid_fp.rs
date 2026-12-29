@@ -16,7 +16,7 @@ use std::f32::consts::PI;
 pub const PAL_CLOCK_HZ: f64 = 985_248.4;
 
 /// Exact GoatTracker 2 `gsid.cpp` default filter & DAC nonlinearity parameters.
-pub const GT2_VOICE_NONLINEARITY_6581: f32 = 0.9613160610660189;
+pub const GT2_VOICE_NONLINEARITY_6581: f32 = 0.96131606;
 pub const GT2_VOICE_NONLINEARITY_8580: f32 = 1.0;
 
 const SIDCAPS_6581: f32 = 470e-12;
@@ -715,10 +715,10 @@ impl FilterFp {
             attenuation: 0.50,
             distortion_nonlinearity: 3.3e6,
             intermixing_leaks: 1.0e-4,
-            type3_baseresistance: 1147036.4394268463,
-            type3_offset: 274228796.97550374,
-            type3_steepness: -(1.0066634233403395f32).ln() / FC_TO_OSC,
-            type3_minimumfetresistance: 16125.154840564108,
+            type3_baseresistance: 1147036.4,
+            type3_offset: 274228800.0,
+            type3_steepness: -(1.0066634f32).ln() / FC_TO_OSC,
+            type3_minimumfetresistance: 16125.155,
             type4_k: 5.5,
             type4_b: 20.0,
             vhp: 0.0,

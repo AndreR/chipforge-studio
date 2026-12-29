@@ -338,7 +338,7 @@ fn yin_window(
     }
 
     // Parabolic interpolation around best_tau_c (non-decimated fallback).
-    let refined_tau = if best_tau_c > min_lag_c && best_tau_c + 1 <= max_lag_c {
+    let refined_tau = if best_tau_c > min_lag_c && best_tau_c < max_lag_c {
         let s0 = d[best_tau_c - 1];
         let s1 = d[best_tau_c];
         let s2 = d[best_tau_c + 1];

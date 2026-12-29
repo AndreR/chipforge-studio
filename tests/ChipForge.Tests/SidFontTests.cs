@@ -1860,7 +1860,8 @@ public sealed class SidFontTests : IDisposable
                     SidModel = SidChipModel.Mos8580,
                     Accompany = AccompanimentMode.Off,
                 },
-                log: logs.Add);
+                log: logs.Add,
+                ct: TestContext.Current.CancellationToken);
 
             Assert.True(File.Exists(res.SngPath));
             var parsedSng = SngReader.ReadFile(res.SngPath);
