@@ -308,7 +308,7 @@ select.dense:disabled { opacity: 0.45; cursor: default; }
 .chip-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .chip-top .seg-btn { height: 18px; font-size: 10.5px; }
 .chip-addr { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
-.chip-filter { margin-left: auto; font-size: 17px; }
+.chip-filter { margin-left: auto; font-size: clamp(12px, 1.15vw, 17px); }
 .chip-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .cf { display: inline-flex; align-items: center; gap: 5px; }
 .cf .tm-l { font-size: 9px; }

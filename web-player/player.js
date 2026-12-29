@@ -715,7 +715,7 @@ function renderTelemetry(t) {
     const resRoute = regs[o + 23];
     const modeVol = regs[o + 24];
     const label = filterLabel(modeVol, resRoute);
-    setVfd(ui.filter, label === "FILTER BYPASS" ? label : `${label} ~${fmtHz(t.cutoffHz[c])}`);
+    setVfd(ui.filter, label === "FILTER BYPASS" ? label : `${label} ${fmtHz(t.cutoffHz[c])}`);
     setVfd(ui.cut, hex(fc, 3));
     setVfd(ui.res, hex(resRoute >> 4, 1));
     setVfd(ui.vol, hex(modeVol & 15, 1));
