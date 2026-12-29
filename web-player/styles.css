@@ -11,7 +11,7 @@
 
   --text-primary: #E6E9EF;
   --text-secondary: #A3ABB9;
-  --text-muted: #5F6878;
+  --text-muted: #7C8698;
   --text-on-accent: #14100A;
 
   --amber: #F59E0B;
@@ -35,6 +35,19 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.file-label { position: relative; }
+.file-label:focus-within { outline: 2px solid var(--cyan); outline-offset: 1px; }
 
 html, body {
   margin: 0;
@@ -325,7 +338,8 @@ select.dense:disabled { opacity: 0.45; cursor: default; }
 .voice-head { display: flex; align-items: center; gap: 4px; padding: 2px 5px; min-width: 0; height: 26px; }
 .v-btns { display: inline-flex; gap: 3px; flex: none; }
 .v-btns button {
-  width: 19px; height: 17px;
+  min-width: 22px; height: 20px;
+  padding: 0 4px;
   border-radius: 3px;
   border: 1px solid var(--line-strong);
   background: rgba(18, 24, 32, 0.9);
@@ -633,6 +647,7 @@ kbd {
   .bus-grid { gap: 6px; }
   .bottom-grid { gap: 6px; }
   .voice-card canvas.scope { height: 74px; }
+  .v-btns button { min-width: 28px; height: 24px; font-size: 10.5px; }
   .master-panel canvas.scope { height: 88px; }
   .roll-panel canvas.scope { height: 84px; }
   .spectrum-panel canvas.scope { height: 106px; }

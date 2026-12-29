@@ -12,18 +12,17 @@ on:
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -37,14 +36,16 @@ jobs:
         with:
           workspaces: native/chipforge_sng_wasm -> target
 
-      - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - name: Install wasm-pack (pinned)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.13.1
 
       - name: Test chipforge_sid_core
         run: cargo test --manifest-path native/chipforge_sid_core/Cargo.toml --release
 
       - name: Build chipforge_sng_wasm (release)
-        run: wasm-pack build native/chipforge_sng_wasm --target web --release
+        run: wasm-pack build native/chipforge_sng_wasm --target web --release -- --locked
 
       - name: Stage _site artifact
         run: |
@@ -66,6 +67,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

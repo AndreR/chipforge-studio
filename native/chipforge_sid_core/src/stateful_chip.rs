@@ -1,4 +1,4 @@
-﻿use crate::resid_fp::{
+use crate::resid_fp::{
     chip_tables, ButterworthLp4, EnvelopeGeneratorFp, ExternalFilterFp, FilterFp,
     WaveformGeneratorFp, PAL_CLOCK_HZ,
 };
@@ -159,7 +159,7 @@ impl StatefulSidChip {
         self.regs[base + 6] = sr;
     }
 
-    /// Returns a snapshot of the 25 SID hardware registers (`$D400`â€“`$D418`).
+    /// Returns a snapshot of the 25 SID hardware registers (`$D400`–`$D418`).
     #[inline]
     pub fn regs_snapshot(&self) -> [u8; 25] {
         self.regs
@@ -296,11 +296,7 @@ impl StatefulSidChip {
 
     #[inline]
     pub fn write_filter(&mut self, filt_mask: u8, cut: u8, res: u8, fmode: u8) {
-        if filt_mask == 0 {
-            self.write_hw_filter(0, 0, cut, res, fmode, 0x0F);
-        } else {
-            self.write_hw_filter(filt_mask, 0, cut, res, fmode, 0x0F);
-        }
+        self.write_hw_filter(filt_mask, 0, cut, res, fmode, 0x0F);
     }
 
     #[inline]

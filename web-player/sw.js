@@ -1,5 +1,6 @@
-// Network-first app shell with offline fallback: deployments update immediately, the player still works offline.
-const CACHE_NAME = "chipforge-sng-player-v10";
+// Network-first app shell with offline fallback (no skipWaiting/clients.claim to avoid
+// mid-session worklet/WASM deploy skew on already-open tabs).
+const CACHE_NAME = "chipforge-sng-player-v11";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -13,20 +14,19 @@ const APP_SHELL = [
   "./pkg/chipforge_sng_wasm_bg.wasm",
   "./demos/hamburger_ratsmusik_2sid.sng",
   "./demos/chiptune_march.sng",
-  "../assets/chipforge_icon_24.png",
-  "../assets/chipforge_icon.png"
+  "./icons/icon-24.png",
+  "./icons/icon-192.png",
+  "./icons/icon-256.png"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
@@ -37,12 +37,18 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(req)
       .then((resp) => {
-        if (resp.ok && resp.type === "basic") {
+        if (resp.status === 200 && resp.type === "basic") {
           const clone = resp.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
         }
         return resp;
       })
-      .catch(() => caches.match(req).then((cached) => cached || Response.error()))
+      .catch(() =>
+        caches
+          .match(req)
+          .then((cached) => cached || caches.match(req, { ignoreSearch: true }))
+          .then((cached) => cached || (req.mode === "navigate" ? caches.match("./index.html") : null))
+          .then((cached) => cached || Response.error())
+      )
   );
 });

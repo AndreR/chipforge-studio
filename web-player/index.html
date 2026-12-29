@@ -18,9 +18,9 @@
   <meta name="twitter:title" content="ChipForge .sng Web Player — C64 Multi-SID reSID-fp">
   <meta name="twitter:description" content="Zero-install C64 Multi-SID .sng player with Rust reSID-fp WASM, VFD scopes, Piano Roll &amp; Spectrum RTA.">
   <meta name="twitter:image" content="https://andrer.github.io/chipforge-studio/player/og-preview.png">
-  <link rel="icon" type="image/png" sizes="24x24" href="../assets/chipforge_icon_24.png">
-  <link rel="icon" type="image/png" sizes="256x256" href="../assets/chipforge_icon.png">
-  <link rel="apple-touch-icon" sizes="256x256" href="../assets/chipforge_icon.png">
+  <link rel="icon" type="image/png" sizes="24x24" href="./icons/icon-24.png">
+  <link rel="icon" type="image/png" sizes="256x256" href="./icons/icon-256.png">
+  <link rel="apple-touch-icon" sizes="256x256" href="./icons/icon-256.png">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -47,7 +47,7 @@
     <!-- Row 1: studio titlebar -->
     <header class="appbar">
       <a class="brand" href="../" title="ChipForge Studio">
-        <img src="../assets/chipforge_icon_24.png" width="20" height="20" alt="">
+        <img src="./icons/icon-24.png" width="20" height="20" alt="">
         <span class="brand-name">ChipForge Studio</span>
       </a>
       <div class="song-pill" id="song-pill" title="Loaded song">
@@ -59,13 +59,13 @@
       <span class="pill pill-mode">GT2 .sng-Mode</span>
       <span class="pill pill-hw" id="hw-pill"><svg class="ico"><use href="#i-chip"/></svg><span id="hw-pill-text">— SID · PAL</span></span>
       <span class="pill pill-engine" id="engine-status" data-state="idle">reSID-fp · WASM</span>
-      <label class="btn btn-ghost" for="sng-file-input" title="Open one or more GoatTracker .sng files">
+      <label class="btn btn-ghost file-label" for="sng-file-input" title="Open one or more GoatTracker .sng files">
         <svg class="ico"><use href="#i-open"/></svg><span class="btn-text">Open .sng</span>
-        <input id="sng-file-input" type="file" accept=".sng" multiple hidden>
+        <input id="sng-file-input" class="sr-only" type="file" accept=".sng" multiple>
       </label>
       <button id="btn-demo" class="btn btn-ghost" type="button" title="Play bundled demo playlist (2-SID &amp; 1-SID)"><span class="btn-text">Demo</span></button>
-      <button id="btn-share" class="btn btn-ghost" type="button" title="Copy shareable link to this song" hidden><svg class="ico"><use href="#i-share"/></svg></button>
-      <button id="btn-wakelock" class="btn btn-ghost" type="button" aria-pressed="false" title="Keep screen awake while playing" hidden><svg class="ico"><use href="#i-sun"/></svg></button>
+      <button id="btn-share" class="btn btn-ghost" type="button" aria-label="Copy shareable link" title="Copy shareable link to this song" hidden><svg class="ico"><use href="#i-share"/></svg></button>
+      <button id="btn-wakelock" class="btn btn-ghost" type="button" aria-label="Keep screen awake" aria-pressed="false" title="Keep screen awake while playing" hidden><svg class="ico"><use href="#i-sun"/></svg></button>
       <a class="btn btn-ghost" href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-top"><span class="btn-text">Feedback</span></a>
       <a class="btn btn-ghost" href="../" id="studio-link" title="ChipForge Studio desktop app"><span class="btn-text">Studio</span><svg class="ico"><use href="#i-ext"/></svg></a>
     </header>
@@ -184,10 +184,10 @@
     <!-- Transport bar -->
     <footer class="transport" aria-label="Transport">
       <div class="tp-buttons">
-        <button id="btn-restart" class="tp-btn" type="button" title="Restart / Previous track (Home)" disabled><svg class="ico"><use href="#i-prev"/></svg></button>
-        <button id="btn-play" class="tp-btn tp-play" type="button" title="Play / Pause (Space)"><svg class="ico" id="btn-play-icon"><use href="#i-play"/></svg></button>
-        <button id="btn-stop" class="tp-btn" type="button" title="Stop" disabled><svg class="ico"><use href="#i-stop"/></svg></button>
-        <button id="btn-next" class="tp-btn" type="button" title="Next track in playlist" hidden><svg class="ico"><use href="#i-next"/></svg></button>
+        <button id="btn-restart" class="tp-btn" type="button" aria-label="Restart or previous track" title="Restart / Previous track (Home)" disabled><svg class="ico"><use href="#i-prev"/></svg></button>
+        <button id="btn-play" class="tp-btn tp-play" type="button" aria-label="Play or pause" title="Play / Pause (Space)"><svg class="ico" id="btn-play-icon"><use href="#i-play"/></svg></button>
+        <button id="btn-stop" class="tp-btn" type="button" aria-label="Stop" title="Stop" disabled><svg class="ico"><use href="#i-stop"/></svg></button>
+        <button id="btn-next" class="tp-btn" type="button" aria-label="Next track" title="Next track in playlist" hidden><svg class="ico"><use href="#i-next"/></svg></button>
       </div>
       <div class="tp-time"><span class="dot" id="tp-dot"></span><canvas id="tp-time" data-h="17"></canvas></div>
       <div class="timeline" id="timeline">
@@ -200,16 +200,16 @@
         <input id="seek-slider" class="tl-input" type="range" min="0" max="1" step="0.01" value="0" aria-label="Seek">
       </div>
       <div class="tp-loop">
-        <button id="btn-loop" class="chip active" type="button" aria-pressed="true" title="Loop (L)"><svg class="ico"><use href="#i-loop"/></svg></button>
+        <button id="btn-loop" class="chip active" type="button" aria-label="Toggle loop" aria-pressed="true" title="Loop (L)"><svg class="ico"><use href="#i-loop"/></svg></button>
         <span class="ab-group">
-          <button id="btn-loop-a" class="chip" type="button" title="Set loop start A at playhead (A)">[A</button>
-          <button id="btn-loop-b" class="chip" type="button" title="Set loop end B at playhead (B)">B]</button>
-          <button id="btn-loop-clr" class="chip" type="button" title="Reset A-B loop"><svg class="ico"><use href="#i-close"/></svg></button>
+          <button id="btn-loop-a" class="chip" type="button" aria-label="Set loop start A" title="Set loop start A at playhead (A)">[A</button>
+          <button id="btn-loop-b" class="chip" type="button" aria-label="Set loop end B" title="Set loop end B at playhead (B)">B]</button>
+          <button id="btn-loop-clr" class="chip" type="button" aria-label="Reset A-B loop" title="Reset A-B loop"><svg class="ico"><use href="#i-close"/></svg></button>
         </span>
         <span class="loop-label" id="loop-range-label">LOOP FULL</span>
       </div>
       <div class="tp-vol">
-        <button id="btn-mute" class="chip" type="button" title="Mute / Unmute (M)" aria-pressed="false"><svg class="ico" id="btn-mute-icon"><use href="#i-vol"/></svg></button>
+        <button id="btn-mute" class="chip" type="button" aria-label="Mute or unmute master audio" title="Mute / Unmute (M)" aria-pressed="false"><svg class="ico" id="btn-mute-icon"><use href="#i-vol"/></svg></button>
         <input id="vol-slider" class="vol-slider" type="range" min="0" max="100" value="100" aria-label="Master volume">
       </div>
     </footer>
@@ -219,7 +219,7 @@
       <span class="st-sep"></span>
       <span class="st-item">reSID-fp · Rust → WASM · AudioWorklet</span>
       <span class="st-item st-local">100% local — files never leave your device</span>
-      <span class="st-keys"><kbd>Space</kbd> Play/Pause · <kbd>←</kbd><kbd>→</kbd> Seek · <kbd>L</kbd> Loop · <kbd>A</kbd>/<kbd>B</kbd> Loop points · <kbd>1</kbd>–<kbd>9</kbd> Mute</span>
+      <span class="st-keys"><kbd>Space</kbd> Play/Pause · <kbd>←</kbd><kbd>→</kbd> Seek · <kbd>Home</kbd> Start · <kbd>L</kbd> Loop · <kbd>A</kbd>/<kbd>B</kbd> Loop · <kbd>M</kbd> Mute · <kbd>1</kbd>–<kbd>9</kbd> Voices</span>
       <span class="st-spacer"></span>
       <a id="dsp-report-link" class="st-warn" href="https://github.com/AndreR/chipforge-studio/issues/79" target="_blank" rel="noopener noreferrer" hidden>High DSP · Report device</a>
       <a href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">GitHub</a>

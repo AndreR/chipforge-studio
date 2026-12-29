@@ -588,7 +588,7 @@ pub struct SngPlayer {
 
 impl SngPlayer {
     pub fn new(sample_rate: u32) -> Self {
-        let sr = sample_rate.max(22_050);
+        let sr = sample_rate.clamp(22_050, 192_000);
         Self {
             sample_rate: sr,
             raw_sng: Vec::new(),
@@ -919,13 +919,14 @@ impl SngPlayer {
     }
 
     pub fn copy_chip_regs(&self, chip_idx: usize, out: &mut [u8]) {
-        if out.len() < 25 {
+        let n = out.len().min(25);
+        if n == 0 {
             return;
         }
         if let Some(chip) = self.core.as_ref().and_then(|c| c.chips.get(chip_idx)) {
-            out[..25].copy_from_slice(&chip.sid.regs_snapshot());
+            out[..n].copy_from_slice(&chip.sid.regs_snapshot()[..n]);
         } else {
-            out[..25].fill(0);
+            out[..n].fill(0);
         }
     }
 

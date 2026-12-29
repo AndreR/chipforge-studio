@@ -1,4 +1,4 @@
-﻿//! 1:1 Rust port of GoatTracker 2 HQ / reSID-fp (Dag Lem & Antti S. Lankila).
+//! 1:1 Rust port of GoatTracker 2 HQ / reSID-fp (Dag Lem & Antti S. Lankila).
 //!
 //! Models the exact MOS 6581 and MOS 8580 SID hardware:
 //! - Cycle-exact 24-bit phase accumulator, 23-bit LFSR noise (taps 22,20,16,13,11,7,4,2),

@@ -8,6 +8,8 @@ const DEMOS = [
 ];
 const WASM_URL = "./pkg/chipforge_sng_wasm_bg.wasm";
 const MAX_HASH_B64_LEN = 24000;
+const MAX_SNG_BYTES = 2 * 1024 * 1024;
+const REMOTE_FETCH_TIMEOUT_MS = 15000;
 const PAL_CLOCK_HZ = 985248;
 const NTSC_CLOCK_HZ = 1022727;
 const SEEK_STEP_SEC = 5;
@@ -200,6 +202,7 @@ const canvasObserver = new ResizeObserver((entries) => {
     c._dirty = true;
   }
   needsRedraw = true;
+  ensureFrame();
 });
 
 function observeCanvas(c) {
@@ -261,12 +264,20 @@ function drawScope(c, data, offset, len, view, color, state, muted) {
 
   const v = Math.min(view, len);
   let mean = 0;
-  for (let i = 0; i < len; i++) mean += data[offset + i];
-  mean /= len;
+  let valid = 0;
+  for (let i = 0; i < len; i++) {
+    const s = data[offset + i];
+    if (Number.isFinite(s)) { mean += s; valid++; }
+  }
+  if (valid === 0) return;
+  mean /= valid;
 
   let pk = 0;
-  for (let i = len - v; i < len; i++) pk = Math.max(pk, Math.abs(data[offset + i] - mean));
-  state.peak = Math.max(pk, (state.peak || 0) * 0.9);
+  for (let i = len - v; i < len; i++) {
+    const s = data[offset + i];
+    if (Number.isFinite(s)) pk = Math.max(pk, Math.abs(s - mean));
+  }
+  state.peak = Math.max(pk, Number.isFinite(state.peak) ? state.peak * 0.9 : 0);
   const gain = (h * 0.42) / Math.max(state.peak, 0.05);
 
   // Trigger: first rising crossing through the mean after the signal dipped below a hysteresis band.
@@ -274,7 +285,8 @@ function drawScope(c, data, offset, len, view, color, state, muted) {
   let start = len - v;
   let armed = false;
   for (let i = 0; i <= len - v; i++) {
-    const s = data[offset + i] - mean;
+    const raw = data[offset + i];
+    const s = Number.isFinite(raw) ? raw - mean : 0;
     if (s < -hyst) armed = true;
     else if (armed && s >= 0) { start = i; break; }
   }
@@ -283,8 +295,10 @@ function drawScope(c, data, offset, len, view, color, state, muted) {
   ctx.beginPath();
   for (let p = 0; p < pts; p++) {
     const idx = offset + start + Math.floor((p / (pts - 1 || 1)) * (v - 1));
+    const raw = data[idx];
+    const s = Number.isFinite(raw) ? raw - mean : 0;
     const x = (p / (pts - 1 || 1)) * w;
-    const y = mid - (data[idx] - mean) * gain;
+    const y = mid - s * gain;
     if (p === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   }
@@ -397,6 +411,7 @@ let gainNode = null;
 let masterVolume = 1.0;
 let masterMuted = false;
 let bridgeAudio = null;
+let bridgeAudioUrl = null;
 let lastMediaPosStamp = 0;
 let analyser = null;
 let anaTime = null;
@@ -413,6 +428,8 @@ let currentDemoId = null;
 let currentSourceUrl = null;
 let playlist = [];
 let playlistIdx = -1;
+let pendingLoad = null;
+let nextLoadId = 1;
 let rowSecs = new Float32Array([0, 0]);
 let rollNotes = new Float32Array(0);
 let rollMinMidi = 36;
@@ -426,6 +443,7 @@ let rollDirty = true;
 let wakeLockWanted = false;
 let wakeLockSentinel = null;
 let playing = false;
+let songEnded = false;
 let seekDragging = false;
 let loopEnabled = true;
 let loopA = 0;
@@ -433,13 +451,14 @@ let loopB = 0;
 let currentRow = 0;
 let telemetry = null;
 let needsRedraw = true;
+let rafId = 0;
 // Telemetry is queued and shown when its audio timestamp reaches the speaker (getOutputTimestamp),
 // so scopes stay in sync with what is heard even when Android renders audio in large bursts.
 const telemetryQueue = [];
 let lastSec = 0;
 let lastT = 0;
-let localToggleT = -1;
-let discardBeforeT = -1;
+let controlSeq = 0;
+let discardBeforeSeq = 0;
 let timelineWidth = 0;
 let lastAnalyserDraw = 0;
 let fpsFrames = 0;
@@ -461,10 +480,32 @@ const mutedVoices = new Set();
 let soloVoice = -1;
 const chipIs6581 = [false, false, false];
 let isNtsc = false;
+let ntscUserOverride = false;
 let showRawTempo = false;
 let mobileTab = "mix";
 const mobileMq = window.matchMedia("(max-width: 760px)");
 const activeMobileTab = () => (mobileMq.matches ? mobileTab : null);
+
+function ensureFrame() {
+  if (!rafId) rafId = requestAnimationFrame(frame);
+}
+
+function recycleTelemetry(msg) {
+  if (!workletNode || !msg || !msg.regs?.buffer?.byteLength) return;
+  try {
+    workletNode.port.postMessage(
+      {
+        type: "recycle",
+        regs: msg.regs,
+        scopes: msg.scopes,
+        buses: msg.buses,
+        cutoffHz: msg.cutoffHz,
+        insts: msg.insts
+      },
+      [msg.regs.buffer, msg.scopes.buffer, msg.buses.buffer, msg.cutoffHz.buffer, msg.insts.buffer]
+    );
+  } catch { /* ignore if port closed or buffer detached */ }
+}
 
 function setMobileTab(tab) {
   if (tab !== "mix" && tab !== "voices" && tab !== "hw") return;
@@ -477,7 +518,9 @@ function setMobileTab(tab) {
   });
   el.stage.scrollTop = 0;
   needsRedraw = true;
+  rollDirty = true;
   analyserTail = Math.max(analyserTail, 2);
+  ensureFrame();
   if (tab !== "mix") trackOnce(`/player/event/mobile_tab/${tab}`);
 }
 
@@ -555,11 +598,12 @@ function outputTime() {
 }
 
 function resetTimeline(sec) {
-  telemetryQueue.length = 0;
+  while (telemetryQueue.length) recycleTelemetry(telemetryQueue.shift());
   lastSec = sec;
   smoothPlaySec = sec;
   lastT = outputTime();
   rollDirty = true;
+  ensureFrame();
 }
 
 function setStatus(state, text) {
@@ -605,13 +649,17 @@ function syncMuteUi() {
     const muted = (mask & (1 << v)) !== 0;
     ui.card.classList.toggle("muted", muted);
     ui.mBtn.classList.toggle("active", mutedVoices.has(v));
+    ui.mBtn.setAttribute("aria-pressed", String(mutedVoices.has(v)));
     ui.sBtn.classList.toggle("active", soloVoice === v);
+    ui.sBtn.setAttribute("aria-pressed", String(soloVoice === v));
     ui.chip.classList.toggle("on", !muted);
     ui.chip.classList.toggle("solo", soloVoice === v);
+    ui.chip.setAttribute("aria-pressed", String(!muted));
     ui.muted = muted;
   });
   workletNode?.port.postMessage({ type: "mute", mask });
   needsRedraw = true;
+  ensureFrame();
 }
 
 function toggleMute(v) {
@@ -834,16 +882,30 @@ function rebuildStage(numSids) {
     const btns = document.createElement("span");
     btns.className = "v-btns";
     const mBtn = Object.assign(document.createElement("button"), { type: "button", className: "m-btn", textContent: "M", title: "Mute voice" });
+    mBtn.setAttribute("aria-label", `Mute voice ${v + 1}`);
+    mBtn.setAttribute("aria-pressed", "false");
     const sBtn = Object.assign(document.createElement("button"), { type: "button", className: "s-btn", textContent: "S", title: "Solo voice" });
+    sBtn.setAttribute("aria-label", `Solo voice ${v + 1}`);
+    sBtn.setAttribute("aria-pressed", "false");
     mBtn.onclick = () => toggleMute(v);
     sBtn.onclick = () => toggleSolo(v);
     btns.append(mBtn, sBtn);
     head.append(line.canvas, btns);
     const canvas = observeCanvas(Object.assign(document.createElement("canvas"), {
       className: "scope tube",
+      tabIndex: 0,
       title: `Voice ${v + 1} — click: mute, Shift+click: solo`
     }));
+    canvas.setAttribute("role", "button");
+    canvas.setAttribute("aria-label", `Toggle mute for voice ${v + 1} (Shift+click or Shift+Enter for solo)`);
     canvas.onclick = (e) => (e.shiftKey ? toggleSolo(v) : toggleMute(v));
+    canvas.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (e.shiftKey) toggleSolo(v);
+        else toggleMute(v);
+      }
+    });
     card.append(head, canvas);
     el.voiceGrid.append(card);
     voiceUi.push({ card, chip, line, mBtn, sBtn, canvas, color, state: { peak: 0 }, muted: false });
@@ -987,7 +1049,10 @@ function renderTelemetry(t) {
       // Bus level: peak of the most recent ~1/30 s of post-filter chip output.
       const recent = Math.min(len, Math.round(sampleRate / 30));
       let pk = 0;
-      for (let i = len - recent; i < len; i++) pk = Math.max(pk, Math.abs(t.buses[c * len + i]));
+      for (let i = len - recent; i < len; i++) {
+        const s = t.buses[c * len + i];
+        if (Number.isFinite(s)) pk = Math.max(pk, Math.abs(s));
+      }
       const db = ampToDb(pk);
       if (drawChips) drawMeter(ui.meter, db);
       if (drawBuses) {
@@ -1251,10 +1316,13 @@ function drawAnalyser() {
   analyser.getFloatTimeDomainData(anaTime);
   const n = anaTime.length;
   let pk = 0;
-  for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(anaTime[i]));
+  for (let i = 0; i < n; i++) {
+    const s = anaTime[i];
+    if (Number.isFinite(s)) pk = Math.max(pk, Math.abs(s));
+  }
   const db = ampToDb(pk);
   drawMeter(el.tmPeakMeter, db);
-  peakHoldDb = Math.max(db, peakHoldDb - 1.2);
+  peakHoldDb = Number.isFinite(peakHoldDb) ? Math.max(db, peakHoldDb - 1.2) : db;
   const peakCol = peakHoldDb >= -0.35 ? VFD_RED : VFD_AMBER;
   setVfd(el.tmPeak, peakHoldDb <= -99 ? "---.-" : peakHoldDb.toFixed(1), peakCol);
 
@@ -1434,17 +1502,21 @@ function renderTransport(outT, frameDt) {
 }
 
 function applyTelemetry(msg) {
-  if (msg.t >= localToggleT && playing !== msg.playing) {
-    const endedNaturally = playing && !msg.playing && !loopEnabled;
-    playing = msg.playing;
-    applyPlayingUi();
-    if (endedNaturally && playlist.length > 1 && playlistIdx + 1 < playlist.length) {
-      playPlaylistIndex(playlistIdx + 1, true);
+  if (msg.seq >= controlSeq) {
+    songEnded = Boolean(msg.ended);
+    if (playing !== msg.playing) {
+      const endedNaturally = playing && !msg.playing && !loopEnabled && Boolean(msg.ended);
+      playing = msg.playing;
+      applyPlayingUi();
+      if (endedNaturally && playlist.length > 1 && playlistIdx + 1 < playlist.length) {
+        playPlaylistIndex(playlistIdx + 1, true);
+      }
     }
   }
   currentRow = msg.row;
   lastSec = msg.sec;
   lastT = msg.t;
+  if (telemetry && telemetry !== msg) recycleTelemetry(telemetry);
   telemetry = msg;
   if (!seekDragging) el.seek.value = String(msg.sec);
   const dspPct = Math.round(msg.dspLoad * 100);
@@ -1454,11 +1526,18 @@ function applyTelemetry(msg) {
 }
 
 function frame(now) {
+  rafId = 0;
   const outT = outputTime();
   let picked = null;
-  while (telemetryQueue.length && telemetryQueue[0].t <= outT) picked = telemetryQueue.shift();
+  while (telemetryQueue.length && telemetryQueue[0].t <= outT) {
+    if (picked) recycleTelemetry(picked);
+    picked = telemetryQueue.shift();
+  }
   // Safety valve if the output clock stalls (e.g. suspended context): never let the queue grow unbounded.
-  while (telemetryQueue.length > 24) picked = telemetryQueue.shift();
+  while (telemetryQueue.length > 24) {
+    if (picked) recycleTelemetry(picked);
+    picked = telemetryQueue.shift();
+  }
   if (picked) {
     applyTelemetry(picked);
     renderTelemetry(picked);
@@ -1478,19 +1557,32 @@ function frame(now) {
     renderTransport(outT, frameDt);
   }
   lastFrameNow = now;
-  if (!fpsStamp) {
-    fpsStamp = now;
-  } else {
-    fpsFrames++;
-    if (now - fpsStamp >= 1000) {
-      const fps = Math.round((fpsFrames * 1000) / (now - fpsStamp));
-      const fpsCol = fps >= 50 || fps === 0 ? VFD_CYAN : fps >= 30 ? VFD_AMBER : VFD_RED;
-      setVfd(el.tmFps, String(fps), fpsCol);
-      fpsFrames = 0;
+  const keepRunning =
+    playing ||
+    analyserTail > 0 ||
+    needsRedraw ||
+    rollDirty ||
+    seekDragging ||
+    telemetryQueue.length > 0;
+  if (keepRunning) {
+    if (!fpsStamp) {
       fpsStamp = now;
+    } else {
+      fpsFrames++;
+      if (now - fpsStamp >= 1000) {
+        const fps = Math.round((fpsFrames * 1000) / (now - fpsStamp));
+        const fpsCol = fps >= 50 || fps === 0 ? VFD_CYAN : fps >= 30 ? VFD_AMBER : VFD_RED;
+        setVfd(el.tmFps, String(fps), fpsCol);
+        fpsFrames = 0;
+        fpsStamp = now;
+      }
     }
+    rafId = requestAnimationFrame(frame);
+  } else {
+    fpsFrames = 0;
+    fpsStamp = 0;
+    lastFrameNow = 0;
   }
-  requestAnimationFrame(frame);
 }
 
 // ---------- MediaSession (Android / OS notification & lockscreen controls) ----------
@@ -1522,8 +1614,8 @@ function syncMediaSessionMeta() {
       artist: currentMeta.author || "ChipForge .sng Player",
       album: `${currentMeta.copyright ? `${currentMeta.copyright} · ` : ""}${n}× SID (${isNtsc ? "NTSC" : "PAL"})${sub}`,
       artwork: [
-        { src: new URL("../assets/chipforge_icon.png", location.href).href, sizes: "256x256", type: "image/png" },
-        { src: new URL("../assets/chipforge_icon_24.png", location.href).href, sizes: "24x24", type: "image/png" }
+        { src: new URL("./icons/icon-256.png", location.href).href, sizes: "256x256", type: "image/png" },
+        { src: new URL("./icons/icon-24.png", location.href).href, sizes: "24x24", type: "image/png" }
       ]
     });
   } catch { /* ignore unsupported metadata fields */ }
@@ -1636,48 +1728,160 @@ async function compressBytes(bytes) {
   if (typeof CompressionStream === "undefined") return bytes;
   const cs = new CompressionStream("deflate-raw");
   const writer = cs.writable.getWriter();
-  writer.write(bytes);
-  writer.close();
-  return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+  const writePromise = writer.write(bytes).then(() => writer.close());
+  const readPromise = new Response(cs.readable).arrayBuffer();
+  const [, buf] = await Promise.all([writePromise, readPromise]);
+  return new Uint8Array(buf);
 }
 
-async function decompressBytes(bytes) {
+async function decompressBytes(bytes, maxOutBytes = MAX_SNG_BYTES) {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("DecompressionStream is not supported in this browser.");
+  }
   const ds = new DecompressionStream("deflate-raw");
   const writer = ds.writable.getWriter();
-  writer.write(bytes);
-  writer.close();
-  return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+  const reader = ds.readable.getReader();
+  const writePromise = (async () => {
+    await writer.write(bytes);
+    await writer.close();
+  })().catch(() => {});
+
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      total += value.byteLength;
+      if (total > maxOutBytes) {
+        await reader.cancel();
+        throw new Error("Shared .sng exceeds maximum allowed size.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    await writePromise;
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, off);
+    off += chunk.byteLength;
+  }
+  return out;
+}
+
+async function readResponseWithLimit(resp, maxBytes = MAX_SNG_BYTES) {
+  const cl = Number(resp.headers.get("content-length"));
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    throw new Error(`Remote .sng exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+  }
+  if (!resp.body?.getReader) {
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+      throw new Error(`Remote .sng exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+    }
+    return buf;
+  }
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (!value || !value.byteLength) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error(`Remote .sng exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, off);
+    off += chunk.byteLength;
+  }
+  return out.buffer;
 }
 
 async function shareCurrentSong() {
   if (!currentMeta) return;
   const base = `${location.origin}${location.pathname}`;
-  let shareUrl = "";
+  let directUrl = "";
   if (currentDemoId) {
-    shareUrl = `${base}?demo=${encodeURIComponent(currentDemoId)}`;
+    directUrl = `${base}?demo=${encodeURIComponent(currentDemoId)}`;
   } else if (currentSourceUrl) {
-    shareUrl = `${base}?url=${encodeURIComponent(currentSourceUrl)}`;
-  } else if (currentSngBytes) {
+    directUrl = `${base}?url=${encodeURIComponent(currentSourceUrl)}`;
+  }
+
+  if (directUrl) {
     try {
-      const packed = await compressBytes(currentSngBytes);
-      const b64 = toBase64Url(packed);
-      if (b64.length > MAX_HASH_B64_LEN) {
+      await navigator.clipboard.writeText(directUrl);
+      setStatus("ok", "Share link copied to clipboard");
+      trackOnce("/player/event/share_link_copied");
+    } catch {
+      window.prompt("Copy shareable link:", directUrl);
+    }
+    return;
+  }
+
+  if (!currentSngBytes) return;
+  const buildHashUrl = async () => {
+    const packed = await compressBytes(currentSngBytes);
+    const b64 = toBase64Url(packed);
+    if (b64.length > MAX_HASH_B64_LEN) return null;
+    return `${base}#sng=${b64}`;
+  };
+
+  // Preserve Safari clipboard user-gesture by passing an async Blob promise to ClipboardItem when available.
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    let resolvedUrl = "";
+    let tooLarge = false;
+    try {
+      const item = new ClipboardItem({
+        "text/plain": buildHashUrl().then((url) => {
+          if (!url) {
+            tooLarge = true;
+            throw new Error("TOO_LARGE");
+          }
+          resolvedUrl = url;
+          return new Blob([url], { type: "text/plain" });
+        })
+      });
+      await navigator.clipboard.write([item]);
+      setStatus("ok", "Share link copied to clipboard");
+      trackOnce("/player/event/share_link_copied");
+      return;
+    } catch {
+      if (tooLarge) {
         setStatus("idle", "Song too large for URL hash — host .sng and use ?url=...");
         return;
       }
-      shareUrl = `${base}#sng=${b64}`;
-    } catch {
-      showError("Could not encode share link in this browser.");
-      return;
+      if (resolvedUrl) {
+        window.prompt("Copy shareable link:", resolvedUrl);
+        return;
+      }
     }
   }
-  if (!shareUrl) return;
+
   try {
-    await navigator.clipboard.writeText(shareUrl);
-    setStatus("ok", "Share link copied to clipboard");
-    trackOnce("/player/event/share_link_copied");
+    const shareUrl = await buildHashUrl();
+    if (!shareUrl) {
+      setStatus("idle", "Song too large for URL hash — host .sng and use ?url=...");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setStatus("ok", "Share link copied to clipboard");
+      trackOnce("/player/event/share_link_copied");
+    } catch {
+      window.prompt("Copy shareable link:", shareUrl);
+    }
   } catch {
-    window.prompt("Copy shareable link:", shareUrl);
+    showError("Could not encode share link in this browser.");
   }
 }
 
@@ -1686,7 +1890,10 @@ function applyPlayingUi() {
   el.btnPlayIcon.innerHTML = `<use href="#i-${playing ? "pause" : "play"}"/>`;
   el.btnPlay.title = playing ? "Pause (Space)" : "Play (Space)";
   el.tpDot.classList.toggle("live", playing);
-  if (playing) analyserTail = 30;
+  if (playing) {
+    analyserTail = 30;
+    ensureFrame();
+  }
   if (currentMeta && el.engine.dataset.state !== "error") setStatus(playing ? "ok" : "idle", playing ? "Playing" : "Paused");
   syncMediaSessionPlayback();
   syncWakeLock();
@@ -1700,10 +1907,23 @@ function handleWorkletMessage(msg) {
       scopeLen = msg.scopeLen;
       break;
     case "loaded": {
+      if (msg.loadId) {
+        if (!pendingLoad || msg.loadId !== pendingLoad.loadId) return;
+        currentSngBytes = pendingLoad.bytes;
+        currentDemoId = pendingLoad.demoId;
+        currentSourceUrl = pendingLoad.url;
+        if (pendingLoad.playlist !== null) {
+          playlist = pendingLoad.playlist;
+          playlistIdx = pendingLoad.playlistIdx;
+        }
+        trackEvent(pendingLoad.isLocalUpload ? "/player/event/sng_loaded_local" : "/player/event/demo_played");
+        pendingLoad = null;
+      }
       const firstLoad = !currentMeta;
       currentMeta = msg.meta;
       rowSecs = msg.rowSecs;
       setRollNotes(msg.rollNotes);
+      songEnded = false;
       playing = msg.playing;
       loopA = msg.meta.loopRow || 0;
       loopB = msg.meta.totalRows || 0;
@@ -1744,6 +1964,7 @@ function handleWorkletMessage(msg) {
       showError("");
       syncMediaSessionMeta();
       applyPlayingUi();
+      ensureFrame();
       if (firstLoad) requestAnimationFrame(rebuildTicks);
       break;
     }
@@ -1754,15 +1975,56 @@ function handleWorkletMessage(msg) {
       updateHwSummary();
       updateTempoDisplay();
       needsRedraw = true;
+      rollDirty = true;
       analyserTail = Math.max(analyserTail, 2);
+      ensureFrame();
       break;
     case "telemetry":
-      if (msg.t >= discardBeforeT) telemetryQueue.push(msg);
+      if (msg.seq < discardBeforeSeq) {
+        recycleTelemetry(msg);
+      } else {
+        telemetryQueue.push(msg);
+        ensureFrame();
+      }
       break;
     case "error":
+      if (msg.loadId && pendingLoad && msg.loadId === pendingLoad.loadId) {
+        pendingLoad = null;
+      } else if (!msg.loadId && playing) {
+        playing = false;
+        applyPlayingUi();
+      }
       trackEvent("/player/event/load_error");
       showError(msg.message);
       break;
+  }
+}
+
+function cleanupBridgeAudio() {
+  if (bridgeAudio) {
+    try { bridgeAudio.pause(); bridgeAudio.removeAttribute("src"); bridgeAudio.load(); } catch { /* ignore */ }
+    bridgeAudio = null;
+  }
+  if (bridgeAudioUrl) {
+    URL.revokeObjectURL(bridgeAudioUrl);
+    bridgeAudioUrl = null;
+  }
+}
+
+async function tryResumeAudioCtx(timeoutMs = 250) {
+  if (!audioCtx) return false;
+  if (audioCtx.state === "running") return true;
+  if (navigator.userActivation && !navigator.userActivation.isActive) {
+    audioCtx.resume().catch(() => {});
+    return false;
+  }
+  try {
+    return await Promise.race([
+      audioCtx.resume().then(() => audioCtx?.state === "running").catch(() => false),
+      new Promise((resolve) => setTimeout(() => resolve(audioCtx?.state === "running"), timeoutMs))
+    ]);
+  } catch {
+    return false;
   }
 }
 
@@ -1772,11 +2034,24 @@ async function ensureAudioReady() {
     setStatus("busy", "Loading reSID-fp WASM…");
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AudioCtx();
+    // Kick off resume synchronously inside the user gesture for iOS Safari before any await.
+    if (audioCtx.state === "suspended" || audioCtx.state === "interrupted") {
+      audioCtx.resume().catch(() => {});
+    }
+    audioCtx.onstatechange = () => {
+      if (!audioCtx) return;
+      if ((audioCtx.state === "interrupted" || audioCtx.state === "suspended") && playing) {
+        playing = false;
+        workletNode?.port.postMessage({ type: "play", value: false, seq: ++controlSeq });
+        applyPlayingUi();
+      }
+    };
     // Unlock a 10 s silent <audio> anchor synchronously inside the user gesture so Android/OS Chrome
     // exposes MediaSession controls while reSID-fp outputs directly to audioCtx.destination (no wobble).
     if ("mediaSession" in navigator && !bridgeAudio) {
+      bridgeAudioUrl = makeSilentWavUrl();
       bridgeAudio = document.createElement("audio");
-      bridgeAudio.src = makeSilentWavUrl();
+      bridgeAudio.src = bridgeAudioUrl;
       bridgeAudio.loop = true;
       bridgeAudio.setAttribute("playsinline", "");
       bridgeAudio.play().catch(() => {});
@@ -1787,6 +2062,12 @@ async function ensureAudioReady() {
       numberOfOutputs: 1,
       outputChannelCount: [2]
     });
+    workletNode.onprocessorerror = () => {
+      playing = false;
+      applyPlayingUi();
+      trackEvent("/player/event/engine_error");
+      showError("AudioWorklet processor crashed — reload the page or open another .sng.");
+    };
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 4096;
     analyser.smoothingTimeConstant = 0.55;
@@ -1812,12 +2093,33 @@ async function ensureAudioReady() {
     workletNode.port.postMessage({ type: "init", wasmBytes: wasmBytes.slice(0) });
     await readyPromise;
     workletNode.port.onmessage = (ev) => handleWorkletMessage(ev.data);
+    // Sync any hardware settings toggled by the user before the first song load.
+    if (ntscUserOverride) {
+      workletNode.port.postMessage({ type: "ntsc", isNtsc });
+    }
+    if (el.selMs.value !== "-1") {
+      workletNode.port.postMessage({ type: "multispeed", ms: Number(el.selMs.value) });
+    }
+    workletNode.port.postMessage({ type: "stereo", mode: Number(el.selStereo.value) });
+    for (let c = 0; c < chipIs6581.length; c++) {
+      if (chipIs6581[c]) workletNode.port.postMessage({ type: "chipModel", chipIdx: c, is6581: true });
+    }
     setStatus("idle", "Engine ready");
   })();
   try {
     await initPromise;
   } catch (err) {
     initPromise = null;
+    try { workletNode?.disconnect(); } catch { /* ignore */ }
+    try { gainNode?.disconnect(); } catch { /* ignore */ }
+    try { await audioCtx?.close(); } catch { /* ignore */ }
+    audioCtx = null;
+    workletNode = null;
+    gainNode = null;
+    analyser = null;
+    anaTime = null;
+    anaFreq = null;
+    cleanupBridgeAudio();
     trackEvent("/player/event/engine_error");
     showError(String(err));
     throw err;
@@ -1825,34 +2127,49 @@ async function ensureAudioReady() {
 }
 
 async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) {
+  if (!arrayBuffer || arrayBuffer.byteLength > MAX_SNG_BYTES) {
+    showError(`File exceeds maximum supported .sng size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
+    return;
+  }
   await ensureAudioReady();
   let wantPlay = autoPlay;
-  if (audioCtx.state === "suspended") {
-    try { await audioCtx.resume(); } catch { /* autoplay blocked until gesture */ }
-    if (audioCtx.state === "suspended") wantPlay = false;
+  if (wantPlay && audioCtx.state !== "running") {
+    const resumed = await tryResumeAudioCtx();
+    if (!resumed) wantPlay = false;
   }
-  currentSngBytes = new Uint8Array(arrayBuffer.slice(0));
-  currentDemoId = source.demoId || null;
-  currentSourceUrl = source.url || null;
+  const loadId = nextLoadId++;
+  const seq = ++controlSeq;
+  discardBeforeSeq = seq;
+  pendingLoad = {
+    loadId,
+    bytes: new Uint8Array(arrayBuffer.slice(0)),
+    demoId: source.demoId || null,
+    url: source.url || null,
+    playlist: source.playlist ?? null,
+    playlistIdx: source.playlistIdx ?? -1,
+    isLocalUpload
+  };
   setStatus("busy", "Parsing .sng…");
-  workletNode.port.postMessage({ type: "load", bytes: arrayBuffer, subtune: 0, autoPlay: wantPlay });
-  trackEvent(isLocalUpload ? "/player/event/sng_loaded_local" : "/player/event/demo_played");
+  workletNode.port.postMessage({ type: "load", loadId, seq, bytes: arrayBuffer, subtune: 0, autoPlay: wantPlay });
 }
 
-async function playPlaylistIndex(idx, autoPlay = true) {
-  if (idx < 0 || idx >= playlist.length) return;
-  playlistIdx = idx;
-  syncPlaylistUi();
-  const item = playlist[idx];
+async function playPlaylistIndex(idx, autoPlay = true, nextPlaylist = null) {
+  const list = nextPlaylist || playlist;
+  if (idx < 0 || idx >= list.length) return;
+  const item = list[idx];
   try {
     if (item.demoId) {
       await ensureAudioReady();
       setStatus("busy", `Loading ${item.name}…`);
       const resp = await fetch(item.url);
       if (!resp.ok) throw new Error(`Demo track not found (${resp.status})`);
-      await loadSngBuffer(await resp.arrayBuffer(), autoPlay, false, { demoId: item.demoId });
+      const buf = await readResponseWithLimit(resp, MAX_SNG_BYTES);
+      await loadSngBuffer(buf, autoPlay, false, { demoId: item.demoId, playlist: list, playlistIdx: idx });
     } else if (item.file) {
-      await loadSngBuffer(await item.file.arrayBuffer(), autoPlay, true);
+      if (item.file.size > MAX_SNG_BYTES) {
+        throw new Error(`“${item.file.name}” exceeds maximum supported .sng size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
+      }
+      await loadSngBuffer(await item.file.arrayBuffer(), autoPlay, true, { playlist: list, playlistIdx: idx });
     }
   } catch (e) {
     showError(String(e));
@@ -1860,26 +2177,36 @@ async function playPlaylistIndex(idx, autoPlay = true) {
 }
 
 async function loadDemo(autoPlay = true, demoId = "piano") {
-  playlist = DEMOS.map((d) => ({ demoId: d.id, name: d.name, url: d.url }));
+  const nextPlaylist = DEMOS.map((d) => ({ demoId: d.id, name: d.name, url: d.url }));
   const idx = Math.max(0, DEMOS.findIndex((d) => d.id === demoId));
-  await playPlaylistIndex(idx, autoPlay);
+  await playPlaylistIndex(idx, autoPlay, nextPlaylist);
 }
 
 async function loadRemoteUrl(rawUrl, autoPlay = true) {
   try {
     const parsed = new URL(rawUrl, location.href);
-    if (parsed.protocol !== "https:" && parsed.origin !== location.origin) {
-      showError("Only HTTPS or same-origin .sng URLs are allowed.");
+    const sameOriginHttp = parsed.protocol === "http:" && location.protocol === "http:" && parsed.origin === location.origin;
+    if (parsed.protocol !== "https:" && !sameOriginHttp) {
+      showError("Only HTTPS or same-origin HTTP .sng URLs are allowed.");
       return;
+    }
+    if (parsed.origin !== location.origin) {
+      const ok = window.confirm(`Load external .sng file from ${parsed.hostname}?\n\n${parsed.href}`);
+      if (!ok) {
+        setStatus("idle", "External .sng load cancelled");
+        return;
+      }
     }
     await ensureAudioReady();
     setStatus("busy", "Fetching remote .sng…");
-    const resp = await fetch(parsed.href);
+    const fetchOpts = { referrerPolicy: "no-referrer" };
+    if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
+      fetchOpts.signal = AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS);
+    }
+    const resp = await fetch(parsed.href, fetchOpts);
     if (!resp.ok) throw new Error(`Could not fetch .sng (${resp.status})`);
-    playlist = [];
-    playlistIdx = -1;
-    syncPlaylistUi();
-    await loadSngBuffer(await resp.arrayBuffer(), autoPlay, false, { url: parsed.href });
+    const buf = await readResponseWithLimit(resp, MAX_SNG_BYTES);
+    await loadSngBuffer(buf, autoPlay, false, { url: parsed.href, playlist: [], playlistIdx: -1 });
   } catch (e) {
     showError(String(e));
   }
@@ -1897,20 +2224,23 @@ async function loadFiles(fileList) {
     showError(`“${first.name}” is not a GoatTracker .sng file.`);
     return;
   }
+  const oversized = sngFiles.find((f) => f.size > MAX_SNG_BYTES);
+  if (oversized) {
+    showError(`“${oversized.name}” exceeds maximum supported .sng size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
+    return;
+  }
   sngFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  playlist = sngFiles.map((file) => ({ name: file.name, file }));
+  const nextPlaylist = sngFiles.map((file) => ({ name: file.name, file }));
   if (sngFiles.length > 1) trackOnce("/player/event/playlist_loaded");
-  await playPlaylistIndex(0, true);
-}
-
-async function loadFile(file) {
-  if (file) await loadFiles([file]);
+  await playPlaylistIndex(0, true, nextPlaylist);
 }
 
 // ---------- transport actions ----------
 async function setPlaying(wantPlaying) {
   await ensureAudioReady();
-  if (audioCtx.state === "suspended") await audioCtx.resume();
+  if (audioCtx.state === "suspended" || audioCtx.state === "interrupted") {
+    await audioCtx.resume();
+  }
   if (!currentMeta) {
     if (wantPlaying) await loadDemo(true);
     return;
@@ -1919,9 +2249,15 @@ async function setPlaying(wantPlaying) {
     syncMediaSessionPlayback();
     return;
   }
+  const seq = ++controlSeq;
+  if (wantPlaying && songEnded) {
+    songEnded = false;
+    discardBeforeSeq = seq;
+    resetTimeline(0);
+    syncMediaSessionPosition(0, true);
+  }
   playing = wantPlaying;
-  workletNode.port.postMessage({ type: "play", value: playing });
-  localToggleT = audioCtx.currentTime;
+  workletNode.port.postMessage({ type: "play", value: playing, seq });
   lastT = outputTime();
   applyPlayingUi();
 }
@@ -1933,19 +2269,26 @@ async function togglePlay() {
 function seekRow(row) {
   if (!workletNode || !currentMeta) return;
   const r = clamp(row | 0, 0, Math.max(0, currentMeta.totalRows - 1));
-  workletNode.port.postMessage({ type: "seek", row: r });
-  discardBeforeT = audioCtx.currentTime;
+  const seq = ++controlSeq;
+  songEnded = false;
+  discardBeforeSeq = seq;
+  workletNode.port.postMessage({ type: "seek", row: r, seq });
   resetTimeline(rowSecs[r] || 0);
   syncMediaSessionPosition(rowSecs[r] || 0, true);
   analyserTail = Math.max(analyserTail, 2);
+  ensureFrame();
 }
 
 function stop() {
   if (!workletNode || !currentMeta) return;
   playing = false;
-  workletNode.port.postMessage({ type: "play", value: false });
-  localToggleT = audioCtx.currentTime;
-  seekRow(0);
+  songEnded = false;
+  const seq = ++controlSeq;
+  discardBeforeSeq = seq;
+  workletNode.port.postMessage({ type: "play", value: false, seq });
+  workletNode.port.postMessage({ type: "seek", row: 0, seq });
+  resetTimeline(0);
+  syncMediaSessionPosition(0, true);
   applyPlayingUi();
 }
 
@@ -1965,7 +2308,8 @@ function setLoopA() {
 
 function setLoopB() {
   if (!currentMeta) return;
-  loopB = Math.max(loopA + 1, currentRow + 1);
+  const total = currentMeta.totalRows || 1;
+  loopB = Math.min(total, Math.max(loopA + 1, currentRow + 1));
   loopEnabled = true;
   trackOnce("/player/event/hw_used/loop_ab");
   updateLoopUi();
@@ -2011,17 +2355,25 @@ el.btnLoopClr.onclick = () => {
   updateLoopUi();
 };
 
-el.seek.addEventListener("input", () => { seekDragging = true; });
+el.seek.addEventListener("input", () => {
+  seekDragging = true;
+  ensureFrame();
+});
 el.seek.addEventListener("change", () => {
   seekDragging = false;
   seekRow(rowAtSec(Number(el.seek.value)));
 });
+el.seek.addEventListener("pointerup", () => { seekDragging = false; });
+el.seek.addEventListener("pointercancel", () => { seekDragging = false; });
 
 el.selSubtune.onchange = () => {
-  workletNode?.port.postMessage({ type: "subtune", subtune: Number(el.selSubtune.value) });
+  const seq = ++controlSeq;
+  discardBeforeSeq = seq;
+  workletNode?.port.postMessage({ type: "subtune", subtune: Number(el.selSubtune.value), seq });
 };
 el.btnPal.onclick = () => {
   isNtsc = false;
+  ntscUserOverride = true;
   el.btnPal.classList.add("active");
   el.btnNtsc.classList.remove("active");
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: false });
@@ -2029,6 +2381,7 @@ el.btnPal.onclick = () => {
 };
 el.btnNtsc.onclick = () => {
   isNtsc = true;
+  ntscUserOverride = true;
   el.btnNtsc.classList.add("active");
   el.btnPal.classList.remove("active");
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: true });
@@ -2072,20 +2425,45 @@ window.addEventListener("drop", (e) => {
   el.dropOverlay.hidden = true;
   loadFiles(e.dataTransfer?.files);
 });
+window.addEventListener("blur", () => {
+  seekDragging = false;
+  dragDepth = 0;
+  el.dropOverlay.hidden = true;
+});
+window.addEventListener("pagehide", cleanupBridgeAudio);
 
-// Keyboard shortcuts (ignored while typing in form fields)
+// Keyboard shortcuts (ignored while typing in form fields or interacting with focused controls)
 window.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const tag = e.target?.tagName;
-  if (tag === "INPUT" && e.target.type !== "range") return;
+  if (e.key === "Escape" && !el.dropOverlay.hidden) {
+    dragDepth = 0;
+    el.dropOverlay.hidden = true;
+    return;
+  }
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  const target = e.target;
+  if (target?.isContentEditable) return;
+  const tag = target?.tagName;
+  if (tag === "INPUT" && target.type !== "range") return;
   if (tag === "SELECT" || tag === "TEXTAREA") return;
   const k = e.key;
   if (k === " ") {
+    if (
+      tag === "BUTTON" ||
+      tag === "A" ||
+      tag === "SUMMARY" ||
+      tag === "INPUT" ||
+      target?.closest?.('[role="button"]')
+    ) return;
     e.preventDefault();
     togglePlay().catch((err) => showError(String(err)));
   } else if (k === "Home") {
-    seekRow(0);
+    if (tag === "INPUT" && target.type === "range") return;
+    if (currentMeta) {
+      e.preventDefault();
+      seekRow(0);
+    }
   } else if ((k === "ArrowLeft" || k === "ArrowRight") && currentMeta) {
+    if (tag === "INPUT" && target.type === "range") return;
     e.preventDefault();
     const t = lastSec + (k === "ArrowLeft" ? -SEEK_STEP_SEC : SEEK_STEP_SEC);
     seekRow(rowAtSec(clamp(t, 0, durationSec())));
@@ -2110,7 +2488,9 @@ el.mobileTabs.addEventListener("click", (e) => {
 });
 mobileMq.addEventListener("change", () => {
   needsRedraw = true;
+  rollDirty = true;
   analyserTail = Math.max(analyserTail, 2);
+  ensureFrame();
 });
 el.tmTempoBtn.onclick = toggleTempoDisplayMode;
 el.tmTempoBtn.addEventListener("keydown", (e) => {
@@ -2199,12 +2579,15 @@ if ("launchQueue" in window) {
   const hashMatch = /^#sng=([A-Za-z0-9_-]+)$/.exec(location.hash);
   if (hashMatch) {
     try {
-      const raw = await decompressBytes(fromBase64Url(hashMatch[1]));
+      if (hashMatch[1].length > MAX_HASH_B64_LEN) {
+        throw new Error("Shared .sng link exceeds maximum allowed size.");
+      }
+      const raw = await decompressBytes(fromBase64Url(hashMatch[1]), MAX_SNG_BYTES);
       trackOnce("/player/event/launch_hash_link");
       await loadSngBuffer(raw.buffer, true, false);
       return;
-    } catch {
-      showError("Could not decode shared .sng link.");
+    } catch (e) {
+      showError(e?.message ? `Could not decode shared .sng link: ${e.message}` : "Could not decode shared .sng link.");
     }
   }
   const params = new URLSearchParams(location.search);
@@ -2233,8 +2616,10 @@ trackEvent("/player/");
 if (window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone) {
   trackOnce("/player/event/launch_standalone");
 }
-requestAnimationFrame(frame);
+ensureFrame();
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js").catch(() => {});
+  navigator.serviceWorker.register("./sw.js").catch((err) => {
+    console.warn("Service worker registration failed:", err);
+  });
 }

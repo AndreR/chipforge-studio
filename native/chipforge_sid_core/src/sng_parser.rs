@@ -262,7 +262,7 @@ fn try_parse_body(
         let vib_delay = data[pos + 6];
         let gate_timer = data[pos + 7];
         let first_wave = data[pos + 8];
-        instrument_names.push(read_fixed_ascii(data, pos + 9, 16).trim().to_string());
+        instrument_names.push(read_fixed_ascii(data, pos + 9, 16));
         pos += 25; // 9 header bytes + 16-byte ASCII name
         instruments.push(NativeTrackerPreviewInst {
             ad,
