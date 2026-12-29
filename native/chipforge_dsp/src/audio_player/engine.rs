@@ -1227,13 +1227,7 @@ pub fn load_pcm_buffer_with_voices(
             }
         }
     }
-    PLAYER.is_playing.store(false, Ordering::SeqCst);
-    PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst);
-    cancel_and_join_render_job();
-    PLAYER.frame_pos.store(0, Ordering::SeqCst);
-    PLAYER.loop_start.store(0, Ordering::SeqCst);
-    PLAYER.loop_end.store(0, Ordering::SeqCst);
-    PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
+    reset_transport_and_cancel_render(false);
     if let Ok(mut g) = PLAYER.buffer.lock() {
         g.data = AudioData::Static {
             samples: Arc::new(pcm_stereo),
@@ -1418,15 +1412,30 @@ impl Drop for RenderDoneGuard {
     }
 }
 
-pub(super) fn begin_progressive_player_session() -> u64 {
+/// Cancels any active background render job, resets transport/loop/mute state, and advances `load_epoch`.
+/// When `clear_incomplete_buffer` is true and the current buffer was cancelled before rendering all frames,
+/// the partial buffer is replaced with `AudioData::empty()` so callers never mistake a truncated fragment for a complete song.
+fn reset_transport_and_cancel_render(clear_incomplete_buffer: bool) -> u64 {
     PLAYER.is_playing.store(false, Ordering::SeqCst);
-    let my_epoch = PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let next_epoch = PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     cancel_and_join_render_job();
+    if clear_incomplete_buffer {
+        if let Ok(mut g) = PLAYER.buffer.lock() {
+            if g.data.total_frames() > 0 && g.data.buffered_frames() < g.data.total_frames() {
+                g.data = AudioData::empty();
+                PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
     PLAYER.frame_pos.store(0, Ordering::SeqCst);
     PLAYER.loop_start.store(0, Ordering::SeqCst);
     PLAYER.loop_end.store(0, Ordering::SeqCst);
     PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
-    my_epoch
+    next_epoch
+}
+
+pub(super) fn begin_progressive_player_session() -> u64 {
+    reset_transport_and_cancel_render(true)
 }
 
 fn alloc_voice_i16_buffers(
@@ -1505,6 +1514,11 @@ pub(super) fn launch_progressive_render<F>(
 where
     F: FnMut(&ProgressiveAudioBuffer, usize, usize, &AtomicBool) -> bool + Send + 'static,
 {
+    if PLAYER.load_epoch.load(Ordering::SeqCst) != my_epoch {
+        prog_buf.render_done.store(true, Ordering::Release);
+        return 0;
+    }
+
     let chunk_frames = (sr as usize) * PROGRESSIVE_CHUNK_SECONDS;
     let initial_end = chunk_frames.min(total_frames);
     let no_cancel = AtomicBool::new(false);
@@ -1514,10 +1528,18 @@ where
         prog_buf.render_done.store(true, Ordering::Release);
     }
 
+    let mut installed = false;
     if let Ok(mut g) = PLAYER.buffer.lock() {
-        g.data = AudioData::Progressive(Arc::clone(&prog_buf));
+        if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
+            g.data = AudioData::Progressive(Arc::clone(&prog_buf));
+            PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+            installed = true;
+        }
     }
-    PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+    if !installed {
+        prog_buf.render_done.store(true, Ordering::Release);
+        return 0;
+    }
 
     if initial_end < total_frames {
         if PLAYER.load_epoch.load(Ordering::SeqCst) == my_epoch {
@@ -1551,6 +1573,13 @@ where
             }
         } else {
             prog_buf.render_done.store(true, Ordering::Release);
+            if let Ok(mut g) = PLAYER.buffer.lock() {
+                if g.data.total_frames() > 0 && g.data.buffered_frames() < g.data.total_frames() {
+                    g.data = AudioData::empty();
+                    PLAYER.buffer_gen.fetch_add(1, Ordering::Release);
+                }
+            }
+            return 0;
         }
     }
 
@@ -1569,12 +1598,12 @@ pub fn buffered_audio_frames() -> usize {
 
 pub fn play_audio() -> bool {
     ensure_audio_thread_started();
-    let total = PLAYER
+    let (total, buffered, render_done) = PLAYER
         .buffer
         .lock()
-        .map(|g| g.data.total_frames())
-        .unwrap_or(0);
-    if total == 0 {
+        .map(|g| (g.data.total_frames(), g.data.buffered_frames(), g.data.is_render_done()))
+        .unwrap_or((0, 0, true));
+    if total == 0 || (buffered < total && render_done) {
         return false;
     }
     if PLAYER.frame_pos.load(Ordering::Relaxed) >= total {
@@ -1589,13 +1618,7 @@ pub fn pause_audio() {
 }
 
 pub fn stop_audio() {
-    PLAYER.is_playing.store(false, Ordering::SeqCst);
-    PLAYER.load_epoch.fetch_add(1, Ordering::SeqCst);
-    cancel_and_join_render_job();
-    PLAYER.frame_pos.store(0, Ordering::SeqCst);
-    PLAYER.loop_start.store(0, Ordering::SeqCst);
-    PLAYER.loop_end.store(0, Ordering::SeqCst);
-    PLAYER.live_voice_mute_mask.store(0, Ordering::Relaxed);
+    reset_transport_and_cancel_render(true);
 }
 
 pub fn seek_audio(frame: usize) {
@@ -1617,15 +1640,38 @@ pub fn set_audio_speed(speed_pct: u32) {
     PLAYER.speed_pct.store(speed_pct.clamp(25, 200), Ordering::SeqCst);
 }
 
-pub fn audio_status() -> (usize, usize, u32, bool) {
-    let (total, sr) = PLAYER
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioStatus {
+    pub current_frame: usize,
+    pub total_frames: usize,
+    pub sample_rate: u32,
+    pub is_playing: bool,
+    pub buffered_frames: usize,
+    pub is_rendering: bool,
+}
+
+pub fn audio_status() -> AudioStatus {
+    let (total, buffered, sr, render_done) = PLAYER
         .buffer
         .lock()
-        .map(|g| (g.data.total_frames(), g.data.sample_rate()))
-        .unwrap_or((0, 44100));
+        .map(|g| (
+            g.data.total_frames(),
+            g.data.buffered_frames(),
+            g.data.sample_rate(),
+            g.data.is_render_done(),
+        ))
+        .unwrap_or((0, 0, 44100, true));
     let pos = PLAYER.frame_pos.load(Ordering::Relaxed).min(total);
     let playing = PLAYER.is_playing.load(Ordering::Relaxed);
-    (pos, total, sr, playing)
+    let is_rendering = total > 0 && buffered < total && !render_done;
+    AudioStatus {
+        current_frame: pos,
+        total_frames: total,
+        sample_rate: sr,
+        is_playing: playing,
+        buffered_frames: buffered,
+        is_rendering,
+    }
 }
 
 /// Extracts a centered oscilloscope window and log-spaced FFT spectrum bins around the current playhead
@@ -1650,6 +1696,9 @@ pub fn export_current_wav(path: &str) -> Result<(), String> {
     let export_frames = data.buffered_frames().min(total_frames);
     if export_frames == 0 {
         return Err("No audio frames rendered to export.".to_string());
+    }
+    if export_frames < total_frames {
+        return Err("Audio render was cancelled before completion.".to_string());
     }
 
     let data_bytes = (export_frames * 2 * 2) as u32;

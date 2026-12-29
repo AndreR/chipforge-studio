@@ -165,10 +165,11 @@ use std::sync::Arc;
         let cur_buf = crate::chipforge_audio_buffered_frames();
         if cur_buf < total_frames {
             crate::chipforge_audio_seek(total_frames);
-            let (pos, status_total, status_sr, _) = audio_status();
-            assert_eq!(status_total, total_frames);
-            assert_eq!(status_sr, sr);
-            assert!(pos <= crate::chipforge_audio_buffered_frames());
+            let status = audio_status();
+            assert_eq!(status.total_frames, total_frames);
+            assert_eq!(status.sample_rate, sr);
+            assert!(status.is_rendering);
+            assert!(status.current_frame <= crate::chipforge_audio_buffered_frames());
         }
 
         // Wait for background thread to complete all chunks (generous timeout under full-suite debug contention)
@@ -187,8 +188,10 @@ use std::sync::Arc;
 
         // Seeking across full song should now work up to total_frames
         crate::chipforge_audio_seek(total_frames - 100);
-        let (pos, _, _, _) = audio_status();
-        assert_eq!(pos, total_frames - 100);
+        let status = audio_status();
+        assert_eq!(status.current_frame, total_frames - 100);
+        assert_eq!(status.buffered_frames, total_frames);
+        assert!(!status.is_rendering);
 
         // Verify audio samples & per-voice scopes are populated across early and late chunks
         let data = PLAYER.buffer.lock().unwrap().data.clone();
@@ -240,11 +243,16 @@ use std::sync::Arc;
             unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
         assert!(total1 > (sr as usize) * 10);
 
-        // Stop immediately cancels & joins background render thread
+        // Stop immediately cancels & joins background render thread and clears the incomplete buffer
         crate::chipforge_audio_stop();
         assert!(PLAYER.render_job.lock().unwrap().is_none());
         let data_after_stop = PLAYER.buffer.lock().unwrap().data.clone();
         assert!(data_after_stop.is_render_done());
+        let st_after_stop = audio_status();
+        assert_eq!(st_after_stop.total_frames, 0, "incomplete cancelled render must not report TotalFrames > 0");
+        assert_eq!(st_after_stop.buffered_frames, 0);
+        assert!(!st_after_stop.is_rendering);
+        assert!(!play_audio(), "play_audio() must refuse to play after incomplete render was stopped");
 
         // Reloading immediately cancels previous background job cleanly
         let total2 =
@@ -258,6 +266,73 @@ use std::sync::Arc;
         assert!(PLAYER.render_job.lock().unwrap().is_none());
 
         crate::chipforge_audio_stop();
+        // Stopping a complete buffer preserves it for instant replay
+        let st_after_static_stop = audio_status();
+        assert_eq!(st_after_static_stop.total_frames, 2000);
+        assert_eq!(st_after_static_stop.buffered_frames, 2000);
+        assert!(!st_after_static_stop.is_rendering);
+        assert!(play_audio());
+        crate::chipforge_audio_stop();
+    }
+
+    #[test]
+    fn stop_after_completed_progressive_render_preserves_buffer_while_incomplete_export_fails() {
+        let _guard = AudioTestGuard::new(true);
+
+        let sr = 22050_u32;
+        let test_song = TestChipSong::new(sr, 12);
+        let song = test_song.as_native();
+        let total = unsafe { crate::chipforge_audio_load_sid_preview_chips_progressive(&song) };
+        assert!(total > (sr as usize) * 5);
+        wait_for_progressive_done(total);
+
+        crate::chipforge_audio_stop();
+        let st = audio_status();
+        assert_eq!(st.total_frames, total);
+        assert_eq!(st.buffered_frames, total);
+        assert!(!st.is_rendering);
+        assert!(play_audio(), "completed progressive buffer remains playable after Stop");
+        crate::chipforge_audio_stop();
+
+        // Direct FFI status reflects incomplete non-rendering state if ever encountered,
+        // and export_current_wav rejects an incomplete buffer rather than writing truncated audio.
+        let prog = Arc::new(ProgressiveAudioBuffer {
+            samples: (0..100 * 2).map(|_| AtomicU32::new(0)).collect(),
+            voice_mono: Vec::new(),
+            voice_mix_mono: Vec::new(),
+            voice_ctrl: Vec::new(),
+            chip_regs: Vec::new(),
+            buffered_frames: AtomicUsize::new(25),
+            render_done: AtomicBool::new(true),
+            total_frames: 100,
+            sample_rate: sr,
+        });
+        {
+            let mut g = PLAYER.buffer.lock().unwrap();
+            g.data = AudioData::Progressive(prog);
+        }
+        let mut out_pos = 999usize;
+        let mut out_total = 0usize;
+        let mut out_sr = 0u32;
+        let mut out_playing = 1u8;
+        let mut out_buf = 0usize;
+        let mut out_rendering = 1u8;
+        unsafe {
+            crate::chipforge_audio_status(
+                &mut out_pos,
+                &mut out_total,
+                &mut out_sr,
+                &mut out_playing,
+                &mut out_buf,
+                &mut out_rendering,
+            );
+        }
+        assert_eq!((out_total, out_buf, out_rendering), (100, 25, 0));
+        assert!(!play_audio());
+        let tmp = std::env::temp_dir().join("cf_issue67_incomplete_export.wav");
+        let err = export_current_wav(tmp.to_str().unwrap()).expect_err("incomplete buffer must fail WAV export");
+        assert!(err.contains("cancelled"), "unexpected error: {err}");
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]

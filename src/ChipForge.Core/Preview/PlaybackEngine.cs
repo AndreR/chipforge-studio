@@ -1431,21 +1431,17 @@ public sealed unsafe class PlaybackEngine
 
     public static AudioPlayerStatus GetStatus()
     {
-        NativeDsp.chipforge_audio_status(out var frame, out var total, out var sr, out var playing);
-        return new AudioPlayerStatus(frame, total, sr, playing != 0);
+        NativeDsp.chipforge_audio_status(
+            out var frame,
+            out var total,
+            out var sr,
+            out var playing,
+            out var buffered,
+            out var rendering);
+        return new AudioPlayerStatus(frame, total, sr, playing != 0, buffered, rendering != 0);
     }
 
-    public static ulong GetBufferedFrames()
-    {
-        try
-        {
-            return (ulong)NativeDsp.chipforge_audio_buffered_frames();
-        }
-        catch (EntryPointNotFoundException)
-        {
-            return GetStatus().TotalFrames;
-        }
-    }
+    public static ulong GetBufferedFrames() => (ulong)NativeDsp.chipforge_audio_buffered_frames();
 
     public static void GetScopeAndSpectrum(float[] scopeBuf, float[] spectrumBins)
     {

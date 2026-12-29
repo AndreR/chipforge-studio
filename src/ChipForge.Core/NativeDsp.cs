@@ -1360,7 +1360,9 @@ public static unsafe partial class NativeDsp
         out nuint outFrame,
         out nuint outTotalFrames,
         out uint outSampleRate,
-        out byte outIsPlaying);
+        out byte outIsPlaying,
+        out nuint outBufferedFrames,
+        out byte outIsRendering);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void chipforge_audio_get_scope(

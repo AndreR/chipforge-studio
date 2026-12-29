@@ -34,7 +34,7 @@ public sealed class PreviewControllerTests : IDisposable
         }
     }
 
-    private static byte[] BuildTestMidi()
+    private static byte[] BuildTestMidi(int noteCount = 5)
     {
         var track = new List<byte>
         {
@@ -42,8 +42,10 @@ public sealed class PreviewControllerTests : IDisposable
             0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
             0x00, 0xC0, 0x00,
         };
-        foreach (byte note in new byte[] { 60, 64, 67, 72, 76 })
+        byte[] scale = [60, 64, 67, 72, 76];
+        for (int i = 0; i < noteCount; i++)
         {
+            byte note = scale[i % scale.Length];
             track.AddRange([0x00, 0x90, note, 0x64]);
             track.AddRange([0x83, 0x60, 0x80, note, 0x40]);
         }
@@ -151,6 +153,60 @@ public sealed class PreviewControllerTests : IDisposable
         finally
         {
             win.ViewModel.Preview.SpeedPct = 100;
+            PreviewAudioService.Stop();
+            PreviewAudioService.ClearSidInstruments();
+            win.ViewModel.Session.ClearDirty();
+            win.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task StopDuringProgressiveRender_ClearsIncompleteBuffer_AndEnsureRenderedReRendersFullSong()
+    {
+        using var _ = new SettingsBackupScope();
+        string midiPath = Path.Combine(_tempDir, "long_progressive_test.mid");
+        string wavPath = Path.Combine(_tempDir, "long_progressive_export.wav");
+        File.WriteAllBytes(midiPath, BuildTestMidi(noteCount: 120));
+
+        var win = new MainWindow();
+        try
+        {
+            win.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var vm = win.ViewModel;
+            var preview = vm.Preview;
+            vm.Session.SetMidiInput(midiPath);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(await preview.RenderAndLoadAsync(0.0, autoPlay: true));
+            var stBeforeStop = PreviewAudioService.GetStatus();
+            Assert.True(stBeforeStop.TotalFrames > 44100 * 30);
+            Assert.True(
+                stBeforeStop.BufferedFrames < stBeforeStop.TotalFrames,
+                $"Expected progressive render in progress after initial chunk, got {stBeforeStop.BufferedFrames}/{stBeforeStop.TotalFrames}");
+            Assert.True(stBeforeStop.IsRendering);
+
+            preview.Stop();
+            var stAfterStop = PreviewAudioService.GetStatus();
+            Assert.Equal(0UL, stAfterStop.TotalFrames);
+            Assert.Equal(0UL, stAfterStop.BufferedFrames);
+            Assert.False(stAfterStop.IsRendering);
+            Assert.False(stAfterStop.IsBufferUsable);
+
+            Assert.True(await preview.EnsureRenderedAsync());
+            var stAfterEnsure = PreviewAudioService.GetStatus();
+            Assert.True(stAfterEnsure.TotalFrames > 44100 * 30);
+            Assert.True(stAfterEnsure.IsBufferUsable);
+
+            await preview.ExportWavAsync(wavPath);
+            Assert.True(File.Exists(wavPath));
+            var bytes = File.ReadAllBytes(wavPath);
+            Assert.Equal(44 + (long)stAfterEnsure.TotalFrames * 4, bytes.LongLength);
+        }
+        finally
+        {
             PreviewAudioService.Stop();
             PreviewAudioService.ClearSidInstruments();
             win.ViewModel.Session.ClearDirty();

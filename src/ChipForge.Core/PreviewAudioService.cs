@@ -35,10 +35,15 @@ public sealed record AudioPlayerStatus(
     ulong CurrentFrame,
     ulong TotalFrames,
     uint SampleRate,
-    bool IsPlaying)
+    bool IsPlaying,
+    ulong BufferedFrames,
+    bool IsRendering)
 {
     public double CurrentSec => SampleRate > 0 ? CurrentFrame / (double)SampleRate : 0.0;
     public double TotalSec => SampleRate > 0 ? TotalFrames / (double)SampleRate : 0.0;
+    public double BufferedSec => SampleRate > 0 ? BufferedFrames / (double)SampleRate : 0.0;
+    public bool IsRenderComplete => TotalFrames > 0 && BufferedFrames >= TotalFrames && !IsRendering;
+    public bool IsBufferUsable => TotalFrames > 0 && (BufferedFrames >= TotalFrames || IsRendering);
 }
 
 public sealed record PreviewTimelineMeta(

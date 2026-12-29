@@ -367,22 +367,30 @@ pub unsafe extern "C" fn chipforge_audio_status(
     out_total_frames: *mut usize,
     out_sample_rate: *mut u32,
     out_is_playing: *mut u8,
+    out_buffered_frames: *mut usize,
+    out_is_rendering: *mut u8,
 ) {
     ffi_guard(
         (),
         AssertUnwindSafe(|| {
-            let (pos, total, sr, playing) = audio_status();
+            let status = audio_status();
             if let Some(out) = ptr_mut_checked(out_frame) {
-                *out = pos;
+                *out = status.current_frame;
             }
             if let Some(out) = ptr_mut_checked(out_total_frames) {
-                *out = total;
+                *out = status.total_frames;
             }
             if let Some(out) = ptr_mut_checked(out_sample_rate) {
-                *out = sr;
+                *out = status.sample_rate;
             }
             if let Some(out) = ptr_mut_checked(out_is_playing) {
-                *out = if playing { 1 } else { 0 };
+                *out = if status.is_playing { 1 } else { 0 };
+            }
+            if let Some(out) = ptr_mut_checked(out_buffered_frames) {
+                *out = status.buffered_frames;
+            }
+            if let Some(out) = ptr_mut_checked(out_is_rendering) {
+                *out = if status.is_rendering { 1 } else { 0 };
             }
         }),
     );

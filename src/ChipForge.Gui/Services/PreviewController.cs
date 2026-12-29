@@ -440,9 +440,9 @@ public sealed partial class PreviewController : ObservableObject
         IsSidPreview = isSid;
         var st = PreviewAudioService.GetStatus();
         bool wasPlaying = st.IsPlaying;
-        double resumeSec = st.TotalFrames > 0 ? st.CurrentSec : 0.0;
+        double resumeSec = st.IsBufferUsable ? st.CurrentSec : 0.0;
         RebuildChannels();
-        if (triggerRender && st.TotalFrames > 0 && _session.HasActiveSong)
+        if (triggerRender && st.IsBufferUsable && _session.HasActiveSong)
             await RenderAndLoadAsync(resumeSec, wasPlaying);
     }
 
@@ -520,7 +520,7 @@ public sealed partial class PreviewController : ObservableObject
     {
         var st = PreviewAudioService.GetStatus();
         // Resume a paused or stopped buffer only if options/arrangement haven't changed since last render.
-        if (!_previewDirty && st.TotalFrames > 0 && !st.IsPlaying && PlayingTrackIndex is null)
+        if (!_previewDirty && st.IsBufferUsable && !st.IsPlaying && PlayingTrackIndex is null)
         {
             if (st.CurrentFrame >= st.TotalFrames)
                 PreviewAudioService.Seek(0);
@@ -529,7 +529,7 @@ public sealed partial class PreviewController : ObservableObject
                 IsPlaying = true;
             return;
         }
-        double resumeSec = (st.TotalFrames > 0 && st.CurrentFrame > 0 && st.CurrentFrame < st.TotalFrames && PlayingTrackIndex is null)
+        double resumeSec = (st.IsBufferUsable && st.CurrentFrame > 0 && st.CurrentFrame < st.TotalFrames && PlayingTrackIndex is null)
             ? st.CurrentSec
             : 0.0;
         await RenderAndLoadAsync(resumeSec, autoPlay: true);
@@ -540,7 +540,7 @@ public sealed partial class PreviewController : ObservableObject
         var st = PreviewAudioService.GetStatus();
         if (!_previewDirty && !_sidCountDirty && !_channelMuteDirty
             && PlayingTrackIndex is null && AuditioningSlot is null && !_auditioningLead
-            && st.TotalFrames > 0)
+            && st.IsBufferUsable)
         {
             Seek(0.0);
             if (!st.IsPlaying)
@@ -605,7 +605,7 @@ public sealed partial class PreviewController : ObservableObject
     {
         if (!double.IsFinite(sec)) sec = 0.0;
         var st = PreviewAudioService.GetStatus();
-        if (st.TotalFrames == 0) return;
+        if (!st.IsBufferUsable) return;
         ulong frame = (ulong)Math.Clamp(sec * PreviewAudioService.DefaultSampleRate, 0, st.TotalFrames);
         PreviewAudioService.Seek(frame);
         var updated = PreviewAudioService.GetStatus();
@@ -625,14 +625,14 @@ public sealed partial class PreviewController : ObservableObject
             await SetSourceAsync(isSid: true, triggerRender: false);
 
         var st = PreviewAudioService.GetStatus();
-        if (_previewDirty || st.TotalFrames == 0 || PlayingTrackIndex is not null)
+        if (_previewDirty || !st.IsBufferUsable || PlayingTrackIndex is not null)
         {
             if (!await RenderAndLoadAsync(0.0, autoPlay: false))
                 return;
         }
 
         st = PreviewAudioService.GetStatus();
-        if (st.TotalFrames == 0 || _transportEpoch != transportEpochAtStart) return;
+        if (!st.IsBufferUsable || _transportEpoch != transportEpochAtStart) return;
 
         double totalSec = st.TotalFrames / (double)PreviewAudioService.DefaultSampleRate;
         double startSec = totalSec * idx / n;
@@ -1038,9 +1038,10 @@ public sealed partial class PreviewController : ObservableObject
 
     public async Task<bool> EnsureRenderedAsync()
     {
-        if (PreviewAudioService.GetStatus().TotalFrames == 0)
+        var st = PreviewAudioService.GetStatus();
+        if (!st.IsBufferUsable)
             await RenderAndLoadAsync(0.0, autoPlay: false);
-        return PreviewAudioService.GetStatus().TotalFrames > 0;
+        return PreviewAudioService.GetStatus().IsBufferUsable;
     }
 
     public async Task ExportWavAsync(string path)
@@ -1175,14 +1176,16 @@ public sealed partial class PreviewController : ObservableObject
     private void SyncDurationFromPreviewMeta()
     {
         var st = PreviewAudioService.GetStatus();
-        if (st.TotalFrames > 0)
+        if (st.IsBufferUsable)
         {
             DurationSec = st.TotalSec;
+            BufferedSec = st.BufferedSec;
             DurationText = FormatTime(st.TotalSec, true);
             return;
         }
         double metaSec = _session.HasActiveSong ? ResolveMetaDurationSec() : 0.0;
         DurationSec = metaSec;
+        BufferedSec = 0;
         DurationText = metaSec > 0 ? FormatTime(metaSec, true) : "00:00.00";
     }
 
@@ -1193,10 +1196,10 @@ public sealed partial class PreviewController : ObservableObject
         IsPlaying = st.IsPlaying;
         if (wasPlaying && !st.IsPlaying)
             FlushPendingLiveRecReRenderIfStopped();
-        if (st.TotalFrames > 0)
+        if (st.IsBufferUsable)
         {
             DurationSec = st.TotalSec;
-            BufferedSec = st.SampleRate > 0 ? PreviewAudioService.GetBufferedFrames() / (double)st.SampleRate : 0;
+            BufferedSec = st.BufferedSec;
             PositionSec = st.CurrentSec;
             TimeText = FormatTime(st.CurrentSec, true);
             DurationText = FormatTime(st.TotalSec, true);
