@@ -661,16 +661,28 @@ pub fn parse_sng(
 mod tests {
     use super::*;
 
-    fn build_minimal_sng(
-        magic: &[u8; 4],
-        title: &str,
+    struct MinimalSngSpec<'a> {
+        magic: &'a [u8; 4],
+        title: &'a str,
         num_subtunes: u8,
-        orders: &[&[u8]],
-        st_l: &[u8],
-        st_r: &[u8],
-        patterns: &[&[[u8; 4]]],
+        orders: &'a [&'a [u8]],
+        st_l: &'a [u8],
+        st_r: &'a [u8],
+        patterns: &'a [&'a [[u8; 4]]],
         footer: Option<(bool, u32, Option<u32>)>,
-    ) -> Vec<u8> {
+    }
+
+    fn build_minimal_sng(spec: MinimalSngSpec<'_>) -> Vec<u8> {
+        let MinimalSngSpec {
+            magic,
+            title,
+            num_subtunes,
+            orders,
+            st_l,
+            st_r,
+            patterns,
+            footer,
+        } = spec;
         let mut buf = Vec::new();
         let put_fixed = |out: &mut Vec<u8>, s: &str, n: usize| {
             let b = s.as_bytes();
@@ -695,9 +707,7 @@ mod tests {
         put_fixed(&mut buf, "Lead", 16);
 
         // wt, pt, ft empty; st custom
-        for _ in 0..3 {
-            buf.push(0);
-        }
+        buf.extend_from_slice(&[0; 3]);
         buf.push(st_l.len() as u8);
         buf.extend_from_slice(st_l);
         buf.extend_from_slice(st_r);
@@ -747,16 +757,16 @@ mod tests {
         // Order: repeat 2x, transpose +12, pat0, loop back to byte 0
         let ord0: [u8; 5] = [0xD1, 0xFC, 0x00, 0xFF, 0x00];
         let ord_rest: [u8; 3] = [0x00, 0xFF, 0x00];
-        let data = build_minimal_sng(
-            b"GTS3",
-            "Funk Test",
-            1,
-            &[&ord0, &ord_rest, &ord_rest],
-            &[6],
-            &[4],
-            &[&pat0],
-            None,
-        );
+        let data = build_minimal_sng(MinimalSngSpec {
+            magic: b"GTS3",
+            title: "Funk Test",
+            num_subtunes: 1,
+            orders: &[&ord0, &ord_rest, &ord_rest],
+            st_l: &[6],
+            st_r: &[4],
+            patterns: &[&pat0],
+            footer: None,
+        });
         let song = parse_sng(&data, 0, None, None).expect("GTS3 parse");
         assert_eq!(song.title, "Funk Test");
         assert_eq!(song.num_sids, 1);
@@ -777,35 +787,35 @@ mod tests {
         let ord_dummy: [u8; 3] = [0x01, 0xFF, 0x00];
 
         // 2-SID (footer says 6 ch, NTSC, 2x)
-        let data2 = build_minimal_sng(
-            b"GTS5",
-            "Dual",
-            1,
-            &[&ord, &ord, &ord, &ord, &ord, &ord],
-            &[],
-            &[],
-            &[&pat_note],
-            Some((true, 2, Some(6))),
-        );
+        let data2 = build_minimal_sng(MinimalSngSpec {
+            magic: b"GTS5",
+            title: "Dual",
+            num_subtunes: 1,
+            orders: &[&ord, &ord, &ord, &ord, &ord, &ord],
+            st_l: &[],
+            st_r: &[],
+            patterns: &[&pat_note],
+            footer: Some((true, 2, Some(6))),
+        });
         let s2 = parse_sng(&data2, 0, None, None).expect("2-SID parse");
         assert_eq!(s2.num_sids, 2);
         assert!(s2.is_ntsc);
         assert_eq!(s2.detected_multispeed, 2);
 
         // Paired 3-SID (2 physical 6-ch subtunes = 1 logical 9-ch subtune, orderlists 9..11 dummy empty)
-        let data3 = build_minimal_sng(
-            b"GTS5",
-            "Triple",
-            2,
-            &[
+        let data3 = build_minimal_sng(MinimalSngSpec {
+            magic: b"GTS5",
+            title: "Triple",
+            num_subtunes: 2,
+            orders: &[
                 &ord, &ord, &ord, &ord, &ord, &ord,
                 &ord, &ord, &ord, &ord_dummy, &ord_dummy, &ord_dummy,
             ],
-            &[],
-            &[],
-            &[&pat_note, &pat_empty],
-            Some((false, 1, None)),
-        );
+            st_l: &[],
+            st_r: &[],
+            patterns: &[&pat_note, &pat_empty],
+            footer: Some((false, 1, None)),
+        });
         let s3 = parse_sng(&data3, 0, None, None).expect("3-SID parse");
         assert_eq!(s3.num_sids, 3);
         assert_eq!(s3.subtune_count, 1);

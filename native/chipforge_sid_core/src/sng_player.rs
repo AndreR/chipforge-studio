@@ -768,8 +768,8 @@ impl SngPlayer {
         if let Some(core) = self.core.as_mut() {
             for (c_idx, chip) in core.chips.iter_mut().enumerate() {
                 let base = c_idx * 3;
-                for v in 0..3 {
-                    chip.channels[v].muted = (mask & (1 << (base + v))) != 0;
+                for (v, ch) in chip.channels.iter_mut().enumerate() {
+                    ch.muted = (mask & (1 << (base + v))) != 0;
                 }
             }
         }
@@ -892,10 +892,10 @@ impl SngPlayer {
 
                     let mv = core.chips[c_idx].master_vol as f32 / 15.0;
                     let v_base = c_idx * 3;
-                    for v in 0..3 {
+                    for (v, &sample) in vs.iter().enumerate() {
                         let gv = v_base + v;
                         if gv < MAX_VOICES {
-                            self.scope_rings[gv][sw] = vs[v] * mv;
+                            self.scope_rings[gv][sw] = sample * mv;
                         }
                     }
                 }
