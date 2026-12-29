@@ -1505,10 +1505,6 @@ fn extract_top2_non_octave_peaks(
     let fine_hi = (sr as f64 * 0.45).max(fine_lo * 2.0);
     let fine_log_span = (fine_hi / fine_lo).ln().max(1e-6);
 
-    let bin_center_hz = |bi: usize| -> f64 {
-        fine_lo * (fine_log_span * ((bi as f64 + 0.5) / 48.0)).exp()
-    };
-
     // Average normalized linear power in the native 48-bin log grid relative to each sample's f0
     let mut bin_pow = [0.0f64; 48];
     let mut f0_log_sum = 0.0f64;
@@ -1583,7 +1579,6 @@ fn extract_top2_non_octave_peaks(
     }
     peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    let _ = bin_center_hz;
     let (bi1, p1, st1, hz1) = peaks[0];
     let mut best_p2: Option<(f64, f64, f64)> = None;
     for &(bi2, p2, st2, hz2) in &peaks[1..] {

@@ -251,7 +251,7 @@ fn push_cross_sid_wave_cands(
     allow_ringmod_sync: bool,
     push_g: &mut impl FnMut(usize, SidGenome),
 ) {
-    let ms_scale = ms.max(1) as u8;
+    let ms_scale = if ms == 0 { 0.5f64 } else { ms.max(1) as f64 };
     let wn = (best_g.wt_len as usize).min(16);
 
     if wn > 1 {
@@ -300,7 +300,7 @@ fn push_cross_sid_wave_cands(
                 }
             } else if (1..=0x0F).contains(&wb) && nb == 0x80 {
                 for &dt in &[1u8, 2, 4] {
-                    let nd = (dt * ms_scale).clamp(1, 0x0F);
+                    let nd = ((dt as f64 * ms_scale).round() as i32).clamp(1, 0x0F) as u8;
                     if nd != wb {
                         let mut c = *best_g;
                         c.wt_wave[i] = nd;
@@ -386,7 +386,7 @@ fn push_cross_sid_wave_cands(
         }
         // Compact RingMod/Sync-free multi-row WT seeds for secondary Cross-SID layers
         if !allow_ringmod_sync {
-            let d1 = (2u8 * ms_scale).clamp(1, 0x0F);
+            let d1 = ((2.0 * ms_scale).round() as i32).clamp(1, 0x0F) as u8;
             let r_k = best_g.sr & 0x0F;
             let body_w = cur_w & !0x06;
             let multi_seeds: [&[(u8, u8)]; 4] = [

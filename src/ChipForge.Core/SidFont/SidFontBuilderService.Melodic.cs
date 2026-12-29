@@ -3166,8 +3166,9 @@ public sealed partial class SidFontBuilderService
 
         // 2b. Also refine the best realizable 2V/3V tier so multi-voice retrigger winners
         // are not stranded on weak 1V legato tiers.
-        var bestMvRetrig = sourceRetrigCell.Tiers
-            .Where(t => t.Voices >= 2 && t.Layers.Count > 0 && float.IsFinite(t.Loss) && t.Loss > 0f)
+        var bestMvRetrig = candidateTiers
+            .Where(t => t.Origin == SidFontTierOrigins.Inherited
+                && t.Voices >= 2 && t.Layers.Count > 0 && float.IsFinite(t.Loss) && t.Loss > 0f)
             .OrderBy(SidFontQualityGate.ComputeCompositeScore)
             .ThenBy(t => t.Loss)
             .FirstOrDefault();

@@ -25,7 +25,7 @@ fn has_active_mod_sweep(g: &SidGenome) -> bool {
 #[inline]
 fn sample_mod_sweep(rng: &mut SmallRng, g: &mut SidGenome, max_r: f32, multispeed: i32) {
     const MULTS: [f32; 6] = [0.50, 0.67, 0.75, 1.33, 1.50, 2.00];
-    let ms_scale = multispeed.max(1) as f64;
+    let ms_scale = if multispeed == 0 { 0.5f64 } else { multispeed.max(1) as f64 };
     let end_mult = MULTS[rng.random_range(0..MULTS.len())];
     g.mod_ratio_end = (g.ring_mod_ratio * end_mult).clamp(0.35, max_r.max(0.35));
     let base_ticks = rng.random_range(4i32..=20i32) as f64;
@@ -1622,8 +1622,8 @@ fn mutate_discover_winner(
             } else if g.mod_sweep_ticks > 0 && g.mod_ratio_end > 0.01 {
                 let end_mult = rng.random_range(0.80f32..=1.25f32);
                 g.mod_ratio_end = (g.mod_ratio_end * end_mult).clamp(0.35, 10.0);
-                let ms_scale = multispeed.max(1);
-                let dt = rng.random_range(-4i32..=4i32) * ms_scale;
+                let ms_scale = if multispeed == 0 { 0.5f64 } else { multispeed.max(1) as f64 };
+                let dt = (rng.random_range(-4i32..=4i32) as f64 * ms_scale).round() as i32;
                 g.mod_sweep_ticks = ((g.mod_sweep_ticks as i32) + dt).clamp(2, 64) as u8;
             } else {
                 sample_mod_sweep(rng, &mut g, 6.0, multispeed);

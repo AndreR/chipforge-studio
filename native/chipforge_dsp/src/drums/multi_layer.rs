@@ -2575,7 +2575,21 @@ fn ensure_drum_mod_bit(g: &mut SidGenome, fallback_mod_bit: u8) {
         }
     }
     if n > 0 {
-        g.wt_wave[0] = 0x11 | bit;
+        let mut out_w = Vec::with_capacity((n + 1).min(16));
+        let mut out_n = Vec::with_capacity((n + 1).min(16));
+        out_w.push(0x11 | bit);
+        out_n.push(0x00);
+        for i in 0..n.min(15) {
+            out_w.push(g.wt_wave[i]);
+            out_n.push(g.wt_note[i]);
+        }
+        let new_len = out_w.len();
+        g.wt_len = new_len as u8;
+        g.wt_wave[..new_len].copy_from_slice(&out_w);
+        g.wt_note[..new_len].copy_from_slice(&out_n);
+        if g.wt_loop >= 0 {
+            g.wt_loop = ((g.wt_loop as usize) + 1).min(new_len - 1) as i8;
+        }
     } else {
         g.wt_len = 1;
         g.wt_wave[0] = 0x11 | bit;
@@ -3233,7 +3247,11 @@ fn optimize_drum_same_chip_3v_with_feat(
                     if wn > 0 && (0x10..0xF0).contains(&nxt_g0.wt_wave[0]) {
                         nxt_g0.wt_wave[0] = w;
                     }
-                } else if (nxt_g0.wt_len as usize) > 0 && nxt_g0.wt_note[0] >= 0x80 {
+                } else if (nxt_g0.wt_len as usize) > 0
+                    && (0x10..0xF0).contains(&nxt_g0.wt_wave[0])
+                    && (nxt_g0.wt_wave[0] & 0xF0) != 0x80
+                    && nxt_g0.wt_note[0] >= 0x80
+                {
                     let p = ((nxt_g0.wt_note[0] & 0x7F) as i32 + rng.random_range(-4..=4)).clamp(12, 95) as u8;
                     nxt_g0.wt_note[0] = 0x80 | p;
                 }

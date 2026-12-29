@@ -1452,7 +1452,7 @@ struct DrumCentroidFlatnessProfile {
 }
 
 /// Computes exact GT2 portamento rows `(wave, note_byte), (0xF1/0xF2, speed), [delay...], (0xF1, 0x00)`
-/// derived from `sid_model/gt2_stepper.rs` physics (`PAL_SID_FREQ_SCALE` & `delay + 2` tick count).
+/// derived from `sid_model/gt2_stepper.rs` physics (`PAL_SID_FREQ_SCALE` & `d + 1` tick count).
 fn compute_drum_gt2_porta_rows(
     wave: u8,
     note_byte: u8,

@@ -1968,7 +1968,7 @@ fn push_pair_rm_cands(best_g: &SidGenome, check_all_rows: bool, ms: i32, out: &m
         c_off.mod_sweep_ticks = 0;
         out.push(c_off);
     } else {
-        let ms_scale = ms.max(1) as f64;
+        let ms_scale = if ms == 0 { 0.5f64 } else { ms.max(1) as f64 };
         for &(end_mult, ticks) in &[(0.75f32, 10u8), (1.33f32, 10u8)] {
             let mut c = *best_g;
             c.mod_ratio_end = (best_g.ring_mod_ratio * end_mult).clamp(0.35, 6.0);
@@ -2304,7 +2304,7 @@ pub(super) fn polish_filtered_pair(
     eval_g_cands(r_cands, &best_f, &mut best_g, &mut best_l, gf_cache);
 
     let mut rm_cands = Vec::new();
-    push_pair_rm_cands(&best_g, false, ms, &mut rm_cands);
+    push_pair_rm_cands(&best_g, true, ms, &mut rm_cands);
     eval_g_cands(rm_cands, &best_f, &mut best_g, &mut best_l, gf_cache);
 
     if genome_uses_pulse(&best_g) {

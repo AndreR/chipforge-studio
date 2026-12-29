@@ -317,36 +317,78 @@ fn cross_layers_cache_key<const K: usize>(layers: &[CrossSidLayerSpec; K]) -> u6
         *h ^= b as u64;
         *h = h.wrapping_mul(0x0100_0000_01B3);
     };
-    for l in layers {
-        let wn = (l.genome.wt_len as usize).min(16);
-        let pn = (l.genome.pt_len as usize).min(16);
-        for &b in &[
-            l.genome.ad,
-            l.genome.sr,
-            l.genome.gatetimer,
-            l.genome.firstwave,
-            l.genome.wt_len,
-            l.genome.wt_loop as u8,
-            (l.genome.pt_init & 0xFF) as u8,
-            (l.genome.pt_init >> 8) as u8,
-            l.genome.pt_len,
-            l.genome.pt_loop as u8,
-            l.filter.filt_enabled,
-            l.filter.filt_mode,
-            l.filter.filt_cutoff,
-            l.filter.filt_res,
-            l.vol,
-            (l.detune_cents * 10.0).round() as i32 as u8,
-        ] {
-            mix(&mut h, b);
+    let mix_slice = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            mix(h, b);
         }
+    };
+    for l in layers {
+        let g = &l.genome;
+        let f = &l.filter;
+        let wn = (g.wt_len as usize).min(16);
+        let pn = (g.pt_len as usize).min(16);
+        let fn_ = (f.ft_len as usize).min(16);
+        let detune_q = (l.detune_cents * 10.0).round() as i32;
+        let rm_q = (g.ring_mod_ratio * 1000.0).round() as i32;
+        let rm_end_q = (g.mod_ratio_end * 1000.0).round() as i32;
+        mix_slice(
+            &mut h,
+            &[
+                g.ad,
+                g.sr,
+                g.gatetimer,
+                g.firstwave,
+                g.wt_len,
+                g.wt_loop as u8,
+                (g.pt_init & 0xFF) as u8,
+                (g.pt_init >> 8) as u8,
+                g.pt_len,
+                g.pt_loop as u8,
+                g.pt_att_ticks,
+                (g.pt_att_delta as i32 & 0xFF) as u8,
+                ((g.pt_att_delta as i32 >> 8) & 0xFF) as u8,
+                g.pt_lfo_ticks,
+                (g.pt_lfo_speed as i32 & 0xFF) as u8,
+                ((g.pt_lfo_speed as i32 >> 8) & 0xFF) as u8,
+                g.mod_sweep_ticks,
+                g.has_vib,
+                g.vibdelay,
+                g.vib_cmp,
+                g.vib_shift,
+                f.filt_enabled,
+                f.filt_mode,
+                f.filt_cutoff,
+                f.filt_res,
+                f.filt_voice_mask,
+                f.ft_len,
+                f.ft_loop as u8,
+                f.filt_env_start,
+                f.filt_env_ticks,
+                f.filt_env_step as u8,
+                f.filt_env_delta as u8,
+                f.filt_lfo_ticks,
+                f.filt_lfo_speed,
+                f.filt_stage2_delay,
+                f.filt_stage2_mode,
+                f.filt_stage2_cutoff,
+                f.filt_stage2_res_mask,
+                l.vol,
+            ],
+        );
+        mix_slice(&mut h, &detune_q.to_le_bytes());
+        mix_slice(&mut h, &rm_q.to_le_bytes());
+        mix_slice(&mut h, &rm_end_q.to_le_bytes());
         for i in 0..wn {
-            mix(&mut h, l.genome.wt_wave[i]);
-            mix(&mut h, l.genome.wt_note[i]);
+            mix(&mut h, g.wt_wave[i]);
+            mix(&mut h, g.wt_note[i]);
         }
         for i in 0..pn {
-            mix(&mut h, l.genome.pt_l[i]);
-            mix(&mut h, l.genome.pt_r[i]);
+            mix(&mut h, g.pt_l[i]);
+            mix(&mut h, g.pt_r[i]);
+        }
+        for i in 0..fn_ {
+            mix(&mut h, f.ft_l[i]);
+            mix(&mut h, f.ft_r[i]);
         }
     }
     h

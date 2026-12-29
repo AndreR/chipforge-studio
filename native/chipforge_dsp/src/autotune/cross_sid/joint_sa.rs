@@ -147,7 +147,7 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
             // Secondary Cross-SID layers allocate 1 voice on SID 2/3 (no dedicated Voice-3 modulator),
             // so keep secondary waveforms RingMod/Sync-free to match final export invariants.
             let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x81];
-            let ms_scale = ms.max(1) as u8;
+            let ms_scale = if ms == 0 { 0.5f64 } else { ms.max(1) as f64 };
             let wn = (cand.genome.wt_len as usize).min(16);
             let mut first_active = 0usize;
             while first_active + 1 < wn
@@ -188,7 +188,7 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
                         cand.genome.wt_note[idx] = [0x00u8, 0x80 | 48, 0x80 | 58, 0x80 | 68][rng.random_range(0..4)];
                     }
                 } else if (1..=0x0F).contains(&wb) && cand.genome.wt_note[idx] == 0x80 {
-                    cand.genome.wt_wave[idx] = (rng.random_range(1u8..=6u8) * ms_scale).clamp(1, 0x0F);
+                    cand.genome.wt_wave[idx] = ((rng.random_range(1u8..=6u8) as f64 * ms_scale).round() as i32).clamp(1, 0x0F) as u8;
                 } else if wb == 0xF6 {
                     let s_low = rng.random_range(0u8..=8u8);
                     let r_k = cand.genome.sr & 0x0F;
@@ -216,7 +216,7 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
                 let mut prefix: Vec<(u8, u8)> = (0..first_active)
                     .map(|i| (cand.genome.wt_wave[i], cand.genome.wt_note[i]))
                     .collect();
-                let d_ticks = (rng.random_range(1u8..=3u8) * ms_scale).clamp(1, 0x0F);
+                let d_ticks = ((rng.random_range(1u8..=3u8) as f64 * ms_scale).round() as i32).clamp(1, 0x0F) as u8;
                 match rng.random_range(0..10u8) {
                     0 | 1 => {
                         // Multi-row WT with 0xF6 decay knee on Layer 2/3
@@ -234,14 +234,15 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
                     3 => {
                         // Bright transient wave -> delay -> softer body wave
                         let atk_w = waves[rng.random_range(0..7)];
-                        prefix.extend_from_slice(&[(atk_w, n_off), (d_ticks, 0x80), (w, n_off)]);
+                        let atk_n = if w == 0x81 { 0x00 } else { n_off };
+                        prefix.extend_from_slice(&[(atk_w, atk_n), (d_ticks, 0x80), (w, n_off)]);
                     }
                     _ => {
                         prefix.push((w, n_off));
                     }
                 }
                 set_wt_rows_with_loop(&mut cand.genome, &prefix, -1);
-                if prefix.last().is_some_and(|&(lw, _)| lw == 0x81) {
+                if w == 0x81 {
                     clear_vibrato(&mut cand.genome);
                 } else if cur_layers[0].genome.has_vib != 0
                     && orig.genome.has_vib == cur_layers[0].genome.has_vib
