@@ -422,8 +422,22 @@ canvas.scope.tube {
 @media (min-width: 981px) {
   section.live { height: 100%; min-height: 580px; }
   .chip-row { flex: none; }
-  .voice-stage { flex: 3 1 0; display: flex; flex-direction: column; min-height: 0; padding-right: 11px; }
+  .voice-stage { flex: 3 1 0; display: flex; flex-direction: column; min-height: 0; }
   .voice-grid { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  section.live[data-chips="2"] .chip-row,
+  section.live[data-chips="3"] .chip-row,
+  section.live[data-chips="2"] .voice-stage,
+  section.live[data-chips="3"] .voice-stage,
+  section.live[data-chips="2"] .bus-grid,
+  section.live[data-chips="3"] .bus-grid {
+    padding-right: 11px;
+  }
+  section.live[data-chips="2"] .chip-row,
+  section.live[data-chips="3"] .chip-row,
+  section.live[data-chips="2"] .bus-grid,
+  section.live[data-chips="3"] .bus-grid {
+    column-gap: 13px;
+  }
   section.live[data-chips="2"] .voice-grid,
   section.live[data-chips="3"] .voice-grid {
     grid-template-columns: repeat(var(--chips, 3), minmax(0, 1fr));
