@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
@@ -239,7 +238,7 @@ public static class AudioJudgeSliceService
                 isLinearMidFreq: useLinMid,
                 markers: markers);
 
-            WriteMonoPcm16Wav(wavPath, ProbeSampleRate, probeWav24k);
+            WavCodec.WriteMonoPcm16(wavPath, ProbeSampleRate, probeWav24k);
         }
 
         var (text, emitted) = FormatDeltaCompressed(mode, sourceName, startSec, endSec, targetVoice, frames, momentumLines, pngPath, wavPath);
@@ -324,42 +323,6 @@ public static class AudioJudgeSliceService
         }
 
         return (sb.ToString(), emitted);
-    }
-
-    private static void WriteMonoPcm16Wav(string path, uint sampleRate, ReadOnlySpan<float> samples)
-    {
-        int dataBytes = samples.Length * 2;
-        using var fs = File.Create(path);
-        Span<byte> hdr = stackalloc byte[44];
-        "RIFF"u8.CopyTo(hdr[0..4]);
-        BinaryPrimitives.WriteInt32LittleEndian(hdr[4..8], 36 + dataBytes);
-        "WAVE"u8.CopyTo(hdr[8..12]);
-        "fmt "u8.CopyTo(hdr[12..16]);
-        BinaryPrimitives.WriteInt32LittleEndian(hdr[16..20], 16);
-        BinaryPrimitives.WriteInt16LittleEndian(hdr[20..22], 1); // PCM
-        BinaryPrimitives.WriteInt16LittleEndian(hdr[22..24], 1); // mono
-        BinaryPrimitives.WriteUInt32LittleEndian(hdr[24..28], sampleRate);
-        BinaryPrimitives.WriteUInt32LittleEndian(hdr[28..32], sampleRate * 2);
-        BinaryPrimitives.WriteInt16LittleEndian(hdr[32..34], 2);
-        BinaryPrimitives.WriteInt16LittleEndian(hdr[34..36], 16);
-        "data"u8.CopyTo(hdr[36..40]);
-        BinaryPrimitives.WriteInt32LittleEndian(hdr[40..44], dataBytes);
-        fs.Write(hdr);
-
-        byte[] buf = new byte[Math.Min(dataBytes, 16384)];
-        int offset = 0;
-        while (offset < samples.Length)
-        {
-            int count = Math.Min(samples.Length - offset, buf.Length / 2);
-            for (int i = 0; i < count; i++)
-            {
-                float s = Math.Clamp(samples[offset + i], -1.0f, 1.0f);
-                short pcm = (short)Math.Round(s * 32767.0f);
-                BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(i * 2, 2), pcm);
-            }
-            fs.Write(buf, 0, count * 2);
-            offset += count;
-        }
     }
 
     private static string SanitizeTag(string tag)

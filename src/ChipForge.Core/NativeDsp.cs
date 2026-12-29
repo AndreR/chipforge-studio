@@ -1083,6 +1083,51 @@ public static unsafe partial class NativeDsp
         nuint outLen);
 
     /// <summary>
+    /// Renders a normalized SF2 probe for the given GM program(s), MIDI pitch, gate/total durations, and velocity.
+    /// </summary>
+    public static float[] RenderSf2Probe(
+        string sf2,
+        int[] progs,
+        int pitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        bool isPerc,
+        int velocity = 96)
+    {
+        if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
+            throw new FileNotFoundException($"SoundFont file not found: '{sf2}'", sf2);
+
+        int[] safeProgs = progs.Length > 0 ? progs : [0];
+        nuint numProgs = (nuint)progs.Length;
+        byte percFlag = isPerc ? (byte)1 : (byte)0;
+        byte velClamped = (byte)Math.Clamp(velocity, 1, 127);
+
+        int estCap = Math.Max(256, (int)Math.Ceiling(Math.Max(totalSec, gateSec) * sampleRate) + 128);
+        var buf = new float[estCap];
+        fixed (int* pProgs = safeProgs)
+        {
+            nuint written;
+            fixed (float* pBuf = buf)
+            {
+                written = chipforge_render_sf2_probe_vel(
+                    sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf, (nuint)buf.Length);
+            }
+            if (written > (nuint)buf.Length)
+            {
+                buf = new float[(int)written];
+                fixed (float* pBuf2 = buf)
+                {
+                    written = chipforge_render_sf2_probe_vel(
+                        sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf2, (nuint)buf.Length);
+                }
+            }
+            int actual = Math.Clamp((int)written, 0, buf.Length);
+            return actual == buf.Length ? buf : buf[..actual];
+        }
+    }
+
+    /// <summary>
     /// Renders an unnormalized SF2 probe with explicit velocity, CC7, and CC11 so song-level
     /// loudness calibration sees real SoundFont preset gain + MIDI channel volume/expression.
     /// Returns an empty array if native DSP or SF2 is unavailable.
