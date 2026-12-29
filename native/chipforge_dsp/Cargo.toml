@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 embed_cuda_ptx = []
 
 [dependencies]
+chipforge_sid_core = { path = "../chipforge_sid_core" }
 rayon = "1.12"
 realfft = "3.5"
 rand = "0.10"

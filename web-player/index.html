@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ChipForge .sng Web Player — C64 Multi-SID reSID-fp</title>
+  <meta name="description" content="Standalone zero-install C64 Multi-SID &amp; GoatTracker 2 (.sng) player powered by Rust reSID-fp WebAssembly + AudioWorklet. Runs 100% locally in your browser.">
+  <meta name="theme-color" content="#0C0E11">
+  <link rel="icon" type="image/png" sizes="24x24" href="../assets/chipforge_icon_24.png">
+  <link rel="icon" type="image/png" sizes="256x256" href="../assets/chipforge_icon.png">
+  <link rel="apple-touch-icon" sizes="256x256" href="../assets/chipforge_icon.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="studio-header">
+    <div class="container header-inner">
+      <a class="brand" href="../">
+        <img src="../assets/chipforge_icon_24.png" width="24" height="24" alt="ChipForge Studio">
+        <span>ChipForge <span class="brand-sub">.sng Player</span></span>
+      </a>
+      <div class="header-actions">
+        <span class="spec-chip" id="engine-status">WASM loading…</span>
+        <a class="btn-graphite sm" href="../">Studio</a>
+        <a class="btn-graphite sm" href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-top">Feedback</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container player-main">
+    <section class="vfd-deck" aria-label="VFD player display">
+      <div class="vfd-glass">
+        <div class="vfd-top-row">
+          <canvas id="vfd-title-canvas" class="vfd-canvas" width="760" height="64" aria-label="Song title 14-segment VFD display"></canvas>
+          <div class="vfd-time mono" id="vfd-time">00:00 / 00:00</div>
+        </div>
+        <div class="vfd-meta-row mono">
+          <span id="song-author">LOAD A .SNG OR PLAY DEMO</span>
+          <span id="song-hw-badge">1 SID · PAL · 1x · ROW 000/000</span>
+        </div>
+      </div>
+
+      <div class="seek-row">
+        <input id="seek-slider" type="range" min="0" max="1" step="1" value="0" aria-label="Seek row">
+        <div class="seek-labels mono">
+          <span id="loop-range-label">LOOP: FULL</span>
+          <span id="row-counter">ROW 000 / 000</span>
+        </div>
+      </div>
+
+      <div class="transport-bar">
+        <button id="btn-play" class="btn-amber lg" type="button" disabled>
+          <span id="btn-play-label">Play</span>
+        </button>
+        <button id="btn-restart" class="btn-graphite" type="button" disabled>Restart</button>
+        <button id="btn-loop" class="btn-chip active" type="button" aria-pressed="true">Loop</button>
+        <button id="btn-loop-a" class="btn-chip" type="button" title="Set loop start A">A</button>
+        <button id="btn-loop-b" class="btn-chip" type="button" title="Set loop end B">B</button>
+        <button id="btn-loop-clr" class="btn-chip" type="button" title="Reset A-B loop">CLR</button>
+        <label class="btn-graphite file-btn" for="sng-file-input">
+          Open .sng
+          <input id="sng-file-input" type="file" accept=".sng" hidden>
+        </label>
+        <button id="btn-demo" class="btn-graphite" type="button">Demo</button>
+      </div>
+    </section>
+
+    <div id="drop-zone" class="drop-zone" role="region" aria-label="Drop .sng file">
+      Drop any GoatTracker 2 / GTUltra <code>.sng</code> file here (1–3 SID, GTS3–GTS5) — processed 100% locally in your browser.
+    </div>
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+    <section class="panel" aria-label="Hardware and playback controls">
+      <div class="panel-head">
+        <h2>SID Hardware &amp; Voices</h2>
+        <span class="mono muted" id="song-copyright"></span>
+      </div>
+
+      <div class="controls-grid">
+        <div class="ctrl-group">
+          <span class="ctrl-label">Subtune</span>
+          <select id="sel-subtune" class="ctrl-select" disabled>
+            <option value="0">1 / 1</option>
+          </select>
+        </div>
+
+        <div class="ctrl-group">
+          <span class="ctrl-label">Clock</span>
+          <div class="seg-group" role="group" aria-label="Video standard">
+            <button id="btn-pal" class="seg-btn active" type="button">PAL</button>
+            <button id="btn-ntsc" class="seg-btn" type="button">NTSC</button>
+          </div>
+        </div>
+
+        <div class="ctrl-group">
+          <span class="ctrl-label">Speed</span>
+          <select id="sel-ms" class="ctrl-select">
+            <option value="-1">Auto</option>
+            <option value="0">0.5x</option>
+            <option value="1">1x</option>
+            <option value="2">2x</option>
+            <option value="3">3x</option>
+            <option value="4">4x</option>
+          </select>
+        </div>
+
+        <div class="ctrl-group">
+          <span class="ctrl-label">Stereo</span>
+          <select id="sel-stereo" class="ctrl-select">
+            <option value="2" selected>Headphone</option>
+            <option value="1">Hard L/R</option>
+            <option value="0">Mono</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="chip-controls" class="chip-strip"></div>
+      <div id="voice-grid" class="voice-grid"></div>
+    </section>
+
+    <section class="panel" aria-label="Live SID registers">
+      <div class="panel-head">
+        <h2>Live SID Registers ($D400–$D418)</h2>
+        <span class="mono muted">30 Hz snapshot</span>
+      </div>
+      <div id="regs-grid" class="regs-grid mono"></div>
+    </section>
+  </main>
+
+  <footer class="player-footer container">
+    <p>
+      Powered by ChipForge Studio’s MIT-licensed Rust <code>reSID-fp</code> engine in WebAssembly.
+      Files are processed <strong>100% locally</strong> and never uploaded.
+    </p>
+    <p class="footer-links">
+      <a href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <span>·</span>
+      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer">Want an offline Android app or .sid support? Leave feedback</a>
+    </p>
+    <p class="muted tiny" id="metrics-note" hidden>
+      Cookieless visit counter enabled (no cookies, no filenames or song data sent).
+    </p>
+  </footer>
+
+  <!-- Optional privacy-friendly GoatCounter analytics: set data-goatcounter URL in Pages deploy to enable -->
+  <script id="goatcounter-cfg" type="application/json">{"endpoint":""}</script>
+  <script type="module" src="./player.js"></script>
+</body>
+</html>

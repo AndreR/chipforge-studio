@@ -1,0 +1,75 @@
+name: Deploy GitHub Pages & Web Player
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'docs/**'
+      - 'web-player/**'
+      - 'native/chipforge_sid_core/**'
+      - 'native/chipforge_sng_wasm/**'
+      - 'src/ChipForge.Gui/Examples/chiptune_march.sng'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust with wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo registry & WASM build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/chipforge_sng_wasm -> target
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Test chipforge_sid_core
+        run: cargo test --manifest-path native/chipforge_sid_core/Cargo.toml --release
+
+      - name: Build chipforge_sng_wasm (release)
+        run: wasm-pack build native/chipforge_sng_wasm --target web --release
+
+      - name: Stage _site artifact
+        run: |
+          rm -rf _site
+          mkdir -p _site/player/pkg _site/player/demos
+          cp -r docs/. _site/
+          cp -r web-player/. _site/player/
+          cp native/chipforge_sng_wasm/pkg/chipforge_sng_wasm.js _site/player/pkg/
+          cp native/chipforge_sng_wasm/pkg/chipforge_sng_wasm_bg.wasm _site/player/pkg/
+          cp src/ChipForge.Gui/Examples/chiptune_march.sng _site/player/demos/
+          ls -lh _site/player/pkg/chipforge_sng_wasm_bg.wasm
+          gzip -c _site/player/pkg/chipforge_sng_wasm_bg.wasm | wc -c | awk '{print "gzipped wasm bytes:", $1}'
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

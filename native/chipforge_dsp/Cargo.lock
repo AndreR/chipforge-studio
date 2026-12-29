@@ -81,12 +81,17 @@ dependencies = [
 name = "chipforge_dsp"
 version = "0.2.1"
 dependencies = [
+ "chipforge_sid_core",
  "cpal",
  "rand",
  "rayon",
  "realfft",
  "rustysynth",
 ]
+
+[[package]]
+name = "chipforge_sid_core"
+version = "0.2.1"
 
 [[package]]
 name = "coreaudio-rs"

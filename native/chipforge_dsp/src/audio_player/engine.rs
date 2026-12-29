@@ -9,7 +9,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-pub const NTSC_FPS: f64 = 1_022_727.0 / 17_095.0;
+pub use chipforge_sid_core::gt2_tables::NTSC_FPS;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -316,44 +316,9 @@ pub fn set_vice_stereo_mode(mode: u8) {
     VICE_STEREO_MODE.store(mode, Ordering::SeqCst);
 }
 
-/// Safe 1-SID linear chip gain targeting <= -0.5 dBTP with zero clipping even on resonant 3-voice chords.
-pub(crate) const BASE_1SID_SAFE_SCALE: f32 = 0.21;
-
-/// Maximum summed stereo bus gain (L or R) across `n_sids` chips for the given `stereo_mode`.
-#[inline]
-pub(crate) fn max_bus_gain(n_sids: usize, stereo_mode: u8) -> f32 {
-    let chips = n_sids.max(1);
-    let (mut sum_l, mut sum_r) = (0.0_f32, 0.0_f32);
-    for c in 0..chips {
-        let (gl, gr) = vice_chip_gains(c * 3, stereo_mode);
-        sum_l += gl;
-        sum_r += gr;
-    }
-    sum_l.max(sum_r).max(1e-3)
-}
-
-/// Static, pumping-free per-chip scale giving identical peak headroom across 1/2/3-SID and stereo modes.
-#[inline]
-pub(crate) fn compute_chip_scale(n_sids: usize, stereo_mode: u8) -> f32 {
-    BASE_1SID_SAFE_SCALE / max_bus_gain(n_sids, stereo_mode)
-}
-
-#[inline]
-pub(crate) fn vice_chip_gains(voice_idx: usize, stereo_mode: u8) -> (f32, f32) {
-    match stereo_mode {
-        1 => match voice_idx / 3 {
-            0 => (1.0, 0.0), // SID 1 ($D400): 100% Left, 0% Right (VICE c64sound.c)
-            1 => (0.0, 1.0), // SID 2 ($D420): 0% Left, 100% Right (VICE c64sound.c)
-            _ => (1.0, 1.0), // SID 3 ($D440): 100% Left, 100% Right (VICE c64sound.c)
-        },
-        2 => match voice_idx / 3 {
-            0 => (0.85, 0.25), // SID 1: Headphone Left with gentle crossfeed
-            1 => (0.25, 0.85), // SID 2: Headphone Right with gentle crossfeed
-            _ => (0.80, 0.80), // SID 3: Headphone Center
-        },
-        _ => (1.0, 1.0),
-    }
-}
+#[cfg(test)]
+pub(crate) use chipforge_sid_core::sng_types::BASE_1SID_SAFE_SCALE;
+pub(crate) use chipforge_sid_core::sng_types::{compute_chip_scale, vice_chip_gains};
 
 fn normalize_stereo_peak(pcm: &mut [f32], target_peak: f32) {
     let peak = pcm.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);

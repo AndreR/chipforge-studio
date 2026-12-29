@@ -7,7 +7,7 @@ pub mod ffi;
 pub mod live_synth;
 pub mod loss;
 pub mod nn_seed;
-pub mod resid_fp;
+pub use chipforge_sid_core::resid_fp;
 pub mod sf2_synth;
 pub mod shared_opt;
 pub mod sid_model;
