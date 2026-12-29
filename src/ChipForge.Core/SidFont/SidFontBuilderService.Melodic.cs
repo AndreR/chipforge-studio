@@ -2877,6 +2877,11 @@ public sealed partial class SidFontBuilderService
         for (int i = 0; i < shortlist.Count && i < 4; i++)
         {
             var (tk, _, curL) = shortlist[i];
+            if (SidFontCellKey.TryParse(tk, out _, out string candDur, out _, out _)
+                && SidFontTier.IsCrossDurationLeakUnsafe(item.Dur, candDur, candidateTier))
+            {
+                continue;
+            }
             var ct = ceByRetrig[tk];
             float exactLoss = EvalMelodicTierLossEx(
                 ct.Refs, ct.Samples, candidateTier,
@@ -2995,6 +3000,7 @@ public sealed partial class SidFontBuilderService
                 return false;
             aliasMap?.Remove(winKey);
             if (aliasMap is not null && item.ExistingAlias is not null
+                && !SidFontTier.IsCrossDurationLeakUnsafe(wDur, item.Dur, placedTier)
                 && aliasMap.TryGetValue(item.CellKey, out var curSelfAlias) && !curSelfAlias.IsSilentProbe
                 && placedMatrix.TryGetValue(item.CellKey, out float selfMat) && float.IsFinite(selfMat) && selfMat > 0f
                 && (!curSelfAlias.EvalLoss.HasValue || selfMat < curSelfAlias.EvalLoss.Value - 1e-4f))

@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Rust with wasm32 target
         uses: dtolnay/rust-toolchain@stable
@@ -60,7 +60,7 @@ jobs:
           gzip -c _site/player/pkg/chipforge_sng_wasm_bg.wasm | wc -c | awk '{print "gzipped wasm bytes:", $1}'
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
@@ -76,4 +76,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

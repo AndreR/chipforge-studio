@@ -157,14 +157,32 @@ public static partial class Stage3Fx
         return new FtProgInfo(mode, resMask, cutoff, steadyCutoff, contPtr);
     }
 
-    private static void ClearOrphanSubLayerRow(TrackerRow[] col, int rowIdx)
+    private static bool HasOpenNoteBefore(TrackerRow[] col, int rowIdx)
+    {
+        for (int r = rowIdx - 1; r >= 0; r--)
+        {
+            byte note = col[r].Note;
+            if (note == Gt2Constants.NoteKeyOff)
+                return false;
+            if ((note >= Gt2Constants.NoteMin && note <= Gt2Constants.NoteMax) || note == Gt2Constants.NoteKeyOn)
+                return true;
+        }
+        return false;
+    }
+
+    private static void ClearOrphanSubLayerRow(TrackerRow[] col, int rowIdx, bool preserveGateOff = false)
     {
         var cur = col[rowIdx];
+        byte replacementNote = preserveGateOff
+            && (cur.Note is (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) or Gt2Constants.NoteKeyOn or Gt2Constants.NoteKeyOff)
+            && HasOpenNoteBefore(col, rowIdx)
+            ? Gt2Constants.NoteKeyOff
+            : Gt2Constants.NoteRest;
         if (cur.Cmd == Gt2Constants.CmdSetFilterPtr)
         {
             col[rowIdx] = new TrackerRow
             {
-                Note = Gt2Constants.NoteRest,
+                Note = replacementNote,
                 Inst = 0,
                 Cmd = cur.Cmd,
                 Data = cur.Data,
@@ -172,7 +190,7 @@ public static partial class Stage3Fx
         }
         else
         {
-            col[rowIdx] = new TrackerRow { Note = Gt2Constants.NoteRest };
+            col[rowIdx] = new TrackerRow { Note = replacementNote };
         }
     }
 
@@ -431,7 +449,7 @@ public static partial class Stage3Fx
                     continue;
             }
 
-            ClearOrphanSubLayerRow(chRows[oc], rStart);
+            ClearOrphanSubLayerRow(chRows[oc], rStart, preserveGateOff: true);
             if (chActiveEv is not null && oc < chActiveEv.Length)
                 chActiveEv[oc][rStart] = null;
             for (int rr = rStart + 1; rr < totalRows; rr++)

@@ -911,21 +911,35 @@ public static class SidFontArchive
         float minLoss = waveformValid.Min(t => t.Loss);
         float minScore = waveformValid.Min(SidFontQualityGate.ComputeCompositeScore);
 
-        // Drop tiers with a measured critical quality defect only when at least one clean, non-catastrophic
-        // (or unprofiled non-catastrophic) tier exists, preventing broken high-loss patches (loss 10..133)
-        // from locking out dramatically cleaner candidates.
+        // Drop tiers with a measured critical quality defect only when a clean, non-catastrophic
+        // tier exists in the same or lower (ChipCount, Voices) resource class — unless the defective
+        // tier is itself catastrophic relative to a viable clean tier in the cell. Higher-voice or
+        // multi-SID tiers must never lock out the cell's only viable 1V/1-chip fallback (Issue #94).
         static bool IsQualityDefective(SidFontTier t) =>
             SidFontQualityGate.HasTierQualityOrVibratoDefect(t);
         bool IsViableCleanTier(SidFontTier t) =>
             !IsQualityDefective(t) && !SidFontQualityGate.IsCatastrophicRelativeTo(t, minLoss, minScore);
-        bool hasQualityCleanTier = waveformValid.Any(IsViableCleanTier);
-        IEnumerable<SidFontTier> validCandidates = hasQualityCleanTier
-            ? waveformValid.Where(t => !IsQualityDefective(t))
-            : waveformValid;
+
+        var candidateEntries = waveformValid
+            .Select(c => new TierCandidate(c, GetCost(c), BuildLayerSignature(c)))
+            .ToList();
+        var viableCleanCosts = candidateEntries
+            .Where(c => IsViableCleanTier(c.Tier))
+            .Select(c => c.Cost)
+            .ToList();
+        bool hasAnyViableCleanTier = viableCleanCosts.Count > 0;
+        bool HasCleanInSameOrLowerBudget(TierCostKey cost) =>
+            viableCleanCosts.Any(cc => cc.ChipCount <= cost.ChipCount && cc.Voices <= cost.Voices);
+
+        var validCandidates = candidateEntries
+            .Where(c =>
+                !IsQualityDefective(c.Tier)
+                || (!HasCleanInSameOrLowerBudget(c.Cost)
+                    && !(hasAnyViableCleanTier && SidFontQualityGate.IsCatastrophicRelativeTo(c.Tier, minLoss, minScore))))
+            .ToList();
 
         // 1. Keep at most one tier per Kind: lowest composite quality score first, tie-breaking by lower WtRows/Voices.
         var bestByKind = validCandidates
-            .Select(c => new TierCandidate(c, GetCost(c), BuildLayerSignature(c)))
             .GroupBy(c => c.Tier.Kind ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .Select(g => g
                 .OrderBy(c => SidFontQualityGate.ComputeCompositeScore(c.Tier))
