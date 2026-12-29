@@ -188,6 +188,35 @@ public sealed record SidFontTierDiff(
     float? AfterLoss,
     string Action);
 
+public enum SidFontMutationReason
+{
+    Custom = 0,
+    SilentSf2Probe,
+    MvNotNeeded,
+    NoValidCandidate,
+    AliasKept,
+    AliasBrokenToOwnCell,
+    CellBuilt,
+    CellBestImproved,
+    TierImproved,
+    NoImprovement,
+    DrumNoValidCandidate,
+    DrumBuilt,
+    DrumBestImproved,
+    DrumTierImproved,
+    DrumUnchanged,
+    SustainedAlias,
+    VelocityAlias,
+    CrossCellAlias,
+    CrossEvalRelocation,
+    CrossEvalFullAlias,
+    CrossEvalTierSplit,
+    CrossEvalAliasFilled,
+    CrossEvalAliasRedirected,
+    CrossEntryInherited,
+    CrossEntryPromotedFromAlias,
+}
+
 public sealed record SidFontMutationEvent(
     DateTime TimestampUtc,
     string EntryId,
@@ -199,7 +228,9 @@ public sealed record SidFontMutationEvent(
     float? AfterLoss,
     string Summary,
     IReadOnlyList<SidFontTierDiff> TierDiffs,
-    int WorkerId = -1);
+    int WorkerId = -1,
+    SidFontMutationReason Reason = SidFontMutationReason.Custom,
+    string? Detail = null);
 
 public sealed record SidFontBuildSummary(
     string OutputPath,
@@ -443,7 +474,6 @@ public sealed partial class SidFontBuilderService : IDisposable
 
     private SidFontBuildSummary RunCore(SidFontBuildOptions options, CancellationToken ct)
     {
-        s_sf2ProbeCache.Clear();
         try
         {
             return RunCoreImpl(options, ct);
@@ -451,7 +481,6 @@ public sealed partial class SidFontBuilderService : IDisposable
         finally
         {
             NativeDsp.chipforge_set_active_workers_hint(0);
-            s_sf2ProbeCache.Clear();
         }
     }
 
@@ -1286,41 +1315,8 @@ public sealed partial class SidFontBuilderService : IDisposable
                 OnLog?.Invoke("[sidfont-build] BucketDrainOnly: no .sidseeds found; nothing to drain.");
                 return new SidFontBuildSummary(outPath, 0, skipped, entryMap.Count, visuals.Count, swTotal.Elapsed.TotalSeconds, false, false);
             }
-            melodicWork = melodicWork
-                .Select(m => (Item: m, Score: m.LegatoRepairOnly
-                    ? 0f
-                    : bucketStore.GetBestUnconsumedScore($"{m.EntryId}|{m.CellKey}", includeMulti: options.CrossSid)))
-                .Where(x => x.Score is not null)
-                .OrderBy(x => x.Score!.Value)
-                .Select(x => x.Item)
-                .ToList();
-            drumWork = drumWork
-                .Select(d => (Item: d, Score: bucketStore.GetBestUnconsumedScore($"{d.EntryId}|{d.CellKey}", includeMulti: options.CrossSid)))
-                .Where(x => x.Score is not null)
-                .OrderBy(x => x.Score!.Value)
-                .Select(x => x.Item)
-                .ToList();
-
-            var keptSlots = new HashSet<int>();
-            pendingPerEntry.Clear();
-            foreach (var m in melodicWork)
-            {
-                keptSlots.Add(m.SlotIndex);
-                pendingPerEntry.AddOrUpdate(m.EntryId, 1, (_, cur) => cur + 1);
-            }
-            foreach (var d in drumWork)
-            {
-                keptSlots.Add(d.SlotIndex);
-                pendingPerEntry.AddOrUpdate(d.EntryId, 1, (_, cur) => cur + 1);
-            }
-            for (int si = 0; si < planSlots.Count; si++)
-            {
-                if (planSlots[si].InitialState == SidFontClusterState.Queued && !keptSlots.Contains(planSlots[si].Index))
-                {
-                    planSlots[si] = planSlots[si] with { InitialState = SidFontClusterState.Skipped };
-                    skipped++;
-                }
-            }
+            (melodicWork, drumWork, skipped) = FilterWorkItemsForBucketDrain(
+                options, bucketStore, melodicWork, drumWork, planSlots, pendingPerEntry, skipped);
         }
         else if (options.DeviationMin > 0f && !options.AutoTrainer)
         {
@@ -1431,34 +1427,7 @@ public sealed partial class SidFontBuilderService : IDisposable
 
         try
         {
-            if (options.AutoTrainer)
-            {
-                if (melodicWork.Count > 0 || drumWork.Count > 0)
-                    RunAutoTrainerLoop(ctx, melodicWork, drumWork);
-            }
-            else if (melodicWork.Count > 0 && drumWork.Count > 0 && workers > 1)
-            {
-                var sharedDrumQueue = new ConcurrentQueue<DrumWorkItem>(drumWork);
-                int melodicW = Math.Min(workers, melodicWork.Count);
-                int extraDrumW = Math.Min(drumWork.Count, Math.Max(0, workers - melodicW));
-                var parallelRuns = new List<Task>(1 + extraDrumW)
-                {
-                    Task.Run(() => RunMelodicScheduler(ctx, melodicWork, sharedDrumQueue), ct),
-                };
-                for (int dw = 0; dw < extraDrumW; dw++)
-                {
-                    int drumWorkerId = melodicW + dw;
-                    parallelRuns.Add(Task.Run(() => DrainDrumQueue(ctx, sharedDrumQueue, drumWorkerId), ct));
-                }
-                Task.WaitAll(parallelRuns);
-            }
-            else
-            {
-                if (melodicWork.Count > 0)
-                    RunMelodicScheduler(ctx, melodicWork);
-                if (Volatile.Read(ref ctx.StoppedByTimeLimit) == 0 && drumWork.Count > 0)
-                    RunDrumWorkerLoop(ctx, drumWork);
-            }
+            ExecuteBuildWorkLoops(ctx, melodicWork, drumWork, ct);
 
             if (ct.IsCancellationRequested)
             {
@@ -1492,6 +1461,116 @@ public sealed partial class SidFontBuilderService : IDisposable
         ctx.BucketStore?.SaveIfDirty();
         EmitProgress(tracker.GetSnapshot());
 
+        RunPostBuildFinalization(ctx, initialEntryRefs, entryMap, outPath, BuildSnapshot, cancelled);
+
+        swTotal.Stop();
+        OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
+            "[sidfont-build] Done in {0:F2}s: computed={1}, skipped={2}, entries={3}, visuals={4} -> {5}",
+            swTotal.Elapsed.TotalSeconds, ctx.NewlyComputed, ctx.Skipped, entryMap.Count, visuals.Count, outPath));
+
+        return new SidFontBuildSummary(
+            OutputPath: outPath,
+            ComputedCells: ctx.NewlyComputed,
+            SkippedCells: ctx.Skipped,
+            TotalEntries: entryMap.Count,
+            VisualCount: visuals.Count,
+            ElapsedSec: swTotal.Elapsed.TotalSeconds,
+            StoppedByTimeLimit: Volatile.Read(ref ctx.StoppedByTimeLimit) != 0,
+            Cancelled: cancelled);
+    }
+
+    private static (List<MelodicWorkItem> Melodic, List<DrumWorkItem> Drums, int Skipped) FilterWorkItemsForBucketDrain(
+        SidFontBuildOptions options,
+        SidFontBucketStore bucketStore,
+        List<MelodicWorkItem> melodicWork,
+        List<DrumWorkItem> drumWork,
+        List<SidFontClusterSlot> planSlots,
+        ConcurrentDictionary<string, int> pendingPerEntry,
+        int skipped)
+    {
+        var filteredMelodic = melodicWork
+            .Select(m => (Item: m, Score: m.LegatoRepairOnly
+                ? 0f
+                : bucketStore.GetBestUnconsumedScore($"{m.EntryId}|{m.CellKey}", includeMulti: options.CrossSid)))
+            .Where(x => x.Score is not null)
+            .OrderBy(x => x.Score!.Value)
+            .Select(x => x.Item)
+            .ToList();
+        var filteredDrums = drumWork
+            .Select(d => (Item: d, Score: bucketStore.GetBestUnconsumedScore($"{d.EntryId}|{d.CellKey}", includeMulti: options.CrossSid)))
+            .Where(x => x.Score is not null)
+            .OrderBy(x => x.Score!.Value)
+            .Select(x => x.Item)
+            .ToList();
+
+        var keptSlots = new HashSet<int>();
+        pendingPerEntry.Clear();
+        foreach (var m in filteredMelodic)
+        {
+            keptSlots.Add(m.SlotIndex);
+            pendingPerEntry.AddOrUpdate(m.EntryId, 1, (_, cur) => cur + 1);
+        }
+        foreach (var d in filteredDrums)
+        {
+            keptSlots.Add(d.SlotIndex);
+            pendingPerEntry.AddOrUpdate(d.EntryId, 1, (_, cur) => cur + 1);
+        }
+        for (int si = 0; si < planSlots.Count; si++)
+        {
+            if (planSlots[si].InitialState == SidFontClusterState.Queued && !keptSlots.Contains(planSlots[si].Index))
+            {
+                planSlots[si] = planSlots[si] with { InitialState = SidFontClusterState.Skipped };
+                skipped++;
+            }
+        }
+        return (filteredMelodic, filteredDrums, skipped);
+    }
+
+    private void ExecuteBuildWorkLoops(
+        BuildRunContext ctx,
+        List<MelodicWorkItem> melodicWork,
+        List<DrumWorkItem> drumWork,
+        CancellationToken ct)
+    {
+        if (ctx.Options.AutoTrainer)
+        {
+            if (melodicWork.Count > 0 || drumWork.Count > 0)
+                RunAutoTrainerLoop(ctx, melodicWork, drumWork);
+            return;
+        }
+
+        if (melodicWork.Count > 0 && drumWork.Count > 0 && ctx.Workers > 1)
+        {
+            var sharedDrumQueue = new ConcurrentQueue<DrumWorkItem>(drumWork);
+            int melodicW = Math.Min(ctx.Workers, melodicWork.Count);
+            int extraDrumW = Math.Min(drumWork.Count, Math.Max(0, ctx.Workers - melodicW));
+            var parallelRuns = new List<Task>(1 + extraDrumW)
+            {
+                Task.Run(() => RunMelodicScheduler(ctx, melodicWork, sharedDrumQueue), ct),
+            };
+            for (int dw = 0; dw < extraDrumW; dw++)
+            {
+                int drumWorkerId = melodicW + dw;
+                parallelRuns.Add(Task.Run(() => DrainDrumQueue(ctx, sharedDrumQueue, drumWorkerId), ct));
+            }
+            Task.WaitAll(parallelRuns);
+            return;
+        }
+
+        if (melodicWork.Count > 0)
+            RunMelodicScheduler(ctx, melodicWork);
+        if (Volatile.Read(ref ctx.StoppedByTimeLimit) == 0 && drumWork.Count > 0)
+            RunDrumWorkerLoop(ctx, drumWork);
+    }
+
+    private void RunPostBuildFinalization(
+        BuildRunContext ctx,
+        Dictionary<string, SidFontEntry> initialEntryRefs,
+        Dictionary<string, SidFontEntry> entryMap,
+        string outPath,
+        Func<SidFontFile> buildSnapshot,
+        bool cancelled)
+    {
         if (!cancelled)
         {
             int anyPostFixedInt = 0;
@@ -1531,27 +1610,12 @@ public sealed partial class SidFontBuilderService : IDisposable
                 }
             }
             if (anyPostFixedInt != 0 || !File.Exists(outPath))
-                SidFontArchive.Save(outPath, BuildSnapshot());
+                SidFontArchive.Save(outPath, buildSnapshot());
         }
         else if (!File.Exists(outPath))
         {
-            SidFontArchive.Save(outPath, BuildSnapshot());
+            SidFontArchive.Save(outPath, buildSnapshot());
         }
-
-        swTotal.Stop();
-        OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
-            "[sidfont-build] Done in {0:F2}s: computed={1}, skipped={2}, entries={3}, visuals={4} -> {5}",
-            swTotal.Elapsed.TotalSeconds, ctx.NewlyComputed, ctx.Skipped, entryMap.Count, visuals.Count, outPath));
-
-        return new SidFontBuildSummary(
-            OutputPath: outPath,
-            ComputedCells: ctx.NewlyComputed,
-            SkippedCells: ctx.Skipped,
-            TotalEntries: entryMap.Count,
-            VisualCount: visuals.Count,
-            ElapsedSec: swTotal.Elapsed.TotalSeconds,
-            StoppedByTimeLimit: Volatile.Read(ref ctx.StoppedByTimeLimit) != 0,
-            Cancelled: cancelled);
     }
 
     private sealed class BuildRunContext
@@ -1584,12 +1648,225 @@ public sealed partial class SidFontBuilderService : IDisposable
         public SidFontBucketStore? BucketStore { get; init; }
         public required ConcurrentDictionary<string, Lazy<List<CrossEvalTarget>>> CrossEvalTargetsCache { get; init; }
         public ConcurrentDictionary<(string EntryId, ulong TierHash, string TargetKey), float> CrossEvalExactLossCache { get; } = new();
+        public Sf2ProbeCache Sf2ProbeCache { get; } = new(Sf2ProbeCacheMaxEntries);
         public required SidFontProgressTracker Tracker { get; init; }
         public required AsyncCheckpointWriter CheckpointWriter { get; init; }
         public required Action<SidFontProgressSnapshot> EmitProgress { get; init; }
         public int Skipped;
         public int NewlyComputed;
         public int StoppedByTimeLimit;
+    }
+
+    private sealed class BoundedLruCache<TKey, TValue> where TKey : notnull
+    {
+        private readonly int _capacity;
+        private readonly object _gate = new();
+        private readonly Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>> _map;
+        private readonly LinkedList<(TKey Key, TValue Value)> _lru = new();
+
+        public BoundedLruCache(int capacity)
+        {
+            _capacity = Math.Max(1, capacity);
+            _map = new Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>>(_capacity);
+        }
+
+        public bool TryGetValue(TKey key, out TValue value)
+        {
+            lock (_gate)
+            {
+                if (_map.TryGetValue(key, out var node))
+                {
+                    if (!ReferenceEquals(_lru.First, node))
+                    {
+                        _lru.Remove(node);
+                        _lru.AddFirst(node);
+                    }
+                    value = node.Value.Value;
+                    return true;
+                }
+            }
+            value = default!;
+            return false;
+        }
+
+        public void Set(TKey key, TValue value)
+        {
+            lock (_gate)
+            {
+                if (_map.TryGetValue(key, out var existing))
+                {
+                    existing.Value = (key, value);
+                    if (!ReferenceEquals(_lru.First, existing))
+                    {
+                        _lru.Remove(existing);
+                        _lru.AddFirst(existing);
+                    }
+                    return;
+                }
+
+                if (_map.Count >= _capacity && _lru.Last is { } oldest)
+                {
+                    _lru.RemoveLast();
+                    _map.Remove(oldest.Value.Key);
+                }
+
+                var node = _lru.AddFirst((key, value));
+                _map[key] = node;
+            }
+        }
+    }
+
+    private sealed class Sf2ProbeCache(int capacity)
+    {
+        private readonly BoundedLruCache<Sf2ProbeCacheKey, float[]> _inner = new(capacity);
+        public bool TryGetValue(Sf2ProbeCacheKey key, out float[] value) => _inner.TryGetValue(key, out value);
+        public void Set(Sf2ProbeCacheKey key, float[] value) => _inner.Set(key, value);
+    }
+
+    private void CommitCellAliasAndNotify(
+        BuildRunContext ctx,
+        MelodicWorkItem item,
+        int workerId,
+        string label,
+        string targetKey,
+        SidFontCellAlias alias,
+        string aliasReasonTag,
+        int prevRestarts,
+        SidFontMutationReason mutationReason,
+        string summaryFallback,
+        string? detail = null,
+        bool ensureCompanionLegato = false,
+        Action<string, float?, float?>? onBeforeNotify = null)
+    {
+        string entryNameSnap = item.EntryName;
+        int entryCellsCountSnap = 0;
+        float entryBestLossSnap = float.PositiveInfinity;
+        bool entryDone;
+        string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+        lock (ctx.Sync)
+        {
+            if (!ctx.EntryMap.TryGetValue(item.EntryId, out var existingEntry))
+            {
+                existingEntry = CreateNewMelodicEntry(
+                    item,
+                    [],
+                    new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase) { [item.CellKey] = alias },
+                    null,
+                    entryUpdatedUtc) with
+                {
+                    RegisterAnchors = item.RegisterAnchors,
+                    KeyRange = item.KeyRange,
+                };
+            }
+            else
+            {
+                bool canPruneZombie = ResolveAliasTargetCell(existingEntry, targetKey, maxHops: 6) is not null;
+                existingEntry = ApplyAliasAndPruneZombieCell(
+                    existingEntry, item.CellKey, alias,
+                    pruneExistingCell: canPruneZombie,
+                    item.RegisterAnchors, item.KeyRange, entryUpdatedUtc);
+            }
+
+            if (ensureCompanionLegato && ctx.Options.Legato)
+                existingEntry = EnsureCompanionPercussiveLegatoAliases(existingEntry);
+
+            ctx.EntryMap[item.EntryId] = existingEntry;
+            ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
+            entryNameSnap = existingEntry.Name;
+            entryCellsCountSnap = existingEntry.Cells.Count;
+            if (existingEntry.Cells.Count > 0)
+                entryBestLossSnap = existingEntry.Cells
+                    .Where(c => c.Tiers.Count > 0)
+                    .Select(c => c.Tiers.Min(t => t.Loss))
+                    .DefaultIfEmpty(float.PositiveInfinity)
+                    .Min();
+
+            Interlocked.Increment(ref ctx.Skipped);
+            entryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
+            if (!entryDone)
+                ctx.CheckpointWriter.RequestSave();
+        }
+
+        FinalizeAndSaveEntryIfDone(ctx,
+            item.EntryId,
+            ref entryNameSnap,
+            ref entryBestLossSnap,
+            ref entryCellsCountSnap,
+            entryDone);
+
+        onBeforeNotify?.Invoke(label, alias.EvalLoss, alias.DeltaLoss);
+
+        ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
+        ctx.Tracker.MarkSkipped(1);
+        ctx.EmitProgress(ctx.Tracker.GetSnapshot());
+        OnCellCompleted?.Invoke(
+            item.SlotIndex, workerId, item.EntryId, item.CellKey,
+            SidFontClusterState.Aliased, alias.EvalLoss, aliasReasonTag, false, prevRestarts);
+        OnMutation?.Invoke(new SidFontMutationEvent(
+            DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
+            SidFontMutationKind.CrossEvalAlias, targetKey,
+            item.ExistingAlias?.EvalLoss, alias.EvalLoss,
+            summaryFallback, [], workerId, mutationReason, detail));
+        if (entryDone)
+            OnInstrumentCompleted?.Invoke(item.EntryId, entryNameSnap, float.IsFinite(entryBestLossSnap) ? entryBestLossSnap : 0f, entryCellsCountSnap, ctx.OutPath);
+    }
+
+    private void CommitEntryUpdateAndNotify(
+        BuildRunContext ctx,
+        int slotIndex,
+        int workerId,
+        string entryId,
+        string entryName,
+        string cellKey,
+        string label,
+        float prunedBestLoss,
+        int cumulativeRestarts,
+        bool wasImproved,
+        bool wasTierImproved,
+        SidFontEntry entrySnap,
+        IReadOnlyList<SidFontVisualRecord>? visualsSnap,
+        ref float entryBestLossSnap,
+        ref int entryCellsCountSnap,
+        bool entryDone,
+        bool finalizeIfDone,
+        string logSuffix,
+        string tierKinds,
+        SidFontMutationKind mKind,
+        string? sourceKey,
+        float? beforeBest,
+        string mSummary,
+        SidFontMutationReason mReason,
+        IReadOnlyList<SidFontTierDiff> diffs)
+    {
+        OnEntryUpdated?.Invoke(ctx.OutPath, entrySnap, visualsSnap);
+
+        string entryNameFinal = entryName;
+        if (finalizeIfDone)
+        {
+            FinalizeAndSaveEntryIfDone(ctx,
+                entryId,
+                ref entryNameFinal,
+                ref entryBestLossSnap,
+                ref entryCellsCountSnap,
+                entryDone);
+        }
+
+        var snap = ctx.Tracker.MarkCompleted(workerId, label, prunedBestLoss);
+        ctx.EmitProgress(snap);
+        OnLog?.Invoke(FormatCompletedLine(snap, $"{label} ({entryName}){logSuffix}", prunedBestLoss, tierKinds));
+
+        SidFontClusterState doneState = wasImproved
+            ? SidFontClusterState.Improved
+            : (wasTierImproved ? SidFontClusterState.TierImproved : SidFontClusterState.Done);
+        OnCellCompleted?.Invoke(
+            slotIndex, workerId, entryId, cellKey,
+            doneState, prunedBestLoss, null, wasImproved, cumulativeRestarts);
+        OnMutation?.Invoke(new SidFontMutationEvent(
+            DateTime.UtcNow, entryId, entryName, cellKey,
+            mKind, sourceKey, beforeBest, prunedBestLoss, mSummary, diffs, workerId, mReason));
+        if (entryDone)
+            OnInstrumentCompleted?.Invoke(entryId, entryNameFinal, entryBestLossSnap, entryCellsCountSnap, ctx.OutPath);
     }
 
     private bool FinalizeEntryAliases(BuildRunContext ctx, string entryId, int workerId = -1)

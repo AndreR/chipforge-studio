@@ -23,7 +23,6 @@ public sealed partial class SidFontBuilderService
         int Velocity);
 
     private const int Sf2ProbeCacheMaxEntries = 2048;
-    private static readonly ConcurrentDictionary<Sf2ProbeCacheKey, float[]> s_sf2ProbeCache = new();
     private static readonly ConcurrentDictionary<int, SidFontWorkerSubProgress> s_managedSubProgress = new();
 
     public static SidFontWorkerSubProgress? ReadWorkerSubProgress(int workerId)
@@ -160,7 +159,8 @@ public sealed partial class SidFontBuilderService
         float totalSec,
         uint sampleRate,
         bool isPerc,
-        int velocity = 96)
+        int velocity = 96,
+        Sf2ProbeCache? probeCache = null)
     {
         byte velClamped = (byte)Math.Clamp(velocity, 1, 127);
         string progsKey = progs.Length switch
@@ -178,12 +178,11 @@ public sealed partial class SidFontBuilderService
             sampleRate,
             isPerc,
             velClamped);
-        if (s_sf2ProbeCache.TryGetValue(cacheKey, out float[]? cached))
+        if (probeCache is not null && probeCache.TryGetValue(cacheKey, out float[]? cached))
             return cached;
 
         float[] result = NativeDsp.RenderSf2Probe(sf2, progs, pitch, gateSec, totalSec, sampleRate, isPerc, velClamped);
-        if (s_sf2ProbeCache.Count < Sf2ProbeCacheMaxEntries)
-            s_sf2ProbeCache.TryAdd(cacheKey, result);
+        probeCache?.Set(cacheKey, result);
         return result;
     }
 
@@ -199,10 +198,19 @@ public sealed partial class SidFontBuilderService
         int note,
         uint sampleRate,
         float gateSec = 0.14f,
-        int drumKit = 0)
+        int drumKit = 0) =>
+        RenderDynamicDrumProbe(sf2, note, sampleRate, gateSec, drumKit, probeCache: null);
+
+    private static float[] RenderDynamicDrumProbe(
+        string sf2,
+        int note,
+        uint sampleRate,
+        float gateSec,
+        int drumKit,
+        Sf2ProbeCache? probeCache)
     {
         const float MaxDrumSec = 1.25f;
-        float[] full = RenderSf2Probe(sf2, [Math.Clamp(drumKit, 0, 127)], note, gateSec, MaxDrumSec, sampleRate, isPerc: true);
+        float[] full = RenderSf2Probe(sf2, [Math.Clamp(drumKit, 0, 127)], note, gateSec, MaxDrumSec, sampleRate, isPerc: true, probeCache: probeCache);
         if (full.Length == 0)
             return full;
 
@@ -262,7 +270,8 @@ public sealed partial class SidFontBuilderService
         float gateSec,
         float totalSec,
         uint sampleRate,
-        int velocity = 96)
+        int velocity = 96,
+        Sf2ProbeCache? probeCache = null)
     {
         byte velClamped = (byte)Math.Clamp(velocity, 1, 127);
         string progsKey = "combo:" + string.Join('|', layers.Select(l =>
@@ -276,7 +285,7 @@ public sealed partial class SidFontBuilderService
             sampleRate,
             false,
             velClamped);
-        if (s_sf2ProbeCache.TryGetValue(cacheKey, out float[]? cached))
+        if (probeCache is not null && probeCache.TryGetValue(cacheKey, out float[]? cached))
             return cached;
 
         int layerCount = layers.Count;
@@ -334,8 +343,7 @@ public sealed partial class SidFontBuilderService
             }
         }
 
-        if (s_sf2ProbeCache.Count < Sf2ProbeCacheMaxEntries)
-            s_sf2ProbeCache.TryAdd(cacheKey, result);
+        probeCache?.Set(cacheKey, result);
         return result;
     }
 
@@ -348,8 +356,8 @@ public sealed partial class SidFontBuilderService
         float totalSec,
         byte midiVel) =>
         item.ComboLayers is { Count: >= 2 } comboLayers
-            ? RenderSf2ComboProbe(ctx.Sf2Path, comboLayers, pitch, gateSec, totalSec, ctx.SampleRate, midiVel)
-            : RenderSf2Probe(ctx.Sf2Path, progsArr, pitch, gateSec, totalSec, ctx.SampleRate, isPerc: false, midiVel);
+            ? RenderSf2ComboProbe(ctx.Sf2Path, comboLayers, pitch, gateSec, totalSec, ctx.SampleRate, midiVel, ctx.Sf2ProbeCache)
+            : RenderSf2Probe(ctx.Sf2Path, progsArr, pitch, gateSec, totalSec, ctx.SampleRate, isPerc: false, midiVel, ctx.Sf2ProbeCache);
 
     private static unsafe (NativeSidGenome BestGenome, float InitLoss, float BestLoss) OptimizeInstrumentEx(
         IReadOnlyList<float[]> refs,

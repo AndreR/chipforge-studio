@@ -554,82 +554,22 @@ public sealed partial class SidFontBuilderService
                     TotalRestarts = prevAliasRestarts,
                 };
 
-                string sustEntryNameSnap;
-                float sustEntryBestLossSnap = float.PositiveInfinity;
-                int sustEntryCellsCountSnap;
-                bool sustEntryDone = false;
-
-                lock (ctx.Sync)
-                {
-                    string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-                    if (!ctx.EntryMap.TryGetValue(item.EntryId, out var existingEntry))
+                CommitCellAliasAndNotify(
+                    ctx, item, workerId, label, longKey, decayAlias,
+                    "percussive_decay", prevAliasRestarts,
+                    SidFontMutationReason.SustainedAlias,
+                    string.Create(CultureInfo.InvariantCulture, $"Sustained-Alias -> {longKey} (sustain={sustainRatio:F2})"),
+                    detail: sustainRatio.ToString("F2", CultureInfo.InvariantCulture),
+                    ensureCompanionLegato: true,
+                    onBeforeNotify: (lbl, evalLoss, deltaLoss) =>
                     {
-                        existingEntry = CreateNewMelodicEntry(
-                            item,
-                            [],
-                            new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
-                            {
-                                [sustKey] = decayAlias,
-                            },
-                            null,
-                            entryUpdatedUtc) with
-                        {
-                            RegisterAnchors = item.RegisterAnchors,
-                            KeyRange = item.KeyRange,
-                        };
-                    }
-                    else
-                    {
-                        bool canPruneZombie = ResolveAliasTargetCell(existingEntry, longKey, maxHops: 6) is not null;
-                        existingEntry = ApplyAliasAndPruneZombieCell(
-                            existingEntry, sustKey, decayAlias,
-                            pruneExistingCell: canPruneZombie,
-                            item.RegisterAnchors, item.KeyRange, entryUpdatedUtc);
-                    }
-
-                    if (ctx.Options.Legato)
-                        existingEntry = EnsureCompanionPercussiveLegatoAliases(existingEntry);
-
-                    ctx.EntryMap[item.EntryId] = existingEntry;
-                    ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
-                    sustEntryNameSnap = existingEntry.Name;
-                    sustEntryCellsCountSnap = existingEntry.Cells.Count;
-                    if (existingEntry.Cells.Count > 0)
-                        sustEntryBestLossSnap = existingEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(float.PositiveInfinity).Min();
-
-                    Interlocked.Increment(ref ctx.Skipped);
-                    sustEntryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
-                    if (!sustEntryDone)
-                        ctx.CheckpointWriter.RequestSave();
-                }
-
-                FinalizeAndSaveEntryIfDone(ctx, 
-                    item.EntryId,
-                    ref sustEntryNameSnap,
-                    ref sustEntryBestLossSnap,
-                    ref sustEntryCellsCountSnap,
-                    sustEntryDone);
-
-                string lossDesc = sustEvalLoss.HasValue
-                    ? string.Create(CultureInfo.InvariantCulture, $" eval={sustEvalLoss.Value:F4} d={sustDeltaLoss!.Value:+0.0000;-0.0000;0.0000}")
-                    : "";
-                OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
-                    "  [skip-sustained] {0} ({1}) sustain_ratio={2:F3} < {3:F2} -> alias {4}{5}",
-                    label, item.EntryName, sustainRatio, SidFontDurationSpecs.SustainedMinRatio, longKey, lossDesc));
-
-                ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
-                ctx.Tracker.MarkSkipped(1);
-                ctx.EmitProgress(ctx.Tracker.GetSnapshot());
-                OnCellCompleted?.Invoke(
-                    item.SlotIndex, workerId, item.EntryId, item.CellKey,
-                    SidFontClusterState.Aliased, sustEvalLoss, "percussive_decay", false, prevAliasRestarts);
-                OnMutation?.Invoke(new SidFontMutationEvent(
-                    DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
-                    SidFontMutationKind.CrossEvalAlias, longKey,
-                    item.ExistingAlias?.EvalLoss, sustEvalLoss,
-                    $"Sustained-Alias → {longKey} (sustain={sustainRatio:F2})", [], workerId));
-                if (sustEntryDone)
-                    OnInstrumentCompleted?.Invoke(item.EntryId, sustEntryNameSnap, float.IsFinite(sustEntryBestLossSnap) ? sustEntryBestLossSnap : 0f, sustEntryCellsCountSnap, ctx.OutPath);
+                        string lossDesc = evalLoss.HasValue
+                            ? string.Create(CultureInfo.InvariantCulture, $" eval={evalLoss.Value:F4} d={deltaLoss!.Value:+0.0000;-0.0000;0.0000}")
+                            : "";
+                        OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
+                            "  [skip-sustained] {0} ({1}) sustain_ratio={2:F3} < {3:F2} -> alias {4}{5}",
+                            lbl, item.EntryName, sustainRatio, SidFontDurationSpecs.SustainedMinRatio, longKey, lossDesc));
+                    });
                 return true;
             }
         }
@@ -701,79 +641,21 @@ public sealed partial class SidFontBuilderService
                     TotalRestarts = prevVelAliasRestarts,
                 };
 
-                string velEntryNameSnap;
-                float velEntryBestLossSnap = float.PositiveInfinity;
-                int velEntryCellsCountSnap;
-                bool velEntryDone = false;
-
-                lock (ctx.Sync)
-                {
-                    string entryUpdatedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-                    if (!ctx.EntryMap.TryGetValue(item.EntryId, out var existingEntry))
+                CommitCellAliasAndNotify(
+                    ctx, item, workerId, label, midKey, velAlias,
+                    "velocity_invariant", prevVelAliasRestarts,
+                    SidFontMutationReason.VelocityAlias,
+                    string.Create(CultureInfo.InvariantCulture, $"Velocity-Alias -> {midKey} (dERB={meanErbDbDiff:F1} dB, corr={envCorr:F3})"),
+                    detail: string.Create(CultureInfo.InvariantCulture, $"{meanErbDbDiff:F1}|{envCorr:F3}"),
+                    onBeforeNotify: (lbl, evalLoss, deltaLoss) =>
                     {
-                        existingEntry = CreateNewMelodicEntry(
-                            item,
-                            [],
-                            new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase)
-                            {
-                                [velKey] = velAlias,
-                            },
-                            null,
-                            entryUpdatedUtc) with
-                        {
-                            RegisterAnchors = item.RegisterAnchors,
-                            KeyRange = item.KeyRange,
-                        };
-                    }
-                    else
-                    {
-                        bool canPruneZombie = ResolveAliasTargetCell(existingEntry, midKey, maxHops: 6) is not null;
-                        existingEntry = ApplyAliasAndPruneZombieCell(
-                            existingEntry, velKey, velAlias,
-                            pruneExistingCell: canPruneZombie,
-                            item.RegisterAnchors, item.KeyRange, entryUpdatedUtc);
-                    }
-
-                    ctx.EntryMap[item.EntryId] = existingEntry;
-                    ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
-                    velEntryNameSnap = existingEntry.Name;
-                    velEntryCellsCountSnap = existingEntry.Cells.Count;
-                    if (existingEntry.Cells.Count > 0)
-                        velEntryBestLossSnap = existingEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(float.PositiveInfinity).Min();
-
-                    Interlocked.Increment(ref ctx.Skipped);
-                    velEntryDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
-                    if (!velEntryDone)
-                        ctx.CheckpointWriter.RequestSave();
-                }
-
-                FinalizeAndSaveEntryIfDone(ctx, 
-                    item.EntryId,
-                    ref velEntryNameSnap,
-                    ref velEntryBestLossSnap,
-                    ref velEntryCellsCountSnap,
-                    velEntryDone);
-
-                string velLossDesc = velEvalLoss.HasValue
-                    ? string.Create(CultureInfo.InvariantCulture, $" eval={velEvalLoss.Value:F4} d={velDeltaLoss!.Value:+0.0000;-0.0000;0.0000}")
-                    : "";
-                OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
-                    "  [skip-vel] {0} ({1}) dERB={2:F2}dB corr={3:F3} -> alias {4}{5}",
-                    label, item.EntryName, meanErbDbDiff, envCorr, midKey, velLossDesc));
-
-                ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
-                ctx.Tracker.MarkSkipped(1);
-                ctx.EmitProgress(ctx.Tracker.GetSnapshot());
-                OnCellCompleted?.Invoke(
-                    item.SlotIndex, workerId, item.EntryId, item.CellKey,
-                    SidFontClusterState.Aliased, velEvalLoss, "velocity_invariant", false, prevVelAliasRestarts);
-                OnMutation?.Invoke(new SidFontMutationEvent(
-                    DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
-                    SidFontMutationKind.CrossEvalAlias, midKey,
-                    item.ExistingAlias?.EvalLoss, velEvalLoss,
-                    $"Velocity-Alias → {midKey} (ΔERB={meanErbDbDiff:F1} dB, corr={envCorr:F3})", [], workerId));
-                if (velEntryDone)
-                    OnInstrumentCompleted?.Invoke(item.EntryId, velEntryNameSnap, float.IsFinite(velEntryBestLossSnap) ? velEntryBestLossSnap : 0f, velEntryCellsCountSnap, ctx.OutPath);
+                        string velLossDesc = evalLoss.HasValue
+                            ? string.Create(CultureInfo.InvariantCulture, $" eval={evalLoss.Value:F4} d={deltaLoss!.Value:+0.0000;-0.0000;0.0000}")
+                            : "";
+                        OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
+                            "  [skip-vel] {0} ({1}) dERB={2:F2}dB corr={3:F3} -> alias {4}{5}",
+                            lbl, item.EntryName, meanErbDbDiff, envCorr, midKey, velLossDesc));
+                    });
                 return true;
             }
         }
@@ -890,43 +772,12 @@ public sealed partial class SidFontBuilderService
                         EvalLoss = crossEval,
                         DeltaLoss = crossEval - anchorTier.Loss,
                     };
-                    string ccNameSnap = item.EntryName;
-                    int ccCountSnap = 0;
-                    float ccBestSnap = anchorTier.Loss;
-                    bool ccDone;
-                    lock (ctx.Sync)
-                    {
-                        var exEntry = ctx.EntryMap[item.EntryId];
-                        bool canPruneZombie = ResolveAliasTargetCell(exEntry, anchorKey, maxHops: 6) is not null;
-                        exEntry = ApplyAliasAndPruneZombieCell(
-                            exEntry, item.CellKey, crossAlias,
-                            pruneExistingCell: canPruneZombie,
-                            item.RegisterAnchors, item.KeyRange,
-                            DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-                        ctx.EntryMap[item.EntryId] = exEntry;
-                        ctx.EntryVersions.AddOrUpdate(item.EntryId, 1, (_, v) => v + 1);
-                        ccNameSnap = exEntry.Name;
-                        ccCountSnap = exEntry.Cells.Count;
-                        ccBestSnap = exEntry.Cells.Where(c => c.Tiers.Count > 0).Select(c => c.Tiers.Min(t => t.Loss)).DefaultIfEmpty(anchorTier.Loss).Min();
-                        Interlocked.Increment(ref ctx.Skipped);
-                        ccDone = ctx.PendingPerEntry.AddOrUpdate(item.EntryId, 0, (_, cur) => Math.Max(0, cur - 1)) == 0;
-                        if (!ccDone)
-                            ctx.CheckpointWriter.RequestSave();
-                    }
-                    FinalizeAndSaveEntryIfDone(ctx, item.EntryId, ref ccNameSnap, ref ccBestSnap, ref ccCountSnap, ccDone);
-                    ctx.Tracker.UpdateWorker(workerId, label, SidFontBuildStage.Skipped);
-                    ctx.Tracker.MarkSkipped(1);
-                    ctx.EmitProgress(ctx.Tracker.GetSnapshot());
-                    OnCellCompleted?.Invoke(
-                        item.SlotIndex, workerId, item.EntryId, item.CellKey,
-                        SidFontClusterState.Aliased, crossEval, "cross_cell_invariant", false, anchorCell.TotalRestarts);
-                    OnMutation?.Invoke(new SidFontMutationEvent(
-                        DateTime.UtcNow, item.EntryId, item.EntryName, item.CellKey,
-                        SidFontMutationKind.CrossEvalAlias, anchorKey,
-                        item.ExistingAlias?.EvalLoss, crossEval,
-                        $"Cross-Cell-Alias → {anchorKey} (eval={crossEval:F3})", [], workerId));
-                    if (ccDone)
-                        OnInstrumentCompleted?.Invoke(item.EntryId, ccNameSnap, ccBestSnap, ccCountSnap, ctx.OutPath);
+                    CommitCellAliasAndNotify(
+                        ctx, item, workerId, label, anchorKey, crossAlias,
+                        "cross_cell_invariant", anchorCell.TotalRestarts,
+                        SidFontMutationReason.CrossCellAlias,
+                        string.Create(CultureInfo.InvariantCulture, $"Cross-Cell-Alias -> {anchorKey} (eval={crossEval:F3})"),
+                        detail: crossEval.ToString("F3", CultureInfo.InvariantCulture));
                     return true;
                 }
             }
@@ -2065,7 +1916,9 @@ public sealed partial class SidFontBuilderService
                 SidFontMutationKind.CrossEvalRelocation, $"{finalSrcForB} (reloc->{c1Key})",
                 bBestTier?.Loss, wB.ExactLoss,
                 $"Relocation: {bKey} -> {finalSrcForB}, Original -> {c1Key}",
-                BuildTierDiffs(bCell.Tiers, relocatedTiers)));
+                BuildTierDiffs(bCell.Tiers, relocatedTiers),
+                Reason: SidFontMutationReason.CrossEvalRelocation,
+                Detail: c1Key));
             anyChange = true;
         }
 
@@ -2215,8 +2068,9 @@ public sealed partial class SidFontBuilderService
                         DateTime.UtcNow, entry.Id, entry.Name, targetKey,
                         SidFontMutationKind.CrossEvalAlias, srcKey,
                         info.CurrentLoss, w.ExactLoss,
-                        $"Voll-Alias -> {srcKey} ({info.CurrentLoss:F3} -> {w.ExactLoss:F3})",
-                        []));
+                        string.Create(CultureInfo.InvariantCulture, $"Full alias -> {srcKey} ({info.CurrentLoss:F3} -> {w.ExactLoss:F3})"),
+                        [],
+                        Reason: SidFontMutationReason.CrossEvalFullAlias));
                     anyChange = true;
                 }
                 else if (anyTierImproved)
@@ -2233,12 +2087,15 @@ public sealed partial class SidFontBuilderService
                     {
                         realCells[targetKey] = rc with { Tiers = prunedMerged };
                         float afterBest = prunedMerged.Min(t => t.Loss);
+                        string splitKinds = string.Join(", ", inhKinds);
                         onMutation?.Invoke(new SidFontMutationEvent(
                             DateTime.UtcNow, entry.Id, entry.Name, targetKey,
                             SidFontMutationKind.CrossEvalTierSplit, srcKey,
                             info.CurrentLoss, afterBest,
-                            $"Tier-Split von {srcKey} ({string.Join(", ", inhKinds)})",
-                            BuildTierDiffs(rc.Tiers, prunedMerged, inhKinds)));
+                            $"Tier split from {srcKey} ({splitKinds})",
+                            BuildTierDiffs(rc.Tiers, prunedMerged, inhKinds),
+                            Reason: SidFontMutationReason.CrossEvalTierSplit,
+                            Detail: splitKinds));
                         anyChange = true;
                     }
                 }
@@ -2270,8 +2127,11 @@ public sealed partial class SidFontBuilderService
                 DateTime.UtcNow, entry.Id, entry.Name, targetKey,
                 SidFontMutationKind.CrossEvalAlias, srcKey,
                 float.IsInfinity(info.CurrentLoss) ? null : info.CurrentLoss, w.ExactLoss,
-                isMissing ? $"Alias gefüllt -> {srcKey} ({w.ExactLoss:F3})" : $"Alias umgebogen -> {srcKey} ({info.CurrentLoss:F3} -> {w.ExactLoss:F3})",
-                []));
+                isMissing
+                    ? string.Create(CultureInfo.InvariantCulture, $"Alias filled -> {srcKey} ({w.ExactLoss:F3})")
+                    : string.Create(CultureInfo.InvariantCulture, $"Alias redirected -> {srcKey} ({info.CurrentLoss:F3} -> {w.ExactLoss:F3})"),
+                [],
+                Reason: isMissing ? SidFontMutationReason.CrossEvalAliasFilled : SidFontMutationReason.CrossEvalAliasRedirected));
             anyChange = true;
         }
 
@@ -2522,12 +2382,15 @@ public sealed partial class SidFontBuilderService
                         {
                             updatedCells[ci] = cell with { Tiers = pruned };
                             float afterBest = pruned.Min(t => t.Loss);
+                            string inhKindList = string.Join(", ", inhKinds);
                             OnMutation?.Invoke(new SidFontMutationEvent(
                                 DateTime.UtcNow, targetEntry.Id, targetEntry.Name, cellKey,
                                 SidFontMutationKind.CrossEntryInherited, "family",
                                 currentBestLoss, afterBest,
-                                $"Cross-Entry Erbe ({string.Join(", ", inhKinds)})",
-                                BuildTierDiffs(cell.Tiers, pruned, inhKinds)));
+                                $"Cross-entry inherit ({inhKindList})",
+                                BuildTierDiffs(cell.Tiers, pruned, inhKinds),
+                                Reason: SidFontMutationReason.CrossEntryInherited,
+                                Detail: inhKindList));
                             entryChanged = true;
                         }
                     }
@@ -2623,8 +2486,9 @@ public sealed partial class SidFontBuilderService
                                     DateTime.UtcNow, targetEntry.Id, targetEntry.Name, aliasKey,
                                     SidFontMutationKind.CrossEntryInherited, alias.Target,
                                     alias.EvalLoss, afterBest,
-                                    $"Alias -> Cross-Entry Zelle ({afterBest:F3})",
-                                    BuildTierDiffs(null, promotedTiers, promotedTiers.Select(t => t.Kind).ToHashSet(StringComparer.OrdinalIgnoreCase))));
+                                    string.Create(CultureInfo.InvariantCulture, $"Alias -> cross-entry cell ({afterBest:F3})"),
+                                    BuildTierDiffs(null, promotedTiers, promotedTiers.Select(t => t.Kind).ToHashSet(StringComparer.OrdinalIgnoreCase)),
+                                    Reason: SidFontMutationReason.CrossEntryPromotedFromAlias));
                                 entryChanged = true;
                             }
                         }

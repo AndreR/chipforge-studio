@@ -14,530 +14,486 @@ public sealed partial class SidFontBuilderService
 {
     private void RunAutoTrainerLoop(BuildRunContext ctx, List<MelodicWorkItem> melodicWork, List<DrumWorkItem> drumWork)
     {
-            var schedLock = new object();
-            long trainerSeq = 0;
-            int statsTotalRuns = 0;
-            int statsImprovedRuns = 0;
-            float statsTotalGain = 0f;
-            string? statsBestLabel = null;
-            float statsBestGain = 0f;
-            int statsAliasBreaks = 0;
-            int statsRipples = 0;
-            int statsMvEscalations = 0;
-            var recentGains = new List<SidFontAutoTrainerHit>(8);
-            var bestGainByCell = new Dictionary<(string EntryId, string CellKey), SidFontAutoTrainerHit>();
-            var jobs = new List<AutoTrainerJob>(melodicWork.Count + drumWork.Count);
+        var schedLock = new object();
+        long trainerSeq = 0;
+        int statsTotalRuns = 0;
+        int statsImprovedRuns = 0;
+        float statsTotalGain = 0f;
+        string? statsBestLabel = null;
+        float statsBestGain = 0f;
+        int statsAliasBreaks = 0;
+        int statsRipples = 0;
+        int statsMvEscalations = 0;
+        var recentGains = new List<SidFontAutoTrainerHit>(8);
+        var bestGainByCell = new Dictionary<(string EntryId, string CellKey), SidFontAutoTrainerHit>();
+        var jobs = BuildAutoTrainerJobs(ctx, melodicWork, drumWork);
 
-            lock (ctx.Sync)
-            {
-                foreach (var m in melodicWork)
-                {
-                    ctx.EntryMap.TryGetValue(m.EntryId, out var e);
-                    string trackedCellKey = m.LegatoRepairOnly
-                        ? SidFontCellKey.Format(m.Reg, m.Dur, m.Vel, "legato")
-                        : m.CellKey;
-                    SidFontCell? trackedCell = e?.Cells.FirstOrDefault(c =>
-                        string.Equals(
-                            SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
-                            trackedCellKey,
-                            StringComparison.OrdinalIgnoreCase)
-                        && c.Tiers.Count > 0);
-                    SidFontCellAlias? trackedAlias = null;
-                    e?.Aliases?.TryGetValue(trackedCellKey, out trackedAlias);
-                    float? med = e is not null ? SidFontDeviationHelper.ComputeEntryMedianLoss(e) : null;
-                    float dev = e is not null
-                        ? SidFontDeviationHelper.ComputeCellDeviation(e, trackedCell, trackedAlias, ctx.Options.DeviationMetric, med, trackedCellKey)
-                        : m.DeviationDelta;
-                    SidFontTier? bt = trackedCell?.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
-                    float? crossEstimate = (bt is null && trackedAlias is null && e is not null)
-                        ? SidFontDeviationHelper.ComputeCrossMatrixForTarget(e, trackedCellKey, med).BestCrossLoss
-                        : null;
-                    float bestLoss = bt?.Loss ?? trackedAlias?.EvalLoss ?? crossEstimate ?? 4.0f;
-                    jobs.Add(new AutoTrainerJob
-                    {
-                        Melodic = m,
-                        EntryId = m.EntryId,
-                        EntryName = m.EntryName,
-                        CellKey = trackedCellKey,
-                        SlotIndex = m.SlotIndex,
-                        BestLoss = float.IsFinite(bestLoss) ? bestLoss : 4.0f,
-                        SpecCorr2D = bt?.SpecCorr2D ?? 0.7f,
-                        SpecDeltaDb = bt?.SpecDeltaDb ?? 6.0f,
-                        DeviationDelta = dev,
-                        HasMultiVoice = trackedCell?.Tiers.Any(t => t.Voices >= 2) ?? false,
-                        IsAlias = trackedCell is null && trackedAlias is not null,
-                        HistoricalRestarts = trackedCell?.TotalRestarts ?? trackedAlias?.TotalRestarts ?? 0,
-                    });
-                }
-                foreach (var d in drumWork)
-                {
-                    SidFontTier? bt = d.ExistingCell?.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
-                    float bestLoss = bt?.Loss ?? 4.0f;
-                    jobs.Add(new AutoTrainerJob
-                    {
-                        Drum = d,
-                        EntryId = d.EntryId,
-                        EntryName = d.EntryName,
-                        CellKey = d.CellKey,
-                        SlotIndex = d.SlotIndex,
-                        BestLoss = float.IsFinite(bestLoss) ? bestLoss : 4.0f,
-                        SpecCorr2D = bt?.SpecCorr2D ?? 0.7f,
-                        SpecDeltaDb = bt?.SpecDeltaDb ?? 6.0f,
-                        DeviationDelta = d.DeviationDelta,
-                        HasMultiVoice = d.ExistingCell?.Tiers.Any(t => t.Voices >= 2) ?? false,
-                        IsAlias = false,
-                        HistoricalRestarts = d.ExistingCell?.TotalRestarts ?? 0,
-                    });
-                }
-            }
+        var (initialPoolMean, initialPoolMedian) = ComputeAutoTrainerPoolStats(jobs);
+        OnAutoTrainerStats?.Invoke(new SidFontAutoTrainerStats(
+            0, 0, jobs.Count, initialPoolMedian, initialPoolMedian, initialPoolMean, initialPoolMean, 0f, 0, null, 0f, 0, 0, 0, [], []));
 
-            static (float Mean, float Median) ComputePoolStats(List<AutoTrainerJob> pool)
+        int trainerWorkers = Math.Min(ctx.Workers, jobs.Count);
+        var trainerTasks = new Task[trainerWorkers];
+        for (int tw = 0; tw < trainerWorkers; tw++)
+        {
+            int workerId = tw;
+            trainerTasks[tw] = Task.Run(() =>
             {
-                if (pool.Count == 0) return (0f, 0f);
-                var vals = new List<float>(pool.Count);
-                double sum = 0.0;
-                foreach (var j in pool)
+                while (!ctx.Ct.IsCancellationRequested && Volatile.Read(ref ctx.StoppedByTimeLimit) == 0)
                 {
-                    if (float.IsFinite(j.BestLoss))
+                    if (ctx.Options.DynamicWorkers)
+                        WaitForDynamicWorkerGate(workerId, ctx.Ct, () => !ctx.Ct.IsCancellationRequested);
+                    if (ctx.Ct.IsCancellationRequested || Volatile.Read(ref ctx.StoppedByTimeLimit) != 0)
+                        break;
+
+                    try { _pauseGate.Wait(ctx.Ct); } catch (OperationCanceledException) { break; }
+                    if (ctx.Ct.IsCancellationRequested) break;
+
+                    if (ctx.Options.LimitMinutes > 0.0 && ctx.SwTotal.Elapsed.TotalMinutes >= ctx.Options.LimitMinutes)
                     {
-                        vals.Add(j.BestLoss);
-                        sum += j.BestLoss;
+                        Interlocked.Exchange(ref ctx.StoppedByTimeLimit, 1);
+                        break;
                     }
-                }
-                if (vals.Count == 0) return (0f, 0f);
-                vals.Sort();
-                int m = vals.Count / 2;
-                float median = (vals.Count & 1) == 1 ? vals[m] : 0.5f * (vals[m - 1] + vals[m]);
-                return ((float)(sum / vals.Count), median);
-            }
 
-            var (initialPoolMean, initialPoolMedian) = ComputePoolStats(jobs);
-            OnAutoTrainerStats?.Invoke(new SidFontAutoTrainerStats(
-                0, 0, jobs.Count, initialPoolMedian, initialPoolMedian, initialPoolMean, initialPoolMean, 0f, 0, null, 0f, 0, 0, 0, [], []));
-
-            int trainerWorkers = Math.Min(ctx.Workers, jobs.Count);
-            var trainerTasks = new Task[trainerWorkers];
-            for (int tw = 0; tw < trainerWorkers; tw++)
-            {
-                int workerId = tw;
-                trainerTasks[tw] = Task.Run(() =>
-                {
-                    while (!ctx.Ct.IsCancellationRequested && Volatile.Read(ref ctx.StoppedByTimeLimit) == 0)
+                    AutoTrainerJob? chosen;
+                    float chosenScore;
+                    bool drainExhausted;
+                    lock (schedLock)
                     {
-                        if (ctx.Options.DynamicWorkers)
-                            WaitForDynamicWorkerGate(workerId, ctx.Ct, () => !ctx.Ct.IsCancellationRequested);
-                        if (ctx.Ct.IsCancellationRequested || Volatile.Read(ref ctx.StoppedByTimeLimit) != 0)
+                        long seqSnap = ++trainerSeq;
+                        (chosen, chosenScore, drainExhausted) = SelectNextAutoTrainerJob(ctx, jobs, seqSnap);
+                    }
+
+                    if (chosen is null)
+                    {
+                        if (drainExhausted)
                             break;
+                        Thread.Sleep(100);
+                        continue;
+                    }
 
-                        try { _pauseGate.Wait(ctx.Ct); } catch (OperationCanceledException) { break; }
-                        if (ctx.Ct.IsCancellationRequested) break;
+                    bool coldStart = chosen.Melodic is not null && chosen.EscalationStage == 1 && !chosen.IsAlias;
+                    string reason = FormatAutoTrainerReason(ctx, chosen, coldStart);
+                    OnAutoTrainerWorkerAssigned?.Invoke(workerId, reason);
+                    OnLog?.Invoke(string.Create(CultureInfo.InvariantCulture,
+                        $"[AutoTrainer] W{workerId + 1} -> {chosen.EntryName} [{chosen.CellKey}] ({reason}, score={chosenScore:F2})"));
 
-                        if (ctx.Options.LimitMinutes > 0.0 && ctx.SwTotal.Elapsed.TotalMinutes >= ctx.Options.LimitMinutes)
-                        {
-                            Interlocked.Exchange(ref ctx.StoppedByTimeLimit, 1);
-                            break;
-                        }
-
-                        AutoTrainerJob? chosen = null;
-                        AutoTrainerJob? chosenIdle = null;
-                        float chosenScore = float.NegativeInfinity;
-                        float chosenIdleScore = float.NegativeInfinity;
-                        long seqSnap;
-                        bool drainExhausted = false;
+                    float oldLoss = chosen.BestLoss;
+                    SidFontCell? prevCellSnap = chosen.Melodic?.ExistingCell ?? chosen.Drum?.ExistingCell;
+                    try
+                    {
+                        ExecuteAutoTrainerJob(ctx, chosen, workerId, coldStart);
+                    }
+                    finally
+                    {
                         lock (schedLock)
                         {
-                            seqSnap = ++trainerSeq;
-                            HashSet<string>? inFlightEntries = null;
-                            foreach (var j in jobs)
-                            {
-                                if (j.InFlight)
-                                    (inFlightEntries ??= new HashSet<string>(StringComparer.Ordinal)).Add(j.EntryId);
-                            }
+                            float newLoss = SyncAutoTrainerEntryJobs(ctx, jobs, chosen, oldLoss);
+                            float gain = oldLoss - newLoss;
+                            var (anyTierImproved, bestTierGain) = ComputeAutoTrainerTierGain(prevCellSnap, chosen, gain);
 
-                            foreach (var job in jobs)
+                            chosen.SessionAttempts++;
+                            chosen.LastGain = Math.Max(gain, bestTierGain);
+                            chosen.RippleBoost = 0f;
+                            chosen.InFlight = false;
+
+                            statsTotalRuns++;
+                            if (reason == "Alias-Break") statsAliasBreaks++;
+                            else if (reason == "Ripple") statsRipples++;
+                            else if (reason == "2V-Eskal.") statsMvEscalations++;
+
+                            if (gain >= 0.0005f || anyTierImproved)
                             {
-                                if (job.InFlight) continue;
-                                if (ctx.TargetLoss > 0f && job.BestLoss <= ctx.TargetLoss)
-                                    continue;
-                                if (ctx.Options.BucketDrainOnly && (job.Melodic is { LegatoRepairOnly: true }
-                                    ? job.SessionAttempts >= 1
-                                    : ctx.BucketStore is { } bs && bs.GetBestUnconsumedScore($"{job.EntryId}|{job.CellKey}", includeMulti: ctx.Options.CrossSid) is null))
-                                    continue;
-                                bool isDrum = job.Drum is not null;
-                                var (veryCloseMax, goodMax, compromiseMax) = SidFontLossScale.GetThresholds(isDrum);
-                                float excessLoss = Math.Max(0f, job.BestLoss - veryCloseMax);
-                                float baseScore = job.BestLoss
-                                    + excessLoss * excessLoss * 0.5f
-                                    + (1f - Math.Clamp(job.SpecCorr2D, 0f, 1f)) * 1.5f
-                                    + Math.Max(0f, job.SpecDeltaDb - 3f) * 0.05f
-                                    + job.DeviationDelta * 1.2f;
-                                float mvBonus = (ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid) && !job.HasMultiVoice ? 0.35f : 0f;
-                                float aliasBonus = job.IsAlias && job.DeviationDelta > 0.15f ? 0.50f : 0f;
-                                float greenSuppression = !job.IsAlias && job.BestLoss <= veryCloseMax
-                                    ? 0.06f
-                                    : (!job.IsAlias && job.BestLoss <= goodMax ? 0.14f : 1f);
-                                float redPriority = job.BestLoss > compromiseMax
-                                    ? 1.6f
-                                    : (job.BestLoss > goodMax ? 1.15f : 1.0f);
-                                float damping = 1f + 0.35f * job.SessionAttempts + 0.06f * Math.Min(job.HistoricalRestarts, 30)
-                                    + (job.ConsecutiveNoGain >= 2 ? 1.5f * (job.ConsecutiveNoGain - 1) : 0f);
-                                float cooldownPenalty = job.CooldownUntilSeq > seqSnap ? 0.50f : 1f;
-                                float score = ((baseScore + mvBonus + aliasBonus) * greenSuppression * redPriority + job.RippleBoost) * cooldownPenalty / damping;
-                                bool entryBusy = inFlightEntries is not null && inFlightEntries.Contains(job.EntryId);
-                                if (!entryBusy && score > chosenIdleScore)
+                                float effectiveGain = gain >= 0.0005f ? gain : bestTierGain;
+                                string hitReason = gain >= 0.0005f ? reason : $"{reason}·Tier";
+                                statsImprovedRuns++;
+                                if (gain >= 0.0005f)
                                 {
-                                    chosenIdleScore = score;
-                                    chosenIdle = job;
-                                }
-                                if (score > chosenScore)
-                                {
-                                    chosenScore = score;
-                                    chosen = job;
-                                }
-                            }
-                            if (chosenIdle is not null)
-                            {
-                                chosen = chosenIdle;
-                                chosenScore = chosenIdleScore;
-                            }
-                            if (chosen is not null)
-                            {
-                                chosen.InFlight = true;
-                            }
-                            else if (inFlightEntries is null)
-                            {
-                                if (ctx.TargetLoss > 0f && jobs.All(j => j.BestLoss <= ctx.TargetLoss))
-                                {
-                                    drainExhausted = true;
-                                }
-                                else if (ctx.Options.BucketDrainOnly && ctx.BucketStore is { } drainBs)
-                                {
-                                    bool allNull = true;
-                                    foreach (var j in jobs)
+                                    statsTotalGain += gain;
+                                    if (gain > statsBestGain)
                                     {
-                                        if (ctx.TargetLoss > 0f && j.BestLoss <= ctx.TargetLoss)
-                                            continue;
-                                        if (j.Melodic is { LegatoRepairOnly: true } && j.SessionAttempts == 0)
-                                        {
-                                            allNull = false;
-                                            break;
-                                        }
-                                        if (drainBs.GetBestUnconsumedScore($"{j.EntryId}|{j.CellKey}", includeMulti: ctx.Options.CrossSid) is not null)
-                                        {
-                                            allNull = false;
-                                            break;
-                                        }
-                                    }
-                                    drainExhausted = allNull;
-                                }
-                            }
-                        }
-
-                        if (chosen is null)
-                        {
-                            if (drainExhausted)
-                                break;
-                            Thread.Sleep(100);
-                            continue;
-                        }
-
-                        bool coldStart = chosen.Melodic is not null && chosen.EscalationStage == 1 && !chosen.IsAlias;
-                        string reason = chosen.IsAlias
-                            ? "Alias-Break"
-                            : (chosen.RippleBoost > 0.1f
-                                ? "Ripple"
-                                : (coldStart
-                                    ? "Kaltstart"
-                                    : (chosen.EscalationStage >= 2 && !chosen.HasMultiVoice && (ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid)
-                                        ? "2V-Eskal."
-                                        : (chosen.DeviationDelta >= 0.20f ? $"Δ+{chosen.DeviationDelta:F2}" : "Schwachstelle"))));
-                        OnAutoTrainerWorkerAssigned?.Invoke(workerId, reason);
-                        OnLog?.Invoke(string.Create(CultureInfo.InvariantCulture,
-                            $"[AutoTrainer] W{workerId + 1} -> {chosen.EntryName} [{chosen.CellKey}] ({reason}, score={chosenScore:F2})"));
-
-                        float oldLoss = chosen.BestLoss;
-                        SidFontCell? prevCellSnap = chosen.Melodic?.ExistingCell ?? chosen.Drum?.ExistingCell;
-                        try
-                        {
-                            if (chosen.Melodic is { } m)
-                            {
-                                bool mvOnly = chosen.EscalationStage >= 2
-                                    && !chosen.IsAlias
-                                    && !chosen.HasMultiVoice
-                                    && !m.LegatoRepairOnly
-                                    && m.ExistingCell is not null
-                                    && (ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid);
-                                var updatedM = m with
-                                {
-                                    BaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(m.BaseSeed, chosen.SessionAttempts),
-                                    ForceNative = chosen.IsAlias || coldStart || m.ForceNative,
-                                };
-                                ProcessMelodicItem(
-                                    ctx,
-                                    updatedM,
-                                    workerId,
-                                    forceNativeOverride: chosen.IsAlias || coldStart,
-                                    mvOnlyOverride: mvOnly,
-                                    ignoreWarmSeedOverride: coldStart);
-                                FinalizeEntryAliases(ctx, chosen.EntryId, workerId);
-                            }
-                            else if (chosen.Drum is { } d)
-                            {
-                                var updatedD = d with
-                                {
-                                    BaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(d.BaseSeed, chosen.SessionAttempts),
-                                };
-                                ProcessDrumItem(ctx, updatedD, workerId);
-                            }
-                        }
-                        finally
-                        {
-                            lock (schedLock)
-                            {
-                                float newLoss = oldLoss;
-                                lock (ctx.Sync)
-                                {
-                                    if (ctx.EntryMap.TryGetValue(chosen.EntryId, out var curE))
-                                    {
-                                        SidFontCell? curC = curE.Cells.FirstOrDefault(c =>
-                                            string.Equals(
-                                                SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
-                                                chosen.CellKey,
-                                                StringComparison.OrdinalIgnoreCase)
-                                            && c.Tiers.Count > 0);
-                                        SidFontCellAlias? curA = null;
-                                        curE.Aliases?.TryGetValue(chosen.CellKey, out curA);
-
-                                            SidFontCell? curBaseRetrigC = chosen.Melodic is { LegatoRepairOnly: true }
-                                                ? curE.Cells.FirstOrDefault(c =>
-                                                    string.Equals(
-                                                        SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
-                                                        chosen.Melodic.CellKey,
-                                                        StringComparison.OrdinalIgnoreCase)
-                                                    && c.Tiers.Count > 0)
-                                                : curC;
-                                            SidFontCellAlias? curBaseRetrigA = null;
-                                            if (chosen.Melodic is { LegatoRepairOnly: true } && curBaseRetrigC is null)
-                                                curE.Aliases?.TryGetValue(chosen.Melodic.CellKey, out curBaseRetrigA);
-
-                                            if (curC is not null)
-                                            {
-                                                SidFontTier? bt = curC.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
-                                                newLoss = bt?.Loss ?? oldLoss;
-                                                chosen.BestLoss = newLoss;
-                                                chosen.SpecCorr2D = bt?.SpecCorr2D ?? chosen.SpecCorr2D;
-                                                chosen.SpecDeltaDb = bt?.SpecDeltaDb ?? chosen.SpecDeltaDb;
-                                                chosen.HasMultiVoice = curC.Tiers.Any(t => t.Voices >= 2);
-                                                chosen.IsAlias = false;
-                                                chosen.HistoricalRestarts = curC.TotalRestarts;
-                                                if (chosen.Melodic is not null)
-                                                {
-                                                    chosen.Melodic = chosen.Melodic with
-                                                    {
-                                                        ExistingCell = curBaseRetrigC,
-                                                        ExistingAlias = curBaseRetrigC is null ? curBaseRetrigA : null
-                                                    };
-                                                }
-                                                else if (chosen.Drum is not null)
-                                                {
-                                                    chosen.Drum = chosen.Drum with { ExistingCell = curC };
-                                                }
-                                            }
-                                            else if (curA is not null)
-                                            {
-                                                newLoss = curA.EvalLoss ?? oldLoss;
-                                                chosen.BestLoss = newLoss;
-                                                chosen.IsAlias = true;
-                                                if (chosen.Melodic is not null)
-                                                {
-                                                    chosen.Melodic = chosen.Melodic with
-                                                    {
-                                                        ExistingCell = curBaseRetrigC,
-                                                        ExistingAlias = curBaseRetrigC is null ? curBaseRetrigA : null
-                                                    };
-                                                }
-                                            }
-
-                                        // Sync sibling jobs of the same EntryId after FinalizeEntryAliases
-                                        foreach (var sib in jobs)
-                                        {
-                                            if (!string.Equals(sib.EntryId, chosen.EntryId, StringComparison.Ordinal) || ReferenceEquals(sib, chosen))
-                                                continue;
-                                            SidFontCell? sibC = curE.Cells.FirstOrDefault(c =>
-                                                string.Equals(
-                                                    SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
-                                                    sib.CellKey,
-                                                    StringComparison.OrdinalIgnoreCase)
-                                                && c.Tiers.Count > 0);
-                                            SidFontCellAlias? sibA = null;
-                                            curE.Aliases?.TryGetValue(sib.CellKey, out sibA);
-                                            SidFontCell? sibBaseC = sib.Melodic is { LegatoRepairOnly: true }
-                                                ? curE.Cells.FirstOrDefault(c =>
-                                                    string.Equals(
-                                                        SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
-                                                        sib.Melodic.CellKey,
-                                                        StringComparison.OrdinalIgnoreCase)
-                                                    && c.Tiers.Count > 0)
-                                                : sibC;
-                                            SidFontCellAlias? sibBaseA = null;
-                                            if (sib.Melodic is { LegatoRepairOnly: true } && sibBaseC is null)
-                                                curE.Aliases?.TryGetValue(sib.Melodic.CellKey, out sibBaseA);
-                                            if (sibC is not null)
-                                            {
-                                                SidFontTier? sibBt = sibC.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
-                                                sib.IsAlias = false;
-                                                sib.BestLoss = sibBt?.Loss ?? sib.BestLoss;
-                                                sib.HasMultiVoice = sibC.Tiers.Any(t => t.Voices >= 2);
-                                                sib.HistoricalRestarts = sibC.TotalRestarts;
-                                                if (sib.Melodic is not null)
-                                                    sib.Melodic = sib.Melodic with { ExistingCell = sibBaseC, ExistingAlias = sibBaseC is null ? sibBaseA : null };
-                                            }
-                                            else if (sibA is not null)
-                                            {
-                                                sib.IsAlias = true;
-                                                sib.BestLoss = sibA.EvalLoss ?? sib.BestLoss;
-                                                if (sib.Melodic is not null)
-                                                    sib.Melodic = sib.Melodic with { ExistingCell = sibBaseC, ExistingAlias = sibBaseC is null ? sibBaseA : null };
-                                            }
-                                        }
-                                        float? med = SidFontDeviationHelper.ComputeEntryMedianLoss(curE);
-                                        chosen.DeviationDelta = SidFontDeviationHelper.ComputeCellDeviation(
-                                            curE, curC, curA, ctx.Options.DeviationMetric, med, chosen.CellKey);
+                                        statsBestGain = gain;
+                                        statsBestLabel = chosen.EntryName;
                                     }
                                 }
-
-                                float gain = oldLoss - newLoss;
-                                bool anyTierImproved = false;
-                                float bestTierGain = 0f;
-                                if (gain < 0.0005f && prevCellSnap is not null)
+                                var hit = new SidFontAutoTrainerHit(
+                                    chosen.EntryId, chosen.EntryName, chosen.CellKey,
+                                    oldLoss, newLoss, effectiveGain, hitReason);
+                                recentGains.Insert(0, hit);
+                                if (recentGains.Count > 30)
+                                    recentGains.RemoveAt(recentGains.Count - 1);
+                                if (gain >= 0.0005f)
                                 {
-                                    SidFontCell? updatedCellSnap = chosen.Melodic?.ExistingCell ?? chosen.Drum?.ExistingCell;
-                                    if (updatedCellSnap is not null && AnyTierImproved(prevCellSnap.Tiers, updatedCellSnap.Tiers))
+                                    var cellTuple = (chosen.EntryId, chosen.CellKey);
+                                    bestGainByCell[cellTuple] = bestGainByCell.TryGetValue(cellTuple, out var prevBestHit)
+                                        ? prevBestHit with { NewLoss = newLoss, Gain = prevBestHit.Gain + gain, Reason = reason }
+                                        : hit;
+                                }
+                                chosen.ConsecutiveNoGain = 0;
+                                chosen.CooldownUntilSeq = 0;
+                                if (gain >= 0.005f)
+                                {
+                                    foreach (var sib in jobs)
                                     {
-                                        anyTierImproved = true;
-                                        var prevByKind = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
-                                        foreach (var pt in prevCellSnap.Tiers)
-                                            prevByKind[pt.Kind] = prevByKind.TryGetValue(pt.Kind, out float cur) ? Math.Min(cur, pt.Loss) : pt.Loss;
-                                        foreach (var nt in updatedCellSnap.Tiers)
+                                        if (!ReferenceEquals(sib, chosen) && string.Equals(sib.EntryId, chosen.EntryId, StringComparison.Ordinal))
                                         {
-                                            if (prevByKind.TryGetValue(nt.Kind, out float oldTl) && nt.Loss < oldTl - 1e-4f)
-                                                bestTierGain = Math.Max(bestTierGain, oldTl - nt.Loss);
+                                            sib.RippleBoost = Math.Min(2.0f, sib.RippleBoost + 0.8f);
+                                            sib.CooldownUntilSeq = 0;
                                         }
                                     }
                                 }
-
-                                chosen.SessionAttempts++;
-                                chosen.LastGain = Math.Max(gain, bestTierGain);
-                                chosen.RippleBoost = 0f;
-                                chosen.InFlight = false;
-
-                                statsTotalRuns++;
-                                if (reason == "Alias-Break") statsAliasBreaks++;
-                                else if (reason == "Ripple") statsRipples++;
-                                else if (reason == "2V-Eskal.") statsMvEscalations++;
-
-                                if (gain >= 0.0005f || anyTierImproved)
-                                {
-                                    float effectiveGain = gain >= 0.0005f ? gain : bestTierGain;
-                                    string hitReason = gain >= 0.0005f ? reason : $"{reason}·Tier";
-                                    statsImprovedRuns++;
-                                    if (gain >= 0.0005f)
-                                    {
-                                        statsTotalGain += gain;
-                                        if (gain > statsBestGain)
-                                        {
-                                            statsBestGain = gain;
-                                            statsBestLabel = chosen.EntryName;
-                                        }
-                                    }
-                                    var hit = new SidFontAutoTrainerHit(
-                                        chosen.EntryId,
-                                        chosen.EntryName,
-                                        chosen.CellKey,
-                                        oldLoss,
-                                        newLoss,
-                                        effectiveGain,
-                                        hitReason);
-                                    recentGains.Insert(0, hit);
-                                    if (recentGains.Count > 30)
-                                        recentGains.RemoveAt(recentGains.Count - 1);
-                                    if (gain >= 0.0005f)
-                                    {
-                                        var cellTuple = (chosen.EntryId, chosen.CellKey);
-                                        if (bestGainByCell.TryGetValue(cellTuple, out var prevBestHit))
-                                        {
-                                            bestGainByCell[cellTuple] = prevBestHit with
-                                            {
-                                                NewLoss = newLoss,
-                                                Gain = prevBestHit.Gain + gain,
-                                                Reason = reason,
-                                            };
-                                        }
-                                        else
-                                        {
-                                            bestGainByCell[cellTuple] = hit;
-                                        }
-                                    }
-                                    chosen.ConsecutiveNoGain = 0;
-                                    chosen.CooldownUntilSeq = 0;
-                                    if (gain >= 0.005f)
-                                    {
-                                        foreach (var sib in jobs)
-                                        {
-                                            if (!ReferenceEquals(sib, chosen) && string.Equals(sib.EntryId, chosen.EntryId, StringComparison.Ordinal))
-                                            {
-                                                sib.RippleBoost = Math.Min(2.0f, sib.RippleBoost + 0.8f);
-                                                sib.CooldownUntilSeq = 0;
-                                            }
-                                        }
-                                    }
-                                    ctx.CheckpointWriter.RequestSave();
-                                }
-                                else
-                                {
-                                    chosen.ConsecutiveNoGain++;
-                                    if (chosen.ConsecutiveNoGain >= 2)
-                                        chosen.CooldownUntilSeq = trainerSeq + Math.Max(2, trainerWorkers * 2);
-                                    chosen.EscalationStage = Math.Min(2, chosen.EscalationStage + 1);
-                                }
-
-                                int cooldownCount = 0;
-                                foreach (var j in jobs)
-                                    if (j.CooldownUntilSeq > trainerSeq)
-                                        cooldownCount++;
-                                var (curPoolMean, curPoolMedian) = ComputePoolStats(jobs);
-                                var topGainsSnap = bestGainByCell.Values
-                                    .OrderByDescending(x => x.Gain)
-                                    .ToList();
-                                var recentGainsSnap = recentGains.ToList();
-                                OnAutoTrainerStats?.Invoke(new SidFontAutoTrainerStats(
-                                    statsTotalRuns,
-                                    statsImprovedRuns,
-                                    jobs.Count,
-                                    initialPoolMedian,
-                                    curPoolMedian,
-                                    initialPoolMean,
-                                    curPoolMean,
-                                    statsTotalGain,
-                                    cooldownCount,
-                                    statsBestLabel,
-                                    statsBestGain,
-                                    statsAliasBreaks,
-                                    statsRipples,
-                                    statsMvEscalations,
-                                    topGainsSnap,
-                                    recentGainsSnap));
+                                ctx.CheckpointWriter.RequestSave();
                             }
+                            else
+                            {
+                                chosen.ConsecutiveNoGain++;
+                                if (chosen.ConsecutiveNoGain >= 2)
+                                    chosen.CooldownUntilSeq = trainerSeq + Math.Max(2, trainerWorkers * 2);
+                                chosen.EscalationStage = Math.Min(2, chosen.EscalationStage + 1);
+                            }
+
+                            int cooldownCount = jobs.Count(j => j.CooldownUntilSeq > trainerSeq);
+                            var (curPoolMean, curPoolMedian) = ComputeAutoTrainerPoolStats(jobs);
+                            OnAutoTrainerStats?.Invoke(new SidFontAutoTrainerStats(
+                                statsTotalRuns, statsImprovedRuns, jobs.Count,
+                                initialPoolMedian, curPoolMedian, initialPoolMean, curPoolMean,
+                                statsTotalGain, cooldownCount, statsBestLabel, statsBestGain,
+                                statsAliasBreaks, statsRipples, statsMvEscalations,
+                                bestGainByCell.Values.OrderByDescending(x => x.Gain).ToList(),
+                                recentGains.ToList()));
                         }
                     }
-                }, ctx.Ct);
+                }
+            }, ctx.Ct);
+        }
+        Task.WaitAll(trainerTasks);
+    }
+
+    private static List<AutoTrainerJob> BuildAutoTrainerJobs(
+        BuildRunContext ctx,
+        List<MelodicWorkItem> melodicWork,
+        List<DrumWorkItem> drumWork)
+    {
+        var jobs = new List<AutoTrainerJob>(melodicWork.Count + drumWork.Count);
+        lock (ctx.Sync)
+        {
+            foreach (var m in melodicWork)
+            {
+                ctx.EntryMap.TryGetValue(m.EntryId, out var e);
+                string trackedCellKey = m.LegatoRepairOnly
+                    ? SidFontCellKey.Format(m.Reg, m.Dur, m.Vel, "legato")
+                    : m.CellKey;
+                SidFontCell? trackedCell = FindNonEmptyCell(e, trackedCellKey);
+                SidFontCellAlias? trackedAlias = null;
+                e?.Aliases?.TryGetValue(trackedCellKey, out trackedAlias);
+                float? med = e is not null ? SidFontDeviationHelper.ComputeEntryMedianLoss(e) : null;
+                float dev = e is not null
+                    ? SidFontDeviationHelper.ComputeCellDeviation(e, trackedCell, trackedAlias, ctx.Options.DeviationMetric, med, trackedCellKey)
+                    : m.DeviationDelta;
+                SidFontTier? bt = trackedCell?.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                float? crossEstimate = (bt is null && trackedAlias is null && e is not null)
+                    ? SidFontDeviationHelper.ComputeCrossMatrixForTarget(e, trackedCellKey, med).BestCrossLoss
+                    : null;
+                float bestLoss = bt?.Loss ?? trackedAlias?.EvalLoss ?? crossEstimate ?? 4.0f;
+                jobs.Add(new AutoTrainerJob
+                {
+                    Melodic = m,
+                    EntryId = m.EntryId,
+                    EntryName = m.EntryName,
+                    CellKey = trackedCellKey,
+                    SlotIndex = m.SlotIndex,
+                    BestLoss = float.IsFinite(bestLoss) ? bestLoss : 4.0f,
+                    SpecCorr2D = bt?.SpecCorr2D ?? 0.7f,
+                    SpecDeltaDb = bt?.SpecDeltaDb ?? 6.0f,
+                    DeviationDelta = dev,
+                    HasMultiVoice = trackedCell?.Tiers.Any(t => t.Voices >= 2) ?? false,
+                    IsAlias = trackedCell is null && trackedAlias is not null,
+                    HistoricalRestarts = trackedCell?.TotalRestarts ?? trackedAlias?.TotalRestarts ?? 0,
+                });
             }
-            Task.WaitAll(trainerTasks);
+            foreach (var d in drumWork)
+            {
+                SidFontTier? bt = d.ExistingCell?.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+                float bestLoss = bt?.Loss ?? 4.0f;
+                jobs.Add(new AutoTrainerJob
+                {
+                    Drum = d,
+                    EntryId = d.EntryId,
+                    EntryName = d.EntryName,
+                    CellKey = d.CellKey,
+                    SlotIndex = d.SlotIndex,
+                    BestLoss = float.IsFinite(bestLoss) ? bestLoss : 4.0f,
+                    SpecCorr2D = bt?.SpecCorr2D ?? 0.7f,
+                    SpecDeltaDb = bt?.SpecDeltaDb ?? 6.0f,
+                    DeviationDelta = d.DeviationDelta,
+                    HasMultiVoice = d.ExistingCell?.Tiers.Any(t => t.Voices >= 2) ?? false,
+                    IsAlias = false,
+                    HistoricalRestarts = d.ExistingCell?.TotalRestarts ?? 0,
+                });
+            }
+        }
+        return jobs;
+    }
+
+    private static SidFontCell? FindNonEmptyCell(SidFontEntry? entry, string cellKey) =>
+        entry?.Cells.FirstOrDefault(c =>
+            string.Equals(
+                SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation),
+                cellKey,
+                StringComparison.OrdinalIgnoreCase)
+            && c.Tiers.Count > 0);
+
+    private static (float Mean, float Median) ComputeAutoTrainerPoolStats(List<AutoTrainerJob> pool)
+    {
+        if (pool.Count == 0) return (0f, 0f);
+        var vals = new List<float>(pool.Count);
+        double sum = 0.0;
+        foreach (var j in pool)
+        {
+            if (float.IsFinite(j.BestLoss))
+            {
+                vals.Add(j.BestLoss);
+                sum += j.BestLoss;
+            }
+        }
+        if (vals.Count == 0) return (0f, 0f);
+        vals.Sort();
+        int m = vals.Count / 2;
+        float median = (vals.Count & 1) == 1 ? vals[m] : 0.5f * (vals[m - 1] + vals[m]);
+        return ((float)(sum / vals.Count), median);
+    }
+
+    private static (AutoTrainerJob? Chosen, float Score, bool DrainExhausted) SelectNextAutoTrainerJob(
+        BuildRunContext ctx,
+        List<AutoTrainerJob> jobs,
+        long seqSnap)
+    {
+        AutoTrainerJob? chosen = null;
+        AutoTrainerJob? chosenIdle = null;
+        float chosenScore = float.NegativeInfinity;
+        float chosenIdleScore = float.NegativeInfinity;
+        bool drainExhausted = false;
+
+        HashSet<string>? inFlightEntries = null;
+        foreach (var j in jobs)
+        {
+            if (j.InFlight)
+                (inFlightEntries ??= new HashSet<string>(StringComparer.Ordinal)).Add(j.EntryId);
+        }
+
+        foreach (var job in jobs)
+        {
+            if (job.InFlight) continue;
+            if (ctx.TargetLoss > 0f && job.BestLoss <= ctx.TargetLoss)
+                continue;
+            if (ctx.Options.BucketDrainOnly && (job.Melodic is { LegatoRepairOnly: true }
+                ? job.SessionAttempts >= 1
+                : ctx.BucketStore is { } bs && bs.GetBestUnconsumedScore($"{job.EntryId}|{job.CellKey}", includeMulti: ctx.Options.CrossSid) is null))
+                continue;
+
+            bool isDrum = job.Drum is not null;
+            var (veryCloseMax, goodMax, compromiseMax) = SidFontLossScale.GetThresholds(isDrum);
+            float excessLoss = Math.Max(0f, job.BestLoss - veryCloseMax);
+            float baseScore = job.BestLoss
+                + excessLoss * excessLoss * 0.5f
+                + (1f - Math.Clamp(job.SpecCorr2D, 0f, 1f)) * 1.5f
+                + Math.Max(0f, job.SpecDeltaDb - 3f) * 0.05f
+                + job.DeviationDelta * 1.2f;
+            float mvBonus = (ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid) && !job.HasMultiVoice ? 0.35f : 0f;
+            float aliasBonus = job.IsAlias && job.DeviationDelta > 0.15f ? 0.50f : 0f;
+            float greenSuppression = !job.IsAlias && job.BestLoss <= veryCloseMax
+                ? 0.06f
+                : (!job.IsAlias && job.BestLoss <= goodMax ? 0.14f : 1f);
+            float redPriority = job.BestLoss > compromiseMax
+                ? 1.6f
+                : (job.BestLoss > goodMax ? 1.15f : 1.0f);
+            float damping = 1f + 0.35f * job.SessionAttempts + 0.06f * Math.Min(job.HistoricalRestarts, 30)
+                + (job.ConsecutiveNoGain >= 2 ? 1.5f * (job.ConsecutiveNoGain - 1) : 0f);
+            float cooldownPenalty = job.CooldownUntilSeq > seqSnap ? 0.50f : 1f;
+            float score = ((baseScore + mvBonus + aliasBonus) * greenSuppression * redPriority + job.RippleBoost) * cooldownPenalty / damping;
+            bool entryBusy = inFlightEntries is not null && inFlightEntries.Contains(job.EntryId);
+            if (!entryBusy && score > chosenIdleScore)
+            {
+                chosenIdleScore = score;
+                chosenIdle = job;
+            }
+            if (score > chosenScore)
+            {
+                chosenScore = score;
+                chosen = job;
+            }
+        }
+
+        if (chosenIdle is not null)
+        {
+            chosen = chosenIdle;
+            chosenScore = chosenIdleScore;
+        }
+        if (chosen is not null)
+        {
+            chosen.InFlight = true;
+        }
+        else if (inFlightEntries is null)
+        {
+            if (ctx.TargetLoss > 0f && jobs.All(j => j.BestLoss <= ctx.TargetLoss))
+            {
+                drainExhausted = true;
+            }
+            else if (ctx.Options.BucketDrainOnly && ctx.BucketStore is { } drainBs)
+            {
+                drainExhausted = jobs.All(j =>
+                    (ctx.TargetLoss > 0f && j.BestLoss <= ctx.TargetLoss)
+                    || (j.Melodic is not { LegatoRepairOnly: true } || j.SessionAttempts != 0)
+                    && drainBs.GetBestUnconsumedScore($"{j.EntryId}|{j.CellKey}", includeMulti: ctx.Options.CrossSid) is null);
+            }
+        }
+
+        return (chosen, chosenScore, drainExhausted);
+    }
+
+    private static string FormatAutoTrainerReason(BuildRunContext ctx, AutoTrainerJob chosen, bool coldStart) =>
+        chosen.IsAlias
+            ? "Alias-Break"
+            : (chosen.RippleBoost > 0.1f
+                ? "Ripple"
+                : (coldStart
+                    ? "Kaltstart"
+                    : (chosen.EscalationStage >= 2 && !chosen.HasMultiVoice && (ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid)
+                        ? "2V-Eskal."
+                        : (chosen.DeviationDelta >= 0.20f ? $"Δ+{chosen.DeviationDelta:F2}" : "Schwachstelle"))));
+
+    private void ExecuteAutoTrainerJob(BuildRunContext ctx, AutoTrainerJob chosen, int workerId, bool coldStart)
+    {
+        if (chosen.Melodic is { } m)
+        {
+            bool mvOnly = chosen.EscalationStage >= 2
+                && !chosen.IsAlias
+                && !chosen.HasMultiVoice
+                && !m.LegatoRepairOnly
+                && m.ExistingCell is not null
+                && (ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid);
+            var updatedM = m with
+            {
+                BaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(m.BaseSeed, chosen.SessionAttempts),
+                ForceNative = chosen.IsAlias || coldStart || m.ForceNative,
+            };
+            ProcessMelodicItem(
+                ctx,
+                updatedM,
+                workerId,
+                forceNativeOverride: chosen.IsAlias || coldStart,
+                mvOnlyOverride: mvOnly,
+                ignoreWarmSeedOverride: coldStart);
+            FinalizeEntryAliases(ctx, chosen.EntryId, workerId);
+        }
+        else if (chosen.Drum is { } d)
+        {
+            var updatedD = d with
+            {
+                BaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(d.BaseSeed, chosen.SessionAttempts),
+            };
+            ProcessDrumItem(ctx, updatedD, workerId);
+        }
+    }
+
+    private static float SyncAutoTrainerEntryJobs(BuildRunContext ctx, List<AutoTrainerJob> jobs, AutoTrainerJob chosen, float oldLoss)
+    {
+        float newLoss = oldLoss;
+        lock (ctx.Sync)
+        {
+            if (!ctx.EntryMap.TryGetValue(chosen.EntryId, out var curE))
+                return newLoss;
+
+            var (curC, curA) = SyncSingleAutoTrainerJob(curE, chosen, isChosen: true, ref newLoss);
+            foreach (var sib in jobs)
+            {
+                if (!string.Equals(sib.EntryId, chosen.EntryId, StringComparison.Ordinal) || ReferenceEquals(sib, chosen))
+                    continue;
+                float unused = sib.BestLoss;
+                _ = SyncSingleAutoTrainerJob(curE, sib, isChosen: false, ref unused);
+            }
+
+            float? med = SidFontDeviationHelper.ComputeEntryMedianLoss(curE);
+            chosen.DeviationDelta = SidFontDeviationHelper.ComputeCellDeviation(
+                curE, curC, curA, ctx.Options.DeviationMetric, med, chosen.CellKey);
+        }
+        return newLoss;
+    }
+
+    private static (SidFontCell? Cell, SidFontCellAlias? Alias) SyncSingleAutoTrainerJob(
+        SidFontEntry curE,
+        AutoTrainerJob job,
+        bool isChosen,
+        ref float newLoss)
+    {
+        SidFontCell? curC = FindNonEmptyCell(curE, job.CellKey);
+        SidFontCellAlias? curA = null;
+        curE.Aliases?.TryGetValue(job.CellKey, out curA);
+
+        SidFontCell? baseRetrigC = job.Melodic is { LegatoRepairOnly: true }
+            ? FindNonEmptyCell(curE, job.Melodic.CellKey)
+            : curC;
+        SidFontCellAlias? baseRetrigA = null;
+        if (job.Melodic is { LegatoRepairOnly: true } && baseRetrigC is null)
+            curE.Aliases?.TryGetValue(job.Melodic.CellKey, out baseRetrigA);
+
+        if (curC is not null)
+        {
+            SidFontTier? bt = curC.Tiers.OrderBy(t => t.Loss).FirstOrDefault();
+            float updatedLoss = bt?.Loss ?? job.BestLoss;
+            if (isChosen)
+            {
+                newLoss = updatedLoss;
+                job.SpecCorr2D = bt?.SpecCorr2D ?? job.SpecCorr2D;
+                job.SpecDeltaDb = bt?.SpecDeltaDb ?? job.SpecDeltaDb;
+            }
+            job.BestLoss = updatedLoss;
+            job.HasMultiVoice = curC.Tiers.Any(t => t.Voices >= 2);
+            job.IsAlias = false;
+            job.HistoricalRestarts = curC.TotalRestarts;
+            if (job.Melodic is not null)
+                job.Melodic = job.Melodic with { ExistingCell = baseRetrigC, ExistingAlias = baseRetrigC is null ? baseRetrigA : null };
+            else if (isChosen && job.Drum is not null)
+                job.Drum = job.Drum with { ExistingCell = curC };
+        }
+        else if (curA is not null)
+        {
+            float updatedLoss = curA.EvalLoss ?? job.BestLoss;
+            if (isChosen)
+                newLoss = updatedLoss;
+            job.BestLoss = updatedLoss;
+            job.IsAlias = true;
+            if (job.Melodic is not null)
+                job.Melodic = job.Melodic with { ExistingCell = baseRetrigC, ExistingAlias = baseRetrigC is null ? baseRetrigA : null };
+        }
+        return (curC, curA);
+    }
+
+    private static (bool AnyTierImproved, float BestTierGain) ComputeAutoTrainerTierGain(
+        SidFontCell? prevCellSnap,
+        AutoTrainerJob chosen,
+        float gain)
+    {
+        if (gain >= 0.0005f || prevCellSnap is null)
+            return (false, 0f);
+        SidFontCell? updatedCellSnap = chosen.Melodic?.ExistingCell ?? chosen.Drum?.ExistingCell;
+        if (updatedCellSnap is null || !AnyTierImproved(prevCellSnap.Tiers, updatedCellSnap.Tiers))
+            return (false, 0f);
+
+        float bestTierGain = 0f;
+        var prevByKind = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pt in prevCellSnap.Tiers)
+            prevByKind[pt.Kind] = prevByKind.TryGetValue(pt.Kind, out float cur) ? Math.Min(cur, pt.Loss) : pt.Loss;
+        foreach (var nt in updatedCellSnap.Tiers)
+        {
+            if (prevByKind.TryGetValue(nt.Kind, out float oldTl) && nt.Loss < oldTl - 1e-4f)
+                bestTierGain = Math.Max(bestTierGain, oldTl - nt.Loss);
+        }
+        return (true, bestTierGain);
     }
 
     private SidFontBuildSummary RunReevaluateCore(SidFontBuildOptions options, CancellationToken ct)
     {
-        s_sf2ProbeCache.Clear();
         try
         {
             return RunReevaluateCoreImpl(options, ct);
@@ -545,7 +501,6 @@ public sealed partial class SidFontBuilderService
         finally
         {
             NativeDsp.chipforge_set_active_workers_hint(0);
-            s_sf2ProbeCache.Clear();
         }
     }
 
@@ -612,145 +567,8 @@ public sealed partial class SidFontBuilderService
             entryMap[entry.Id] = entry;
         var visuals = existing.Visuals.Select(v => v.Clone()).ToList();
 
-        HashSet<int>? progFilter = options.Programs is not null
-            ? [.. options.Programs.Where(p => p is >= 0 and <= 127)]
-            : null;
-        HashSet<int>? drumFilter = options.Drums is not null
-            ? [.. options.Drums.Where(n => n >= SidFontGmCatalog.MinPercNote && n <= SidFontGmCatalog.MaxPercNote)]
-            : null;
-
-        HashSet<string>? comboIdFilter = options.ComboIds is not null
-            ? new HashSet<string>(options.ComboIds, StringComparer.OrdinalIgnoreCase)
-            : null;
-
-        bool includeMelodic = progFilter is not null ? progFilter.Count > 0 : options.IncludeMelodic;
-        bool includeCombos = comboIdFilter is not null ? comboIdFilter.Count > 0 : options.IncludeCombos;
-        bool includeDrums = drumFilter is not null
-            ? drumFilter.Count > 0
-            : (options.IncludeDrums || (options.Programs is null && options.Drums is null && options.IncludeMelodic));
-
-        HashSet<string>? regFilter = !ReferenceEquals(options.Registers, SidFontBuildOptions.DefaultRegisters) && options.Registers is { Count: > 0 }
-            ? new HashSet<string>(NormalizeList(options.Registers, SidFontRegisterSpecs.Order.Keys, "Registers", SidFontBuildOptions.DefaultRegisters), StringComparer.OrdinalIgnoreCase)
-            : null;
-        HashSet<string>? durFilter = !ReferenceEquals(options.Durations, SidFontBuildOptions.DefaultDurations) && options.Durations is { Count: > 0 }
-            ? new HashSet<string>(SidFontDurationSpecs.Parse(string.Join(",", options.Durations)), StringComparer.OrdinalIgnoreCase)
-            : null;
-        HashSet<string>? velFilter = !ReferenceEquals(options.Velocities, SidFontBuildOptions.DefaultVelocities) && options.Velocities is { Count: > 0 }
-            ? new HashSet<string>(NormalizeVelocities(options.Velocities), StringComparer.OrdinalIgnoreCase)
-            : null;
-
-        var planSlots = new List<SidFontClusterSlot>();
-        var reevalWork = new List<ReevalWorkItem>();
-        var pendingPerEntry = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
-        var neighborCache = new ConcurrentDictionary<string, List<(string EntryId, float[] Sig, NativeSidGenome Genome, NativeFilterSpec Filter, float Loss)>>(StringComparer.Ordinal);
-        var programRegSpecCache = new ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange)>();
-
-        foreach (var entry in existing.Bank.Entries)
-        {
-            if (entry.GmProgram is int prog)
-            {
-                if (!includeMelodic || (progFilter is not null && !progFilter.Contains(prog)))
-                    continue;
-
-                var (entryAnchors, entryPitches, entryKeyRange) = ResolveEntryRegisterSpec(entry, prog, null, sf2Path, programRegSpecCache);
-                foreach (var cell in entry.Cells)
-                {
-                    if (cell.Tiers.Count == 0)
-                        continue;
-                    if (!entryPitches.TryGetValue(cell.Register, out int[]? cellPitches) || !SidFontDurationSpecs.Specs.ContainsKey(cell.Duration))
-                        continue;
-                    if (regFilter is not null && !regFilter.Contains(cell.Register))
-                        continue;
-                    if (durFilter is not null && !durFilter.Contains(cell.Duration))
-                        continue;
-                    if (velFilter is not null && !velFilter.Contains(cell.VelocityBand))
-                        continue;
-
-                    string cellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
-                    float oldBest = cell.Tiers.Min(t => t.Loss);
-                    int slotIdx = planSlots.Count;
-                    planSlots.Add(new SidFontClusterSlot(
-                        slotIdx, entry.Id, entry.Name, false, entry.Category, cellKey,
-                        SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
-                    reevalWork.Add(new ReevalWorkItem(
-                        slotIdx, entry.Id, entry.Name, IsDrum: false, prog, cellKey, cell,
-                        Pitches: cellPitches, RegisterAnchors: entryAnchors, KeyRange: entryKeyRange));
-                    pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
-                }
-            }
-            else if (entry.ComboLayers is { Count: >= 2 } comboLayers)
-            {
-                if (!includeCombos || (comboIdFilter is not null && !comboIdFilter.Contains(entry.Id)))
-                    continue;
-
-                int primaryProg = Math.Clamp(comboLayers[0].Program, 0, 127);
-                var (entryAnchors, entryPitches, entryKeyRange) = ResolveEntryRegisterSpec(entry, primaryProg, comboLayers, sf2Path, programRegSpecCache);
-                foreach (var cell in entry.Cells)
-                {
-                    if (cell.Tiers.Count == 0)
-                        continue;
-                    if (!entryPitches.TryGetValue(cell.Register, out int[]? cellPitches) || !SidFontDurationSpecs.Specs.ContainsKey(cell.Duration))
-                        continue;
-                    if (regFilter is not null && !regFilter.Contains(cell.Register))
-                        continue;
-                    if (durFilter is not null && !durFilter.Contains(cell.Duration))
-                        continue;
-                    if (velFilter is not null && !velFilter.Contains(cell.VelocityBand))
-                        continue;
-
-                    string cellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
-                    float oldBest = cell.Tiers.Min(t => t.Loss);
-                    int slotIdx = planSlots.Count;
-                    planSlots.Add(new SidFontClusterSlot(
-                        slotIdx, entry.Id, entry.Name, false, entry.Category, cellKey,
-                        SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
-                    reevalWork.Add(new ReevalWorkItem(
-                        slotIdx, entry.Id, entry.Name, IsDrum: false, primaryProg, cellKey, cell, comboLayers,
-                        Pitches: cellPitches, RegisterAnchors: entryAnchors, KeyRange: entryKeyRange));
-                    pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
-                }
-            }
-            else if (entry.GmPercNote is int percNote)
-            {
-                if (!includeDrums || (drumFilter is not null && !drumFilter.Contains(percNote)))
-                    continue;
-
-                foreach (var cell in entry.Cells)
-                {
-                    if (cell.Tiers.Count == 0)
-                        continue;
-
-                    string cellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
-                    float oldBest = cell.Tiers.Min(t => t.Loss);
-                    int slotIdx = planSlots.Count;
-                    planSlots.Add(new SidFontClusterSlot(
-                        slotIdx, entry.Id, entry.Name, true, SidFontCategories.Drums, cellKey,
-                        SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
-                    reevalWork.Add(new ReevalWorkItem(slotIdx, entry.Id, entry.Name, IsDrum: true, percNote, cellKey, cell, DrumKit: entry.GmDrumKit ?? 0));
-                    pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
-                }
-            }
-        }
-
-        // Longest-Processing-Time-first (LPT) scheduling: run heavy multi-voice/sustained cells first
-        // so they execute in parallel instead of stalling at the end of a block.
-        reevalWork.Sort((a, b) =>
-        {
-            static int Cost(ReevalWorkItem w)
-            {
-                int durW = w.Cell.Duration switch
-                {
-                    "sustained" => 4,
-                    "long" => 2,
-                    _ => 1,
-                };
-                int voicesSum = 0;
-                foreach (var t in w.Cell.Tiers)
-                    voicesSum += Math.Max(1, t.Voices);
-                return durW * voicesSum;
-            }
-            return Cost(b).CompareTo(Cost(a));
-        });
+        var probeCache = new Sf2ProbeCache(Sf2ProbeCacheMaxEntries);
+        var (planSlots, reevalWork, pendingPerEntry) = BuildReevaluatePlan(options, existing, sf2Path);
 
         SidFontEngineInfo updatedEngine = existing.Manifest.Engine is { } exEng
             ? exEng with
@@ -817,10 +635,10 @@ public sealed partial class SidFontBuilderService
         {
             var first = reevalWork[0];
             if (first.IsDrum)
-                _ = RenderDynamicDrumProbe(sf2Path, first.ProgramOrNote, sampleRate, gateSec: 0.14f, drumKit: first.DrumKit);
+                _ = RenderDynamicDrumProbe(sf2Path, first.ProgramOrNote, sampleRate, gateSec: 0.14f, drumKit: first.DrumKit, probeCache: probeCache);
             else if (first.Pitches is { Length: > 0 }
                      && SidFontDurationSpecs.Specs.TryGetValue(first.Cell.Duration, out var dSpec))
-                _ = RenderSf2Probe(sf2Path, [first.ProgramOrNote], first.Pitches[0], dSpec.GateSec, dSpec.GateSec + 0.25f, sampleRate, isPerc: false);
+                _ = RenderSf2Probe(sf2Path, [first.ProgramOrNote], first.Pitches[0], dSpec.GateSec, dSpec.GateSec + 0.25f, sampleRate, isPerc: false, probeCache: probeCache);
         }
 
         var tracker = new SidFontProgressTracker(reevalWork.Count, workers);
@@ -929,7 +747,7 @@ public sealed partial class SidFontBuilderService
 
                         if (item.IsDrum)
                         {
-                            float[] wav = RenderDynamicDrumProbe(sf2Path, item.ProgramOrNote, sampleRate, gateSec: 0.14f, drumKit: item.DrumKit);
+                            float[] wav = RenderDynamicDrumProbe(sf2Path, item.ProgramOrNote, sampleRate, gateSec: 0.14f, drumKit: item.DrumKit, probeCache: probeCache);
                             var sample = new NativeNoteSample { MidiPitch = item.ProgramOrNote, GateSec = 0.14f, VelocityDyn = 1.0f };
                             cellRefVisual = SidFontVisuals.ComputeVisualRecord(wav, (int)sampleRate);
                             tracker.UpdateWorker(workerId, label, SidFontBuildStage.DrumOptimize, oldBestLoss);
@@ -998,8 +816,8 @@ public sealed partial class SidFontBuilderService
                                     VelocityDyn = velDyn,
                                 };
                                 refs[k] = item.ComboLayers is { Count: >= 2 } comboLayers
-                                    ? RenderSf2ComboProbe(sf2Path, comboLayers, pitches[k], gateSec, totalSec, sampleRate, midiVel)
-                                    : RenderSf2Probe(sf2Path, [item.ProgramOrNote], pitches[k], gateSec, totalSec, sampleRate, isPerc: false, midiVel);
+                                    ? RenderSf2ComboProbe(sf2Path, comboLayers, pitches[k], gateSec, totalSec, sampleRate, midiVel, probeCache)
+                                    : RenderSf2Probe(sf2Path, [item.ProgramOrNote], pitches[k], gateSec, totalSec, sampleRate, isPerc: false, midiVel, probeCache);
                             }
 
                             int centerIdx = pitches.Length / 2;
@@ -1262,6 +1080,126 @@ public sealed partial class SidFontBuilderService
             ElapsedSec: swTotal.Elapsed.TotalSeconds,
             StoppedByTimeLimit: stoppedByTimeLimit != 0,
             Cancelled: cancelled);
+    }
+
+    private (List<SidFontClusterSlot> PlanSlots, List<ReevalWorkItem> Work, ConcurrentDictionary<string, int> PendingPerEntry)
+        BuildReevaluatePlan(SidFontBuildOptions options, SidFontFile existing, string sf2Path)
+    {
+        HashSet<int>? progFilter = options.Programs is not null
+            ? [.. options.Programs.Where(p => p is >= 0 and <= 127)]
+            : null;
+        HashSet<int>? drumFilter = options.Drums is not null
+            ? [.. options.Drums.Where(n => n >= SidFontGmCatalog.MinPercNote && n <= SidFontGmCatalog.MaxPercNote)]
+            : null;
+        HashSet<string>? comboIdFilter = options.ComboIds is not null
+            ? new HashSet<string>(options.ComboIds, StringComparer.OrdinalIgnoreCase)
+            : null;
+
+        bool includeMelodic = progFilter is not null ? progFilter.Count > 0 : options.IncludeMelodic;
+        bool includeCombos = comboIdFilter is not null ? comboIdFilter.Count > 0 : options.IncludeCombos;
+        bool includeDrums = drumFilter is not null
+            ? drumFilter.Count > 0
+            : (options.IncludeDrums || (options.Programs is null && options.Drums is null && options.IncludeMelodic));
+
+        HashSet<string>? regFilter = !ReferenceEquals(options.Registers, SidFontBuildOptions.DefaultRegisters) && options.Registers is { Count: > 0 }
+            ? new HashSet<string>(NormalizeList(options.Registers, SidFontRegisterSpecs.Order.Keys, "Registers", SidFontBuildOptions.DefaultRegisters), StringComparer.OrdinalIgnoreCase)
+            : null;
+        HashSet<string>? durFilter = !ReferenceEquals(options.Durations, SidFontBuildOptions.DefaultDurations) && options.Durations is { Count: > 0 }
+            ? new HashSet<string>(SidFontDurationSpecs.Parse(string.Join(",", options.Durations)), StringComparer.OrdinalIgnoreCase)
+            : null;
+        HashSet<string>? velFilter = !ReferenceEquals(options.Velocities, SidFontBuildOptions.DefaultVelocities) && options.Velocities is { Count: > 0 }
+            ? new HashSet<string>(NormalizeVelocities(options.Velocities), StringComparer.OrdinalIgnoreCase)
+            : null;
+
+        var planSlots = new List<SidFontClusterSlot>();
+        var reevalWork = new List<ReevalWorkItem>();
+        var pendingPerEntry = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var programRegSpecCache = new ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange)>();
+
+        void EnqueueMelodicOrCombo(SidFontEntry entry, int primaryProg, IReadOnlyList<SidFontComboLayer>? comboLayers)
+        {
+            var (entryAnchors, entryPitches, entryKeyRange) = ResolveEntryRegisterSpec(entry, primaryProg, comboLayers, sf2Path, programRegSpecCache);
+            foreach (var cell in entry.Cells)
+            {
+                if (cell.Tiers.Count == 0)
+                    continue;
+                if (!entryPitches.TryGetValue(cell.Register, out int[]? cellPitches) || !SidFontDurationSpecs.Specs.ContainsKey(cell.Duration))
+                    continue;
+                if (regFilter is not null && !regFilter.Contains(cell.Register))
+                    continue;
+                if (durFilter is not null && !durFilter.Contains(cell.Duration))
+                    continue;
+                if (velFilter is not null && !velFilter.Contains(cell.VelocityBand))
+                    continue;
+
+                string cellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
+                float oldBest = cell.Tiers.Min(t => t.Loss);
+                int slotIdx = planSlots.Count;
+                planSlots.Add(new SidFontClusterSlot(
+                    slotIdx, entry.Id, entry.Name, false, entry.Category, cellKey,
+                    SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
+                reevalWork.Add(new ReevalWorkItem(
+                    slotIdx, entry.Id, entry.Name, IsDrum: false, primaryProg, cellKey, cell, comboLayers,
+                    Pitches: cellPitches, RegisterAnchors: entryAnchors, KeyRange: entryKeyRange));
+                pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
+            }
+        }
+
+        foreach (var entry in existing.Bank.Entries)
+        {
+            if (entry.GmProgram is int prog)
+            {
+                if (includeMelodic && (progFilter is null || progFilter.Contains(prog)))
+                    EnqueueMelodicOrCombo(entry, prog, null);
+            }
+            else if (entry.ComboLayers is { Count: >= 2 } comboLayers)
+            {
+                if (includeCombos && (comboIdFilter is null || comboIdFilter.Contains(entry.Id)))
+                    EnqueueMelodicOrCombo(entry, Math.Clamp(comboLayers[0].Program, 0, 127), comboLayers);
+            }
+            else if (entry.GmPercNote is int percNote)
+            {
+                if (!includeDrums || (drumFilter is not null && !drumFilter.Contains(percNote)))
+                    continue;
+
+                foreach (var cell in entry.Cells)
+                {
+                    if (cell.Tiers.Count == 0)
+                        continue;
+
+                    string cellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
+                    float oldBest = cell.Tiers.Min(t => t.Loss);
+                    int slotIdx = planSlots.Count;
+                    planSlots.Add(new SidFontClusterSlot(
+                        slotIdx, entry.Id, entry.Name, true, SidFontCategories.Drums, cellKey,
+                        SidFontClusterState.Queued, oldBest, null, cell.TotalRestarts));
+                    reevalWork.Add(new ReevalWorkItem(slotIdx, entry.Id, entry.Name, IsDrum: true, percNote, cellKey, cell, DrumKit: entry.GmDrumKit ?? 0));
+                    pendingPerEntry.AddOrUpdate(entry.Id, 1, (_, cur) => cur + 1);
+                }
+            }
+        }
+
+        // Longest-Processing-Time-first (LPT) scheduling: run heavy multi-voice/sustained cells first
+        // so they execute in parallel instead of stalling at the end of a block.
+        reevalWork.Sort((a, b) =>
+        {
+            static int Cost(ReevalWorkItem w)
+            {
+                int durW = w.Cell.Duration switch
+                {
+                    "sustained" => 4,
+                    "long" => 2,
+                    _ => 1,
+                };
+                int voicesSum = 0;
+                foreach (var t in w.Cell.Tiers)
+                    voicesSum += Math.Max(1, t.Voices);
+                return durW * voicesSum;
+            }
+            return Cost(b).CompareTo(Cost(a));
+        });
+
+        return (planSlots, reevalWork, pendingPerEntry);
     }
 
     /// <summary>

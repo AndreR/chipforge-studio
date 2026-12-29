@@ -196,6 +196,7 @@ public sealed partial class ForgeViewModel
                 (tierShortParts ??= new List<string>(ev.TierDiffs.Count)).Add($"{td.Kind}:{td.Action}");
         }
 
+        string localizedSummary = FormatMutationSummary(ev, culture);
         var row = new ForgeMutationRowVm(
             ev.TimestampUtc.ToLocalTime().ToString("HH:mm:ss"),
             ev.EntryId,
@@ -207,8 +208,8 @@ public sealed partial class ForgeViewModel
             ev.SourceKey ?? "—",
             deltaTxt,
             deltaBrush,
-            ev.Summary,
-            tierShortParts is { Count: > 0 } ? string.Join(" · ", tierShortParts) : ev.Summary,
+            localizedSummary,
+            tierShortParts is { Count: > 0 } ? string.Join(" · ", tierShortParts) : localizedSummary,
             diffVms,
             ev.WorkerId);
 
@@ -232,6 +233,51 @@ public sealed partial class ForgeViewModel
             grp.FilteredCount = grp.FilteredRows.Count;
             SelectedMutationRow ??= row;
         }
+    }
+
+    private static string FormatMutationSummary(SidFontMutationEvent ev, System.Globalization.CultureInfo culture)
+    {
+        string Fmt(float? v) => v is { } f ? f.ToString("F3", culture) : "—";
+        string src = ev.SourceKey ?? "—";
+        return ev.Reason switch
+        {
+            SidFontMutationReason.SilentSf2Probe => Loc.Instance["ForgeAuditMutSilentSf2Probe"],
+            SidFontMutationReason.MvNotNeeded => Loc.Format("ForgeAuditMutMvNotNeeded", Fmt(ev.AfterLoss)),
+            SidFontMutationReason.NoValidCandidate => Loc.Instance["ForgeAuditMutNoValidCandidate"],
+            SidFontMutationReason.AliasKept => Loc.Format("ForgeAuditMutAliasKept", Fmt(ev.BeforeLoss), ev.Detail ?? "—"),
+            SidFontMutationReason.AliasBrokenToOwnCell => Loc.Format("ForgeAuditMutAliasBroken", Fmt(ev.BeforeLoss), Fmt(ev.AfterLoss)),
+            SidFontMutationReason.CellBuilt => Loc.Format("ForgeAuditMutCellBuilt", Fmt(ev.AfterLoss)),
+            SidFontMutationReason.CellBestImproved => Loc.Format("ForgeAuditMutBestImproved", Fmt(ev.BeforeLoss), Fmt(ev.AfterLoss)),
+            SidFontMutationReason.TierImproved => Loc.Format("ForgeAuditMutTierImproved", Fmt(ev.AfterLoss)),
+            SidFontMutationReason.NoImprovement => Loc.Format("ForgeAuditMutNoImprovement", Fmt(ev.AfterLoss)),
+            SidFontMutationReason.DrumNoValidCandidate => Loc.Instance["ForgeAuditMutDrumNoValidCandidate"],
+            SidFontMutationReason.DrumBuilt => Loc.Format("ForgeAuditMutDrumBuilt", Fmt(ev.AfterLoss)),
+            SidFontMutationReason.DrumBestImproved => Loc.Format("ForgeAuditMutDrumBestImproved", Fmt(ev.BeforeLoss), Fmt(ev.AfterLoss)),
+            SidFontMutationReason.DrumTierImproved => Loc.Format("ForgeAuditMutDrumTierImproved", Fmt(ev.AfterLoss)),
+            SidFontMutationReason.DrumUnchanged => Loc.Format("ForgeAuditMutDrumUnchanged", Fmt(ev.AfterLoss)),
+            SidFontMutationReason.SustainedAlias => Loc.Format("ForgeAuditMutSustainedAlias", src, ev.Detail ?? "—"),
+            SidFontMutationReason.VelocityAlias => FormatVelocityAliasSummary(src, ev.Detail),
+            SidFontMutationReason.CrossCellAlias => Loc.Format("ForgeAuditMutCrossCellAlias", src, ev.Detail ?? Fmt(ev.AfterLoss)),
+            SidFontMutationReason.CrossEvalRelocation => Loc.Format("ForgeAuditMutRelocation", ev.CellKey, src, ev.Detail ?? "—"),
+            SidFontMutationReason.CrossEvalFullAlias => Loc.Format("ForgeAuditMutFullAlias", src, Fmt(ev.BeforeLoss), Fmt(ev.AfterLoss)),
+            SidFontMutationReason.CrossEvalTierSplit => Loc.Format("ForgeAuditMutTierSplit", src, ev.Detail ?? ""),
+            SidFontMutationReason.CrossEvalAliasFilled => Loc.Format("ForgeAuditMutAliasFilled", src, Fmt(ev.AfterLoss)),
+            SidFontMutationReason.CrossEvalAliasRedirected => Loc.Format("ForgeAuditMutAliasRedirected", src, Fmt(ev.BeforeLoss), Fmt(ev.AfterLoss)),
+            SidFontMutationReason.CrossEntryInherited => Loc.Format("ForgeAuditMutCrossEntryInherited", ev.Detail ?? ""),
+            SidFontMutationReason.CrossEntryPromotedFromAlias => Loc.Format("ForgeAuditMutCrossEntryPromoted", Fmt(ev.AfterLoss)),
+            _ => ev.Summary,
+        };
+    }
+
+    private static string FormatVelocityAliasSummary(string src, string? detail)
+    {
+        if (!string.IsNullOrEmpty(detail))
+        {
+            int sep = detail.IndexOf('|');
+            if (sep > 0 && sep + 1 < detail.Length)
+                return Loc.Format("ForgeAuditMutVelocityAlias", src, detail[..sep], detail[(sep + 1)..]);
+        }
+        return Loc.Format("ForgeAuditMutVelocityAlias", src, "—", "—");
     }
 
     private bool MatchesAuditFilter(ForgeMutationRowVm row)
