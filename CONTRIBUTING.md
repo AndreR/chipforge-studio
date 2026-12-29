@@ -1,6 +1,6 @@
 # Contributing to ChipForge Studio
 
-Thanks for helping improve ChipForge Studio. Bug reports, test cases, `.sidfont` refinements, translations, and pull requests are all welcome.
+Thanks for helping improve ChipForge Studio. Bug reports, test cases, `.sidfont` refinements, translations, and pull requests are all welcome. For questions, ideas, or beta feedback, use [Discussions](https://github.com/AndreR/chipforge-studio/discussions).
 
 ## Development Setup
 
