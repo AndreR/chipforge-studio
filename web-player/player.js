@@ -418,6 +418,7 @@ let rollNotes = new Float32Array(0);
 let rollMinMidi = 36;
 let rollMaxMidi = 84;
 let rollGrid = null;
+let rollOwner = new Uint8Array(0);
 let rollHeadLine = null;
 let smoothPlaySec = 0;
 let lastFrameNow = 0;
@@ -1135,12 +1136,11 @@ function drawPianoRoll(playSec) {
   const singleSid = (currentMeta?.numSids || 1) === 1;
 
   if (rollNotes.length >= 4) {
-    const dimPaths = [new Path2D(), new Path2D(), new Path2D()];
-    const litPaths = [new Path2D(), new Path2D(), new Path2D()];
-    const hasDim = [false, false, false];
-    const hasLit = [false, false, false];
-    const mask = computeMuteMask();
+    const totalCells = maxCols * maxRows;
+    if (rollOwner.length < totalCells) rollOwner = new Uint8Array(Math.max(totalCells, 4096));
+    rollOwner.fill(0, 0, totalCells);
 
+    const mask = computeMuteMask();
     const count = rollNotes.length >> 2;
     const searchStart = winStart - 12.0;
     let lo = 0;
@@ -1151,6 +1151,7 @@ function drawPianoRoll(playSec) {
       else hi = mid;
     }
 
+    // Physical VFD pixel ownership: 1 phosphor color per (col, row); playing notes take priority over idle notes.
     for (let i = lo; i < count; i++) {
       const base = i * 4;
       const s = rollNotes[base];
@@ -1173,13 +1174,34 @@ function drawPianoRoll(playSec) {
 
       const ci = singleSid ? (vIdx % 3) : (Math.floor(vIdx / 3) % 3);
       const isPlaying = playSec >= s && playSec <= e;
-      const dst = isPlaying ? litPaths[ci] : dimPaths[ci];
-      if (isPlaying) hasLit[ci] = true;
-      else hasDim[ci] = true;
-
-      const py = padY + 1 + row * cellH;
+      const val = (ci + 1) | (isPlaying ? 4 : 0);
+      const rowBase = row * maxCols;
       for (let col = c0; col <= c1; col++) {
-        dst.rect(padX + 1 + col * cellW, py, 3, 2);
+        const cur = rollOwner[rowBase + col];
+        if (cur === 0 || (isPlaying && (cur & 4) === 0)) {
+          rollOwner[rowBase + col] = val;
+        }
+      }
+    }
+
+    const dimPaths = [new Path2D(), new Path2D(), new Path2D()];
+    const litPaths = [new Path2D(), new Path2D(), new Path2D()];
+    const hasDim = [false, false, false];
+    const hasLit = [false, false, false];
+    for (let r = 0; r < maxRows; r++) {
+      const rowBase = r * maxCols;
+      const py = padY + 1 + r * cellH;
+      for (let col = 0; col < maxCols; col++) {
+        const val = rollOwner[rowBase + col];
+        if (val === 0) continue;
+        const ci = (val & 3) - 1;
+        if ((val & 4) !== 0) {
+          litPaths[ci].rect(padX + 1 + col * cellW, py, 3, 2);
+          hasLit[ci] = true;
+        } else {
+          dimPaths[ci].rect(padX + 1 + col * cellW, py, 3, 2);
+          hasDim[ci] = true;
+        }
       }
     }
 
