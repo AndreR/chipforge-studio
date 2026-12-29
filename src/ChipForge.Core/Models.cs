@@ -1181,7 +1181,7 @@ public sealed class SubtuneEntry
     };
 }
 
-public sealed class ConversionOptions
+public sealed record ConversionOptions
 {
     public string MidiPath { get; set; } = "";
     public string? SngPath { get; set; }
@@ -1237,6 +1237,15 @@ public sealed class ConversionOptions
     public StandaloneSongSpec? StandaloneSong { get; set; }
     public MutableArrangementData? MutableArrangement { get; set; }
     public ProjectInstrumentsData? CustomInstruments { get; set; }
+
+    public ConversionOptions DeepClone() => this with
+    {
+        SidModels = SidModels?.ToArray(),
+        ChannelPatternLens = ChannelPatternLens?.ToArray(),
+        Subtunes = Subtunes?.Select(s => s.Clone()).ToList(),
+        StandaloneSong = StandaloneSong?.Clone(),
+        MutableArrangement = MutableArrangement?.Clone(),
+    };
 }
 
 /// <summary>

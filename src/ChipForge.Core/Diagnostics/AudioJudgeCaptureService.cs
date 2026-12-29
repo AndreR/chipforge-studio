@@ -188,8 +188,8 @@ public static class AudioJudgeCaptureService
 
     /// <summary>
     /// Extracts dry MIDI note/controller arrays for stateless <c>rustysynth</c> reference rendering,
-    /// reusing <see cref="PreviewAudioService.ResolveMidiPreviewPitch"/> and
-    /// <see cref="PreviewAudioService.BuildMidiPreviewControls"/> without mutating global player state.
+    /// reusing <see cref="MidiPreviewBuilder.ResolveMidiPreviewPitch"/> and
+    /// <see cref="MidiPreviewBuilder.BuildMidiPreviewControls"/> without mutating global player state.
     /// </summary>
     internal static (NativeMidiPreviewNote[] Notes, NativeMidiPreviewCtrl[] Ctrls) ExtractDryMidiEvents(
         string midiPath,
@@ -284,11 +284,11 @@ public static class AudioJudgeCaptureService
                 if (isPerc)
                 {
                     if (isSourcePerc && sourceCh == 9 && emittedPercSourceCtrls.Add(sourceCh))
-                        ctrls.AddRange(PreviewAudioService.BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, AlignedTickToSec));
+                        ctrls.AddRange(MidiPreviewBuilder.BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, AlignedTickToSec));
                 }
                 else if (!melodicOverflow && emittedSynthChCtrls.Add(ch))
                 {
-                    ctrls.AddRange(PreviewAudioService.BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, AlignedTickToSec));
+                    ctrls.AddRange(MidiPreviewBuilder.BuildMidiPreviewControls(parsed.TrackChannelEvents[ti], ch, AlignedTickToSec));
                 }
             }
 
@@ -303,7 +303,7 @@ public static class AudioJudgeCaptureService
                     StartSec = (float)startSec,
                     DurSec = (float)durSec,
                     Channel = ch,
-                    Pitch = PreviewAudioService.ResolveMidiPreviewPitch(n, isPerc),
+                    Pitch = MidiPreviewBuilder.ResolveMidiPreviewPitch(n, isPerc),
                     Vel = Math.Clamp(n.Velocity, 1, 127),
                     Prog = Math.Clamp(prog, 0, 127),
                 });

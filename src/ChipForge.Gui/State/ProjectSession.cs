@@ -2378,53 +2378,8 @@ public sealed partial class ProjectSession : ObservableObject
         return opts;
     }
 
-    public static ConversionOptions CloneOptions(ConversionOptions src, string midiPath, string? sngPath) => new()
-    {
-        MidiPath = midiPath,
-        SngPath = sngPath,
-        SongTitle = src.SongTitle,
-        Author = src.Author,
-        Copyright = src.Copyright,
-        SidModel = src.SidModel,
-        SidModels = src.SidModels,
-        NumSids = src.NumSids,
-        Sid2Address = src.Sid2Address,
-        StereoStage = src.StereoStage,
-        ViceStereoPreviewMode = src.ViceStereoPreviewMode,
-        Multispeed = src.Multispeed,
-        TrackerTempo = src.TrackerTempo,
-        PatternLen = src.PatternLen,
-        ChannelPatternLens = src.ChannelPatternLens?.ToArray(),
-        VoiceAlloc = src.VoiceAlloc,
-        Reverb = src.Reverb,
-        AudibilityMode = src.AudibilityMode,
-        Accompany = src.Accompany,
-        AccompanyStyle = src.AccompanyStyle,
-        Autotune = src.Autotune,
-        AutotuneAlways = src.AutotuneAlways,
-        SidFontStack = src.SidFontStack,
-        SidFontPath = src.SidFontPath,
-        AudioRefMap = src.AudioRefMap,
-        AudioRefMapPath = src.AudioRefMapPath,
-        SoundFontPath = src.SoundFontPath,
-        Brightness = src.Brightness,
-        FilterRouting = src.FilterRouting,
-        Layering = src.Layering,
-        MaxRamBytes = src.MaxRamBytes,
-        NoMasterVol = src.NoMasterVol,
-        FidelityReport = src.FidelityReport,
-        Gt2RelocPath = src.Gt2RelocPath,
-        Zx02Path = src.Zx02Path,
-        Strophes = src.Strophes,
-        VideoStandard = src.VideoStandard,
-        TrackOverrides = src.TrackOverrides,
-        StrophePlan = src.StrophePlan,
-        TrackerOverrides = src.TrackerOverrides,
-        Subtunes = src.Subtunes?.Select(s => s.Clone()).ToList(),
-        StandaloneSong = src.StandaloneSong?.Clone(),
-        MutableArrangement = src.MutableArrangement?.Clone(),
-        CustomInstruments = src.CustomInstruments,
-    };
+    public static ConversionOptions CloneOptions(ConversionOptions src, string midiPath, string? sngPath) =>
+        src.DeepClone() with { MidiPath = midiPath, SngPath = sngPath };
 
     // ───────────────────────────── CLI preview ─────────────────────────────
 

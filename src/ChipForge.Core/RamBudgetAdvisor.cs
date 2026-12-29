@@ -84,7 +84,7 @@ public static class RamBudgetAdvisor
             ("Accompany = Off", o => o.Accompany = AccompanimentMode.Off),
         };
 
-        var current = CloneForAutoFit(baseOpts);
+        var current = baseOpts.DeepClone();
         var pipeline = new ConversionPipeline(autotuneHook: autotuneHook);
         foreach (var (label, mutate) in candidates)
         {
@@ -106,53 +106,4 @@ public static class RamBudgetAdvisor
         }
         return (false, current, null);
     }
-
-    private static ConversionOptions CloneForAutoFit(ConversionOptions src) => new()
-    {
-        MidiPath = src.MidiPath,
-        SngPath = src.SngPath,
-        SongTitle = src.SongTitle,
-        Author = src.Author,
-        Copyright = src.Copyright,
-        TrackerTempo = src.TrackerTempo,
-        PatternLen = src.PatternLen,
-        ChannelPatternLens = src.ChannelPatternLens,
-        Accompany = src.Accompany,
-        AccompanyStyle = src.AccompanyStyle,
-        FidelityReport = src.FidelityReport,
-        Autotune = src.Autotune,
-        AutotuneAlways = src.AutotuneAlways,
-        AutotuneEffort = src.AutotuneEffort,
-        AutotuneIterations = src.AutotuneIterations,
-        AutotuneSeed = src.AutotuneSeed,
-        SoundFontPath = src.SoundFontPath,
-        SidFontStack = src.SidFontStack,
-        SidFontPath = src.SidFontPath,
-        AudioRefMap = src.AudioRefMap,
-        AudioRefMapPath = src.AudioRefMapPath,
-        SidModel = src.SidModel,
-        SidModels = src.SidModels,
-        NumSids = src.NumSids,
-        Sid2Address = src.Sid2Address,
-        StereoStage = src.StereoStage,
-        ViceStereoPreviewMode = src.ViceStereoPreviewMode,
-        MaxRamBytes = src.MaxRamBytes,
-        NoMasterVol = src.NoMasterVol,
-        Multispeed = src.Multispeed,
-        Reverb = src.Reverb,
-        VoiceAlloc = src.VoiceAlloc,
-        Brightness = src.Brightness,
-        FilterRouting = src.FilterRouting,
-        AudibilityMode = src.AudibilityMode,
-        Layering = src.Layering,
-        Strophes = src.Strophes,
-        VideoStandard = src.VideoStandard,
-        TrackOverrides = src.TrackOverrides,
-        StrophePlan = src.StrophePlan,
-        TrackerOverrides = src.TrackerOverrides,
-        Subtunes = src.Subtunes,
-        StandaloneSong = src.StandaloneSong,
-        Gt2RelocPath = src.Gt2RelocPath,
-        Zx02Path = src.Zx02Path,
-    };
 }
