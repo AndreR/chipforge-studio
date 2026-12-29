@@ -1114,9 +1114,16 @@ fn test_stage2b_filter_grid_multi_dry_parity_subset() {
     }
     let n_out = nf_common * renderer.samples_per_frame;
 
-    let feats_2b = eng.render_fused_features_batch_ex(
-        &jobs, &pitches, &gates, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
-    ).unwrap();
+    let cfg_2b = FusedBatchConfig {
+        sample_rate: sr,
+        is_6581: false,
+        aa_decimation: true,
+        n_frames: nf_common,
+        samples_per_frame: renderer.samples_per_frame,
+        n_out_samples: n_out,
+        peak_norm: true,
+    };
+    let feats_2b = eng.render_fused_features_batch(&jobs, &pitches, &gates, None, cfg_2b).unwrap();
     let losses_2b: Vec<f32> = (0..(n_b * n_f))
         .into_par_iter()
         .map(|p| {
@@ -1160,10 +1167,16 @@ fn test_stage2b_filter_grid_multi_dry_parity_subset() {
             }
         }
     }
-    let feats_fg = eng.apply_multi_dry_filter_grid_features_batch_ex(
-        &dry_refs, &fg_dry_idx, &fg_ep, &fg_trim, &pitches, &gates,
-        nf_common, renderer.samples_per_frame, &fg_frames, n_out, sr, false, true, true,
-    ).unwrap();
+    let fg_inputs = MultiDryFilterInputs {
+        dry_wavs: &dry_refs,
+        dry_indices: &fg_dry_idx,
+        env_peaks: &fg_ep,
+        trim_f0_per_job: &fg_trim,
+        midi_pitches: &pitches,
+        gate_secs: &gates,
+        filter_frames: &fg_frames,
+    };
+    let feats_fg = eng.apply_multi_dry_filter_grid_features_batch(&fg_inputs, None, cfg_2b).unwrap();
     let losses_fg: Vec<f32> = (0..(n_b * n_f))
         .into_par_iter()
         .map(|p| {
@@ -1173,9 +1186,7 @@ fn test_stage2b_filter_grid_multi_dry_parity_subset() {
         })
         .collect();
 
-    let (wavs_2a, eps_2a, rps_2a) = eng.render_fused_batch_with_peaks_ex(
-        &jobs, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
-    ).unwrap();
+    let (wavs_2a, eps_2a, rps_2a) = eng.render_fused_batch(&jobs, cfg_2b).unwrap();
     let losses_2a: Vec<f32> = (0..(n_b * n_f))
         .into_par_iter()
         .map(|p| {
@@ -1754,7 +1765,6 @@ fn test_phase2_gpu_native_loss_parity() {
     }
 
     // Verify micro-batched loss submission across 4 concurrent workers
-    let _mb_guard = MICROBATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let meta = batch_cfg;
     let mb_handles: Vec<_> = (0..4usize)
         .map(|w| {
