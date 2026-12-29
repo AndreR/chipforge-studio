@@ -26,7 +26,7 @@
     <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
   </svg>
 
-  <div class="app-shell">
+  <div class="app-shell" id="app-shell" data-mtab="mix" data-loaded="false">
     <!-- Row 1: studio titlebar -->
     <header class="appbar">
       <a class="brand" href="../" title="ChipForge Studio">
@@ -50,7 +50,14 @@
       <a class="btn btn-ghost" href="../" title="ChipForge Studio desktop app"><span class="btn-text">Studio</span><svg class="ico"><use href="#i-ext"/></svg></a>
     </header>
 
-    <!-- Row 2: stage toolbar -->
+    <!-- Row 2a: mobile-only stage view tabs (pinned above contextual toolbar so tabs never jump) -->
+    <nav class="mobile-tabs" id="mobile-tabs" aria-label="Stage view">
+      <button type="button" class="mtab active" data-tab="mix" aria-pressed="true">Mix &amp; RTA</button>
+      <button type="button" class="mtab" data-tab="voices" aria-pressed="false">Voices</button>
+      <button type="button" class="mtab" data-tab="hw" aria-pressed="false">HW &amp; Regs</button>
+    </nav>
+
+    <!-- Row 2b: stage toolbar -->
     <div class="toolbar">
       <span class="stage-label">SID Oscilloscope Stage</span>
       <span class="pill pill-dense" id="chip-summary">—</span>
@@ -87,11 +94,11 @@
     <!-- Row 3: VFD telemetry strip -->
     <div class="telemetry" aria-label="Playback telemetry">
       <div class="tm tm-time"><span class="tm-l">Time</span><canvas class="vfd" id="tm-time" data-w="8" data-h="20" data-text="00:00.00"></canvas></div>
-      <div class="tm"><span class="tm-l">Tempo</span><canvas class="vfd" id="tm-bpm" data-w="3" data-h="15" data-text="---"></canvas><span class="tm-u">BPM</span></div>
-      <div class="tm"><span class="tm-l">Clock</span><canvas class="vfd" id="tm-clock" data-w="12" data-h="15" data-c="ice" data-text="PAL 1X 50HZ"></canvas></div>
+      <div class="tm tm-tempo"><span class="tm-l">Tempo</span><canvas class="vfd" id="tm-bpm" data-w="3" data-h="15" data-text="---"></canvas><span class="tm-u">BPM</span></div>
+      <div class="tm tm-clock"><span class="tm-l">Clock</span><canvas class="vfd" id="tm-clock" data-w="12" data-h="15" data-c="ice" data-text="PAL 1X 50HZ"></canvas></div>
       <div class="tm"><span class="tm-l">Poly</span><canvas class="vfd" id="tm-poly" data-w="3" data-h="15" data-text="0/0"></canvas></div>
       <div class="tm tm-peak"><span class="tm-l">Peak</span><canvas class="vfd" id="tm-peak" data-w="5" data-h="15" data-c="amber" data-text="---.-"></canvas><span class="tm-u">dB</span><canvas class="meter" id="tm-peak-meter" width="64" height="10"></canvas></div>
-      <div class="tm"><span class="tm-l">Row</span><canvas class="vfd" id="tm-row" data-w="8" data-h="15" data-text="000/000"></canvas></div>
+      <div class="tm tm-row"><span class="tm-l">Row</span><canvas class="vfd" id="tm-row" data-w="8" data-h="15" data-text="000/000"></canvas></div>
       <div class="tm" title="reSID-fp render time per audio second on the audio thread"><span class="tm-l">DSP</span><canvas class="vfd" id="tm-dsp" data-w="2" data-h="15" data-text="--"></canvas><span class="tm-u">%</span></div>
       <div class="tm" title="Display frames per second"><span class="tm-l">FPS</span><canvas class="vfd" id="tm-fps" data-w="3" data-h="15" data-text="--"></canvas></div>
       <div class="tm tm-text"><span class="tm-l">Title</span><canvas class="tm-dot" id="tm-title" data-cols="19" data-c="cyan"></canvas></div>
@@ -183,7 +190,7 @@
       <span class="st-keys"><kbd>Space</kbd> Play/Pause · <kbd>←</kbd><kbd>→</kbd> Seek · <kbd>L</kbd> Loop · <kbd>A</kbd>/<kbd>B</kbd> Loop points · <kbd>1</kbd>–<kbd>9</kbd> Mute</span>
       <span class="st-spacer"></span>
       <a href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">GitHub</a>
-      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer">Android app / .sid support? Feedback</a>
+      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer"><span class="fb-long">Android app / .sid support? </span>Feedback</a>
       <span class="st-item" id="metrics-note" hidden>Cookieless visit counter (no song data)</span>
     </div>
   </div>

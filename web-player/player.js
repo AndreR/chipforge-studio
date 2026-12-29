@@ -265,6 +265,9 @@ function drawScope(c, data, offset, len, view, color, state, muted) {
 
 // ---------- DOM refs ----------
 const el = {
+  appShell: $("app-shell"),
+  mobileTabs: $("mobile-tabs"),
+  stage: $("stage"),
   songPillTitle: $("song-pill-title"),
   hwPillText: $("hw-pill-text"),
   engine: $("engine-status"),
@@ -363,6 +366,23 @@ const mutedVoices = new Set();
 let soloVoice = -1;
 const chipIs6581 = [false, false, false];
 let isNtsc = false;
+let mobileTab = "mix";
+const mobileMq = window.matchMedia("(max-width: 760px)");
+const activeMobileTab = () => (mobileMq.matches ? mobileTab : null);
+
+function setMobileTab(tab) {
+  if (tab !== "mix" && tab !== "voices" && tab !== "hw") return;
+  mobileTab = tab;
+  el.appShell.dataset.mtab = tab;
+  el.mobileTabs.querySelectorAll(".mtab").forEach((b) => {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  el.stage.scrollTop = 0;
+  needsRedraw = true;
+  analyserTail = Math.max(analyserTail, 2);
+}
 
 let voiceUi = [];
 let chipUi = [];
@@ -701,6 +721,11 @@ function renderTelemetry(t) {
   const clockHz = isNtsc ? NTSC_CLOCK_HZ : PAL_CLOCK_HZ;
   const regs = t.regs;
   const len = scopeLen;
+  const mTab = activeMobileTab();
+  const drawVoices = !mTab || mTab === "voices";
+  const drawChips = !mTab || mTab === "hw";
+  const drawBuses = !mTab || mTab === "mix";
+  const drawRegs = !mTab || mTab === "hw";
   let gated = 0;
 
   for (let v = 0; v < voiceUi.length && v < t.numSids * 3; v++) {
@@ -708,11 +733,12 @@ function renderTelemetry(t) {
     const chipIdx = Math.floor(v / 3);
     const vInChip = v % 3;
     const o = chipIdx * REGS_PER_CHIP + vInChip * 7;
-    const freq = regs[o] | (regs[o + 1] << 8);
     const ctrl = regs[o + 4];
     const gate = (ctrl & 1) !== 0;
-    const filtered = (regs[chipIdx * REGS_PER_CHIP + 23] & (1 << vInChip)) !== 0;
     if (gate) gated++;
+    if (!drawVoices) continue;
+    const freq = regs[o] | (regs[o + 1] << 8);
+    const filtered = (regs[chipIdx * REGS_PER_CHIP + 23] & (1 << vInChip)) !== 0;
     const note = noteName(freq, clockHz);
     const ins = t.insts[v];
     const name = ins ? currentMeta?.instruments?.[ins - 1] || "" : "";
@@ -740,77 +766,85 @@ function renderTelemetry(t) {
     drawScope(ui.canvas, t.scopes, v * len, len, scopeView, ui.color, ui.state, ui.muted);
   }
 
-  for (let c = 0; c < chipUi.length && c < t.numSids; c++) {
-    const ui = chipUi[c];
-    const o = c * REGS_PER_CHIP;
-    const fc = (regs[o + 21] & 7) | (regs[o + 22] << 3);
-    const resRoute = regs[o + 23];
-    const modeVol = regs[o + 24];
-    const label = filterLabel(modeVol, resRoute);
-    const fText = label === "FILTER BYPASS" ? label : `${label} ~${fmtHz(t.cutoffHz[c])}`;
-    ui.filter.set([{ k: "dot", s: fText, n: 0, c: label === "FILTER BYPASS" ? VFD_CYAN : VFD_AMBER }]);
-    ui.filter.canvas.setAttribute("aria-label", fText);
-    const fieldParts = [
-      lbl("CUT"), seg(hex(fc, 3), 3, VFD_CYAN),
-      lbl("RES"), seg(hex(resRoute >> 4, 1), 1, VFD_AMBER),
-      lbl("VOL"), seg(hex(modeVol & 15, 1), 1, VFD_AMBER),
-      lbl("MODE"), ann("LP", (modeVol & 0x10) !== 0, VFD_AMBER), ann("BP", (modeVol & 0x20) !== 0, VFD_AMBER), ann("HP", (modeVol & 0x40) !== 0, VFD_AMBER)
-    ];
-    if (!ui.fields.w || ui.fields.w >= 370) fieldParts.push(ann("3OFF", (modeVol & 0x80) !== 0, VFD_AMBER));
-    fieldParts.push(
-      { k: "gap", w: 4 },
-      lbl("ROUTE"), ann("V1", (resRoute & 1) !== 0, VFD_CYAN), ann("V2", (resRoute & 2) !== 0, VFD_CYAN), ann("V3", (resRoute & 4) !== 0, VFD_CYAN)
-    );
-    if (!ui.fields.w || ui.fields.w >= 395) fieldParts.push(ann("EXT", (resRoute & 8) !== 0, VFD_CYAN));
-    ui.fields.set(fieldParts);
+  if (drawChips || drawBuses) {
+    for (let c = 0; c < chipUi.length && c < t.numSids; c++) {
+      const ui = chipUi[c];
+      if (drawChips) {
+        const o = c * REGS_PER_CHIP;
+        const fc = (regs[o + 21] & 7) | (regs[o + 22] << 3);
+        const resRoute = regs[o + 23];
+        const modeVol = regs[o + 24];
+        const label = filterLabel(modeVol, resRoute);
+        const fText = label === "FILTER BYPASS" ? label : `${label} ~${fmtHz(t.cutoffHz[c])}`;
+        ui.filter.set([{ k: "dot", s: fText, n: 0, c: label === "FILTER BYPASS" ? VFD_CYAN : VFD_AMBER }]);
+        ui.filter.canvas.setAttribute("aria-label", fText);
+        const fieldParts = [
+          lbl("CUT"), seg(hex(fc, 3), 3, VFD_CYAN),
+          lbl("RES"), seg(hex(resRoute >> 4, 1), 1, VFD_AMBER),
+          lbl("VOL"), seg(hex(modeVol & 15, 1), 1, VFD_AMBER),
+          lbl("MODE"), ann("LP", (modeVol & 0x10) !== 0, VFD_AMBER), ann("BP", (modeVol & 0x20) !== 0, VFD_AMBER), ann("HP", (modeVol & 0x40) !== 0, VFD_AMBER)
+        ];
+        if (!ui.fields.w || ui.fields.w >= 370) fieldParts.push(ann("3OFF", (modeVol & 0x80) !== 0, VFD_AMBER));
+        fieldParts.push(
+          { k: "gap", w: 4 },
+          lbl("ROUTE"), ann("V1", (resRoute & 1) !== 0, VFD_CYAN), ann("V2", (resRoute & 2) !== 0, VFD_CYAN), ann("V3", (resRoute & 4) !== 0, VFD_CYAN)
+        );
+        if (!ui.fields.w || ui.fields.w >= 395) fieldParts.push(ann("EXT", (resRoute & 8) !== 0, VFD_CYAN));
+        ui.fields.set(fieldParts);
+      }
 
-    // Bus level: peak of the most recent ~1/30 s of post-filter chip output.
-    const recent = Math.min(len, Math.round(sampleRate / 30));
-    let pk = 0;
-    for (let i = len - recent; i < len; i++) pk = Math.max(pk, Math.abs(t.buses[c * len + i]));
-    const db = ampToDb(pk);
-    drawMeter(ui.meter, db);
-    drawMeter(busUi[c].meter, db);
-    drawScope(busUi[c].canvas, t.buses, c * len, len, scopeView, BUS_COLOR, busUi[c].state, false);
+      // Bus level: peak of the most recent ~1/30 s of post-filter chip output.
+      const recent = Math.min(len, Math.round(sampleRate / 30));
+      let pk = 0;
+      for (let i = len - recent; i < len; i++) pk = Math.max(pk, Math.abs(t.buses[c * len + i]));
+      const db = ampToDb(pk);
+      if (drawChips) drawMeter(ui.meter, db);
+      if (drawBuses) {
+        drawMeter(busUi[c].meter, db);
+        drawScope(busUi[c].canvas, t.buses, c * len, len, scopeView, BUS_COLOR, busUi[c].state, false);
+      }
+    }
   }
 
-  for (let c = 0; c < regUi.length && c < t.numSids; c++) {
-    const o = c * REGS_PER_CHIP;
-    for (let v = 0; v < 3; v++) {
-      const r = o + v * 7;
-      const ctrl = regs[r + 4];
-      const active = (ctrl & 0xF1) !== 0;
-      const hexCol = active ? VFD_CYAN : VFD_WHITE;
-      const showAdsr = !regUi[c][v].w || regUi[c][v].w >= 345;
-      const parts = [
-        seg(`$${hex(CHIP_ADDR[c] + v * 7, 4)}`, 5, VFD_CYAN),
-        lbl(`V${c * 3 + v + 1}`),
-        lbl("F"), seg(hex(regs[r] | (regs[r + 1] << 8), 4), 4, hexCol),
-        lbl("PW"), seg(hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3), 3, hexCol)
-      ];
-      if (showAdsr) {
-        parts.push(lbl("AD"), seg(hex(regs[r + 5], 2), 2, hexCol), lbl("SR"), seg(hex(regs[r + 6], 2), 2, hexCol));
+  if (drawRegs) {
+    for (let c = 0; c < regUi.length && c < t.numSids; c++) {
+      const o = c * REGS_PER_CHIP;
+      for (let v = 0; v < 3; v++) {
+        const r = o + v * 7;
+        const ctrl = regs[r + 4];
+        const active = (ctrl & 0xF1) !== 0;
+        const hexCol = active ? VFD_CYAN : VFD_WHITE;
+        const showAdsr = !regUi[c][v].w || regUi[c][v].w >= 345;
+        const parts = [
+          seg(`$${hex(CHIP_ADDR[c] + v * 7, 4)}`, 5, VFD_CYAN),
+          lbl(`V${c * 3 + v + 1}`),
+          lbl("F"), seg(hex(regs[r] | (regs[r + 1] << 8), 4), 4, hexCol),
+          lbl("PW"), seg(hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3), 3, hexCol)
+        ];
+        if (showAdsr) {
+          parts.push(lbl("AD"), seg(hex(regs[r + 5], 2), 2, hexCol), lbl("SR"), seg(hex(regs[r + 6], 2), 2, hexCol));
+        }
+        parts.push(
+          { k: "flex" },
+          ann("TRI", (ctrl & 0x10) !== 0, VFD_CYAN), ann("SAW", (ctrl & 0x20) !== 0, VFD_CYAN),
+          ann("PLS", (ctrl & 0x40) !== 0, VFD_CYAN), ann("NOI", (ctrl & 0x80) !== 0, VFD_CYAN),
+          ann("GAT", (ctrl & 0x01) !== 0, VFD_AMBER)
+        );
+        regUi[c][v].set(parts);
       }
-      parts.push(
+      const resRoute = regs[o + 23];
+      const modeVol = regs[o + 24];
+      regUi[c][3].set([
+        seg(`$${hex(CHIP_ADDR[c] + 21, 4)}`, 5, VFD_CYAN),
+        lbl("FLT"),
+        lbl("CUT"), seg(hex((regs[o + 21] & 7) | (regs[o + 22] << 3), 3), 3, VFD_CYAN),
+        lbl("R"), seg(hex(resRoute >> 4, 1), 1, VFD_CYAN),
+        lbl("V"), seg(hex(modeVol & 15, 1), 1, VFD_CYAN),
         { k: "flex" },
-        ann("TRI", (ctrl & 0x10) !== 0, VFD_CYAN), ann("SAW", (ctrl & 0x20) !== 0, VFD_CYAN),
-        ann("PLS", (ctrl & 0x40) !== 0, VFD_CYAN), ann("NOI", (ctrl & 0x80) !== 0, VFD_CYAN),
-        ann("GAT", (ctrl & 0x01) !== 0, VFD_AMBER)
-      );
-      regUi[c][v].set(parts);
+        ann("LP", (modeVol & 0x10) !== 0, VFD_AMBER), ann("BP", (modeVol & 0x20) !== 0, VFD_AMBER), ann("HP", (modeVol & 0x40) !== 0, VFD_AMBER),
+        ann("1", (resRoute & 1) !== 0, VFD_AMBER), ann("2", (resRoute & 2) !== 0, VFD_AMBER), ann("3", (resRoute & 4) !== 0, VFD_AMBER)
+      ]);
     }
-    const resRoute = regs[o + 23];
-    const modeVol = regs[o + 24];
-    regUi[c][3].set([
-      seg(`$${hex(CHIP_ADDR[c] + 21, 4)}`, 5, VFD_CYAN),
-      lbl("FLT"),
-      lbl("CUT"), seg(hex((regs[o + 21] & 7) | (regs[o + 22] << 3), 3), 3, VFD_CYAN),
-      lbl("R"), seg(hex(resRoute >> 4, 1), 1, VFD_CYAN),
-      lbl("V"), seg(hex(modeVol & 15, 1), 1, VFD_CYAN),
-      { k: "flex" },
-      ann("LP", (modeVol & 0x10) !== 0, VFD_AMBER), ann("BP", (modeVol & 0x20) !== 0, VFD_AMBER), ann("HP", (modeVol & 0x40) !== 0, VFD_AMBER),
-      ann("1", (resRoute & 1) !== 0, VFD_AMBER), ann("2", (resRoute & 2) !== 0, VFD_AMBER), ann("3", (resRoute & 4) !== 0, VFD_AMBER)
-    ]);
   }
 
   setVfd(el.tmPoly, `${gated}/${t.numSids * 3}`);
@@ -823,13 +857,17 @@ function drawAnalyser() {
   const n = anaTime.length;
   let pk = 0;
   for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(anaTime[i]));
-  drawScope(el.masterScope, anaTime, 0, n, Math.min(n, scopeView), MASTER_COLOR, masterState, false);
   const db = ampToDb(pk);
-  drawMeter(el.masterMeter, db);
   drawMeter(el.tmPeakMeter, db);
   peakHoldDb = Math.max(db, peakHoldDb - 1.2);
   const peakCol = peakHoldDb >= -0.35 ? VFD_RED : VFD_AMBER;
   setVfd(el.tmPeak, peakHoldDb <= -99 ? "---.-" : peakHoldDb.toFixed(1), peakCol);
+
+  const mTab = activeMobileTab();
+  if (mTab && mTab !== "mix") return;
+
+  drawScope(el.masterScope, anaTime, 0, n, Math.min(n, scopeView), MASTER_COLOR, masterState, false);
+  drawMeter(el.masterMeter, db);
 
   // Spectrum RTA: desktop-style chunky VFD segmented equalizer (55 Hz–10 kHz, Cyan -> Amber -> Red + peak-hold).
   const c = el.spectrum;
@@ -1082,6 +1120,7 @@ function handleWorkletMessage(msg) {
       el.btnStop.disabled = false;
       el.emptyState.hidden = true;
       el.live.hidden = false;
+      el.appShell.dataset.loaded = "true";
       rebuildStage(msg.meta.numSids);
       updateTimingUi();
       showError("");
@@ -1335,6 +1374,14 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+el.mobileTabs.addEventListener("click", (e) => {
+  const btn = e.target.closest(".mtab");
+  if (btn?.dataset.tab) setMobileTab(btn.dataset.tab);
+});
+mobileMq.addEventListener("change", () => {
+  needsRedraw = true;
+  analyserTail = Math.max(analyserTail, 2);
+});
 el.feedbackTop.addEventListener("click", () => trackEvent("/player/event/feedback_clicked"));
 el.feedbackFooter.addEventListener("click", () => trackEvent("/player/event/feedback_clicked"));
 new ResizeObserver((entries) => {
