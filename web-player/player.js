@@ -1966,8 +1966,8 @@ function setTimecode(elapsed, total) {
   el.tpTime.setAttribute("aria-label", txt);
   // Desktop VfdTimecodeControl: elapsed in bright Cyan, '/' and duration in soft Amber.
   el.tpTime._tc.set([
-    { k: "seg", s: elapsed, n: 8, c: VFD_CYAN, pad: 1 },
-    { k: "seg", s: "/", n: 1, c: VFD_AMBER_SOFT, pad: 1 },
+    { k: "seg", s: elapsed, n: 8, c: VFD_CYAN, pad: 4 },
+    { k: "seg", s: "/", n: 1, c: VFD_AMBER_SOFT, pad: 4 },
     { k: "seg", s: total, n: 8, c: VFD_AMBER_SOFT, pad: 0 }
   ]);
 }
