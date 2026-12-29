@@ -4676,36 +4676,23 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
                 let next_vd = ((primary.vibdelay as i32) + offset).clamp(1, max_vd);
                 cand.genome.vibdelay = next_vd as u8;
                 if rng.random_bool(0.5) {
-                    let cur_cmp = (cand.genome.vib_cmp & 0x7E) as i32;
-                    let dc = if rng.random_bool(0.5) { 2 } else { -2 } * ms_scale;
-                    let max_cmp = (24 * ms_scale).clamp(2, 0x7E);
-                    let bit7 = cand.genome.vib_cmp & 0x80;
-                    let next_cmp = ((cur_cmp + dc) & 0xFE).clamp(2, max_cmp) as u8;
-                    cand.genome.vib_cmp = bit7 | next_cmp;
+                    let (vc, vs) = super::eval::perturb_physical_vibrato(rng, cand.genome.vib_cmp, cand.genome.vib_shift, ms_scale);
+                    cand.genome.vib_cmp = vc;
+                    cand.genome.vib_shift = vs;
                 }
             }
             _ => clear_vibrato(&mut cand.genome),
         }
     } else if m_kind >= 94 && k == 0 && orig.genome.has_vib != 0 {
         let ms_scale = ms.max(1);
-        match rng.random_range(0..3) {
-            0 => {
-                let max_vd = (60 * ms_scale).min(max_note_frames).clamp(1, 220);
-                let dd = rng.random_range(-6i32..=6) * ms_scale;
-                cand.genome.vibdelay = ((cand.genome.vibdelay as i32) + dd).clamp(1, max_vd) as u8;
-            }
-            1 => {
-                let cur_cmp = (cand.genome.vib_cmp & 0x7E) as i32;
-                let dc = rng.random_range(-2i32..=2) * 2 * ms_scale;
-                let max_cmp = (24 * ms_scale).clamp(2, 0x7E);
-                let bit7 = cand.genome.vib_cmp & 0x80;
-                let next_cmp = ((cur_cmp + dc) & 0xFE).clamp(2, max_cmp) as u8;
-                cand.genome.vib_cmp = bit7 | next_cmp;
-            }
-            _ => {
-                let ds = if rng.random_bool(0.5) { 1i32 } else { -1 };
-                cand.genome.vib_shift = ((cand.genome.vib_shift as i32) + ds).clamp(2, 7) as u8;
-            }
+        if rng.random_bool(0.35) {
+            let max_vd = (60 * ms_scale).min(max_note_frames).clamp(1, 220);
+            let dd = rng.random_range(-6i32..=6) * ms_scale;
+            cand.genome.vibdelay = ((cand.genome.vibdelay as i32) + dd).clamp(1, max_vd) as u8;
+        } else {
+            let (vc, vs) = super::eval::perturb_physical_vibrato(rng, cand.genome.vib_cmp, cand.genome.vib_shift, ms_scale);
+            cand.genome.vib_cmp = vc;
+            cand.genome.vib_shift = vs;
         }
     } else {
         let dv = rng.random_range(-4i32..=4);

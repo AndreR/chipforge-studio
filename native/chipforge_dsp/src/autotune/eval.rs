@@ -1009,6 +1009,81 @@ pub(super) fn clear_vibrato(g: &mut SidGenome) {
     g.vib_shift = 0;
 }
 
+/// Maps physical vibrato parameters `(vib_freq_hz, vib_depth_cents)` deterministically
+/// to GT2 `(vib_cmp, vib_shift)` scaled for `multispeed` (`1x`/`2x`/`4x`), preventing
+/// depth blow-up when `vib_cmp` scales with frame rate.
+#[inline]
+pub(crate) fn physical_vibrato_to_gt2(
+    vib_freq_hz: f32,
+    vib_depth_cents: f32,
+    multispeed: i32,
+) -> (u8, u8) {
+    let fps = crate::sid_model::PAL_FPS as f32 * (multispeed.max(1) as f32);
+    let hz = vib_freq_hz.clamp(1.5, 12.0);
+    let depth = vib_depth_cents.clamp(6.0, 95.0);
+    let steps = (fps / (4.0 * hz)).round().clamp(2.0, 64.0) as i32;
+    let vib_cmp = ((2 * (steps - 1)) & 0xFE).clamp(2, 0x7E) as u8;
+    let actual_steps = ((vib_cmp as i32) / 2) + 1;
+    let vib_shift = (((actual_steps as f32) * 100.0 / depth).log2().round() as i32).clamp(2, 7) as u8;
+    (vib_cmp, vib_shift)
+}
+
+/// Recovers approximate physical `(vib_freq_hz, vib_depth_cents)` from GT2 `(vib_cmp, vib_shift)`.
+#[inline]
+pub(crate) fn gt2_to_physical_vibrato(
+    vib_cmp: u8,
+    vib_shift: u8,
+    multispeed: i32,
+) -> (f32, f32) {
+    let fps = crate::sid_model::PAL_FPS as f32 * (multispeed.max(1) as f32);
+    let steps = (((vib_cmp & 0x7E) as i32) / 2 + 1).max(1) as f32;
+    let hz = fps / (4.0 * steps);
+    let depth = steps * 100.0 / (1u32 << (vib_shift.min(7) as u32)) as f32;
+    (hz, depth)
+}
+
+/// Perturbs GT2 vibrato in physical `(Hz, cents)` space, preserving `bit7` of `vib_cmp`.
+#[inline]
+pub(crate) fn perturb_physical_vibrato(
+    rng: &mut SmallRng,
+    vib_cmp: u8,
+    vib_shift: u8,
+    multispeed: i32,
+) -> (u8, u8) {
+    let (hz, depth) = gt2_to_physical_vibrato(vib_cmp, vib_shift, multispeed);
+    let (next_hz, next_depth) = match rng.random_range(0..3) {
+        0 => (hz * rng.random_range(0.75f32..=1.30f32), depth),
+        1 => (hz, depth * rng.random_range(0.65f32..=1.45f32)),
+        _ => (
+            hz * rng.random_range(0.80f32..=1.25f32),
+            depth * rng.random_range(0.70f32..=1.35f32),
+        ),
+    };
+    let (new_cmp, new_shift) = physical_vibrato_to_gt2(
+        next_hz.clamp(1.5, 12.0),
+        next_depth.clamp(6.0, 95.0),
+        multispeed,
+    );
+    ((vib_cmp & 0x80) | new_cmp, new_shift)
+}
+
+/// Builds a deduplicated physical `(vib_cmp, vib_shift)` candidate grid for coordinate descent.
+pub(crate) fn physical_vibrato_grid(multispeed: i32, bit7: u8) -> Vec<(u8, u8)> {
+    const HZ_GRID: [f32; 7] = [2.5, 3.5, 4.5, 5.5, 6.5, 8.0, 10.0];
+    const DEPTH_GRID: [f32; 6] = [10.0, 18.0, 28.0, 42.0, 62.0, 85.0];
+    let mut pairs = Vec::with_capacity(HZ_GRID.len() * DEPTH_GRID.len());
+    for &hz in &HZ_GRID {
+        for &depth in &DEPTH_GRID {
+            let (cmp, sh) = physical_vibrato_to_gt2(hz, depth, multispeed);
+            let pair = (bit7 | cmp, sh);
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
+            }
+        }
+    }
+    pairs
+}
+
 #[inline]
 pub(super) fn max_rendered_note_frames(
     samples: &[NoteSample],

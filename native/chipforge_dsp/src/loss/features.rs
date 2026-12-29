@@ -568,12 +568,13 @@ pub fn compute_audio_features_with_peak(
         (n_sframes, onset_spec_fine, onset_flux_seq, onset_post_flux_rms, onset_post_flux_peak)
     };
 
-    // 3. Roughness
-    let rough_s0 = 1usize.min(gate_f.saturating_sub(2));
-    let (r_s0, r_s1) = if gate_f > rough_s0 + 1 {
-        (rough_s0, gate_f)
+    // 3. Roughness (full audible span including release tail)
+    let r_end = last_aud_f.max(gate_f).min(n_frames);
+    let rough_s0 = 1usize.min(r_end.saturating_sub(2));
+    let (r_s0, r_s1) = if r_end > rough_s0 + 1 {
+        (rough_s0, r_end)
     } else {
-        (0, gate_f)
+        (0, r_end)
     };
     let mut spec_roughness = 0.0f32;
     if r_s1 > r_s0 + 2 {

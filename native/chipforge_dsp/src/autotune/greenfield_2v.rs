@@ -52,19 +52,17 @@ fn cutoff_hz_to_reg(hz: f32, is_6581: bool) -> u8 {
 }
 
 #[inline]
-fn sample_scaled_vib_params(
+fn sample_physical_vib_params(
     rng: &mut SmallRng,
-    ms_scale: u8,
-    cmp_lo: u8,
-    cmp_hi: u8,
-    shift_lo: i32,
-    shift_hi: i32,
+    multispeed: i32,
+    hz_lo: f32,
+    hz_hi: f32,
+    depth_lo: f32,
+    depth_hi: f32,
 ) -> (u8, u8) {
-    let shift_add = ((ms_scale as f32).max(1.0).log2().round() as i32).max(0);
-    let raw_cmp = rng.random_range(cmp_lo..=cmp_hi) as i32;
-    let vib_cmp = ((raw_cmp * (ms_scale as i32)) & 0xFE).clamp(2, 0x7E) as u8;
-    let vib_shift = (rng.random_range(shift_lo..=shift_hi) + shift_add).clamp(2, 7) as u8;
-    (vib_cmp, vib_shift)
+    let hz = rng.random_range(hz_lo..=hz_hi);
+    let depth = rng.random_range(depth_lo..=depth_hi);
+    super::eval::physical_vibrato_to_gt2(hz, depth, multispeed)
 }
 
 fn sample_wildcard_patch(
@@ -164,7 +162,7 @@ fn sample_wildcard_patch(
     if rng.random_bool(0.25) {
         g.has_vib = 1;
         g.vibdelay = rng.random_range(0u8..=16u8) * ms_scale.min(4);
-        let (vc, vs) = sample_scaled_vib_params(rng, ms_scale, 2, 10, 2, 6);
+        let (vc, vs) = sample_physical_vib_params(rng, multispeed, 2.5, 8.5, 8.0, 65.0);
         g.vib_cmp = vc;
         g.vib_shift = vs;
     }
@@ -474,7 +472,7 @@ fn sample_pool_patch(
         if !is_ring && rng.random_bool(vib_prob) {
             g.has_vib = 1;
             g.vibdelay = rng.random_range(2u8..=12u8) * ms_scale.min(4);
-            let (vc, vs) = sample_scaled_vib_params(rng, ms_scale, 2, 8, 3, 6);
+            let (vc, vs) = sample_physical_vib_params(rng, multispeed, 3.0, 7.5, 8.0, 45.0);
             g.vib_cmp = vc;
             g.vib_shift = vs;
         }
@@ -1520,24 +1518,14 @@ fn mutate_discover_winner(
         }
         _ => {
             let ms_scale = multispeed.max(1);
-            match rng.random_range(0..3) {
-                0 => {
-                    let cur_cmp = (g.vib_cmp & 0x7E) as i32;
-                    let dc = if rng.random_bool(0.5) { 2 } else { -2 } * ms_scale;
-                    let max_cmp = (24 * ms_scale).clamp(2, 0x7E);
-                    let bit7 = g.vib_cmp & 0x80;
-                    let next_cmp = ((cur_cmp + dc) & 0xFE).clamp(2, max_cmp) as u8;
-                    g.vib_cmp = bit7 | next_cmp;
-                }
-                1 => {
-                    let ds = if rng.random_bool(0.5) { 1i32 } else { -1 };
-                    g.vib_shift = ((g.vib_shift as i32) + ds).clamp(2, 7) as u8;
-                }
-                _ => {
-                    let max_vd = (60 * ms_scale).min(220);
-                    let dd = if rng.random_bool(0.5) { 2 } else { -2 } * ms_scale;
-                    g.vibdelay = ((g.vibdelay as i32) + dd).clamp(1, max_vd) as u8;
-                }
+            if rng.random_bool(0.35) {
+                let max_vd = (60 * ms_scale).min(220);
+                let dd = if rng.random_bool(0.5) { 2 } else { -2 } * ms_scale;
+                g.vibdelay = ((g.vibdelay as i32) + dd).clamp(1, max_vd) as u8;
+            } else {
+                let (vc, vs) = super::eval::perturb_physical_vibrato(rng, g.vib_cmp, g.vib_shift, ms_scale);
+                g.vib_cmp = vc;
+                g.vib_shift = vs;
             }
         }
     }
@@ -1910,7 +1898,7 @@ fn sample_drum_pool_patch(
                 if rng.random_bool(0.70) {
                     g.has_vib = 1;
                     g.vibdelay = rng.random_range(0u8..=4u8) * ms_scale.min(4);
-                    let (vc, vs) = sample_scaled_vib_params(rng, ms_scale, 2, 6, 2, 5);
+                    let (vc, vs) = sample_physical_vib_params(rng, ms_scale as i32, 2.5, 8.0, 8.0, 50.0);
                     g.vib_cmp = vc;
                     g.vib_shift = vs;
                 }
