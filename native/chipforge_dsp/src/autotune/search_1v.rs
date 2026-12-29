@@ -3863,6 +3863,56 @@ fn push_coord_vib_grid_cands(
     }
 }
 
+#[inline]
+fn find_active_wt_wave_idx(g: &SidGenome) -> Option<usize> {
+    let wt_len = (g.wt_len as usize).min(16);
+    if wt_len == 0 {
+        return Some(0);
+    }
+    (0..wt_len).rfind(|&i| is_wt_active_wave_row(g.wt_wave[i], g.wt_note[i]).is_some())
+}
+
+/// Writes `new_wave` into active row `bi` (supporting direct waveform rows and `0xF7` SETWAVE rows),
+/// clears fixed-pitch noise notes (`>= 0x81`) when switching noise -> tonal on direct rows, and
+/// updates any paired trailing early-GateOff row (`wave & 0xFE`) in lockstep for both direct and
+/// `0xF7` encodings.
+#[inline]
+fn apply_wt_wave_with_gateoff_lockstep(g: &mut SidGenome, bi: usize, new_wave: u8) {
+    if g.wt_len == 0 {
+        g.wt_len = 1;
+        g.wt_loop = -1;
+        g.wt_note[0] = 0x00;
+    }
+    let old_wave = if g.wt_wave[bi] == 0xF7 {
+        g.wt_note[bi]
+    } else {
+        g.wt_wave[bi]
+    };
+    if g.wt_wave[bi] == 0xF7 {
+        g.wt_note[bi] = new_wave;
+    } else {
+        g.wt_wave[bi] = new_wave;
+        // Coupled (wave, note) reset: switching noise -> tonal must clear fixed-pitch noise note >= 0x81
+        if (new_wave & 0x80) == 0 && g.wt_note[bi] >= 0x81 {
+            g.wt_note[bi] = 0x00;
+        }
+    }
+    let cur_len = (g.wt_len as usize).min(16);
+    for j in (bi + 1)..cur_len {
+        let tw = g.wt_wave[j];
+        let tn = g.wt_note[j];
+        if is_wt_gateoff_row(tw, tn) {
+            if tw == 0xF7 {
+                if (tn & 0xFE) == (old_wave & 0xFE) {
+                    g.wt_note[j] = new_wave & 0xFE;
+                }
+            } else if (tw & 0xFE) == (old_wave & 0xFE) {
+                g.wt_wave[j] = new_wave & 0xFE;
+            }
+        }
+    }
+}
+
 pub(super) fn push_coord_wave_cands(
     best: &SidGenome,
     wave_pool: &[u8],
@@ -3870,36 +3920,11 @@ pub(super) fn push_coord_wave_cands(
     ms: i32,
     out: &mut Vec<(usize, SidGenome)>,
 ) -> Option<usize> {
-    let wt_len = (best.wt_len as usize).min(16);
-    let base_idx = if wt_len <= 1 {
-        Some(0usize)
-    } else {
-        (0..wt_len)
-            .rfind(|&i| (0x10..0xE0).contains(&best.wt_wave[i]) && (best.wt_wave[i] & 0x01) != 0)
-            .or_else(|| (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i])))
-    };
+    let base_idx = find_active_wt_wave_idx(best);
     if let Some(bi) = base_idx {
-        let old_wave = best.wt_wave[bi];
         for &w in wave_pool {
             let mut c = *best;
-            if c.wt_len == 0 {
-                c.wt_len = 1;
-                c.wt_loop = -1;
-                c.wt_note[0] = 0x00;
-            }
-            c.wt_wave[bi] = w;
-            // Coupled (wave, note) reset: switching noise -> tonal must clear fixed-pitch noise note >= 0x81
-            if (w & 0x80) == 0 && c.wt_note[bi] >= 0x81 {
-                c.wt_note[bi] = 0x00;
-            }
-            // Keep any paired trailing early-GateOff row (`wave & 0xFE`) in lockstep with the active wave.
-            let c_len = (c.wt_len as usize).min(16);
-            for tw in c.wt_wave[..c_len].iter_mut().skip(bi + 1) {
-                if (0x10..0xE0).contains(tw) && (*tw & 0x01) == 0 && (*tw & 0xFE) == (old_wave & 0xFE)
-                {
-                    *tw = w & 0xFE;
-                }
-            }
+            apply_wt_wave_with_gateoff_lockstep(&mut c, bi, w);
             sanitize_pulsetable(&mut c);
             finalize_coord_adsr(&mut c, ms);
             if c != *best {
@@ -4092,10 +4117,18 @@ pub(super) fn push_coord_early_gateoff_cands(
     let max_safe_tick = raw_gate_ticks.saturating_sub(1);
 
     let wt_len = (best.wt_len as usize).min(16);
+    // Never flatten a looped WT into a one-shot (`wt_loop = -1`).
+    if best.wt_loop >= 0 {
+        return;
+    }
     let existing_off_idx = (0..wt_len).find(|&i| is_wt_gateoff_row(best.wt_wave[i], best.wt_note[i]));
 
     let (core_prefix, off_row, had_gateoff): (Vec<(u8, u8)>, (u8, u8), bool) =
         if let Some(oi) = existing_off_idx {
+            // Never truncate re-attack/articulation rows that follow an existing GateOff row.
+            if oi + 1 < wt_len {
+                return;
+            }
             let mut end = oi;
             // Strip only pure trailing `(0x00..=0x0F, 0x80)` delay rows immediately before GateOff;
             // keep any `0xF5`/`0xF6`/`0xF7` command or non-`0x80` delay row intact.
@@ -4737,25 +4770,13 @@ pub fn focused_48k_coord_polish(
                 );
                 let mut combo_all = combo_adsr;
                 if let (Some(bi), Some(g)) = (base_idx, axis_best[0].1) {
-                    if combo_all.wt_len == 0 {
-                        combo_all.wt_len = 1;
-                        combo_all.wt_loop = -1;
-                        combo_all.wt_note[0] = 0x00;
-                    }
                     let src_bi = bi.min((g.wt_len as usize).saturating_sub(1));
-                    let old_wave = best.wt_wave[bi];
-                    let new_wave = g.wt_wave[src_bi];
-                    combo_all.wt_wave[bi] = new_wave;
-                    combo_all.wt_note[bi] = g.wt_note[src_bi];
-                    let cur_len = (combo_all.wt_len as usize).min(16);
-                    for tw in combo_all.wt_wave[..cur_len].iter_mut().skip(bi + 1) {
-                        if (0x10..0xE0).contains(tw)
-                            && (*tw & 0x01) == 0
-                            && (*tw & 0xFE) == (old_wave & 0xFE)
-                        {
-                            *tw = new_wave & 0xFE;
-                        }
-                    }
+                    let new_wave = if g.wt_wave[src_bi] == 0xF7 {
+                        g.wt_note[src_bi]
+                    } else {
+                        g.wt_wave[src_bi]
+                    };
+                    apply_wt_wave_with_gateoff_lockstep(&mut combo_all, bi, new_wave);
                 }
                 if let Some(g) = axis_best[5].1 {
                     combo_all.pt_init = g.pt_init;

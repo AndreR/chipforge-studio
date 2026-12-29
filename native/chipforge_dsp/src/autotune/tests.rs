@@ -1379,10 +1379,14 @@ fn test_push_coord_early_gateoff_cands_trigger_invariants_and_loss() {
         }
         ticks
     };
+    let t_05x = min_off_tick(0);
     let t_1x = min_off_tick(1);
     let t_2x = min_off_tick(2);
     let t_4x = min_off_tick(4);
-    assert!(t_2x > t_1x && t_4x > t_2x, "GateOff ticks must scale with ms_scale (1x={t_1x}, 2x={t_2x}, 4x={t_4x})");
+    assert!(
+        t_05x < t_1x && t_1x < t_2x && t_2x < t_4x,
+        "GateOff ticks must scale with ms_scale (0.5x={t_05x}, 1x={t_1x}, 2x={t_2x}, 4x={t_4x})"
+    );
 
     // 4. Preserve 0xF5 / 0xF6 / 0xF7 commands & clamp_cmd_setsr_invariant; skip after 0xF8/0xFE.
     let mut cmd_g = SidGenome {
@@ -1425,11 +1429,85 @@ fn test_push_coord_early_gateoff_cands_trigger_invariants_and_loss() {
     );
     assert!(jump_out.is_empty(), "must never append unreachable GateOff rows after 0xF8 jump");
 
-    // 5. push_coord_wave_cands keeps paired trailing GateOff row in lockstep (0x41/0x40 -> 0x21/0x20).
+    // 4b. Never flatten a looped WT (wt_loop >= 0) or truncate rows after an existing GateOff (oi + 1 < wt_len).
+    let mut looped_g = base_g;
+    looped_g.wt_loop = 0;
+    let mut looped_out = Vec::new();
+    super::search_1v::push_coord_early_gateoff_cands(
+        &looped_g,
+        &[sample],
+        std::slice::from_ref(&target_feat),
+        1,
+        13,
+        &mut looped_out,
+    );
+    assert!(looped_out.is_empty(), "must emit 0 candidates when wt_loop >= 0");
+
+    let mut reattack_g = base_g;
+    set_wt_rows(
+        &mut reattack_g,
+        &[(0x41, 0x00), (0x04, 0x80), (0x40, 0x80), (0x02, 0x80), (0x41, 0x00)],
+    );
+    let mut reattack_out = Vec::new();
+    super::search_1v::push_coord_early_gateoff_cands(
+        &reattack_g,
+        &[sample],
+        std::slice::from_ref(&target_feat),
+        1,
+        13,
+        &mut reattack_out,
+    );
+    assert!(
+        reattack_out.is_empty(),
+        "must emit 0 candidates when articulation rows follow an existing GateOff"
+    );
+
+    // 5. push_coord_wave_cands keeps paired trailing GateOff row in lockstep for direct & 0xF7 rows.
     let mut wave_out = Vec::new();
     super::search_1v::push_coord_wave_cands(&target_g, &[0x21], 0, 1, &mut wave_out);
     assert_eq!(wave_out.len(), 1);
     assert_eq!(wave_out[0].1.wt_wave[0], 0x21);
     assert_eq!(wave_out[0].1.wt_wave[2], 0x20);
     assert_eq!(wave_out[0].1.wt_note[2], 0x80);
+
+    // 5b. 0xF7 active wave + trailing direct GateOff: never un-gate GateOff; preserve 0xF5/0xF6/0x04.
+    let mut f7_g = SidGenome {
+        ad: 0x00,
+        sr: 0xF6,
+        firstwave: 0x09,
+        pt_init: 0x0800,
+        ..SidGenome::default()
+    };
+    set_wt_rows(
+        &mut f7_g,
+        &[(0xF5, 0x01), (0xF6, 0x44), (0xF7, 0x41), (0x04, 0x80), (0x40, 0x80)],
+    );
+    let mut f7_out = Vec::new();
+    let f7_bi = super::search_1v::push_coord_wave_cands(&f7_g, &[0x21], 0, 1, &mut f7_out);
+    assert_eq!(f7_bi, Some(2));
+    assert_eq!(f7_out.len(), 1);
+    let c = &f7_out[0].1;
+    assert_eq!((c.wt_wave[0], c.wt_note[0]), (0xF5, 0x01));
+    assert_eq!((c.wt_wave[1], c.wt_note[1]), (0xF6, 0x44));
+    assert_eq!((c.wt_wave[2], c.wt_note[2]), (0xF7, 0x21));
+    assert_eq!((c.wt_wave[3], c.wt_note[3]), (0x04, 0x80));
+    assert_eq!((c.wt_wave[4], c.wt_note[4]), (0x20, 0x80));
+
+    // 5c. Direct active wave + trailing 0xF7 GateOff stay in lockstep too.
+    let mut f7_off_g = target_g;
+    set_wt_rows(&mut f7_off_g, &[(0x41, 0x00), (0x04, 0x80), (0xF7, 0x40)]);
+    let mut f7_off_out = Vec::new();
+    let f7_off_bi = super::search_1v::push_coord_wave_cands(&f7_off_g, &[0x21], 0, 1, &mut f7_off_out);
+    assert_eq!(f7_off_bi, Some(0));
+    assert_eq!(f7_off_out.len(), 1);
+    assert_eq!((f7_off_out[0].1.wt_wave[0], f7_off_out[0].1.wt_note[0]), (0x21, 0x00));
+    assert_eq!((f7_off_out[0].1.wt_wave[2], f7_off_out[0].1.wt_note[2]), (0xF7, 0x20));
+
+    // 5d. GateOff-only WT must never be overwritten with a gated-on wave.
+    let mut only_off_g = target_g;
+    set_wt_rows(&mut only_off_g, &[(0x40, 0x80)]);
+    let mut only_off_out = Vec::new();
+    let only_off_bi = super::search_1v::push_coord_wave_cands(&only_off_g, &[0x21], 0, 1, &mut only_off_out);
+    assert_eq!(only_off_bi, None);
+    assert!(only_off_out.is_empty());
 }
