@@ -1413,10 +1413,32 @@ public static partial class Stage3Fx
                     double dep = baseDep * prioScale;
                     bool prevActive = t > 0 && rowActive[boundaries[t - 1], lc];
                     bool gateHeld = prevActive && (!noteOn || legato);
-                    if (ins.IsPercussion || activeEv?.IsDrum == true)
-                        dep *= 0.45;
+                    bool isPercVoice = ins.IsPercussion || activeEv?.IsDrum == true;
+                    if (isPercVoice)
+                    {
+                        bool contestedByMelodic = false;
+                        for (int olc = 0; olc < 3; olc++)
+                        {
+                            if (olc == lc || !rowActive[rStart, olc])
+                                continue;
+                            int oId = rowInst[rStart, olc];
+                            if (oId < 1 || oId > instruments.Count)
+                                continue;
+                            var oIns = instruments[oId - 1];
+                            var oEv = chActiveEv[chipChArr[olc]][rStart];
+                            if (!oIns.IsPercussion && oEv?.IsDrum != true)
+                            {
+                                contestedByMelodic = true;
+                                break;
+                            }
+                        }
+                        if (contestedByMelodic)
+                            dep *= 0.45;
+                    }
                     else if (gateHeld)
+                    {
                         dep *= 1.15;
+                    }
 
                     vs[lc] = new FilterVoiceSegment(
                         IsActive: true,
