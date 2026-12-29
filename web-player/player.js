@@ -447,6 +447,14 @@ let wakeLockSentinel = null;
 let playing = false;
 let songEnded = false;
 let seekDragging = false;
+let rollScrubSec = null;
+let rollDragPtrId = -1;
+let rollDragStartX = 0;
+let rollDragStartSec = 0;
+let rollDragMoved = false;
+let rollSeekThrottleTimer = 0;
+let rollWheelSettleTimer = 0;
+let rollLastSentRow = -1;
 let loopEnabled = true;
 let loopA = 0;
 let loopB = 0;
@@ -1126,15 +1134,19 @@ function setRollData(data) {
   for (let i = 0; i < rollNoteCount; i++) {
     const base = 1 + i * ROLL_NOTE_STRIDE;
     const m = rollData[base + 2];
-    if (m < lo) lo = m;
-    if (m > hi) hi = m;
+    if (Number.isFinite(m)) {
+      if (m < lo) lo = m;
+      if (m > hi) hi = m;
+    }
     const cStart = rollData[base + 4] | 0;
     const cLen = rollData[base + 5] | 0;
     if (cLen >= 2 && cStart >= curveBase && cStart + cLen * 2 <= rollData.length) {
       for (let p = 0; p < cLen; p++) {
         const pm = rollData[cStart + p * 2 + 1];
-        if (pm < lo) lo = pm;
-        if (pm > hi) hi = pm;
+        if (Number.isFinite(pm)) {
+          if (pm < lo) lo = pm;
+          if (pm > hi) hi = pm;
+        }
       }
     }
   }
@@ -1573,14 +1585,17 @@ function setTimecode(elapsed, total) {
 
 function renderTransport(outT, frameDt) {
   const dur = durationSec();
-  const targetSec = seekDragging
-    ? Number(el.seek.value)
-    : playing
-      ? Math.min(dur, lastSec + clamp(outT - lastT, 0, 0.1))
-      : lastSec;
+  const scrubbing = rollScrubSec !== null || seekDragging;
+  const targetSec = rollScrubSec !== null
+    ? rollScrubSec
+    : seekDragging
+      ? Number(el.seek.value)
+      : playing
+        ? Math.min(dur, lastSec + clamp(outT - lastT, 0, 0.1))
+        : lastSec;
 
   // Monotonic phase-locked playhead so the Piano Roll & playhead glide smoothly at 60/120/240 FPS without telemetry jitter.
-  if (seekDragging || !playing) {
+  if (scrubbing || !playing) {
     smoothPlaySec = targetSec;
   } else {
     const predicted = Math.min(dur, smoothPlaySec + frameDt);
@@ -1594,10 +1609,10 @@ function renderTransport(outT, frameDt) {
   const curStr = fmtClock(smoothPlaySec, true);
   setTimecode(curStr, fmtClock(dur, true));
   setVfd(el.tmTime, curStr);
-  if (playing && !seekDragging) syncMediaSessionPosition(smoothPlaySec, false);
+  if (playing && !scrubbing) syncMediaSessionPosition(smoothPlaySec, false);
 
   const mTab = activeMobileTab();
-  if ((!mTab || mTab === "mix") && (playing || rollDirty || seekDragging || el.pianoRoll._dirty)) {
+  if ((!mTab || mTab === "mix") && (playing || rollDirty || scrubbing || el.pianoRoll._dirty)) {
     el.pianoRoll._dirty = false;
     drawPianoRoll(smoothPlaySec);
   }
@@ -1669,6 +1684,7 @@ function frame(now) {
     needsRedraw ||
     rollDirty ||
     seekDragging ||
+    rollScrubSec !== null ||
     telemetryQueue.length > 0;
   if (keepRunning) {
     if (!fpsStamp) {
@@ -2036,6 +2052,7 @@ function handleWorkletMessage(msg) {
       isNtsc = Boolean(msg.meta.isNtsc);
       mutedVoices.clear();
       soloVoice = -1;
+      cancelRollScrub();
       resetTimeline(0);
       el.btnPal.classList.toggle("active", !isNtsc);
       el.btnPal.setAttribute("aria-pressed", String(!isNtsc));
@@ -2412,6 +2429,7 @@ function seekRow(row) {
 
 function stop() {
   if (!workletNode || !currentMeta) return;
+  cancelRollScrub();
   playing = false;
   songEnded = false;
   const seq = ++controlSeq;
@@ -2562,6 +2580,7 @@ window.addEventListener("drop", (e) => {
 });
 window.addEventListener("blur", () => {
   seekDragging = false;
+  finishRollScrub(false);
   dragDepth = 0;
   el.dropOverlay.hidden = true;
 });
@@ -2645,18 +2664,109 @@ el.tmPeakBtn.addEventListener("keydown", (e) => {
     setVfd(el.tmPeak, "---.-", VFD_AMBER);
   }
 });
-el.pianoRoll.addEventListener("click", (e) => {
-  if (!currentMeta) return;
+function cancelRollScrub() {
+  if (rollSeekThrottleTimer) { clearTimeout(rollSeekThrottleTimer); rollSeekThrottleTimer = 0; }
+  if (rollWheelSettleTimer) { clearTimeout(rollWheelSettleTimer); rollWheelSettleTimer = 0; }
+  rollScrubSec = null;
+  rollDragPtrId = -1;
+  rollDragMoved = false;
+  rollLastSentRow = -1;
+  el.pianoRoll.classList.remove("scrubbing");
+}
+
+function flushRollScrubSeek(force = false) {
+  if (rollScrubSec === null || !currentMeta) return;
+  const r = rowAtSec(rollScrubSec);
+  if (force || r !== rollLastSentRow) {
+    rollLastSentRow = r;
+    seekRow(r);
+  }
+}
+
+function finishRollScrub(commit = true) {
+  if (rollSeekThrottleTimer) { clearTimeout(rollSeekThrottleTimer); rollSeekThrottleTimer = 0; }
+  if (rollWheelSettleTimer) { clearTimeout(rollWheelSettleTimer); rollWheelSettleTimer = 0; }
+  const hadScrub = rollScrubSec !== null;
+  if (commit && hadScrub) flushRollScrubSeek(false);
+  rollScrubSec = null;
+  rollDragPtrId = -1;
+  rollDragMoved = false;
+  rollLastSentRow = -1;
+  el.pianoRoll.classList.remove("scrubbing");
+  if (hadScrub) {
+    rollDirty = true;
+    ensureFrame();
+  }
+}
+
+function setRollScrubPreview(nextSec) {
+  const dur = durationSec();
+  if (!(dur > 0)) return;
+  rollScrubSec = clamp(nextSec, 0, dur);
+  el.seek.value = String(rollScrubSec);
+  rollDirty = true;
+  ensureFrame();
+  if (!rollSeekThrottleTimer) {
+    rollSeekThrottleTimer = setTimeout(() => {
+      rollSeekThrottleTimer = 0;
+      flushRollScrubSeek(false);
+    }, 75);
+  }
+}
+
+el.pianoRoll.addEventListener("pointerdown", (e) => {
+  if (!currentMeta || e.button !== 0) return;
+  if (rollWheelSettleTimer) { clearTimeout(rollWheelSettleTimer); rollWheelSettleTimer = 0; }
+  rollDragPtrId = e.pointerId;
+  rollDragStartX = e.clientX;
+  rollDragStartSec = rollScrubSec !== null ? rollScrubSec : smoothPlaySec;
+  rollDragMoved = false;
+  rollLastSentRow = -1;
+  el.pianoRoll.classList.add("scrubbing");
+  try { el.pianoRoll.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+});
+el.pianoRoll.addEventListener("pointermove", (e) => {
+  if (e.pointerId !== rollDragPtrId || !currentMeta) return;
+  const dx = e.clientX - rollDragStartX;
+  if (!rollDragMoved && Math.abs(dx) < 4) return;
+  rollDragMoved = true;
   const r = el.pianoRoll.getBoundingClientRect();
-  const frac = clamp((e.clientX - r.left - 3) / Math.max(12, r.width - 6), 0, 1);
-  const targetSec = smoothPlaySec + (frac - ROLL_HEAD_FRAC) * ROLL_WINDOW_SEC;
-  seekRow(rowAtSec(clamp(targetSec, 0, durationSec())));
+  const bodyW = Math.max(12, r.width - 6);
+  setRollScrubPreview(rollDragStartSec - (dx / bodyW) * ROLL_WINDOW_SEC);
+});
+el.pianoRoll.addEventListener("pointerup", (e) => {
+  if (e.pointerId !== rollDragPtrId) return;
+  try { el.pianoRoll.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+  const wasDrag = rollDragMoved;
+  if (wasDrag) {
+    finishRollScrub(true);
+  } else {
+    cancelRollScrub();
+    if (!currentMeta) return;
+    const r = el.pianoRoll.getBoundingClientRect();
+    const frac = clamp((e.clientX - r.left - 3) / Math.max(12, r.width - 6), 0, 1);
+    const targetSec = smoothPlaySec + (frac - ROLL_HEAD_FRAC) * ROLL_WINDOW_SEC;
+    seekRow(rowAtSec(clamp(targetSec, 0, durationSec())));
+  }
+});
+el.pianoRoll.addEventListener("pointercancel", (e) => {
+  if (e.pointerId !== rollDragPtrId) return;
+  finishRollScrub(rollDragMoved);
 });
 el.pianoRoll.addEventListener("wheel", (e) => {
   if (!currentMeta) return;
   e.preventDefault();
-  const delta = (e.deltaY > 0 ? 1 : -1) * 1.5;
-  seekRow(rowAtSec(clamp(smoothPlaySec + delta, 0, durationSec())));
+  const scale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 240 : 1;
+  const rawPx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  if (rawPx === 0) return;
+  const baseSec = rollScrubSec !== null ? rollScrubSec : smoothPlaySec;
+  // Proportional scrubbing: 100 px mouse-wheel notch = 1.0 s; fine trackpad deltas glide smoothly.
+  setRollScrubPreview(baseSec + rawPx * scale * 0.01);
+  if (rollWheelSettleTimer) clearTimeout(rollWheelSettleTimer);
+  rollWheelSettleTimer = setTimeout(() => {
+    rollWheelSettleTimer = 0;
+    finishRollScrub(true);
+  }, 110);
 }, { passive: false });
 el.studioLink.addEventListener("click", () => trackEvent("/player/event/studio_clicked"));
 el.dspReportLink.addEventListener("click", () => trackOnce("/player/event/dsp_report_clicked"));

@@ -377,7 +377,8 @@ canvas.scope.tube {
   background-position: 0 0, 0 0, 0 0, -1px -1px, -1px -1px;
 }
 .voice-card canvas.scope { border-radius: 0 0 var(--r-md) var(--r-md); cursor: pointer; }
-#piano-roll { cursor: pointer; }
+#piano-roll { cursor: ew-resize; touch-action: pan-y; }
+#piano-roll.scrubbing { cursor: grabbing; }
 
 /* Chip bus scopes */
 .bus-grid { display: grid; grid-template-columns: repeat(var(--chips, 1), minmax(0, 1fr)); gap: 8px; }
