@@ -980,7 +980,7 @@ function makeSeg(labels, activeIdx, onPick) {
 const HEAD_H = 22;
 const ann = (s, on, c) => ({ k: "ann", s, on, c });
 const lbl = (s, c) => ({ k: "lbl", s, c });
-const seg = (s, n, c) => ({ k: "seg", s, n, c });
+const seg = (s, n, c, pad) => ({ k: "seg", s, n, c, pad });
 
 function rebuildStage(numSids) {
   document.documentElement.style.setProperty("--chips", String(numSids));
@@ -1468,14 +1468,15 @@ function renderTelemetry(t) {
         const active = (ctrl & 0xF1) !== 0;
         const hexCol = active ? VFD_CYAN : VFD_WHITE;
         const showAdsr = !regUi[c][v].w || regUi[c][v].w >= 345;
+        const pad = regUi[c][v].w && regUi[c][v].w < 375 ? 3 : undefined;
         const parts = [
-          seg(`$${hex(CHIP_ADDR[c] + v * 7, 4)}`, 5, VFD_CYAN),
+          seg(`$${hex(CHIP_ADDR[c] + v * 7, 4)}`, 5, VFD_CYAN, pad),
           lbl(`V${c * 3 + v + 1}`),
-          lbl("F"), seg(hex(regs[r] | (regs[r + 1] << 8), 4), 4, hexCol),
-          lbl("PW"), seg(hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3), 3, hexCol)
+          lbl("F"), seg(hex(regs[r] | (regs[r + 1] << 8), 4), 4, hexCol, pad),
+          lbl("PW"), seg(hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3), 3, hexCol, pad)
         ];
         if (showAdsr) {
-          parts.push(lbl("AD"), seg(hex(regs[r + 5], 2), 2, hexCol), lbl("SR"), seg(hex(regs[r + 6], 2), 2, hexCol));
+          parts.push(lbl("AD"), seg(hex(regs[r + 5], 2), 2, hexCol, pad), lbl("SR"), seg(hex(regs[r + 6], 2), 2, hexCol, pad));
         }
         parts.push(
           { k: "flex" },
