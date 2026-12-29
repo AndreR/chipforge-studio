@@ -631,6 +631,9 @@ kbd {
 @media (min-width: 981px) and (max-width: 1440px) {
   section.live { height: auto; min-height: 100%; }
   .voice-stage { flex: 0 0 auto; }
+  .voice-grid { flex: 0 0 auto; grid-template-rows: auto; }
+  section.live[data-chips="2"] .voice-grid,
+  section.live[data-chips="3"] .voice-grid { grid-template-rows: repeat(3, minmax(98px, auto)); }
   .voice-card canvas.scope { flex: 0 0 auto; height: clamp(78px, 11vh, 130px); }
   .bus-grid { flex: 0 0 auto; }
   .bus-card canvas.scope { flex: 0 0 auto; height: clamp(54px, 8vh, 96px); }
