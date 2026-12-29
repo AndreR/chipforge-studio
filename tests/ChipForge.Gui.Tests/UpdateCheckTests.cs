@@ -1,7 +1,13 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
@@ -190,5 +196,128 @@ public sealed class UpdateCheckTests
             else if (File.Exists(settingsPath))
                 File.Delete(settingsPath);
         }
+    }
+
+    [Theory]
+    [InlineData("v0.2.1", "0.2.1")]
+    [InlineData("  V1.0.0+build42  ", "1.0.0")]
+    [InlineData("0.2.0-beta.1+sha", "0.2.0-beta.1")]
+    public void NormalizeVersion_StripsPrefixWhitespaceAndMetadata(string raw, string expected)
+    {
+        Assert.Equal(expected, UpdateCheckService.NormalizeVersion(raw));
+    }
+
+    [Theory]
+    [InlineData("0.2.1", "0.2.0", 1)]
+    [InlineData("0.2.0", "0.2.1", -1)]
+    [InlineData("0.2.1", "0.2.1-beta", 1)]
+    [InlineData("0.2.1-beta", "0.2.1", -1)]
+    [InlineData("0.2.1-beta.2", "0.2.1-beta.10", -1)]
+    [InlineData("0.2.1-beta.1", "0.2.1-beta.alpha", -1)]
+    [InlineData("0.2.1-alpha", "0.2.1-beta", -1)]
+    [InlineData("v0.2.1+meta", "0.2.1", 0)]
+    public void CompareSemVer_OrdersCoreStableAndPreReleaseTags(string a, string b, int expectedSign)
+    {
+        int cmp = UpdateCheckService.CompareSemVer(a, b);
+        Assert.Equal(expectedSign, Math.Sign(cmp));
+    }
+
+    [Theory]
+    [InlineData("https://github.com/AndreR/chipforge-studio/releases", true)]
+    [InlineData("https://api.github.com/repos/AndreR/chipforge-studio/releases", true)]
+    [InlineData("https://objects.githubusercontent.com/file.exe", true)]
+    [InlineData("http://github.com/AndreR/chipforge-studio/releases", false)]
+    [InlineData("https://evilgithub.com/file.exe", false)]
+    [InlineData("https://example.com/file.exe", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    [InlineData("relative/path.exe", false)]
+    public void IsTrustedGitHubUrl_AcceptsOnlyHttpsGitHubHosts(string? url, bool expected)
+    {
+        Assert.Equal(expected, UpdateCheckService.IsTrustedGitHubUrl(url));
+    }
+
+    [Fact]
+    public async Task DownloadAndVerifyWindowsInstallerAsync_RejectsUntrustedUrlsAndCleansUpOnChecksumMismatch()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            UpdateCheckService.DownloadAndVerifyWindowsInstallerAsync(
+                "http://github.com/AndreR/chipforge-studio/releases/download/v0.2.1/setup.exe",
+                "https://github.com/AndreR/chipforge-studio/releases/download/v0.2.1/setup.exe.sha256",
+                ct: TestContext.Current.CancellationToken));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            UpdateCheckService.DownloadAndVerifyWindowsInstallerAsync(
+                "https://github.com/AndreR/chipforge-studio/releases/download/v0.2.1/setup.exe",
+                "https://evil.example/setup.exe.sha256",
+                ct: TestContext.Current.CancellationToken));
+
+        string fileName = $"ChipForgeStudio-Test-{Guid.NewGuid():N}.exe";
+        string installerUrl = $"https://github.com/AndreR/chipforge-studio/releases/download/v0.2.1/{fileName}";
+        string shaUrl = $"{installerUrl}.sha256";
+        string expectedTarget = Path.Combine(Path.GetTempPath(), "ChipForgeStudio-Update", fileName);
+        byte[] payload = "FAKE_INSTALLER_BINARY_PAYLOAD"u8.ToArray();
+        string validHash = Convert.ToHexStringLower(SHA256.HashData(payload));
+        string wrongHash = new string('0', 64);
+
+        try
+        {
+            // Bad checksum format throws InvalidDataException before creating target file.
+            using (var badFormatClient = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("not-a-sha256"),
+            })))
+            {
+                await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    UpdateCheckService.DownloadAndVerifyWindowsInstallerAsync(
+                        installerUrl, shaUrl, badFormatClient, badFormatClient, ct: TestContext.Current.CancellationToken));
+                Assert.False(File.Exists(expectedTarget));
+            }
+
+            // SHA-256 mismatch downloads payload, detects mismatch, and deletes partial/unverified file.
+            using (var mismatchClient = new HttpClient(new StubHttpHandler(req =>
+            {
+                if (req.RequestUri!.AbsoluteUri == shaUrl)
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{wrongHash}  {fileName}\n") };
+                var resp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+                resp.Content.Headers.ContentLength = payload.Length;
+                return resp;
+            })))
+            {
+                await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    UpdateCheckService.DownloadAndVerifyWindowsInstallerAsync(
+                        installerUrl, shaUrl, mismatchClient, mismatchClient, ct: TestContext.Current.CancellationToken));
+                Assert.False(File.Exists(expectedTarget));
+            }
+
+            // Valid SHA-256 returns target file path and reports progress.
+            double lastProgress = 0;
+            var progress = new Progress<double>(p => lastProgress = p);
+            using (var validClient = new HttpClient(new StubHttpHandler(req =>
+            {
+                if (req.RequestUri!.AbsoluteUri == shaUrl)
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{validHash}  {fileName}\n") };
+                var resp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) };
+                resp.Content.Headers.ContentLength = payload.Length;
+                return resp;
+            })))
+            {
+                string downloaded = await UpdateCheckService.DownloadAndVerifyWindowsInstallerAsync(
+                    installerUrl, shaUrl, validClient, validClient, progress, TestContext.Current.CancellationToken);
+                Assert.Equal(expectedTarget, downloaded);
+                Assert.True(File.Exists(downloaded));
+                Assert.Equal(payload, File.ReadAllBytes(downloaded));
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(expectedTarget)) File.Delete(expectedTarget); } catch { }
+        }
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
     }
 }

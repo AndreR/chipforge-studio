@@ -223,9 +223,18 @@ public static class UpdateCheckService
         return new UpdateCheckResult(available, current, bestVer, bestUrl, bestExeUrl, bestShaUrl);
     }
 
-    public static async Task<string> DownloadAndVerifyWindowsInstallerAsync(
+    public static Task<string> DownloadAndVerifyWindowsInstallerAsync(
         string installerUrl,
         string? sha256Url,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default) =>
+        DownloadAndVerifyWindowsInstallerAsync(installerUrl, sha256Url, ApiHttp, DownloadHttp, progress, ct);
+
+    internal static async Task<string> DownloadAndVerifyWindowsInstallerAsync(
+        string installerUrl,
+        string? sha256Url,
+        HttpClient apiHttp,
+        HttpClient downloadHttp,
         IProgress<double>? progress = null,
         CancellationToken ct = default)
     {
@@ -234,7 +243,7 @@ public static class UpdateCheckService
         if (!IsTrustedGitHubUrl(sha256Url))
             throw new InvalidOperationException("Missing or untrusted SHA-256 checksum URL.");
 
-        string shaText = await ApiHttp.GetStringAsync(sha256Url, ct).ConfigureAwait(false);
+        string shaText = await apiHttp.GetStringAsync(sha256Url, ct).ConfigureAwait(false);
         string expectedHex = shaText.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
         if (expectedHex.Length != 64 || !expectedHex.All(Uri.IsHexDigit))
             throw new InvalidDataException("Invalid SHA-256 checksum file format.");
@@ -250,7 +259,7 @@ public static class UpdateCheckService
 
         try
         {
-            using (var resp = await DownloadHttp.GetAsync(installerUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+            using (var resp = await downloadHttp.GetAsync(installerUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
             {
                 resp.EnsureSuccessStatusCode();
                 long? totalBytes = resp.Content.Headers.ContentLength;
