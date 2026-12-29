@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -130,7 +129,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(_tempDir, "timeline_undo.mid");
-        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildSmfType0CMajorArp());
 
         var win = new MainWindow();
         try
@@ -228,7 +227,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(_tempDir, "arr_tracks_undo.mid");
-        File.WriteAllBytes(midiPath, BuildTwoTrackMidi());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildTwoTrackMidi());
 
         var win = new MainWindow();
         try
@@ -496,7 +495,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(_tempDir, "subtune_midi_preserve.mid");
-        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildSmfType0CMajorArp());
 
         var win = new MainWindow();
         try
@@ -743,7 +742,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(_tempDir, "tracks_undo_numsids.mid");
-        File.WriteAllBytes(midiPath, BuildTwoTrackMidi());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildTwoTrackMidi());
 
         var win = new MainWindow();
         try
@@ -794,7 +793,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(_tempDir, "paused_midi_pianoroll_undo.mid");
-        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildSmfType0CMajorArp());
 
         var win = new MainWindow();
         try
@@ -879,7 +878,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(_tempDir, "synth_autotune_undo.mid");
-        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildSmfType0CMajorArp());
 
         var win = new MainWindow();
         try
@@ -951,7 +950,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(_tempDir, "pianoroll_del_keyoff_order.mid");
-        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildSmfType0CMajorArp());
 
         var win = new MainWindow();
         try
@@ -1045,7 +1044,7 @@ public sealed class UnifiedUndoRedoTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(_tempDir, "midi_mode_pianoroll_preserve.mid");
-        File.WriteAllBytes(midiPath, BuildSmfType0CMajorArp());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildSmfType0CMajorArp());
 
         var win = new MainWindow();
         try
@@ -1083,64 +1082,5 @@ public sealed class UnifiedUndoRedoTests : IDisposable
             win.Close();
             Dispatcher.UIThread.RunJobs();
         }
-    }
-
-    private static byte[] BuildSmfType0CMajorArp()
-    {
-        var track = new List<byte>
-        {
-            0x00, 0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08,
-            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
-            0x00, 0xC0, 0x00,
-        };
-
-        byte[] notes = [60, 64, 67, 72];
-        foreach (byte note in notes)
-        {
-            track.AddRange([0x00, 0x90, note, 0x64]);
-            track.AddRange([0x83, 0x60, 0x80, note, 0x40]);
-        }
-        track.AddRange([0x00, 0xFF, 0x2F, 0x00]);
-
-        return WrapSmf(format: 0, trackCount: 1, [track]);
-    }
-
-    private static byte[] BuildTwoTrackMidi()
-    {
-        var t1 = new List<byte>
-        {
-            0x00, 0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08,
-            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
-            0x00, 0xC0, 0x49,
-            0x00, 0x90, 72, 0x64, 0x83, 0x60, 0x80, 72, 0x40,
-            0x00, 0x90, 74, 0x64, 0x83, 0x60, 0x80, 74, 0x40,
-            0x00, 0xFF, 0x2F, 0x00,
-        };
-        var t2 = new List<byte>
-        {
-            0x00, 0xC1, 0x21,
-            0x00, 0x91, 48, 0x64, 0x83, 0x60, 0x81, 48, 0x40,
-            0x00, 0x91, 50, 0x64, 0x83, 0x60, 0x81, 50, 0x40,
-            0x00, 0xFF, 0x2F, 0x00,
-        };
-        return WrapSmf(format: 1, trackCount: 2, [t1, t2]);
-    }
-
-    private static byte[] WrapSmf(int format, int trackCount, IReadOnlyList<List<byte>> tracks)
-    {
-        var midi = new List<byte>();
-        midi.AddRange(Encoding.ASCII.GetBytes("MThd"));
-        midi.AddRange([0x00, 0x00, 0x00, 0x06, 0x00, (byte)format, 0x00, (byte)trackCount, 0x01, 0xE0]);
-        foreach (var trk in tracks)
-        {
-            midi.AddRange(Encoding.ASCII.GetBytes("MTrk"));
-            int len = trk.Count;
-            midi.Add((byte)((len >> 24) & 0xFF));
-            midi.Add((byte)((len >> 16) & 0xFF));
-            midi.Add((byte)((len >> 8) & 0xFF));
-            midi.Add((byte)(len & 0xFF));
-            midi.AddRange(trk);
-        }
-        return midi.ToArray();
     }
 }

@@ -69,6 +69,30 @@ public sealed class Stage4PresetsAndLazyLoadTests
     }
 
     [AvaloniaFact]
+    public void SettingsStore_ApplyTo_NormalizesSid2AddressFormats()
+    {
+        var session = new ProjectSession();
+        try
+        {
+            SettingsStore.ApplyTo(new GuiToolSettings { Sid2Address = "0xD420" }, session);
+            Assert.Equal("$D420", session.Sid2Address);
+
+            SettingsStore.ApplyTo(new GuiToolSettings { Sid2Address = "0xD460" }, session);
+            Assert.Equal("$D460", session.Sid2Address);
+
+            SettingsStore.ApplyTo(new GuiToolSettings { Sid2Address = "d440" }, session);
+            Assert.Equal("$D440", session.Sid2Address);
+
+            SettingsStore.ApplyTo(new GuiToolSettings { Sid2Address = "   " }, session);
+            Assert.Equal("$D420", session.Sid2Address);
+        }
+        finally
+        {
+            session.Shutdown();
+        }
+    }
+
+    [AvaloniaFact]
     public void HardwareRasterWarning_SignalsSevereFor3Sid4x_NoteFor2Sid4x_AndUpdatesOnLanguageChanged()
     {
         string prevLang = Loc.Instance.CurrentLanguage;

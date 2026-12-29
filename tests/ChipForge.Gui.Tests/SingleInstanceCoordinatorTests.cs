@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.IO;
-using System.Text.Json;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -99,27 +98,6 @@ public sealed class SingleInstanceCoordinatorTests
         finally
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    [Fact]
-    public void Locales_ContainAllOpenExternalKeysWithFormatPlaceholder()
-    {
-        string localesDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "ChipForge.Gui", "Locales"));
-        string[] langs = ["de", "en", "es", "fi", "fr", "hu", "it", "nl", "pl", "sv"];
-        string[] keys = ["OpenExternalTitle", "OpenExternalPromptNamed", "OpenExternalHere", "OpenExternalNewWindow", "CancelBtn"];
-
-        foreach (string lang in langs)
-        {
-            string path = Path.Combine(localesDir, $"{lang}.json");
-            Assert.True(File.Exists(path), $"Missing locale file: {path}");
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            foreach (string key in keys)
-            {
-                Assert.True(doc.RootElement.TryGetProperty(key, out var val), $"Missing '{key}' in {lang}.json");
-                Assert.False(string.IsNullOrWhiteSpace(val.GetString()), $"Empty '{key}' in {lang}.json");
-            }
-            Assert.Contains("{0}", doc.RootElement.GetProperty("OpenExternalPromptNamed").GetString());
         }
     }
 }

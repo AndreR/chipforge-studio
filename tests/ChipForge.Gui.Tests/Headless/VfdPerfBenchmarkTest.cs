@@ -13,7 +13,8 @@ public class VfdPerfBenchmarkTest
     private readonly ITestOutputHelper _out;
     public VfdPerfBenchmarkTest(ITestOutputHelper output) => _out = output;
 
-    [Fact]
+    [Fact(Explicit = true)]
+    [Trait("Category", "Benchmark")]
     public void MeasureVfdVsStandardRenderFps()
     {
         const int W = 1920, H = 920;
@@ -227,7 +228,12 @@ public class VfdPerfBenchmarkTest
         _out.WriteLine($"VFD + Roll + Spec:  {vfdScopeMs:F2} ms/frame (Spec delta: {vfdScopeMs - vfdRollMs:F2} ms, {1000.0 / vfdScopeMs:F1} FPS)");
         _out.WriteLine($"VFD Telemetry:      {vfdBarMs:F2} ms/frame ({1000.0 / vfdBarMs:F1} FPS)");
         _out.WriteLine($"VFD Total:          {vfdScopeMs + vfdBarMs:F2} ms/frame ({1000.0 / (vfdScopeMs + vfdBarMs):F1} FPS)");
+        Assert.True(stdMs > 0 && vfdScopeMs > 0 && vfdBarMs > 0);
+    }
 
+    [Fact]
+    public void VfdDrawOp_RendersLitCyanAndAmberPixels()
+    {
         // Verify VfdDrawOp actually renders lit cyan/amber pixels
         using var tubeSurf = SKSurface.Create(new SKImageInfo(600, 96, SKColorType.Rgba8888, SKAlphaType.Premul));
         var tubeOp = new VfdDisplayControl.VfdDrawOp(

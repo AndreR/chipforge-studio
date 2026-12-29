@@ -4,6 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Avalonia.Headless.XUnit;
+using ChipForge.Gui.Shell;
+using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui.Tests.Headless;
 
@@ -28,8 +31,17 @@ public sealed partial class LocaleParityTests
     [GeneratedRegex(@"\b(?:Text|Content|Header|PlaceholderText|ToolTip\.Tip|Title)\s*=\s*""([^""]+)""", RegexOptions.Compiled)]
     private static partial Regex AxamlUiAttrRegex();
 
-    [GeneratedRegex(@"<(TextBlock|Button|Label|ComboBoxItem|ToggleButton|RadioButton|CheckBox|MenuItem)\b[^>]*>([^<>{}\r\n]+)</\1>", RegexOptions.Compiled)]
+    [GeneratedRegex(@"<(TextBlock|Button|Label|ComboBoxItem|ToggleButton|RadioButton|CheckBox|MenuItem)\b[^>]*>([^<>{}]+)</\1>", RegexOptions.Compiled)]
     private static partial Regex AxamlInnerTextRegex();
+
+    [GeneratedRegex(@"<!--.*?-->", RegexOptions.Singleline | RegexOptions.Compiled)]
+    private static partial Regex XmlCommentRegex();
+
+    [GeneratedRegex(@"\s+", RegexOptions.Compiled)]
+    private static partial Regex WhitespaceRegex();
+
+    [GeneratedRegex(@"^v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$", RegexOptions.Compiled)]
+    private static partial Regex VersionLiteralRegex();
 
     [GeneratedRegex(@"[A-Za-z]", RegexOptions.Compiled)]
     private static partial Regex ContainsAsciiLetterRegex();
@@ -62,7 +74,7 @@ public sealed partial class LocaleParityTests
         throw new DirectoryNotFoundException("Could not locate src/ChipForge.Gui/Locales from test base directory.");
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void AllTenLocaleFiles_HaveIdenticalKeys_ValidNonEmptyStrings_AndMatchingPlaceholders()
     {
         string localesDir = FindLocalesDir();
@@ -115,6 +127,22 @@ public sealed partial class LocaleParityTests
                     $"Placeholder mismatch for key '{key}' in {lang}.json: expected [{string.Join(",", enPlaceholders)}], got [{string.Join(",", curPlaceholders)}]");
             }
         }
+
+        string prevLang = Loc.Instance.CurrentLanguage;
+        try
+        {
+            foreach (string lang in ExpectedLanguages)
+            {
+                Loc.Instance.SetLanguage(lang);
+                Assert.Equal(lang, Loc.Instance.CurrentLanguage);
+                foreach (var (key, expected) in dicts[lang])
+                    Assert.Equal(expected, Loc.Instance[key]);
+            }
+        }
+        finally
+        {
+            Loc.Instance.SetLanguage(prevLang);
+        }
     }
 
     [Fact]
@@ -134,14 +162,54 @@ public sealed partial class LocaleParityTests
                 $"Help/{lang}.json must contain an 'articles' array.");
 
             var ids = new List<string>();
+            var jsonTitles = new List<string>();
+            var jsonWorkspaces = new List<string?>();
             foreach (var art in articles.EnumerateArray())
             {
                 string id = art.GetProperty("id").GetString() ?? "";
+                string title = art.GetProperty("title").GetString() ?? "";
                 Assert.False(string.IsNullOrWhiteSpace(id), $"Blank article id in Help/{lang}.json");
-                Assert.False(string.IsNullOrWhiteSpace(art.GetProperty("title").GetString()), $"Blank title for '{id}' in Help/{lang}.json");
+                Assert.False(string.IsNullOrWhiteSpace(title), $"Blank title for '{id}' in Help/{lang}.json");
                 ids.Add(id);
+                jsonTitles.Add(title);
+                string? wsRaw = art.TryGetProperty("workspace", out var wsProp) ? wsProp.GetString() : null;
+                jsonWorkspaces.Add(wsRaw);
             }
             articleIdsByLang[lang] = ids;
+
+            var catalogArticles = HelpCatalog.GetArticles(lang);
+            Assert.Equal(ids.Count, catalogArticles.Count);
+            for (int i = 0; i < catalogArticles.Count; i++)
+            {
+                var catArt = catalogArticles[i];
+                Assert.Equal(ids[i], catArt.Id);
+                Assert.Equal(jsonTitles[i], catArt.Title);
+                Assert.False(string.IsNullOrWhiteSpace(catArt.Subtitle), $"Blank subtitle for '{catArt.Id}' in HelpCatalog({lang})");
+                Assert.NotEmpty(catArt.Sections);
+                foreach (var sec in catArt.Sections)
+                {
+                    Assert.False(string.IsNullOrWhiteSpace(sec.Heading), $"Blank section heading in '{catArt.Id}' ({lang})");
+                    Assert.False(string.IsNullOrWhiteSpace(sec.Body), $"Blank section body in '{catArt.Id}' ({lang})");
+                }
+
+                string? rawWs = jsonWorkspaces[i];
+                if (!string.IsNullOrWhiteSpace(rawWs))
+                {
+                    Assert.True(Enum.TryParse<Workspace>(rawWs, ignoreCase: true, out var expectedWs),
+                        $"Invalid workspace '{rawWs}' in Help/{lang}.json article '{catArt.Id}'");
+                    Assert.Equal(expectedWs, catArt.RelatedWorkspace);
+                }
+                else
+                {
+                    Assert.Null(catArt.RelatedWorkspace);
+                }
+            }
+
+            foreach (Workspace ws in new[] { Workspace.Project, Workspace.Timeline, Workspace.Tracker, Workspace.Synth, Workspace.SidFont })
+            {
+                int idx = HelpCatalog.FindDefaultIndexForWorkspace(catalogArticles, ws);
+                Assert.Equal(ws, catalogArticles[idx].RelatedWorkspace);
+            }
         }
 
         var enIds = articleIdsByLang["en"];
@@ -269,7 +337,7 @@ public sealed partial class LocaleParityTests
     private static readonly HashSet<string> TechnicalAxamlLiterals = new(StringComparer.Ordinal)
     {
         // Brand / credits / technical stack
-        "ChipForge Studio", "v0.2.0-beta", "reSIDfp 6581/8580", "DSP Engine", ".sidfont v1 · GTS5",
+        "ChipForge Studio", "reSIDfp 6581/8580", "DSP Engine", ".sidfont v1 · GTS5",
         ".NET 10 · Avalonia 12 · SkiaSharp · Rust DSP", "André Reichelt (von Blankenburg)",
         "© 2026 · MIT License", "Twitch", "https://www.twitch.tv/von_blankenburg",
         // C64 / SID / MIDI / Tracker hardware tokens & short badges
@@ -322,17 +390,21 @@ public sealed partial class LocaleParityTests
                     string val = m.Groups[1].Value;
                     if (val.StartsWith('{') || !ContainsAsciiLetterRegex().IsMatch(val))
                         continue;
-                    if (!TechnicalAxamlLiterals.Contains(val))
+                    if (!TechnicalAxamlLiterals.Contains(val) && !VersionLiteralRegex().IsMatch(val))
                         leaks.Add($"{rel}:{i + 1}: {m.Value}");
                 }
+            }
 
-                foreach (Match m in AxamlInnerTextRegex().Matches(line))
-                {
-                    string inner = m.Groups[2].Value.Trim();
-                    if (!ContainsAsciiLetterRegex().IsMatch(inner) || TechnicalAxamlLiterals.Contains(inner))
-                        continue;
-                    leaks.Add($"{rel}:{i + 1}: <{m.Groups[1].Value}>{inner}</{m.Groups[1].Value}>");
-                }
+            string noComments = XmlCommentRegex().Replace(File.ReadAllText(path), " ");
+            string normalized = WhitespaceRegex().Replace(noComments, " ");
+            foreach (Match m in AxamlInnerTextRegex().Matches(normalized))
+            {
+                string inner = m.Groups[2].Value.Trim();
+                if (!ContainsAsciiLetterRegex().IsMatch(inner)
+                    || TechnicalAxamlLiterals.Contains(inner)
+                    || VersionLiteralRegex().IsMatch(inner))
+                    continue;
+                leaks.Add($"{rel}: <{m.Groups[1].Value}>{inner}</{m.Groups[1].Value}>");
             }
         }
 

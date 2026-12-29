@@ -435,21 +435,72 @@ public sealed class PatchBankAndInsIoTests : IDisposable
             vm.Synth.CreateFreeInstrument();
             vm.Synth.ApplyPreset((0x41, 0), (0x41, 4), (0x41, 7), (0x41, 12), (0xFF, 3));
             Assert.Equal(3, vm.Synth.LoopIndex);
-            vm.Synth.DeleteStep(vm.Synth.WtSteps[0]); // before loop target (1 < 3)
-            Assert.Equal(2, vm.Synth.LoopIndex);
-            Assert.Equal((byte)7, vm.Synth.WtSteps[vm.Synth.LoopIndex - 1].Note);
-            vm.Synth.DeleteStep(vm.Synth.WtSteps[2]); // after loop target (3 > 2)
-            Assert.Equal(2, vm.Synth.LoopIndex);
+            Assert.Equal(4, vm.Synth.WtSteps.Count);
 
             vm.Synth.ApplyPtPreset(3, (0x86, 0x00), (0x08, 0x10), (0x08, 0xF0), (0x10, 0x08));
             Assert.Equal(3, vm.Synth.PtLoopIndex);
-            vm.Synth.DeletePtStep(vm.Synth.PtSteps[0]);
-            Assert.Equal(2, vm.Synth.PtLoopIndex);
+            Assert.Equal(4, vm.Synth.PtSteps.Count);
 
             vm.Synth.ApplyFtPreset(4, (0x90, 0x47), (0x00, 0x60), (0x10, 0x04), (0x10, 0xFC));
             Assert.Equal(4, vm.Synth.FtLoopIndex);
+            Assert.Equal(4, vm.Synth.FtSteps.Count);
+
+            vm.Session.UndoHistory.Clear();
+
+            vm.Synth.DeleteStep(vm.Synth.WtSteps[0]); // before loop target (1 < 3)
+            Assert.Equal(2, vm.Synth.LoopIndex);
+            Assert.Equal(3, vm.Synth.WtSteps.Count);
+            Assert.Equal((byte)7, vm.Synth.WtSteps[vm.Synth.LoopIndex - 1].Note);
+            vm.Synth.DeleteStep(vm.Synth.WtSteps[2]); // after loop target (3 > 2)
+            Assert.Equal(2, vm.Synth.LoopIndex);
+            Assert.Equal(2, vm.Synth.WtSteps.Count);
+
+            vm.Synth.DeletePtStep(vm.Synth.PtSteps[0]);
+            Assert.Equal(2, vm.Synth.PtLoopIndex);
+            Assert.Equal(3, vm.Synth.PtSteps.Count);
+
             vm.Synth.DeleteFtStep(vm.Synth.FtSteps[1]);
             Assert.Equal(3, vm.Synth.FtLoopIndex);
+            Assert.Equal(3, vm.Synth.FtSteps.Count);
+
+            // Undo FT delete -> restores all 4 FT rows and FtLoopIndex == 4
+            Assert.True(vm.Session.UndoHistory.CanUndo);
+            vm.Session.UndoHistory.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(4, vm.Synth.FtLoopIndex);
+            Assert.Equal(4, vm.Synth.FtSteps.Count);
+            Assert.Equal((byte)0x00, vm.Synth.FtSteps[1].Left);
+            Assert.Equal((byte)0x60, vm.Synth.FtSteps[1].Right);
+
+            // Undo PT delete -> restores all 4 PT rows and PtLoopIndex == 3
+            vm.Session.UndoHistory.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(3, vm.Synth.PtLoopIndex);
+            Assert.Equal(4, vm.Synth.PtSteps.Count);
+            Assert.Equal((byte)0x86, vm.Synth.PtSteps[0].Left);
+            Assert.Equal((byte)0x00, vm.Synth.PtSteps[0].Right);
+
+            // Undo both WT deletes -> restores all 4 WT rows and LoopIndex == 3
+            vm.Session.UndoHistory.Undo();
+            vm.Session.UndoHistory.Undo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(3, vm.Synth.LoopIndex);
+            Assert.Equal(4, vm.Synth.WtSteps.Count);
+            Assert.Equal((byte)0, vm.Synth.WtSteps[0].Note);
+            Assert.Equal((byte)12, vm.Synth.WtSteps[3].Note);
+
+            // Redo all 4 deletes -> re-applies deleted rows and decremented loop targets
+            for (int i = 0; i < 4; i++)
+                vm.Session.UndoHistory.Redo();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(2, vm.Synth.LoopIndex);
+            Assert.Equal(2, vm.Synth.WtSteps.Count);
+            Assert.Equal((byte)4, vm.Synth.WtSteps[0].Note);
+            Assert.Equal((byte)7, vm.Synth.WtSteps[1].Note);
+            Assert.Equal(2, vm.Synth.PtLoopIndex);
+            Assert.Equal(3, vm.Synth.PtSteps.Count);
+            Assert.Equal(3, vm.Synth.FtLoopIndex);
+            Assert.Equal(3, vm.Synth.FtSteps.Count);
         }
         finally
         {

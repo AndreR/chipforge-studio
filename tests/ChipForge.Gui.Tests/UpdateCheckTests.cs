@@ -7,6 +7,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using ChipForge.Gui.Services;
 using ChipForge.Gui.Shell;
+using ChipForge.Gui.State;
 using ChipForge.Gui.ViewModels;
 using Xunit;
 
@@ -160,6 +161,19 @@ public sealed class UpdateCheckTests
 
             autoCheckBox.IsChecked = false;
             Dispatcher.UIThread.RunJobs();
+            Assert.False(vm.AutoCheckUpdates);
+
+            vm.SaveSettings();
+            var persisted = SettingsStore.Load();
+            Assert.NotNull(persisted);
+            Assert.False(persisted!.AutoCheckUpdates);
+
+            dialog.Close();
+            dialog = null;
+            Dispatcher.UIThread.RunJobs();
+
+            vm.Shutdown();
+            vm = new MainViewModel();
             Assert.False(vm.AutoCheckUpdates);
         }
         finally

@@ -18,30 +18,6 @@ namespace ChipForge.Gui.Tests.Headless;
 public sealed class ShellAndNavigationTests
 {
     [AvaloniaFact]
-    public void MainWindow_ShowsAndRendersFrameCleanly()
-    {
-        using var _ = new SettingsBackupScope();
-        var win = new MainWindow();
-        try
-        {
-            win.Show();
-            Dispatcher.UIThread.RunJobs();
-
-            Assert.True(win.IsVisible);
-            var frame = win.CaptureRenderedFrame();
-            Assert.NotNull(frame);
-            Assert.True(frame!.PixelSize.Width > 0);
-            Assert.True(frame.PixelSize.Height > 0);
-        }
-        finally
-        {
-            win.ViewModel.Session.ClearDirty();
-            win.Close();
-            Dispatcher.UIThread.RunJobs();
-        }
-    }
-
-    [AvaloniaFact]
     public void SplashWindow_SetStatus_UpdatesCleanly()
     {
         var splash = new SplashWindow();
@@ -50,6 +26,22 @@ public sealed class ShellAndNavigationTests
             splash.Show();
             splash.SetStatus("Test", 75);
             Dispatcher.UIThread.RunJobs();
+
+            var statusLabel = splash.FindControl<TextBlock>("StatusLabel");
+            var percentLabel = splash.FindControl<TextBlock>("PercentLabel");
+            var progress = splash.FindControl<ProgressBar>("LoadProgress");
+            Assert.NotNull(statusLabel);
+            Assert.NotNull(percentLabel);
+            Assert.NotNull(progress);
+            Assert.Equal("Test", statusLabel!.Text);
+            Assert.Equal("75 %", percentLabel!.Text);
+            Assert.Equal(75.0, progress!.Value);
+
+            splash.SetStatus("Done", 120);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("Done", statusLabel.Text);
+            Assert.Equal("100 %", percentLabel.Text);
+            Assert.Equal(100.0, progress.Value);
 
             var frame = splash.CaptureRenderedFrame();
             Assert.NotNull(frame);
@@ -64,11 +56,47 @@ public sealed class ShellAndNavigationTests
     [AvaloniaFact]
     public void HelpWindow_And_AboutDialog_InstantiateAndShowCleanly()
     {
+        var articles = HelpCatalog.GetArticles(Loc.Instance.CurrentLanguage);
+        int trackerIdx = HelpCatalog.FindDefaultIndexForWorkspace(articles, Workspace.Tracker);
+        var trackerArticle = articles[trackerIdx];
+
         var help = new HelpWindow(Workspace.Tracker);
         try
         {
             help.Show();
             Dispatcher.UIThread.RunJobs();
+
+            var navList = help.FindControl<StackPanel>("NavList");
+            var articleHost = help.FindControl<StackPanel>("ArticleHost");
+            var searchBox = help.FindControl<TextBox>("SearchBox");
+            Assert.NotNull(navList);
+            Assert.NotNull(articleHost);
+            Assert.NotNull(searchBox);
+
+            Assert.Equal(articles.Count, navList!.Children.Count);
+            var activeNavBtn = Assert.Single(navList.Children.OfType<Button>(), b => b.Classes.Contains("active"));
+            var activeTitle = Assert.IsType<TextBlock>(Assert.IsType<StackPanel>(activeNavBtn.Content).Children[0]);
+            Assert.Equal(trackerArticle.Title, activeTitle.Text);
+
+            var headerStack = Assert.IsType<StackPanel>(articleHost!.Children[0]);
+            Assert.Equal(trackerArticle.Title, Assert.IsType<TextBlock>(headerStack.Children[0]).Text);
+            Assert.Equal(trackerArticle.Subtitle, Assert.IsType<TextBlock>(headerStack.Children[1]).Text);
+            Assert.True(articleHost.Children.Count >= 2 + trackerArticle.Sections.Count);
+
+            searchBox!.Text = trackerArticle.Title;
+            Dispatcher.UIThread.RunJobs();
+            Assert.InRange(navList.Children.Count, 1, articles.Count - 1);
+
+            searchBox.Text = "zzz_unmatched_query_999";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Empty(navList.Children);
+            var noResultTb = Assert.IsType<TextBlock>(Assert.Single(articleHost.Children));
+            Assert.Equal(Loc.Instance["HelpNoResults"], noResultTb.Text);
+
+            searchBox.Text = "";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(articles.Count, navList.Children.Count);
+
             Assert.NotNull(help.CaptureRenderedFrame());
         }
         finally
@@ -82,6 +110,24 @@ public sealed class ShellAndNavigationTests
         {
             about.Show();
             Dispatcher.UIThread.RunJobs();
+
+            var versionText = about.FindControl<TextBlock>("VersionText");
+            var backendText = about.FindControl<TextBlock>("BackendStatusText");
+            var updateSection = about.FindControl<StackPanel>("UpdateSection");
+            Assert.NotNull(versionText);
+            Assert.NotNull(backendText);
+            Assert.NotNull(updateSection);
+
+            Assert.False(string.IsNullOrWhiteSpace(versionText!.Text));
+            Assert.StartsWith("v", versionText.Text);
+            bool hasDsp = NativeDsp.IsAvailable();
+            bool hasCuda = hasDsp && NativeDsp.chipforge_cuda_available() != 0;
+            string expectedBackendKey = hasCuda
+                ? "AboutBackendCuda"
+                : (hasDsp ? "AboutBackendCpu" : "AboutBackendManaged");
+            Assert.Equal(Loc.Instance[expectedBackendKey], backendText!.Text);
+            Assert.False(updateSection!.IsVisible);
+
             Assert.NotNull(about.CaptureRenderedFrame());
         }
         finally
@@ -100,6 +146,7 @@ public sealed class ShellAndNavigationTests
         {
             win.Show();
             Dispatcher.UIThread.RunJobs();
+            Assert.True(win.IsVisible);
 
             Workspace[] expected =
             [
@@ -121,7 +168,10 @@ public sealed class ShellAndNavigationTests
                 Assert.False(string.IsNullOrWhiteSpace(win.ViewModel.WorkspaceTitle));
             }
 
-            Assert.NotNull(win.CaptureRenderedFrame());
+            var frame = win.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+            Assert.True(frame!.PixelSize.Width > 0);
+            Assert.True(frame.PixelSize.Height > 0);
         }
         finally
         {
