@@ -306,16 +306,16 @@ def build_chunk_prompt(
     chunk_files = chunk["files"]
     if last_reviewed_sha:
         scope_hint = (
-            f"Nutze `git diff {last_reviewed_sha}..HEAD -- <datei>` fuer Aenderungen seit dem letzten Review "
-            "(bei unveraenderten Dateien mit offenen Paketen direkt die genannten Zeilen pruefen). "
+            f"Nutze `git diff {last_reviewed_sha}..HEAD -- <datei>` für Änderungen seit dem letzten Review "
+            "(bei unveränderten Dateien mit offenen Paketen direkt die genannten Zeilen prüfen). "
             if delta_mode
             else ""
         )
         mode_note = (
             f"DELTA-RE-AUDIT seit Commit {last_reviewed_sha}. "
             f"{scope_hint}"
-            "Pruefe (A) jedes relevante offene Paket in `open_packages` und liefere in `re_audit_updates` genau "
-            "`resolved`, `still_open` oder `needs-verification` mit Beleg, und (B) pruefe den Diff "
+            "Prüfe (A) jedes relevante offene Paket in `open_packages` und liefere in `re_audit_updates` genau "
+            "`resolved`, `still_open` oder `needs-verification` mit Beleg, und (B) prüfe den Diff "
             "auf neue P0/P1-Regressionen."
         )
     else:
@@ -344,17 +344,17 @@ def build_chunk_prompt(
             if chunk.get("orphaned_packages"):
                 lines.append(
                     "Hinweis: Die folgenden offenen Pakete verweisen auf Dateien, die nicht mehr im aktuellen "
-                    "PR-Diff-Manifest liegen (z. B. geloescht oder auf die Base-Branch zurueckgesetzt). "
-                    "Pruefe mit `git diff` / `git ls-files`, ob das Problem dadurch behoben ist (`resolved`) "
+                    "PR-Diff-Manifest liegen (z. B. gelöscht oder auf die Base-Branch zurückgesetzt). "
+                    "Prüfe mit `git diff` / `git ls-files`, ob das Problem dadurch behoben ist (`resolved`) "
                     "oder weiterhin besteht (`still_open` / `needs-verification`)."
                 )
             lines.append("Relevante offene Arbeitspakete aus dem letzten Run (JSON):")
             lines.append(json.dumps(scoped_open, ensure_ascii=False))
     lines.append(
-        "Fokussiere dich ausschliesslich auf die Dateien dieses Chunks (nutze einzelne, einfache `git diff` / `read_file`-Aufrufe ohne Shell-Pipelines oder verkettete Befehle). "
-        "Meldepflicht fuer harte Invarianten aus AGENTS.md: bei Unsicherheit mit konkretem Diff-Beleg "
-        "`status = \"needs-verification\"`, `fix_steps = []`, `verification_question` ausfuellen. "
-        "Antworte ausschliesslich gemaess dem vorgegebenen JSON-Schema."
+        "Fokussiere dich ausschließlich auf die Dateien dieses Chunks (nutze einzelne, einfache `git diff` / `read_file`-Aufrufe ohne Shell-Pipelines oder verkettete Befehle). "
+        "Meldepflicht für harte Invarianten aus AGENTS.md: bei Unsicherheit mit konkretem Diff-Beleg "
+        "`status = \"needs-verification\"`, `fix_steps = []`, `verification_question` ausfüllen. "
+        "Antworte ausschließlich gemäß dem vorgegebenen JSON-Schema."
     )
     return "\n".join(lines)
 
@@ -399,9 +399,9 @@ def build_synthesis_prompt(
     data_summary = manifest.get("data_summary") or {}
     linked_issues = manifest.get("linked_issues") or []
     scope_focus = (
-        "pruefe uebergreifende Zusammenhaenge zwischen den Chunks sowie die Vollstaendigkeit gegenueber den verknuepften GitHub-Issues (`linked_issues`)."
+        "prüfe übergreifende Zusammenhänge zwischen den Chunks sowie die Vollständigkeit gegenüber den verknüpften GitHub-Issues (`linked_issues`)."
         if linked_issues
-        else "pruefe ausschliesslich uebergreifende Zusammenhaenge zwischen den Chunks."
+        else "prüfe ausschließlich übergreifende Zusammenhänge zwischen den Chunks."
     )
     lines = [
         "Du bist der Cross-Cutting Synthesis Reviewer (Stage 2).",
@@ -409,9 +409,9 @@ def build_synthesis_prompt(
         "Schwerpunkte: (1) CPU/GPU-Parity (loss.rs <-> resid_fp_loss.cu <-> cuda_backend.rs), "
         "(2) Core/Tools <-> GUI API-Grenzen & Safe-Code-Regel, "
         "(3) visuals.lock.json / manifest.json <-> .github/workflows/release.yml & pack-sidfonts.ps1, "
-        "(4) fehlende Tests/Regressionen ueber Modulgrenzen hinweg"
+        "(4) fehlende Tests/Regressionen über Modulgrenzen hinweg"
         + (
-            ", (5) Vollstaendigkeitspruefung gegenueber `linked_issues`: pruefe fuer jede Anforderung / jedes Akzeptanzkriterium der verknuepften Issues, ob sie durch den geprueften Diff und die Chunk-Ergebnisse tatsaechlich umgesetzt wurde; falls eine ausdruecklich geforderte Anforderung ausgelassen wurde, erstelle ein konkretes Arbeitspaket (mit `category = \"correctness\"` und Issue-/Diff-Beleg; falls unklar, `status = \"needs-verification\"`)."
+            ", (5) Vollständigkeitsprüfung gegenüber `linked_issues`: prüfe für jede Anforderung / jedes Akzeptanzkriterium der verknüpften Issues, ob sie durch den geprüften Diff und die Chunk-Ergebnisse tatsächlich umgesetzt wurde; falls eine ausdrücklich geforderte Anforderung ausgelassen wurde, erstelle ein konkretes Arbeitspaket (mit `category = \"correctness\"` und Issue-/Diff-Beleg; falls unklar, `status = \"needs-verification\"`)."
             if linked_issues
             else "."
         ),
@@ -425,7 +425,7 @@ def build_synthesis_prompt(
         ]
         if all_changed_files:
             lines.append(f"Alle geaenderten PR-Dateien: {json.dumps(all_changed_files, ensure_ascii=False)}")
-        lines.append("Verknuepfte GitHub-Issues (JSON):")
+        lines.append("Verknüpfte GitHub-Issues (JSON):")
         lines.append(json.dumps(linked_issues, ensure_ascii=False))
     if open_packages:
         lines.append("Bereits offene Arbeitspakete (nicht duplizieren):")
@@ -436,15 +436,15 @@ def build_synthesis_prompt(
             )
         )
     closing_scope = (
-        "Melde nur echte domänenuebergreifende Probleme"
-        + (", ausgelassene Anforderungen aus verknuepften Issues" if linked_issues else "")
-        + " oder Luecken (setze `domain = \"cross-cutting\"` bei neuen Paketen). "
+        "Melde nur echte domänenübergreifende Probleme"
+        + (", ausgelassene Anforderungen aus verknüpften Issues" if linked_issues else "")
+        + " oder Lücken (setze `domain = \"cross-cutting\"` bei neuen Paketen). "
     )
     lines.append(
         closing_scope
-        + "Wenn nichts Uebergreifendes auffaellt, liefere `verdict = \"approve\"`, `work_packages = []`, `re_audit_updates = []`. "
-        + "WICHTIG: Nutze KEINE Tools und KEINE Shell-Befehle (`run_command`, `read_file`) — alle Daten stehen vollstaendig in diesem Prompt. "
-        + "Antworte ausschliesslich gemaess dem vorgegebenen JSON-Schema."
+        + "Wenn nichts Übergreifendes auffällt, liefere `verdict = \"approve\"`, `work_packages = []`, `re_audit_updates = []`. "
+        + "WICHTIG: Nutze KEINE Tools und KEINE Shell-Befehle (`run_command`, `read_file`) — alle Daten stehen vollständig in diesem Prompt. "
+        + "Antworte ausschließlich gemäß dem vorgegebenen JSON-Schema."
     )
     return "\n".join(lines)
 
@@ -704,14 +704,14 @@ def render_markdown_comment(
         "",
     ]
     if progress_note:
-        lines.extend([f"**Status:** `in_progress` — {progress_note} | **Vorlaeufiges Verdict:** `{verdict}`", ""])
+        lines.extend([f"**Status:** `in_progress` — {progress_note} | **Vorläufiges Verdict:** `{verdict}`", ""])
     else:
         lines.extend([f"**Verdict:** `{verdict}` | **Coverage:** `{cov['status']}`", ""])
     if state.get("review_mode") == "delta" and state.get("delta_base_sha"):
         skipped = int(state.get("skipped_unchanged_chunks", 0) or 0)
         lines.extend([
             f"**Modus:** `delta` seit `{state['delta_base_sha'][:7]}` "
-            f"({skipped} unveraenderte Chunk(s) uebersprungen)",
+            f"({skipped} unveränderte Chunk(s) übersprungen)",
             "",
         ])
     elif state.get("review_mode") == "full":
@@ -725,13 +725,13 @@ def render_markdown_comment(
         lines.append("")
 
     if chunk_errors:
-        lines.append("**Fehlgeschlagene / uebersprungene Chunks:**")
+        lines.append("**Fehlgeschlagene / übersprungene Chunks:**")
         for err in chunk_errors[:15]:
             lines.append(f"- {err}")
         lines.append("")
 
     if cov.get("unreviewed_files"):
-        lines.append(f"**Nicht gepruefte Dateien ({len(cov['unreviewed_files'])}, Coverage partial):**")
+        lines.append(f"**Nicht geprüfte Dateien ({len(cov['unreviewed_files'])}, Coverage partial):**")
         for f in cov["unreviewed_files"][:25]:
             lines.append(f"- `{f}`")
         if len(cov["unreviewed_files"]) > 25:
@@ -772,7 +772,7 @@ def render_markdown_comment(
                 for step in pkg["fix_steps"]:
                     lines.append(f"    1. {step}")
             if pkg.get("verification_question"):
-                lines.append(f"  - **Prueffrage:** {pkg['verification_question']}")
+                lines.append(f"  - **Prüffrage:** {pkg['verification_question']}")
             if pkg.get("acceptance_criteria"):
                 lines.append(f"  - **Akzeptanz:** {pkg['acceptance_criteria']}")
             if pkg.get("verification_command"):
@@ -955,8 +955,8 @@ def main() -> int:
         for c in deferred:
             extra_unreviewed.extend(c["files"])
         chunk_errors.append(
-            f"{len(deferred)} Chunk(s) durch `--max-chunks {args.max_chunks}` zurueckgestellt "
-            f"(die risikoreichsten {len(active_chunks)} wurden zuerst geprueft)."
+            f"{len(deferred)} Chunk(s) durch `--max-chunks {args.max_chunks}` zurückgestellt "
+            f"(die risikoreichsten {len(active_chunks)} wurden zuerst geprüft)."
         )
     else:
         active_chunks = all_chunks
@@ -1085,7 +1085,7 @@ def main() -> int:
                         for c in deferred:
                             extra_unreviewed.extend(c["files"])
                         chunk_errors.append(
-                            f"Tagesquota erschoepft — verbleibende {len(deferred)} Chunks uebersprungen."
+                            f"Tagesquota erschöpft — verbleibende {len(deferred)} Chunks übersprungen."
                         )
         else:
             for idx, chunk in enumerate(active_chunks):
@@ -1106,7 +1106,7 @@ def main() -> int:
                         extra_unreviewed.extend(rem["files"])
                     if remaining:
                         chunk_errors.append(
-                            f"Tagesquota erschoepft — verbleibende {len(remaining)} Chunks uebersprungen."
+                            f"Tagesquota erschöpft — verbleibende {len(remaining)} Chunks übersprungen."
                         )
                     print(
                         f"[fail-fast] ({completed_chunks}/{total_chunks}) {chunk['id']}: "

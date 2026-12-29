@@ -215,7 +215,7 @@ class RunPrReviewSynthesisIntegrationTests(unittest.TestCase):
         self.assertTrue(rpr.should_run_synthesis(manifest_multi, {"core", "csharp-gui"}, False, False))
 
         prompt = rpr.build_synthesis_prompt(manifest_multi, [], [])
-        self.assertNotIn("Verknuepfte GitHub-Issues", prompt)
+        self.assertNotIn("Verknüpfte GitHub-Issues", prompt)
 
     def test_render_markdown_comment_omits_empty_compacted_fields(self) -> None:
         state = {
