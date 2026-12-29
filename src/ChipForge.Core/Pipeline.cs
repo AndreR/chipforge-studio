@@ -7,6 +7,12 @@ namespace ChipForge.Core;
 
 public static class ExternalTools
 {
+    public static string DefaultGt2RelocExe =>
+        Environment.GetEnvironmentVariable("GT2RELOC") is { Length: > 0 } env ? env : "gt2reloc";
+
+    public static string DefaultZx02Exe =>
+        Environment.GetEnvironmentVariable("ZX02_EXE") is { Length: > 0 } env ? env : "zx02";
+
     public static string? FindExecutableInEnvOrPath(string envVar, string defaultName, params string[] fallbackCandidates)
     {
         var env = Environment.GetEnvironmentVariable(envVar);
@@ -251,7 +257,7 @@ public sealed class ConversionPipeline
                 isNtsc: isNtsc,
                 noMasterVol: opts.NoMasterVol);
 
-            bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+            bool is6581 = DualSid.Is6581(sidModel);
             HashSet<int>? manualIds = null;
             if (opts.CustomInstruments is { } midiCustom)
             {
@@ -547,7 +553,7 @@ public sealed class ConversionPipeline
             secPerRow = spec.SecPerRow;
         }
 
-        bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        bool is6581 = DualSid.Is6581(sidModel);
         HashSet<int>? manualIds = null;
         if (opts.CustomInstruments is { } customInstData)
         {
@@ -715,7 +721,7 @@ public sealed class ConversionPipeline
 
         List<InstrumentDef> baseInstruments;
         SongTables baseTables;
-        bool is6581 = sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        bool is6581 = DualSid.Is6581(sidModel);
         HashSet<int>? manualIds = null;
 
         if (importedSng is not null)
@@ -1564,8 +1570,8 @@ public sealed class ConversionPipeline
         if (commit)
             File.WriteAllBytes(sngPath, sngBytes);
 
-        string gt2Reloc = ExternalTools.ResolveExecutable(gt2RelocExplicit, "GT2RELOC", "gt2reloc", MidiParser.Gt2RelocExe);
-        string zx02 = ExternalTools.ResolveExecutable(zx02Explicit, "ZX02_EXE", "zx02", MidiParser.Zx02Exe);
+        string gt2Reloc = ExternalTools.ResolveExecutable(gt2RelocExplicit, "GT2RELOC", "gt2reloc", ExternalTools.DefaultGt2RelocExe);
+        string zx02 = ExternalTools.ResolveExecutable(zx02Explicit, "ZX02_EXE", "zx02", ExternalTools.DefaultZx02Exe);
         if (!File.Exists(gt2Reloc))
         {
             log("  -> WARN: gt2reloc executable not found; .sid relocation skipped (configure path in Tools -> gt2reloc, GT2RELOC, or PATH).");

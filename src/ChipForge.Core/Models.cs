@@ -434,12 +434,20 @@ public enum AudibilityMode
 public static class OptionEnumExtensions
 {
     public static string ToCliString(this SidChipModel m) => m == SidChipModel.Mos6581 ? "6581" : "8580";
-    public static SidChipModel ParseSidChipModel(string? s) =>
-        string.Equals(s?.Trim(), "6581", StringComparison.Ordinal) ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
+    public static SidChipModel ParseSidChipModel(string? s) => s?.Trim().ToLowerInvariant() switch
+    {
+        "8580" or "mos8580" => SidChipModel.Mos8580,
+        "6581" or "mos6581" => SidChipModel.Mos6581,
+        _ => throw new ArgumentException($"Invalid SID chip model '{s}'. Expected '8580' or '6581'.", nameof(s)),
+    };
 
     public static string ToCliString(this StereoStageMode m) => m == StereoStageMode.Spectral ? "spectral" : "orchestral";
-    public static StereoStageMode ParseStereoStageMode(string? s) =>
-        string.Equals(s?.Trim(), "spectral", StringComparison.OrdinalIgnoreCase) ? StereoStageMode.Spectral : StereoStageMode.Orchestral;
+    public static StereoStageMode ParseStereoStageMode(string? s) => s?.Trim().ToLowerInvariant() switch
+    {
+        "orchestral" => StereoStageMode.Orchestral,
+        "spectral" => StereoStageMode.Spectral,
+        _ => throw new ArgumentException($"Invalid stereo stage mode '{s}'. Expected 'orchestral' or 'spectral'.", nameof(s)),
+    };
 
     public static string ToCliString(this VoiceAllocationMode m) => m switch
     {
@@ -449,9 +457,10 @@ public static class OptionEnumExtensions
     };
     public static VoiceAllocationMode ParseVoiceAllocationMode(string? s) => s?.Trim().ToLowerInvariant() switch
     {
+        "auto" => VoiceAllocationMode.Auto,
         "fixed" => VoiceAllocationMode.Fixed,
         "poly" => VoiceAllocationMode.Poly,
-        _ => VoiceAllocationMode.Auto,
+        _ => throw new ArgumentException($"Invalid voice allocation mode '{s}'. Expected 'auto', 'fixed', or 'poly'.", nameof(s)),
     };
 
     public static string ToCliString(this FilterRoutingMode m) => m switch
@@ -462,14 +471,19 @@ public static class OptionEnumExtensions
     };
     public static FilterRoutingMode ParseFilterRoutingMode(string? s) => s?.Trim().ToLowerInvariant() switch
     {
+        "auto" => FilterRoutingMode.Auto,
         "separate" => FilterRoutingMode.Separate,
         "all" => FilterRoutingMode.All,
-        _ => FilterRoutingMode.Auto,
+        _ => throw new ArgumentException($"Invalid filter routing mode '{s}'. Expected 'auto', 'separate', or 'all'.", nameof(s)),
     };
 
     public static string ToCliString(this AudibilityMode m) => m == AudibilityMode.Relaxed ? "relaxed" : "conservative";
-    public static AudibilityMode ParseAudibilityMode(string? s) =>
-        string.Equals(s?.Trim(), "relaxed", StringComparison.OrdinalIgnoreCase) ? AudibilityMode.Relaxed : AudibilityMode.Conservative;
+    public static AudibilityMode ParseAudibilityMode(string? s) => s?.Trim().ToLowerInvariant() switch
+    {
+        "conservative" => AudibilityMode.Conservative,
+        "relaxed" => AudibilityMode.Relaxed,
+        _ => throw new ArgumentException($"Invalid audibility mode '{s}'. Expected 'conservative' or 'relaxed'.", nameof(s)),
+    };
 }
 
 public enum TrackRoleOverride

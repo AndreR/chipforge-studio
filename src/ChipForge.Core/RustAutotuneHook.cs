@@ -203,7 +203,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                 optimizedEntries,
                 (entry, candG) =>
                 {
-                    byte eIs6581 = ctx.ChipModels[entry.ChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+                    byte eIs6581 = DualSid.Is6581(ctx.ChipModels[entry.ChipIdx]) ? (byte)1 : (byte)0;
                     return EvalGenomeLoss(
                         entry.RefWavs, entry.Samples, candG, entry.FilterUsed,
                         _sampleRate, eIs6581, request.Multispeed, 1, (float)request.Brightness);
@@ -408,7 +408,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         var request = ctx.Request;
         ctx.NumSids = Math.Clamp(request.NumSids, 1, 3);
         ctx.ChipModels = DualSid.ResolveSidModels(request.SidModel, ctx.NumSids, request.SidModels);
-        ctx.PrimaryIs6581 = ctx.ChipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+        ctx.PrimaryIs6581 = DualSid.Is6581(ctx.ChipModels[0]) ? (byte)1 : (byte)0;
         ctx.AllowFilter = !string.Equals(request.FilterRouting, "off", StringComparison.OrdinalIgnoreCase);
 
         int maxRow = request.ActiveCleanEvents.Count > 0 ? request.ActiveCleanEvents.Max(e => e.R1) : 1;
@@ -576,7 +576,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                     seedGenomes[i] = BuildSeedGenome(request.Instruments, request.Tables, baseId, samples[i].GateSec, ev.R1 - ev.R0, request.Multispeed);
                 }
 
-                byte is6581 = ctx.ChipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+                byte is6581 = DualSid.Is6581(ctx.ChipModels[ci]) ? (byte)1 : (byte)0;
                 var bestFilt = EvalBestFilter(
                     refWavs, samples, seedGenomes, filterGrid,
                     _sampleRate, is6581, request.Multispeed, (float)request.Brightness);
@@ -660,7 +660,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
 
             int repSecId = ctx.ResolveSectionId(repEvs[0].R0);
             int entryChipIdx = grp.Key.ChipIdx;
-            byte entryIs6581 = ctx.ChipModels[entryChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+            byte entryIs6581 = DualSid.Is6581(ctx.ChipModels[entryChipIdx]) ? (byte)1 : (byte)0;
             var usedFilter = ctx.SectionFiltersByChip[entryChipIdx].TryGetValue(repSecId, out var sf1) ? sf1 : DefaultOffFilter;
             int baseId = SidTables.MapProgsAndRoleToInst(new HashSet<int> { primaryProg }, 1, false, false, false, repEvs[0].Vel);
             var seedG = BuildSeedGenome(request.Instruments, request.Tables, baseId, maxGate, avgDurRows, request.Multispeed);
@@ -731,7 +731,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         var request = ctx.Request;
         for (int ci = 0; ci < ctx.NumSids; ci++)
         {
-            byte is6581 = ctx.ChipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+            byte is6581 = DualSid.Is6581(ctx.ChipModels[ci]) ? (byte)1 : (byte)0;
             int? prevActiveSec = null;
             var activeChipSecs = new List<int>();
 
@@ -825,7 +825,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             if (FilterSig(newFilt) == FilterSig(entry.FilterUsed))
                 continue;
 
-            byte entryIs6581 = ctx.ChipModels[entry.ChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+            byte entryIs6581 = DualSid.Is6581(ctx.ChipModels[entry.ChipIdx]) ? (byte)1 : (byte)0;
             uint polishIters = _searchOptions.HasValue ? Math.Min(36u, (uint)_iterations) : 36u;
             int nextIdx = ctx.GroupIdx;
             ctx.GroupIdx = nextIdx + 1;
@@ -868,7 +868,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         polyRefMix[i] += w[i] / secEntries.Count;
                 }
 
-                byte is6581 = ctx.ChipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+                byte is6581 = DualSid.Is6581(ctx.ChipModels[ci]) ? (byte)1 : (byte)0;
                 var jointCands = BuildJointMixFilterNeighborhood(curF);
                 float bestMixErr = float.MaxValue;
                 var bestJointF = curF;
@@ -932,7 +932,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         var sectionFtPtrsByChip = new Dictionary<int, Dictionary<int, int>>();
         for (int ci = 0; ci < ctx.NumSids; ci++)
         {
-            bool chipIs6581 = ctx.ChipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase);
+            bool chipIs6581 = DualSid.Is6581(ctx.ChipModels[ci]);
             sectionFtPtrsByChip[ci] = new Dictionary<int, int>();
             bool anyFilteredOnChip = ctx.SectionFiltersByChip[ci].Values.Any(f => f.FiltEnabled != 0);
             foreach (var (secId, fSpec) in ctx.SectionFiltersByChip[ci].OrderBy(kv => kv.Key))
@@ -975,7 +975,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
         foreach (var entry in optimizedEntries)
         {
             int entryChipIdx = Math.Clamp(entry.ChipIdx, 0, ctx.ChipModels.Length - 1);
-            bool entryIs6581Chip = ctx.ChipModels[entryChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
+            bool entryIs6581Chip = DualSid.Is6581(ctx.ChipModels[entryChipIdx]);
             byte entryIs6581 = entryIs6581Chip ? (byte)1 : (byte)0;
             var entryGenome = entry.Genome;
             var effectiveFilter = entry.FilterUsed;
@@ -1124,7 +1124,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
                         break;
                     var (lg, lf, lDet, lVol) = extraArr[li];
                     int layerChipIdx = (entryChipIdx + li + 1) % ctx.ChipModels.Length;
-                    bool layerIs6581Chip = ctx.ChipModels[layerChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
+                    bool layerIs6581Chip = DualSid.Is6581(ctx.ChipModels[layerChipIdx]);
                     int? lid = GenomeTables.ExportGenomeAsInstrument(
                         instruments, tables, emitter, in lg,
                         $"ATC{li + 2} {entry.ProgKey}",
@@ -1397,60 +1397,39 @@ public sealed class RustAutotuneHook : IAutotuneHook
         NativeFilterSpec? prevSectionFilter = null,
         float continuityWeight = 1.0f)
     {
-        int n = refWavs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
+        using var waveBatch = new NativeDsp.PinnedWaveBatch(refWavs);
+        var losses = new float[grid.Length];
+        fixed (float** ppWavs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
+        fixed (NativeSidGenome* pGenomes = genomes)
+        fixed (NativeFilterSpec* pGrid = grid)
+        fixed (float* pLosses = losses)
         {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refWavs[i].Length;
-            }
-
-            var losses = new float[grid.Length];
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            fixed (NativeSidGenome* pGenomes = genomes)
-            fixed (NativeFilterSpec* pGrid = grid)
-            fixed (float* pLosses = losses)
-            {
-                int rc = NativeDsp.chipforge_eval_filter_grid(
-                    ppWavs, pLens, pSamples, (nuint)n,
-                    pGenomes, (nuint)genomes.Length,
-                    pGrid, (nuint)grid.Length,
-                    sampleRate, is6581, multispeed, 1, brightness, pLosses);
-                if (rc != 0)
-                    return grid[0];
-            }
-
-            int bestIdx = 0;
-            float bestLoss = float.MaxValue;
-            for (int i = 0; i < losses.Length; i++)
-            {
-                float shockPenalty = prevSectionFilter is { } pf
-                    ? ComputeContinuityPenalty(pf, grid[i], continuityWeight, is6581 != 0)
-                    : 0.0f;
-                float total = losses[i] + shockPenalty;
-                if (total < bestLoss)
-                {
-                    bestLoss = total;
-                    bestIdx = i;
-                }
-            }
-            return grid[bestIdx];
+            int rc = NativeDsp.chipforge_eval_filter_grid(
+                ppWavs, pLens, pSamples, (nuint)waveBatch.Count,
+                pGenomes, (nuint)genomes.Length,
+                pGrid, (nuint)grid.Length,
+                sampleRate, is6581, multispeed, 1, brightness, pLosses);
+            if (rc != 0)
+                return grid[0];
         }
-        finally
+
+        int bestIdx = 0;
+        float bestLoss = float.MaxValue;
+        for (int i = 0; i < losses.Length; i++)
         {
-            for (int i = 0; i < n; i++)
+            float shockPenalty = prevSectionFilter is { } pf
+                ? ComputeContinuityPenalty(pf, grid[i], continuityWeight, is6581 != 0)
+                : 0.0f;
+            float total = losses[i] + shockPenalty;
+            if (total < bestLoss)
             {
-                if (handles[i].IsAllocated)
-                    handles[i].Free();
+                bestLoss = total;
+                bestIdx = i;
             }
         }
+        return grid[bestIdx];
     }
 
     private static unsafe float EvalBestFilterSingleLoss(
@@ -1463,43 +1442,22 @@ public sealed class RustAutotuneHook : IAutotuneHook
         int multispeed,
         float brightness)
     {
-        int n = refWavs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
+        using var waveBatch = new NativeDsp.PinnedWaveBatch(refWavs);
+        var losses = new float[1];
+        var grid = new[] { filter };
+        fixed (float** ppWavs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
+        fixed (NativeSidGenome* pGenomes = genomes)
+        fixed (NativeFilterSpec* pGrid = grid)
+        fixed (float* pLosses = losses)
         {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refWavs[i].Length;
-            }
-
-            var losses = new float[1];
-            var grid = new[] { filter };
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            fixed (NativeSidGenome* pGenomes = genomes)
-            fixed (NativeFilterSpec* pGrid = grid)
-            fixed (float* pLosses = losses)
-            {
-                int rc = NativeDsp.chipforge_eval_filter_grid(
-                    ppWavs, pLens, pSamples, (nuint)n,
-                    pGenomes, (nuint)genomes.Length,
-                    pGrid, 1,
-                    sampleRate, is6581, multispeed, 1, brightness, pLosses);
-                return rc == 0 ? losses[0] : 1.0f;
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-            {
-                if (handles[i].IsAllocated)
-                    handles[i].Free();
-            }
+            int rc = NativeDsp.chipforge_eval_filter_grid(
+                ppWavs, pLens, pSamples, (nuint)waveBatch.Count,
+                pGenomes, (nuint)genomes.Length,
+                pGrid, 1,
+                sampleRate, is6581, multispeed, 1, brightness, pLosses);
+            return rc == 0 ? losses[0] : 1.0f;
         }
     }
 
@@ -1518,50 +1476,29 @@ public sealed class RustAutotuneHook : IAutotuneHook
         NativeSearchOptions? searchOptions,
         out NativeSidGenome bestGenome)
     {
-        int n = refWavs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
+        using var waveBatch = new NativeDsp.PinnedWaveBatch(refWavs);
+        fixed (float** ppWavs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
         {
-            for (int i = 0; i < n; i++)
+            int rc;
+            if (searchOptions is { } opts)
             {
-                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refWavs[i].Length;
+                rc = NativeDsp.chipforge_optimize_instrument_ex(
+                    ppWavs, pLens, pSamples, (nuint)waveBatch.Count,
+                    in seed, in filter, iterations, seedVal,
+                    voicesMode, sampleRate, is6581, multispeed, brightness,
+                    out bestGenome, out _, out _, in opts);
             }
-
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
+            else
             {
-                int rc;
-                if (searchOptions is { } opts)
-                {
-                    rc = NativeDsp.chipforge_optimize_instrument_ex(
-                        ppWavs, pLens, pSamples, (nuint)n,
-                        in seed, in filter, iterations, seedVal,
-                        voicesMode, sampleRate, is6581, multispeed, brightness,
-                        out bestGenome, out _, out _, in opts);
-                }
-                else
-                {
-                    rc = NativeDsp.chipforge_optimize_instrument(
-                        ppWavs, pLens, pSamples, (nuint)n,
-                        in seed, in filter, iterations, seedVal,
-                        voicesMode, sampleRate, is6581, multispeed, brightness,
-                        out bestGenome, out _, out _);
-                }
-                return rc == 0;
+                rc = NativeDsp.chipforge_optimize_instrument(
+                    ppWavs, pLens, pSamples, (nuint)waveBatch.Count,
+                    in seed, in filter, iterations, seedVal,
+                    voicesMode, sampleRate, is6581, multispeed, brightness,
+                    out bestGenome, out _, out _);
             }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-            {
-                if (handles[i].IsAllocated)
-                    handles[i].Free();
-            }
+            return rc == 0;
         }
     }
 
@@ -1765,33 +1702,16 @@ public sealed class RustAutotuneHook : IAutotuneHook
         in NativeSearchOptions searchOptions,
         out NativeInstrumentVariantsResult result)
     {
-        int n = refWavs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
+        using var waveBatch = new NativeDsp.PinnedWaveBatch(refWavs);
+        fixed (float** ppWavs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
         {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refWavs[i].Length;
-            }
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            {
-                int rc = NativeDsp.chipforge_refine_instrument_variants_ex(
-                    ppWavs, pLens, pSamples, (nuint)n,
-                    in dryWinner, sampleRate, is6581, multispeed, brightness,
-                    in searchOptions, out result);
-                return rc == 0;
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-                if (handles[i].IsAllocated) handles[i].Free();
+            int rc = NativeDsp.chipforge_refine_instrument_variants_ex(
+                ppWavs, pLens, pSamples, (nuint)waveBatch.Count,
+                in dryWinner, sampleRate, is6581, multispeed, brightness,
+                in searchOptions, out result);
+            return rc == 0;
         }
     }
 
@@ -1807,33 +1727,16 @@ public sealed class RustAutotuneHook : IAutotuneHook
         in NativeSearchOptions searchOptions,
         out NativeCrossSidVariantsResult result)
     {
-        int n = refWavs.Count;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
+        using var waveBatch = new NativeDsp.PinnedWaveBatch(refWavs);
+        fixed (float** ppWavs = waveBatch.Ptrs)
+        fixed (nuint* pLens = waveBatch.Lens)
+        fixed (NativeNoteSample* pSamples = samples)
         {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refWavs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refWavs[i].Length;
-            }
-            fixed (float** ppWavs = ptrs)
-            fixed (nuint* pLens = lens)
-            fixed (NativeNoteSample* pSamples = samples)
-            {
-                int rc = NativeDsp.chipforge_refine_cross_sid_variants_with_buckets_ex(
-                    in baseG1, in baseF1, ppWavs, pLens, pSamples, (nuint)n,
-                    sampleRate, is6581, multispeed, brightness,
-                    in searchOptions, null, null, 0, null, 0, out result);
-                return rc == 0;
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-                if (handles[i].IsAllocated) handles[i].Free();
+            int rc = NativeDsp.chipforge_refine_cross_sid_variants_with_buckets_ex(
+                in baseG1, in baseF1, ppWavs, pLens, pSamples, (nuint)waveBatch.Count,
+                sampleRate, is6581, multispeed, brightness,
+                in searchOptions, null, null, 0, null, 0, out result);
+            return rc == 0;
         }
     }
 
@@ -2312,7 +2215,7 @@ public sealed class RustAutotuneHook : IAutotuneHook
             if (chipModels is { Length: > 0 })
             {
                 int idx = Math.Clamp(e.ChipIdx, 0, chipModels.Length - 1);
-                return chipModels[idx].Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+                return DualSid.Is6581(chipModels[idx]) ? (byte)1 : (byte)0;
             }
             return is6581;
         }

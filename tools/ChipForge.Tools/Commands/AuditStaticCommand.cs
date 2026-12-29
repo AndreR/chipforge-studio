@@ -14,8 +14,6 @@ namespace ChipForge.Tools.Commands;
 /// </summary>
 public static class AuditStaticCommand
 {
-    public static string DefaultSf2 => Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2") ?? "";
-
     public static unsafe int Run(string[] args)
     {
         var swTotal = Stopwatch.StartNew();
@@ -28,7 +26,7 @@ public static class AuditStaticCommand
             return 1;
         }
 
-        string sf2Path = ap.GetString("sf2", DefaultSf2)!;
+        string sf2Path = ap.GetString("sf2", ArgParser.DefaultSf2)!;
         if (!File.Exists(sf2Path))
         {
             Console.Error.WriteLine($"Error: SoundFont not found: '{sf2Path}'");
@@ -36,9 +34,9 @@ public static class AuditStaticCommand
         }
 
         uint sampleRate = (uint)Math.Max(8000, ap.GetInt("rate", 22050));
-        string modelArg = ap.GetString("model", "8580")!;
-        bool is6581 = string.Equals(modelArg, "6581", StringComparison.OrdinalIgnoreCase);
-        string modelNorm = is6581 ? "6581" : "8580";
+        SidChipModel sidModelEnum = OptionEnumExtensions.ParseSidChipModel(ap.GetString("model", "8580"));
+        bool is6581 = DualSid.Is6581(sidModelEnum);
+        string modelNorm = sidModelEnum.ToCliString();
         string? corpusDir = ap.GetString("corpus");
         int corpusLimit = Math.Max(1, ap.GetInt("corpus-limit", 40));
         bool recursive = ap.HasFlag("recursive");
@@ -132,7 +130,10 @@ public static class AuditStaticCommand
             var refsA = instRefs[a];
             for (int b = 0; b < instCount; b++)
             {
-                float loss = Loss.Eval(refsA, samples, genomes[b], filters[b], sampleRate, is6581, 1, 1, 0f);
+                float loss = NativeDsp.EvalGenomeLoss(
+                    refsA, samples, in genomes[b], in filters[b],
+                    sampleRate, is6581, multispeed: 1, voicesMode: 1, brightness: 0f,
+                    enableAaDecimation: 0, enableOnsetAlign: 0);
                 if (float.IsNaN(loss) || float.IsInfinity(loss) || loss < 0f)
                     throw new InvalidOperationException($"Invalid similarity loss at ({a + 1},{b + 1}): {loss}");
                 rawLoss[a, b] = loss;
@@ -230,7 +231,10 @@ public static class AuditStaticCommand
 
             for (int i = 0; i < instCount; i++)
             {
-                float loss = Loss.Eval(refsP, samples, genomes[i], filters[i], sampleRate, is6581, 1, 1, 0f);
+                float loss = NativeDsp.EvalGenomeLoss(
+                    refsP, samples, in genomes[i], in filters[i],
+                    sampleRate, is6581, multispeed: 1, voicesMode: 1, brightness: 0f,
+                    enableAaDecimation: 0, enableOnsetAlign: 0);
                 if (float.IsNaN(loss) || float.IsInfinity(loss) || loss < 0f)
                     throw new InvalidOperationException($"Invalid coverage loss at prog={p}, inst={i + 1}: {loss}");
                 covMatrix[p, i] = loss;
@@ -749,7 +753,7 @@ public static class AuditStaticCommand
         int succeeded = 0;
 
         var pipeline = new ConversionPipeline();
-        SidChipModel sidModelEnum = modelNorm == "6581" ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
+        SidChipModel sidModelEnum = OptionEnumExtensions.ParseSidChipModel(modelNorm);
 
         for (int idx = 0; idx < subset.Count; idx++)
         {

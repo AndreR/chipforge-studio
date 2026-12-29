@@ -34,7 +34,7 @@ public static class SidFontInsCodec
         if (filter.FiltEnabled != 0 && (filter.FiltVoiceMask & 0x07) == 0)
             filter = filter with { FiltVoiceMask = 0x01 };
 
-        bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+        bool is6581 = DualSid.Is6581(layer.Chip);
         string safeName = string.IsNullOrWhiteSpace(instrumentName) ? "SidFont Inst" : instrumentName.Trim();
 
         int? idOpt = GenomeTables.ExportGenomeAsInstrument(
@@ -76,7 +76,7 @@ public static class SidFontInsCodec
 
         NativeSidGenome genome = layer.ResolveGenome();
         NativeFilterSpec filter = layer.ResolveFilter();
-        bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+        bool is6581 = DualSid.Is6581(layer.Chip);
 
         var instruments = new List<InstrumentDef>(1);
         var tables = new SongTables();
@@ -215,7 +215,7 @@ public static class SidFontInsCodec
         approximate = approx;
         notes = readNotes;
 
-        string normChip = string.Equals(chip, "6581", StringComparison.OrdinalIgnoreCase) ? "6581" : "8580";
+        string normChip = DualSid.NormalizeChipModel(chip);
         var layer = SidFontLayer.FromNative(in genome, in filter, normChip);
         bool needsFilter = filter.FiltEnabled != 0;
 

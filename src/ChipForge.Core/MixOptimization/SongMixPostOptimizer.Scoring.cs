@@ -504,7 +504,7 @@ public static partial class SongMixPostOptimizer
                         sibChipIdx = sibDec.TrackPrimaryChips.GetValueOrDefault(sTrk, 0);
                 }
                 sibChipIdx = Math.Clamp(sibChipIdx, 0, chipModels.Length - 1);
-                bool sibIs6581 = chipModels[sibChipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
+                bool sibIs6581 = DualSid.Is6581(chipModels[sibChipIdx]);
 
                 var sibOrigF = origFilter;
                 var sibNewF = candFilter;
@@ -648,8 +648,8 @@ public static partial class SongMixPostOptimizer
             return new MixScoreBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 
         var evalPhrases = SelectRepresentativePhrases(phrases, 8);
-        bool hasMixedChipModels = chipModels.Any(m => m.Contains("6581", StringComparison.OrdinalIgnoreCase))
-            && chipModels.Any(m => !m.Contains("6581", StringComparison.OrdinalIgnoreCase));
+        bool hasMixedChipModels = chipModels.Any(DualSid.Is6581)
+            && chipModels.Any(m => !DualSid.Is6581(m));
         float cal8580RelTo6581 = (float)Math.Pow(
             10.0,
             (LoudnessProfiler.CalibrationOffset8580Db - LoudnessProfiler.CalibrationOffset6581Db) / 20.0);
@@ -777,7 +777,7 @@ public static partial class SongMixPostOptimizer
 
                         void RenderBaseLayer(int layerInstId, InstrumentDef layerInst, int layerChip, byte lVol)
                         {
-                            bool c6581 = chipModels[layerChip].Contains("6581", StringComparison.OrdinalIgnoreCase);
+                            bool c6581 = DualSid.Is6581(chipModels[layerChip]);
                             byte chipFlag = c6581 ? (byte)1 : (byte)0;
                             byte masterVol = ResolveTimelineMasterVol(baseVolTimeline, layerChip, phrase.StartRow);
                             float masterGain = Math.Clamp(masterVol, (byte)1, (byte)15) / 15.0f;
@@ -845,7 +845,7 @@ public static partial class SongMixPostOptimizer
                                 var f = baseTier.NeedsFilter ? layer0.ResolveFilter() : default;
                                 if (f.FiltEnabled != 0)
                                     f = f with { FiltVoiceMask = (byte)(f.FiltVoiceMask | 0x01) };
-                                bool c6581 = layer0.Chip.Contains("6581", StringComparison.OrdinalIgnoreCase);
+                                bool c6581 = DualSid.Is6581(layer0.Chip);
                                 float calGain = hasMixedChipModels && !c6581 ? cal8580RelTo6581 : 1.0f;
                                 float[] wav = SynthesizeVoiceMono(in g, in f, stats.MedianPitch, gate, dyn, sampleRate, c6581 ? (byte)1 : (byte)0, multispeed, layer0.LayerVol);
                                 AccumulateMono(sidMix, wav, calGain);
@@ -901,7 +901,7 @@ public static partial class SongMixPostOptimizer
                         var layerInst = optimizedInstruments[effId - 1];
                         bool isExplicitDry = FilterMaskAndCoherencePrimitives.IsExplicitlyDryInstrument(
                             effId, layerInst, origInstFp: null, dryTwinIds: dryTwinIdSet);
-                        bool c6581 = chipModels[layerChip].Contains("6581", StringComparison.OrdinalIgnoreCase);
+                        bool c6581 = DualSid.Is6581(chipModels[layerChip]);
                         byte chipFlag = c6581 ? (byte)1 : (byte)0;
                         byte masterVol = overrideMasterVolTimeline is { Count: > 0 }
                             ? ResolveTimelineMasterVol(overrideMasterVolTimeline, layerChip, phrase.StartRow)

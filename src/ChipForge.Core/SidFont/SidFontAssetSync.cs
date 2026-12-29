@@ -160,12 +160,12 @@ public static class SidFontAssetSync
                 }
             }
 
-            File.Move(tmpPath, fullOut, overwrite: true);
+            CoreFileIo.MoveWithRetry(tmpPath, fullOut);
             return ComputeFileSha256(fullOut);
         }
         catch
         {
-            TryDelete(tmpPath);
+            CoreFileIo.TryDeleteFile(tmpPath);
             throw;
         }
     }
@@ -233,12 +233,12 @@ public static class SidFontAssetSync
                 {
                     using (var rfs = new FileStream(tmpRec, FileMode.Create, FileAccess.Write, FileShare.None))
                         SidFontVisuals.WriteRawRecord(rfs, rec);
-                    File.Move(tmpRec, dstPath, overwrite: true);
+                    CoreFileIo.MoveWithRetry(tmpRec, dstPath);
                     writtenCount++;
                 }
                 catch
                 {
-                    TryDelete(tmpRec);
+                    CoreFileIo.TryDeleteFile(tmpRec);
                     throw;
                 }
             }
@@ -311,29 +311,12 @@ public static class SidFontAssetSync
         finally
         {
             if (deleteTemp && !string.IsNullOrEmpty(bundleToExtract))
-                TryDelete(bundleToExtract);
+                CoreFileIo.TryDeleteFile(bundleToExtract);
         }
     }
 
-    public static string ComputeFileSha256(string path)
-    {
-        using var fs = File.OpenRead(path);
-        byte[] hash = SHA256.HashData(fs);
-        return Convert.ToHexStringLower(hash);
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch
-        {
-            // Best-effort cleanup of temp file.
-        }
-    }
+    public static string ComputeFileSha256(string path) =>
+        CoreFileIo.ComputeFileSha256(path);
 
     private static void ReadExact(Stream stream, Span<byte> dest, string context)
     {

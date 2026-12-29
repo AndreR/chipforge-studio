@@ -42,7 +42,7 @@ public static class SidFontRenderer
 
         byte is6581 = is6581Override is { } ov
             ? (ov ? (byte)1 : (byte)0)
-            : (string.Equals(tier.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0);
+            : (DualSid.Is6581(tier.Layers[0].Chip) ? (byte)1 : (byte)0);
         // Match SidFontBuildCommand's SF2 probe window (gateSec + 0.25s tail, or dynamic drum duration) for exact 1:1 spectrogram/RMS alignment
         float totalSec = totalSecOverride is > 0f ? totalSecOverride.Value : (gateSec + 0.25f);
         int totalSamples = ComputeProbeSampleCount(totalSec, sampleRate);
@@ -101,7 +101,7 @@ public static class SidFontRenderer
 
         int layerCount = ExtractLayerSpecs(tier, out var genomes, out var filters, out var detunes, out var vols);
 
-        byte is6581 = string.Equals(tier.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+        byte is6581 = DualSid.Is6581(tier.Layers[0].Chip) ? (byte)1 : (byte)0;
         int totalFrames = (int)((gateSec + 0.55f) * sampleRate);
         var outBuf = new float[Math.Max(2048, totalFrames) * 2];
 
@@ -331,7 +331,7 @@ public static class SidFontRenderer
             var t = tiers[ti];
             if (t.Layers.Count == 0)
                 return false;
-            if (ti == 0 && string.Equals(t.Layers[0].Chip, "6581", StringComparison.OrdinalIgnoreCase))
+            if (ti == 0 && DualSid.Is6581(t.Layers[0].Chip))
                 is6581 = 1;
 
             int lc = Math.Clamp(t.Layers.Count, 1, 3);

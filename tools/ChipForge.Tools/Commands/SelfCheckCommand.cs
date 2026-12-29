@@ -12,9 +12,9 @@ public static class SelfCheckCommand
     public static int Run(string[] args)
     {
         var ap = ArgParser.Parse(args);
-        string model = ap.GetString("model", "8580")!;
-        bool is6581 = string.Equals(model, "6581", StringComparison.OrdinalIgnoreCase);
-        string modelNorm = is6581 ? "6581" : "8580";
+        SidChipModel sidModel = OptionEnumExtensions.ParseSidChipModel(ap.GetString("model", "8580"));
+        bool is6581 = DualSid.Is6581(sidModel);
+        string modelNorm = sidModel.ToCliString();
         uint sampleRate = (uint)ap.GetInt("rate", 22050);
         string? wavDir = ap.GetString("wav-dir");
 
@@ -70,7 +70,10 @@ public static class SelfCheckCommand
             foreach (var s in samples)
                 refs.Add(Synth.Render(g, f, s.MidiPitch, s.GateSec, s.VelocityDyn, sampleRate, is6581, 1));
 
-            float selfLoss = Loss.Eval(refs, samples, g, f, sampleRate, is6581, 1, 1, 0f);
+            float selfLoss = NativeDsp.EvalGenomeLoss(
+                refs, samples, in g, in f,
+                sampleRate, is6581, multispeed: 1, voicesMode: 1, brightness: 0f,
+                enableAaDecimation: 0, enableOnsetAlign: 0);
             if (selfLoss > maxDiag)
                 maxDiag = selfLoss;
             if (selfLoss > 1e-4f)

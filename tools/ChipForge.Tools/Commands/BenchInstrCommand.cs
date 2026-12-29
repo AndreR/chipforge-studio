@@ -13,7 +13,6 @@ namespace ChipForge.Tools.Commands;
 /// </summary>
 public static class BenchInstrCommand
 {
-    public static string DefaultSf2 => Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2") ?? "";
     public static string DefaultCoverageCsv => Environment.GetEnvironmentVariable("CHIPFORGE_COVERAGE_CSV") ?? "";
     private static readonly int[] ProbePitches = [48, 60, 72];
     private const float GateSec = 0.70f;
@@ -32,7 +31,7 @@ public static class BenchInstrCommand
             return 1;
         }
 
-        string sf2Path = ap.GetString("sf2", DefaultSf2)!;
+        string sf2Path = ap.GetString("sf2", ArgParser.DefaultSf2)!;
         if (!File.Exists(sf2Path))
         {
             Console.Error.WriteLine($"Error: SoundFont not found: '{sf2Path}'");
@@ -43,9 +42,9 @@ public static class BenchInstrCommand
             ? (uint)Math.Max(8000, ap.GetInt("rate", 22050))
             : null;
         uint sampleRate = explicitRate ?? 22050;
-        string modelArg = ap.GetString("model", "8580")!;
-        bool is6581 = string.Equals(modelArg, "6581", StringComparison.OrdinalIgnoreCase);
-        string modelNorm = is6581 ? "6581" : "8580";
+        SidChipModel sidModel = OptionEnumExtensions.ParseSidChipModel(ap.GetString("model", "8580"));
+        bool is6581 = DualSid.Is6581(sidModel);
+        string modelNorm = sidModel.ToCliString();
 
         int[] programs = ParseIntList(ap.GetString("programs", "0,19,24,40,52,56,68,73")!, 0, 127, "programs");
         string? effortArg = ap.GetString("effort");

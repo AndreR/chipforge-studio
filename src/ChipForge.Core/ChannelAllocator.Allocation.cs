@@ -1179,7 +1179,7 @@ public static partial class ChannelAllocator
                     bool ChipHasFilterConflict(int candChip, int evInstId, byte evMode, int evCut, byte evRes, bool evSweep)
                     {
                         bool chipIs6581 = candChip >= 0 && candChip < chipModels.Length
-                            && string.Equals(chipModels[candChip], "6581", StringComparison.OrdinalIgnoreCase);
+                            && DualSid.Is6581(chipModels[candChip]);
                         var (fc0, fc1, fc2) = DualSid.ChipChannels(candChip);
                         for (int vi = 0; vi < 3; vi++)
                         {

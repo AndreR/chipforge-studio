@@ -371,7 +371,7 @@ public static class SidFontPostOptimizer
 
                 var instDef = instruments[instId - 1];
                 int cIdx = Math.Clamp(chipByInst.GetValueOrDefault(instId, 0), 0, effectiveChipModels.Length - 1);
-                bool is6581 = effectiveChipModels[cIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
+                bool is6581 = DualSid.Is6581(effectiveChipModels[cIdx]);
 
                 try
                 {
@@ -390,9 +390,9 @@ public static class SidFontPostOptimizer
                     instDef.LufsProfile = prof;
                     lufsProfiles[instId.ToString()] = prof;
                 }
-                catch
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
                 {
-                    // Keep existing LUFS profile if native measurement fails.
+                    System.Diagnostics.Trace.TraceWarning($"[SidFontPostOptimizer] LUFS re-profile skipped for inst {instId}: {ex.Message}");
                 }
             }
         }
@@ -600,7 +600,7 @@ public static class SidFontPostOptimizer
                 }
             }
             trackChipByIdx[trk] = chipIdx;
-            bool is6581 = chipModels[chipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase);
+            bool is6581 = DualSid.Is6581(chipModels[chipIdx]);
 
             try
             {
@@ -637,9 +637,9 @@ public static class SidFontPostOptimizer
                     trackProbeCtx[trk] = (medPitch, medGate, medDyn, is6581);
                 }
             }
-            catch
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
             {
-                // Skip track if native measurement fails.
+                System.Diagnostics.Trace.TraceWarning($"[SidFontPostOptimizer] Track {trk} LUFS measurement skipped: {ex.Message}");
             }
         }
 
@@ -816,9 +816,9 @@ public static class SidFontPostOptimizer
                             dryExcess = Math.Max(0.0, (drySidDb - gSf2Db) - anchorOffset);
                         }
                     }
-                    catch
+                    catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
                     {
-                        // Keep primary minExcess if dry-twin measurement fails.
+                        System.Diagnostics.Trace.TraceWarning($"[SidFontPostOptimizer] Dry-twin LUFS measurement skipped for inst {dryFb.DryInstId}: {ex.Message}");
                     }
                 }
                 ConstrainInstExcess(dryFb.DryInstId, dryExcess, ownerCtx, ownGate, ownerSf2Drop);
@@ -915,8 +915,9 @@ public static class SidFontPostOptimizer
                         }
                     }
                 }
-                catch
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
                 {
+                    System.Diagnostics.Trace.TraceWarning($"[SidFontPostOptimizer] Closed-loop LUFS baseline skipped for inst {instId}: {ex.Message}");
                     hasClosedLoop = false;
                 }
             }
@@ -1187,7 +1188,7 @@ public static class SidFontPostOptimizer
         var quietBusCandidates = new List<int>();
         for (int ci = 0; ci < numSids - 1; ci++)
         {
-            if (!chipModels[ci].Contains("6581", StringComparison.OrdinalIgnoreCase))
+            if (!DualSid.Is6581(chipModels[ci]))
                 quietBusCandidates.Add(ci);
         }
         if (quietBusCandidates.Count == 0)
@@ -1566,7 +1567,7 @@ public static class SidFontPostOptimizer
         // inter-note overhangs never trigger rapid $D418 Digi-clicks.
         for (int chipIdx = 0; chipIdx < numSids; chipIdx++)
         {
-            if (chipModels[chipIdx].Contains("6581", StringComparison.OrdinalIgnoreCase))
+            if (DualSid.Is6581(chipModels[chipIdx]))
                 continue; // 6581 clicks audibly on $D418 changes.
 
             var ivs = chipIntervals[chipIdx];

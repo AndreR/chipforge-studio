@@ -134,8 +134,10 @@ public static partial class MedievalTheory
                         break;
                 }
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.TraceWarning($"[MedievalTheory] Failed to read MIDI metadata from '{midiPath}': {ex.Message}");
+            }
         }
 
         int barTicks = division * 4 * tsNum / Math.Max(1, tsDen);

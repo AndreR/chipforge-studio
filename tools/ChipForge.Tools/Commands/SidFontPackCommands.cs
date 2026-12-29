@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using ChipForge.Core;
 using ChipForge.Core.SidFont;
 
 namespace ChipForge.Tools.Commands;
@@ -232,8 +233,8 @@ public static class SidFontPackCommands
                     BundleSha256 = bundleSha,
                 };
                 string lockPath = Path.Combine(dir, SidFontArchive.VisualsLockFileName);
-                string json = JsonSerializer.Serialize(updated, SidFontJson.Options).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
-                WriteFileAtomic(lockPath, json);
+                string json = JsonSerializer.Serialize(updated, SidFontJson.Options);
+                CoreFileIo.AtomicWriteText(lockPath, json, normalizeLf: true);
             }
             Console.WriteLine($"Updated {lockDirs.Count} visuals.lock.json file(s).");
         }
@@ -273,22 +274,6 @@ public static class SidFontPackCommands
         long bytes = new FileInfo(outPath).Length;
         Console.WriteLine($"Merged {inputs.Count} packs -> '{outPath}' ({bytes / (1024.0 * 1024.0):F2} MiB, profiles={string.Join(",", merged.Manifest.Profiles)}, default={merged.Manifest.DefaultProfile}, unique_visuals={merged.Visuals.Count}).");
         return 0;
-    }
-
-    private static void WriteFileAtomic(string path, string content)
-    {
-        string tmp = $"{path}.tmp.{Guid.NewGuid():N}";
-        try
-        {
-            File.WriteAllText(tmp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(tmp, path, overwrite: true);
-        }
-        catch
-        {
-            if (File.Exists(tmp))
-                File.Delete(tmp);
-            throw;
-        }
     }
 
     private static string RequireValue(string[] args, ref int idx, string flag)

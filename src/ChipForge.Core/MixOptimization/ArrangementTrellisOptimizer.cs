@@ -1902,7 +1902,7 @@ public static class ArrangementTrellisOptimizer
             byte bestVol = 15;
             double bestVolLoss = double.PositiveInfinity;
             bool chipSupportsDynamicMv = c < chipModels.Length
-                && !string.Equals(NormalizeChipModel(chipModels[c]), "6581", StringComparison.Ordinal);
+                && !DualSid.Is6581(chipModels[c]);
             List<byte> volCandidates;
             if (allowDynamicMasterVol && chipSupportsDynamicMv)
             {
@@ -2004,7 +2004,7 @@ public static class ArrangementTrellisOptimizer
                     trackFilteredCounts[fv.Opt.TrackIndex] = trackFilteredCounts.GetValueOrDefault(fv.Opt.TrackIndex) + 1;
 
                 // Stage 2: Evaluate shared compromise filter (when filter resolution is enabled)
-                bool chipIs6581 = c < chipModels.Length && string.Equals(chipModels[c], "6581", StringComparison.OrdinalIgnoreCase);
+                bool chipIs6581 = c < chipModels.Length && DualSid.Is6581(chipModels[c]);
                 NativeFilterSpec sharedSpec = default;
                 double sharedPenalty = 0.0;
                 bool canShare = allowFilterResolution
@@ -2268,7 +2268,7 @@ public static class ArrangementTrellisOptimizer
     {
         if (string.IsNullOrWhiteSpace(chip))
             return string.Empty;
-        if (chip.Contains("6581", StringComparison.OrdinalIgnoreCase))
+        if (DualSid.Is6581(chip))
             return "6581";
         if (chip.Contains("8580", StringComparison.OrdinalIgnoreCase))
             return "8580";

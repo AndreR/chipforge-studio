@@ -1425,7 +1425,7 @@ public static unsafe partial class NativeDsp
     }
 
     /// <summary>Pins a list of managed float[] waveforms for native FFI calls and frees all handles on Dispose.</summary>
-    internal sealed class PinnedWaveBatch : IDisposable
+    public sealed class PinnedWaveBatch : IDisposable
     {
         private readonly GCHandle[] _handles;
         public float*[] Ptrs { get; }
@@ -1434,6 +1434,7 @@ public static unsafe partial class NativeDsp
 
         public PinnedWaveBatch(IReadOnlyList<float[]> wavs)
         {
+            ArgumentNullException.ThrowIfNull(wavs);
             int n = wavs.Count;
             _handles = new GCHandle[n];
             Ptrs = new float*[n];

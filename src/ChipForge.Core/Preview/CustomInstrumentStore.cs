@@ -1816,9 +1816,7 @@ public sealed unsafe class CustomInstrumentStore
             var snap = CaptureSnapshotLocked(ins);
             var g = snap.Genome.ToNative();
             var f = snap.Filter.ToNative();
-            string chip = (!string.IsNullOrWhiteSpace(sidModel) && sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase))
-                ? "6581"
-                : "8580";
+            string chip = DualSid.NormalizeChipModel(sidModel);
             layer = SidFontLayer.FromNative(in g, in f, chip);
             instName = ins.Name;
         }
@@ -1828,9 +1826,7 @@ public sealed unsafe class CustomInstrumentStore
     public InstrumentDef? ImportInstrumentFromIns(string path, string sidModel = "8580", int multispeed = 1)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        string chip = (!string.IsNullOrWhiteSpace(sidModel) && sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase))
-            ? "6581"
-            : "8580";
+        string chip = DualSid.NormalizeChipModel(sidModel);
         int safeMs = Math.Max(1, multispeed);
         var entry = SidFontInsCodec.ImportFromInsFile(path, chip: chip, multispeed: safeMs);
         var layer = entry.Cells[0].Tiers[0].Layers[0];
@@ -2075,7 +2071,7 @@ public sealed unsafe class CustomInstrumentStore
         InstrumentDef insCopy;
         SongTables tablesCopy;
         List<InstrumentDef> denseInstruments;
-        bool is6581 = !string.IsNullOrWhiteSpace(sidModel) && sidModel.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        bool is6581 = DualSid.Is6581(sidModel);
 
         lock (_session.StateLock)
         {

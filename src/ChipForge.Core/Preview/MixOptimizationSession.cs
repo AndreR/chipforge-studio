@@ -226,7 +226,7 @@ public sealed class MixOptimizationSession
                 baselineInstruments = store.LastSidInstruments.Select(i => i.Clone()).ToList();
                 baselineTables = store.LastTables is not null ? store.LastTables.Clone() : new SongTables();
             }
-            bool is6581 = arr.ChipModels.Length > 0 && arr.ChipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
+            bool is6581 = arr.ChipModels.Length > 0 && DualSid.Is6581(arr.ChipModels[0]);
             store.ApplyCustomizedInstruments(baselineInstruments, baselineTables, is6581);
         }
         else

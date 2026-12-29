@@ -627,7 +627,8 @@ public static partial class Stage3Fx
         SongTables? tables = null,
         int multispeed = 1,
         double? secPerRow = null,
-        IReadOnlyList<string>? chipModels = null)
+        IReadOnlyList<string>? chipModels = null,
+        Action<string>? log = null)
     {
         int numCh = chRows.Length;
         var mutableInsts = instruments as List<InstrumentDef>;
@@ -837,7 +838,7 @@ public static partial class Stage3Fx
                             return false;
                         int candChip = DualSid.SidChipOf(cbCand);
                         bool candIs6581 = chipModels is not null && candChip < chipModels.Count
-                            && string.Equals(chipModels[candChip], "6581", StringComparison.OrdinalIgnoreCase);
+                            && DualSid.Is6581(chipModels[candChip]);
                         int scanEnd = Math.Min(totalRows, r1 + ownTailRows);
                         var (cc0, cc1, cc2) = DualSid.ChipChannels(candChip);
                         for (int vi = 0; vi < 3; vi++)
@@ -1025,7 +1026,7 @@ public static partial class Stage3Fx
         }
 
         if (layeredNotes > 0)
-            Console.WriteLine($"  [Dual-Voice Layering] {layeredNotes} Noten dynamisch auf freien SID-Stimmen gelayert.");
+            log?.Invoke($"  [Dual-Voice Layering] {layeredNotes} notes dynamically layered onto free SID voices.");
         return layeredNotes;
     }
 

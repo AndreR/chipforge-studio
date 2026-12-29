@@ -217,7 +217,7 @@ public sealed unsafe class PlaybackEngine
             manualMode = store.ManualInstrumentMode;
 
         bool is6581 = basePrep.ChipModels.Length > 0
-            && basePrep.ChipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
+            && DualSid.Is6581(basePrep.ChipModels[0]);
         store.ApplyCustomizedInstruments(instruments, tables, is6581);
 
         int effTotRows = basePrep.TotRows;
@@ -272,7 +272,7 @@ public sealed unsafe class PlaybackEngine
 
         var arr = SidAllocationPreparer.ArrangeMidiForAllocation(opts, suppressAuto);
         string sidModelStr = arr.ChipModels[0];
-        bool arrIs6581 = sidModelStr.Contains("6581", StringComparison.OrdinalIgnoreCase);
+        bool arrIs6581 = DualSid.Is6581(sidModelStr);
         lock (_session.StateLock)
             store.LastIs6581 = arrIs6581;
 
@@ -445,7 +445,7 @@ public sealed unsafe class PlaybackEngine
             prep.Meter.TsDen);
 
         var chipModelEnums = prep.ChipModels
-            .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
+            .Select(DualSid.ToSidChipModel)
             .ToArray();
         var trackerSnapshot = opts.MutableArrangement is { Patterns.Count: > 0 } mutArr
             ? PreviewTrackerSnapshot.BuildFromArrangement(
@@ -814,7 +814,7 @@ public sealed unsafe class PlaybackEngine
         for (int c = 0; c < safeNumSids; c++)
         {
             string model = c < chipModels.Length ? chipModels[c] : (chipModels.Length > 0 ? chipModels[0] : "8580");
-            chipIs6581[c] = model.Contains("6581", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0;
+            chipIs6581[c] = DualSid.Is6581(model) ? (byte)1 : (byte)0;
         }
 
         var rowTimes = new double[totalRows + 1];
@@ -1013,7 +1013,7 @@ public sealed unsafe class PlaybackEngine
         lock (_session.StateLock)
             capturedEpoch = _session.StateEpoch;
         var prep = PrepareSidAllocationCore(opts);
-        bool is6581 = prep.ChipModels.Length > 0 && prep.ChipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
+        bool is6581 = prep.ChipModels.Length > 0 && DualSid.Is6581(prep.ChipModels[0]);
         _session.Instruments.ApplyCustomizedInstruments(prep.Alloc.Instruments, prep.Alloc.Tables, is6581);
         Stage3Fx.EnforceAllChipsZeroFilterConflicts(prep.Alloc.ChRows, prep.Alloc.Instruments, prep.Alloc.Tables, prep.NumSids, prep.TotRows);
         TrackerCellOverride.ApplyTo(prep.Alloc.ChRows, opts.TrackerOverrides);
@@ -1157,7 +1157,7 @@ public sealed unsafe class PlaybackEngine
             }
         }
         TrackerCellOverride.ApplyTo(chRows, opts.TrackerOverrides);
-        bool is6581 = chipModels.Length > 0 && chipModels[0].Contains("6581", StringComparison.OrdinalIgnoreCase);
+        bool is6581 = chipModels.Length > 0 && DualSid.Is6581(chipModels[0]);
         var store = _session.Instruments;
         var archive = _session.InstrumentArchive;
         store.ApplyCustomizedInstruments(instruments, tables, is6581);
@@ -1201,7 +1201,7 @@ public sealed unsafe class PlaybackEngine
             spec.Bars, 1, spec.Bars, totalDurSec, barDurSec, spec.TsNum, spec.TsDen);
 
         var chipModelEnums = chipModels
-            .Select(m => string.Equals(m, "6581", StringComparison.OrdinalIgnoreCase) ? SidChipModel.Mos6581 : SidChipModel.Mos8580)
+            .Select(DualSid.ToSidChipModel)
             .ToArray();
         int? effectivePatternLen = opts.PatternLen ?? (!isImportedSng ? Math.Clamp(barRows, 4, 128) : null);
         LastTrackerSnapshot = effectiveArrangement is not null

@@ -74,6 +74,7 @@ public sealed class PreviewTrackerSnapshot
     public required double ReusePct { get; init; }
     public required IReadOnlyList<InstrumentDef> Instruments { get; init; }
     public required SongTables Tables { get; init; }
+    public string? PatternOptimizationWarning { get; init; }
 
     public int TotalVoices => NumSids * 3;
     public double TotalSec => RowTimesSec is { Length: > 0 } rt
@@ -797,6 +798,7 @@ public sealed class PreviewTrackerSnapshot
         List<int> loopIndicesOut = [];
         int basePlen = Math.Clamp(barRows > 0 ? barRows : 16, 4, 128);
         double reusePct = 0.0;
+        string? patternOptimizationWarning = null;
 
         try
         {
@@ -816,10 +818,10 @@ public sealed class PreviewTrackerSnapshot
                 }
             }
         }
-        catch (Exception ex)
+        catch (InvalidOperationException ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[TrackerSnapshot] Pattern optimization fallback: {ex.Message}");
-            // Fallback: single linear pattern chunking if pattern optimizer hits a hard GT2 limit
+            patternOptimizationWarning = ex.Message;
+            System.Diagnostics.Trace.TraceWarning($"[TrackerSnapshot] Pattern optimization fallback: {ex.Message}");
             patternsOut = [];
             ordersOut = [];
             loopIndicesOut = [];
@@ -856,6 +858,7 @@ public sealed class PreviewTrackerSnapshot
             ReusePct = reusePct,
             Instruments = instruments.ToArray(),
             Tables = tables,
+            PatternOptimizationWarning = patternOptimizationWarning,
         };
     }
 

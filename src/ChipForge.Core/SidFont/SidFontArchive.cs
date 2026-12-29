@@ -277,19 +277,11 @@ public static class SidFontArchive
                 SidFontVisuals.WriteTo(vs, compactedVisuals);
             }
 
-            MoveWithRetry(tmpPath, fullPath);
+            CoreFileIo.MoveWithRetry(tmpPath, fullPath);
         }
         catch
         {
-            try
-            {
-                if (File.Exists(tmpPath))
-                    File.Delete(tmpPath);
-            }
-            catch
-            {
-                // Best-effort cleanup of temp file.
-            }
+            CoreFileIo.TryDeleteFile(tmpPath);
             throw;
         }
     }
@@ -335,11 +327,11 @@ public static class SidFontArchive
                     {
                         using (var rfs = new FileStream(tmpRec, FileMode.Create, FileAccess.Write, FileShare.None))
                             SidFontVisuals.WriteRawRecord(rfs, compactedVisuals[i]);
-                        MoveWithRetry(tmpRec, recPath);
+                        CoreFileIo.MoveWithRetry(tmpRec, recPath);
                     }
                     catch
                     {
-                        TryDeleteFile(tmpRec);
+                        CoreFileIo.TryDeleteFile(tmpRec);
                         throw;
                     }
                 }
@@ -590,33 +582,8 @@ public static class SidFontArchive
     private static void WriteJsonFileLf<T>(string path, T value, JsonSerializerOptions options)
     {
         JsonSerializerOptions effective = ReferenceEquals(options, SidFontJson.Options) ? PrettySourceOptions : options;
-        string json = JsonSerializer.Serialize(value, effective).Replace("\r\n", "\n", StringComparison.Ordinal);
-        if (!json.EndsWith('\n'))
-            json += "\n";
-        string tmpPath = $"{path}.tmp.{Guid.NewGuid():N}";
-        try
-        {
-            File.WriteAllText(tmpPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            MoveWithRetry(tmpPath, path);
-        }
-        catch
-        {
-            TryDeleteFile(tmpPath);
-            throw;
-        }
-    }
-
-    private static void TryDeleteFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch
-        {
-            // Best-effort cleanup of temp file.
-        }
+        string json = JsonSerializer.Serialize(value, effective);
+        CoreFileIo.AtomicWriteText(path, json, normalizeLf: true);
     }
 
     private static string ResolveRequestedProfile(SidFontManifest manifest, string? requestedProfile)
@@ -636,51 +603,6 @@ public static class SidFontArchive
         return def;
     }
 
-    private static void MoveWithRetry(string sourcePath, string destPath)
-    {
-        const int maxAttempts = 12;
-        for (int attempt = 1; ; attempt++)
-        {
-            try
-            {
-                File.Move(sourcePath, destPath, overwrite: true);
-                return;
-            }
-            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && attempt < maxAttempts)
-            {
-                Thread.Sleep(Math.Min(150, 25 * attempt));
-            }
-        }
-    }
-
-    private static MemoryStream OpenReadSnapshot(string path)
-    {
-        const int maxAttempts = 8;
-        for (int attempt = 1; ; attempt++)
-        {
-            try
-            {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var ms = new MemoryStream(fs.CanSeek && fs.Length <= int.MaxValue ? (int)fs.Length : 0);
-                try
-                {
-                    fs.CopyTo(ms);
-                    ms.Position = 0;
-                    return ms;
-                }
-                catch
-                {
-                    ms.Dispose();
-                    throw;
-                }
-            }
-            catch (Exception ex) when ((ex is UnauthorizedAccessException or IOException) && attempt < maxAttempts)
-            {
-                Thread.Sleep(Math.Min(100, 20 * attempt));
-            }
-        }
-    }
-
     private const long MaxJsonEntryBytes = 256L * 1024 * 1024;
     private const long MaxVisualsEntryBytes = 512L * 1024 * 1024;
 
@@ -692,7 +614,7 @@ public static class SidFontArchive
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
-            return OpenReadSnapshot(path);
+            return CoreFileIo.OpenReadSnapshot(path);
         }
     }
 
@@ -1529,7 +1451,7 @@ public static class SidFontArchive
         int voices = Math.Max(1, tier.Voices);
         int maxVoicesPerChip = SidFontTierKinds.ComputeMaxVoicesPerChip(voices, chipCount);
         int needsFilter = tier.NeedsFilter ? 1 : 0;
-        int wtRows = tier.TableCost?.WtRows ?? EstimateWtRows(tier);
+        int wtRows = tier.EstimateWtRows();
         int kindRank = SidFontTierKinds.GetOrderRank(tier.Kind);
         return new TierCostKey(chipCount, voices, maxVoicesPerChip, needsFilter, wtRows, kindRank);
     }
@@ -1540,24 +1462,6 @@ public static class SidFontArchive
         && a.MaxVoicesPerChip <= b.MaxVoicesPerChip
         && a.NeedsFilter <= b.NeedsFilter
         && a.WtRows <= b.WtRows;
-
-    private static int EstimateWtRows(SidFontTier tier)
-    {
-        if (tier.Layers.Count == 0)
-            return 0;
-        int max = 0;
-        foreach (var layer in tier.Layers)
-        {
-            if (layer.Genome is { WtRows: { Count: > 0 } rows })
-                max = Math.Max(max, rows.Count);
-            else if (!string.IsNullOrWhiteSpace(layer.GenomeHex))
-            {
-                var g = layer.ResolveGenome();
-                max = Math.Max(max, g.WtLen);
-            }
-        }
-        return max;
-    }
 
     private static string BuildLayerSignature(SidFontTier tier)
     {

@@ -204,7 +204,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
 
             SidFontLayer layer0 = sel.Tier.Layers[0];
             NativeSidGenome g = layer0.ResolveGenome();
-            bool is6581 = string.Equals(layer0.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+            bool is6581 = DualSid.Is6581(layer0.Chip);
             NativeFilterSpec? pnf = filterAllowed ? layer0.ResolveFilter() : null;
             int? appendedId = GenomeTables.ExportGenomeAsInstrument(
                 instruments, tables, emitter, in g,
@@ -528,7 +528,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     parts.Add("-");
                     continue;
                 }
-                bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+                bool is6581 = DualSid.Is6581(layer.Chip);
                 byte cutFloor = is6581 ? (byte)0x34 : (byte)0x04;
                 if (f.FtRows is { Count: > 0 })
                 {
@@ -597,7 +597,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 NativeSidGenome genome = layer.ResolveGenome();
                 if ((filter.FiltVoiceMask & 0x07) == 0)
                     filter = filter with { FiltVoiceMask = 0x01 };
-                bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+                bool is6581 = DualSid.Is6581(layer.Chip);
                 string safeName = string.IsNullOrWhiteSpace(instrumentName) ? "SidFont Inst" : instrumentName.Trim();
                 return GenomeTables.ExportGenomeAsInstrument(
                     instruments,
@@ -1793,7 +1793,7 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 string tierChip = !string.IsNullOrWhiteSpace(tier.Layers[0].Chip)
                     ? tier.Layers[0].Chip
                     : fallbackDrumChip;
-                bool is6581 = tierChip.Contains("6581", StringComparison.OrdinalIgnoreCase);
+                bool is6581 = DualSid.Is6581(tierChip);
 
                 int layerCount = Math.Clamp(tier.Layers.Count, 1, 3);
                 for (int i = 0; i < layerCount; i++)
@@ -1854,12 +1854,12 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         g.Sr = (byte)((scS << 4) | baseR);
                     }
                 }
-                bool is6581 = string.Equals(layer.Chip, "6581", StringComparison.OrdinalIgnoreCase);
+                bool is6581 = DualSid.Is6581(layer.Chip);
                 return LoudnessProfiler.MeasureGenomeProfile(in g, in f, is6581, multispeed);
             }
-            catch
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
             {
-                // Fall back to metadata-derived LUFS entry if native render is unavailable.
+                System.Diagnostics.Trace.TraceWarning($"[SidFontAutotuneHook] Native LUFS profile unavailable; using metadata fallback: {ex.Message}");
             }
         }
 

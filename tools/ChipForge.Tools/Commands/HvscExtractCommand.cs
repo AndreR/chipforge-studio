@@ -33,8 +33,9 @@ public static class HvscExtractCommand
         string gt2Dir = ap.GetString("gt2-dir") ?? @"C:\C64\goattracker2";
         int maxSidsPerComposer = Math.Clamp(ap.GetInt("max-sids", 32), 1, 100);
         int maxInstruments = Math.Clamp(ap.GetInt("max-instruments", 200), 10, 1000);
-        string model = string.Equals(ap.GetString("model"), "6581", StringComparison.OrdinalIgnoreCase) ? "6581" : "8580";
-        bool is6581 = model == "6581";
+        SidChipModel sidModel = OptionEnumExtensions.ParseSidChipModel(ap.GetString("model", "8580"));
+        string model = sidModel.ToCliString();
+        bool is6581 = DualSid.Is6581(sidModel);
 
         const uint sampleRate = 48000;
         var entries = new List<SidFontEntry>();

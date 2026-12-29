@@ -117,7 +117,7 @@ public static class AudioJudgeCommand
                 case "--momentum" when i + 1 < args.Length: momentumPath = args[++i]; break;
                 case "--all": includeAll = true; break;
                 case "--model" when i + 1 < args.Length:
-                    model = args[++i] == "6581" ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
+                    model = OptionEnumExtensions.ParseSidChipModel(args[++i]);
                     break;
                 case "--multispeed" when i + 1 < args.Length:
                     multispeed = int.Parse(args[++i], CultureInfo.InvariantCulture);
@@ -178,7 +178,7 @@ public static class AudioJudgeCommand
                 case "--sids" when i + 1 < args.Length: numSids = Math.Clamp(int.Parse(args[++i], CultureInfo.InvariantCulture), 1, 3); break;
                 case "--multispeed" when i + 1 < args.Length: multispeed = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--model" when i + 1 < args.Length:
-                    model = args[++i] == "6581" ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
+                    model = OptionEnumExtensions.ParseSidChipModel(args[++i]);
                     break;
                 case "--stereo" when i + 1 < args.Length: stereoMode = byte.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--accompany" when i + 1 < args.Length:
@@ -311,7 +311,7 @@ public static class AudioJudgeCommand
                 case "--sids" when i + 1 < args.Length: numSids = Math.Clamp(int.Parse(args[++i], CultureInfo.InvariantCulture), 1, 3); break;
                 case "--multispeed" when i + 1 < args.Length: multispeed = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--model" when i + 1 < args.Length:
-                    model = args[++i] == "6581" ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
+                    model = OptionEnumExtensions.ParseSidChipModel(args[++i]);
                     break;
                 case "--limit" when i + 1 < args.Length: limit = Math.Max(1, int.Parse(args[++i], CultureInfo.InvariantCulture)); break;
                 default:
@@ -416,7 +416,7 @@ public static class AudioJudgeCommand
                 case "--sids" when i + 1 < args.Length: numSids = Math.Clamp(int.Parse(args[++i], CultureInfo.InvariantCulture), 1, 3); break;
                 case "--multispeed" when i + 1 < args.Length: multispeed = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--model" when i + 1 < args.Length:
-                    model = args[++i] == "6581" ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
+                    model = OptionEnumExtensions.ParseSidChipModel(args[++i]);
                     break;
                 case "--stereo" when i + 1 < args.Length: stereoMode = byte.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--voice" when i + 1 < args.Length: targetVoice = Math.Clamp(int.Parse(args[++i], CultureInfo.InvariantCulture), 0, 8); break;
@@ -553,7 +553,7 @@ public static class AudioJudgeCommand
                 case "--max-files" when i + 1 < args.Length: maxFiles = Math.Max(1, int.Parse(args[++i], CultureInfo.InvariantCulture)); break;
                 case "--seconds" when i + 1 < args.Length: traceSeconds = Math.Clamp(int.Parse(args[++i], CultureInfo.InvariantCulture), 2, 60); break;
                 case "--model" when i + 1 < args.Length:
-                    model = args[++i] == "6581" ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
+                    model = OptionEnumExtensions.ParseSidChipModel(args[++i]);
                     break;
                 case "--out" when i + 1 < args.Length: outPath = args[++i]; break;
                 default:

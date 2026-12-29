@@ -23,11 +23,7 @@ public sealed class LoudnessProfileEntry
 
 public static partial class MidiParser
 {
-    public static string Gt2RelocExe =>
-        Environment.GetEnvironmentVariable("GT2RELOC") is { Length: > 0 } env ? env : "gt2reloc";
-
-    public static string Zx02Exe =>
-        Environment.GetEnvironmentVariable("ZX02_EXE") is { Length: > 0 } env ? env : "zx02";
+    public static string Gt2RelocExe => ExternalTools.DefaultGt2RelocExe;
 
     private static readonly Lazy<Dictionary<string, LoudnessProfileEntry>> LazyLoudnessProfile8580 =
         new(() => LoadLoudnessProfile("8580"));
@@ -44,12 +40,10 @@ public static partial class MidiParser
 
     public static Dictionary<string, LoudnessProfileEntry> LoadLoudnessProfile(string sidModel = "8580")
     {
-        string model = string.Equals(sidModel, "6581", StringComparison.Ordinal) ? "6581" : "8580";
+        string model = DualSid.NormalizeChipModel(sidModel);
         var result = new Dictionary<string, LoudnessProfileEntry>(StringComparer.Ordinal);
         string fileName = $"instrument_loudness_profile_{model}.json";
         string overridePath = Path.Combine(AppContext.BaseDirectory, "Assets", fileName);
-        if (!File.Exists(overridePath) && model == "8580")
-            overridePath = Path.Combine(AppContext.BaseDirectory, "Assets", "instrument_loudness_profile.json");
 
         try
         {
@@ -72,9 +66,9 @@ public static partial class MidiParser
                     result[prop.Name] = entry;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            Console.Error.WriteLine($"  [WARN] Could not load loudness profile ({model}): {ex.Message}");
+            System.Diagnostics.Trace.TraceWarning($"[MidiParser] Could not load loudness profile ({model}): {ex.Message}");
             return [];
         }
 

@@ -15,7 +15,6 @@ namespace ChipForge.Tools.Commands;
 /// </summary>
 public static class BenchP2Command
 {
-    public static string DefaultSf2 => Environment.GetEnvironmentVariable("CHIPFORGE_DEFAULT_SF2") ?? "";
     public static string DefaultCoverageCsv => BenchInstrCommand.DefaultCoverageCsv;
     private static readonly int[] ProbePitches = [48, 60, 72];
     private static readonly int[] NormalPrograms = [0, 19, 24, 40, 52, 56, 68, 73];
@@ -34,7 +33,7 @@ public static class BenchP2Command
             return 1;
         }
 
-        string sf2Path = ap.GetString("sf2", DefaultSf2)!;
+        string sf2Path = ap.GetString("sf2", ArgParser.DefaultSf2)!;
         if (!File.Exists(sf2Path))
         {
             Console.Error.WriteLine($"Error: SoundFont not found: '{sf2Path}'");
@@ -42,9 +41,9 @@ public static class BenchP2Command
         }
 
         string mode = (ap.GetString("mode", "exp-a")!).ToLowerInvariant();
-        string modelArg = ap.GetString("model", "8580")!;
-        bool is6581 = string.Equals(modelArg, "6581", StringComparison.OrdinalIgnoreCase);
-        string modelNorm = is6581 ? "6581" : "8580";
+        SidChipModel sidModel = OptionEnumExtensions.ParseSidChipModel(ap.GetString("model", "8580"));
+        bool is6581 = DualSid.Is6581(sidModel);
+        string modelNorm = sidModel.ToCliString();
         int workers = Math.Max(1, ap.GetInt("workers", 1));
         string seedMode = (ap.GetString("seed-mode", "best")!).ToLowerInvariant();
         string coveragePath = ap.GetString("coverage", DefaultCoverageCsv)!;
@@ -118,7 +117,7 @@ public static class BenchP2Command
         bool is6581) =>
         EvalLossExAtRate(refs, samples, genome, filter, sampleRate, is6581, false, false);
 
-    private static unsafe float EvalLossExAtRate(
+    private static float EvalLossExAtRate(
         float[][] refs,
         NativeNoteSample[] samples,
         NativeSidGenome genome,
@@ -126,37 +125,19 @@ public static class BenchP2Command
         uint sampleRate,
         bool is6581,
         bool enableAaDecimation,
-        bool enableOnsetAlign)
-    {
-        int n = refs.Length;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
-        {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refs[i].Length;
-            }
-            fixed (float** pp = ptrs)
-            fixed (nuint* pl = lens)
-            fixed (NativeNoteSample* ps = samples)
-            {
-                return NativeDsp.chipforge_eval_loss_ex(
-                    pp, pl, ps, (nuint)n, in genome, in filter,
-                    sampleRate, is6581 ? (byte)1 : (byte)0, 1, 1, 0f,
-                    enableAaDecimation ? (byte)1 : (byte)0,
-                    enableOnsetAlign ? (byte)1 : (byte)0);
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-                if (handles[i].IsAllocated) handles[i].Free();
-        }
-    }
+        bool enableOnsetAlign) =>
+        NativeDsp.EvalGenomeLoss(
+            refs,
+            samples,
+            in genome,
+            in filter,
+            sampleRate,
+            is6581,
+            multispeed: 1,
+            voicesMode: 1,
+            brightness: 0f,
+            enableAaDecimation: enableAaDecimation ? (byte)1 : (byte)0,
+            enableOnsetAlign: enableOnsetAlign ? (byte)1 : (byte)0);
 
     private sealed record ExpARecord(
         int Program,

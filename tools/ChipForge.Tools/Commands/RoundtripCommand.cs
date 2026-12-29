@@ -53,9 +53,9 @@ public static class RoundtripCommand
             return 1;
         }
 
-        string modelArg = ap.GetString("model", bank.Metadata.Model) ?? "8580";
-        bool is6581 = string.Equals(modelArg, "6581", StringComparison.OrdinalIgnoreCase);
-        string modelNorm = is6581 ? "6581" : "8580";
+        SidChipModel sidModel = OptionEnumExtensions.ParseSidChipModel(ap.GetString("model", bank.Metadata.Model) ?? "8580");
+        bool is6581 = DualSid.Is6581(sidModel);
+        string modelNorm = sidModel.ToCliString();
         uint sampleRate = (uint)Math.Max(8000, ap.GetInt("rate", (int)bank.Metadata.SampleRate));
         int[]? overridePitches = ap.GetString("pitches") is { Length: > 0 } pStr
             ? pStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(int.Parse).ToArray()

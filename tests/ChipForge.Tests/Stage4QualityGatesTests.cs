@@ -480,7 +480,7 @@ public sealed class Stage4QualityGatesTests
             File.WriteAllBytes(midPath, BuildRealisticMultiTrackMidi());
             SidFontArchive.Save(sfPath, BuildCleanSyntheticSidFont(multispeed: 1));
 
-            string resolvedReloc = ExternalTools.ResolveExecutable(null, "GT2RELOC", "gt2reloc", MidiParser.Gt2RelocExe);
+            string resolvedReloc = ExternalTools.ResolveExecutable(null, "GT2RELOC", "gt2reloc", ExternalTools.DefaultGt2RelocExe);
             bool hasGt2Reloc = File.Exists(resolvedReloc);
 
             ConversionResult res = new ConversionPipeline().Convert(
