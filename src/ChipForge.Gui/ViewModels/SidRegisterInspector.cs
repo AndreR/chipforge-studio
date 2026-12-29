@@ -91,4 +91,64 @@ internal static class SidRegisterFormatter
         if ((modeVol & 0x80) != 0) parts.Add("3OFF");
         return parts.Count > 0 ? string.Join('+', parts) : "OFF";
     }
+
+    public static string FormatVfdWave7(byte ctrl) => ((ctrl >> 4) & 0x0F) switch
+    {
+        0x00 => (ctrl & 0x08) != 0 ? "TEST   " : ((ctrl & 0x01) != 0 ? "GATE   " : "---    "),
+        0x01 => "TRI    ",
+        0x02 => "SAW    ",
+        0x03 => "TRI+SAW",
+        0x04 => "PUL    ",
+        0x05 => "TRI+PUL",
+        0x06 => "SAW+PUL",
+        0x07 => "T+S+P  ",
+        0x08 => "NOI    ",
+        0x09 => "TRI+NOI",
+        0x0A => "SAW+NOI",
+        0x0B => "T+S+N  ",
+        0x0C => "PUL+NOI",
+        0x0D => "T+P+N  ",
+        0x0E => "S+P+N  ",
+        _ => "T+S+P+N",
+    };
+
+    public static string FormatVfdFilterRouting7(byte resFilt) => (resFilt & 0x0F) switch
+    {
+        0x00 => "(OFF  )",
+        0x01 => "(V1   )",
+        0x02 => "(V2   )",
+        0x03 => "(V1+V2)",
+        0x04 => "(V3   )",
+        0x05 => "(V1+V3)",
+        0x06 => "(V2+V3)",
+        0x07 => "(1+2+3)",
+        0x08 => "(EXT  )",
+        0x09 => "(V1+EX)",
+        0x0A => "(V2+EX)",
+        0x0B => "(1+2+E)",
+        0x0C => "(V3+EX)",
+        0x0D => "(1+3+E)",
+        0x0E => "(2+3+E)",
+        _ => "(123+E)",
+    };
+
+    public static string FormatVfdFilterMode5(byte modeVol) => ((modeVol >> 4) & 0x0F) switch
+    {
+        0x00 => "--   ",
+        0x01 => "LP   ",
+        0x02 => "BP   ",
+        0x03 => "LP+BP",
+        0x04 => "HP   ",
+        0x05 => "LP+HP",
+        0x06 => "BP+HP",
+        0x07 => "L+B+H",
+        0x08 => "3OFF ",
+        0x09 => "LP+3O",
+        0x0A => "BP+3O",
+        0x0B => "LB+3O",
+        0x0C => "HP+3O",
+        0x0D => "LH+3O",
+        0x0E => "BH+3O",
+        _ => "LBH3O",
+    };
 }
