@@ -734,7 +734,9 @@ public static partial class Stage3Fx
                         if (chActiveEv[cb][k] is not null)
                             return false;
                         var rkB = chRows[cb][k];
-                        if ((rkB.Note >= Gt2Constants.NoteMin && rkB.Note <= Gt2Constants.NoteMax) || rkB.Note == Gt2Constants.NoteKeyOn || rkB.Inst != 0)
+                        if ((rkB.Note >= Gt2Constants.NoteMin && rkB.Note <= Gt2Constants.NoteMax)
+                            || rkB.Note is Gt2Constants.NoteKeyOff or Gt2Constants.NoteKeyOn
+                            || rkB.Inst != 0)
                             return false;
                         if (k == r && rkB.Cmd != Gt2Constants.CmdNone)
                             return false;

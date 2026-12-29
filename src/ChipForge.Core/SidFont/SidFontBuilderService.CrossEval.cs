@@ -526,6 +526,16 @@ public sealed partial class SidFontBuilderService
                     }
                 }
 
+                if (longCell is not null
+                    && string.Equals(longCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                    && longCell.Tiers.Any(t => t.Layers.Count > 0 && t.HasShortToSustainedLeakHazard()))
+                {
+                    OnLog?.Invoke(string.Format(CultureInfo.InvariantCulture,
+                        "  [skip-sustained] {0} ({1}) rejected alias -> {2} (resolved short source has gate-off/low-SR/pt_loop hazard); optimizing natively",
+                        label, item.EntryName, longKey));
+                    return false;
+                }
+
                 if (!EvaluateAndCheckSkipAliasTarget(
                     longCell,
                     () => RenderMelodicItemProbe(ctx, item, progsArr, sustainedProbePitch, item.GateSec, item.GateSec + 0.25f, midiVel),
@@ -741,7 +751,7 @@ public sealed partial class SidFontBuilderService
                             if (targetSustains && string.Equals(c.Duration, "short", StringComparison.OrdinalIgnoreCase))
                             {
                                 var bt = c.Tiers.Where(t => t.Layers.Count > 0).OrderBy(t => t.Loss).FirstOrDefault();
-                                if (bt is not null && IsTierZeroSustain(bt))
+                                if (bt is not null && (IsTierZeroSustain(bt) || bt.HasShortToSustainedLeakHazard()))
                                     return false;
                             }
                             return true;
@@ -1634,10 +1644,11 @@ public sealed partial class SidFontBuilderService
                 float bestSrcMatLoss = bestMatrixLoss;
                 foreach (var mt in src.MatrixTiers)
                 {
-                    if (targetIsSustainingDur
-                        && string.Equals(srcDur, "short", StringComparison.OrdinalIgnoreCase)
-                        && IsTierZeroSustain(mt)
-                        && (targetHasSustain || isMissingTarget))
+                    if (SidFontTier.IsCrossDurationLeakUnsafe(srcDur, tDur, mt)
+                        || (targetIsSustainingDur
+                            && string.Equals(srcDur, "short", StringComparison.OrdinalIgnoreCase)
+                            && IsTierZeroSustain(mt)
+                            && (targetHasSustain || isMissingTarget)))
                     {
                         continue;
                     }
@@ -1774,6 +1785,8 @@ public sealed partial class SidFontBuilderService
             bool bIsShortZeroSustain = string.Equals(bCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
                 && bBestTier is not null
                 && IsTierZeroSustain(bBestTier);
+            bool bIsShortLeakHazard = string.Equals(bCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                && bCell.Tiers.Any(t => t.Layers.Count > 0 && t.HasShortToSustainedLeakHazard());
 
             // Pick a candidate target (that isn't wB.SrcKey, isn't a real cell protected as a source, and hasn't already been relocated)
             string? c1Key = relocationCandidates.FirstOrDefault(d =>
@@ -1783,6 +1796,7 @@ public sealed partial class SidFontBuilderService
                 !relocatedOriginalTo.ContainsValue(d) &&
                 !aliasMap.Values.Any(a => string.Equals(a.Target, d, StringComparison.OrdinalIgnoreCase)) &&
                 !bestUpgradeForTarget.Values.Any(u => string.Equals(u.SrcKey, d, StringComparison.OrdinalIgnoreCase)) &&
+                (!bIsShortLeakHazard || !SidFontCellKey.TryParse(d, out _, out string dDurL, out _, out _) || !IsSustainingDuration(dDurL)) &&
                 (!bIsShortZeroSustain || !SidFontCellKey.TryParse(d, out _, out string dDur, out _, out _) || !IsSustainingDuration(dDur)
                     || (realCells.TryGetValue(d, out var dCellS) && !dCellS.Tiers.Any(t => t.Layers.Count > 0 && !IsTierZeroSustain(t)))) &&
                 (bHas1Sid || !realCells.TryGetValue(d, out var dCell) || !dCell.Tiers.Any(t => t.Chips.Count <= 1 && t.Layers.Count > 0)));
@@ -1822,6 +1836,8 @@ public sealed partial class SidFontBuilderService
             foreach (var t in bCell.Tiers)
             {
                 if (t.Layers.Count == 0)
+                    continue;
+                if (SidFontTier.IsCrossDurationLeakUnsafe(bCell.Duration, cDur, t))
                     continue;
                 float tierLoss = EvalTierLossCached(
                     entry.Id, c1Key, t, c1Target.Refs, c1Target.Samples,
@@ -1942,7 +1958,14 @@ public sealed partial class SidFontBuilderService
             {
                 bool rcHas1Sid = rc.Tiers.Any(t => t.Chips.Count <= 1 && t.Layers.Count > 0);
                 bool srcHas1Sid = srcCell.Tiers.Any(t => t.Chips.Count <= 1 && t.Layers.Count > 0);
-                bool canReplaceWithAlias = !protectedAsSource.Contains(targetKey) && (!rcHas1Sid || srcHas1Sid);
+                bool p3TargetSustaining = SidFontCellKey.TryParse(targetKey, out _, out string p3TargetDur, out _, out _)
+                    && IsSustainingDuration(p3TargetDur);
+                bool srcUnsafeForTargetAlias = p3TargetSustaining
+                    && string.Equals(srcCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                    && srcCell.Tiers.Any(t => t.Layers.Count > 0 && t.HasShortToSustainedLeakHazard());
+                bool canReplaceWithAlias = !protectedAsSource.Contains(targetKey)
+                    && (!rcHas1Sid || srcHas1Sid)
+                    && !srcUnsafeForTargetAlias;
 
                 CrossEvalTarget? ceTarget = null;
                 targetByKey?.TryGetValue(targetKey, out ceTarget);
@@ -1971,10 +1994,11 @@ public sealed partial class SidFontBuilderService
                     {
                         if (st.Layers.Count == 0)
                             continue;
-                        if (p3Sustaining
-                            && string.Equals(srcCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
-                            && IsTierZeroSustain(st)
-                            && (!existingByKind.TryGetValue(st.Kind, out var exTier) || !IsTierZeroSustain(exTier)))
+                        if (SidFontTier.IsCrossDurationLeakUnsafe(srcCell.Duration, p3Dur, st)
+                            || (p3Sustaining
+                                && string.Equals(srcCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                                && IsTierZeroSustain(st)
+                                && (!existingByKind.TryGetValue(st.Kind, out var exTier) || !IsTierZeroSustain(exTier))))
                         {
                             continue;
                         }
@@ -2104,6 +2128,15 @@ public sealed partial class SidFontBuilderService
 
             if (info.IsReal)
                 continue;
+
+            bool targetIsSustainingAlias = SidFontCellKey.TryParse(targetKey, out _, out string aliasTargetDur, out _, out _)
+                && IsSustainingDuration(aliasTargetDur);
+            if (targetIsSustainingAlias
+                && string.Equals(srcCell.Duration, "short", StringComparison.OrdinalIgnoreCase)
+                && srcCell.Tiers.Any(t => t.Layers.Count > 0 && t.HasShortToSustainedLeakHazard()))
+            {
+                continue;
+            }
 
             bool isMissing = info.Alias is null;
             string reason = isMissing ? "cross_eval_fill" : "cross_eval_upgrade";

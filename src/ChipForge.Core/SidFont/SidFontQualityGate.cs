@@ -253,19 +253,42 @@ public static class SidFontQualityGate
         || p.RoughnessExcess >= 0.35f
         || p.DcDriftExcess >= 0.25f;
 
+    private const double PalFpsExact = 985248.0 / 19656.0;
+
     /// <summary>
-    /// True if an active vibrato genome has an odd <c>VibCmp</c> (pitch-drift bug) or depth &gt;= 100 cents.
+    /// True if an active GT2 vibrato genome exhibits a defect (Issue #60, #97):
+    /// <list type="bullet">
+    /// <item>Desynced ghost vibrato (<c>HasVib == 0</c> while <c>VibDelay &gt; 0</c>, <c>(VibCmp &amp; 0x7F) &gt; 0</c>,
+    /// and <c>VibShift &gt; 0</c>), which still activates in GT2 export (<c>GenomeTables.cs</c>) and <c>live_synth.rs</c>.</item>
+    /// <item>Odd <c>VibCmp</c> (monotonic pitch-drift bug).</item>
+    /// <item>Depth &gt;= 100 cents (with GT2 <c>VibShift</c> clamped to <c>[2, 7]</c>).</item>
+    /// <item>Slow deep unipolar pitch ramp (<c>depth &gt;= 50 ct</c> and <c>rate &lt; 3.0 Hz</c> at
+    /// <paramref name="multispeed"/>), which climbs sharply upward across short notes before reversing.</item>
+    /// </list>
     /// </summary>
-    public static bool HasVibratoDefect(in NativeSidGenome g)
+    public static bool HasVibratoDefect(in NativeSidGenome g) =>
+        HasVibratoDefect(in g, multispeed: 4);
+
+    /// <inheritdoc cref="HasVibratoDefect(in NativeSidGenome)"/>
+    public static bool HasVibratoDefect(in NativeSidGenome g, int multispeed)
     {
-        if (g.HasVib == 0 && g.VibDelay == 0)
+        bool hasExplicit = g.HasVib != 0;
+        bool hasFallback = g.VibDelay > 0 && (g.VibCmp & 0x7F) > 0 && g.VibShift > 0;
+        if (!hasExplicit && !hasFallback)
             return false;
+        if (!hasExplicit)
+            return true;
         if ((g.VibCmp & 1) != 0)
             return true;
         int steps = Math.Max(1, ((g.VibCmp & 0x7E) / 2) + 1);
-        int shift = Math.Min((int)g.VibShift, 7);
+        int shift = Math.Clamp((int)g.VibShift, 2, 7);
         float depthCents = steps * 100.0f / (1 << shift);
-        return depthCents >= 100.0f;
+        if (depthCents >= 100.0f)
+            return true;
+
+        double effFps = PalFpsExact * (multispeed <= 0 ? 0.5 : Math.Clamp(multispeed, 1, 16));
+        double rateHz = effFps / (4.0 * steps);
+        return depthCents >= 50.0f && rateHz < 3.0;
     }
 
     /// <summary>
@@ -274,10 +297,11 @@ public static class SidFontQualityGate
     public static bool HasVibratoDefect(SidFontTier tier)
     {
         ArgumentNullException.ThrowIfNull(tier);
+        int ms = tier.SourceMultispeed ?? 4;
         for (int i = 0; i < tier.Layers.Count; i++)
         {
             var g = tier.Layers[i].ResolveGenome();
-            if (HasVibratoDefect(in g))
+            if (HasVibratoDefect(in g, ms))
                 return true;
         }
         return false;

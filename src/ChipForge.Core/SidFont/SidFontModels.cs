@@ -929,6 +929,27 @@ public sealed record SidFontTier
         return max;
     }
 
+    /// <summary>
+    /// Returns true if any layer in this tier carries a short-to-sustained leak hazard
+    /// (<c>#82</c> WT gate-off row, <c>0xF6</c> <c>SETSR</c> with sustain &lt;= 1, or <c>pt_loop &gt;= 0</c>).
+    /// </summary>
+    public bool HasShortToSustainedLeakHazard() =>
+        Layers.Count > 0 && Layers.Any(l => l.HasShortToSustainedLeakHazard());
+
+    /// <summary>
+    /// Returns true when aliasing or inheriting <paramref name="sourceTier"/> from a <c>short</c>
+    /// source cell into a <c>long</c> or <c>sustained</c> target cell would leak a duration-unsafe
+    /// feature (<c>#82</c> WT gate-off, <c>0xF6</c> low sustain &lt;= 1, or <c>pt_loop &gt;= 0</c>).
+    /// </summary>
+    public static bool IsCrossDurationLeakUnsafe(string? sourceDur, string? targetDur, SidFontTier sourceTier)
+    {
+        ArgumentNullException.ThrowIfNull(sourceTier);
+        return string.Equals(sourceDur, "short", StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(targetDur, "long", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(targetDur, "sustained", StringComparison.OrdinalIgnoreCase))
+            && sourceTier.HasShortToSustainedLeakHazard();
+    }
+
     [JsonPropertyName("loudness_db")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public float? LoudnessDb { get; init; }
@@ -1341,6 +1362,40 @@ public sealed record SidFontLayer
         g.Sr = newSr;
         var f = ResolveFilter();
         return FromNative(in g, in f, Chip, DetuneCents, LayerVol);
+    }
+
+    /// <summary>
+    /// Returns true if this layer contains any feature that is unsafe to leak from a <c>short</c>
+    /// cell into a <c>long</c> or <c>sustained</c> cell (Issue #95):
+    /// <list type="number">
+    /// <item>Early gate-off in wavetable (<c>#82</c>): explicit waveform row <c>0x10..0xDF</c> with
+    /// gate bit 0 clear, or GT2 <c>0xF7</c> (<c>SETWAVE</c>) with operand gate bit 0 clear.</item>
+    /// <item><c>0xF6</c> (<c>SETSR</c>) wavetable override setting Sustain nibble <c>&lt;= 1</c>.</item>
+    /// <item>Explicit looping pulse table (<c>PtLen &gt; 0 &amp;&amp; PtLoop &gt;= 0</c>).</item>
+    /// </list>
+    /// </summary>
+    public bool HasShortToSustainedLeakHazard()
+    {
+        var g = ResolveGenome();
+        if (g.PtLen > 0 && g.PtLoop >= 0)
+            return true;
+
+        int n = Math.Clamp((int)g.WtLen, 0, 16);
+        unsafe
+        {
+            for (int i = 0; i < n; i++)
+            {
+                byte w = g.WtWave[i];
+                byte note = g.WtNote[i];
+                if (w is >= 0x10 and <= 0xDF && (w & 1) == 0)
+                    return true;
+                if (w == 0xF7 && (note & 1) == 0)
+                    return true;
+                if (w == 0xF6 && ((note >> 4) & 0x0F) <= 1)
+                    return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
