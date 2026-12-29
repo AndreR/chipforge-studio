@@ -2129,10 +2129,26 @@ public sealed partial class SidFontBuilderService
                         }
                     }
 
-                    // Keep-better-only merge for legato: include refined 1V, existing legato tiers, and best realizable retrigger tiers.
-                    if (legatoTier is not null || existingLegatoCell is not null)
+                    SidFontTier? mvLegatoTier = null;
+                    SidFontTier? bestMvRetrig = pruned
+                        .Where(t => t.Voices >= 2 && t.Layers.Count > 0)
+                        .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+                        .ThenBy(t => t.Loss)
+                        .FirstOrDefault();
+                    if (bestMvRetrig is not null)
                     {
-                        var legPruned = MergeLegatoAndRetriggerTiers(legatoTier, existingLegatoCell, pruned);
+                        mvLegatoTier = TryRefineMultiVoiceLegatoTier(
+                            bestMvRetrig, refs, samples, centerIdx, item.GateSec, velDyn,
+                            ctx.SampleRate, ctx.Is6581, ctx.Multispeed, aaDecimation, centerRefVis);
+                        if (mvLegatoTier is not null)
+                            legatoIdentical = false;
+                    }
+
+                    // Keep-better-only merge for legato: include refined 1V, refined 2V/3V, existing legato tiers, and best realizable retrigger tiers.
+                    if (legatoTier is not null || mvLegatoTier is not null || existingLegatoCell is not null)
+                    {
+                        IReadOnlyList<SidFontTier>? extraLeg = mvLegatoTier is not null ? [mvLegatoTier] : null;
+                        var legPruned = MergeLegatoAndRetriggerTiers(legatoTier, existingLegatoCell, pruned, extraLeg);
                         if (legPruned.Count > 0)
                         {
                             legatoMergedTiers = legPruned;
@@ -3147,6 +3163,23 @@ public sealed partial class SidFontBuilderService
 
         bool aaDecimation = ctx.Preset.Options.EnableAaDecimation != 0;
         SidFontVisualRecord? centerRefVis = visualRec ?? existingCenterVis;
+
+        // 2b. Also refine the best realizable 2V/3V tier so multi-voice retrigger winners
+        // are not stranded on weak 1V legato tiers.
+        var bestMvRetrig = candidateTiers
+            .Where(t => t.Origin == SidFontTierOrigins.Inherited
+                && t.Voices >= 2 && t.Layers.Count > 0 && float.IsFinite(t.Loss) && t.Loss > 0f)
+            .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+            .ThenBy(t => t.Loss)
+            .FirstOrDefault();
+        if (bestMvRetrig is not null)
+        {
+            var mvLegTier = TryRefineMultiVoiceLegatoTier(
+                bestMvRetrig, refs, samples, centerIdx, item.GateSec, velDyn,
+                ctx.SampleRate, ctx.Is6581, ctx.Multispeed, aaDecimation, centerRefVis);
+            if (mvLegTier is not null)
+                candidateTiers.Add(mvLegTier);
+        }
         var profiledLegCandidates = candidateTiers
             .Select(t =>
             {
@@ -3276,14 +3309,145 @@ public sealed partial class SidFontBuilderService
             OnInstrumentCompleted?.Invoke(item.EntryId, entryNameFinal, entryBestLossSnap, entryCellsCountSnap, ctx.OutPath);
     }
 
+    internal static SidFontTier? TryRefineMultiVoiceLegatoTier(
+        SidFontTier sourceTier,
+        float[][] refs,
+        NativeNoteSample[] samples,
+        int centerIdx,
+        float gateSec,
+        float velDyn,
+        uint sampleRate,
+        bool is6581,
+        int multispeed,
+        bool aaDecimation,
+        SidFontVisualRecord? centerRefVis = null)
+    {
+        if (sourceTier.Voices < 2 || sourceTier.Layers.Count == 0 || refs.Length == 0 || samples.Length == 0)
+            return null;
+        if (centerIdx < 0 || centerIdx >= refs.Length || centerIdx >= samples.Length)
+            return null;
+
+        float[] centerRef = refs[centerIdx];
+        NativeNoteSample centerSample = samples[centerIdx];
+        var refinedLayers = new List<SidFontLayer>(sourceTier.Layers.Count);
+        bool anyChanged = false;
+
+        for (int li = 0; li < sourceTier.Layers.Count; li++)
+        {
+            SidFontLayer origLayer = sourceTier.Layers[li];
+            bool stripMod = sourceTier.Kind is SidFontTierKinds.CrossSid2v or SidFontTierKinds.CrossSid3v
+                || (sourceTier.Kind == SidFontTierKinds.SameChip2v && sourceTier.Layers.Count >= 2)
+                || (sourceTier.Kind == SidFontTierKinds.SameChip3v && sourceTier.Layers.Count >= 3)
+                || (sourceTier.Kind == SidFontTierKinds.SameChip3v && sourceTier.Layers.Count == 2 && li >= 1);
+            SidFontLayer baseLayer = stripMod ? origLayer.WithoutModBits() : origLayer;
+            NativeSidGenome baseG = baseLayer.ResolveGenome();
+            NativeFilterSpec baseF = baseLayer.ResolveFilter();
+
+            int legRc;
+            NativeSidGenome legG;
+            unsafe
+            {
+                fixed (float* pCenter = centerRef)
+                {
+                    legRc = NativeDsp.chipforge_refine_legato_retrigger(
+                        pCenter,
+                        (nuint)centerRef.Length,
+                        in centerSample,
+                        in baseG,
+                        in baseF,
+                        sampleRate,
+                        is6581 ? (byte)1 : (byte)0,
+                        multispeed,
+                        0f,
+                        out legG);
+                }
+            }
+
+            if (legRc == 0 && !GenomesEqual(in baseG, in legG))
+            {
+                var updated = SidFontLayer.FromNative(in legG, in baseF, baseLayer.Chip) with
+                {
+                    DetuneCents = baseLayer.DetuneCents,
+                    LayerVol = baseLayer.LayerVol,
+                };
+                if (stripMod)
+                    updated = updated.WithoutModBits();
+                NativeSidGenome storedG = updated.ResolveGenome();
+                if (!GenomesEqual(in baseG, in storedG))
+                    anyChanged = true;
+                refinedLayers.Add(updated);
+            }
+            else
+            {
+                refinedLayers.Add(baseLayer);
+            }
+        }
+
+        if (!anyChanged)
+            return null;
+
+        SidFontTableCost combinedCost = refinedLayers[0].ComputeTableCost();
+        for (int li = 1; li < refinedLayers.Count; li++)
+            combinedCost = CombineTableCost(combinedCost, refinedLayers[li].ComputeTableCost());
+
+        var rawTier = sourceTier with
+        {
+            Layers = refinedLayers,
+            TableCost = combinedCost,
+            Origin = SidFontTierOrigins.Native,
+            SourceMultispeed = multispeed,
+            LossBreakdown = null,
+            LoudnessDb = null,
+            SpecDeltaDb = null,
+            SpecCorr2D = null,
+            CrossEvalMatrix = null,
+            QualityProfile = null,
+        };
+
+        float mvLoss = EvalMelodicTierLossEx(
+            refs, samples, rawTier, sampleRate, is6581, multispeed,
+            ResolveTierVoicesMode(rawTier.Kind), enableAaDecimation: 1, enableOnsetAlign: 1);
+        if (!float.IsFinite(mvLoss) || mvLoss <= 0f || mvLoss >= sourceTier.Loss)
+            return null;
+
+        var anchorWavs = new List<float[]>(refs.Length);
+        var anchorRefs = new List<float[]>(refs.Length);
+        for (int ai = 0; ai < refs.Length && ai < samples.Length; ai++)
+        {
+            anchorWavs.Add(RenderTierMonoForLoudness(
+                rawTier, samples[ai].MidiPitch, gateSec, velDyn,
+                multispeed, sampleRate, is6581, aaDecimation));
+            anchorRefs.Add(refs[ai]);
+        }
+        float[] centerWav = anchorWavs[centerIdx];
+        float loudnessDb = SidFontVisuals.ComputeGainDb(centerRef, centerWav);
+        centerRefVis ??= SidFontVisuals.ComputeVisualRecord(centerRef, (int)sampleRate);
+        var sidVis = SidFontVisuals.ComputeVisualRecord(centerWav, (int)sampleRate);
+        var metrics = SidFontVisuals.ComputeSpectrogramMetrics(centerRefVis, sidVis);
+        SidFontQualityProfile? qp = SidFontQualityGate.EvaluateProfileForAnchors(
+            anchorWavs, anchorRefs, sampleRate, gateSec, rawTier);
+
+        return rawTier with
+        {
+            Loss = mvLoss,
+            LoudnessDb = loudnessDb,
+            SpecDeltaDb = (float)Math.Round(metrics.SpecDeltaDb, 2, MidpointRounding.AwayFromZero),
+            SpecCorr2D = (float)Math.Round(metrics.SpecCorr2D, 4, MidpointRounding.AwayFromZero),
+            QualityProfile = qp,
+        };
+    }
+
     internal static List<SidFontTier> MergeLegatoAndRetriggerTiers(
         SidFontTier? legatoTier,
         SidFontCell? existingLegatoCell,
-        IReadOnlyList<SidFontTier> prunedRetriggerTiers)
+        IReadOnlyList<SidFontTier> prunedRetriggerTiers,
+        IReadOnlyList<SidFontTier>? extraLegatoTiers = null)
     {
         var legCandidates = new List<SidFontTier>();
         if (legatoTier is not null)
             legCandidates.Add(legatoTier);
+        if (extraLegatoTiers is not null)
+            legCandidates.AddRange(extraLegatoTiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f));
         if (existingLegatoCell is not null)
             legCandidates.AddRange(existingLegatoCell.Tiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f));
 

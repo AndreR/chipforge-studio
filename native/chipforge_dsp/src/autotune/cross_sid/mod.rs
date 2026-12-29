@@ -313,28 +313,82 @@ pub(super) fn build_fixed_sums_for_layers<const K: usize>(
 #[inline]
 fn cross_layers_cache_key<const K: usize>(layers: &[CrossSidLayerSpec; K]) -> u64 {
     let mut h = 0xCBF2_9CE4_8422_2325u64;
+    let mix = |h: &mut u64, b: u8| {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(0x0100_0000_01B3);
+    };
+    let mix_slice = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            mix(h, b);
+        }
+    };
     for l in layers {
-        for &b in &[
-            l.genome.ad,
-            l.genome.sr,
-            l.genome.gatetimer,
-            l.genome.firstwave,
-            l.genome.wt_len,
-            l.genome.wt_wave[0],
-            l.genome.wt_note[0],
-            l.genome.wt_wave[1],
-            l.genome.wt_note[1],
-            (l.genome.pt_init & 0xFF) as u8,
-            (l.genome.pt_init >> 8) as u8,
-            l.filter.filt_enabled,
-            l.filter.filt_mode,
-            l.filter.filt_cutoff,
-            l.filter.filt_res,
-            l.vol,
-            (l.detune_cents * 10.0).round() as i32 as u8,
-        ] {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0100_0000_01B3);
+        let g = &l.genome;
+        let f = &l.filter;
+        let wn = (g.wt_len as usize).min(16);
+        let pn = (g.pt_len as usize).min(16);
+        let fn_ = (f.ft_len as usize).min(16);
+        let detune_q = (l.detune_cents * 10.0).round() as i32;
+        let rm_q = (g.ring_mod_ratio * 1000.0).round() as i32;
+        let rm_end_q = (g.mod_ratio_end * 1000.0).round() as i32;
+        mix_slice(
+            &mut h,
+            &[
+                g.ad,
+                g.sr,
+                g.gatetimer,
+                g.firstwave,
+                g.wt_len,
+                g.wt_loop as u8,
+                (g.pt_init & 0xFF) as u8,
+                (g.pt_init >> 8) as u8,
+                g.pt_len,
+                g.pt_loop as u8,
+                g.pt_att_ticks,
+                (g.pt_att_delta as i32 & 0xFF) as u8,
+                ((g.pt_att_delta as i32 >> 8) & 0xFF) as u8,
+                g.pt_lfo_ticks,
+                (g.pt_lfo_speed as i32 & 0xFF) as u8,
+                ((g.pt_lfo_speed as i32 >> 8) & 0xFF) as u8,
+                g.mod_sweep_ticks,
+                g.has_vib,
+                g.vibdelay,
+                g.vib_cmp,
+                g.vib_shift,
+                f.filt_enabled,
+                f.filt_mode,
+                f.filt_cutoff,
+                f.filt_res,
+                f.filt_voice_mask,
+                f.ft_len,
+                f.ft_loop as u8,
+                f.filt_env_start,
+                f.filt_env_ticks,
+                f.filt_env_step as u8,
+                f.filt_env_delta as u8,
+                f.filt_lfo_ticks,
+                f.filt_lfo_speed,
+                f.filt_stage2_delay,
+                f.filt_stage2_mode,
+                f.filt_stage2_cutoff,
+                f.filt_stage2_res_mask,
+                l.vol,
+            ],
+        );
+        mix_slice(&mut h, &detune_q.to_le_bytes());
+        mix_slice(&mut h, &rm_q.to_le_bytes());
+        mix_slice(&mut h, &rm_end_q.to_le_bytes());
+        for i in 0..wn {
+            mix(&mut h, g.wt_wave[i]);
+            mix(&mut h, g.wt_note[i]);
+        }
+        for i in 0..pn {
+            mix(&mut h, g.pt_l[i]);
+            mix(&mut h, g.pt_r[i]);
+        }
+        for i in 0..fn_ {
+            mix(&mut h, f.ft_l[i]);
+            mix(&mut h, f.ft_r[i]);
         }
     }
     h
@@ -1473,6 +1527,50 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     }
 
     res
+}
+
+#[cfg(test)]
+mod cache_key_tests {
+    use super::*;
+
+    #[test]
+    fn cross_layers_cache_key_distinguishes_row2_wt_and_pt_rows() {
+        let mut g1 = SidGenome {
+            wt_len: 3,
+            wt_loop: -1,
+            ..Default::default()
+        };
+        g1.wt_wave[..3].copy_from_slice(&[0x41, 0x02, 0x11]);
+        g1.wt_note[..3].copy_from_slice(&[0x00, 0x80, 0x0C]);
+        let mut g2 = g1;
+        g2.wt_wave[2] = 0x21;
+
+        let l1 = [CrossSidLayerSpec {
+            genome: g1,
+            filter: FilterSpec::default(),
+            detune_cents: 0.0,
+            vol: 15,
+        }];
+        let l2 = [CrossSidLayerSpec {
+            genome: g2,
+            filter: FilterSpec::default(),
+            detune_cents: 0.0,
+            vol: 15,
+        }];
+        assert_ne!(cross_layers_cache_key(&l1), cross_layers_cache_key(&l2));
+
+        let mut g3 = g1;
+        g3.pt_len = 2;
+        g3.pt_l[..2].copy_from_slice(&[0x82, 0x02]);
+        g3.pt_r[..2].copy_from_slice(&[0x00, 0x20]);
+        let l3 = [CrossSidLayerSpec {
+            genome: g3,
+            filter: FilterSpec::default(),
+            detune_cents: 0.0,
+            vol: 15,
+        }];
+        assert_ne!(cross_layers_cache_key(&l1), cross_layers_cache_key(&l3));
+    }
 }
 
 /// Optimizes `CrossSid4v` (2 SIDs, Layer 0 = RingMod/Sync 2V + Layer 1 = 1V with independent

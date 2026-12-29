@@ -1028,3 +1028,108 @@ fn test_discover_greenfield_2v3v_batch_returns_valid_multi_hits() {
         assert_ne!(h.combo_hash, 0);
     }
 }
+
+#[test]
+fn pt_table_search_guarded_and_improves_dynamic_pw_burst() {
+    // Non-pulse waveforms must emit zero PT table candidates.
+    for wave in [0x11u8, 0x21u8, 0x81u8] {
+        let mut g_np = SidGenome { wt_len: 1, wt_loop: -1, ..Default::default() };
+        g_np.wt_wave[0] = wave;
+        let mut out = Vec::new();
+        super::search_1v::push_coord_pt_table_cands(&g_np, 1, 12, &mut out);
+        assert!(out.is_empty(), "non-pulse wave 0x{wave:02X} must not generate PT table candidates");
+    }
+
+    // Pulse waveform with pt_len == 0 emits valid 2-4 row PT burst/loop candidates (no 0x00 stall, no 0xFF).
+    let mut g_pulse = SidGenome {
+        ad: 0x08,
+        sr: 0xB6,
+        firstwave: 0x09,
+        wt_len: 1,
+        wt_loop: -1,
+        pt_init: 0x0400,
+        ..Default::default()
+    };
+    g_pulse.wt_wave[0] = 0x41;
+    let mut burst_cands = Vec::new();
+    super::search_1v::push_coord_pt_table_cands(&g_pulse, 1, 12, &mut burst_cands);
+    assert!(!burst_cands.is_empty());
+    for (_, c) in &burst_cands {
+        assert!((2..=4).contains(&c.pt_len));
+        for &bl in &c.pt_l[..(c.pt_len as usize)] {
+            assert_ne!(bl, 0x00, "PT row must never stall with 0x00");
+            assert_ne!(bl, 0xFF, "PT row must never embed premature 0xFF terminator");
+        }
+    }
+
+    // Synthetic dynamic PW burst target: narrow start jumping sharply to wide PW.
+    let sr = 24000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let mut target_g = g_pulse;
+    target_g.pt_len = 4;
+    target_g.pt_loop = 0;
+    target_g.pt_l[..4].copy_from_slice(&[0x82, 0x04, 0x87, 0x04]);
+    target_g.pt_r[..4].copy_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+    let sample = NoteSample {
+        midi_pitch: 60,
+        gate_sec: 0.30,
+        velocity_dyn: 1.0,
+    };
+    let (target_wav, target_ep, target_rp) = super::eval::render_cross_sid_mix_exact_with_peak(
+        &[(&target_g, None, 0.0, 15)],
+        &sample,
+        &renderer,
+        false,
+        None,
+    );
+    let ref_feat = compute_audio_features_with_peak(
+        &target_wav,
+        sr,
+        60,
+        Some(0.30),
+        target_ep,
+        Some(target_rp),
+        RESID_PATCH_FLAG_IS_REF,
+    );
+    let samples = [sample];
+    let ref_feats = [ref_feat];
+    let opts = SearchOptions::default();
+
+    let mut eval_cache = HashMap::new();
+    let init_loss = eval_single_genome_ms_ex(
+        &g_pulse,
+        &samples,
+        &ref_feats,
+        None,
+        1,
+        1,
+        0.0,
+        &renderer,
+        false,
+        false,
+    );
+    eval_cache.insert(genome_cache_key(&g_pulse, 1, 1), init_loss);
+    let (best_loss, best_g) = super::search_1v::coordinate_descent_polish(
+        g_pulse,
+        init_loss,
+        &mut eval_cache,
+        &samples,
+        &ref_feats,
+        None,
+        1,
+        1,
+        0.0,
+        &renderer,
+        &opts,
+        false,
+    );
+    assert!(
+        best_loss < init_loss,
+        "coord polish must improve dynamic PW burst loss (init={init_loss}, best={best_loss})"
+    );
+    assert!(
+        best_g.pt_len > 0,
+        "coord polish must unlock multi-row PT (pt_len={})",
+        best_g.pt_len
+    );
+}

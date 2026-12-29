@@ -128,15 +128,17 @@ pub unsafe extern "C" fn chipforge_optimize_drum_2sid_ex(
 }
 
 /// Unified single-call drum optimizer solving all requested tiers (`Dry 1V`, `Filtered 1V`,
-/// `Cross-SID 2V`, `Same-Chip 2V`, and `Cross-SID 3V`) without duplicate `ref_feat` extraction
-/// or redundant Stage 1-6 1V re-optimizations. Returns `0` on success, `-1` on invalid args.
+/// `Cross-SID 2V`, `Same-Chip 2V`, `Same-Chip 3V`, and `Cross-SID 3V`) without duplicate
+/// `ref_feat` extraction or redundant Stage 1-6 1V re-optimizations. Returns `0` on success,
+/// `-1` on invalid args.
 ///
 /// # Safety
 ///
 /// - `ref_wav` must be valid for reading `ref_len` `f32` elements.
 /// - `seed_genome`, if non-null, must be aligned and valid for reading one `SidGenome`.
 /// - Any non-null output pointer (`out_dry_genome`, `out_dry_loss`, `out_2sid_res`,
-///   `out_same_chip_res`, `out_3sid_res`) must be aligned and valid for writing one value.
+///   `out_same_chip_res`, `out_same_chip_3v_res`, `out_3sid_res`) must be aligned and valid
+///   for writing one value.
 #[no_mangle]
 pub unsafe extern "C" fn chipforge_optimize_drum_all_tiers_ex(
     ref_wav: *const f32,
@@ -149,13 +151,14 @@ pub unsafe extern "C" fn chipforge_optimize_drum_all_tiers_ex(
     iterations: u32,
     task_seed: u64,
     enable_cross_sid: u8,
-    enable_same_chip_2v: u8,
+    enable_same_chip_mv: u8,
     enable_3sid: u8,
     seed_genome: *const SidGenome,
     out_dry_genome: *mut SidGenome,
     out_dry_loss: *mut f32,
     out_2sid_res: *mut Drum2SidResult,
     out_same_chip_res: *mut Drum2SidResult,
+    out_same_chip_3v_res: *mut Drum3SidResult,
     out_3sid_res: *mut Drum3SidResult,
 ) -> i32 {
     ffi_guard(
@@ -165,7 +168,7 @@ pub unsafe extern "C" fn chipforge_optimize_drum_all_tiers_ex(
                 return -1;
             };
             let seed = ptr_ref_checked(seed_genome).copied().unwrap_or_default();
-            let (dry_g, dry_loss, res2, same_chip_res, res3) = optimize_drum_all_tiers_ex(
+            let all = optimize_drum_all_tiers_ex(
                 wav_slice,
                 gate_sec,
                 midi_pitch,
@@ -175,24 +178,27 @@ pub unsafe extern "C" fn chipforge_optimize_drum_all_tiers_ex(
                 iterations,
                 task_seed,
                 enable_cross_sid != 0,
-                enable_same_chip_2v != 0,
+                enable_same_chip_mv != 0,
                 enable_3sid != 0,
                 &seed,
             );
             if let Some(out_dg) = ptr_mut_checked(out_dry_genome) {
-                *out_dg = dry_g;
+                *out_dg = all.dry_genome;
             }
             if let Some(out_dl) = ptr_mut_checked(out_dry_loss) {
-                *out_dl = dry_loss;
+                *out_dl = all.dry_loss;
             }
             if let Some(out_r2) = ptr_mut_checked(out_2sid_res) {
-                *out_r2 = res2;
+                *out_r2 = all.cross_2v;
             }
             if let Some(out_sc) = ptr_mut_checked(out_same_chip_res) {
-                *out_sc = same_chip_res;
+                *out_sc = all.same_chip_2v;
+            }
+            if let Some(out_sc3) = ptr_mut_checked(out_same_chip_3v_res) {
+                *out_sc3 = all.same_chip_3v;
             }
             if let Some(out_r3) = ptr_mut_checked(out_3sid_res) {
-                *out_r3 = res3;
+                *out_r3 = all.cross_3v;
             }
             0
         }),

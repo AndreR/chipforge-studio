@@ -1942,7 +1942,7 @@ fn push_pair_r_cands(best_g: &SidGenome, ms: i32, out: &mut Vec<SidGenome>) {
     }
 }
 
-fn push_pair_rm_cands(best_g: &SidGenome, check_all_rows: bool, out: &mut Vec<SidGenome>) {
+fn push_pair_rm_cands(best_g: &SidGenome, check_all_rows: bool, ms: i32, out: &mut Vec<SidGenome>) {
     let has_rm = if check_all_rows {
         genome_has_mod_bits(best_g)
     } else {
@@ -1957,6 +1957,25 @@ fn push_pair_rm_cands(best_g: &SidGenome, check_all_rows: bool, out: &mut Vec<Si
             (c.ring_mod_ratio * 2.0f32.powf((cstep as f32) / 60.0)).clamp(0.35, 6.0);
         out.push(c);
     }
+    if best_g.mod_sweep_ticks > 0 && best_g.mod_ratio_end > 0.01 {
+        for &end_mult in &[0.75f32, 0.90, 1.10, 1.33] {
+            let mut c = *best_g;
+            c.mod_ratio_end = (best_g.mod_ratio_end * end_mult).clamp(0.35, 6.0);
+            out.push(c);
+        }
+        let mut c_off = *best_g;
+        c_off.mod_ratio_end = 0.0;
+        c_off.mod_sweep_ticks = 0;
+        out.push(c_off);
+    } else {
+        let ms_scale = if ms == 0 { 0.5f64 } else { ms.max(1) as f64 };
+        for &(end_mult, ticks) in &[(0.75f32, 10u8), (1.33f32, 10u8)] {
+            let mut c = *best_g;
+            c.mod_ratio_end = (best_g.ring_mod_ratio * end_mult).clamp(0.35, 6.0);
+            c.mod_sweep_ticks = ((ticks as f64 * ms_scale).round() as i32).clamp(2, 64) as u8;
+            out.push(c);
+        }
+    }
     if !check_all_rows || (best_g.wt_wave[0] < 0xF0 && (best_g.wt_wave[0] & 0x06) != 0) {
         for &n_off in &[0x00u8, 0x0C] {
             if n_off != best_g.wt_note[0] {
@@ -1969,12 +1988,21 @@ fn push_pair_rm_cands(best_g: &SidGenome, check_all_rows: bool, out: &mut Vec<Si
 }
 
 fn push_pair_pw_cands(best_g: &SidGenome, deltas: &[i32], out: &mut Vec<SidGenome>) {
+    if best_g.pt_len > 0 {
+        return;
+    }
     for &dp in deltas {
         let mut c = *best_g;
         c.pt_init = ((c.pt_init as i32) + dp).clamp(0x0040, 0x0FC0) as u16;
         sanitize_pulsetable(&mut c);
         out.push(c);
     }
+}
+
+fn push_pair_pt_table_cands(best_g: &SidGenome, ms: i32, out: &mut Vec<SidGenome>) {
+    let mut tagged = Vec::new();
+    super::search_1v::push_coord_pt_table_cands(best_g, ms, 0, &mut tagged);
+    out.extend(tagged.into_iter().map(|(_, c)| c));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2080,9 +2108,10 @@ pub(super) fn polish_filtered_pair(
             let mut g_buf = Vec::with_capacity(64);
             push_pair_ad_s_cands(&best_g, ms, &mut g_buf);
             push_pair_r_cands(&best_g, ms, &mut g_buf);
-            push_pair_rm_cands(&best_g, true, &mut g_buf);
+            push_pair_rm_cands(&best_g, true, ms, &mut g_buf);
             if genome_uses_pulse(&best_g) {
                 push_pair_pw_cands(&best_g, &[-192, -96, -64, -32, -16, 16, 32, 64, 96, 192], &mut g_buf);
+                push_pair_pt_table_cands(&best_g, ms, &mut g_buf);
             }
 
             let mut all_pairs: Vec<(SidGenome, FilterSpec)> =
@@ -2275,15 +2304,20 @@ pub(super) fn polish_filtered_pair(
     eval_g_cands(r_cands, &best_f, &mut best_g, &mut best_l, gf_cache);
 
     let mut rm_cands = Vec::new();
-    push_pair_rm_cands(&best_g, false, &mut rm_cands);
+    push_pair_rm_cands(&best_g, true, ms, &mut rm_cands);
     eval_g_cands(rm_cands, &best_f, &mut best_g, &mut best_l, gf_cache);
 
     if genome_uses_pulse(&best_g) {
-        for step in [96i32, 32] {
-            let mut pw_cands = Vec::with_capacity(4);
-            push_pair_pw_cands(&best_g, &[-2 * step, -step, step, 2 * step], &mut pw_cands);
-            eval_g_cands(pw_cands, &best_f, &mut best_g, &mut best_l, gf_cache);
+        if best_g.pt_len == 0 {
+            for step in [96i32, 32] {
+                let mut pw_cands = Vec::with_capacity(4);
+                push_pair_pw_cands(&best_g, &[-2 * step, -step, step, 2 * step], &mut pw_cands);
+                eval_g_cands(pw_cands, &best_f, &mut best_g, &mut best_l, gf_cache);
+            }
         }
+        let mut pt_cands = Vec::new();
+        push_pair_pt_table_cands(&best_g, ms, &mut pt_cands);
+        eval_g_cands(pt_cands, &best_f, &mut best_g, &mut best_l, gf_cache);
     }
 
     let (kt_f, kt_l) = sweep_filter_keytrack(

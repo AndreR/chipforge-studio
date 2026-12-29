@@ -1,4 +1,5 @@
 use super::seeds::clamp_cmd_setsr_invariant;
+use super::variants::genome_has_mod_bits;
 use super::*;
 use crate::cuda_backend::{global_cuda_engine, GpuNoteJob};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -15,6 +16,54 @@ type PoolEntry = Arc<Mutex<Option<Arc<GreenfieldPool>>>>;
 
 static GREENFIELD_POOL_CACHE: OnceLock<Mutex<HashMap<PoolKey, PoolEntry>>> =
     OnceLock::new();
+
+#[inline]
+fn has_active_mod_sweep(g: &SidGenome) -> bool {
+    g.mod_sweep_ticks > 0 && g.mod_ratio_end > 0.01 && genome_has_mod_bits(g)
+}
+
+#[inline]
+fn sample_mod_sweep(rng: &mut SmallRng, g: &mut SidGenome, max_r: f32, multispeed: i32) {
+    const MULTS: [f32; 6] = [0.50, 0.67, 0.75, 1.33, 1.50, 2.00];
+    let ms_scale = if multispeed == 0 { 0.5f64 } else { multispeed.max(1) as f64 };
+    let end_mult = MULTS[rng.random_range(0..MULTS.len())];
+    g.mod_ratio_end = (g.ring_mod_ratio * end_mult).clamp(0.35, max_r.max(0.35));
+    let base_ticks = rng.random_range(4i32..=20i32) as f64;
+    g.mod_sweep_ticks = ((base_ticks * ms_scale).round() as i32).clamp(2, 64) as u8;
+}
+
+#[inline]
+fn render_patch_features_cpu(
+    g: &SidGenome,
+    f: &FilterSpec,
+    anchor_pitch: i32,
+    gate_sec: f64,
+    total_sec: f64,
+    renderer: &FastGt2SidRenderer,
+) -> AudioFeatures {
+    let sample = NoteSample {
+        midi_pitch: anchor_pitch,
+        gate_sec: gate_sec as f32,
+        velocity_dyn: 1.0,
+    };
+    let f_opt = if f.filt_enabled != 0 { Some(f) } else { None };
+    let (wav, env_peak, raw_peak) = super::eval::render_cross_sid_mix_exact_with_peak(
+        &[(g, f_opt, 0.0, 15)],
+        &sample,
+        renderer,
+        false,
+        Some(total_sec),
+    );
+    compute_audio_features_with_peak(
+        &wav,
+        renderer.sr,
+        anchor_pitch,
+        Some(gate_sec),
+        env_peak,
+        Some(raw_peak),
+        RESID_PATCH_FLAG_IS_REF,
+    )
+}
 
 #[inline]
 fn erb_norm_to_power(v: f32) -> f32 {
@@ -138,6 +187,9 @@ fn sample_wildcard_patch(
     if has_mod {
         let max_r = (3848.0 / f_anchor_hz.max(40.0)).clamp(0.35, 5.5);
         g.ring_mod_ratio = rng.random_range(0.35f32..=max_r);
+        if rng.random_bool(0.35) {
+            sample_mod_sweep(rng, &mut g, max_r, multispeed);
+        }
     }
 
     let att = rng.random_range(0u8..=13u8);
@@ -482,6 +534,9 @@ fn sample_pool_patch(
             let max_r = (3848.0 / f_anchor_hz.max(40.0)).min(10.0);
             let base = RATIOS[rng.random_range(0..RATIOS.len())];
             g.ring_mod_ratio = (base * rng.random_range(0.97f32..1.03f32)).clamp(0.35, max_r);
+            if rng.random_bool(0.30) {
+                sample_mod_sweep(rng, &mut g, max_r, multispeed);
+            }
         }
 
         let is_perc = rng.random_bool(0.32);
@@ -597,10 +652,17 @@ fn render_pool_patches(
     let spf = ((renderer.sr as f64 / renderer.eff_fps).round() as usize).max(16);
     let n_out = n_frames * spf;
     if let Some(cuda) = global_cuda_engine() {
+        // Route dynamic RM/Sync ratio-sweep patches to exact CPU rendering because
+        // `GpuNoteJob` / `resid_fp_batch.cu` only accept a static scalar `ring_mod_ratio`.
+        let mut gpu_indices: Vec<usize> = Vec::with_capacity(patches.len());
+        let mut cpu_indices: Vec<usize> = Vec::new();
         let mut jobs = Vec::with_capacity(patches.len());
-        let pitches = vec![anchor_pitch; patches.len()];
-        let gates = vec![Some(gate_sec); patches.len()];
-        for (g, f) in patches {
+        for (idx, (g, f)) in patches.iter().enumerate() {
+            if has_active_mod_sweep(g) {
+                cpu_indices.push(idx);
+                continue;
+            }
+            gpu_indices.push(idx);
             let vf = renderer.build_voice_frames_ex(
                 g,
                 anchor_pitch,
@@ -634,48 +696,49 @@ fn render_pool_patches(
                 ring_mod_ratio: g.ring_mod_ratio,
             });
         }
-        cuda.render_fused_features_batch(
-            &jobs,
-            &pitches,
-            &gates,
-            None,
-            crate::cuda_backend::FusedBatchConfig {
-                sample_rate: renderer.sr,
-                is_6581: renderer.is_6581,
-                aa_decimation: false,
-                n_frames,
-                samples_per_frame: spf,
-                n_out_samples: n_out,
-                peak_norm: true,
-            },
-        )
-        .ok()
+        let mut out: Vec<Option<AudioFeatures>> = vec![None; patches.len()];
+        if !jobs.is_empty() {
+            let pitches = vec![anchor_pitch; jobs.len()];
+            let gates = vec![Some(gate_sec); jobs.len()];
+            let gpu_feats = cuda
+                .render_fused_features_batch(
+                    &jobs,
+                    &pitches,
+                    &gates,
+                    None,
+                    crate::cuda_backend::FusedBatchConfig {
+                        sample_rate: renderer.sr,
+                        is_6581: renderer.is_6581,
+                        aa_decimation: false,
+                        n_frames,
+                        samples_per_frame: spf,
+                        n_out_samples: n_out,
+                        peak_norm: true,
+                    },
+                )
+                .ok()?;
+            for (orig_idx, feat) in gpu_indices.into_iter().zip(gpu_feats) {
+                out[orig_idx] = Some(feat);
+            }
+        }
+        if !cpu_indices.is_empty() {
+            let cpu_feats: Vec<AudioFeatures> = cpu_indices
+                .par_iter()
+                .map(|&idx| {
+                    let (ref g, ref f) = patches[idx];
+                    render_patch_features_cpu(g, f, anchor_pitch, gate_sec, total_sec, renderer)
+                })
+                .collect();
+            for (orig_idx, feat) in cpu_indices.into_iter().zip(cpu_feats) {
+                out[orig_idx] = Some(feat);
+            }
+        }
+        out.into_iter().collect()
     } else {
-        let sample = NoteSample {
-            midi_pitch: anchor_pitch,
-            gate_sec: gate_sec as f32,
-            velocity_dyn: 1.0,
-        };
         let feats: Vec<AudioFeatures> = patches
             .par_iter()
             .map(|(g, f)| {
-                let f_opt = if f.filt_enabled != 0 { Some(f) } else { None };
-                let (wav, env_peak, raw_peak) = super::eval::render_cross_sid_mix_exact_with_peak(
-                    &[(g, f_opt, 0.0, 15)],
-                    &sample,
-                    renderer,
-                    false,
-                    Some(total_sec),
-                );
-                compute_audio_features_with_peak(
-                    &wav,
-                    renderer.sr,
-                    anchor_pitch,
-                    Some(gate_sec),
-                    env_peak,
-                    Some(raw_peak),
-                    RESID_PATCH_FLAG_IS_REF,
-                )
+                render_patch_features_cpu(g, f, anchor_pitch, gate_sec, total_sec, renderer)
             })
             .collect();
         Some(feats)
@@ -1295,12 +1358,24 @@ fn hash_patch_64(g: &SidGenome, f: &FilterSpec) -> u64 {
     mix(&mut h, g.pt_att_delta as u8);
     mix(&mut h, g.pt_lfo_ticks);
     mix(&mut h, g.pt_lfo_speed);
+    mix(&mut h, g.pt_len);
+    mix(&mut h, g.pt_loop as u8);
+    for i in 0..(g.pt_len as usize).min(16) {
+        mix(&mut h, g.pt_l[i]);
+        mix(&mut h, g.pt_r[i]);
+    }
     mix(&mut h, g.has_vib);
     mix(&mut h, g.vibdelay);
     mix(&mut h, g.vib_cmp);
     mix(&mut h, g.vib_shift);
     for b in g.ring_mod_ratio.to_bits().to_le_bytes() {
         mix(&mut h, b);
+    }
+    if genome_has_mod_bits(g) {
+        for b in g.mod_ratio_end.to_bits().to_le_bytes() {
+            mix(&mut h, b);
+        }
+        mix(&mut h, g.mod_sweep_ticks);
     }
     mix(&mut h, f.filt_enabled);
     if f.filt_enabled != 0 {
@@ -1347,10 +1422,15 @@ fn render_discover_features(
         return Some(Vec::new());
     }
     if let Some(cuda) = global_cuda_engine() {
-        let pitches = vec![anchor_pitch; patches.len()];
-        let gates = vec![Some(gate_sec); patches.len()];
+        let mut gpu_indices: Vec<usize> = Vec::with_capacity(patches.len());
+        let mut cpu_indices: Vec<usize> = Vec::new();
         let mut jobs = Vec::with_capacity(patches.len());
-        for (g, f) in patches {
+        for (idx, (g, f)) in patches.iter().enumerate() {
+            if has_active_mod_sweep(g) {
+                cpu_indices.push(idx);
+                continue;
+            }
+            gpu_indices.push(idx);
             let vf = renderer.build_voice_frames_ex(
                 g,
                 anchor_pitch,
@@ -1384,49 +1464,50 @@ fn render_discover_features(
                 ring_mod_ratio: g.ring_mod_ratio,
             });
         }
-        cuda.render_fused_features_batch(
-            &jobs,
-            &pitches,
-            &gates,
-            None,
-            crate::cuda_backend::FusedBatchConfig {
-                sample_rate: sr,
-                is_6581,
-                aa_decimation: false,
-                n_frames,
-                samples_per_frame: spf,
-                n_out_samples: n_out,
-                peak_norm: true,
-            },
-        )
-        .ok()
+        let mut out: Vec<Option<AudioFeatures>> = vec![None; patches.len()];
+        if !jobs.is_empty() {
+            let pitches = vec![anchor_pitch; jobs.len()];
+            let gates = vec![Some(gate_sec); jobs.len()];
+            let gpu_feats = cuda
+                .render_fused_features_batch(
+                    &jobs,
+                    &pitches,
+                    &gates,
+                    None,
+                    crate::cuda_backend::FusedBatchConfig {
+                        sample_rate: sr,
+                        is_6581,
+                        aa_decimation: false,
+                        n_frames,
+                        samples_per_frame: spf,
+                        n_out_samples: n_out,
+                        peak_norm: true,
+                    },
+                )
+                .ok()?;
+            for (orig_idx, feat) in gpu_indices.into_iter().zip(gpu_feats) {
+                out[orig_idx] = Some(feat);
+            }
+        }
+        if !cpu_indices.is_empty() {
+            let cpu_feats: Vec<AudioFeatures> = cpu_indices
+                .par_iter()
+                .map(|&idx| {
+                    let (ref g, ref f) = patches[idx];
+                    render_patch_features_cpu(g, f, anchor_pitch, gate_sec, total_sec, renderer)
+                })
+                .collect();
+            for (orig_idx, feat) in cpu_indices.into_iter().zip(cpu_feats) {
+                out[orig_idx] = Some(feat);
+            }
+        }
+        out.into_iter().collect()
     } else {
-        let sample = NoteSample {
-            midi_pitch: anchor_pitch,
-            gate_sec: gate_sec as f32,
-            velocity_dyn: 1.0,
-        };
         Some(
             patches
                 .par_iter()
                 .map(|(g, f)| {
-                    let f_opt = if f.filt_enabled != 0 { Some(f) } else { None };
-                    let (wav, env_peak, raw_peak) = super::eval::render_cross_sid_mix_exact_with_peak(
-                        &[(g, f_opt, 0.0, 15)],
-                        &sample,
-                        renderer,
-                        false,
-                        Some(total_sec),
-                    );
-                    compute_audio_features_with_peak(
-                        &wav,
-                        sr,
-                        anchor_pitch,
-                        Some(gate_sec),
-                        env_peak,
-                        Some(raw_peak),
-                        RESID_PATCH_FLAG_IS_REF,
-                    )
+                    render_patch_features_cpu(g, f, anchor_pitch, gate_sec, total_sec, renderer)
                 })
                 .collect(),
         )
@@ -1483,7 +1564,7 @@ fn mutate_discover_winner(
 ) -> (SidGenome, FilterSpec) {
     let mut g = *base_g;
     let mut f = *base_f;
-    let mut axes: [u8; 4] = [2, 0, 0, 0];
+    let mut axes: [u8; 5] = [2, 0, 0, 0, 0];
     let mut n_axes = 1usize; // axis 2: ad/sr attack/sustain ±1
     if f.filt_enabled != 0 {
         axes[n_axes] = 0; // filt_cutoff ±12
@@ -1493,6 +1574,10 @@ fn mutate_discover_winner(
     }
     if g.has_vib != 0 {
         axes[n_axes] = 3; // scaled vibrato
+        n_axes += 1;
+    }
+    if genome_has_mod_bits(&g) {
+        axes[n_axes] = 4; // dynamic RM/Sync ratio sweep
         n_axes += 1;
     }
     let axis = axes[(mut_idx + rng.random_range(0..n_axes)) % n_axes];
@@ -1529,6 +1614,20 @@ fn mutate_discover_winner(
             }
             enforce_nohr_noise_invariant(&mut g, multispeed);
             clamp_cmd_setsr_invariant(&mut g);
+        }
+        4 => {
+            if g.mod_sweep_ticks > 0 && g.mod_ratio_end > 0.01 && rng.random_bool(0.20) {
+                g.mod_ratio_end = 0.0;
+                g.mod_sweep_ticks = 0;
+            } else if g.mod_sweep_ticks > 0 && g.mod_ratio_end > 0.01 {
+                let end_mult = rng.random_range(0.80f32..=1.25f32);
+                g.mod_ratio_end = (g.mod_ratio_end * end_mult).clamp(0.35, 10.0);
+                let ms_scale = if multispeed == 0 { 0.5f64 } else { multispeed.max(1) as f64 };
+                let dt = (rng.random_range(-4i32..=4i32) as f64 * ms_scale).round() as i32;
+                g.mod_sweep_ticks = ((g.mod_sweep_ticks as i32) + dt).clamp(2, 64) as u8;
+            } else {
+                sample_mod_sweep(rng, &mut g, 6.0, multispeed);
+            }
         }
         _ => {
             let ms_scale = multispeed.max(1);
@@ -2372,4 +2471,71 @@ pub fn discover_greenfield_2v3v_batch(
     all_hits.sort_by(|a, b| a.score.total_cmp(&b.score));
     all_hits.truncate(max_hits);
     all_hits
+}
+
+#[cfg(test)]
+mod mod_sweep_tests {
+    use super::*;
+
+    #[test]
+    fn mod_sweep_hash_and_render_distinguish_static_vs_swept_ringmod() {
+        let mut g_static = SidGenome {
+            ad: 0x08,
+            sr: 0x66,
+            firstwave: 0x09,
+            wt_len: 1,
+            wt_loop: -1,
+            ring_mod_ratio: 2.0,
+            mod_ratio_end: 0.0,
+            mod_sweep_ticks: 0,
+            ..Default::default()
+        };
+        g_static.wt_wave[0] = 0x15; // Triangle + RingMod
+        let mut g_swept = g_static;
+        g_swept.mod_ratio_end = 0.75;
+        g_swept.mod_sweep_ticks = 10;
+
+        let f = FilterSpec::default();
+        assert!(!has_active_mod_sweep(&g_static));
+        assert!(has_active_mod_sweep(&g_swept));
+        assert_ne!(hash_patch_64(&g_static, &f), hash_patch_64(&g_swept, &f));
+
+        // Non-RM/Sync patches must never trigger CPU sweep routing
+        let mut g_tri = g_swept;
+        g_tri.wt_wave[0] = 0x11;
+        assert!(!has_active_mod_sweep(&g_tri));
+
+        let sr = 24000u32;
+        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let gate_sec = 0.25;
+        let total_sec = 0.40;
+        let n_frames = ((total_sec * renderer.eff_fps).round() as usize).max(6);
+        let spf = renderer.samples_per_frame;
+        let n_out = n_frames * spf;
+        let feats = render_discover_features(
+            &[(g_static, f), (g_swept, f)],
+            60,
+            gate_sec,
+            total_sec,
+            sr,
+            false,
+            &renderer,
+            n_frames,
+            spf,
+            n_out,
+        )
+        .expect("render_discover_features must succeed");
+        assert_eq!(feats.len(), 2);
+        let sig0 = pack_erb_sig444(&feats[0]);
+        let sig1 = pack_erb_sig444(&feats[1]);
+        let max_erb_diff = sig0[..384]
+            .iter()
+            .zip(sig1[..384].iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_erb_diff > 0.02,
+            "swept RingMod must render differently from static RingMod (max_erb_diff={max_erb_diff})"
+        );
+    }
 }

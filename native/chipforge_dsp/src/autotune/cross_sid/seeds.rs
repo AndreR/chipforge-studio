@@ -650,6 +650,26 @@ pub(super) fn build_analytical_2band_seed(
         });
     }
 
+    // Dynamic signal-driven filter-envelope / ft_len sweep candidates from spectral centroid slope
+    let dyn_sweeps_2b = build_signal_filter_sweep_specs(ref_feats, samples, multispeed, renderer.is_6581, 0x90, 4);
+    for f_dyn in dyn_sweeps_2b {
+        chip1_cands.push(CrossSidLayerSpec {
+            genome: make_clean_cross_genome_synced(
+                sweep_ad,
+                sweep_sr,
+                base_g1.gatetimer,
+                base_pt,
+                0x21,
+                0x00,
+                multispeed,
+                base_g1,
+            ),
+            filter: f_dyn,
+            detune_cents: 5.0,
+            vol: 9,
+        });
+    }
+
     let mut pairs = Vec::with_capacity(chip0_cands.len() * chip1_cands.len());
     for i0 in 0..chip0_cands.len() {
         for i1 in 0..chip1_cands.len() {
@@ -955,6 +975,26 @@ pub(super) fn build_analytical_3band_seed(
     };
     if layer_pitch_in_gt2_range(min_seed_p, max_seed_p, b2b_tierce.detune_cents, &b2b_tierce.genome) {
         chip2_cands.push(b2b_tierce);
+    }
+
+    // Dynamic signal-driven filter-envelope / ft_len sweep candidates from spectral centroid slope
+    let dyn_sweeps_3b = build_signal_filter_sweep_specs(ref_feats, samples, multispeed, renderer.is_6581, 0x90, 4);
+    for f_dyn in dyn_sweeps_3b {
+        chip2_cands.push(CrossSidLayerSpec {
+            genome: make_clean_cross_genome_synced(
+                sweep_ad,
+                sweep_sr,
+                base_g1.gatetimer,
+                base_pt,
+                0x21,
+                0x00,
+                multispeed,
+                base_g1,
+            ),
+            filter: f_dyn,
+            detune_cents: -5.0,
+            vol: 8,
+        });
     }
 
     let mut triplets = Vec::with_capacity(chip0_cands.len() * chip1_cands.len() * chip2_cands.len());
@@ -1358,5 +1398,460 @@ pub(super) fn build_sf2_inharmonic_peak_seeds(
         }
     }
 
+    // Dual-pitch / inharmonic peak pair seeding directly from reference FFT peaks (no RingMod/Sync bits)
+    if let Some(dp) = extract_top2_non_octave_peaks(ref_feats, samples, sr) {
+        const VOLS_LO: &[u8] = &[2, 4, 6];
+        const VOLS_MID: &[u8] = &[5, 8, 11];
+        const VOLS_HI: &[u8] = &[9, 12, 15];
+        let cand_vols: &'static [u8] = if dp.d418_vol <= 5 {
+            VOLS_LO
+        } else if dp.d418_vol <= 10 {
+            VOLS_MID
+        } else {
+            VOLS_HI
+        };
+        let (eff_ad_dp, eff_sr_dp) = effective_adsr(base_g1);
+        let (dp_ad, dp_sr) = if dp.is_percussive_decay {
+            (0x03u8, 0x06u8)
+        } else {
+            (eff_ad_dp, eff_sr_dp)
+        };
+        let push_peak_group = |out_v: &mut Vec<CrossSidCandGroup>,
+                               st_f: f64,
+                               fc_hz: f64,
+                               ad_b: u8,
+                               sr_b: u8,
+                               vols: &'static [u8],
+                               is_carrier: bool| {
+            let st_r = st_f.round() as i32;
+            let det = ((st_f - st_r as f64) * 100.0).clamp(-35.0, 35.0) as f32;
+            let (wt_n, det_total) = if st_r < 0 {
+                let octs = (-st_r + 11) / 12;
+                let rem = (st_r + octs * 12).clamp(0, 11) as u8;
+                (rem, -1200.0 * (octs as f32) + det)
+            } else {
+                (st_r.clamp(0, 95) as u8, det)
+            };
+            let det_st = (det_total / 100.0).round() as i32;
+            if (min_ref_p + det_st) < 12 || (max_ref_p + det_st + (wt_n as i32)) > 107 {
+                return;
+            }
+            let peak_cut = hz_to_gt2_cutoff_byte(fc_hz.clamp(40.0, 10000.0) as f32, is_6581);
+            let mut flts = Vec::with_capacity(6);
+            if is_carrier {
+                flts.push(FilterSpec::default());
+                flts.push(make_cross_filter(0x90, ((peak_cut as i32) + 12).clamp(0x14, 0xE8) as u8, 2));
+            } else {
+                for &dc in &[-6i32, 0, 6] {
+                    let c = ((peak_cut as i32) + dc).clamp(0x14, 0xE8) as u8;
+                    flts.push(make_cross_filter(0xA0, c, 9));
+                }
+                flts.push(make_cross_filter(0xC0, peak_cut, 6));
+            }
+            let waves: &[u8] = if is_carrier { &[0x11] } else { &[0x11, 0x41] };
+            for &w in waves {
+                out_v.push(CrossSidCandGroup {
+                    genome: make_clean_cross_genome_synced(
+                        ad_b,
+                        sr_b,
+                        base_g1.gatetimer,
+                        base_pt,
+                        w,
+                        wt_n,
+                        ms,
+                        base_g1,
+                    ),
+                    detune_cents: det_total,
+                    role: 4,
+                    filters: flts.clone(),
+                    cand_vols: vols,
+                });
+            }
+        };
+        if dp.f1_st.abs() >= 1.5 {
+            push_peak_group(&mut out, dp.f1_st, dp.f1_hz, eff_ad_dp, eff_sr_dp, VOLS_HI, true);
+        }
+        push_peak_group(&mut out, dp.f2_st, dp.f2_hz, dp_ad, dp_sr, cand_vols, false);
+    }
+
     out
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DualPeakProfile {
+    f1_st: f64,
+    f1_hz: f64,
+    f2_st: f64,
+    f2_hz: f64,
+    #[allow(dead_code)]
+    amp_ratio: f64,
+    d418_vol: u8,
+    is_percussive_decay: bool,
+}
+
+/// Extracts the top-2 distinct non-octave / non-low-harmonic prominent peaks `(f1, f2)`
+/// directly from the native 48-bin log-frequency `sust_fine_spec` grid (zero sparse-rebinning artifacts!)
+/// plus relative `$D418` volume ratio and decay character.
+fn extract_top2_non_octave_peaks(
+    ref_feats: &[AudioFeatures],
+    samples: &[NoteSample],
+    sr: u32,
+) -> Option<DualPeakProfile> {
+    let n = ref_feats.len().min(samples.len());
+    if n == 0 || sr < 8000 {
+        return None;
+    }
+    let fine_lo = 60.0f64;
+    let fine_hi = (sr as f64 * 0.45).max(fine_lo * 2.0);
+    let fine_log_span = (fine_hi / fine_lo).ln().max(1e-6);
+
+    // Average normalized linear power in the native 48-bin log grid relative to each sample's f0
+    let mut bin_pow = [0.0f64; 48];
+    let mut f0_log_sum = 0.0f64;
+    let mut tot_w = 0.0f64;
+    let mut erb_early = [0.0f64; 24];
+    let mut erb_late = [0.0f64; 24];
+
+    for i in 0..n {
+        let rf = &ref_feats[i];
+        let s = &samples[i];
+        let f0 = 440.0f64 * 2.0f64.powf((s.midi_pitch as f64 - 69.0) / 12.0);
+        if !f0.is_finite() || f0 < 20.0 {
+            continue;
+        }
+        let dur_w = (s.gate_sec as f64).clamp(0.15, 2.0);
+        tot_w += dur_w;
+        f0_log_sum += dur_w * f0.ln();
+        for b in 0..24usize {
+            erb_early[b] += (rf.sust_erb_early[b].max(0.0) as f64) * dur_w;
+            erb_late[b] += (rf.sust_erb_late[b].max(0.0) as f64) * dur_w;
+        }
+        for (bi, &v_f32) in rf.sust_fine_spec.iter().enumerate() {
+            let v = v_f32 as f64;
+            if v <= 0.04 {
+                continue;
+            }
+            bin_pow[bi] += dur_w * 10.0f64.powf((v - 1.0) * 5.0);
+        }
+    }
+    if tot_w <= 1e-6 {
+        return None;
+    }
+    let f0_ref = (f0_log_sum / tot_w).exp();
+    for p in &mut bin_pow {
+        *p /= tot_w;
+    }
+
+    // Find true local maxima directly on the 48-bin spectrum (with parabolic log-frequency interpolation)
+    let mut peaks: Vec<(usize, f64, f64, f64)> = Vec::new(); // (bin, peak_pow, st, hz)
+    for bi in 0..48usize {
+        let p = bin_pow[bi];
+        if p <= 1e-4 {
+            continue;
+        }
+        let left_ok = bi == 0 || p >= bin_pow[bi - 1];
+        let right_ok = bi == 47 || p >= bin_pow[bi + 1];
+        if !left_ok || !right_ok {
+            continue;
+        }
+        let delta = if bi > 0 && bi < 47 {
+            let l0 = (bin_pow[bi - 1].max(1e-12)).ln();
+            let l1 = p.max(1e-12).ln();
+            let l2 = (bin_pow[bi + 1].max(1e-12)).ln();
+            let denom = l0 - 2.0 * l1 + l2;
+            if denom.abs() > 1e-6 {
+                (0.5 * (l0 - l2) / denom).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let hz = (fine_lo * (fine_log_span * ((bi as f64 + 0.5 + delta) / 48.0)).exp())
+            .clamp(40.0, fine_hi);
+        let st = 12.0 * (hz / f0_ref).log2();
+        if (-48.0..=60.0).contains(&st) {
+            peaks.push((bi, p, st, hz));
+        }
+    }
+    if peaks.len() < 2 {
+        return None;
+    }
+    peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let (bi1, p1, st1, hz1) = peaks[0];
+    let mut best_p2: Option<(f64, f64, f64)> = None;
+    for &(bi2, p2, st2, hz2) in &peaks[1..] {
+        let dist = (st2 - st1).abs();
+        if dist < 2.5 || bi1.abs_diff(bi2) < 2 {
+            continue;
+        }
+        // Require a real spectral valley (>= 3.5 dB dip) between the two peaks
+        let lo = bi1.min(bi2) + 1;
+        let hi = bi1.max(bi2);
+        let min_valley = bin_pow[lo..hi].iter().copied().fold(f64::INFINITY, f64::min);
+        if min_valley > p2 * 0.45 {
+            continue;
+        }
+        // Reject exact octaves (mod 12 near 0 or 12).
+        let oct_mod = dist.rem_euclid(12.0);
+        if !(1.5..=10.5).contains(&oct_mod) {
+            continue;
+        }
+        // Reject pure low integer harmonic ratios (2x, 3x, 4x, 5x within +/-35 cents)
+        let ratio = (hz2 / hz1).max(hz1 / hz2);
+        let is_low_harm = [2.0f64, 3.0, 4.0, 5.0]
+            .iter()
+            .any(|&h| (1200.0 * (ratio / h).log2()).abs() < 35.0);
+        if is_low_harm {
+            continue;
+        }
+        let amp_ratio = (p2 / p1).sqrt();
+        if amp_ratio >= 0.20 {
+            best_p2 = Some((p2, st2, hz2));
+            break;
+        }
+    }
+
+    let (p2, st2, hz2) = best_p2?;
+    let amp_ratio = (p2 / p1).sqrt().clamp(0.0, 1.0);
+    let d418_vol = (15.0 * amp_ratio).round().clamp(3.0, 15.0) as u8;
+
+    // Estimate whether the secondary peak decays faster than sustain (percussive bell partial).
+    let edges = &crate::sid_model::ERB_BAND_EDGES;
+    let mut f2_band = 0usize;
+    for b in 0..24usize {
+        if hz2 >= edges[b] && hz2 <= edges[b + 1] {
+            f2_band = b;
+            break;
+        }
+    }
+    let e_early = erb_early[f2_band] / tot_w;
+    let e_late = erb_late[f2_band] / tot_w;
+    let is_percussive_decay = e_early > 0.15 && e_late < e_early * 0.55;
+
+    Some(DualPeakProfile {
+        f1_st: st1,
+        f1_hz: hz1,
+        f2_st: st2,
+        f2_hz: hz2,
+        amp_ratio,
+        d418_vol,
+        is_percussive_decay,
+    })
+}
+
+/// Computes dynamic `filt_env_*` and 2-stage GT2 `ft_len` filter-sweep specs directly
+/// from the weighted spectral-centroid trajectory (`att_centroid` -> `early_centroid` -> `sust_centroid`),
+/// scaled physically by `ms_scale`.
+fn build_signal_filter_sweep_specs(
+    ref_feats: &[AudioFeatures],
+    samples: &[NoteSample],
+    multispeed: i32,
+    is_6581: bool,
+    mode: u8,
+    res: u8,
+) -> Vec<FilterSpec> {
+    let n = ref_feats.len().min(samples.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    let ms = multispeed.max(0);
+    let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+    let eff_fps = crate::sid_model::PAL_FPS * ms_scale;
+    let cut_floor: u8 = if is_6581 { 0x34 } else { 0x04 };
+
+    let mut att_hz_log_sum = 0.0f64;
+    let mut early_hz_log_sum = 0.0f64;
+    let mut sust_hz_log_sum = 0.0f64;
+    let mut drop_sum = 0.0f64;
+    let mut gate_sum = 0.0f64;
+    for i in 0..n {
+        let rf = &ref_feats[i];
+        let s = &samples[i];
+        let f0 = crate::sid_model::midi_pitch_to_hz(s.midi_pitch);
+        att_hz_log_sum += (f0 * 2.0f64.powf(rf.att_centroid.clamp(-1.0, 6.0) as f64)).ln();
+        early_hz_log_sum += (f0 * 2.0f64.powf(rf.early_centroid.clamp(-1.0, 6.0) as f64)).ln();
+        sust_hz_log_sum += (f0 * 2.0f64.powf(rf.sust_centroid.clamp(-1.0, 6.0) as f64)).ln();
+        drop_sum += rf.centroid_drop as f64;
+        gate_sum += (s.gate_sec as f64).max(0.08);
+    }
+    let inv_n = 1.0 / (n as f64);
+    let avg_drop = drop_sum * inv_n;
+    if avg_drop < 0.45 {
+        return Vec::new();
+    }
+    let att_hz = (att_hz_log_sum * inv_n).exp().clamp(80.0, 11000.0) as f32;
+    let early_hz = (early_hz_log_sum * inv_n).exp().clamp(70.0, 10500.0) as f32;
+    let sust_hz = (sust_hz_log_sum * inv_n).exp().clamp(60.0, 10000.0) as f32;
+    let cut_start = hz_to_gt2_cutoff_byte(att_hz, is_6581).clamp(cut_floor, 0xF8);
+    let cut_early = hz_to_gt2_cutoff_byte(early_hz, is_6581).clamp(cut_floor, 0xF8);
+    let cut_end = hz_to_gt2_cutoff_byte(sust_hz, is_6581).clamp(cut_floor, 0xF0);
+    if cut_start <= cut_end.saturating_add(8) {
+        return Vec::new();
+    }
+
+    let avg_gate_sec = gate_sum * inv_n;
+    let sweep_sec = (avg_gate_sec * 0.60).clamp(0.04, 0.80);
+    let ticks = (sweep_sec * eff_fps).round().clamp(2.0, 127.0) as u8;
+    let step_i = (((cut_end as i32) - (cut_start as i32)) / (ticks as i32)).clamp(-127, -1) as i8;
+
+    let mut out = Vec::with_capacity(2);
+    out.push(FilterSpec {
+        filt_enabled: 1,
+        filt_mode: mode,
+        filt_cutoff: cut_end,
+        filt_res: res & 0x0F,
+        filt_voice_mask: 0x07,
+        filt_env_start: cut_start,
+        filt_env_ticks: ticks,
+        filt_env_step: step_i,
+        ..FilterSpec::default()
+    });
+
+    // When the centroid drop is strongly two-stage (fast initial drop >= 55% of total),
+    // also emit a true GT2 `ft_len = 6` filter table with exact keytrack-safe `0x00` rows.
+    let drop_total = (cut_start as i32) - (cut_end as i32);
+    let drop_early = (cut_start as i32) - (cut_early as i32);
+    if drop_early >= 6 && drop_early * 100 >= drop_total * 55 && cut_early >= cut_end {
+        let t1 = ((sweep_sec * 0.30) * eff_fps).round().clamp(1.0, 64.0) as u8;
+        let t2 = ((sweep_sec * 0.70) * eff_fps).round().clamp(2.0, 96.0) as u8;
+        let s1 = (((cut_early as i32) - (cut_start as i32)) / (t1 as i32)).clamp(-127, -1) as i8;
+        let s2 = if cut_early > cut_end {
+            (((cut_end as i32) - (cut_early as i32)) / (t2 as i32)).clamp(-127, -1) as i8
+        } else {
+            0i8
+        };
+        let mut ft_l = [0u8; 16];
+        let mut ft_r = [0u8; 16];
+        ft_l[0] = 0x80 | (mode & 0x70);
+        ft_r[0] = ((res & 0x0F) << 4) | 0x07;
+        ft_l[1] = 0x00;
+        ft_r[1] = cut_start;
+        ft_l[2] = t1 & 0x7F;
+        ft_r[2] = s1 as u8;
+        ft_l[3] = t2 & 0x7F;
+        ft_r[3] = s2 as u8;
+        ft_l[4] = 0x00;
+        ft_r[4] = cut_end;
+        ft_l[5] = 0xFF;
+        ft_r[5] = 0x00;
+        out.push(FilterSpec {
+            filt_enabled: 1,
+            filt_mode: mode,
+            filt_cutoff: cut_end,
+            filt_res: res & 0x0F,
+            filt_voice_mask: 0x07,
+            ft_len: 6,
+            ft_loop: -1,
+            ft_l,
+            ft_r,
+            ..FilterSpec::default()
+        });
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod issue66_cross_sid_tests {
+    use super::*;
+    use crate::loss::compute_audio_features;
+    use std::f64::consts::TAU;
+
+    fn render_bell_dual_peak_wav(sr: u32, dur_sec: f64, f1: f64, f2: f64, amp2: f64) -> Vec<f32> {
+        let n = (sr as f64 * dur_sec).round() as usize;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = (i as f64) / (sr as f64);
+            let env1 = (-t / 0.45).exp();
+            let env2 = (-t / 0.28).exp();
+            let s = (TAU * f1 * t).sin() * env1 + amp2 * (TAU * f2 * t).sin() * env2;
+            out.push((s * 0.55) as f32);
+        }
+        out
+    }
+
+    fn render_steady_sine_wav(sr: u32, dur_sec: f64, f1: f64) -> Vec<f32> {
+        let n = (sr as f64 * dur_sec).round() as usize;
+        (0..n)
+            .map(|i| ((TAU * f1 * (i as f64) / (sr as f64)).sin() * 0.6) as f32)
+            .collect()
+    }
+
+    fn render_centroid_drop_wav(sr: u32, dur_sec: f64, f0: f64) -> Vec<f32> {
+        let n = (sr as f64 * dur_sec).round() as usize;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = (i as f64) / (sr as f64);
+            let bright = (-t / 0.05).exp();
+            let mut s = (TAU * f0 * t).sin();
+            for h in 2..=8 {
+                s += (bright.powf(0.6) / (h as f64)) * (TAU * (h as f64) * f0 * t).sin();
+            }
+            out.push((s * 0.45) as f32);
+        }
+        out
+    }
+
+    #[test]
+    fn test_dual_peak_inharmonic_detection_and_no_ringmod() {
+        let sr = 48_000u32;
+        let sample = [NoteSample { midi_pitch: 60, gate_sec: 0.45, velocity_dyn: 1.0 }];
+        // Non-octave inharmonic bell: C4 (261.63 Hz) + ~2.756x partial (~721 Hz) at 0.55 amplitude
+        let bell_wav = render_bell_dual_peak_wav(sr, 0.50, 261.63, 721.0, 0.55);
+        let bell_feat = compute_audio_features(&bell_wav, sr, 60, Some(0.45), 0.0);
+        let dp = extract_top2_non_octave_peaks(std::slice::from_ref(&bell_feat), &sample, sr)
+            .expect("non-octave dual-peak bell must trigger dual-peak profile");
+        assert!((dp.f2_hz - 721.0).abs() < 120.0 || (dp.f1_hz - 721.0).abs() < 120.0, "got {dp:?}");
+        assert!(dp.d418_vol >= 4 && dp.d418_vol <= 15);
+
+        // Verify cross_sid seeds never set RingMod (0x04) or Hard-Sync (0x02) bits
+        let mut zero_feat = bell_feat.clone();
+        zero_feat.sust_fine_spec = [0.0; 48];
+        let base_g1 = SidGenome::default();
+        let groups = build_sf2_inharmonic_peak_seeds(
+            &sample,
+            &[bell_feat],
+            &[zero_feat],
+            &base_g1,
+            2,
+            sr,
+            false,
+        );
+        assert!(!groups.is_empty());
+        for grp in &groups {
+            for &w in grp.genome.wt_wave.iter().take((grp.genome.wt_len as usize).min(16)) {
+                if (0x10..0xF0).contains(&w) {
+                    assert_eq!(w & 0x06, 0, "cross_sid seed must not set RM/Sync bits: {w:#04X}");
+                }
+            }
+        }
+
+        // Clean steady sine must NOT trigger dual-peak non-octave extraction
+        let sine_wav = render_steady_sine_wav(sr, 0.50, 261.63);
+        let sine_feat = compute_audio_features(&sine_wav, sr, 60, Some(0.45), 0.0);
+        assert!(extract_top2_non_octave_peaks(&[sine_feat], &sample, sr).is_none());
+    }
+
+    #[test]
+    fn test_signal_filter_sweep_and_ft_len_scaling() {
+        let sr = 48_000u32;
+        let sample = [NoteSample { midi_pitch: 60, gate_sec: 0.45, velocity_dyn: 1.0 }];
+
+        let drop_wav = render_centroid_drop_wav(sr, 0.50, 261.63);
+        let drop_feat = compute_audio_features(&drop_wav, sr, 60, Some(0.45), 0.0);
+        let sw_1x = build_signal_filter_sweep_specs(std::slice::from_ref(&drop_feat), &sample, 1, false, 0x90, 4);
+        let sw_4x = build_signal_filter_sweep_specs(&[drop_feat], &sample, 4, false, 0x90, 4);
+        assert!(!sw_1x.is_empty(), "downward centroid drop must emit dynamic filter sweep");
+        assert!(sw_1x[0].filt_env_ticks > 0 && sw_1x[0].filt_env_step < 0);
+        assert!(
+            sw_4x[0].filt_env_ticks >= sw_1x[0].filt_env_ticks * 2,
+            "4x tick count must scale proportionally vs 1x"
+        );
+
+        let sine_wav = render_steady_sine_wav(sr, 0.50, 261.63);
+        let sine_feat = compute_audio_features(&sine_wav, sr, 60, Some(0.45), 0.0);
+        assert!(build_signal_filter_sweep_specs(&[sine_feat], &sample, 1, false, 0x90, 4).is_empty());
+    }
 }

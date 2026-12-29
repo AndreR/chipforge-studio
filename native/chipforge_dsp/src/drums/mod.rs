@@ -50,6 +50,7 @@ use optimize_1v::optimize_drum_patch_core;
 pub use multi_layer::{
     eval_drum_cross_sid_loss, optimize_drum_all_tiers_ex, optimize_drum_cross_sid_2v,
     optimize_drum_cross_sid_3v, optimize_drum_cross_sid_3v_ex, optimize_drum_same_chip_2v,
+    optimize_drum_same_chip_3v, DrumAllTiersResult,
 };
 use multi_layer::render_drum_wav_for_gate;
 

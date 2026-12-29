@@ -147,37 +147,108 @@ pub(super) fn propose_joint_layer_mutation<const K: usize>(
             // Secondary Cross-SID layers allocate 1 voice on SID 2/3 (no dedicated Voice-3 modulator),
             // so keep secondary waveforms RingMod/Sync-free to match final export invariants.
             let waves = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x81];
-            let w = waves[rng.random_range(0..waves.len())];
-            let n_off = if w == 0x81 {
-                let n_opts = [0x00u8, 0x80 | 48, 0x80 | 58, 0x80 | 68];
-                n_opts[rng.random_range(0..n_opts.len())]
+            let ms_scale = if ms == 0 { 0.5f64 } else { ms.max(1) as f64 };
+            let wn = (cand.genome.wt_len as usize).min(16);
+            let mut first_active = 0usize;
+            while first_active + 1 < wn
+                && (cand.genome.wt_wave[first_active] == 0x00
+                    || (cand.genome.wt_wave[first_active] <= 0x0F
+                        && cand.genome.wt_note[first_active] == 0x80))
+            {
+                first_active += 1;
+            }
+            if wn > 1 && rng.random_bool(0.55) {
+                // Evolve existing multi-row WT in place (preserving leading delay rows).
+                let idx = rng.random_range(first_active..wn);
+                let wb = cand.genome.wt_wave[idx];
+                if (0x10..0xF0).contains(&wb) {
+                    if rng.random_bool(0.55) {
+                        let nw = waves[rng.random_range(0..waves.len())];
+                        cand.genome.wt_wave[idx] = nw;
+                        if nw == 0x81 && cand.genome.wt_note[idx] < 0x80 {
+                            cand.genome.wt_note[idx] = [0x80 | 48, 0x80 | 58, 0x80 | 68][rng.random_range(0..3)];
+                        } else if nw != 0x81 && cand.genome.wt_note[idx] >= 0x80 {
+                            cand.genome.wt_note[idx] = 0x00;
+                        }
+                    } else if (wb & 0x80) == 0 {
+                        let base_semis = (cand.detune_cents / 100.0).round() as i32;
+                        let n_opts = [0x00u8, 0x0C, 0x13, 0x18, 0x1C];
+                        let mut valid = [0x00u8; 5];
+                        let mut n_v = 0usize;
+                        for &no in &n_opts {
+                            if (max_pitch + base_semis + (no as i32)) <= 107 {
+                                valid[n_v] = no;
+                                n_v += 1;
+                            }
+                        }
+                        if n_v > 0 {
+                            cand.genome.wt_note[idx] = valid[rng.random_range(0..n_v)];
+                        }
+                    } else {
+                        cand.genome.wt_note[idx] = [0x00u8, 0x80 | 48, 0x80 | 58, 0x80 | 68][rng.random_range(0..4)];
+                    }
+                } else if (1..=0x0F).contains(&wb) && cand.genome.wt_note[idx] == 0x80 {
+                    cand.genome.wt_wave[idx] = ((rng.random_range(1u8..=6u8) as f64 * ms_scale).round() as i32).clamp(1, 0x0F) as u8;
+                } else if wb == 0xF6 {
+                    let s_low = rng.random_range(0u8..=8u8);
+                    let r_k = cand.genome.sr & 0x0F;
+                    cand.genome.wt_note[idx] = (s_low << 4) | r_k;
+                }
             } else {
-                let base_semis = (cand.detune_cents / 100.0).round() as i32;
-                let n_opts = [0x00u8, 0x0C, 0x13, 0x18, 0x1C];
-                let mut valid = [0x00u8; 5];
-                let mut n_v = 0usize;
-                for &no in &n_opts {
-                    if (max_pitch + base_semis + (no as i32)) <= 107 {
-                        valid[n_v] = no;
-                        n_v += 1;
+                let w = waves[rng.random_range(0..waves.len())];
+                let n_off = if w == 0x81 {
+                    let n_opts = [0x00u8, 0x80 | 48, 0x80 | 58, 0x80 | 68];
+                    n_opts[rng.random_range(0..n_opts.len())]
+                } else {
+                    let base_semis = (cand.detune_cents / 100.0).round() as i32;
+                    let n_opts = [0x00u8, 0x0C, 0x13, 0x18, 0x1C];
+                    let mut valid = [0x00u8; 5];
+                    let mut n_v = 0usize;
+                    for &no in &n_opts {
+                        if (max_pitch + base_semis + (no as i32)) <= 107 {
+                            valid[n_v] = no;
+                            n_v += 1;
+                        }
+                    }
+                    if n_v > 0 { valid[rng.random_range(0..n_v)] } else { 0x00u8 }
+                };
+                // Preserve any leading silent delay rows (0..3 frames) when replacing the active body.
+                let mut prefix: Vec<(u8, u8)> = (0..first_active)
+                    .map(|i| (cand.genome.wt_wave[i], cand.genome.wt_note[i]))
+                    .collect();
+                let d_ticks = ((rng.random_range(1u8..=3u8) as f64 * ms_scale).round() as i32).clamp(1, 0x0F) as u8;
+                match rng.random_range(0..10u8) {
+                    0 | 1 => {
+                        // Multi-row WT with 0xF6 decay knee on Layer 2/3
+                        let s_low = rng.random_range(0u8..=6u8);
+                        let r_k = cand.genome.sr & 0x0F;
+                        prefix.extend_from_slice(&[(w, n_off), (d_ticks, 0x80), (0xF6, (s_low << 4) | r_k)]);
+                    }
+                    2 => {
+                        // Noise transient attack -> sustained body wave
+                        let n_atk = [0x80 | 48, 0x80 | 58, 0x80 | 68][rng.random_range(0..3)];
+                        let body_w = waves[rng.random_range(0..7)];
+                        let body_n = if w == 0x81 { 0x00 } else { n_off };
+                        prefix.extend_from_slice(&[(0x81, n_atk), (body_w, body_n)]);
+                    }
+                    3 => {
+                        // Bright transient wave -> delay -> softer body wave
+                        let atk_w = waves[rng.random_range(0..7)];
+                        let atk_n = if w == 0x81 { 0x00 } else { n_off };
+                        prefix.extend_from_slice(&[(atk_w, atk_n), (d_ticks, 0x80), (w, n_off)]);
+                    }
+                    _ => {
+                        prefix.push((w, n_off));
                     }
                 }
-                if n_v > 0 { valid[rng.random_range(0..n_v)] } else { 0x00u8 }
-            };
-            if rng.random_bool(0.25) {
-                // Multi-row WT with 0xF6 decay knee on Layer 2/3
-                let s_low = rng.random_range(0u8..=6u8);
-                let r_k = cand.genome.sr & 0x0F;
-                set_wt_rows_with_loop(&mut cand.genome, &[(w, n_off), (2, 0x80), (0xF6, (s_low << 4) | r_k)], -1);
-            } else {
-                set_wt_rows_with_loop(&mut cand.genome, &[(w, n_off)], -1);
-            }
-            if w == 0x81 {
-                clear_vibrato(&mut cand.genome);
-            } else if cur_layers[0].genome.has_vib != 0
-                && orig.genome.has_vib == cur_layers[0].genome.has_vib
-            {
-                sync_vibrato_from_primary(&mut cand.genome, &cur_layers[0].genome);
+                set_wt_rows_with_loop(&mut cand.genome, &prefix, -1);
+                if w == 0x81 {
+                    clear_vibrato(&mut cand.genome);
+                } else if cur_layers[0].genome.has_vib != 0
+                    && orig.genome.has_vib == cur_layers[0].genome.has_vib
+                {
+                    sync_vibrato_from_primary(&mut cand.genome, &cur_layers[0].genome);
+                }
             }
         }
         sanitize_pulsetable(&mut cand.genome);

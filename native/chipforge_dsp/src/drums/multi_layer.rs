@@ -2539,6 +2539,844 @@ fn optimize_drum_same_chip_2v_with_feat(
     out
 }
 
+#[inline]
+pub(super) fn drum_genome_has_mod_bits(g: &SidGenome) -> bool {
+    if (0x10..0xF0).contains(&g.firstwave) && (g.firstwave & 0x06) != 0 {
+        return true;
+    }
+    let n = (g.wt_len as usize).min(16);
+    for i in 0..n {
+        let wb = g.wt_wave[i];
+        if (0x10..0xF0).contains(&wb) && (wb & 0x06) != 0 {
+            return true;
+        }
+        if wb == 0xF7 && (0x10..0xF0).contains(&g.wt_note[i]) && (g.wt_note[i] & 0x06) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Ensures at least one active waveform row carries RingMod (`0x04`) or HardSync (`0x02`).
+fn ensure_drum_mod_bit(g: &mut SidGenome, fallback_mod_bit: u8) {
+    if drum_genome_has_mod_bits(g) {
+        return;
+    }
+    let bit = if (fallback_mod_bit & 0x06) != 0 {
+        fallback_mod_bit & 0x06
+    } else {
+        0x04
+    };
+    let n = (g.wt_len as usize).min(16);
+    for wb in &mut g.wt_wave[..n] {
+        if (0x10..0xF0).contains(wb) && (*wb & 0xF0) != 0x80 {
+            *wb |= bit;
+            return;
+        }
+    }
+    if n > 0 {
+        let mut out_w = Vec::with_capacity((n + 1).min(16));
+        let mut out_n = Vec::with_capacity((n + 1).min(16));
+        out_w.push(0x11 | bit);
+        out_n.push(0x00);
+        for i in 0..n.min(15) {
+            out_w.push(g.wt_wave[i]);
+            out_n.push(g.wt_note[i]);
+        }
+        let new_len = out_w.len();
+        g.wt_len = new_len as u8;
+        g.wt_wave[..new_len].copy_from_slice(&out_w);
+        g.wt_note[..new_len].copy_from_slice(&out_n);
+        if g.wt_loop >= 0 {
+            g.wt_loop = ((g.wt_loop as usize) + 1).min(new_len - 1) as i8;
+        }
+    } else {
+        g.wt_len = 1;
+        g.wt_wave[0] = 0x11 | bit;
+        g.wt_note[0] = 0x00;
+    }
+}
+
+/// Optimizes a real Single-SID `SameChip3v` drum tier (3 hardware voices on 1 SID chip,
+/// shared `$D418` volume = 15, at most ONE shared `$D417` filter with per-voice routing mask).
+///
+/// Evaluates two hardware-legal configurations head-to-head and keeps the better one iff it
+/// beats `min(loss_1v, sc2.loss_2sid)` by at least `0.010`:
+/// - **Branch A (3 layers, `vol = [15, 15, 15]`):** 3 independent voices, ALL stripped of
+///   RingMod/HardSync bits.
+/// - **Branch B (2 layers, `vol = [15, 15, 0]`):** Layer 0 = RingMod/HardSync pair (2V, MUST
+///   have mod bits active) + Layer 1 = 1 independent voice (NO mod bits), matching the melodic
+///   `SameChip3v` convention in `autotune/same_chip.rs`.
+#[allow(clippy::too_many_arguments)]
+pub fn optimize_drum_same_chip_3v(
+    ref_wav: &[f32],
+    sample: &NoteSample,
+    res2: &Drum2SidResult,
+    sc2: &Drum2SidResult,
+    res3: &Drum3SidResult,
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+) -> Drum3SidResult {
+    optimize_drum_same_chip_3v_with_feat(
+        ref_wav,
+        sample,
+        res2,
+        sc2,
+        res3,
+        sample_rate,
+        is_6581,
+        multispeed,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn optimize_drum_same_chip_3v_with_feat(
+    ref_wav: &[f32],
+    sample: &NoteSample,
+    res2: &Drum2SidResult,
+    sc2: &Drum2SidResult,
+    res3: &Drum3SidResult,
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    precomputed_ref_feat: Option<&DrumAudioFeatures>,
+) -> Drum3SidResult {
+    let baseline_loss = res2
+        .loss_1v
+        .min(if sc2.has_2sid != 0 && sc2.loss_2sid.is_finite() {
+            sc2.loss_2sid
+        } else {
+            f32::INFINITY
+        });
+    let mut out = Drum3SidResult {
+        g1: res2.g1,
+        f1: res2.f1,
+        g2: if sc2.has_2sid != 0 {
+            sc2.g2
+        } else {
+            SidGenome::default()
+        },
+        f2: FilterSpec::default(),
+        detune1_cents: 0.0,
+        detune2_cents: if sc2.has_2sid != 0 {
+            sc2.detune2_cents
+        } else {
+            0.0
+        },
+        loss_2sid: baseline_loss,
+        loss_3sid: baseline_loss,
+        vol1: 15,
+        vol2: if sc2.has_2sid != 0 { 15 } else { 0 },
+        vol3: 0,
+        has_3sid: 0,
+        ..Drum3SidResult::default()
+    };
+    if ref_wav.is_empty() || !baseline_loss.is_finite() {
+        return out;
+    }
+
+    let sr = sample_rate.max(8000);
+    let ms = multispeed.max(0);
+    let renderer = FastGt2SidRenderer::new(sr, is_6581, ms);
+    let owned_ref_feat;
+    let ref_feat = match precomputed_ref_feat {
+        Some(rf) => rf,
+        None => {
+            owned_ref_feat = compute_drum_audio_features(ref_wav, sr);
+            &owned_ref_feat
+        }
+    };
+    let eff_pitch = sample.midi_pitch;
+    let use_par = should_use_rayon(0);
+    let n_target = ref_wav.len().max(256);
+    let dur_sec = (n_target as f64 / sr as f64).max(0.25);
+    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
+    let gate_long = gate_sec.min(dur_sec).max(0.04);
+    let gate_short = gate_sec.min(0.08);
+    let aa_sc = renderer.sr >= 44100;
+    let target_sec_sc = n_target as f64 / (renderer.sr as f64);
+    let dry_f = FilterSpec::default();
+    let sc_modes = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0];
+    let (gt_hr, _) = compute_physical_gatetimers(ms);
+    let c_note = (eff_pitch - 12).clamp(0, 95);
+
+    type DryPair = (Vec<f32>, usize, Option<(Vec<f32>, usize)>);
+    let synth_dry_pair = |g: &SidGenome, d_cents: f32| -> DryPair {
+        let (dl, nfl, _, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+            g,
+            eff_pitch,
+            gate_long,
+            1.0,
+            1,
+            true,
+            d_cents,
+            aa_sc,
+            Some(target_sec_sc + 0.025),
+        );
+        let short_opt = if drum_dual_gate_identical(g, gate_long, gate_short) {
+            None
+        } else {
+            let (ds, nfs, _, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+                g,
+                eff_pitch,
+                gate_short,
+                1.0,
+                1,
+                true,
+                d_cents,
+                aa_sc,
+                Some(target_sec_sc + 0.025),
+            );
+            Some((ds, nfs))
+        };
+        (dl, nfl, short_opt)
+    };
+
+    let eval_shared_k = |drys: &[&DryPair], shared_f: &FilterSpec, vmask: u8| -> f32 {
+        let f_opt = if shared_f.filt_enabled != 0 && vmask != 0 {
+            Some(shared_f)
+        } else {
+            None
+        };
+        let refs_l: Vec<(&[f32], f32)> = drys.iter().map(|d| (d.0.as_slice(), 1.0f32)).collect();
+        let max_nf_l = drys.iter().map(|d| d.1).max().unwrap_or(1);
+        let mut mix_l = renderer.apply_shared_single_sid_filter_ex(
+            &refs_l,
+            max_nf_l,
+            f_opt,
+            vmask,
+            aa_sc,
+            eff_pitch,
+        );
+        if mix_l.len() > n_target {
+            mix_l.truncate(n_target);
+        } else if mix_l.len() < n_target {
+            mix_l.resize(n_target, 0.0);
+        }
+        let l_long = compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&mix_l, sr), None);
+        if drys.iter().all(|d| d.2.is_none()) {
+            return l_long;
+        }
+        let mut refs_s: Vec<(&[f32], f32)> = Vec::with_capacity(drys.len());
+        let mut max_nf_s = 1usize;
+        for d in drys {
+            let (sl, nf) = match &d.2 {
+                Some((s, n)) => (s.as_slice(), *n),
+                None => (d.0.as_slice(), d.1),
+            };
+            max_nf_s = max_nf_s.max(nf);
+            refs_s.push((sl, 1.0f32));
+        }
+        let mut mix_s = renderer.apply_shared_single_sid_filter_ex(
+            &refs_s,
+            max_nf_s,
+            f_opt,
+            vmask,
+            aa_sc,
+            eff_pitch,
+        );
+        if mix_s.len() > n_target {
+            mix_s.truncate(n_target);
+        } else if mix_s.len() < n_target {
+            mix_s.resize(n_target, 0.0);
+        }
+        DRUM_GATE_LONG_W * l_long
+            + DRUM_GATE_SHORT_W
+                * compute_drum_patch_loss(ref_feat, &compute_drum_audio_features(&mix_s, sr), None)
+    };
+
+    let mutate_shared_filter = |f: &mut FilterSpec, rng: &mut SmallRng| {
+        if f.filt_enabled == 0 {
+            *f = FilterSpec {
+                filt_enabled: 1,
+                filt_mode: sc_modes[rng.random_range(0..sc_modes.len())],
+                filt_cutoff: rng.random_range(0x18u8..=0xD8u8),
+                filt_res: rng.random_range(1u8..=12u8),
+                filt_voice_mask: 0x07,
+                ..Default::default()
+            };
+            return;
+        }
+        if rng.random_range(0..4) == 0 {
+            f.filt_mode = sc_modes[rng.random_range(0..sc_modes.len())];
+        }
+        if rng.random_range(0..4) == 0 {
+            match rng.random_range(0..3) {
+                0 => {
+                    f.filt_env_ticks = 0;
+                    f.filt_env_step = 0;
+                    f.filt_stage2_delay = 0;
+                }
+                1 => {
+                    f.filt_stage2_delay = 0;
+                    f.filt_env_ticks = rng.random_range(4..=12);
+                    f.filt_env_start = rng.random_range(0x20u8..=0xE8u8);
+                    let st = rng.random_range(-16i8..=16i8);
+                    f.filt_env_step = if st == 0 { -10 } else { st };
+                }
+                _ => {
+                    f.filt_env_ticks = 0;
+                    f.filt_env_step = 0;
+                    f.filt_stage2_delay = rng.random_range(1u8..=3u8);
+                    f.filt_stage2_mode = sc_modes[rng.random_range(0..sc_modes.len())];
+                    f.filt_stage2_cutoff = rng.random_range(0x24u8..=0xE0u8);
+                    f.filt_stage2_res_mask = (rng.random_range(1u8..=12u8) << 4) | 0x07;
+                }
+            }
+        }
+        let kt = f.filt_res & 0xF0;
+        let res = (((f.filt_res & 0x0F) as i32) + rng.random_range(-2..=2)).clamp(0, 15) as u8;
+        f.filt_res = kt | (res & 0x0F);
+        f.filt_cutoff = ((f.filt_cutoff as i32) + rng.random_range(-14..=14)).clamp(0x04, 0xFF) as u8;
+        sanitize_drum_filter(f);
+    };
+
+    // --- Branch A: 3 independent voices on 1 SID (zero RingMod/HardSync bits on all 3 layers) ---
+    let run_branch_a = || -> Option<Drum3SidResult> {
+        if res3.has_3sid == 0 {
+            return None;
+        }
+        let mut init_gs = [res3.g1, res3.g2, res3.g3];
+        let init_fs = [res3.f1, res3.f2, res3.f3];
+        let init_ds = [0.0f32, res3.detune2_cents.clamp(-50.0, 50.0), res3.detune3_cents.clamp(-50.0, 50.0)];
+        for g in &mut init_gs {
+            strip_drum_mod_bits(g);
+            sanitize_drum_genome(g, eff_pitch, ms);
+        }
+        let mut drys: [DryPair; 3] = [
+            synth_dry_pair(&init_gs[0], 0.0),
+            synth_dry_pair(&init_gs[1], init_ds[1]),
+            synth_dry_pair(&init_gs[2], init_ds[2]),
+        ];
+
+        let mut shared_cands: Vec<FilterSpec> = Vec::with_capacity(4);
+        for f in &init_fs {
+            if f.filt_enabled != 0 && !shared_cands.contains(f) {
+                shared_cands.push(*f);
+            }
+        }
+        if shared_cands.is_empty() {
+            shared_cands.push(dry_f);
+        }
+
+        let mut best_init: Option<(f32, FilterSpec, u8)> = None;
+        let dry_refs = [&drys[0], &drys[1], &drys[2]];
+        for sf in shared_cands {
+            let masks: Vec<u8> = if sf.filt_enabled != 0 {
+                let mut m0 = 0u8;
+                for (i, fi) in init_fs.iter().enumerate() {
+                    if *fi == sf {
+                        m0 |= 1u8 << i;
+                    }
+                }
+                vec![m0, 0x07, 0x01, 0x03, 0x02, 0x04]
+            } else {
+                vec![0x00]
+            };
+            for m in masks {
+                let lv = eval_shared_k(&dry_refs, &sf, m);
+                if best_init.as_ref().is_none_or(|b| lv < b.0) {
+                    best_init = Some((lv, sf, m));
+                }
+            }
+        }
+        let (mut best_l, mut best_sf, mut best_mask) = best_init?;
+        let mut best_gs = init_gs;
+        let mut best_ds = init_ds;
+
+        let mut cur_l = best_l;
+        let mut cur_gs = best_gs;
+        let mut cur_ds = best_ds;
+        let mut cur_sf = best_sf;
+        let mut cur_mask = best_mask;
+        let mut rng = SmallRng::seed_from_u64(
+            0x5C3A_0003u64 ^ (cur_gs[0].ad as u64) ^ ((cur_gs[2].ad as u64) << 16),
+        );
+
+        for step in 0..36usize {
+            let mut nxt_gs = cur_gs;
+            let mut nxt_ds = cur_ds;
+            let mut nxt_sf = cur_sf;
+            let mut nxt_mask = cur_mask;
+            let pick = rng.random_range(0..3usize);
+            let act = rng.random_range(0..100);
+            if act < 35 {
+                let g = &mut nxt_gs[pick];
+                let a = ((g.ad >> 4) as i32 + rng.random_range(-2..=2)).clamp(0, 8) as u8;
+                let d = ((g.ad & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let s = (((g.sr >> 4) & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let r = ((g.sr & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                g.ad = (a << 4) | d;
+                g.sr = (s << 4) | r;
+            } else if act < 55 {
+                mutate_drum_wt_structural(&mut nxt_gs[pick], &mut rng, eff_pitch, ms);
+            } else if act < 70 && genome_uses_pulse(&nxt_gs[pick]) {
+                nxt_gs[pick].pt_init = ((nxt_gs[pick].pt_init as i32)
+                    + rng.random_range(-160..=160))
+                .clamp(0x0018, 0x0FC0) as u16;
+            } else if act < 80 && pick > 0 {
+                nxt_ds[pick] = (nxt_ds[pick] + rng.random_range(-10.0f32..=10.0)).clamp(-50.0, 50.0);
+            } else if rng.random_bool(0.30) {
+                nxt_mask ^= 1u8 << pick;
+            } else {
+                mutate_shared_filter(&mut nxt_sf, &mut rng);
+                if nxt_mask == 0 && nxt_sf.filt_enabled != 0 {
+                    nxt_mask = 1u8 << pick;
+                }
+            }
+            strip_drum_mod_bits(&mut nxt_gs[pick]);
+            sanitize_drum_genome(&mut nxt_gs[pick], eff_pitch, ms);
+            nxt_ds[0] = 0.0;
+
+            let dry_changed = nxt_gs[pick] != cur_gs[pick] || (nxt_ds[pick] - cur_ds[pick]).abs() > 1e-4;
+            if !dry_changed && nxt_sf == cur_sf && nxt_mask == cur_mask {
+                continue;
+            }
+            let new_dry = if dry_changed {
+                Some(synth_dry_pair(&nxt_gs[pick], nxt_ds[pick]))
+            } else {
+                None
+            };
+            let lv = {
+                let d0 = if pick == 0 { new_dry.as_ref().unwrap_or(&drys[0]) } else { &drys[0] };
+                let d1 = if pick == 1 { new_dry.as_ref().unwrap_or(&drys[1]) } else { &drys[1] };
+                let d2 = if pick == 2 { new_dry.as_ref().unwrap_or(&drys[2]) } else { &drys[2] };
+                eval_shared_k(&[d0, d1, d2], &nxt_sf, nxt_mask)
+            };
+            let temp = (0.10 * (1.0 - (step as f32) / 36.0)).max(0.01);
+            let delta = lv - cur_l;
+            if delta < -1e-4 || (delta > 0.0 && rng.random::<f32>() < (-delta / temp).exp()) {
+                cur_l = lv;
+                cur_gs = nxt_gs;
+                cur_ds = nxt_ds;
+                cur_sf = nxt_sf;
+                cur_mask = nxt_mask;
+                if let Some(nd) = new_dry {
+                    drys[pick] = nd;
+                }
+                if lv < best_l {
+                    best_l = lv;
+                    best_gs = cur_gs;
+                    best_ds = cur_ds;
+                    best_sf = cur_sf;
+                    best_mask = cur_mask;
+                }
+            }
+        }
+
+        let f_at = |i: usize| -> FilterSpec {
+            if best_sf.filt_enabled != 0 && (best_mask & (1u8 << i)) != 0 {
+                best_sf
+            } else {
+                dry_f
+            }
+        };
+        Some(Drum3SidResult {
+            g1: best_gs[0],
+            f1: f_at(0),
+            g2: best_gs[1],
+            f2: f_at(1),
+            g3: best_gs[2],
+            f3: f_at(2),
+            detune1_cents: 0.0,
+            detune2_cents: best_ds[1],
+            detune3_cents: best_ds[2],
+            loss_2sid: baseline_loss,
+            loss_3sid: best_l,
+            vol1: 15,
+            vol2: 15,
+            vol3: 15,
+            has_3sid: 1,
+        })
+    };
+
+    // --- Branch B: 2-layer RingMod/HardSync (2V, Layer 0) + 1 independent voice (Layer 1) ---
+    let run_branch_b = || -> Option<Drum3SidResult> {
+        // 1. Build metallic/inharmonic Layer 0 seed pool (must have RingMod/HardSync mod bits!).
+        let mut l0_pool: Vec<SidGenome> = Vec::with_capacity(48);
+        let mut seen_l0: HashSet<(DrumBaseKey, i32)> = HashSet::new();
+        let mut push_l0 = |mut g: SidGenome| {
+            ensure_drum_mod_bit(&mut g, 0x04);
+            sanitize_drum_genome(&mut g, eff_pitch, ms);
+            let rq = (g.ring_mod_ratio * 1000.0).round() as i32;
+            if drum_genome_has_mod_bits(&g) && seen_l0.insert((drum_base_key(&g), rq)) {
+                l0_pool.push(g);
+            }
+        };
+        if drum_genome_has_mod_bits(&res2.g1) {
+            push_l0(res2.g1);
+        }
+        if sc2.has_2sid != 0 && drum_genome_has_mod_bits(&sc2.g1) {
+            push_l0(sc2.g1);
+        }
+        // Derive tonal note anchor from res2.g1 when present, else eff_pitch - 12.
+        let base_note_byte = (0..(res2.g1.wt_len as usize).min(8))
+            .find(|&i| {
+                (0x10..0xF0).contains(&res2.g1.wt_wave[i])
+                    && (res2.g1.wt_wave[i] & 0xF0) != 0x80
+                    && res2.g1.wt_note[i] != 0x80
+            })
+            .map(|i| res2.g1.wt_note[i])
+            .unwrap_or_else(|| 0x80 | (c_note as u8));
+        let base_adsr = (res2.g1.ad, res2.g1.sr);
+        let rm_waves: [u8; 7] = [0x15, 0x35, 0x55, 0x75, 0x13, 0x53, 0x17];
+        let rm_ratios: [f32; 8] = [1.189, 1.335, 1.414, 1.498, 1.618, 1.732, 2.414, 2.756];
+        let rm_adsrs: [(u8, u8); 3] = [base_adsr, (0x04, 0x04), (0x07, 0x07)];
+        for &w in &rm_waves {
+            for &ratio in &rm_ratios {
+                let &(ad, sr_v) = &rm_adsrs[0];
+                push_l0(make_drum_genome(
+                    &[(w, base_note_byte)],
+                    0x0400,
+                    -1,
+                    ad,
+                    sr_v,
+                    gt_hr,
+                    ratio,
+                    eff_pitch,
+                    ms,
+                ));
+            }
+        }
+        // Also test fast/medium percussive metallic envelopes on core RingMod/Sync waves.
+        for &(ad, sr_v) in &rm_adsrs[1..] {
+            for &w in &[0x15u8, 0x13, 0x55] {
+                for &ratio in &[1.414f32, 1.618, 2.414] {
+                    push_l0(make_drum_genome(
+                        &[(w, base_note_byte)],
+                        0x0400,
+                        -1,
+                        ad,
+                        sr_v,
+                        gt_hr,
+                        ratio,
+                        eff_pitch,
+                        ms,
+                    ));
+                }
+            }
+        }
+
+        // 2. Build independent Layer 1 seed pool (strictly NO mod bits!).
+        let mut l1_pool: Vec<(SidGenome, f32)> = Vec::with_capacity(16);
+        let mut seen_l1: HashSet<(DrumBaseKey, i32)> = HashSet::new();
+        let mut push_l1 = |mut g: SidGenome, det: f32| {
+            strip_drum_mod_bits(&mut g);
+            sanitize_drum_genome(&mut g, eff_pitch, ms);
+            let dc = det.clamp(-50.0, 50.0);
+            let dq = (dc * 10.0).round() as i32;
+            if seen_l1.insert((drum_base_key(&g), dq)) {
+                l1_pool.push((g, dc));
+            }
+        };
+        if sc2.has_2sid != 0 {
+            push_l1(sc2.g2, sc2.detune2_cents);
+            push_l1(sc2.g1, 0.0);
+        }
+        if res2.has_2sid != 0 {
+            push_l1(res2.g2, res2.detune2_cents);
+        }
+        push_l1(res2.g1, 0.0);
+        for &n_noise in &[0xD0u8, 0xD8, 0xDF] {
+            for &(ad, sr_v) in &[(0x04u8, 0x04u8), (0x07, 0x07)] {
+                push_l1(
+                    make_drum_genome(&[(0x81, n_noise)], 0x0400, -1, ad, sr_v, gt_hr, 1.498, eff_pitch, ms),
+                    0.0,
+                );
+            }
+        }
+        push_l1(
+            make_drum_genome(&[(0x81, 0xD2)], 0x0400, -1, 0x02, 0x02, gt_hr, 1.498, eff_pitch, ms),
+            0.0,
+        );
+        push_l1(
+            make_drum_genome(&[(0x11, base_note_byte)], 0x0400, -1, 0x06, 0x06, gt_hr, 1.498, eff_pitch, ms),
+            0.0,
+        );
+
+        let mut shared_cands: Vec<FilterSpec> = Vec::with_capacity(4);
+        if res2.f1.filt_enabled != 0 {
+            shared_cands.push(res2.f1);
+        }
+        if sc2.has_2sid != 0 && sc2.f1.filt_enabled != 0 && !shared_cands.contains(&sc2.f1) {
+            shared_cands.push(sc2.f1);
+        }
+        if res2.has_2sid != 0 && res2.f2.filt_enabled != 0 && !shared_cands.contains(&res2.f2) {
+            shared_cands.push(res2.f2);
+        }
+        shared_cands.push(dry_f);
+
+        // Pre-render dry pairs for L0 and L1 once (parallelized when enabled).
+        let l0_drys: Vec<DryPair> = if use_par {
+            l0_pool.par_iter().map(|g| synth_dry_pair(g, 0.0)).collect()
+        } else {
+            l0_pool.iter().map(|g| synth_dry_pair(g, 0.0)).collect()
+        };
+        let l1_drys: Vec<DryPair> = if use_par {
+            l1_pool
+                .par_iter()
+                .map(|(g, d)| synth_dry_pair(g, *d))
+                .collect()
+        } else {
+            l1_pool.iter().map(|(g, d)| synth_dry_pair(g, *d)).collect()
+        };
+
+        // Screen L0 solo first (quick DRY ranking) to keep the top 3 metallic seeds.
+        let mut ranked_l0: Vec<(f32, usize)> = if use_par {
+            l0_drys
+                .par_iter()
+                .enumerate()
+                .map(|(idx, d0)| (eval_shared_k(&[d0], &dry_f, 0x00), idx))
+                .collect()
+        } else {
+            l0_drys
+                .iter()
+                .enumerate()
+                .map(|(idx, d0)| (eval_shared_k(&[d0], &dry_f, 0x00), idx))
+                .collect()
+        };
+        ranked_l0.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        // Pair top 3 L0 seeds against all L1 seeds & legal $D417 filter routings.
+        let top_l0_indices: Vec<usize> = ranked_l0.iter().take(3).map(|x| x.1).collect();
+        let mut best_pair: Option<(f32, usize, usize, FilterSpec, u8)> = None;
+        for &i0 in &top_l0_indices {
+            let d0 = &l0_drys[i0];
+            let pair_scores: Vec<(f32, usize, FilterSpec, u8)> = if use_par {
+                l1_drys
+                    .par_iter()
+                    .enumerate()
+                    .map(|(i1, d1)| {
+                        let mut bl = f32::INFINITY;
+                        let mut bf = dry_f;
+                        let mut bm = 0x00u8;
+                        for &sf in &shared_cands {
+                            let masks: &[u8] = if sf.filt_enabled != 0 {
+                                &[0x01, 0x02, 0x03]
+                            } else {
+                                &[0x00]
+                            };
+                            for &m in masks {
+                                let lv = eval_shared_k(&[d0, d1], &sf, m);
+                                if lv < bl {
+                                    bl = lv;
+                                    bf = sf;
+                                    bm = m;
+                                }
+                            }
+                        }
+                        (bl, i1, bf, bm)
+                    })
+                    .collect()
+            } else {
+                l1_drys
+                    .iter()
+                    .enumerate()
+                    .map(|(i1, d1)| {
+                        let mut bl = f32::INFINITY;
+                        let mut bf = dry_f;
+                        let mut bm = 0x00u8;
+                        for &sf in &shared_cands {
+                            let masks: &[u8] = if sf.filt_enabled != 0 {
+                                &[0x01, 0x02, 0x03]
+                            } else {
+                                &[0x00]
+                            };
+                            for &m in masks {
+                                let lv = eval_shared_k(&[d0, d1], &sf, m);
+                                if lv < bl {
+                                    bl = lv;
+                                    bf = sf;
+                                    bm = m;
+                                }
+                            }
+                        }
+                        (bl, i1, bf, bm)
+                    })
+                    .collect()
+            };
+            for (lv, i1, bf, bm) in pair_scores {
+                if best_pair.as_ref().is_none_or(|b| lv < b.0) {
+                    best_pair = Some((lv, i0, i1, bf, bm));
+                }
+            }
+        }
+        let (mut best_l, i0_best, i1_best, mut best_sf, mut best_mask) = best_pair?;
+        let mut best_g0 = l0_pool[i0_best];
+        let (mut best_g1, mut best_det1) = l1_pool[i1_best];
+        let mut d0_cur = synth_dry_pair(&best_g0, 0.0);
+        let mut d1_cur = synth_dry_pair(&best_g1, best_det1);
+
+        // 48-step Joint-SA tuning L0 (RingMod/Sync pair, ratio, ADSR, pitch) + L1 (1V) + shared $D417 filter.
+        let mut cur_l = best_l;
+        let mut cur_g0 = best_g0;
+        let mut cur_g1 = best_g1;
+        let mut cur_det1 = best_det1;
+        let mut cur_sf = best_sf;
+        let mut cur_mask = best_mask;
+        let mut rng = SmallRng::seed_from_u64(
+            0x5C3B_7777u64 ^ (cur_g0.ad as u64) ^ ((cur_g1.ad as u64) << 8),
+        );
+
+        for step in 0..48usize {
+            let mut nxt_g0 = cur_g0;
+            let mut nxt_g1 = cur_g1;
+            let mut nxt_det1 = cur_det1;
+            let mut nxt_sf = cur_sf;
+            let mut nxt_mask = cur_mask;
+            let act = rng.random_range(0..100);
+            if act < 22 {
+                // Continuous ring_mod_ratio refinement on Layer 0 (coarse early, fine late).
+                let span = if step < 24 { 0.35f32 } else { 0.08f32 };
+                nxt_g0.ring_mod_ratio = (nxt_g0.ring_mod_ratio + rng.random_range(-span..=span))
+                    .clamp(0.35, 14.0);
+            } else if act < 38 {
+                let a = ((nxt_g0.ad >> 4) as i32 + rng.random_range(-2..=2)).clamp(0, 8) as u8;
+                let d = ((nxt_g0.ad & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let s = (((nxt_g0.sr >> 4) & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let r = ((nxt_g0.sr & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                nxt_g0.ad = (a << 4) | d;
+                nxt_g0.sr = (s << 4) | r;
+            } else if act < 48 {
+                // Switch Layer 0 RingMod/Sync wave combination or shift pitch slightly.
+                if rng.random_bool(0.55) {
+                    let w = rm_waves[rng.random_range(0..rm_waves.len())];
+                    let wn = (nxt_g0.wt_len as usize).min(16);
+                    if wn > 0 && (0x10..0xF0).contains(&nxt_g0.wt_wave[0]) {
+                        nxt_g0.wt_wave[0] = w;
+                    }
+                } else if (nxt_g0.wt_len as usize) > 0
+                    && (0x10..0xF0).contains(&nxt_g0.wt_wave[0])
+                    && (nxt_g0.wt_wave[0] & 0xF0) != 0x80
+                    && nxt_g0.wt_note[0] >= 0x80
+                {
+                    let p = ((nxt_g0.wt_note[0] & 0x7F) as i32 + rng.random_range(-4..=4)).clamp(12, 95) as u8;
+                    nxt_g0.wt_note[0] = 0x80 | p;
+                }
+            } else if act < 66 {
+                let a = ((nxt_g1.ad >> 4) as i32 + rng.random_range(-2..=2)).clamp(0, 8) as u8;
+                let d = ((nxt_g1.ad & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let s = (((nxt_g1.sr >> 4) & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                let r = ((nxt_g1.sr & 0x0F) as i32 + rng.random_range(-3..=3)).clamp(0, 15) as u8;
+                nxt_g1.ad = (a << 4) | d;
+                nxt_g1.sr = (s << 4) | r;
+            } else if act < 78 {
+                mutate_drum_wt_structural(&mut nxt_g1, &mut rng, eff_pitch, ms);
+            } else if act < 86 {
+                nxt_det1 = (nxt_det1 + rng.random_range(-10.0f32..=10.0)).clamp(-50.0, 50.0);
+            } else if rng.random_bool(0.30) {
+                nxt_mask ^= if rng.random_bool(0.5) { 0x01 } else { 0x02 };
+            } else {
+                mutate_shared_filter(&mut nxt_sf, &mut rng);
+                if nxt_mask == 0 && nxt_sf.filt_enabled != 0 {
+                    nxt_mask = 0x01;
+                }
+            }
+
+            // Strictly enforce Branch B legality on every step.
+            ensure_drum_mod_bit(&mut nxt_g0, 0x04);
+            sanitize_drum_genome(&mut nxt_g0, eff_pitch, ms);
+            strip_drum_mod_bits(&mut nxt_g1);
+            sanitize_drum_genome(&mut nxt_g1, eff_pitch, ms);
+
+            let ch0 = nxt_g0 != cur_g0;
+            let ch1 = nxt_g1 != cur_g1 || (nxt_det1 - cur_det1).abs() > 1e-4;
+            if !ch0 && !ch1 && nxt_sf == cur_sf && nxt_mask == cur_mask {
+                continue;
+            }
+            let new_d0 = if ch0 { Some(synth_dry_pair(&nxt_g0, 0.0)) } else { None };
+            let new_d1 = if ch1 { Some(synth_dry_pair(&nxt_g1, nxt_det1)) } else { None };
+            let lv = eval_shared_k(
+                &[new_d0.as_ref().unwrap_or(&d0_cur), new_d1.as_ref().unwrap_or(&d1_cur)],
+                &nxt_sf,
+                nxt_mask,
+            );
+            let temp = (0.10 * (1.0 - (step as f32) / 48.0)).max(0.01);
+            let delta = lv - cur_l;
+            if delta < -1e-4 || (delta > 0.0 && rng.random::<f32>() < (-delta / temp).exp()) {
+                cur_l = lv;
+                cur_g0 = nxt_g0;
+                cur_g1 = nxt_g1;
+                cur_det1 = nxt_det1;
+                cur_sf = nxt_sf;
+                cur_mask = nxt_mask;
+                if let Some(nd0) = new_d0 {
+                    d0_cur = nd0;
+                }
+                if let Some(nd1) = new_d1 {
+                    d1_cur = nd1;
+                }
+                if lv < best_l {
+                    best_l = lv;
+                    best_g0 = cur_g0;
+                    best_g1 = cur_g1;
+                    best_det1 = cur_det1;
+                    best_sf = cur_sf;
+                    best_mask = cur_mask;
+                }
+            }
+        }
+
+        if !drum_genome_has_mod_bits(&best_g0) || drum_genome_has_mod_bits(&best_g1) {
+            return None;
+        }
+        let f0 = if best_sf.filt_enabled != 0 && (best_mask & 0x01) != 0 {
+            best_sf
+        } else {
+            dry_f
+        };
+        let f1 = if best_sf.filt_enabled != 0 && (best_mask & 0x02) != 0 {
+            best_sf
+        } else {
+            dry_f
+        };
+        Some(Drum3SidResult {
+            g1: best_g0,
+            f1: f0,
+            g2: best_g1,
+            f2: f1,
+            g3: SidGenome::default(),
+            f3: dry_f,
+            detune1_cents: 0.0,
+            detune2_cents: best_det1,
+            detune3_cents: 0.0,
+            loss_2sid: baseline_loss,
+            loss_3sid: best_l,
+            // vol3 == 0 marks a 2-layer RingMod/HardSync(2V) + 1V SameChip3v result.
+            vol1: 15,
+            vol2: 15,
+            vol3: 0,
+            has_3sid: 1,
+        })
+    };
+
+    let (res_a, res_b) = if use_par {
+        rayon::join(run_branch_a, run_branch_b)
+    } else {
+        (run_branch_a(), run_branch_b())
+    };
+    let winner = match (res_a, res_b) {
+        (Some(a), Some(b)) => {
+            if a.loss_3sid <= b.loss_3sid {
+                Some(a)
+            } else {
+                Some(b)
+            }
+        }
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    if let Some(w) = winner {
+        if w.loss_3sid.is_finite() && w.loss_3sid <= baseline_loss - 0.010 {
+            out = w;
+        }
+    }
+    out
+}
+
 /// Evaluates current drum loss (`eval_drum_dual_gate` for 1-layer, `eval_2sid_layer2_loss` for
 /// 2/3-layer Cross-SID drums) for an existing drum tier.
 #[allow(clippy::too_many_arguments)]
@@ -2655,9 +3493,20 @@ pub fn eval_drum_cross_sid_loss(
         + DRUM_GATE_SHORT_W * compute_drum_patch_loss(&ref_feat, &f_short, None)
 }
 
+/// Aggregated output of [`optimize_drum_all_tiers_ex`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrumAllTiersResult {
+    pub dry_genome: SidGenome,
+    pub dry_loss: f32,
+    pub cross_2v: Drum2SidResult,
+    pub same_chip_2v: Drum2SidResult,
+    pub same_chip_3v: Drum3SidResult,
+    pub cross_3v: Drum3SidResult,
+}
+
 /// Unified single-call drum optimizer solving all requested tiers (`Dry 1V`, `Filtered 1V`,
-/// `Cross-SID 2V`, `Same-Chip 2V`, and `Cross-SID 3V`) without duplicate `ref_feat` extraction
-/// or redundant Stage 1-6 1V re-optimizations.
+/// `Cross-SID 2V`, `Same-Chip 2V`, `Same-Chip 3V`, and `Cross-SID 3V`) without duplicate
+/// `ref_feat` extraction or redundant Stage 1-6 1V re-optimizations.
 #[allow(clippy::too_many_arguments)]
 pub fn optimize_drum_all_tiers_ex(
     ref_wav: &[f32],
@@ -2669,10 +3518,10 @@ pub fn optimize_drum_all_tiers_ex(
     iterations: u32,
     task_seed: u64,
     enable_cross_sid: bool,
-    enable_same_chip_2v: bool,
+    enable_same_chip_mv: bool,
     enable_3sid: bool,
     seed_genome: &SidGenome,
-) -> (SidGenome, f32, Drum2SidResult, Drum2SidResult, Drum3SidResult) {
+) -> DrumAllTiersResult {
     let sr = sample_rate.max(8000);
     let ms = multispeed.max(0);
     let eff_gate = if gate_sec.is_finite() && gate_sec > 0.0 {
@@ -2761,9 +3610,9 @@ pub fn optimize_drum_all_tiers_ex(
         ..Drum3SidResult::default()
     };
 
-    let run_sc = enable_same_chip_2v && res2.has_2sid != 0;
+    let run_sc2 = enable_same_chip_mv && res2.has_2sid != 0;
     let run_3v = enable_3sid && res2.has_2sid != 0;
-    let (same_chip_res, res3) = if run_sc && run_3v && should_use_rayon(0) {
+    let (same_chip_res, res3) = if run_sc2 && run_3v && should_use_rayon(0) {
         rayon::join(
             || {
                 optimize_drum_same_chip_2v_with_feat(
@@ -2790,7 +3639,7 @@ pub fn optimize_drum_all_tiers_ex(
             },
         )
     } else {
-        let sc = if run_sc {
+        let sc = if run_sc2 {
             optimize_drum_same_chip_2v_with_feat(
                 ref_wav,
                 &sample,
@@ -2820,5 +3669,28 @@ pub fn optimize_drum_all_tiers_ex(
         (sc, r3)
     };
 
-    (dry_g, dry_loss, res2, same_chip_res, res3)
+    let same_chip_3v = if enable_same_chip_mv {
+        optimize_drum_same_chip_3v_with_feat(
+            ref_wav,
+            &sample,
+            &res2,
+            &same_chip_res,
+            &res3,
+            sr,
+            is_6581,
+            ms,
+            Some(&ref_feat),
+        )
+    } else {
+        default_3sid()
+    };
+
+    DrumAllTiersResult {
+        dry_genome: dry_g,
+        dry_loss,
+        cross_2v: res2,
+        same_chip_2v: same_chip_res,
+        same_chip_3v,
+        cross_3v: res3,
+    }
 }

@@ -964,13 +964,14 @@ public static unsafe partial class NativeDsp
         uint iterations,
         ulong taskSeed,
         byte enableCrossSid,
-        byte enableSameChip2v,
+        byte enableSameChipMv,
         byte enable3sid,
         NativeSidGenome* seedGenome,
         NativeSidGenome* outDryGenome,
         float* outDryLoss,
         NativeDrum2SidResult* out2sidRes,
         NativeDrum2SidResult* outSameChipRes,
+        NativeDrum3SidResult* outSameChip3vRes,
         NativeDrum3SidResult* out3sidRes);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
