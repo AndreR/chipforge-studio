@@ -923,4 +923,282 @@ public sealed class SidFontQualityGateTests
         Assert.Equal("long", lookup.Cell!.Duration);
         Assert.Equal("percussive_decay", lookup.ResolvedAlias?.Reason);
     }
+
+    [Fact]
+    public void ParetoPruneTiers_CatastrophicExistingTier_NeverLocksOutDramaticallyBetterCandidates()
+    {
+        // Case 1 (gm_044 Tremolo Strings): catastrophic 133.80 (+19st) tier with attack < 0.45
+        // must never prune 0.312..0.585 candidates whose slow-bowed C64 ADSR attack >= 0.45.
+        var brokenCross2v = MakeTier(
+            SidFontTierKinds.CrossSid2v,
+            loss: 133.80f,
+            needsFilter: true,
+            voices: 2,
+            filtRes: 0x03,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.3887f,
+                RoughnessExcess = 0.0469f,
+            }) with { Chips = ["8580", "8580"], TableCost = new SidFontTableCost { WtRows = 4 } };
+
+        var slowBowProfile = new SidFontQualityProfile
+        {
+            AttackSlopeErr = 0.50f,
+            SustainDropoutFrac = 0.01f,
+            RoughnessExcess = 0.04f,
+            DcDriftExcess = 0.01f,
+        };
+        var goodFilter1v = MakeTier(SidFontTierKinds.Filtered1v, loss: 0.585f, needsFilter: true, voices: 1, filtRes: 0x03, profile: slowBowProfile)
+            with { TableCost = new SidFontTableCost { WtRows = 4 } };
+        var goodCross2v = MakeTier(SidFontTierKinds.CrossSid2v, loss: 0.453f, needsFilter: true, voices: 2, filtRes: 0x03, profile: slowBowProfile)
+            with { Chips = ["8580", "8580"], TableCost = new SidFontTableCost { WtRows = 4 } };
+        var goodCross3v = MakeTier(SidFontTierKinds.CrossSid3v, loss: 0.312f, needsFilter: true, voices: 3, filtRes: 0x03, profile: slowBowProfile)
+            with { Chips = ["8580", "8580", "8580"], TableCost = new SidFontTableCost { WtRows = 4 } };
+
+        var pruned044 = SidFontArchive.ParetoPruneTiers([brokenCross2v, goodFilter1v, goodCross2v, goodCross3v]);
+        Assert.Contains(pruned044, t => t.Kind == SidFontTierKinds.Filtered1v && t.Loss < 1.0f);
+        Assert.Contains(pruned044, t => t.Kind == SidFontTierKinds.CrossSid2v && t.Loss < 1.0f);
+        Assert.Contains(pruned044, t => t.Kind == SidFontTierKinds.CrossSid3v && t.Loss < 1.0f);
+        Assert.DoesNotContain(pruned044, t => t.Loss > 10.0f);
+
+        // Even when CrossSid2v itself wasn't regenerated, cheaper Filtered1v (0.585) must dominate
+        // and drop the catastrophic 133.80 CrossSid2v tier rather than leaving it protected.
+        var prunedDom044 = SidFontArchive.ParetoPruneTiers([brokenCross2v, goodFilter1v, goodCross3v]);
+        Assert.DoesNotContain(prunedDom044, t => t.Kind == SidFontTierKinds.CrossSid2v && t.Loss > 10.0f);
+        Assert.Contains(prunedDom044, t => t.Kind == SidFontTierKinds.CrossSid3v && t.Loss < 1.0f);
+
+        // Case 2 (gm_110 Fiddle): 98.77..98.90 tiers must not prune 1.104..1.261 replacements.
+        var broken110_2v = brokenCross2v with
+        {
+            Loss = 98.90f,
+            QualityProfile = new SidFontQualityProfile { AttackSlopeErr = 0.1836f },
+        };
+        var broken110_3v = goodCross3v with
+        {
+            Loss = 98.77f,
+            QualityProfile = new SidFontQualityProfile { AttackSlopeErr = 0.2333f },
+        };
+        var good110_2v = goodCross2v with { Loss = 1.261f };
+        var good110_3v = goodCross3v with { Loss = 1.104f };
+        var pruned110 = SidFontArchive.ParetoPruneTiers([broken110_2v, broken110_3v, good110_2v, good110_3v]);
+        Assert.Equal(2, pruned110.Count);
+        Assert.All(pruned110, t => Assert.True(t.Loss < 2.0f));
+
+        // Case 3 (gm_030 Distortion Guitar): minimal (10.33, att=0.4098) must not delete
+        // filtered_1v (1.04) and dry_1v (1.69) during reevaluation.
+        var baseLayer = MakeTier(SidFontTierKinds.Dry1v, loss: 1.0f).Layers[0];
+        var dryAltLayer = baseLayer with
+        {
+            Genome = baseLayer.Genome! with
+            {
+                Ad = 0x1A,
+                WtRows = [new SidFontWtRow(0x41, 0x00), new SidFontWtRow(0x21, 0x0C)],
+            },
+        };
+        var minimal10 = MakeTier(
+            SidFontTierKinds.Minimal,
+            loss: 10.33f,
+            needsFilter: false,
+            voices: 1,
+            profile: new SidFontQualityProfile { AttackSlopeErr = 0.4098f })
+            with { TableCost = new SidFontTableCost { WtRows = 1 } };
+        var dry1v = MakeTier(SidFontTierKinds.Dry1v, loss: 1.69f, needsFilter: false, voices: 1, profile: slowBowProfile)
+            with { Layers = [dryAltLayer], TableCost = new SidFontTableCost { WtRows = 4 } };
+        var filt1v = MakeTier(SidFontTierKinds.Filtered1v, loss: 1.04f, needsFilter: true, voices: 1, filtRes: 0x04, profile: slowBowProfile)
+            with { TableCost = new SidFontTableCost { WtRows = 4 } };
+
+        var pruned030 = SidFontArchive.ParetoPruneTiers([minimal10, dry1v, filt1v]);
+        Assert.Contains(pruned030, t => t.Kind == SidFontTierKinds.Filtered1v && MathF.Abs(t.Loss - 1.04f) < 1e-3f);
+        Assert.Contains(pruned030, t => t.Kind == SidFontTierKinds.Dry1v && MathF.Abs(t.Loss - 1.69f) < 1e-3f);
+    }
+
+    [Fact]
+    public void ShouldReplaceTier_AllowsCatastrophicRecovery_WhilePreservingNonRegressionOnHealthyTiers()
+    {
+        // Case 4 (gm_089 Pad 2 warm): broken 64.24 patch with bogus 0.0 ERB window must not block 1.50 recovery.
+        var broken089 = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 64.24f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.887f,
+                ErbAttack = 0.50f,
+                ErbEarlySustain = 0.0f,
+                ErbLateSustain = 0.10f,
+                ErbRelease = 0.10f,
+            });
+        var clean089 = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.50f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.15f,
+                ErbAttack = 0.35f,
+                ErbEarlySustain = 0.40f, // +0.40 over bogus 0.0 (> ErbWindowRegressTol = 0.25)
+                ErbLateSustain = 0.25f,
+                ErbRelease = 0.20f,
+            });
+        Assert.True(SidFontQualityGate.ShouldReplaceTier(broken089, clean089));
+
+        // Case 1/5 (gm_044 / gm_047): catastrophic 133.80 with attack < 0.45 replaced by 0.453 with attack 0.55.
+        var broken133 = MakeTier(
+            SidFontTierKinds.CrossSid2v,
+            loss: 133.80f,
+            needsFilter: true,
+            voices: 2,
+            profile: new SidFontQualityProfile { AttackSlopeErr = 0.3887f, RoughnessExcess = 0.0469f });
+        var clean0453 = MakeTier(
+            SidFontTierKinds.CrossSid2v,
+            loss: 0.453f,
+            needsFilter: true,
+            voices: 2,
+            profile: new SidFontQualityProfile { AttackSlopeErr = 0.55f, RoughnessExcess = 0.04f });
+        Assert.True(SidFontQualityGate.ShouldReplaceTier(broken133, clean0453));
+
+        // Unprofiled catastrophic existing tier (64.24) can also be rescued by a dramatically better candidate.
+        var unprofiledBroken = MakeTier(SidFontTierKinds.Filtered1v, loss: 64.24f, needsFilter: true, profile: null);
+        Assert.True(SidFontQualityGate.ShouldReplaceTier(unprofiledBroken, clean0453));
+
+        // Severe CrossEvalP90 generalization failure (exScore > 6) can be rescued even when anchor loss is 3.0 -> 1.5.
+        var badGenExisting = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 3.0f,
+            needsFilter: true,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.10f,
+                ErbAttack = 0.20f,
+                CrossEvalMedian = 8.0f,
+                CrossEvalP90 = 50.0f,
+            });
+        var goodGenCandidate = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.50f,
+            needsFilter: true,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.12f,
+                ErbAttack = 0.50f, // +0.30 > 0.25, allowed due to dramatic composite recovery
+                CrossEvalMedian = 1.6f,
+                CrossEvalP90 = 2.0f,
+            });
+        Assert.True(SidFontQualityGate.ShouldReplaceTier(badGenExisting, goodGenCandidate));
+
+        // Candidate with catastrophic CrossEvalP90 (150.0) must still be rejected even against loss=64.24.
+        var brokenGenCandidate = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.50f,
+            needsFilter: true,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.15f,
+                ErbEarlySustain = 0.40f,
+                CrossEvalP90 = 150.0f,
+            });
+        Assert.False(SidFontQualityGate.ShouldReplaceTier(broken089, brokenGenCandidate));
+    }
+
+    [Fact]
+    public void EvaluateExistingCellSkip_UsesCompositeScoreForImproveAbove()
+    {
+        var cleanTier = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.50f,
+            needsFilter: true,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.08f,
+                SustainDropoutFrac = 0.01f,
+                CrossEvalP90 = 1.80f,
+            });
+        var badGenTier = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.50f,
+            needsFilter: true,
+            profile: new SidFontQualityProfile
+            {
+                AttackSlopeErr = 0.08f,
+                SustainDropoutFrac = 0.01f,
+                CrossEvalP90 = 30.0f, // CompositeScore = 1.50 + 0.045 + 0.20 * 28.5 = 7.245 > 5.0
+            });
+
+        var cleanCell = new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Tiers = [cleanTier] };
+        var badGenCell = new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Tiers = [badGenTier] };
+
+        var (_, skipClean) = SidFontBuilderService.EvaluateExistingCellSkip(
+            cleanCell, autoTrainer: false, improveAbove: 5.0f,
+            deviationFiltered: false, cellDeviation: 0f, deviationMin: 0f,
+            improve: true, resume: false, bucketDrainOnly: false, maxRestarts: 24, targetMultispeed: 4);
+        var (_, skipBadGen) = SidFontBuilderService.EvaluateExistingCellSkip(
+            badGenCell, autoTrainer: false, improveAbove: 5.0f,
+            deviationFiltered: false, cellDeviation: 0f, deviationMin: 0f,
+            improve: true, resume: false, bucketDrainOnly: false, maxRestarts: 24, targetMultispeed: 4);
+
+        Assert.True(skipClean);
+        Assert.False(skipBadGen);
+    }
+
+    [Fact]
+    public void MergeLegatoAndRetriggerTiers_RescuesCatastrophicLegatoCell_WhileProtectingCleanLegato()
+    {
+        // Case 5 (gm_047 Timpani, low/sustained/hard/legato): broken 51.03 (+7st held fifth) legato tier
+        // with AttackSlopeErr < 0.45 must be rescued by healthy 1.3..3.8 retrigger tiers even when
+        // C64 ADSR attack_slope_err >= 0.45.
+        var brokenLegatoTier = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 51.03f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile { AttackSlopeErr = 0.35f, SustainDropoutFrac = 0.02f });
+        var existingBrokenCell = new SidFontCell
+        {
+            Register = "low",
+            Duration = "sustained",
+            VelocityBand = "hard",
+            Articulation = "legato",
+            Tiers = [brokenLegatoTier],
+        };
+
+        var retrig1v = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 2.20f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile { AttackSlopeErr = 0.50f, SustainDropoutFrac = 0.02f });
+        var retrig2v = MakeTier(
+            SidFontTierKinds.CrossSid2v,
+            loss: 1.30f,
+            needsFilter: true,
+            voices: 2,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile { AttackSlopeErr = 0.52f, SustainDropoutFrac = 0.02f })
+            with { Chips = ["8580", "8580"] };
+
+        var rescued = SidFontBuilderService.MergeLegatoAndRetriggerTiers(
+            legatoTier: null,
+            existingLegatoCell: existingBrokenCell,
+            prunedRetriggerTiers: [retrig1v, retrig2v]);
+        Assert.Contains(rescued, t => t.Kind == SidFontTierKinds.Filtered1v && t.Loss < 3.0f);
+        Assert.Contains(rescued, t => t.Kind == SidFontTierKinds.CrossSid2v && t.Loss < 2.0f);
+        Assert.DoesNotContain(rescued, t => t.Loss > 10.0f);
+
+        // Clean existing legato tier (1.80) must still block defective retrigger tiers.
+        var cleanLegatoTier = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 1.80f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile { AttackSlopeErr = 0.12f, SustainDropoutFrac = 0.01f });
+        var existingCleanCell = existingBrokenCell with { Tiers = [cleanLegatoTier] };
+        var protectedClean = SidFontBuilderService.MergeLegatoAndRetriggerTiers(
+            legatoTier: cleanLegatoTier,
+            existingLegatoCell: existingCleanCell,
+            prunedRetriggerTiers: [retrig2v]);
+        Assert.Single(protectedClean);
+        Assert.Equal(1.80f, protectedClean[0].Loss);
+    }
 }

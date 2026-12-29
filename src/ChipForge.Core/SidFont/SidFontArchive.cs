@@ -986,11 +986,17 @@ public static class SidFontArchive
             ? finiteCandidates.Where(t => !TierHasNoWaveform(t)).ToList()
             : finiteCandidates;
 
-        // Drop tiers with a measured critical quality defect whenever at least one clean (or unprofiled) tier exists,
-        // preventing cheap defective tiers from surviving beside healthy higher-cost tiers.
+        float minLoss = waveformValid.Min(t => t.Loss);
+        float minScore = waveformValid.Min(SidFontQualityGate.ComputeCompositeScore);
+
+        // Drop tiers with a measured critical quality defect only when at least one clean, non-catastrophic
+        // (or unprofiled non-catastrophic) tier exists, preventing broken high-loss patches (loss 10..133)
+        // from locking out dramatically cleaner candidates.
         static bool IsQualityDefective(SidFontTier t) =>
             t.QualityProfile is { } qp && SidFontQualityGate.HasCriticalDefect(qp);
-        bool hasQualityCleanTier = waveformValid.Any(t => !IsQualityDefective(t));
+        bool IsViableCleanTier(SidFontTier t) =>
+            !IsQualityDefective(t) && !SidFontQualityGate.IsCatastrophicRelativeTo(t, minLoss, minScore);
+        bool hasQualityCleanTier = waveformValid.Any(IsViableCleanTier);
         IEnumerable<SidFontTier> validCandidates = hasQualityCleanTier
             ? waveformValid.Where(t => !IsQualityDefective(t))
             : waveformValid;

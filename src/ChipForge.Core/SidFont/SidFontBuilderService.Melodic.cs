@@ -2255,39 +2255,7 @@ public sealed partial class SidFontBuilderService
                     // Keep-better-only merge for legato: include refined 1V, existing legato tiers, and best realizable retrigger tiers.
                     if (legatoTier is not null || existingLegatoCell is not null)
                     {
-                        var legCandidates = new List<SidFontTier>();
-                        if (legatoTier is not null)
-                            legCandidates.Add(legatoTier);
-                        if (existingLegatoCell is not null)
-                            legCandidates.AddRange(existingLegatoCell.Tiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f));
-                        foreach (var rt in pruned)
-                        {
-                            if (rt.Layers.Count == 0 || !float.IsFinite(rt.Loss) || rt.Loss <= 0f)
-                                continue;
-                            var rtForLeg = rt with
-                            {
-                                Origin = SidFontTierOrigins.Inherited,
-                                SourceMultispeed = rt.SourceMultispeed,
-                                LossBreakdown = null,
-                                LoudnessDb = rt.LoudnessDb,
-                                SpecDeltaDb = rt.SpecDeltaDb,
-                                SpecCorr2D = rt.SpecCorr2D,
-                                CrossEvalMatrix = null,
-                                QualityProfile = rt.QualityProfile is { } rqp
-                                    ? rqp with { CrossEvalMedian = null, CrossEvalP90 = null }
-                                    : null,
-                            };
-                            bool rtHasDefect = rtForLeg.QualityProfile is { } rtQp && SidFontQualityGate.HasCriticalDefect(rtQp);
-                            if (rtHasDefect)
-                                continue;
-                            if (legatoTier is null
-                                || (SidFontQualityGate.ComputeCompositeScore(rtForLeg) < SidFontQualityGate.ComputeCompositeScore(legatoTier)
-                                    && SidFontQualityGate.ShouldReplaceTier(legatoTier, rtForLeg)))
-                            {
-                                legCandidates.Add(rtForLeg);
-                            }
-                        }
-                        var legPruned = SidFontArchive.ParetoPruneTiers(legCandidates);
+                        var legPruned = MergeLegatoAndRetriggerTiers(legatoTier, existingLegatoCell, pruned);
                         if (legPruned.Count > 0)
                         {
                             legatoMergedTiers = legPruned;
@@ -3153,7 +3121,7 @@ public sealed partial class SidFontBuilderService
                     QualityProfile = qp,
                 };
             })
-            .Where(t => t.QualityProfile is not null && !SidFontQualityGate.HasCriticalDefect(t.QualityProfile))
+            .Where(t => t.QualityProfile is not null)
             .ToList();
         var prunedLeg = SidFontArchive.ParetoPruneTiers(profiledLegCandidates);
 
@@ -3184,7 +3152,10 @@ public sealed partial class SidFontBuilderService
             return;
         }
 
-        var bestLegTier = prunedLeg.OrderBy(t => t.Loss).First();
+        var bestLegTier = prunedLeg
+            .OrderBy(SidFontQualityGate.ComputeCompositeScore)
+            .ThenBy(t => t.Loss)
+            .First();
         float newLegBest = bestLegTier.Loss;
         bool improved = newLegBest < oldLegBest - 1e-4f;
         int nextLegRestarts = (existingLegatoCell?.TotalRestarts ?? 0) + 1;
@@ -3251,5 +3222,50 @@ public sealed partial class SidFontBuilderService
         OnCellCompleted?.Invoke(item.SlotIndex, workerId, item.EntryId, item.CellKey, improved ? SidFontClusterState.Improved : SidFontClusterState.Done, newLegBest, null, improved, nextLegRestarts);
         if (entryDone)
             OnInstrumentCompleted?.Invoke(item.EntryId, entryNameFinal, entryBestLossSnap, entryCellsCountSnap, ctx.OutPath);
+    }
+
+    internal static List<SidFontTier> MergeLegatoAndRetriggerTiers(
+        SidFontTier? legatoTier,
+        SidFontCell? existingLegatoCell,
+        IReadOnlyList<SidFontTier> prunedRetriggerTiers)
+    {
+        var legCandidates = new List<SidFontTier>();
+        if (legatoTier is not null)
+            legCandidates.Add(legatoTier);
+        if (existingLegatoCell is not null)
+            legCandidates.AddRange(existingLegatoCell.Tiers.Where(t => float.IsFinite(t.Loss) && t.Loss > 0f));
+
+        var baseLegTiers = legCandidates.ToArray();
+        foreach (var rt in prunedRetriggerTiers)
+        {
+            if (rt.Layers.Count == 0 || !float.IsFinite(rt.Loss) || rt.Loss <= 0f)
+                continue;
+            var rtForLeg = rt with
+            {
+                Origin = SidFontTierOrigins.Inherited,
+                SourceMultispeed = rt.SourceMultispeed,
+                LossBreakdown = null,
+                LoudnessDb = rt.LoudnessDb,
+                SpecDeltaDb = rt.SpecDeltaDb,
+                SpecCorr2D = rt.SpecCorr2D,
+                CrossEvalMatrix = null,
+                QualityProfile = rt.QualityProfile is { } rqp
+                    ? rqp with { CrossEvalMedian = null, CrossEvalP90 = null }
+                    : null,
+            };
+            bool rtHasDefect = rtForLeg.QualityProfile is { } rtQp && SidFontQualityGate.HasCriticalDefect(rtQp);
+            float rtScore = SidFontQualityGate.ComputeCompositeScore(rtForLeg);
+            bool rescuesCatastrophic = baseLegTiers.Length > 0 && baseLegTiers.All(existingLeg =>
+                SidFontQualityGate.IsCatastrophicRelativeTo(existingLeg, rtForLeg.Loss, rtScore));
+            if (rtHasDefect && !rescuesCatastrophic)
+                continue;
+            if (legatoTier is null
+                || (rtScore < SidFontQualityGate.ComputeCompositeScore(legatoTier)
+                    && SidFontQualityGate.ShouldReplaceTier(legatoTier, rtForLeg)))
+            {
+                legCandidates.Add(rtForLeg);
+            }
+        }
+        return SidFontArchive.ParetoPruneTiers(legCandidates);
     }
 }
