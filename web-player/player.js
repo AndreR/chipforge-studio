@@ -135,15 +135,50 @@ function ampToDb(a) {
   return a > 1e-6 ? 20 * Math.log10(a) : -120;
 }
 
-// Optional GoatCounter cookieless event sender (no-op unless endpoint is configured)
+const UNSUPPORTED_EXT_ALLOWLIST = new Set(["sid", "psid", "rsid", "mid", "midi", "prg", "mod", "xm"]);
+const trackedOnce = new Set();
+let goatCounterEndpoint = null;
+
+// Optional GoatCounter cookieless event sender (no-op unless endpoint is configured; never sends song/file names).
 function trackEvent(path) {
+  if (!goatCounterEndpoint || navigator.doNotTrack === "1") return;
   try {
-    const cfg = JSON.parse($("goatcounter-cfg")?.textContent || "{}");
-    if (!cfg.endpoint || navigator.doNotTrack === "1") return;
-    fetch(`${cfg.endpoint}?p=${encodeURIComponent(path)}&e=true`, { method: "GET", mode: "no-cors", keepalive: true }).catch(() => {});
+    fetch(`${goatCounterEndpoint}?p=${encodeURIComponent(path)}&e=true`, { method: "GET", mode: "no-cors", keepalive: true }).catch(() => {});
   } catch {
     // Analytics must never interrupt playback
   }
+}
+
+function trackOnce(path) {
+  if (trackedOnce.has(path)) return;
+  trackedOnce.add(path);
+  trackEvent(path);
+}
+
+function speedSlug() {
+  const ms = el.selMs.value === "-1" ? (currentMeta?.detectedMultispeed ?? 1) : Number(el.selMs.value);
+  return ms === 0 ? "05x" : `${ms}x`;
+}
+
+function buildDspReportUrl(dspPct) {
+  const n = currentMeta?.numSids || 1;
+  const hw = `${n}x SID · ${isNtsc ? "NTSC" : "PAL"} · ${speedSlug()}`;
+  const title = `[Web Player] High DSP load (${dspPct}%) on ${hw}`;
+  const body = [
+    "Related to #79 (lane-parallel SIMD multi-SID clocking).",
+    "",
+    "**Device model:** <!-- e.g. Pixel 6a, Galaxy A54, iPhone 13 -->",
+    `**Measured DSP load:** ${dspPct}%`,
+    `**Song profile:** ${hw}`,
+    `**Audio sample rate:** ${sampleRate} Hz`,
+    `**Viewport / DPR:** ${window.innerWidth}x${window.innerHeight} @ ${window.devicePixelRatio || 1}`,
+    `**CPU cores (navigator.hardwareConcurrency):** ${navigator.hardwareConcurrency || "unknown"}`,
+    `**User-Agent:** \`${navigator.userAgent}\``,
+    "",
+    "**Notes (stuttering / background behavior):**"
+  ].join("\n");
+  const q = new URLSearchParams({ title, labels: "performance,area:web-player", body });
+  return `https://github.com/AndreR/chipforge-studio/issues/new?${q.toString()}`;
 }
 
 // ---------- canvas sizing (ResizeObserver, HiDPI) ----------
@@ -331,6 +366,8 @@ const el = {
   btnDemo: $("btn-demo"),
   btnEmptyDemo: $("btn-empty-demo"),
   dropOverlay: $("drop-overlay"),
+  studioLink: $("studio-link"),
+  dspReportLink: $("dsp-report-link"),
   feedbackTop: $("feedback-link-top"),
   feedbackFooter: $("feedback-link-footer"),
   metricsNote: $("metrics-note")
@@ -372,6 +409,18 @@ let lastAnalyserDraw = 0;
 let fpsFrames = 0;
 let fpsStamp = 0;
 let analyserTail = 0;
+let lastTelemetryWall = 0;
+let sessionPlaySec = 0;
+let songPlaySec = 0;
+let songDspSum = 0;
+let songDspCount = 0;
+let songDspBucketSent = false;
+let songHigh80Sec = 0;
+let songHigh90Sec = 0;
+let songHigh95Sec = 0;
+let songHigh80Sent = false;
+let songHigh95Sent = false;
+let songOverloadPeak = 0;
 const mutedVoices = new Set();
 let soloVoice = -1;
 const chipIs6581 = [false, false, false];
@@ -392,6 +441,61 @@ function setMobileTab(tab) {
   el.stage.scrollTop = 0;
   needsRedraw = true;
   analyserTail = Math.max(analyserTail, 2);
+  if (tab !== "mix") trackOnce(`/player/event/mobile_tab/${tab}`);
+}
+
+function resetSongDspMetrics() {
+  lastTelemetryWall = 0;
+  songPlaySec = 0;
+  songDspSum = 0;
+  songDspCount = 0;
+  songDspBucketSent = false;
+  songHigh80Sec = 0;
+  songHigh90Sec = 0;
+  songHigh95Sec = 0;
+  songHigh80Sent = false;
+  songHigh95Sent = false;
+  songOverloadPeak = 0;
+  el.dspReportLink.hidden = true;
+}
+
+function updateDspMetrics(dspPct) {
+  const now = performance.now();
+  const dt = lastTelemetryWall ? clamp((now - lastTelemetryWall) / 1000, 0, 0.25) : 0;
+  lastTelemetryWall = now;
+  if (!playing || !currentMeta || dt <= 0) return;
+
+  sessionPlaySec += dt;
+  if (sessionPlaySec >= 30) trackOnce("/player/event/playback_30s");
+
+  songPlaySec += dt;
+  songDspSum += dspPct;
+  songDspCount++;
+  const n = currentMeta.numSids || 1;
+  if (!songDspBucketSent && songPlaySec >= 5 && songDspCount >= 10) {
+    songDspBucketSent = true;
+    const avg = songDspSum / songDspCount;
+    const bucket = avg < 30 ? "lt30" : avg < 60 ? "30_60" : avg < 85 ? "60_85" : "85plus";
+    trackEvent(`/player/event/dsp_bucket/${n}sid_${bucket}`);
+  }
+
+  songHigh80Sec = dspPct >= 80 ? songHigh80Sec + dt : 0;
+  songHigh90Sec = dspPct >= 90 ? songHigh90Sec + dt : 0;
+  songHigh95Sec = dspPct >= 95 ? songHigh95Sec + dt : 0;
+  if (!songHigh80Sent && songHigh80Sec >= 3) {
+    songHigh80Sent = true;
+    trackEvent(`/player/event/dsp_high/${n}sid_${speedSlug()}_80`);
+  }
+  if (!songHigh95Sent && songHigh95Sec >= 3) {
+    songHigh95Sent = true;
+    trackEvent(`/player/event/dsp_high/${n}sid_${speedSlug()}_95`);
+  }
+  if (songHigh90Sec >= 3 && dspPct > songOverloadPeak) {
+    songOverloadPeak = dspPct;
+    el.dspReportLink.href = buildDspReportUrl(songOverloadPeak);
+    el.dspReportLink.textContent = `High DSP (${songOverloadPeak}%) · Report device`;
+    el.dspReportLink.hidden = false;
+  }
 }
 
 let voiceUi = [];
@@ -475,11 +579,13 @@ function toggleMute(v) {
   if (soloVoice >= 0) soloVoice = -1;
   if (mutedVoices.has(v)) mutedVoices.delete(v);
   else mutedVoices.add(v);
+  trackOnce("/player/event/hw_used/mute_solo");
   syncMuteUi();
 }
 
 function toggleSolo(v) {
   soloVoice = soloVoice === v ? -1 : v;
+  trackOnce("/player/event/hw_used/mute_solo");
   syncMuteUi();
 }
 
@@ -610,6 +716,7 @@ function rebuildStage(numSids) {
     const title = makeVfdCanvas(4, 18, null, `SID${c + 1}`);
     const segCtl = makeSeg(["8580", "6581"], chipIs6581[c] ? 1 : 0, (i) => {
       chipIs6581[c] = i === 1;
+      if (chipIs6581[c]) trackOnce("/player/event/hw_used/6581");
       workletNode?.port.postMessage({ type: "chipModel", chipIdx: c, is6581: chipIs6581[c] });
       updateHwSummary();
     });
@@ -1044,6 +1151,7 @@ function applyTelemetry(msg) {
   const dspPct = Math.round(msg.dspLoad * 100);
   const dspCol = dspPct >= 80 ? VFD_RED : dspPct >= 50 ? VFD_AMBER : VFD_CYAN;
   setVfd(el.tmDsp, String(dspPct), dspCol);
+  updateDspMetrics(dspPct);
 }
 
 function frame(now) {
@@ -1235,6 +1343,8 @@ function handleWorkletMessage(msg) {
       el.live.hidden = false;
       el.appShell.dataset.loaded = "true";
       rebuildStage(msg.meta.numSids);
+      resetSongDspMetrics();
+      trackEvent(`/player/event/song_profile/${msg.meta.numSids || 1}sid_${speedSlug()}`);
       updateTimingUi();
       showError("");
       syncMediaSessionMeta();
@@ -1251,6 +1361,7 @@ function handleWorkletMessage(msg) {
       if (msg.t >= discardBeforeT) telemetryQueue.push(msg);
       break;
     case "error":
+      trackEvent("/player/event/load_error");
       showError(msg.message);
       break;
   }
@@ -1305,6 +1416,7 @@ async function ensureAudioReady() {
     await initPromise;
   } catch (err) {
     initPromise = null;
+    trackEvent("/player/event/engine_error");
     showError(String(err));
     throw err;
   }
@@ -1315,7 +1427,7 @@ async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload) {
   if (audioCtx.state === "suspended") await audioCtx.resume();
   setStatus("busy", "Parsing .sng…");
   workletNode.port.postMessage({ type: "load", bytes: arrayBuffer, subtune: 0, autoPlay });
-  if (isLocalUpload) trackEvent("/player/event/sng_loaded_local");
+  trackEvent(isLocalUpload ? "/player/event/sng_loaded_local" : "/player/event/demo_played");
 }
 
 async function loadDemo(autoPlay = true) {
@@ -1333,6 +1445,9 @@ async function loadDemo(autoPlay = true) {
 async function loadFile(file) {
   if (!file) return;
   if (!/\.sng$/i.test(file.name)) {
+    const rawExt = (file.name.split(".").pop() || "").toLowerCase();
+    const ext = UNSUPPORTED_EXT_ALLOWLIST.has(rawExt) ? rawExt : "other";
+    trackEvent(`/player/event/unsupported_ext/${ext}`);
     showError(`“${file.name}” is not a GoatTracker .sng file.`);
     return;
   }
@@ -1394,6 +1509,7 @@ function setLoopA() {
   loopA = currentRow;
   if (loopB <= loopA) loopB = currentMeta.totalRows || loopA + 1;
   loopEnabled = true;
+  trackOnce("/player/event/hw_used/loop_ab");
   updateLoopUi();
 }
 
@@ -1401,6 +1517,7 @@ function setLoopB() {
   if (!currentMeta) return;
   loopB = Math.max(loopA + 1, currentRow + 1);
   loopEnabled = true;
+  trackOnce("/player/event/hw_used/loop_ab");
   updateLoopUi();
 }
 
@@ -1439,6 +1556,7 @@ el.btnNtsc.onclick = () => {
   el.btnNtsc.classList.add("active");
   el.btnPal.classList.remove("active");
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: true });
+  trackOnce("/player/event/hw_used/ntsc");
   updateHwSummary();
 };
 el.selMs.onchange = () => {
@@ -1447,6 +1565,7 @@ el.selMs.onchange = () => {
 };
 el.selStereo.onchange = () => {
   workletNode?.port.postMessage({ type: "stereo", mode: Number(el.selStereo.value) });
+  trackOnce("/player/event/hw_used/stereo");
 };
 
 el.fileInput.onchange = () => {
@@ -1514,8 +1633,11 @@ mobileMq.addEventListener("change", () => {
   needsRedraw = true;
   analyserTail = Math.max(analyserTail, 2);
 });
+el.studioLink.addEventListener("click", () => trackEvent("/player/event/studio_clicked"));
+el.dspReportLink.addEventListener("click", () => trackOnce("/player/event/dsp_report_clicked"));
 el.feedbackTop.addEventListener("click", () => trackEvent("/player/event/feedback_clicked"));
 el.feedbackFooter.addEventListener("click", () => trackEvent("/player/event/feedback_clicked"));
+window.addEventListener("appinstalled", () => trackOnce("/player/event/pwa_installed"));
 new ResizeObserver((entries) => {
   timelineWidth = entries[0].contentRect.width;
   rebuildTicks();
@@ -1537,9 +1659,15 @@ initMediaSessionHandlers();
 setStatus("idle", "Ready — open a .sng or play the demo");
 try {
   const gcCfg = JSON.parse($("goatcounter-cfg")?.textContent || "{}");
-  if (gcCfg.endpoint) el.metricsNote.hidden = false;
+  if (gcCfg.endpoint) {
+    goatCounterEndpoint = gcCfg.endpoint;
+    el.metricsNote.hidden = false;
+  }
 } catch { /* ignore */ }
 trackEvent("/player/");
+if (window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone) {
+  trackOnce("/player/event/launch_standalone");
+}
 requestAnimationFrame(frame);
 
 if ("serviceWorker" in navigator) {

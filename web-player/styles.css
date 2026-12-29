@@ -487,6 +487,15 @@ kbd {
 }
 .statusbar a { color: var(--text-secondary); }
 .statusbar a:hover { color: var(--cyan-text); }
+.statusbar a.st-warn {
+  padding: 1px 6px;
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  border-radius: var(--r-sm);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-weight: 600;
+}
+.statusbar a.st-warn:hover { color: var(--amber-hover); text-decoration: none; }
 
 /* ---------- Drop overlay ---------- */
 .drop-overlay {
